@@ -335,6 +335,7 @@ The Linux whole-package updater holds a short-lived installation lease over the 
 | GET `/api/session-events` | Same session and attachment selection. SSE resumes from `Last-Event-ID` or `off`. Keep the original `connection_id` to prevent a resumed read from switching to a new attachment. Active terminal streams have a separate limit from short requests. At the stream limit, the server returns HTTP 503 with `terminal-stream-limit`. The Web client polls the same session and retries the stream. |
 | GET `/api/operation` | Active console lease and optional input owner |
 | POST `/api/control-slots` | Owner-only workstation wiring. `list` returns known boards and saved slots, `discover` reads Home Assistant registries over its upstream `/api/websocket`, `saved` opens offline bindings, and `save` applies the reviewed batch atomically with its revision and scan ID. |
+| POST `/api/identify-batch` | Owner-only. Resets the listed Home Assistant slots of one controller one at a time, identifies each board and saves each bound slot. Takes `scan`, `slots`, `revision`, `request_id` and optional `allow_agent` and `restore_os`; returns `{task}`. Poll `/api/task`, cancel with `/api/task-cancel`. Requires the Go station backend; see below. |
 | GET `/api/hardware` | Configured actions and provider names allowed for the caller; never executes tools |
 | GET `/api/diagnostics` | Sanitized platform diagnostic summary. `management` lists verification states for configured management targets, including unregistered targets; unavailable to single-board grants. |
 

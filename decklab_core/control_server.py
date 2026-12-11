@@ -2021,7 +2021,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     'error': '当前 MCP 授权无法列出未核实的 USB 设备。请让同事在网页打开目标板的「刷机工作区」，'
                              '选择实际 USB 端口并读取板载身份。核对板号后，点「复制 USB 目标信息」并交给 AI。'
                              '也可以由主访问用户或持全部设备授权的 AI 执行 list_flash_targets。'})
-            if agent_actor and route == '/api/control-slots':
+            if agent_actor and route in ('/api/control-slots', '/api/identify-batch'):
                 return self._json(403, {'error': '只有管理员可以管理工位接线'})
             member = self._browser_collaborator()
             if route == '/api/port-history':
@@ -2302,7 +2302,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if tab is not None:
                 headers[CLIENT_ID_HEADER] = tab
             flash_routes = ('/api/flash-target', '/api/flash-capabilities', '/api/flash-discover', '/api/image-library')
-            if route in ('/api/task-start', '/api/rescue', '/api/identify', '/api/port-history', *flash_routes):
+            if route in ('/api/task-start', '/api/rescue', '/api/identify', '/api/port-history', '/api/identify-batch',
+                         *flash_routes):
                 headers['X-DeckLab-Owner'] = '1' if self._owner_authorized() else '0'
             if share_creator:
                 headers['X-DeckLab-ADB-Share-Creator'] = share_creator
@@ -2323,7 +2324,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 headers['X-DeckLab-Desktop-Maintainer'] = '1'
             if agent_actor or route in ('/api/tasks', '/api/task', '/api/artifact', '/api/artifact-download', '/api/hardware', '/api/board-test-cases', '/api/team-test-cases',
                                        '/api/flash-capabilities', '/api/flash-events', '/api/image-catalog', '/api/image-library',
-                                       '/api/port-history'):
+                                       '/api/port-history', '/api/identify-batch'):
                 headers['X-DeckLab-Actor'] = agent_actor or 'web'
             headers.update(collector_grant_headers(grant))
             if allocation and self.command == 'POST':
@@ -2700,7 +2701,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._visual_login_account(write=True)
         board_metadata = route.removeprefix('/api/') in BOARD_METADATA_WRITES
         if board_metadata or route in ('/api/device-preferences', '/api/control-slots', '/api/port-aliases',
-                                       '/api/board-test-cases'):
+                                       '/api/board-test-cases', '/api/identify-batch'):
             if not (self._owner_authorized() or board_metadata and device_maintainer(self._agent_grant())):
                 self._discard_denied_body(body_limit(route))
                 return self._json(403, {'error': '只有主访问凭证可以管理此配置'})

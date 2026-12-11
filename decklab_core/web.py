@@ -37,6 +37,9 @@ from .collaboration import BOARD_METADATA_WRITES
 from .terminal_backend import screen_for, terminal_payload
 from .port_history import HISTORY_DENIED, HISTORY_UNAVAILABLE, parse_limit, resolve_alias, single
 
+# Worded like the owner-route refusal of the control plane.
+IDENTIFY_BATCH_DENIED = '只有主访问凭证可以批量识别槽位'
+
 MGR = None  # Direct-handler fixtures may inject a manager; production uses server.manager.
 STARTED = time.time()
 
@@ -864,7 +867,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
                     '/api/log-alias', '/api/label', '/api/board-test-cases',
                     '/api/device-preferences', '/api/probe-settings', '/api/control-slots', '/api/port-aliases',
-                    '/api/switch-mode', '/api/rescue'):
+                    '/api/identify-batch', '/api/switch-mode', '/api/rescue'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
         if route == '/api/agent-revoke':
             from .agent_grants import revoke_backend_actor
@@ -912,6 +915,33 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(error.status, failure)
         except RegistryUnavailable as error:
             return self._json(error.status, {'ok': False, 'code': 'registry-unavailable', 'error': str(error)})
+
+    def _identify_batch(self, payload):
+        """Start a batch identification of one Home Assistant controller's slots.
+
+        The task is then read with /api/task and cancelled with
+        /api/task-cancel like any other task.
+        """
+        # This route is new. A control plane that knows it sends both
+        # headers; an older one forwards a share-link or collaborator request
+        # without them, so a missing header is never primary access.
+        if (self.headers.get('X-DeckLab-Owner') != '1' or self.headers.get('X-DeckLab-Actor') != 'web'
+                or self.headers.get('X-DeckLab-Connection') or payload.get('actor', 'web') != 'web'):
+            return self._json(403, {'error': IDENTIFY_BATCH_DENIED})
+        from .native_batch_identify import BATCH_UNAVAILABLE, available
+        if not available(self.manager.tasks):
+            return self._json(409, {'error': BATCH_UNAVAILABLE})
+        try:
+            return self._json(200, self.manager.control_slots.execute(dict(payload, action='identify-batch')))
+        except (TaskError, ValueError) as error:
+            if isinstance(error, RegistryUnavailable):
+                raise
+            failure = {'error': str(error)}
+            if getattr(error, 'blocking_task_id', None):
+                failure['blocking_task_id'] = error.blocking_task_id
+            return self._json(getattr(error, 'status', 400), failure)
+        except OSError:
+            return self._json(503, {'error': '无法读取工位接线，请重新打开核对'})
 
     def _flash_actions(self, actor):
         # This header comes from the authenticated Web-to-collector transport,
@@ -993,6 +1023,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 return self._json(error.status, {'error': str(error)})
             except (ValueError, OSError):
                 return self._json(503, {'error': '接口别名保存失败'})
+        if route == '/api/identify-batch':
+            return self._identify_batch(payload)
         if route == '/api/control-slots':
             if (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
                     or payload.get('actor', 'web') != 'web'):
