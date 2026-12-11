@@ -374,6 +374,25 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertEqual([params['slot'] for params in world.go.params('prepare-slot')], [0])
         self.assertTrue(world.batch.cleanup_confirmed)
 
+    def test_a_refused_issued_step_keeps_the_slot_cleanup_confirmed(self):
+        # Go refused before recording "issued": no reset was sent, so the
+        # slot's holds are released instead of being fenced for recovery.
+        from decklab_core.tasks import TaskError
+        world = BatchWorld()
+        world.refuse['controller'] = TaskError('identification batch or slot state changed', 409)
+        world.run()
+        self.assertTrue(world.batch.cleanup_confirmed)
+        self.assertEqual({params['controller_result'] for params in world.go.params('controller')}, {'issued'})
+        self.assertEqual([params['status'] for params in world.go.params('finish-slot')], ['failed', 'failed'])
+
+    def test_cancelling_before_go_records_issued_keeps_cleanup_confirmed(self):
+        from decklab_core.tasks import TaskCancelled
+        world = BatchWorld()
+        world.refuse['controller'] = TaskCancelled('task cancelled')
+        with self.assertRaises(TaskCancelled):
+            world.run()
+        self.assertTrue(world.batch.cleanup_confirmed)
+
     def test_unknown_controller_result_stops_the_batch_unconfirmed(self):
         from decklab_core.native_batch_identify import BatchStopped
         world = BatchWorld()

@@ -300,9 +300,13 @@ class Batch:
                     if value == 'issued':
                         self.check_wiring()
                         progress.check()
-                        self.cleanup_confirmed = False
-                        state['issued'] = True
+                        # The command is sent only after Go records "issued".
+                        # Until that answer arrives no reset can have happened,
+                        # so a cancel or refusal here keeps the slot cleanup
+                        # confirmed and releases its holds normally.
                         self.step('controller', slot=plan.slot, controller_result='issued')
+                        state['issued'] = True
+                        self.cleanup_confirmed = False
                         progress.stage('sending-board-control')
                     elif value == 'written':
                         control['serial_written'] = True
