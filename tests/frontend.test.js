@@ -6406,6 +6406,17 @@ test('batch panel cancels through the task cancel route and shows the ending', a
   assert.equal(byId('wiring-batch-cancel'), undefined);
 });
 
+test('batch panel explains a station backend without the batch route', async () => {
+  const {h, dialog, byId, tick} = await openBatchPanel();
+  tick(0);
+  byId('wiring-batch-start').click();
+  h.take('/api/identify-batch').resolve({error:'not found'}, 404);
+  await drain();
+  assert.match(dialog.textContent, /当前工位不支持批量识别，请升级工位后端/);
+  assert.doesNotMatch(dialog.textContent, /not found/);
+  assert.equal(byId('wiring-batch-start').disabled, false, 'the same selection can be retried after an upgrade');
+});
+
 test('batch panel keeps the summary and cleanup warning visible after a failure', async () => {
   const {h, dialog, byId, tick} = await openBatchPanel();
   tick(0);

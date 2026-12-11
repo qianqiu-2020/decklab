@@ -393,7 +393,10 @@ class Panel implements BatchController {
       this.state.busy = false;
       this.state.endedAt = Date.now();
       if (this.present()) {
-        this.state.error = failureText(error);
+        /* A Web-only update can load this panel against a collector that
+           predates the batch route; its fallback answers 404 not found. */
+        this.state.error = (error as TaskFailure)?.status === 404
+          ? '当前工位不支持批量识别，请升级工位后端。' : failureText(error);
         this.redraw();
       }
       return;
