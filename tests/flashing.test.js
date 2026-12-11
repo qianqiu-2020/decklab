@@ -5684,6 +5684,41 @@ test('a USB-only board submits the resolve route and adopts the published flashi
   assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false);
 });
 
+test('a console reply for a row read as USB-only reloads the list and opens the board', async () => {
+  const h = harness(undefined, panelControls);
+  await openBoundHome(h, [usbDevice], [{serial:'SN-EXAMPLE-2', slot:1}], {usb_only_download:true});
+  boundButton(h, 'SN-EXAMPLE-2').click();
+  h.take('/api/usb-download-resolve').resolve({ok:true, available:true, mode:'console', serial:'SN-EXAMPLE-2'});
+  await drain();
+  const liveNow = {...usbDevice, key:'dev-usb-live', alive:true, connection_id:'connection-2'};
+  h.take('/api/devices').resolve({devices:[liveNow]});
+  h.take('/api/control-slots').resolve({serial_bindings:[{serial:'SN-EXAMPLE-2', slot:1}]});
+  h.take('/api/capabilities').resolve({features:{usb_only_download:true}});
+  await drain();
+  const probe = h.take('/api/flash-capabilities?key=dev-usb-live');
+  probe.resolve({...capabilities, target_id:'usb-live-target', target_generation:'usb-live-generation',
+    board_serial:'SN-EXAMPLE-2', serial:'SN-EXAMPLE-2', present:true});
+  await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/hardware').resolve({actions:['enter-download'], wiring:{revision:'revision-1'}}); await drain();
+  assert.equal(boundPanel(h).hidden, true);
+  assert.equal(h.get('flash-dialog').dataset.entry, 'device');
+});
+
+test('a console reply with no opened serial after the reload names the next step', async () => {
+  const h = harness(undefined, panelControls);
+  await openBoundHome(h, [usbDevice], [{serial:'SN-EXAMPLE-2', slot:1}], {usb_only_download:true});
+  boundButton(h, 'SN-EXAMPLE-2').click();
+  h.take('/api/usb-download-resolve').resolve({ok:true, available:true, mode:'console', serial:'SN-EXAMPLE-2'});
+  await drain();
+  h.take('/api/devices').resolve({devices:[usbDevice]});
+  h.take('/api/control-slots').resolve({serial_bindings:[{serial:'SN-EXAMPLE-2', slot:1}]});
+  h.take('/api/capabilities').resolve({features:{usb_only_download:true}});
+  await drain();
+  assert.match(boundPanel(h).textContent, /请刷新列表/);
+  assert.doesNotMatch(boundPanel(h).textContent, /正在读取已绑定的板卡/);
+});
+
 test('a published USB target whose board serial differs is refused', async () => {
   const h = harness(undefined, panelControls);
   await openBoundHome(h, [usbDevice], [{serial:'SN-EXAMPLE-2', slot:1}], {usb_only_download:true});

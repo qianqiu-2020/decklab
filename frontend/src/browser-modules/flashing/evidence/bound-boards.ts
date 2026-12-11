@@ -264,9 +264,17 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
     if (outcome.mode === 'console') {
       // The console came online after the list was read: keep the stronger flow.
       lastNotice = tr('这块板的串口已上线，已切换为现有受控下载。');
-      const board = boardOf(row);
-      if (board) { void options.openBoard(board); return; }
+      // The row was painted from an older device list, so its live flag alone
+      // cannot open the board. Read the station again and open the board only
+      // when the fresh list proves an open serial connection.
       loaded = false;
+      paint();
+      await load(true);
+      if (mine !== generation) return;
+      const fresh = rows.find(item => item.serial === row.serial);
+      const board = fresh ? boardOf(fresh) : null;
+      if (board) { void options.openBoard(board); return; }
+      lastNotice = tr('服务端报告这块板的串口已上线，但列表里仍没有打开的串口。请刷新列表后再试。');
       paint();
       return;
     }
