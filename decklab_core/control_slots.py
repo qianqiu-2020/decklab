@@ -265,8 +265,8 @@ class ControlSlots:
                 or not isinstance(serial, str) or not serial or len(serial.encode()) > 100
                 or not (allow_agent is None or type(allow_agent) is bool)):
             raise TaskError('请选择要补存的槽位和板卡')
-        controller, _, number = key.partition('/')
-        if (not _ or not ha_slots.CONTROLLER_ID.fullmatch(controller)
+        controller, separator, number = key.partition('/')
+        if (not separator or not ha_slots.CONTROLLER_ID.fullmatch(controller)
                 or number not in ('0', '1', '2', '3')):
             raise TaskError('请选择要补存的槽位和板卡')
         try:
