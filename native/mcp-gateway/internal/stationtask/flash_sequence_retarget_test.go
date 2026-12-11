@@ -171,8 +171,9 @@ func TestSequenceIdentityOnTheHeldPortChain(t *testing.T) {
 }
 
 // Another port chain is proved only by the board serial itself: a BootROM or a
-// console echo does not stand in for it, as in Python's _verified. Serial
-// comparisons ignore case, as Python's _same_serial does.
+// console echo does not stand in for it, as in Python's _verified. The probe's
+// serials are compared exactly, as Python's _evidence does, so a serial that
+// differs only in case is another board's.
 func TestSequenceIdentityOnAnotherPathRequiresTheBoardSerial(t *testing.T) {
 	serial := "FIXTURE-BOARD-01"
 	loader := func() flashPreviewTarget {
@@ -216,8 +217,9 @@ func TestSequenceIdentityOnAnotherPathRequiresTheBoardSerial(t *testing.T) {
 		{"console echo on another path", echoed(), false, false},
 		{"reported serial on another path", withReported(serial), false, true},
 		{"EEPROM serial on another path", withEEPROM(serial), false, true},
-		{"lower-case reported serial on another path", withReported(strings.ToLower(serial)), false, true},
-		{"lower-case EEPROM serial on another path", withEEPROM(strings.ToLower(serial)), false, true},
+		{"lower-case reported serial on another path", withReported(strings.ToLower(serial)), false, false},
+		{"lower-case EEPROM serial on another path", withEEPROM(strings.ToLower(serial)), false, false},
+		{"lower-case reported serial on the held port chain", withReported(strings.ToLower(serial)), true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := sequenceIdentityProven(test.observed, serial, test.samePort); got != test.want {

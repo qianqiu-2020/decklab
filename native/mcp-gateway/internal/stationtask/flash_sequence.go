@@ -66,8 +66,10 @@ func (d flashProbeDetails) currentTarget() flashSequenceTarget {
 // or reported serial from the probe, or the USB iSerialNumber the host read.
 // A BootROM or a console echo cannot stand in for the serial there, because
 // neither tells which board is on the new path. Another board's serial is a
-// mismatch either way. Serial comparisons ignore case, as Python's _same_serial
-// does; hosts may report the descriptor serial in either case.
+// mismatch either way. The probe's EEPROM and reported serials are compared
+// exactly, as Python's _evidence does before _verified runs; only the host's
+// descriptor serial is compared without case, because hosts may report it in
+// either case. Go must never accept a target the collector would refuse.
 func sequenceIdentityProven(observed flashPreviewTarget, serial string, samePort bool) bool {
 	var device struct {
 		USBSerial *string `json:"usb_serial"`
@@ -75,14 +77,13 @@ func sequenceIdentityProven(observed flashPreviewTarget, serial string, samePort
 	described := json.Unmarshal(observed.Device, &device) == nil && device.USBSerial != nil && *device.USBSerial != ""
 	descriptor := described && strings.EqualFold(*device.USBSerial, serial)
 	reported, eeprom := sequenceBoardSerial(observed.Identity.Serial), sequenceBoardSerial(observed.Identity.EEPROM)
-	if reported != "" && !strings.EqualFold(reported, serial) ||
-		eeprom != "" && !strings.EqualFold(eeprom, serial) {
+	if reported != "" && reported != serial || eeprom != "" && eeprom != serial {
 		return false
 	}
 	if samePort {
 		return true
 	}
-	return serial != "" && (strings.EqualFold(eeprom, serial) || strings.EqualFold(reported, serial) || descriptor)
+	return serial != "" && (eeprom == serial || reported == serial || descriptor)
 }
 
 // sequenceBoardSerial drops the defaults firmware reports instead of a board
