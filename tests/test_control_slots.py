@@ -515,7 +515,12 @@ class ControlSlotsTests(unittest.TestCase):
     def test_pair_only_record_with_another_digest_or_no_entities_stays_manual(self):
         self.save_hardware({'home_assistant': {URL: {'controller_tokens': {'controllerA': TOKEN}, 'slots': {}}}})
         mismatched = self.pair_record(key=TWO)
-        self.assertIsNone(self.slots.close_paired_slot(mismatched, 'A'))
+        self.assertEqual(self.slots.close_paired_slot(mismatched, 'A'),
+                         {'state': 'identity-bound-slot-unsaved', 'reason': 'wiring-changed',
+                          'message': '身份已绑定、槽位未保存'})
+        self.assertEqual(self.slots.close_paired_slot(self.pair_record(origin='', key=''), 'A'),
+                         {'state': 'identity-bound-slot-unsaved', 'reason': 'wiring-changed',
+                          'message': '身份已绑定、槽位未保存'}, 'a pairing without slot ownership is still reported')
         self.assertEqual(self.slots.execute({})['bindings'], [])
         missing = self.pair_record(entities={})
         self.assertEqual(self.slots.close_paired_slot(missing, 'A'),

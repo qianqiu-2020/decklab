@@ -205,7 +205,11 @@ class ControlSlots:
         digest, origin, key = (pairing.get(name) for name in ('slot_digest', 'origin', 'key'))
         if (not isinstance(digest, str) or not isinstance(origin, str) or not origin
                 or not isinstance(key, str) or not key or _slot_digest(origin, key) != digest):
-            return None
+            # The pairing itself is valid, but the wiring changed or it came
+            # from a path without slot ownership. The identity is already
+            # bound, so the receipt must say the slot was not saved instead of
+            # leaving the task on pending-save forever.
+            return _unsaved('wiring-changed')
         entities = pairing.get('entities')
         entities = ({name: value for name, value in entities.items()
                      if name in ('reset', 'enter-download') and isinstance(value, str) and value}
