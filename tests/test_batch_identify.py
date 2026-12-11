@@ -587,8 +587,14 @@ class BatchWorkerTests(unittest.TestCase):
 
         def slot_action(origin, token, key, kind, entity, allow):
             run = Mock()
-            if key == 'ctl/1':
-                run.run.side_effect = TaskError('槽位实体不可用', 409)
+
+            def perform(check, outcome=None):
+                if key == 'ctl/1':
+                    raise TaskError('槽位实体不可用', 409)
+                if outcome:
+                    outcome('issued')
+
+            run.run.side_effect = perform
             return run
 
         with patch('decklab_core.native_batch_identify.SlotAction', side_effect=slot_action):
@@ -596,11 +602,36 @@ class BatchWorkerTests(unittest.TestCase):
         records = [params['restore'] for params in world.go.params('restore-slot')]
         self.assertEqual([record['result'] for record in records], ['reset', 'failed'])
         self.assertTrue(records[0]['requested'])
+        self.assertFalse(records[1]['requested'])
         self.assertIn('槽位实体不可用', records[1]['error'])
         self.assertLessEqual(records[0]['finished_at'], records[1]['started_at'])
         progress = world.go.params('update')[-1]['progress']
         self.assertEqual([row['restore']['result'] for row in progress['slots']], ['reset', 'failed'])
         self.assertEqual(progress['phase'], 'restoring-board-os')
+
+    def test_a_restore_cancelled_before_the_command_is_not_requested(self):
+        # The cancel lands on SlotAction's own last check, after the batch
+        # started preparing the reset but before the service call. No reset
+        # was sent, so the archived record must not claim one.
+        from decklab_core.tasks import TaskCancelled
+        world = BatchWorld(restore_os=True)
+
+        def slot_action(origin, token, key, kind, entity, allow):
+            run = Mock()
+
+            def perform(check, outcome=None):
+                world.context.cancelled.set()
+                check()
+
+            run.run.side_effect = perform
+            return run
+
+        with patch('decklab_core.native_batch_identify.SlotAction', side_effect=slot_action):
+            with self.assertRaises(TaskCancelled):
+                world.run()
+        record = world.go.params('restore-slot')[0]['restore']
+        self.assertEqual((record['result'], record['requested']), ('cancelled', False))
+        self.assertEqual(record['error'], 'task cancelled')
 
     def test_progress_uses_only_go_stage_names(self):
         from decklab_core.native_batch_identify import PHASES

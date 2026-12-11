@@ -583,11 +583,19 @@ class Batch:
                 record['error'] = 'board-busy'
                 self.record_restore(plan, status, record, progress)
                 continue
+
+            def issued(value):
+                # SlotAction reports "issued" after its last cancellation
+                # check and before the service call. A cancel in between must
+                # not claim a reset that was never sent.
+                if value == 'issued':
+                    record['requested'] = True
+                    record['started_at'] = time.time()
+
             try:
                 progress.check()
-                record['requested'] = True
-                record['started_at'] = time.time()
-                SlotAction(self.origin, self._token, plan.key, 'reset', plan.reset, False).run(progress.check)
+                SlotAction(self.origin, self._token, plan.key, 'reset', plan.reset, False).run(
+                    progress.check, outcome=issued)
                 record['result'] = 'reset'
             except TaskCancelled:
                 record.update(result='cancelled', error='task cancelled')
