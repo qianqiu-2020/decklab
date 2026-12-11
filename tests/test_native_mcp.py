@@ -430,7 +430,7 @@ class RegistryTests(unittest.TestCase):
             start.assert_not_called()
             registry.call(name, arguments, 'Bearer fixture-owner', owner=True)
             start.assert_called_once_with(controller='ctrl-example', slots=[0], request_id='batch-fixture-1',
-                                          allow_agent=False, token=mock.ANY)
+                                          allow_agent=True, token=mock.ANY)
 
     def test_power_task_requires_matching_board_and_attachment_in_recovered_receipt(self):
         adapter = mcp.Adapter(mcp.Settings())

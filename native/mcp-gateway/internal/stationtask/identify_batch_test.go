@@ -280,6 +280,29 @@ func twoSlotProbes() []batchProbeSpec {
 	}
 }
 
+func TestIdentifyBatchAllowAgentDefaultsToTrue(t *testing.T) {
+	yes, no := true, false
+	for _, test := range []struct {
+		name  string
+		value *bool
+		want  bool
+	}{
+		{name: "omitted", want: true},
+		{name: "explicit no", value: &no, want: false},
+		{name: "explicit yes", value: &yes, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			conn, req := identifyBatchFixture(t)
+			req.AllowAgent = test.value
+			id := acceptAndClaimBatch(t, conn, req)
+			_, result := readBatchResult(t, conn, id)
+			if result.AllowAgent != test.want {
+				t.Fatalf("allow_agent = %t, want %t", result.AllowAgent, test.want)
+			}
+		})
+	}
+}
+
 func TestIdentifyBatchPassOneWritesNoIdentity(t *testing.T) {
 	conn, req := identifyBatchFixture(t)
 	releaseFixtureLease(t, conn)

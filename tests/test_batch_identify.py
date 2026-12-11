@@ -636,7 +636,7 @@ class BatchStartTests(unittest.TestCase):
         self.assertEqual(params['controller'], 'ctl')
         self.assertEqual([slot['slot'] for slot in params['slots']], [0, 1])
         self.assertIs(params['restore_os'], False)
-        self.assertIs(params['allow_agent'], False)
+        self.assertIs(params['allow_agent'], True)
         self.assertEqual(params['worker_capacity'], {'active': 0, 'limit': 4, 'closing': False})
         self.assertNotIn('token', params)
 

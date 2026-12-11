@@ -215,7 +215,7 @@ class ControlSlots:
                     if row.get('serial') == serial and (url, other_key) != (origin, key):
                         raise _SlotSaveSkipped('bound-elsewhere')
             same = current is not None and current.get('serial') == serial
-            keep = current.get('allow_agent', False) if same else False
+            keep = current.get('allow_agent', False) if same else True
             permission = keep if allow_agent is None else allow_agent is True
             if same and current.get('allow_agent', False) == permission and not current.get('suspended_on'):
                 return {'state': 'saved', 'revision': snapshot['revision']}

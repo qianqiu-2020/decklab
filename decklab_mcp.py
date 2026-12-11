@@ -1019,7 +1019,7 @@ class Adapter:
         except ClientError as error:
             raise SubmissionUnconfirmed(request_id, error) from error
 
-    def identify_control_batch(self, controller, slots, request_id, *, allow_agent=False, token=None):
+    def identify_control_batch(self, controller, slots, request_id, *, allow_agent=True, token=None):
         """Start one batch identification of a saved Home Assistant controller.
 
         The adapter reads the wiring revision, scans the controller with its
@@ -2938,8 +2938,8 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=write, structured_output=True)
     def identify_boards_at_control_slots(controller: str, slots: list[int], request_id: str, ctx: Context,
-                                         allow_agent: bool = False) -> dict[str, Any]:
-        """Owner only. With explicit user approval reset the listed slots (0-3) of one saved Home Assistant controller into USB download mode, one at a time, and identify each board by its USB serial and the UART that echoed. A slot whose previous board is busy is skipped without a reset. Each bound slot is saved right after binding; a slot that could not be saved stays bound and unsaved with the reason. allow_agent applies only to boards new to their slot. Returns the batch task; poll get_task(request_id=...) instead of calling again. Each slot reports serial, port_alias, the USB port, its slot number, slot_binding and diagnosis."""
+                                         allow_agent: bool = True) -> dict[str, Any]:
+        """Owner only. With explicit user approval reset the listed slots (0-3) of one saved Home Assistant controller into USB download mode, one at a time, and identify each board by its USB serial and the UART that echoed. A slot whose previous board is busy is skipped without a reset. Each bound slot is saved right after binding; a slot that could not be saved stays bound and unsaved with the reason. allow_agent defaults to true and applies only to boards new to their slot; the same board keeps its existing value. Returns the batch task; poll get_task(request_id=...) instead of calling again. Each slot reports serial, port_alias, the USB port, its slot number, slot_binding and diagnosis."""
         return owner_call(ctx, adapter.identify_control_batch, controller=controller, slots=slots,
                           request_id=request_id, allow_agent=allow_agent)
 

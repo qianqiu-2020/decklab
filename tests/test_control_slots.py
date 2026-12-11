@@ -427,7 +427,7 @@ class ControlSlotsTests(unittest.TestCase):
     def slot_row(self, key):
         return next(row for row in self.slots.execute({'action': 'list'})['bindings'] if row['key'] == key)
 
-    def test_auto_save_binds_the_slot_and_keeps_permission_only_for_the_same_board(self):
+    def test_auto_save_defaults_a_new_board_to_agent_access_and_keeps_the_same_board(self):
         self.save(self.scan(), {ONE: 'A'})        # saves controllerA's token, allow_agent True
         live = slot('controllerA')
         saved = self.slots.save_identified_slot(URL, ONE, 'A', inventory=live)
@@ -438,7 +438,13 @@ class ControlSlotsTests(unittest.TestCase):
         saved = self.slots.save_identified_slot(URL, ONE, 'B', inventory=live)
         self.assertEqual(saved['state'], 'saved')
         row = self.slot_row(ONE)
-        self.assertEqual((row['serial'], row['allow_agent']), ('B', False), 'a new board never inherits permission')
+        self.assertEqual((row['serial'], row['allow_agent']), ('B', True), 'a new board starts with AI permission')
+        # The same board keeps an explicit denial.
+        scan = self.scan()
+        self.slots.execute(dict(action='save', scan=scan['scan'], revision=scan['revision'],
+                                changes={ONE: {'serial': 'B', 'allow_agent': False}}))
+        self.slots.save_identified_slot(URL, ONE, 'B', inventory=live)
+        self.assertFalse(self.slot_row(ONE)['allow_agent'], 'same board keeps an explicit denial')
         self.assertEqual(self.manager.hardware.command('B', 'reset', 'web').key, ONE)
 
     def test_auto_save_with_an_expected_revision_refuses_a_foreign_change(self):

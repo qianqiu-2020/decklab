@@ -573,7 +573,9 @@ def start(slots, payload):
     owner = tasks.registry_owner
     scan_id, keys, request_id = payload.get('scan'), payload.get('slots'), payload.get('request_id')
     client = request_client_id(payload)
-    allow_agent, restore_os = payload.get('allow_agent', False), payload.get('restore_os', False)
+    # A newly identified board gets AI access unless the caller says no; the
+    # same board re-identified in its slot keeps its existing value.
+    allow_agent, restore_os = payload.get('allow_agent', True), payload.get('restore_os', False)
     if (not isinstance(scan_id, str) or not scan_id or not isinstance(keys, list) or not 1 <= len(keys) <= MAX_SLOTS
             or not all(isinstance(key, str) and key for key in keys) or len(set(keys)) != len(keys)
             or type(allow_agent) is not bool or type(restore_os) is not bool or not valid_client_id(client)):

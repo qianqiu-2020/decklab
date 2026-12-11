@@ -4256,7 +4256,7 @@
       "allow_agent": {
        "type": "boolean",
        "title": "Allow Agent",
-       "default": false
+       "default": true
       }
      },
      "additionalProperties": false,

@@ -357,8 +357,9 @@ the raw stream and cannot be combined with `screen=1`. A serial read with
 controller. Send `scan` from a live `discover` of that controller, `slots` as
 one to four distinct slot keys of that scan, the current `revision` and a
 stable `request_id`. Optional `allow_agent` applies only to boards new to
-their slot; optional `restore_os` resets bound slots back to their OS after
-the batch. Both default to `false`. The response is `{task}`. The same
+their slot and defaults to `true`; optional `restore_os` resets bound slots
+back to their OS after the batch and defaults to `false`. The response is
+`{task}`. The same
 `request_id` with the same input returns the original task. Only primary
 access may call it: Agent grants, share links and collaborators get 403.
 Without the Go station backend the route returns 409. Read progress and the

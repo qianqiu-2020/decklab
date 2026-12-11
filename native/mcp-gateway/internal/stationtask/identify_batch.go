@@ -292,8 +292,10 @@ type identifyBatchRequest struct {
 	Capacity    *workerCapacity            `json:"worker_capacity"`
 	Controller  string                     `json:"controller"`
 	Slots       []identifyBatchSlotRequest `json:"slots"`
-	AllowAgent  bool                       `json:"allow_agent"`
-	RestoreOS   bool                       `json:"restore_os"`
+	// AllowAgent defaults to true when omitted: a board new to its slot gets
+	// AI access unless the caller explicitly says no.
+	AllowAgent *bool `json:"allow_agent"`
+	RestoreOS  bool  `json:"restore_os"`
 
 	Slot          int             `json:"slot"`
 	Result        string          `json:"controller_result"`
@@ -448,7 +450,11 @@ func identifyBatchAccept(ctx context.Context, db *sql.Conn, req identifyBatchReq
 		len(req.Slots) == 0 || len(req.Slots) > maxBatchSlots || req.Capacity == nil {
 		return identifyBatchReply{}, identifyBatchInvalid
 	}
-	batch := &identifyBatchState{Marker: identifyBatchMarker, Controller: req.Controller, AllowAgent: req.AllowAgent,
+	allowAgent := true
+	if req.AllowAgent != nil {
+		allowAgent = *req.AllowAgent
+	}
+	batch := &identifyBatchState{Marker: identifyBatchMarker, Controller: req.Controller, AllowAgent: allowAgent,
 		RestoreOS: req.RestoreOS, Phase: "probe", Evidence: []identifyBatchEvidence{}}
 	for _, slot := range req.Slots {
 		batch.Slots = append(batch.Slots, identifyBatchSlotPlan(slot))
@@ -493,7 +499,7 @@ func identifyBatchAccept(ctx context.Context, db *sql.Conn, req identifyBatchReq
 			return identifyBatchReply{}, err
 		}
 		result, err := json.Marshal(identifyBatchResult{Outcome: "not-issued", Operation: identifyBatchKind,
-			Controller: req.Controller, AllowAgent: req.AllowAgent, RestoreOS: req.RestoreOS,
+			Controller: req.Controller, AllowAgent: allowAgent, RestoreOS: req.RestoreOS,
 			Slots: []identifyBatchReceipt{}})
 		if err != nil {
 			return identifyBatchReply{}, err
