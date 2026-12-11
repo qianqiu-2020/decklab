@@ -31,12 +31,20 @@ export interface BatchProgress {
   slots?: BatchProgressSlot[];
 }
 export interface BatchResult {
+  operation?: string; controller?: string; allow_agent?: boolean; restore_os?: boolean;
   slots?: BatchReceipt[]; identity_conflicts?: string[]; summary?: BatchSummary;
   cleanup_confirmed?: boolean; _task_outcome?: string;
 }
 export interface BatchTask {
   id?: string; state?: string; kind?: string; error?: string; cancel_requested?: boolean; created?: number;
   progress?: BatchProgress; result?: BatchResult;
+  /* The Go task document keeps the batch's own plan and current slot. */
+  flash?: {identify_batch?: StoredBatch};
+}
+
+interface StoredBatchSlot {slot?: number; prior_serial?: string}
+interface StoredBatch {
+  controller?: string; allow_agent?: boolean; restore_os?: boolean; slots?: StoredBatchSlot[];
 }
 
 interface BatchRequestSlot {slot: number; key: string; name: string; priorSerial?: string}
@@ -72,6 +80,7 @@ export interface BatchController {
   start(wiring: WiringState): Promise<void>;
   cancel(): Promise<void>;
   repair(wiring: WiringState, receipt: BatchReceipt): Promise<void>;
+  resume(): Promise<void>;
   reset(): void;
   dispose(): void;
 }
@@ -246,6 +255,31 @@ export function batchSummaryText(summary?: BatchSummary): string {
 function controllerOrigin(wiring: WiringState, controller: string): string {
   const match = wiring.inventory?.controllers.find(item => item.id === controller);
   return match?.origin || wiring.origin;
+}
+
+/* Rebuild the panel's plan from a running task. The Go task document keeps
+   the controller and the planned slots, so a reloaded page shows the batch it
+   did not start. The result and progress cover a gateway that predates it. */
+function planFromTask(task: BatchTask): BatchPlan | null {
+  const stored = task.flash?.identify_batch;
+  const result = task.result || {};
+  const controller = text(stored?.controller) || text(result.controller);
+  if (!controller) return null;
+  const slots: BatchRequestSlot[] = [];
+  const seen = new Set<number>();
+  const add = (slot: unknown, prior?: unknown) => {
+    const number = Number(slot);
+    if (!Number.isInteger(number) || number < 0 || number > 3 || seen.has(number)) return;
+    seen.add(number);
+    slots.push({slot: number, key: controller + '/' + number, name: '', priorSerial: text(prior)});
+  };
+  for (const item of stored?.slots || []) add(item.slot, item.prior_serial);
+  if (!slots.length) for (const item of result.slots || []) add(item.slot, item.prior_serial);
+  if (!slots.length) for (const item of task.progress?.slots || []) add(item.slot, '');
+  slots.sort((left, right) => left.slot - right.slot);
+  return {controller, scan: '', revision: '', slots,
+    allowAgent: (stored?.allow_agent ?? result.allow_agent) !== false,
+    restoreOS: (stored?.restore_os ?? result.restore_os) === true};
 }
 
 function duration(seconds: number): string {
@@ -439,6 +473,35 @@ class Panel implements BatchController {
       this.state.repairing = null;
       if (this.present()) this.redraw();
     }
+  }
+
+  /* A reloaded page has no local plan. Find the batch that still holds the
+     USB enumeration lock and follow it instead of offering a second start.
+     A list failure only means no batch was reattached. */
+  async resume() {
+    if (this.disposed || this.state.task || this.state.busy) return;
+    let tasks: BatchTask[] = [];
+    try {
+      const data = await this.client.request<{tasks?: BatchTask[]}>('/api/tasks?limit=20&offset=0');
+      tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+    } catch {
+      return;
+    }
+    if (!this.present() || this.state.task || this.disposed) return;
+    const running = tasks.find(task => active(task.state) && task.kind === 'hardware-enter-download'
+      && task.result?.operation === 'identify-batch');
+    if (!running) return;
+    const plan = planFromTask(running);
+    if (!plan) return;
+    this.state.plan = plan;
+    this.state.allowAgent = plan.allowAgent;
+    this.state.restoreOS = plan.restoreOS;
+    this.state.task = running;
+    this.state.startedAt = typeof running.created === 'number' && running.created > 0
+      ? running.created * 1000 : Date.now();
+    this.state.error = '';
+    this.redraw();
+    await this.watch(running);
   }
 
   /* A different controller shows its own slots; the previous result belongs

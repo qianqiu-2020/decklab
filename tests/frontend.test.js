@@ -6049,6 +6049,44 @@ async function openBatchPanel(details) {
   return {h, dialog, byId, tick, revision};
 }
 
+test('reopening the wiring panel follows a running batch instead of starting another', async () => {
+  const h = harness({wiring:true});
+  const origin = 'https://ha.example.test', revision = 'fixture-revision';
+  const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
+  void h.wiring.open();
+  h.take('/api/control-slots', request => request.body.action === 'list').resolve(
+    {revision, connections:[origin], controllers, boards:[], bindings:[]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const all = node => (node.children || []).flatMap(child => [child, ...all(child)]);
+  const byId = id => all(dialog).find(node => node.getAttribute?.('id') === id);
+  const taskId = '9'.repeat(24);
+  const running = {id:taskId, state:'running', kind:'hardware-enter-download', created:1700000000,
+    progress:{phase:'checking-usb-identity', done:1, total:2, slot:2,
+      slots:[{slot:0, status:'probed', serial:'SN-EXAMPLE-1', port_alias:'PORT_A'}]},
+    result:{operation:'identify-batch', controller:'A', allow_agent:true, restore_os:false,
+      slots:[{slot:0, controller:'A', status:'probed', serial:'SN-EXAMPLE-1', port_alias:'PORT_A',
+        prior_serial:'SN-OLD-1'}]},
+    flash:{identify_batch:{controller:'A', allow_agent:true, restore_os:false,
+      slots:[{slot:0, prior_serial:'SN-OLD-1'}, {slot:2, prior_serial:''}]}}};
+  const tasks = h.take('/api/tasks');
+  assert.ok(tasks.url.includes('limit=20'));
+  tasks.resolve({tasks:[running]});
+  await drain();
+  assert.match(dialog.textContent, /当前槽位 2/);
+  assert.match(dialog.textContent, /阶段：等待新 USB 并核对串口/);
+  assert.match(dialog.textContent, /已完成 1\/2 个槽位/);
+  assert.equal(byId('wiring-batch-start').disabled, true, 'a running batch cannot be started again');
+  assert.equal(byId('wiring-batch-start').textContent, '批量识别进行中…');
+  assert.ok(byId('wiring-batch-cancel'));
+  h.take('/api/task', request => request.url.includes('id=' + taskId)).resolve(
+    {task:{...running, state:'completed', result:{...running.result,
+      summary:{planned:2, probed:2, bound:1, rotated:0, mismatch:0, skipped:0, failed:1, conflict:0, not_run:0}}}});
+  await drain();
+  assert.match(dialog.textContent, /批量识别已结束/);
+  assert.equal(byId('wiring-batch-cancel'), undefined);
+});
+
 test('batch panel starts one controller batch and shows live progress', async () => {
   const {h, dialog, byId, tick, revision} = await openBatchPanel();
   assert.equal(byId('wiring-batch-allow-agent').checked, true, 'AI access is on by default');

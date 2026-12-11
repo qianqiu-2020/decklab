@@ -720,6 +720,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       state.controller = bound?.key.split('/')[0] || '';
       state.controllers = (inventory.controllers || []).filter(item => item.origin === state.origin);
       draw();
+      if (state.stationOverview && !state.guide) void batch.resume();
       if (state.networkOpen) await autoScan();
     } catch (error) {
       if (present()) {
