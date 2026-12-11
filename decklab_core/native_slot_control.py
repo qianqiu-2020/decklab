@@ -641,7 +641,7 @@ def _usb_row(row, *, early=False, rejected=''):
             'appeared_before_ack': early, 'rejected': rejected}
 
 
-def _wait_for_new_target(discovery, console, before, observer=None, evidence=None, discard=None):
+def _wait_for_new_target(discovery, console, before, observer=None, evidence=None, discard=None, observe=None):
     """Wait up to WAIT_SECONDS for the board's own new USB download target.
 
     Every POLL_SECONDS this scans the USB targets and, with an observer, the
@@ -654,12 +654,15 @@ def _wait_for_new_target(discovery, console, before, observer=None, evidence=Non
     new targets in one scan stop the wait as ambiguous; the identification
     never guesses. ``discard`` receives each rejected (target_id,
     generation) before it joins ``before``, so a batch can tell the Go owner.
+    ``observe`` receives every target first seen after the acknowledgement,
+    including rejected ones and ones still there at a timeout, so a batch can
+    keep them away from its later slots.
     """
     manager, parent = console.manager, console.parent
     # Read the clock once before the loop and once per iteration so a mocked
     # test clock stays a simple sequence.
     deadline = time.monotonic() + WAIT_SECONDS
-    seen, early, rejected, first = {}, {}, [], True
+    seen, early, rejected, first, observed = {}, {}, [], True, set()
 
     def record(rows):
         if evidence is not None:
@@ -672,6 +675,10 @@ def _wait_for_new_target(discovery, console, before, observer=None, evidence=Non
             evidence.boot_output(observer.poll(manager))
         new = {(row['target_id'], row['target_generation']): row for row in _targets(discovery)
                if (row['target_id'], row['target_generation']) not in before}
+        if observe is not None:
+            for key in new.keys() - observed:
+                observe(key)
+                observed.add(key)
         if first:
             early = {key: now for key in new}
             first = False

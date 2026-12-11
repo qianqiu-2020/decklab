@@ -207,6 +207,7 @@ class BatchWorld:
                                  capabilities=('eeprom_identity',))
         self.current = None
         self.target_scans, self.wait_before = [], []
+        self.wait_failure, self.wait_boot_output, self.wait_observed = {}, {}, {}
         self.context = SimpleNamespace(id=TASK, cancelled=threading.Event())
         self.context.check = self.check
 
@@ -245,8 +246,20 @@ class BatchWorld:
         from decklab_core import native_batch_identify as batch
         world = self
 
-        def wait(discovery, console, before, observer=None, evidence=None, discard=None):
+        def wait(discovery, console, before, observer=None, evidence=None, discard=None, observe=None):
             world.wait_before.append(set(before))
+            slot = world.current
+            for key in world.wait_observed.get(slot, ()):
+                if observe is not None:
+                    observe(key)
+            if evidence is not None:
+                evidence.boot_output([{'connection_id': device.connection_id, 'dev': device.dev,
+                                       'by_path': device.by_path, 'serial': device.serial,
+                                       'marker': '', 'elapsed_ms': 100}
+                                      for device in world.wait_boot_output.get(slot, ())])
+            if slot in world.wait_failure:
+                from decklab_core.tasks import TaskError
+                raise TaskError(world.wait_failure[slot], 409)
             return {'id': 't' * 24, 'generation': f'{world.current}' * 24, 'document': {'device': 'USB-EXAMPLE'}}
 
         class Reader:
@@ -332,6 +345,32 @@ class BatchWorkerTests(unittest.TestCase):
              'target_id': straggler['target_id'], 'target_generation': straggler['target_generation']}])
         self.assertIn((straggler['target_id'], straggler['target_generation']), world.wait_before[0])
         self.assertEqual(world.go.receipts[0]['status'], 'bound')
+
+    def test_a_late_board_of_an_earlier_slot_does_not_echo_for_the_next_one(self):
+        # Slot 0's reset put its board into download mode, but its USB
+        # enumeration was late and its console showed boot output. If slot 1
+        # then reports an echo on that console, it must fail instead of
+        # binding the earlier slot's board under slot 1.
+        world = BatchWorld(slots=(0, 1))
+        world.wait_failure[0] = '控制器已确认，但未发现新的下载设备，请核对 USB 接线'
+        world.wait_boot_output[0] = [world.consoles[0]]
+        world.echo[1] = [world.consoles[0]]
+        world.run()
+        finished = {params['slot']: params for params in world.go.params('finish-slot')}
+        self.assertEqual(finished[0]['status'], 'failed')
+        self.assertEqual((finished[1]['status'], finished[1]['code']), ('failed', 'echo-from-other-uart'))
+        self.assertEqual(world.go.params('bind-slot'), [])
+        world.service.save_identified_slot.assert_not_called()
+
+    def test_targets_seen_by_an_earlier_slot_are_excluded_from_the_next_wait(self):
+        # A target that appeared while an earlier slot was waiting can never
+        # be the next slot's own board, even if it re-enumerates.
+        world = BatchWorld(slots=(0, 1))
+        straggler = ('s' * 24, 'g' * 24)
+        world.wait_observed[0] = [straggler]
+        world.wait_failure[0] = '控制器已确认，但未发现新的下载设备，请核对 USB 接线'
+        world.run()
+        self.assertIn(straggler, world.wait_before[1])
 
     def test_pass_one_writes_no_identity(self):
         world = BatchWorld()

@@ -186,11 +186,17 @@ class BatchEchoConsole(EchoConsole):
 
     Besides an unidentified console, the console already identified as the
     slot's previous board may echo: that is a board swap Go may rotate.
+    ``exclude`` names the consoles an earlier slot of the same batch already
+    used or saw booting. A board reset by that slot can enumerate late and
+    echo on its own console; treating that echo as this slot's would bind
+    the wrong board, so it answers ``other``/``echo-from-other-uart``.
     """
     prior: str = ''
+    exclude: frozenset = frozenset()
 
     def eligible(self, device):
-        return (device.present and device.fd is not None and getattr(device, 'simulated', False) is not True
+        return (device.connection_id not in self.exclude
+                and device.present and device.fd is not None and getattr(device, 'simulated', False) is not True
                 and not controller_role(device) and not device.stop.is_set()
                 and self.manager.devices.get(device.by_path) is device
                 and (not device.serial or bool(self.prior) and device.serial == self.prior))
@@ -223,6 +229,10 @@ class Batch:
         self.cleanup_confirmed = True
         self.echoes = {}
         self.saved = {}
+        # Consoles and USB targets already attributed to a slot of this batch.
+        # A later slot must not take them as its own board: a board reset by
+        # an earlier slot can enumerate late and echo on that slot's console.
+        self.consoles, self.targets = set(), set()
         self.task_id = ''
 
     # The Go steps. A cancelled batch answers 409 "task cancelled".
@@ -290,7 +300,7 @@ class Batch:
                             transport='home-assistant')
         evidence.executor(available=True, capabilities=self.capabilities)
         observer = BootOutputObserver()
-        console = BatchEchoConsole(manager, parent=progress, prior=plan.prior)
+        console = BatchEchoConsole(manager, parent=progress, prior=plan.prior, exclude=frozenset(self.consoles))
         control = {'acknowledged': False}
         state = {'issued': False, 'code': 'controller-offline', 'probe': None}
         status, diagnosis = 'failed', None
@@ -300,6 +310,9 @@ class Batch:
                     state['code'] = 'prior-board-busy'
                     raise TaskError('该槽位的原板卡仍被控制任务占用', 423)
                 before = {(row['target_id'], row['target_generation']) for row in _targets(discovery)}
+                # Targets an earlier slot already saw are never this slot's
+                # board, even if they re-enumerate now.
+                before |= self.targets
                 observer.begin(manager)
 
                 def outcome(value):
@@ -352,7 +365,8 @@ class Batch:
                 def discard(key):
                     self.step('discard-candidate', slot=plan.slot, target_id=key[0], target_generation=key[1])
 
-                target = _wait_for_new_target(discovery, console, before, observer, evidence, discard=discard)
+                target = _wait_for_new_target(discovery, console, before, observer, evidence, discard=discard,
+                                              observe=self.targets.add)
                 state['code'] = 'loader-unavailable'
                 binding = FlashBinding('', 1, '', {}, BoardControl(), SerialEndpoint('none'), 'auto-' + target['id'],
                                        discovery.argv, _selector(target['document']['device']),
@@ -406,6 +420,7 @@ class Batch:
                 diagnosis = classify(self.owner, evidence)
         finally:
             observer.stop()
+            self.remember(evidence)
         code = '' if status == 'probed' else state['code']
         # The classifier's code names the failure more precisely than the
         # step that failed, unless it saw no fault at all.
@@ -428,6 +443,28 @@ class Batch:
         # Go released the slot's holds; nothing of this slot is pending.
         self.cleanup_confirmed = True
         return receipt
+
+    def remember(self, evidence):
+        """Keep this slot's consoles away from later slots of the batch.
+
+        Consoles that showed boot output after this slot's reset, or the one
+        console that uniquely echoed the link nonce (even when the slot then
+        failed), belong to this slot's board. Recording them means a late
+        enumeration of that board is reported as ``echo-from-other-uart``
+        instead of binding it to a later slot. An ambiguous echo names no
+        single console and is not attributed. Console text is never kept,
+        only connection IDs.
+        """
+        echo = evidence.document.get('echo') or {}
+        if echo.get('status') == 'unique':
+            for row in echo.get('consoles') or ():
+                connection = row.get('connection_id')
+                if isinstance(connection, str) and connection:
+                    self.consoles.add(connection)
+        for row in evidence.document.get('boot_output') or ():
+            connection = row.get('connection_id')
+            if isinstance(connection, str) and connection:
+                self.consoles.add(connection)
 
     def send(self, plan, check, outcome):
         SlotAction(self.origin, self._token, plan.key, 'enter-download', plan.entity, False).run(check, outcome=outcome)

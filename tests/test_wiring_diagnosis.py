@@ -262,6 +262,15 @@ class WaitTests(unittest.TestCase):
                          [('stale', True, 'vanished-before-reset'), ('fresh', False, '')])
         self.console.parent.stage.assert_not_called()
 
+    def test_observed_targets_are_reported_even_when_the_wait_fails(self):
+        # A batch records every target it saw so later slots can exclude it,
+        # including the ambiguous ones that stopped this wait.
+        self.scans(['one', 'two'])
+        observed = set()
+        with self.assertRaisesRegex(TaskError, '多个新下载设备'):
+            _wait_for_new_target(self.discovery, self.console, set(), observe=observed.add)
+        self.assertEqual(observed, {('one', 'one-gen'), ('two', 'two-gen')})
+
     def test_pre_ack_candidate_that_stays_is_accepted_after_settling(self):
         self.scans(['early'])
         started = self.clock.now
