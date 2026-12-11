@@ -5846,6 +5846,44 @@ test('a pending stored diagnosis keeps all eight steps and shows 待运行', asy
   assert.match(panel.textContent, /识别被取消。/);
 });
 
+test('a bound slot ignores the pair-only diagnosis of its UART history', async () => {
+  const h = harness({wiring:true});
+  const origin = 'https://ha.example.test', revision = 'fixture-revision', serial = 'SN-EXAMPLE-1';
+  const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
+  const row = {key:'A/1', name:'Controller A', area:'Desk', entities:{'enter-download':'button.fixture'},
+    present:true, serial, allow_agent:false};
+  const diagnosis = wiringDiagnosisFixture('pair-only-pending-serial', [
+    wiringCheck('controller', 'ok', 'controller-online'), wiringCheck('control', 'ok', 'controller-acknowledged'),
+    wiringCheck('boot-output', 'ok', 'boot-output-observed'), wiringCheck('usb', 'ok', 'usb-enumerated'),
+    wiringCheck('loader', 'ok', 'loader-not-required'), wiringCheck('echo', 'ok', 'uart-echo-matched'),
+    wiringCheck('identity', 'warn', 'identity-pending'), wiringCheck('binding', 'ok', 'binding-requested'),
+  ], [], {mode:'pair-only', identity_status:'pending', serial:''});
+  void h.wiring.open(null, null);
+  const request = action => h.take('/api/control-slots', req => req.body.action === action);
+  request('list').resolve({revision, connections:[origin], controllers,
+    boards:[{serial, uart:'COM8'}], bindings:[{origin, key:'A/1', serial}]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const select = children(dialog).find(node => node.tagName === 'select');
+  select.value = 'A'; select.emit('change');
+  request('discover').resolve({origin, scan:'scope-a', controllers, slots:[row]});
+  await drain();
+  // The pair-only task is found through the UART's connection identity, which
+  // a later serial login resolved to this board. Its empty serial still means
+  // it never described this bound slot.
+  h.take('/api/tasks', req => req.url.includes('serial=' + encodeURIComponent(serial))).resolve({tasks:[{
+    id:'a'.repeat(24), kind:'hardware-enter-download', state:'completed',
+    result:{serial:'', paired:{connection_id:'fixture-uart', by_path:'/dev/serial/by-path/example',
+      usb_endpoint:'2.3.1'}, diagnosis},
+    flash:{slot_control:{slot_number:1, controller:'Controller A'}},
+  }]});
+  await drain();
+  assert.equal(children(dialog).find(node => node.className === 'wiring-diagnosis'), undefined,
+    'a pair-only task must not paint a diagnosis on a bound slot');
+  assert.doesNotMatch(dialog.textContent, /板号待定/);
+});
+
 test('a pair-only identification marks its slot row 板号待定 and suppresses the row action', async () => {
   const h = harness({wiring:true, confirm:true});
   const origin = 'https://ha.example.test', revision = 'fixture-revision';

@@ -98,6 +98,11 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         for (const row of list) {
           const task = tasks.find(item => item.kind === 'hardware-enter-download' && isRowTask(item, row));
           if (!task) continue;
+          // A pair-only task has no board serial and never describes a bound
+          // slot. The task list resolves its UART to this serial after a later
+          // serial login, so only the result may decide whether it applies.
+          if (task.result?.paired && !task.result.serial) continue;
+          if (task.result?.serial && task.result.serial !== row.serial) continue;
           // The latest task decides: an older diagnosis must not outlive it.
           if (task.result?.diagnosis) state.diagnoses?.set(row.key, task.result.diagnosis);
           else state.diagnoses?.delete(row.key);
