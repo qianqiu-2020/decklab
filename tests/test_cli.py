@@ -542,6 +542,34 @@ class ClientTests(unittest.TestCase):
                 client.select('port:')
         self.assertEqual(raised.exception.code, 'invalid-selector')
 
+    def test_mcp_keeps_an_identical_copy_of_the_port_selector_helpers(self):
+        # A Web component update ships decklab_mcp.py without decklabctl.py,
+        # so the MCP module keeps its own copy. Both must answer alike.
+        import decklab_mcp
+        self.assertEqual(decklab_mcp.PORT_SELECTOR.pattern, ctl.PORT_SELECTOR.pattern)
+        self.assertEqual(decklab_mcp.PORT_SELECTOR.flags, ctl.PORT_SELECTOR.flags)
+        selectors = ('port:a3', 'PORT: A3 ', 'Port:b1', 'port:', 'port: ', 'port:\nA3', 'port:端口',
+                     'ports:a3', ' port:a3', 'a3', '', 'port:a:b', None, 3, ['port:a3'])
+        for selector in selectors:
+            with self.subTest(selector=selector):
+                self.assertEqual(decklab_mcp.port_selector_alias(selector), ctl.port_selector_alias(selector))
+        live = {'key': 'k', 'alive': True, 'by_path': 'usb-0:1.1', 'port_alias': 'A3'}
+        rows = (live, dict(live, alive=False), dict(live, alive='true'), dict(live, by_path=''),
+                dict(live, by_path=None), dict(live, port_alias=None), dict(live, port_alias=3),
+                dict(live, port_alias='a3'), dict(live, port_alias='ẞ'), dict(live, port_alias='ss'),
+                dict(live, port_alias='B1'), dict(live, by_path='COM7', port_addressable=False),
+                {'alive': True}, {}, None, 'A3', ['A3'])
+        for row in rows:
+            for alias in ('A3', 'a3', 'ss', 'SS', 'B1', '', None):
+                with self.subTest(row=row, alias=alias):
+                    try:
+                        expected = ctl.port_alias_matches(row, alias)
+                    except AttributeError:
+                        with self.assertRaises(AttributeError):
+                            decklab_mcp.port_alias_matches(row, alias)
+                        continue
+                    self.assertEqual(decklab_mcp.port_alias_matches(row, alias), expected)
+
     def test_resolved_receipt_adds_one_and_two_selections(self):
         one, two = mock.Mock(port_selection={'selector': 'port:a3'} ), mock.Mock(
             port_selection={'selector': 'port:b1'})
