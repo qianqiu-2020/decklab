@@ -4,7 +4,7 @@ import {time, translate, known, errorText, sideError, addTo, type Field, type Se
 import {draw as drawReport} from './report-view';
 import {load as stationReport} from './station-report';
 import {createRequest} from '../tasks/client';
-import {confirm} from '../tasks/recovery';
+import {confirm, terminate} from '../tasks/recovery';
 import {describeTask, type Task} from './task-report';
 
 
@@ -229,7 +229,7 @@ export function create(options: DiagnosticsOptions) {
 
   function draw() {
     const view = active, report = view?.report;
-    drawReport(dialog, view, {close, loadSerial, recoverTask,
+    drawReport(dialog, view, {close, loadSerial, recoverTask, terminateTask,
       refresh:() => { if (view) void refresh(view); },
       copy:() => { if (view) copyReport(view); },
       copyText:text => {
@@ -257,6 +257,35 @@ export function create(options: DiagnosticsOptions) {
     } catch (error) {
       if (latest()) {
         state.status = [translate('恢复尚未确认'), errorText(error), translate('请先查询原操作，不重复恢复')].join(' · ');
+      }
+    } finally {
+      if (current(state) && state.revision === revision) {
+        state.busy = false;
+        draw();
+      }
+    }
+  }
+
+  async function terminateTask(view: Report) {
+    const state = active, task = view.task, termination = task?.termination;
+    if (!state || !task || !termination || termination.submitted || state.busy || !options.canRecover()
+        || !current(state) || state.report !== view) return;
+    if (!window.confirm(translate('强制终止只结束这条任务记录，不代表原操作成功，也不会回滚板卡改动。若执行线程仍在运行，采集器会拒绝。是否继续？'))) return;
+    const reason = window.prompt(translate('填写判断执行线程已停止的依据（必填）'))?.trim();
+    if (!reason) return;
+    const revision = state.revision;
+    const latest = () => current(state) && state.report === view && state.revision === revision;
+    termination.submitted = true;
+    state.busy = true;
+    draw();
+    try {
+      const receipt = await terminate<Task>(requestTask, termination, reason);
+      if (!latest()) return;
+      state.report = {...describeTask(state.context, receipt, size, options.canRecover), windowLog:view.windowLog};
+      state.status = translate('已终止该任务；原占用转入待恢复，板卡改动保持不变');
+    } catch (error) {
+      if (latest()) {
+        state.status = [translate('终止未生效'), errorText(error), translate('请刷新任务详情后核对')].join(' · ');
       }
     } finally {
       if (current(state) && state.revision === revision) {

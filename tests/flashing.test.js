@@ -3699,6 +3699,36 @@ test('administrator can explicitly recover a board reservation before retrying E
   await adoptControlledDownload(h);
 });
 
+test('administrator takes the console over before retrying Enter Download', async () => {
+  const h = harness(new Map(), {isOwner: () => true, clientId: 'browser-console-1'});
+  await openWithoutUSB(h,'normal',controlledDownloadCapabilities);
+  const denied = await startControlledDownload(h);
+  denied.resolve({error:'board input is owned by another client'}, 423);
+  await drain();
+  const owner = h.take('/api/input-owner?');
+  assert.match(owner.url, /scope=serial/);
+  owner.resolve({input_owner:{id:'console-owner-1',
+    actor:'shared-agent/example', client_id:'', connection_id:controlledBoard.connection_id}});
+  await drain();
+  assert.match(h.get('fl-reenter-dialog').textContent, /接管串口输入[\s\S]*shared-agent\/example/);
+  // Taking the console is not a board-lease recovery.
+  assert.equal(h.requests.some(entry => entry.url === '/api/input-release'), false);
+  h.get('fl-reenter-submit').click();
+  await drain();
+  const claim = h.take('/api/input-claim');
+  assert.equal(claim.payload.takeover, true);
+  assert.equal(claim.payload.expected_owner, 'console-owner-1');
+  assert.equal(claim.payload.client_id, 'browser-console-1');
+  assert.equal(claim.payload.serial, controlledBoard.serial);
+  claim.resolve({ok:true,input_owner:{actor:'web',client_id:'browser-console-1'}});
+  await drain();
+  const retry = h.take('/api/task-start');
+  assert.notEqual(retry.payload.request_id, denied.payload.request_id);
+  retry.resolve({task:controlledDownloadTask(retry.payload.request_id)});
+  await drain();
+  await adoptControlledDownload(h);
+});
+
 test('native controlled URL flash reviews the disk before writing to the confirmed USB target', async () => {
   const h = harness(new Map());
   await openWithoutUSB(h,'fast',controlledDownloadCapabilities);

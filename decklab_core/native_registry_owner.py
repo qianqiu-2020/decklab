@@ -130,6 +130,18 @@ def _task_error(reply, status, detail=None):
     return error
 
 
+def _reported_conflict(detail):
+    """A conflict sentence the registry wrote for the operator.
+
+    Replacing every unlisted conflict with one generic sentence left the
+    browser unable to say what changed, so a plain authored message reaches
+    the caller. Paths and control characters keep the generic sentence.
+    """
+    return (isinstance(detail, str) and 3 <= len(detail) <= 200
+            and not any(ord(char) < 32 for char in detail)
+            and '/' not in detail and '\\' not in detail)
+
+
 def production_registry_identity(path):
     if os.name == 'nt':
         from .native_registry_windows import registry_identity
@@ -654,14 +666,14 @@ class NativeRegistryOwner:
                 if status in _ERRORS:
                     detail = reply.get('detail')
                     known_input = status == 400 and isinstance(detail, str) and detail in _INPUT_ERRORS
-                    known_conflict = status == 409 and detail in (
+                    known_conflict = status == 409 and (_reported_conflict(detail) or detail in (
                         'task cancelled', 'task request ID was already used with different input',
                         'flash request ID was already used with different input', 'board connection identity changed',
                         'task changed before dispatch', 'serial command input evidence changed',
                         'remote command input evidence changed',
                         'operation changed or its worker has not stopped', 'USB identity reader still requires recovery',
                         'task has no operation cleanup recovery', 'operation recovery resources changed',
-                        'task recovery resources changed', 'fleet allocation deadline passed')
+                        'task recovery resources changed', 'fleet allocation deadline passed'))
                     known_identity = (operation == 'board-identity' and status in (400, 409)
                                       and isinstance(detail, str) and detail in _BOARD_IDENTITY_ERRORS)
                     missing_alias_board = (operation == 'board-identity' and params.get('action') == 'set-log-alias'

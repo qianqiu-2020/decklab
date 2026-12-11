@@ -1303,7 +1303,14 @@ class TaskManager:
             # Cancellation is a request, not rollback. A completed command can win a race.
             context.store.advance(context.id, 'complete', result=result)
         except RegistryUnavailable:
-            logging.getLogger(__name__).warning('Task %s lost its native registry receipt', context.id)
+            # The worker has already stopped. A record left in "running" cannot
+            # be cancelled, keeps every board it targets locked, and is only
+            # cleared by restarting the collector, so retry the final write.
+            if not self._settle_failure(context.store, context.id,
+                                        'execution stopped without a task receipt',
+                                        context.cancelled.is_set(), entered):
+                logging.getLogger(__name__).warning(
+                    'Task %s lost its native registry receipt and its final state', context.id)
         except Exception as error:
             cancelled = isinstance(error, TaskCancelled) or getattr(error, 'code', '') in ('cancelled', 'authorization-revoked')
             if context.store is self.store:
@@ -1317,13 +1324,42 @@ class TaskManager:
 
     def _record_failure(self, task_id, error, cancelled, entered, *, store=None):
         store = self.store if store is None else store
-        try:
-            store.advance(task_id, 'fail', error=error, cancelled=cancelled, entered=entered)
-        except TaskPolicyUnavailable as unavailable:
-            message = error if error == str(unavailable) else f'{error}. {unavailable}'
-            store.fail_without_policy(task_id, message, cancelled, entered)
-        except RegistryUnavailable:
+        if not self._settle_failure(store, task_id, error, cancelled, entered):
             logging.getLogger(__name__).warning('Task %s lost its native failure receipt', task_id)
+
+    # A registry read can time out while the worker keeps running; the same
+    # timeout must not leave the record without a final state.
+    TERMINAL_WRITE_RETRY = (0.5, 1, 2)
+
+    def _settle_failure(self, store, task_id, error, cancelled, entered):
+        """Record the terminal state, retrying a registry that timed out."""
+        message = error
+        # Only the source store can end a record without the native policy.
+        fallback = getattr(store, 'fail_without_policy', None)
+        # During shutdown the next start marks unfinished records itself, and
+        # waiting here would only delay stopping the collector.
+        delays = (0,) if self._closing else (0,) + self.TERMINAL_WRITE_RETRY
+        for delay in delays:
+            if delay:
+                time.sleep(delay)
+            try:
+                store.advance(task_id, 'fail', error=message, cancelled=cancelled, entered=entered)
+                return True
+            except TaskPolicyUnavailable as unavailable:
+                message = error if error == str(unavailable) else f'{error}. {unavailable}'
+                if fallback is None:
+                    continue
+                try:
+                    fallback(task_id, message, cancelled, entered)
+                    return True
+                except (TaskError, RegistryUnavailable):
+                    continue
+            except RegistryUnavailable:
+                continue
+            except TaskError:
+                # Another writer already ended or replaced this record.
+                return True
+        return False
 
     def actor_stopped(self, actor):
         """Do not acknowledge revoke while any actor worker/cleanup remains active."""
@@ -1353,6 +1389,33 @@ class TaskManager:
         with self._lock:
             self.registry_owner.recover_operation(task_id=task_id, actor=actor, expected_updated=expected_updated,
                                                   stopped=stopped, reason=reason, worker_active=task_id in self._active)
+            return self.store.get(task_id)
+
+    def force_terminate(self, task_id, actor, expected_updated, reason):
+        """End a task whose worker stopped without writing its final receipt.
+
+        Cancelling such a record sends its signal to no worker, so the operator
+        ends it explicitly. The registry keeps the honest unknown outcome and
+        moves its holds to recovery, which stays a separate confirmation.
+        """
+        if actor != 'web':
+            raise TaskError('only the human owner may terminate an operation', 403)
+        if self.registry_owner is None:
+            raise TaskError('force termination requires the native registry runtime', 503)
+        if (type(expected_updated) not in (int, float) or not isinstance(reason, str)
+                or not reason.strip() or len(reason.encode()) > 2048 or any(ord(char) < 32 for char in reason)):
+            raise TaskError('termination requires the observed task revision and reason')
+        if not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id):
+            raise TaskError('task not found', 404)
+        with self._lock:
+            task = self.store.get(task_id)
+            if task.get('state') not in ('queued', 'running'):
+                raise TaskError('task is already finished; confirm its recovery instead', 409)
+            if task_id in self._active:
+                raise TaskError('task worker is still active; cancel it first', 409)
+            self.registry_owner.recover_operation(task_id=task_id, actor=actor,
+                                                  expected_updated=expected_updated, stopped=True,
+                                                  reason=reason.strip(), worker_active=False, force=True)
             return self.store.get(task_id)
 
     def cancel(self, task_id, actor, *, registry_owner=None):

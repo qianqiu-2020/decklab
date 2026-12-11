@@ -497,3 +497,29 @@ class NativeRegistryTransportTests(unittest.TestCase):
             owner.terminal_audit('prepare', serial='BOARD-B')
             owner.close()
             self.assertEqual(audit.result(timeout=5), {'audit_key': ''})
+
+    def test_conflict_detail_reaches_the_caller_instead_of_a_generic_sentence(self):
+        """A conflict the registry wrote must reach the browser verbatim."""
+        program = '''
+            first = read()
+            assert first['operation'] == 'claim' and first['sequence'] == 1
+            write(dict(version=1, sequence=1, status=409,
+                       detail='URL flash task, source or USB attachment changed'))
+            second = read()
+            write(dict(version=1, sequence=second['sequence'], status=409, detail='/var/lib/decklab/private'))
+            third = read()
+            write(dict(version=1, sequence=third['sequence'], status=409, detail='bad\\nline'))
+            assert sys.stdin.buffer.read() == b''
+        '''
+        with self.owner(program) as owner:
+            with self.assertRaises(TaskError) as changed:
+                owner.transition('claim', 'a' * 24, '')
+            self.assertEqual((changed.exception.status, str(changed.exception)),
+                             (409, 'URL flash task, source or USB attachment changed'))
+            with self.assertRaises(TaskError) as path:
+                owner.transition('claim', 'a' * 24, '')
+            self.assertEqual(str(path.exception), 'task request conflict')
+            with self.assertRaises(TaskError) as control:
+                owner.transition('claim', 'a' * 24, '')
+            self.assertEqual(str(control.exception), 'task request conflict')
+            self.assertTrue(owner.available())

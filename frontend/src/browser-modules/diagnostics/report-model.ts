@@ -20,6 +20,7 @@ export interface TaskReport {
   steps: TaskStep[];
   serialUrl?: string;
   recovery?: import('../tasks/recovery').Snapshot & {submitted?: boolean};
+  termination?: {id: string; updated?: number; submitted?: boolean};
 }
 export interface Report {
   sections: Section[];

@@ -7,6 +7,7 @@ interface ReportProps {
   copyText(text: string): void;
   loadSerial(report: Report): void;
   recoverTask(report: Report): void;
+  terminateTask(report: Report): void;
 }
 interface DialogProps extends Omit<ReportProps, 'report'> {
   view: View | null;
@@ -60,7 +61,7 @@ function downloadSerial(id: string, data: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function TaskReportActions({task, report, copyText, loadSerial, recoverTask}: ReportProps & {task: TaskReport}) {
+function TaskReportActions({task, report, copyText, loadSerial, recoverTask, terminateTask}: ReportProps & {task: TaskReport}) {
   const log = report.windowLog;
   const raw = log?.data;
   return h(Fragment, null,
@@ -69,6 +70,8 @@ function TaskReportActions({task, report, copyText, loadSerial, recoverTask}: Re
         onClick: () => recoverTask(report)}, task.recovery.kind === 'serial-rescue'
         ? '确认停止并释放板卡' : task.recovery.kind === 'identify'
           ? '确认停止并释放串口' : '确认停止并释放控制槽位') : null,
+      task.termination ? h('button', {type:'button', disabled:task.termination.submitted,
+        onClick: () => terminateTask(report)}, '强制终止') : null,
       task.serialUrl ? h('button', {type:'button', disabled:report.readingWindow || !!log,
         onClick: () => loadSerial(report)}, '查看任务时段串口') : null,
       raw ? h('button', {type:'button', onClick: () => downloadSerial(task.id, raw)}, '下载串口片段') : null,
@@ -93,13 +96,14 @@ function ReportContent(props: ReportProps) {
         h(ReportSection, {...section, key:section.title}))));
 }
 
-function DiagnosticsDialog({view, close, refresh, copy, copyText, loadSerial, recoverTask}: DialogProps) {
+function DiagnosticsDialog({view, close, refresh, copy, copyText, loadSerial, recoverTask, terminateTask}: DialogProps) {
   const report = view?.report;
   return h(Fragment, null,
     h('div', {className:'agent-share-head'},
       h('strong', {id:'diagnostics-title'}, view?.label || '诊断详情'),
       h('button', {id:'diagnostics-close', type:'button', onClick:close}, '关闭')),
-    h('div', {id:'diagnostics-body'}, report ? h(ReportContent, {report, copyText, loadSerial, recoverTask}) : null),
+    h('div', {id:'diagnostics-body'}, report
+      ? h(ReportContent, {report, copyText, loadSerial, recoverTask, terminateTask}) : null),
     h('p', {id:'diagnostics-status', role:'status'}, view?.status || ''),
     h('div', {className:'agent-share-actions'},
       h('button', {id:'diagnostics-refresh', type:'button', disabled:!view || view.busy,

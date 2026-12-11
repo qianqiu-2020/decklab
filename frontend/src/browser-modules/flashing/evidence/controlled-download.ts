@@ -56,6 +56,8 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
 
   const lostLink = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
   const unmatched = '尚未核对到该板的 USB 身份，请检查原控制任务和刷机线。';
+  // The collector refuses board intake while another client owns the console.
+  const SERIAL_INPUT_OWNED = 'board input is owned by another client';
   const scope = (board: Board) => ({key:board.key, serial:board.serial, connection_id:board.connection_id});
   const errorText = (error: unknown) => error && typeof error === 'object' && 'message' in error
     ? String(error.message) : String(error);
@@ -236,6 +238,9 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
     canRead(): boolean;
     readStorage(inventoryOnly: boolean): Promise<unknown>;
     requestId(): string;
+    // The console owner records this browser instance, so the retried intake
+    // recognizes the takeover as the same client.
+    clientId(): string;
     preparing(value: boolean): void;
     paint(): void;
     status(message: string, error?: boolean): void;
@@ -255,6 +260,10 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
       const failure = error as {task?: Task; result?: {error?: string; code?: string}} | null;
       const original = failure?.task;
       const reason = original?.error || failure?.result?.error;
+      // The serial console can be held by another client while no board lease
+      // is involved. Taking that input over is a different decision from
+      // clearing a board lease, so it takes its own confirmation.
+      if (reason === SERIAL_INPUT_OWNED) return await takeOverConsole(page, current);
       const blocked = reason === 'execution lease requires recovery'
         || reason === 'board execution is owned by another client' || failure?.result?.code === 'lease-recovery';
       if (!blocked || (responseStatus(error) !== 423 && original?.outcome !== 'not-issued')) return false;
@@ -274,6 +283,24 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
         process_stopped_confirmed:true, reason:'管理员从刷机工作区确认原操作已停止并接管板卡执行占用',
       });
       return current() && result.input_owner === null;
+    }
+
+    async function takeOverConsole(page: Board, current: () => boolean) {
+      const params = new URLSearchParams({key:page.key || '', serial:page.serial || '', scope:'serial'});
+      const {input_owner: owner} = await options.request<{
+        input_owner?: {id: string; actor: string; client_id?: string; connection_id?: string} | null;
+      }>('/api/input-owner?' + params);
+      if (!current() || !owner?.id || typeof owner.id !== 'string' || !owner.actor) return false;
+      const notice = options.translate('当前占用者') + ' · ' + owner.actor + '\n'
+        + options.translate('确认后将接管该板的串口输入并继续进入下载模式，原占用者的输入会停止，输出仍记录。');
+      const confirmed = await options.confirm('接管串口输入？', notice, '接管并继续');
+      if (confirmed === null || !current() || !options.canRecoverBoard()) return false;
+      const receipt = await options.request<{ok?: boolean; input_owner?: {actor?: string; client_id?: string} | null}>(
+        '/api/input-claim', {
+          ...control.scope(page), actor:'web', client_id:options.clientId(), takeover:true, expected_owner:owner.id,
+        });
+      return current() && !!receipt.ok && receipt.input_owner?.actor === 'web'
+        && receipt.input_owner?.client_id === options.clientId();
     }
 
     function matchesRetry(retry: Retry, view: PreparationView): boolean {

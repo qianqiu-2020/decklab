@@ -85,3 +85,19 @@ export async function confirm<T extends Snapshot>(
       || confirmation.reason !== reason) throw new Error('任务响应与请求不匹配');
   return task;
 }
+
+/* End a task that still reads as running although its worker has stopped.
+   The collector refuses this while it still holds a worker for the task. */
+export async function terminate<T extends {id: string; updated?: number; state?: string}>(
+  request: <R extends object>(url: string, payload: object) => Promise<R>,
+  original: {id: string; updated?: number},
+  reason: string,
+): Promise<T> {
+  if (!Number.isFinite(original.updated)) throw new Error('原任务版本不可用，请刷新任务详情');
+  const {task} = await request<{task: T}>('/api/task-recovery', {
+    id:original.id, expected_updated:original.updated, process_stopped_confirmed:true, reason, force:true,
+  });
+  if (task?.id !== original.id || !['interrupted', 'cancelled'].includes(String(task.state)))
+    throw new Error('任务响应与请求不匹配');
+  return task;
+}

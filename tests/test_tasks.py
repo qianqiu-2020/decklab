@@ -1021,3 +1021,31 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(record['state'], 'failed')
         self.assertEqual(record['error'], 'transport closed')
         self.assertEqual(len(self.tasks._active), 0)
+
+    def test_worker_that_loses_its_registry_receipt_still_records_a_failure(self):
+        """A timed-out registry read must not leave a task that looks live."""
+        from decklab_core.tasks import RegistryUnavailable
+
+        entered = threading.Event()
+        original = self.tasks.store.advance
+        attempts = []
+
+        def flaky_advance(task_id, event, **fields):
+            attempts.append(event)
+            if len(attempts) <= 2:
+                raise RegistryUnavailable()
+            return original(task_id, event, **fields)
+
+        def run(context):
+            entered.set()
+            raise RegistryUnavailable()
+
+        with patch.object(self.tasks.store, 'advance', side_effect=flaky_advance), \
+                patch('decklab_core.tasks.time.sleep'):
+            task = self.tasks.start('identify', 'web', '', [TARGET], run)
+            self.wait(entered)
+            self.assertTrue(self.tasks.close())
+        record = self.tasks.store.get(task['id'])
+        self.assertEqual(record['state'], 'failed')
+        self.assertEqual(attempts, ['fail', 'fail', 'fail'])
+        self.assertEqual(len(self.tasks._active), 0)

@@ -1043,16 +1043,23 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             tasks = self.manager.tasks
             try:
                 actor = payload.get('actor') or 'web'
+                force = payload.get('force', False)
+                if type(force) is not bool:
+                    raise TaskError('invalid force flag', 400)
                 principal = recovery.principal_from(self.headers, actor)
                 if principal is not None:
                     original = tasks.store.get(payload.get('id'))
                     serials = recovery.authorize(self.manager, principal, recovery.task_serials(original),
                                                  task=original)
                     actor = 'web'
-                recover = (tasks.recover_native_operation if getattr(tasks, 'registry_owner', None) is not None
-                           else maintenance_for(self.manager).recover_operation)
-                task = recover(payload.get('id'), actor, payload.get('expected_updated'),
-                               payload.get('process_stopped_confirmed'), payload.get('reason'))
+                if force:
+                    task = tasks.force_terminate(payload.get('id'), actor, payload.get('expected_updated'),
+                                                 payload.get('reason'))
+                else:
+                    recover = (tasks.recover_native_operation if getattr(tasks, 'registry_owner', None) is not None
+                               else maintenance_for(self.manager).recover_operation)
+                    task = recover(payload.get('id'), actor, payload.get('expected_updated'),
+                                   payload.get('process_stopped_confirmed'), payload.get('reason'))
                 if principal is not None:
                     recovery.audit(self.manager, principal, serials, 'task', task['id'], payload.get('reason'))
                     return self._json(200, {'ok': True, 'task': task, 'recovered_by': principal['actor']})

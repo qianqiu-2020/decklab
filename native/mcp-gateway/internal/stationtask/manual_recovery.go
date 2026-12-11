@@ -19,6 +19,7 @@ type manualRecoveryRequest struct {
 	Stopped         bool     `json:"stopped"`
 	Reason          string   `json:"reason"`
 	WorkerActive    bool     `json:"worker_active"`
+	Force           bool     `json:"force"`
 }
 
 type manualRecoveryConfirmation struct {
@@ -43,6 +44,9 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 	}
 	if !taskReceiptID.MatchString(req.TaskID) {
 		return false, &QueueFailure{404, "task not found"}
+	}
+	if req.Force {
+		return forceTerminateOperation(ctx, db, req, allowDesktop, allowBoard)
 	}
 	stale := &QueueFailure{409, "operation changed or its worker has not stopped"}
 	missing := &QueueFailure{409, "task has no operation cleanup recovery"}
@@ -212,6 +216,138 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 		}
 		return true, nil
 	})
+}
+
+// forceTerminateOperation records an operator's decision to end a task whose
+// worker has stopped without writing its final state. The collector passes
+// WorkerActive=false only after its own worker table no longer holds the task,
+// so this never replaces a live worker's receipt.
+func forceTerminateOperation(ctx context.Context, db *sql.Conn, req manualRecoveryRequest,
+	allowDesktop, allowBoard bool) (bool, error) {
+	if req.WorkerActive {
+		return false, &QueueFailure{409, "task worker is still active; cancel it first"}
+	}
+	reason := strings.TrimSpace(req.Reason)
+	stale := &QueueFailure{409, "operation changed or its worker has not stopped"}
+	return desktopTransaction(ctx, db, func(tx *sql.Tx) (bool, error) {
+		var kind, state string
+		var saved sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT kind,state,result FROM tasks WHERE id=?`, req.TaskID).
+			Scan(&kind, &state, &saved)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, &QueueFailure{404, "task not found"}
+		}
+		if err != nil {
+			return false, err
+		}
+		if state != "queued" && state != "running" {
+			return false, &QueueFailure{409, "task is already finished; confirm its recovery instead"}
+		}
+		if !forceTerminableKind(kind, allowDesktop, allowBoard) {
+			return false, &QueueFailure{409, "task has no operation cleanup recovery"}
+		}
+		document, err := readJournalResult(saved)
+		if err != nil {
+			return false, err
+		}
+		now := desktopJournalTime()
+		// A queued task never entered its adapter, so ending it is a plain
+		// cancellation. A dispatched task keeps an honest unknown outcome and
+		// its holds move to recovery, which is how a collector restart records
+		// the same uncertainty.
+		nextState, nextOutcome := "interrupted", "unknown"
+		if journalOutcome(document) == "not-issued" {
+			// Nothing was dispatched, so the active holds can be released and
+			// no recovery confirmation is owed.
+			nextState, nextOutcome = "cancelled", "not-issued"
+			document["cleanup_confirmed"] = json.RawMessage("true")
+		} else {
+			document["cleanup_confirmed"] = json.RawMessage("false")
+		}
+		document["_task_outcome"] = json.RawMessage(`"` + nextOutcome + `"`)
+		confirmation, err := json.Marshal(manualRecoveryConfirmation{Stopped: true, Actor: req.Actor,
+			Reason: reason, ConfirmedAt: now, PreviousUpdated: *req.ExpectedUpdated})
+		if err != nil {
+			return false, err
+		}
+		document["force_termination"] = confirmation
+		encoded, err := json.Marshal(document)
+		if err != nil {
+			return false, err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE tasks SET state=?,result=?,error=?,updated=?
+			WHERE id=? AND updated=? AND state IN ('queued','running')`,
+			nextState, string(encoded), terminationMessage, now, req.TaskID, *req.ExpectedUpdated)
+		if err != nil {
+			return false, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		if count != 1 {
+			return false, stale
+		}
+		if nextState == "interrupted" {
+			if _, err := tx.ExecContext(ctx, `UPDATE flash_resource_holds SET state='recovery',updated=?
+				WHERE task_id=? AND state='active'`, now, req.TaskID); err != nil {
+				return false, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE flash_details SET document=json_set(document,
+				'$.recovery_required',json('true'),'$.cleanup_confirmed',json('false'))
+				WHERE task_id=? AND json_valid(document)
+				AND json_type(document,'$.recovery_required') IS NOT NULL`, req.TaskID); err != nil {
+				return false, err
+			}
+		} else if _, err := tx.ExecContext(ctx, `DELETE FROM flash_resource_holds
+			WHERE task_id=? AND state='active'`, req.TaskID); err != nil {
+			return false, err
+		}
+		audit, err := forceTerminationBoards(ctx, tx, req.TaskID)
+		if err != nil {
+			return false, err
+		}
+		for _, serial := range audit {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+				VALUES(?,?,?,'operation-force-terminated',?)`, serial, now, req.Actor, req.TaskID+": "+reason); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+}
+
+const terminationMessage = "operator terminated the task; execution outcome may be partial"
+
+func forceTerminableKind(kind string, allowDesktop, allowBoard bool) bool {
+	switch kind {
+	case flashPrepareKind, flashProbeKind, flashPreviewKind, imagePrepareKind, ramBootKind,
+		shellBoardTask, "team-plan", imageDownloadKind:
+		return allowBoard
+	case desktopTaskKind:
+		return allowDesktop
+	}
+	return boundBoardTaskKind(kind) && allowBoard
+}
+
+// forceTerminationBoards names the boards the task targeted, so the audit row
+// lands on the board timeline instead of being invented for an unattached task.
+func forceTerminationBoards(ctx context.Context, tx *sql.Tx, taskID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT serial FROM task_targets
+		WHERE task_id=? AND serial IS NOT NULL AND serial<>'' ORDER BY serial`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var serials []string
+	for rows.Next() {
+		var serial string
+		if err := rows.Scan(&serial); err != nil {
+			return nil, err
+		}
+		serials = append(serials, serial)
+	}
+	return serials, rows.Err()
 }
 
 func manualRecoveryHolds(ctx context.Context, tx *sql.Tx, taskID string) ([]recoveryHold, error) {

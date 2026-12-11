@@ -158,3 +158,92 @@ func TestManualRecoveryDoesNotRewriteDesktopOrUnboundHistory(t *testing.T) {
 		t.Fatalf("unbound or desktop history changed: holds=%d err=%v", holds, err)
 	}
 }
+
+// A worker can stop without writing its final receipt. The operator may end
+// that record, but only after the collector confirms no worker holds it.
+func TestForceTerminationEndsAnIssuedTaskAndKeepsItsHoldsForRecovery(t *testing.T) {
+	conn, admission := boardJournalFixture(t)
+	ctx := t.Context()
+	id := claimBoardJournalTask(t, conn, admission)
+	change := boardTransition{desktopTransition: desktopTransition{TaskID: id, Event: "issue",
+		Result: json.RawMessage(runningBoardResult)}, Proof: admission.Proof}
+	if changed, err := changeBoard(ctx, conn, change); err != nil || !changed {
+		t.Fatalf("issue failed: %v", err)
+	}
+	var revision float64
+	if err := conn.QueryRowContext(ctx, "SELECT updated FROM tasks WHERE id=?", id).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	req := manualRecoveryRequest{TaskID: id, Actor: "web", ExpectedUpdated: &revision, Stopped: true,
+		Reason: "worker exited without a receipt", Force: true}
+
+	live := req
+	live.WorkerActive = true
+	_, err := recoverSupportedOperation(ctx, conn, live, true, true)
+	checkManualRecoveryFailure(t, err, 409, "task worker is still active; cancel it first")
+	stale := req
+	staleRevision := revision - 1
+	stale.ExpectedUpdated = &staleRevision
+	_, err = recoverSupportedOperation(ctx, conn, stale, true, true)
+	checkManualRecoveryFailure(t, err, 409, "operation changed or its worker has not stopped")
+	if changed, err := recoverSupportedOperation(ctx, conn, req, true, true); err != nil || !changed {
+		t.Fatalf("force termination failed: %v", err)
+	}
+
+	var state, outcome, message, confirmation, audit string
+	var cleanup, holds, events int
+	err = conn.QueryRowContext(ctx, `SELECT state,json_extract(result,'$._task_outcome'),
+		json_extract(result,'$.cleanup_confirmed'),error,json_extract(result,'$.force_termination.reason'),
+		(SELECT count(*) FROM flash_resource_holds WHERE task_id=tasks.id AND state='recovery'),
+		(SELECT count(*) FROM events WHERE action='operation-force-terminated'),
+		(SELECT detail FROM events WHERE action='operation-force-terminated')
+		FROM tasks WHERE id=?`, id).Scan(&state, &outcome, &cleanup, &message, &confirmation, &holds, &events, &audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != "interrupted" || outcome != "unknown" || cleanup != 0 || message != terminationMessage ||
+		confirmation != req.Reason || holds != 2 || events != 1 || audit != id+": "+req.Reason {
+		t.Fatalf("forced task kept its live state: %s %s cleanup=%d holds=%d events=%d audit=%q",
+			state, outcome, cleanup, holds, events, audit)
+	}
+	// The confirmation step stays the operator's second decision.
+	recovered := req
+	recovered.Force = false
+	if err := conn.QueryRowContext(ctx, "SELECT updated FROM tasks WHERE id=?", id).Scan(&recovered.ExpectedUpdated); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := recoverSupportedOperation(ctx, conn, recovered, true, true); err != nil || !changed {
+		t.Fatalf("recovery after forced termination failed: %v", err)
+	}
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM flash_resource_holds WHERE task_id=?", id).
+		Scan(&holds); err != nil || holds != 0 {
+		t.Fatalf("holds survived confirmation: %d %v", holds, err)
+	}
+}
+
+func TestForceTerminationCancelsAnUndispatchedTaskAndReleasesItsHolds(t *testing.T) {
+	conn, admission := boardJournalFixture(t)
+	ctx := t.Context()
+	id := claimBoardJournalTask(t, conn, admission)
+	var revision float64
+	if err := conn.QueryRowContext(ctx, "SELECT updated FROM tasks WHERE id=?", id).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	req := manualRecoveryRequest{TaskID: id, Actor: "web", ExpectedUpdated: &revision, Stopped: true,
+		Reason: "worker never issued the command", Force: true}
+	if changed, err := recoverSupportedOperation(ctx, conn, req, true, true); err != nil || !changed {
+		t.Fatalf("force termination failed: %v", err)
+	}
+	var state, outcome string
+	var holds int
+	err := conn.QueryRowContext(ctx, `SELECT state,json_extract(result,'$._task_outcome'),
+		(SELECT count(*) FROM flash_resource_holds WHERE task_id=tasks.id) FROM tasks WHERE id=?`, id).
+		Scan(&state, &outcome, &holds)
+	if err != nil || state != "cancelled" || outcome != "not-issued" || holds != 0 {
+		t.Fatalf("undispatched task was not cancelled cleanly: %s %s holds=%d err=%v", state, outcome, holds, err)
+	}
+	// A finished task is no longer a zombie; recovery owns that path.
+	if changed, err := recoverSupportedOperation(ctx, conn, req, true, true); err == nil || changed {
+		t.Fatal("force termination rewrote a finished task")
+	}
+}

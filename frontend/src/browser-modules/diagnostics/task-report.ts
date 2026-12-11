@@ -117,6 +117,10 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   const canRecover = (slotIdentification || uartIdentification || serialRescue) && result.cleanup_confirmed === false
     && !confirmation && ['failed', 'cancelled', 'interrupted', 'completed'].includes(t.state || '')
     && updated != null && Number.isFinite(updated) && allowRecovery();
+  // A record that still reads as running although its worker has stopped can
+  // be neither cancelled nor recovered; the collector decides whether a worker
+  // remains before it accepts the termination.
+  const canTerminate = running && updated != null && Number.isFinite(updated) && allowRecovery();
   if (t.kind === 'serial-rescue') {
     section('重新连接串口', [['恢复执行占用', confirmation?.confirmed_stopped === true
         ? [translate('已确认'), time(confirmation.confirmed_at), confirmation.actor].filter(Boolean).join(' · ') : ''],
@@ -164,5 +168,6 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
     + '&key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial) : undefined;
   return {sections, task:{id, title:kindLabel, state, running, tone, facts, phase, error, steps, summary, serialUrl,
     progress: running && progress && progress.total > 1 ? progress : undefined,
-    recovery:canRecover ? {id, updated, kind:t.kind, state:t.state, outcome:t.outcome} : undefined}};
+    recovery:canRecover ? {id, updated, kind:t.kind, state:t.state, outcome:t.outcome} : undefined,
+    termination:canTerminate ? {id, updated} : undefined}};
 }

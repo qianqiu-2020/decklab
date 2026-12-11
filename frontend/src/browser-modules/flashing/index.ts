@@ -216,7 +216,8 @@ function create(options: FlashingOptions) {
       preparing:preparingBoard, open:$('flash-dialog').open, uncertain:submissionUnknown, wiring:downloadWiring, capabilities:capabilities}; },
     failedBeforeWriting:failedBeforeWriting, destination:selectors.destination,
     canRead:function () { return storage.canRead(); }, readStorage:function (inventoryOnly) { return storage.read(inventoryOnly); },
-    requestId:id, preparing:function (value) { preparingBoard = value; }, paint:updateControls, status:status, translate:translate
+    requestId:id, preparing:function (value) { preparingBoard = value; }, paint:updateControls, status:status, translate:translate,
+    clientId:function () { return options.clientId || window.DeckLabUI?.clientId || ''; }
   });
   var flashTasks = createTaskRestore({
     request:client.request, query:query, taskQuery:taskQuery, scope:scope, current:same,

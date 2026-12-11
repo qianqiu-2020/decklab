@@ -26,6 +26,7 @@ from decklab_core.tasks import TaskError, TaskManager
 
 BOARD, OTHER = 'BOARD-FIXTURE-1', 'BOARD-FIXTURE-2'
 TASK, FLEET_TASK = 'a' * 24, 'b' * 24
+STRANDED = '9' * 24
 FLEET_LEASE = 'c' * 32
 
 
@@ -168,6 +169,8 @@ class CollectorTests(unittest.TestCase):
             FLEET_TASK: {'id': FLEET_TASK, 'kind': 'adb-command', 'actor': 'shared-agent/' + '1' * 16,
                          'board_targets': [BOARD], 'updated': 1.0},
             'd' * 24: {'id': 'd' * 24, 'kind': 'image-prepare', 'actor': 'web', 'board_targets': [OTHER], 'updated': 1.0},
+            STRANDED: {'id': STRANDED, 'kind': 'image-prepare', 'actor': 'shared-agent/' + '2' * 16,
+                       'state': 'running', 'board_targets': [BOARD], 'updated': 2.0},
         }
         store = SimpleNamespace(get=lambda task_id: dict(self.tasks[task_id]) if task_id in self.tasks
                                 else (_ for _ in ()).throw(TaskError('task not found', 404)))
@@ -176,6 +179,8 @@ class CollectorTests(unittest.TestCase):
                                              _active=set())
         self.tasks_runtime.recover_native_operation = (
             lambda *args: TaskManager.recover_native_operation(self.tasks_runtime, *args) or self.tasks[args[0]])
+        self.tasks_runtime.force_terminate = (
+            lambda *args: TaskManager.force_terminate(self.tasks_runtime, *args) or self.tasks[args[0]])
         # The collector opens the same grant store as the Web edge; none of
         # these actors redeemed a center maintenance ticket.
         self.grants = AgentGrantStore(':memory:')
@@ -396,6 +401,49 @@ class NativeRegistryTests(unittest.TestCase):
         with self.assertRaises(TaskError) as unavailable:
             recovery.authorize(manager, principal, [BOARD], task=task)
         self.assertEqual(unavailable.exception.status, 503)
+
+
+class ForceTerminationTests(unittest.TestCase):
+    """An operator ends a task whose worker stopped without its final receipt."""
+
+    setUp = CollectorTests.setUp
+    post = CollectorTests.post
+    task_recovery = CollectorTests.task_recovery
+    events = CollectorTests.events
+
+    def force(self, principal, task_id=STRANDED, reason='worker stopped without a receipt', **extra):
+        actor = 'web' if principal is None or principal['actor'].startswith('collaborator/') else principal['actor']
+        payload = {'id': task_id, 'expected_updated': 2.0, 'process_stopped_confirmed': True,
+                   'reason': reason, 'force': True, 'actor': actor}
+        payload.update(extra)
+        return self.post('/api/task-recovery', payload, principal, actor)
+
+    def test_maintainer_ends_a_stranded_task_in_scope(self):
+        self.registry.recover_operation.reset_mock()
+        agent = {'actor': 'shared-agent/' + '3' * 16, 'serial': BOARD}
+        status, reply = self.force(agent)
+        self.assertEqual(status, 200, reply)
+        self.assertEqual(self.registry.recover_operation.call_args.kwargs,
+                         {'task_id': STRANDED, 'actor': 'web', 'expected_updated': 2.0, 'stopped': True,
+                          'reason': 'worker stopped without a receipt', 'worker_active': False, 'force': True})
+        self.assertEqual(self.events(), [(BOARD, agent['actor'], 'task %s: worker stopped without a receipt' % STRANDED)])
+
+    def test_a_live_worker_finished_task_and_bad_flag_are_refused(self):
+        agent = {'actor': 'shared-agent/' + '3' * 16, 'serial': BOARD}
+        self.tasks_runtime._active.add(STRANDED)
+        self.addCleanup(self.tasks_runtime._active.discard, STRANDED)
+        status, reply = self.force(agent)
+        self.assertEqual((status, reply['error']), (409, 'task worker is still active; cancel it first'))
+        self.registry.recover_operation.assert_not_called()
+        self.tasks_runtime._active.discard(STRANDED)
+        status, reply = self.force(agent, task_id=TASK)
+        self.assertEqual((status, reply['error']), (409, 'task is already finished; confirm its recovery instead'))
+        status, _ = self.force(agent, force='yes')
+        self.assertEqual(status, 400)
+        status, reply = self.force({'actor': 'shared-agent/' + '3' * 16, 'serial': OTHER})
+        self.assertEqual(status, 403)
+        self.registry.recover_operation.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()
