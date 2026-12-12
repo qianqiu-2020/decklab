@@ -154,7 +154,9 @@ class Manager:
             path = device.by_path
             if (not path or self.devices.get(path) is not device or device.serial or device.fd is None
                     or not device.present or device.controller_role
-                    or (device._controller_candidate is not None and time.monotonic() < device._controller_probe_until)
+                    or device._controller_running
+                    or (device._controller_candidate is not None and not device._controller_input_attempted
+                        and time.monotonic() < device._controller_probe_until)
                     or device.probing or device.operation_lock.locked() or device.auto_identify
                     or self.armed_paths.get(path, 0) >= time.monotonic()):
                 return None

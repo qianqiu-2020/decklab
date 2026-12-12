@@ -90,6 +90,11 @@ class Device:
         self.auto_identify = False
         self.auto_identify_started = False
         self.auto_identify_until = 0.0
+        self._identify_retry_at = 0.0
+        self._reply_lock = threading.Lock()
+        self._replies = deque(maxlen=32)
+        self._reply_running = False
+        self._controller_running = False
         self.probing = False
         self.operation_lock = threading.Lock()  # 整个控制台事务互斥,包含手动输入/探测/自愈
         self.transactions = SerialTransactions(self, self.operation_lock)
@@ -355,6 +360,7 @@ class Device:
         self.identity_candidate_serial = ''
         self.identity_error = '已进入换板识别模式；新板出现登录提示后自动识别一次'
         self.auto_identify_started = False
+        self._identify_retry_at = 0.0
         self.started = time.time()
         with self.capture_lock:
             self.capture_events.clear()
@@ -532,7 +538,25 @@ class Device:
         if had_log_error != failed:
             self.capture_event('serial-archive-write-failed' if failed else 'serial-archive-write-resumed',
                                connection=connection, received=received_before)
-        for reply in replies:
+        if replies and getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None) is not None:
+            # Terminal replies also require registry authorization. Keep them
+            # ordered and bounded without parking either platform's reader.
+            with self._reply_lock:
+                self._replies.extend((reply, connection) for reply in replies)
+                if not self._reply_running:
+                    self._reply_running = True
+                    threading.Thread(target=self._send_replies, daemon=True).start()
+        else:
+            for reply in replies:
+                self._protocol_reply(reply, connection)
+
+    def _send_replies(self):
+        while True:
+            with self._reply_lock:
+                if not self._replies:
+                    self._reply_running = False
+                    return
+                reply, connection = self._replies.popleft()
             self._protocol_reply(reply, connection)
 
     def capture_event(self, name, *, connection=None, received=None):
@@ -578,7 +602,7 @@ class Device:
             # must fence the collector's automatic input as well.
             with maintenance.operation(self.serial, allow_parallel=True) if maintenance else nullcontext():
                 return self._protocol_reply_locked(text, connection)
-        except TransactionError:
+        except (TransactionError, RegistryUnavailable):
             return False
 
     def _protocol_reply_locked(self, text, connection=None):
@@ -659,10 +683,18 @@ class Device:
                 or self._controller_candidate is None or self.controller_role or self._controller_input_attempted
                 or self.serial or self.auto_identify or self.serial_settings != SerialSettings()):
             return
-        connection = self.connection_id
+        if getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None) is None:
+            return self._probe_controller(self.connection_id)
+        if not self._controller_running:
+            self._controller_running = True
+            threading.Thread(target=self._probe_controller, args=(self.connection_id,), daemon=True).start()
+
+    def _probe_controller(self, connection):
         try:
             with self.transactions.begin('controller-identify', 2, expected_connection=connection) as lease:
                 if (self.serial or self.auto_identify or self._controller_input_attempted
+                        or self._controller_candidate is None or self.controller_role
+                        or time.monotonic() >= self._controller_probe_until
                         or self.terminal.input_pending or self.capture_paused.is_set()):
                     return
                 text = ANSI.sub('', self.console_tail)
@@ -680,6 +712,8 @@ class Device:
         except (TransactionError, RegistryUnavailable):
             # Never supersede a user or operation holding this UART.
             pass
+        finally:
+            self._controller_running = False
 
     def send(self, text, *, after_write=None, guarded_com=False):
         # probing 布尔值的检查/赋值并不原子;所有写入口共用事务锁才不会串话。
@@ -716,29 +750,68 @@ class Device:
                         return
 
     def _maybe_auto_identify(self, text):
-        """Run one armed probe after the replacement board reaches login or a shell."""
+        """Only inspect local state on the capture thread."""
         if (not self.auto_identify or self.auto_identify_started or self.serial or self.controller_role
-                or not self.manager or self.stop.is_set() or self.profile.probe == 'manual'):
+                or not self.manager or not self.present or self.fd is None or self.stop.is_set()):
             return
-        if time.monotonic() > self.auto_identify_until:
+        now = time.monotonic()
+        if now >= self.auto_identify_until:
             self.auto_identify = False
-            self.manager.disarm(self.by_path)
+            return
+        if now < self._identify_retry_at:
             return
         clean = ANSI.sub('', text)
         if not (re.search(RE_PROMPT, clean, re.M) or re.search(RE_LOGIN, clean, re.I)):
             return
         self.auto_identify_started = True
+        threading.Thread(target=self._identify_once, args=(self.connection_id, self.auto_identify_until),
+                         daemon=True).start()
 
-        def identify_once():
+    def _identify_once(self, connection, deadline):
+        manager = self.manager
+
+        def current():
+            return (self.connection_id == connection and self.auto_identify_until == deadline
+                    and manager.devices.get(self.by_path) is self
+                    and manager.armed_paths.get(self.by_path) == deadline)
+
+        def check(stage):
+            if stage not in ('acquiring-console', 'checking-shell', 'sending-probe'):
+                return
+            if (not current() or not self.auto_identify or time.monotonic() >= deadline or self.serial
+                    or self.controller_role or self.stop.is_set() or not self.present or self.fd is None
+                    or self.capture_paused.is_set()):
+                raise TransactionError('stale', '自动识别连接或时限已变化')
+            lease = self.transactions.current
+            if lease is not None:
+                lease.deadline = min(lease.deadline, deadline)
+
+        retry = False
+        try:
             try:
-                result = self.run_probe()
-                if not result.get('ok') and not self.stop.is_set():
-                    self.identity_error = '自动识别失败：' + str(result.get('error') or '未知错误')
-            finally:
-                self.auto_identify = False
-                self.manager.disarm(self.by_path)
-
-        threading.Thread(target=identify_once, daemon=True).start()
+                profile = self.profile
+            except (ValueError, sqlite3.Error):
+                # A subsequent prompt can retry a failed settings read. Never
+                # replay a probe whose input may already have been sent.
+                retry = True
+                return
+            if profile.probe == 'manual':
+                return
+            check('acquiring-console')
+            result = self.run_probe(on_stage=check, _auto_profile=profile)
+            if current() and not result.get('ok') and not self.stop.is_set():
+                self.identity_error = '自动识别失败：' + str(result.get('error') or '未知错误')
+        except (RegistryUnavailable, TransactionError):
+            pass
+        finally:
+            with manager.lock:
+                if current():
+                    if retry and time.monotonic() < deadline:
+                        self._identify_retry_at = time.monotonic() + 1
+                        self.auto_identify_started = False
+                    else:
+                        self.auto_identify = False
+                        manager.armed_paths.pop(self.by_path, None)
 
     def read(self, off, wait=15.0, *, window=None):
         if not self.history_loaded:
@@ -791,11 +864,11 @@ class Device:
         return self.console.run_locked(cmd, timeout, ensure_shell, on_stage=on_stage)
 
     def run_probe(self, init_boot_marker=False, association=None, actor='web', *, on_stage=None,
-                  identify_task=None, marker_attempt=None):
+                  identify_task=None, marker_attempt=None, _auto_profile=None):
         """Read identity metadata; create a /boot marker only on explicit request."""
         if self.controller_role:
             return {'ok': False, 'error': '此串口是 ESPHome 板卡控制器'}
-        profile = self.profile
+        profile = _auto_profile or self.profile
         if profile.probe == 'manual':
             return {'ok': False, 'error': '当前配置仅提供原始串口，未启用 Linux shell 探测'}
         if init_boot_marker and profile.probe != 'linux':

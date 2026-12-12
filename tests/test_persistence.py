@@ -521,11 +521,11 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(self.store.events('SN001')[0]['action'], 'switch-armed')
 
         finished = threading.Event()
-        with mock.patch.object(d, 'run_probe', side_effect=lambda: (finished.set() or {'ok': True})) as probe:
+        with mock.patch.object(d, 'run_probe', side_effect=lambda **kwargs: (finished.set() or {'ok': True})) as probe:
             d._maybe_auto_identify('k1 login:')
             self.assertTrue(finished.wait(2))
             d._maybe_auto_identify('root@k1:~#')
-        probe.assert_called_once_with()
+        probe.assert_called_once()
         self.assertFalse(d.auto_identify)
         self.assertNotIn('usb-1', self.manager.armed_paths)
 

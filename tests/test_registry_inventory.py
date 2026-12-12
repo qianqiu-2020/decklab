@@ -200,6 +200,132 @@ class InventoryTests(unittest.TestCase):
             tasks._active.clear()
             self.assertIn('port_candidate', str(self.listing()))
 
+    def arm(self, device):
+        device.auto_identify = True
+        device.auto_identify_until = time.monotonic() + 120
+        self.manager.armed_paths[device.by_path] = device.auto_identify_until
+
+    def test_linux_and_windows_capture_survive_degraded_swap(self):
+        from decklab_core import uart_native, windows_manager
+
+        for capture, handle_type in ((Manager, uart_native.NativeUartCapture),
+                                     (windows_manager.WindowsManager, uart_native.NativeComCapture)):
+            with self.subTest(capture=capture), ExitStack() as stack:
+                device = self.connect(capture.__name__)
+                self.arm(device)
+                connection = device.connection_id
+                handle = Mock(spec=handle_type)
+                handle.close.return_value = (True, ())
+                device.fd = handle
+                stack.enter_context(patch.object(self.manager, '_matches', return_value=True))
+                stack.enter_context(patch.object(self.manager, '_close_reader', capture._close_reader))
+                stack.enter_context(patch.object(windows_manager.list_ports, 'comports', return_value=[]))
+                stack.enter_context(patch.object(uart_native, 'open_com', return_value=handle))
+                stack.enter_context(patch.object(device, '_say'))
+                stack.enter_context(patch.object(device.log, 'consume', side_effect=lambda b, *a, **k: b.decode()))
+                stack.enter_context(patch.object(device.terminal.screen, 'feed', return_value=[]))
+                write = stack.enter_context(patch.object(device, '_write'))
+                identified = threading.Event()
+                probe = stack.enter_context(patch.object(device, 'run_probe',
+                    side_effect=lambda **kw: identified.set() or {'ok': True}))
+                failed = threading.Event()
+                settings = self.manager.board_registry.get_probe_settings
+
+                def read_settings(path):
+                    try:
+                        return settings(path)
+                    except RegistryUnavailable:
+                        failed.set()
+                        raise
+
+                stack.enter_context(patch.object(self.manager.board_registry, 'get_probe_settings', read_settings))
+
+                def frames():
+                    self.owner._slow_sequence = 1
+                    yield b'booting\n', True
+                    yield b'board login: ', True
+                    self.assertTrue(failed.wait(1))
+                    self.assertEqual(device.bytes, len(b'booting\nboard login: '))
+                    self.assertEqual(device.connection_id, connection)
+                    self.assertTrue(device.present)
+                    probe.assert_not_called()
+                    write.assert_not_called()
+                    self.owner._slow_sequence = None
+                    until = time.monotonic() + 2
+                    while device.auto_identify_started and time.monotonic() < until:
+                        time.sleep(.01)
+                    device._identify_retry_at = 0
+                    yield b'\nboard login: ', True
+                    self.assertTrue(identified.wait(1))
+                    self.assertEqual(device.connection_id, connection)
+                    self.assertIs(device.fd, handle)
+                    device.capture_paused.set()
+                    yield b'', True
+
+                handle.receive.side_effect = frames()
+                capture._capture(self.manager, device)
+                probe.assert_called_once()
+                self.assertTrue(device.present)
+                self.assertFalse(device.stop.is_set())
+                self.assertEqual(device.bytes, len(b'booting\nboard login: \nboard login: '))
+
+    def test_terminal_reply_authorization_does_not_block_capture(self):
+        device = self.pending
+        entered, release = threading.Event(), threading.Event()
+        workers = []
+
+        def slow(*args):
+            workers.append(threading.current_thread())
+            entered.set()
+            release.wait(2)
+            raise RegistryUnavailable()
+
+        with patch.object(device.log, 'consume', side_effect=lambda b, *a, **k: b.decode()), \
+                patch.object(device.terminal.screen, 'feed', side_effect=[['reply'], []]), \
+                patch.object(device, '_protocol_reply_locked', slow):
+            try:
+                device.append(b'first')
+                self.assertTrue(entered.wait(1))
+                self.assertIsNot(workers[0], threading.current_thread())
+                device.append(b'second')
+                self.assertEqual(device.bytes, 11)
+            finally:
+                release.set()
+                for thread in workers:
+                    if thread is not threading.current_thread():
+                        thread.join(1)
+        self.assertFalse(device._reply_running)
+
+    def test_slow_probe_preferences_never_authorize_a_stale_connection(self):
+        for change in ('manual', 'connection', 'deadline', 'disarm'):
+            device = self.connect(change)
+            self.arm(device)
+            worker = []
+            entered, release = threading.Event(), threading.Event()
+
+            def settings(path):
+                worker.append(threading.current_thread())
+                entered.set()
+                release.wait(2)
+                return {'mode': 'manual' if change == 'manual' else 'linux', 'command': ''}
+
+            with patch.object(self.manager.board_registry, 'get_probe_settings', settings), \
+                    patch.object(device, 'run_probe') as probe:
+                device._maybe_auto_identify('board login: ')
+                self.assertTrue(entered.wait(1))
+                self.assertIsNot(worker[0], threading.current_thread())
+                if change == 'connection':
+                    device.connection_id = 'new'
+                elif change == 'deadline':
+                    device.auto_identify_until = time.monotonic() - 1
+                elif change == 'disarm':
+                    self.manager.disarm(change)
+                release.set()
+                worker[0].join(1)
+                probe.assert_not_called()
+                if change == 'connection':
+                    self.assertIn(change, self.manager.armed_paths)
+
     def test_one_timeout_per_inventory_and_station_wide_recovery(self):
         failed = dict(version=1, status=503, detail='board catalogue read timed out')
         with patch.object(self.owner, '_dispatch', return_value=failed) as calls:

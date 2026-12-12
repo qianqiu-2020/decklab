@@ -218,7 +218,10 @@ func readBoardDirectory(ctx context.Context, conn *sql.Conn, request boardDirect
 		if errors.Is(err, sql.ErrNoRows) {
 			return boardDirectoryReply{}, nil
 		}
-		if err != nil || !json.Valid([]byte(document)) {
+		if errors.Is(err, ErrJournalConnection) || errors.Is(err, sql.ErrConnDone) {
+			return boardDirectoryReply{}, err
+		}
+		if _, valid := readProbePreference(json.RawMessage(document)); err != nil || !valid {
 			return boardDirectoryReply{}, &QueueFailure{503, "设备探测设置读取失败"}
 		}
 		return boardDirectoryReply{Probe: json.RawMessage(document)}, nil
