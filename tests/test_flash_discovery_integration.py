@@ -378,7 +378,9 @@ class FlashDiscoveryHTTPIntegrationTests(unittest.TestCase):
                 data = {'key': device.key, 'serial': serial, 'connection_id': device.connection_id,
                         'kind': 'hardware-enter-download', 'request_id': 'prepare-bootrom-with-lease',
                         'resolve_flash_target': True, 'execution_lease': claimed['execution_lease']}
-                with mock.patch('decklab_core.board_cases.adb_binding', return_value={'usb_port': '3-4'}), \
+                binding = {'usb_port': '3-4', 'usb_generation': 1}
+                with mock.patch('decklab_core.board_cases.adb_binding', return_value=binding), \
+                        mock.patch('decklab_core.hardware.usb_device', return_value={'generation': 1}), \
                         mock.patch('decklab_core.flash_discovery.download_ports', return_value=[[3, 4], [1, 4]]), \
                         mock.patch('decklab_core.hardware.run_command', side_effect=control):
                     code, accepted = self.request(fixture, '/api/task-start', data, token=token)
@@ -446,7 +448,9 @@ class FlashDiscoveryHTTPIntegrationTests(unittest.TestCase):
 
             transition = dict(board, kind='hardware-enter-download', connection_id=device.connection_id,
                               request_id='prepare-leased-download', resolve_flash_target=True, execution_lease=proof)
-            with mock.patch('decklab_core.board_cases.adb_binding', return_value={'usb_port': '1-4'}), \
+            binding = {'usb_port': '1-4', 'usb_generation': 1}
+            with mock.patch('decklab_core.board_cases.adb_binding', return_value=binding), \
+                    mock.patch('decklab_core.hardware.usb_device', return_value={'generation': 1}), \
                     mock.patch('decklab_core.hardware.run_command', side_effect=control) as sent:
                 code, accepted = self.request(fixture, '/api/task-start', transition, token=token)
                 self.assertEqual(code, 202, accepted)

@@ -252,7 +252,7 @@ def connect(manager, device, payload, actor, *, on_stage=None, recovery_boot=Non
         stages = {'on_stage': on_stage} if on_stage is not None else {}
         def resolve(trace=True):
             return find_transport(executable, serial, registered, usb_endpoints=usb_endpoints,
-                                  allow_relocation=True, **(stages if trace else {}))
+                                  manager=manager, allow_relocation=True, **(stages if trace else {}))
 
         try:
             port, endpoint, facts = resolve()

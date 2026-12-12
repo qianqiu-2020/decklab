@@ -82,6 +82,7 @@ class BoardCommand:
         self.manager, self.device, self.executable = manager, device, executable
         self.serial, self.connection, self.stop = device.serial, device.connection_id, device.stop
         self.port, self.boot_id, self.registered = port, facts['boot_id'], registered
+        self.usb_generation = facts.get('usb_generation')
         self.command, self.timeout = command, timeout
         self.serial_host_keys = facts.get('host_keys')
         self.actor, self.stdin, self.titanx = actor, stdin, titanx
@@ -129,6 +130,8 @@ class BoardCommand:
                     receipt['state'] = 'unavailable'
                     save()
                     raise TaskError('原 USB 调试连接不可用，命令未执行', 409) from error
+                if facts.get('usb_generation') != self.usb_generation:
+                    raise TaskError('原 USB 调试连接不可用，命令未执行', 409)
                 if facts['boot_id'] != self.boot_id:
                     raise TaskError('板卡已重新启动，命令未执行', 409)
             self.check_board()
@@ -278,10 +281,10 @@ class BoardCommand:
         raise TaskError(f'{self.transport} 未收到退出回执，请从串口核对原命令', 504 if reason == 'timed-out' else 502)
 
 
-def usb_identity(executable, device, registered):
+def usb_identity(manager, executable, device, registered):
     if not executable:
         raise ConnectionError('控制机缺少 adb')
-    port, _, facts = find_transport(executable, device.serial, registered, allow_relocation=True)
+    port, _, facts = find_transport(executable, device.serial, registered, manager=manager, allow_relocation=True)
     return port, facts
 
 
@@ -292,9 +295,9 @@ class AdbCommand(BoardCommand):
     requires_lease = False
 
     @staticmethod
-    def identify(executable, device, registered, actor, client, connection):
+    def identify(manager, executable, device, registered, actor, client, connection):
         try:
-            return usb_identity(executable, device, registered)
+            return usb_identity(manager, executable, device, registered)
         except ConnectionError as error:
             raise TaskError(str(error), 409) from error
         except (OSError, subprocess.TimeoutExpired) as error:
@@ -345,9 +348,9 @@ class SshCommand(BoardCommand):
         self.ssh_login = ssh_login
 
     @staticmethod
-    def identify(executable, device, registered, actor, client, connection):
+    def identify(manager, executable, device, registered, actor, client, connection):
         try:
-            return usb_identity(executable, device, registered)
+            return usb_identity(manager, executable, device, registered)
         except (OSError, subprocess.TimeoutExpired):
             return None, serial_ssh_identity(device, actor, client, connection)
 
@@ -450,7 +453,7 @@ def _start(command_class, manager, device, payload, actor, **options):
         raise TaskError('invalid task client')
     executable = platform_tools.adb_executable()
     registered = manager.hardware.board_tests.get(device.serial)
-    port, facts = command_class.identify(executable, device, registered, actor, client, payload['connection_id'])
+    port, facts = command_class.identify(manager, executable, device, registered, actor, client, payload['connection_id'])
     reservation = owner['id'] if owner and owner['actor'] == actor and owner['state'] == 'active' else None
     operation = command_class(manager, device, executable, port, facts, registered, command, timeout,
                               actor, stdin, titanx, reservation, **options)

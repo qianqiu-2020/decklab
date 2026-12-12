@@ -191,7 +191,7 @@ class DesktopSetup:
 
         try:
             port, endpoint, facts = find_transport(executable, serial, registered, usb_endpoints=usb_endpoints,
-                                                   allow_relocation=True)
+                                                   manager=self.desktop.manager, allow_relocation=True)
             lxqt = Path(__file__).with_name('desktop_lxqt_target.py').read_text(encoding='utf-8')
             gnome = Path(__file__).with_name('desktop_gnome_target.py').read_text(encoding='utf-8')
             guard = (READ_IDENTITY + '[ "$serial" = ' + shlex.quote(serial)

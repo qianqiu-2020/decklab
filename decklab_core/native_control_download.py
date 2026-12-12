@@ -67,7 +67,7 @@ class ControlledDownload:
             if binding['serial'] != self.serial or binding['connection_id'] != self.connection:
                 raise TaskError('板卡的实时 ADB 连接已变化', 409)
             self.adb_port = binding['usb_port']
-            self.adb_generation = usb_device(self.adb_port).get('generation')
+            self.adb_generation = binding['usb_generation']
             if self.adb_generation is not None:
                 self.ports = download_ports(self.adb_port)
         if not self.ports:

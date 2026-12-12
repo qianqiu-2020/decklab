@@ -74,6 +74,55 @@ class AdbDiagnosisTests(unittest.TestCase):
             device.console.run_idle_command.assert_not_called()
         self.assertEqual(registry.pending, 0)
 
+    def test_uncertain_identity_never_triggers_serial_diagnosis_or_restart(self):
+        registry = SimpleNamespace(lock=threading.Lock(), sessions={}, pending=0)
+        device = SimpleNamespace(serial='fixture', connection_id='original', stop=threading.Event(),
+                                 _sessions=registry, present=True, board=SimpleNamespace(), transactions=Mock(),
+                                 console=Mock(), reap_sessions=Mock())
+        device.board.connection = device
+        device.console.run_idle_command.return_value = True, 'recovery=not-issued\n'
+        manager = SimpleNamespace(store=SimpleNamespace(has_conflict=lambda serial: False),
+                                  hardware=SimpleNamespace(board_tests={'fixture': {'usb_port': '2-1'}}),
+                                  adb_usb_paths={'fixture': '2-2'})
+        payload = {'serial': device.serial, 'connection_id': device.connection_id}
+        boot = '12345678-1234-1234-1234-1234567890ab'
+        target = {'serial': device.serial, 'boot_id': boot}
+        peer = dict(target, serial='peer')
+        listing = '\n'.join(f'clone device usb:2-{i} transport_id:{i}' for i in (1, 2, 3))
+        with patch('decklab_core.platform_tools.adb_executable', return_value='adb'), \
+                patch('decklab_core.board_cases.adb_listing', return_value=listing), \
+                patch('decklab_core.usb_topology.usb_device', return_value={'generation': 1}):
+            for recovery in (None, boot):
+                for replies in ([target, peer, {}], [{}, peer, target]):
+                    with patch('decklab_core.board_cases.transport_identity', side_effect=replies):
+                        with self.assertRaisesRegex(ConnectionError, '板号和启动编号'):
+                            connect(manager, device, payload, 'web', recovery_boot=recovery)
+                    device.console.run_idle_command.assert_not_called()
+        self.assertEqual(registry.pending, 0)
+
+    def test_agent_uses_last_verified_path_and_rejects_a_late_result(self):
+        registry = SimpleNamespace(lock=threading.Lock(), sessions={}, pending=0)
+        device = SimpleNamespace(serial='fixture', connection_id='first', stop=threading.Event(),
+                                 _sessions=registry, present=True, board=SimpleNamespace(),
+                                 transactions=Mock(), reap_sessions=Mock())
+        device.board.connection = device
+        manager = SimpleNamespace(store=SimpleNamespace(has_conflict=lambda serial: False),
+                                  hardware=SimpleNamespace(board_tests={'fixture': {'usb_port': '2-1'}}),
+                                  adb_usb_paths={'fixture': '2-9'})
+        stage = Mock()
+
+        def identify(*args):
+            device.connection_id = 'second'
+            return {'serial': 'fixture', 'boot_id': '12345678-1234-1234-1234-1234567890ab'}
+
+        with patch('decklab_core.platform_tools.adb_executable', return_value='adb'), \
+                patch('decklab_core.board_cases.adb_listing', return_value='A device usb:2-9 transport_id:9'), \
+                patch('decklab_core.board_cases.transport_identity', side_effect=identify):
+            with self.assertRaisesRegex(ConnectionError, '请重新确认'):
+                connect(manager, device, {'serial': 'fixture', 'connection_id': 'first'}, 'agent', on_stage=stage)
+        self.assertEqual(stage.call_args_list[0].args, ('listing-adb-usb', '2-9'))
+        self.assertEqual((registry.pending, registry.sessions), (0, {}))
+
 
 class AdbTerminalTests(unittest.TestCase):
     def test_shared_browser_creator_is_returned_and_recorded_in_terminal_history(self):

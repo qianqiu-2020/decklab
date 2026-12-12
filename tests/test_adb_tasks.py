@@ -649,6 +649,34 @@ else:
             self.assertEqual(action.execute('session-close', {'sid': sid}, self.device).status, 200)
             self.assertEqual(self.device.list_sessions(), [])
 
+    def test_remembered_port_orders_probes_but_configuration_changes_abort_dispatch(self):
+        serial = self.device.serial
+        self.manager.hardware.board_tests[serial] = {'usb_port': '2-1'}
+        self.manager.adb_usb_paths[serial] = '2-2'
+        probes = []
+
+        def identify(executable, endpoint, timeout):
+            probes.append(endpoint)
+            self.manager.hardware.board_tests[serial] = {'usb_port': '2-2'}
+            return {'serial': serial if endpoint == '9' else 'OTHER',
+                    'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip()}
+
+        with patch('decklab_core.board_cases.transport_identity', side_effect=identify):
+            reply = self.actions.start(self.payload, self.device, 'web')
+        self.assertEqual(probes, ['9', '7'])
+        self.assertEqual(reply.status, 409)
+        self.assertIn('接线配置已变化', str(reply.payload))
+        self.assertFalse((self.root / 'commands').exists())
+
+    def test_reenumeration_before_command_rejects_even_the_same_boot(self):
+        self.manager.hardware.board_tests[self.device.serial] = {'usb_port': '2-2'}
+        with patch('decklab_core.usb_topology.usb_device',
+                   side_effect=[{'generation': n} for n in (7, 7, 8, 8)]):
+            task = self.finish()
+        self.assertEqual(task['outcome'], 'not-issued')
+        self.assertIn('原 USB 调试连接不可用', task['error'])
+        self.assertFalse((self.root / 'commands').exists())
+
     def test_records_remote_exit_and_serial_cursor_on_exact_usb_board(self):
         task = self.finish()
         receipt = task['result']['adb_receipt']

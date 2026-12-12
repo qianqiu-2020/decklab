@@ -301,7 +301,7 @@ def transfer_shell(manager, device, actor, client_id, channel, check):
     try:
         if not executable:
             raise ConnectionError('控制机缺少 adb')
-        port, endpoint, facts = find_transport(executable, serial, registered, allow_relocation=True)
+        port, endpoint, facts = find_transport(executable, serial, registered, manager=manager, allow_relocation=True)
     except (OSError, subprocess.TimeoutExpired):
         if channel == 'adb':
             raise TaskError('原 USB 调试连接不可用，未执行文件操作', 409) from None

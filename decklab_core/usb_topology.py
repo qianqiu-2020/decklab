@@ -318,10 +318,10 @@ class AdbWiringDiscovery:
         return states
 
 
-def remember_adb_wiring(manager, device, serial, connection, path, generation):
+def remember_adb_wiring(manager, device, serial, connection, path, generation, *, persist=True):
     device.adb_wiring = {'serial': serial, 'connection_id': connection, 'path': path,
                          'generation': generation, 'verified_at': time.monotonic()}
-    if USB_PATH.fullmatch(path):
+    if persist and USB_PATH.fullmatch(path):
         manager.remember_adb_usb_path(serial, path)
 
 
