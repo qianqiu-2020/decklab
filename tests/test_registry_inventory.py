@@ -1,6 +1,6 @@
 """Run the inventory paths with an in-memory registry wire and simulated UARTs."""
 from io import BytesIO
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
 import tempfile
@@ -17,7 +17,7 @@ from decklab_core.hardware import HardwareBook
 from decklab_core.native_registry_owner import NativeRegistryOwner, _abandonable
 from decklab_core.profiles import ProfileBook
 from decklab_core.station_queries import read_station_query
-from decklab_core.tasks import RegistryUnavailable, TaskContext
+from decklab_core.tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskContext
 from decklab_mcp import Adapter
 
 
@@ -147,6 +147,73 @@ class InventoryTests(unittest.TestCase):
                                   ('terminal-journal', 'save-login'), ('artifact', 'change'),
                                   ('board-usage', 'unknown'), ('board-state', 'touch')]:
             self.assertFalse(_abandonable(operation, action))
+
+    def test_scan_rechecks_handoff_after_label_and_admission_before_attach(self):
+        for delay in ('label', 'admission', 'none', 'unknown'):
+            with self.subTest(delay=delay), patch.object(handoff.time, 'time', return_value=1119) as wall, \
+                    patch.object(handoff.time, 'monotonic', return_value=2119) as tick:
+                path = self.owner._base / 'handoff.json'
+                entry = dict(by_path='port', dev='fixture', serial='A', identity=[1, 2, 3],
+                             terminal_snapshot={'off': 10}, terminal_geometry={'cols': 100, 'rows': 30})
+                path.write_text(json.dumps(dict(version=1, created=1000, boot_id='boot', connections=[entry])))
+                with patch.object(handoff, '_boot_id', return_value='boot'):
+                    window = handoff.consume(path)
+                self.assertTrue(window.fresh)
+                manager = self.manager
+                manager.devices.clear()
+                manager.boards['A'].connection = None
+                manager._handoff_window = window
+                manager.handoff = {'port': entry}
+                manager.handoff_candidates.clear()
+                self.calls.clear()
+                admit = self.owner._admit_call
+
+                def expire():
+                    wall.return_value, tick.return_value = 1122, 2122
+
+                @contextmanager
+                def admission(serial):
+                    with admit(serial):
+                        if delay == 'admission' and self.calls[-1:] == [('board-directory', 'attachment')]:
+                            expire()
+                        yield
+
+                def dispatch(request, deadline):
+                    self.assertNotIn('before_dispatch', request)
+                    result = self.dispatch(request, deadline)
+                    if request.get('action') == 'lookup':
+                        result['directory']['record']['board'] = manager.boards['A'].record
+                    if request.get('action') == 'attachment' and delay == 'label':
+                        expire()
+                    if request.get('action') == 'attach-connection':
+                        if delay == 'unknown':
+                            expire()
+                            raise RegistryUnavailable()
+                        result['identity'] = {'changed': True}
+                    return result
+
+                with patch.object(self.owner, '_dispatch', dispatch), patch.object(self.owner, '_admit_call', admission), \
+                        patch.object(manager, '_discover', return_value={'port': ('fixture', (1, 2, 3))}), \
+                        patch('decklab_core.terminal_state.SharedTerminal.restore', return_value=True) as restore, \
+                        patch('decklab_core.devices.threading.Thread'):
+                    if delay == 'unknown':
+                        with self.assertRaises(RegistryOutcomeUnknown):
+                            manager.scan()
+                        self.assertEqual(self.calls.count(('board-identity', 'attach-connection')), 1)
+                        self.assertNotIn('port', manager.devices)
+                        restore.assert_not_called()
+                        continue
+                    manager.scan()
+                device = manager.devices['port']
+                fresh = delay == 'none'
+                self.assertEqual(device.serial, 'A' if fresh else '')
+                self.assertEqual(self.calls.count(('board-identity', 'attach-connection')), int(fresh))
+                self.assertEqual(self.calls.count(('board-directory', 'attachment')), 1)
+                self.assertEqual(restore.call_count, int(fresh))
+                if not fresh:
+                    self.assertIsNone(manager.boards['A'].connection)
+                    self.assertEqual(manager.handoff_candidates['port'], {'A': 1000})
+                    self.assertIsNone(device.terminal.geometry)
 
     def test_candidates_are_owner_only_and_never_adopted(self):
         for compact in (False, True):

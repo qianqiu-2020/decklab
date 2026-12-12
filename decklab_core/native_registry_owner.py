@@ -719,7 +719,7 @@ class NativeRegistryOwner:
                      or getattr(self._inventory, 'start', self._timeouts) != self._timeouts):
             raise RegistryUnavailable(_SLOW)
 
-    def _call(self, operation, params, *, mutates=False, consume=None):
+    def _call(self, operation, params, *, mutates=False, consume=None, before_dispatch=None):
         safe = _abandonable(operation, params.get('action'))
         snapshot = operation == 'flash-observation' and params.get('action') == 'snapshot'
         self._check_slow(safe, snapshot)
@@ -730,6 +730,8 @@ class NativeRegistryOwner:
                 raise _unavailable()
             if reason := self._attachment_loss():
                 self._abort(reason)
+            if before_dispatch is not None:
+                before_dispatch()
             try:
                 reply = self._dispatch(dict(params, version=VERSION, operation=operation), time.monotonic() + TIMEOUT)
                 status = self._reply_status(reply)
@@ -1161,9 +1163,10 @@ class NativeRegistryOwner:
             raise _unavailable()
         return result
 
-    def board_identity(self, action, **params):
+    def board_identity(self, action, *, before_dispatch=None, **params):
         self._require_board_runtime()
-        reply = self._call('board-identity', dict(params, action=action), mutates=True).get('identity')
+        reply = self._call('board-identity', dict(params, action=action), mutates=True,
+                           before_dispatch=before_dispatch).get('identity')
         if not isinstance(reply, dict):
             raise RegistryOutcomeUnknown(None, 'board-identity')
         return reply

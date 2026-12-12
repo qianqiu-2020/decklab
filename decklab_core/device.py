@@ -56,7 +56,7 @@ def _start_background(target, *args):
 
 class Device:
     """One physical connection, optionally bound to a persistent board serial."""
-    def __init__(self, key, dev, manager=None, record=None, board=None):
+    def __init__(self, key, dev, manager=None, record=None, board=None, *, attachment_label=None):
         self.manager = manager
         self.console = ConsoleProtocol(self)
         self.log = SerialLog(self.stable_dir, opener=lambda: self.open_log())
@@ -68,8 +68,10 @@ class Device:
         self.by_path = key                    # physical attachment, not board identity
         store = getattr(manager, 'store', None)
         registry = store if isinstance(store, Store) else getattr(manager, 'board_registry', None)
-        attachment_label = getattr(registry, 'attachment_label', None)
-        self.attachment_label = attachment_label(key) if key and callable(attachment_label) else ''
+        if attachment_label is None:
+            lookup = getattr(registry, 'attachment_label', None)
+            attachment_label = lookup(key) if key and callable(lookup) else ''
+        self.attachment_label = attachment_label
         self.temporary_id = hashlib.sha256(key.encode()).hexdigest()[:16] if key else self.connection_id[:16]
         self.dev = dev                    # 当前 /dev/ttyUSBx(会变)
         self.hostname = record['info'].get('hostname', '') if record else ''

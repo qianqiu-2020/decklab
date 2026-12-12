@@ -38,6 +38,10 @@ from .serial_relay import is_reserved
 from . import uart_native
 
 
+class _HandoffExpired(Exception):
+    """Only raised before an attachment write is dispatched."""
+
+
 def _source_attachment_plan(observations):
     plan = {}
     for row in observations:
@@ -897,11 +901,16 @@ class Manager:
         if choice == 'handoff' and not matches:
             raise uart_native.UartDiscoveryError('本机设备组件没有核实串口交接档案')
         selected = registry.get(entry['serial']) if choice == 'handoff' else None
-        if entry and self._handoff_window and not self._handoff_window.eligible():
-            self.handoff.pop(key, None)
-            self.handoff_candidates.setdefault(key, {})[entry['serial']] = self._handoff_window.created
+        if entry and not self._handoff_valid(key, entry):
             return None, None
         return selected, entry
+
+    def _handoff_valid(self, key, entry):
+        if not self._handoff_window or self._handoff_window.eligible():
+            return True
+        self.handoff.pop(key, None)
+        self.handoff_candidates.setdefault(key, {})[entry['serial']] = self._handoff_window.created
+        return False
 
     def scan(self):
         with self.scan_lock:
@@ -981,9 +990,22 @@ class Manager:
                                 armed = True
                         board = self.boards.get(record['serial']) if record else None
                         d = Device(key, dev, self if registry is not None else None, record, board=board)
-                        if record and self.tasks is not None and self.tasks.registry_owner is not None:
+                        if record:
+                            # Device construction reads the attachment label. The native
+                            # owner can also wait for admission. Only reselect before send.
+                            def check_handoff():
+                                if entry and not self._handoff_valid(key, entry):
+                                    raise _HandoffExpired
+
                             try:
-                                registry.attach_connection(record['serial'], d.connection_id)
+                                check_handoff()
+                                if native is not None:
+                                    registry.attach_connection(record['serial'], d.connection_id,
+                                                               before_dispatch=check_handoff)
+                            except _HandoffExpired:
+                                d.terminal.screen.close()
+                                record = entry = None
+                                d = Device(key, dev, self, attachment_label=d.attachment_label)
                             except BaseException:
                                 d.terminal.screen.close()
                                 raise
