@@ -381,13 +381,7 @@ class HardwareOperation:
                     if (binding['usb_generation'] is None
                             or usb_device(binding['usb_port']).get('generation') != binding['usb_generation']):
                         raise TaskError('实时 ADB USB 连接在控制器下发前发生变化', 409)
-            if native and value == 'acknowledged':
-                receipt['acknowledged'] = True
-                context.store.update(context.id, outcome=value,
-                                     result={'control': receipt, 'control_result': value})
-                context.stage('board-controller-acknowledged')
-            else:
-                record_control_outcome(context, value, receipt)
+            record_control_outcome(context, value, receipt)
         def transport(name):
             receipt['transport'] = name
             context.store.update(context.id, result={'control': receipt})

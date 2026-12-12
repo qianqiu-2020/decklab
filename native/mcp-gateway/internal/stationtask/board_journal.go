@@ -241,7 +241,8 @@ func boardRequestConflict() error {
 
 func matchBoardRequest(ctx context.Context, db *sql.Conn, needle boardRequestMatch) (*string, error) {
 	if needle.Actor == "" || utf8.RuneCountInString(needle.Actor) > 80 ||
-		needle.Kind != "" && needle.Kind != shellBoardTask && !terminalOpenTaskKind(needle.Kind) && needle.Kind != uartIdentifyKind && needle.Kind != sshEnableKind && needle.Kind != serialRescueKind ||
+		needle.Kind != "" && needle.Kind != shellBoardTask && !terminalOpenTaskKind(needle.Kind) &&
+			needle.Kind != uartIdentifyKind && needle.Kind != sshEnableKind && needle.Kind != serialRescueKind && needle.Kind != controlDownloadKind ||
 		!requestIDPattern.MatchString(needle.RequestID) || !desktopDigest.MatchString(needle.InputDigest) {
 		return nil, &QueueFailure{400, "invalid board task request"}
 	}

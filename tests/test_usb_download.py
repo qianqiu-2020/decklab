@@ -427,6 +427,10 @@ class USBOnlyResolveTests(unittest.TestCase):
         with patch('decklab_core.flash_tasks._discovery', return_value=FakeDiscovery()), \
                 patch.object(usb, '_evidence', return_value=({'mode': 'loader', 'identity': {}}, True)):
             run(context)
+        self.assertNotIn(('outcome', 'acknowledged'), context.updates)
+        ack, = [value for value in context.updates if isinstance(value, dict) and value.get('outcome') == 'acknowledged']
+        self.assertTrue(ack['result']['control']['acknowledged'])
+        self.assertEqual(ack['result']['control_result'], 'acknowledged')
         prepare = owner.calls[0]
         self.assertEqual((prepare[0], prepare[1]['ports'], prepare[1]['usb_only']),
                          ('prepare', [[1, 2, 3]], True))

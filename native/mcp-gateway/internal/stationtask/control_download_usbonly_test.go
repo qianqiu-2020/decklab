@@ -120,6 +120,31 @@ func checkQueueStatus(t *testing.T, err error, status int) {
 	}
 }
 
+func TestUSBOnlyDownloadMatchesOnlyTheOriginalBoardRequest(t *testing.T) {
+	conn, admission := usbOnlyBoard(t)
+	ctx := t.Context()
+	match := boardRequestMatch{Actor: admission.Actor, RequestID: admission.RequestID,
+		InputDigest: admission.InputDigest, Kind: admission.Kind}
+	if prior, err := matchBoardRequest(ctx, conn, match); err != nil || prior != nil {
+		t.Fatalf("fresh request: prior %v, error %v", prior, err)
+	}
+	id, _ := prepareControlTask(t, conn, admission)
+	if prior, err := matchBoardRequest(ctx, conn, match); err != nil || prior == nil || *prior != id {
+		t.Fatalf("replay: prior %v, error %v", prior, err)
+	}
+	other := match
+	other.InputDigest = strings.Repeat("d", 64)
+	_, err := matchBoardRequest(ctx, conn, other)
+	checkQueueStatus(t, err, 409)
+	other = match
+	other.Kind = shellBoardTask
+	_, err = matchBoardRequest(ctx, conn, other)
+	checkQueueStatus(t, err, 409)
+	other.Kind = "unknown"
+	_, err = matchBoardRequest(ctx, conn, other)
+	checkQueueStatus(t, err, 400)
+}
+
 func TestUSBOnlyDownloadPreparesWithoutConsoleOrPortHold(t *testing.T) {
 	conn, req, transition := usbOnlyTask(t)
 	ctx := t.Context()

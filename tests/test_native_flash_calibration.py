@@ -128,6 +128,47 @@ class NativeFlashCalibrationTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail('calibration did not reach a terminal state')
 
+    def test_usb_only_download_matches_the_original_request_and_publishes_once(self):
+        from contextlib import nullcontext
+        from decklab_core.hardware import HardwareBook
+
+        entity = 'button.board_2_fastboot_mode'
+        slot = dict(serial=SERIAL, name='Fixture', area='', allow_agent=False, entities={'enter-download': entity})
+        network = {'https://controller.example.test': {'secret_token': 'dummy', 'slots': {'fixture/2': slot}}}
+        calls = []
+
+        def controller(url, token, path, data):
+            if path == '/api/states/' + entity:
+                return {'entity_id': entity, 'state': 'idle'}
+            self.assertEqual((path, data), ('/api/services/button/press', {'entity_id': entity}))
+            calls.append(path)
+            fixture.executor.candidates[0]['device']['usb_address'] += 1
+            return []
+
+        with self.station() as fixture, \
+                mock.patch('decklab_core.ha_slots.inventory', return_value={'fixture/2': slot}), \
+                mock.patch('decklab_core.ha_slots.home_assistant_session', side_effect=lambda *_: nullcontext()), \
+                mock.patch('decklab_core.ha_slots.request', side_effect=controller):
+            fixture.manager.hardware = HardwareBook({'home_assistant': network, 'boards': {}})
+            payload = dict(serial=SERIAL, request_id='download-request-1', client_id='fixture-client')
+            route = '/api/usb-download-resolve'
+            code, reply = self.api(fixture, route, payload)
+            self.assertEqual(code, 202, reply)
+            self.assertEqual(reply['mode'], 'usb-only')
+            task = self.terminal(fixture, reply['task']['id'])
+            self.assertEqual((task['state'], task['outcome']), ('completed', 'observed'), task)
+            self.assertTrue(task['result']['control']['acknowledged'])
+            self.assertEqual(task['result']['control_result'], 'acknowledged')
+            proof = task['result']['serial_evidence']
+            self.assertTrue(proof['verified'])
+            self.assertEqual((proof['serial'], proof['source']), (SERIAL, 'eeprom'))
+            self.assertNotEqual(proof['target_generation'], SCOPE['target_generation'])
+            self.assertEqual(proof['target_generation'], task['result']['flash_target']['target_generation'])
+            code, replay = self.api(fixture, route, payload)
+            self.assertEqual(code, 202, replay)
+            self.assertEqual(replay['task']['id'], task['id'])
+            self.assertEqual(calls, ['/api/services/button/press'])
+
     def test_first_native_probe_resolves_the_selected_usb_without_a_registered_board(self):
         for board_serial in (SERIAL, ''):
             with self.subTest(serial=board_serial), self.station(bootrom=not board_serial, registered=False) as fixture:

@@ -47,11 +47,13 @@ def record_control_outcome(context, value, receipt):
         context.issued()
         context.stage('sending-board-control')
         return
-    context.mark_outcome(value)
     if value == 'acknowledged':
+        # The control journal accepts the confirmation and its receipt in one transition.
         receipt['acknowledged'] = True
-        context.store.update(context.id, result={'control': receipt, 'control_result': 'acknowledged'})
+        context.store.update(context.id, outcome=value, result={'control': receipt, 'control_result': value})
         context.stage('board-controller-acknowledged')
+        return
+    context.mark_outcome(value)
 
 
 class _NoRedirect(HTTPRedirectHandler):
