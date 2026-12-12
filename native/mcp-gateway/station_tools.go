@@ -13,12 +13,12 @@ import (
 
 // A station reader returns one authorized API response. It never sees any
 // presentation options. Old control processes do not advertise this operation.
-func stationQuery(ctx context.Context, b *pipeBridge, h http.Header, name string, args json.RawMessage) *mcp.CallToolResult {
+func stationQuery(ctx context.Context, b *pipeBridge, server *stationapi.Server, h http.Header, name string, args json.RawMessage) *mcp.CallToolResult {
 	route := "/api/capabilities"
 	if name == "list_devices" {
 		route = "/api/devices"
 	}
-	raw, err := stationRead(ctx, b, h, route)
+	raw, err := stationRead(ctx, b, server, h, route)
 	if err != nil {
 		return toolError(err.Error())
 	}
@@ -42,7 +42,18 @@ func stationQuery(ctx context.Context, b *pipeBridge, h http.Header, name string
 	return stationResult(raw)
 }
 
-func stationRead(ctx context.Context, b *pipeBridge, h http.Header, route string) (json.RawMessage, error) {
+func stationRead(ctx context.Context, b *pipeBridge, server *stationapi.Server, h http.Header, route string) (json.RawMessage, error) {
+	if b == nil {
+		if server == nil {
+			return nil, errors.New("station unavailable")
+		}
+		session := server.Session(h.Get("Authorization"), "web", h.Get("X-DeckLab-MCP-Caller"))
+		data, err := session.Get(ctx, stationapi.Attachment{}, route, nil)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(data)
+	}
 	query, _ := json.Marshal(route)
 	var reply struct {
 		Data    json.RawMessage `json:"data"`
@@ -63,12 +74,12 @@ func stationRead(ctx context.Context, b *pipeBridge, h http.Header, route string
 	return reply.Data, nil
 }
 
-func stationAttachment(ctx context.Context, b *pipeBridge, h http.Header, args stationapi.Object) (stationapi.Attachment, error) {
+func stationAttachment(ctx context.Context, b *pipeBridge, server *stationapi.Server, h http.Header, args stationapi.Object) (stationapi.Attachment, error) {
 	selector, _ := args["device"].(string)
 	if selector == "" {
 		return stationapi.Attachment{}, nil
 	}
-	raw, err := stationRead(ctx, b, h, "/api/devices")
+	raw, err := stationRead(ctx, b, server, h, "/api/devices")
 	if err != nil {
 		return stationapi.Attachment{}, err
 	}
@@ -128,7 +139,7 @@ func stationTool(ctx context.Context, b *pipeBridge, server *stationapi.Server, 
 		if e != nil {
 			return toolError("Invalid tool arguments")
 		}
-		a, e := stationAttachment(ctx, b, h, args)
+		a, e := stationAttachment(ctx, b, server, h, args)
 		if e == nil {
 			e = a.Current(args)
 		}
@@ -147,7 +158,7 @@ func stationTool(ctx context.Context, b *pipeBridge, server *stationapi.Server, 
 		if e != nil {
 			return toolError("Invalid tool arguments")
 		}
-		directoryRaw, e := stationRead(ctx, b, h, "/api/devices")
+		directoryRaw, e := stationRead(ctx, b, server, h, "/api/devices")
 		if e != nil {
 			return toolError(e.Error())
 		}
@@ -203,7 +214,7 @@ func stationTool(ctx context.Context, b *pipeBridge, server *stationapi.Server, 
 		if e != nil {
 			return toolError("Invalid tool arguments")
 		}
-		a, e := stationAttachment(ctx, b, h, args)
+		a, e := stationAttachment(ctx, b, server, h, args)
 		if e != nil {
 			return toolError(e.Error())
 		}

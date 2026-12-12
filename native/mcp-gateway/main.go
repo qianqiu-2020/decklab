@@ -15,9 +15,13 @@ import (
 )
 
 // Platform-only installation commands do not change the collector's inputs.
+var stationWebCommand func([]string) error
 var platformCommand func([]string, io.Writer) (bool, error)
 
 func run() error {
+	if len(os.Args) > 1 && os.Args[1] == "station-web" && stationWebCommand != nil {
+		return stationWebCommand(os.Args[2:])
+	}
 	if platformCommand != nil {
 		if handled, err := platformCommand(os.Args[1:], os.Stdout); handled {
 			return err

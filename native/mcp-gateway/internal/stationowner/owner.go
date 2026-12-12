@@ -26,7 +26,12 @@ func Acquire(base string) (*Lock, error) {
 	if err := os.MkdirAll(base, 0o700); err != nil {
 		return nil, err
 	}
-	file, err := openLock(filepath.Join(base, lockName))
+	return AcquireFile(filepath.Join(base, lockName))
+}
+
+// AcquireFile also serializes updates of a single persistent settings file.
+func AcquireFile(path string) (*Lock, error) {
+	file, err := openLock(path)
 	if err != nil {
 		return nil, err
 	}

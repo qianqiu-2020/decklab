@@ -1,0 +1,264 @@
+//go:build decklab_registry_slice
+
+package stationweb
+
+import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+
+	"decklab/mcp-gateway/internal/hostnetwork"
+)
+
+func reply(w http.ResponseWriter, code int, v any) {
+	data, e := json.Marshal(v)
+	if e != nil {
+		http.Error(w, "invalid response", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(code)
+	w.Write(data)
+}
+func failure(w http.ResponseWriter, status int, message, code string) {
+	m := object{"error": message}
+	if code != "" {
+		m["code"] = code
+	}
+	reply(w, status, m)
+}
+func backendError(w http.ResponseWriter) {
+	failure(w, 503, "collector unavailable", "backend-unavailable")
+}
+func (s *Server) unauthorized(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.RequireLogin && s.admin() == "" {
+		failure(w, 428, "请先在工位电脑设置管理员密码", "setup-required")
+		return
+	}
+	if strings.HasPrefix(s.shareCookie(r), "member-") {
+		failure(w, 401, "协作邀请已撤销或过期，请联系工位管理员", "collaboration-inactive")
+		return
+	}
+	if !s.cfg.RequireLogin {
+		w.Header().Set("WWW-Authenticate", `Basic realm="decklab", charset="UTF-8"`)
+	}
+	failure(w, 401, "authentication required", "unauthorized")
+}
+
+type Caller struct {
+	Owner        bool
+	Actor, Scope string
+}
+
+func (s *Server) localOrigin(r *http.Request) string {
+	scheme := "http"
+	port := s.cfg.LocalPort
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok {
+		port = addr.Port
+	}
+	return scheme + "://127.0.0.1:" + strconv.Itoa(port)
+}
+
+func (s *Server) hostAllowed(r *http.Request) bool {
+	host, e := hostnetwork.HTTPSOrigin("https://" + r.Host)
+	if e != nil || r.Host == "" || strings.Contains(r.Host, "/") {
+		return false
+	}
+	if host == s.cfg.PublicOrigin || one(host, s.cfg.ManagedOrigins...) {
+		return true
+	}
+	addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	if !ok {
+		return false
+	}
+	h, p, e := net.SplitHostPort(r.Host)
+	if e != nil {
+		h = strings.Trim(r.Host, "[]")
+		if addr.Port != 443 && addr.Port != 80 {
+			return false
+		}
+	} else if p != strconv.Itoa(addr.Port) && p != strconv.Itoa(s.cfg.LocalPort) {
+		return false
+	}
+	if one(strings.ToLower(h), "127.0.0.1", "localhost", "::1") || addr.IP.String() == h {
+		return true
+	}
+	if host, e := os.Hostname(); e == nil && strings.EqualFold(host, h) {
+		return true
+	}
+	addresses, _ := hostnetwork.Addresses()
+	return one(h, addresses...)
+}
+
+func (s *Server) access(r *http.Request, p principal) object {
+	password := s.admin() != ""
+	admin := p.owner && password
+	maint := p.maintainer() && p.fleet
+	quick := p.owner || maint || p.member != nil && p.member.Allows("POST", "/api/desktop/quick-open", nil, false)
+	lan, _ := hostnetwork.Addresses()
+	if lan == nil {
+		lan = []string{}
+	}
+	origins := s.cfg.ManagedOrigins
+	if origins == nil {
+		origins = []string{}
+	}
+	payload := object{
+		"version": s.cfg.Version, "package_version": s.cfg.PackageVersion, "web_component_version": nil,
+		"grant_scope": nil, "grant_role": nil, "grant_actor": nil, "grant_expires": nil, "fleet_allocation_id": nil,
+		"share_enabled": admin, "collaboration_enabled": admin, "board_recovery_authorized": p.owner,
+		"maintainer_recovery_authorized": p.recovery(), "usb_topology_enabled": p.owner,
+		"desktop_preview_enabled": p.owner && (password || direct(r)) || maint || p.member != nil, "desktop_quick_connect_enabled": quick,
+		"collaborator": p.member, "settings_enabled": p.owner && s.cfg.SavePassword != nil,
+		"agent_share_enabled": s.mayDelegate(p), "open_access": !password, "managed_auth": s.cfg.RequireLogin,
+		"loopback_open": false, "admin_signed_in": admin, "admin_browser_session": p.session,
+		"maintenance_browser_session": maint, "default_language": s.cfg.Language,
+		"public_origin": s.cfg.PublicOrigin, "managed_https_origins": origins, "share_https_port": nil, "dedicated_https": false,
+		"local_origin": s.localOrigin(r), "share_host_allowed": s.hostAllowed(r), "lan_hosts": lan,
+		"mcp_enabled": s.cfg.MCP != nil, "mcp_url": "/mcp", "mcp_error": "",
+	}
+	if s.cfg.MCP == nil {
+		payload["mcp_error"] = "服务端 MCP 尚未启用"
+	}
+	if s.cfg.HTTPS["state"] == "active" {
+		payload["share_https_port"] = s.cfg.HTTPS["port"]
+	}
+	if g := p.grant; g != nil {
+		payload["grant_scope"], payload["grant_expires"] = g.Scope, g.Expires
+		if g.Role != "" {
+			payload["grant_role"] = g.Role
+		}
+		if p.maintainer() {
+			payload["grant_actor"] = g.Actor
+		}
+		if maint {
+			payload["collaborator"] = object{"id": g.ID, "name": g.Name, "role": g.Role, "delegate": false}
+		}
+		if g.Fleet != nil && g.Fleet.Allocation != "" {
+			payload["fleet_allocation_id"] = g.Fleet.Allocation
+		}
+	}
+	return payload
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	path, method := r.URL.Path, r.Method
+	get := method == "GET"
+	if r.URL.IsAbs() || strings.ContainsAny(path, "\\\x00") || strings.Contains(path, "..") || strings.Contains(path, "//") || r.URL.RawPath != "" {
+		failure(w, 400, "bad path", "")
+		return
+	}
+	if path == "/mcp" {
+		s.mcp(w, r)
+		return
+	}
+	if !get && method != "POST" && method != "HEAD" {
+		failure(w, 405, "method not allowed", "")
+		return
+	}
+	if get && strings.HasPrefix(path, "/share/") {
+		s.accept(w, r, strings.TrimPrefix(path, "/share/"))
+		return
+	}
+	if get && path == "/DeckLab-Root-CA.cer" && s.cfg.CAPath != "" {
+		http.ServeFile(w, r, s.cfg.CAPath)
+		return
+	}
+	if get && path == "/decklabctl.py" && s.cfg.StaticRoot != "" {
+		s.assets.serve(w, r, s.cfg.StaticRoot)
+		return
+	}
+	p := s.resolve(r)
+	if one(path, "/login", "/setup") && (get || method == "POST") || path == "/logout" && method == "POST" || path == "/manage" && get {
+		s.login(w, r, p)
+		return
+	}
+	if !p.valid() {
+		if get && one(path, "/", "/index.html") && s.cfg.RequireLogin {
+			if s.admin() == "" {
+				redirect(w, "/setup")
+			} else {
+				redirect(w, "/login"+setupQuery(r))
+			}
+		} else {
+			s.unauthorized(w, r)
+		}
+		return
+	}
+	if !strings.HasPrefix(path, "/api/") {
+		if path == "/healthz" && get {
+			mode := "local"
+			if s.cfg.Backend.token != "" {
+				mode = "https"
+			}
+			reply(w, 200, object{"ok": true, "role": "control", "pid": os.Getpid(), "version": s.cfg.Version, "web_assets_supported": false, "web_assets": nil, "web_runtime_supported": false, "web_runtime": nil, "backend_transport": mode, "collector_socket": nil, "listeners": object{"http_port": s.cfg.LocalPort, "https": s.cfg.HTTPS}})
+		} else if (get || method == "HEAD") && s.cfg.StaticRoot != "" {
+			s.assets.serve(w, r, s.cfg.StaticRoot)
+		} else {
+			failure(w, 404, "not found", "")
+		}
+		return
+	}
+	if !get && method != "POST" {
+		failure(w, 405, "method not allowed", "")
+		return
+	}
+	if (p.session || p.fleet) && !get && !s.sameOrigin(r) {
+		failure(w, 403, "请从同一工位页面提交操作", "")
+		return
+	}
+	if !p.allows(method, path, nil) {
+		failure(w, 403, "当前分享权限不包含此操作", "collaboration-permission-required")
+		return
+	}
+	n := strings.TrimPrefix(path, "/api/")
+	if get && n == "access" {
+		reply(w, 200, s.access(r, p))
+		return
+	}
+	var body []byte
+	var payload object
+	if !get {
+		if r.ContentLength > bodyLimit(n) {
+			failure(w, 413, "body too large", "")
+			return
+		}
+		var err error
+		body, err = readBody(r, bodyLimit(n))
+		if err != nil {
+			failure(w, 400, "bad content length", "")
+			return
+		}
+		if len(body) != 0 {
+			payload, err = decode(body)
+			if err != nil {
+				failure(w, 400, "bad json", "")
+				return
+			}
+		} else if n == "share-link" {
+			payload = object{}
+		} else {
+			failure(w, 400, "bad json", "")
+			return
+		}
+	}
+	if n == "collaborators" || get && n == "agent-grants" || !get && one(n, "agent-share", "agent-revoke", "share-link", "access-password") {
+		s.share(w, r, p, n, payload)
+		return
+	}
+	c, issue := s.plan(r, p, payload)
+	if issue != nil {
+		failure(w, issue.status, issue.message, issue.code)
+		return
+	}
+	s.proxy(w, r, c, body)
+}

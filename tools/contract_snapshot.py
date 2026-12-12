@@ -21,12 +21,16 @@ sys.path.insert(0, str(ROOT))
 SNAPSHOT = ROOT / 'tests' / 'contracts' / 'station-contract.json'
 
 
-def current():
+def tool_catalog():
     from decklab_core.native_mcp import ToolRegistry
     from decklab_mcp import Adapter, Settings
+    return ToolRegistry(Adapter(Settings('http://127.0.0.1:8898'))).catalog()
+
+
+def current():
     from tools.check_public_docs import inventory
 
-    catalog = ToolRegistry(Adapter(Settings('http://127.0.0.1:8898'))).catalog()
+    catalog = tool_catalog()
     tools = {}
     for tool in catalog['tools']:
         row = {'annotations': tool['annotations'], 'inputSchema': tool['inputSchema']}
@@ -82,6 +86,7 @@ def main():
     cli.add_argument('--write', action='store_true', help='record additions in the snapshot')
     cli.add_argument('--allow-breaking', action='store_true',
                      help='also record removals and changes after an explicit decision')
+    cli.add_argument('--catalog', type=Path, help='export the verified tool schemas and instructions for the native station')
     args = cli.parse_args()
     new = current()
     old = json.loads(SNAPSHOT.read_text(encoding='utf-8')) if SNAPSHOT.exists() else None
@@ -90,6 +95,8 @@ def main():
         print('BREAKING ' + line)
     for line in additions:
         print('added    ' + line)
+    if args.catalog and not (breaking or additions):
+        args.catalog.write_text(json.dumps(tool_catalog(), ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
     if not args.write:
         return 1 if breaking or additions else 0
     if breaking and not args.allow_breaking:

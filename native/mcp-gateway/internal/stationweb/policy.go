@@ -1,0 +1,353 @@
+//go:build decklab_registry_slice
+
+package stationweb
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf16"
+)
+
+type problem struct {
+	status        int
+	message, code string
+}
+
+func denied(message string) *problem { return &problem{403, message, ""} }
+
+var (
+	forbidden = denied("当前访问凭证无权执行此操作")
+	missing   = &problem{404, "not found", ""}
+	noKey     = denied("此令牌需要指定设备 key")
+	clientID  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
+	channel   = regexp.MustCompile(`^(?:adb|ssh)[0-9a-f]+$`)
+)
+
+func one(value string, list ...string) bool { return slices.Contains(list, value) }
+func mediaJSON(r *http.Request) bool {
+	media, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	return strings.EqualFold(strings.TrimSpace(media), "application/json")
+}
+
+// One grant decision is used by both the public API and MCP. The actor,
+// generation and board selection always come from the resolved principal.
+type invocation struct {
+	principal
+	name            string
+	post            bool
+	q               url.Values
+	payload         object
+	headers         http.Header
+	task, flashList bool
+	window          string
+}
+
+func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *problem) {
+	n := strings.TrimPrefix(r.URL.Path, "/api/")
+	q, e := url.ParseQuery(r.URL.RawQuery)
+	if e != nil {
+		return nil, &problem{400, "bad query", ""}
+	}
+	c := &invocation{principal: p, name: n, post: r.Method == "POST", q: q, payload: m, headers: http.Header{}}
+	if one(n, "backend-settings", "settings-health", "settings-activate", "local-update-lease", "agent-revoke", "agent-grants", "agent-share", "collaborators", "access-password", "share-link") || strings.HasPrefix(n, "desktop/reserved-") {
+		return nil, missing
+	}
+	if !p.allows(r.Method, r.URL.Path, m) {
+		return nil, &problem{403, "此操作超出当前角色权限", "collaboration-permission-required"}
+	}
+	g := p.grant
+	device := p.maintainer()
+	desktop := strings.HasPrefix(n, "desktop/")
+	private := p.owner && (s.admin() != "" || direct(r))
+	named := p.member != nil
+	metadata := one(n, "label", "log-alias")
+	config := one(n, "device-preferences", "control-slots", "port-aliases") || c.post && one(n, "identify-batch", "usb-download-resolve", "board-test-cases")
+	if !p.owner && (config || one(n, "usb-topology", "usb-throughput", "flash-calibrate", "desktop/configure") || metadata && !device || n == "board-test-cases" && !device || n == "team-test-cases" && (g == nil || g.Scope == "connection")) {
+		return nil, forbidden
+	}
+	if c.post && (metadata || config) && !mediaJSON(r) {
+		return nil, &problem{400, "需要 application/json 请求", ""}
+	}
+	if p.actor != "" && (n == "probe-settings" || c.post && one(n, "switch-mode", "rescue", "ssh-enable", "flash-calibrate")) {
+		return nil, forbidden
+	}
+	if n == "port-history" && !p.owner {
+		if g == nil || g.Scope == "all" || len(q["serial"]) != 1 || q.Get("serial") == "" || g.Scope == "device" && q.Get("serial") != g.Serial {
+			return nil, forbidden
+		}
+		for k := range q {
+			if !one(k, "serial", "limit") {
+				return nil, forbidden
+			}
+		}
+	}
+	if one(n, "desktop/quick-open", "desktop/login-stage") && !p.owner && !device && !named || n == "desktop/preview" && !private && !device && !named {
+		return nil, forbidden
+	}
+	if n == "desktop/clipboard" && (!(device || p.actor == "" && (private || named)) || r.Header.Get("Sec-Fetch-Site") == "cross-site" || c.post && !mediaJSON(r)) {
+		return nil, forbidden
+	}
+	c.flashList = device && n == "flash-discover"
+	if g != nil && g.Scope != "all" {
+		if one(n, "health", "diagnostics") || g.Scope == "connection" && (desktop || one(n, "image-download", "image-catalog", "image-library", "boot-compare")) {
+			return nil, forbidden
+		}
+		if n == "flash-discover" && !c.flashList {
+			return nil, &problem{403, "当前 MCP 授权无法列出未核实的 USB 设备。请让同事核对板号后复制 USB 目标信息。", "usb-discovery-scope-required"}
+		}
+		if !c.post {
+			if issue := c.bindQuery(); issue != nil {
+				return nil, issue
+			}
+		}
+	}
+	if c.post {
+		if p.member != nil && (r.Header.Get("Sec-Fetch-Site") == "cross-site" || !mediaJSON(r)) {
+			return nil, forbidden
+		}
+		if p.actor == "" || p.fleet {
+			if vs := r.Header.Values("X-DeckLab-Client-Id"); len(vs) > 0 {
+				if len(vs) != 1 || !clientID.MatchString(vs[0]) {
+					return nil, &problem{400, "invalid X-DeckLab-Client-Id", ""}
+				}
+				c.headers.Set("X-DeckLab-Client-Id", vs[0])
+			}
+		}
+		if issue := s.bindAction(r, c, private); issue != nil {
+			return nil, issue
+		}
+	}
+	c.deriveHeaders(r)
+	return c, nil
+}
+
+func (c *invocation) bindQuery() *problem {
+	n, g, q := c.name, c.grant, c.q
+	if c.flashList || one(n, "devices", "capabilities", "port-history") {
+		return nil
+	}
+	if n == "boot-compare" {
+		if !slices.Equal(q["left_serial"], []string{g.Serial}) || !slices.Equal(q["right_serial"], []string{g.Serial}) {
+			return forbidden
+		}
+		return nil
+	}
+	if q.Get("key") == "" && !one(n, "task", "tasks", "flash-events", "artifact", "artifact-download", "image-catalog", "image-library") && !(g.Scope == "device" && q.Get("target_id") != "") {
+		return noKey
+	}
+	binding := n == "hardware" && (slices.Contains(q["adb_binding"], "1") || slices.Contains(q["adb_discovery"], "start"))
+	if binding && (g.Scope != "device" || !slices.Equal(q["serial"], []string{g.Serial})) {
+		return forbidden
+	}
+	terminal := one(n, "session", "session-events", "sessions", "desktop/preview") || n == "input-owner" && slices.Contains(q["scope"], "serial") || n == "activity" && slices.Contains(q["capture"], "1")
+	if !binding && !one(n, "team-test-cases", "board-test-cases") && !(terminal && g.Scope == "device") {
+		q.Del("connection_id")
+	}
+	q.Del("serial")
+	if g.Scope == "device" {
+		q.Set("serial", g.Serial)
+	} else {
+		q.Set("connection_id", g.Connection)
+	}
+	return nil
+}
+
+func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *problem {
+	m, n, g := c.payload, c.name, c.grant
+	kind, action, sid := str(m, "kind"), str(m, "action"), str(m, "sid")
+	device := c.maintainer()
+	preset := n == "flash-target" && one(action, "sequence-save", "sequence-list", "sequence-delete")
+	if n == "desktop/input" && action == "secret" && !private {
+		return forbidden
+	}
+	if !c.owner {
+		if n == "desktop/discover" && (has(m, "host") || has(m, "port") || has(m, "provider")) {
+			return forbidden
+		}
+		if n == "flash-target" && (action == "eeprom-save" || action == "eeprom-read" && c.share == "" && !device || (preset || action == "sequence-run") && !c.recovery()) {
+			return forbidden
+		}
+		if one(n, "task-recovery", "flash-recovery") && !c.recovery() || n == "input-release" && m["scope"] == "board" && m["execution_lease"] == nil && !c.recovery() {
+			return forbidden
+		}
+		if n == "task-start" {
+			if kind == "board-test" && (has(m, "retry") || !(g != nil && g.Scope != "connection" && m["source"] == "titanx" || device && m["source"] == nil)) {
+				return forbidden
+			}
+			if kind == "adb-connect" && has(m, "recover_from") || one(kind, "adb-command", "ssh-command", "serial-command", "adb-connect") && g == nil && c.member == nil && !(kind == "adb-connect" && c.share != "") {
+				return forbidden
+			}
+		}
+	}
+	if c.share != "" && n == "adb-connect" {
+		return forbidden
+	}
+	handoff := one(n, "session-takeover", "session-release")
+	terminal := handoff || one(n, "send", "session-send", "session-resize", "session-close")
+	if terminal && g != nil && handoff {
+		revision, _ := m["control_revision"].(json.Number)
+		v, e := revision.Int64()
+		if !device || e != nil || v < 0 || v >= 1<<53 || str(m, "connection_id") == "" || !channel.MatchString(sid) {
+			return forbidden
+		}
+	}
+	adb := terminal && strings.HasPrefix(sid, "adb")
+	if c.share != "" && (n == "task-start" && kind == "adb-connect" || adb && n != "session-takeover") {
+		tab := c.headers.Get("X-DeckLab-Client-Id")
+		if tab == "" {
+			tab = str(m, "client_id")
+		}
+		if !clientID.MatchString(tab) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			return forbidden
+		}
+		c.headers.Set("X-DeckLab-ADB-Share-Creator", sign(s.admin(), c.share+"\x00"+tab)[:16])
+	} else if c.member == nil && !c.owner && (n == "session-release" && g == nil || adb && (g == nil || g.Scope == "connection")) {
+		return forbidden
+	}
+	if c.member != nil {
+		m["actor"] = "web"
+	}
+	if c.actor == "" {
+		return nil
+	}
+	if one(n, "identify", "task-start") && has(m, "association") || n == "flash-selection" && action == "skip-verification" && !device {
+		return forbidden
+	}
+	m["actor"] = c.actor
+	if g == nil {
+		return nil
+	}
+	if n == "task-start" && (kind == "ssh-enable" || kind == "file-copy" && g.Scope != "all") || one(n, "task-start", "identify") && m["init_boot_marker"] != nil && m["init_boot_marker"] != false && m["init_boot_marker"] != "" {
+		return forbidden
+	}
+	noTarget := one(n, "task-cancel", "artifact-append", "artifact-seal", "artifact-delete")
+	switch g.Scope {
+	case "device":
+		workspace := device && one(n, "image-workspace", "image-prepare")
+		if !preset && !workspace && str(m, "key") == "" && str(m, "target_id") == "" && !noTarget && n != "task-recovery" {
+			return noKey
+		}
+		if !preset || action == "sequence-save" && has(m, "example_id") {
+			m["serial"] = g.Serial
+		}
+	case "connection":
+		if one(n, "adb-connect", "ssh-connect") || n == "task-start" && one(kind, "adb-connect", "ssh-connect") {
+			return &problem{403, "建立 SSH 或 ADB 会话需要板卡授权。请在设备页生成板卡授权。", "board-grant-required"}
+		}
+		if str(m, "target_id") != "" || one(n, "flash-plan", "flash-selection", "flash-stream") || n == "task-start" && (m["resolve_flash_target"] == true || one(kind, "serial-command", "ssh-command", "adb-command", "flash", "nor-backup", "ram-boot") ||
+			one(kind, "file-upload", "file-download") && has(m, "channel") && m["channel"] != "serial") {
+			return forbidden
+		}
+		if !noTarget && str(m, "key") == "" {
+			return noKey
+		}
+		delete(m, "serial")
+		m["connection_id"] = g.Connection
+	}
+	if g.Fleet != nil && g.Fleet.Allocation != "" {
+		if n == "input-renew" || one(n, "input-claim", "input-release") && m["scope"] == "board" {
+			return &problem{409, "中心已为本次分配占用板卡。请在中心续租或释放。", "maintenance-lease-managed-by-center"}
+		}
+		missingLease := &problem{503, "工位无法确认当前中心租约", "maintenance-lease-unavailable"}
+		if s.cfg.Lease == nil {
+			return missingLease
+		}
+		lease, e := s.cfg.Lease(r.Context(), *g)
+		if e != nil || str(lease, "lease_id") == "" || str(lease, "token") == "" || str(lease, "binding") == "" || lease["generation"] == nil {
+			return missingLease
+		}
+		if key := str(m, "key"); key != "" {
+			if key != str(lease, "key") || str(m, "connection_id") != "" && str(m, "connection_id") != str(lease, "binding") {
+				return &problem{409, "板卡连接与中心分配不一致", "maintenance-binding-changed"}
+			}
+			m["connection_id"] = lease["binding"]
+		}
+		m["execution_lease"] = object{"id": lease["lease_id"], "generation": lease["generation"], "token": lease["token"], "delegate": c.actor}
+		c.headers.Set("X-DeckLab-Fleet-Delegate", "1")
+	}
+	return nil
+}
+
+// Older collectors parse HTTP headers as Latin-1. Escape non-ASCII strings
+// in attribution headers while keeping UTF-8 unchanged in JSON bodies.
+func headerJSON(m object) string {
+	raw, _ := json.Marshal(m)
+	var out strings.Builder
+	for _, ch := range string(raw) {
+		if ch < 128 {
+			out.WriteRune(ch)
+			continue
+		}
+		for _, v := range utf16.Encode([]rune{ch}) {
+			h := strconv.FormatUint(uint64(v), 16)
+			out.WriteString(`\u` + strings.Repeat("0", 4-len(h)) + h)
+		}
+	}
+	return out.String()
+}
+func (c *invocation) deriveHeaders(r *http.Request) {
+	h, g, n := c.headers, c.grant, c.name
+	if n == "logs" {
+		c.window = c.q.Get("task_window")
+	}
+	c.task = c.window != "" || one(n, "tasks", "task", "task-cancel", "task-recovery", "flash-recovery", "flash-events")
+	flash := one(n, "flash-target", "flash-capabilities", "flash-discover", "image-library")
+	if c.task || flash || one(n, "devices", "task-start", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases") {
+		bit := "0"
+		if c.owner {
+			bit = "1"
+		}
+		h.Set("X-DeckLab-Owner", bit)
+	}
+	if c.actor != "" {
+		h.Set("X-DeckLab-Actor", c.actor)
+	} else if c.task || one(n, "devices", "artifact", "artifact-download", "hardware", "board-test-cases", "team-test-cases", "flash-capabilities", "image-catalog", "image-library", "port-history", "identify-batch", "usb-download-resolve") {
+		h.Set("X-DeckLab-Actor", "web")
+	}
+	if g != nil {
+		h.Set("X-DeckLab-Grant-Generation", strconv.FormatInt(g.Generation, 10))
+		if g.Scope == "connection" {
+			h.Set("X-DeckLab-Connection", g.Connection)
+		} else if g.Role == "maintainer" {
+			h.Set("X-DeckLab-Flash-Maintainer", "1")
+		}
+		if c.maintainer() {
+			h.Set("X-DeckLab-Device-Maintainer", "1")
+			if strings.HasPrefix(n, "desktop/") {
+				h.Set("X-DeckLab-Desktop-Maintainer", "1")
+			}
+		}
+		if c.fleet && n != "task-start" && c.post {
+			h.Set("X-DeckLab-Collaborator", headerJSON(object{"id": g.ID, "name": g.Name}))
+		}
+	}
+	if m := c.member; m != nil {
+		permitted := flash && m.Role == "maintainer"
+		if c.post || permitted {
+			h.Set("X-DeckLab-Collaborator", headerJSON(object{"id": m.ID, "name": m.Name}))
+		}
+		if permitted {
+			h.Set("X-DeckLab-Flash-Maintainer", "1")
+		}
+	}
+	if c.recovery() && (!c.post && n == "task" || c.post && one(n, "task-recovery", "input-release", "flash-recovery", "image-prepare")) {
+		actor, serial := c.actor, ""
+		if g != nil {
+			serial = g.Serial
+		} else {
+			actor = "collaborator/" + c.member.ID
+		}
+		h.Set("X-DeckLab-Recovery-Maintainer", headerJSON(object{"actor": actor, "serial": serial}))
+	}
+	if n == "artifact-download" && r.Header.Get("Range") != "" {
+		h.Set("Range", r.Header.Get("Range"))
+	}
+	if n == "session-events" && r.Header.Get("Last-Event-ID") != "" {
+		h.Set("Last-Event-ID", r.Header.Get("Last-Event-ID"))
+	}
+}

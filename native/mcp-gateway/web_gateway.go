@@ -71,12 +71,15 @@ func bridgeHandler(b *pipeBridge, tool *mcp.Tool, c *catalog) (mcp.ToolHandler, 
 			return toolError("Missing request credential"), nil
 		}
 		if c.StationQueries && (tool.Name == "list_devices" || tool.Name == "get_capabilities") {
-			return stationQuery(ctx, b, req.Extra.Header, tool.Name, args), nil
+			return stationQuery(ctx, b, c.api, req.Extra.Header, tool.Name, args), nil
 		}
 		if c.api != nil {
 			if result := stationTool(ctx, b, c.api, req.Extra.Header, tool.Name, args); result != nil {
 				return result, nil
 			}
+		}
+		if b == nil {
+			return toolError("Tool unavailable for this credential"), nil
 		}
 		payload, err := json.Marshal(struct {
 			Name string          `json:"name"`
@@ -118,10 +121,14 @@ func service(b *pipeBridge, proxyKey string) (http.Handler, error) {
 	if err := b.request(ctx, "catalog", nil, nil, &c, maxBridgeResult); err != nil {
 		return nil, err
 	}
-	if len(c.Tools) == 0 || len(proxyKey) < 32 {
+	return serveCatalog(b, c, proxyKey)
+}
+
+func serveCatalog(b *pipeBridge, c catalog, proxyKey string) (http.Handler, error) {
+	if len(c.Tools) == 0 || (b != nil && len(proxyKey) < 32) || (b == nil && c.api == nil) {
 		return nil, errors.New("missing control tool catalog or gateway key")
 	}
-	if c.StationURL != "" {
+	if b != nil && c.StationURL != "" {
 		// A remote adapter or an older Web process may only support the
 		// original pipe. Select the transport once, never on a request error.
 		c.api, _ = stationapi.Local(c.StationURL)
@@ -173,7 +180,7 @@ func service(b *pipeBridge, proxyKey string) (http.Handler, error) {
 			http.NotFound(w, r)
 			return
 		}
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-DeckLab-Gateway-Key")), []byte(proxyKey)) != 1 ||
+		if (b != nil && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-DeckLab-Gateway-Key")), []byte(proxyKey)) != 1) ||
 			!strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "DeckLab credential required", http.StatusUnauthorized)

@@ -19,7 +19,9 @@ function optionPath(name) {
 }
 const gateway = optionPath('--native-gateway');
 const screenshotDirectory = optionPath('--screenshots-dir') || path.join(root, 'dist');
-const demoArguments = ['decklab_demo.py', '--port', '0'];
+const nativeWeb = process.argv.includes('--native-web');
+if (nativeWeb && !gateway) throw new Error('--native-web needs --native-gateway');
+const demoArguments = nativeWeb ? ['tools/demo_native_web.py'] : ['decklab_demo.py', '--port', '0'];
 if (gateway) demoArguments.push('--native-gateway', gateway);
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-demo-browser-'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -87,6 +89,10 @@ async function until(check, description) {
   await rpc('Runtime.enable');
   await rpc('Page.enable');
   await rpc('Emulation.setDeviceMetricsOverride', {width: 1440, height: 960, deviceScaleFactor: 1, mobile: false});
+  if (nativeWeb) {
+    await require('./browser_native_web')({evaluate, until, rpc, errors});
+    return;
+  }
   if (timingArg >= 0) {
     await rpc('Performance.enable');
     await rpc('Network.enable');

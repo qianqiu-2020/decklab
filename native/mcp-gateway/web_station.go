@@ -1,0 +1,188 @@
+//go:build decklab_registry_slice
+
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"syscall"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationaccess"
+	"decklab/mcp-gateway/internal/stationapi"
+	"decklab/mcp-gateway/internal/stationweb"
+	"decklab/mcp-gateway/internal/strictjson"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func init() { stationWebCommand = runStationWeb }
+
+func nativeTool(name string) bool {
+	if boardQueries[name] != nil {
+		return true
+	}
+	switch name {
+	case "list_devices", "get_capabilities", "compare_boots", "get_usb_diagnostics", "get_task", "list_tasks", "list_control_slots", "scan_home_assistant_slots", "enter_bound_board_download", "verify_control_slot":
+		return true
+	}
+	return false
+}
+
+// The standalone listener never offers tools that require a pipe worker.
+// The installed hybrid listener keeps its full catalogue during migration.
+func nativeCatalog(file string) (catalog, error) {
+	var c catalog
+	invalid := errors.New("invalid station MCP catalogue")
+	f, e := os.Open(file)
+	if e != nil {
+		return c, e
+	}
+	defer f.Close()
+	raw, e := io.ReadAll(io.LimitReader(f, (4<<20)+1))
+	if e != nil || len(raw) > 4<<20 {
+		return c, invalid
+	}
+	if _, e := strictjson.Decode(raw); e != nil || json.Unmarshal(raw, &c) != nil || c.StationURL != "" || len(c.OwnerTools) == 0 || len(c.ToolExclusions) == 0 {
+		return catalog{}, invalid
+	}
+	for _, scope := range []string{"all", "device", "connection"} {
+		for _, role := range []string{"observer", "operator", "maintainer"} {
+			if _, ok := c.ToolExclusions[scope+":"+role]; !ok {
+				return catalog{}, invalid
+			}
+		}
+	}
+	seen := map[string]bool{}
+	var tools []*mcp.Tool
+	for _, t := range c.Tools {
+		if t == nil || seen[t.Name] || t.Name == "" {
+			return catalog{}, invalid
+		}
+		seen[t.Name] = true
+		if nativeTool(t.Name) {
+			tools = append(tools, t)
+		}
+	}
+	for _, name := range []string{"list_devices", "get_capabilities", "get_task", "list_tasks"} {
+		if !seen[name] || slices.Contains(c.OwnerTools, name) {
+			return catalog{}, invalid
+		}
+	}
+	c.Tools = tools
+	c.StationQueries = true
+	return c, nil
+}
+
+func nativeWeb(cfg stationweb.Config, c catalog) (*stationweb.Server, error) {
+	var handler http.Handler
+	if len(c.Tools) > 0 {
+		cfg.MCP = func(w http.ResponseWriter, r *http.Request, caller stationweb.Caller) {
+			// The public origin was checked by the same authenticated Web handler.
+			// The SDK sees a private authority, as with the pipe gateway.
+			r.Host = "127.0.0.1"
+			handler.ServeHTTP(w, r)
+		}
+	}
+	s, e := stationweb.New(cfg)
+	if e != nil || len(c.Tools) == 0 {
+		return s, e
+	}
+	c.api = stationapi.InProcess(s)
+	handler, e = serveCatalog(nil, c, "")
+	if e != nil {
+		return nil, e
+	}
+	return s, nil
+}
+
+func runStationWeb(args []string) error {
+	flags := flag.NewFlagSet("station-web", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	base := flags.String("base", os.Getenv("DECKLAB_BASE"), "station data directory")
+	root := flags.String("static", os.Getenv("DECKLAB_STATIC"), "Web assets directory")
+	path := flags.String("catalog", "", "verified tool catalogue")
+	bind := flags.String("bind", "127.0.0.1", "local listener address")
+	port := flags.Int("port", 8898, "listener port")
+	cert := flags.String("tls-cert", "", "HTTPS certificate")
+	key := flags.String("tls-key", "", "HTTPS private key")
+	require := flags.Bool("require-backend", false, "require HTTPS backend")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *port < 0 || *port > 65535 || *root == "" || *base == "" || (*cert == "") != (*key == "") || net.ParseIP(*bind) == nil {
+		return errors.New("invalid station-web options")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	cfg, e := stationweb.ReadConfig(*base, *root, *require)
+	if e != nil {
+		return errors.New("unable to load station settings")
+	}
+	var c catalog
+	if *path != "" {
+		c, e = nativeCatalog(*path)
+		if e != nil {
+			return e
+		}
+	}
+	if *cert == "" && !net.ParseIP(*bind).IsLoopback() && cfg.Password == "" {
+		return errors.New("initial setup requires a loopback listener")
+	}
+	listener, e := net.Listen("tcp", net.JoinHostPort(*bind, strconv.Itoa(*port)))
+	if e != nil {
+		return e
+	}
+	defer listener.Close()
+	cfg.LocalPort = listener.Addr().(*net.TCPAddr).Port
+	if *cert != "" {
+		pair, e := tls.LoadX509KeyPair(*cert, *key)
+		if e != nil {
+			return errors.New("unable to load the Web certificate")
+		}
+		listener = tls.NewListener(listener, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}})
+		cfg.HTTPS = map[string]any{"state": "active", "port": cfg.LocalPort}
+	}
+	store, e := stationaccess.Open(ctx, filepath.Join(*base, "agent-grants.sqlite3"))
+	if e != nil {
+		return e
+	}
+	defer store.Close()
+	cfg.Store = store
+	h, e := nativeWeb(cfg, c)
+	if e != nil {
+		return e
+	}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 65536, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
+	if e = json.NewEncoder(os.Stdout).Encode(map[string]any{"port": cfg.LocalPort, "tools": len(c.Tools), "https": *cert != ""}); e != nil {
+		return e
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); h.Reconcile(ctx) }()
+	shutdown := make(chan struct{})
+	go func() {
+		defer close(shutdown)
+		<-ctx.Done()
+		wait, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if srv.Shutdown(wait) != nil {
+			srv.Close()
+		}
+	}()
+	e = srv.Serve(listener)
+	stop()
+	<-shutdown
+	<-done
+	if errors.Is(e, http.ErrServerClosed) {
+		return nil
+	}
+	return e
+}
