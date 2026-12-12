@@ -718,12 +718,13 @@ async function until(check, description) {
     .find(button => button.textContent.includes('+ SSH 会话')).click()`);
   await until(() => evaluate('!!document.querySelector(`#d-tabs .on[data-kind="ssh"]`) && '
     + contents + '.includes("DeckLab simulated SSH session")'), 'SSH session opened from the terminal tabs');
-  if (await evaluate('!document.querySelector("#b-takeover").hidden')) {
-    await evaluate('document.querySelector("#b-takeover").click()');
-  }
-  await until(() => evaluate('!document.querySelector("#d-in").disabled'), 'first page controls SSH');
+  await until(() => evaluate('!document.querySelector("#d-in").disabled && document.querySelector("#b-takeover").hidden'),
+    'the opening page controls SSH without taking over its own session');
   const ssh = (await (await fetch(address + 'api/sessions?key=demo-k1')).json()).sessions.find(s => s.kind === 'ssh');
   assert.ok(ssh?.sid);
+  const stream = await (await fetch(address + 'api/session?key=demo-k1&wait=0&sid=' + encodeURIComponent(ssh.sid))).json();
+  assert.equal(stream.terminal_state.controller.client_id, await evaluate('DeckLabUI.clientId'));
+  assert.equal(stream.terminal_state.control_revision, 1);
   await evaluate(`{
     const peer = peerPage.contentWindow;
     const Base = peer.Terminal;

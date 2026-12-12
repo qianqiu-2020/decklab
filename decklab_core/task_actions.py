@@ -4,7 +4,7 @@ import re
 import secrets
 import uuid
 from .collaboration import identification_batch, shared_task_page
-from .request_client import request_client_id
+from .request_client import client_scope, request_client_id
 from .actions import DeviceActions, validate_identify_request
 from .results import response
 from .storage import IdentityError
@@ -417,8 +417,11 @@ class TaskActions:
                 with device.sessions_lock:
                     existing_sessions = set(device.ssh_sessions)
                 try:
-                    with transactions.task_scope(context.cancelled, connection, stop,
-                                                 task_id=context.id if native_terminal or native_identify else None):
+                    # The worker runs outside the HTTP tab scope. Keep the caller
+                    # resolved at admission, including header precedence over legacy JSON.
+                    with (client_scope(client if actor == 'web' else None),
+                          transactions.task_scope(context.cancelled, connection, stop,
+                                                  task_id=context.id if native_terminal or native_identify else None)):
                         if not marker:
                             context.issued()
                         if recovery_boot:

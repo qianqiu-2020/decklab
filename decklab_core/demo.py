@@ -18,7 +18,7 @@ from .devices import Manager
 from .profiles import ProfileBook
 from .config import SSH_LIMIT
 from .storage import IdentityError
-from .terminal_backend import SharedTerminal
+from .terminal_backend import SharedTerminal, control_session
 from .native_terminal_journal import terminal_journal
 
 
@@ -221,6 +221,7 @@ class DemoDevice(Device):
             if len(self.ssh_sessions) >= SSH_LIMIT:
                 return None, 'Demo SSH session limit reached; close an existing session'
             session = DemoSession(self, actor, title)
+            control_session(session, actor, self.transactions.client_id)
             self.ssh_sessions[session.sid] = session
             return session, ''
 

@@ -213,6 +213,27 @@ class TaskActionTests(unittest.TestCase):
         self.assertEqual(native['device_key'], legacy['device_key'])
         self.assertEqual(native['task_id'], task['id'])
 
+    def test_terminal_tasks_keep_the_submitting_tab_in_the_worker(self):
+        for kind in ('adb-connect', 'ssh-connect'):
+            for header, legacy, expected in (('tab-a', None, 'tab-a'), ('tab-b', 'old', 'tab-b'),
+                                             (None, 'old', 'old'), (None, None, '')):
+                with self.subTest(kind=kind, header=header, legacy=legacy):
+                    seen = []
+                    def connect(manager, device, payload, actor, **options):
+                        seen.append((actor, device.transactions.client_id))
+                        return response(200, {'ok': True, 'sid': 'fixture'})
+                    body = dict(kind=kind, key='board', serial='SN1', connection_id=self.device.connection_id)
+                    if legacy is not None:
+                        body['client_id'] = legacy
+                    headers = {'X-DeckLab-Client-Id': header} if header else {}
+                    with mock.patch('decklab_core.actions.session_opener', return_value=connect):
+                        code, result = self.http('/api/task-start', body, headers=headers)
+                        self.assertEqual(code, 202)
+                        task = result['task']['id']
+                        self.wait_task(task)
+                    self.assertEqual(seen, [('web', expected)])
+                    self.assertEqual(self.manager.tasks.store.get(task)['state'], 'completed')
+
     def test_failed_ssh_task_retains_retry_account_but_no_credentials(self):
         failure = {'ok': False, 'error': 'SSH 认证失败，请填写用户和密码',
                    'code': 'ssh-authentication-failed', 'ssh_user': 'ubuntu',
