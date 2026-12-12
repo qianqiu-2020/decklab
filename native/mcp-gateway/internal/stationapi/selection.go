@@ -24,6 +24,12 @@ func (a Attachment) WithSelection(result Object) Object {
 	return result
 }
 
+func selectorError(status int, code, description string, values ...any) *Failure {
+	f := failure(code, fmt.Sprintf(description, values...))
+	f.Status = status
+	return f
+}
+
 func Select(directory Object, selector string) (Attachment, error) {
 	rows := list(directory, "devices")
 	var exact, labels []Object
@@ -42,7 +48,7 @@ func Select(directory Object, selector string) (Attachment, error) {
 		if prefix, alias, ok := strings.Cut(selector, ":"); ok && strings.EqualFold(prefix, "port") {
 			alias = strings.TrimSpace(alias)
 			if alias == "" {
-				return Attachment{}, errors.New("invalid-selector: port: requires a port alias")
+				return Attachment{}, selectorError(400, "invalid-selector", "port: requires a port alias")
 			}
 			trimmed, err := Directory(directory, DirectoryOptions{Device: selector})
 			if err != nil {
@@ -50,14 +56,14 @@ func Select(directory Object, selector string) (Attachment, error) {
 			}
 			matches := list(trimmed, "devices")
 			if len(matches) == 0 {
-				return Attachment{}, fmt.Errorf("port-not-found: No board is currently attached to port %s in this grant", alias)
+				return Attachment{}, selectorError(404, "port-not-found", "No board is currently attached to port %s in this grant", alias)
 			}
 			if len(matches) > 1 {
-				return Attachment{}, fmt.Errorf("port-ambiguous: More than one board is attached to port %s in this grant", alias)
+				return Attachment{}, selectorError(409, "port-ambiguous", "More than one board is attached to port %s in this grant", alias)
 			}
 			chosen, _ = matches[0].(Object)
 			if chosen["port_addressable"] == false || comName.MatchString(str(chosen, "by_path")) {
-				return Attachment{}, fmt.Errorf("port-not-addressable: Port %s is only identified by a Windows COM name; it cannot be addressed by alias", alias)
+				return Attachment{}, selectorError(400, "port-not-addressable", "Port %s is only identified by a Windows COM name; it cannot be addressed by alias", alias)
 			}
 			byPort = true
 		} else {

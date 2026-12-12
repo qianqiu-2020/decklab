@@ -135,7 +135,7 @@ jobs:
           trap 'rm -rf "$package_root"' EXIT
           dpkg-deb -x dist/decklab_*_amd64.deb "$package_root"
           DECKLAB_TEST_NATIVE_GATEWAY="$package_root/usr/lib/decklab/decklab-mcp-gateway" PYTHONPATH=tests \
-            python -m unittest test_native_archive_search test_native_registry_owner test_native_flash_calibration \
+            python -m unittest test_native_cli test_native_archive_search test_native_registry_owner test_native_flash_calibration \
             test_native_mcp.InstalledGatewayTests.test_replay_image_preserves_mime_type_through_go_transport
           DECKLAB_TEST_VISUAL_RUNNER="$package_root/usr/lib/decklab/decklab-visual-runner" PYTHONPATH=tests \
             python -m unittest test_device_agent.LightweightAgentTests \

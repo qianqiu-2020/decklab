@@ -23,6 +23,7 @@ type Server struct {
 	origin string
 	client *http.Client
 	scans  scans
+	cli    bool
 }
 
 type Session struct {
@@ -61,11 +62,15 @@ func Local(origin string) (*Server, error) {
 			return nil, invalid
 		}
 	}
+	return newServer(origin, 180*time.Second), nil
+}
+
+func newServer(origin string, timeout time.Duration) *Server {
 	return &Server{origin: origin, client: &http.Client{
-		Timeout:       180 * time.Second,
+		Timeout:       timeout,
 		Transport:     &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 64 << 10},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
+	}}
 }
 
 func (s *Server) Session(authorization, actor, caller string) *Session {
@@ -119,15 +124,19 @@ func (s *Session) exchange(ctx context.Context, path string, query url.Values, d
 	unavailable := func(message string) (Object, int, *Failure) {
 		return nil, 0, &Failure{Rejected: true, Message: message}
 	}
-	if !strings.HasPrefix(path, "/api/") || strings.ContainsAny(path, "?#") || s.authorization == "" {
+	if !strings.HasPrefix(path, "/api/") || strings.ContainsAny(path, "?#") || (!s.server.cli && s.authorization == "") {
 		return unavailable("Invalid station request")
 	}
 	method := http.MethodGet
 	var body io.Reader
 	if data != nil {
 		encoded, err := json.Marshal(data)
-		if err != nil || len(encoded) > 65536 {
-			return unavailable("Request exceeds the service limit of 65536 bytes")
+		limit := 65536
+		if path == "/api/artifact-append" {
+			limit = 2 << 20
+		}
+		if err != nil || len(encoded) > limit {
+			return unavailable(fmt.Sprintf("Request exceeds the service limit of %d bytes", limit))
 		}
 		method, body = http.MethodPost, bytes.NewReader(encoded)
 	}
@@ -138,7 +147,9 @@ func (s *Session) exchange(ctx context.Context, path string, query url.Values, d
 	req.GetBody = nil
 	req.URL.RawQuery = query.Encode()
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", s.authorization)
+	if s.authorization != "" {
+		req.Header.Set("Authorization", s.authorization)
+	}
 	if s.caller != "" && !has(data, "client_id") && !query.Has("client_id") {
 		req.Header.Set("X-DeckLab-Client-Id", s.caller)
 	}

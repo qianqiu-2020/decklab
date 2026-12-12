@@ -2,10 +2,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+
+	"decklab/mcp-gateway/internal/stationcli"
 
 	"decklab/mcp-gateway/internal/stationentry"
 )
@@ -26,6 +30,12 @@ func run() error {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "station-cli" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		exit := stationcli.Run(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
+		stop()
+		os.Exit(exit)
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		var registryFailure interface{ RegistryExitCode() int }

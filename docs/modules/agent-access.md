@@ -23,9 +23,9 @@ MCP 也提供 USB 发现、EEPROM 身份、NOR 备份和系统盘信息、镜像
 
 ## 使用命令行
 
-人在终端或已有 CI 脚本中可继续使用 `decklabctl`。源码环境用 `python3 <源码目录>/decklabctl.py`
-替代命令名。客户端只需 Python 3 标准库，可从工位的 `/decklabctl.py` 获取。使用
-`DECKLAB_URL` 指向工位的服务根地址，下方命令示例均通过 HTTP API 运行。
+Linux 安装包的 `decklabctl` 使用 Go 工位客户端。已有脚本可继续使用原命令和 JSON 回执。
+源码环境也可以运行 `python3 <源码目录>/decklabctl.py`。这个单文件客户端可从工位的
+`/decklabctl.py` 获取，只需 Python 3 标准库。两者都用 `DECKLAB_URL` 指向工位的服务根地址，通过 HTTP API 操作设备。
 
 ```sh
 export DECKLAB_URL=http://127.0.0.1:8898

@@ -371,8 +371,9 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         if bundled_tools:
             stage_platform_tools('linux', stage / 'usr/lib/decklab/platform-tools')
         stage_desktop_runtime(runtime, desktop_stage / 'usr/lib/decklab/mcp-runtime', descriptor['files'])
-        for command, invocation in [('decklabctl', '/usr/lib/decklab/decklabctl.py'),
-                                    ('decklab-admin', '-m decklab_core.admin'),
+        write('usr/bin/decklabctl',
+              '#!/bin/sh\nexec /usr/lib/decklab/decklab-mcp-gateway station-cli "$@"\n', 0o755)
+        for command, invocation in [('decklab-admin', '-m decklab_core.admin'),
                                     ('decklab-collector', '-m decklab_core.collector_server'),
                                     ('decklab-control', '-m decklab_core.control_server'),
                                     ('decklab-web', '-m decklab_core.web_runtime'),
