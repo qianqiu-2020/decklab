@@ -5,6 +5,10 @@ import secrets
 import shutil
 
 
+class ArchiveConflict(ValueError):
+    """A staged file would replace an unrelated archive entry."""
+
+
 def digest(path):
     value = hashlib.sha256()
     with open(path, 'rb') as source:
@@ -20,9 +24,9 @@ def same_file(left, right):
 def copy_atomic(source, target):
     """Copy one file atomically; identical existing content makes retries harmless."""
     os.makedirs(os.path.dirname(target), exist_ok=True)
-    if os.path.exists(target):
-        if os.path.islink(target) or not same_file(source, target):
-            raise ValueError('目标文件已存在且不同，拒绝覆盖: ' + target)
+    if os.path.lexists(target):
+        if os.path.islink(target) or not os.path.isfile(target) or not same_file(source, target):
+            raise ArchiveConflict('目标文件已存在且不同，拒绝覆盖: ' + target)
         return
     temporary = target + '.tmp-' + secrets.token_hex(6)
     try:
@@ -33,6 +37,11 @@ def copy_atomic(source, target):
             os.unlink(temporary)
         except FileNotFoundError:
             pass
+
+
+def _different_log(path, destination):
+    # Leave non-regular entries to copy_atomic to reject without reading them.
+    return os.path.isfile(destination) and not os.path.islink(destination) and not same_file(path, destination)
 
 
 def stage_logs(source, target, prefix=''):
@@ -46,9 +55,14 @@ def stage_logs(source, target, prefix=''):
         if not name.endswith('.log') or not os.path.isfile(path) or os.path.islink(path):
             continue
         destination = os.path.join(target, prefix + name)
-        if os.path.exists(destination) and not same_file(path, destination):
+        if _different_log(path, destination):
             destination = os.path.join(
                 target, prefix + hashlib.sha256(path.encode()).hexdigest()[:12] + '-' + name)
+            # A later promotion can reuse the same provisional path and day.
+            # Keep the legacy name for retries of the first collision, then
+            # distinguish subsequent fragments by content, also retry-safe.
+            if _different_log(path, destination):
+                destination = os.path.join(target, prefix + digest(path).hex()[:24] + '-' + name)
         copy_atomic(path, destination)
         staged.append((path, destination))
     return staged

@@ -26,6 +26,7 @@ import re
 import secrets
 import time
 
+from .archive import ArchiveConflict
 from .control_slots import _slot_digest
 from .desktop_errors import redact
 from .esphome_control import controller_role
@@ -618,6 +619,10 @@ class Batch:
                 manager.apply_batch_rotation(device, previous, serial, pending)
             elif device.serial != serial:
                 manager.bind_linked_console(device, serial, echo.connection_id, registry_bound=True)
+        except ArchiveConflict as error:
+            # The registry committed the slot, but the console has not moved.
+            # Stop before saving or resetting and keep local paths out of the receipt.
+            raise BatchStopped('已记录板卡身份，串口日志归档冲突，请核对串口连接和槽位保存状态', 409) from error
         except (IdentityError, OSError, TaskError) as error:
             _raise_if_stopped(error)
             log.warning('Batch %s bound slot %s in the registry but the live console was not attached (%s)',

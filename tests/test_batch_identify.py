@@ -423,6 +423,18 @@ class BatchWorkerTests(unittest.TestCase):
         for call in world.manager.bind_linked_console.call_args_list:
             self.assertTrue(call.kwargs['registry_bound'])
 
+    def test_archive_conflict_after_binding_stops_before_save_and_hides_local_path(self):
+        from decklab_core.archive import ArchiveConflict
+        from decklab_core.native_batch_identify import BatchStopped
+        world = BatchWorld(slots=(0, 1))
+        world.manager.bind_linked_console.side_effect = ArchiveConflict('collision in private-path')
+        with self.assertRaisesRegex(BatchStopped, '串口日志归档冲突') as failure:
+            world.run()
+        self.assertNotIn('private-path', str(failure.exception))
+        self.assertEqual(world.go.receipts[0]['slot_binding']['state'], 'pending-save')
+        self.assertEqual([p['slot'] for p in world.go.params('bind-slot')], [0])
+        world.service.save_identified_slot.assert_not_called()
+
     def test_duplicate_serials_are_neither_bound_nor_attached(self):
         world = BatchWorld(slots=(0, 1, 2))
         world.serials[1] = world.serials[0]

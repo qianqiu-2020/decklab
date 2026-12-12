@@ -198,6 +198,44 @@ class IdentitySessionMigration(unittest.TestCase):
         self.session._append('before migration\n')
         self.fields = {'serial': self.serial, 'eeprom_serial': self.serial, 'hostname': 'board'}
 
+    def test_repeated_promotions_keep_each_same_day_log_and_resume_after_rollback(self):
+        target = Path(self.root, self.serial)
+        target.mkdir(exist_ok=True)
+        source = Path(self.device.stable_dir())
+        name = 'serial-20260102.log'
+        (target / name).write_bytes(b'confirmed')
+        for contents in (b'first', b'other'):
+            (source / name).write_bytes(contents)
+            staged = stage_logs(str(source), str(target))
+            self.assertEqual(stage_logs(str(source), str(target)), staged)
+            self.assertEqual((source / name).read_bytes(), contents)
+            finish_staged(staged, [])
+        (source / name).write_bytes(b'third')
+        with mock.patch.object(self.store, 'bind', side_effect=RuntimeError('failed commit')):
+            with self.assertRaisesRegex(RuntimeError, 'failed commit'):
+                self.manager.identify(self.device, self.fields)
+        self.assertEqual((source / name).read_bytes(), b'third')
+        self.manager.identify(self.device, self.fields)
+        self.assertEqual((target / name).read_bytes(), b'confirmed')
+        self.assertCountEqual([p.read_bytes() for p in target.glob('*' + name)],
+                              [b'confirmed', b'first', b'other', b'third'])
+        self.assertFalse((source / name).exists())
+        self.assertEqual(self.store.get(self.serial)['info']['identity_status'], 'confirmed')
+
+    @unittest.skipIf(sys.platform == 'win32', 'symbolic links may need extra privileges')
+    def test_log_promotion_refuses_a_broken_link_at_the_destination(self):
+        from decklab_core.archive import ArchiveConflict
+        target = Path(self.root, self.serial)
+        target.mkdir(exist_ok=True)
+        source = Path(self.device.stable_dir())
+        name = 'serial-20260102.log'
+        (source / name).write_bytes(b'original')
+        (target / name).symlink_to(target / 'absent')
+        with self.assertRaises(ArchiveConflict):
+            stage_logs(str(source), str(target))
+        self.assertTrue((target / name).is_symlink())
+        self.assertEqual((source / name).read_bytes(), b'original')
+
     def test_identity_promotion_relocates_live_session_writer(self):
         original = self.session.logpath
         self.manager.identify(self.device, self.fields)

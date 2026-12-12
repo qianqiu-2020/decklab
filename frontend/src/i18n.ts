@@ -2288,6 +2288,7 @@
     '已绑定': 'Bound', '已换板并绑定': 'Replaced board and bound', '换板被拒绝': 'Board replacement refused',
     '序列号冲突': 'Serial number conflict', '已保存': 'Saved',
     '身份已绑定，保存结果尚未记录': 'Identity bound; save result not recorded',
+    '已记录板卡身份，串口日志归档冲突，请核对串口连接和槽位保存状态': 'Board identity recorded. A serial log archive conflict stopped the batch. Check the serial connection and slot save status.',
     '身份已绑定，保存结果未记录': 'Identity bound; save result not recorded',
     '已保存。执行器启动后会逐板登记，可刷新查看结果。':
       'Saved. The executor registers each board after it starts; refresh to see the result.',
