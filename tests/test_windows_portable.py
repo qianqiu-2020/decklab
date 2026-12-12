@@ -44,10 +44,14 @@ class WindowsPortableTests(unittest.TestCase):
             path = root + '/handoff.json'
             connections = [{'by_path': 'usb-1', 'dev': 'COM7', 'serial': 'SN1',
                             'identity': [1, 2, 3]}]
-            with mock.patch.object(handoff, '_boot_id', side_effect=['windows:100', 'windows:104']), \
+            with mock.patch.object(handoff, '_boot_id', side_effect=['windows:100', 'windows:104', 'windows:200']), \
                     mock.patch.object(handoff.sys, 'platform', 'win32'):
                 handoff.write(path, connections)
-                self.assertEqual(handoff.consume(path).connections, connections)
+                saved = handoff.consume(path)
+                self.assertTrue(saved.fresh)
+                self.assertTrue(windows_manager.WindowsManager._handoff_matches(
+                    saved.connections[0], 'COM9', (1, 2, 3)))
+                self.assertFalse(handoff.consume(path).fresh)
 
     def test_loopback_collector_serves_shared_control_api(self):
         with tempfile.TemporaryDirectory() as root, \

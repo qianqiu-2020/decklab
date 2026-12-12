@@ -136,7 +136,8 @@ class Manager:
         for record in records:
             self.boards[record['serial']] = Board(record)
         self.handoff_candidates = {}
-        if isinstance(handoff, Handoff):
+        self._handoff_window = handoff if isinstance(handoff, Handoff) else None
+        if self._handoff_window:
             if not handoff.fresh:
                 for entry in handoff.connections:
                     self.handoff_candidates.setdefault(entry['by_path'], {})[entry['serial']] = handoff.created
@@ -152,7 +153,8 @@ class Manager:
         with self.lock:
             path = device.by_path
             if (not path or self.devices.get(path) is not device or device.serial or device.fd is None
-                    or not device.present or device.controller_role or device._controller_candidate
+                    or not device.present or device.controller_role
+                    or (device._controller_candidate is not None and time.monotonic() < device._controller_probe_until)
                     or device.probing or device.operation_lock.locked() or device.auto_identify
                     or self.armed_paths.get(path, 0) >= time.monotonic()):
                 return None
@@ -887,7 +889,12 @@ class Manager:
             return record, None
         if choice == 'handoff' and not matches:
             raise uart_native.UartDiscoveryError('本机设备组件没有核实串口交接档案')
-        return (registry.get(entry['serial']) if choice == 'handoff' else None), entry
+        selected = registry.get(entry['serial']) if choice == 'handoff' else None
+        if entry and self._handoff_window and not self._handoff_window.eligible():
+            self.handoff.pop(key, None)
+            self.handoff_candidates.setdefault(key, {})[entry['serial']] = self._handoff_window.created
+            return None, None
+        return selected, entry
 
     def scan(self):
         with self.scan_lock:

@@ -24,7 +24,12 @@ def write(path, connections):
     if not connections and os.path.exists(path):
         return  # Do not erase an unconsumed hint on another empty shutdown.
     data = {'version': 1, 'created': time.time(), 'boot_id': _boot_id(),
-            'connections': connections}
+            'connections': connections, 'monotonic': time.monotonic()}
+    _publish(path, data)
+
+
+def _publish(path, data):
+    path = os.fspath(path)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     temporary = path + '.tmp-%d' % os.getpid()
     try:
@@ -47,6 +52,13 @@ class Handoff:
     created: float = 0
     fresh: bool = False
     identity: object = None
+
+    expires: float = 0
+    wall_expires: float = 0
+
+    def eligible(self):
+        return (self.fresh and time.monotonic() <= self.expires
+                and self.created <= time.time() <= self.wall_expires)
 
     def commit(self, path):
         if self.fresh:
@@ -82,11 +94,25 @@ def consume(path, max_age=120):
             same_boot = abs(int(saved_boot[8:]) - int(current_boot[8:])) <= 30
         except ValueError:
             same_boot = False
-    if (not isinstance(data, dict) or data.get('version') != 1
+    if (not isinstance(data, dict) or data.get('version') not in (1, 2)
             or not isinstance(saved_boot, str) or not saved_boot
             or type(data.get('created')) not in (int, float)
-            or not 0 <= data['created'] <= now
+            or not 0 <= data['created'] < float('inf')
             or not isinstance(data.get('connections'), list)
             or not all(map(valid_entry, data['connections']))):
         return Handoff([])
-    return Handoff(data['connections'], data['created'], same_boot and now - data['created'] <= max_age, identity)
+    created = data['created']
+    tick = time.monotonic()
+    # Version 1 from older collectors has only a wall clock. Never extend its
+    # remaining lifetime once loaded, even if that clock moves backwards.
+    age = now - created
+    stamp = data.get('monotonic', tick - age)
+    fresh = (data['version'] == 1 and same_boot and 0 <= age <= max_age
+             and type(stamp) in (float, int) and tick - max_age <= stamp <= tick)
+    if not fresh and data['version'] == 1 and data['connections']:
+        # Version 2 is permanently display-only, including for legacy readers
+        # which accept only version 1. Keep the original evidence.
+        if os.path.samestat(identity, os.stat(path)):
+            _publish(path, dict(data, version=2))
+    return Handoff(data['connections'], created, fresh, identity,
+                   min(stamp, tick - age) + max_age if fresh else 0, created + max_age)

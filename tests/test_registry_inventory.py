@@ -168,6 +168,13 @@ class InventoryTests(unittest.TestCase):
             self.assertNotIn('port_candidate', str(self.get(**headers)))
         self.assertIn('port_candidate', str(self.get(**{'X-DeckLab-Owner': '1'})))
 
+    def test_controller_candidate_only_hides_during_probe_window(self):
+        for candidate in ('', 'fixture'):
+            self.pending.set_controller_candidate(candidate)
+            self.assertIsNone(self.manager.port_candidate(self.pending))
+            self.pending._controller_probe_until = time.monotonic() - 1
+            self.assertIsNotNone(self.manager.port_candidate(self.pending))
+
     def test_occupied_or_armed_ports_hide_history(self):
         context = TaskContext('fixture', None)
         self.manager.tasks._active['fixture'] = (context, None)
