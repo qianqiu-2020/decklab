@@ -1,4 +1,6 @@
 import {createClient, errorMessage, stateLabel} from '../tasks/client';
+import {phaseLabel} from '../tasks/presentation';
+import {known, translate} from '../diagnostics/report-model';
 import type {TaskFailure} from '../tasks/model';
 import {diagnosisCode, number, type Inventory, type Slot, type WiringActions, type WiringState, type WiringDiagnosis} from './model';
 
@@ -98,7 +100,6 @@ const phases: Record<string, string> = {
   'committing-batch': '检查批内重复序列号',
   'binding-batch-slot': '绑定板卡身份',
   'saving-batch-slot': '保存槽位接线',
-  'restoring-board-os': '正在复位并核对系统启动',
   'batch-finished': '批次结束',
 };
 const statuses: Record<string, string> = {
@@ -180,24 +181,24 @@ const restoreResults: Record<string, string> = {
   failed: '复位失败', skipped: '未复位', cancelled: '复位已取消',
 };
 const passes = '第一遍逐个识别，不保存。第二遍每个槽位绑定成功后立即保存该槽位。';
-const restoreNote = '复位后同时观察各板的串口，每块板最多等待约 90 秒。期间工位独占 USB 枚举，其他识别、核对和刷机探测会返回 423。';
+const restoreNote = '回系统时各板依次复位，至少间隔 2 秒。复位后同时观察各板的串口，每块板最多等待约 90 秒。期间工位独占 USB 枚举，其他识别、核对和刷机探测会返回 423。';
 
 function active(state?: string) { return state === 'queued' || state === 'running'; }
 function text(value: unknown) { return typeof value === 'string' ? value : ''; }
-export function codeText(code: string) { return code ? codes[code] || code : ''; }
-function blockText(code: string) { return blockers[code] || code; }
-function saveReasonText(reason?: string) { return reason ? saveReasons[reason] || reason : ''; }
+export function codeText(code: string) { return known(codes, code) || ''; }
+function blockText(code: string) { return known(blockers, code) || ''; }
+function saveReasonText(reason?: string) { return known(saveReasons, reason) || ''; }
 
 function saveText(receipt: BatchReceipt): string {
-  if (receipt.status === 'conflict') return '冲突，未保存';
+  if (receipt.status === 'conflict') return translate('冲突，未保存');
   const binding = receipt.slot_binding;
-  if (binding?.state === 'saved') return '已保存';
-  if (binding?.state === 'pending-save') return '身份已绑定，保存结果尚未记录';
+  if (binding?.state === 'saved') return translate('已保存');
+  if (binding?.state === 'pending-save') return translate('身份已绑定，保存结果尚未记录');
   if (binding?.state === 'identity-bound-slot-unsaved') {
     const reason = saveReasonText(binding.reason);
-    return '身份已绑定、槽位未保存' + (reason ? '（' + reason + '）' : '');
+    return translate('身份已绑定、槽位未保存') + (reason ? '（' + reason + '）' : '');
   }
-  if (receipt.status === 'bound' || receipt.status === 'rotated') return '身份已绑定，保存结果未记录';
+  if (receipt.status === 'bound' || receipt.status === 'rotated') return translate('身份已绑定，保存结果未记录');
   return '';
 }
 
@@ -205,7 +206,7 @@ function reasonText(receipt: BatchReceipt): string {
   const parts: string[] = [];
   if (receipt.message) parts.push(receipt.message);
   if (receipt.blocked_by?.length) parts.push(receipt.blocked_by.map(blockText).join('、'));
-  if (receipt.blocking_task_id) parts.push('阻塞任务 ' + receipt.blocking_task_id);
+  if (receipt.blocking_task_id) parts.push(translate('阻塞任务') + ' ' + receipt.blocking_task_id);
   if (receipt.rotation?.blocked_by?.length) parts.push(receipt.rotation.blocked_by.map(blockText).join('、'));
   if (receipt.status === 'conflict') parts.push(codeText(receipt.code || 'duplicate-serial-in-batch'));
   if (!parts.length && receipt.status === 'skipped' && receipt.code) parts.push(codeText(receipt.code));
@@ -224,18 +225,18 @@ function linuxObserved(restore: BatchRestore): boolean {
 function restoreText(restore?: BatchRestore): string {
   if (!restore || !restore.result) return '';
   if (restore.result === 'reset') {
-    if (linuxObserved(restore)) return '已复位，已看到 Linux 启动信息';
+    if (linuxObserved(restore)) return translate('已复位，已看到 Linux 启动信息');
     switch (restore.verification) {
-      case 'waiting': return '已复位，正在等待系统启动';
-      case 'timeout': return '已复位，未看到系统启动（等待超时）';
-      case 'uart-changed': return '已复位，串口连接已变化，未能核对系统启动';
-      case 'not-watched': return '已复位，无法观察串口，未能核对系统启动';
-      case 'cancelled': return '已复位，启动核对已取消';
-      default: return '已复位（未核对系统启动）';
+      case 'waiting': return translate('已复位，正在等待系统启动');
+      case 'timeout': return translate('已复位，未看到系统启动（等待超时）');
+      case 'uart-changed': return translate('已复位，串口连接已变化，未能核对系统启动');
+      case 'not-watched': return translate('已复位，无法观察串口，未能核对系统启动');
+      case 'cancelled': return translate('已复位，启动核对已取消');
+      default: return translate('已复位（未核对系统启动）');
     }
   }
-  let label = restoreResults[restore.result] || restore.result;
-  if (restore.error) label += '：' + (blockers[restore.error] || restore.error);
+  let label = known(restoreResults, restore.result) || '';
+  if (restore.error) label += '：' + blockText(restore.error);
   return label;
 }
 
@@ -289,20 +290,20 @@ export function batchReceiptLine(receipt: BatchReceipt, live?: BatchProgressSlot
   const serial = text(receipt.serial) || text(receipt.identity?.serial);
   if (serial) parts.push(serial);
   const alias = text(receipt.port_alias);
-  if (alias) parts.push('接口别名 ' + alias);
+  if (alias) parts.push(translate('接口别名 ') + alias);
   const port = text(receipt.port);
-  if (port) parts.push('串口 ' + port);
+  if (port) parts.push(translate('串口 ') + port);
   const usb = receipt.usb ? (text(receipt.usb.endpoint) || text(receipt.usb.target_id)) : '';
   if (usb) parts.push('USB ' + usb);
   const save = saveText(receipt);
   if (save) parts.push(save);
   const reason = reasonText(receipt);
-  if (reason) parts.push('原因：' + reason);
+  if (reason) parts.push(translate('原因：') + reason);
   const diagnosis = diagnosisText(receipt);
-  if (diagnosis) parts.push('诊断：' + diagnosis);
+  if (diagnosis) parts.push(translate('诊断：') + diagnosis);
   const restore = restoreText(receipt.restore ?? live?.find(row => row.slot === receipt.slot)?.restore);
-  if (restore) parts.push('复位：' + restore);
-  if (receipt.identity_task_id) parts.push('读序列号任务 ' + receipt.identity_task_id);
+  if (restore) parts.push(translate('复位：') + restore);
+  if (receipt.identity_task_id) parts.push(translate('读序列号任务 ') + receipt.identity_task_id);
   return parts.join(' · ');
 }
 
@@ -315,7 +316,8 @@ export function batchSummaryText(result?: Pick<BatchResult, 'summary' | 'slots'>
     && !linuxObserved(restore)).length : 0;
   const value = (field?: number) => String(field ?? 0);
   return '计划 ' + value(summary.planned) + ' 个槽位 · 绑定 ' + value(summary.bound)
-    + ' · 换板 ' + value(summary.rotated) + ' · 跳过 ' + value(summary.skipped)
+    + ' · 换板 ' + value(summary.rotated) + (summary.mismatch ? ' · 换板被拒 ' + summary.mismatch : '')
+    + ' · 跳过 ' + value(summary.skipped)
     + ' · 失败 ' + value(summary.failed) + ' · 冲突 ' + value(summary.conflict)
     + ' · 未运行 ' + value(summary.not_run) + (unchecked ? ' · 复位未核对 ' + unchecked : '');
 }
@@ -670,13 +672,13 @@ function ProgressLine({state, wiring, batch}: {state: BatchPanelState; wiring: W
   if (!task) return error || (state.plan ? h('p', {className:'log-note', role:'status'}, '正在提交批量识别…') : null);
   if (active(task.state)) {
     const current = task.progress?.slot;
-    const phase = phases[task.progress?.phase || ''] || '';
+    const phase = phases[task.progress?.phase || ''] || phaseLabel(task.progress?.phase);
     const done = task.progress?.done, total = task.progress?.total;
     return h('div', {className:'wiring-batch-progress', role:'status'},
       error,
       h('span', null, current === undefined ? '正在批量识别。' : '当前槽位 ' + current + '。'),
       phase ? h('span', null, '阶段：' + phase + '。') : null,
-      done !== undefined && total !== undefined ? h('span', null, '已完成 ' + done + '/' + total + ' 个槽位。') : null,
+      done !== undefined && total !== undefined ? h('span', null, '已探测 ' + done + '/' + total + ' 个槽位。') : null,
       state.startedAt ? h('span', null, '用时 ' + elapsed(state) + '。') : null,
       state.cancelRequested || task.cancel_requested ? h('span', null, '已请求取消，正在等待当前槽位停止。') : null);
   }

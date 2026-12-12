@@ -2191,8 +2191,8 @@
     '结束后把已绑定的板卡复位回系统': 'Reset bound boards back to their system afterwards',
     '同一块板在同一槽位重新识别时，保留原来的 AI 访问设置。':
       'A board identified again in the same slot keeps its AI access setting.',
-    '复位后同时观察各板的串口，每块板最多等待约 90 秒。期间工位独占 USB 枚举，其他识别、核对和刷机探测会返回 423。':
-      'The station monitors all serial ports together for up to about 90 seconds per board after reset. It reserves USB enumeration during this time. Other identification, verification and flash probes return 423.',
+    '回系统时各板依次复位，至少间隔 2 秒。复位后同时观察各板的串口，每块板最多等待约 90 秒。期间工位独占 USB 枚举，其他识别、核对和刷机探测会返回 423。':
+      'Boards reset at least 2 seconds apart. The station watches their serial ports together for up to about 90 seconds per board. It reserves USB enumeration during this time. Other identification, verification and flash probes return 423.',
     '复位失败或未核对到系统启动，都不会改变识别和保存结果。':
       'A failed reset or an unverified boot leaves identification and saved wiring unchanged.',
     '开始批量识别': 'Start batch identification', '批量识别进行中…': 'Batch identification running…',
@@ -2231,7 +2231,8 @@
       'Reset the selected boards one at a time in slot order to enter download mode?',
     '正在批量识别。': 'Identifying slots…', '批量识别已停止。': 'Batch identification stopped.',
     '用时 ': 'Elapsed ',
-    '已完成 ': 'Completed ', '个槽位。': ' slots.',
+    '已探测 ': 'Probed ', '个槽位。': ' slots.', '探测进度': 'Probe progress',
+    ' · 换板被拒 ': ' · Replacements refused ',
     '计划 ': 'Planned ', ' 个槽位 · 绑定 ': ' slots · Bound ', ' · 换板 ': ' · Replacements ',
     ' · 跳过 ': ' · Skipped ', ' · 失败 ': ' · Failed ', ' · 冲突 ': ' · Conflicts ',
     ' · 未运行 ': ' · Not run ', ' · 复位未核对 ': ' · Boot unverified ',

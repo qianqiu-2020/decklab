@@ -339,6 +339,7 @@ function harness(options = {}) {
   // Browser globals live on window.  Mirror that relationship so separately loaded
   // modules expose the same globals here as they do in a real page.
   sandbox.window = sandbox;
+  if (options.i18n) sandbox.DeckLabI18n = options.i18n;
   loadPreact(sandbox);
   sandbox.addEventListener = function () {};
   sandbox.confirm = text => {
@@ -4902,16 +4903,21 @@ test('a directory promotion before its task receipt keeps only the matching arch
   }
 });
 
-test('pair-only status sentences are translated in English', async () => {
+function englishI18n() {
   const root = {nodeType: 1, childNodes: [], getAttribute: () => null};
   const translated = {navigator: {language: 'en-US'},
     document: {documentElement: root, querySelectorAll: () => []},
     MutationObserver: class {observe() {}}, CustomEvent: class {}, dispatchEvent() {}};
   translated.window = translated;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static/i18n.js'), 'utf8'), translated);
+  return translated.DeckLabI18n;
+}
+
+test('pair-only status sentences are translated in English', async () => {
+  const i18n = englishI18n();
   for (const sentence of ['USB 已出现，正在核对串口回显…',
     'USB 和串口已配对，板号待定。串口登录识别后会补上板号。']) {
-    const english = translated.DeckLabI18n.translate(sentence);
+    const english = i18n.translate(sentence);
     assert.notEqual(english, sentence, sentence);
     assert.doesNotMatch(english, /[一-鿿]/, sentence + ' kept Chinese text');
   }
@@ -5661,6 +5667,45 @@ test('task diagnostics show the single slot diagnosis before its fallback code',
     h.take('/api/task').resolve({task}); await drain();
     assert.ok(h.get('diagnostics-task-technical').textContent.includes(
       '接线诊断' + (code === 'unknown' ? 'prior-board-busy' : code)));
+  }
+});
+
+test('English batch details translate live and archived boot evidence without editing raw data', async () => {
+  for (const running of [true, false]) {
+    const h = harness({i18n:englishI18n()});
+    h.take('/api/devices').resolve({devices:[{key:'A', serial:'SN-A', connection_id:'current', alive:true}]});
+    await drain(); h.select('A');
+    const phase = 'restoring-board-os';
+    const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state:running ? 'running' : 'completed',
+      progress:{phase, stages:[{phase, at_ms:1700000000000}], done:4, total:4,
+        slots:[{slot:0, restore:{result:'reset', verification:'waiting'}}]},
+      result:{operation:'identify-batch', slots:[
+        {slot:0, status:'bound', serial:'SN-已保存', port_alias:'绑定', port:'/dev/复位', slot_binding:{state:'saved'},
+          restore:running ? undefined : {result:'reset', verification:'timeout', verified:false}},
+        {slot:1, status:'bound', restore:{result:'reset', verification:'linux', verified:true}},
+        {slot:2, status:'bound', restore:{result:'reset'}},
+        {slot:3, status:'mismatch', message:'原文：已保存', diagnosis:{code:'serial-mismatch'}}],
+        summary:{planned:4, probed:4, bound:3, mismatch:1}}};
+    h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+    h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
+    h.take('/api/task').resolve({task}); await drain();
+    const technical = h.get('diagnostics-task-technical').textContent;
+    assert.match(technical, /Resetting boards and verifying boot/);
+    assert.match(technical, /Planned 4 slots · Bound 3.*Replacements refused 1/);
+    assert.match(technical, /SN-已保存.*Port alias 绑定.*Serial port \/dev\/复位.*Saved/);
+    assert.match(technical, /Reason: 原文：已保存.*serial-mismatch/);
+    assert.match(technical, /Reset sent\. Linux boot messages seen/);
+    assert.match(technical, /Reset sent \(boot unverified\)/);
+    assert.doesNotMatch(technical, /未核对系统启动|把已绑定的板卡复位回系统|把Bound/);
+    if (running) {
+      assert.match(technical, /Reset sent\. Waiting for the OS to boot/);
+      assert.doesNotMatch(technical, /Boot unverified \d/);
+      assert.doesNotMatch(h.get('diagnostics-body').children[0].textContent, /100%/);
+    } else {
+      assert.match(technical, /Reset sent\. Timed out waiting for boot messages/);
+      assert.match(technical, /Boot unverified 1/);
+      assert.doesNotMatch(technical, /Waiting for the OS to boot/);
+    }
   }
 });
 
@@ -6747,7 +6792,7 @@ test('reopening the wiring panel follows a running batch instead of starting ano
   await drain();
   assert.match(dialog.textContent, /当前槽位 2/);
   assert.match(dialog.textContent, /阶段：等待新 USB 并核对串口/);
-  assert.match(dialog.textContent, /已完成 1\/2 个槽位/);
+  assert.match(dialog.textContent, /已探测 1\/2 个槽位/);
   assert.equal(byId('wiring-batch-allow-agent').checked, false, 'an older task without a recorded choice grants nothing');
   assert.equal(byId('wiring-batch-start').disabled, true, 'a running batch cannot be started again');
   assert.equal(byId('wiring-batch-start').textContent, '批量识别进行中…');
@@ -6808,7 +6853,7 @@ test('batch panel starts one controller batch and shows live progress', async ()
   await drain();
   assert.match(dialog.textContent, /当前槽位 0/);
   assert.match(dialog.textContent, /阶段：准备槽位/);
-  assert.match(dialog.textContent, /已完成 0\/2 个槽位/);
+  assert.match(dialog.textContent, /已探测 0\/2 个槽位/);
   assert.match(dialog.textContent, /用时 [0-9]+ 秒/);
 
   h.take('/api/task', request => request.url.includes('id=' + taskId)).resolve(
@@ -6818,7 +6863,7 @@ test('batch panel starts one controller batch and shows live progress', async ()
   await drain();
   assert.match(dialog.textContent, /当前槽位 2/);
   assert.match(dialog.textContent, /阶段：等待新 USB 并核对串口/);
-  assert.match(dialog.textContent, /已完成 1\/2 个槽位/);
+  assert.match(dialog.textContent, /已探测 1\/2 个槽位/);
   assert.match(dialog.textContent, /SN-EXAMPLE-1/);
 
   const result = {
@@ -6859,7 +6904,7 @@ test('batch boot checks retain saved rows, merge live observations and count onl
   const restore = byId('wiring-batch-restore-os');
   restore.checked = true;
   restore.emit('change');
-  assert.match(dialog.textContent, /同时观察.*90 秒.*423.*不会改变识别和保存结果/);
+  assert.match(dialog.textContent, /至少间隔 2 秒.*同时观察.*90 秒.*423.*不会改变识别和保存结果/);
   byId('wiring-batch-start').click();
   assert.match(h.dialogs.at(-1).text, /90 秒.*423/);
   const start = h.take('/api/identify-batch');
