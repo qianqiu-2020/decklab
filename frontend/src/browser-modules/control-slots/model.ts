@@ -94,6 +94,10 @@ export interface WiringDiagnosis {
 }
 export interface SlotDiagnosis {
   taskId: string;
+  taskState?: string;
+  serial?: string;
+  uart_connection_id?: string;
+  usb?: {endpoint?: string};
   updated?: number;
   diagnosis?: Partial<WiringDiagnosis>;
   code?: string;
@@ -106,9 +110,31 @@ export interface SlotDiagnosis {
   connectionId?: string;
 }
 
-/** A legacy batch can report unknown even after a successful binding. */
-export function diagnosisCode(receipt: {diagnosis?: {code?: string}; code?: string; status?: string}) {
-  const code = receipt.diagnosis?.code;
+export const DIAGNOSIS_STEPS = ['controller', 'control', 'boot-output', 'usb', 'loader', 'echo', 'identity', 'binding'];
+export function bindingLabel(taskState?: string) {
+  return taskState === 'running' ? '待绑定' : '未记录绑定结果';
+}
+
+/** Pass one is only a wiring snapshot. A later slot outcome takes precedence
+    until pass two replaces the snapshot with its final diagnosis. */
+export function diagnosisCode(receipt: Partial<SlotDiagnosis>) {
+  const {diagnosis, status} = receipt;
+  const code = diagnosis?.code;
+  // The stored code can be unknown until binding. Interpret it for display
+  // only when the reader and the wiring checks agree on the probe.
+  if (status === 'probed' && (code === 'ready' || code === 'unknown')) {
+    if (receipt.code) return receipt.code;
+    const checks = diagnosis?.checks;
+    return diagnosis?.mode === 'identity' && diagnosis.identity_status === 'confirmed' && !diagnosis.step
+      && diagnosis.serial && diagnosis.serial === receipt.serial && diagnosis.uart_port
+      && /^[a-f0-9]{24}$/.test(receipt.uart_connection_id || '')
+      && diagnosis.usb_path && diagnosis.usb_path === receipt.usb?.endpoint
+      && checks?.length === DIAGNOSIS_STEPS.length && checks[5]?.code === 'uart-echo-matched'
+      && checks[6]?.code === 'identity-confirmed' && DIAGNOSIS_STEPS.every((step, i) => checks[i]?.step === step
+        && (step === 'binding' ? checks[i].status === 'pending' && checks[i].code === '' : checks[i].status === 'ok'))
+      ? 'ready' : 'unknown';
+  }
+  if (code === 'ready' && status && (receipt.code || diagnosis?.identity_status === 'confirmed')) return receipt.code || '';
   if (code && code !== 'unknown') return code;
   if (code === 'unknown' && (receipt.status === 'bound' || receipt.status === 'rotated')) return '';
   return receipt.code || code || '';

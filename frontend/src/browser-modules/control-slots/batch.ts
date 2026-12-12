@@ -2,7 +2,7 @@ import {createClient, errorMessage, stateLabel} from '../tasks/client';
 import {phaseLabel} from '../tasks/presentation';
 import {known, translate} from '../diagnostics/report-model';
 import type {TaskFailure} from '../tasks/model';
-import {conflictingControllerEvidence, controllerConflict, diagnosisCode, number,
+import {bindingLabel, conflictingControllerEvidence, controllerConflict, diagnosisCode, number,
   type Inventory, type Slot, type WiringActions, type WiringState, type WiringDiagnosis} from './model';
 
 const {h} = window.preact;
@@ -48,7 +48,7 @@ export interface BatchTask {
   flash?: {identify_batch?: StoredBatch};
 }
 
-interface StoredBatchSlot {slot?: number; prior_serial?: string}
+interface StoredBatchSlot {slot: number; prior_serial?: string}
 interface StoredBatch {
   controller?: string; allow_agent?: boolean; restore_os?: boolean; slots?: StoredBatchSlot[];
 }
@@ -86,7 +86,8 @@ export interface BatchController {
   start(wiring: WiringState): Promise<void>;
   cancel(): Promise<void>;
   repair(wiring: WiringState, receipt: BatchReceipt): Promise<void>;
-  resume(inventory: Inventory): Promise<void>;
+  resume(inventory: Inventory, ended: (id: string) => boolean): Promise<void>;
+  settle(task: BatchTask): void;
   clearSelection(): void;
   dispose(): void;
 }
@@ -216,8 +217,9 @@ function reasonText(receipt: BatchReceipt): string {
   return parts.join('；');
 }
 
-function diagnosisText(receipt: BatchReceipt): string {
+function diagnosisText(receipt: BatchReceipt, taskState?: string): string {
   const code = diagnosisCode(receipt);
+  if (!receipt.code && code === 'ready' && receipt.status === 'probed') return translate(bindingLabel(taskState));
   const label = conflictingControllerEvidence(receipt) ? translate(controllerConflict) : codeText(code);
   return code ? label + '（' + code + '）' : '';
 }
@@ -289,7 +291,7 @@ export function batchStatusLabel(status?: string): string {
   return status ? statuses[status] || status : '';
 }
 
-export function batchReceiptLine(receipt: BatchReceipt, live?: BatchProgressSlot[]): string {
+export function batchReceiptLine(receipt: BatchReceipt, taskState?: string, live?: BatchProgressSlot[]): string {
   const parts: string[] = [];
   const serial = text(receipt.serial) || text(receipt.identity?.serial);
   if (serial) parts.push(serial);
@@ -303,7 +305,7 @@ export function batchReceiptLine(receipt: BatchReceipt, live?: BatchProgressSlot
   if (save) parts.push(save);
   const reason = reasonText(receipt);
   if (reason) parts.push(translate('原因：') + reason);
-  const diagnosis = diagnosisText(receipt);
+  const diagnosis = diagnosisText(receipt, taskState);
   if (diagnosis) parts.push(translate('诊断：') + diagnosis);
   const restore = restoreText(receipt.restore ?? live?.find(row => row.slot === receipt.slot)?.restore);
   if (restore) parts.push(translate('复位：') + restore);
@@ -488,6 +490,7 @@ class Panel implements BatchController {
   }
 
   private async watch(task: BatchTask) {
+    const watching = () => !this.ended && this.state.task?.id === task.id;
     try {
       await this.client.watchResult<BatchTask, BatchResult>(task, {key: ''}, current => {
         this.state.task = current;
@@ -496,22 +499,33 @@ class Panel implements BatchController {
           this.state.busy = false;
         }
         this.redraw();
-      }, () => this.present() && !this.disposed);
+      }, () => this.present() && !this.disposed && watching());
     } catch (error) {
+      if (!watching()) return;
       const failure = error as TaskFailure;
       if (failure?.task) this.state.task = failure.task;
       if (this.present() && this.state.task?.state !== 'cancelled') {
         this.state.error = failureText(error);
       }
     } finally {
-      const current = this.state.task;
-      if (current?.state && !active(current.state)) {
-        this.state.endedAt ||= Date.now();
-        this.finish();
+      if (watching()) {
+        const current = this.state.task;
+        if (current?.state && !active(current.state)) this.finish();
+        this.state.busy = false;
+        if (this.present()) this.redraw();
       }
-      this.state.busy = false;
-      if (this.present()) this.redraw();
     }
+  }
+
+  // A validated history response can finish the watch even when its next
+  // poll is still pending or access to that poll has been revoked.
+  settle(task: BatchTask) {
+    if (!task.id || task.id !== this.state.task?.id || !active(this.state.task.state)) return;
+    if (this.state.plan) this.state.plan.recheck = true;
+    this.state.task = task;
+    this.state.busy = false;
+    this.state.endedAt = Date.now();
+    this.finish();
   }
 
   /* A batch save moves the wiring revision. Refresh what the dialog and the
@@ -586,7 +600,7 @@ class Panel implements BatchController {
   /* A reloaded page has no local plan. Find the batch that still holds the
      USB enumeration lock and follow it instead of offering a second start.
      A list failure only means no batch was reattached. */
-  async resume(inventory: Inventory) {
+  async resume(inventory: Inventory, ended: (id: string) => boolean) {
     if (this.disposed || this.state.task || this.state.busy) return;
     let tasks: BatchTask[] = [];
     try {
@@ -596,7 +610,7 @@ class Panel implements BatchController {
       return;
     }
     if (!this.present() || this.state.task || this.state.busy || this.disposed) return;
-    const running = tasks.find(task => active(task.state) && task.kind === 'hardware-enter-download'
+    const running = tasks.find(task => task.id && !ended(task.id) && active(task.state) && task.kind === 'hardware-enter-download'
       && task.result?.operation === 'identify-batch');
     if (!running) return;
     const plan = planFromTask(running, inventory);
@@ -652,7 +666,7 @@ function rows(wiring: WiringState, state: BatchPanelState): RowView[] {
       usb: text(usb),
       save: saveText(receipt),
       reason: reasonText(receipt),
-      diagnosis: diagnosisText(receipt),
+      diagnosis: diagnosisText(receipt, state.task?.state),
       // An archived binding can coexist with a running boot check.
       restore: restoreText(receipt.restore ?? (active(state.task?.state) ? live?.restore : undefined)),
       receipt,

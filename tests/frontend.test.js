@@ -6191,6 +6191,90 @@ function wiringDiagnosisFixture(code, checks, actions = [], extra = {}) {
 }
 const WIRING_STEPS = ['controller', 'control', 'boot-output', 'usb', 'loader', 'echo', 'identity', 'binding'];
 
+function probeDiagnosis(code = 'ready') {
+  const codes = ['controller-online', 'controller-acknowledged', 'boot-output-observed', 'usb-enumerated',
+    'loader-ready', 'uart-echo-matched', 'identity-confirmed', ''];
+  return wiringDiagnosisFixture(code, WIRING_STEPS.map((step, i) => wiringCheck(step, i === 7 ? 'pending' : 'ok', codes[i])),
+    code === 'unknown' ? ['check-task-receipt'] : [], {usb_path:'1.2', target_id:'c'.repeat(24)});
+}
+
+function probeReceipt(slot, code = 'ready') {
+  return {slot, status:'probed', serial:'SN-EXAMPLE-1', uart_connection_id:'a'.repeat(24),
+    usb:{endpoint:'1.2', target_id:'c'.repeat(24)}, diagnosis:probeDiagnosis(code)};
+}
+
+test('probe diagnosis keeps pending binding separate from failures in slot history', async () => {
+  const {panels, rescan} = await openWiringWithDiagnosis(null);
+  const receipt = {...probeReceipt(1), message:'original detail'};
+  const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state:'running',
+    flash:{identify_batch:{controller:'A'}}, result:{operation:'identify-batch', slots:[receipt]}};
+  async function show(diagnosis) {
+    receipt.diagnosis = diagnosis;
+    (await rescan()).resolve({tasks:[task]});
+    await drain();
+    return panels()[0];
+  }
+  for (const code of ['ready', 'unknown']) {
+    const panel = await show(probeDiagnosis(code));
+    assert.match(panel.textContent, /待绑定.*original detail.*绑定待运行/);
+    assert.doesNotMatch(panel.textContent, /全部通过|预检通过|查看任务记录|失败|已保存/);
+  }
+  for (const code of ['ready', 'unknown']) {
+    for (const field of ['serial', 'uart_port', 'usb_path']) {
+      const panel = await show({...probeDiagnosis(code), [field]:''});
+      assert.doesNotMatch(panel.textContent, /待绑定|预检通过/);
+    }
+    const incomplete = probeDiagnosis(code);
+    incomplete.checks[3].status = 'pending';
+    assert.doesNotMatch((await show(incomplete)).textContent, /待绑定|预检通过/);
+    const missingEcho = probeDiagnosis(code);
+    missingEcho.checks[5].code = '';
+    assert.doesNotMatch((await show(missingEcho)).textContent, /待绑定|预检通过/);
+  }
+  receipt.uart_connection_id = '';
+  assert.match((await show(probeDiagnosis('unknown'))).textContent, /没有留下足够的证据.*查看任务记录/);
+  receipt.status = 'failed';
+  assert.match((await show(probeDiagnosis('unknown'))).textContent, /没有留下足够的证据.*original detail/);
+  receipt.code = 'console-changed';
+  assert.match((await show(probeDiagnosis())).textContent, /失败.*回显串口已经不在线.*original detail/);
+  Object.assign(receipt, probeReceipt(1), {code:''});
+  for (const code of ['ready', 'unknown']) {
+    task.id = code === 'ready' ? 'c'.repeat(24) : 'd'.repeat(24);
+    task.state = 'interrupted';
+    assert.match((await show(probeDiagnosis(code))).textContent, /已中断.*未记录绑定结果.*original detail.*绑定结果未知/);
+    task.state = 'running';
+    assert.match((await show(probeDiagnosis(code))).textContent, /已中断.*未记录绑定结果/);
+  }
+});
+
+test('probe diagnosis in task details preserves the later cancellation and restore result', async () => {
+  for (const state of ['running', 'interrupted', 'cancelled']) {
+    const h = harness({i18n:englishI18n()});
+    h.take('/api/devices').resolve({devices:[{key:'A', serial:'SN-A', connection_id:'current', alive:true}]});
+    await drain(); h.select('A');
+    const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state,
+      result:{operation:'identify-batch', slots:state !== 'cancelled' ? [probeReceipt(0), probeReceipt(1, 'unknown')] : [
+        {slot:0, status:'not-run', code:'bind-not-run', diagnosis:probeDiagnosis(), message:'raw detail'},
+        {slot:1, status:'not-run', code:'bind-not-run', diagnosis:probeDiagnosis('unknown')},
+        {slot:2, status:'bound', diagnosis:probeDiagnosis(), restore:{result:'reset', verification:'linux', verified:true}},
+      ]}};
+    h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+    h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
+    h.take('/api/task').resolve({task}); await drain();
+    const body = h.get('diagnostics-task-technical').textContent;
+    if (state === 'running') {
+      assert.match(body, /Binding pending.*Binding pending/);
+      assert.doesNotMatch(body, /Unknown reason|Saved|All eight/);
+    } else if (state === 'interrupted') {
+      assert.match(body, /No binding result recorded.*No binding result recorded/);
+      assert.doesNotMatch(body, /Binding pending|Saved|All eight/);
+    } else {
+      assert.match(body, /raw detail.*bind-not-run.*bind-not-run.*Linux boot messages seen/);
+      assert.doesNotMatch(body, /Binding pending|Unknown reason|Ready/);
+    }
+  }
+});
+
 async function openWiringWithDiagnosis(diagnosis, serial = 'SN-EXAMPLE-1', tasks) {
   const h = harness({wiring:true, confirm:true});
   const origin = 'https://ha.example.test', revision = 'fixture-revision';
@@ -7225,6 +7309,156 @@ async function openBatchPanel(details, prior = '', i18n) {
   };
   return {h, dialog, byId, tick, revision, origin, controllers, slot};
 }
+
+test('probe diagnosis on a live batch distinguishes complete snapshots from a real unknown', async () => {
+  for (const english of [false, true]) {
+    const {h, dialog, byId, tick} = await openBatchPanel(null, '', english ? englishI18n() : undefined);
+    tick(0); tick(1); tick(2);
+    byId('wiring-batch-start').click();
+    const task = {id:'b'.repeat(24), state:'running', kind:'hardware-enter-download',
+      result:{operation:'identify-batch', controller:'A', slots:[
+        probeReceipt(0), probeReceipt(1, 'unknown'),
+        {slot:2, status:'failed', diagnosis:probeDiagnosis('unknown'), message:'raw failure'},
+      ]}};
+    h.take('/api/identify-batch').resolve({task});
+    await drain();
+    assert.equal(dialog.textContent.split(english ? 'Binding pending' : '待绑定').length, 3);
+    assert.equal(dialog.textContent.split('（unknown）').length, 2);
+    assert.match(dialog.textContent, /raw failure/);
+    const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+    const table = children(dialog).find(node => node.className === 'wiring-batch-table');
+    assert.doesNotMatch(table.textContent, /全部通过|已保存|All eight|Saved/);
+    h.take('/api/task').resolve({task:{...task, state:'cancelled', result:{...task.result,
+      slots:[{slot:0, status:'not-run', code:'bind-not-run', diagnosis:probeDiagnosis()}]}}});
+    await drain();
+    assert.match(dialog.textContent, /bind-not-run/);
+    assert.doesNotMatch(dialog.textContent, /待绑定|Binding pending/);
+  }
+});
+
+test('probe diagnosis reconciles interrupted, cancelled and failed slots in one open window', async () => {
+  for (const [state, status, code, label, delayed] of [
+    ['cancelled', 'not-run', 'bind-not-run', '未进入绑定', false],
+    ['interrupted', 'probed', '', '未记录绑定结果', false],
+    ['completed', 'failed', 'console-changed', '回显串口已经不在线', true],
+  ]) {
+    const {h, dialog, revision} = await openBatchPanel();
+    const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state:'running',
+      flash:{identify_batch:{controller:'A', slots:[{slot:0}]}},
+      result:{operation:'identify-batch', controller:'A', slots:[probeReceipt(0)]}};
+    const history = h.take('/api/tasks', r => r.url === '/api/tasks?limit=20');
+    h.take('/api/tasks', r => r.url.includes('offset=0')).resolve({tasks:[task]});
+    if (!delayed) history.resolve({tasks:[task]});
+    await drain();
+    assert.equal(dialog.textContent.split('待绑定').length - 1, delayed ? 1 : 2);
+    const slot = {...probeReceipt(0, state === 'cancelled' ? 'unknown' : 'ready'), status, code, message:'slot detail'};
+    h.take('/api/task').resolve({task:{...task, state, error:'batch detail', result:{...task.result, slots:[slot]}}});
+    await drain();
+    h.take('/api/control-slots', r => r.body.action === 'list').resolve({revision});
+    if (delayed) history.resolve({tasks:[task]});
+    await drain();
+    assert.equal(dialog.textContent.split(label).length - 1, 2, dialog.textContent);
+    assert.equal(dialog.textContent.split('slot detail').length - 1, 2);
+    assert.doesNotMatch(dialog.textContent, /待绑定|预检通过/);
+    if (state === 'interrupted') assert.match(dialog.textContent, /batch detail/);
+    if (status === 'not-run') assert.match(dialog.textContent, /绑定未运行/);
+    if (status === 'failed') assert.match(dialog.textContent, /绑定未绑定/);
+  }
+});
+
+test('probe diagnosis never resumes or polls a batch already cancelled in history', async () => {
+  for (const order of ['late resume', 'late 403', 'early 403', 'stale poll', 'scheduled poll']) {
+    const {h, dialog, byId} = await openBatchPanel();
+    const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state:'running', updated:100,
+      flash:{identify_batch:{controller:'A', slots:[{slot:0}]}},
+      result:{operation:'identify-batch', controller:'A', slots:[probeReceipt(0, 'unknown')]}};
+    const stopped = {...task, state:'cancelled', updated:110, result:{...task.result, slots:[
+      {...probeReceipt(0, 'unknown'), status:'not-run', code:'bind-not-run', message:'cancelled slot detail'},
+    ]}};
+    const history = h.take('/api/tasks', r => r.url === '/api/tasks?limit=20');
+    const resume = h.take('/api/tasks', r => r.url.includes('offset=0'));
+    const polls = () => h.requests.filter(r => r.url.startsWith('/api/task?id=' + task.id));
+    let poll;
+    if (order !== 'late resume') {
+      resume.resolve({tasks:[task]}); await drain();
+      assert.ok(byId('wiring-batch-cancel'));
+      poll = h.take('/api/task');
+      if (order === 'early 403') poll.resolve({error:'access revoked'}, 403);
+      if (order === 'scheduled poll') poll.resolve({task});
+      await drain();
+    }
+    history.resolve({tasks:[stopped]}); await drain();
+    if (order === 'late resume') resume.resolve({tasks:[task]});
+    if (order === 'late 403') poll.resolve({error:'access revoked'}, 403);
+    if (order === 'stale poll') poll.resolve({task});
+    if (order === 'scheduled poll') h.fire(h.timer(1000)[0]);
+    await drain();
+    assert.match(dialog.textContent, /未进入绑定.*cancelled slot detail/);
+    assert.doesNotMatch(dialog.textContent, /待绑定|绑定待运行|取消批量识别/, order);
+    assert.equal(byId('wiring-batch-cancel'), undefined, order);
+    assert.equal(polls().length, order === 'late resume' ? 0 : 1, order);
+    if (order !== 'late resume') assert.match(dialog.textContent, /批量识别已取消/);
+  }
+});
+
+test('probe diagnosis remembers cancellation even when a newer task owns the same history row', async () => {
+  for (const order of ['late resume', 'stale history', 'other task only']) {
+    const cancelled = order !== 'other task only';
+    const {h, dialog, byId, origin, controllers, slot} = await openBatchPanel();
+    const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state:'running', updated:100,
+      flash:{identify_batch:{controller:'A', slots:[{slot:0}]}},
+      result:{operation:'identify-batch', controller:'A', slots:[probeReceipt(0, 'unknown')]}};
+    const stopped = {...task, state:'cancelled', updated:110, result:{...task.result, slots:[
+      {...probeReceipt(0, 'unknown'), status:'not-run', code:'bind-not-run', message:'earlier cancellation'},
+    ]}};
+    const newer = {...task, id:'c'.repeat(24), state:'completed', updated:120, result:{...task.result, slots:[
+      {...probeReceipt(0, 'unknown'), status:'failed', code:'console-changed', message:'newer failure'},
+    ]}};
+    const resume = h.take('/api/tasks', r => r.url.includes('offset=0'));
+    h.take('/api/tasks', r => r.url === '/api/tasks?limit=20').resolve({tasks:cancelled ? [newer, stopped] : [newer]});
+    await drain();
+    if (order === 'stale history') {
+      byId('wiring-batch-scan').click();
+      h.take('/api/control-slots', r => r.body.action === 'discover').resolve({origin, scan:'next', controllers, slots:[slot(0)]});
+      await drain();
+      h.take('/api/tasks', r => r.url === '/api/tasks?limit=20').resolve({tasks:[task]});
+      await drain();
+      assert.match(dialog.textContent, /newer failure/);
+    }
+    resume.resolve({tasks:[task]});
+    await drain();
+    const polls = h.requests.filter(r => r.url.startsWith('/api/task?id=' + task.id));
+    assert.match(dialog.textContent, /回显串口已经不在线.*newer failure/);
+    assert.doesNotMatch(dialog.textContent, /earlier cancellation/);
+    if (cancelled) {
+      assert.equal(polls.length, 0);
+      assert.doesNotMatch(dialog.textContent, /待绑定|取消批量识别/);
+      assert.equal(byId('wiring-batch-cancel'), undefined);
+    } else {
+      assert.equal(polls.length, 1, 'another task alone cannot rule out this running batch');
+      assert.ok(byId('wiring-batch-cancel'));
+    }
+  }
+});
+
+test('probe diagnosis rejects a foreign slot when history tries to settle a watched batch', async () => {
+  const {h, byId, dialog} = await openBatchPanel();
+  const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state:'running',
+    flash:{identify_batch:{controller:'A', slots:[{slot:0}, {slot:1}]}},
+    result:{operation:'identify-batch', controller:'A', slots:[probeReceipt(0, 'unknown'), probeReceipt(1, 'unknown')]}};
+  h.take('/api/tasks', r => r.url.includes('offset=0')).resolve({tasks:[task]}); await drain();
+  const slots = [{...probeReceipt(0), status:'not-run', code:'bind-not-run'},
+    {...probeReceipt(1), controller:'B', status:'bound', message:'foreign slot'}];
+  h.take('/api/tasks', r => r.url === '/api/tasks?limit=20').resolve({tasks:[
+    {...task, state:'cancelled', result:{...task.result, slots}},
+  ]});
+  await drain();
+  assert.ok(byId('wiring-batch-cancel'));
+  assert.doesNotMatch(dialog.textContent, /foreign slot|批量识别已取消/);
+  h.take('/api/task').resolve({task:{...task, state:'interrupted', error:'original task stopped'}});
+  await drain();
+  assert.match(dialog.textContent, /original task stopped/);
+});
 
 test('registry degradation blocks an open batch and requires a new scan and selection after recovery', async () => {
   const {h, dialog, byId, tick} = await openBatchPanel();

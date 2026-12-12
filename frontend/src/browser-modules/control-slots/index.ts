@@ -92,6 +92,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       }
     });
     const allRows = () => state.groups?.flatMap(group => group.rows) || [];
+    const terminal = (status?: string) => ['cancelled', 'interrupted', 'failed', 'completed'].includes(status || '');
+    let endedBatchIds: string[] = [];
 
     function showControlError(error: unknown, taskId?: string) {
       const blocker = (error as {blockingTask?: string} | null)?.blockingTask;
@@ -114,8 +116,9 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
 
     function rememberDiagnosis(key: string, task: TaskRecord, row?: Slot, receipt: BatchReceipt = singleReceipt(task)) {
       if (!key) return;
-      const {diagnosis, code, status, message, blocking_task_id} = receipt;
-      const record: SlotDiagnosis = {taskId:task.id, updated:task.updated || task.created,
+      const {diagnosis, code, status, message, blocking_task_id, serial, uart_connection_id, usb} = receipt;
+      const record: SlotDiagnosis = {taskId:task.id, taskState:task.state, updated:task.updated || task.created,
+        serial, uart_connection_id, usb,
         origin:state.origin, rowSerial:row?.serial, rowDigest:row?.slot_digest,
         connectionId:unrecognized?.connection_id, diagnosis, code, status, message, blocking_task_id};
       state.diagnoses?.set(key, record);
@@ -223,6 +226,33 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       };
     }
 
+    function reconcileBatch(rows: Slot[], recent?: TaskRecord[] | null) {
+      if (!recent?.length) return;
+      // A newer task can win the same slot's history row. Keep one page of
+      // confirmed IDs to reject stale running snapshots, never as receipts.
+      const finished = recent.filter(item => item.id && terminal(item.state) && item.result?.operation === 'identify-batch'
+        && rows.some(row => rowReceipt(item, row)));
+      endedBatchIds = [...new Set([...finished.map(item => item.id), ...endedBatchIds])].slice(0, 20);
+
+      // Only a complete, matching batch may settle an existing watch.
+      const {task, plan} = batch.state;
+      if (!task?.id || !running(task) || !plan || plan.origin !== state.origin) return;
+      const final = finished.find(item => item.id === task.id && item.flash?.identify_batch?.controller === plan.controller);
+      const slots = final?.result?.slots;
+      if (!final || !Array.isArray(slots) || !slots.length) return;
+      for (const slot of slots) {
+        const planned = plan.slots.find(p => p.slot === slot?.slot);
+        const row = rows.find(r => r.key === planned?.key);
+        if (!row || rowReceipt(final, row) !== slot) return;
+      }
+      for (const old of task.result?.slots || []) {
+        const slot = slots.find(item => item.slot === old.slot);
+        const serial = slot?.serial || slot?.identity?.serial;
+        if (!slot || (old.serial && serial && serial !== old.serial)) return;
+      }
+      batch.settle(final);
+    }
+
     function loadSlotDiagnoses(rows: Slot[]) {
       const generation = sequence, request = ++historyRequest;
       const connectionId = unrecognized?.connection_id;
@@ -246,6 +276,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       function update() {
         if (!current()) return;
         state.diagnosisUnavailable = recent === null || pairs === null;
+        reconcileBatch(rows, recent);
         const candidates = [...(recent || []), ...(pairs || [])].sort((a, b) => timestamp(b) - timestamp(a));
         for (const row of rows) {
           // A live result written since either request started wins even if
@@ -257,6 +288,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
             receipt = rowReceipt(task, row);
             if (receipt) { match = task; break; }
           }
+          if (match && running(match) && (endedBatchIds.includes(match.id)
+              || (prior?.taskId === match.id && terminal(prior.taskState)))) continue;
           if (!recent || !pairs) {
             if (!match || (prior && (prior.updated || 0) >= timestamp(match))) continue;
           }
@@ -1066,6 +1099,21 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       },
     };
     function draw() {
+      // List and watch replies can arrive in either order. Reconcile only
+      // the same running task, using the normal history identity checks.
+      const watched = batch.state.task;
+      if (watched?.id) {
+        const task: TaskRecord = {...watched, id:watched.id};
+        for (const row of allRows()) {
+          const prior = state.diagnoses?.get(row.key);
+          if (prior?.taskId !== task.id || terminal(prior.taskState)) continue;
+          const receipt = rowReceipt(task, row);
+          if (running(task) && ((task.updated || task.created || 0) < (prior.updated || 0)
+              || prior.status !== 'probed' || receipt?.status === 'probed')) continue;
+          if (receipt) rememberDiagnosis(row.key, task, row, receipt);
+          else if (!running(task)) state.diagnoses?.delete(row.key);
+        }
+      }
       render(h(WiringDialog, {title, state, actions, unrecognized:!!unrecognized, targetPort, batch}), dialog);
     }
 
@@ -1152,7 +1200,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         }
         state.controllers = (inventory.controllers || []).filter(item => item.origin === state.origin);
         draw();
-        if (state.stationOverview && !state.guide) void batch.resume(inventory);
+        if (state.stationOverview && !state.guide) void batch.resume(inventory, id => endedBatchIds.includes(id));
         if (state.networkOpen && !hint) await autoScan();
       } catch (error) {
         if (present() && generation === sequence) {

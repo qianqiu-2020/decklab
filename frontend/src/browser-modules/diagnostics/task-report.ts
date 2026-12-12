@@ -178,7 +178,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
       ['批内冲突序列号', (result.identity_conflicts || []).join('、')],
       ...receipts.map(receipt => [
         '槽位 ' + (receipt.slot ?? '?') + ' · ' + (batchStatusLabel(receipt.status) || '状态未知'),
-        batchReceiptLine(receipt, running && Array.isArray(p.slots) ? p.slots : undefined)] as Field),
+        batchReceiptLine(receipt, t.state, running && Array.isArray(p.slots) ? p.slots : undefined)] as Field),
     ]);
   }
   const steps = (Array.isArray(p.stages) ? p.stages : []).map(stage => ({
