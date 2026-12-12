@@ -85,12 +85,25 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
       const error = task.error || '', evidence = task.flash, phase = task.progress?.phase;
       const written = writeOutcome(task.result?.write_result) || writeOutcome(evidence?.write_result);
       const diagnostic = error.match(/（诊断 [a-f0-9]+）/)?.[0];
-      // A failed step alone says nothing about earlier storage writes.
-      if (evidence?.operation === 'fastboot-sequence' && task.outcome === 'not-issued'
-          && failedBeforeWriting(task) && evidence.cleanup_confirmed === true
-          && evidence.storage_writes === 'none' && evidence.failure?.state === 'failed'
-          && evidence.failure.write_started === false)
-        return [error, translate('本次未写盘。')].filter(Boolean).join(' ');
+      // A failed step or a lost USB target alone says nothing about earlier storage writes.
+      if (evidence?.operation === 'fastboot-sequence' && task.state === 'failed') {
+        const result = task.result;
+        const readOnly = task.kind === 'flash-inspect' && task.outcome === 'not-issued'
+          && evidence.write_result === 'not-started' && evidence.storage_writes === 'none'
+          && evidence.failure?.state === 'failed' && evidence.failure.write_started === false
+          && evidence.cleanup_confirmed === true && !evidence.recovery_required
+          && !evidence.media_written && !result?.media_written
+          && (result?.cleanup_confirmed === undefined || result.cleanup_confirmed === true)
+          && (result?.storage_writes === undefined || result.storage_writes === 'none')
+          && (result?.write_result === undefined || writeOutcome(result.write_result) === 'not-started');
+        const messages = [error, translate(readOnly ? '本次未写盘。' : '写入结果需要核对，请查看原任务后再操作。')];
+        if (options.missingTarget(task)) {
+          messages.push(translate('找不到本次操作绑定的 USB 刷机设备。'));
+          if (readOnly) messages.push(translate('请检查刷机 USB 连接，然后点击「重新检测设备」。'));
+        }
+        if (evidence.recovery_required) messages.push(translate('请先处理恢复占用。'));
+        return messages.filter(Boolean).join(' ');
+      }
       if (options.missingTarget(task)) {
         const messages = [translate(missingStages[phase || ''] || '找不到本次操作绑定的 USB 刷机设备。')];
         const size = evidence?.nor_before?.artifact?.size;

@@ -5487,6 +5487,35 @@ test('flash history keeps the failed Fastboot step and reports no write only wit
   }
 });
 
+test('flash history does not infer a read-only sequence from a lost USB target or contradictory results', async () => {
+  const h = harness();
+  const flash = {operation:'fastboot-sequence', storage_writes:'none', write_result:'not-started',
+    failure:{step:1, state:'failed', write_started:false}, cleanup_confirmed:true};
+  const media_written = {system:{target:'disk', partition_table:'gpt',
+    writes:[{partition:'A', extents:[{offset:0, size:1024}]}]}};
+  const record = {kind:'flash-inspect', state:'failed', outcome:'not-issued', created:1,
+    error:'步骤 1 getvar:serialno（诊断 abcd）: target-not-found', flash};
+  const cases = [{result:{cleanup_confirmed:true}}, {result:{cleanup_confirmed:false}},
+    {result:{media_written}}, {flash:{...flash, media_written}}, {result:{write_result:{}}},
+    {outcome:'unknown',flash:{...flash, storage_writes:'possible', failure:{state:'failed',write_started:true}}},
+    {flash:{operation:'fastboot-sequence', write_result:'not-started'}}, {kind:'flash'},
+    {flash:{...flash,recovery_required:true}}, {result:{storage_writes:'possible'}}];
+  h.get('fl-history').click();
+  h.take('/api/tasks?category=flashing').resolve({tasks:cases.map((patch,i) => ({...record, id:'lost-' + i, ...patch}))});
+  await drain();
+  const rows = h.get('fl-history-list').children;
+  assert.equal(rows.length, cases.length);
+  for (const [i,row] of Array.from(rows).entries()) {
+    assert.ok(row.textContent.includes(record.error), 'original error ' + i);
+    assert.equal(row.textContent.includes('本次未写盘。'), i === 0, 'case ' + i);
+    if (i) {
+      assert.match(row.textContent, /写入结果需要核对/);
+      assert.doesNotMatch(row.textContent, /重新检测设备/);
+    }
+  }
+  assert.match(rows[8].textContent, /恢复占用/);
+});
+
 test('flash history reads the wait-usb stage first and falls back to version_ic', async () => {
   const h = harness();
   h.get('fl-history').click();

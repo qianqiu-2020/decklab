@@ -259,6 +259,7 @@ interface FlashTaskReceipt extends FlashWorkspaceTaskView {
   board_targets?: (string | {serial?: string})[];
   progress?: FlashTaskProgressReceipt;
   result?: FlashPreviewReceipt & NonNullable<FlashWorkspaceTaskView['result']> & FlashRunReceipt & {
+    cleanup_confirmed?: boolean; storage_writes?: string;
     target_generation?: string; stream_preparation?: FlashStreamPreparationReceipt;
     recovery_confirmation?: import('../tasks/recovery').Confirmation};
   flash?: FlashTaskDetailsReceipt;
