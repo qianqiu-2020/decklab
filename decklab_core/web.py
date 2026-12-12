@@ -86,6 +86,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.flush()
         initial = last_owner = object()
+        unavailable = object()
         last_terminal = object()
         keepalive = time.monotonic()
         try:
@@ -101,7 +102,16 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 new_off, data, alive = stream.read(off, wait=wait)
                 if d.connection_id != expected_connection or d.key != expected_key:
                     break
-                owner = transactions_for(d).ownership() if sid == 'serial' else None
+                try:
+                    owner = transactions_for(d).ownership() if sid == 'serial' else None
+                except TransactionError as error:
+                    if error.status != 503 or error.code != 'lease-worker-unavailable':
+                        raise
+                    # Ownership is optional metadata. Keep the byte stream live
+                    # and resend the next confirmed owner, even if unchanged.
+                    owner = unavailable
+                if d.connection_id != expected_connection or d.key != expected_key:
+                    break
                 state = terminal.metadata() if hasattr(terminal, 'metadata') else None
                 if data or not alive or owner != last_owner or state != last_terminal:
                     payload = {'sid': sid, 'key': d.key, 'off': new_off, 'alive': alive,
@@ -111,8 +121,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                         terminal = getattr(d, 'terminal', None)
                         payload['terminal_geometry'] = getattr(terminal, 'geometry', None)
                         payload['terminal_initial_geometry'] = terminal.geometry_at(new_off - len(data)) if terminal else None
-                        payload['input_owner'] = owner
-                        last_owner = owner
+                        if owner is not unavailable:
+                            payload['input_owner'] = owner
                     else:
                         payload['ip'] = stream.ip
                     terminal_payload(stream, payload, off, screen=(q.get('screen') or [''])[0] == '1',

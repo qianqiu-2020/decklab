@@ -17,10 +17,8 @@ from decklab_core.terminal_backend import node_binary
 
 
 class SseTests(unittest.TestCase):
-    def test_queued_serial_bytes_use_the_owner_observed_after_the_read(self):
+    def serial_stream(self):
         board = mock.Mock(key='fixture-board', connection_id='fixture-connection', dev='COM7', terminal=None)
-        board.now_off.return_value = 5
-        board.read.return_value = (5, b'hello', False)
         handler = object.__new__(web.Handler)
         handler._dev = mock.Mock(return_value=board)
         handler._read_guard = (board, board.connection_id)
@@ -29,6 +27,12 @@ class SseTests(unittest.TestCase):
         handler.send_response = mock.Mock()
         handler.send_header = mock.Mock()
         handler.end_headers = mock.Mock()
+        return board, handler
+
+    def test_queued_serial_bytes_use_the_owner_observed_after_the_read(self):
+        board, handler = self.serial_stream()
+        board.now_off.return_value = 5
+        board.read.return_value = (5, b'hello', False)
         ownership = mock.Mock()
 
         def observed_owner():
@@ -43,6 +47,60 @@ class SseTests(unittest.TestCase):
         self.assertEqual(event['input_owner'], {'id': 'new-owner'})
         self.assertEqual(base64.b64decode(event['data_b64']), b'hello')
         self.assertEqual(event['off'], 5)
+
+    def test_owner_unavailable_keeps_streaming_without_reporting_free_input(self):
+        board, handler = self.serial_stream()
+        board.read.side_effect = [(1, b'a', True), (2, b'b', True), (3, b'c', True),
+                                  (3, b'', True), (4, b'd', False)]
+        busy = {'id': 'other-page'}
+        slow = web.TransactionError('lease-worker-unavailable', 'registry busy', 503)
+        with mock.patch.object(web, 'transactions_for') as transactions:
+            transactions.return_value.ownership.side_effect = [busy, slow, slow, busy, None]
+            handler._session_events({'sid': ['serial']})
+        stream = io.BytesIO(handler.wfile.getvalue())
+        events = [self._event(stream, include_empty=True) for _ in range(5)]
+        self.assertEqual([e['off'] for e in events], [1, 2, 3, 3, 4])
+        self.assertEqual([base64.b64decode(e['data_b64']) for e in events], [b'a', b'b', b'c', b'', b'd'])
+        self.assertEqual(events[0]['input_owner'], busy)
+        self.assertNotIn('input_owner', events[1])
+        self.assertNotIn('input_owner', events[2])
+        self.assertEqual(events[3]['input_owner'], busy)
+        self.assertIsNone(events[4]['input_owner'])
+
+    def test_missing_initial_owner_resumes_without_waiting_for_more_bytes(self):
+        board, handler = self.serial_stream()
+        handler.headers = {'Last-Event-ID': '7'}
+        board.read.side_effect = [(7, b'', True), (7, b'', True), (7, b'', False)]
+        slow = web.TransactionError('lease-worker-unavailable', 'registry busy', 503)
+        with mock.patch.object(web, 'transactions_for') as transactions:
+            transactions.return_value.ownership.side_effect = [slow, None, None]
+            handler._session_events({'sid': ['serial']})
+        stream = io.BytesIO(handler.wfile.getvalue())
+        first, recovered = [self._event(stream, include_empty=True) for _ in range(2)]
+        self.assertNotIn('input_owner', first)
+        self.assertIsNone(recovered['input_owner'])
+        self.assertEqual((first['off'], recovered['off'], recovered['alive']), (7, 7, True))
+        self.assertEqual(board.read.call_args_list, [mock.call(7, wait=0), mock.call(7, wait=1), mock.call(7, wait=1)])
+
+    def test_owner_failure_does_not_hide_a_changed_connection_or_other_errors(self):
+        for changed in [True, False]:
+            board, handler = self.serial_stream()
+            board.read.return_value = (5, b'hello', True)
+
+            def fail():
+                if changed:
+                    board.connection_id = 'replacement'
+                    raise web.TransactionError('lease-worker-unavailable', 'registry busy', 503)
+                raise web.TransactionError('forbidden', 'not allowed', 403)
+
+            with mock.patch.object(web, 'transactions_for') as transactions:
+                transactions.return_value.ownership.side_effect = fail
+                if changed:
+                    handler._session_events({'sid': ['serial']})
+                else:
+                    with self.assertRaisesRegex(web.TransactionError, 'not allowed'):
+                        handler._session_events({'sid': ['serial']})
+            self.assertEqual(handler.wfile.getvalue(), b'')
 
     @unittest.skipUnless(node_binary(), 'requires the packaged Node terminal runtime')
     def test_shared_ssh_snapshot_and_quiet_takeover_are_forwarded_without_replaying_bytes(self):
