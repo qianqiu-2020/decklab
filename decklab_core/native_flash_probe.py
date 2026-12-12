@@ -59,7 +59,9 @@ def _evidence(discovery, row, selected, check, *, controlled_serial=None, consol
         # ROM cannot return a serial. A subsequent probe of that exact
         # attachment still checks the selector above. A new enumeration has no
         # bound serial and cannot inherit this proof from its port hint.
-        verified_bootrom = bool(expected and row['serial'] == expected and row['document'].get('mode') == 'bootrom')
+        proof = row['document'].get('serial_evidence') or {}
+        verified_bootrom = bool(expected and row['serial'] == expected and row['document'].get('mode') == 'bootrom'
+                                and isinstance(proof, dict) and not proof.get('previous_source'))
         eeprom_serial = identity.get('eeprom-serial')
         if bootrom and isinstance(eeprom_serial, str) and eeprom_serial.strip().lower() in ('unknown', 'unknow'):
             del identity['eeprom-serial']
@@ -91,6 +93,7 @@ def _evidence(discovery, row, selected, check, *, controlled_serial=None, consol
                         supported=candidate.get('supported') is True and profile is not None,
                         reason=str(candidate.get('reason') or '')[:512], diagnostic=_diagnostic(candidate.get('diagnostic')),
                         preparable=bool(candidate.get('preparable') or candidate.get('can_prepare_from_image')))
+        document.pop('scan_mode', None)
         board = discovery.manager.board_registry.get(expected) if expected else None
         board = board or {}
         document['label'] = board.get('label') or (

@@ -172,9 +172,13 @@ func flashSnapshotDocument(candidate flashObservation, found stationflash.Observ
 			for _, key := range []string{"identity", "profile", "inspection", "modes", "preparable", "chip"} {
 				delete(document, key)
 			}
-			document["mode"], document["supported"] = "bootrom", false
+			// A bound BootROM mode permits a serial-less probe even on older
+			// readers. Enumeration alone is only a display hint.
+			delete(document, "mode")
+			document["scan_mode"], document["supported"] = "bootrom", false
 			document["reason"] = "select this USB device to read its flashing capabilities"
 		} else if (candidate.Mode == "loader" || candidate.Mode == "fastboot") && string(previous["supported"]) != "true" {
+			delete(document, "scan_mode")
 			document["mode"] = candidate.Mode
 		}
 	} else {
@@ -313,7 +317,7 @@ func readFlashObservations(ctx context.Context, db *sql.Conn, presence bool) (fl
 			FROM flash_targets WHERE coalesce(json_extract(document,'$.superseded_by'),'')=''
 		)
 		SELECT f.id,f.generation,f.serial,json_object('device',json_extract(f.document,'$.device'),
-			'mode',coalesce(json_extract(f.document,'$.mode'),'unknown'),
+			'mode',coalesce(json_extract(f.document,'$.mode'),json_extract(f.document,'$.scan_mode'),'unknown'),
 			'endpoint',coalesce(json_extract(f.document,'$.endpoint'),''),
 			'serial_evidence',json_extract(f.document,'$.serial_evidence'),
 			'uart_link',json_extract(f.document,'$.uart_link')),f.seen,f.present

@@ -183,6 +183,8 @@ class DiscoveryReviewTests(unittest.TestCase):
                 self.assertEqual(current['mode'], mode)
                 self.assertFalse(current['supported'])
                 self.assertFalse(current['identity'])
+                row = self.discovery.get(target['id'], target['generation'])
+                self.assertNotEqual(row['document'].get('mode'), 'bootrom')
             proof = current['serial_evidence']
             self.assertFalse(proof['verified'])
             self.assertEqual(proof['previous_source'], 'eeprom')

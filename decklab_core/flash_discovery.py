@@ -232,8 +232,12 @@ def _reuse_snapshot(row, mode):
         # Never expose loader capabilities or identity on a BootROM scan.
         for key in ('identity', 'profile', 'inspection', 'modes', 'preparable', 'chip'):
             document.pop(key, None)
-        document.update(mode=mode, supported=False, reason='select this USB device to read its flashing capabilities')
+        # A bound 'mode=bootrom' authorizes serial-less probes, including
+        # on older registries. Keep the enumeration hint separate.
+        document.pop('mode', None)
+        document.update(scan_mode=mode, supported=False, reason='select this USB device to read its flashing capabilities')
     elif mode in ('loader', 'fastboot') and not document.get('supported'):
+        document.pop('scan_mode', None)
         document['mode'] = mode
     return document
 
@@ -283,7 +287,7 @@ class FlashDiscovery:
                 'target_generation': row['generation'], 'serial': row.get('serial') or '',
                 'serial_evidence': serial_evidence(row, data, current=row['present']),
                 'label': data.get('label', 'USB ' + '.'.join(map(str, data['device']['port_path']))),
-                'usb': data['device'], 'mode': data.get('mode', 'unknown'),
+                'usb': data['device'], 'mode': data.get('mode', data.get('scan_mode', 'unknown')),
                 'usb_link_speed': _link_speed(data) if row['present'] else None,
                 'supported': bool(data.get('supported')), 'reason': data.get('reason', ''),
                 'diagnostic': data.get('diagnostic', ''),
@@ -639,6 +643,7 @@ class FlashDiscovery:
                 if serial not in self.manager.boards:
                     self.manager.boards[serial] = Board(record)
         profile = _profile(candidate['profile']) if candidate.get('profile') is not None else None
+        data.pop('scan_mode', None)
         data.pop('serial_evidence', None)
         if serial and candidate.get('mode') in ('loader', 'fastboot'):
             source = 'eeprom' if candidate['serial_source'] == 'eeprom' else 'fastboot-serialno'

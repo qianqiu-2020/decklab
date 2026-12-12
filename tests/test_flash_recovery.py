@@ -304,6 +304,62 @@ class NativeProbeRecoveryTests(unittest.TestCase):
                 owner.claim_task_runtime()
             yield owner or store
 
+    def test_bootrom_scan_cannot_authorize_a_serialless_probe(self):
+        import hashlib
+        from unittest.mock import Mock
+        from decklab_core.flash_discovery import FlashDiscovery, _encoded
+        from decklab_core.native_flash_probe import run_probe
+
+        with self.registry('python') as store, store.db:
+            doc = json.loads(store.db.execute('SELECT document FROM flash_targets').fetchone()[0])
+            device = doc['device']
+            doc['fingerprint'] = hashlib.sha256(_encoded(device).encode()).hexdigest()
+            store.db.execute('UPDATE flash_targets SET document=?', (_encoded(doc),))
+
+        def runner(task_id, actor, accept, run, failed):
+            accept(dict(active=0, limit=4, closing=False))
+            run(types.SimpleNamespace(check=lambda: None))
+
+        serial = self.request['serial']
+        candidate = dict(mode='loader', device=device, identity={'serialno': serial, 'eeprom-serial': serial},
+                         strong_serial=True, serial_source='eeprom', serial=serial)
+        with self.registry('go') as owner:
+            tasks = types.SimpleNamespace(_lock=threading.RLock(), registry_owner=owner,
+                                          native_board_ownership=types.SimpleNamespace(proof=lambda: None),
+                                          run_native_flash_probe=runner)
+            manager = types.SimpleNamespace(tasks=tasks, store=None, lock=threading.RLock(), board_registry={},
+                                            boards={serial: types.SimpleNamespace(connection=None)}, console_links=Mock(),
+                                            refresh_flash_presence=lambda: None)
+            executor = types.SimpleNamespace(discover=lambda *a, **k: dict(devices=[candidate]))
+            discovery = FlashDiscovery(manager, executor, argv=('fixture',))
+
+            def inspect():
+                return run_probe(discovery, self.request['target_id'], self.request['generation'], serial, 'web', '')
+
+            self.assertTrue(inspect()['serial_evidence']['verified'])
+            profile = dict(id='auto-spacemit-gpt-v1', chip_family='k3', bootrom_identity={'version-brom': 'K3-BROM'},
+                           storages=[dict(id='active', layout_source='spacemit-gpt', size_getvar='__decklab_gpt_capacity')])
+            candidate = dict(mode='bootrom', device=device, identity={}, supported=True, preparable=True, profile=profile)
+            for _ in range(2):
+                target, = discovery.refresh()['targets']
+                self.assertEqual(target['mode'], 'bootrom')
+                self.assertFalse(target['supported'])
+                self.assertEqual(target['serial_evidence']['previous_source'], 'eeprom')
+                with self.assertRaisesRegex(TaskError, 'did not verify'):
+                    inspect()
+
+        # A BootROM already bound by board control on this attachment can be probed again.
+        with self.registry('python') as store, store.db:
+            doc.update(mode='bootrom', serial_evidence=dict(serial=serial, target_generation=self.request['generation'],
+                       source='board-binding', verified=False, attachment_proof='port-hold'))
+            store.db.execute('UPDATE flash_targets SET document=?', (_encoded(doc),))
+        with self.registry('go') as owner:
+            tasks.registry_owner = owner
+            discovery = FlashDiscovery(manager, executor, argv=('fixture',))
+            discovery.refresh()
+            self.assertTrue(inspect()['supported'])
+            self.assertFalse(inspect()['serial_evidence']['verified'])
+
     def test_native_probe_python_confirmation_and_native_replay(self):
         from decklab_core.tasks import TaskManager
 

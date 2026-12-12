@@ -170,6 +170,7 @@ func TestFlashObservationReuseRequiresANewProbeForSerialVerification(t *testing.
 		}
 		var doc struct {
 			Mode      string          `json:"mode"`
+			ScanMode  string          `json:"scan_mode"`
 			Supported bool            `json:"supported"`
 			Identity  json.RawMessage `json:"identity"`
 			Evidence  serialEvidence  `json:"serial_evidence"`
@@ -177,7 +178,7 @@ func TestFlashObservationReuseRequiresANewProbeForSerialVerification(t *testing.
 		if err := json.Unmarshal(row.Target.Document, &doc); err != nil {
 			t.Fatal(err)
 		}
-		if mode == "bootrom" && (doc.Mode != mode || doc.Supported || doc.Identity != nil) {
+		if mode == "bootrom" && (doc.Mode != "" || doc.ScanMode != mode || doc.Supported || doc.Identity != nil) {
 			t.Fatalf("stale loader: %s", row.Target.Document)
 		}
 		if doc.Evidence.Verified || doc.Evidence.Previous != "eeprom" || strings.Contains(string(row.Target.Document), "matched") ||
