@@ -291,11 +291,12 @@ class BatchToolRouteTests(unittest.TestCase):
                 adapter = mcp.Adapter(mcp.Settings(url=fixture.url))
                 result = ToolRegistry(adapter).call(
                     'identify_boards_at_control_slots',
-                    {'controller': 'ctrl-example', 'slots': [0], 'request_id': 'batch-request-0001'},
+                    {'controller': 'ctrl-example', 'slots': [0], 'request_id': 'batch-request-0001', 'restore_os': True},
                     'Bearer ' + fixture.owner_token, owner=True)
             self.assertEqual(result['structuredContent']['task']['request_id'], 'batch-request-0001')
             expected = 'batch-' + hashlib.sha256(b'batch-request-0001').hexdigest()[:24]
             self.assertEqual(owner.params('accept')[0]['client_id'], expected)
+            self.assertIs(owner.params('accept')[0]['restore_os'], True)
             self.assertEqual(started, [('web', expected)])
 
 

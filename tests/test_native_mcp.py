@@ -326,7 +326,21 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(scanned, {'action': 'discover', 'origin': 'http://ha.example.test:8123',
                                        'controller': 'ctrl-example', 'revision': 'wire-rev'})
             self.assertEqual(started, {'scan': 'scan-example', 'slots': ['ctrl-example/0', 'ctrl-example/2'],
-                                       'revision': 'wire-rev', 'allow_agent': True, 'request_id': 'batch-fixture-1'})
+                                       'revision': 'wire-rev', 'allow_agent': True, 'restore_os': False,
+                                       'request_id': 'batch-fixture-1'})
+
+    def test_batch_identification_optional_restore_and_detail_fields(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        rows = [{'slot': 0, 'status': 'bound', 'restore': {'verified': True, 'verification': 'linux'}},
+                {'slot': 2, 'status': 'failed', 'message': 'slot unavailable'}]
+        with mock.patch.object(adapter, 'client') as factory:
+            client = factory.return_value
+            client.task_by_request.side_effect = mcp.ClientError('no such task', status=404)
+            client.request.side_effect = [self.BATCH_LIST, self.BATCH_SCAN,
+                                          {'task': dict(self.BATCH_TASK, result={'slots': rows})}]
+            result = adapter.identify_control_batch('ctrl-example', [0, 2], 'batch-fixture-1', restore_os=True)
+            self.assertIs(client.request.call_args.kwargs['payload']['restore_os'], True)
+            self.assertEqual(result['slots'], rows)
 
     def test_batch_identification_returns_an_existing_task_without_a_new_scan(self):
         adapter = mcp.Adapter(mcp.Settings())
@@ -359,6 +373,8 @@ class RegistryTests(unittest.TestCase):
                 adapter.identify_control_batch('ctrl-example', [0], 'short')
             with self.assertRaises(mcp.ClientError):
                 adapter.identify_control_batch('ctrl-example', [0], 'batch-fixture-1', allow_agent='yes')
+            with self.assertRaisesRegex(mcp.ClientError, 'restore_os must be a boolean'):
+                adapter.identify_control_batch('ctrl-example', [0], 'batch-fixture-1', restore_os=1)
             factory.assert_not_called()
 
     def test_batch_identification_requires_a_saved_controller_and_live_slots(self):
@@ -417,7 +433,8 @@ class RegistryTests(unittest.TestCase):
         catalog = registry.catalog()
         self.assertIn(name, catalog['ownerTools'])
         schema = next(tool for tool in catalog['tools'] if tool['name'] == name)['inputSchema']
-        self.assertEqual(set(schema['properties']), {'controller', 'slots', 'request_id', 'allow_agent'})
+        self.assertEqual(set(schema['properties']), {'controller', 'slots', 'request_id', 'allow_agent', 'restore_os'})
+        self.assertIs(schema['properties']['restore_os']['default'], False)
         self.assertEqual(set(schema['required']), {'controller', 'slots', 'request_id'})
         for scope, excluded in catalog['toolExclusions'].items():
             if ':' in scope:
@@ -430,7 +447,7 @@ class RegistryTests(unittest.TestCase):
             start.assert_not_called()
             registry.call(name, arguments, 'Bearer fixture-owner', owner=True)
             start.assert_called_once_with(controller='ctrl-example', slots=[0], request_id='batch-fixture-1',
-                                          allow_agent=True, token=mock.ANY)
+                                          allow_agent=True, restore_os=False, token=mock.ANY)
 
     def test_power_task_requires_matching_board_and_attachment_in_recovered_receipt(self):
         adapter = mcp.Adapter(mcp.Settings())
