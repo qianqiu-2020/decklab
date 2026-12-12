@@ -5,6 +5,7 @@ control plane's /mcp route and their own revocable agent grant, never a shared
 host credential. The worker reuses HTTP APIs and cannot open serial devices.
 """
 import http.client
+from io import BufferedReader, RawIOBase
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,39 @@ CODE_ROOT = Path(native_binary.__file__).resolve().parents[1]
 LOG_LIMIT = 64 * 1024
 LOG_LINE_LIMIT = 8192
 AGENT_TOKEN = re.compile('(?:' + '|'.join(re.escape(prefix) for prefix in GRANT_PREFIXES) + r')[A-Za-z0-9_-]+')
+
+
+class MCPResponseSocket(RawIOBase):
+    """Apply the absolute deadline even inside header and chunk-line reads."""
+
+    def __init__(self, sock, deadline):
+        self.sock = sock
+        self.deadline = deadline
+
+    def makefile(self, mode):
+        # HTTPResponse owns this file even when HTTPConnection drops its
+        # socket reference on Connection: close.
+        self.raw = self.sock.makefile(mode, buffering=0)
+        return BufferedReader(self)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.sock.settimeout(mcp_remaining(self.deadline))
+        return self.raw.readinto(buffer)
+
+    def close(self):
+        if hasattr(self, 'raw'):
+            self.raw.close()
+        super().close()
+
+
+def mcp_remaining(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining
 
 
 def _safe_log_text(value):

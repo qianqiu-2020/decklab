@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import hashlib
 from io import BytesIO
 from http.cookiejar import CookieJar
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 import re
@@ -584,7 +585,7 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual(tool, reference)
 
 
-class BoundDownloadTests(unittest.TestCase):
+class BoundDownloadFixture(unittest.TestCase):
     VERIFY = 'verify_control_slot'
     USB = 'enter_bound_board_download'
     SCAN = dict(scan='example-scan', revision='example-revision', slot='ctrl-example/0')
@@ -592,35 +593,6 @@ class BoundDownloadTests(unittest.TestCase):
     TARGET = dict(serial=SERIAL, target_id='a' * 24, target_generation='b' * 24)
     REQUEST = 'example-request'
     ID = 'c' * 24
-
-    def setUp(self):
-        adapter = mcp.Adapter(mcp.Settings())
-        self.registry = ToolRegistry(adapter)
-        self.client_id = adapter.client('fixture-owner').client_id
-        self.calls = []
-        self.responses = [dict(scan=self.SCAN['scan'], revision=self.SCAN['revision'], slots=[
-            dict(key=self.SCAN['slot'], present=True, name='Controller', serial=self.SERIAL, slot_digest='d' * 64)])]
-
-        def respond(request, timeout):
-            url = urlsplit(request.full_url)
-            self.assertEqual(request.get_header('Authorization'), 'Bearer fixture-owner')
-            self.assertEqual(request.get_header('X-decklab-client-id'), self.client_id)
-            self.assertGreater(timeout, 0)
-            self.calls.append((url.path, json.loads(request.data) if request.data else parse_qs(url.query), timeout))
-            response = self.responses.pop(0)
-            if isinstance(response, BaseException):
-                raise response
-            status = response.pop('_status', 202 if response.get('mode') == 'usb-only' else 200)
-            body = BytesIO(json.dumps(response).encode())
-            body.status = status
-            return body
-
-        patcher = mock.patch('decklabctl.urlopen', side_effect=respond)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.registry.call('scan_home_assistant_slots', dict(origin='https://example.test', controller='ctrl-example',
-                                                           revision=''), 'Bearer fixture-owner', owner=True)
-        self.calls.clear()
 
     def call(self, name, **fields):
         args = dict(self.SCAN if name == self.VERIFY else {'serial': self.SERIAL}, request_id=self.REQUEST)
@@ -654,6 +626,38 @@ class BoundDownloadTests(unittest.TestCase):
                 data.update(action='enter-download', usb_only=True, known_port='1.2',
                             serial_evidence=dict(serial=self.SERIAL, target_generation='b' * 24, verified=True, source='eeprom'))
         return task
+
+
+class BoundDownloadTests(BoundDownloadFixture):
+    def setUp(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        self.registry = ToolRegistry(adapter)
+        self.client_id = adapter.client('fixture-owner').client_id
+        self.calls = []
+        self.responses = [dict(scan=self.SCAN['scan'], revision=self.SCAN['revision'], slots=[
+            dict(key=self.SCAN['slot'], present=True, name='Controller', serial=self.SERIAL, slot_digest='d' * 64)])]
+
+        def respond(request, timeout):
+            url = urlsplit(request.full_url)
+            self.assertEqual(request.get_header('Authorization'), 'Bearer fixture-owner')
+            self.assertEqual(request.get_header('X-decklab-client-id'), self.client_id)
+            self.assertGreater(timeout, 0)
+            self.calls.append((url.path, json.loads(request.data) if request.data else parse_qs(url.query), timeout))
+            response = self.responses.pop(0)
+            if isinstance(response, BaseException):
+                raise response
+            status = response.pop('_status', 202 if response.get('mode') == 'usb-only' else 200)
+            body = BytesIO(json.dumps(response).encode())
+            body.status = status
+            return body
+
+        for patcher in (mock.patch('decklabctl.urlopen', side_effect=respond),
+                        mock.patch.object(mcp, 'build_opener', return_value=SimpleNamespace(open=respond))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.registry.call('scan_home_assistant_slots', dict(origin='https://example.test', controller='ctrl-example',
+                                                           revision=''), 'Bearer fixture-owner', owner=True)
+        self.calls.clear()
 
     def test_owner_catalog_and_dispatch(self):
         catalog = self.registry.catalog()
@@ -825,11 +829,225 @@ class BoundDownloadTests(unittest.TestCase):
         self.calls.clear()
         self.responses.extend([dict(task=self.task(self.VERIFY)), dict(task=self.task(self.VERIFY, True))])
         with mock.patch.object(mcp.time, 'sleep'), mock.patch.object(mcp.time, 'monotonic',
-                side_effect=[0, 0, 1, 1, 1.5, 2.1, 2.1, 2.1]):
+                side_effect=[0, 0, 0, 1, 1, 1.5, 2.1, 2.1, 2.1]):
             reply = self.call(self.VERIFY, wait_seconds=2)
         self.assertFalse(reply['ok'])
         self.assertTrue(reply['timed_out'])
         self.assertEqual([timeout for _, _, timeout in self.calls], [2, 0.5])
+
+
+class BoundDownloadDeadlineTests(BoundDownloadFixture):
+    def setUp(self):
+        local = mock.patch.dict(os.environ, NO_PROXY='127.0.0.1', no_proxy='127.0.0.1')
+        local.start()
+        self.addCleanup(local.stop)
+        self.calls = []
+        self.replies = []
+        self.stop = threading.Event()
+        case = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.do_GET()
+
+            def do_GET(self):
+                url = urlsplit(self.path)
+                data = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+                args = json.loads(data) if data else parse_qs(url.query)
+                case.calls.append((self.command, url.path, args, self.headers.get('X-DeckLab-Client-Id')))
+                if not case.replies:
+                    return
+                response = case.replies.pop(0)
+                if response is None:  # Drop the reply after reading the complete POST.
+                    return
+                if isinstance(response, bytes):
+                    try:
+                        self.connection.sendall(response)
+                        for _ in range(40):
+                            if case.stop.wait(.03):
+                                break
+                            self.connection.sendall(b' ')
+                    except OSError:
+                        pass
+                    return
+                status = response.pop('_status', 202 if response.get('mode') == 'usb-only' else 200)
+                body = json.dumps(response).encode()
+                self.send_response(status)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = HTTPServer(('127.0.0.1', 0), Handler)
+        self.server = server
+        self.addCleanup(server.server_close)
+        worker = threading.Thread(target=server.serve_forever, args=(.01,))
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(self.stop.set)
+        self.adapter = mcp.Adapter(mcp.Settings(url='http://127.0.0.1:%d' % server.server_port))
+        self.client_id = self.adapter.client('fixture-owner').client_id
+        self.registry = ToolRegistry(self.adapter)
+        self.replies.append(dict(scan=self.SCAN['scan'], revision=self.SCAN['revision'], slots=[
+            dict(key=self.SCAN['slot'], present=True, name='Controller', serial=self.SERIAL, slot_digest='d' * 64)]))
+        self.registry.call('scan_home_assistant_slots', dict(origin='https://example.test', controller='ctrl-example',
+                                                           revision=''), 'Bearer fixture-owner', owner=True)
+        self.calls.clear()
+
+    def test_lock_wait_expires_before_dispatch(self):
+        lock = self.adapter._lock_guard
+        lock.acquire()
+        release = threading.Timer(.8, lock.release)
+        release.start()
+        try:
+            with mock.patch.object(mcp, 'WAIT_CALL_BUDGET_SECONDS', .15):
+                reply = self.call(self.VERIFY)
+        finally:
+            release.join()
+        self.assertEqual(self.calls, [])
+        self.assertTrue(reply['timed_out'])
+        self.assertFalse(reply['unknown'] or reply['started'])
+        self.assertGreaterEqual(reply['elapsed_s'], .13)
+        self.assertLess(reply['elapsed_s'], .6)
+
+    def test_client_setup_uses_the_same_deadline(self):
+        original = self.adapter.client
+
+        def delayed(token):
+            time.sleep(.2)
+            return original(token)
+
+        with mock.patch.object(self.adapter, 'client', delayed), mock.patch.object(mcp, 'WAIT_CALL_BUDGET_SECONDS', .1):
+            reply = self.call(self.USB, wait_seconds=0)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(reply['timed_out'])
+        self.assertFalse(reply['unknown'] or reply['started'])
+        self.assertGreaterEqual(reply['elapsed_s'], .19)
+
+    def test_expired_connect_does_not_send(self):
+        import http.client
+        connect = http.client.HTTPConnection.connect
+
+        def late(connection):
+            connect(connection)
+            time.sleep(.25)
+
+        with mock.patch.object(http.client.HTTPConnection, 'connect', late), \
+                mock.patch.object(mcp, 'WAIT_CALL_BUDGET_SECONDS', .15):
+            reply = self.call(self.USB)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(reply['timed_out'])
+        self.assertFalse(reply['unknown'] or reply['started'])
+
+    def test_tls_handshake_must_finish_before_dispatch(self):
+        import http.client
+        from decklab_core.web_tls import local_certificate
+
+        with tempfile.TemporaryDirectory() as folder:
+            pem, ca = local_certificate(Path(folder), {'127.0.0.1'})
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(pem)
+            trust = ssl.create_default_context(cadata=ca)
+        accept = self.server.get_request
+        connect = http.client.HTTPSConnection.connect
+        handshakes = []
+
+        def secure():
+            sock, addr = accept()
+            return context.wrap_socket(sock, server_side=True), addr
+
+        def delayed(connection):
+            connect(connection)
+            handshakes.append(True)
+            time.sleep(.3)
+
+        self.server.get_request = secure
+        self.adapter.settings = mcp.Settings(url='https://127.0.0.1:%d' % self.server.server_port)
+        self.replies.append(dict(ok=True, available=True, mode='console', serial=self.SERIAL))
+        create = socket.create_connection
+        wrap = trust.wrap_socket
+        budgets = []
+
+        def slow_tcp(*args, **kwargs):
+            time.sleep(.15)
+            return create(*args, **kwargs)
+
+        def handshake(sock, **kwargs):
+            budgets.append(sock.gettimeout())
+            return wrap(sock, **kwargs)
+
+        with mock.patch.object(ssl, '_create_default_https_context', return_value=trust):
+            with mock.patch.object(socket, 'create_connection', slow_tcp), mock.patch.object(trust, 'wrap_socket', handshake):
+                self.assertTrue(self.call(self.USB, wait_seconds=2)['ok'])
+            self.assertEqual(len(budgets), 1)
+            self.assertLess(budgets[0], 1.9)
+            self.calls.clear()
+            with mock.patch.object(http.client.HTTPSConnection, 'connect', delayed), \
+                    mock.patch.object(mcp, 'WAIT_CALL_BUDGET_SECONDS', .2):
+                reply = self.call(self.USB, request_id='late-https')
+        self.assertEqual(handshakes, [True])
+        self.assertEqual(self.calls, [])
+        self.assertTrue(reply['timed_out'])
+        self.assertFalse(reply['unknown'] or reply['started'])
+
+    def test_header_and_body_drips_cannot_extend_budget(self):
+        for prefix in (b'HTTP/1.1 200 OK\r\nX-Slow: ',
+                       b'HTTP/1.1 200 OK\r\nContent-Length: 80\r\n\r\n{'):
+            with self.subTest(prefix=prefix), mock.patch.object(mcp, 'WAIT_CALL_BUDGET_SECONDS', .2):
+                self.calls.clear()
+                self.replies.append(prefix)
+                start = time.monotonic()
+                reply = self.call(self.USB)
+                self.assertLess(time.monotonic() - start, .75)
+                self.assertTrue(reply['timed_out'] and reply['unknown'])
+                self.assertFalse(reply['ok'])
+                self.assertEqual([row[0] for row in self.calls], ['POST'])
+
+    def test_explicit_http_denial_never_looks_up_or_retries(self):
+        self.replies.append(dict(_status=423, error='busy', code='input-owned', blocking_task_id=self.ID))
+        reply = self.call(self.USB)
+        self.assertEqual([row[0] for row in self.calls], ['POST'])
+        self.assertEqual((reply['status'], reply['code'], reply['blocking_task_id']), (423, 'input-owned', self.ID))
+        self.assertFalse(reply['ok'] or reply['unknown'] or reply['started'])
+
+    def test_slow_poll_keeps_the_accepted_task_and_stops(self):
+        self.replies.extend([dict(task=self.task(self.VERIFY)),
+                             b'HTTP/1.1 200 OK\r\nContent-Length: 80\r\n\r\n{'])
+        with mock.patch.object(mcp, 'WAIT_CALL_BUDGET_SECONDS', .45):
+            reply = self.call(self.VERIFY)
+        self.assertEqual([row[0] for row in self.calls], ['POST', 'GET'])
+        self.assertEqual(reply['task_id'], self.ID)
+        self.assertTrue(reply['timed_out'] and reply['unknown'])
+        self.assertFalse(reply['ok'])
+        self.assertLess(reply['elapsed_s'], .95)
+
+    def test_normal_and_lost_reply_never_repeat_submission(self):
+        for name in (self.VERIFY, self.USB):
+            for lost in (False, True):
+                with self.subTest(name=name, lost=lost):
+                    self.calls.clear()
+                    initial = dict(task=self.task(name))
+                    if name == self.USB:
+                        initial.update(mode='usb-only', available=True, ok=True)
+                    if lost:
+                        self.replies.append(None)
+                    self.replies.extend([initial, dict(task=self.task(name, True))])
+                    if name == self.USB:
+                        self.replies.append(dict(self.TARGET, board_serial=self.SERIAL, present=True))
+                    reply = self.call(name, wait_seconds=3)
+                    self.assertTrue(reply['ok'] and reply['entered'], reply)
+                    self.assertEqual(reply['task_id'], self.ID)
+                    self.assertEqual([row[0] for row in self.calls], ['POST'] + ['GET'] * (1 + lost + (name == self.USB)))
+                    self.assertTrue(all(row[3] == self.client_id for row in self.calls))
+                    self.assertEqual(self.calls[0][2]['request_id'], self.REQUEST)
+                    scope = dict(serial=[self.SERIAL]) if name == self.USB else {}
+                    if lost:
+                        self.assertEqual(self.calls[1][1:3], ('/api/task', dict(scope, request_id=[self.REQUEST],
+                                                                               lookup_actor=['web'])))
+                    self.assertEqual(self.calls[1 + lost][1:3], ('/api/task', dict(scope, id=[self.ID])))
 
 
 BINARY = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY', '')

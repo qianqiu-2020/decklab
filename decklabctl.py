@@ -143,6 +143,7 @@ class Client:
         self.url = url.rstrip('/')
         self.timeout = timeout
         self.response_status = None
+        self.opener = None
         self.key = None
         self.serial = None
         self.connection_id = None
@@ -191,7 +192,8 @@ class Client:
         request = Request(url, data=data, headers=headers)
         self.response_status = None
         try:
-            with urlopen(request, timeout=timeout or self.timeout) as response:
+            open_request = self.opener.open if self.opener is not None else urlopen
+            with open_request(request, timeout=timeout or self.timeout) as response:
                 self.response_status = getattr(response, 'status', None)
                 result = json.load(response)
         except HTTPError as error:

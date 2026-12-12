@@ -6,7 +6,7 @@ import hashlib
 import http.client
 import http.server
 import ipaddress
-from io import BufferedReader, BytesIO, RawIOBase
+from io import BytesIO
 import json
 from pathlib import Path
 import os
@@ -42,7 +42,7 @@ from .version import installation_version
 from .results import response as api_response
 from .request_json import load_object
 from .request_client import CLIENT_ID_HEADER, read_client_id, valid_client_id
-from .mcp_host import MCPHost, local_control_url
+from .mcp_host import MCPHost, MCPResponseSocket, local_control_url, mcp_remaining
 from .fleet_web import fleet_registration, fleet_settings, maintenance_exchange
 from .fleet_maintenance import COOKIE as FLEET_COOKIE, persisted_maintenance_allowed, station_grant
 from .fleet_node_execution import FleetError
@@ -241,53 +241,20 @@ def _mcp_request(body):
     return request, limit
 
 
-class _MCPResponseSocket(RawIOBase):
-    """Apply the absolute deadline even inside header and chunk-line reads."""
-
-    def __init__(self, sock, deadline):
-        self.sock = sock
-        self.deadline = deadline
-
-    def makefile(self, mode):
-        # HTTPResponse owns this file even when HTTPConnection drops its
-        # socket reference on Connection: close.
-        self.raw = self.sock.makefile(mode, buffering=0)
-        return BufferedReader(self)
-
-    def readable(self):
-        return True
-
-    def readinto(self, buffer):
-        self.sock.settimeout(_mcp_remaining(self.deadline))
-        return self.raw.readinto(buffer)
-
-    def close(self):
-        if hasattr(self, 'raw'):
-            self.raw.close()
-        super().close()
-
-
-def _mcp_remaining(deadline):
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError
-    return remaining
-
-
 def _mcp_response(connection, deadline, limit):
     def response(sock, *args, **kwargs):
-        return http.client.HTTPResponse(_MCPResponseSocket(sock, deadline), *args, **kwargs)
+        return http.client.HTTPResponse(MCPResponseSocket(sock, deadline), *args, **kwargs)
 
     connection.response_class = response
     with closing(connection.getresponse()) as result:
-        _mcp_remaining(deadline)
+        mcp_remaining(deadline)
         if (result.getheader('Content-Type') or '').partition(';')[0].strip().lower() == 'text/event-stream':
             return result, None
         # Buffer before forwarding so an oversized reply fails atomically.
         data = bytearray()
         while len(data) <= limit:
             chunk = result.read1(min(65536, limit + 1 - len(data)))
-            _mcp_remaining(deadline)
+            mcp_remaining(deadline)
             if not chunk:
                 # read1 leaves the outstanding Content-Length on premature EOF.
                 if result.length:
@@ -2058,7 +2025,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 with closing(http.client.HTTPConnection(*target, timeout=min(10, budget))) as connection:
                     connection.request(self.command, '/mcp', body=body, headers=headers)
                     sent = True
-                    connection.sock.settimeout(_mcp_remaining(deadline))
+                    connection.sock.settimeout(mcp_remaining(deadline))
                     result, data = _mcp_response(connection, deadline, reply_limit)
             except (TimeoutError, socket.timeout):
                 if sent:

@@ -9,6 +9,7 @@ from decklab_core.compat import GRANT_PREFIXES
 from dataclasses import dataclass, field
 import hashlib
 import hmac
+import http.client
 import math
 import json
 import os
@@ -20,6 +21,7 @@ import weakref
 from pathlib import Path
 import time
 from urllib.parse import quote
+from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, build_opener
 
 from decklabctl import (
     Client, ClientError, DEFAULT_URL, SubmissionUnconfirmed, TaskReceipt, execute, environment_setting,
@@ -219,6 +221,59 @@ class Settings:
     token: str = field(default='', repr=False)
     actor: str = 'decklab-mcp'
     timeout: float = 180
+
+
+class _DownloadHTTP(HTTPHandler, HTTPSHandler, HTTPRedirectHandler):
+    """One synchronous transport for the submission and its read-only follow-up."""
+
+    def __init__(self, deadline):
+        super().__init__()
+        self.deadline = deadline
+        self.post_attempted = False
+
+    def redirect_request(self, *args):
+        # A control request must stay on its original authenticated route.
+        return None
+
+    def do_open(self, http_class, req, **kwargs):
+        from decklab_core.mcp_host import MCPResponseSocket, mcp_remaining
+
+        handler = self
+        deadline = min(self.deadline, time.monotonic() + req.timeout)
+
+        class Connection(http_class):
+            def connect(self):
+                # HTTPSConnection starts TLS inside connect(). Its handshake
+                # must not get the entire budget again after TCP setup.
+                create = self._create_connection
+
+                def connect_socket(*args, **options):
+                    sock = create(*args, **options)
+                    try:
+                        sock.settimeout(mcp_remaining(deadline))
+                    except OSError:
+                        sock.close()
+                        raise
+                    return sock
+
+                self._create_connection = connect_socket
+                self.timeout = mcp_remaining(deadline)
+                super().connect()
+
+            def send(self, data):
+                # http.client connects lazily. Check again after DNS, TCP and
+                # TLS, and before both the request headers and the JSON body.
+                if self.sock is None:
+                    self.connect()
+                self.sock.settimeout(mcp_remaining(deadline))
+                if data.startswith(b'POST '):
+                    handler.post_attempted = True
+                super().send(data)
+
+            def response_class(self, sock, *args, **options):
+                return http.client.HTTPResponse(MCPResponseSocket(sock, deadline), *args, **options)
+
+        return super().do_open(Connection, req, **kwargs)
 
 
 class Adapter:
@@ -1005,25 +1060,34 @@ class Adapter:
         return result
 
     def verify_control_slot(self, scan, slot, revision, request_id, wait_seconds=45, token=None):
+        started = time.monotonic()
         if (not all(isinstance(value, str) and value.strip() for value in (scan, slot, revision))
                 or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}/[0-4]', slot)):
             raise ClientError('Use the live scan, exact slot key and revision from scan_home_assistant_slots')
-        client = self.client(token)
-        with self._lock_guard:
-            expected = self._slot_scans.get((client.client_id, scan, revision), {}).get(slot)
-        if not expected or not all(isinstance(v, str) and v.strip() for v in expected):
-            raise ClientError('Use a fresh live scan of a saved board with the same owner credential')
-        digest, serial, name = expected
-        binding = dict(slot_digest=digest, prior_serial=serial, controller=name, slot_number=int(slot[-1]),
-                       verify=True, any_uart=True)
         payload = dict(action='verify-slot', scan=scan, slot=slot, revision=revision, request_id=request_id)
-        return self._bound_download(client, serial, payload, wait_seconds, binding)
+        return self._bound_download(started, token, payload, wait_seconds)
 
     def enter_bound_board_download(self, serial, request_id, wait_seconds=45, token=None):
+        started = time.monotonic()
         if (not isinstance(serial, str) or not serial.strip() or serial != serial.strip() or not serial.isprintable()
                 or serial.lower().startswith('port:') or len(serial.encode()) > 100):
             raise ClientError('Use the exact serial of a bound board')
-        return self._bound_download(self.client(token), serial, dict(serial=serial, request_id=request_id), wait_seconds)
+        return self._bound_download(started, token, dict(serial=serial, request_id=request_id), wait_seconds)
+
+    def _verification_binding(self, client, payload, deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not self._lock_guard.acquire(timeout=remaining):
+            return None
+        try:
+            key = client.client_id, payload['scan'], payload['revision']
+            expected = self._slot_scans.get(key, {}).get(payload['slot'])
+        finally:
+            self._lock_guard.release()
+        if not expected or not all(isinstance(v, str) and v.strip() for v in expected):
+            raise ClientError('Use a fresh live scan of a saved board with the same owner credential')
+        digest, serial, name = expected
+        return dict(slot_digest=digest, prior_serial=serial, controller=name, slot_number=int(payload['slot'][-1]),
+                    verify=True, any_uart=True)
 
     @staticmethod
     def _check_download_task(response, request_id, task_id, client, serial, binding):
@@ -1109,14 +1173,30 @@ class Adapter:
             return None
         return {k: target[k] for k in ('target_id', 'target_generation', 'serial')}
 
-    def _bound_download(self, client, serial, payload, wait_seconds, binding=None):
+    def _bound_download(self, started, token, payload, wait_seconds):
         request_id = validate_request_id(payload['request_id'])
         bounded(wait_seconds, 0, TASK_WAIT_MAX_SECONDS, 'wait_seconds')
-        started = time.monotonic()
         deadline = started + min(wait_seconds or WAIT_CALL_BUDGET_SECONDS, WAIT_CALL_BUDGET_SECONDS)
+        client = self.client(token)
+        transport = _DownloadHTTP(deadline)
+        if not hasattr(client, 'opener'):
+            raise ClientError('This station client cannot enforce the download deadline')
+        client.opener = build_opener(transport)
         reply = dict(ok=False, request_id=request_id, board_state_after='unknown', timed_out=False,
                      unknown=False, entered=False, error='', flash_target=None)
-        if not binding:
+
+        def expired_before_send():
+            return dict(reply, timed_out=True, started=False, error='Download call timed out before submission',
+                        elapsed_s=round(time.monotonic() - started, 3))
+
+        binding = None
+        if 'scan' in payload:
+            binding = self._verification_binding(client, payload, deadline)
+            if binding is None:
+                return expired_before_send()
+            serial = binding['prior_serial']
+        else:
+            serial = payload['serial']
             reply.update(serial=serial)
         hint = f"Check get_task(request_id='{request_id}') before any further action. Do not resubmit."
 
@@ -1131,8 +1211,9 @@ class Adapter:
 
         def failure(error, *, rejected=False):
             detail = error.failure
-            reply.update(error=detail.get('error') or str(error), unknown=not rejected,
-                         timed_out=time.monotonic() >= deadline)
+            expired = time.monotonic() >= deadline
+            message = detail.get('error') or str(error) or ('Download call timed out' if expired else 'Request failed')
+            reply.update(error=message, unknown=not rejected, timed_out=expired)
             if error.status:
                 reply['status'] = error.status
             for key, value in (('reason', detail.get('reason')), ('code', error.code),
@@ -1153,6 +1234,8 @@ class Adapter:
                 if (error.status and 400 <= error.status < 500 and error.status != 408
                         or error.status is None and error.failure.get('ok') is False):
                     return failure(error, rejected=True)
+                if time.monotonic() >= deadline:
+                    return failure(error) if transport.post_attempted else expired_before_send()
                 # The reset might already have happened. Never repeat the POST.
                 query = dict(request_id=request_id, lookup_actor=client.actor)
                 if not binding:
