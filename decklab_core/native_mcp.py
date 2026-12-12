@@ -9,7 +9,7 @@ from types import SimpleNamespace, UnionType
 from typing import Any, Literal, Union, get_args, get_origin
 
 from decklab_mcp import (Adapter, ClientError, MCP_INSTRUCTIONS, MCP_OWNER, OWNER_TOOLS,
-                         Settings, TOOL_EXCLUSIONS_BY_SCOPE, bearer, register_tools, tool_exclusions)
+                         Settings, TOOL_EXCLUSIONS_BY_SCOPE, bearer, mcp_client_id, register_tools, tool_exclusions)
 from decklabctl import Client
 from .station_queries import STATION_QUERY_ROUTES
 from .tool_dispatch import InvalidToolArguments, ToolUnavailable, dispatch_tool
@@ -174,12 +174,20 @@ class PipeToolBridge:
     MAX_RESULT = 32 << 20
 
     def __init__(self, control_url, station_reader=None):
+        self.url = control_url
         self.registry = _tool_registry(control_url, station_reader)
         self.station_reader = station_reader
         self.slots = threading.BoundedSemaphore(16)
         self.writer = threading.Lock()
         self.closed = threading.Event()
         self.thread = None
+
+    @staticmethod
+    def caller(headers, owner):
+        try:
+            return mcp_client_id(bearer(headers, owner=owner))
+        except ClientError:
+            return ''
 
     def attach(self, process):
         self.thread = threading.Thread(target=self._read, args=(process,), name='mcp-tool-pipe', daemon=True)
@@ -199,6 +207,7 @@ class PipeToolBridge:
                         catalog = self.registry.catalog()
                         if self.station_reader:
                             catalog['stationQueries'] = True
+                            catalog['stationURL'] = self.url
                         self._reply(process.stdin, request['id'], catalog)
                     elif request.get('operation') in ('call', 'station-query'):
                         if self.slots.acquire(blocking=False):

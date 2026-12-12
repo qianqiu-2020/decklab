@@ -18,6 +18,7 @@ import (
 
 	"decklab/mcp-gateway/internal/hostnetwork"
 	"decklab/mcp-gateway/internal/logscan"
+	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/visualframe"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -31,6 +32,8 @@ const maxBridgeResult = 8 << 20
 const maxVisualScreenshotResult = maxBridgeResult + 4*(6<<20)
 
 type catalog struct {
+	StationURL     string `json:"stationURL"`
+	api            *stationapi.Server
 	StationQueries bool                `json:"stationQueries"`
 	Instructions   string              `json:"instructions"`
 	OwnerTools     []string            `json:"ownerTools"`
@@ -69,6 +72,11 @@ func bridgeHandler(b *pipeBridge, tool *mcp.Tool, c *catalog) (mcp.ToolHandler, 
 		}
 		if c.StationQueries && (tool.Name == "list_devices" || tool.Name == "get_capabilities") {
 			return stationQuery(ctx, b, req.Extra.Header, tool.Name, args), nil
+		}
+		if c.api != nil {
+			if result := stationTool(ctx, c.api, req.Extra.Header, tool.Name, args); result != nil {
+				return result, nil
+			}
 		}
 		payload, err := json.Marshal(struct {
 			Name string          `json:"name"`
@@ -112,6 +120,11 @@ func service(b *pipeBridge, proxyKey string) (http.Handler, error) {
 	}
 	if len(c.Tools) == 0 || len(proxyKey) < 32 {
 		return nil, errors.New("missing control tool catalog or gateway key")
+	}
+	if c.StationURL != "" {
+		// A remote adapter or an older Web process may only support the
+		// original pipe. Select the transport once, never on a request error.
+		c.api, _ = stationapi.Local(c.StationURL)
 	}
 	impl := &mcp.Implementation{Name: "DeckLab", Version: "0.1.0"}
 	// The catalog is fixed at startup. Do not infer listChanged from AddTool.

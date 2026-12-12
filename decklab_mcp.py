@@ -276,6 +276,10 @@ class _DownloadHTTP(HTTPHandler, HTTPSHandler, HTTPRedirectHandler):
         return super().do_open(Connection, req, **kwargs)
 
 
+def mcp_client_id(token):
+    return 'mcpc-' + hmac.new(_CALLER_KEY, token.encode(), hashlib.sha256).hexdigest()[:16]
+
+
 class Adapter:
     """One fresh API client per invocation; no mutable selected-device global."""
     LEASE_CACHE_LIMIT = 128
@@ -305,7 +309,7 @@ class Adapter:
         client = self.client_factory(self.settings.url, self.settings.timeout, token)
         client.actor = 'web' if MCP_OWNER.get() else self.settings.actor
         if token:
-            client.client_id = 'mcpc-' + hmac.new(_CALLER_KEY, token.encode(), hashlib.sha256).hexdigest()[:16]
+            client.client_id = mcp_client_id(token)
         if device is not None:
             selected = client.select(device)
             selection = getattr(client, 'port_selection', None)

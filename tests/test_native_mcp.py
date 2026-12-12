@@ -2420,6 +2420,128 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertTrue(host.requests.acquire(False))
                 self.addCleanup(host.requests.release)
 
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'requires the registry slice')
+    def test_go_download_shares_one_native_receipt_with_web(self):
+        from contextlib import nullcontext
+        from decklab_core.hardware import HardwareBook
+        from test_native_flash_calibration import NativeFlashCalibrationTests, SERIAL
+
+        entity = 'button.board_2_fastboot_mode'
+        slot = dict(serial=SERIAL, name='Fixture', area='', allow_agent=False, entities={'enter-download': entity})
+        network = {'https://controller.example.test': {'secret_token': 'dummy', 'slots': {'fixture/2': slot}}}
+        calls = []
+
+        def controller(url, token, path, data):
+            if path == '/api/states/' + entity:
+                return {'entity_id': entity, 'state': 'idle'}
+            self.assertEqual((path, data), ('/api/services/button/press', {'entity_id': entity}))
+            calls.append(path)
+            fixture.executor.candidates[0]['device']['usb_address'] += 1
+            return []
+
+        station = NativeFlashCalibrationTests().station()
+        with self.https_owner_gateway(station, direct_queries=True) as (fixture, host, rpc, _), \
+                mock.patch('decklab_core.ha_slots.inventory', return_value={'fixture/2': slot}), \
+                mock.patch('decklab_core.ha_slots.home_assistant_session', side_effect=lambda *_: nullcontext()), \
+                mock.patch('decklab_core.ha_slots.request', side_effect=controller), \
+                mock.patch.object(host._bridge.registry, 'invoke', return_value={}) as old:
+            fixture.manager.hardware = HardwareBook({'home_assistant': network, 'boards': {}})
+            arguments = dict(serial=SERIAL, request_id='download-request-1')
+            response = rpc(fixture.token, 'tools/call', {'name': 'enter_bound_board_download',
+                                                          'arguments': arguments}, timeout=20)['result']
+            old.assert_not_called()
+            result = response['structuredContent']
+            self.assertTrue(result['ok'] and result['entered'], result)
+            status, reply = api_request(fixture.url, '/api/task', fixture.token, query={
+                'request_id': arguments['request_id'], 'lookup_actor': 'web', 'serial': SERIAL})
+            self.assertEqual(status, 200, reply)
+            self.assertEqual(result['task_id'], reply['task']['id'])
+            self.assertEqual(reply['task']['client_id'], mcp.mcp_client_id(fixture.token))
+            evidence = reply['task']['result']['serial_evidence']
+            self.assertTrue(evidence['verified'])
+            self.assertEqual((evidence['serial'], evidence['source']), (SERIAL, 'eeprom'))
+            self.assertEqual(evidence['target_generation'], result['flash_target']['target_generation'])
+            self.assertEqual(calls, ['/api/services/button/press'])
+
+    def test_go_download_uses_authenticated_web_routes_and_recovers_lost_post_once(self):
+        # Exercise the actual Go gateway, HTTPS and Web authorization. Only the
+        # collector's API responses are simulated. No controller is attached.
+        from urllib.parse import parse_qs, urlsplit
+        model = BoundDownloadFixture()
+        responses, calls = [], []
+
+        def api(request):
+            url = urlsplit(request.path)
+            args = json.loads(request.rfile.read(int(request.headers['Content-Length']))) \
+                if request.command == 'POST' else parse_qs(url.query)
+            calls.append((url.path, args, request.headers.get('X-DeckLab-Client-Id')))
+            if not responses:
+                return request._json(500, {'error': 'unexpected API call'})
+            status, data = responses.pop(0)
+            if not status:
+                request.close_connection = True
+                return
+            return request._json(status, data)
+
+        with self.https_owner_gateway(direct_queries=True) as (fixture, host, rpc, _), \
+                mock.patch.object(fixture.control.RequestHandlerClass, '_proxy', api), \
+                mock.patch.object(host._bridge.registry, 'invoke', return_value={}) as old:
+            model.client_id = mcp.Adapter(mcp.Settings()).client(fixture.owner_token).client_id
+
+            def invoke(name, **args):
+                result = rpc(fixture.owner_token, 'tools/call', {'name': name, 'arguments': args})['result']
+                self.assertFalse(result.get('isError'), result)
+                self.assertEqual(json.loads(result['content'][0]['text']), result['structuredContent'])
+                return result['structuredContent']
+
+            responses.append((200, {'slots': []}))
+            self.assertEqual(invoke('list_control_slots'), {'slots': []})
+            self.assertEqual(calls.pop(), ('/api/control-slots', dict(action='list', serial='', actor='web'),
+                                           model.client_id))
+            responses.append((200, dict(scan=model.SCAN['scan'], revision=model.SCAN['revision'], slots=[
+                dict(key=model.SCAN['slot'], present=True, name='Controller', serial=model.SERIAL, slot_digest='d' * 64)])))
+            invoke('scan_home_assistant_slots', origin='https://example.test', controller='ctrl-example', revision='')
+            self.assertEqual(calls.pop()[1]['action'], 'discover')
+            for name in (model.USB, model.VERIFY):
+                args = dict(model.SCAN if name == model.VERIFY else {'serial': model.SERIAL}, request_id=model.REQUEST)
+                final = model.task(name, True)
+                response = dict(task=final)
+                if name == model.USB:
+                    response.update(ok=True, available=True, mode='usb-only')
+                for lost in (False, True):
+                    calls.clear()
+                    if lost:
+                        responses.extend([(0, None), (200, dict(task=final))])
+                    else:
+                        responses.append((202 if name == model.USB else 200, response))
+                    if name == model.USB:
+                        responses.append((200, dict(model.TARGET, present=True, board_serial=model.SERIAL)))
+                    result = invoke(name, **args)
+                    self.assertTrue(result['entered'] and result['ok'], result)
+                    self.assertEqual(result['flash_target'], model.TARGET)
+                    self.assertEqual(calls[0][0], '/api/control-slots' if name == model.VERIFY
+                                     else '/api/usb-download-resolve')
+                    self.assertEqual(calls[0][1]['actor'], 'web')
+                    self.assertTrue(all(caller == model.client_id for _, _, caller in calls))
+                    self.assertEqual(sum('actor' in fields for _, fields, _ in calls), 1)
+                    if lost:
+                        self.assertEqual(calls[1][0], '/api/task')
+                        self.assertEqual(calls[1][1]['request_id'], [model.REQUEST])
+                        self.assertEqual(calls[1][1]['lookup_actor'], ['web'])
+                    self.assertFalse(responses)
+                final['client_id'] = 'another-caller'
+                responses.append((202 if name == model.USB else 200, response))
+                calls.clear()
+                reply = invoke(name, **args)
+                self.assertTrue(reply['unknown'])
+                self.assertFalse(reply['entered'])
+                self.assertEqual(len(calls), 1)
+                responses.append((423, dict(error='busy', reason='reserved', blocking_task_id=model.ID)))
+                reply = invoke(name, **args)
+                self.assertEqual((reply['blocking_task_id'], reply['status']), (model.ID, 423))
+                self.assertFalse(reply['unknown'] or reply['started'])
+            old.assert_not_called()
+
     def test_go_station_directory_matches_adapter_without_legacy_dispatch(self):
         with self.https_owner_gateway(direct_queries=True) as (fixture, host, rpc, _):
             bridge = host._bridge

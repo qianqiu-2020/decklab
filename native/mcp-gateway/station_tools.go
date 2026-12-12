@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 
 	"decklab/mcp-gateway/internal/stationapi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -51,6 +52,49 @@ func stationQuery(ctx context.Context, b *pipeBridge, h http.Header, name string
 		}
 	}
 	return stationResult(reply.Data)
+}
+
+var callerID = regexp.MustCompile(`^mcpc-[0-9a-f]{16}$`)
+
+// Return nil only for operations not yet routed to this adapter or a parent
+// without caller markers. A dispatched request always returns a final result.
+func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, name string, raw json.RawMessage) *mcp.CallToolResult {
+	caller := h.Get("X-DeckLab-MCP-Caller")
+	if !callerID.MatchString(caller) {
+		return nil
+	}
+	actor := "decklab-mcp"
+	if h.Get("X-DeckLab-MCP-Owner") == "1" {
+		actor = "web"
+	}
+	session := server.Session(h.Get("Authorization"), actor, caller)
+	var data stationapi.Object
+	var err error
+	switch name {
+	case "list_control_slots", "scan_home_assistant_slots":
+		args, e := stationapi.Decode(raw)
+		if e != nil {
+			return toolError("Invalid tool arguments")
+		}
+		if name == "list_control_slots" {
+			serial, _ := args["serial"].(string)
+			data, err = session.ListWiring(ctx, serial)
+		} else {
+			data, err = session.ReadWiring(ctx, args)
+		}
+	case "enter_bound_board_download", "verify_control_slot":
+		var d stationapi.Download
+		if json.Unmarshal(raw, &d) != nil {
+			return toolError("Invalid tool arguments")
+		}
+		data, err = session.DownloadBoard(ctx, d, name == "verify_control_slot")
+	default:
+		return nil
+	}
+	if err != nil {
+		return toolError(err.Error())
+	}
+	return stationResult(data)
 }
 
 func stationResult(v any) *mcp.CallToolResult {

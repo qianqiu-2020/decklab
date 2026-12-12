@@ -2051,6 +2051,13 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 headers['X-DeckLab-MCP-Grant-Scope'] = grant['scope'] + (':' + grant['role'] if grant.get('role') else '')
             if getattr(host, 'proxy_secret', ''):
                 headers['X-DeckLab-Gateway-Key'] = host.proxy_secret
+                # Derive the same process-local task marker for both adapters.
+                # Never accept a caller marker from the incoming request.
+                marker = getattr(getattr(host, '_bridge', None), 'caller', None)
+                if marker and method == 'tools/call':
+                    caller = marker(headers, owner)
+                    if caller:
+                        headers['X-DeckLab-MCP-Caller'] = caller
             if length:
                 headers['Content-Length'] = str(length)
             budget = MCP_TOOL_DEADLINE if method == 'tools/call' else MCP_METADATA_DEADLINE
