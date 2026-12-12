@@ -2110,7 +2110,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if not isinstance(task_id, str) or not re.fullmatch('[0-9a-f]{24}', task_id):
             return False
         with closing(self._collector_connection()) as conn:
-            conn.request('GET', '/api/task?id=' + task_id,
+            target = urlunparse(('', '', '/api/task', '', urlencode({'id': task_id}), ''))
+            conn.request('GET', target,
                          headers={'X-DeckLab-Actor': 'web', 'X-DeckLab-Owner': '0'})
             reply = conn.getresponse()
             if reply.status == 404:
