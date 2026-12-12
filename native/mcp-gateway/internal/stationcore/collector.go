@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationaccess"
+	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationdb"
 	"decklab/mcp-gateway/internal/stationlog"
 	"decklab/mcp-gateway/internal/stationowner"
@@ -41,6 +42,7 @@ func (s Settings) request() stationuart.CaptureRequest {
 }
 
 type Options struct {
+	ADB                      *stationadb.Client
 	Version                  string
 	Base, Directory, Handoff string
 	Ports                    map[string]Settings
@@ -103,6 +105,7 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 }
 
 type attachment struct {
+	verifiedADB          atomic.Pointer[stationadb.Device]
 	updatedLabel         atomic.Pointer[string]
 	watch                *autoProbe
 	probeEdited          atomic.Bool
@@ -230,6 +233,9 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	lock, e := stationowner.Acquire(opts.Base)
 	if e != nil {
 		return nil, e
+	}
+	if opts.ADB == nil {
+		opts.ADB = stationadb.Local()
 	}
 	s = &Station{config: opts, owner: lock, ports: map[string]*attachment{}, boards: map[string]*board{}}
 	s.streams = make(chan struct{}, 128)

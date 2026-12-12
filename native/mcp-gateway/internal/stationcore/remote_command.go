@@ -1,0 +1,265 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/stationadb"
+	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationshell"
+	"decklab/mcp-gateway/internal/stationtask"
+)
+
+type remoteCommand struct {
+	command               string
+	timeout               time.Duration
+	transport, registered string
+	device                stationadb.Device
+}
+
+func (s *Station) adbPort(serial string) string {
+	wiring := s.wiring.Load()
+	if wiring == nil {
+		return ""
+	}
+	return text(stationconfig.ObjectAt(*wiring, "board_tests", serial), "usb_port")
+}
+
+func (s *Station) findADB(ctx context.Context, v view, strict bool, stage func(string, string) error) (stationadb.Device, error) {
+	if !v.live() || v.b == nil || !s.current(v) {
+		return stationadb.Device{}, problem(409, "板卡串口连接已变化")
+	}
+	hint := v.b.adbPath
+	previous := v.a.verifiedADB.Load()
+	if previous != nil && previous.Serial == v.serial() {
+		hint = previous.Port
+	}
+	q := stationadb.Search{Serial: v.serial(), Registered: s.adbPort(v.serial()), Remembered: hint, Previous: previous, Strict: strict, Stage: stage}
+	d, err := s.config.ADB.Find(ctx, q)
+	if err != nil {
+		return stationadb.Device{}, err
+	}
+	if !s.current(v) || q.Registered != s.adbPort(v.serial()) {
+		return stationadb.Device{}, stationadb.ErrChanged
+	}
+	if d.Generation.Known() {
+		v.a.verifiedADB.Store(&d)
+	}
+	return d, nil
+}
+
+func (j *job) remoteCommand() (object, error) {
+	r, v := j.r, j.target
+	command := text(r.data, "command")
+	timeout, e := intField(r.data, "timeout", 60, 1, 604800)
+	if !r.only("command", "timeout") || e != nil || len(command) > 2048 || !utf8.ValidString(command) || strings.TrimSpace(command) == "" || strings.ContainsRune(command, 0) {
+		return nil, problem(400, "invalid board command parameters")
+	}
+	if v.serial() == "" || text(r.data, "serial") != v.serial() {
+		return nil, problem(409, "an identified board is required")
+	}
+	c := &remoteCommand{command: command, timeout: time.Duration(timeout) * time.Second, transport: "adb"}
+	j.prepare = c.prepare
+	j.run = c.run
+	return object{"kind": j.kind, "serial": v.serial(), "connection_id": r.data["connection_id"], "command": command, "timeout": timeout}, nil
+}
+
+func (j *job) requireExecution() error {
+	q := j.admission
+	if q.Proof == nil {
+		return problem(423, "此命令需要当前板卡执行占用")
+	}
+	_, err := j.s.registry.Lease(j.r.ctx, stationtask.LeaseRequest{Actor: q.Actor, ClientID: q.ClientID, Action: "check", Required: true, Proof: q.Proof, Serial: q.Serial})
+	return err
+}
+
+func (c *remoteCommand) prepare(j *job) error {
+	if e := j.requireExecution(); e != nil {
+		return e
+	}
+	c.registered = j.s.adbPort(j.target.serial())
+	d, e := j.s.findADB(j.r.ctx, j.target, false, nil)
+	if e != nil {
+		return problem(409, e.Error())
+	}
+	c.device = d
+	j.admission.USBPort = d.Port
+	return c.current(j)
+}
+
+func (c *remoteCommand) current(j *job) error {
+	s, v := j.s, j.target
+	if !s.current(v) || !v.live() {
+		return problem(409, "板卡串口连接已变化，命令未执行")
+	}
+	if s.adbPort(v.serial()) != c.registered {
+		return problem(409, "USB 调试接线配置已变化，命令未执行")
+	}
+	if !s.config.ADB.Verify(c.device) {
+		return problem(409, "原 USB 调试连接不可用，命令未执行")
+	}
+	return nil
+}
+
+func (c *remoteCommand) open(j *job) (stationadb.Channel, error) {
+	d, e := j.s.config.ADB.Find(j.ctx, stationadb.Search{Serial: j.target.serial(), Registered: c.device.Port, Fixed: true})
+	if e != nil {
+		return nil, problem(409, "原 USB 调试连接不可用，命令未执行")
+	}
+	if !c.device.SameBoot(d) {
+		return nil, problem(409, "板卡已重新启动，命令未执行")
+	}
+	if err := c.current(j); err != nil {
+		return nil, err
+	}
+	c.device = d
+	channel, e := j.s.config.ADB.Prepare(j.ctx, d)
+	if e != nil {
+		return nil, problem(409, "控制机无法准备 ADB 原生命令通道，命令未执行")
+	}
+	return channel, nil
+}
+
+type commandOutput struct {
+	head, tail []byte
+	size       int64
+}
+
+func (o *commandOutput) Write(p []byte) (int, error) {
+	o.head = append(o.head, p[:min(len(p), 4096-len(o.head))]...)
+	if len(p) >= 128 {
+		o.tail = append(o.tail[:0], p[len(p)-128:]...)
+	} else {
+		o.tail = append(o.tail, p...)
+		if len(o.tail) > 128 {
+			o.tail = append(o.tail[:0], o.tail[len(o.tail)-128:]...)
+		}
+	}
+	o.size += int64(len(p))
+	return len(p), nil
+}
+
+// A matching final frame proves dispatch, even if the local process reports
+// a later close error. An arbitrary exit from adb or ssh is never enough.
+func (o *commandOutput) receipt(marker string) (string, int64, string) {
+	n := o.size
+	outcome := ""
+	if marker != "" && bytes.HasSuffix(o.tail, []byte("\n")) {
+		start := "\x1e" + marker + ":"
+		if offset := bytes.LastIndex(o.tail, []byte(start)); offset >= 0 {
+			code := strings.TrimSuffix(string(o.tail[offset+len(start):len(o.tail)-1]), "\r")
+			exit, e := strconv.ParseUint(code, 10, 8)
+			if code == "rejected" || e == nil && strconv.FormatUint(exit, 10) == code {
+				n -= int64(len(o.tail) - offset)
+				outcome = code
+			}
+		}
+	}
+	return strings.ToValidUTF8(string(o.head[:min(n, int64(len(o.head)))]), "�"), max(0, n-int64(len(o.head))), outcome
+}
+
+func (c *remoteCommand) script(marker string, withInput bool) string {
+	stdin := " </dev/null"
+	if withInput {
+		stdin = ""
+	}
+	return c.device.IdentityScript() + `boot=$(cat /proc/sys/kernel/random/boot_id)
+if [ "$serial" != ` + stationshell.Quote(c.device.Serial) + ` ] || [ "$boot" != ` + stationshell.Quote(c.device.BootID) + ` ]; then
+ printf '\036` + marker + `:rejected\n'; exit 0
+fi
+/bin/sh -c ` + stationshell.Quote(c.command) + stdin + `
+printf '\036` + marker + `:%s\n' "$?"
+`
+}
+
+func (c *remoteCommand) run(j *job) error {
+	v := j.target
+	proof := j.admission.Proof
+	receipt := object{"command": c.command, "usb_port": c.device.Port, "state": "checking", "stdout": "", "stderr": "", "exit_code": nil, "reservation_id": proof.ID}
+	result := object{c.transport + "_receipt": receipt}
+	if e := j.change("update", result, ""); e != nil {
+		return e
+	}
+	channel, e := c.open(j)
+	if e != nil {
+		receipt["state"], receipt["finished_at"] = "unavailable", epoch()
+		if err := j.change("update", result, ""); err != nil {
+			return err
+		}
+		return e
+	}
+	defer channel.Close()
+	receipt["serial_window"] = object{"connection_id": v.connection(), "start_off": v.a.stream.cursor()}
+	receipt["started_at"], receipt["transport_id"], receipt["transport_engine"] = epoch(), c.device.Transport, channel.Engine()
+	receipt["identity_channel"] = "adb"
+	if e = j.ctx.Err(); e != nil {
+		return e
+	}
+	receipt["state"], result["cleanup_confirmed"] = "running", false
+	if e = j.change("issue", result, ""); e != nil {
+		return e
+	}
+	reject := func(reason error) error {
+		receipt["state"], receipt["finished_at"], result["cleanup_confirmed"] = "rejected", epoch(), true
+		if err := j.change("update", result, "not-issued"); err != nil {
+			return err
+		}
+		return reason
+	}
+	if e = c.current(j); e != nil {
+		return reject(e)
+	}
+	if e = j.ctx.Err(); e != nil {
+		return reject(e)
+	}
+	if e = j.s.grants.CheckActor(j.ctx, j.r.actor, j.r.generation); e != nil {
+		return reject(e)
+	}
+	return c.dispatch(j, channel, nil, receipt, result, reject)
+}
+
+func (c *remoteCommand) dispatch(j *job, channel stationadb.Channel, input io.Reader, receipt, result object, reject func(error) error) error {
+	var stdout, stderr commandOutput
+	marker := "DECKLAB-" + strings.ToUpper(c.transport) + "-" + randomID()
+	ctx, stop := context.WithTimeout(j.ctx, c.timeout)
+	defer stop()
+	exit, transportErr := channel.Run(ctx, c.script(marker, input != nil), input, &stdout, &stderr)
+	out, n, code := stdout.receipt(marker)
+	errout, m, _ := stderr.receipt("")
+	receipt["finished_at"] = epoch()
+	receipt[c.transport+"_exit_code"] = exit
+	receipt["stdout"], receipt["stderr"], receipt["stdout_truncated_bytes"], receipt["stderr_truncated_bytes"] = out, errout, n, m
+	if code == "rejected" {
+		return reject(problem(409, "板端身份或启动编号已变化，命令未执行"))
+	}
+	if code != "" && (transportErr == nil || input == nil) {
+		status, _ := strconv.Atoi(code)
+		receipt["state"], receipt["exit_code"], result["cleanup_confirmed"] = "exited", status, true
+		if err := j.change("update", result, "observed"); err != nil {
+			return err
+		}
+		return j.change("complete", result, "")
+	}
+	state := "unconfirmed"
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		state = "timed-out"
+	case j.ctx.Err() != nil:
+		state = "cancelled"
+	case transportErr != nil:
+		state = "disconnected"
+	}
+	receipt["state"] = state
+	if err := j.change("update", result, ""); err != nil {
+		return err
+	}
+	return problem(502, strings.ToUpper(c.transport)+" 未收到退出回执，请从串口核对原命令")
+}

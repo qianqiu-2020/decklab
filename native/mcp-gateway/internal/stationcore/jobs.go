@@ -25,6 +25,7 @@ type jobPool struct {
 // is the original task journal. Cancellation never submits another command.
 type job struct {
 	automatic bool
+	prepare   func(*job) error
 	s         *Station
 	r         request
 	target    view
@@ -106,7 +107,7 @@ func (s *Station) cancelOperation(r request) (object, error) {
 	}
 	return object{"ok": true}, e
 }
-func taskKinds() []string { return []string{"serial-command", "identify"} }
+func taskKinds() []string { return []string{"serial-command", "adb-command", "identify"} }
 
 var (
 	requestPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,100}$`)
@@ -177,6 +178,8 @@ func (s *Station) submit(r request) (object, error) {
 	switch kind {
 	case "serial-command":
 		doc, e = j.serialCommand()
+	case "adb-command":
+		doc, e = j.remoteCommand()
 	case "identify":
 		e = j.identify()
 	default:
@@ -208,6 +211,11 @@ func (s *Station) submit(r request) (object, error) {
 	}
 	if own := v.a.input.owner(); own != nil && !r.owns(own) {
 		return nil, problem(423, "serial input already owned")
+	}
+	if j.prepare != nil {
+		if e = j.prepare(j); e != nil {
+			return nil, e
+		}
 	}
 	id, e = j.launch()
 	if e != nil {
