@@ -285,6 +285,45 @@ class IdentitySessionMigration(unittest.TestCase):
         self.assertEqual(self.store.get(self.serial)['info']['identity_status'], 'provisional')
         self.assertIn('after rollback', Path(original).read_text(encoding='utf-8'))
 
+    def test_uncertain_identity_commit_preserves_logs_at_both_locations_and_does_not_retry(self):
+        from decklab_core.tasks import RegistryOutcomeUnknown
+        source = Path(self.device.stable_dir())
+        target = Path(self.root, self.serial)
+        (source / 'serial-20260102.log').write_bytes(b'last serial line')
+        bind = self.store.bind
+
+        def lose_receipt(*args, **kwargs):
+            bind(*args, **kwargs)
+            raise RegistryOutcomeUnknown(None, 'board-identity')
+
+        with mock.patch.object(self.store, 'bind', side_effect=lose_receipt) as operation:
+            with self.assertRaises(RegistryOutcomeUnknown):
+                self.manager.identify(self.device, self.fields)
+        operation.assert_called_once()
+        self.assertEqual(self.store.get(self.serial)['info']['identity_status'], 'confirmed')
+        for path in [source / 'serial-20260102.log', Path(self.session.logpath)]:
+            self.assertEqual(path.parent, source)
+            self.assertEqual((target / path.name).read_bytes(), path.read_bytes())
+        self.session._append('still writing\n')
+        self.assertIn('still writing', Path(self.session.logpath).read_text())
+
+    def test_conflicting_active_log_resumes_its_staged_copy_not_the_older_session(self):
+        target = Path(self.root, self.serial)
+        target.mkdir(exist_ok=True)
+        history = target / Path(self.session.logpath).name
+        history.write_bytes(b'older session\n')
+        self.manager.identify(self.device, self.fields)
+        self.session._append('more output\n')
+        self.session._release_log_handle()
+        self.session._append('after reopen\n')
+        self.assertEqual(history.read_bytes(), b'older session\n')
+        live = Path(self.session.logpath)
+        self.assertEqual(live.parent, target)
+        self.assertTrue(live.name.startswith('ssh-'))
+        text = live.read_text()
+        for marker in ('before migration', 'more output', 'after reopen'):
+            self.assertEqual(text.count(marker), 1)
+
     def test_live_writers_continue_across_two_rollbacks_without_mixing_or_repeating_logs(self):
         from decklab_core.queries import ArchiveQueries
         today = time.strftime('%Y%m%d')
@@ -317,13 +356,16 @@ class IdentitySessionMigration(unittest.TestCase):
 
     def test_migrated_session_logs_keep_their_channel_including_legacy_names(self):
         from decklab_core.queries import ArchiveQueries
+        from decklab_core.serial_log import SerialLog
         source = Path(self.device.stable_dir())
         target = Path(self.root, self.serial)
         target.mkdir(exist_ok=True)
         stamp = time.strftime('%Y-%m-%d %H:%M:%S')
         for kind in ('ssh', 'adb'):
             name = kind + '-session-' + time.strftime('%Y%m%d') + '.log'
-            for prefix in ('', 'a' * 12 + '-', 'b' * 24 + '-', 'serial-' + 'c' * 24 + '-'):
+            connection = 'serial-' + 'c' * 24 + '-'
+            for prefix in ('', 'a' * 12 + '-', 'b' * 24 + '-', connection,
+                           'd' * 12 + '-' + connection, connection + 'e' * 24 + '-'):
                 (target / (prefix + name)).write_text(stamp + '  original ' + kind + '\n')
             for data in ('one', 'two'):
                 (source / name).write_text(stamp + '  migrated ' + data + '\n')
@@ -333,6 +375,13 @@ class IdentitySessionMigration(unittest.TestCase):
         self.manager.identify(self.device, self.fields)
         self.assertTrue(all(item['kind'] in ('ssh', 'adb') for item in self.device.log_files()))
         self.assertEqual(ArchiveQueries.serial_interval(self.device, time.time() - 90, time.time() + 90)['data'], '')
+        self.device.logpath = None
+        self.assertEqual(ArchiveQueries._live_preview(self.device).payload['file'], '')
+        self.assertEqual(SerialLog._archive_tail(target), [])
+        legacy = 'f' * 12 + '-serial-' + time.strftime('%Y%m%d') + '.log'
+        (target / legacy).write_text(stamp + '  UART only\n')
+        self.assertEqual(ArchiveQueries._live_preview(self.device).payload['file'], legacy)
+        self.assertEqual([line['text'] for line in SerialLog._archive_tail(target)], ['UART only'])
 
     def test_cleanup_failure_keeps_committed_writer_at_destination(self):
         with mock.patch('decklab_core.devices.finish_staged', side_effect=OSError('cleanup failed')):

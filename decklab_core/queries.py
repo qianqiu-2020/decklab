@@ -13,7 +13,7 @@ from .archive_io import open_archive
 from .command_archive import frequent_commands, group_consecutive_commands, reusable_command
 from .config import LOG_ROOT
 from .log_archive import read_complete_preview, read_epoch, read_line_context, read_preview_page, search_epochs
-from .serial_log import SERIAL_ARCHIVE
+from .serial_log import serial_archive
 from .boot_compare import MAX_BOOT_BYTES, compare_boots
 from .terminal_backend import terminal_payload
 from .terminal_access import TerminalWindow
@@ -359,9 +359,9 @@ class ArchiveQueries:
             root = device.stable_dir()
             path = device.logpath or ''
             name = os.path.basename(path)
-            if not SERIAL_ARCHIVE.fullmatch(name) or os.path.dirname(path) != root:
+            if not serial_archive(name) or os.path.dirname(path) != root:
                 name = next((file['name'] for file in device.log_files()
-                             if SERIAL_ARCHIVE.fullmatch(file['name'])), '')
+                             if serial_archive(file['name'])), '')
             if not name:
                 return response(200, {'file': '', 'lines': [], 'end': 0})
             path = os.path.join(root, name)
@@ -380,7 +380,7 @@ class ArchiveQueries:
         today = time.strftime('%Y%m%d')
         path = device.logpath
         name = os.path.basename(path) if isinstance(path, str) else ''
-        match = SERIAL_ARCHIVE.fullmatch(name)
+        match = serial_archive(name)
         return name if match and match[1] == today else ''
 
     @staticmethod

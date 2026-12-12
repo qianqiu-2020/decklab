@@ -121,7 +121,11 @@ class SessionBase:
         try:
             os.makedirs(logdir, exist_ok=True)
             day = time.strftime(DATE_FMT)
-            path = os.path.join(logdir, '%s-%s-%s.log' % (self.kind, self.sid, day))
+            # A move can disambiguate a collision with an older session.
+            if self.logpath and self._logday == day and os.path.dirname(self.logpath) == os.fspath(logdir):
+                path = self.logpath
+            else:
+                path = os.path.join(logdir, '%s-%s-%s.log' % (self.kind, self.sid, day))
             self.logf = open(path, 'a', encoding='utf-8', buffering=1)
             self.logpath, self._logday, self.log_error = path, day, ''
         except OSError as error:
@@ -457,7 +461,8 @@ class ArchiveRelocation:
     def __init__(self):
         self.committed = False
 
-    def commit(self):
+    def commit(self, staged=()):
+        self.paths = dict(staged)
         self.committed = True
 
 
@@ -484,6 +489,8 @@ def relocate_session_logs(sessions, destination):
         finally:
             for session, original in originals:
                 session._logdir = destination if relocation.committed else original
+                if relocation.committed:
+                    session.logpath = relocation.paths.get(session.logpath, session.logpath)
                 session._log_retry_after = 0
                 if not session._log_finished:
                     session._open_log(session._logdir)

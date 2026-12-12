@@ -13,7 +13,7 @@ class ArchiveConflict(ValueError):
 def log_kind(name):
     # Older moves prepended connection IDs and collision hashes to session
     # names. Such sessions must never appear in the board's UART history.
-    match = re.match(r'^(?:serial-[0-9a-f]{24}-)?(?:[0-9a-f]{12}(?:[0-9a-f]{12})?-)*(ssh|adb)-', name)
+    match = re.match(r'^(?:(?:serial-[0-9a-f]{24}|[0-9a-f]{12}(?:[0-9a-f]{12})?)-)*(ssh|adb)-', name)
     return match[1] if match else 'serial'
 
 

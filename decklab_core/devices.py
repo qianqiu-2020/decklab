@@ -30,12 +30,24 @@ from .port_aliases import PortAliases
 from .models import Board
 from .session_base import relocate_session_logs
 from .maintenance import LogMaintenance, MaintenancePolicy
-from .tasks import RegistryUnavailable, TaskManager, TaskError
+from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskManager, TaskError
 from .transfer_artifacts import TransferArtifacts
 from .hardware import HardwareBook
 from .board_control import BmcTarget
 from .serial_relay import is_reserved
 from . import uart_native
+
+
+@contextmanager
+def _archive_rollback():
+    with ExitStack() as rollback:
+        try:
+            yield rollback
+        except RegistryOutcomeUnknown:
+            # The registry may already have committed. Keep both locations
+            # until its authoritative result is known. Never replay the bind.
+            rollback.pop_all()
+            raise
 
 
 class _HandoffExpired(Exception):
@@ -572,7 +584,7 @@ class Manager:
                     raise IdentityError('SSH session ID collision; refusing identity migration')
                 sessions = [session for registry in registries for session in registry.sessions.values()]
                 device.close_log()
-                with relocate_session_logs(sessions, target) as relocation, ExitStack() as rollback:
+                with relocate_session_logs(sessions, target) as relocation, _archive_rollback() as rollback:
                     staged = []
                     if previous_dir and previous_dir != target:
                         staged += stage_logs(previous_dir, target, rollback=rollback)
@@ -601,7 +613,7 @@ class Manager:
                         record = self.board_registry.bind(selected, device.by_path, device.dev,
                                                           **alias_option, **bind_options)
                     rollback.pop_all()
-                    relocation.commit()  # Later cleanup failure cannot revert committed log ownership.
+                    relocation.commit(staged)  # Cleanup failure cannot revert committed log ownership.
                     board = previous_board or device.board or Board(record)
                     board.update(record)
                     board.attach(device)

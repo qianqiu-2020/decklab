@@ -13,8 +13,13 @@ from .archive_io import open_archive
 from .log_archive import STAMP
 
 
-SERIAL_ARCHIVE = re.compile(r'serial-(?:.+-)?(\d{8})\.log')
+SERIAL_ARCHIVE = re.compile(r'(?:[0-9a-f]{12}(?:[0-9a-f]{12})?-)*serial-(?:.+-)?(\d{8})\.log')
 PREVIEW_TAIL_BYTES = 16 * 1024
+
+
+def serial_archive(name):
+    # Legacy connection-prefixed SSH and ADB sessions also start with serial-.
+    return SERIAL_ARCHIVE.fullmatch(name) if log_kind(name) == 'serial' else None
 
 
 class SerialLog:
@@ -129,8 +134,8 @@ class SerialLog:
         try:
             with os.scandir(directory) as entries:
                 for entry in entries:
-                    match = SERIAL_ARCHIVE.fullmatch(entry.name)
-                    if not match or log_kind(entry.name) != 'serial':
+                    match = serial_archive(entry.name)
+                    if not match:
                         continue
                     try:
                         if entry.is_file(follow_symlinks=False):
