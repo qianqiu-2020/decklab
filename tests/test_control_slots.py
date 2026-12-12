@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from contextlib import nullcontext
 import tempfile
@@ -852,6 +853,52 @@ class ControlSlotsTests(unittest.TestCase):
                 if error:
                     owner.query.assert_called_with(actor='web', task_id=task_id, serial='A')
 
+    def test_blocker_lookup_never_holds_device_or_slot_locks(self):
+        self.save(self.scan(), {ONE: 'A'})
+        scan = self.scan()
+        owner = Mock(supports_board=True, ready=SLOT_ANY_UART)
+        owner.match_board_request.return_value = None
+        self.manager.tasks = Mock(registry_owner=owner)
+        self.manager.tasks.store.request_digest.return_value = 'd' * 64
+        payload = dict(action='identify-slot', revision=scan['revision'], scan=scan['scan'], slot=ONE,
+                       request_id='fixture-slow-holder')
+        task_id = 'b' * 24
+        online = self.manager.boards['A'].connection = SimpleNamespace(present=True)
+        hold, receipt = threading.Event(), threading.Event()
+        resume_hold, resume_receipt = threading.Event(), threading.Event()
+
+        def check_hold(*args, **kwargs):
+            hold.set()
+            resume_hold.wait(5)
+            raise TaskError('board operation or recovery hold is active', 423, blocking_task_id=task_id)
+
+        def query(**kwargs):
+            receipt.set()
+            resume_receipt.wait(5)
+            return {'task': {'id': task_id}}
+
+        owner.board_lease.side_effect = check_hold
+        owner.query.side_effect = query
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            refusal = pool.submit(self.slots.execute, payload)
+            try:
+                for event, resume in ((hold, resume_hold), (receipt, resume_receipt)):
+                    self.assertTrue(event.wait(2))
+                    for lock in (self.manager.lock, self.slots.lock):
+                        self.assertTrue(lock.acquire(blocking=False))
+                        lock.release()
+                    # The reason for refusing can disappear during this lookup.
+                    # Never run admission again merely to explain the refusal.
+                    online.present = False
+                    resume.set()
+                with self.assertRaises(TaskError) as caught:
+                    refusal.result(2)
+            finally:
+                resume_hold.set()
+                resume_receipt.set()
+        self.assertEqual((caught.exception.status, caught.exception.blocking_task_id), (423, task_id))
+        self.manager.tasks.start_board.assert_not_called()
+
     def test_verification_of_an_occupied_board_reports_the_blocking_task(self):
         from decklab_core import native_slot_control
         self.save(self.scan(TOKEN_B, controller='controllerB'), {TWO: 'B'})
@@ -870,10 +917,19 @@ class ControlSlotsTests(unittest.TestCase):
             self.slots.execute(dict(action='verify-slot', revision=scan['revision'], scan=scan['scan'], slot=TWO,
                                     request_id='fixture-verify-3'))
         self.assertEqual((raised.exception.status, raised.exception.blocking_task_id), (423, 'b' * 24))
-        self.assertIn('该槽位的板卡正在执行任务，本次未发送控制请求', str(raised.exception))
+        self.assertIn('已有任务在排队或运行，本次未发送控制请求', str(raised.exception))
         self.assertTrue(str(raised.exception).endswith('（阻塞任务：' + 'b' * 24 + '）'))
         controller = tasks.start_board.call_args.kwargs['slot_control']
         self.assertEqual((controller['prior_serial'], controller['verify'], controller['any_uart']), ('B', True, True))
+        tasks.start_board.side_effect = TaskError('board operation or recovery hold is active', 423,
+                                                  blocking_task_id='b' * 24)
+        with patch('decklab_core.flash_tasks._discovery', return_value=Mock(argv=('fixture',))), \
+                patch('decklab_core.native_slot_control.executor_capabilities', return_value={'eeprom_identity'}), \
+                self.assertRaises(TaskError) as held:
+            self.slots.execute(dict(action='verify-slot', revision=scan['revision'], scan=scan['scan'], slot=TWO,
+                                    request_id='fixture-verify-held'))
+        self.assertEqual(str(held.exception), '所需资源被任务占用或等待恢复，本次未发送控制请求（阻塞任务：' + 'b' * 24 + '）')
+        tasks.start_board.side_effect = blocked
         # Unreadable or unrelated history cannot establish the blocker, even
         # when the other task looks like it needs manual recovery.
         unrelated = dict(id='e' * 24, state='failed', outcome='unknown', result={'cleanup_confirmed': False})

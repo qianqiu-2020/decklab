@@ -8,6 +8,7 @@ uniquely echoes the loader's link nonce becomes the target (``bind-uart``).
 or, with no echo, the bound board's own serial read over USB; it never binds.
 """
 from dataclasses import dataclass, field
+from functools import partial
 import hashlib
 import logging
 import time
@@ -344,8 +345,8 @@ def _busy_error(message, owner, task_id, *, serial=None, code=None, check_hold=F
     task_id = _blocking_task(owner, task_id, serial=serial, check_hold=check_hold)
     message = {
         'previous board still has an execution lease': '该槽位的板卡仍被独占',
-        'board operation or recovery hold is active': '该槽位的板卡正在执行任务或等待恢复',
-        'board task is still active': '该槽位的板卡正在执行任务',
+        'board operation or recovery hold is active': '所需资源被任务占用或等待恢复',
+        'board task is still active': '已有任务在排队或运行',
     }.get(message, message)
     message = message.partition('（阻塞任务：')[0] + ('，未发送控制请求' if serial else '，本次未发送控制请求')
     if task_id:
@@ -377,8 +378,21 @@ def start(slots, payload, *, verify=False):
     digest = tasks.store.request_digest({key: payload.get(key) for key in ('action', 'slot', 'scan', 'connection_id')})
     validate_request(request_id, digest)
 
-    def busy(message, *, check_hold=False):
-        return _busy_error(message, owner, slots.in_use_tasks.get(prior), serial=prior, check_hold=check_hold)
+    def conflict(prior, *, initial):
+        # Decide under both locks, then look up the visible receipt outside
+        # them. A slow or failed registry read must never reopen admission.
+        if verify:
+            # An online board is allowed for verification. The Go owner
+            # checks leases, persistent holds and allocations at admission.
+            if prior not in slots.in_use:
+                return None
+            message = '该槽位的板卡仍被控制任务占用'
+        elif prior and (slots._online(prior) or prior in slots.in_use):
+            message = '该槽位的原板卡在线或仍被任务占用' if initial else '该槽位的原板卡已上线或被占用'
+        else:
+            return None
+        return partial(_busy_error, message, owner, slots.in_use_tasks.get(prior),
+                       serial=prior, check_hold=initial and not verify)
 
     def replay():
         original = owner.match_board_request('web', request_id, digest)
@@ -411,44 +425,40 @@ def start(slots, payload, *, verify=False):
             raise TaskError('请选择支持下载模式的槽位', 409)
         saved = document.get('home_assistant', {}).get(origin, {}).get('slots', {}).get(slot) or old.get(slot, {})
         prior = saved.get('serial', '')
-        if verify:
-            if not prior:
-                raise TaskError('该槽位尚未绑定板卡，无法复位核对', 409)
-            # The bound board may be online; the Go admission refuses running
-            # tasks, leases, holds and center allocations with 423.
-            if prior in slots.in_use:
-                raise busy('该槽位的板卡仍被控制任务占用')
-        elif prior and (slots._online(prior) or prior in slots.in_use):
-            raise busy('该槽位的原板卡在线或仍被任务占用', check_hold=True)
-        if any_uart:
-            console = EchoConsole(manager, prior if verify else '')
-            # The admission key stands in for the unknown UART. It derives
-            # from the request so a retry replays the original task.
-            connection = hashlib.sha256(('slot-any-uart\0' + request_id + '\0' + digest).encode()).hexdigest()[:24]
-        else:
-            device = manager.resolve(payload.get('key') or '')
-            if device is None:
-                raise TaskError('待识别串口已变化，请重新打开', 409)
-            console = SlotConsole(manager, device, connection, device.stop)
-            console.check()
-        command = SlotAction(origin, token, slot, 'enter-download', entity, False)
-        controller = {'slot_digest': _slot_digest(origin, slot), 'prior_serial': prior,
-                      'controller': live['name'], 'slot_number': live['number']}
-        if any_uart:
-            controller['any_uart'] = True
-        if verify:
-            controller['verify'] = True
-        saving = {'origin': origin, 'key': slot, 'inventory': live, 'slots': slots}
+        if verify and not prior:
+            raise TaskError('该槽位尚未绑定板卡，无法复位核对', 409)
+        refusal = conflict(prior, initial=True)
+        if not refusal:
+            if any_uart:
+                console = EchoConsole(manager, prior if verify else '')
+                # The admission key stands in for the unknown UART. It derives
+                # from the request so a retry replays the original task.
+                connection = hashlib.sha256(('slot-any-uart\0' + request_id + '\0' + digest).encode()).hexdigest()[:24]
+            else:
+                device = manager.resolve(payload.get('key') or '')
+                if device is None:
+                    raise TaskError('待识别串口已变化，请重新打开', 409)
+                console = SlotConsole(manager, device, connection, device.stop)
+                console.check()
+            command = SlotAction(origin, token, slot, 'enter-download', entity, False)
+            controller = {'slot_digest': _slot_digest(origin, slot), 'prior_serial': prior,
+                          'controller': live['name'], 'slot_number': live['number']}
+            if any_uart:
+                controller['any_uart'] = True
+            if verify:
+                controller['verify'] = True
+            saving = {'origin': origin, 'key': slot, 'inventory': live, 'slots': slots}
+    if refusal:
+        raise refusal()
 
     def check_wiring():
         with manager.lock, slots.lock:
             if (manager.hardware.document != document
                     or slots.settings.snapshot()['revision'] != snapshot['revision']):
                 raise TaskError('接线清单已变化，未发送控制请求', 409)
-            if prior and not verify and (slots._online(prior) or prior in slots.in_use):
-                raise busy('该槽位的原板卡已上线或被占用')
-            if verify and prior in slots.in_use:
-                raise busy('该槽位的板卡仍被控制任务占用')
+            refusal = conflict(prior, initial=False)
+        if refusal:
+            raise refusal()
 
     def send(check, outcome, transport):
         command.run(check, outcome=outcome)

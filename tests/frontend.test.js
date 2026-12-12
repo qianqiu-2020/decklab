@@ -6929,7 +6929,7 @@ test('station wiring offers reset verification only for a bound slot with downlo
   buttons('任务详情')[0].click();
   assert.deepEqual(details, [blocking]);
   buttons('复位核对')[0].click();
-  const message = '该槽位的板卡正在执行任务或等待恢复，本次未发送控制请求';
+  const message = '所需资源被任务占用或等待恢复，本次未发送控制请求';
   request('verify-slot').resolve({error:message + '（阻塞任务：' + blocking + '）',blocking_task_id:blocking}, 423);
   await drain();
   assert.ok(dialog.textContent.includes(message));
