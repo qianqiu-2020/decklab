@@ -6227,6 +6227,9 @@ test('probe diagnosis keeps pending binding separate from failures in slot histo
     const incomplete = probeDiagnosis(code);
     incomplete.checks[3].status = 'pending';
     assert.doesNotMatch((await show(incomplete)).textContent, /待绑定|预检通过/);
+    const missingEcho = probeDiagnosis(code);
+    missingEcho.checks[5].code = '';
+    assert.doesNotMatch((await show(missingEcho)).textContent, /待绑定|预检通过/);
   }
   receipt.uart_connection_id = '';
   assert.match((await show(probeDiagnosis('unknown'))).textContent, /没有留下足够的证据.*查看任务记录/);
@@ -7307,7 +7310,7 @@ async function openBatchPanel(details, prior = '', i18n) {
   return {h, dialog, byId, tick, revision, origin, controllers, slot};
 }
 
-test('probe diagnosis on a live batch distinguishes old and new receipts from a real unknown', async () => {
+test('probe diagnosis on a live batch distinguishes complete snapshots from a real unknown', async () => {
   for (const english of [false, true]) {
     const {h, dialog, byId, tick} = await openBatchPanel(null, '', english ? englishI18n() : undefined);
     tick(0); tick(1); tick(2);
@@ -7358,7 +7361,63 @@ test('probe diagnosis reconciles interrupted, cancelled and failed slots in one 
     assert.equal(dialog.textContent.split('slot detail').length - 1, 2);
     assert.doesNotMatch(dialog.textContent, /待绑定|预检通过/);
     if (state === 'interrupted') assert.match(dialog.textContent, /batch detail/);
+    if (status === 'not-run') assert.match(dialog.textContent, /绑定未运行/);
+    if (status === 'failed') assert.match(dialog.textContent, /绑定未绑定/);
   }
+});
+
+test('probe diagnosis never resumes or polls a batch already cancelled in history', async () => {
+  for (const order of ['late resume', 'late 403', 'early 403', 'stale poll', 'scheduled poll']) {
+    const {h, dialog, byId} = await openBatchPanel();
+    const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state:'running', updated:100,
+      flash:{identify_batch:{controller:'A', slots:[{slot:0}]}},
+      result:{operation:'identify-batch', controller:'A', slots:[probeReceipt(0, 'unknown')]}};
+    const stopped = {...task, state:'cancelled', updated:110, result:{...task.result, slots:[
+      {...probeReceipt(0, 'unknown'), status:'not-run', code:'bind-not-run', message:'cancelled slot detail'},
+    ]}};
+    const history = h.take('/api/tasks', r => r.url === '/api/tasks?limit=20');
+    const resume = h.take('/api/tasks', r => r.url.includes('offset=0'));
+    const polls = () => h.requests.filter(r => r.url.startsWith('/api/task?id=' + task.id));
+    let poll;
+    if (order !== 'late resume') {
+      resume.resolve({tasks:[task]}); await drain();
+      assert.ok(byId('wiring-batch-cancel'));
+      poll = h.take('/api/task');
+      if (order === 'early 403') poll.resolve({error:'access revoked'}, 403);
+      if (order === 'scheduled poll') poll.resolve({task});
+      await drain();
+    }
+    history.resolve({tasks:[stopped]}); await drain();
+    if (order === 'late resume') resume.resolve({tasks:[task]});
+    if (order === 'late 403') poll.resolve({error:'access revoked'}, 403);
+    if (order === 'stale poll') poll.resolve({task});
+    if (order === 'scheduled poll') h.fire(h.timer(1000)[0]);
+    await drain();
+    assert.match(dialog.textContent, /未进入绑定.*cancelled slot detail/);
+    assert.doesNotMatch(dialog.textContent, /待绑定|绑定待运行|取消批量识别/, order);
+    assert.equal(byId('wiring-batch-cancel'), undefined, order);
+    assert.equal(polls().length, order === 'late resume' ? 0 : 1, order);
+    if (order !== 'late resume') assert.match(dialog.textContent, /批量识别已取消/);
+  }
+});
+
+test('probe diagnosis rejects a foreign slot when history tries to settle a watched batch', async () => {
+  const {h, byId, dialog} = await openBatchPanel();
+  const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state:'running',
+    flash:{identify_batch:{controller:'A', slots:[{slot:0}, {slot:1}]}},
+    result:{operation:'identify-batch', controller:'A', slots:[probeReceipt(0, 'unknown'), probeReceipt(1, 'unknown')]}};
+  h.take('/api/tasks', r => r.url.includes('offset=0')).resolve({tasks:[task]}); await drain();
+  const slots = [{...probeReceipt(0), status:'not-run', code:'bind-not-run'},
+    {...probeReceipt(1), controller:'B', status:'bound', message:'foreign slot'}];
+  h.take('/api/tasks', r => r.url === '/api/tasks?limit=20').resolve({tasks:[
+    {...task, state:'cancelled', result:{...task.result, slots}},
+  ]});
+  await drain();
+  assert.ok(byId('wiring-batch-cancel'));
+  assert.doesNotMatch(dialog.textContent, /foreign slot|批量识别已取消/);
+  h.take('/api/task').resolve({task:{...task, state:'interrupted', error:'original task stopped'}});
+  await drain();
+  assert.match(dialog.textContent, /original task stopped/);
 });
 
 test('registry degradation blocks an open batch and requires a new scan and selection after recovery', async () => {

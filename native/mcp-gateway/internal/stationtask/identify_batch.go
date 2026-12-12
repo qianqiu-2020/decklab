@@ -242,24 +242,6 @@ type identifyBatchReceipt struct {
 	Diagnosis      json.RawMessage           `json:"diagnosis,omitempty"`
 }
 
-// A refusal after probing has a slot code, not a wiring failure. Older
-// clients fall back to that code only for unknown. Keep the probe checks.
-func (r *identifyBatchReceipt) finishProbe(status, code string) {
-	r.Status, r.Code = status, code
-	if code == "" {
-		return
-	}
-	if d, ok := decodeWiringDiagnosis(r.Diagnosis); ok && d.Code == "ready" {
-		d.Code, d.Severity, d.Actions = "unknown", "error", wiringDiagnosisActions["unknown"]
-		// The optional snapshot must not prevent a refusal or cancellation
-		// from being recorded if the longer fallback exceeds the limit.
-		r.Diagnosis = nil
-		if raw, err := json.Marshal(d); err == nil && len(raw) <= maxBatchDiagnosisBytes {
-			r.Diagnosis = raw
-		}
-	}
-}
-
 type identifyBatchSummary struct {
 	Planned  int `json:"planned"`
 	Probed   int `json:"probed"`
@@ -874,7 +856,7 @@ func identifyBatchFinishSlot(ctx context.Context, tx *sql.Tx, req identifyBatchR
 		case !strongBatchSerial(current.Serial):
 			// Pair-only executors and placeholder EEPROMs end here; the
 			// pair-only path is a later batch.
-			receipt.finishProbe("failed", "no-strong-serial")
+			receipt.Status, receipt.Code = "failed", "no-strong-serial"
 		default:
 			batch.Evidence = append(batch.Evidence, identifyBatchEvidence{Slot: plan.Slot, Reader: current.Reader,
 				Serial: current.Serial, Echo: current.Echo, USB: current.USB})
@@ -922,7 +904,7 @@ func identifyBatchCommit(ctx context.Context, tx *sql.Tx, req identifyBatchReque
 	for index := range task.Result.Slots {
 		receipt := &task.Result.Slots[index]
 		if receipt.Status == "probed" && slices.Contains(conflicts, receipt.Serial) {
-			receipt.finishProbe("conflict", "duplicate-serial-in-batch")
+			receipt.Status, receipt.Code = "conflict", "duplicate-serial-in-batch"
 		}
 	}
 	batch.Evidence = slices.DeleteFunc(batch.Evidence, func(evidence identifyBatchEvidence) bool {
@@ -1036,7 +1018,7 @@ func identifyBatchBind(ctx context.Context, tx *sql.Tx, req identifyBatchRequest
 		return identifyBatchReply{}, identifyBatchStale
 	}
 	finish := func(status, code string) (identifyBatchReply, error) {
-		receipt.finishProbe(status, code)
+		receipt.Status, receipt.Code = status, code
 		receipt.Timing.FinishedAt = now
 		copy := *receipt
 		return identifyBatchReply{Receipt: &copy}, saveIdentifyBatch(ctx, tx, &task, now)
@@ -1493,7 +1475,7 @@ func identifyBatchFinish(ctx context.Context, tx *sql.Tx, req identifyBatchReque
 	}
 	for index := range task.Result.Slots {
 		if task.Result.Slots[index].Status == "probed" {
-			task.Result.Slots[index].finishProbe("not-run", "bind-not-run")
+			task.Result.Slots[index].Status, task.Result.Slots[index].Code = "not-run", "bind-not-run"
 		}
 	}
 	task.Result.Summary = task.Result.summarize(len(batch.Slots))

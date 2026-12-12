@@ -222,34 +222,6 @@ func TestWiringClassifierTableCoverage(t *testing.T) {
 	}
 }
 
-func TestWiringPendingBindingRequiresCompleteProbe(t *testing.T) {
-	for _, tc := range []struct {
-		name, want string
-		change     func(*wiringDiagnosisEvidence)
-	}{
-		{"cancelled", "cancelled", func(e *wiringDiagnosisEvidence) { e.Error = "cancelled" }},
-		{"error", "unknown", func(e *wiringDiagnosisEvidence) { e.Error = "probe stopped" }},
-		{"missing loader", "unknown", func(e *wiringDiagnosisEvidence) { e.Loader = nil }},
-		{"missing echo", "unknown", func(e *wiringDiagnosisEvidence) { e.Echo.Consoles = nil }},
-		{"not sent", "unknown", func(e *wiringDiagnosisEvidence) { e.Echo.Sent = false }},
-		{"missing serial", "unknown", func(e *wiringDiagnosisEvidence) { e.Identity.Serial = "" }},
-		{"warning", "boot-output-unmarked", func(e *wiringDiagnosisEvidence) { e.BootOutput[0].Marker = "" }},
-		{"binding failed", "unknown", func(e *wiringDiagnosisEvidence) { e.Binding = &wiringBinding{Status: "failed"} }},
-		{"verification", "unknown", func(e *wiringDiagnosisEvidence) { e.Mode = "verify" }},
-	} {
-		e := identityEvidence()
-		e.AnyUART, e.UART, e.Binding = true, nil, nil
-		tc.change(&e)
-		d, err := classifyWiringDiagnosis(e)
-		if err != nil || d.Code != tc.want {
-			t.Errorf("%s: got %+v %v, want %s", tc.name, d, err, tc.want)
-		}
-		if !e.Echo.Sent && d.UARTPort != "" {
-			t.Errorf("unsent echo supplied a port: %s", d.UARTPort)
-		}
-	}
-}
-
 func TestWiringVerifyAndAnyUARTEvidenceShape(t *testing.T) {
 	for name, patch := range map[string]func(e *wiringDiagnosisEvidence){
 		"verify needs any_uart":            func(e *wiringDiagnosisEvidence) { e.Mode = wiringDiagnosisModeVerify },

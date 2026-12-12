@@ -86,7 +86,8 @@ export interface BatchController {
   start(wiring: WiringState): Promise<void>;
   cancel(): Promise<void>;
   repair(wiring: WiringState, receipt: BatchReceipt): Promise<void>;
-  resume(inventory: Inventory): Promise<void>;
+  resume(inventory: Inventory, ended: (id: string) => boolean): Promise<void>;
+  settle(task: BatchTask): void;
   clearSelection(): void;
   dispose(): void;
 }
@@ -489,6 +490,7 @@ class Panel implements BatchController {
   }
 
   private async watch(task: BatchTask) {
+    const watching = () => !this.ended && this.state.task?.id === task.id;
     try {
       await this.client.watchResult<BatchTask, BatchResult>(task, {key: ''}, current => {
         this.state.task = current;
@@ -497,22 +499,33 @@ class Panel implements BatchController {
           this.state.busy = false;
         }
         this.redraw();
-      }, () => this.present() && !this.disposed);
+      }, () => this.present() && !this.disposed && watching());
     } catch (error) {
+      if (!watching()) return;
       const failure = error as TaskFailure;
       if (failure?.task) this.state.task = failure.task;
       if (this.present() && this.state.task?.state !== 'cancelled') {
         this.state.error = failureText(error);
       }
     } finally {
-      const current = this.state.task;
-      if (current?.state && !active(current.state)) {
-        this.state.endedAt ||= Date.now();
-        this.finish();
+      if (watching()) {
+        const current = this.state.task;
+        if (current?.state && !active(current.state)) this.finish();
+        this.state.busy = false;
+        if (this.present()) this.redraw();
       }
-      this.state.busy = false;
-      if (this.present()) this.redraw();
     }
+  }
+
+  // A validated history response can finish the watch even when its next
+  // poll is still pending or access to that poll has been revoked.
+  settle(task: BatchTask) {
+    if (!task.id || task.id !== this.state.task?.id || !active(this.state.task.state)) return;
+    if (this.state.plan) this.state.plan.recheck = true;
+    this.state.task = task;
+    this.state.busy = false;
+    this.state.endedAt = Date.now();
+    this.finish();
   }
 
   /* A batch save moves the wiring revision. Refresh what the dialog and the
@@ -587,7 +600,7 @@ class Panel implements BatchController {
   /* A reloaded page has no local plan. Find the batch that still holds the
      USB enumeration lock and follow it instead of offering a second start.
      A list failure only means no batch was reattached. */
-  async resume(inventory: Inventory) {
+  async resume(inventory: Inventory, ended: (id: string) => boolean) {
     if (this.disposed || this.state.task || this.state.busy) return;
     let tasks: BatchTask[] = [];
     try {
@@ -597,7 +610,7 @@ class Panel implements BatchController {
       return;
     }
     if (!this.present() || this.state.task || this.state.busy || this.disposed) return;
-    const running = tasks.find(task => active(task.state) && task.kind === 'hardware-enter-download'
+    const running = tasks.find(task => task.id && !ended(task.id) && active(task.state) && task.kind === 'hardware-enter-download'
       && task.result?.operation === 'identify-batch');
     if (!running) return;
     const plan = planFromTask(running, inventory);

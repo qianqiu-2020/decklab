@@ -136,6 +136,8 @@ export function WiringDiagnosisPanel({record, details}: {record: SlotDiagnosis; 
   const checks = orderedChecks(diagnosis);
   const probe = !record.code && code === 'ready' && record.status === 'probed';
   const stopped = probe && record.taskState !== 'running';
+  const binding = stopped ? '结果未知' : code === 'bind-not-run' ? '未运行'
+    : code === 'console-changed' || record.status === 'conflict' || record.status === 'mismatch' ? '未绑定' : '';
   const actions = (diagnosis.actions || []).map(action => ({action, text:actionText(action)}))
     .filter(item => item.text && !(probe && item.action === 'check-task-receipt'));
   const pairOnly = diagnosis.mode === 'pair-only' || code === 'pair-only-pending-serial' || code === 'ready-pair-only';
@@ -157,7 +159,8 @@ export function WiringDiagnosisPanel({record, details}: {record: SlotDiagnosis; 
     record.diagnosis ? h('ol', {className:'wiring-diagnosis-steps'},
       checks.map(check => h('li', {key:check.step, 'data-status':check.status, 'data-step':check.step},
         h('span', {className:'wiring-diagnosis-step'}, stepText(check.step)),
-        h('span', {className:'wiring-diagnosis-status'}, stopped && check.step === 'binding' ? '结果未知' : statusText(check.status)),
+        h('span', {className:'wiring-diagnosis-status'}, binding && check.step === 'binding' && check.status === 'pending'
+          ? binding : statusText(check.status)),
         checkText(check) ? h('small', null, checkText(check)) : null))) : null,
     pairOnly ? h('p', {className:'log-note'},
       '社区版执行器不读取板载序列号，板号由串口登录识别补上。') : null,

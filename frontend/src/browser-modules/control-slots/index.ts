@@ -92,6 +92,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       }
     });
     const allRows = () => state.groups?.flatMap(group => group.rows) || [];
+    const terminal = (status?: string) => ['cancelled', 'interrupted', 'failed', 'completed'].includes(status || '');
 
     function showControlError(error: unknown, taskId?: string) {
       const blocker = (error as {blockingTask?: string} | null)?.blockingTask;
@@ -224,6 +225,28 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       };
     }
 
+    // Reuse a whole terminal batch from this scan. One slot alone cannot
+    // establish the final result or enable repairs for its neighbours.
+    function reconcileBatch(rows: Slot[], recent?: TaskRecord[] | null) {
+      const {task, plan} = batch.state;
+      if (!task?.id || !running(task) || !plan || plan.origin !== state.origin) return;
+      const final = recent?.find(item => item.id === task.id && terminal(item.state)
+        && item.result?.operation === 'identify-batch' && item.flash?.identify_batch?.controller === plan.controller);
+      const slots = final?.result?.slots;
+      if (!final || !Array.isArray(slots) || !slots.length) return;
+      for (const slot of slots) {
+        const planned = plan.slots.find(p => p.slot === slot?.slot);
+        const row = rows.find(r => r.key === planned?.key);
+        if (!row || rowReceipt(final, row) !== slot) return;
+      }
+      for (const old of task.result?.slots || []) {
+        const slot = slots.find(item => item.slot === old.slot);
+        const serial = slot?.serial || slot?.identity?.serial;
+        if (!slot || (old.serial && serial && serial !== old.serial)) return;
+      }
+      batch.settle(final);
+    }
+
     function loadSlotDiagnoses(rows: Slot[]) {
       const generation = sequence, request = ++historyRequest;
       const connectionId = unrecognized?.connection_id;
@@ -247,6 +270,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       function update() {
         if (!current()) return;
         state.diagnosisUnavailable = recent === null || pairs === null;
+        reconcileBatch(rows, recent);
         const candidates = [...(recent || []), ...(pairs || [])].sort((a, b) => timestamp(b) - timestamp(a));
         for (const row of rows) {
           // A live result written since either request started wins even if
@@ -258,8 +282,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
             receipt = rowReceipt(task, row);
             if (receipt) { match = task; break; }
           }
-          if (match && prior?.taskId === match.id && prior.taskState && running(match)
-              && !running({state:prior.taskState})) continue;
+          if (match && prior?.taskId === match.id && terminal(prior.taskState) && running(match)) continue;
           if (!recent || !pairs) {
             if (!match || (prior && (prior.updated || 0) >= timestamp(match))) continue;
           }
@@ -1076,7 +1099,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         const task: TaskRecord = {...watched, id:watched.id};
         for (const row of allRows()) {
           const prior = state.diagnoses?.get(row.key);
-          if (prior?.taskId !== task.id || prior.taskState !== 'running') continue;
+          if (prior?.taskId !== task.id || terminal(prior.taskState)) continue;
           const receipt = rowReceipt(task, row);
           if (running(task) && ((task.updated || task.created || 0) < (prior.updated || 0)
               || prior.status !== 'probed' || receipt?.status === 'probed')) continue;
@@ -1170,7 +1193,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         }
         state.controllers = (inventory.controllers || []).filter(item => item.origin === state.origin);
         draw();
-        if (state.stationOverview && !state.guide) void batch.resume(inventory);
+        if (state.stationOverview && !state.guide) void batch.resume(inventory, id =>
+          [...(state.diagnoses?.values() || [])].some(record => record.taskId === id && terminal(record.taskState)));
         if (state.networkOpen && !hint) await autoScan();
       } catch (error) {
         if (present() && generation === sequence) {

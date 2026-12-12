@@ -120,8 +120,8 @@ export function bindingLabel(taskState?: string) {
 export function diagnosisCode(receipt: Partial<SlotDiagnosis>) {
   const {diagnosis, status} = receipt;
   const code = diagnosis?.code;
-  // Older collectors called the complete probe unknown. Require the same
-  // reader-confirmed echo and matching serial and USB port for both shapes.
+  // The stored code can be unknown until binding. Interpret it for display
+  // only when the reader and the wiring checks agree on the probe.
   if (status === 'probed' && (code === 'ready' || code === 'unknown')) {
     if (receipt.code) return receipt.code;
     const checks = diagnosis?.checks;
@@ -129,7 +129,8 @@ export function diagnosisCode(receipt: Partial<SlotDiagnosis>) {
       && diagnosis.serial && diagnosis.serial === receipt.serial && diagnosis.uart_port
       && /^[a-f0-9]{24}$/.test(receipt.uart_connection_id || '')
       && diagnosis.usb_path && diagnosis.usb_path === receipt.usb?.endpoint
-      && checks?.length === DIAGNOSIS_STEPS.length && DIAGNOSIS_STEPS.every((step, i) => checks[i]?.step === step
+      && checks?.length === DIAGNOSIS_STEPS.length && checks[5]?.code === 'uart-echo-matched'
+      && checks[6]?.code === 'identity-confirmed' && DIAGNOSIS_STEPS.every((step, i) => checks[i]?.step === step
         && (step === 'binding' ? checks[i].status === 'pending' && checks[i].code === '' : checks[i].status === 'ok'))
       ? 'ready' : 'unknown';
   }
