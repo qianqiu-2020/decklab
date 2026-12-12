@@ -278,6 +278,9 @@ func (s *Station) handle(r request) (int, object, error) {
 		case "task-cancel":
 			data, e := s.cancelTask(r)
 			return 200, data, e
+		case "switch-mode":
+			data, err := s.prepareSwitch(r)
+			return 200, data, err
 		case "label":
 			data, err := s.rename(r)
 			return 200, data, err

@@ -24,6 +24,7 @@ type jobPool struct {
 // One job outlives the HTTP request that created it. Its only durable state
 // is the original task journal. Cancellation never submits another command.
 type job struct {
+	automatic bool
 	s         *Station
 	r         request
 	target    view
@@ -345,6 +346,9 @@ func (j *job) change(event string, result object, outcome string) error {
 	return nil
 }
 func (j *job) stage(phase string) error {
+	if j.automatic {
+		return j.checkAuto()
+	}
 	j.stages = append(j.stages, object{"phase": phase, "at_ms": time.Now().UnixMilli()})
 	if len(j.stages) > 16 {
 		j.stages = j.stages[len(j.stages)-16:]

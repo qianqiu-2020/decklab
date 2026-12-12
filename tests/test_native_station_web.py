@@ -200,6 +200,76 @@ class NativeWebTests(unittest.TestCase):
             self.assertEqual(request('/api/task-start', params)['task']['id'], task['id'])
             self.assertFalse(select.select([master], [], [], .05)[0])
 
+    def test_native_settings_switch_and_legacy_readback(self):
+        import select
+        from decklab_core import handoff
+        from decklab_core.device_preferences import _snapshot
+        from decklab_core.port_aliases import PortAliases
+        from decklab_core.storage import Store
+        from decklab_core.tasks import TaskStore
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        serial, key = 'BOARD-META', 'fixture-uart'
+
+        @contextmanager
+        def collector(root):
+            directory = root / 'ports'
+            directory.mkdir()
+            device = os.ttyname(slave)
+            info = os.stat(device)
+            (directory / key).symlink_to(device)
+            store = Store(root / 'registry.sqlite3')
+            try:
+                store.bind(dict(serial=serial, hostname='demo', serial_source='device-tree',
+                                identity_status='confirmed'), key, device, label='fixture-a',
+                           connection_id=secrets.token_hex(12))
+                TaskStore(store).request_key()
+            finally:
+                store.close()
+            handoff.write(root / 'collector-handoff.json', [dict(by_path=key, dev=device, serial=serial,
+                          identity=[info.st_dev, info.st_ino, info.st_rdev])])
+            with native_process(self, root, directory):
+                yield
+            self.assertEqual(PortAliases(root).snapshot()['ports'], {key:'调试 0'})
+            store = Store(root / 'registry.sqlite3')
+            try:
+                self.assertEqual(store.get_probe_settings(key)['mode'], 'manual')
+                row = store.db.execute('SELECT label FROM boards WHERE serial=?', (serial,)).fetchone()
+                self.assertEqual(row[0], 'label-after')
+            finally:
+                store.close()
+
+        with standalone(collector) as (request, rpc):
+            row, = request('/api/devices')['devices']
+            connection = row['connection_id']
+            aliases = request('/api/port-aliases')
+            request('/api/port-aliases', dict(port=key, alias='调试 0', revision=aliases['revision'],
+                                              connection_id=connection))
+            self.assertEqual(request('/api/port-history?' + urlencode(dict(alias='调试 0')))['intervals'],
+                             request('/api/port-history?port=' + key)['intervals'])
+            before = request('/api/device-preferences')
+            revision = _snapshot(before['configuration'], before['connections'], [])['revision']
+            self.assertEqual(before['revision'], revision)
+            patch = dict(version=1, boards={serial:dict(label='label-after')},
+                         ports={key:dict(probe=dict(mode='manual'))})
+            for action in ('preview', 'save'):
+                edit = request('/api/device-preferences', dict(action=action, configuration=patch,
+                                                              revision=revision, client_id='tab'))
+                self.assertEqual(edit['preview'], action == 'preview')
+            self.assertEqual(request('/api/probe-settings?serial=' + serial)['mode'], 'manual')
+            reply = request('/api/switch-mode', dict(key='label-after', serial=serial, connection_id=connection))
+            self.assertNotEqual(reply['connection_id'], connection)
+            with self.assertRaises(HTTPError) as failure:
+                request('/api/port-aliases', dict(port=key, alias='different', connection_id=connection,
+                                                  revision=request('/api/port-aliases')['revision']))
+            self.assertEqual(failure.exception.code, 409)
+            failure.exception.close()
+            os.write(master, b'board login: ')
+            self.assertFalse(select.select([master], [], [], .35)[0])
+            rows = rpc('list_devices', compact=False)['devices']
+            self.assertTrue(any(dev.get('serial') == serial and dev.get('state') == 'offline' for dev in rows))
+
     def test_archives_match_legacy_byte_ranges_and_search(self):
         from types import SimpleNamespace
         from decklab_core.command_archive import CommandArchive

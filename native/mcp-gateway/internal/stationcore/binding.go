@@ -92,7 +92,7 @@ func (j *job) offer(o observations, ev stationuart.IdentityEvidence) error {
 	}
 	old := o.records[id]
 	refusal := problem(409, "board identity cannot be verified")
-	if old == nil || j.admission.Association != nil || j.target.b != nil || o.conflicts[id] == 0 || j.otherOnline(id, true) || o.pick(ev, id).Serial != id || j.admission.Identify.BootMarker != "" {
+	if j.automatic || old == nil || j.admission.Association != nil || j.target.b != nil || o.conflicts[id] == 0 || j.otherOnline(id, true) || o.pick(ev, id).Serial != id || j.admission.Identify.BootMarker != "" {
 		return refusal
 	}
 	record := old.record
@@ -104,7 +104,7 @@ func (j *job) offer(o observations, ev stationuart.IdentityEvidence) error {
 }
 func (j *job) blocked(e error) error {
 	var q *stationtask.QueueFailure
-	if e == nil || !errors.As(e, &q) || q.Status != 423 || j.admission.Identify.BootMarker != "" {
+	if j.automatic || e == nil || !errors.As(e, &q) || q.Status != 423 || j.admission.Identify.BootMarker != "" {
 		return e
 	}
 	detail := object{}
@@ -191,6 +191,9 @@ func (j *job) bind(info object, ev stationuart.IdentityEvidence) (err error) {
 		return e
 	}
 	q := stationtask.IdentityRequest{Action: "bind-uart-identify", Serial: serial, Path: a.port.Key, Device: a.port.Device, ConnectionID: &a.id, IdentifyTaskID: j.id, Info: raw, PortAlias: s.portAliases()[a.port.Key]}
+	if j.automatic {
+		q.Action = "bind"
+	}
 	if resolved != "" {
 		if resolved != serial || o.conflicts[serial] == 0 || j.otherOnline(serial, true) {
 			return problem(409, "stale identity confirmation")
@@ -266,6 +269,7 @@ func (s *Station) bindArchive(ctx context.Context, v view, old *board, q station
 	s.mu.Lock()
 	s.boards[q.Serial] = b
 	a.board = b
+	a.probeEdited.Store(true)
 	a.lastIdentity.Store(nil)
 	a.metadata.Store(nil)
 	a.profile.Store(&p)

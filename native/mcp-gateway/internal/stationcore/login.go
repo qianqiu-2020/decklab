@@ -112,6 +112,11 @@ func (j *job) console() (console, error) {
 		return console{}, e
 	}
 	return console{ctx: j.ctx, a: v.a, settings: consoleSettings{login.ending, login.console.user, login.console.password, login.probe == "manual"}, guard: func(ctx context.Context) error {
+		if j.automatic {
+			if err := j.checkAuto(); err != nil {
+				return err
+			}
+		}
 		return j.s.checkUART(ctx, j.r, j.target, true, j.id)
 	}}, nil
 }

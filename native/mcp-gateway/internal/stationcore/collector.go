@@ -77,6 +77,7 @@ type Station struct {
 	ports    map[string]*attachment
 	boards   map[string]*board
 	degraded atomic.Bool
+	wiring   atomic.Pointer[object]
 }
 
 type board struct {
@@ -103,6 +104,7 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 
 type attachment struct {
 	updatedLabel         atomic.Pointer[string]
+	watch                *autoProbe
 	probeEdited          atomic.Bool
 	port                 stationuart.Port
 	id, temporary, label string
@@ -124,12 +126,17 @@ type attachment struct {
 	stop                 chan struct{}
 	done                 chan struct{}
 	write                sync.Mutex
-	newline              string
-	operation            atomic.Pointer[operation]
-	banners              banners
-	profile              atomic.Pointer[profile]
-	metadata             atomic.Pointer[object]
-	lastIdentity         atomic.Pointer[identityFailure]
+	// Only the reader and a committed board switch access dispatch. One line
+	// descriptor is transferred between consecutive attachment generations.
+	dispatch     sync.Mutex
+	successor    *attachment
+	armedUntil   time.Time
+	newline      string
+	operation    atomic.Pointer[operation]
+	banners      banners
+	profile      atomic.Pointer[profile]
+	metadata     atomic.Pointer[object]
+	lastIdentity atomic.Pointer[identityFailure]
 }
 
 func randomID() string { var b [12]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
@@ -151,27 +158,56 @@ func (a *attachment) halt() {
 	}
 }
 func (a *attachment) receive() {
+	for a != nil {
+		a = a.readGeneration()
+	}
+}
+func (a *attachment) readGeneration() *attachment {
 	defer close(a.done)
 	defer func() { a.snapshot = a.screen.Close() }()
 	defer a.log.close()
 	defer a.stream.close()
-	defer func() { a.halt(); a.write.Lock(); a.device.Close(); a.write.Unlock() }()
+	defer func() {
+		a.halt()
+		a.write.Lock()
+		if a.successor == nil {
+			a.device.Close()
+		}
+		a.write.Unlock()
+	}()
 	buf := make([]byte, 65536)
 	for {
 		n, healthy, err := a.device.Read(buf, a.stop)
+		a.dispatch.Lock()
+		next := a.successor
+		recipient := a
+		if next != nil {
+			recipient = next
+		}
 		if n > 0 {
-			a.bytes.Add(int64(n))
-			a.lastRX.Store(time.Now().UnixNano())
-			a.screen.Feed(buf[:n], a.stream.cursor()+int64(n), true)
-			a.banners.observe(buf[:n])
-			a.stream.append(buf[:n])
-			a.log.append(buf[:n])
+			recipient.consume(buf[:n])
 		} else if healthy {
-			a.health.Store(time.Now().UnixNano())
+			recipient.health.Store(time.Now().UnixNano())
 		}
-		if err != nil || a.stopping.Load() {
-			return
+		done := err != nil || a.stopping.Load()
+		if done {
+			a.halt()
 		}
+		a.dispatch.Unlock()
+		if done {
+			return next
+		}
+	}
+}
+func (a *attachment) consume(data []byte) {
+	a.bytes.Add(int64(len(data)))
+	a.lastRX.Store(time.Now().UnixNano())
+	a.screen.Feed(data, a.stream.cursor()+int64(len(data)), true)
+	a.banners.observe(data)
+	a.stream.append(data)
+	a.log.append(data)
+	if a.watch != nil {
+		a.watch.observe(a, data)
 	}
 }
 
@@ -205,6 +241,7 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 			station.close(false)
 		}
 	}(s)
+	s.initializeWiring()
 	s.db, err = stationdb.OpenRegistry(ctx, filepath.Join(opts.Base, "registry.sqlite3"), opts.AuditPolicy)
 	if err != nil {
 		return nil, err
@@ -374,6 +411,7 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 	b := s.boards[v.Serial]
 	if pending.SwitchPending != nil {
 		match = false
+		a.armedUntil = autoDeadline(*pending.SwitchPending, time.Now())
 	}
 	for _, existing := range s.ports {
 		if existing.serial() == v.Serial {
@@ -403,6 +441,7 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 	}
 	a.profile.Store(&selected)
 	a.newline = selected.ending
+	s.armProbe(a)
 	s.mu.Lock()
 	if s.prior.file != nil {
 		delete(s.prior.byPath, p.Key)
