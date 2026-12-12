@@ -364,11 +364,13 @@ class NativeRegistryTransportTests(unittest.TestCase):
     def test_startup_failure_reports_only_phase_budget_and_safe_reason(self):
         for phase, marker in [('prepare', 'metadata ='), ('activate', 'if sys.argv')]:
             program = PEER.split(marker)[0] + "print('private fixture', file=sys.stderr)\nsys.exit(67)\n"
-            with patch(__name__ + '.PEER', program), self.assertRaises(RegistryUnavailable) as failure:
+            with patch(__name__ + '.PEER', program), patch('decklab_core.native_registry_owner._journal') as log, \
+                    self.assertRaises(RegistryUnavailable) as failure:
                 with self.owner('', clean_exit=False):
                     self.fail('unexpected startup success')
             self.assertRegex(str(failure.exception), phase + '.*30s.*worker exit 67.*worker-deadline')
             self.assertNotIn('private fixture', str(failure.exception))
+            log.assert_called_once_with(str(failure.exception))
 
     def test_blocked_log_does_not_block_wire_health_or_shutdown(self):
         from decklab_core import native_registry_owner as registry
@@ -392,13 +394,16 @@ class NativeRegistryTransportTests(unittest.TestCase):
                     while owner.health()['state'] != 'ok' and monotonic() < until:
                         sleep(.01)
                     self.assertEqual(owner.health()['state'], 'ok')
-                with self.owner(program, clean_exit=False) as owner:
+                stopped = threading.Event()
+                with self.owner(program, clean_exit=False) as owner, \
+                        self.assertRaisesRegex(RuntimeError, 'reply-timeout'), monitor_registry(owner, stopped.set):
                     start = monotonic()
                     with self.assertRaises(RegistryOutcomeUnknown):
                         owner.board_lease('claim')
                     self.assertFalse(owner.available())
                     self.assertEqual(owner.health()['timeouts'], 1)
                     self.assertLess(monotonic() - start, .5)
+                    self.assertTrue(stopped.wait(1))
             finally:
                 release.set()
                 registry._messages.join()
@@ -524,6 +529,22 @@ class NativeRegistryTransportTests(unittest.TestCase):
                 owner.flash_preview('accept', manifest='x' * (3 << 20))
             self.assertEqual(rejected.exception.status, 400)
             self.assertEqual(owner.board_directory('lookup', serial='BOARD-A'), {'record': {'detected_at': None}})
+
+    def test_query_timeout_updates_health_and_recovers(self):
+        program = """
+            request = read()
+            write(dict(version=1, sequence=1, status=503, detail='task receipt read timed out'))
+            reply(read(), tasks=[])
+            sys.stdin.buffer.read()
+        """
+        with self.owner(program) as owner:
+            with self.assertRaises(RegistryUnavailable):
+                owner.query(actor='web')
+            self.assertEqual(owner.health()['last_timeout']['operation'], 'query')
+            self.assertEqual(owner.health()['state'], 'degraded')
+            owner._retry_at = 0
+            self.assertEqual(owner.query(actor='web')['tasks'], [])
+            self.assertEqual(owner.health()['state'], 'ok')
 
     def test_board_directory_retryable_reply_does_not_stop_owner(self):
         program = '''

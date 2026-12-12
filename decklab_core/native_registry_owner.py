@@ -322,11 +322,13 @@ class NativeRegistryOwner:
             self._parallel_audit_prepare = self._parallel_audit and reply.get('terminal_audit_prepare_parallel') is True
         except RegistryUnavailable:
             proc = self._proc
-            self.close()
             reason = self.loss_reason()
-            if 'worker exit' not in reason:
+            self.close()
+            if not self._loss or self._loss[1] is None:
                 reason += f' (worker exit {proc.returncode})'
-            raise RegistryUnavailable(f'registry {operation} failed (budget {STARTUP_TIMEOUT}s): {reason}') from None
+            detail = f'registry {operation} failed (budget {STARTUP_TIMEOUT}s): {reason}'
+            _journal(detail)
+            raise RegistryUnavailable(detail) from None
         except BaseException:
             self.close()
             raise
