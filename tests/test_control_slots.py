@@ -72,6 +72,36 @@ class ControlSlotsTests(unittest.TestCase):
                      'controller_key':'controller-usb', 'connection_id':'fixture-connection',
                      'slot':1, 'allow_agent':False, 'fallback':False}, **changes)
 
+    def test_empty_scan_revision_pins_current_wiring_and_rejects_stale_saves(self):
+        self.save(self.scan(), {ONE: 'A'})
+        current = self.slots.execute({})['revision']
+        for action in ('discover', 'saved'):
+            query = dict(action=action, origin=URL, controller='controllerA')
+            for fields in ({}, {'revision': ''}, {'revision': None}):
+                scan = self.slots.execute(dict(query, **fields))
+                self.assertEqual(scan['revision'], current)
+                self.assertEqual(self.slots.scans[scan['scan']].revision, current)
+            with self.assertRaisesRegex(TaskError, '接线或配置已更新') as stale:
+                self.slots.execute(dict(query, revision='old'))
+            self.assertEqual(stale.exception.status, 409)
+        self.save(self.scan(''), {ONE: 'B'})
+        with self.assertRaisesRegex(TaskError, '接线或配置已更新') as stale:
+            self.save(scan, {ONE: 'A'})
+        self.assertEqual(stale.exception.status, 409)
+        with self.assertRaisesRegex(TaskError, '槽位清单已过期') as stale:
+            self.save(dict(scan, revision=self.slots.execute({})['revision']), {ONE: 'A'})
+        self.assertEqual(stale.exception.status, 409)
+
+    def test_edits_distinguish_missing_and_stale_revisions(self):
+        for action in ('save', 'save-serial', 'remove-serial', 'number-serial', 'identify-slot'):
+            for fields in ({}, {'revision': ''}):
+                with self.subTest(action=action, fields=fields), self.assertRaisesRegex(TaskError, '缺少接线版本') as missing:
+                    self.slots.execute(dict(action=action, **fields))
+                self.assertEqual(missing.exception.status, 400)
+            with self.assertRaisesRegex(TaskError, '接线或配置已更新') as stale:
+                self.slots.execute(dict(action=action, revision='old'))
+            self.assertEqual(stale.exception.status, 409)
+
     def test_saved_network_binding_can_edit_permission_without_reassigning_unseen_slot(self):
         self.save(self.scan(), {ONE:'A'})
         current = self.scan('', action='saved')

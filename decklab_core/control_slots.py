@@ -542,7 +542,13 @@ class ControlSlots:
                 if len(matches) == 1:
                     result['handoff'] = {'origin': matches[0]['origin'], 'key': matches[0]['key']}
             return result
-        if payload.get('revision') != snapshot['revision']:
+        revision = payload.get('revision')
+        if revision in (None, ''):
+            # Only scans may use the current snapshot implicitly. The scan
+            # still pins this exact revision for the subsequent save.
+            if op not in ('discover', 'saved'):
+                raise TaskError('缺少接线版本，请先读取工位接线后再修改', 400)
+        elif revision != snapshot['revision']:
             raise TaskError('接线或配置已更新，请重新打开', 409)
         if op in ('save-serial', 'remove-serial'):
             return self._edit_serial(payload, snapshot, document, owner)

@@ -48,15 +48,71 @@ class TaskActionTests(unittest.TestCase):
             entry[1].join(2)
             self.assertFalse(entry[1].is_alive())
 
-    def http(self, route, body=None, actor='web'):
+    def http(self, route, body=None, actor='web', headers=None):
         handler = web.Handler.__new__(web.Handler)
         raw = json.dumps(body).encode() if body is not None else b''
         handler.path, handler.headers = route, {'Content-Length': str(len(raw)), 'X-DeckLab-Actor': actor}
+        if headers:
+            handler.headers.update(headers)
         handler.rfile, handler.wfile = io.BytesIO(raw), io.BytesIO()
         handler.send_response, handler.send_header, handler.end_headers = mock.Mock(), mock.Mock(), mock.Mock()
         with mock.patch.object(web, 'MGR', self.manager):
             handler.do_GET() if body is None else handler.do_POST()
         return handler.send_response.call_args.args[0], json.loads(handler.wfile.getvalue())
+
+    def test_mcp_owner_marker_reaches_task_through_control_and_collector(self):
+        import hashlib
+        from email.message import Message
+        from types import SimpleNamespace
+
+        import decklab_mcp
+        from decklab_core.control_server import ControlHandler
+
+        credential = 'fixture-owner'
+        adapter = decklab_mcp.Adapter(decklab_mcp.Settings('http://example.test', credential))
+        marker = adapter.client().client_id
+        self.assertRegex(marker, r'^mcpc-[a-f0-9]{16}$')
+        self.assertNotEqual(marker, adapter.client('other-fixture').client_id)
+        with mock.patch.object(decklab_mcp, '_CALLER_KEY', b'rotated'):
+            self.assertNotEqual(marker, adapter.client().client_id)
+
+        def serve(request, timeout):
+            if request.selector == '/api/devices':
+                return io.BytesIO(json.dumps({'devices': [dict(key='board', serial='SN1',
+                    connection_id=self.device.connection_id)]}).encode())
+            self.assertEqual(request.selector, '/api/task-start')
+            handler = ControlHandler.__new__(ControlHandler)
+            handler.path, handler.command = request.selector, 'POST'
+            handler.auth_token, handler.server = credential, SimpleNamespace()
+            handler.rfile, handler.wfile = io.BytesIO(request.data), io.BytesIO()
+            handler.headers = Message()
+            for name, value in request.header_items():
+                handler.headers[name] = value
+            handler.headers['Content-Length'] = str(len(request.data))
+            handler.send_response, handler.send_header, handler.end_headers = mock.Mock(), mock.Mock(), mock.Mock()
+            upstream = mock.Mock()
+            upstream.getresponse.return_value = mock.Mock(
+                status=202, read=mock.Mock(side_effect=[b'{"ok":true}', b'']))
+            with mock.patch.object(handler, '_collector_connection', return_value=upstream):
+                handler.do_POST()
+            self.assertEqual(handler.send_response.call_args.args[0], 202)
+            sent = upstream.request.call_args.kwargs
+            self.assertEqual(sent['headers']['X-DeckLab-Client-Id'], marker)
+            self.assertNotIn('Authorization', sent['headers'])
+            code, result = self.http(handler.path, json.loads(sent['body']), headers=sent['headers'])
+            self.assertEqual(code, 202)
+            return io.BytesIO(json.dumps(result).encode())
+
+        owner = decklab_mcp.MCP_OWNER.set(True)
+        self.addCleanup(decklab_mcp.MCP_OWNER.reset, owner)
+        with mock.patch('decklabctl.urlopen', side_effect=serve), mock.patch.object(
+                self.device, 'run_probe', return_value={'ok': True, 'serial': 'SN1'}):
+            task = adapter.start_task('board', 'identify')['task']
+            self.wait_task(task['id'])
+        record = self.manager.tasks.store.get(task['id'])
+        self.assertEqual((record['actor'], record['client_id']), ('web', marker))
+        for secret in (credential, hashlib.sha256(credential.encode()).hexdigest()[:16]):
+            self.assertNotIn(secret, json.dumps([task, record]))
 
     def test_http_start_and_query_result_keep_identity_and_exclude_probe_credentials(self):
         payload = {'kind': 'identify', 'key': 'board', 'serial': 'SN1',

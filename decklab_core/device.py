@@ -1400,6 +1400,11 @@ class Device:
             # The controller's observation alone does not make a board allocatable.
             fields = ('provider', 'reachable', 'identity_verified', 'availability', 'checked_at', 'source')
             management_view['management_observation'] = {key: management[key] for key in fields if key in management}
+        flash_connected = bool(getattr(self, 'flash_connected', False))
+        flash_mode = getattr(self, 'flash_mode', '')
+        wiring = getattr(self, 'flash_wiring', {})
+        current = (flash_connected and wiring.get('state', 'verified') == 'verified'
+                   and not (self.present and wiring.get('connection_id') and wiring['connection_id'] != self.connection_id))
         return {'operation': None if degraded else self.transactions.snapshot(), 'input_owner': owner, **degraded,
                 **management_view,
                 'profile': profile.name,
@@ -1418,8 +1423,9 @@ class Device:
                 'label': self.label,
                 'attachment_label': self.attachment_label if not self.serial else '',
                 'hostname': self.hostname, 'alive': self.fd is not None and self.present,
-                'flash_connected': bool(getattr(self, 'flash_connected', False)),
-                'flash_mode': getattr(self, 'flash_mode', ''),
+                'flash_connected': flash_connected,
+                'flash_mode': flash_mode,
+                'flash_mode_current': flash_mode if current else '',
                 'flash_last_seen': getattr(self, 'flash_last_seen', 0),
                 'bytes': self.bytes, 'last_rx': self.last_rx,
                 'last_health_check': self.last_health_check, 'capture_started': self.started,

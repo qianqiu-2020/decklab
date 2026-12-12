@@ -333,18 +333,20 @@ class UsbTopologyTests(unittest.TestCase):
         with patch.object(usb_topology, 'usb_device', return_value={
                 'generation': generation, 'speed_mbps': 5000}) as usb:
             self.assertEqual(usb_topology.device_wiring(manager, device, snapshot)['adb'],
-                             {'state': 'verified', 'path': '2-3.4', 'speed_mbps': 5000})
+                             {'state': 'verified', 'current': True, 'path': '2-3.4', 'speed_mbps': 5000})
             usb.return_value['generation'] = (2, 41, 0x18d1, 0x0100)
             self.assertEqual(usb_topology.device_wiring(manager, device, snapshot)['adb'],
-                             {'state': 'last_verified', 'path': '2-3.4'})
-            device.adb_wiring = {}
+                             {'state': 'last_verified', 'current': False, 'path': '2-3.4'})
+            snapshot['connection_id'] = 'next'
+            usb.return_value['generation'] = generation
+            self.assertFalse(usb_topology.device_wiring(manager, device, snapshot)['adb']['current'])
             device.present = False
             self.assertEqual(usb_topology.device_wiring(manager, device, snapshot)['adb'],
-                             {'state': 'last_verified', 'path': '2-3.4'})
+                             {'state': 'last_verified', 'current': False, 'path': '2-3.4'})
             device.present = True
             snapshot['connection_id'] = 'new'
             snapshot['serial'] = 'Replacement'
-            self.assertEqual(usb_topology.device_wiring(manager, device, snapshot)['adb'], {'state': 'unverified'})
+            self.assertEqual(usb_topology.device_wiring(manager, device, snapshot)['adb'], {'state': 'unverified', 'current': False})
 
     def test_new_collector_restores_only_the_latest_verified_adb_path_by_board(self):
         store = Store(':memory:')
@@ -360,7 +362,15 @@ class UsbTopologyTests(unittest.TestCase):
         self.addCleanup(restarted.close)
         board = restarted.resolve('fixture')
         wiring = usb_topology.device_wiring(restarted, board, board.snapshot())
-        self.assertEqual(wiring['adb'], {'state': 'last_verified', 'path': '2-3.2'})
+        self.assertEqual(wiring['adb'], {'state': 'last_verified', 'current': False, 'path': '2-3.2'})
+        self.assertEqual(wiring['flash'], {'state': 'unknown', 'current': False})
+
+    def test_pending_uart_is_current_before_identification(self):
+        snapshot = {'dev': 'COM4', 'by_path': 'COM4', 'serial': ''}
+        with patch.object(usb_topology, 'serial_usb_path', return_value=''):
+            wiring = usb_topology.device_wiring(None, SimpleNamespace(), snapshot)
+        self.assertTrue(wiring['serial']['current'])
+        self.assertEqual(wiring['serial']['state'], 'unidentified')
 
     def test_windows_com_port_without_usb_location_does_not_invent_one(self):
         with patch.object(usb_topology.sys, 'platform', 'win32'):

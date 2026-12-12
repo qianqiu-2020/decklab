@@ -423,7 +423,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 return self._json(503, {'error': '读取用例或轮次归档失败'})
 
         if route == '/api/port-aliases':
-            if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
+            if not self._alias_owner():
                 return self._json(403, {'error': '接口别名仅限主访问身份'})
             try:
                 from .port_aliases import PortAliases
@@ -945,6 +945,13 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         except RegistryUnavailable as error:
             return self._json(error.status, {'ok': False, 'code': 'registry-unavailable', 'error': str(error)})
 
+    def _alias_owner(self):
+        return (self.headers.get('X-DeckLab-Owner') == '1'
+                and self.headers.get('X-DeckLab-Actor', 'web') == 'web'
+                and not self.headers.get('X-DeckLab-Connection')
+                and not self.headers.get('X-DeckLab-Grant-Generation')
+                and not self.headers.get('X-DeckLab-Collaborator'))
+
     def _identify_batch(self, payload):
         """Start a batch identification of one Home Assistant controller's slots.
 
@@ -1069,16 +1076,15 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                                              or payload.get('actor', 'web') != 'web'):
             return self._json(403, {'error': '只有主访问身份可以准备换板'})
         if route == '/api/port-aliases':
-            if (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
-                    or payload.get('actor', 'web') != 'web'):
+            if not self._alias_owner() or payload.get('actor', 'web') != 'web':
                 return self._json(403, {'error': '接口别名仅限主访问身份'})
             from .port_aliases import PortAliases
             from .web_settings import SettingsError
             try:
-                aliases = PortAliases(BASE)
-                if payload.get('action') == 'number':
-                    return self._json(200, aliases.number(payload.get('ports')))
-                return self._json(200, aliases.set(payload.get('port'), payload.get('alias')))
+                registry = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+                if registry and (registry.health()['state'] == 'degraded' or not registry.available()):
+                    raise RegistryUnavailable()
+                return self._json(200, PortAliases(BASE).update(self.manager, payload))
             except SettingsError as error:
                 return self._json(error.status, {'error': str(error)})
             except (ValueError, OSError):

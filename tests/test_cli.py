@@ -28,6 +28,17 @@ def response(data):
 
 
 class ClientTests(unittest.TestCase):
+    def test_client_marker_never_overrides_explicit_terminal_control(self):
+        client = ctl.Client('http://example.test')
+        with mock.patch.object(ctl, 'urlopen', side_effect=lambda *args, **kwargs: response({})) as send:
+            client.request('/api/session')
+            client.client_id = 'mcpc-' + 'a' * 16
+            client.request('/api/task-start', payload={})
+            client.request('/api/session-send', payload={'client_id': 'controller'})
+            client.request('/api/session', query={'client_id': 'controller'})
+            self.assertEqual([call.args[0].get_header('X-decklab-client-id') for call in send.call_args_list],
+                             [None, client.client_id, None, None])
+
     def test_http_423_keeps_the_blocking_task_id(self):
         import urllib.error
         blocker = 'c' * 24

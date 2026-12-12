@@ -2410,7 +2410,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 headers[CLIENT_ID_HEADER] = tab
             flash_routes = ('/api/flash-target', '/api/flash-capabilities', '/api/flash-discover', '/api/image-library')
             if route in ('/api/devices', '/api/task-start', '/api/rescue', '/api/identify', '/api/port-history', '/api/identify-batch',
-                         '/api/usb-download-resolve', *flash_routes):
+                         '/api/usb-download-resolve', '/api/port-aliases', *flash_routes):
                 headers['X-DeckLab-Owner'] = '1' if self._owner_authorized() else '0'
             if share_creator:
                 headers['X-DeckLab-ADB-Share-Creator'] = share_creator

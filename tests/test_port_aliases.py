@@ -1,4 +1,5 @@
 """Physical USB port aliases are station-wide metadata and stable port numbers."""
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 from pathlib import Path
@@ -11,7 +12,7 @@ from decklab_core.port_aliases import (FILE_NAME, MAX_ALIAS, MAX_PORTS, PortAlia
                                        annotate_devices)
 from decklab_core.storage import Store
 from decklab_core.web import Handler
-from decklab_core.web_settings import SettingsError
+from decklab_core.web_settings import SettingsError, _atomic
 
 PORT_A = 'pci-0000:00:14.0-usb-0:2.3:1.0-port0'
 PORT_B = 'pci-0000:00:14.0-usb-0:2.4:1.0-port0'
@@ -98,6 +99,16 @@ class PortAliasTests(unittest.TestCase):
         # The file the station already has stays readable after the refusal.
         self.assertEqual(len(self.aliases.snapshot()['ports']), MAX_PORTS)
 
+    def test_concurrent_writers_preserve_unselected_aliases(self):
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for i in range(6):
+                writes = [pool.submit(self.aliases.set, PORT_B, 'B%d' % i),
+                          pool.submit(self.aliases.set, PORT_C, 'C%d' % i),
+                          pool.submit(self.aliases.number, [PORT_A])]
+                for write in writes:
+                    write.result()
+                self.assertEqual(self.aliases.mapping(), {PORT_A: '0', PORT_B: 'B%d' % i, PORT_C: 'C%d' % i})
+
     def test_device_rows_carry_alias_and_stability(self):
         aliases = {PORT_A: 'A3', 'COM7': 'A4', PORT_B: 'A5'}
         rows = [{'by_path': PORT_A}, {'by_path': 'COM7'}, {'by_path': '', 'last_path': PORT_B}]
@@ -128,12 +139,12 @@ class CollectorRouteTests(unittest.TestCase):
         self.manager = Manager(self.store)
         self.addCleanup(self.manager.close)
 
-    def request(self, document=None, actor=None, path='/api/port-aliases'):
+    def request(self, document=None, actor=None, path='/api/port-aliases', headers=None):
         handler = Handler.__new__(Handler)
         handler.server = mock.Mock(manager=self.manager, spec=['manager'])
         handler.path = path
         body = json.dumps(document or {}).encode()
-        handler.headers = {'Content-Length': str(len(body))}
+        handler.headers = {'Content-Length': str(len(body)), 'X-DeckLab-Owner': '1', **(headers or {})}
         if actor:
             handler.headers['X-DeckLab-Actor'] = actor
         handler.rfile, handler.wfile = io.BytesIO(body), io.BytesIO()
@@ -168,6 +179,68 @@ class CollectorRouteTests(unittest.TestCase):
         refused = self.request({'action': 'number', 'ports': [PORT_C]}, actor='agent-1')
         self.assertEqual(refused[0], 403)
         self.assertEqual(self.request()[1]['ports'], saved['ports'])
+
+    def numbering(self):
+        self.manager.devices[PORT_A] = mock.Mock(present=True, connection_id='live')
+        self.manager.boards['previous'] = mock.Mock(connection=None, record={'last_path': PORT_B})
+        self.addCleanup(self.manager.devices.clear)
+        self.addCleanup(self.manager.boards.clear)
+        self.request({'port': PORT_B, 'alias': '0'})
+        _, saved = self.request({'port': PORT_C, 'alias': 'Keep'})
+        self.assertTrue(saved['guarded'])
+        return dict(action='number', ports=[PORT_A], connection_ids=['live'],
+                    revision=saved['revision'], remove_ports=[PORT_B])
+
+    def test_only_explicit_history_alias_is_removed_with_numbering(self):
+        payload = self.numbering()
+        for headers in ({'X-DeckLab-Owner': None}, {'X-DeckLab-Owner': '0'}, {'X-DeckLab-Connection': 'live'},
+                        {'X-DeckLab-Grant-Generation': '1'}, {'X-DeckLab-Collaborator': 'member'}):
+            self.assertEqual(self.request(headers=headers)[0], 403)
+            self.assertEqual(self.request(payload, headers=headers)[0], 403)
+            self.assertEqual(self.request({'port': PORT_C, 'alias': ''}, headers=headers)[0], 403)
+        self.assertEqual(self.request(payload, actor='agent')[0], 403)
+        self.assertEqual(self.request(dict(payload, actor='agent'))[0], 403)
+        with mock.patch('decklab_core.port_aliases._atomic', wraps=_atomic) as write:
+            status, reply = self.request(payload)
+            self.assertEqual(status, 200, reply)
+            write.assert_called_once()
+        self.assertEqual(reply['ports'], {PORT_A: '0', PORT_C: 'Keep'})
+        self.assertEqual(self.request()[1], reply)
+
+    def test_degraded_registry_blocks_removal(self):
+        payload = self.numbering()
+        registry = mock.Mock(supports_board=False)
+        registry.health.return_value = {'state': 'degraded'}
+        with mock.patch.object(self.manager.tasks, 'registry_owner', registry):
+            self.assertEqual(self.request(payload)[0], 503)
+            self.assertEqual(self.request({'port': PORT_B, 'alias': ''})[0], 503)
+        self.assertEqual(self.request()[1]['ports'][PORT_B], '0')
+
+    def test_invalid_or_stale_numbering_never_writes(self):
+        payload = self.numbering()
+        path = self.root / FILE_NAME
+        original = path.read_bytes()
+        for invalid in (None, PORT_B, ['bad\nport'], [PORT_B, PORT_B], [PORT_A],
+                        [str(i) for i in range(MAX_PORTS + 1)]):
+            self.assertEqual(self.request(dict(payload, remove_ports=invalid))[0], 400)
+        for fields in ({'connection_ids': []}, {'revision': None}, {'ports': ['COM3']}):
+            self.assertEqual(self.request(dict(payload, **fields))[0], 400)
+        for fields in ({'remove_ports': []}, {'remove_ports': [PORT_C]}, {'connection_ids': ['old']}):
+            self.assertEqual(self.request(dict(payload, **fields))[0], 409)
+        self.manager.devices[PORT_B] = mock.Mock(present=True, connection_id='rewired')
+        self.assertEqual(self.request(payload)[0], 409)
+        remove = dict(port=PORT_B, alias='', connection_id='', revision=payload['revision'])
+        self.assertEqual(self.request(remove)[0], 409)
+        self.assertEqual(path.read_bytes(), original)
+        del self.manager.devices[PORT_B]
+        self.request({'port': 'new', 'alias': 'Other'})
+        self.assertEqual(self.request(payload)[0], 409)
+        self.request({'port': PORT_B, 'alias': 'Changed'})
+        self.assertEqual(self.request(remove)[0], 409)
+        self.assertEqual(self.request(payload)[0], 409)
+        self.assertEqual(self.request()[1]['ports'], {PORT_B: 'Changed', PORT_C: 'Keep', 'new': 'Other'})
+        remove['revision'] = self.request()[1]['revision']
+        self.assertEqual(self.request(remove)[1]['ports'], {PORT_C: 'Keep', 'new': 'Other'})
 
     def test_device_list_annotates_rows_with_visible_aliases(self):
         (self.root / FILE_NAME).write_text(json.dumps({'version': 1, 'ports': {PORT_A: 'A3'}}), 'utf-8')

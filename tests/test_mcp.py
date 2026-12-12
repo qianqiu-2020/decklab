@@ -70,7 +70,8 @@ class FakeAPI(BaseHTTPRequestHandler):
                                                 'connection_id': cid, 'online': True, 'alive': True,
                                                 'by_path': 'PORT-A' if token == TOKEN_A else 'PORT-B',
                                                 'port_alias': 'A3' if token == TOKEN_A else 'B1',
-                                                'port_addressable': True}]})
+                                                'port_addressable': True, 'flash_mode': 'loader',
+                                                'flash_mode_current': ''}]})
         if path.path == '/api/visual-case-run' and payload.get('serial') == 'SNB':
             return self.reply(200, {'runs': [], 'next': ''})
         if path.path == '/api/flash-stream' and payload.get('target_id'):
@@ -364,9 +365,16 @@ class AdapterTests(APICase):
         self.assertEqual(self.adapter.devices(device='port:A3')['devices'][0]['port_alias'], 'A3')
         self.assertEqual(self.adapter.devices(device='port:missing')['devices'], [])
 
+    def test_empty_scan_revision_is_forwarded_without_a_preliminary_request(self):
+        for action in ('discover', 'saved'):
+            with mock.patch('decklabctl.Client.request') as api:
+                self.adapter.control_slots(action, revision='')
+                api.assert_called_once_with('/api/control-slots', payload={'action': action, 'revision': ''})
+
     def test_compact_device_list_includes_port_alias(self):
         row = self.adapter.devices(compact=True)['devices'][0]
         self.assertEqual((row['port_alias'], row['port_addressable']), ('A3', True))
+        self.assertEqual((row['flash_mode'], row['flash_mode_current']), ('loader', ''))
         self.assertNotIn('by_path', row)
         full = self.adapter.devices()['devices'][0]
         self.assertEqual((full['by_path'], full['port_alias']), ('PORT-A', 'A3'))
