@@ -22,6 +22,18 @@ from tools.verify_release import (check_linux_go_payload, check_windows_sdk, fro
 
 
 class ReleaseVerificationTests(unittest.TestCase):
+    def test_local_debian_revision_selects_only_package_feature_checks(self):
+        from tools.verify_release import debian_feature_version
+        from decklab_core.updates import UpdateError, version_key
+        version = '1.19.185+local.g12345678'
+        self.assertEqual(debian_feature_version(version), (1, 19, 185))
+        self.assertEqual(debian_feature_version('1.19.113'), (1, 19, 113))
+        with self.assertRaises(UpdateError):
+            version_key(version)
+        for invalid in (version + '-suffix', '1.19.185+local.g', '1.19.185+local.gABCDEFGH'):
+            with self.assertRaises(UpdateError):
+                debian_feature_version(invalid)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

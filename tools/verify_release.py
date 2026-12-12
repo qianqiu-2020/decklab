@@ -318,6 +318,12 @@ def check_linux_go_payload(root, packages):
             raise ValueError('Node terminal runtime in Go package: ' + str(path.relative_to(root)))
 
 
+def debian_feature_version(version):
+    # Local builds include a source revision. Keep the full string for dpkg
+    # metadata and dependency comparisons, including the paired desktop addon.
+    return version_key(re.sub(r'\+local\.g[0-9a-f]{8,40}\Z', '', version))
+
+
 def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False, native_sources=None,
                            terminal_sources=None, terminal_manifests=None, station_registry=PACKAGE_STATION_REGISTRY,
                            hermes_inputs=None, web_compatibility=None, verify_flash_executor=False,
@@ -360,9 +366,10 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
                 raise ValueError('Debian terminal worker differs from the installation profile')
         if inspect_edition(code) != edition:
             raise ValueError('Expected a matching edition in the Debian package')
-        if version_key(version) >= (1, 19, 111):
+        features = debian_feature_version(version)
+        if features >= (1, 19, 111):
             verify_installed_markdown(code)
-        if version_key(version) > (1, 19, 113) or (code / 'vendor/preact').exists():
+        if features > (1, 19, 113) or (code / 'vendor/preact').exists():
             verify_frontend_components(code)
         delivery = installation.get('titanx_delivery')
         if delivery is not None:
