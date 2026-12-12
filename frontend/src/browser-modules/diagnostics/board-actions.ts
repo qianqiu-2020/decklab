@@ -5,7 +5,7 @@ interface Board {
   key: string; serial?: string; connection_id?: string; label?: string; dev?: string; attachment_label?: string; alive?: boolean;
 }
 type Action = 'label' | 'switch-mode' | 'rescue';
-interface Heading extends View {degraded?: boolean; label: string; port: string; alive: boolean}
+interface Heading extends View {missing: boolean; degraded?: boolean; label: string; port: string; alive: boolean}
 
 interface Options {
   current(): View | null;
@@ -135,7 +135,7 @@ function bind(options: Options) {
 
   function paint() {
     const board = heading;
-    const busy = (action: Action) => !board || !!board.degraded || pending.has(actionKey(action, board));
+    const busy = (action: Action) => !board || !!board.missing || !!board.degraded || pending.has(actionKey(action, board));
     render(h(Fragment, null,
       h('button', {id:'d-name', className:'nm', type:'button', title:'点击修改设备名称',
         disabled:busy('label'), onClick:rename}, board?.label || '—'),
@@ -152,16 +152,19 @@ function bind(options: Options) {
   function show(view: View, board?: Board) {
     if (!options.isCurrent(view)) return;
     const {key, serial, connectionId} = view;
-    heading = {key, serial, connectionId, degraded:board?.registry_degraded, label:board?.label || key, port:board?.dev || '', alive:!!board?.alive};
+    heading = {key, serial, connectionId, missing:!board, degraded:board?.registry_degraded,
+      label:board?.label || key, port:board?.dev || '', alive:!!board?.alive};
     paint();
   }
 
-  function updateBoard(view: View, board: Board) {
-    if (!heading || !matchesHeading(view) || !options.isCurrent(view) || board.key !== view.key
-        || board.serial !== view.serial || board.connection_id !== view.connectionId) return;
-    const label = board.label || board.key, alive = !!board.alive;
-    if (heading.label === label && heading.alive === alive && heading.degraded === board.registry_degraded) return;
-    heading.degraded = board.registry_degraded;
+  function updateBoard(view: View, board: Board | undefined, degraded = !!board?.registry_degraded) {
+    if (!heading || !matchesHeading(view) || !options.isCurrent(view)) return;
+    const missing = !board;
+    const matches = board && board.key === view.key && board.serial === view.serial && board.connection_id === view.connectionId;
+    const label = matches ? board.label || board.key : heading.label, alive = matches ? !!board.alive : heading.alive;
+    if (heading.label === label && heading.alive === alive && heading.degraded === degraded && heading.missing === missing) return;
+    heading.missing = missing;
+    heading.degraded = degraded;
     heading.label = label;
     heading.alive = alive;
     paint();
@@ -187,7 +190,7 @@ function bind(options: Options) {
     const matches = () => {
       const board = options.board(key);
       return options.isCurrent(view) && view.key === key && view.serial === serial && view.connectionId === connectionId
-        && !!board && board.serial === serial && board.connection_id === connectionId && (action !== 'switch-mode' || board.alive);
+        && !!board && !board.registry_degraded && board.serial === serial && board.connection_id === connectionId && (action !== 'switch-mode' || board.alive);
     };
     if (!matches()) { showTerminalStatus(changed); return; }
     return {view, key, serial, connectionId, lock, matches};

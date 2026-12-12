@@ -303,7 +303,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       if (!options.canRefresh() || refresh && current(refresh.view)) return;
       const scan = {view:options.view()};
       refresh = scan;
-      const waiting = () => current(scan.view) && options.canRefresh();
+      const waiting = () => refresh === scan && current(scan.view) && options.canRefresh();
       try {
         const result = await enumerate();
         if (!waiting() || !result.available) return;
@@ -414,6 +414,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     }
 
     return {discover, refreshUSB, enumerate, findBoard, manualMessage, resetHints, rejectIdentity, rememberVerifiedPort,
+      invalidateUSB() { refresh = null; },
       get targets() { return targets; },
       get manual() { return manual; },
       allowManual(value: boolean) { manual = value; },

@@ -14,16 +14,17 @@ interface Options {
 export function createTerminalInput(options: Options) {
   const {isCurrent} = options;
   async function flushInput(ctx: View) {
-    if (!isCurrent(ctx) || ctx.serialStartupPending || ctx.inputSending || ctx.inputTimer || !ctx.inputQueue.length) return;
+    if (!isCurrent(ctx) || ctx.readonly || ctx.serialStartupPending || ctx.inputSending || ctx.inputTimer || !ctx.inputQueue.length) return;
     const item = ctx.inputQueue.shift();
     if (!item) return;
+    const revision = ctx.inputOwnerRevision;
     ctx.inputSending = true;
     try {
       const receipt = await options.client.send(ctx, item.data);
       if (!isCurrent(ctx)) return;
       if (!receipt.ok) {
         options.showStatus(' 写入失败：' + (receipt.error || ''));
-        if (receipt.code === 'session-controlled') options.controlChanged(ctx, receipt);
+        if (receipt.code === 'session-controlled' && revision === ctx.inputOwnerRevision) options.controlChanged(ctx, receipt);
       } else if (/[\r\n]/.test(item.data)) {
         options.loadCommands();
       }

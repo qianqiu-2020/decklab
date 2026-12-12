@@ -41,5 +41,6 @@ export function createWorkbenchFlashEntry(options: Parameters<typeof flashing.cr
     if (stillCurrent()) void controller?.open(...args);
   }
 
-  return {open, refreshUSB:() => { void controller?.refreshUSB(); }, refreshWiring:() => controller?.refreshWiring()};
+  return {open, refreshUSB:() => { void controller?.refreshUSB(); },
+    invalidateUSB:() => controller?.invalidateUSB?.(), refreshWiring:() => controller?.refreshWiring()};
 }
