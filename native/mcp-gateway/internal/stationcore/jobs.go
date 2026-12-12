@@ -105,7 +105,7 @@ func (s *Station) cancelOperation(r request) (object, error) {
 	}
 	return object{"ok": true}, e
 }
-func taskKinds() []string { return []string{"serial-command"} }
+func taskKinds() []string { return []string{"serial-command", "identify"} }
 
 var (
 	requestPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,100}$`)
@@ -126,8 +126,40 @@ func (r request) only(allowed ...string) bool {
 }
 func (s *Station) submit(r request) (object, error) {
 	id, kind := text(r.data, "request_id"), text(r.data, "kind")
+	var digest string
+	if kind == "identify" {
+		if !r.owner || r.actor != "web" {
+			return nil, problem(403, "identification requires primary access")
+		}
+		if !r.only("init_boot_marker", "association") {
+			return nil, problem(400, "invalid identification parameters")
+		}
+		if _, exists := r.data["request_id"]; !exists {
+			id = randomID()
+			if r.data["init_boot_marker"] == true {
+				id = markerRequestID(text(r.data, "serial"), text(r.data, "connection_id"))
+			}
+			r.data["request_id"] = id
+		}
+	}
 	if !requestPattern.MatchString(id) || !clientPattern.MatchString(r.client) {
 		return nil, problem(400, "invalid request or client ID")
+	}
+	// A previously pending attachment may have acquired its final label.
+	// Resolve its immutable request before looking up the mutable directory.
+	if kind == "identify" {
+		var err error
+		digest, err = s.registry.Digest(r.ctx, taskDocument(r.data))
+		if err != nil {
+			return nil, err
+		}
+		prior, err := s.registry.Match(r.ctx, stationtask.Prior{RequestID: id, Actor: r.actor, Kind: kind, InputDigest: digest})
+		if err != nil {
+			return nil, err
+		}
+		if prior != nil {
+			return s.readJob(r, *prior)
+		}
 	}
 	v, e := r.target(s)
 	if e != nil {
@@ -144,26 +176,31 @@ func (s *Station) submit(r request) (object, error) {
 	switch kind {
 	case "serial-command":
 		doc, e = j.serialCommand()
+	case "identify":
+		e = j.identify()
 	default:
 		return nil, problem(400, "invalid task kind")
 	}
 	if e != nil {
 		return nil, e
 	}
-	a.InputDigest, e = s.registry.Digest(r.ctx, doc)
-	if e != nil {
-		return nil, e
-	}
-	match := stationtask.Prior{Actor: r.actor, RequestID: id, InputDigest: a.InputDigest}
-	if kind != "serial-command" && kind != "adb-command" && kind != "ssh-command" {
-		match.Kind = kind
-	}
-	prior, e := s.registry.Match(r.ctx, match)
-	if e != nil {
-		return nil, e
-	}
-	if prior != nil {
-		return s.readJob(r, *prior)
+	a.InputDigest = digest
+	if digest == "" {
+		a.InputDigest, e = s.registry.Digest(r.ctx, doc)
+		if e != nil {
+			return nil, e
+		}
+		match := stationtask.Prior{Actor: r.actor, RequestID: id, InputDigest: a.InputDigest}
+		if kind != "serial-command" && kind != "adb-command" && kind != "ssh-command" {
+			match.Kind = kind
+		}
+		prior, e := s.registry.Match(r.ctx, match)
+		if e != nil {
+			return nil, e
+		}
+		if prior != nil {
+			return s.readJob(r, *prior)
+		}
 	}
 	if !v.live() || !s.current(v) || v.connection() != text(r.data, "connection_id") {
 		return nil, problem(409, "board connection changed")
@@ -279,6 +316,10 @@ func (j *job) execute() {
 }
 func (j *job) configure(q *stationtask.Transition) {
 	q.TaskID = j.id
+	if j.kind == "identify" {
+		q.Identify = true
+		q.Error = ""
+	}
 	if q.Event == "issue" || q.Event == "stage-input" || q.Event == "discard-input" {
 		q.Proof = j.admission.Proof
 	}
@@ -308,7 +349,14 @@ func (j *job) stage(phase string) error {
 	if len(j.stages) > 16 {
 		j.stages = j.stages[len(j.stages)-16:]
 	}
-	return j.progress(object{"phase": phase, "done": 0, "total": 0, "stages": j.stages})
+	total, done := 0, 0
+	if j.kind == "identify" {
+		total = 1
+		if phase == "probe-finished" {
+			done = 1
+		}
+	}
+	return j.progress(object{"phase": phase, "done": done, "total": total, "stages": j.stages})
 }
 func (j *job) progress(progress object) error {
 	var q stationtask.Transition

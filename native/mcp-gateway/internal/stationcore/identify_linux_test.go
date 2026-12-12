@@ -1,0 +1,183 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"decklab/mcp-gateway/internal/stationtask"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+func pendingStation(t *testing.T) *apiFixture {
+	opts := Options{Base: t.TempDir(), Directory: t.TempDir()}
+	v := virtualPort(t, opts.Directory, "demo")
+	s := newTestStation(t, opts)
+	if err := s.Scan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	a := s.ports["demo"]
+	if a == nil || a.board != nil {
+		t.Fatal("fixture must begin pending")
+	}
+	server := httptest.NewServer(s)
+	t.Cleanup(server.Close)
+	return &apiFixture{s, v, a, server, &http.Client{Timeout: 5 * time.Second}}
+}
+func (f *apiFixture) identifyParams() object {
+	return object{"kind": "identify", "request_id": randomID(), "key": f.a.key(), "serial": f.a.serial(), "connection_id": f.a.id, "client_id": "tab-a"}
+}
+func (f *apiFixture) sendProbe(t *testing.T, id, serial string) {
+	t.Helper()
+	if wire := f.readWire(t, id, "\r"); wire != "\r" {
+		t.Fatal("expected initial newline", len(wire))
+	}
+	f.v.feed(t, "root@fixture:~# ")
+	wire := f.readWire(t, id, "unset __decklab_command\r")
+	m := regexp.MustCompile(`[0-9a-f]{24}__`).FindString(wire)
+	if m == "" || !strings.Contains(wire, "HOST=") || strings.Contains(wire, "BOOT_MARKER_STATUS=") {
+		t.Fatal("unexpected identification script")
+	}
+	f.v.feed(t, fmt.Sprintf("\r\n__SD_B_%s\r\nHOST=demo\r\nSERIAL=%s\r\nMODEL=fixture\r\nSSHD=inactive\r\nIP=eth0 192.0.2.1/24\r\n__SD_E_%s\r\n# ", m, serial, m))
+}
+func TestIdentifyTransaction(t *testing.T) {
+	for _, which := range []string{"pending", "known", "different", "occupied", "missing"} {
+		t.Run(which, func(t *testing.T) {
+			var f *apiFixture
+			if which == "known" || which == "different" {
+				f = apiStation(t, false)
+			} else {
+				f = pendingStation(t)
+			}
+			f.v.feed(t, "old line\r\n")
+			awaitBytes(t, f.a, "old line\r\n")
+			args := f.identifyParams()
+			path := filepath.Join(f.s.config.Base, "logs", "BOARD-1")
+			if which == "occupied" {
+				if e := os.WriteFile(path, []byte("preserve"), 0600); e != nil {
+					t.Fatal(e)
+				}
+			}
+			serial := "BOARD-1"
+			if which == "different" {
+				serial = "BOARD-2"
+			}
+			if which == "missing" {
+				serial = "unknown"
+			}
+			id := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
+			f.sendProbe(t, id, serial)
+			row := f.waitJob(t, id)
+			replay := f.call(t, "task-start", args, 202)["task"].(object)
+			if replay["id"] != id {
+				t.Fatal("request did not retain original id")
+			}
+			f.expect(t, "")
+			if which == "pending" || which == "known" {
+				delete(args, "kind")
+				legacy := f.call(t, "identify", args, 200)
+				if legacy["serial"] != serial || legacy["task_id"] != id {
+					t.Fatal("did not reuse original request")
+				}
+				f.expect(t, "")
+			}
+			board := f.call(t, "devices", nil, 200)["devices"].([]any)[0].(object)
+			result, _ := row["result"].(object)
+			if which == "pending" || which == "known" {
+				if row["state"] != "completed" || board["serial"] != serial || board["connection_id"] != f.a.id || board["hostname"] != "demo" {
+					t.Fatal("identity failed", row["state"], row["error"], row["progress"], board["serial"])
+				}
+				if which == "pending" {
+					paths, e := filepath.Glob(filepath.Join(path, "serial-"+f.a.id+"-*.log"))
+					if e != nil || len(paths) != 1 {
+						t.Fatal("missing pre-identification archive")
+					}
+					if b, e := os.ReadFile(paths[0]); e != nil || !strings.Contains(string(b), "old line") {
+						t.Fatal("archive not committed")
+					}
+				}
+				return
+			}
+			if row["state"] != "failed" || board["serial"] != args["serial"] {
+				t.Fatal("accepted wrong identity")
+			}
+			if which == "different" && result["code"] != "identity-mismatch" {
+				t.Fatal("missing mismatch", row["progress"])
+			}
+			if which == "occupied" {
+				if b, e := os.ReadFile(path); e != nil || string(b) != "preserve" {
+					t.Fatal("overwrote occupied archive")
+				}
+				q, e := f.s.registry.Directory(t.Context(), stationtask.DirectoryRequest{Action: "lookup", Serial: &serial})
+				if e != nil || q.Record.Board != nil {
+					t.Fatal("stored identity despite log conflict")
+				}
+			}
+		})
+	}
+}
+
+func TestIdentifyExplicitAssociation(t *testing.T) {
+	f := pendingStation(t)
+	id := "BOARD-1"
+	_, e := f.s.registry.Identity(t.Context(), stationtask.IdentityRequest{Action: "bind", Serial: id, Info: []byte(`{"serial":"BOARD-1","hostname":"demo","serial_source":"device-tree","identity_status":"confirmed"}`), Path: "path-old", Device: "tty-old"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.s.registry.Identity(t.Context(), stationtask.IdentityRequest{Action: "mark-conflict", Serial: id}); e != nil {
+		t.Fatal(e)
+	}
+	args := f.identifyParams()
+	task := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
+	f.sendProbe(t, task, id)
+	first := f.waitJob(t, task)
+	out, _ := first["result"].(object)
+	offer, _ := out["identity_confirmation"].(object)
+	if offer["serial"] != id || out["code"] != "identity-confirmation-required" || first["state"] != "failed" {
+		t.Fatal("missing association prompt", out["code"], first["error"])
+	}
+	args["association"] = object{"serial": id, "nonce": offer["nonce"], "reason": "fixture confirmation"}
+	args["request_id"], args["client_id"] = randomID(), "other-tab"
+	f.call(t, "task-start", args, 409)
+	f.expect(t, "")
+	args["client_id"] = "tab-a"
+	task = text(f.call(t, "task-start", args, 202)["task"].(object), "id")
+	// The already-established shell does not require a second login.
+	f.v.feed(t, "\r\nroot@fixture:~# ")
+	wire := f.readWire(t, task, "unset __decklab_command\r")
+	marker := regexp.MustCompile(`[0-9a-f]{24}__`).FindString(wire)
+	f.v.feed(t, "__SD_B_"+marker+"\r\nHOST=demo\r\nSERIAL=BOARD-1\r\nMODEL=fixture\r\nSSHD=inactive\r\n__SD_E_"+marker+"\r\n# ")
+	if row := f.waitJob(t, task); row["state"] != "completed" {
+		t.Fatal("verified confirmation refused", row["error"])
+	}
+}
+func TestIdentifyMarkerNoReplay(t *testing.T) {
+	f := pendingStation(t)
+	args := f.identifyParams()
+	delete(args, "request_id")
+	args["init_boot_marker"] = true
+	id := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
+	f.readWire(t, id, "\r")
+	f.v.feed(t, "root@fixture:~# ")
+	wire := f.readWire(t, id, "unset __decklab_command\r")
+	frame := regexp.MustCompile(`[0-9a-f]{24}__`).FindString(wire)
+	marker := regexp.MustCompile(`boot-[0-9a-f-]{36}`).FindString(wire)
+	if marker == "" || frame == "" {
+		t.Fatal("missing marker metadata")
+	}
+	f.v.feed(t, "__SD_B_"+frame+"\r\nBOOT_MARKER_STATUS=created\r\nBOOT_MARKER_RECEIPT="+marker+"\r\nHOST=demo\r\nSERIAL=\r\nMODEL=fixture\r\nSSHD=inactive\r\nBOOT_MARKER="+marker+"\r\n__SD_E_"+frame+"\r\n# ")
+	row := f.waitJob(t, id)
+	if row["state"] != "completed" {
+		t.Fatal("did not close marker", row["error"], row["progress"])
+	}
+	if replay := f.call(t, "task-start", args, 202)["task"].(object); replay["id"] != id {
+		t.Fatal("changed id")
+	}
+	f.expect(t, "")
+}

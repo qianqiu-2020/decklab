@@ -125,6 +125,8 @@ type attachment struct {
 	operation            atomic.Pointer[operation]
 	banners              banners
 	profile              atomic.Pointer[profile]
+	metadata             atomic.Pointer[object]
+	lastIdentity         atomic.Pointer[identityFailure]
 }
 
 func randomID() string { var b [12]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }

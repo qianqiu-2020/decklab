@@ -248,6 +248,8 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 0, nil, stationtask.ErrRegistryLost
 		}
 		switch r.path {
+		case "identify":
+			return s.legacyIdentify(r)
 		case "task-start":
 			data, e := s.submit(r)
 			return 202, data, e

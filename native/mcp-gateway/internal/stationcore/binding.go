@@ -1,0 +1,277 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"decklab/mcp-gateway/internal/stationlog"
+	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/stationuart"
+	"encoding/json"
+	"errors"
+)
+
+type identityFailure struct{ serial, reason string }
+
+type observations struct {
+	conflicts map[string]float64
+	records   map[string]*board
+}
+
+func (s *Station) observations(ctx context.Context, ev stationuart.IdentityEvidence) (observations, error) {
+	o := observations{map[string]float64{}, map[string]*board{}}
+	for _, id := range []string{ev.Reported, ev.SoC, ev.Marker, ev.EEPROM} {
+		if _, ok := o.conflicts[id]; ok || !stationuart.UsableSerial(id) {
+			continue
+		}
+		res, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "lookup", Serial: &id})
+		if e != nil {
+			return o, e
+		}
+		o.conflicts[id] = 0
+		if res.Record.DetectedAt != nil {
+			o.conflicts[id] = *res.Record.DetectedAt
+		}
+		if record := res.Record.Board; record != nil {
+			var adb string
+			if old := s.boards[id]; old != nil {
+				adb = old.adbPath
+			}
+			b, e := newBoard(*record, adb)
+			if e != nil {
+				return o, e
+			}
+			o.records[id] = b
+		}
+	}
+	return o, nil
+}
+func (o observations) pick(ev stationuart.IdentityEvidence, resolved string) stationuart.BoardIdentity {
+	conflict := func(id string) bool { return id != resolved && o.conflicts[id] > 0 }
+	ev.ReportedConflict = conflict(ev.Reported)
+	ev.EEPROMConflict = conflict(ev.EEPROM)
+	ev.SoCConflict = conflict(ev.SoC)
+	ev.SoCKnown = o.records[ev.SoC] != nil
+	if marker := o.records[ev.Marker]; marker != nil && text(marker.info, "serial_source") == "boot-marker" {
+		ev.MarkerKnown = true
+		for _, v := range []string{ev.Reported, ev.SoC} {
+			if v != ev.Marker && !conflict(v) && o.records[v] != nil {
+				return stationuart.BoardIdentity{Failure: "copied-marker"}
+			}
+		}
+	}
+	id := stationuart.SelectIdentity(ev)
+	if prev := o.records[id.Serial]; prev != nil && text(prev.info, "identity_status") == "confirmed" {
+		switch id.Source {
+		case "device-tree", "soc-sysfs", "boot-marker":
+			id.Source, id.Status = text(prev.info, "serial_source"), "confirmed"
+		}
+	}
+	return id
+}
+func (j *job) otherOnline(id string, includeCandidate bool) bool {
+	for _, other := range j.s.ports {
+		if other == j.target.a || other.stopping.Load() {
+			continue
+		}
+		if other.serial() == id {
+			return true
+		}
+		if includeCandidate && other.board == nil {
+			if failure := other.lastIdentity.Load(); failure != nil && failure.serial == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+func (j *job) offer(o observations, ev stationuart.IdentityEvidence) error {
+	id := ev.EEPROM
+	if id == "" {
+		id = ev.Reported
+	}
+	old := o.records[id]
+	refusal := problem(409, "board identity cannot be verified")
+	if old == nil || j.admission.Association != nil || j.target.b != nil || o.conflicts[id] == 0 || j.otherOnline(id, true) || o.pick(ev, id).Serial != id || j.admission.Identify.BootMarker != "" {
+		return refusal
+	}
+	record := old.record
+	offer := object{"nonce": randomID() + randomID(), "serial": id, "label": record.Label, "hostname": text(old.info, "hostname"), "last_seen": record.LastSeen, "last_dev": record.LastDev, "last_path": record.LastPath, "detected_at": o.conflicts[id], "expires_at": epoch() + 600, "connection_id": j.target.connection()}
+	if e := j.change("association-offer", offer, ""); e != nil {
+		return e
+	}
+	return refusal
+}
+func (j *job) blocked(e error) error {
+	var q *stationtask.QueueFailure
+	if e == nil || !errors.As(e, &q) || q.Status != 423 || j.admission.Identify.BootMarker != "" {
+		return e
+	}
+	detail := object{}
+	if id := stationtask.BlockingTask(e); id != "" {
+		detail["blocking_task_id"] = id
+	} else if q.Detail == "execution lease requires recovery" {
+		detail["lease_block"] = "lease-recovery"
+	} else {
+		detail["lease_block"] = "input-owned"
+	}
+	if err := j.change("identity-blocked", detail, ""); err != nil {
+		return err
+	}
+	return e
+}
+
+// Bind under the same writer order as hotplug. The console command has already
+// released its write lock, so an endpoint retired during probing can drain.
+func (j *job) bind(info object, ev stationuart.IdentityEvidence) (err error) {
+	s, v := j.s, j.target
+	a := v.a
+	s.scan.Lock()
+	defer s.scan.Unlock()
+	valid := func() bool {
+		return j.ctx.Err() == nil && !s.degrading() && s.current(v) && stationuart.Attached(s.config.Directory, a.port)
+	}
+	if !valid() {
+		return problem(409, "serial attachment changed")
+	}
+	if !a.write.TryLock() {
+		return problem(423, "terminal active")
+	}
+	defer a.write.Unlock()
+	o, e := s.observations(j.ctx, ev)
+	if e != nil {
+		return e
+	}
+	var resolved string
+	if req := j.admission.Association; req != nil {
+		resolved = req.Serial
+	}
+	id := o.pick(ev, resolved)
+	reported := ev.Reported
+	if ev.EEPROM != "" {
+		reported = ev.EEPROM
+	}
+	defer func() {
+		if err != nil {
+			a.lastIdentity.Store(&identityFailure{reported, "board identity could not be confirmed"})
+		}
+	}()
+	if id.Failure != "" || id.Serial == "" {
+		return j.offer(o, ev)
+	}
+	serial := id.Serial
+	if v.serial() != "" && serial != v.serial() {
+		if j.admission.Identify.BootMarker == "" {
+			if e = j.change("mismatch", nil, ""); e != nil {
+				return e
+			}
+		}
+		return problem(409, "identity mismatch")
+	}
+	if j.otherOnline(serial, false) {
+		if _, e = s.registry.Bind(j.ctx, stationtask.IdentityRequest{Action: "mark-conflict", Serial: serial}, valid); e != nil {
+			return e
+		}
+		return problem(409, "another live console reported this identity")
+	}
+	if o.conflicts[serial] != 0 && serial != resolved {
+		return j.offer(o, ev)
+	}
+	old := o.records[serial]
+	if ev.EEPROM != "" && old == nil {
+		for _, alias := range []string{ev.Reported, ev.Marker, ev.SoC} {
+			if b := o.records[alias]; b != nil && text(b.info, "identity_status") == "provisional" {
+				return problem(409, "archive promotion requires identity verification")
+			}
+		}
+	}
+	info["reported_serial"], info["serial"], info["serial_source"], info["identity_status"] = ev.Reported, serial, id.Source, id.Status
+	raw, e := json.Marshal(info)
+	if e != nil {
+		return e
+	}
+	q := stationtask.IdentityRequest{Action: "bind-uart-identify", Serial: serial, Path: a.port.Key, Device: a.port.Device, ConnectionID: &a.id, IdentifyTaskID: j.id, Info: raw, PortAlias: s.portAliases()[a.port.Key]}
+	if resolved != "" {
+		if resolved != serial || o.conflicts[serial] == 0 || j.otherOnline(serial, true) {
+			return problem(409, "stale identity confirmation")
+		}
+		q.ConflictResolution = &stationtask.ConflictResolution{Serial: serial, Actor: j.r.actor, DetectedAt: o.conflicts[serial], Reason: j.admission.Association.Reason}
+	}
+	return j.blocked(s.bindArchive(j.ctx, v, old, q, id.Source, valid))
+}
+
+func (s *Station) bindArchive(ctx context.Context, v view, old *board, q stationtask.IdentityRequest, source string, valid func() bool) error {
+	a := v.a
+	path, e := ArchiveComponent(q.Serial, source)
+	if e != nil {
+		return e
+	}
+	log := &a.log
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	log.flush(nil, true)
+	if log.file != nil {
+		e = log.file.Close()
+		log.file = nil
+		if e != nil {
+			return e
+		}
+	}
+	move, e := stationlog.Prepare(s.logs, path)
+	if e != nil {
+		return e
+	}
+	outcome := stationlog.RolledBack
+	defer func() {
+		if move.Finish(outcome) != nil {
+			log.problem = "log relocation requires review"
+		}
+	}()
+	var adb string
+	if old != nil {
+		adb = old.adbPath
+		if e = move.Stage(ctx, old.archive, ""); e != nil {
+			return e
+		}
+	}
+	if e = move.Stage(ctx, log.directory, "serial-"+a.id+"-"); e != nil {
+		return e
+	}
+	if !valid() {
+		return problem(409, "serial attachment changed")
+	}
+	reply, e := s.registry.Bind(ctx, q, valid)
+	if e != nil {
+		if errors.Is(e, stationtask.ErrRegistryLost) {
+			outcome = stationlog.Uncertain
+		}
+		return e
+	}
+	outcome = stationlog.Uncertain
+	if reply.Board == nil || reply.Board.Serial != q.Serial {
+		s.registry.Fence()
+		return stationtask.ErrRegistryLost
+	}
+	b, e := newBoard(*reply.Board, adb)
+	if e != nil || b.archive != path {
+		s.registry.Fence()
+		return stationtask.ErrRegistryLost
+	}
+	p := s.localProfile(q.Serial, a.port.Key)
+	if prefs, err := s.readProfile(ctx, view{a, b}); err == nil {
+		p = prefs
+	} else {
+		p.probe, p.command, p.automatic = "manual", "", false
+	}
+	s.mu.Lock()
+	s.boards[q.Serial] = b
+	a.board = b
+	a.lastIdentity.Store(nil)
+	a.metadata.Store(nil)
+	a.profile.Store(&p)
+	log.directory = path
+	log.name = ""
+	s.mu.Unlock()
+	outcome = stationlog.Committed
+	return nil
+}

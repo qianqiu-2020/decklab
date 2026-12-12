@@ -27,6 +27,9 @@ type LocalRegistry struct {
 type DirectoryRequest = boardDirectoryRequest
 type DirectoryReply = boardDirectoryReply
 type BoardRecord = boardRegistryRecord
+type IdentifyAttachment = uartIdentifyAttachment
+type IdentityAssociation = uartAssociationRequest
+type ConflictResolution = boardConflictResolution
 type IdentityRequest = boardIdentityRequest
 type ArchiveAlias = boardArchiveAlias
 type IdentityReply = boardIdentityReply
@@ -133,6 +136,11 @@ func useLocal[T any](ctx context.Context, r *LocalRegistry, write bool, run func
 
 func (r *LocalRegistry) Directory(ctx context.Context, q DirectoryRequest) (DirectoryReply, error) {
 	return useLocal(ctx, r, false, func(ctx context.Context, c *sql.Conn) (DirectoryReply, error) { return readBoardDirectory(ctx, c, q) })
+}
+func (r *LocalRegistry) Bind(ctx context.Context, q IdentityRequest, valid func() bool) (IdentityReply, error) {
+	return useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (IdentityReply, error) {
+		return mutateObservedIdentity(ctx, c, q, valid)
+	})
 }
 func (r *LocalRegistry) Identity(ctx context.Context, q IdentityRequest) (IdentityReply, error) {
 	return useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (IdentityReply, error) { return mutateBoardIdentity(ctx, c, q) })
