@@ -6,6 +6,25 @@
 
 ## [Unreleased]
 
+## [1.19.185] - 2026-12-13
+
+### Added
+
+- 在「管理接线」中可以按槽位识别一块或多块板卡。使用支持读取板号的控制器时，工位先核对板号、下载 USB 和串口回显，再逐槽保存。任务详情列出每一步的结果和未完成的原因。
+- 可以对已保存的槽位执行复位核对。核对会重启板卡，不修改接线。刷机工作区可以从已绑定板卡直接进入下载模式，进入下载模式不会写入镜像。
+- 主访问可以给物理串口按顺序编号、按接口查询连接历史，并通过 MCP 使用 `identify_boards_at_control_slots`、`verify_control_slot` 和 `enter_bound_board_download`。使用这些工具前须确认允许复位的板卡和槽位。
+
+### Changed
+
+- 设备列表区分当前连接、历史记录和待核对的接线。换板后不再沿用上一块板的下载状态。只有串口配对证据时，页面会提示等待识别板号。
+- 刷机任务保留步骤、失败原因、清理结果和写入风险。提交后断线时按原请求编号查询结果，避免重复发起操作。
+
+### Fixed
+
+- 修复 MCP 客户端反复建立订阅后占满网关连接的问题。工位不再声明工具清单会动态变更。
+- 注册库暂时无法响应时，串口继续接收输出，网页暂停需要核对身份的写操作。恢复后重新核对连接和接线。
+- 修复批量任务被拒后仍显示等待、旧回执覆盖新任务和补存接线时意外改变 Agent 权限的问题。受限访问无法读取或取消主访问的批量识别任务。
+
 ## [1.19.184] - 2026-12-10
 
 ### Added
@@ -1048,7 +1067,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.184...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.185...HEAD
+[1.19.185]: https://github.com/qianqiu-2020/decklab/compare/v1.19.184...v1.19.185
 [1.19.184]: https://github.com/qianqiu-2020/decklab/compare/v1.19.183...v1.19.184
 [1.19.183]: https://github.com/qianqiu-2020/decklab/compare/v1.19.182...v1.19.183
 [1.19.182]: #119182---2026-12-09
