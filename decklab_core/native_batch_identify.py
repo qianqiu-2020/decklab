@@ -786,7 +786,7 @@ def start(slots, payload):
                                          'allow_agent': allow_agent, 'restore_os': restore_os})
     validate_request(request_id, digest)
     if not client:
-        # The owner MCP tool and plain HTTP clients have no browser tab header.
+        # Older HTTP clients may omit both the client header and the body field.
         # Go's accept refuses an empty client_id, so derive a stable one from
         # the request instead of leaving the batch unstartable.
         client = 'batch-' + hashlib.sha256(request_id.encode('ascii')).hexdigest()[:24]

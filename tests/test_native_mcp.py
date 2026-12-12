@@ -5043,7 +5043,8 @@ class InstalledGatewayTests(unittest.TestCase):
             release(queued['id'])
             self.assertIn('error', call('unenroll_fleet_station', token=grant, revision=resumed['revision']))
             left = tool('unenroll_fleet_station', revision=resumed['revision'])
-            self.assertEqual(left, web())
+            # GET adds the listener's certificate status to the registration snapshot.
+            self.assertEqual({**left, 'certificate_status': None}, web())
             self.assertFalse(left['enrolled'])
             retired, = registry.tool('list_nodes')['nodes']
             self.assertEqual(retired['id'], enrolled['node_id'])
@@ -5307,8 +5308,8 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertNotIn(device.serial, desktop.book.boards)
 
                 public = desktop.public
-                with mock.patch.object(desktop, 'public', side_effect=lambda session: {
-                        key: value for key, value in public(session).items() if key != 'connection_id'}):
+                with mock.patch.object(desktop, 'public', side_effect=lambda session, **options: {
+                        key: value for key, value in public(session, **options).items() if key != 'connection_id'}):
                     recovered = success('list_desktop_sessions', actor)
                     self.assertIsNone(recovered['owned_session'])
                     self.assertEqual(recovered['unverified_session']['id'], owner_session['sid'])
@@ -6191,16 +6192,6 @@ class InstalledGatewayTests(unittest.TestCase):
             BundleHTTPTests().setup(fixture)
             workspace_root = fixture.manager.artifacts.root.parent / 'flashing'
             fixture.executor.image_workspace = LocalFlashExecutor(workspace_root).image_workspace
-            execute_fixture = fixture.executor.execute
-
-            def execute(binding, plan, on_event, check, **identity):
-                def record(value):
-                    event = dict(value)
-                    event['event'] = event.pop('type')
-                    on_event(event)
-                return execute_fixture(binding, plan, record, check, **identity)
-
-            fixture.executor.execute = execute
             target = {key: SCOPE[key] for key in ('target_id', 'target_generation')}
             fixture.executor.candidates[0]['modes'] = ['full', 'partitions']
             status, probed = api_request(fixture.url, '/api/flash-target', fixture.token, payload=target)

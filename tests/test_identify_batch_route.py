@@ -274,8 +274,12 @@ class FakeSlotService:
 
 class BatchToolRouteTests(unittest.TestCase):
     def test_mcp_tool_reaches_accept_with_a_client_id(self):
-        # The owner MCP tool and plain HTTP callers send no browser tab header;
-        # an empty client_id used to make Go refuse every batch.
+        self._check_batch_client(via_mcp=True)
+
+    def test_http_without_a_client_header_uses_the_request_id(self):
+        self._check_batch_client(via_mcp=False)
+
+    def _check_batch_client(self, *, via_mcp):
         from decklab_core import native_batch_identify as batch
         with protected_connection() as fixture:
             owner = BatchOwner()
@@ -299,13 +303,22 @@ class BatchToolRouteTests(unittest.TestCase):
                     mock.patch('decklab_core.flash_tasks._discovery',
                                return_value=SimpleNamespace(argv=('executor',))), \
                     mock.patch.object(batch, 'executor_capabilities', return_value=('eeprom_identity',)):
-                adapter = mcp.Adapter(mcp.Settings(url=fixture.url))
-                result = ToolRegistry(adapter).call(
-                    'identify_boards_at_control_slots',
-                    {'controller': 'ctrl-example', 'slots': [0], 'request_id': 'batch-request-0001', 'restore_os': True},
-                    'Bearer ' + fixture.owner_token, owner=True)
-            self.assertEqual(result['structuredContent']['task']['request_id'], 'batch-request-0001')
-            expected = 'batch-' + hashlib.sha256(b'batch-request-0001').hexdigest()[:24]
+                if via_mcp:
+                    adapter = mcp.Adapter(mcp.Settings(url=fixture.url))
+                    result = ToolRegistry(adapter).call(
+                        'identify_boards_at_control_slots',
+                        {'controller': 'ctrl-example', 'slots': [0], 'request_id': 'batch-request-0001', 'restore_os': True},
+                        'Bearer ' + fixture.owner_token, owner=True)
+                    reply = result['structuredContent']
+                    expected = adapter.client(fixture.owner_token).client_id
+                    self.assertRegex(expected, r'^mcpc-[0-9a-f]{16}$')
+                else:
+                    code, reply = api_request(fixture.url, ROUTE, fixture.owner_token,
+                                              dict(PAYLOAD, revision=service.revision, slots=['ctrl-example/0'],
+                                                   restore_os=True))
+                    self.assertEqual(code, 200, reply)
+                    expected = 'batch-' + hashlib.sha256(b'batch-request-0001').hexdigest()[:24]
+            self.assertEqual(reply['task']['request_id'], 'batch-request-0001')
             self.assertEqual(owner.params('accept')[0]['client_id'], expected)
             self.assertIs(owner.params('accept')[0]['restore_os'], True)
             self.assertEqual(started, [('web', expected)])
