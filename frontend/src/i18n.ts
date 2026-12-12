@@ -2333,6 +2333,7 @@
     '同一批里有两个槽位读到相同序列号': 'Two slots in this batch read the same serial number',
     '回显串口已经不在线': 'The echo serial port is no longer online',
     '未进入绑定': 'Identification never reached binding', '待绑定': 'Binding pending',
+    '未记录绑定结果': 'No binding result recorded',
     '接线或槽位清单已变化': 'The wiring or slot list changed',
     '批次已停止': 'The batch stopped', '占用释放未确认': 'Hold release was not confirmed',
     '已就绪': 'Ready', '已就绪，仅配对': 'Ready, pair only',

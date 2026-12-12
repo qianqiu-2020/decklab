@@ -2,7 +2,7 @@ import {createClient, errorMessage, stateLabel} from '../tasks/client';
 import {phaseLabel} from '../tasks/presentation';
 import {known, translate} from '../diagnostics/report-model';
 import type {TaskFailure} from '../tasks/model';
-import {conflictingControllerEvidence, controllerConflict, diagnosisCode, number, pendingBinding,
+import {bindingLabel, conflictingControllerEvidence, controllerConflict, diagnosisCode, number,
   type Inventory, type Slot, type WiringActions, type WiringState, type WiringDiagnosis} from './model';
 
 const {h} = window.preact;
@@ -48,7 +48,7 @@ export interface BatchTask {
   flash?: {identify_batch?: StoredBatch};
 }
 
-interface StoredBatchSlot {slot?: number; prior_serial?: string}
+interface StoredBatchSlot {slot: number; prior_serial?: string}
 interface StoredBatch {
   controller?: string; allow_agent?: boolean; restore_os?: boolean; slots?: StoredBatchSlot[];
 }
@@ -216,9 +216,9 @@ function reasonText(receipt: BatchReceipt): string {
   return parts.join('；');
 }
 
-function diagnosisText(receipt: BatchReceipt): string {
+function diagnosisText(receipt: BatchReceipt, taskState?: string): string {
   const code = diagnosisCode(receipt);
-  if (code === 'ready' && receipt.status === 'probed') return translate(pendingBinding);
+  if (!receipt.code && code === 'ready' && receipt.status === 'probed') return translate(bindingLabel(taskState));
   const label = conflictingControllerEvidence(receipt) ? translate(controllerConflict) : codeText(code);
   return code ? label + '（' + code + '）' : '';
 }
@@ -290,7 +290,7 @@ export function batchStatusLabel(status?: string): string {
   return status ? statuses[status] || status : '';
 }
 
-export function batchReceiptLine(receipt: BatchReceipt, live?: BatchProgressSlot[]): string {
+export function batchReceiptLine(receipt: BatchReceipt, taskState?: string, live?: BatchProgressSlot[]): string {
   const parts: string[] = [];
   const serial = text(receipt.serial) || text(receipt.identity?.serial);
   if (serial) parts.push(serial);
@@ -304,7 +304,7 @@ export function batchReceiptLine(receipt: BatchReceipt, live?: BatchProgressSlot
   if (save) parts.push(save);
   const reason = reasonText(receipt);
   if (reason) parts.push(translate('原因：') + reason);
-  const diagnosis = diagnosisText(receipt);
+  const diagnosis = diagnosisText(receipt, taskState);
   if (diagnosis) parts.push(translate('诊断：') + diagnosis);
   const restore = restoreText(receipt.restore ?? live?.find(row => row.slot === receipt.slot)?.restore);
   if (restore) parts.push(translate('复位：') + restore);
@@ -653,7 +653,7 @@ function rows(wiring: WiringState, state: BatchPanelState): RowView[] {
       usb: text(usb),
       save: saveText(receipt),
       reason: reasonText(receipt),
-      diagnosis: diagnosisText(receipt),
+      diagnosis: diagnosisText(receipt, state.task?.state),
       // An archived binding can coexist with a running boot check.
       restore: restoreText(receipt.restore ?? (active(state.task?.state) ? live?.restore : undefined)),
       receipt,

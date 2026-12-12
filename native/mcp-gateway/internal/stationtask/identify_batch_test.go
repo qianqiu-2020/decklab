@@ -440,6 +440,14 @@ func TestIdentifyBatchBusyOriginalBoardSkipped(t *testing.T) {
 	_ = ctx
 }
 
+func checkBatchFailureDiagnosis(t *testing.T, receipt identifyBatchReceipt) {
+	t.Helper()
+	d, ok := decodeWiringDiagnosis(receipt.Diagnosis)
+	if !ok || d.Code != "unknown" || d.Severity != "error" || d.Checks[7].Status != "pending" {
+		t.Fatalf("old clients need the slot code %q, got diagnosis %+v", receipt.Code, d)
+	}
+}
+
 func TestIdentifyBatchDuplicateSerialsMarkedConflict(t *testing.T) {
 	conn, req := identifyBatchFixture(t)
 	releaseFixtureLease(t, conn)
@@ -464,6 +472,7 @@ func TestIdentifyBatchDuplicateSerialsMarkedConflict(t *testing.T) {
 		if receipt.Status != "conflict" || receipt.Code != "duplicate-serial-in-batch" {
 			t.Fatalf("duplicate slot must be marked conflict: %+v", receipt)
 		}
+		checkBatchFailureDiagnosis(t, receipt)
 	}
 }
 
@@ -483,6 +492,7 @@ func TestIdentifyBatchBindRefusesChangedConsole(t *testing.T) {
 		if err != nil || reply.Receipt == nil || reply.Receipt.Status != "failed" || reply.Receipt.Code != "console-changed" {
 			t.Fatalf("bind without live echo must fail console-changed: %+v %v", reply, err)
 		}
+		checkBatchFailureDiagnosis(t, *reply.Receipt)
 	})
 	t.Run("bind succeeds with live echo", func(t *testing.T) {
 		conn, req := identifyBatchFixture(t)
@@ -778,6 +788,7 @@ func TestIdentifyBatchRotationBlockedChangesNothing(t *testing.T) {
 				receipt.Rotation.PreviousSerial != batchOldSerial || receipt.Rotation.PreviousSource != "usb-link" {
 				t.Fatalf("unexpected blocked receipt: %+v", reply.Receipt)
 			}
+			checkBatchFailureDiagnosis(t, *receipt)
 			found := false
 			for _, blocker := range receipt.Rotation.BlockedBy {
 				found = found || blocker == test.blocker
@@ -1058,6 +1069,7 @@ func TestIdentifyBatchWeakSerialFailsSlot(t *testing.T) {
 	if receipt.Status != "failed" || receipt.Code != "no-strong-serial" || receipt.Serial != "" {
 		t.Fatalf("placeholder serial must fail the slot: %+v", receipt)
 	}
+	checkBatchFailureDiagnosis(t, receipt)
 	batchJournalOK(t, conn, identifyBatchRequest{Action: "commit", Actor: "web", TaskID: id})
 	_, err := identifyBatchJournal(t.Context(), conn, batchBindRequest(id, probe, []string{probe.echo}, batchPending))
 	checkDesktopFailure(t, err, 409)
@@ -1098,6 +1110,7 @@ func TestIdentifyBatchCancelAndTerminalReleaseEverything(t *testing.T) {
 			slot.SlotBinding != nil || result.Summary.Bound != 0 || result.receipt(1).Code != "" {
 			t.Fatalf("cancelled after probe: %s %+v", state, result)
 		}
+		checkBatchFailureDiagnosis(t, *slot)
 	})
 	t.Run("cancel queued", func(t *testing.T) {
 		conn, req := identifyBatchFixture(t)
@@ -1232,10 +1245,10 @@ func TestIdentifyBatchCrashRecovery(t *testing.T) {
 			batchCountRows(t, conn, "SELECT count(*) FROM station_usb_enumeration") != 0 {
 			t.Fatal("a batch with no slot in flight must release everything at startup")
 		}
-		var state string
-		if err := conn.QueryRowContext(t.Context(), "SELECT state FROM tasks WHERE id=?", id).Scan(&state); err != nil ||
-			state != "interrupted" {
-			t.Fatalf("interrupted batch state: %s %v", state, err)
+		state, result := readBatchResult(t, conn, id)
+		slot := result.receipt(0)
+		if state != "interrupted" || slot.Status != "probed" || slot.Code != "" || slot.SlotBinding != nil {
+			t.Fatalf("interrupted batch state: %s %+v", state, result)
 		}
 	})
 	t.Run("slot prepared, command not issued", func(t *testing.T) {
@@ -1370,6 +1383,24 @@ func TestIdentifyBatchLimitsReturn413(t *testing.T) {
 	_, result := readBatchResult(t, conn, id)
 	if len(result.Slots) != 0 {
 		t.Fatalf("an oversize save must roll back: %d", len(result.Slots))
+	}
+}
+
+func TestIdentifyBatchRefusalAtDiagnosisLimit(t *testing.T) {
+	e := identityEvidence()
+	e.AnyUART, e.UART, e.Binding = true, nil, nil
+	d, err := classifyWiringDiagnosis(e)
+	if err != nil || d.Code != "ready" {
+		t.Fatalf("probe: %+v %v", d, err)
+	}
+	d.UARTPort += strings.Repeat("a", maxBatchDiagnosisBytes-len(mustJSON(t, d)))
+	r := identifyBatchReceipt{Status: "probed", Diagnosis: mustJSON(t, d)}
+	if _, ok := decodeWiringDiagnosis(r.Diagnosis); !ok {
+		t.Fatal("invalid fixture at diagnosis limit")
+	}
+	r.finishProbe("not-run", "bind-not-run")
+	if r.Diagnosis != nil || r.Code != "bind-not-run" || r.Status != "not-run" {
+		t.Fatalf("oversized fallback displaced the refusal: %+v", r)
 	}
 }
 

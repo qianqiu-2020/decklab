@@ -94,6 +94,10 @@ export interface WiringDiagnosis {
 }
 export interface SlotDiagnosis {
   taskId: string;
+  taskState?: string;
+  serial?: string;
+  uart_connection_id?: string;
+  usb?: {endpoint?: string};
   updated?: number;
   diagnosis?: Partial<WiringDiagnosis>;
   code?: string;
@@ -107,24 +111,29 @@ export interface SlotDiagnosis {
 }
 
 export const DIAGNOSIS_STEPS = ['controller', 'control', 'boot-output', 'usb', 'loader', 'echo', 'identity', 'binding'];
-export const pendingBinding = '待绑定';
+export function bindingLabel(taskState?: string) {
+  return taskState === 'running' ? '待绑定' : '未记录绑定结果';
+}
 
 /** Pass one is only a wiring snapshot. A later slot outcome takes precedence
     until pass two replaces the snapshot with its final diagnosis. */
-export function diagnosisCode(receipt: {diagnosis?: Partial<WiringDiagnosis>; code?: string; status?: string}) {
+export function diagnosisCode(receipt: Partial<SlotDiagnosis>) {
   const {diagnosis, status} = receipt;
   const code = diagnosis?.code;
-  if (code === 'ready' && diagnosis?.identity_status === 'confirmed' && status) {
-    return receipt.code || (status === 'probed' ? code : '');
+  // Older collectors called the complete probe unknown. Require the same
+  // reader-confirmed echo and matching serial and USB port for both shapes.
+  if (status === 'probed' && (code === 'ready' || code === 'unknown')) {
+    if (receipt.code) return receipt.code;
+    const checks = diagnosis?.checks;
+    return diagnosis?.mode === 'identity' && diagnosis.identity_status === 'confirmed' && !diagnosis.step
+      && diagnosis.serial && diagnosis.serial === receipt.serial && diagnosis.uart_port
+      && /^[a-f0-9]{24}$/.test(receipt.uart_connection_id || '')
+      && diagnosis.usb_path && diagnosis.usb_path === receipt.usb?.endpoint
+      && checks?.length === DIAGNOSIS_STEPS.length && DIAGNOSIS_STEPS.every((step, i) => checks[i]?.step === step
+        && (step === 'binding' ? checks[i].status === 'pending' && checks[i].code === '' : checks[i].status === 'ok'))
+      ? 'ready' : 'unknown';
   }
-  // Older collectors called this exact intermediate result unknown.
-  const checks = diagnosis?.checks;
-  if (status === 'probed' && !receipt.code && code === 'unknown' && diagnosis?.mode === 'identity'
-      && diagnosis.identity_status === 'confirmed' && !diagnosis.step && checks?.length === DIAGNOSIS_STEPS.length
-      && DIAGNOSIS_STEPS.every((step, i) => checks[i]?.step === step &&
-        (step === 'binding' ? checks[i].status === 'pending' && checks[i].code === '' : checks[i].status === 'ok'))) {
-    return 'ready';
-  }
+  if (code === 'ready' && status && (receipt.code || diagnosis?.identity_status === 'confirmed')) return receipt.code || '';
   if (code && code !== 'unknown') return code;
   if (code === 'unknown' && (receipt.status === 'bound' || receipt.status === 'rotated')) return '';
   return receipt.code || code || '';

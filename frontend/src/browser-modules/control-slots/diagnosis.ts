@@ -1,7 +1,7 @@
 import {time} from '../diagnostics/report-model';
-import {errorMessage} from '../tasks/client';
+import {errorMessage, stateLabel} from '../tasks/client';
 import {batchStatusLabel, codeText} from './batch';
-import {conflictingControllerEvidence, controllerConflict, diagnosisCode, DIAGNOSIS_STEPS, pendingBinding,
+import {bindingLabel, conflictingControllerEvidence, controllerConflict, diagnosisCode, DIAGNOSIS_STEPS,
   type SlotDiagnosis, type DiagnosisCheck, type WiringDiagnosis} from './model';
 
 const {h} = window.preact;
@@ -134,13 +134,14 @@ export function WiringDiagnosisPanel({record, details}: {record: SlotDiagnosis; 
   const taskLink = (id: string) => details && /^[a-f0-9]{24}$/.test(id)
     ? h('button', {type:'button', onClick:() => details(id)}, '任务详情') : null;
   const checks = orderedChecks(diagnosis);
-  const pending = code === 'ready' && record.status === 'probed';
+  const probe = !record.code && code === 'ready' && record.status === 'probed';
+  const stopped = probe && record.taskState !== 'running';
   const actions = (diagnosis.actions || []).map(action => ({action, text:actionText(action)}))
-    .filter(item => item.text && !(pending && item.action === 'check-task-receipt'));
+    .filter(item => item.text && !(probe && item.action === 'check-task-receipt'));
   const pairOnly = diagnosis.mode === 'pair-only' || code === 'pair-only-pending-serial' || code === 'ready-pair-only';
-  const summary = pending ? pendingBinding : conflictingControllerEvidence(record) ? controllerConflict + '（' + code + '）'
+  const summary = probe ? bindingLabel(record.taskState) : conflictingControllerEvidence(record) ? controllerConflict + '（' + code + '）'
     : code === diagnosis.code ? diagnosisText(code) : codeText(code);
-  const severity = pending ? 'ok' : code === 'unknown' ? 'warning'
+  const severity = stopped || code === 'unknown' ? 'warning' : probe ? 'ok'
     : diagnosis.code === 'ready' && code !== 'ready' ? 'error'
     : diagnosis.severity || (record.status === 'failed' ? 'error' : 'warning');
   return h('section', {className:'wiring-diagnosis', 'data-code':code,
@@ -148,14 +149,15 @@ export function WiringDiagnosisPanel({record, details}: {record: SlotDiagnosis; 
     h('p', {className:'log-note'}, '最近一次识别或核对', updated ? ' · ' + time(updated) : '',
       ' · ', '任务编号', ' ', taskId, ' ', taskLink(taskId)),
     code ? h('p', {className:'wiring-diagnosis-summary'},
-      h('strong', {className:'wiring-diagnosis-severity', 'data-severity':severity}, pending ? '已核实' : severityText(severity)),
+      h('strong', {className:'wiring-diagnosis-severity', 'data-severity':severity},
+        stopped ? stateLabel(record.taskState) : probe ? '已核实' : severityText(severity)),
       h('span', null, summary)) : null,
     message ? h('p', null, message) : null,
     blocker ? h('p', null, '阻塞任务', ' ', blocker, ' ', taskLink(blocker)) : null,
     record.diagnosis ? h('ol', {className:'wiring-diagnosis-steps'},
       checks.map(check => h('li', {key:check.step, 'data-status':check.status, 'data-step':check.step},
         h('span', {className:'wiring-diagnosis-step'}, stepText(check.step)),
-        h('span', {className:'wiring-diagnosis-status'}, statusText(check.status)),
+        h('span', {className:'wiring-diagnosis-status'}, stopped && check.step === 'binding' ? '结果未知' : statusText(check.status)),
         checkText(check) ? h('small', null, checkText(check)) : null))) : null,
     pairOnly ? h('p', {className:'log-note'},
       '社区版执行器不读取板载序列号，板号由串口登录识别补上。') : null,

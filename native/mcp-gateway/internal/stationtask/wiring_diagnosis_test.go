@@ -244,6 +244,9 @@ func TestWiringPendingBindingRequiresCompleteProbe(t *testing.T) {
 		if err != nil || d.Code != tc.want {
 			t.Errorf("%s: got %+v %v, want %s", tc.name, d, err, tc.want)
 		}
+		if !e.Echo.Sent && d.UARTPort != "" {
+			t.Errorf("unsent echo supplied a port: %s", d.UARTPort)
+		}
 	}
 }
 

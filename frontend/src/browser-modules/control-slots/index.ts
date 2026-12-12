@@ -114,8 +114,9 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
 
     function rememberDiagnosis(key: string, task: TaskRecord, row?: Slot, receipt: BatchReceipt = singleReceipt(task)) {
       if (!key) return;
-      const {diagnosis, code, status, message, blocking_task_id} = receipt;
-      const record: SlotDiagnosis = {taskId:task.id, updated:task.updated || task.created,
+      const {diagnosis, code, status, message, blocking_task_id, serial, uart_connection_id, usb} = receipt;
+      const record: SlotDiagnosis = {taskId:task.id, taskState:task.state, updated:task.updated || task.created,
+        serial, uart_connection_id, usb,
         origin:state.origin, rowSerial:row?.serial, rowDigest:row?.slot_digest,
         connectionId:unrecognized?.connection_id, diagnosis, code, status, message, blocking_task_id};
       state.diagnoses?.set(key, record);
@@ -257,6 +258,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
             receipt = rowReceipt(task, row);
             if (receipt) { match = task; break; }
           }
+          if (match && prior?.taskId === match.id && prior.taskState && running(match)
+              && !running({state:prior.taskState})) continue;
           if (!recent || !pairs) {
             if (!match || (prior && (prior.updated || 0) >= timestamp(match))) continue;
           }
@@ -1066,6 +1069,21 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       },
     };
     function draw() {
+      // List and watch replies can arrive in either order. Reconcile only
+      // the same running task, using the normal history identity checks.
+      const watched = batch.state.task;
+      if (watched?.id) {
+        const task: TaskRecord = {...watched, id:watched.id};
+        for (const row of allRows()) {
+          const prior = state.diagnoses?.get(row.key);
+          if (prior?.taskId !== task.id || prior.taskState !== 'running') continue;
+          const receipt = rowReceipt(task, row);
+          if (running(task) && ((task.updated || task.created || 0) < (prior.updated || 0)
+              || prior.status !== 'probed' || receipt?.status === 'probed')) continue;
+          if (receipt) rememberDiagnosis(row.key, task, row, receipt);
+          else if (!running(task)) state.diagnoses?.delete(row.key);
+        }
+      }
       render(h(WiringDialog, {title, state, actions, unrecognized:!!unrecognized, targetPort, batch}), dialog);
     }
 
