@@ -145,8 +145,63 @@ class ModelTests(unittest.TestCase):
         connection.ssh_sessions['ssh-new'] = mock.Mock()
         self.assertFalse(history.ssh_sessions)
 
-    def test_switch_drops_old_flash_mode_from_pending_directory_and_compact_rows(self):
+    def _directory(self, now, headers=None):
         from decklab_core import web
+
+        handler = web.Handler.__new__(web.Handler)
+        handler.server = mock.Mock(manager=self.manager, spec=['manager'])
+        handler.path, handler.headers, handler.wfile = '/api/devices', headers or {}, io.BytesIO()
+        handler.send_response, handler.send_header, handler.end_headers = mock.Mock(), mock.Mock(), mock.Mock()
+        with (mock.patch.object(web, 'BASE', self.root), mock.patch.object(web, 'LOG_ROOT', self.root),
+              mock.patch.object(web, 'usb_serial_warnings', return_value=[]),
+              mock.patch('decklab_core.usb_topology.serial_usb_path', return_value=''),
+              mock.patch('decklab_core.board_links.board_links_many',
+                         side_effect=lambda _, rows, *args, **kw: [{} for row in rows]),
+              mock.patch('time.time', return_value=now)):
+            handler.do_GET()
+        self.assertEqual(handler.send_response.call_args.args[0], 200)
+        return json.loads(handler.wfile.getvalue())['devices']
+
+    def test_directory_expires_cached_serial_proof_without_a_rescan(self):
+        from decklab_mcp import Adapter
+
+        connection = self.connection()
+        connection.fd = object()
+        seen, serial, generation = time.time(), self.board.serial, 'b' * 24
+        proof = dict(serial=serial, target_generation=generation, source='eeprom',
+                     verified=True, attachment_proof='eeprom')
+        document = json.dumps({'mode': 'loader', 'serial_evidence': proof})
+        with self.store.lock, self.store.db:
+            self.store.db.execute('INSERT INTO flash_targets VALUES(?,?,?,?,?,?)',
+                                  ('a' * 24, generation, serial, document, seen, 1))
+        self.manager.refresh_flash_presence()
+        for elapsed in (0, 15, 15.001, 30, -1):
+            with self.subTest(elapsed=elapsed):
+                full, = self._directory(seen + elapsed)
+                current = 0 <= elapsed <= 15
+                for row in (full, Adapter._compact_device(full)):
+                    self.assertEqual(row['flash_mode_current'], 'loader' if current else '')
+                    evidence = row['serial_evidence']
+                    self.assertIs(evidence['verified'], current)
+                    if current:
+                        self.assertEqual(evidence, proof)
+                    else:
+                        self.assertEqual((evidence['source'], evidence['attachment_proof'], evidence['previous_source']),
+                                         ('board-binding', 'none', 'eeprom'))
+        self.assertEqual(self.manager._flash_presence[serial]['serial_evidence'], proof)
+        self.assertNotIn('serial_evidence', self._directory(seen, {'X-DeckLab-Connection': connection.connection_id})[0])
+        registry = mock.Mock(spec=['health', 'available'])
+        registry.supports_board = False
+        registry.health.return_value = {'state': 'degraded'}
+        with mock.patch.object(self.manager.tasks, 'registry_owner', registry, create=True):
+            row, = self._directory(seen)
+            self.assertTrue(row['registry_degraded'])
+            self.assertFalse(row['serial_evidence']['verified'])
+        self.manager._flash_presence[serial]['wiring']['connection_id'] = 'replaced'
+        row, = self._directory(seen)
+        self.assertFalse(row['serial_evidence']['verified'])
+
+    def test_switch_drops_old_flash_mode_from_pending_directory_and_compact_rows(self):
         from decklab_mcp import Adapter
 
         connection = self.connection()
@@ -165,22 +220,8 @@ class ModelTests(unittest.TestCase):
         self.manager.prepare_switch(connection)
         self.assertNotEqual(connection.connection_id, original)
 
-        def directory(elapsed):
-            handler = web.Handler.__new__(web.Handler)
-            handler.server = mock.Mock(manager=self.manager, spec=['manager'])
-            handler.path, handler.headers, handler.wfile = '/api/devices', {}, io.BytesIO()
-            handler.send_response, handler.send_header, handler.end_headers = mock.Mock(), mock.Mock(), mock.Mock()
-            with (mock.patch.object(web, 'BASE', self.root), mock.patch.object(web, 'LOG_ROOT', self.root),
-                  mock.patch.object(web, 'usb_serial_warnings', return_value=[]),
-                  mock.patch('decklab_core.usb_topology.serial_usb_path', return_value=''),
-                  mock.patch('decklab_core.board_links.board_links_many', return_value=[{}, {}, {}]),
-                  mock.patch('time.time', return_value=seen + elapsed)):
-                handler.do_GET()
-            self.assertEqual(handler.send_response.call_args.args[0], 200)
-            return json.loads(handler.wfile.getvalue())['devices']
-
         for elapsed in (0, 30):
-            rows = directory(elapsed)
+            rows = self._directory(seen + elapsed)
             pending, = [row for row in rows if row['state'] == 'pending']
             self.assertEqual((pending['connection_id'], pending['serial']), (connection.connection_id, ''))
             for row in (pending, Adapter._compact_device(pending)):

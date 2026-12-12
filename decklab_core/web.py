@@ -610,6 +610,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
 
         if route == '/api/devices':
             from .board_links import board_links_many
+            from .flash_discovery import historical_serial_evidence
             from .flash_tasks import configured_flash_book
             from .port_aliases import PortAliases, annotate_devices
             from .uart_native import UartDiscoveryError
@@ -638,7 +639,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 for device in devices:
                     snapshot = device.snapshot()
                     proof = getattr(device, 'flash_serial_evidence', None)
-                    if not connection_only and proof and proof['serial'] == snapshot.get('serial'):
+                    if (not connection_only and isinstance(proof, dict) and proof.get('serial')
+                            and proof['serial'] == snapshot.get('serial')):
                         snapshot['serial_evidence'] = proof
                     snapshot.pop('port_candidate', None)
                     if owner and candidate and snapshot.get('state') == 'pending':
@@ -661,6 +663,11 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 degraded = degraded or registry.health()['state'] == 'degraded' or not registry.available()
             for snapshot, board in zip(devs, links):
                 snapshot['links'] = board
+                # The cached probe may outlive its USB observation. Downgrade only
+                # this response, never the shared proof or an archived receipt.
+                proof = snapshot.get('serial_evidence')
+                if proof and proof.get('verified') and (degraded or not snapshot.get('flash_mode_current')):
+                    snapshot['serial_evidence'] = historical_serial_evidence(proof)
                 if degraded:
                     snapshot.update(registry_degraded=True, input_owner=None, operation=None)
                     for link in board.values():

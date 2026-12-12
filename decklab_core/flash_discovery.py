@@ -223,16 +223,19 @@ def observed_mode(document):
     return document.get('mode', document.get('scan_mode', 'unknown'))
 
 
+def historical_serial_evidence(proof):
+    """Retain the origin of a past reading, without claiming a current attachment."""
+    return {'serial': proof['serial'], 'target_generation': proof['target_generation'],
+            'source': 'board-binding', 'verified': False, 'attachment_proof': 'none',
+            'previous_source': proof['source']}
+
+
 def _reuse_snapshot(row, mode):
     # Enumeration can reuse a selector without reading the board identity.
     document = row['document']
     proof = serial_evidence(row, document, current=True)
     if proof['verified']:
-        document['serial_evidence'] = {
-            'serial': row['serial'], 'target_generation': row['generation'],
-            'source': 'board-binding', 'verified': False, 'attachment_proof': 'none',
-            'previous_source': proof['source'],
-        }
+        document['serial_evidence'] = historical_serial_evidence(proof)
     if mode == 'bootrom' and document.get('mode') != mode:
         # Never expose loader capabilities or identity on a BootROM scan.
         for key in ('identity', 'profile', 'inspection', 'modes', 'preparable', 'chip'):
