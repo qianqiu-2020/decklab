@@ -1373,6 +1373,51 @@ func identifyBatchUpdate(ctx context.Context, tx *sql.Tx, req identifyBatchReque
 	return err
 }
 
+// finishBatchProgress reconciles only resets acknowledged in durable progress.
+// An absent row cannot distinguish a command not sent from a lost receipt.
+// Run inside the same transaction as terminal state and lock release.
+func finishBatchProgress(ctx context.Context, tx *sql.Tx, id string, now float64) error {
+	var raw, saved string
+	if err := tx.QueryRowContext(ctx, "SELECT progress,result FROM tasks WHERE id=?", id).Scan(&raw, &saved); err != nil {
+		return err
+	}
+	var p identifyBatchProgress
+	var result identifyBatchResult
+	if json.Unmarshal([]byte(raw), &p) != nil || p.Phase != "restoring-board-os" ||
+		json.Unmarshal([]byte(saved), &result) != nil || !result.RestoreOS {
+		_, err := tx.ExecContext(ctx, "UPDATE tasks SET progress=json_set(progress,'$.phase','batch-finished') WHERE id=?", id)
+		return err
+	}
+	for i := range p.Slots {
+		row := &p.Slots[i]
+		r := result.receipt(row.Slot)
+		reset := row.Restore
+		row.Restore = nil
+		if r == nil || r.Status != "bound" && r.Status != "rotated" || row.Status != r.Status ||
+			row.Serial != "" && row.Serial != r.Serial {
+			continue
+		}
+		if r.Restore == nil && reset != nil && reset.Verification == "waiting" && reset.valid(true) && reset.StartedAt > 0 {
+			reset.Verification = "not-watched"
+			reset.FinishedAt = max(reset.StartedAt, now)
+			r.Restore = reset
+		}
+		row.Restore = r.Restore
+	}
+	p.Phase = "batch-finished"
+	progress, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	slots, err := json.Marshal(result.Slots)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE tasks SET progress=?,result=json_set(result,'$.slots',json(?)) WHERE id=?",
+		string(progress), string(slots), id)
+	return err
+}
+
 // identifyBatchFinish makes the batch terminal. Slots that never ran are
 // archived as not-run. Holds of a slot whose command or reader is still
 // uncertain move to recovery instead of being released.
@@ -1451,8 +1496,10 @@ func identifyBatchFinish(ctx context.Context, tx *sql.Tx, req identifyBatchReque
 	if err := saveIdentifyBatch(ctx, tx, &task, now); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state=?,updated=?,error=?,
-		progress=json_set(progress,'$.phase','batch-finished') WHERE id=?`, state, now, req.Error, task.ID); err != nil {
+	if err := finishBatchProgress(ctx, tx, task.ID, now); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE tasks SET state=?,updated=?,error=? WHERE id=?", state, now, req.Error, task.ID); err != nil {
 		return err
 	}
 	return finishBoardHolds(ctx, tx, task.ID, now, release)

@@ -1539,3 +1539,62 @@ func TestIdentifyBatchRestoreErrorBytes(t *testing.T) {
 		t.Fatal("legacy reset without verification rejected")
 	}
 }
+
+func TestIdentifyBatchRestoreInterrupted(t *testing.T) {
+	for _, mode := range []string{"fail", "restart", "archived", "unconfirmed", "mismatched"} {
+		t.Run(mode, func(t *testing.T) {
+			conn, req := identifyBatchFixture(t)
+			req.RestoreOS = true
+			releaseFixtureLease(t, conn)
+			probe := twoSlotProbes()[0]
+			id := probeOneSlotForBind(t, conn, req, probe)
+			batchJournalOK(t, conn, batchBindRequest(id, probe, []string{probe.echo}, batchPending))
+			batchJournalOK(t, conn, identifyBatchRequest{Action: "slot-binding", Actor: "web", TaskID: id, Slot: 0,
+				SlotSave: json.RawMessage(`{"state":"saved","revision":"` + strings.Repeat("a", 64) + `"}`)})
+			row := identifyBatchProgressSlot{Slot: 0, Status: "bound", Serial: probe.serial}
+			if mode != "unconfirmed" {
+				row.Restore = &identifyBatchRestore{Requested: true, Result: "reset", StartedAt: 10, Verification: "waiting"}
+			}
+			if mode == "mismatched" {
+				row.Serial = "OTHER-BOARD"
+			}
+			progress, _ := json.Marshal(identifyBatchProgress{Phase: "restoring-board-os", Total: 1,
+				Slots: []identifyBatchProgressSlot{row}})
+			batchJournalOK(t, conn, identifyBatchRequest{Action: "update", Actor: "web", TaskID: id, Progress: progress})
+			if mode == "archived" {
+				batchJournalOK(t, conn, identifyBatchRequest{Action: "restore-slot", Actor: "web", TaskID: id,
+					Restore: json.RawMessage(`{"requested":true,"result":"reset","started_at":10,"finished_at":12,"verified":true,"verification":"linux","verified_at":11}`)})
+			}
+			want := "interrupted"
+			if mode == "fail" {
+				want = "failed"
+				batchJournalOK(t, conn, identifyBatchRequest{Action: "fail", Actor: "web", TaskID: id, Error: "worker stopped"})
+			} else if count, err := RecoverBoard(t.Context(), conn); err != nil || count != 1 {
+				t.Fatalf("restart: %d %v", count, err)
+			}
+			state, result := readBatchResult(t, conn, id)
+			receipt := result.receipt(0)
+			if state != want || receipt.Status != "bound" || receipt.SlotBinding.State != "saved" ||
+				batchCountRows(t, conn, "SELECT count(*) FROM station_usb_enumeration") != 0 {
+				t.Fatalf("lost identification or lock not released: %s %+v", state, receipt)
+			}
+			var raw string
+			var final identifyBatchProgress
+			if err := conn.QueryRowContext(t.Context(), "SELECT progress FROM tasks WHERE id=?", id).Scan(&raw); err != nil ||
+				json.Unmarshal([]byte(raw), &final) != nil || final.Phase != "batch-finished" || len(final.Slots) != 1 ||
+				strings.Contains(raw, "waiting") {
+				t.Fatalf("unfinished progress: %s %v", raw, err)
+			}
+			r := receipt.Restore
+			if mode == "unconfirmed" || mode == "mismatched" {
+				if r != nil || final.Slots[0].Restore != nil {
+					t.Fatal("invented reset")
+				}
+			} else if r == nil || !r.valid(false) || r.StartedAt != 10 || !r.Requested || r.Result != "reset" ||
+				final.Slots[0].Restore == nil || *final.Slots[0].Restore != *r ||
+				mode == "archived" && !r.Verified || mode != "archived" && (r.Verified || r.Verification != "not-watched") {
+				t.Fatalf("lost reset: %+v %s", r, raw)
+			}
+		})
+	}
+}
