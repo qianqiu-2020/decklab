@@ -259,7 +259,7 @@ class Manager:
         ambiguous = set()
         now = time.time()
         from .usb_topology import flash_usb_path, usb_device
-        from .flash_discovery import serial_evidence
+        from .flash_discovery import observed_mode, serial_evidence
         for row in rows:
             document = row['document'] if registry_owner is not None else json.loads(row['document'])
             # A console echo of this attachment's link nonce names the board too.
@@ -278,8 +278,9 @@ class Manager:
                 if not physical or any(selector.get(key, value) != value for key, value in
                         zip(('usb_address', 'vendor_id', 'product_id'), physical['generation'][1:])):
                     verified = False
+            mode = observed_mode(document)
             wiring = {'state': 'verified' if verified else 'last_verified', 'path': path,
-                      'mode': document.get('mode', 'unknown'), 'seen': row['seen']}
+                      'mode': mode, 'seen': row['seen']}
             if verified and physical:
                 wiring['speed_mbps'] = physical['speed_mbps']
             elif verified and sys.platform == 'win32' and path:
@@ -292,7 +293,7 @@ class Manager:
                 ambiguous.add(serial)
             if old is None or (verified, row['seen']) > (old_verified, old['seen']):
                 presence[serial] = {'connected': connected,
-                    'mode': document.get('mode', 'unknown'), 'endpoint': document.get('endpoint', ''),
+                    'mode': mode, 'endpoint': document.get('endpoint', ''),
                     'seen': row['seen'], 'wiring': wiring,
                     'serial_evidence': serial_evidence(row, document, current=verified)}
         for serial in ambiguous:

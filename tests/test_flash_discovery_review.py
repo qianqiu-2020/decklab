@@ -189,7 +189,10 @@ class DiscoveryReviewTests(unittest.TestCase):
             self.assertFalse(proof['verified'])
             self.assertEqual(proof['previous_source'], 'eeprom')
             self.assertNotIn('matched', proof.get('checks', {}).values())
-            self.assertEqual(self.manager._flash_presence[serial]['serial_evidence'], proof)
+            presence = self.manager._flash_presence[serial]
+            self.assertEqual(presence['serial_evidence'], proof)
+            self.assertEqual(presence['mode'], mode)
+            self.assertEqual(presence['wiring']['mode'], mode)
         self.assertTrue(self.discovery.probe(target['id'], target['generation'])['serial_evidence']['verified'])
         self.assertFalse(self.discovery.refresh()['targets'][0]['serial_evidence']['verified'])
 

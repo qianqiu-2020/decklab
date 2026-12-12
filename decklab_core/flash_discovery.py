@@ -218,6 +218,11 @@ def serial_evidence(row, data, *, current):
             'verified': False, 'attachment_proof': 'none'}
 
 
+def observed_mode(document):
+    """For display only. A scan hint cannot authorize a serial-less probe."""
+    return document.get('mode', document.get('scan_mode', 'unknown'))
+
+
 def _reuse_snapshot(row, mode):
     # Enumeration can reuse a selector without reading the board identity.
     document = row['document']
@@ -287,7 +292,7 @@ class FlashDiscovery:
                 'target_generation': row['generation'], 'serial': row.get('serial') or '',
                 'serial_evidence': serial_evidence(row, data, current=row['present']),
                 'label': data.get('label', 'USB ' + '.'.join(map(str, data['device']['port_path']))),
-                'usb': data['device'], 'mode': data.get('mode', data.get('scan_mode', 'unknown')),
+                'usb': data['device'], 'mode': observed_mode(data),
                 'usb_link_speed': _link_speed(data) if row['present'] else None,
                 'supported': bool(data.get('supported')), 'reason': data.get('reason', ''),
                 'diagnostic': data.get('diagnostic', ''),
