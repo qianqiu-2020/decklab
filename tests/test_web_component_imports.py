@@ -9,9 +9,14 @@ is not in this checkout.
 """
 import ast
 from functools import lru_cache
+from io import BytesIO
+import os
 from pathlib import Path
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
+from zipfile import ZipFile
 
 from decklab_core.web_assets import WEB_MCP_MODULES, WEB_MODULES, WEB_RUNTIME_MODULES
 
@@ -151,6 +156,21 @@ def missing_on_baseline(path, files, found=None):
     return problems
 
 
+class WebFilterTests(unittest.TestCase):
+    def test_web_and_collector_filter_the_same_batch_receipts(self):
+        # The old runtime allowlist cannot ship an updated collaboration.py.
+        names = {'identification_batch', 'shared_task_page'}
+
+        def rules(module):
+            tree = ast.parse((ROOT / 'decklab_core' / module).read_text(encoding='utf-8'))
+            return {node.name: ast.dump(node) for node in tree.body
+                    if isinstance(node, ast.FunctionDef) and node.name in names}
+
+        web = rules('control_server.py')
+        self.assertEqual(set(web), names)
+        self.assertEqual(web, rules('collaboration.py'))
+
+
 class WebComponentImportTests(unittest.TestCase):
     def setUp(self):
         self.files = baseline_files()
@@ -161,6 +181,41 @@ class WebComponentImportTests(unittest.TestCase):
         for path in sorted(WEB_RUNTIME_MODULES):
             with self.subTest(module=path):
                 self.assertEqual(missing_on_baseline(path, self.files), [])
+
+    def test_web_only_upgrade_uses_the_installed_loader_and_collector(self):
+        archive = _git('archive', '--format=zip', BASELINE, 'decklab_core', 'decklabctl.py', 'decklab_mcp.py')
+        self.assertEqual(archive.returncode, 0, archive.stderr)
+        with TemporaryDirectory() as directory:
+            with ZipFile(BytesIO(archive.stdout)) as source:
+                source.extractall(directory)
+            program = """
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+sys.path.insert(0, str(Path.cwd()))
+from decklab_core.web_runtime import use_web_modules
+from decklab_core.web_assets import WEB_MODULES, WEB_RUNTIME_MODULES
+runtime = WEB_RUNTIME_MODULES if sys.argv[2] == 'full' else WEB_MODULES
+root = Path(sys.argv[1])
+use_web_modules(SimpleNamespace(root=root, runtime_files=runtime))
+from decklab_core import control_server as web, collaboration
+assert Path(web.__file__).resolve().parent == root / 'decklab_core'
+assert Path(collaboration.__file__).resolve().parent == Path.cwd() / 'decklab_core'
+parent = 'a' * 24
+batch = {'kind': 'hardware-enter-download', 'result': {'operation': 'identify-batch'}}
+child = {'kind': 'flash-inspect', 'flash': {'parent_task_id': parent},
+         'request_id': 'identify-usb-' + parent + '-slot2'}
+single = dict(child, request_id='single')
+rows = [batch, child, single]
+assert web.shared_task_page(lambda start: rows[start:start+1], 1, 0) == [single]
+"""
+            env = {k: v for k, v in os.environ.items() if not k.startswith('DECKLAB_')}
+            env['DECKLAB_BASE'] = directory
+            for mode in ('web', 'full'):
+                with self.subTest(mode=mode):
+                    result = subprocess.run([sys.executable, '-IB', '-c', program, str(ROOT), mode],
+                                            cwd=directory, env=env, capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
 
     def test_checker_reports_a_name_the_baseline_lacks(self):
         # Guards the checker itself: a new helper imported from a collector

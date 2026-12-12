@@ -32,7 +32,7 @@ from .settings_restart import activation_status, configure_control, reexecute
 from .agent_grants import AgentGrantStore, GrantRevoked
 from .access_identity import resolve as access_identity
 from .collaboration import (BOARD_METADATA_WRITES, FASTBOOT_PRESET_ACTIONS, FASTBOOT_SEQUENCE_ACTIONS,
-                            allows as collaboration_allows, identification_batch, shared_task_page)
+                            allows as collaboration_allows)
 from .artifact_actions import body_limit
 from .web_tls import https_listener
 from .httpd import TERMINAL_STREAM_LIMIT, WebTCPServer, admit_terminal_stream
@@ -64,6 +64,40 @@ AGENT_GET_ROUTES = VISUAL_CASE_ROUTES | {'/api/device-agent', '/api/device-agent
 AGENT_POST_ROUTES = frozenset(('/api/device-agent', '/api/device-agent/config', '/api/device-agent/runtime', '/api/device-agent/check',
                               '/api/device-agent/step',
                               '/api/board-agent', '/api/board-visual-test', '/api/visual-case-run', VISUAL_CASE_DEFINITION))
+
+
+# Web-only updates on v1.19.184 cannot import the collector's new filters.
+# test_web_component_imports keeps these rules in sync with collaboration.py.
+def identification_batch(task):
+    # Each batch slot has a separate USB inspection. Its internal request
+    # includes the batch ID and slot, unlike an ordinary single-board reader.
+    result, flash = task.get('result'), task.get('flash')
+    if task.get('kind') == 'flash-inspect' and isinstance(flash, dict):
+        parent, request = flash.get('parent_task_id'), task.get('request_id')
+        return (isinstance(parent, str) and isinstance(request, str)
+                and re.fullmatch(r'identify-usb-' + re.escape(parent) + r'-slot[0-3]', request) is not None)
+    return (task.get('kind') == 'hardware-enter-download' and
+            (isinstance(result, dict) and result.get('operation') == 'identify-batch'
+             or isinstance(flash, dict) and isinstance(flash.get('identify_batch'), dict)))
+
+
+def shared_task_page(fetch, limit, offset):
+    """Older readers paginate before filtering. Count only visible rows, one page at a time."""
+    rows, start = [], 0
+    while True:
+        page = fetch(start)
+        for task in page:
+            if identification_batch(task):
+                continue
+            if offset:
+                offset -= 1
+            else:
+                rows.append(task)
+                if len(rows) == limit:
+                    return rows
+        if len(page) < limit:
+            return rows
+        start += len(page)
 
 
 def _visual_account_revision(path):
