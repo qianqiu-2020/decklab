@@ -96,6 +96,17 @@ class ControlSlotsTests(unittest.TestCase):
                      'controller_key':'controller-usb', 'connection_id':'fixture-connection',
                      'slot':1, 'allow_agent':False, 'fallback':False}, **changes)
 
+    def test_scan_returns_the_task_slot_digest_without_changing_inventory_or_revision(self):
+        live = self.scan()
+        self.assertEqual(live['slots'][0]['slot_digest'], _slot_digest(URL, ONE))
+        self.assertNotIn('slot_digest', self.slots.scans[live['scan']].inventory[ONE])
+        self.assertEqual(live['revision'], self.slots.execute({})['revision'])
+        self.assertEqual(self.scan(controller='controllerB')['slots'][0]['slot_digest'], _slot_digest(URL, TWO))
+        self.save(live, {ONE: 'A'})
+        saved = self.scan('', action='saved')
+        self.assertEqual(saved['slots'][0]['slot_digest'], _slot_digest(URL, ONE))
+        self.assertNotIn('slot_digest', self.slots.execute({})['bindings'][0])
+
     def test_saved_network_binding_can_edit_permission_without_reassigning_unseen_slot(self):
         self.save(self.scan(), {ONE:'A'})
         current = self.scan('', action='saved')

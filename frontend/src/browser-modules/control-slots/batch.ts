@@ -1,6 +1,7 @@
 import {createClient, errorMessage, stateLabel} from '../tasks/client';
 import type {TaskFailure} from '../tasks/model';
-import {diagnosisCode, number, type Inventory, type Slot, type WiringActions, type WiringState, type WiringDiagnosis} from './model';
+import {conflictingControllerEvidence, controllerConflict, diagnosisCode, number,
+  type Inventory, type Slot, type WiringActions, type WiringState, type WiringDiagnosis} from './model';
 
 const {h} = window.preact;
 
@@ -209,7 +210,8 @@ function reasonText(receipt: BatchReceipt): string {
 
 function diagnosisText(receipt: BatchReceipt): string {
   const code = diagnosisCode(receipt);
-  return code ? codeText(code) + '（' + code + '）' : '';
+  const label = conflictingControllerEvidence(receipt) ? controllerConflict : codeText(code);
+  return code ? label + '（' + code + '）' : '';
 }
 
 function restoreText(restore?: BatchRestore): string {
@@ -283,7 +285,7 @@ export function batchReceiptLine(receipt: BatchReceipt): string {
   const restore = restoreText(receipt.restore);
   if (restore) parts.push('复位：' + restore);
   if (receipt.identity_task_id) parts.push('读序列号任务 ' + receipt.identity_task_id);
-  return parts.join(' · ');
+  return parts.join(' · ') || batchStatusLabel(receipt.status);
 }
 
 export function batchSummaryText(summary?: BatchSummary): string {

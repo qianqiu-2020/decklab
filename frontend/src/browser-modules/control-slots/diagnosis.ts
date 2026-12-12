@@ -1,7 +1,7 @@
 import {time} from '../diagnostics/report-model';
 import {errorMessage} from '../tasks/client';
 import {batchStatusLabel, codeText} from './batch';
-import {diagnosisCode, type SlotDiagnosis, type DiagnosisCheck, type WiringDiagnosis} from './model';
+import {conflictingControllerEvidence, controllerConflict, diagnosisCode, type SlotDiagnosis, type DiagnosisCheck, type WiringDiagnosis} from './model';
 
 const {h} = window.preact;
 
@@ -136,6 +136,8 @@ export function WiringDiagnosisPanel({record, details}: {record: SlotDiagnosis; 
   const actions = (diagnosis.actions || []).map(action => ({action, text:actionText(action)}))
     .filter(item => item.text);
   const pairOnly = diagnosis.mode === 'pair-only' || code === 'pair-only-pending-serial' || code === 'ready-pair-only';
+  const summary = conflictingControllerEvidence(record) ? controllerConflict + '（' + code + '）'
+    : code === diagnosis.code ? diagnosisText(code) : codeText(code);
   const severity = code === 'unknown' ? 'warning' : diagnosis.severity ||
     (record.status === 'failed' ? 'error' : 'warning');
   return h('section', {className:'wiring-diagnosis', 'data-code':code,
@@ -144,7 +146,7 @@ export function WiringDiagnosisPanel({record, details}: {record: SlotDiagnosis; 
       ' · ', '任务编号', ' ', taskId, ' ', taskLink(taskId)),
     code ? h('p', {className:'wiring-diagnosis-summary'},
       h('strong', {className:'wiring-diagnosis-severity', 'data-severity':severity}, severityText(severity)),
-      h('span', null, code === diagnosis.code ? diagnosisText(code) : codeText(code))) : null,
+      h('span', null, summary)) : null,
     message ? h('p', null, message) : null,
     blocker ? h('p', null, '阻塞任务', ' ', blocker, ' ', taskLink(blocker)) : null,
     record.diagnosis ? h('ol', {className:'wiring-diagnosis-steps'},
