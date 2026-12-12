@@ -38,6 +38,8 @@ python3 tools/publish_release.py "$VERSION" --commit "$CORE_COMMIT" \
 
 脚本先核对成品与公共提交，再推送带注释的版本标签。它上传 Nexus 版本附件并核对服务器记录的 SHA-256，随后发布 GitHub 草稿，最后将 Nexus 的网页更新入口指向新版本。回执保存两条渠道读回的版本、提交和附件摘要。省略 `--publish` 可先在本地核对候选包。需要从 GitHub 读回包内容时加 `--verify-github-downloads`。
 
+从 1.19.185 之后的版本起，发布前对两个渠道分别执行安装内容检查。Linux 检查 DEB 的依赖、安装脚本和解包文件，Windows 在安装验证时扫描安装目录，并将结果与安装包摘要一起写入回执。可用 `python3 tools/check_native_install.py <DEB 文件或安装目录>` 单独复查。找到 Python 运行依赖或缺少有效回执时，发布命令会停止。静态扫描有覆盖边界，仍需在没有 Python 环境的系统中验证安装、启动、使用、升级和卸载。
+
 遇到网络中断，可以用相同目录及提交重跑。已经核对的附件会复用。若同名版本记录或附件的内容不同，脚本会停止并报告差异。两条渠道各自确认发布，GitHub 已公开而 Nexus 尚未生效时，可以用同一命令继续完成发布。
 
 ## 发布 Kubernetes 中心

@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 from decklab_core import updates
 from tools.check_published_editions import CHECKSUM_MANIFEST, read_candidate, read_public_tag
 from tools.release_notes import extract
+from tools.check_native_install import check_release
 from tools.verify_release import release_file
 
 REPO = urlsplit(updates.PROJECT).path.strip('/')
@@ -324,6 +325,11 @@ def main():
             pair = read_candidate(candidate, args.version)
             check_compression_parity(pair)
             report = {'version': args.version, 'commit': commit, 'candidate': pair, 'result': 'candidates_verified'}
+            if updates.version_key(args.version) > (1, 19, 185):
+                report['native_installs'] = {
+                    edition: check_release(getattr(args, edition), pair['assets'][edition], args.version, edition, RECEIPT)
+                    for edition in ('community', 'internal')
+                }
             args.receipt.write_text(json.dumps(report, indent=2) + '\n')
             if not args.publish:
                 return 0

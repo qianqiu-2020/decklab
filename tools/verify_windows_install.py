@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.bundle_manifest import NAME, verify
+from tools.check_native_install import inventory
 from tools.windows_app_sources import INSTALLED_SOURCE_ROWS_SCHEMA, check_archive
 from tools.windows_crypto_sources import package as check_crypto_sources
 from tools.build_third_party_notices import verify_installed_markdown
@@ -135,6 +136,7 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
         if not installed_titanx(installation, __version__):
             raise ValueError('The verified TitanX archive was not installed on the matching station')
         report['titanx_sha256'] = digest
+    report['python_inventory'] = inventory(installation)
     return report
 
 
