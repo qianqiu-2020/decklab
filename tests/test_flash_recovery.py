@@ -275,3 +275,272 @@ class FlashRecoveryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set the native gateway under test')
+class NativeProbeRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.gateway = Path(os.environ['DECKLAB_TEST_NATIVE_GATEWAY'])
+        self.actor = 'shared-agent/' + 'a' * 16
+        self.request = dict(task_id='a' * 24, actor=self.actor, target_id='b' * 24,
+                            generation='c' * 24, serial='BOARD-A')
+        with self.registry('python') as store:
+            store.bind({'serial': 'BOARD-A'}, '', '')
+            device = dict(port_path=[1, 2], usb_address=7, vendor_id=13852, product_id=4097)
+            document = json.dumps(dict(device=device, endpoint='1.2', mode='loader'))
+            with store.db:
+                store.db.execute('INSERT INTO flash_targets VALUES(?,?,?,?,1,1)',
+                                 ('b' * 24, 'c' * 24, 'BOARD-A', document))
+
+    @contextmanager
+    def registry(self, backend):
+        from decklab_core.collector_runtime import station_lock, station_registry
+        with patch.dict(os.environ, DECKLAB_REGISTRY_OWNER=backend, DECKLAB_BASE=str(self.base)), \
+                station_lock(self.base) as guard, station_registry(guard, gateway=self.gateway) as (store, owner):
+            if owner is not None:
+                owner.claim_task_runtime()
+            yield owner or store
+
+    def test_bootrom_scan_cannot_authorize_a_serialless_probe(self):
+        import hashlib
+        from unittest.mock import Mock
+        from decklab_core.flash_discovery import FlashDiscovery, _encoded
+        from decklab_core.native_flash_probe import run_probe
+
+        with self.registry('python') as store, store.db:
+            doc = json.loads(store.db.execute('SELECT document FROM flash_targets').fetchone()[0])
+            device = doc['device']
+            doc['fingerprint'] = hashlib.sha256(_encoded(device).encode()).hexdigest()
+            store.db.execute('UPDATE flash_targets SET document=?', (_encoded(doc),))
+
+        def runner(task_id, actor, accept, run, failed):
+            accept(dict(active=0, limit=4, closing=False))
+            run(types.SimpleNamespace(check=lambda: None))
+
+        serial = self.request['serial']
+        candidate = dict(mode='loader', device=device, identity={'serialno': serial, 'eeprom-serial': serial},
+                         strong_serial=True, serial_source='eeprom', serial=serial)
+        with self.registry('go') as owner:
+            tasks = types.SimpleNamespace(_lock=threading.RLock(), registry_owner=owner,
+                                          native_board_ownership=types.SimpleNamespace(proof=lambda: None),
+                                          run_native_flash_probe=runner)
+            manager = types.SimpleNamespace(tasks=tasks, store=None, lock=threading.RLock(), board_registry={},
+                                            boards={serial: types.SimpleNamespace(connection=None)}, console_links=Mock(),
+                                            refresh_flash_presence=lambda: None)
+            executor = types.SimpleNamespace(discover=lambda *a, **k: dict(devices=[candidate]))
+            discovery = FlashDiscovery(manager, executor, argv=('fixture',))
+
+            def inspect():
+                return run_probe(discovery, self.request['target_id'], self.request['generation'], serial, 'web', '')
+
+            self.assertTrue(inspect()['serial_evidence']['verified'])
+            profile = dict(id='auto-spacemit-gpt-v1', chip_family='k3', bootrom_identity={'version-brom': 'K3-BROM'},
+                           storages=[dict(id='active', layout_source='spacemit-gpt', size_getvar='__decklab_gpt_capacity')])
+            candidate = dict(mode='bootrom', device=device, identity={}, supported=True, preparable=True, profile=profile)
+            for _ in range(2):
+                target, = discovery.refresh()['targets']
+                self.assertEqual(target['mode'], 'bootrom')
+                self.assertFalse(target['supported'])
+                self.assertEqual(target['serial_evidence']['previous_source'], 'eeprom')
+                with self.assertRaisesRegex(TaskError, 'did not verify'):
+                    inspect()
+
+        # A BootROM already bound by board control on this attachment can be probed again.
+        with self.registry('python') as store, store.db:
+            doc.update(mode='bootrom', serial_evidence=dict(serial=serial, target_generation=self.request['generation'],
+                       source='board-binding', verified=False, attachment_proof='port-hold'))
+            store.db.execute('UPDATE flash_targets SET document=?', (_encoded(doc),))
+        with self.registry('go') as owner:
+            tasks.registry_owner = owner
+            discovery = FlashDiscovery(manager, executor, argv=('fixture',))
+            discovery.refresh()
+            self.assertTrue(inspect()['supported'])
+            self.assertFalse(inspect()['serial_evidence']['verified'])
+
+    def test_native_probe_python_confirmation_and_native_replay(self):
+        from decklab_core.tasks import TaskManager
+
+        attempt = self.request['task_id']
+        with self.registry('go') as owner:
+            owner.flash_probe('accept', **self.request)
+            owner.flash_probe('issue', **self.request)
+            owner.flash_probe('finish', **self.request, error='probe stopped', cleanup=False)
+            self.assertFalse(owner.actor_stopped(self.actor))
+        with self.registry('python') as store:
+            runtime = types.SimpleNamespace(_lock=threading.RLock(), _active={}, store=TaskStore(store), registry_owner=None)
+            manager = types.SimpleNamespace(store=store, tasks=runtime)
+            maintenance = maintenance_for(manager)
+            with store.db:
+                store.db.execute("UPDATE tasks SET result=json_set(result,'$.extra',42) WHERE id=?", (attempt,))
+            self.assertFalse(TaskManager.actor_stopped(runtime, self.actor))
+            self.assertIs(runtime.store.get(attempt)['result']['cleanup_confirmed'], False)
+            with self.assertRaises(TaskError):
+                maintenance.confirm_recovery(attempt, 'web', 'd' * 24, 'stopped', True)
+            with store.db:
+                store.db.execute("""CREATE TRIGGER fail_release BEFORE DELETE ON flash_resource_holds
+                                    BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END""")
+            with self.assertRaises(TaskError):
+                maintenance.confirm_recovery(attempt, 'web', attempt, 'stopped', True)
+            self.assertIs(runtime.store.get(attempt)['result']['cleanup_confirmed'], False)
+            self.assertTrue(maintenance.holds())
+            store.db.execute('DROP TRIGGER fail_release')
+            task = maintenance.confirm_recovery(attempt, 'web', attempt, 'stopped', True)
+            self.assertFalse(maintenance.holds())
+            self.assertTrue(TaskManager.actor_stopped(runtime, self.actor))
+            self.assertTrue(task['flash']['cleanup_confirmed'])
+            self.assertIs(task['result']['cleanup_confirmed'], True)
+            self.assertIs(task['result']['recovery_confirmation']['confirmed_stopped'], True)
+            self.assertEqual((task['outcome'], task['result']['extra']), ('not-issued', 42))
+            self.assertEqual(maintenance.confirm_recovery(attempt, 'web', attempt, 'again', True), task)
+            # Replay a database recovered by the older Python owner.
+            with store.db:
+                store.db.execute("""UPDATE tasks SET result=json_remove(json_set(result,
+                    '$.cleanup_confirmed',json('false')),'$.recovery_confirmation') WHERE id=?""", (attempt,))
+            self.assertFalse(TaskManager.actor_stopped(runtime, self.actor))
+            replay = maintenance.confirm_recovery(attempt, 'web', attempt, 'again', True)
+            self.assertEqual(replay['result']['recovery_confirmation']['reason'], 'stopped')
+            self.assertTrue(TaskManager.actor_stopped(runtime, self.actor))
+            self.assertEqual(sum(e['action'] == 'flash-recovery-confirmed' for e in store.events('BOARD-A')), 1)
+        with self.registry('go') as owner:
+            self.assertTrue(owner.actor_stopped(self.actor))
+            owner.flash_probe('recover', **dict(self.request, actor='web'), attempt_id=attempt, stopped=True,
+                              reason='already stopped')
+            self.assertTrue(owner.actor_stopped(self.actor))
+            self.assertEqual(owner.query(actor='web', task_id=attempt)['task']['result'], replay['result'])
+        # The same stale receipt can be replayed directly after switching back to Go.
+        with self.registry('python') as store, store.db:
+            store.db.execute("""UPDATE tasks SET result=json_remove(json_set(result,
+                '$.cleanup_confirmed',json('false')),'$.recovery_confirmation') WHERE id=?""", (attempt,))
+        with self.registry('go') as owner:
+            self.assertFalse(owner.actor_stopped(self.actor))
+            owner.flash_probe('recover', **dict(self.request, actor='web'), attempt_id=attempt, stopped=True,
+                              reason='do not replace original reason')
+            self.assertTrue(owner.actor_stopped(self.actor))
+            result = owner.query(actor='web', task_id=attempt)['task']['result']
+            self.assertEqual(result['recovery_confirmation']['reason'], 'stopped')
+            self.assertEqual(result['extra'], 42)
+
+    def test_native_failed_sequence_fits_python_metadata_and_recovery(self):
+        from decklab_core.flash_store import encode_document
+        from decklab_core.native_flash_sequence import _file_refs, parse_script, public_step
+
+        name, artifact = 'é' * 120, 'a' * 24
+        steps, script = parse_script('getvar:serialno' + ('\nstage ' + name) * 88, _file_refs({name: artifact}))
+        self.assertEqual((len(steps), len(script.encode())), (89, 21751))
+        source = dict(artifact_id=artifact, size=1, sha256='b' * 64)
+        sequence = dict(name='review', revision='d' * 64, script=script, step_count=len(steps), sources=[source])
+        with self.registry('python') as store, store.db:
+            store.db.execute("""INSERT INTO transfer_artifacts VALUES(?, 'web', '', 'upload', ?, 1, 1, ?,
+                                'ready', NULL, 1, 1)""", (artifact, name, source['sha256']))
+        for cleanup in (True, False):
+            attempt = ('d' if cleanup else 'e') * 24
+            request = dict(self.request, actor='web', task_id=attempt)
+            with self.registry('go') as owner:
+                def read():
+                    flash = owner.query(actor='web', task_id=attempt)['task']['flash']
+                    flash.pop('request_id', None)
+                    self.assertLessEqual(len(encode_document(flash)), 65536)
+                    return flash
+
+                owner.flash_probe('accept', **request, request_id='review-' + attempt,
+                                  input_digest='e' * 64, fastboot_sequence=sequence)
+                self.assertEqual(read()['fastboot_sequence']['script'], script)
+                owner.flash_probe('issue', **request)
+                self.assertEqual(read()['fastboot_sequence']['script'], script)
+                for state in ('running', 'failed'):
+                    event = public_step(dict(step=1, operation='command', state=state, command='getvar:serialno',
+                                             error='é' * 256 if state == 'failed' else ''))
+                    owner.flash_probe('sequence-event', **request, document=event)
+                owner.flash_probe('finish', **request, error='protocol-failed', cleanup=cleanup)
+                details = read()
+                self.assertTrue(details['steps_truncated'])
+                self.assertEqual(details['failure']['step'], 1)
+                self.assertIs(details['failure']['write_started'], False)
+                self.assertEqual(details['write_result'], 'not-started')
+                self.assertEqual(details['fastboot_sequence']['step_count'], 89)
+                self.assertEqual(details['fastboot_sequence']['sources'], [source])
+                self.assertEqual(details.get('script_truncated', False),
+                                 details['fastboot_sequence']['script'] != script)
+            with self.registry('python') as store:
+                events = store.db.execute('SELECT document FROM flash_events WHERE task_id=? ORDER BY cursor', (attempt,))
+                self.assertEqual(json.loads(list(events)[-1][0])['error'], 'é' * 256)
+                if not cleanup:
+                    artifacts = TransferArtifacts(store, self.base / 'spool')
+                    maintenance = maintenance_for(types.SimpleNamespace(store=store))
+                    task = maintenance.confirm_recovery(attempt, 'web', attempt, 'é' * 1024, True, artifacts)
+                    self.assertTrue(task['result']['cleanup_confirmed'])
+                    encode_document(FlashStore(store).details(attempt))
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_V184_GATEWAY'), 'set the legacy registry under test')
+    def test_sequence_classification_survives_legacy_recovery(self):
+        from decklab_core.flash_store import encode_document
+        from decklab_core.native_flash_sequence import _file_refs, parse_script, public_step, sequence_storage_writes
+
+        name, artifact = 'é' * 120, 'a' * 24
+        source = dict(artifact_id=artifact, size=1, sha256='b' * 64)
+        with self.registry('python') as store, store.db:
+            store.db.execute("""INSERT INTO transfer_artifacts VALUES(?, 'web', '', 'upload', ?, 1, 1, ?,
+                                'ready', NULL, 1, 1)""", (artifact, name, source['sha256']))
+
+        for index, (position, command, missing, ability, result) in enumerate((
+            (89, 'erase:boot', False, 'possible', 'unknown'),
+            (45, 'flash:boot', False, 'possible', 'unknown'),
+            (89, 'getvar:product', False, 'none', 'not-started'),
+            (89, 'vendor-check', False, 'unknown', 'unknown'),
+            (89, 'erase:boot', True, 'possible', 'unknown'),
+        )):
+            attempt = str(index + 1) * 24
+            request = dict(self.request, actor='web', task_id=attempt)
+            lines = ['stage ' + name] * 88
+            lines.insert(position - 1, command)
+            lines.append('getvar:serialno')
+            steps, script = parse_script('\n'.join(lines), _file_refs({name: artifact}))
+            sequence = dict(name='review', revision='d' * 64, script=script, step_count=len(steps), sources=[source])
+
+            def read():
+                flash = owner.query(actor='web', task_id=attempt)['task']['flash']
+                encode_document(flash)
+                self.assertEqual(flash['write_result'], result)
+                self.assertEqual(flash['fastboot_sequence']['step_count'], len(lines))
+                return flash
+
+            with self.registry('go') as owner:
+                owner.flash_probe('accept', **request, request_id='review-' + attempt,
+                                  input_digest='e' * 64, fastboot_sequence=sequence)
+                owner.flash_probe('issue', **request)
+                for number, step in enumerate(steps, 1):
+                    if missing and number == position:
+                        continue
+                    event = public_step(dict(step=number, operation='command' if 'command' in step else 'download',
+                                             state='failed' if number == len(steps) else 'completed', **step))
+                    owner.flash_probe('sequence-event', **request, document=event)
+                owner.flash_probe('finish', **request, error='protocol-failed', cleanup=False)
+                details = read()
+                self.assertEqual(details['storage_writes'], ability)
+                self.assertTrue(details['script_truncated'])
+                self.assertIs(details['failure'].get('write_started'),
+                              None if missing or ability == 'unknown' else ability == 'possible')
+
+            with patch.object(self, 'gateway', Path(os.environ['DECKLAB_TEST_V184_GATEWAY'])), self.registry('go') as owner:
+                self.assertEqual(read()['fastboot_sequence'], details['fastboot_sequence'])
+                with self.assertRaises(TaskError):
+                    owner.flash_probe('recover', **request, attempt_id=attempt, stopped=False, reason='unchecked')
+                owner.flash_probe('recover', **request, attempt_id=attempt, stopped=True, reason='&' * 2048)
+                recovered = read()
+                self.assertNotIn('storage_writes', recovered)
+                saved = recovered['fastboot_sequence']['script']
+                self.assertEqual(sequence_storage_writes(saved), ability)
+                self.assertIn('# omitted', saved)
+                self.assertEqual(saved.splitlines()[position - 1], command)
+
+            with self.registry('go') as owner:
+                self.assertEqual(read(), recovered)
+                owner.flash_probe('recover', **request, attempt_id=attempt, stopped=True, reason='replay')
+                self.assertEqual(read(), recovered)
+            with self.registry('python') as store:
+                events = store.db.execute('SELECT document FROM flash_events WHERE task_id=? ORDER BY cursor', (attempt,))
+                self.assertEqual([json.loads(row[0]).get('command') for row in events],
+                                 [step.get('command') for i, step in enumerate(steps, 1) if not missing or i != position])

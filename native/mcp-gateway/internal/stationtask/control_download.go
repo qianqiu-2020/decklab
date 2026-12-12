@@ -41,6 +41,7 @@ type controlDownloadRequest struct {
 }
 
 type controlDownloadReply struct {
+	Evidence    json.RawMessage        `json:"serial_evidence,omitempty"`
 	Changed     *bool                  `json:"changed,omitempty"`
 	Target      **flashObservationRow  `json:"target,omitempty"`
 	RequireUART *bool                  `json:"require_uart,omitempty"`
@@ -478,6 +479,24 @@ func publishControlDownload(ctx context.Context, tx *sql.Tx, req controlDownload
 			original[key] = field
 		}
 	}
+	proof := observedSerial(serial, row.Generation, observed, slices.Contains(d.Ports, d.Candidate.Endpoint), false)
+	if proof.Source == "board-binding" {
+		var raw []byte
+		if err := tx.QueryRowContext(ctx, "SELECT info FROM boards WHERE serial=?", serial).Scan(&raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		var info struct {
+			Source string `json:"serial_source"`
+		}
+		if json.Unmarshal(raw, &info) == nil {
+			switch info.Source {
+			case "eeprom-onie", "device-tree", "uboot-injected", "boot-marker", "soc-sysfs", "fastboot", "eeprom", "bmc":
+				proof.BoardSource = info.Source
+			}
+		}
+	}
+	original["serial_evidence"], _ = json.Marshal(proof)
+	value["serial_evidence"] = original["serial_evidence"]
 	document, err := json.Marshal(original)
 	if err != nil {
 		return nil, err
@@ -638,7 +657,7 @@ func controlDownloadJournal(ctx context.Context, db *sql.Conn, req controlDownlo
 				}
 			}
 			target, err := publishControlDownload(ctx, tx, req, serial, connection, download, value, now)
-			return controlDownloadReply{FlashTarget: target}, err
+			return controlDownloadReply{FlashTarget: target, Evidence: value["serial_evidence"]}, err
 		case "stopped":
 			if req.USBObservation != "" {
 				if download.Candidate != nil || req.USBObservation == downloadOriginalADB && len(download.Ports) == 0 {

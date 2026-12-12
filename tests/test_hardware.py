@@ -259,7 +259,11 @@ class HardwareTaskTests(unittest.TestCase):
             complete = self.finish(self.actions.start(payload, self.device, actor))
             self.assertEqual(complete['state'], 'completed', complete)
             self.assertEqual(complete['outcome'], 'observed')
+            proof = complete['result']['serial_evidence']
+            self.assertEqual((proof['source'], proof['verified']), ('fastboot-serialno', True))
             verified = complete['result']['flash_target']
+            self.assertNotIn('serial_evidence', verified)
+            self.assertEqual(proof['target_generation'], verified['target_generation'])
             self.assertEqual(verified['serial'], serial)
             self.assertEqual(self.manager.flash_discovery.current_for_board(serial), verified)
             self.assertEqual(self.finish(self.actions.start(payload, self.device, actor))['id'], complete['id'])

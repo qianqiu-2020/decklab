@@ -15,7 +15,7 @@ from unittest import mock
 from decklab_core.collector_runtime import station_lock, station_registry
 from decklab_core.fastboot_examples import FILENAME as EXAMPLES_FILENAME, load_examples, stage_examples
 from decklab_core.flash_runner import LocalFlashExecutor
-from decklab_core.native_flash_sequence import _edit, parse_script, retained_payload, workspace_catalogue
+from decklab_core.native_flash_sequence import _edit, parse_script, public_step, retained_payload, workspace_catalogue
 from decklab_core.tasks import TaskError
 from test_connection_access import api_request
 from test_flash_discovery_integration import automatic_flashing
@@ -158,6 +158,19 @@ class FastbootSequenceTests(unittest.TestCase):
             self.assertEqual([item['files'] for item in directories], [[relative], [relative]])
             self.assertEqual(workspace_catalogue(root / 'artifacts', None), (members, []))
 
+    def test_cached_serial_cannot_verify_another_generation_or_bootrom(self):
+        from decklab_core.flash_discovery import serial_evidence
+
+        row = {'serial': 'BOARD-01', 'generation': 'a' * 24}
+        proof = {'serial': row['serial'], 'source': 'eeprom', 'verified': True,
+                 'target_generation': row['generation']}
+        data = {'mode': 'loader', 'serial_evidence': proof}
+        self.assertEqual(serial_evidence(row, data, current=True), proof)
+        for target, document, current in ((row, data, False), (row, dict(data, mode='bootrom'), True),
+                                          (dict(row, generation='b' * 24), data, True)):
+            evidence = serial_evidence(target, document, current=current)
+            self.assertEqual((evidence['source'], evidence['verified']), ('board-binding', False))
+
     @unittest.skipUnless(GATEWAY, 'set native gateway under test')
     def test_browser_can_list_copy_and_delete_a_bundled_template_with_its_tab_identity(self):
         @contextmanager
@@ -280,3 +293,56 @@ class FastbootSequenceTests(unittest.TestCase):
             self.assertEqual(api('/api/flash-target', data)[1]['task']['id'], task_id)
             fixture.manager.artifacts.expire(now=time.time() + 8 * 86400)
             self.assertEqual(fixture.manager.artifacts.get(file_id)['state'], 'expired')
+
+    @unittest.skipUnless(GATEWAY, 'set native gateway under test')
+    def test_failed_read_only_sequence_archives_executor_step(self):
+        @contextmanager
+        def open_registry(base):
+            with station_lock(base) as guard, station_registry(guard, gateway=Path(GATEWAY)) as registry:
+                yield registry
+
+        def fail(argv, device, steps, check, *, on_event):
+            command, = steps
+            on_event(public_step(dict(command, operation='command', step=1, state='running')))
+            on_event(public_step(dict(command, operation='command', step=1, state='failed', elapsed_ms=9,
+                                      error='FAIL: Variable not implemented')))
+            on_event({'event': 'executor-error', 'code': 'protocol-failed'})
+            raise TaskError('protocol-failed', 502)
+
+        env = {key: value for key, value in os.environ.items() if not key.startswith(('DECKLAB_', 'SERIALD_'))}
+        with mock.patch.dict(os.environ, {**env, 'DECKLAB_REGISTRY_OWNER': 'go'}, clear=True), automatic_flashing(
+                open_registry=open_registry) as fixture:
+            fixture.executor.fastboot_sequence = fail
+            fixture.executor.features = lambda argv: {'custom_fastboot_sequence': True,
+                'eeprom_identity_supported': False, 'stream_flash_extended': False, 'k3_usb_speed_supported': False}
+
+            def api(route, payload=None, query=None):
+                code, result = api_request(fixture.url, route, fixture.token, payload, query)
+                self.assertIn(code, (200, 202), result)
+                return result
+
+            target, = api('/api/flash-discover')['targets']
+            self.assertEqual(target['serial_evidence']['source'], 'none')
+            preset = api('/api/flash-target', {'action': 'sequence-save', 'name': 'Read',
+                                              'script': 'fastboot getvar serialno'})['preset']
+            request = {'action': 'sequence-run', 'request_id': 'fixture-read-failure',
+                       'target_id': target['target_id'], 'target_generation': target['target_generation'],
+                       'id': preset['id'], 'revision': preset['revision']}
+            task_id = api('/api/flash-target', request)['task']['id']
+            for _ in range(100):
+                task = api('/api/task', query={'id': task_id})['task']
+                if task['state'] != 'running':
+                    break
+                time.sleep(.025)
+            self.assertEqual((task['state'], task['outcome']), ('failed', 'not-issued'), task)
+            flash = task['flash']
+            self.assertEqual((flash['storage_writes'], flash['write_result']), ('none', 'not-started'))
+            self.assertEqual(flash['failure']['code'], 'protocol-failed')
+            self.assertIn('Variable not implemented', task['error'])
+            step, = flash['step_receipts']
+            self.assertEqual(step, dict(step=1, operation='command', command='getvar:serialno', state='failed',
+                                        error='FAIL: Variable not implemented', elapsed_ms=9))
+            event = api('/api/flash-events', query={'id': task_id})['events'][1]
+            self.assertEqual((event['step_kind'], event['status'], event['step_elapsed_ms'], event['error']),
+                             (step['operation'], step['state'], step['elapsed_ms'], step['error']))
+            self.assertEqual(api('/api/flash-target', request)['task']['flash'], flash)

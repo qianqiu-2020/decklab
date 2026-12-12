@@ -96,6 +96,10 @@ func TestFastbootSequenceRetargetsHoldsToTheVerifiedEnumeration(t *testing.T) {
 		Scan(&serial); err != nil || serial != req.Serial {
 		t.Fatalf("verified enumeration was not bound to the board: %q %v", serial, err)
 	}
+	var source string
+	if err := db.QueryRowContext(ctx, "SELECT json_extract(document,'$.serial_evidence.source') FROM flash_details WHERE task_id=?", req.TaskID).Scan(&source); err != nil || source != "eeprom" {
+		t.Fatalf("retarget evidence: %s %v", source, err)
+	}
 	// The task still answers to its submitted attachment, and the same
 	// enumeration cannot be pinned twice.
 	_, err = flashProbeJournal(ctx, db, retarget)
@@ -226,5 +230,37 @@ func TestSequenceIdentityOnAnotherPathRequiresTheBoardSerial(t *testing.T) {
 				t.Fatalf("sequenceIdentityProven = %t, want %t", got, test.want)
 			}
 		})
+	}
+}
+
+func TestFastbootSequenceRetargetDropsLoaderEvidenceInBootROM(t *testing.T) {
+	ctx := t.Context()
+	db, req := issuedSequence(t, "continue\nwait-usb 1001 bootrom")
+	next, generation := strings.Repeat("9", 24), strings.Repeat("8", 24)
+	selector := `{"port_path":[1,2,3],"usb_address":9,"vendor_id":13852,"product_id":4097}`
+	if _, err := db.ExecContext(ctx, `INSERT INTO flash_targets VALUES(?,NULL,?,?,1,1)`, next, generation,
+		`{"device":`+selector+`,"endpoint":"1.2.3","mode":"bootrom"}`); err != nil {
+		t.Fatal(err)
+	}
+	req.Action, req.NextTarget, req.NextGen = "sequence-retarget", next, generation
+	req.Document = controlledDownloadProbe(controlDownloadRequest{}, selector, req.Serial, req.Serial, "")
+	if _, err := flashProbeJournal(ctx, db, req); err != nil {
+		t.Fatal(err)
+	}
+	req.Action, req.Cleanup, req.Document = "finish", true, json.RawMessage(`{"steps_completed":2}`)
+	if _, err := flashProbeJournal(ctx, db, req); err != nil {
+		t.Fatal(err)
+	}
+	var target, details, result string
+	if err := db.QueryRowContext(ctx, `SELECT json_extract(f.document,'$.serial_evidence'),
+        json_extract(d.document,'$.serial_evidence'),json_extract(t.result,'$.serial_evidence')
+        FROM tasks t JOIN flash_details d ON t.id=d.task_id JOIN flash_targets f ON f.id=? WHERE t.id=?`, next, req.TaskID).
+		Scan(&target, &details, &result); err != nil {
+		t.Fatal(err)
+	}
+	var proof serialEvidence
+	if target != details || details != result || json.Unmarshal([]byte(result), &proof) != nil || proof.Verified ||
+		proof.Source != "board-binding" || proof.Proof != "port-hold" || proof.Previous != "" {
+		t.Fatalf("stale proof after retarget: %s / %s / %s", target, details, result)
 	}
 }

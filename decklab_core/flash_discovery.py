@@ -203,6 +203,50 @@ def placeholder_serial(serial):
                         'device', '123456789abcdef', '0123456789abcdef') or len(set(compact)) <= 1)
 
 
+def serial_evidence(row, data, *, current):
+    """An old attachment's identity is not a reading from this enumeration."""
+    serial = row['serial'] or ''
+    proof = data.get('serial_evidence')
+    if (serial and isinstance(proof, dict) and proof.get('serial') == serial
+            and proof.get('target_generation') == row['generation']):
+        if proof.get('source') == 'board-binding' and proof.get('verified') is False:
+            return proof
+        if (current and data.get('mode') in ('loader', 'fastboot') and proof.get('verified') is True
+                and proof.get('source') in ('eeprom', 'fastboot-serialno', 'usb-descriptor')):
+            return proof
+    return {'serial': serial, 'source': 'board-binding' if serial else 'none',
+            'verified': False, 'attachment_proof': 'none'}
+
+
+def observed_mode(document):
+    """For display only. A scan hint cannot authorize a serial-less probe."""
+    return document.get('mode', document.get('scan_mode', 'unknown'))
+
+
+def _reuse_snapshot(row, mode):
+    # Enumeration can reuse a selector without reading the board identity.
+    document = row['document']
+    proof = serial_evidence(row, document, current=True)
+    if proof['verified']:
+        document['serial_evidence'] = {
+            'serial': row['serial'], 'target_generation': row['generation'],
+            'source': 'board-binding', 'verified': False, 'attachment_proof': 'none',
+            'previous_source': proof['source'],
+        }
+    if mode == 'bootrom' and document.get('mode') != mode:
+        # Never expose loader capabilities or identity on a BootROM scan.
+        for key in ('identity', 'profile', 'inspection', 'modes', 'preparable', 'chip'):
+            document.pop(key, None)
+        # A bound 'mode=bootrom' authorizes serial-less probes, including
+        # on older registries. Keep the enumeration hint separate.
+        document.pop('mode', None)
+        document.update(scan_mode=mode, supported=False, reason='select this USB device to read its flashing capabilities')
+    elif mode in ('loader', 'fastboot') and not document.get('supported'):
+        document.pop('scan_mode', None)
+        document['mode'] = mode
+    return document
+
+
 class FlashDiscovery:
     def __init__(self, manager, executor, argv=None):
         self.manager, self.store, self.executor = manager, manager.store, executor
@@ -246,8 +290,9 @@ class FlashDiscovery:
         data = row['document']
         return {'id': row['id'], 'target_id': row['id'], 'generation': row['generation'],
                 'target_generation': row['generation'], 'serial': row.get('serial') or '',
+                'serial_evidence': serial_evidence(row, data, current=row['present']),
                 'label': data.get('label', 'USB ' + '.'.join(map(str, data['device']['port_path']))),
-                'usb': data['device'], 'mode': data.get('mode', 'unknown'),
+                'usb': data['device'], 'mode': observed_mode(data),
                 'usb_link_speed': _link_speed(data) if row['present'] else None,
                 'supported': bool(data.get('supported')), 'reason': data.get('reason', ''),
                 'diagnostic': data.get('diagnostic', ''),
@@ -359,7 +404,7 @@ class FlashDiscovery:
             if (not verified['supported'] or verified['serial'] != serial or self.store.has_conflict(serial)
                     or link.get('state') in ('ambiguous', 'mismatch')):
                 raise TaskError(verified.get('reason') or 'USB flash target is not ready', 409)
-            return {key: verified[key] for key in ('serial', 'target_id', 'target_generation')}
+            return {key: verified[key] for key in ('serial', 'target_id', 'target_generation', 'serial_evidence')}
         if not ports:
             raise TaskError('控制器已确认请求，但未发现唯一的新下载设备', 409)
         raise TaskError('控制器已确认请求，但已核实的 USB 端口未出现新的下载设备', 409)
@@ -486,7 +531,7 @@ class FlashDiscovery:
                 for found, (selector, candidate), entry in zip(observed, candidates, attachments):
                     old = existing.get(found['endpoint'])
                     reuse = entry['reuse']
-                    document = old['document'] if reuse else {
+                    document = _reuse_snapshot(old, candidate.get('mode')) if reuse else {
                         **found, 'device': selector, 'mode': candidate.get('mode', 'unknown'), 'supported': False,
                         'reason': 'select this USB device to read its flashing capabilities',
                     }
@@ -605,6 +650,12 @@ class FlashDiscovery:
                 if serial not in self.manager.boards:
                     self.manager.boards[serial] = Board(record)
         profile = _profile(candidate['profile']) if candidate.get('profile') is not None else None
+        data.pop('scan_mode', None)
+        data.pop('serial_evidence', None)
+        if serial and candidate.get('mode') in ('loader', 'fastboot'):
+            source = 'eeprom' if candidate['serial_source'] == 'eeprom' else 'fastboot-serialno'
+            data['serial_evidence'] = {'serial': serial, 'target_generation': generation, 'source': source,
+                                       'verified': True, 'attachment_proof': source}
         data.update(identity=candidate.get('identity') or {}, mode=candidate.get('mode', 'unknown'),
                     usb_link_speed=_link_speed(candidate),
                     chip=candidate.get('chip', ''), profile=profile,

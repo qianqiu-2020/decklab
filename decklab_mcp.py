@@ -130,10 +130,12 @@ WAIT_DRAIN_RESERVE_SECONDS = 5
 TASK_POLL_INTERVAL = 0.25
 TASK_ACTIVE_STATES = ('queued', 'running')
 SEQUENCE_EVENT_PAGES = 20
+FLASH_RECEIPT_FIELDS = ('storage_writes', 'serial_evidence', 'failure', 'write_result',
+                        'steps_completed', 'last_step', 'steps_truncated', 'script_truncated')
 # Fields an Agent needs to choose a board and its current attachment.
 DEVICE_COMPACT_FIELDS = ('key', 'serial', 'label', 'connection_id', 'state', 'alive', 'busy', 'operation',
                          'input_owner', 'hostname', 'attachment_label', 'flash_connected', 'flash_mode', 'flash_mode_current',
-                         'identity_error', 'needs_provisioning', 'port_alias', 'port_addressable',
+                         'serial_evidence', 'identity_error', 'needs_provisioning', 'port_alias', 'port_addressable',
                          'registry_degraded', 'port_candidate')
 # A Web component update ships this module onto an older station whose
 # decklabctl.py stays at the installed release, so these helpers cannot be
@@ -1153,7 +1155,7 @@ class Adapter:
         task = result.get('task') or {}
         progress = task.get('progress') if isinstance(task.get('progress'), dict) else {}
         data = task.get('result') if isinstance(task.get('result'), dict) else {}
-        summary = {key: data[key] for key in ('flash_target', 'steps_completed', 'download_error')
+        summary = {key: data[key] for key in ('flash_target', 'serial_evidence', 'steps_completed', 'download_error')
                    if key in data}
         control = data.get('control')
         if isinstance(control, dict) and 'observation' in control:
@@ -1161,8 +1163,8 @@ class Adapter:
         elif isinstance(data.get('observation'), str):
             summary['control'] = {'observation': data['observation']}
         flash = task.get('flash')
-        if isinstance(flash, dict) and flash.get('storage_writes'):
-            summary['storage_writes'] = flash['storage_writes']
+        if isinstance(flash, dict):
+            summary.update({key: flash[key] for key in FLASH_RECEIPT_FIELDS if key in flash})
         return {'id': task.get('id', ''), 'kind': task.get('kind', ''),
                 'state': task.get('state', ''), 'outcome': task.get('outcome', ''),
                 'error': task.get('error', ''), 'phase': progress.get('phase', ''),
@@ -1480,6 +1482,7 @@ class Adapter:
             after = page['next_after']
         task = latest.get('task') or {}
         flash = task.get('flash') if isinstance(task.get('flash'), dict) else {}
+        data = task.get('result') if isinstance(task.get('result'), dict) else {}
         writes = flash.get('storage_writes')
         sequence = flash.get('fastboot_sequence')
         if writes is None and isinstance(sequence, dict) and isinstance(sequence.get('script'), str):
@@ -1499,6 +1502,8 @@ class Adapter:
         return {'ok': task.get('state') == 'completed', 'task_id': task_id,
                 'state': task.get('state', ''), 'outcome': task.get('outcome', ''),
                 'error': task.get('error', ''),
+                **{key: flash[key] for key in FLASH_RECEIPT_FIELDS if key in flash},
+                **{key: data[key] for key in ('flash_target', 'steps_completed') if key in data},
                 'storage_writes': writes or 'unknown',
                 **({'waiting': waiting} if waiting else {}),
                 'steps': [self._compact_step(events[key]) for key in sorted(events)],
@@ -1617,6 +1622,7 @@ class Adapter:
         reply = {'ok': task.get('state') == 'completed' and bool(target and target.get('target_id')),
                  'task_id': task.get('id', ''), 'state': task.get('state', ''),
                  'outcome': task.get('outcome', ''),
+                 **({'serial_evidence': data['serial_evidence']} if 'serial_evidence' in data else {}),
                  'flash_target': {key: target[key] for key in ('target_id', 'target_generation', 'serial')
                                   if key in target} if target else None,
                  'elapsed_s': round(time.monotonic() - started, 3),
@@ -2532,7 +2538,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_devices(ctx: Context, device: str = '', compact: bool = False) -> dict[str, Any]:
-        """List permitted devices, observed links and available capabilities. Connection-only grants expose their serial attachment. Listing reuses collector observations without starting a probe. Optional device keeps only the row whose key, serial or connection_id equals it, or the live board currently attached to port:<alias>. compact=true returns only key, serial, label, connection_id, state, alive, busy, operation, input_owner, hostname, attachment_label, flash_connected, flash_mode, flash_mode_current, identity_error, needs_provisioning, port_alias, port_addressable, registry_degraded, port_candidate and link states; the default returns the full listing. flash_mode is the last observation and may be stale. Use flash_mode_current for the current mode (empty if unconfirmed, unknown if undetermined). In the full listing, usb_wiring rows with current=true describe present attachments. Verified ADB may share the download port. Historical or registered ADB paths do not establish a current flash port. flash.state=unknown means no flash observation. When registry_degraded is true, wait for recovery before writing. Owner-only port_candidate is historical evidence. Verify identity through identification before using the board."""
+        """List permitted devices, observed links and available capabilities. Connection-only grants expose their serial attachment. Listing reuses collector observations without starting a probe. Optional device keeps only the row whose key, serial or connection_id equals it, or the live board currently attached to port:<alias>. compact=true returns only key, serial, label, connection_id, state, alive, busy, operation, input_owner, hostname, attachment_label, flash_connected, flash_mode, flash_mode_current, serial_evidence, identity_error, needs_provisioning, port_alias, port_addressable, registry_degraded, port_candidate and link states; the default returns the full listing. flash_mode is the last observation and may be stale. Use flash_mode_current for the current mode (empty if unconfirmed, unknown if undetermined). In the full listing, usb_wiring rows with current=true describe present attachments. Verified ADB may share the download port. Historical or registered ADB paths do not establish a current flash port. flash.state=unknown means no flash observation. When registry_degraded is true, wait for recovery before writing. Owner-only port_candidate is historical evidence. Verify identity through identification before using the board."""
         return call(ctx, adapter.devices, device=device, compact=compact)
 
     register_desktop_tools(server, adapter, Context, read_only, write, staging, call, owner_call, image_result)

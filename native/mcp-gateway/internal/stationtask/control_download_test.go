@@ -20,6 +20,9 @@ func controlledDownloadFixture(t *testing.T, ports [][]int) (*sql.Conn, controlD
 func controlledDownloadWithReceipt(t *testing.T, ports [][]int, receipt string) (*sql.Conn, controlDownloadRequest, func(string, string, string) (bool, error)) {
 	t.Helper()
 	db, probe := flashProbeFixture(t)
+	if _, err := db.ExecContext(t.Context(), `ALTER TABLE boards ADD COLUMN info TEXT DEFAULT '{"serial_source":"eeprom-onie"}'`); err != nil {
+		t.Fatal(err)
+	}
 	var connection string
 	if err := db.QueryRowContext(t.Context(), "SELECT connection_id FROM connection_identities WHERE serial=?", probe.Serial).
 		Scan(&connection); err != nil {
@@ -119,8 +122,15 @@ func checkControlledDownloadObservesFreshPeer(t *testing.T, prepared, dispatched
 	req.Observation, req.StrongSerial = controlledDownloadProbe(req, chosen.Selector, "wrong-serial", "", ""), true
 	_, err = controlDownloadJournal(ctx, db, req)
 	checkManualRecoveryFailure(t, err, 409, controlDownloadIdentity.Detail)
-	req.Observation, req.StrongSerial = controlledDownloadProbe(req, chosen.Selector, "", "", ""), false
-	target := call("publish").FlashTarget
+	// Matching cached loader fields cannot verify the BootROM serial.
+	req.Observation, req.StrongSerial = controlledDownloadProbe(req, chosen.Selector, req.Serial, req.Serial, ""), false
+	published := call("publish")
+	var proof serialEvidence
+	if json.Unmarshal(published.Evidence, &proof) != nil || proof.Source != "board-binding" || proof.Verified ||
+		proof.BoardSource != "eeprom-onie" || proof.Proof != "port-hold" || proof.Checks["fastboot_serialno"] != "unknown" {
+		t.Fatalf("invalid BootROM proof: %s", published.Evidence)
+	}
+	target := published.FlashTarget
 	if target == nil || target.Serial != req.Serial || target.TargetID != req.TargetID || target.Generation != req.Generation {
 		t.Fatalf("incorrect verified download result: %+v", target)
 	}
@@ -135,7 +145,15 @@ func checkControlledDownloadObservesFreshPeer(t *testing.T, prepared, dispatched
 		t.Fatalf("incorrect durable observed result or hold: %s %d %v", result, holds, err)
 	}
 	read := ReadReceipt(ctx, db, ReceiptQuery{Actor: req.Actor, RequestID: addressOfString("controlled-download-fixture")})
-	if read.Status != 200 || read.Task == nil || read.Task.ID != req.TaskID || len(read.Task.FlashTargets) != 1 {
+	var stored string
+	if err := db.QueryRowContext(ctx, "SELECT json_extract(document,'$.serial_evidence') FROM flash_targets WHERE id=?", req.TargetID).Scan(&stored); err != nil || stored != string(published.Evidence) {
+		t.Fatalf("target evidence: %s %v", stored, err)
+	}
+	presence, err := readFlashObservations(ctx, db, true)
+	if err != nil || presence.Targets == nil || len(*presence.Targets) != 1 || !strings.Contains(string((*presence.Targets)[0].Document), stored) {
+		t.Fatalf("missing download proof in device presence: %+v %v", presence, err)
+	}
+	if read.Status != 200 || read.Task == nil || !strings.Contains(string(read.Task.Result), stored) || read.Task.ID != req.TaskID || len(read.Task.FlashTargets) != 1 {
 		t.Fatalf("request history lost original attempt: %+v", read)
 	}
 }

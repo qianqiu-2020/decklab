@@ -49,6 +49,15 @@ type flashProbeRequest struct {
 }
 
 type flashProbeDetails struct {
+	ScriptTruncated bool              `json:"script_truncated,omitempty"`
+	StorageWrites   string            `json:"storage_writes,omitempty"`
+	Receipts        []sequenceReceipt `json:"step_receipts,omitempty"`
+	Last            *sequenceReceipt  `json:"last_step,omitempty"`
+	Truncated       bool              `json:"steps_truncated,omitempty"`
+	Failure         *sequenceFailure  `json:"failure,omitempty"`
+	Completed       *int              `json:"steps_completed,omitempty"`
+	Evidence        *serialEvidence   `json:"serial_evidence,omitempty"`
+
 	Marker     string              `json:"native_probe"`
 	TargetID   string              `json:"target_id"`
 	Generation string              `json:"target_generation"`
@@ -205,12 +214,14 @@ func acceptFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, no
 	}
 	details := flashProbeDetails{Marker: flashProbeMarker, TargetID: req.TargetID, Generation: req.Generation,
 		Serial: req.Serial, Endpoint: endpoint, Attempt: req.TaskID, Phase: "inspection-pending",
-		Write: "not-started", Verify: "not-started", Boot: "not-requested", Cleanup: true}
+		Evidence: selectedSerial(req.Serial, selected),
+		Write:    "not-started", Verify: "not-started", Boot: "not-requested", Cleanup: true}
 	if req.Sequence != nil {
 		if !selectedSequenceAttachment(selected.Document) {
 			return flashProbeStale
 		}
 		details.Operation, details.Sequence = "fastboot-sequence", req.Sequence
+		details.StorageWrites = sequenceStorageWrites(req.Sequence.Script)
 	}
 	encoded, err := json.Marshal(details)
 	if err != nil {
@@ -353,12 +364,15 @@ func terminalFlashProbe(ctx context.Context, tx *sql.Tx, id string, d flashProbe
 	default:
 		d.Phase = "inspection-stopped"
 	}
+	if d.Sequence != nil && state != "completed" {
+		d.boundFailureDocument()
+	}
 	if err := saveFlashProbeDetails(ctx, tx, id, d); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state=?,updated=?,error=?,progress=json_object('phase',?),
-		result=json_object('_task_outcome',?) WHERE id=?`,
-		state, now, detail, d.Phase, outcome, id); err != nil {
+		result=json_object('_task_outcome',?,'cleanup_confirmed',json(CASE WHEN ? THEN 'true' ELSE 'false' END)) WHERE id=?`,
+		state, now, detail, d.Phase, outcome, cleanup, id); err != nil {
 		return err
 	}
 	if d.Sequence != nil && cleanup {
@@ -370,16 +384,12 @@ func terminalFlashProbe(ctx context.Context, tx *sql.Tx, id string, d flashProbe
 }
 
 func finishFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d flashProbeDetails, now float64) error {
-	outcome := "not-issued"
-	if d.Phase == "inspection-issued" {
-		outcome = "unknown"
-	}
 	if req.Error != "" {
 		state := "failed"
 		if req.Cancelled {
 			state = "cancelled"
 		}
-		return terminalFlashProbe(ctx, tx, req.TaskID, d, state, outcome, req.Error, req.Cleanup, now)
+		return terminalFlashProbe(ctx, tx, req.TaskID, d, state, "not-issued", req.Error, req.Cleanup, now)
 	}
 	if d.Phase != "inspection-issued" || !req.Cleanup {
 		return flashProbeStale
@@ -389,7 +399,7 @@ func finishFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d 
 		if err != nil && !errors.Is(err, flashProbeStale) {
 			return err
 		}
-		return terminalFlashProbe(ctx, tx, req.TaskID, d, "failed", "unknown", flashProbeStale.Detail, true, now)
+		return terminalFlashProbe(ctx, tx, req.TaskID, d, "failed", "not-issued", flashProbeStale.Detail, true, now)
 	}
 	var observation, previous map[string]json.RawMessage
 	if json.Unmarshal(req.Document, &observation) != nil || observation == nil ||
@@ -410,7 +420,7 @@ func finishFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d 
 		}
 		if json.Unmarshal(observation["identity"], &identity) != nil || identity.Serial != req.VerifiedSerial ||
 			(identity.EEPROM != "" && identity.EEPROM != req.VerifiedSerial) || !validRegistrySerial(req.VerifiedSerial) {
-			return terminalFlashProbe(ctx, tx, req.TaskID, d, "failed", "observed", "USB board identity could not be confirmed", true, now)
+			return terminalFlashProbe(ctx, tx, req.TaskID, d, "failed", "not-issued", "USB board identity could not be confirmed", true, now)
 		}
 		source := "fastboot"
 		if identity.EEPROM == identity.Serial {
@@ -421,7 +431,7 @@ func finishFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d 
 			return err
 		}
 		if record == nil {
-			return terminalFlashProbe(ctx, tx, req.TaskID, d, "failed", "observed", "conflicting USB board identity; resolve the duplicate before probing", true, now)
+			return terminalFlashProbe(ctx, tx, req.TaskID, d, "failed", "not-issued", "conflicting USB board identity; resolve the duplicate before probing", true, now)
 		}
 		serial = record.Serial
 		observation["label"], err = json.Marshal(record.Label)
@@ -432,6 +442,12 @@ func finishFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d 
 			return err
 		}
 	}
+	var probe flashPreviewTarget
+	if json.Unmarshal(req.Document, &probe) != nil {
+		probe = flashPreviewTarget{}
+	}
+	d.Evidence = observedSerial(serial, req.Generation, probe, false, false)
+	observation["serial_evidence"], _ = json.Marshal(d.Evidence)
 	encoded, err := json.Marshal(observation)
 	if err != nil {
 		return err
@@ -589,6 +605,18 @@ func matchesScopedFlashRecovery(actor, serial, generation, originalSerial, origi
 		taskReceiptID.MatchString(generation) && (generation == originalGeneration || generation == preparedGeneration)
 }
 
+// Older Python owners saved the confirmed stop in flash_details alone.
+// Copy that original confirmation on replay, never the replay caller's claim.
+func syncProbeRecovery(ctx context.Context, tx *sql.Tx, id string, confirmation *flashProbeRecovery, now float64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE tasks SET updated=?,result=json_set(coalesce(result,'{}'),
+        '$.cleanup_confirmed',json('true'),'$.recovery_confirmation',
+        json_object('confirmed_stopped',json('true'),'actor',?,'reason',?,'previous_updated',updated,'confirmed_at',?))
+        WHERE id=? AND (json_type(result,'$.cleanup_confirmed') IS NOT 'true'
+            OR json_type(result,'$.recovery_confirmation.confirmed_stopped') IS NOT 'true')`,
+		now, confirmation.Actor, confirmation.Reason, confirmation.At, id)
+	return err
+}
+
 func recoverFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d flashProbeDetails, state string, now float64) error {
 	reason := strings.TrimSpace(req.Reason)
 	if !req.Stopped || reason == "" || len(reason) > 2048 || strings.ContainsFunc(reason, func(r rune) bool { return r < 32 || r >= 127 && r <= 159 }) {
@@ -601,6 +629,9 @@ func recoverFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d
 		holds, err := manualRecoveryHolds(ctx, tx, req.TaskID)
 		if err == nil && len(holds) != 0 {
 			return flashProbeHeld
+		}
+		if err == nil && d.Cleanup && !d.Recovery && d.Recovered.Stopped {
+			return syncProbeRecovery(ctx, tx, req.TaskID, d.Recovered, now)
 		}
 		return err
 	}
@@ -615,9 +646,7 @@ func recoverFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d
 	if err := saveFlashProbeDetails(ctx, tx, req.TaskID, d); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET updated=?,result=json_set(result,'$.recovery_confirmation',
-		json_object('confirmed_stopped',json('true'),'actor',?,'reason',?,'previous_updated',updated,'confirmed_at',?))
-		WHERE id=?`, now, req.Actor, reason, now, req.TaskID); err != nil {
+	if err := syncProbeRecovery(ctx, tx, req.TaskID, d.Recovered, now); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)

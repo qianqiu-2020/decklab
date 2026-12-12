@@ -451,9 +451,11 @@ class HardwareOperation:
             controlled.verify()
         elif self.resolve_flash_target:
             context.stage('checking-usb-identity')
-            output['flash_target'] = discovery.wait_for_download(self.serial, ports, previous, context,
+            target = discovery.wait_for_download(self.serial, ports, previous, context,
                 actor=self.actor, client_id=self.client_id,
                 expected_console_connection=binding['connection_id'] if not ports else None)
+            output['serial_evidence'] = target.pop('serial_evidence')
+            output['flash_target'] = target
             identity_task = (context.store.get(context.id)['result'] or {}).get('identity_task_id')
             if identity_task:
                 output['identity_task_id'] = identity_task

@@ -637,6 +637,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             with inventory() if inventory else nullcontext():
                 for device in devices:
                     snapshot = device.snapshot()
+                    proof = getattr(device, 'flash_serial_evidence', None)
+                    if not connection_only and proof and proof['serial'] == snapshot.get('serial'):
+                        snapshot['serial_evidence'] = proof
                     snapshot.pop('port_candidate', None)
                     if owner and candidate and snapshot.get('state') == 'pending':
                         hint = candidate(device)

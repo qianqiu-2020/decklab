@@ -31,6 +31,18 @@ func (s flashSequence) valid() bool {
 		len(s.Sources) > s.Steps || len(s.Script) == 0 || len(s.Script) > 32<<10 {
 		return false
 	}
+	// The collector submits one normalized line per step. Keep that bound
+	// when reserving whole commands in a terminal record. File names are
+	// at most 240 bytes and wire commands at most 256 bytes.
+	lines := strings.Split(s.Script, "\n")
+	if len(lines) != s.Steps {
+		return false
+	}
+	for _, line := range lines {
+		if len(line) > len("fastboot ")+256 || line == "" || strings.HasPrefix(line, "#") {
+			return false
+		}
+	}
 	seen := make(map[string]bool)
 	for _, source := range s.Sources {
 		if !taskReceiptID.MatchString(source.ID) || source.Size <= 0 || source.Size > 1<<30 ||
@@ -71,11 +83,6 @@ func (d flashProbeDetails) currentTarget() flashSequenceTarget {
 // descriptor serial is compared without case, because hosts may report it in
 // either case. Go must never accept a target the collector would refuse.
 func sequenceIdentityProven(observed flashPreviewTarget, serial string, samePort bool) bool {
-	var device struct {
-		USBSerial *string `json:"usb_serial"`
-	}
-	described := json.Unmarshal(observed.Device, &device) == nil && device.USBSerial != nil && *device.USBSerial != ""
-	descriptor := described && strings.EqualFold(*device.USBSerial, serial)
 	reported, eeprom := sequenceBoardSerial(observed.Identity.Serial), sequenceBoardSerial(observed.Identity.EEPROM)
 	if reported != "" && reported != serial || eeprom != "" && eeprom != serial {
 		return false
@@ -83,7 +90,7 @@ func sequenceIdentityProven(observed flashPreviewTarget, serial string, samePort
 	if samePort {
 		return true
 	}
-	return serial != "" && (eeprom == serial || reported == serial || descriptor)
+	return serial != "" && (eeprom == serial || reported == serial || descriptorMatches(observed, serial))
 }
 
 // sequenceBoardSerial drops the defaults firmware reports instead of a board
@@ -174,6 +181,8 @@ func retargetFlashSequence(ctx context.Context, tx *sql.Tx, req flashProbeReques
 	if busy {
 		return flashProbeHeld
 	}
+	samePort := stored.Endpoint == current.Endpoint
+	d.Evidence = observedSerial(d.Serial, row.Generation, evidence, samePort, !samePort)
 	if d.Serial != "" {
 		var original, fields map[string]json.RawMessage
 		if json.Unmarshal(row.Document, &original) != nil || original == nil || json.Unmarshal(req.Document, &fields) != nil {
@@ -185,6 +194,7 @@ func retargetFlashSequence(ctx context.Context, tx *sql.Tx, req flashProbeReques
 				original[key] = field
 			}
 		}
+		original["serial_evidence"], _ = json.Marshal(d.Evidence)
 		document, err := json.Marshal(original)
 		if err != nil {
 			return err
@@ -268,7 +278,18 @@ func finishFlashSequence(ctx context.Context, tx *sql.Tx, req flashProbeRequest,
 			state = "cancelled"
 		}
 		if issued {
+			d.Cleanup = req.Cleanup
+			safe, err := d.sequenceFailure(ctx, tx)
+			if err != nil {
+				return err
+			}
 			d.Write, outcome = "unknown", "unknown"
+			if safe {
+				d.Write, outcome = "not-started", "not-issued"
+			}
+			if d.Failure != nil {
+				req.Error = d.Failure.summary(req.Error)
+			}
 		}
 		if err := terminalFlashProbe(ctx, tx, req.TaskID, d, state, outcome, req.Error, req.Cleanup, now); err != nil {
 			return err
@@ -301,6 +322,7 @@ func recordSequenceTarget(ctx context.Context, tx *sql.Tx, id string, d flashPro
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE tasks SET result=json_set(result,'$.flash_target',json(?)) WHERE id=?`, string(target), id)
+	proof, _ := json.Marshal(d.Evidence)
+	_, err = tx.ExecContext(ctx, `UPDATE tasks SET result=json_set(result,'$.flash_target',json(?),'$.serial_evidence',json(?)) WHERE id=?`, string(target), string(proof), id)
 	return err
 }
