@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"decklab/mcp-gateway/internal/hostnetwork"
 )
 
 type Environment map[string]string
@@ -122,56 +122,7 @@ func (env Environment) web(defaultBind string) (webConfig, error) {
 	return webConfig{bind, port, value("PUBLIC_ORIGIN", ""), value("AUTH_TOKEN", "")}, nil
 }
 
-var (
-	errConfig     = errors.New("DeckLab 访问配置或响应无效，请核对服务配置。")
-	httpsOrigin   = regexp.MustCompile(`(?i)^https://(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::[0-9]+)?/?$`)
-	labelPattern  = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
-	numericSuffix = regexp.MustCompile(`^(?:[0-9]+|0x[0-9a-f]*)$`)
-)
+var errConfig = hostnetwork.ErrOrigin
 
-func urlHost(host string) string {
-	if strings.Contains(host, ":") {
-		return "[" + host + "]"
-	}
-	return host
-}
-func origin(raw string) (string, error) {
-	if raw == "" {
-		return "", nil
-	}
-	if !httpsOrigin.MatchString(raw) {
-		return "", errConfig
-	}
-	u, e := url.Parse(strings.ToLower(raw))
-	if e != nil {
-		return "", errConfig
-	}
-	host := u.Hostname()
-	if addr, e := netip.ParseAddr(host); e == nil {
-		if addr.Is6() != strings.HasPrefix(u.Host, "[") {
-			return "", errConfig
-		}
-		host = addr.String()
-	} else {
-		labels := strings.Split(host, ".")
-		if len(host) > 253 || numericSuffix.MatchString(labels[len(labels)-1]) {
-			return "", errConfig
-		}
-		for _, part := range labels {
-			if !labelPattern.MatchString(part) {
-				return "", errConfig
-			}
-		}
-	}
-	name := "https://" + urlHost(host)
-	if u.Port() != "" {
-		port, e := strconv.ParseUint(u.Port(), 10, 16)
-		if e != nil || port == 0 {
-			return "", errConfig
-		}
-		if port != 443 {
-			name += ":" + strconv.Itoa(int(port))
-		}
-	}
-	return name, nil
-}
+func urlHost(host string) string        { return hostnetwork.URLHost(host) }
+func origin(raw string) (string, error) { return hostnetwork.HTTPSOrigin(raw) }
