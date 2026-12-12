@@ -275,3 +275,94 @@ class FlashRecoveryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set the native gateway under test')
+class NativeProbeRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.gateway = Path(os.environ['DECKLAB_TEST_NATIVE_GATEWAY'])
+        self.actor = 'shared-agent/' + 'a' * 16
+        self.request = dict(task_id='a' * 24, actor=self.actor, target_id='b' * 24,
+                            generation='c' * 24, serial='BOARD-A')
+        with self.registry('python') as store:
+            store.bind({'serial': 'BOARD-A'}, '', '')
+            device = dict(port_path=[1, 2], usb_address=7, vendor_id=13852, product_id=4097)
+            document = json.dumps(dict(device=device, endpoint='1.2', mode='loader'))
+            with store.db:
+                store.db.execute('INSERT INTO flash_targets VALUES(?,?,?,?,1,1)',
+                                 ('b' * 24, 'c' * 24, 'BOARD-A', document))
+
+    @contextmanager
+    def registry(self, backend):
+        from decklab_core.collector_runtime import station_lock, station_registry
+        with patch.dict(os.environ, DECKLAB_REGISTRY_OWNER=backend, DECKLAB_BASE=str(self.base)), \
+                station_lock(self.base) as guard, station_registry(guard, gateway=self.gateway) as (store, owner):
+            if owner is not None:
+                owner.claim_task_runtime()
+            yield owner or store
+
+    def test_native_probe_python_confirmation_and_native_replay(self):
+        from decklab_core.tasks import TaskManager
+
+        attempt = self.request['task_id']
+        with self.registry('go') as owner:
+            owner.flash_probe('accept', **self.request)
+            owner.flash_probe('issue', **self.request)
+            owner.flash_probe('finish', **self.request, error='probe stopped', cleanup=False)
+            self.assertFalse(owner.actor_stopped(self.actor))
+        with self.registry('python') as store:
+            runtime = types.SimpleNamespace(_lock=threading.RLock(), _active={}, store=TaskStore(store), registry_owner=None)
+            manager = types.SimpleNamespace(store=store, tasks=runtime)
+            maintenance = maintenance_for(manager)
+            with store.db:
+                store.db.execute("UPDATE tasks SET result=json_set(result,'$.extra',42) WHERE id=?", (attempt,))
+            self.assertFalse(TaskManager.actor_stopped(runtime, self.actor))
+            self.assertIs(runtime.store.get(attempt)['result']['cleanup_confirmed'], False)
+            with self.assertRaises(TaskError):
+                maintenance.confirm_recovery(attempt, 'web', 'd' * 24, 'stopped', True)
+            with store.db:
+                store.db.execute("""CREATE TRIGGER fail_release BEFORE DELETE ON flash_resource_holds
+                                    BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END""")
+            with self.assertRaises(TaskError):
+                maintenance.confirm_recovery(attempt, 'web', attempt, 'stopped', True)
+            self.assertIs(runtime.store.get(attempt)['result']['cleanup_confirmed'], False)
+            self.assertTrue(maintenance.holds())
+            store.db.execute('DROP TRIGGER fail_release')
+            task = maintenance.confirm_recovery(attempt, 'web', attempt, 'stopped', True)
+            self.assertFalse(maintenance.holds())
+            self.assertTrue(TaskManager.actor_stopped(runtime, self.actor))
+            self.assertTrue(task['flash']['cleanup_confirmed'])
+            self.assertIs(task['result']['cleanup_confirmed'], True)
+            self.assertIs(task['result']['recovery_confirmation']['confirmed_stopped'], True)
+            self.assertEqual((task['outcome'], task['result']['extra']), ('not-issued', 42))
+            self.assertEqual(maintenance.confirm_recovery(attempt, 'web', attempt, 'again', True), task)
+            # Replay a database recovered by the older Python owner.
+            with store.db:
+                store.db.execute("""UPDATE tasks SET result=json_remove(json_set(result,
+                    '$.cleanup_confirmed',json('false')),'$.recovery_confirmation') WHERE id=?""", (attempt,))
+            self.assertFalse(TaskManager.actor_stopped(runtime, self.actor))
+            replay = maintenance.confirm_recovery(attempt, 'web', attempt, 'again', True)
+            self.assertEqual(replay['result']['recovery_confirmation']['reason'], 'stopped')
+            self.assertTrue(TaskManager.actor_stopped(runtime, self.actor))
+            self.assertEqual(sum(e['action'] == 'flash-recovery-confirmed' for e in store.events('BOARD-A')), 1)
+        with self.registry('go') as owner:
+            self.assertTrue(owner.actor_stopped(self.actor))
+            owner.flash_probe('recover', **dict(self.request, actor='web'), attempt_id=attempt, stopped=True,
+                              reason='already stopped')
+            self.assertTrue(owner.actor_stopped(self.actor))
+            self.assertEqual(owner.query(actor='web', task_id=attempt)['task']['result'], replay['result'])
+        # The same stale receipt can be replayed directly after switching back to Go.
+        with self.registry('python') as store, store.db:
+            store.db.execute("""UPDATE tasks SET result=json_remove(json_set(result,
+                '$.cleanup_confirmed',json('false')),'$.recovery_confirmation') WHERE id=?""", (attempt,))
+        with self.registry('go') as owner:
+            self.assertFalse(owner.actor_stopped(self.actor))
+            owner.flash_probe('recover', **dict(self.request, actor='web'), attempt_id=attempt, stopped=True,
+                              reason='do not replace original reason')
+            self.assertTrue(owner.actor_stopped(self.actor))
+            result = owner.query(actor='web', task_id=attempt)['task']['result']
+            self.assertEqual(result['recovery_confirmation']['reason'], 'stopped')
+            self.assertEqual(result['extra'], 42)

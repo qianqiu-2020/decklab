@@ -576,6 +576,24 @@ class BoardMaintenance:
             self.store.db.execute(statement, (task_id,))
         return True
 
+    def _sync_probe_recovery(self, task, details):
+        # Only a stopped, matching native attempt authorizes this repair.
+        # Older Python owners released its holds without updating tasks.result.
+        confirmation = details.get('recovery_confirmation') or {}
+        if (task['kind'] != 'flash-inspect' or details.get('native_probe') != 'native-usb-capability-v1'
+                or details.get('cleanup_confirmed') is not True or details.get('recovery_required') is not False
+                or confirmation.get('process_stopped_confirmed') is not True
+                or confirmation.get('attempt_id') != task['id']):
+            return
+        self.store.db.execute("""
+            UPDATE tasks SET updated=?,result=json_set(coalesce(result,'{}'),
+                '$.cleanup_confirmed',json('true'),'$.recovery_confirmation',
+                json_object('confirmed_stopped',json('true'),'actor',?,'reason',?,
+                            'previous_updated',updated,'confirmed_at',?))
+            WHERE id=? AND (json_type(result,'$.cleanup_confirmed') IS NOT 'true'
+                OR json_type(result,'$.recovery_confirmation.confirmed_stopped') IS NOT 'true')
+        """, (time.time(), confirmation['actor'], confirmation['reason'], confirmation['confirmed_at'], task['id']))
+
     def confirm_recovery(self, task_id, actor, expected_attempt_id, reason, confirm_stopped=False,
                          artifacts=None):
         """A human records an out-of-band process-stop check; never replay IO.
@@ -617,7 +635,8 @@ class BoardMaintenance:
                     'artifact_service': can_cleanup, 'audit_targets': task.get('board_targets', [])}
                 plan = plan_recovery(snapshot)
                 if plan is None:
-                    return task
+                    self._sync_probe_recovery(task, details)
+                    return tasks.get(task_id)
                 now = time.time()
                 details.update({'recovery_required': False, 'cleanup_confirmed': True, 'recovery_confirmation': {
                     'attempt_id': expected_attempt_id, 'actor': actor, 'reason': reason,
@@ -629,6 +648,7 @@ class BoardMaintenance:
                     (encoded, task_id, snapshot['flash']['expected_attempt'], task_id)).rowcount
                 if not changed:
                     raise TaskError('flash recovery execution attempt changed', 409)
+                self._sync_probe_recovery(task, details)
                 pins = getattr(self.manager, '_flash_recovery_pins', {}).pop(task_id, None)
                 if pins:
                     pins.close()

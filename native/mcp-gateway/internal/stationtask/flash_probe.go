@@ -601,6 +601,18 @@ func matchesScopedFlashRecovery(actor, serial, generation, originalSerial, origi
 		taskReceiptID.MatchString(generation) && (generation == originalGeneration || generation == preparedGeneration)
 }
 
+// Older Python owners saved the confirmed stop in flash_details alone.
+// Copy that original confirmation on replay, never the replay caller's claim.
+func syncProbeRecovery(ctx context.Context, tx *sql.Tx, id string, confirmation *flashProbeRecovery, now float64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE tasks SET updated=?,result=json_set(coalesce(result,'{}'),
+        '$.cleanup_confirmed',json('true'),'$.recovery_confirmation',
+        json_object('confirmed_stopped',json('true'),'actor',?,'reason',?,'previous_updated',updated,'confirmed_at',?))
+        WHERE id=? AND (json_type(result,'$.cleanup_confirmed') IS NOT 'true'
+            OR json_type(result,'$.recovery_confirmation.confirmed_stopped') IS NOT 'true')`,
+		now, confirmation.Actor, confirmation.Reason, confirmation.At, id)
+	return err
+}
+
 func recoverFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d flashProbeDetails, state string, now float64) error {
 	reason := strings.TrimSpace(req.Reason)
 	if !req.Stopped || reason == "" || len(reason) > 2048 || strings.ContainsFunc(reason, func(r rune) bool { return r < 32 || r >= 127 && r <= 159 }) {
@@ -613,6 +625,9 @@ func recoverFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d
 		holds, err := manualRecoveryHolds(ctx, tx, req.TaskID)
 		if err == nil && len(holds) != 0 {
 			return flashProbeHeld
+		}
+		if err == nil && d.Cleanup && !d.Recovery && d.Recovered.Stopped {
+			return syncProbeRecovery(ctx, tx, req.TaskID, d.Recovered, now)
 		}
 		return err
 	}
@@ -627,9 +642,7 @@ func recoverFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d
 	if err := saveFlashProbeDetails(ctx, tx, req.TaskID, d); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET updated=?,result=json_set(result,'$.cleanup_confirmed',json('true'),'$.recovery_confirmation',
-		json_object('confirmed_stopped',json('true'),'actor',?,'reason',?,'previous_updated',updated,'confirmed_at',?))
-		WHERE id=?`, now, req.Actor, reason, now, req.TaskID); err != nil {
+	if err := syncProbeRecovery(ctx, tx, req.TaskID, d.Recovered, now); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
