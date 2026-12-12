@@ -57,10 +57,30 @@ def _abandonable(operation, action):
             isinstance(action, str) and (operation, action) in _PERIODIC)
 
 
+# One bounded sink per process. A blocked journal must never hold the wire,
+# admission or shutdown, even across owner restarts.
+_messages = queue.Queue(maxsize=64)
+_log_start = threading.Lock()
+
+
+def _drain_messages():
+    while True:
+        message = _messages.get()
+        try:
+            print(message, file=sys.stderr, flush=True)
+        except Exception:
+            pass
+        finally:
+            _messages.task_done()
+
+
+_log_thread = threading.Thread(target=_drain_messages, name='registry-log', daemon=True)
+
+
 def _journal(message):
     try:
-        print(message, file=sys.stderr, flush=True)
-    except (OSError, ValueError):
+        _messages.put_nowait(message)
+    except queue.Full:
         pass
 
 
@@ -216,7 +236,6 @@ class NativeRegistryOwner:
         self._timeouts = 0
         self._last_timeout = None
         self._last_reply_at = None
-        self._stderr_tail = b''
         self._lock = threading.RLock()
         self._serial_authorizations = threading.Condition()
         self._serial_authorization_count = 0
@@ -251,6 +270,9 @@ class NativeRegistryOwner:
     def __enter__(self):
         if self._closed or self._proc is not None or not self._station_held():
             raise _unavailable()
+        with _log_start:
+            if _log_thread.ident is None:
+                _log_thread.start()
         epoch = secrets.token_hex(16)
         handles = {}
         version = GUARDED_VERSION if self._guarded else VERSION
@@ -286,7 +308,8 @@ class NativeRegistryOwner:
             if production:
                 if not self._valid_attachment(reply, version, epoch, 'prepared') or 'recovered' in reply:
                     self._abort('invalid-prepare-reply')
-                reply = self._dispatch({'version': version, 'operation': 'activate', 'epoch': epoch},
+                operation = 'activate'
+                reply = self._dispatch({'version': version, 'operation': operation, 'epoch': epoch},
                                        time.monotonic() + STARTUP_TIMEOUT)
             if (not self._valid_attachment(reply, version, epoch, 'ready')
                     or self._runtime is not None and (type(reply.get('recovered')) is not int
@@ -295,6 +318,13 @@ class NativeRegistryOwner:
             self.ready = reply
             self._parallel_audit = production and self._schema == 17 and reply.get('terminal_audit_parallel') is True
             self._parallel_audit_prepare = self._parallel_audit and reply.get('terminal_audit_prepare_parallel') is True
+        except RegistryUnavailable:
+            proc = self._proc
+            self.close()
+            reason = self.loss_reason()
+            if 'worker exit' not in reason:
+                reason += f' (worker exit {proc.returncode})'
+            raise RegistryUnavailable(f'registry {operation} failed (budget {STARTUP_TIMEOUT}s): {reason}') from None
         except BaseException:
             self.close()
             raise
@@ -340,7 +370,7 @@ class NativeRegistryOwner:
                 chunk = proc.stderr.read1(4096)
                 if not chunk:
                     break
-                self._stderr_tail = (self._stderr_tail + chunk)[-8192:]
+                # Discard untrusted worker text. Only exit codes are diagnostic.
             except Exception:
                 time.sleep(.05)
 
@@ -362,11 +392,6 @@ class NativeRegistryOwner:
             if exit_status < 0:
                 signal = {-9: 'killed', -11: 'segfault', -6: 'abort', -15: 'terminated'}.get(exit_status, '')
                 reason += f' 信号 {-exit_status} {signal}'.rstrip()
-            if self._threads and self._threads[-1].ident is not None:
-                self._threads[-1].join(timeout=.1)
-            lines = self._stderr_tail.decode('utf-8', 'replace').rstrip().splitlines()
-            if lines:
-                reason += ' stderr: ' + ''.join(c if c.isprintable() else ' ' for c in lines[-1][-200:])
         return reason
 
     def _attachment_loss(self):

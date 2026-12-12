@@ -331,7 +331,11 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 	db.SetMaxOpenConns(1)
-	ctx, cancel := context.WithTimeout(serveCtx, 8*time.Second)
+	budget := 8 * time.Second
+	if production {
+		budget = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(serveCtx, budget)
 	defer cancel()
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -370,16 +374,34 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	ready := acknowledgement{Version: attach.Version, Epoch: attach.Epoch, Status: "ready", ApplicationID: registryAppID,
 		Schema: attach.Schema, SQLite: version, SQLiteSource: sourceID, Runtime: attach.Runtime, Guarded: guarded}
 	if production {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		prepared := ready
 		prepared.Status = "prepared"
 		if err := json.NewEncoder(output).Encode(prepared); err != nil {
 			return err
 		}
+		cancel()
+		var cancelActivation context.CancelFunc
+		ctx, cancelActivation = context.WithTimeout(serveCtx, budget)
+		defer cancelActivation()
 		// Wait for the parent to compare the original database identity while
 		// this connection already owns the SQLite lock. Recovery mutates state.
 		commands := bufio.NewReaderSize(serveInput, stationtask.MaxRegistryRequestBytes)
-		if err := readRegistryActivation(commands, attach); err != nil {
+		var stopInterrupt func() bool
+		if interruptInput != nil {
+			stopInterrupt = context.AfterFunc(ctx, interruptInput)
+		}
+		readErr := readRegistryActivation(commands, attach)
+		if stopInterrupt != nil {
+			stopInterrupt()
+		}
+		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if readErr != nil {
+			return readErr
 		}
 		serveInput = commands
 		if err := confirmRegistryAttachment(path, before, confirmParent); err != nil {
@@ -437,6 +459,9 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	ready.Recovered = recovered
 	ready.AtomicTransferResults = attach.Runtime == stationRuntime || production
 	ready.AtomicTransferLeases = ready.AtomicTransferResults
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := json.NewEncoder(output).Encode(ready); err != nil {
 		return err
 	}

@@ -347,7 +347,7 @@ class NativeRegistryTransportTests(unittest.TestCase):
                 owner.board_directory('snapshot')
             self.assertIn('unexpected-reply-sequence', owner.loss_reason())
 
-    def test_worker_exit_includes_bounded_stderr_only_in_local_diagnostics(self):
+    def test_worker_exit_discards_untrusted_stderr(self):
         program = '''
             read()
             print('x' * 100000, file=sys.stderr)
@@ -357,9 +357,51 @@ class NativeRegistryTransportTests(unittest.TestCase):
         with self.owner(program, clean_exit=False) as owner:
             with self.assertRaises(RegistryUnavailable):
                 owner.board_directory('snapshot')
-            self.assertIn('stderr: fixture failure', owner.loss_reason())
-            self.assertLessEqual(len(owner._stderr_tail), 8192)
+            self.assertNotIn('fixture', owner.loss_reason())
+            self.assertIn('database-connection-lost', owner.loss_reason())
             self.assertNotIn('fixture', str(owner.health()))
+
+    def test_startup_failure_reports_only_phase_budget_and_safe_reason(self):
+        for phase, marker in [('prepare', 'metadata ='), ('activate', 'if sys.argv')]:
+            program = PEER.split(marker)[0] + "print('private fixture', file=sys.stderr)\nsys.exit(67)\n"
+            with patch(__name__ + '.PEER', program), self.assertRaises(RegistryUnavailable) as failure:
+                with self.owner('', clean_exit=False):
+                    self.fail('unexpected startup success')
+            self.assertRegex(str(failure.exception), phase + '.*30s.*worker exit 67.*worker-deadline')
+            self.assertNotIn('private fixture', str(failure.exception))
+
+    def test_blocked_log_does_not_block_wire_health_or_shutdown(self):
+        from decklab_core import native_registry_owner as registry
+        entered, release = threading.Event(), threading.Event()
+
+        def block(_):
+            entered.set()
+            release.wait(4)
+
+        program = "import time; request = read(); time.sleep(.2); reply(request); sys.stdin.buffer.read()"
+        with patch.object(sys, 'stderr', Mock(write=block)), patch.object(registry, 'TIMEOUT', .05):
+            try:
+                with self.owner(program) as owner:
+                    with self.assertRaises(RegistryUnavailable):
+                        owner.board_directory('snapshot')
+                    self.assertTrue(entered.wait(1))
+                    self.assertEqual(owner.health()['state'], 'degraded')
+                    for _ in range(100):
+                        registry._journal('fixture')
+                    until = monotonic() + 1
+                    while owner.health()['state'] != 'ok' and monotonic() < until:
+                        sleep(.01)
+                    self.assertEqual(owner.health()['state'], 'ok')
+                with self.owner(program, clean_exit=False) as owner:
+                    start = monotonic()
+                    with self.assertRaises(RegistryOutcomeUnknown):
+                        owner.board_lease('claim')
+                    self.assertFalse(owner.available())
+                    self.assertEqual(owner.health()['timeouts'], 1)
+                    self.assertLess(monotonic() - start, .5)
+            finally:
+                release.set()
+                registry._messages.join()
 
     def test_startup_stages_have_independent_thirty_second_budgets(self):
         original = NativeRegistryOwner._dispatch
