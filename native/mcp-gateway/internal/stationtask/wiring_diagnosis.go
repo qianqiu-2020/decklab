@@ -574,6 +574,12 @@ func (d wiringDiagnosis) valid() bool {
 		return false
 	}
 	for index, check := range d.Checks {
+		// The journal fences dispatch by the top-level code. A check
+		// cannot assert a refusal independently of that decision.
+		if (check.Code == "control-not-sent") != (d.Code == "control-not-sent" && check.Step == "control") ||
+			check.Code == "control-not-sent" && (d.Step != "control" || check.Status != "fail") {
+			return false
+		}
 		if check.Step != wiringDiagnosisSteps[index] || !wiringEnum(check.Status, "ok", "warn", "fail", "skip", "pending") ||
 			!wiringCheckCodes[check.Code] && wiringDiagnosisCodes[check.Code] == "" ||
 			check.Status == "fail" && check.Code == "" || (check.Status == "skip" || check.Status == "pending") && check.Code != "" {

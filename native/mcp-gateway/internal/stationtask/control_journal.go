@@ -323,11 +323,13 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 		var audit, message string
 		switch req.Event {
 		case "issue":
-			if diagnosis, ok := decodeWiringDiagnosis(value["diagnosis"]); ok && diagnosis.Code == "control-not-sent" {
-				return false, invalid
-			}
 			if cancelled {
 				return false, &QueueFailure{409, "task cancelled"}
+			}
+			if saved := value["diagnosis"]; saved != nil {
+				if diagnosis, ok := decodeWiringDiagnosis(saved); !ok || diagnosis.Code == "control-not-sent" {
+					return false, invalid
+				}
 			}
 			if !hasControl || req.Result != nil || req.Outcome != "" || binding.Issued || binding.ControlCleanupFailed || outcome != "not-issued" {
 				return false, &QueueFailure{409, "hardware task cannot be dispatched again"}

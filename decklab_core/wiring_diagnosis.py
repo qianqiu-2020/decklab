@@ -18,6 +18,7 @@ from .boot_stage import BOARD_STAGE_MARKERS, BOARD_STAGE_NOISE
 from .esphome_control import controller_role
 from .flash_discovery import placeholder_serial
 from .tasks import ControllerUnreachable, RegistryUnavailable, TaskError, task_cancelled
+from .transactions import TransactionError
 
 VERSION = 1
 MAX_EVIDENCE_BYTES = 15 * 1024      # the Go request limit is 16 KiB with the header
@@ -173,6 +174,15 @@ def echo_status(consoles, selected):
     return 'unique' if selected is None or consoles[0] is selected else 'other'
 
 
+def raise_registry_failure(error):
+    """Keep a failed serial lease's registry loss on the task settlement path."""
+    if isinstance(error, RegistryUnavailable):
+        raise error
+    if isinstance(error, TransactionError) and isinstance(error.__cause__, RegistryUnavailable):
+        # Keep the lease exception and its original cause for investigation.
+        raise RegistryUnavailable() from error
+
+
 class WiringEvidence:
     """Evidence for the Go wiring classifier (see wiring_diagnosis.go).
 
@@ -213,9 +223,11 @@ class WiringEvidence:
         A specific earlier refusal (e.g. prior-board-busy) takes precedence.
         Cancellation and loss of the journal are never dispatch evidence.
         """
-        if isinstance(error, RegistryUnavailable) or task_cancelled(error):
+        if task_cancelled(error):
             raise error
-        if code and not (issued or receipt.get('serial_written') or receipt.get('acknowledged')):
+        raise_registry_failure(error)
+        if (code and code not in ('ok', 'ready', 'ready-pair-only', 'unknown')
+                and not (issued or receipt.get('serial_written') or receipt.get('acknowledged'))):
             return code
         self.control(receipt, issued=issued)
         self.error(str(error))

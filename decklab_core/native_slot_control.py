@@ -26,7 +26,8 @@ from .storage import IdentityError
 from .tasks import (BOARD_CONTROL_TASK_KINDS, TASK_ID, RegistryOutcomeUnknown, RegistryUnavailable,
                     TaskCancelled, TaskError, task_cancelled)
 from .transactions import TransactionError, transactions_for
-from .wiring_diagnosis import BootOutputObserver, WiringEvidence, echo_status, identity_status, record_diagnosis
+from .wiring_diagnosis import (BootOutputObserver, WiringEvidence, echo_status, identity_status,
+                               raise_registry_failure, record_diagnosis)
 
 TASK_KIND = 'hardware-enter-download'
 # One controlled wait for the new download enumeration and boot output,
@@ -312,7 +313,9 @@ def _blocking_task(owner, task_id, *, serial=None):
     """Only the web owner can start a slot task. Use its receipt scope.
 
     Local reservations must refer to a running control on that exact board.
-    A Go admission conflict may instead refer to a station-wide USB hold.
+    Without a serial, the ID comes only from this accept-board conflict.
+    Go already looked up the resource holder in the admission transaction.
+    Its task can be terminal and still hold the resource for recovery.
     """
     if not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id):
         return None
@@ -327,14 +330,12 @@ def _blocking_task(owner, task_id, *, serial=None):
         if (task.get('kind') not in BOARD_CONTROL_TASK_KINDS or task.get('state') != 'running'
                 or task.get('board_targets') != [serial]):
             return None
-    elif task.get('state') not in ('queued', 'running'):
-        return None
     return task_id
 
 
 def _busy_error(message, owner, task_id, *, serial=None, code=None):
     task_id = _blocking_task(owner, task_id, serial=serial)
-    message = message.partition('（阻塞任务：')[0] + '，未发送控制请求'
+    message = message.partition('（阻塞任务：')[0] + ('，未发送控制请求' if serial else '，本次未发送控制请求')
     if task_id:
         message += f'（阻塞任务：{task_id}）'
     return TaskError(message, 423, blocking_task_id=task_id, code=code)
@@ -620,8 +621,9 @@ def start_download(console, controller, client, request_id, digest, check_wiring
                 else:
                     manager.bind_linked_console(echo, serial, echo_connection, slot_task=context.id)
             except TransactionError as error:
+                raise_registry_failure(error)
                 evidence.binding('failed')
-                raise TaskError(str(error), getattr(error, 'status', 409)) from error
+                raise TaskError(str(error), error.status, code=error.code) from error
             except IdentityError:
                 # Another board took this serial or the connection changed
                 # after the identity check; the receipt must not say bound.
@@ -635,10 +637,9 @@ def start_download(console, controller, client, request_id, digest, check_wiring
             if saving is not None:
                 reply['slot_binding'] = _save_slot(context, owner, saving, serial)
             return reply
-        except RegistryUnavailable:
-            # The registry owner is unavailable; do not add another call.
-            raise
         except (TaskError, TaskCancelled, IdentityError, TransactionError) as error:
+            # Lease checks also run before send and when acquiring the echo UART.
+            raise_registry_failure(error)
             if (evidence.document.get('binding') or {}).get('status') == 'requested':
                 evidence.binding('failed')
             evidence.error('cancelled' if task_cancelled(error) else str(error))

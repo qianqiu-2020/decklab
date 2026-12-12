@@ -376,3 +376,57 @@ func TestControlPreflightReasonIgnoredAfterDispatch(t *testing.T) {
 		t.Fatalf("lost uncertainty after dispatch: %q %v", message, err)
 	}
 }
+
+func TestControlPreflightRejectsInconsistentDiagnosis(t *testing.T) {
+	for _, issued := range []bool{false, true} {
+		conn, req, _ := setupPendingSlot(t)
+		id, change := prepareControlTaskWithReceipt(t, conn, req, pendingSlotPrepared)
+		if issued {
+			if changed, err := change("issue", "", ""); err != nil || !changed {
+				t.Fatalf("issue: %v", err)
+			}
+		}
+		for _, mutate := range []func(*wiringDiagnosis){
+			func(d *wiringDiagnosis) { d.Code = "unknown" },
+			func(d *wiringDiagnosis) { d.Checks[1].Code = "controller-not-acknowledged" },
+			func(d *wiringDiagnosis) { d.Checks[1].Status = "ok" },
+			func(d *wiringDiagnosis) { d.Step = "controller" },
+			func(d *wiringDiagnosis) { d.Checks[0].Code = "control-not-sent" },
+		} {
+			e := baseEvidence(wiringDiagnosisModeIdentity)
+			e.Control = &wiringControl{Result: "not-sent"}
+			d, err := classifyWiringDiagnosis(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mutate(&d)
+			update := strings.TrimSuffix(pendingSlotPrepared, "}") + `,"diagnosis":` + string(mustJSON(t, d)) + "}"
+			if changed, err := change("update", update, ""); err == nil || changed {
+				t.Errorf("issued=%v: stored contradictory diagnosis %+v", issued, d)
+			}
+		}
+		if issued {
+			if changed, err := change("fail", "", ""); err != nil || !changed {
+				t.Fatalf("fail: %v", err)
+			}
+			assertControlRecord(t, conn, id, "failed", "unknown", "recovery")
+		} else {
+			// A previously stored inconsistent check must not authorize
+			// a new issue on an old worker's running record.
+			e := baseEvidence(wiringDiagnosisModeIdentity)
+			e.Control = &wiringControl{Result: "not-sent"}
+			d, err := classifyWiringDiagnosis(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.Code = "unknown"
+			if _, err := conn.ExecContext(t.Context(), "UPDATE tasks SET result=json_set(result,'$.diagnosis',json(?)) WHERE id=?", string(mustJSON(t, d)), id); err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := change("issue", "", ""); err == nil || changed {
+				t.Fatal("issued over an inconsistent historical refusal")
+			}
+			assertControlRecord(t, conn, id, "running", "not-issued", "active")
+		}
+	}
+}

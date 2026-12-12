@@ -435,6 +435,50 @@ class StartDownloadTests(unittest.TestCase):
         dispatch.assert_not_called()
         self.assertNotIn('control', run.evidence)
 
+    def test_registry_loss_inside_a_real_serial_lease_is_not_a_control_refusal(self):
+        from decklab_core.transactions import ConsoleLease, transactions_for
+
+        lost = RegistryUnavailable()
+        owner = Mock(supports_board=True, board_lease=Mock(side_effect=lost))
+        device = FakeDevice('pending', 'a' * 24)
+        device.manager = manager_with(device)
+        device.manager.tasks = SimpleNamespace(registry_owner=owner, _lock=threading.RLock(), store=SimpleNamespace())
+        transactions_for(device)
+        lease = ConsoleLease(device, 'hardware-enter-download', 30, 'web', True)
+        dispatch = Mock(side_effect=lambda check, report, transport: lease.check())
+        run = self.run_identification(dispatch=dispatch)
+        self.assertEqual(owner.board_lease.call_args.args, ('serial-access',))
+        self.assertIsNone(run.evidence)
+        self.assertIsInstance(run.outcome['error'], RegistryUnavailable)
+        wrapped = run.outcome['error'].__cause__
+        self.assertIsInstance(wrapped, TransactionError)
+        self.assertIs(wrapped.__cause__, lost)
+        run.issued.assert_not_called()
+        dispatch.assert_called_once()
+        evidence = WiringEvidence()
+        evidence.controller(present=True)
+        with self.assertRaises(RegistryUnavailable):
+            evidence.send_failure(wrapped, {}, issued=False)
+        self.assertNotIn('control', evidence.document)
+        self.assertNotIn('error', evidence.document)
+        # Lease checks can fail before the inner send too.
+        run = self.run_identification(dispatch=dispatch, check_wiring=lease.check)
+        self.assertIsInstance(run.outcome['error'], RegistryUnavailable)
+        self.assertIsNone(run.evidence)
+        run.issued.assert_not_called()
+        dispatch.assert_called_once()
+        # Neither the status nor the operator-facing text establishes loss.
+        ordinary = TransactionError('busy', str(lost), lost.status)
+        self.assertEqual(evidence.send_failure(ordinary, {}, issued=False), 'control-not-sent')
+
+    def test_placeholder_codes_do_not_hide_a_send_failure(self):
+        for code in ('unknown', 'ready', 'ready-pair-only', 'ok'):
+            evidence = WiringEvidence()
+            evidence.controller(present=True)
+            self.assertEqual(evidence.send_failure(TaskError('控制器未就绪', 503), {}, issued=False, code=code),
+                             'control-not-sent')
+            self.assertEqual(evidence.document['control']['result'], 'not-sent')
+
     def test_send_failure_uses_types_not_the_text_and_keeps_prior_codes(self):
         for cls, code in ((ControllerUnreachable, 'controller-offline'),
                           (SlotEntityUnavailable, 'control-not-sent'), (TaskError, 'control-not-sent')):
