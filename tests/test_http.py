@@ -741,6 +741,28 @@ class HandlerTests(unittest.TestCase):
                 self.assertEqual(self.result(handler)[0], 403)
                 upstream.assert_not_called()
 
+    def test_only_primary_access_can_forward_port_alias_changes(self):
+        for method in ('GET', 'POST'):
+            for owner in (False, True):
+                handler = self.control_handler('/api/port-aliases')
+                handler.auth_token, handler.command = 'fixture-owner', method
+                credential = handler.auth_token if owner else handler._new_share()
+                handler.headers = {'Authorization': 'Bearer ' + credential, 'X-DeckLab-Owner': '1'}
+                if method == 'POST':
+                    raw = json.dumps({'port': 'usb-a', 'alias': ''}).encode()
+                    handler.rfile = io.BytesIO(raw)
+                    handler.headers.update({'Content-Length': str(len(raw)), 'Content-Type': 'application/json'})
+                upstream = mock.Mock()
+                upstream.getresponse.return_value = mock.Mock(
+                    status=200, read=mock.Mock(side_effect=[b'{"ok":true}', b'']))
+                with mock.patch.object(handler, '_collector_connection', return_value=upstream):
+                    handler.do_POST() if method == 'POST' else handler.do_GET()
+                self.assertEqual(handler.send_response.call_args.args[0], 200 if owner else 403)
+                if owner:
+                    self.assertEqual(upstream.request.call_args.kwargs['headers']['X-DeckLab-Owner'], '1')
+                else:
+                    upstream.request.assert_not_called()
+
     def test_named_agent_token_overrides_untrusted_actor_before_proxy(self):
         token = 't' * 40
         handler = self.control_handler('/api/session-send')
@@ -809,6 +831,7 @@ class HandlerTests(unittest.TestCase):
             handler = self.control_handler('/api/session-send')
             handler.auth_token, handler.grant_store = 'owner', store
             handler.headers = dict(headers, **{'Content-Length': str(len(body))})
+            handler.headers['X-DeckLab-Client-Id'] = 'mcpc-' + 'a' * 16
             handler.rfile, handler.command = io.BytesIO(body), 'POST'
             reply = mock.Mock(status=200)
             reply.getheader.return_value = None
@@ -816,7 +839,9 @@ class HandlerTests(unittest.TestCase):
             connection.getresponse.return_value = reply
             with mock.patch.object(control, 'UnixHTTPConnection', return_value=connection):
                 handler.do_POST()
+            self.assertNotIn('X-DeckLab-Client-Id', connection.request.call_args.kwargs['headers'])
             forwarded = json.loads(connection.request.call_args.kwargs['body'])
+            self.assertTrue(forwarded['actor'].startswith('shared-agent/'))
             self.assertEqual((forwarded['serial'], forwarded['actor']), ('SN1', grant['actor']))
 
             log = self.control_handler('/api/logs?key=A&serial=SN2')

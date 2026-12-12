@@ -389,6 +389,10 @@ class Device:
         self.connection_id = connection_id or secrets.token_hex(12)
         self.transactions.interrupt_guarded_write()
         self.adb_wiring = {}
+        self.flash_connected = False
+        self.flash_mode = ''
+        self.flash_last_seen = 0
+        self.flash_wiring = {}
         self.controller_role = None
         self._controller_candidate = None
         self._controller_probe_until = 0.0
@@ -1373,6 +1377,19 @@ class Device:
         board = self.board
         return self.log.archived_output(os.path.join(LOG_ROOT, board.archive_path)) if board and board.serial == serial else []
 
+    def _flash_snapshot(self):
+        # A USB observation belongs to a board, even if its UART is offline.
+        # A pending UART has no board identity to associate with that observation.
+        if not self.serial:
+            return {'flash_connected': False, 'flash_mode': '', 'flash_mode_current': '', 'flash_last_seen': 0}
+        connected = bool(getattr(self, 'flash_connected', False))
+        mode = getattr(self, 'flash_mode', '')
+        wiring = getattr(self, 'flash_wiring', {})
+        current = (connected and wiring.get('state', 'verified') == 'verified'
+                   and not (self.present and wiring.get('connection_id') and wiring['connection_id'] != self.connection_id))
+        return {'flash_connected': connected, 'flash_mode': mode, 'flash_mode_current': mode if current else '',
+                'flash_last_seen': getattr(self, 'flash_last_seen', 0)}
+
     def snapshot(self):
         with self.capture_lock:
             capture_events = list(self.capture_events)
@@ -1418,9 +1435,7 @@ class Device:
                 'label': self.label,
                 'attachment_label': self.attachment_label if not self.serial else '',
                 'hostname': self.hostname, 'alive': self.fd is not None and self.present,
-                'flash_connected': bool(getattr(self, 'flash_connected', False)),
-                'flash_mode': getattr(self, 'flash_mode', ''),
-                'flash_last_seen': getattr(self, 'flash_last_seen', 0),
+                **self._flash_snapshot(),
                 'bytes': self.bytes, 'last_rx': self.last_rx,
                 'last_health_check': self.last_health_check, 'capture_started': self.started,
                 'serial_health': self.health.snapshot(),

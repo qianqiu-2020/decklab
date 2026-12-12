@@ -8,6 +8,7 @@ from decklab_core.collaboration import (MAINTAINER_FLASH_TOOLS, MAINTAINER_RECOV
 from decklab_core.compat import GRANT_PREFIXES
 from dataclasses import dataclass, field
 import hashlib
+import hmac
 import math
 import json
 import os
@@ -46,6 +47,8 @@ from decklab_core.mcp_tools.visual_cases import VisualCaseAccess, register_visua
 from decklab_core.terminal_access import (InvalidTerminalHandoff, InvalidTerminalOutput, TerminalAccess,
                                           TerminalHandoffUnconfirmed, adb_recovery_request_id, terminal_channel)
 
+# A process-local key prevents task readers from testing password guesses.
+_CALLER_KEY = os.urandom(32)
 SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
 MCP_GRANT_SCOPE = ContextVar('decklab_mcp_grant_scope', default=None)
@@ -129,7 +132,7 @@ TASK_ACTIVE_STATES = ('queued', 'running')
 SEQUENCE_EVENT_PAGES = 20
 # Fields an Agent needs to choose a board and its current attachment.
 DEVICE_COMPACT_FIELDS = ('key', 'serial', 'label', 'connection_id', 'state', 'alive', 'busy', 'operation',
-                         'input_owner', 'hostname', 'attachment_label', 'flash_connected', 'flash_mode',
+                         'input_owner', 'hostname', 'attachment_label', 'flash_connected', 'flash_mode', 'flash_mode_current',
                          'identity_error', 'needs_provisioning', 'port_alias', 'port_addressable',
                          'registry_degraded', 'port_candidate')
 # A Web component update ships this module onto an older station whose
@@ -240,6 +243,8 @@ class Adapter:
         token = self.settings.token if token is None else token
         client = self.client_factory(self.settings.url, self.settings.timeout, token)
         client.actor = 'web' if MCP_OWNER.get() else self.settings.actor
+        if token:
+            client.client_id = 'mcpc-' + hmac.new(_CALLER_KEY, token.encode(), hashlib.sha256).hexdigest()[:16]
         if device is not None:
             selected = client.select(device)
             selection = getattr(client, 'port_selection', None)
@@ -2527,7 +2532,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_devices(ctx: Context, device: str = '', compact: bool = False) -> dict[str, Any]:
-        """List permitted devices, observed links and available capabilities. Connection-only grants expose their serial attachment. Listing reuses collector observations without starting a probe. Optional device keeps only the row whose key, serial or connection_id equals it, or the live board currently attached to port:<alias>. compact=true returns only key, serial, label, connection_id, state, alive, busy, operation, input_owner, hostname, attachment_label, flash_connected, flash_mode, identity_error, needs_provisioning, port_alias, port_addressable, registry_degraded, port_candidate and link states; the default returns the full listing. When registry_degraded is true, wait for recovery before writing. Owner-only port_candidate is historical evidence. Verify identity through identification before using the board."""
+        """List permitted devices, observed links and available capabilities. Connection-only grants expose their serial attachment. Listing reuses collector observations without starting a probe. Optional device keeps only the row whose key, serial or connection_id equals it, or the live board currently attached to port:<alias>. compact=true returns only key, serial, label, connection_id, state, alive, busy, operation, input_owner, hostname, attachment_label, flash_connected, flash_mode, flash_mode_current, identity_error, needs_provisioning, port_alias, port_addressable, registry_degraded, port_candidate and link states; the default returns the full listing. flash_mode is the last observation and may be stale. Use flash_mode_current for the current mode (empty if unconfirmed, unknown if undetermined). In the full listing, usb_wiring rows with current=true describe present attachments. Verified ADB may share the download port. Historical or registered ADB paths do not establish a current flash port. flash.state=unknown means no flash observation. When registry_degraded is true, wait for recovery before writing. Owner-only port_candidate is historical evidence. Verify identity through identification before using the board."""
         return call(ctx, adapter.devices, device=device, compact=compact)
 
     register_desktop_tools(server, adapter, Context, read_only, write, staging, call, owner_call, image_result)
@@ -2906,7 +2911,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     @server.tool(annotations=staging, structured_output=True)
     def scan_home_assistant_slots(origin: str, controller: str, revision: str, ctx: Context,
                                   live: bool = True, access_token: str | None = None) -> dict[str, Any]:
-        """Owner only. Discover Home Assistant controllers and read their slots. Use controller='' with a newly supplied access_token to list controllers, then scan the selected controller with that token. Omit access_token to reuse the selected controller's saved credential. With live=false read saved wiring only. A token supplied for a selected controller is saved only when save_home_assistant_slots confirms the returned scan and revision. Credentials are never returned."""
+        """Owner only. Discover Home Assistant controllers and read their slots. Use controller='' with a newly supplied access_token to list controllers, then scan the selected controller with that token. Omit access_token to reuse the selected controller's saved credential. With live=false read saved wiring only. Pass revision='' to read the current wiring. The scan stays bound to that revision and a later change prevents saving. A token supplied for a selected controller is saved only when save_home_assistant_slots confirms the returned scan and revision. Credentials are never returned."""
         if type(live) is not bool:
             raise ToolError('live must be a boolean')
         if not live and access_token is not None:

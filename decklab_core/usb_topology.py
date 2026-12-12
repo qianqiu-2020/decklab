@@ -344,7 +344,7 @@ def device_wiring(manager, device, snapshot):
     if snapshot['dev']:
         path = serial_usb_path(snapshot['dev'], snapshot['by_path'])
         rows['serial'] = {'state': 'identified' if snapshot['serial'] else 'unidentified',
-                          'device': snapshot['dev'], 'attachment': snapshot['by_path'], 'path': path}
+                          'current': True, 'device': snapshot['dev'], 'attachment': snapshot['by_path'], 'path': path}
         speed = usb_device(path).get('speed_mbps')
         if speed is not None:
             rows['serial']['speed_mbps'] = speed
@@ -380,6 +380,11 @@ def device_wiring(manager, device, snapshot):
         elif device.present and flash.get('connection_id') and snapshot['connection_id'] != flash['connection_id']:
             rows['flash']['state'] = 'last_verified'
             rows['flash'].pop('speed_mbps', None)
+    elif 'adb' in rows:
+        rows['flash'] = {'state': 'unknown'}
+    for kind in ('adb', 'flash'):
+        if kind in rows:
+            rows[kind]['current'] = rows[kind]['state'] == 'verified'
     return rows
 
 

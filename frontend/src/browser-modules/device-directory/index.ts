@@ -34,6 +34,7 @@ interface RowView {
   ref(card: HTMLDivElement | null): void;
   showUsage(event: MouseEvent): void;
 }
+interface AliasReply {ports: PortAliases; revision: string; guarded?: boolean; error?: string}
 interface WiringCheck {pending?: boolean; error?: string}
 type Jump = (direction: number, position: number | null) => void;
 
@@ -52,6 +53,7 @@ function create(options: Options) {
   // Port aliases are owner-only. Other viewers see only aliases carried by the
   // device rows their grant already exposes.
   let ownerAliases: PortAliases = {};
+  let aliasRevision = '', aliasSeq = 0, aliasSaving = false, degraded = false;
   let portAliases: PortAliases = {}, aliasesReadable = false, aliasesCheckedAt = -Infinity, aliasesLoading = false;
   let emptyPorts: EmptyPortRow[] = [], rowPorts = new Map<string, string>();
   const order = createDirectoryOrder(() => window.localStorage);
@@ -104,8 +106,8 @@ function create(options: Options) {
   // A collector that supports numbering marks every row with a boolean
   // port_addressable. An older collector omits the field and rejects every
   // numbering request, so a missing field never counts as addressable.
-  function numberablePort(device: Board) {
-    return !!portOf(device) && device.port_addressable === true;
+  function numberablePort(device: Board): device is Board & {by_path: string; connection_id: string} {
+    return !!device.by_path && !!device.connection_id && device.port_addressable === true;
   }
 
   function updateOverview(list: Board[], numberable?: boolean) {
@@ -120,7 +122,7 @@ function create(options: Options) {
     }
     // Numbering acts on the rows the filters leave visible, so the button must
     // follow that same set instead of the whole inventory.
-    view.canNumber = aliasesReadable && order.mode === 'port'
+    view.canNumber = !!aliasRevision && !degraded && !aliasSaving && order.mode === 'port'
       && (numberable ?? list.some(numberablePort));
     renderOverview(view);
   }
@@ -147,7 +149,7 @@ function create(options: Options) {
 
   function composePortAliases(list: Board[]): PortAliases {
     if (aliasesReadable) return ownerAliases;
-    const found: Record<string, string> = {};
+    const found: Record<string, string> = Object.create(null);
     for (const device of list) {
       const port = portOf(device);
       if (port && device.port_alias) found[port] = device.port_alias;
@@ -157,23 +159,29 @@ function create(options: Options) {
 
   function loadPortAliases(force = false) {
     // A refused read (non-owner viewer) is retried at the same pace as a refresh.
-    if (aliasesLoading || !force && Date.now() - aliasesCheckedAt < 30000) return;
+    if (aliasSaving || !force && (aliasesLoading || Date.now() - aliasesCheckedAt < 30000)) return;
+    const seq = ++aliasSeq;
     aliasesLoading = true;
     aliasesCheckedAt = Date.now();
     void fetch('/api/port-aliases', {cache: 'no-store'}).then(async response => {
-      const reply: {ports?: unknown} = await response.json();
+      const reply: AliasReply = await response.json();
+      if (seq !== aliasSeq) return;
       if (!response.ok || !reply.ports || typeof reply.ports !== 'object') throw new Error('port aliases unavailable');
-      acceptPortAliases(reply.ports as Record<string, unknown>);
+      acceptPortAliases(reply);
     }).catch(() => {
+      if (seq !== aliasSeq) return;
+      aliasRevision = '';
       aliasesReadable = false;
       ownerAliases = {};
       // A scoped viewer still gets row-level aliases from the device list.
       renderDevices(lastDevices);
-    }).finally(() => { aliasesLoading = false; });
+      redrawSelectedInfo();
+    }).finally(() => { if (seq === aliasSeq) aliasesLoading = false; });
   }
 
-  function acceptPortAliases(ports: Record<string, unknown>) {
-    const accepted: Record<string, string> = {};
+  function acceptPortAliases({ports, revision, guarded}: AliasReply) {
+    aliasRevision = guarded === true && typeof revision === 'string' ? revision : '';
+    const accepted: Record<string, string> = Object.create(null);
     for (const [port, alias] of Object.entries(ports)) if (typeof alias === 'string' && alias) accepted[port] = alias;
     ownerAliases = accepted;
     portAliases = ownerAliases;
@@ -190,34 +198,50 @@ function create(options: Options) {
     options.renderInfo(selected.info, selected);
   }
 
-  async function savePortAlias(port: string, alias: string) {
-    const response = await fetch('/api/port-aliases', {method: 'POST', cache: 'no-store',
-      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({port, alias})});
-    const reply: {ports?: Record<string, unknown>; error?: string} = await response.json();
-    if (!response.ok || !reply.ports) throw new Error(reply.error || '接口别名保存失败');
-    acceptPortAliases(reply.ports);
+  async function saveAliases(revision: string, change: object) {
+    if (aliasSaving || degraded || !revision || revision !== aliasRevision) throw new Error('请刷新接口别名后重试');
+    ++aliasSeq; // Ignore a poll that read the file before this write.
+    aliasesLoading = false;
+    aliasSaving = true;
+    try {
+      const response = await fetch('/api/port-aliases', {method: 'POST', cache: 'no-store',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...change, revision})});
+      const reply: AliasReply = await response.json();
+      if (!response.ok || !reply.ports) throw new Error(reply.error || '接口别名保存失败');
+      aliasSaving = false;
+      acceptPortAliases(reply);
+    } catch (error) {
+      aliasSaving = false;
+      loadPortAliases(true);
+      throw error;
+    }
+  }
+
+  function aliasFailure(error: unknown) {
+    window.alert(error instanceof Error ? error.message : String(error));
   }
 
   function numberPorts() {
-    if (!aliasesReadable || order.mode !== 'port') return;
-    const ports: string[] = [];
+    const revision = aliasRevision;
+    if (!revision || degraded || aliasSaving || order.mode !== 'port') return;
+    const selected = new Map<string, string>();
     for (const id of visibleOrder) {
       const device = visibleDevices.get(id);
-      const port = device ? portOf(device) : '';
-      // COM-name keys drift with enumeration and can never be a port: target.
-      if (device && numberablePort(device) && !ports.includes(port)) ports.push(port);
+      if (device && numberablePort(device)) selected.set(device.by_path, device.connection_id);
     }
-    if (!ports.length) return;
-    if (!window.confirm('将当前按接口顺序的 ' + ports.length + ' 个接口编号为 0–' + (ports.length - 1) + '？')) return;
-    void fetch('/api/port-aliases', {method: 'POST', cache: 'no-store',
-      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: 'number', ports})})
-      .then(async response => {
-        const reply: {ports?: Record<string, unknown>; error?: string} = await response.json();
-        if (!response.ok || !reply.ports) throw new Error(reply.error || '接口编号失败');
-        acceptPortAliases(reply.ports);
-      }).catch((error: unknown) => {
-        window.alert(error instanceof Error ? error.message : String(error));
-      });
+    if (!selected.size) return;
+    // Hidden and pending attachments still occupy their ports.
+    const occupied = new Set(lastDevices.map(device => device.by_path));
+    const history = new Set(lastDevices.filter(device => !device.by_path).map(device => device.last_path));
+    const remove = Object.keys(ownerAliases).filter(port => !occupied.has(port) && history.has(port));
+    const lines = ['将当前列表接线的 ' + selected.size + ' 个接口编号为 0–' + (selected.size - 1) + '？'];
+    if (remove.length) {
+      lines.push('同时移除以下历史接口别名');
+      for (const port of remove) lines.push('「' + ownerAliases[port] + '」 · ' + port);
+    }
+    if (!window.confirm(lines.join('\n'))) return;
+    void saveAliases(revision, {action: 'number', ports: [...selected.keys()],
+      connection_ids: [...selected.values()], remove_ports: remove}).catch(aliasFailure);
   }
 
   function focusOrder(id: string) { cardAt(id)?.focus(); }
@@ -233,10 +257,11 @@ function create(options: Options) {
     if (!device || (!rows?.serial && !rows?.adb && !rows?.flash)) return;
     const id = orderId(device), {serial, connection_id: connection} = device;
     loadPortAliases();
-    const port = device.by_path;
-    return {id, rows, expanded: wiringExpanded.has(id), translate,
-      portAlias: aliasesReadable && port && rows.serial ? {port, value: portAliases[port] || '',
-        save: (alias: string) => savePortAlias(port, alias)} : undefined,
+    const port = device.by_path, revision = aliasRevision;
+    // Replacing a cable must also discard the previous attachment's draft.
+    return {id: JSON.stringify([id, connection]), rows, expanded: wiringExpanded.has(id), translate,
+      portAlias: revision && !degraded && port && connection && rows.serial ? {port, value: portAliases[port] || '',
+        save: (alias: string) => saveAliases(revision, {port, alias, connection_id: connection})} : undefined,
       setExpanded(open: boolean) { if (open) wiringExpanded.add(id); else wiringExpanded.delete(id); },
       check: wiringChecks.get(connection),
       verify: rows.adb && serial && connection ? () => checkAdbWiring(device.key, serial, connection) : undefined,
@@ -375,13 +400,14 @@ function create(options: Options) {
     updateOverview(list, visible.some(numberablePort));
     visibleOrder = visible.map(orderId);
     rowPorts = new Map(visible.map((device, index) => [visibleOrder[index], portOf(device)]));
-    const occupied = new Set(list.map(portOf));
-    emptyPorts = order.mode !== 'port' || filter !== 'all' && filter !== 'offline' ? [] : Object.entries(portAliases)
+    const occupied = new Set(list.map(device => device.by_path)), revision = aliasRevision;
+    emptyPorts = !aliasesReadable || order.mode !== 'port' || filter !== 'all' && filter !== 'offline' ? [] : Object.entries(portAliases)
       .filter(([port, alias]) => !occupied.has(port) && (!query || (alias + ' ' + port).toLowerCase().includes(query)))
       .sort(([a], [b]) => comparePorts(a, b, portAliases))
-      .map(([port, alias]) => ({id: 'empty-port:' + port, port, alias, remove: () => {
-        void savePortAlias(port, '').catch(() => loadPortAliases(true));
-      }}));
+      .map(([port, alias]) => ({id: 'empty-port:' + port, port, alias,
+        remove: !revision || degraded ? undefined : () => {
+          void saveAliases(revision, {port, alias: '', connection_id: ''}).catch(aliasFailure);
+        }}));
     emptyMessage = query || filter !== 'all' ? '没有符合当前搜索和筛选条件的设备。' : '等待连接开发板串口。';
     const now = Date.now(), language = window.DeckLabI18n?.locale;
     const lightTheme = window.matchMedia?.('(prefers-color-scheme: light)').matches;
@@ -471,6 +497,11 @@ function create(options: Options) {
       const source = late ? lastDevices : rows;
       const list = registryDegraded ? source.map(row => ({...row, registry_degraded:true, input_owner:null})) : source;
       lastDevices = list;
+      // Empty inventories may still have aliases. A legacy empty response
+      // without station health cannot re-enable their removal.
+      if (reply.devices?.length || reply.registry_degraded != null) {
+        degraded = !!reply.registry_degraded || !!reply.devices?.some(row => row.registry_degraded);
+      }
       order.indexAttachments(list);
       const liveConnections = new Set(list.map(device => device.connection_id));
       for (const connection of wiringChecks.keys()) if (!liveConnections.has(connection)) wiringChecks.delete(connection);
@@ -516,6 +547,7 @@ function create(options: Options) {
         device.needs_provisioning = true;
         device.flash_connected = false;
         device.flash_mode = '';
+        device.flash_mode_current = '';
         device.flash_last_seen = 0;
         device.usb_wiring = {};
         device.links = {};
@@ -526,7 +558,7 @@ function create(options: Options) {
   }
 
   function infoFingerprint(board: Board | null | undefined) {
-    return board ? [board.key, board.connection_id, board.registry_degraded, board.info?.ts || 0, aliasesReadable, portAliases[portOf(board)] || '',
+    return board ? [board.key, board.connection_id, board.registry_degraded, board.info?.ts || 0, aliasRevision, degraded, portAliases[portOf(board)] || '',
       board.info?.serial_source || '', board.info?.identity_status || '',
       JSON.stringify(board.usb_wiring), JSON.stringify(board.links)].join('|') : '';
   }

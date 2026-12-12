@@ -110,7 +110,7 @@ function harness(storage = new Map(), clock = Date) {
   function pointer(name, x, y, target = doc) {
     return target.emit(name, {pointerType:'mouse', pointerId:1, isPrimary:true, button:0, clientX:x, clientY:y});
   }
-  return { byId, controller, createMode:context.DeckLabDevices.createMode, opened, usageHistory, storage, card, pointer, doc, grid, requests,
+  return { byId, controller, context, createMode:context.DeckLabDevices.createMode, opened, usageHistory, storage, card, pointer, doc, grid, requests,
     bindShortcuts: bind => context.DeckLabDevices.bindShortcuts(byId, bind), bindUsbTopology: context.DeckLabDevices.bindUsbTopology,
     renderWiring(key) {
       const board = controller.find(key), host = byId('d-info');
@@ -546,10 +546,10 @@ test('port order follows aliases, keeps offline boards in place and shows aliase
   await h.poll(devices);
   const sort = h.byId('device-sort');
   sort.value = 'port'; sort.emit('change');
-  await h.answer('/api/port-aliases', {ports, revision:'r1'});
+  await h.answer('/api/port-aliases', {guarded:true, ports, revision:'r1'});
   assert.deepEqual(h.order(), ['Y', 'X', 'Z', 'pending-usb-0:2.1', 'W', 'V']);
   const rows = h.cards().map(card => card.dataset.orderId ? card.dataset.key : 'empty:' + card.dataset.port);
-  assert.deepEqual(rows, ['Y', 'X', 'Z', 'empty:usb-0:1.9', 'pending-usb-0:2.1', 'W', 'V']);
+  assert.deepEqual(rows, ['Y', 'empty:usb-0:1.2', 'X', 'Z', 'empty:usb-0:1.9', 'pending-usb-0:2.1', 'W', 'V']);
   assert.match(h.card('X').textContent, /A2/);
   const empty = h.cards().find(card => card.dataset.port === 'usb-0:1.9');
   assert.match(empty.textContent, /B1.*空接口/);
@@ -576,11 +576,11 @@ test('port order follows aliases, keeps offline boards in place and shows aliase
 
 test('the serial wiring row edits the port alias and removing it from an empty port re-sorts', async () => {
   const h = harness();
-  await h.poll([board('X', {by_path:'usb-0:1.1', usb_wiring:{serial:{state:'identified', device:'/dev/ttyUSB0', attachment:'usb-0:1.1', path:'1-1.1'}}}),
+  await h.poll([board('X', {connection_id:'live', by_path:'usb-0:1.1', usb_wiring:{serial:{state:'identified', device:'/dev/ttyUSB0', attachment:'usb-0:1.1', path:'1-1.1'}}}),
     board('Y', {by_path:'usb-0:1.2'})]);
   const sort = h.byId('device-sort');
   sort.value = 'port'; sort.emit('change');
-  await h.answer('/api/port-aliases', {ports:{'usb-0:1.9':'A0'}, revision:'r1'});
+  await h.answer('/api/port-aliases', {guarded:true, ports:{'usb-0:1.9':'A0'}, revision:'r1'});
   assert.deepEqual(h.cards().map(card => card.dataset.port || card.dataset.key), ['usb-0:1.9', 'X', 'Y']);
   const wiring = h.renderWiring('X');
   const form = find(wiring, node => node.className === 'dev-port-alias');
@@ -589,12 +589,12 @@ test('the serial wiring row edits the port alias and removing it from an empty p
   input.value = ' B2 '; input.emit('input');
   await settle();
   form.emit('submit');
-  await h.answer('/api/port-aliases', {ports:{'usb-0:1.9':'A0', 'usb-0:1.1':'B2'}, revision:'r2'});
+  await h.answer('/api/port-aliases', {guarded:true, ports:{'usb-0:1.9':'A0', 'usb-0:1.1':'B2'}, revision:'r2'});
   assert.deepEqual(h.cards().map(card => card.dataset.port || card.dataset.key), ['usb-0:1.9', 'X', 'Y']);
   assert.match(h.card('X').textContent, /B2/);
   const remove = find(h.cards()[0], node => node.className === 'empty-port-remove');
   remove.click();
-  await h.answer('/api/port-aliases', {ports:{'usb-0:1.1':'B2'}, revision:'r3'});
+  await h.answer('/api/port-aliases', {guarded:true, ports:{'usb-0:1.1':'B2'}, revision:'r3'});
   assert.deepEqual(h.cards().map(card => card.dataset.port || card.dataset.key), ['X', 'Y']);
 });
 
@@ -618,19 +618,20 @@ test('viewers without alias access sort by row aliases and see no alias editor',
 
 test('owner numbering assigns the visible interface order', async () => {
   const h = harness();
-  await h.poll([board('A', {by_path:'usb-0:1.2', port_addressable:true}),
-    board('B', {by_path:'usb-0:1.1', port_addressable:true})]);
+  await h.poll([board('A', {by_path:'usb-0:1.2', connection_id:'two', port_addressable:true}),
+    board('B', {by_path:'usb-0:1.1', connection_id:'one', port_addressable:true})]);
   const sort = h.byId('device-sort');
   sort.value = 'port'; sort.emit('change');
-  await h.answer('/api/port-aliases', {ports:{'usb-0:1.1':'1', 'usb-0:1.2':'2'}, revision:'r1'});
+  await h.answer('/api/port-aliases', {guarded:true, ports:{'usb-0:1.1':'1', 'usb-0:1.2':'2'}, revision:'r1'});
   assert.deepEqual(h.order(), ['B', 'A']);
   const button = h.byId('device-number-ports');
   assert.equal(button.disabled, false);
   button.click();
   const post = h.requests.find(request => request.url === '/api/port-aliases');
   assert.equal(post.method, 'POST');
-  assert.deepEqual(JSON.parse(post.body), {action:'number', ports:['usb-0:1.1', 'usb-0:1.2']});
-  await h.answer('/api/port-aliases', {ports:{'usb-0:1.1':'0', 'usb-0:1.2':'1'}, revision:'r2'});
+  assert.deepEqual(JSON.parse(post.body), {action:'number', ports:['usb-0:1.1', 'usb-0:1.2'],
+    connection_ids:['one','two'], remove_ports:[], revision:'r1'});
+  await h.answer('/api/port-aliases', {guarded:true, ports:{'usb-0:1.1':'0', 'usb-0:1.2':'1'}, revision:'r2'});
   const alias = key => find(h.card(key), node => node.className === 'pill port-alias').textContent;
   assert.equal(alias('B'), '0');
   assert.equal(alias('A'), '1');
@@ -638,11 +639,11 @@ test('owner numbering assigns the visible interface order', async () => {
 
 test('numbering is disabled when the visible rows have no addressable port', async () => {
   const h = harness();
-  await h.poll([board('A', {by_path:'usb-0:1.1', port_addressable:true}),
+  await h.poll([board('A', {by_path:'usb-0:1.1', connection_id:'one', port_addressable:true}),
     board('B', {by_path:'COM7', port_alias:'A3', port_addressable:false})]);
   const sort = h.byId('device-sort');
   sort.value = 'port'; sort.emit('change');
-  await h.answer('/api/port-aliases', {ports:{'usb-0:1.1':'A4', 'COM7':'A3'}, revision:'r1'});
+  await h.answer('/api/port-aliases', {guarded:true, ports:{'usb-0:1.1':'A4', 'COM7':'A3'}, revision:'r1'});
   assert.equal(h.byId('device-number-ports').disabled, false);
   // Only the COM-keyed row survives the search, so there is nothing to number.
   const search = h.byId('device-search');
@@ -661,33 +662,124 @@ test('numbering stays disabled against a collector that does not advertise addre
   await h.poll([board('A', {by_path:'usb-0:1.2'}), board('B', {by_path:'usb-0:1.1'})]);
   const sort = h.byId('device-sort');
   sort.value = 'port'; sort.emit('change');
-  await h.answer('/api/port-aliases', {ports:{'usb-0:1.1':'1'}, revision:'r1'});
+  await h.answer('/api/port-aliases', {guarded:true, ports:{'usb-0:1.1':'1'}, revision:'r1'});
   assert.deepEqual(h.order(), ['B', 'A']);
   assert.equal(h.byId('device-number-ports').disabled, true);
   h.byId('device-number-ports').click();
   assert.equal(h.requests.some(request => request.method === 'POST'), false);
   // Once the collector is upgraded and marks its rows, numbering is offered.
-  await h.poll([board('A', {by_path:'usb-0:1.2', port_addressable:true}),
-    board('B', {by_path:'usb-0:1.1', port_addressable:true})]);
+  await h.poll([board('A', {by_path:'usb-0:1.2', connection_id:'two', port_addressable:true}),
+    board('B', {by_path:'usb-0:1.1', connection_id:'one', port_addressable:true})]);
   assert.equal(h.byId('device-number-ports').disabled, false);
   h.byId('device-number-ports').click();
   const post = h.requests.find(request => request.method === 'POST');
-  assert.deepEqual(JSON.parse(post.body), {action:'number', ports:['usb-0:1.1', 'usb-0:1.2']});
+  assert.deepEqual(JSON.parse(post.body), {action:'number', ports:['usb-0:1.1', 'usb-0:1.2'],
+    connection_ids:['one','two'], remove_ports:[], revision:'r1'});
 });
 
 test('COM-keyed ports are display-only and excluded from numbering', async () => {
   const h = harness();
   await h.poll([board('A', {by_path:'COM7', port_alias:'A3', port_addressable:false}),
-    board('B', {by_path:'usb-0:1.1', port_addressable:true})]);
+    board('B', {by_path:'usb-0:1.1', connection_id:'one', port_addressable:true})]);
   const sort = h.byId('device-sort');
   sort.value = 'port'; sort.emit('change');
-  await h.answer('/api/port-aliases', {ports:{'COM7':'A3', 'usb-0:1.1':'A4'}, revision:'r1'});
+  await h.answer('/api/port-aliases', {guarded:true, ports:{'COM7':'A3', 'usb-0:1.1':'A4'}, revision:'r1'});
   assert.match(h.card('A').title, /Windows 仅以 COM 名定位，此接口不能按别名寻址/);
   assert.equal(find(h.card('A'), node => node.className === 'pill port-alias').textContent, 'A3');
   h.byId('device-number-ports').click();
   const post = h.requests.find(request => request.url === '/api/port-aliases');
-  assert.deepEqual(JSON.parse(post.body), {action:'number', ports:['usb-0:1.1']});
-  await h.answer('/api/port-aliases', {ports:{'COM7':'A3', 'usb-0:1.1':'0'}, revision:'r2'});
+  assert.deepEqual(JSON.parse(post.body), {action:'number', ports:['usb-0:1.1'],
+    connection_ids:['one'], remove_ports:[], revision:'r1'});
+  await h.answer('/api/port-aliases', {guarded:true, ports:{'COM7':'A3', 'usb-0:1.1':'0'}, revision:'r2'});
+});
+
+test('history-only aliases are listed individually and cancel sends no request', async () => {
+  const h = harness(), sort = h.byId('device-sort');
+  const old = (name, path) => board(name, {alive:false, state:'offline', last_path:path, port_addressable:true});
+  await h.poll([pending('stale', {port_addressable:true})]);
+  sort.value = 'port'; sort.emit('change');
+  const devices = Array.from({length:6}, (_, i) => pending('live-' + i, {port_addressable:true}));
+  await h.poll([...devices, old('A','p'), old('B','q'), old('C','p'), old('D','live-0')]);
+  const ports = {p:'X', q:'Y', spare:'Reserve', 'live-0':'Keep'};
+  await h.answer('/api/port-aliases', {guarded:true, ports, revision:'r1'});
+  const button = h.byId('device-number-ports');
+  let prompt;
+  h.context.confirm = text => { prompt = text; return false; };
+  button.click();
+  assert.match(prompt, /6 个接口编号为 0–5/);
+  assert.deepEqual(prompt.split('\n').slice(2), ['「X」 · p', '「Y」 · q']);
+  assert.equal(h.requests.length, 0);
+  h.context.confirm = () => true;
+  button.click(); button.click();
+  assert.equal(h.requests.length, 1);
+  assert.deepEqual(JSON.parse(h.requests[0].body), {action:'number', revision:'r1',
+    ports:devices.map(row => row.by_path), connection_ids:devices.map(row => row.connection_id), remove_ports:['p','q']});
+});
+
+test('only the owner can remove an offline alias, and a late read cannot restore it', async () => {
+  let now = 0;
+  const h = harness(new Map(), class extends Date { static now() { return now; } }), sort = h.byId('device-sort');
+  const devices = [board('Old', {alive:false, state:'offline', last_path:'history', port_alias:'Past',
+    usb_wiring:{adb:{state:'last_verified', path:'2-3.1', current:false}, flash:{state:'unknown', current:false}}})];
+  await h.poll(devices);
+  sort.value = 'port'; sort.emit('change');
+  await h.answer('/api/port-aliases', {}, false);
+  assert.equal(h.cards().length, 1);
+  const wiring = h.renderWiring('Old');
+  assert.match(wiring.textContent, /ADB · 2-3.1.*刷机口 · 待核实/);
+  assert.doesNotMatch(wiring.textContent, /刷机口 · 2-3.1/);
+  const previous = {guarded:true, ports:{history:'Past'}, revision:'r1'};
+  now += 31000; await h.poll(devices);
+  await h.answer('/api/port-aliases', previous);
+  now += 31000; await h.poll(devices);
+  const lateRead = h.requests.shift();
+  const empty = h.cards().find(row => row.dataset.port === 'history');
+  find(empty, node => node.className === 'empty-port-remove').click();
+  assert.deepEqual(JSON.parse(h.requests[0].body), {port:'history', alias:'', connection_id:'', revision:'r1'});
+  await h.answer('/api/port-aliases', {guarded:true, ports:{}, revision:'r2'});
+  lateRead(previous); await settle();
+  assert.equal(h.cards().length, 1);
+  assert.doesNotMatch(h.card('Old').textContent, /Past/);
+});
+
+test('an alias draft is discarded on reconnection at the same port', async () => {
+  const h = harness(), device = pending('port', {usb_wiring:{serial:{state:'unidentified', path:'2-3'}}});
+  await h.poll([device]);
+  h.renderWiring(device.key);
+  await h.answer('/api/port-aliases', {guarded:true, ports:{port:'Original'}, revision:'r1'});
+  const input = () => find(h.renderWiring(device.key), node => node.tagName === 'input');
+  const before = input();
+  before.value = 'Draft'; before.emit('input'); await settle();
+  assert.equal(input().value, 'Draft');
+  await h.poll([{...device, connection_id:'new'}]);
+  assert.equal(input().value, 'Original');
+});
+
+test('old collectors and degraded inventories do not offer guarded numbering', async () => {
+  const h = harness(), sort = h.byId('device-sort');
+  await h.poll([pending('live', {port_addressable:true})]);
+  sort.value = 'port'; sort.emit('change');
+  await h.answer('/api/port-aliases', {ports:{old:'Past'}, revision:'r1'});
+  assert.equal(h.byId('device-number-ports').disabled, true);
+  assert.equal(find(h.grid, node => node.className === 'empty-port-remove'), undefined);
+  const next = harness(h.storage);
+  await next.poll([pending('live', {port_addressable:true, registry_degraded:true})]);
+  await next.answer('/api/port-aliases', {guarded:true, ports:{old:'Past'}, revision:'r1'});
+  assert.equal(next.byId('device-number-ports').disabled, true);
+  assert.equal(find(next.grid, node => node.className === 'empty-port-remove'), undefined);
+});
+
+test('empty inventories keep alias removal blocked until station health recovers', async () => {
+  const h = harness(), sort = h.byId('device-sort');
+  sort.value = 'port'; sort.emit('change');
+  await h.answer('/api/port-aliases', {guarded:true, ports:{spare:'Shelf'}, revision:'r1'});
+  const remove = () => find(h.grid, node => node.className === 'empty-port-remove');
+  assert.ok(remove());
+  for (const state of [true, undefined, false]) {
+    h.controller.poll();
+    await h.answer('/api/devices', {devices:[], registry_degraded:state});
+    assert.equal(!!remove(), state === false);
+  }
 });
 
 test('a shared physical USB path stays in the same label when changing modes', async () => {

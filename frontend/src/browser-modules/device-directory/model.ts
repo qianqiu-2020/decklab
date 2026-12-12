@@ -46,6 +46,7 @@ export interface Board {
   management_observation?: DeviceBmcObservation;
   flash_connected?: boolean;
   flash_mode?: string;
+  flash_mode_current?: string;
   flash_last_seen?: number;
   last_health_check?: number;
   serial_health?: {status?: string; reason?: string; last_success?: number};

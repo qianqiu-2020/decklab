@@ -148,6 +148,7 @@ class Client:
         self.ssh_user = None
         self.ssh_password = None
         self.token = token
+        self.client_id = ''
         self.execution_lease = None
         self.platform_device_id = None
         self.contract = None
@@ -180,6 +181,9 @@ class Client:
         if data is not None and len(data) > body_limit:
             raise ClientError('Request exceeds the service limit of %d bytes' % body_limit)
         headers = {'Content-Type': 'application/json'}
+        # Explicit terminal controllers take precedence over caller metadata.
+        if self.client_id and 'client_id' not in (payload or {}) and 'client_id' not in (query or {}):
+            headers['X-DeckLab-Client-Id'] = self.client_id
         if self.token:
             headers['Authorization'] = 'Bearer ' + self.token
         request = Request(url, data=data, headers=headers)

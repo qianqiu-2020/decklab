@@ -562,7 +562,7 @@ class InventoryTests(unittest.TestCase):
                 patch('decklab_core.usb_topology.usb_device', return_value={}):
             row = next(r for r in self.get()[1]['devices'] if r['serial'] == 'C')
         self.assertFalse(row['flash_connected'])
-        self.assertEqual(row['usb_wiring']['flash'], dict(state='last_verified', path='1-2'))
+        self.assertEqual(row['usb_wiring']['flash'], dict(state='last_verified', path='1-2', current=False))
 
     def test_degraded_inventory_and_health_survive_slow_or_dead_registry(self):
         with patch.object(self.owner, 'board_lease', side_effect=RegistryUnavailable()):

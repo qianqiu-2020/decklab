@@ -8,6 +8,7 @@ export interface BoardLink {
 
 export type WireKind = 'serial' | 'adb' | 'flash';
 export interface Wire {
+  current?: boolean;
   state: string;
   path?: string;
   device?: string;
