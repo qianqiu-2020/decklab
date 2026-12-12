@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -17,6 +18,7 @@ class CaptureRecoveryTests(unittest.TestCase):
     @contextmanager
     def reader(self, platform, profiles=None):
         manager = platform(profiles=profiles or ProfileBook())
+        manager.tasks = SimpleNamespace(registry_owner=SimpleNamespace(supports_board=False))
         catalogue = manager.board_registry = Mock()
         catalogue.attachment_label.return_value = ''
         catalogue.get_probe_settings.return_value = None
@@ -120,7 +122,7 @@ class CaptureRecoveryTests(unittest.TestCase):
                     device.run_probe.assert_not_called()
                     device._protocol_reply.assert_not_called()
                     settings.return_value = {'mode': 'linux', 'command': ''}
-                    device._identify_retry_at = 0
+                    device._identify_retry_at = device._reply_retry_at = 0
                     yield b'\nboard login: '
                     self.idle(device)
                     device.run_probe.assert_called_once()
@@ -128,3 +130,98 @@ class CaptureRecoveryTests(unittest.TestCase):
 
                 self.capture(device, handle, frames())
                 self.assertEqual(device.bytes, len(b'boot\nboard login: \nboard login: '))
+
+    def test_thread_start_failure_preserves_reader_and_retries_only_fresh_input(self):
+        for platform in (Manager, windows_manager.WindowsManager):
+            for action in ('reply', 'controller', 'identify'):
+                with (self.subTest(platform=platform, action=action),
+                      self.reader(platform) as (device, handle, _),
+                      patch('decklab_core.device.time', wraps=time) as clock):
+                    clock.monotonic.return_value = time.monotonic()
+
+                    def frames():
+                        feed = device.terminal.screen.feed
+                        if action == 'reply':
+                            feed.return_value = ['obsolete']
+                        elif action == 'controller':
+                            device.set_controller_candidate('')
+                        else:
+                            self.arm(device)
+                        first = b'board login: ' if action == 'identify' else b'boot'
+                        with patch.object(threading.Thread, 'start', side_effect=RuntimeError('quota')) as start:
+                            yield first
+                            yield b'\nmore'
+                            start.assert_called_once()
+                            self.assertFalse(device._reply_running or device._controller_running
+                                             or device.auto_identify_started or device._replies)
+                            self.assertEqual(device.bytes, len(first) + 5)
+                            device.manager.board_registry.get_probe_settings.assert_not_called()
+                        clock.monotonic.return_value += 1.1
+                        if action == 'reply':
+                            feed.return_value = ['fresh']
+                        if action == 'identify':
+                            yield b'\nordinary output'
+                            device.run_probe.assert_not_called()
+                            yield b'\nboard log'
+                            yield b'in: '
+                        else:
+                            yield b'\nready'
+                        self.idle(device)
+                        if action == 'reply':
+                            device._protocol_reply.assert_called_once()
+                            self.assertEqual(device._protocol_reply.call_args.args[0], 'fresh')
+                        elif action == 'controller':
+                            device._write.assert_called_once_with('help\n', controller_probe=True)
+                        else:
+                            device.run_probe.assert_called_once()
+
+                    self.capture(device, handle, frames())
+
+    def test_failed_reply_drops_queued_output_and_allows_later_dispatch(self):
+        with self.reader(Manager) as (device, handle, _), patch('decklab_core.device.time', wraps=time) as clock:
+            clock.monotonic.return_value = time.monotonic()
+            device._protocol_reply.side_effect = [RuntimeError('fixture'), True]
+            device.terminal.screen.feed.side_effect = [['failed', 'queued'], ['early'], ['fresh']]
+
+            def frames():
+                yield b'first'
+                self.idle(device)
+                self.assertFalse(device._replies)
+                yield b'second'
+                clock.monotonic.return_value += 1.1
+                yield b'third'
+                self.idle(device)
+
+            self.capture(device, handle, frames())
+            self.assertEqual([call.args[0] for call in device._protocol_reply.call_args_list], ['failed', 'fresh'])
+
+    def test_pending_reply_does_not_cross_connection_or_reader_replacement(self):
+        for change in ('connection', 'reader'):
+            with self.subTest(change=change), self.reader(Manager) as (device, handle, _):
+                entered, release = threading.Event(), threading.Event()
+
+                def preferences(port):
+                    entered.set()
+                    release.wait(2)
+
+                device.manager.board_registry.get_probe_settings.side_effect = preferences
+                device.terminal.screen.feed.side_effect = [['old'], ['new']]
+
+                def frames():
+                    yield b'first'
+                    try:
+                        self.assertTrue(entered.wait(1))
+                        if change == 'connection':
+                            device.connection_id = 'changed'
+                        else:
+                            device.prepare_reader()
+                    finally:
+                        release.set()
+                    self.idle(device)
+                    device._protocol_reply.assert_not_called()
+
+                self.capture(device, handle, frames())
+                self.capture(device, handle, [b'second'])
+                self.idle(device)
+                device._protocol_reply.assert_called_once()
+                self.assertEqual(device._protocol_reply.call_args.args[0], 'new')

@@ -1092,12 +1092,7 @@ class Manager:
                         with d.write_lock:
                             if d.stop.is_set() or d.capture_paused.is_set() or not self._matches(d):
                                 break
-                            profile = d.local_profile
-                            with d.cv:
-                                d.console_tail = ''
-                                d.terminal.reset_input()
-                                d.newline = profile.line_ending
-                            settings = profile.serial
+                            settings = d.prepare_reader()
                             path = os.path.join(BY_PATH, d.by_path)
                             d.fd = uart_native.open_capture(path, d.identity, settings)
                             if d.fd is None:

@@ -45,6 +45,15 @@ from . import ssh_native
 from .adb_native import NativeComCapture
 
 
+def _start_background(target, *args):
+    """Resource exhaustion must not escape into the sole UART reader."""
+    try:
+        threading.Thread(target=target, args=args, daemon=True).start()
+    except (RuntimeError, OSError):
+        return False
+    return True
+
+
 class Device:
     """One physical connection, optionally bound to a persistent board serial."""
     def __init__(self, key, dev, manager=None, record=None, board=None):
@@ -91,6 +100,9 @@ class Device:
         self.auto_identify_started = False
         self.auto_identify_until = 0.0
         self._identify_retry_at = 0.0
+        self._identify_tail = ''
+        self._reader = object()
+        self._reply_retry_at = 0.0
         self._reply_lock = threading.Lock()
         self._replies = deque(maxlen=32)
         self._reply_running = False
@@ -209,6 +221,19 @@ class Device:
         if not isinstance(book, ProfileBook):
             book = ProfileBook.from_env()
         return book.resolve(self.serial, self.by_path)
+
+    def prepare_reader(self):
+        """Called under write_lock. A reopened descriptor may reuse its number."""
+        profile = self.local_profile
+        self._reader = object()
+        with self._reply_lock:
+            self._replies.clear()
+        with self.cv:
+            self.console_tail = self._identify_tail = ''
+            self.auto_identify_started = False
+            self.terminal.reset_input()
+            self.newline = profile.line_ending
+        return profile.serial
 
     @property
     def _probe_catalogue(self):
@@ -376,6 +401,7 @@ class Device:
         self.identity_error = '已进入换板识别模式；新板出现登录提示后自动识别一次'
         self.auto_identify_started = False
         self._identify_retry_at = 0.0
+        self._identify_tail = ''
         self.started = time.time()
         with self.capture_lock:
             self.capture_events.clear()
@@ -538,7 +564,7 @@ class Device:
                     links = getattr(self.manager, 'console_links', None)
                     if links is not None:
                         links.observe(self, self.console_tail)
-                    self._maybe_auto_identify(self.console_tail)
+                    self._maybe_auto_identify(text)
                     end_off = self.base + len(self.buf)
                     presentation = self.visibility.file_transfer_presentation(b, internal)
                     replies = terminal.screen.feed(presentation, end_off, raw_length=len(b))
@@ -557,26 +583,37 @@ class Device:
             # Terminal replies also require registry authorization. Keep them
             # ordered and bounded without parking either platform's reader.
             with self._reply_lock:
-                self._replies.extend((reply, connection) for reply in replies)
+                if time.monotonic() < self._reply_retry_at:
+                    return
+                self._replies.extend((reply, connection, self._reader) for reply in replies)
                 if not self._reply_running:
                     self._reply_running = True
-                    threading.Thread(target=self._send_replies, daemon=True).start()
+                    if not _start_background(self._send_replies):
+                        self._discard_replies()
         else:
             for reply in replies:
                 self._protocol_reply(reply, connection)
 
+    def _discard_replies(self):
+        # Caller holds _reply_lock. A failed write must never be replayed.
+        self._replies.clear()
+        self._reply_running = False
+        self._reply_retry_at = time.monotonic() + 1
+
     def _send_replies(self):
-        while True:
-            with self._reply_lock:
-                if not self._replies:
-                    self._reply_running = False
-                    return
-                reply, connection = self._replies.popleft()
-            try:
+        try:
+            while True:
+                with self._reply_lock:
+                    if not self._replies:
+                        self._reply_running = False
+                        return
+                    reply, connection, reader = self._replies.popleft()
                 _ = self.profile  # Automatic input requires readable preferences.
-            except RegistryUnavailable:
-                continue
-            self._protocol_reply(reply, connection)
+                if reader is self._reader and connection == self.connection_id:
+                    self._protocol_reply(reply, connection, reader)
+        except Exception:
+            with self._reply_lock:
+                self._discard_replies()
 
     def capture_event(self, name, *, connection=None, received=None):
         store = getattr(self.manager, 'store', None)
@@ -612,7 +649,7 @@ class Device:
         finally:
             store.lock.release()
 
-    def _protocol_reply(self, text, connection=None):
+    def _protocol_reply(self, text, connection=None, reader=None):
         from .board_maintenance import maintenance_for
         maintenance = maintenance_for(self.manager)
         try:
@@ -620,19 +657,20 @@ class Device:
             # but are still writes: board execution ownership and flash holds
             # must fence the collector's automatic input as well.
             with maintenance.operation(self.serial, allow_parallel=True) if maintenance else nullcontext():
-                return self._protocol_reply_locked(text, connection)
+                return self._protocol_reply_locked(text, connection, reader)
         except (TransactionError, RegistryUnavailable):
             return False
 
-    def _protocol_reply_locked(self, text, connection=None):
+    def _protocol_reply_locked(self, text, connection=None, reader=None):
         # System replies use the same write lock and pinned connection, but do
         # not claim user input, change termios or become command-history entries.
         with self.write_lock:
-            if (self.stop.is_set() or not self.present or self.fd is None
-                    or connection is not None and connection != self.connection_id):
-                return False
             if getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None) is not None:
                 self.transactions.check_owner('service', include_uart=False)
+            if (self.stop.is_set() or self.capture_paused.is_set() or not self.present or self.fd is None
+                    or reader is not None and reader is not self._reader
+                    or connection is not None and connection != self.connection_id):
+                return False
             if sys.platform == 'win32':
                 try:
                     encoded = text.encode('utf-8')
@@ -703,12 +741,14 @@ class Device:
                 or self.serial or self.auto_identify or self.serial_settings != SerialSettings()):
             return
         if self._probe_catalogue is None:
-            return self._probe_controller(self.connection_id)
+            return self._probe_controller(self.connection_id, self._reader)
         if not self._controller_running:
             self._controller_running = True
-            threading.Thread(target=self._probe_controller, args=(self.connection_id,), daemon=True).start()
+            if not _start_background(self._probe_controller, self.connection_id, self._reader):
+                self._controller_running = False
+                self._controller_probe_after = now + 1
 
-    def _probe_controller(self, connection):
+    def _probe_controller(self, connection, reader):
         try:
             try:
                 if self.profile.probe == 'manual':
@@ -718,7 +758,7 @@ class Device:
                 self._controller_probe_after = time.monotonic() + 1
                 return
             with self.transactions.begin('controller-identify', 2, expected_connection=connection) as lease:
-                if (self.serial or self.auto_identify or self._controller_input_attempted
+                if (reader is not self._reader or self.serial or self.auto_identify or self._controller_input_attempted
                         or self._controller_candidate is None or self.controller_role
                         or time.monotonic() >= self._controller_probe_until
                         or self.terminal.input_pending or self.capture_paused.is_set()):
@@ -786,18 +826,22 @@ class Device:
             return
         if now < self._identify_retry_at:
             return
-        clean = ANSI.sub('', text)
+        # Keep split prompts, but never retry from a prompt preceding a failure.
+        self._identify_tail = (self._identify_tail + text)[-4096:]
+        clean = ANSI.sub('', self._identify_tail)
         if not (re.search(RE_PROMPT, clean, re.M) or re.search(RE_LOGIN, clean, re.I)):
             return
+        self._identify_tail = ''
         self.auto_identify_started = True
-        threading.Thread(target=self._identify_once, args=(self.connection_id, self.auto_identify_until),
-                         daemon=True).start()
+        if not _start_background(self._identify_once, self.connection_id, self.auto_identify_until, self._reader):
+            self.auto_identify_started = False
+            self._identify_retry_at = now + 1
 
-    def _identify_once(self, connection, deadline):
+    def _identify_once(self, connection, deadline, reader):
         manager = self.manager
 
         def current():
-            return (self.connection_id == connection and self.auto_identify_until == deadline
+            return (reader is self._reader and self.connection_id == connection and self.auto_identify_until == deadline
                     and manager.devices.get(self.by_path) is self
                     and manager.armed_paths.get(self.by_path) == deadline)
 
