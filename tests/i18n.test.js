@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'static/i18n.js'), 'utf8');
 
 function fixture(saved, browser = 'en-US') {
-  let observe;
+  let observe, observers = 0, patterns = 0;
   function element(id, ignored = false) {
     return {nodeType: 1, childNodes: [], attributes: {}, value: '',
       closest() { return ignored ? this : null; },
@@ -38,12 +38,33 @@ function fixture(saved, browser = 'en-US') {
     localStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)},
     document: {documentElement: root, querySelectorAll: () => [select]},
     CustomEvent: class {}, dispatchEvent() {},
-    MutationObserver: class {constructor(fn) { observe = fn; } observe() {}}};
+    RegExp: class extends RegExp {constructor(...args) { super(...args); patterns++; }},
+    MutationObserver: class {constructor(fn) { observe = fn; } observe() { observers++; }}};
   sandbox.window = sandbox;
   vm.runInNewContext(source, sandbox);
   return {api: sandbox.DeckLabI18n, heading, button, output, commandText, labelText, diffText,
-    root, select, storage, mutate: node => observe([{type: 'characterData', target: node}])};
+    root, select, storage, usage: () => [observers, patterns],
+    insert: node => observe([{type: 'childList', target: root, addedNodes: [node]}]),
+    mutate: node => observe([{type: 'characterData', target: node}])};
 }
+
+const zh = fixture(null, 'zh-CN');
+zh.api.setDefaultLocale('zh-CN');
+assert.equal(zh.api.translate('占用输入'), '占用输入');
+assert.deepEqual(zh.usage(), [0, 0], 'native-language pages do not watch mutations or compile the dictionary');
+zh.heading.nodeValue = '释放输入';
+zh.api.setDefaultLocale('en');
+assert.equal(zh.heading.nodeValue, 'Release input', 'first translation uses current text');
+assert.equal(zh.button.attributes.title, 'Reserve serial input; others can still view output');
+const detached = zh.root.childNodes.splice(1, 1)[0];
+zh.api.setLocale('zh-CN');
+zh.root.childNodes.push(detached);
+zh.insert(detached);
+assert.equal(zh.heading.nodeValue, '释放输入');
+assert.equal(zh.button.attributes.title, '可选占用串口输入，其他人仍可查看输出');
+zh.api.setLocale('en');
+assert.equal(zh.heading.nodeValue, 'Release input');
+assert.deepEqual(zh.usage(), [1, 1], 'switches share one watcher and one expression');
 
 const h = fixture(null, 'en-US');
 assert.equal(h.heading.nodeValue, 'Reserve input');

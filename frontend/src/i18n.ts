@@ -2576,8 +2576,7 @@
   const attributeNames = ['title', 'placeholder', 'aria-label'] as const;
   type AttributeName = typeof attributeNames[number];
 
-  const keys = Object.keys(dictionary).sort((a, b) => b.length - a.length);
-  const pattern = new RegExp(keys.map(key => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+  let pattern: RegExp | undefined;
   const ignored = '#d-term,.xterm,#d-name,#d-dev,#log-location,#ft-board,#bc-left-device,#bc-right-device,#ft-target-device,.nm:not(.pending-name),.sniff,.last:not(.empty-output),.actor,.command-chip,.bc-content,.bc-clue-text,#d-command-nav,#boot-search-matches,code,script,style,[data-i18n-ignore]';
   const originals = new WeakMap<Text, Translation>();
   const attributes = new WeakMap<Element, Partial<Record<AttributeName, Translation>>>();
@@ -2594,7 +2593,12 @@
     }
   } catch (_) {}
   function translate(text: string): string {
-    return locale === 'en' ? String(text).replace(pattern, key => dictionary[key]) : text;
+    if (locale !== 'en') return text;
+    if (!pattern) {
+      const keys = Object.keys(dictionary).sort((a, b) => b.length - a.length);
+      pattern = new RegExp(keys.map(key => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+    }
+    return String(text).replace(pattern, key => dictionary[key]);
   }
   function excluded(element: Element | null): boolean {
     return Boolean(element?.closest?.(ignored));
@@ -2631,11 +2635,28 @@
     });
     element.childNodes.forEach(visit);
   }
+  // Chinese is the source language. Only track originals once English has
+  // actually been shown, including translated nodes later reinserted in Chinese.
+  let observing = false;
+  function translatePage() {
+    if (!observing) {
+      if (locale !== 'en') return;
+      new MutationObserver(changes => {
+        changes.forEach(change => {
+          if (change.type === 'childList') change.addedNodes.forEach(visit);
+          else visit(change.target);
+        });
+      }).observe(document.documentElement, { subtree: true, childList: true, characterData: true,
+        attributes: true, attributeFilter: [...attributeNames] });
+      observing = true;
+    }
+    visit(document.documentElement);
+  }
   function applyLocale(next: DeckLabLocale) {
     locale = next;
     document.documentElement.lang = locale;
     languageSelects().forEach(select => { select.value = locale; });
-    visit(document.documentElement);
+    translatePage();
     global.dispatchEvent(new CustomEvent('decklab-language-change', { detail: locale }));
   }
   function setLocale(value: string) {
@@ -2654,12 +2675,5 @@
     select.addEventListener('change', () => setLocale(select.value));
   });
   document.documentElement.lang = locale;
-  visit(document.documentElement);
-  new MutationObserver(changes => {
-    changes.forEach(change => {
-      if (change.type === 'childList') change.addedNodes.forEach(visit);
-      else visit(change.target);
-    });
-  }).observe(document.documentElement, { subtree: true, childList: true, characterData: true,
-    attributes: true, attributeFilter: [...attributeNames] });
+  translatePage();
 })(window);
