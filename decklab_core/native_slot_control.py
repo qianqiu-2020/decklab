@@ -23,9 +23,11 @@ from .native_control_download import VERIFY_SECONDS, discardable
 from .native_flash_identity import EEPROMTask
 from .native_flash_probe import _unverified
 from .storage import IdentityError
-from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
+from .tasks import (BOARD_CONTROL_TASK_KINDS, TASK_ID, RegistryOutcomeUnknown, RegistryUnavailable,
+                    TaskCancelled, TaskError, task_cancelled)
 from .transactions import TransactionError, transactions_for
-from .wiring_diagnosis import BootOutputObserver, WiringEvidence, echo_status, identity_status, record_diagnosis
+from .wiring_diagnosis import (BootOutputObserver, WiringEvidence, echo_status, identity_status,
+                               raise_registry_failure, record_diagnosis)
 
 TASK_KIND = 'hardware-enter-download'
 # One controlled wait for the new download enumeration and boot output,
@@ -307,7 +309,41 @@ def pair_slot_control_available(tasks):
             and isinstance(ready, dict) and ready.get('pair_slot_control') is True)
 
 
+def _blocking_task(owner, task_id, *, serial=None):
+    """Only the web owner can start a slot task. Use its receipt scope.
+
+    Local reservations must refer to a running control on that exact board.
+    Without a serial, the ID comes only from this accept-board conflict.
+    Go already looked up the resource holder in the admission transaction.
+    Its task can be terminal and still hold the resource for recovery.
+    """
+    if not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id):
+        return None
+    try:
+        task = owner.query(actor='web', task_id=task_id, serial=serial).get('task')
+    except TaskError:
+        # A missing or unreadable blocker never turns a refusal into a retry.
+        return None
+    if not isinstance(task, dict) or task.get('id') != task_id:
+        return None
+    if serial is not None:
+        if (task.get('kind') not in BOARD_CONTROL_TASK_KINDS or task.get('state') != 'running'
+                or task.get('board_targets') != [serial]):
+            return None
+    return task_id
+
+
+def _busy_error(message, owner, task_id, *, serial=None, code=None):
+    task_id = _blocking_task(owner, task_id, serial=serial)
+    message = message.partition('（阻塞任务：')[0] + ('，未发送控制请求' if serial else '，本次未发送控制请求')
+    if task_id:
+        message += f'（阻塞任务：{task_id}）'
+    return TaskError(message, 423, blocking_task_id=task_id, code=code)
+
+
 def start(slots, payload, *, verify=False):
+    if payload.get('actor', 'web') != 'web':
+        raise TaskError('只有管理员可以修改工位接线', 403)
     if set(payload) - {'action', 'actor', 'key', 'scan', 'slot', 'revision', 'request_id', 'connection_id', 'client_id'}:
         raise TaskError('槽位识别请求无效')
     slot, scan_id, connection = (payload.get(name) for name in ('slot', 'scan', 'connection_id'))
@@ -328,6 +364,9 @@ def start(slots, payload, *, verify=False):
                         else '当前工位无法独占 USB 枚举，请先选择待识别串口', 409)
     digest = tasks.store.request_digest({key: payload.get(key) for key in ('action', 'slot', 'scan', 'connection_id')})
     validate_request(request_id, digest)
+
+    def busy(message):
+        return _busy_error(message, owner, slots.in_use_tasks.get(prior), serial=prior)
 
     def replay():
         original = owner.match_board_request('web', request_id, digest)
@@ -366,9 +405,9 @@ def start(slots, payload, *, verify=False):
             # The bound board may be online; the Go admission refuses running
             # tasks, leases, holds and center allocations with 423.
             if prior in slots.in_use:
-                raise TaskError('该槽位的板卡仍被控制任务占用', 423)
+                raise busy('该槽位的板卡仍被控制任务占用')
         elif prior and (slots._online(prior) or prior in slots.in_use):
-            raise TaskError('该槽位的原板卡在线或仍被任务占用', 423)
+            raise busy('该槽位的原板卡在线或仍被任务占用')
         if any_uart:
             console = EchoConsole(manager, prior if verify else '')
             # The admission key stands in for the unknown UART. It derives
@@ -395,9 +434,9 @@ def start(slots, payload, *, verify=False):
                     or slots.settings.snapshot()['revision'] != snapshot['revision']):
                 raise TaskError('接线清单已变化，未发送控制请求', 409)
             if prior and not verify and (slots._online(prior) or prior in slots.in_use):
-                raise TaskError('该槽位的原板卡已上线或被占用，未发送控制请求', 423)
+                raise busy('该槽位的原板卡已上线或被占用')
             if verify and prior in slots.in_use:
-                raise TaskError('该槽位的板卡仍被控制任务占用，未发送控制请求', 423)
+                raise busy('该槽位的板卡仍被控制任务占用')
 
     def send(check, outcome, transport):
         command.run(check, outcome=outcome)
@@ -489,10 +528,17 @@ def start_download(console, controller, client, request_id, digest, check_wiring
             before = {(row['target_id'], row['target_generation']) for row in _targets(discovery)}
             # Only bytes received from here on count as boot output.
             observer.begin(manager)
-            send(check_dispatch, outcome, transport)
+            try:
+                send(check_dispatch, outcome, transport)
+            except (TaskCancelled, RegistryUnavailable):
+                raise
+            except (TaskError, TransactionError) as error:
+                evidence.send_failure(error, receipt, issued=bool(issued))
+                raise
             evidence.controller(present=True, provider=provider, identity=controller['controller'],
                                 transport=receipt.get('transport', ''))
-            evidence.control(receipt, issued=bool(issued))
+            if issued or receipt.get('serial_written') or receipt.get('acknowledged'):
+                evidence.control(receipt, issued=bool(issued))
             if not receipt.get('acknowledged'):
                 raise TaskError('未收到控制器的下载模式确认，请核对原任务和板卡状态', 502)
             return before
@@ -575,8 +621,9 @@ def start_download(console, controller, client, request_id, digest, check_wiring
                 else:
                     manager.bind_linked_console(echo, serial, echo_connection, slot_task=context.id)
             except TransactionError as error:
+                raise_registry_failure(error)
                 evidence.binding('failed')
-                raise TaskError(str(error), getattr(error, 'status', 409)) from error
+                raise TaskError(str(error), error.status, code=error.code) from error
             except IdentityError:
                 # Another board took this serial or the connection changed
                 # after the identity check; the receipt must not say bound.
@@ -590,13 +637,12 @@ def start_download(console, controller, client, request_id, digest, check_wiring
             if saving is not None:
                 reply['slot_binding'] = _save_slot(context, owner, saving, serial)
             return reply
-        except RegistryUnavailable:
-            # The registry owner is unavailable; do not add another call.
-            raise
-        except (TaskError, TaskCancelled, IdentityError) as error:
+        except (TaskError, TaskCancelled, IdentityError, TransactionError) as error:
+            # Lease checks also run before send and when acquiring the echo UART.
+            raise_registry_failure(error)
             if (evidence.document.get('binding') or {}).get('status') == 'requested':
                 evidence.binding('failed')
-            evidence.error('cancelled' if isinstance(error, TaskCancelled) else str(error))
+            evidence.error('cancelled' if task_cancelled(error) else str(error))
             record_diagnosis(context, owner, evidence, receipt)
             raise
         finally:
@@ -610,6 +656,11 @@ def start_download(console, controller, client, request_id, digest, check_wiring
         if task:
             return task
         raise
+    except TaskError as error:
+        if error.status != 423:
+            raise
+        raise _busy_error(str(error), tasks.registry_owner, getattr(error, 'blocking_task_id', None),
+                          code=getattr(error, 'code', None)) from error
     return {'task': task}
 
 

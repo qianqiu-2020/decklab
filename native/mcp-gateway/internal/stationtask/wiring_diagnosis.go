@@ -59,7 +59,7 @@ var wiringDiagnosisSteps = [wiringDiagnosisStepCount]string{
 var wiringDiagnosisCodes = map[string]string{
 	"ok": "ok", "ready": "ok", "ready-pair-only": "ok",
 	"pair-only-pending-serial": "warning", "boot-output-unmarked": "warning", "echo-from-other-uart": "warning",
-	"controller-offline": "error", "controller-not-acknowledged": "error", "no-boot-output": "error",
+	"control-not-sent": "error", "controller-offline": "error", "controller-not-acknowledged": "error", "no-boot-output": "error",
 	"no-new-usb": "error", "ambiguous-new-usb": "error", "loader-unavailable": "error",
 	"loader-prepare-failed": "error", "uart-not-wired": "error", "uart-not-collected": "error",
 	"uart-ambiguous": "error", "serial-mismatch": "error", "eeprom-empty": "error",
@@ -76,6 +76,7 @@ var wiringCheckCodes = map[string]bool{
 }
 
 var wiringDiagnosisActions = map[string][]string{
+	"control-not-sent":            {"check-board-status", "check-task-receipt"},
 	"controller-offline":          {"check-controller-usb"},
 	"controller-not-acknowledged": {"check-controller-usb", "retry"},
 	"no-boot-output":              {"check-reset-wire", "check-uart-cable"},
@@ -356,6 +357,9 @@ func (e wiringDiagnosisEvidence) controlStep() wiringStep {
 	if e.Control == nil {
 		return wiringPending()
 	}
+	if e.Control.Result == "not-sent" && !e.Control.SerialWritten {
+		return wiringFail("control-not-sent")
+	}
 	if e.Control.Result != "acknowledged" {
 		return wiringFail("controller-not-acknowledged")
 	}
@@ -570,6 +574,12 @@ func (d wiringDiagnosis) valid() bool {
 		return false
 	}
 	for index, check := range d.Checks {
+		// The journal fences dispatch by the top-level code. A check
+		// cannot assert a refusal independently of that decision.
+		if (check.Code == "control-not-sent") != (d.Code == "control-not-sent" && check.Step == "control") ||
+			check.Code == "control-not-sent" && (d.Step != "control" || check.Status != "fail") {
+			return false
+		}
 		if check.Step != wiringDiagnosisSteps[index] || !wiringEnum(check.Status, "ok", "warn", "fail", "skip", "pending") ||
 			!wiringCheckCodes[check.Code] && wiringDiagnosisCodes[check.Code] == "" ||
 			check.Status == "fail" && check.Code == "" || (check.Status == "skip" || check.Status == "pending") && check.Code != "" {

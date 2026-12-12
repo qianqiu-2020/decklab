@@ -17,7 +17,8 @@ import time
 from .boot_stage import BOARD_STAGE_MARKERS, BOARD_STAGE_NOISE
 from .esphome_control import controller_role
 from .flash_discovery import placeholder_serial
-from .tasks import TaskError
+from .tasks import ControllerUnreachable, RegistryUnavailable, TaskError, task_cancelled
+from .transactions import TransactionError
 
 VERSION = 1
 MAX_EVIDENCE_BYTES = 15 * 1024      # the Go request limit is 16 KiB with the header
@@ -36,7 +37,8 @@ MAX_POLL_TEXT = 64 * 1024
 # Stable codes the Go classifier may return (docs/modules/hardware-control.md).
 CODES = frozenset((
     'ok', 'ready', 'ready-pair-only', 'pair-only-pending-serial', 'controller-offline',
-    'controller-not-acknowledged', 'no-boot-output', 'boot-output-unmarked', 'no-new-usb', 'ambiguous-new-usb',
+    'control-not-sent', 'controller-not-acknowledged', 'no-boot-output', 'boot-output-unmarked', 'no-new-usb',
+    'ambiguous-new-usb',
     'loader-unavailable', 'loader-prepare-failed', 'uart-not-wired', 'uart-not-collected', 'uart-ambiguous',
     'echo-from-other-uart', 'serial-mismatch', 'eeprom-empty', 'eeprom-placeholder', 'eeprom-i2c-failure',
     'eeprom-conflict', 'executor-unavailable', 'uart-already-identified', 'cancelled', 'unknown',
@@ -172,6 +174,15 @@ def echo_status(consoles, selected):
     return 'unique' if selected is None or consoles[0] is selected else 'other'
 
 
+def raise_registry_failure(error):
+    """Keep a failed serial lease's registry loss on the task settlement path."""
+    if isinstance(error, RegistryUnavailable):
+        raise error
+    if isinstance(error, TransactionError) and isinstance(error.__cause__, RegistryUnavailable):
+        # Keep the lease exception and its original cause for investigation.
+        raise RegistryUnavailable() from error
+
+
 class WiringEvidence:
     """Evidence for the Go wiring classifier (see wiring_diagnosis.go).
 
@@ -205,6 +216,30 @@ class WiringEvidence:
         result = ('acknowledged' if receipt.get('acknowledged') else
                   'not-acknowledged' if issued or receipt.get('serial_written') else 'not-sent')
         self.document['control'] = {'result': result, 'serial_written': receipt.get('serial_written') is True}
+
+    def send_failure(self, error, receipt, *, issued, code=''):
+        """Record only a failure inside send; return the slot failure code.
+
+        A specific earlier refusal (e.g. prior-board-busy) takes precedence.
+        Cancellation and loss of the journal are never dispatch evidence.
+        """
+        if task_cancelled(error):
+            raise error
+        raise_registry_failure(error)
+        if (code and code not in ('ok', 'ready', 'ready-pair-only', 'unknown')
+                and not (issued or receipt.get('serial_written') or receipt.get('acknowledged'))):
+            return code
+        self.control(receipt, issued=issued)
+        self.error(str(error))
+        controller = self.document['controller']
+        if receipt.get('transport'):
+            controller['transport'] = receipt['transport']
+        if self.document['control']['result'] != 'not-sent':
+            return '' if receipt.get('acknowledged') else 'controller-not-acknowledged'
+        if isinstance(error, ControllerUnreachable):
+            controller['present'] = False
+            return 'controller-offline'
+        return 'control-not-sent'
 
     def boot_output(self, rows):
         self.document['boot_output'] = [dict(_port(**row), marker=row['marker'] or '',

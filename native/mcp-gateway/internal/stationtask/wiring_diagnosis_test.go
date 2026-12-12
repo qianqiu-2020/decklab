@@ -668,3 +668,30 @@ func TestWiringDiagnosisDeadlineKeepsRegistrySession(t *testing.T) {
 		}
 	})
 }
+
+func TestWiringControlNotSent(t *testing.T) {
+	e := baseEvidence(wiringDiagnosisModeIdentity)
+	e.Control = &wiringControl{Result: "not-sent"}
+	d, err := classifyWiringDiagnosis(e)
+	if err != nil || d.Code != "control-not-sent" || d.Step != "control" || d.Severity != "error" ||
+		!reflect.DeepEqual(d.Actions, []string{"check-board-status", "check-task-receipt"}) ||
+		d.Checks[0].Status != "ok" || d.Checks[1].Status != "fail" || d.Checks[1].Code != d.Code || !d.valid() {
+		t.Fatalf("wrong refusal: %+v %v", d, err)
+	}
+	for _, check := range d.Checks[2:] {
+		if check.Status != "skip" {
+			t.Fatalf("unexpected evidence after refusal: %+v", check)
+		}
+	}
+	d.Code = "unregistered-control-code"
+	if _, ok := decodeWiringDiagnosis(mustJSON(t, d)); ok {
+		t.Fatal("accepted an unregistered diagnosis")
+	}
+	for _, result := range []string{"written", "not-acknowledged", "unknown", "not-sent"} {
+		e.Control = &wiringControl{Result: result, SerialWritten: result == "not-sent"}
+		got, err := classifyWiringDiagnosis(e)
+		if err != nil || got.Code != "controller-not-acknowledged" {
+			t.Fatalf("lost dispatch evidence for %s: %+v %v", result, got, err)
+		}
+	}
+}

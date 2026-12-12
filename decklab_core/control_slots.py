@@ -90,6 +90,7 @@ class ControlSlots:
         self.serial_controller_numbers = {}
         self.lock = threading.RLock()
         self.in_use = set()
+        self.in_use_tasks = {}
         self.onboarding = set()
         self.scans = {}
         self.active_revision = None
@@ -104,7 +105,7 @@ class ControlSlots:
         self._settings = settings
 
     @contextmanager
-    def using(self, serial, action, command):
+    def using(self, serial, action, command, *, task_id=None):
         # Reserve just this board. Other controllers/slots can operate concurrently.
         with self.lock:
             if self.manager.hardware.boards.get(serial, {}).get(action) != command:
@@ -112,11 +113,14 @@ class ControlSlots:
             if serial in self.in_use:
                 raise TaskError('板卡控制任务正在运行', 423)
             self.in_use.add(serial)
+            if task_id:
+                self.in_use_tasks[serial] = task_id
         try:
             yield
         finally:
             with self.lock:
                 self.in_use.discard(serial)
+                self.in_use_tasks.pop(serial, None)
 
     def _registry(self):
         owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
