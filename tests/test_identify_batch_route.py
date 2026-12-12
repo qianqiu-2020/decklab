@@ -44,8 +44,15 @@ def plain(response):
     return status, {key: value for key, value in body.items() if key != 'code'}
 
 
-def post(url, cookie, payload, headers=None):
-    request = Request(url + ROUTE, data=json.dumps(payload).encode(), headers={
+OWNER_DOWNLOADS = {
+    '/api/control-slots': dict(action='verify-slot', scan='scan', slot='example/1', revision='rev',
+                               request_id='verify-owner', actor='web'),
+    '/api/usb-download-resolve': dict(serial='SN-EXAMPLE-1', request_id='download-owner', actor='web'),
+}
+
+
+def post(url, cookie, payload, headers=None, route=ROUTE):
+    request = Request(url + route, data=json.dumps(payload).encode(), headers={
         'Cookie': cookie, 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urlopen(request, timeout=5) as response:
@@ -109,6 +116,8 @@ class IdentifyBatchRouteTests(unittest.TestCase):
                     status, result = api_request(fixture.url, ROUTE, token, PAYLOAD)
                     self.assertEqual(status, 403)
                     self.assertEqual(set(result) - {'code'}, {'error'})
+                    for route, payload in OWNER_DOWNLOADS.items():
+                        self.assertEqual(api_request(fixture.url, route, token, payload)[0], 403, route)
             start.assert_not_called()
 
     def test_share_link_and_collaborator_are_denied_like_other_owner_routes(self):
@@ -120,6 +129,8 @@ class IdentifyBatchRouteTests(unittest.TestCase):
             collaborator, _ = fixture.grant_store.invite_collaborator('Operator', 'operator', False, 3600)
             for cookie in ('decklab_share=' + share_token, 'decklab_share=' + collaborator):
                 with self.subTest(cookie=cookie[:20]):
+                    for route, payload in OWNER_DOWNLOADS.items():
+                        self.assertEqual(post(fixture.url, cookie, payload, {'Origin': fixture.url}, route)[0], 403)
                     denied = post(fixture.url, cookie, PAYLOAD, {'Origin': fixture.url})
                     self.assertEqual(denied[0], 403)
                     self.assertEqual(set(denied[1]) - {'code'}, {'error'})

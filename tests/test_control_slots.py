@@ -508,9 +508,15 @@ class ControlSlotsTests(unittest.TestCase):
         scan = self.scan()
         self.slots.execute(dict(action='save', scan=scan['scan'], revision=scan['revision'],
                                 changes={ONE: {'serial': 'B', 'allow_agent': False}}))
-        self.slots.save_identified_slot(URL, ONE, 'B', inventory=live)
+        denied_revision = self.settings.snapshot()['revision']
+        saved = self.slots.save_identified_slot(URL, ONE, 'B', inventory=live)
+        self.assertEqual(saved['revision'], denied_revision)
         self.assertFalse(self.slot_row(ONE)['allow_agent'], 'same board keeps an explicit denial')
         self.assertEqual(self.manager.hardware.command('B', 'reset', 'web').key, ONE)
+        replacement = self.slots.save_identified_slot(URL, ONE, 'A', inventory=live)
+        self.assertNotEqual(replacement['revision'], denied_revision)
+        self.assertEqual(self.settings.snapshot()['revision'], replacement['revision'])
+        self.assertEqual((self.slot_row(ONE)['serial'], self.slot_row(ONE)['allow_agent']), ('A', True))
 
     def test_auto_save_with_an_expected_revision_refuses_a_foreign_change(self):
         self.save(self.scan(), {ONE: 'A'})
@@ -755,7 +761,15 @@ class ControlSlotsTests(unittest.TestCase):
         with self.assertRaisesRegex(TaskError, '仍被控制任务占用') as raised:
             verify(TWO, 'controllerB')
         self.assertEqual(raised.exception.status, 423)
+        self.assertFalse(hasattr(raised.exception, 'blocking_task_id'))
         self.slots.in_use.discard('B')
+        stale = self.scan(TOKEN_B, controller='controllerB')
+        self.slots.scans.pop(stale['scan'])
+        with self.assertRaisesRegex(TaskError, '重新检测') as raised:
+            native_slot_control.start(self.slots, dict(action='verify-slot', revision=stale['revision'],
+                                                       scan=stale['scan'], slot=TWO, request_id='fixture-expired'),
+                                      verify=True)
+        self.assertEqual(raised.exception.status, 409)
         # A slot without a bound board has nothing to verify.
         self.inventory.return_value = {**reset_only, 'controllerB/2': slot('controllerB', 2)}
         with self.assertRaisesRegex(TaskError, '尚未绑定板卡'):

@@ -55,6 +55,7 @@ MCP_GRANT_SCOPE = ContextVar('decklab_mcp_grant_scope', default=None)
 PORT_SELECTIONS = ContextVar('decklab_port_selections', default=None)
 OWNER_TOOLS = frozenset({'list_control_slots', 'scan_home_assistant_slots', 'save_home_assistant_slots',
                          'bind_serial_control_slot', 'unbind_serial_control_slot', 'number_serial_controller',
+                         'verify_control_slot', 'enter_bound_board_download',
                          'identify_board_at_control_slot', 'identify_boards_at_control_slots',
                          'save_local_test_case', 'delete_local_test_case',
                          'get_fleet_station', 'enroll_fleet_station',
@@ -239,6 +240,9 @@ class Adapter:
         self._execution_lease = ContextVar('decklab_execution_lease', default=None)
         self._lease_guard = threading.RLock()
         self._lease_cache = {}
+        # The task echoes slot_digest and prior_serial, not the opaque scan ID.
+        # Retain only the comparison fields from the collector's last 32 scans.
+        self._slot_scans = {}
         Client(settings.url)  # Validate configuration before starting a transport.
 
     def client(self, token=None, device=None, connection_id='', writing=False):
@@ -989,7 +993,240 @@ class Adapter:
         payload = {'action': action, **fields}
         if controller_token is not None:
             payload['token'] = controller_token
-        return self.client(token).request('/api/control-slots', payload=payload)
+        client = self.client(token)
+        result = client.request('/api/control-slots', payload=payload)
+        if action == 'discover' and result.get('scan') and result.get('revision') and MCP_OWNER.get():
+            slots = {row['key']: (row.get('slot_digest'), row.get('serial'), row.get('name'))
+                     for row in result.get('slots', []) if row.get('present') is True and row.get('key')}
+            with self._lock_guard:
+                if len(self._slot_scans) >= 32:
+                    self._slot_scans.pop(next(iter(self._slot_scans)))
+                self._slot_scans[client.client_id, result['scan'], result['revision']] = slots
+        return result
+
+    def verify_control_slot(self, scan, slot, revision, request_id, wait_seconds=45, token=None):
+        if (not all(isinstance(value, str) and value.strip() for value in (scan, slot, revision))
+                or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}/[0-4]', slot)):
+            raise ClientError('Use the live scan, exact slot key and revision from scan_home_assistant_slots')
+        client = self.client(token)
+        with self._lock_guard:
+            expected = self._slot_scans.get((client.client_id, scan, revision), {}).get(slot)
+        if not expected or not all(isinstance(v, str) and v.strip() for v in expected):
+            raise ClientError('Use a fresh live scan of a saved board with the same owner credential')
+        digest, serial, name = expected
+        binding = dict(slot_digest=digest, prior_serial=serial, controller=name, slot_number=int(slot[-1]),
+                       verify=True, any_uart=True)
+        payload = dict(action='verify-slot', scan=scan, slot=slot, revision=revision, request_id=request_id)
+        return self._bound_download(client, serial, payload, wait_seconds, binding)
+
+    def enter_bound_board_download(self, serial, request_id, wait_seconds=45, token=None):
+        if (not isinstance(serial, str) or not serial.strip() or serial != serial.strip() or not serial.isprintable()
+                or serial.lower().startswith('port:') or len(serial.encode()) > 100):
+            raise ClientError('Use the exact serial of a bound board')
+        return self._bound_download(self.client(token), serial, dict(serial=serial, request_id=request_id), wait_seconds)
+
+    @staticmethod
+    def _check_download_task(response, request_id, task_id, client, serial, binding):
+        receipt = TaskReceipt.from_response(response, request_id)
+        task = response['task']
+        flash, targets = task.get('flash'), task.get('targets')
+        data = {} if task.get('result') is None else task['result']
+        mismatch = ClientError('Download receipt does not match the original operation')
+        # The HTTP lookup may fill in request_id. attempt_id is the registry's
+        # original admission, independent of that lookup alias.
+        if (not re.fullmatch(r'[0-9a-f]{24}', receipt.task_id) or task_id and receipt.task_id != task_id
+                or task.get('actor') != client.actor or task.get('client_id') != client.client_id
+                or task.get('kind') != 'hardware-enter-download' or not isinstance(data, dict)
+                or not isinstance(flash, dict) or flash.get('request_id') != request_id
+                or flash.get('attempt_id') != request_id
+                or not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], dict)
+                or targets[0].get('resolved_serial', serial) != serial
+                or task.get('board_targets', [serial]) != [serial]
+                or data.get('serial', serial) != serial or data.get('action', 'enter-download') != 'enter-download'):
+            raise mismatch
+        link = targets[0].get('connection_id')
+        if binding:
+            # The reservation moves from a synthetic key to the echoing UART.
+            # Only the latter has an entry in connection_identities.
+            slot = flash.get('slot_control')
+            evidence = flash.get('slot_evidence', {})
+            control = data.get('control')
+            diagnosis = data.get('diagnosis')
+            if (not isinstance(slot, dict) or any(slot.get(k) != v for k, v in binding.items())
+                    or type(slot.get('slot_number')) is not int or slot.get('verify') is not True
+                    or slot.get('any_uart') is not True or slot.get('provider') or flash.get('usb_only')
+                    or flash.get('identify_batch') or flash.get('resolve_flash_target') or flash.get('control_download')
+                    or targets[0].get('serial') != '' or not isinstance(link, str) or not re.fullmatch('[a-f0-9]{24}', link)
+                    or not isinstance(evidence, dict) or evidence.get('uart_connection_id', link) != link
+                    or evidence.get('uart_connection_id') and targets[0].get('resolved_serial') != serial
+                    or diagnosis is not None and (not isinstance(diagnosis, dict) or diagnosis.get('mode') != 'verify'
+                                                  or diagnosis.get('serial') not in ('', None, serial))
+                    or control is not None and (not isinstance(control, dict) or control.get('provider') != 'home-assistant'
+                        or control.get('controller') != binding['controller'] or type(control.get('slot')) is not int
+                        or control['slot'] != binding['slot_number'])):
+                raise mismatch
+        else:
+            download = flash.get('control_download', {})
+            if (targets[0].get('serial') != serial or link != '' or task.get('board_targets') != [serial]
+                    or flash.get('usb_only') is not True or flash.get('resolve_flash_target') is not True
+                    or flash.get('slot_control') or flash.get('identify_batch') or data.get('usb_only', True) is not True
+                    or not isinstance(download, dict) or download and (download.get('usb_only') is not True
+                        or download.get('known_port') != data.get('known_port'))):
+                raise mismatch
+        return receipt, data
+
+    @staticmethod
+    def _download_target(task, data, serial, binding):
+        flash = task['flash']
+        target = data.get('flash_target')
+        if (not isinstance(target, dict) or target.get('serial') != serial or task.get('board_targets') != [serial]
+                or not all(isinstance(target.get(k), str) and re.fullmatch('[0-9a-f]{24}', target[k])
+                           for k in ('target_id', 'target_generation'))
+                or task.get('flash_targets') != [{'target_id': target['target_id'], 'generation': target['target_generation']}]
+                or data.get('control_result') != 'acknowledged'):
+            return None
+        if binding:
+            proof = flash.get('slot_evidence', {})
+            candidate = proof.get('usb')
+            port = data.get('flash_usb')
+            method = 'uart-echo' if proof.get('uart_connection_id') else 'usb-serial'
+            if (data.get('uart_connection_id') != proof.get('uart_connection_id')
+                    or data.get('serial') != serial or data.get('verified_by') != method or not data.get('control')
+                    or not proof.get('reader') or proof['reader'] != data.get('identity_task_id')):
+                return None
+        else:
+            download = flash.get('control_download', {})
+            candidate = download.get('candidate')
+            port = data.get('known_port')
+            proof = data.get('serial_evidence')
+            if (data.get('usb_only') is not True or download.get('published') is not True
+                    or proof is not None and (not isinstance(proof, dict) or proof.get('serial') != serial
+                        or proof.get('verified') is not True or proof.get('source') != 'eeprom'
+                        or proof.get('target_generation') != target['target_generation'])):
+                return None
+        if (not isinstance(candidate, dict) or not isinstance(port, str) or not port or candidate.get('endpoint') != port
+                or any(candidate.get(k) != target[k] for k in ('target_id', 'target_generation'))):
+            return None
+        return {k: target[k] for k in ('target_id', 'target_generation', 'serial')}
+
+    def _bound_download(self, client, serial, payload, wait_seconds, binding=None):
+        request_id = validate_request_id(payload['request_id'])
+        bounded(wait_seconds, 0, TASK_WAIT_MAX_SECONDS, 'wait_seconds')
+        started = time.monotonic()
+        deadline = started + min(wait_seconds or WAIT_CALL_BUDGET_SECONDS, WAIT_CALL_BUDGET_SECONDS)
+        reply = dict(ok=False, request_id=request_id, board_state_after='unknown', timed_out=False,
+                     unknown=False, entered=False, error='', flash_target=None)
+        if not binding:
+            reply.update(serial=serial)
+        hint = f"Check get_task(request_id='{request_id}') before any further action. Do not resubmit."
+
+        def request(route, **kwargs):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ClientError('Download call timed out')
+            result = client.request(route, timeout=min(self.settings.timeout, remaining), **kwargs)
+            if time.monotonic() >= deadline:
+                raise ClientError('Download call timed out')
+            return result
+
+        def failure(error, *, rejected=False):
+            detail = error.failure
+            reply.update(error=detail.get('error') or str(error), unknown=not rejected,
+                         timed_out=time.monotonic() >= deadline)
+            if error.status:
+                reply['status'] = error.status
+            for key, value in (('reason', detail.get('reason')), ('code', error.code),
+                               ('blocking_task_id', error.blocking_task_id)):
+                if isinstance(value, str) and value:
+                    reply[key] = value
+            if rejected:
+                reply.update(available=False, mode='unavailable', started=False)
+            else:
+                reply['hint'] = hint
+            return reply
+
+        try:
+            route = '/api/control-slots' if binding else '/api/usb-download-resolve'
+            try:
+                response = request(route, payload=payload)
+            except ClientError as error:
+                if (error.status and 400 <= error.status < 500 and error.status != 408
+                        or error.status is None and error.failure.get('ok') is False):
+                    return failure(error, rejected=True)
+                # The reset might already have happened. Never repeat the POST.
+                query = dict(request_id=request_id, lookup_actor=client.actor)
+                if not binding:
+                    query['serial'] = serial
+                try:
+                    response = request('/api/task', query=query)
+                except ClientError as lookup:
+                    reply['lookup_error'] = str(lookup)
+                    return failure(error)
+            else:
+                if binding and client.response_status != 200:
+                    raise ClientError('Unexpected slot verification response')
+                if not binding:
+                    if (response.get('ok') is not True or response.get('available') is not True
+                            or response.get('serial', serial) != serial):
+                        raise ClientError('Unexpected download response')
+                    if (client.response_status == 200 and response.get('mode') == 'console'
+                            and response.get('serial') == serial and 'task' not in response):
+                        reply.update(ok=True, available=True, mode='console', started=False, board_state_after='unchanged',
+                                     hint='No reset. For an approved download use reboot_to_bootrom with the current '
+                                          'connection_id, this serial and a fresh request_id.')
+                        return reply
+                    if client.response_status != 202 or response.get('mode') != 'usb-only':
+                        raise ClientError('Unexpected download mode')
+
+            while True:
+                receipt, data = self._check_download_task(response, request_id, reply.get('task_id'), client,
+                                                          serial, binding)
+                reply.update(task_id=receipt.task_id, state=receipt.state, outcome=receipt.outcome.value,
+                             available=True, started=True, mode='verify' if binding else 'usb-only')
+                task = response['task']
+                if receipt.state not in TASK_ACTIVE_STATES:
+                    break
+                # Publication may precede completion. Stop at a conflicting target.
+                if ('flash_target' in data or 'flash_targets' in task) and not self._download_target(
+                        task, data, serial, binding):
+                    raise ClientError('Inconsistent USB publication')
+                remaining = deadline - time.monotonic()
+                if not wait_seconds or remaining <= TASK_POLL_INTERVAL:
+                    reply.update(timed_out=bool(wait_seconds), unknown=receipt.outcome == 'unknown', hint=hint)
+                    return reply
+                time.sleep(TASK_POLL_INTERVAL)
+                response = request('/api/task', query={'id': receipt.task_id, **({} if binding else {'serial': serial})})
+
+            reply.update(error=task.get('error') or data.get('error') or '',
+                         download_error=data.get('download_error') or '', unknown=receipt.outcome == 'unknown')
+            for key in ('diagnosis', 'serial_evidence', 'code', 'blocking_task_id', 'reason'):
+                if data.get(key):
+                    reply[key] = data[key]
+            if reply['unknown']:
+                reply['hint'] = hint
+            if receipt.state != 'completed' or reply['unknown']:
+                return reply
+            target = self._download_target(task, data, serial, binding)
+            if (not target or receipt.outcome != 'observed' or reply['error'] or reply['download_error']
+                    or data.get('ok') is False or not binding and data.get('action') != 'enter-download'):
+                raise ClientError(reply['error'] or 'Incomplete or inconsistent download evidence')
+            if binding:
+                reply.update(serial=serial, verified_by=data['verified_by'], flash_usb=data['flash_usb'])
+            else:
+                latest = request('/api/flash-capabilities', query=target)
+                latest = latest.get('capabilities', latest)
+                if (not isinstance(latest, dict) or latest.get('present') is not True
+                        or latest.get('board_serial') != serial or latest.get('serial') not in (None, '', serial)
+                        or latest.get('id', target['target_id']) != target['target_id']
+                        or latest.get('generation', target['target_generation']) != target['target_generation']
+                        or any(latest.get(k) != target[k] for k in ('target_id', 'target_generation'))):
+                    raise ClientError('USB attachment changed or is no longer present')
+            reply.update(ok=True, entered=True, flash_target=target, board_state_after='usb-download')
+            return reply
+        except ClientError as error:
+            return failure(error)
+        finally:
+            reply['elapsed_s'] = round(time.monotonic() - started, 3)
 
     def identify_control_slot(self, key, connection_id, revision, request_id, *,
                               slot, scan='', controller_key='', controller_connection_id='', token=None):
@@ -2375,6 +2612,8 @@ MCP_INSTRUCTIONS = (
     'Unidentified devices support raw read/send with connection_id; identification is optional. '
     'send_input only confirms byte delivery. execute_command requires an existing usable SSH configuration '
     'and a POSIX shell. Opening SSH follows the device profile and can probe or provision SSH; only do so when authorized. Check completed/exit_code/may_still_be_running. Do not replay uncertain writes. '
+    'Owner slot identification and verification require prior reset approval. For one Home Assistant slot '
+    'without a preselected UART use batch identification with slots=[N]. Verification can leave the board in the loader. '
     'An owner, all-devices grant or a device maintainer can list USB targets with list_flash_targets. Device maintainers receive only verified targets for their board. '
     'To put a board into BootROM download mode and get its verified target_id and target_generation in one call, '
     'use reboot_to_bootrom(device, request_id). Otherwise, for a single-board grant, ask the operator to select '
@@ -2952,10 +3191,24 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
                           connection_id=controller_connection_id, number=number, revision=revision)
 
     @server.tool(annotations=write, structured_output=True)
+    def verify_control_slot(scan: str, slot: str, revision: str, request_id: str, ctx: Context,
+                            wait_seconds: int = 45) -> dict[str, Any]:
+        """Owner only. Obtain explicit user approval before resetting the saved Home Assistant board. Use the exact scan, slot key and revision from a fresh live scan_home_assistant_slots with the same credential. Checks the board serial via USB and any UART echo without rebinding, editing wiring or writing board storage. Requires a download entity and EEPROM reader. Success records the USB target and leaves the board in the loader. Check serial, verified_by, flash_usb and diagnosis. To return to the OS, separately confirm reset, check the current connection and hardware_actions, then use start_task with hardware-reset and the reviewed wiring revision if available. Check the console for Linux. Use a fresh request_id. Wait 0-60 seconds (45 s call budget). If pending or uncertain use get_task with the original request_id. Never resubmit automatically."""
+        return owner_call(ctx, adapter.verify_control_slot, scan=scan, slot=slot, revision=revision,
+                          request_id=request_id, wait_seconds=wait_seconds)
+
+    @server.tool(annotations=write, structured_output=True)
+    def enter_bound_board_download(serial: str, request_id: str, ctx: Context,
+                                    wait_seconds: int = 45) -> dict[str, Any]:
+        """Owner only. Obtain explicit user approval for a reset before calling. Use the exact saved board serial from list_control_slots and a fresh request_id. A live console returns mode=console, ok=true, entered=false without resetting or starting a task. For an approved download with a current connection and configured action use reboot_to_bootrom with that serial, connection_id and a new request_id. Without a console, requires one verified flashing port and a usable saved controller. Resets into USB download mode and verifies the board and current USB generation. Writes no image or board storage. Use flash_target only when entered=true and recheck it before separately authorized flashing. Wait 0-60 seconds (45 s call budget). For a pending or uncertain result inspect get_task with the original request_id and check wiring. Never resubmit automatically."""
+        return owner_call(ctx, adapter.enter_bound_board_download, serial=serial, request_id=request_id,
+                          wait_seconds=wait_seconds)
+
+    @server.tool(annotations=write, structured_output=True)
     def identify_board_at_control_slot(key: str, connection_id: str, revision: str, slot: int | str,
                                        request_id: str, ctx: Context, scan: str = '', controller_key: str = '',
                                        controller_connection_id: str = '') -> dict[str, Any]:
-        """Owner only. With explicit user approval reset a pending board into USB download mode and verify the original UART. Select the exact pending key and connection_id from list_devices. For a serial controller pass its key, attachment ID and an integer slot. For Home Assistant pass a live scan ID and string slot key. Use get_task to poll the original request. Identification does not save wiring. When the executor lacks eeprom_identity the task still completes with serial='' plus a paired object and diagnosis pair-only-pending-serial: the USB and serial are paired and the board serial is pending. Do not retry the identification or save wiring with an empty serial; a later serial-login identification adds the board serial."""
+        """Owner only. With explicit user approval reset a pending board into USB download mode and verify the original UART. Select the exact pending key and connection_id from list_devices. For a serial controller pass its key, attachment ID and an integer slot. For Home Assistant pass a live scan ID and string slot key. Use get_task to poll the original request. Home Assistant identification automatically attempts to save the slot after binding. Check slot_binding for saved or identity-bound-slot-unsaved. A serial controller only pairs the board and does not save controller wiring. For Home Assistant without a preselected UART use identify_boards_at_control_slots with slots=[N]. No board storage is written. When the executor lacks eeprom_identity the task still completes with serial='' plus a paired object and diagnosis pair-only-pending-serial: the USB and serial are paired and the board serial is pending. Do not retry the identification or save wiring with an empty serial; a later serial-login identification adds the board serial."""
         return owner_call(ctx, adapter.identify_control_slot, key=key, connection_id=connection_id,
                           revision=revision, slot=slot, request_id=request_id, scan=scan,
                           controller_key=controller_key, controller_connection_id=controller_connection_id)
@@ -2963,7 +3216,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
     @server.tool(annotations=write, structured_output=True)
     def identify_boards_at_control_slots(controller: str, slots: list[int], request_id: str, ctx: Context,
                                          allow_agent: bool = True, restore_os: bool = False) -> dict[str, Any]:
-        """Owner only, with explicit user approval. Identify slots 0-3 of one saved Home Assistant controller in two passes. First reset each selected slot into USB download mode and probe its serial and unique UART echo without saving. Skip busy boards. Then exclude duplicate serials and bind each eligible slot, saving it immediately after binding. A failed save leaves the identity bound with a reason. allow_agent defaults to true for new boards. The same board keeps its setting. After pass two, optional restore_os (default false) resets bound boards in slot order at least 2 seconds apart and watches their UARTs in parallel for Linux startup. Reset or observation failure leaves identification and saves unchanged. Allow up to 90 extra seconds per board. The batch holds exclusive USB enumeration throughout, so other identification, verification and flash probes return HTTP 423. Poll get_task(request_id=...) instead of resubmitting. Check each slot's serial, port_alias, USB port, slot_binding, diagnosis, message and restore. Only restore.verified=true confirms a Linux marker."""
+        """Owner only. Obtain explicit user approval for resets first. Use slots=[N] to reset just one slot without preselecting a UART (omit key and connection_id). Requires a saved Home Assistant credential. If missing, first scan_home_assistant_slots and review changes before save_home_assistant_slots. Identify slots 0-3 of one controller in two passes without writing board storage. First reset each selected slot into USB download mode and probe its serial and unique UART echo without saving. Skip busy boards. Then exclude duplicate serials and bind each eligible slot, saving it immediately after binding. A failed save leaves the identity bound with a reason. allow_agent defaults to true for new boards. The same board in the same slot keeps its allow_agent setting. Boards can remain in the loader. After pass two, optional restore_os (default false) resets bound boards in slot order at least 2 seconds apart and watches their UARTs in parallel for Linux startup. Reset or observation failure leaves identification and saves unchanged. Allow up to 90 extra seconds per board. The batch holds exclusive USB enumeration throughout, so other identification, verification and flash probes return HTTP 423. Poll get_task(request_id=...) instead of resubmitting. Check each slot's serial, port_alias, USB port, slot_binding, diagnosis, message and restore. Only restore.verified=true confirms a Linux marker."""
         return owner_call(ctx, adapter.identify_control_batch, controller=controller, slots=slots,
                           request_id=request_id, allow_agent=allow_agent, restore_os=restore_os)
 
