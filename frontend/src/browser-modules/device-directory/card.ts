@@ -281,15 +281,16 @@ export function cardTelemetry(d: Board, before: Telemetry | undefined, opts: Tel
 
 interface RowProps {row: DirectoryRow; selected: boolean; dragging: boolean}
 
+function sameCard(a: DirectoryRow, b: DirectoryRow) {
+  return a.id === b.id && a.deviceKey === b.deviceKey && a.title === b.title && a.reachable === b.reachable &&
+    a.ambiguous === b.ambiguous && a.dragLabel === b.dragLabel && a.ref === b.ref &&
+    a.content === b.content && a.telemetry === b.telemetry;
+}
+
 class DeviceRow extends window.preact.Component<RowProps> {
   shouldComponentUpdate(next: RowProps) {
     const {row, selected, dragging} = this.props;
-    const nextRow = next.row;
-    // The controller reuses display data until a card's contents change.
-    return selected !== next.selected || dragging !== next.dragging || row.id !== nextRow.id ||
-      row.deviceKey !== nextRow.deviceKey || row.title !== nextRow.title || row.reachable !== nextRow.reachable ||
-      row.ambiguous !== nextRow.ambiguous || row.dragLabel !== nextRow.dragLabel || row.ref !== nextRow.ref ||
-      row.content !== nextRow.content || row.telemetry !== nextRow.telemetry;
+    return selected !== next.selected || dragging !== next.dragging || !sameCard(row, next.row);
   }
 
   render({row, selected, dragging}: RowProps) {
@@ -347,13 +348,22 @@ function renderDirectory(host: HTMLElement, rows: (DirectoryRow | EmptyPortRow)[
 }
 
 export function mountDirectory(host: HTMLElement) {
-  let mounted = false;
+  type Rows = (DirectoryRow | EmptyPortRow)[];
+  let previous: {rows: Rows; selected: string | null; dragging: string} | undefined;
   return (rows: (DirectoryRow | EmptyPortRow)[], emptyText: string, selected: string | null, dragging: string) => {
-    if (!mounted) {
+    if (!previous) {
       // The static page shows its scan message until the first device reply.
       while (host.firstChild) host.removeChild(host.firstChild);
-      mounted = true;
+    } else if (rows.length && rows.length === previous.rows.length &&
+        previous.selected === selected && previous.dragging === dragging) {
+      // Polling still updates connection and action state. Reuse only the rendered cards.
+      const prior = previous.rows;
+      if (rows.every((row, index) => {
+        const old = prior[index];
+        return !('port' in row) && !('port' in old) && sameCard(row, old);
+      })) return;
     }
     renderDirectory(host, rows, emptyText, selected, dragging);
+    previous = {rows, selected, dragging};
   };
 }

@@ -177,6 +177,36 @@ test('polling preserves card, history button and surviving output nodes across a
   assert.deepEqual(h.usageHistory, ['after']); assert.deepEqual(h.opened, ['after']);
 });
 
+test('unchanged cards skip grid rendering but keep current connections, selection and health', async () => {
+  const h = harness(), render = h.context.preact.render;
+  let renders = 0;
+  h.context.preact.render = (vnode, root, ...rest) => {
+    if (root === h.grid) renders++;
+    return render(vnode, root, ...rest);
+  };
+  const first = board('A', {connection_id:'first'}), next = {...first, connection_id:'second'};
+  await h.poll([first, board('B')]);
+  assert.equal(renders, 1);
+  await h.poll([next, board('B')]);
+  assert.equal(renders, 1);
+  assert.equal(h.controller.find('A').connection_id, 'second');
+  h.card('A').click();
+  assert.deepEqual(h.opened, ['A']);
+  assert.equal(h.controller.find(h.opened[0]).connection_id, 'second');
+  h.controller.selectionChanged('B');
+  h.controller.markSelected();
+  assert.match(h.card('B').className, /\bsel\b/);
+  assert.equal(renders, 2);
+  await h.poll([next, board('B', {registry_degraded:true})]);
+  assert.match(h.card('A').textContent, /注册库响应慢/);
+  await h.poll([next, board('B')]);
+  assert.doesNotMatch(h.card('A').textContent, /注册库响应慢/);
+  assert.equal(renders, 4);
+  await h.poll([{...next, last_line:'new output'}, board('B')]);
+  assert.match(h.card('A').textContent, /new output/);
+  assert.equal(renders, 5);
+});
+
 test('a held pointer reads the current stable board identity even before repaint', async () => {
   const h = harness(), first = board('SERIAL', {key:'old'}), second = board('B');
   await h.poll([first, second]);
@@ -624,13 +654,17 @@ test('owner numbering assigns the visible interface order', async () => {
   sort.value = 'port'; sort.emit('change');
   await h.answer('/api/port-aliases', {guarded:true, ports:{'usb-0:1.1':'1', 'usb-0:1.2':'2'}, revision:'r1'});
   assert.deepEqual(h.order(), ['B', 'A']);
+  const reused = h.card('A');
+  await h.poll([board('A', {by_path:'usb-0:1.2', connection_id:'new-two', port_addressable:true}),
+    board('B', {by_path:'usb-0:1.1', connection_id:'one', port_addressable:true})]);
+  assert.equal(h.card('A'), reused);
   const button = h.byId('device-number-ports');
   assert.equal(button.disabled, false);
   button.click();
   const post = h.requests.find(request => request.url === '/api/port-aliases');
   assert.equal(post.method, 'POST');
   assert.deepEqual(JSON.parse(post.body), {action:'number', ports:['usb-0:1.1', 'usb-0:1.2'],
-    connection_ids:['one','two'], remove_ports:[], revision:'r1'});
+    connection_ids:['one','new-two'], remove_ports:[], revision:'r1'});
   await h.answer('/api/port-aliases', {guarded:true, ports:{'usb-0:1.1':'0', 'usb-0:1.2':'1'}, revision:'r2'});
   const alias = key => find(h.card(key), node => node.className === 'pill port-alias').textContent;
   assert.equal(alias('B'), '0');

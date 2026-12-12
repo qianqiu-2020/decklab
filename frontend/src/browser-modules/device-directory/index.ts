@@ -53,9 +53,9 @@ function create(options: Options) {
   // Port aliases are owner-only. Other viewers see only aliases carried by the
   // device rows their grant already exposes.
   let ownerAliases: PortAliases = {};
-  let aliasRevision = '', aliasSeq = 0, aliasSaving = false, degraded = false;
+  let aliasRevision = '', aliasSeq = 0, aliasSaving = false;
   let portAliases: PortAliases = {}, aliasesReadable = false, aliasesCheckedAt = -Infinity, aliasesLoading = false;
-  let emptyPorts: EmptyPortRow[] = [], rowPorts = new Map<string, string>();
+  let emptyPorts: EmptyPortRow[] = [];
   const order = createDirectoryOrder(() => window.localStorage);
   const {orderId} = order;
   const wiringExpanded = new Set<string>(), wiringChecks = new Map<string | undefined, WiringCheck>();
@@ -122,7 +122,7 @@ function create(options: Options) {
     }
     // Numbering acts on the rows the filters leave visible, so the button must
     // follow that same set instead of the whole inventory.
-    view.canNumber = !!aliasRevision && !degraded && !aliasSaving && order.mode === 'port'
+    view.canNumber = !!aliasRevision && !registryDegraded && !aliasSaving && order.mode === 'port'
       && (numberable ?? list.some(numberablePort));
     renderOverview(view);
   }
@@ -139,8 +139,11 @@ function create(options: Options) {
     for (const id of reorder.order()) {
       const row = rowViews.get(id)?.props;
       if (!row) continue;
-      const port = rowPorts.get(id) ?? '';
-      while (next < empties.length && comparePorts(empties[next].port, port, portAliases) < 0) rows.push(empties[next++]);
+      if (next < empties.length) {
+        const device = visibleDevices.get(id);
+        const port = device ? portOf(device) : '';
+        while (next < empties.length && comparePorts(empties[next].port, port, portAliases) < 0) rows.push(empties[next++]);
+      }
       rows.push(row);
     }
     rows.push(...empties.slice(next));
@@ -199,7 +202,7 @@ function create(options: Options) {
   }
 
   async function saveAliases(revision: string, change: object) {
-    if (aliasSaving || degraded || !revision || revision !== aliasRevision) throw new Error('请刷新接口别名后重试');
+    if (aliasSaving || registryDegraded || !revision || revision !== aliasRevision) throw new Error('请刷新接口别名后重试');
     ++aliasSeq; // Ignore a poll that read the file before this write.
     aliasesLoading = false;
     aliasSaving = true;
@@ -223,7 +226,7 @@ function create(options: Options) {
 
   function numberPorts() {
     const revision = aliasRevision;
-    if (!revision || degraded || aliasSaving || order.mode !== 'port') return;
+    if (!revision || registryDegraded || aliasSaving || order.mode !== 'port') return;
     const selected = new Map<string, string>();
     for (const id of visibleOrder) {
       const device = visibleDevices.get(id);
@@ -260,7 +263,7 @@ function create(options: Options) {
     const port = device.by_path, revision = aliasRevision;
     // Replacing a cable must also discard the previous attachment's draft.
     return {id: JSON.stringify([id, connection]), rows, expanded: wiringExpanded.has(id), translate,
-      portAlias: revision && !degraded && port && connection && rows.serial ? {port, value: portAliases[port] || '',
+      portAlias: revision && !registryDegraded && port && connection && rows.serial ? {port, value: portAliases[port] || '',
         save: (alias: string) => saveAliases(revision, {port, alias, connection_id: connection})} : undefined,
       setExpanded(open: boolean) { if (open) wiringExpanded.add(id); else wiringExpanded.delete(id); },
       check: wiringChecks.get(connection),
@@ -378,6 +381,18 @@ function create(options: Options) {
       dragLabel, ref: view.ref, content, telemetry};
   }
 
+  function emptyAliases(list: Board[], query: string): EmptyPortRow[] {
+    if (!aliasesReadable || order.mode !== 'port' || statusFilter !== 'all' && statusFilter !== 'offline') return [];
+    const occupied = new Set(list.map(device => device.by_path)), revision = aliasRevision;
+    return Object.entries(portAliases)
+      .filter(([port, alias]) => !occupied.has(port) && (!query || (alias + ' ' + port).toLowerCase().includes(query)))
+      .sort(([a], [b]) => comparePorts(a, b, portAliases))
+      .map(([port, alias]) => ({id: 'empty-port:' + port, port, alias,
+        remove: !revision || registryDegraded ? undefined : () => {
+          void saveAliases(revision, {port, alias: '', connection_id: ''}).catch(aliasFailure);
+        }}));
+  }
+
   function renderDevices(list: Board[]) {
     portAliases = composePortAliases(list);
     if (reorder.deferRefresh()) {
@@ -399,15 +414,7 @@ function create(options: Options) {
     });
     updateOverview(list, visible.some(numberablePort));
     visibleOrder = visible.map(orderId);
-    rowPorts = new Map(visible.map((device, index) => [visibleOrder[index], portOf(device)]));
-    const occupied = new Set(list.map(device => device.by_path)), revision = aliasRevision;
-    emptyPorts = !aliasesReadable || order.mode !== 'port' || filter !== 'all' && filter !== 'offline' ? [] : Object.entries(portAliases)
-      .filter(([port, alias]) => !occupied.has(port) && (!query || (alias + ' ' + port).toLowerCase().includes(query)))
-      .sort(([a], [b]) => comparePorts(a, b, portAliases))
-      .map(([port, alias]) => ({id: 'empty-port:' + port, port, alias,
-        remove: !revision || degraded ? undefined : () => {
-          void saveAliases(revision, {port, alias: '', connection_id: ''}).catch(aliasFailure);
-        }}));
+    emptyPorts = emptyAliases(list, query);
     emptyMessage = query || filter !== 'all' ? '没有符合当前搜索和筛选条件的设备。' : '等待连接开发板串口。';
     const now = Date.now(), language = window.DeckLabI18n?.locale;
     const lightTheme = window.matchMedia?.('(prefers-color-scheme: light)').matches;
@@ -497,14 +504,11 @@ function create(options: Options) {
       const source = late ? lastDevices : rows;
       const list = registryDegraded ? source.map(row => ({...row, registry_degraded:true, input_owner:null})) : source;
       lastDevices = list;
-      // Empty inventories may still have aliases. A legacy empty response
-      // without station health cannot re-enable their removal.
-      if (reply.devices?.length || reply.registry_degraded != null) {
-        degraded = !!reply.registry_degraded || !!reply.devices?.some(row => row.registry_degraded);
-      }
       order.indexAttachments(list);
-      const liveConnections = new Set(list.map(device => device.connection_id));
-      for (const connection of wiringChecks.keys()) if (!liveConnections.has(connection)) wiringChecks.delete(connection);
+      if (wiringChecks.size) {
+        const liveConnections = new Set(list.map(device => device.connection_id));
+        for (const connection of wiringChecks.keys()) if (!liveConnections.has(connection)) wiringChecks.delete(connection);
+      }
       renderDevices(list);
       options.devicesChanged?.(list);
       if (!late) openLinkedDevice();
@@ -558,7 +562,7 @@ function create(options: Options) {
   }
 
   function infoFingerprint(board: Board | null | undefined) {
-    return board ? [board.key, board.connection_id, board.registry_degraded, board.info?.ts || 0, aliasRevision, degraded, portAliases[portOf(board)] || '',
+    return board ? [board.key, board.connection_id, board.registry_degraded, board.info?.ts || 0, aliasRevision, registryDegraded, portAliases[portOf(board)] || '',
       board.info?.serial_source || '', board.info?.identity_status || '',
       JSON.stringify(board.usb_wiring), JSON.stringify(board.links)].join('|') : '';
   }
