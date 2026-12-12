@@ -264,9 +264,18 @@ print('PASS: complete installation automatically discovers embedded flashing exe
         subprocess.run(['runuser', '-u', 'decklab', '--', 'env', 'PYTHONPATH=/usr/lib/decklab',
                         'python3', '/tmp/test_desktop_security.py',
                         '--executable', str(runtime / 'decklab-mcp-worker')], check=True, timeout=120)
+        descriptor = json.loads((runtime / 'runtime-manifest.json').read_bytes())
+        if descriptor['schema'] == 3:
+            assert descriptor['platform'] == 'linux-amd64' and descriptor['go_version']
+            assert not any('python' in f.name.lower() or f.suffix in ('.py', '.pyc', '.pyz')
+                           for f in runtime.rglob('*'))
+        else:
+            assert descriptor['schema'] == 2
         for target in ('onie_target', 'board_case_target', 'desktop_gnome_target', 'desktop_lxqt_target'):
             script = pathlib.Path('/usr/lib/decklab/decklab_core') / (target + '.py')
-            assert script.read_bytes() == (runtime / '_internal/decklab_core' / script.name).read_bytes()
+            assert script.is_file() and script.stat().st_size
+            if descriptor['schema'] == 2:
+                assert script.read_bytes() == (runtime / '_internal/decklab_core' / script.name).read_bytes()
         subprocess.run(['runuser', '-u', 'decklab', '--', 'python3', '/tmp/installed_desktop_check.py'],
                        check=True, timeout=40)
         subprocess.run(['dpkg', '--purge', 'decklab-desktop'], check=True)

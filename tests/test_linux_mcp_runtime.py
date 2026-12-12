@@ -11,6 +11,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from tools import build_desktop_worker as worker
 from tools import package_desktop_runtime as desktop_sdk
 
 
@@ -40,6 +41,74 @@ def prepare_desktop_runtime_fixture(destination):
                 'notices': notices, 'files': desktop_sdk.tree_inventory(destination)}
     (destination / desktop_sdk.MANIFEST).write_text(json.dumps(manifest))
     return manifest
+
+
+class NativeWorkerTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.runtime = Path(temp.name)
+        sdk = self.runtime / desktop_sdk.RESOURCE_PATH
+        prepare_desktop_runtime_fixture(sdk)
+        binary = self.runtime / worker.EXECUTABLE
+        shutil.copyfile(sdk / 'libdecklab-freerdp.so', binary)
+        binary.chmod(0o755)
+        (self.runtime / 'third-party').mkdir()
+        notices = {}
+        for name in worker.NOTICES:
+            notice = self.runtime / 'third-party' / ('Go-' + name)
+            notice.write_bytes(name.encode())
+            notices[name] = desktop_sdk.digest(notice)
+        patcher = patch.object(worker, 'NOTICES', notices)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.info = {'Path': 'decklab/desktop-worker', 'GoVersion': 'go1.26.12',
+                     'Settings': [{'Key': k, 'Value': v} for k, v in
+                                  [('GOOS', 'linux'), ('GOARCH', 'amd64'),
+                                   ('CGO_ENABLED', '1'), ('-trimpath', 'true')]]}
+        self.inventory = {'schema': 3, 'platform': 'linux-amd64', 'architecture': 'amd64',
+                          'role': 'desktop-worker', 'executable': binary.name,
+                          'go_version': self.info['GoVersion'], 'source_files': worker.sources()}
+        self.publish()
+
+    def publish(self):
+        manifest = self.runtime / worker.MANIFEST
+        manifest.unlink(missing_ok=True)
+        self.inventory['files'] = worker.tree_inventory(self.runtime)
+        manifest.write_text(json.dumps(self.inventory))
+
+    def verify(self):
+        with patch.object(worker, 'go', return_value=json.dumps(self.info)):
+            return builder.validate_runtime(self.runtime, 'amd64')
+
+    def test_native_provenance_and_architecture(self):
+        self.assertEqual(self.verify(), self.inventory)
+        with self.assertRaises(ValueError):
+            worker.verify(self.runtime, 'windows-amd64')
+        self.inventory['source_files'].pop('native/freerdp/decklab_rdp.h')
+        self.publish()
+        with self.assertRaisesRegex(ValueError, 'sources'):
+            self.verify()
+
+    def test_repacked_extra_files_and_changed_notices(self):
+        for name in ['extra.dll', 'python3', 'bootstrap.pyc', 'third-party/Go-LICENSE']:
+            with self.subTest(name=name):
+                item = self.runtime / name
+                item.write_bytes(b'changed')
+                self.publish()
+                with self.assertRaises(ValueError):
+                    self.verify()
+                item.unlink()
+
+    def test_wrong_executable_or_disabled_rdp(self):
+        original = self.info
+        for update in [{'Deps': [{'Path': 'example.test/extra'}]}, {'Path': 'example.test/other'},
+                       {'Settings': original['Settings'][:2] + original['Settings'][3:]},
+                       {'GoVersion': 'go1.20'}]:
+            with self.subTest(update=update):
+                self.info = {**original, **update}
+                with self.assertRaisesRegex(ValueError, 'native Go build'):
+                    self.verify()
 
 
 class LinuxMCPRuntimeTests(unittest.TestCase):

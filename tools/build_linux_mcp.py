@@ -96,6 +96,9 @@ def validate_runtime(directory, architecture=None):
         raise ValueError('runtime and manifest must not be symlinks')
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     arch = manifest.get('architecture')
+    if manifest.get('schema') == 3:
+        from tools.build_desktop_worker import verify
+        return verify(directory, 'linux-' + str(architecture or arch))
     if (manifest.get('schema') != 2 or arch not in MACHINES
             or (architecture is not None and arch != architecture)):
         raise ValueError('runtime architecture or schema mismatch')

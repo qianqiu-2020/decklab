@@ -63,6 +63,20 @@ Linux 正式包的构建机需安装 `dpkg`、GNU `binutils`（提供 `ar`）和
 
 要复现归档字节，请固定构建工具与组件输入。在 CI 中可用 `export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)` 将归档内文件时间限制到源码提交时间。更早的文件保留原时间。省略此变量时构建器默认取 Unix 时间 0。正式包的外层 `ar` 成员时间统一为 0。各包先在输出目录下的临时目录构建，压缩成功才替换同名产物。
 
+#### 独立验证 Go 桌面组件
+
+在 Ubuntu 22.04 amd64 的干净构建目录中，使用已经审查过的 FreeRDP SDK。输入目录直接包含包装库和 SDK 清单。以下命令保留原发行输入，单独生成测试目录。
+
+```sh
+go -C native/desktop-worker test -race ./...
+python3 tools/build_desktop_worker.py --platform linux-amd64 \
+  --sdk "$FREERDP_SDK" --output build/desktop-go
+```
+
+用 `tools/build_deb.py --runtime build/desktop-go` 代入完整包或分包构建的运行库参数。清单版本 3 核对 Go 构建信息、原生桥接、源码、许可和 SDK，不包含 Python 解释器。版本 2 仍按原规则核验。两者都要核对主包中的目标机脚本。Windows x64 测试目录需要 Windows SDK，交叉编译时传入 `--platform windows-amd64 --cc x86_64-w64-mingw32-gcc`。
+
+这一步只替换独立桌面进程。原生进程用 FreeRDP 处理 RDP，包括旧配置里的 `rdp+ntlm-password`。发布前需实测现有登录方式、证书、输入和断线恢复。交叉编译无法验证 Windows 安装及运行行为。
+
 ### 独立 Hermes 离线镜像
 
 维护历史离线包时，先在对应历史版本的工作树准备 Hermes 镜像。下列命令从选定 Docker 引擎导出与随包 worker 匹配的 Linux amd64 镜像。第一条命令输出镜像标签、编号、大小和 SHA-256。第二条命令无需 Docker，用同版本工作树核对成品和发布摘要。

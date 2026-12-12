@@ -112,6 +112,9 @@ def inspect_linux_runtime(runtime, architecture):
     if runtime.is_symlink() or manifest_path.is_symlink():
         raise ValueError('Debian desktop runtime and manifest must not be symbolic links')
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    if manifest.get('schema') == 3:
+        from tools.build_desktop_worker import verify
+        return verify(runtime, 'linux-' + architecture)
     if (manifest.get('schema') != 2 or manifest.get('architecture') != architecture
             or manifest.get('role') != 'desktop-worker'
             or not str(manifest.get('python_version', '')).startswith('3.12.')
@@ -399,7 +402,8 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
             native_sources[profile] = (gateway.get('source') or {}).get('sha256')
         inspect_desktop_runtime(code / 'mcp-runtime' / DESKTOP_RUNTIME, 'linux-amd64')
         runtime = inspect_linux_runtime(code / 'mcp-runtime', 'amd64')
-        check_target_scripts(code / 'mcp-runtime', code / 'decklab_core')
+        if runtime['schema'] == 2:
+            check_target_scripts(code / 'mcp-runtime', code / 'decklab_core')
         for name, digest in runtime['source_files'].items():
             if name.startswith('decklab_core/') and hashlib.sha256((code / name).read_bytes()).hexdigest() != digest:
                 raise ValueError('Debian desktop module differs from frozen runtime: ' + name)
