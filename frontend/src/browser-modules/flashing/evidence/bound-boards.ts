@@ -114,7 +114,7 @@ export interface BoundBoardsOptions {
   openPendingPorts?(hint: string): void;
   openWiring?(binding: NetworkBinding): void;
   dialogOpen(): boolean;
-  entryOpen(): boolean;
+  entryOpen(includeBusy?: boolean): boolean;
   status(message: string, error?: boolean): void;
   openBoard(board: FlashBoard): Promise<unknown>;
   select(target: FlashBoard, capabilities: FlashCapabilities): Promise<unknown>;
@@ -260,9 +260,9 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
     ), host);
   }
 
-  function available() {
+  function available(includeBusy = false) {
     return options.isOwner() && !options.degraded?.() && options.dialogOpen()
-      && (options.entryOpen() || !!adopting && options.currentTarget()?.target_id === adopting.target_id);
+      && (options.entryOpen(includeBusy) || !!adopting && options.currentTarget()?.target_id === adopting.target_id);
   }
 
   async function load(force = false, consoleSerial = '') {
@@ -279,7 +279,7 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
       options.request<WiringReply>('/api/control-slots', {action:'list'}),
       options.request<CapabilityReply>('/api/capabilities'),
     ]);
-    if (mine !== generation || !available()) return;
+    if (mine !== generation || !available(!consoleSerial)) return;
     loading = false;
     loaded = true;
     usbOnlySupported = features.status === 'fulfilled' && features.value.features?.usb_only_download === true;
@@ -330,7 +330,15 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
   }
 
   function sync() {
-    if (!available()) return reset();
+    if (!available()) {
+      // A USB probe can briefly hide this same home panel. Keep its initial
+      // read or idle rows, never a pending action, across that busy interval.
+      if (shown && !activeSerial && (!loaded || !loading) && available(true)) {
+        host.hidden = true;
+        return;
+      }
+      return reset();
+    }
     // Each return to the home entry reads the current station state again.
     if (!shown) { shown = true; loaded = false; loadError = ''; rows = []; }
     host.hidden = !options.entryOpen();
@@ -427,6 +435,8 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
 
   host.hidden = true;
   return {sync, reset, active:() => !!activeSerial, refresh() {
-    if (!host.hidden && !activeSerial) void load(true);
+    if (activeSerial) return;
+    if (!host.hidden) void load(true);
+    else if (shown) reset();
   }};
 }

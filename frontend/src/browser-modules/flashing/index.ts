@@ -102,8 +102,8 @@ function create(options: FlashingOptions) {
     currentTarget:() => board,
     targetSerial:() => board?.target_id ? targetView.linkedSerial(board) || capabilities?.board_serial : undefined,
     dialogOpen:() => $('flash-dialog').open,
-    entryOpen:function () {
-      return !pageBoard && !task && !busy && !preparingBoard
+    entryOpen:function (includeBusy) {
+      return $('flash-dialog').dataset.entry === 'home' && !pageBoard && !task && (includeBusy || !busy) && !preparingBoard
         && !submissionUnknown && !imageTransfer?.active && !plan && !previewTask && !imageInputs?.artifactId;
     },
     status:status,

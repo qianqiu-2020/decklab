@@ -2314,6 +2314,7 @@ test('an uncertain EEPROM save looks up the original receipt without submitting 
   let confirmations=0;
   const h=harness(null,{isOwner:()=>true,confirm:()=>{confirmations++;return true;}});
   const target=await selectDuplicateSerialPort(h, {eeprom_identity_write_supported:true});
+  await boundInventory(h, {devices:[]}, {serial_bindings:[]});
   h.get('fl-identity-read').click();
   const result={operation:'eeprom-read',target_id:target.target_id,target_generation:target.target_generation,
     usb:target.usb,serial:'DUPLICATE',mac:'02:01:02:03:04:05'};
@@ -2332,6 +2333,9 @@ test('an uncertain EEPROM save looks up the original receipt without submitting 
     target_generation:'after-write',serial:'BOARD-NEW',verify_result:'verified'}}});await drain();
   assert.match(h.get('fl-identity-status').textContent,/已回读校验/);
   assert.equal(h.get('fl-identity-save').disabled,true);
+  for (const url of ['/api/devices','/api/control-slots','/api/capabilities']) {
+    assert.equal(h.paths.filter(path => path === url).length, 1, url);
+  }
   assert.equal(h.requests.length,0);
 });
 
@@ -4383,6 +4387,8 @@ test('first-use fast flash offers binding and lets an unpaired BootROM be select
   h.take('/api/flash-target').resolve({target:unpaired,capabilities:usbCapabilities}); await drain();
   assert.equal(h.get('fl-fast-start').disabled,false);
   assert.equal(h.get('fl-fast-url').value,'https://images.example/os.tar.gz');
+  assert.equal(boundPanel(h).hidden, true);
+  assert.equal(h.paths.includes('/api/control-slots'), false);
   assert.equal(h.requests.length,0);
 });
 
@@ -5727,6 +5733,27 @@ test('a residual target keeps the list, blocks its own row and allows a differen
       assert.equal(h.get('flash-dialog').dataset.entry, 'device');
     }
     assert.ok(!h.paths.includes('/api/usb-download-resolve') && !h.paths.includes('/api/task-start'));
+  }
+});
+
+test('a passive bound inventory can finish during a USB read but a wiring change invalidates it', async () => {
+  for (const changed of [false, true]) {
+    const h = harness(undefined, panelControls);
+    const target = await selectDuplicateSerialPort(h);
+    h.get('fl-identity-read').click();
+    const pending = h.take('/api/flash-target');
+    assert.equal(boundPanel(h).hidden, true);
+    await boundInventory(h, {devices:[usbDevice]}, {serial_bindings:[{serial:usbDevice.serial, slot:1}]});
+    assert.equal(boundPanel(h).hidden, true);
+    if (changed) h.api.refreshWiring();
+    pending.resolve({task:{id:'inspect',state:'completed',result:{operation:'eeprom-read',
+      target_id:target.target_id,target_generation:target.target_generation,usb:target.usb,serial:target.serial}}});
+    await drain();
+    if (changed) await boundInventory(h, {devices:[]}, {serial_bindings:[]});
+    assert.equal(boundPanel(h).hidden, false);
+    assert.equal(Boolean(boundButton(h, usbDevice.serial)), !changed);
+    assert.equal(h.paths.filter(path => path === '/api/devices').length, changed ? 2 : 1);
+    assert.equal(h.requests.length, 0);
   }
 });
 
