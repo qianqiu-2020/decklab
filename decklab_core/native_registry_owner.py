@@ -34,6 +34,36 @@ MAX_PARALLEL_SERIAL_AUTHORIZATIONS = 32
 ADMISSION_TIMEOUT = 2
 TIMEOUT = 10
 EXIT_TIMEOUT = 3
+STARTUP_TIMEOUT = 30
+_SLOW = '注册库响应慢，请稍后重试'
+# Keep a closed list. In particular, a flash target snapshot can change
+# generations, and a serial write authorization belongs to the write path.
+_READ_ACTIONS = {
+    'board-directory': ('snapshot', 'lookup', 'archive-aliases', 'switch-pending', 'attachment',
+                        'probe-settings', 'latest-flash-os', 'serial-rescue-blocked'),
+    'board-lease': ('status', 'check', 'serial-access'),
+    'terminal-journal': ('capture', 'history', 'login-metadata', 'identified'),
+    'board-usage': ('list',), 'board-ssh-login': (None,), 'terminal-audit': ('commands',),
+    'artifact': ('read', 'task', 'scan'),
+    'flash-observation': ('get', 'recoverable', 'presence'),
+    'image-prepare': ('cache',),
+    'query': (None,), 'port-history': (None,), 'wiring-diagnosis': ('classify',),
+}
+_PERIODIC = {('board-identity', 'touch'), ('board-usage', 'record'), ('board-usage', 'prune')}
+
+
+def _abandonable(operation, action):
+    return (action in _READ_ACTIONS.get(operation, ()) or
+            isinstance(action, str) and (operation, action) in _PERIODIC)
+
+
+def _journal(message):
+    try:
+        print(message, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 _WORKER_EXIT_REASONS = {65: 'invalid-request-frame', 66: 'reply-failed', 67: 'worker-deadline',
                         68: 'database-connection-lost', 69: 'attachment-guard-lost',
                         70: 'worker-operation-failed'}
@@ -181,6 +211,12 @@ class NativeRegistryOwner:
         self._closed = False
         self._loss = None
         self._sequence = 0
+        self._slow_sequence = None
+        self._worker_slow = False
+        self._timeouts = 0
+        self._last_timeout = None
+        self._last_reply_at = None
+        self._stderr_tail = b''
         self._lock = threading.RLock()
         self._serial_authorizations = threading.Condition()
         self._serial_authorization_count = 0
@@ -230,13 +266,14 @@ class NativeRegistryOwner:
             else:
                 self._proc = subprocess.Popen([str(self._binary), 'station-registry-service', str(self._base)],
                                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                              stderr=subprocess.DEVNULL, close_fds=True)
+                                              stderr=subprocess.PIPE, close_fds=True)
         except OSError:
             self._closed = True
             raise _unavailable() from None
         self._threads = tuple(threading.Thread(target=worker, args=(self._proc,), name=name, daemon=True)
                               for worker, name in ((self._write_requests, 'native-registry-writer'),
-                                                   (self._read_replies, 'native-registry-reader')))
+                                                   (self._read_replies, 'native-registry-reader'),
+                                                   (self._drain_stderr, 'native-registry-stderr')))
         try:
             for thread in self._threads:
                 thread.start()
@@ -245,12 +282,12 @@ class NativeRegistryOwner:
                        'application_id': APPLICATION_ID, 'schema': self._schema, **handles}
             if self._runtime is not None:
                 request['runtime'] = self._runtime
-            deadline = time.monotonic() + TIMEOUT
-            reply = self._dispatch(request, deadline)
+            reply = self._dispatch(request, time.monotonic() + STARTUP_TIMEOUT)
             if production:
                 if not self._valid_attachment(reply, version, epoch, 'prepared') or 'recovered' in reply:
                     self._abort('invalid-prepare-reply')
-                reply = self._dispatch({'version': version, 'operation': 'activate', 'epoch': epoch}, deadline)
+                reply = self._dispatch({'version': version, 'operation': 'activate', 'epoch': epoch},
+                                       time.monotonic() + STARTUP_TIMEOUT)
             if (not self._valid_attachment(reply, version, epoch, 'ready')
                     or self._runtime is not None and (type(reply.get('recovered')) is not int
                                                       or reply['recovered'] < 0)):
@@ -279,6 +316,34 @@ class NativeRegistryOwner:
         return (not self._closed and proc is not None and proc.poll() is None
                 and self._station_held() and self._same_registry())
 
+    def health(self):
+        with self._wire:
+            return {'state': 'degraded' if self._worker_slow or self._slow_sequence is not None else 'ok',
+                    'timeouts': self._timeouts, 'last_timeout': self._last_timeout,
+                    'last_reply_at': self._last_reply_at}
+
+    def _record_timeout(self, operation, action, seconds):
+        self._timeouts += 1
+        self._last_timeout = {'operation': operation, 'at': time.time(), 'seconds': seconds}
+        label = operation
+        if action and _abandonable(operation, action):
+            self._last_timeout['action'] = action
+            label += '/' + action
+        if not self._worker_slow or not _abandonable(operation, action):
+            _journal(f'注册库响应超时（{label}，期限 {seconds} 秒）')
+
+    def _drain_stderr(self, proc):
+        if proc.stderr is None:
+            return
+        while not proc.stderr.closed:
+            try:
+                chunk = proc.stderr.read1(4096)
+                if not chunk:
+                    break
+                self._stderr_tail = (self._stderr_tail + chunk)[-8192:]
+            except Exception:
+                time.sleep(.05)
+
     def loss_reason(self):
         """Return local state, operation labels and the process exit status."""
         with self._wire:
@@ -293,7 +358,15 @@ class NativeRegistryOwner:
         if exit_status is not None:
             worker_reason = _WORKER_EXIT_REASONS.get(exit_status)
             detail = f', {worker_reason}' if worker_reason else ''
-            return f'{reason} (worker exit {exit_status}{detail})'
+            reason += f' (worker exit {exit_status}{detail})'
+            if exit_status < 0:
+                signal = {-9: 'killed', -11: 'segfault', -6: 'abort', -15: 'terminated'}.get(exit_status, '')
+                reason += f' 信号 {-exit_status} {signal}'.rstrip()
+            if self._threads and self._threads[-1].ident is not None:
+                self._threads[-1].join(timeout=.1)
+            lines = self._stderr_tail.decode('utf-8', 'replace').rstrip().splitlines()
+            if lines:
+                reason += ' stderr: ' + ''.join(c if c.isprintable() else ' ' for c in lines[-1][-200:])
         return reason
 
     def _attachment_loss(self):
@@ -387,6 +460,8 @@ class NativeRegistryOwner:
                 if thread.ident is not None:
                     thread.join(timeout=EXIT_TIMEOUT)
             proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
             with self._wire:
                 self._proc = None
 
@@ -428,8 +503,8 @@ class NativeRegistryOwner:
         try:
             while True:
                 with self._wire:
-                    self._wire.wait_for(lambda: self._pending or self._closed)
-                    if not self._pending:
+                    self._wire.wait_for(lambda: self._pending or self._slow_sequence or self._closed)
+                    if not self._pending and (self._closed or not self._slow_sequence):
                         return
                     limit = MAX_REQUEST if 0 in self._pending else MAX_REPLY
                 raw = proc.stdout.readline(limit + 1)
@@ -451,7 +526,15 @@ class NativeRegistryOwner:
                     self._fail_channel('invalid-reply-sequence')
                     return
                 with self._wire:
+                    self._last_reply_at = time.time()
                     entry = self._pending.get(sequence)
+                    if entry is None and 1 <= sequence <= self._sequence:
+                        # The channel never reuses a sequence. No expiration or replay.
+                        if sequence == self._slow_sequence:
+                            self._slow_sequence = None
+                            self._worker_slow = False
+                            _journal('注册库响应已恢复，已丢弃迟到回复')
+                        continue
                     if entry is not None:
                         pending, serial_authorization, _ = entry
                         if serial_authorization and not self._valid_serial_authorization_reply(reply):
@@ -468,6 +551,7 @@ class NativeRegistryOwner:
             self._fail_channel('reply-pipe-read-failed')
 
     def _dispatch(self, request, deadline):
+        safe = _abandonable(request['operation'], request.get('action'))
         attaching = request['operation'] in ('attach', 'prepare', 'activate')
         limit = {'board-state': (512 << 10) + MAX_REQUEST, 'board-identity': MAX_BOARD_STATE,
                  'board-case-library': MAX_BOARD_STATE, 'team-run': MAX_BOARD_STATE,
@@ -485,6 +569,8 @@ class NativeRegistryOwner:
         with self._wire:
             if self._closed or self._proc is None or time.monotonic() >= deadline:
                 raise _unavailable()
+            if safe and self._slow_sequence is not None:
+                raise RegistryUnavailable(_SLOW)
             sequence = 0 if attaching else self._sequence + 1
             if not attaching:
                 request = dict(request, sequence=sequence)
@@ -509,8 +595,18 @@ class NativeRegistryOwner:
         try:
             reply = pending.get(timeout=max(0, deadline - time.monotonic()))
         except queue.Empty:
-            # Operation names are chosen by the application methods below.
-            self._abort(f'reply-timeout ({request["operation"]})')
+            with self._wire:
+                # The reader may have delivered between get() and acquiring the lock.
+                if sequence not in self._pending:
+                    reply = pending.get_nowait()
+                else:
+                    seconds = STARTUP_TIMEOUT if attaching else TIMEOUT
+                    self._record_timeout(operation, action, seconds)
+                    if not safe:
+                        self._abort(f'reply-timeout ({operation})')
+                    del self._pending[sequence]
+                    self._slow_sequence = sequence
+                    raise RegistryUnavailable(_SLOW) from None
         if reply is None:
             raise _unavailable()
         return reply
@@ -578,6 +674,9 @@ class NativeRegistryOwner:
                 self._serial_authorizations.notify_all()
 
     def _call(self, operation, params, *, mutates=False, consume=None):
+        safe = _abandonable(operation, params.get('action'))
+        if safe and self._slow_sequence is not None:
+            raise RegistryUnavailable(_SLOW)
         serial_authorization = self._is_serial_authorization(operation, params)
         with self._admit_call(serial_authorization):
             if self._closed or self._proc is None:
@@ -587,6 +686,18 @@ class NativeRegistryOwner:
             try:
                 reply = self._dispatch(dict(params, version=VERSION, operation=operation), time.monotonic() + TIMEOUT)
                 status = self._reply_status(reply)
+                if safe and status == 503 and str(reply.get('detail', '')).endswith('timed out'):
+                    with self._wire:
+                        # registryRequestTimeout in the Go service. A 503 has already
+                        # completed the request, so the next call may try again.
+                        self._record_timeout(operation, params.get('action'), 8)
+                        self._worker_slow = True
+                    if operation not in ('flash-observation', 'image-prepare'):
+                        raise RegistryUnavailable(_SLOW)
+                elif self._worker_slow and status == 200:
+                    with self._wire:
+                        self._worker_slow = False
+                        _journal('注册库响应已恢复')
                 if 'worker_capacity' in params and (
                         status == 429 or (status, reply.get('detail')) == (503, 'collector is stopping')):
                     raise TaskError('too many active tasks' if status == 429 else 'collector is stopping', status)

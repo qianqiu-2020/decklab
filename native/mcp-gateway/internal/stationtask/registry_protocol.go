@@ -739,6 +739,9 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		if err == nil {
 			reply.Artifact = &result
 		}
+		if request.Action == "read" || request.Action == "task" || request.Action == "scan" {
+			return registryReadReply(ctx, reply, err, "artifact timed out")
+		}
 		return mutationReply(ctx, reply, err)
 	case "query":
 		var req registryQuery
@@ -913,6 +916,9 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		if err == nil {
 			reply.Identity = &result
 		}
+		if req.Action == "touch" {
+			return registryReadReply(ctx, reply, err, "board-identity timed out")
+		}
 		return mutationReply(ctx, reply, err)
 	case "board-lease":
 		var req struct {
@@ -925,6 +931,9 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		lease, err := board.lease(ctx, req.boardLeaseRequest)
 		if err == nil {
 			reply.boardLeaseReply = &lease
+		}
+		if req.Action == "status" || req.Action == "check" || req.Action == "serial-access" {
+			return registryReadReply(ctx, reply, err, "board-lease timed out")
 		}
 		return mutationReply(ctx, reply, err)
 	case "fence-board-actor":
@@ -965,6 +974,9 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		if err == nil {
 			reply.Usage = &result
 		}
+		if req.Action == "list" || req.Action == "record" || req.Action == "prune" {
+			return registryReadReply(ctx, reply, err, "board-usage timed out")
+		}
 		return mutationReply(ctx, reply, err)
 	case "terminal-journal":
 		var req struct {
@@ -978,6 +990,9 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		if err == nil {
 			reply.Terminal = &result
 		}
+		if req.Action == "login-metadata" || req.Action == "capture" || req.Action == "history" || req.Action == "identified" {
+			return registryReadReply(ctx, reply, err, "terminal-journal timed out")
+		}
 		return mutationReply(ctx, reply, err)
 	case "terminal-audit":
 		var req struct {
@@ -990,6 +1005,9 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		result, err := board.terminalAudit(ctx, req.terminalInputAuditRequest)
 		if err == nil {
 			reply.TerminalAudit = &result
+		}
+		if req.Action == "commands" {
+			return registryReadReply(ctx, reply, err, "terminal-audit timed out")
 		}
 		return mutationReply(ctx, reply, err)
 	case "accept-transfer":
@@ -1056,7 +1074,7 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		if err == nil {
 			reply.Login = login
 		}
-		return mutationReply(ctx, reply, err)
+		return registryReadReply(ctx, reply, err, "board-ssh-login timed out")
 	case "board-directory":
 		var req struct {
 			registryHeader

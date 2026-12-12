@@ -18,7 +18,7 @@ def start_worker(binary, base, guard_file):
     watch = os.pidfd_open(parent)
     try:
         process = subprocess.Popen([str(binary), 'station-registry-service', str(base)],
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    close_fds=True, pass_fds=(guard, watch))
         return process, {'parent_pid': parent, 'guard_handle': guard, 'parent_watch': watch}
     finally:

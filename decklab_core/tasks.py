@@ -965,6 +965,7 @@ class TaskContext:
         self.cancelled = threading.Event()
         self._lock, self._hooks = threading.Lock(), []
         self._stages = []
+        self.identifying_connection = None
 
     def check(self):
         if self.cancelled.is_set():
@@ -1118,6 +1119,8 @@ class TaskManager:
                     self._record_failure(task_id, 'worker could not start', False, False, store=context_store)
                     raise
             context = TaskContext(task_id, context_store, lambda: self._check_actor(actor), tracks_outcome)
+            if kind == 'identify':
+                context.identifying_connection = targets[0].get('connection_id') or '*'
             worker = threading.Thread(target=self._run, args=(context, run), daemon=True)
             self._active[task_id] = (context, worker)
             try:
@@ -1201,6 +1204,10 @@ class TaskManager:
                         details if details is not None else {}, selected, connection_id,
                         target_id=target_id, target_generation=target_generation, task_id=task_id)
             context = TaskContext(task_id, context_store, lambda: self._check_actor(actor), tracks_outcome)
+            if slot_control is not None:
+                context.identifying_connection = '*'
+            elif kind == 'identify':
+                context.identifying_connection = connection_id or '*'
             worker = (threading.Thread(target=self._run, args=(context, run), daemon=True) if native else
                       threading.Thread(target=self._run_board, args=(context, run, maintenance), daemon=True))
             self._active[task_id] = (context, worker)
@@ -1213,6 +1220,11 @@ class TaskManager:
                     maintenance.release(task_id, confirmed=True, active_only=True)
                 raise
         return self.store.get(task_id)
+
+    def identification_busy(self, connection_id):
+        with self._lock:
+            return any(context.identifying_connection in ('*', connection_id)
+                       for context, _ in self._active.values())
 
     def start_owned(self, actor, client_id, accept, store, run, *, worker_name='registry task'):
         """Start a drain-tracked worker for a task the Go owner admits.
@@ -1230,6 +1242,8 @@ class TaskManager:
             if replayed:
                 return store.get(task_id)
             context = TaskContext(task_id, store, lambda: self._check_actor(actor), True)
+            if getattr(store, 'reserves_pending_uarts', False) is True:
+                context.identifying_connection = '*'
             worker = threading.Thread(target=self._run, args=(context, run), daemon=True, name=worker_name)
             self._active[task_id] = (context, worker)
             try:

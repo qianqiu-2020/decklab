@@ -1,6 +1,8 @@
 // UI-only translation. Never translate board output, commands or log contents.
 (function (global: Window) {
   const dictionary: Record<string, string> = {
+    '上次是':'Previously', '见于':'seen at', '请重新识别串口以核对板号':'Identify the serial port again to verify the board serial.',
+    '注册库响应慢，暂时无法写入，请等待恢复':'The registry is slow. Wait for it to recover before writing.',
     '设备链路':'Device connections', '已探测':'Detected', '已配置':'Configured', '绑定冲突':'Binding conflict',
     '网络与登录':'Network and sign-in', 'SSH 服务':'SSH service',
     '工位未确认此连接使用 HTTPS。请使用工位本机地址，或检查工位的 HTTPS 入口配置。':

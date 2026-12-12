@@ -18,6 +18,7 @@ import time
 from .archive import finish_staged, stage_logs
 from .config import BASE, BY_PATH, LOG_ROOT
 from .device import Device
+from .handoff import Handoff, valid_entry
 from .esphome_detection import linux_candidate
 from .identity import eeprom_serial, hardware_serial, select_identity
 from .storage import (CONFIRMED_IDENTITY_SOURCES, IdentityConfirmationRequired, IdentityError, IdentityMismatch,
@@ -123,7 +124,6 @@ class Manager:
         self.stopping = threading.Event()
         self.management_status = {}
         self._management_polling = set()
-        self.handoff = {}
         self.armed_paths = {}
         self._flash_presence = {}
         if registry_owner is not None:
@@ -135,16 +135,45 @@ class Manager:
         self.console_links = ConsoleLinks()
         for record in records:
             self.boards[record['serial']] = Board(record)
-        for entry in handoff or []:
-            if (isinstance(entry, dict) and isinstance(entry.get('by_path'), str)
-                    and isinstance(entry.get('dev'), str)
-                    and isinstance(entry.get('serial'), str)
-                    and isinstance(entry.get('identity'), list)
-                    and len(entry['identity']) == 3
-                    and all(type(value) is int for value in entry['identity'])):
-                self.handoff[entry['by_path']] = entry
+        self.handoff_candidates = {}
+        if isinstance(handoff, Handoff):
+            if not handoff.fresh:
+                for entry in handoff.connections:
+                    self.handoff_candidates.setdefault(entry['by_path'], {})[entry['serial']] = handoff.created
+            handoff = handoff.connections if handoff.fresh else []
+        self.handoff = {entry['by_path']: entry for entry in handoff or [] if valid_entry(entry)}
         from .desktop import DesktopSessions
         self.desktop = DesktopSessions(self)
+
+    def port_candidate(self, device):
+        """Display-only history. Never feed this into attachment selection."""
+        if self.tasks and self.tasks.identification_busy(device.connection_id):
+            return None
+        with self.lock:
+            path = device.by_path
+            if (not path or self.devices.get(path) is not device or device.serial or device.fd is None
+                    or not device.present or device.controller_role or device._controller_candidate
+                    or device.probing or device.operation_lock.locked() or device.auto_identify
+                    or self.armed_paths.get(path, 0) >= time.monotonic()):
+                return None
+            previous = self.handoff_candidates.get(path, {})
+            rows = []
+            for serial, board in self.boards.items():
+                if board.connection and board.connection.present:
+                    continue
+                record = board.record
+                seen = previous.get(serial)
+                if record['last_path'] == path and (seen is None or record['last_seen'] > seen):
+                    source, seen = 'last-path', record['last_seen']
+                elif seen is not None:
+                    source = 'handoff'
+                else:
+                    continue
+                rows.append(dict(serial=serial, label=board.label, hostname=record['info'].get('hostname', ''),
+                                 source=source, observed_at=seen))
+            if rows:
+                rows.sort(key=lambda row: (-row['observed_at'], row['serial']))
+                return dict(rows[0], ambiguous=len(rows) > 1, others=rows[1:])
 
     def all_devices(self):
         with self.lock:
@@ -1245,7 +1274,10 @@ class Manager:
                     d.reap_sessions()
                     d.health.tick()
                     if self.board_registry and d.serial and d.present:
-                        d.record['last_seen'] = self.board_registry.touch(d.serial)
+                        try:
+                            d.record['last_seen'] = self.board_registry.touch(d.serial)
+                        except RegistryUnavailable:
+                            continue
                 self.maintenance.run_due(self, LOG_ROOT)
                 if self.artifacts is not None and time.monotonic() - self.artifacts_checked >= 60:
                     self.artifacts.expire()
@@ -1254,6 +1286,11 @@ class Manager:
                         FlashActions(self).expire()
                     self.artifacts_checked = time.monotonic()
                 # 启动/重连只被动采集;自动回车或 USB 软拔插会干扰正在使用的控制台。
+            except RegistryUnavailable:
+                # The owner logs timeout and recovery once per incident.
+                owner = getattr(self.tasks, 'registry_owner', None)
+                if not owner or owner.health()['state'] != 'degraded':
+                    logging.getLogger(__name__).exception('Registry unavailable during scan')
             except Exception as e:
                 print('decklab scan: %s' % e, file=sys.stderr, flush=True)
             self.stopping.wait(3)

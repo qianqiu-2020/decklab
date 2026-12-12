@@ -23,7 +23,7 @@ export interface BoardControlOptions<CurrentView extends View> {
   openTaskDetails?(view: CurrentView | null, id: string): void;
 }
 function scope(view: View | null) {
-  return view?.connectionId ? JSON.stringify([view.key, view.serial || '', view.connectionId]) : '';
+  return view?.connectionId && !view.registryDegraded ? JSON.stringify([view.key, view.serial || '', view.connectionId]) : '';
 }
 
 function create<CurrentView extends View>(options: BoardControlOptions<CurrentView>) {
@@ -70,7 +70,7 @@ function create<CurrentView extends View>(options: BoardControlOptions<CurrentVi
     observed = capability;
     retryCapabilities = false;
     drawLaunchers(capability);
-    if (!view?.serial || !view.connectionId) return;
+    if (!view?.serial || !view.connectionId || view.registryDegraded) return;
     readHardware(view).then(data => {
       if (!current(capability)) return;
       capability.wiring = data.wiring;

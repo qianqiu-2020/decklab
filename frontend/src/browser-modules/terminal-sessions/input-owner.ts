@@ -4,6 +4,7 @@ const translate = (text: string) => window.DeckLabI18n?.translate(text) ?? text;
 type Owner = TerminalInputLease;
 interface View {
   key: string; serial?: string; sid: string; connectionId?: string; readonly: boolean;
+  registryDegraded?: boolean;
   inputOwner?: Owner | null; ownerPending?: boolean;
 }
 interface Receipt {ok?: boolean; error?: string; input_owner?: Owner | null}
@@ -55,7 +56,7 @@ function createMode(options: InputModeOptions) {
     if (changed || previous?.scope !== owner?.scope || previous?.actor !== owner?.actor || previous?.client_id !== owner?.client_id) {
       view.inputOwnerRevision = (view.inputOwnerRevision ?? 0) + 1;
     }
-    view.readonly = !!owner && !owns(owner);
+    view.readonly = !!view.registryDegraded || !!owner && !owns(owner);
     if (view.readonly) {
       view.inputQueue = [];
       clearTimeout(view.inputTimer);
@@ -63,7 +64,7 @@ function createMode(options: InputModeOptions) {
     }
     if (view.term) view.term.options.cursorBlink = !view.readonly;
     renderMode(view);
-    if (changed) {
+    if (changed && !view.registryDegraded) {
       showTerminalStatus(!owner ? '已恢复共享串口输入'
         : owner.scope === 'board' ? owns(owner) ? '当前页面使用中心租约' : '开发板执行输入已占用；核对原操作后再恢复，输出仍可查看'
         : owns(owner) ? '当前页面已占用串口输入' : '另一客户端已占用串口输入；输出仍可查看');
@@ -173,7 +174,7 @@ function create(options: Options) {
     const readonly = shown?.readonly ?? true;
     render(h(KeyboardControl, {active:keyboardEnabled, readonly, change:value => { keyboardEnabled = value; }}), keyboard);
     render(h(InputActions, {serial:shown?.sid === 'serial', readonly, rightPaste, slowPaste,
-      lease:{label:translate(label), title, disabled:!!shown?.ownerPending || (board && !allowed), unlock:board || own},
+      lease:{label:translate(label), title, disabled:!!shown?.registryDegraded || !!shown?.ownerPending || (board && !allowed), unlock:board || own},
       paste:() => requestPaste?.(), changeRightPaste, changeSlowPaste:value => { slowPaste = value; },
       changeOwner:() => { void changeOwner(); }}), actions);
   }

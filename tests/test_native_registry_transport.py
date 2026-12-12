@@ -7,7 +7,7 @@ import sys
 import tempfile
 from textwrap import dedent
 import threading
-from time import monotonic
+from time import monotonic, sleep, time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -60,7 +60,7 @@ class NativeRegistryTransportTests(unittest.TestCase):
             if parallel_prepare:
                 capability = 'parallel-prepare'
             with subprocess.Popen([sys.executable, '-B', '-u', '-c', PEER + dedent(program), capability],
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as peer:
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as peer:
                 guard = Mock()
                 guard.start_worker.return_value = (peer, {})
                 try:
@@ -300,6 +300,80 @@ class NativeRegistryTransportTests(unittest.TestCase):
                 self.assertEqual(owner.loss_reason(), f'reply-timeout ({operation})')
                 self.assertFalse(owner.available())
 
+    def test_slow_reads_and_periodic_updates_discard_late_replies_without_replay(self):
+        program = '''
+            import time
+            request = read()
+            time.sleep(.16)
+            reply(request, directory={'wrong': True})
+            next_request = read()
+            assert next_request['sequence'] == 2
+            reply(request, directory={'duplicate': True})
+            reply(next_request, directory={'paths': []})
+            sys.stdin.buffer.read()
+        '''
+        for operation, action in [('board-lease', 'status'), ('board-identity', 'touch'),
+                                  ('board-usage', 'record'), ('board-usage', 'prune'),
+                                  ('terminal-journal', 'login-metadata'), ('flash-observation', 'presence')]:
+            with self.subTest(operation=operation, action=action), self.owner(program) as owner, \
+                    patch('decklab_core.native_registry_owner.TIMEOUT', .05):
+                stopped = threading.Event()
+                with monitor_registry(owner, stopped.set):
+                    with self.assertRaises(RegistryUnavailable):
+                        owner._call(operation, {'action': action})
+                    self.assertEqual(owner.health()['last_timeout']['action'], action)
+                    self.assertEqual(owner.health()['state'], 'degraded')
+                    for _ in range(10):
+                        with self.assertRaisesRegex(RegistryUnavailable, '注册库响应慢'):
+                            owner.board_directory('lookup', serial='BOARD-A')
+                    self.assertEqual(owner._sequence, 1)
+                    until = monotonic() + 2
+                    while owner.health()['state'] == 'degraded' and monotonic() < until:
+                        sleep(.01)
+                    self.assertTrue(owner.available())
+                    self.assertEqual(owner.board_directory('serial-rescue-blocked'), {'paths': []})
+                    self.assertFalse(stopped.is_set())
+                    self.assertEqual(owner.health()['timeouts'], 1)
+
+    def test_mutation_timeout_and_future_sequence_still_stop_owner(self):
+        for action in ('claim', 'renew', 'release'):
+            with self.subTest(action=action), self.owner('read(); sys.stdin.buffer.read()', clean_exit=False) as owner, \
+                    patch('decklab_core.native_registry_owner.TIMEOUT', .05):
+                with self.assertRaises(RegistryOutcomeUnknown):
+                    owner.board_lease(action)
+                self.assertFalse(owner.available())
+        with self.owner('read(); write(dict(sequence=2))', clean_exit=False) as owner:
+            with self.assertRaises(RegistryUnavailable):
+                owner.board_directory('snapshot')
+            self.assertIn('unexpected-reply-sequence', owner.loss_reason())
+
+    def test_worker_exit_includes_bounded_stderr_only_in_local_diagnostics(self):
+        program = '''
+            read()
+            print('x' * 100000, file=sys.stderr)
+            print('fixture' + chr(7) + 'failure', file=sys.stderr)
+            sys.exit(68)
+        '''
+        with self.owner(program, clean_exit=False) as owner:
+            with self.assertRaises(RegistryUnavailable):
+                owner.board_directory('snapshot')
+            self.assertIn('stderr: fixture failure', owner.loss_reason())
+            self.assertLessEqual(len(owner._stderr_tail), 8192)
+            self.assertNotIn('fixture', str(owner.health()))
+
+    def test_startup_stages_have_independent_thirty_second_budgets(self):
+        original = NativeRegistryOwner._dispatch
+        budgets = []
+
+        def observe(owner, request, deadline):
+            budgets.append((request['operation'], round(deadline - monotonic(), 1)))
+            result = original(owner, request, deadline)
+            sleep(.1)
+            return result
+
+        with patch.object(NativeRegistryOwner, '_dispatch', observe), self.owner('sys.stdin.buffer.read()'):
+            self.assertEqual(budgets, [('prepare', 30), ('activate', 30)])
+
     def test_worker_exit_after_reply_eof_keeps_the_safe_failure_reason(self):
         program = '''
             import os
@@ -390,7 +464,10 @@ class NativeRegistryTransportTests(unittest.TestCase):
             with self.assertRaises(RegistryUnavailable):
                 owner.board_directory('lookup', serial='BOARD-A')
             self.assertTrue(owner.available())
+            self.assertEqual(owner.health()['state'], 'degraded')
+            self.assertEqual(owner.health()['last_timeout']['action'], 'lookup')
             self.assertEqual(owner.board_directory('lookup', serial='BOARD-A'), {'record': {'detected_at': None}})
+            self.assertEqual(owner.health()['state'], 'ok')
 
     def test_registry_queue_wait_does_not_spend_the_worker_reply_budget(self):
         program = '''
@@ -419,7 +496,7 @@ class NativeRegistryTransportTests(unittest.TestCase):
                     return gate.acquire(timeout=timeout)
 
                 gate_proxy = SimpleNamespace(acquire=acquire, release=gate.release)
-                clock = SimpleNamespace(monotonic=lambda: monotonic() + clock_offset)
+                clock = SimpleNamespace(time=time, monotonic=lambda: monotonic() + clock_offset)
                 with (patch.object(owner, field, gate_proxy),
                       patch('decklab_core.native_registry_owner.ADMISSION_TIMEOUT', 2),
                       patch('decklab_core.native_registry_owner.TIMEOUT', 2),

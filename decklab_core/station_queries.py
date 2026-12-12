@@ -60,6 +60,9 @@ def read_station_query(connect, route, grant, *, remote=False):
     headers = collector_grant_headers(grant)
     if grant:
         headers['X-DeckLab-Actor'] = grant['actor']
+    elif route == '/api/devices':
+        # mcp_station_query verified the owner before passing a grantless request.
+        headers.update({'X-DeckLab-Owner': '1', 'X-DeckLab-Actor': 'web'})
     try:
         with closing(connect(30)) as connection:
             connection.request('GET', route, headers=headers)

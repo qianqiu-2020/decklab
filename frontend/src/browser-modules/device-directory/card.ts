@@ -29,6 +29,8 @@ interface CardProps {
   logError?: string;
   healthError: string | null;
   identityWarning: string;
+  candidates?: string[];
+  degraded?: string;
   managementNote: string;
   portAlias: string;
 }
@@ -97,6 +99,11 @@ export function cardContent(d: Board, props: CardOptions): CardProps {
         : '该身份来源尚未正式确认；确认后迁入正式序列号档案'));
   }
   return {
+    candidates:d.state === 'pending' && d.port_candidate
+      ? [d.port_candidate, ...d.port_candidate.others].map(row =>
+        translate('上次是') + ' ' + row.label + ' (' + row.serial + ', ' + translate('见于') + ' '
+        + new Date(row.observed_at * 1000).toLocaleString() + ')') : undefined,
+    degraded:d.registry_degraded ? translate('注册库响应慢，暂时无法写入，请等待恢复') : undefined,
     name:props.name, pending:props.pending, status:translate(status), tone, connection,
     hostname:d.hostname !== d.label ? d.hostname : '',
     serial:d.serial ? 'SN ' + d.serial : d.by_path || (d.controller ? '' : '尚未绑定开发板序列号'),
@@ -124,6 +131,9 @@ function DeviceCard(props: CardProps & {telemetry: Telemetry}) {
       props.managementNote ? h('span', null, props.managementNote) : null,
       props.flashAge ? h('span', null, '上次检测刷机 USB：' + props.flashAge) : null,
       props.addresses ? h('span', {className:'device-addresses'}, props.addresses) : null),
+    props.candidates?.map(text => h('div', {className:'meta', 'data-i18n-ignore':''}, text)),
+    props.candidates?.length ? h('div', {className:'meta'}, '请重新识别串口以核对板号') : null,
+    props.degraded ? h('div', {className:'identity-error'}, props.degraded) : null,
     props.telemetry.activity, props.telemetry.usage,
     props.rescueNote ? h('div', {className:'last', style:{color:'var(--dead)'}}, props.rescueNote) : null,
     props.logError ? h('div', {className:'identity-error'}, '串口日志写入失败：' + props.logError) : null,

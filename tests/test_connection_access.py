@@ -84,6 +84,31 @@ def protected_connection():
 
 
 class ConnectionAccessTests(unittest.TestCase):
+    def test_device_history_only_reaches_owner_through_control_proxy(self):
+        with protected_connection() as fixture:
+            device = fixture.device
+            device.simulated = True
+            record = fixture.manager.store.bind({'serial': 'SN-EXAMPLE-A', 'serial_source': 'device-tree'},
+                                                device.by_path, device.dev, 'Previous')
+            fixture.manager.boards[record['serial']] = Board(record)
+            def inventory(token, **headers):
+                status, payload = api_request(fixture.url, '/api/devices', token, headers=headers)
+                self.assertEqual(status, 200, payload)
+                return [row['port_candidate'] for row in payload['devices'] if 'port_candidate' in row]
+
+            self.assertEqual(inventory(fixture.owner_token)[0]['serial'], record['serial'])
+            all_token, _ = fixture.grant_store.issue('all')
+            single, _ = fixture.grant_store.issue('device', record['serial'])
+            status, share = api_request(fixture.url, '/api/share-link', fixture.owner_token, {})
+            self.assertEqual(status, 200)
+            legacy = share['path'].rsplit('/share/', 1)[1]
+            for token in (all_token, single, fixture.token, legacy):
+                self.assertFalse(inventory(token, **{'X-DeckLab-Owner': '1'}))
+            member, _ = fixture.grant_store.invite_collaborator('Observer', 'observer', False, 3600)
+            request = Request(fixture.url + '/api/devices', headers={'Cookie': 'decklab_share=' + member})
+            with urlopen(request, timeout=5) as response:
+                self.assertNotIn('port_candidate', response.read().decode())
+
     def test_terminal_wait_returns_new_bytes_and_honors_revocation_during_read(self):
         with protected_connection() as fixture, ThreadPoolExecutor(max_workers=1) as executor:
             device = fixture.device

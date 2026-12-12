@@ -901,7 +901,7 @@ class Device:
     def configure_root_ssh(self):
         return self.console.configure_root_ssh()
 
-    def ssh_settings(self, profile=None):
+    def ssh_settings(self, profile=None, *, strict=False):
         """Public SSH configuration metadata; the password stays in the store."""
         family = self.login_os_family()
         profile = self.login_profile(family, profile)
@@ -910,6 +910,10 @@ class Device:
         if self.serial and callable(metadata):
             try:
                 settings = metadata(self.serial)
+            except RegistryUnavailable:
+                if strict:
+                    raise
+                settings = None
             except Exception:
                 settings = None
             if (isinstance(settings, dict) and settings.get('saved')
@@ -1230,7 +1234,17 @@ class Device:
         recent = self.log.recent_output()
         sampler = getattr(self.manager, 'board_usage', None)
         usage = sampler.snapshot(self.serial) if sampler and self.serial and self.present else {}
-        profile = self.profile
+        degraded = {}
+        try:
+            profile = self.profile
+            owner = self.transactions.ownership()
+            settings = self.ssh_settings(profile, strict=True)
+        except (TransactionError, RegistryUnavailable):
+            # Display local observations only. Never use fallback settings for a probe.
+            book = getattr(self.manager, 'profiles', None)
+            profile = (book if isinstance(book, ProfileBook) else ProfileBook.from_env()).resolve(self.serial, self.by_path)
+            owner, settings = None, {}
+            degraded = {'registry_degraded': True}
         management = getattr(self.manager, 'management_status', {}).get(self.serial)
         management_view = {}
         if management and management.get('provider') == 'redfish':
@@ -1239,11 +1253,11 @@ class Device:
             # The controller's observation alone does not make a board allocatable.
             fields = ('provider', 'reachable', 'identity_verified', 'availability', 'checked_at', 'source')
             management_view['management_observation'] = {key: management[key] for key in fields if key in management}
-        return {'operation': self.transactions.snapshot(), 'input_owner': self.transactions.ownership(),
+        return {'operation': None if degraded else self.transactions.snapshot(), 'input_owner': owner, **degraded,
                 **management_view,
                 'profile': profile.name,
                 'probe_mode': profile.probe,
-                'ssh_settings': self.ssh_settings(profile),
+                'ssh_settings': settings,
                 'serial_settings': asdict(self.serial_settings or profile.serial),
                 'settings_pending': self.serial_settings is not None and self.serial_settings != profile.serial,
                 'key': self.key, 'serial': self.serial, 'connection_id': self.connection_id, 'dev': self.dev if self.present else '',

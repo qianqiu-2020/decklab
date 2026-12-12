@@ -122,7 +122,7 @@ function create(options: Options) {
       ? !options.ownsInput(control?.controller)
       : isAgentSession;
     const readonly = selectedSession.kind === 'log' || sharedReadonly
-      || (sid === 'serial' && !!board.input_owner && !options.ownsInput(board.input_owner));
+      || (sid === 'serial' && (!!board.registry_degraded || !!board.input_owner && !options.ownsInput(board.input_owner)));
     const term = new global.Terminal({
       // Archives permit bare LF. Live UART and PTY keep the original CR/LF semantics.
       convertEol: selectedSession.kind === 'log',
@@ -138,7 +138,7 @@ function create(options: Options) {
     const fit = new global.FitAddon.FitAddon();
     const ctx: View = { term, fit, key: key, serial: board.serial, connectionId: board.connection_id,
                 byPath: board.by_path || board.last_path,
-                readonly,
+                readonly, registryDegraded:!!board.registry_degraded,
                 inputOwner: board.input_owner || null,
                 canTakeover: sharedReadonly, kind: selectedSession.kind || 'serial',
                 sessionController: hasController ? control?.controller : undefined,

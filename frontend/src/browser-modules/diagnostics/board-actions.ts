@@ -1,10 +1,11 @@
 /* Device controls are shared with discovery and translation. */
 interface View {key: string; serial?: string; connectionId?: string}
 interface Board {
+  registry_degraded?: boolean;
   key: string; serial?: string; connection_id?: string; label?: string; dev?: string; attachment_label?: string; alive?: boolean;
 }
 type Action = 'label' | 'switch-mode' | 'rescue';
-interface Heading extends View {label: string; port: string; alive: boolean}
+interface Heading extends View {degraded?: boolean; label: string; port: string; alive: boolean}
 
 interface Options {
   current(): View | null;
@@ -70,7 +71,8 @@ function actionKey(action: Action, view: View) {
 const icon = (name: string) => h('svg', {className:'icon', 'aria-hidden':'true'},
   h('use', {href:'/static/icons.svg#i-' + name}));
 
-function DeviceMenu({options, infoAvailable, infoExpanded}: {
+function DeviceMenu({options, infoAvailable, infoExpanded, degraded}: {
+  degraded: boolean;
   options: DeviceMenuOptions; infoAvailable: boolean; infoExpanded: boolean;
 }) {
   return h(Fragment, null,
@@ -83,11 +85,11 @@ function DeviceMenu({options, infoAvailable, infoExpanded}: {
       }},
       h('button', {id:'b-info', type:'button', disabled:!infoAvailable,
         'aria-controls':'d-info', 'aria-expanded':String(infoExpanded), onClick:options.toggleInfo}, icon('info'), '设备信息'),
-      h('button', {id:'b-identify', type:'button', title:'自动登录并读取板子序列号 / IP / sshd',
+      h('button', {id:'b-identify', type:'button', disabled:degraded, title:'自动登录并读取板子序列号 / IP / sshd',
         onClick:options.identify}, icon('scan'), '识别设备'),
       h('span', {id:'web-share-device-control', style:'display:contents'}),
       h('hr', null),
-      h('button', {id:'b-probe-settings', type:'button', onClick:options.probeSettings}, icon('adjustments-horizontal'), '探测设置'),
+      h('button', {id:'b-probe-settings', type:'button', disabled:degraded, onClick:options.probeSettings}, icon('adjustments-horizontal'), '探测设置'),
       h('span', {id:'terminal-board-reconnect', style:'display:contents'}),
       h('button', {id:'b-device-diagnostics', type:'button', 'aria-haspopup':'dialog', onClick:() => {
         const view = options.current();
@@ -98,10 +100,15 @@ function DeviceMenu({options, infoAvailable, infoExpanded}: {
 function mountMenu(options: DeviceMenuOptions) {
   const host = byId('terminal-device-actions');
   const panel = byId('d-info');
-  let infoAvailable = false, infoExpanded = false;
-  const paint = () => render(h(DeviceMenu, {options, infoAvailable, infoExpanded}), host);
+  let infoAvailable = false, infoExpanded = false, degraded = false;
+  const paint = () => render(h(DeviceMenu, {options, infoAvailable, infoExpanded, degraded}), host);
   paint();
   return {
+    setDegraded(value: boolean) {
+      if (value === degraded) return;
+      degraded = value;
+      paint();
+    },
     setInfoAvailable(visible: boolean) {
       panel.hidden = !visible;
       if (infoAvailable === visible) return;
@@ -128,11 +135,11 @@ function bind(options: Options) {
 
   function paint() {
     const board = heading;
-    const busy = (action: Action) => !board || pending.has(actionKey(action, board));
+    const busy = (action: Action) => !board || !!board.degraded || pending.has(actionKey(action, board));
     render(h(Fragment, null,
       h('button', {id:'d-name', className:'nm', type:'button', title:'点击修改设备名称',
         disabled:busy('label'), onClick:rename}, board?.label || '—'),
-      h('span', {id:'d-dev', className:'k'}, board ? board.port : '—'),
+      h('span', {id:'d-dev', className:'k'}, board?.degraded ? translate('注册库响应慢，暂时无法写入，请等待恢复') : board ? board.port : '—'),
       h('span', {id:'d-key', className:'k'}, board ? board.serial ? 'SN ' + board.serial : board.key : '—')), identityHost);
     render(h('button', {id:'b-switch', type:'button', hidden:!board?.serial || !board.alive, disabled:busy('switch-mode'),
       title:'在同一串口位置更换开发板前点击；旧身份立即离线，新日志先进入待识别目录', onClick:switchBoard},
@@ -145,7 +152,7 @@ function bind(options: Options) {
   function show(view: View, board?: Board) {
     if (!options.isCurrent(view)) return;
     const {key, serial, connectionId} = view;
-    heading = {key, serial, connectionId, label:board?.label || key, port:board?.dev || '', alive:!!board?.alive};
+    heading = {key, serial, connectionId, degraded:board?.registry_degraded, label:board?.label || key, port:board?.dev || '', alive:!!board?.alive};
     paint();
   }
 
@@ -153,7 +160,8 @@ function bind(options: Options) {
     if (!heading || !matchesHeading(view) || !options.isCurrent(view) || board.key !== view.key
         || board.serial !== view.serial || board.connection_id !== view.connectionId) return;
     const label = board.label || board.key, alive = !!board.alive;
-    if (heading.label === label && heading.alive === alive) return;
+    if (heading.label === label && heading.alive === alive && heading.degraded === board.registry_degraded) return;
+    heading.degraded = board.registry_degraded;
     heading.label = label;
     heading.alive = alive;
     paint();

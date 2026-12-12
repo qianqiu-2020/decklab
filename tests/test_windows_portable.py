@@ -47,7 +47,7 @@ class WindowsPortableTests(unittest.TestCase):
             with mock.patch.object(handoff, '_boot_id', side_effect=['windows:100', 'windows:104']), \
                     mock.patch.object(handoff.sys, 'platform', 'win32'):
                 handoff.write(path, connections)
-                self.assertEqual(handoff.consume(path), connections)
+                self.assertEqual(handoff.consume(path).connections, connections)
 
     def test_loopback_collector_serves_shared_control_api(self):
         with tempfile.TemporaryDirectory() as root, \

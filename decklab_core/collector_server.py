@@ -70,7 +70,9 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(args.socket)), exist_ok=True)
     with station_lock(BASE) as lock, _local_listener(args.socket) as httpd, station_registry(lock) as registry:
         store, owner = registry
-        manager = Manager(store, consume_handoff(HANDOFF), profiles=profiles, registry_owner=owner)
+        handoff = consume_handoff(HANDOFF)
+        manager = Manager(store, handoff, profiles=profiles, registry_owner=owner)
+        handoff.commit(HANDOFF)
         grants = attach_agent_grants(manager, os.path.join(BASE, 'agent-grants.sqlite3'))
         httpd.manager = manager
         configure_collector(httpd, SETTINGS)

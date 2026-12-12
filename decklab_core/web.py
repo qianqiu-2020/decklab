@@ -549,8 +549,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
 
         if route == '/api/health':
             registry = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+            health = registry.health() if callable(getattr(registry, 'health', None)) else {'state': 'ok'}
             if registry is not None and not registry.available():
                 return self._json(503, {'ok': False, 'role': 'collector', 'registry_owner': 'go',
+                                        'registry': dict(health, state='degraded'),
                                         'error': 'station registry unavailable'})
             storage = disk_status(LOG_ROOT, self.manager.maintenance.policy)
             devices = self.manager.all_devices()
@@ -566,7 +568,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                         log_errors.append({'key': device.key, 'kind': 'ssh',
                                            'sid': session.sid, 'error': session.log_error})
             return self._json(200, {'ok': True, 'role': 'collector', 'pid': os.getpid(),
-                                    'registry_owner': 'go' if registry is not None else 'python',
+                                    'registry_owner': 'go' if registry is not None else 'python', 'registry': health,
                                     'version': __version__,
                                     'started': STARTED, 'uptime': time.time() - STARTED,
                                     'devices': len(devices),
@@ -626,8 +628,16 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 book = None
             browser_archive = actor == 'web' and not connection_only
+            owner = (browser_archive and self.headers.get('X-DeckLab-Owner') == '1'
+                     and not self.headers.get('X-DeckLab-Grant-Generation'))
+            candidate = getattr(self.manager, 'port_candidate', None)
             for device in devices:
                 snapshot = device.snapshot()
+                snapshot.pop('port_candidate', None)
+                if owner and candidate and snapshot.get('state') == 'pending':
+                    hint = candidate(device)
+                    if hint:
+                        snapshot['port_candidate'] = hint
                 if browser_archive and snapshot.get('serial') and snapshot.get('recent_output') == []:
                     snapshot['recent_output'] = device.archived_output(snapshot['serial'])
                 snapshot['usb_wiring'] = device_wiring(self.manager, device, snapshot)
@@ -639,6 +649,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 return self._json(503, {'error': str(error)})
             for snapshot, board in zip(devs, links):
                 snapshot['links'] = board
+                if snapshot.get('registry_degraded'):
+                    for link in board.values():
+                        link['capabilities'] = []
             annotate_devices(devs, aliases)
             devs.sort(key=lambda x: x['key'])
             return self._json(200, {'devices': devs, 'by_path': BY_PATH,
