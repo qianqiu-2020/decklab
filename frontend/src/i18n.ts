@@ -2183,14 +2183,18 @@
     '内嵌 JSON 文档优先于文件路径；修改不会执行硬件命令。数据目录切换不会搬迁已有档案。': 'Embedded JSON overrides file paths. Editing does not run hardware commands. Changing the data directory does not migrate archives.',
     '工位接线': 'Workstation wiring', '此串口已换板，待确认': 'Confirm the replacement board on this serial port',
     '批量识别': 'Batch identification',
-    '按槽位顺序逐个复位同一个控制器的板卡。识别成功的槽位会立即保存。':
-      'Reset one slot at a time on the same controller. Each identified slot is saved immediately.',
+    '第一遍逐个识别，不保存。第二遍每个槽位绑定成功后立即保存该槽位。':
+      'The first pass identifies each board without saving. The second pass saves each slot as soon as its board is bound.',
     '选择控制器并读取槽位后，可以勾选要批量识别的槽位。':
       'Select a controller and read its slots, then tick the slots to identify.',
     '识别后允许 AI 访问新识别的板卡': 'Allow AI access to boards identified as new',
     '结束后把已绑定的板卡复位回系统': 'Reset bound boards back to their system afterwards',
-    '同一块板在同一槽位重新识别时，保留它原来的 AI 访问设置。复位回系统默认关闭；复位失败只记录，不改变识别结果。':
-      'The same board re-identified in its slot keeps its AI access setting. Resetting back to the system is off by default; a failed reset is recorded and does not change the identification.',
+    '同一块板在同一槽位重新识别时，保留原来的 AI 访问设置。':
+      'A board identified again in the same slot keeps its AI access setting.',
+    '复位后同时观察各板的串口，每块板最多等待约 90 秒。期间工位独占 USB 枚举，其他识别、核对和刷机探测会返回 423。':
+      'The station monitors all serial ports together for up to about 90 seconds per board after reset. It reserves USB enumeration during this time. Other identification, verification and flash probes return 423.',
+    '复位失败或未核对到系统启动，都不会改变识别和保存结果。':
+      'A failed reset or an unverified boot leaves identification and saved wiring unchanged.',
     '开始批量识别': 'Start batch identification', '批量识别进行中…': 'Batch identification running…',
     '取消批量识别': 'Cancel batch identification', '正在取消…': 'Cancelling…',
     '正在提交批量识别…': 'Submitting the batch identification…',
@@ -2223,14 +2227,14 @@
     '批量识别运行中不能补存': 'Slots cannot be saved while the batch is running',
     '当前工位不支持批量识别，请升级工位后端。':
       'This station does not support batch identification. Upgrade the station backend.',
-    '确认按槽位顺序逐个复位这些槽位？每块板卡会进入下载模式，识别后立即保存。':
-      'Reset these slots one at a time in slot order? Each board enters download mode and is saved right after it is identified.',
+    '确认按槽位顺序逐个复位，让所选板卡进入下载模式？':
+      'Reset the selected boards one at a time in slot order to enter download mode?',
     '正在批量识别。': 'Identifying slots…', '批量识别已停止。': 'Batch identification stopped.',
     '用时 ': 'Elapsed ',
     '已完成 ': 'Completed ', '个槽位。': ' slots.',
     '计划 ': 'Planned ', ' 个槽位 · 绑定 ': ' slots · Bound ', ' · 换板 ': ' · Replacements ',
     ' · 跳过 ': ' · Skipped ', ' · 失败 ': ' · Failed ', ' · 冲突 ': ' · Conflicts ',
-    ' · 未运行 ': ' · Not run ',
+    ' · 未运行 ': ' · Not run ', ' · 复位未核对 ': ' · Boot unverified ',
     '已绑定': 'Bound', '已换板并绑定': 'Replaced board and bound', '换板被拒绝': 'Board replacement refused',
     '序列号冲突': 'Serial number conflict', '已保存': 'Saved',
     '身份已绑定，保存结果尚未记录': 'Identity bound; save result not recorded',
@@ -2241,6 +2245,13 @@
     '服务端已保存的 SSH 账号；如需更改，请重新填写账号和密码。密码不会回传到页面。':
       'This board’s SSH credentials are saved on the server; enter the account and password again to change them. Passwords are never sent back to the page.',
     '已复位': 'Reset', '复位失败': 'Reset failed', '未复位': 'Not reset', '复位已取消': 'Reset cancelled',
+    '已复位，正在等待系统启动': 'Reset sent. Waiting for the OS to boot',
+    '已复位，已看到 Linux 启动信息': 'Reset sent. Linux boot messages seen',
+    '已复位，未看到系统启动（等待超时）': 'Reset sent. Timed out waiting for boot messages',
+    '已复位，串口连接已变化，未能核对系统启动': 'Reset sent. Serial connection changed before boot could be verified',
+    '已复位，无法观察串口，未能核对系统启动': 'Reset sent. Serial output unavailable for boot verification',
+    '已复位，启动核对已取消': 'Reset sent. Boot verification cancelled',
+    '已复位（未核对系统启动）': 'Reset sent (boot unverified)',
     '阻塞任务': 'Blocking task',
     '配置版本冲突': 'Settings version conflict', '板卡仍被占用': 'The board is still in use',
     '这块板已绑定在另一个槽位': 'This board is bound to another slot',
@@ -2298,7 +2309,7 @@
     '准备批量识别的槽位': 'Preparing the batch slot', '结束这个槽位': 'Finishing this slot',
     '检查批内重复序列号': 'Checking for duplicate serials in the batch',
     '绑定板卡身份': 'Binding the board identity', '保存槽位接线': 'Saving the slot wiring',
-    '把已绑定的板卡复位回系统': 'Resetting bound boards back to their system',
+    '正在复位并核对系统启动': 'Resetting boards and verifying boot',
     '批量识别结束': 'Batch identification finished',
     '接口别名 ': 'Port alias ', '串口 ': 'Serial port ', '读序列号任务 ': 'Serial reader task ',
     '诊断：': 'Diagnosis: ', '复位：': 'Reset: ', '原因：': 'Reason: ',

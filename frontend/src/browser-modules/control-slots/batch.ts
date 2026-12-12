@@ -10,7 +10,10 @@ const {h} = window.preact;
    are typed; a server may add fields without breaking the page. */
 export interface BatchUSB {endpoint?: string; target_id?: string; target_generation?: string; linked?: boolean}
 export interface BatchSlotBinding {state?: string; reason?: string; revision?: string}
-export interface BatchRestore {requested?: boolean; result?: string; error?: string; started_at?: number; finished_at?: number}
+export interface BatchRestore {
+  requested?: boolean; result?: string; error?: string; started_at?: number; finished_at?: number;
+  verified?: boolean; verification?: string; verified_at?: number;
+}
 export type BatchDiagnosis = Partial<WiringDiagnosis>;
 export interface BatchRotation {checked?: boolean; applied?: boolean; previous_serial?: string; blocked_by?: string[]}
 export interface BatchReceipt {
@@ -95,7 +98,7 @@ const phases: Record<string, string> = {
   'committing-batch': '检查批内重复序列号',
   'binding-batch-slot': '绑定板卡身份',
   'saving-batch-slot': '保存槽位接线',
-  'restoring-board-os': '把已绑定的板卡复位回系统',
+  'restoring-board-os': '正在复位并核对系统启动',
   'batch-finished': '批次结束',
 };
 const statuses: Record<string, string> = {
@@ -174,8 +177,10 @@ const saveReasons: Record<string, string> = {
   unavailable: '保存暂不可用',
 };
 const restoreResults: Record<string, string> = {
-  reset: '已复位', failed: '复位失败', skipped: '未复位', cancelled: '复位已取消',
+  failed: '复位失败', skipped: '未复位', cancelled: '复位已取消',
 };
+const passes = '第一遍逐个识别，不保存。第二遍每个槽位绑定成功后立即保存该槽位。';
+const restoreNote = '复位后同时观察各板的串口，每块板最多等待约 90 秒。期间工位独占 USB 枚举，其他识别、核对和刷机探测会返回 423。';
 
 function active(state?: string) { return state === 'queued' || state === 'running'; }
 function text(value: unknown) { return typeof value === 'string' ? value : ''; }
@@ -212,8 +217,23 @@ function diagnosisText(receipt: BatchReceipt): string {
   return code ? codeText(code) + '（' + code + '）' : '';
 }
 
+function linuxObserved(restore: BatchRestore): boolean {
+  return restore.verification === 'linux' && restore.verified === true;
+}
+
 function restoreText(restore?: BatchRestore): string {
   if (!restore || !restore.result) return '';
+  if (restore.result === 'reset') {
+    if (linuxObserved(restore)) return '已复位，已看到 Linux 启动信息';
+    switch (restore.verification) {
+      case 'waiting': return '已复位，正在等待系统启动';
+      case 'timeout': return '已复位，未看到系统启动（等待超时）';
+      case 'uart-changed': return '已复位，串口连接已变化，未能核对系统启动';
+      case 'not-watched': return '已复位，无法观察串口，未能核对系统启动';
+      case 'cancelled': return '已复位，启动核对已取消';
+      default: return '已复位（未核对系统启动）';
+    }
+  }
   let label = restoreResults[restore.result] || restore.result;
   if (restore.error) label += '：' + (blockers[restore.error] || restore.error);
   return label;
@@ -264,7 +284,7 @@ export function batchStatusLabel(status?: string): string {
   return status ? statuses[status] || status : '';
 }
 
-export function batchReceiptLine(receipt: BatchReceipt): string {
+export function batchReceiptLine(receipt: BatchReceipt, live?: BatchProgressSlot[]): string {
   const parts: string[] = [];
   const serial = text(receipt.serial) || text(receipt.identity?.serial);
   if (serial) parts.push(serial);
@@ -280,19 +300,24 @@ export function batchReceiptLine(receipt: BatchReceipt): string {
   if (reason) parts.push('原因：' + reason);
   const diagnosis = diagnosisText(receipt);
   if (diagnosis) parts.push('诊断：' + diagnosis);
-  const restore = restoreText(receipt.restore);
+  const restore = restoreText(receipt.restore ?? live?.find(row => row.slot === receipt.slot)?.restore);
   if (restore) parts.push('复位：' + restore);
   if (receipt.identity_task_id) parts.push('读序列号任务 ' + receipt.identity_task_id);
   return parts.join(' · ');
 }
 
-export function batchSummaryText(summary?: BatchSummary): string {
+export function batchSummaryText(result?: Pick<BatchResult, 'summary' | 'slots'>): string {
+  const summary = result?.summary;
   if (!summary) return '';
+  // Older receipts have no verification field. They cannot be counted as failed checks.
+  const unchecked = Array.isArray(result.slots) ? result.slots.filter(({restore}) =>
+    restore?.result === 'reset' && restore.verification && restore.verification !== 'waiting'
+    && !linuxObserved(restore)).length : 0;
   const value = (field?: number) => String(field ?? 0);
   return '计划 ' + value(summary.planned) + ' 个槽位 · 绑定 ' + value(summary.bound)
     + ' · 换板 ' + value(summary.rotated) + ' · 跳过 ' + value(summary.skipped)
     + ' · 失败 ' + value(summary.failed) + ' · 冲突 ' + value(summary.conflict)
-    + ' · 未运行 ' + value(summary.not_run);
+    + ' · 未运行 ' + value(summary.not_run) + (unchecked ? ' · 复位未核对 ' + unchecked : '');
 }
 
 /* The batch keeps the Home Assistant origin it scanned. The same controller
@@ -405,8 +430,9 @@ class Panel implements BatchController {
     const scan = wiring.scanId, revision = wiring.inventory?.revision || '';
     if (!controller || !scan || !revision || !picked.length) return;
     const labels = picked.map(slot => this.translate('槽位 ') + slot).join('、');
-    if (!this.browser.confirm(this.translate('确认按槽位顺序逐个复位这些槽位？每块板卡会进入下载模式，识别后立即保存。')
-        + '\n' + labels)) return;
+    const confirm = [this.translate('确认按槽位顺序逐个复位，让所选板卡进入下载模式？'), labels, this.translate(passes)];
+    if (this.state.restoreOS) confirm.push(this.translate(restoreNote));
+    if (!this.browser.confirm(confirm.join('\n'))) return;
     const plan: BatchPlan = {
       controller, origin: wiring.origin,
       slots: picked.map(slot => ({slot, key: controller + '/' + slot,
@@ -605,7 +631,6 @@ function rows(wiring: WiringState, state: BatchPanelState): RowView[] {
     const live = progress.get(planned.slot);
     const receipt: BatchReceipt = receipts.get(planned.slot) || {
       slot: planned.slot, status: live?.status, serial: live?.serial, port_alias: live?.port_alias,
-      restore: live?.restore,
     };
     const status = receipt.status || 'waiting';
     const usb = receipt.usb?.endpoint || receipt.usb?.target_id || '';
@@ -617,15 +642,12 @@ function rows(wiring: WiringState, state: BatchPanelState): RowView[] {
       save: saveText(receipt),
       reason: reasonText(receipt),
       diagnosis: diagnosisText(receipt),
-      restore: restoreText(receipt.restore),
+      // An archived binding can coexist with a running boot check.
+      restore: restoreText(receipt.restore ?? (active(state.task?.state) ? live?.restore : undefined)),
       receipt,
       repair: receipts.has(planned.slot) ? repairState(receipt, plan, wiring) : null,
     };
   });
-}
-
-function summaryLine(task: BatchTask): string {
-  return batchSummaryText(task.result?.summary);
 }
 
 function endingText(task?: BatchTask | null): string {
@@ -659,7 +681,7 @@ function ProgressLine({state, wiring, batch}: {state: BatchPanelState; wiring: W
       state.cancelRequested || task.cancel_requested ? h('span', null, '已请求取消，正在等待当前槽位停止。') : null);
   }
   const ending = state.error && task.state !== 'cancelled' ? '批量识别已停止。' : endingText(task);
-  const summary = summaryLine(task);
+  const summary = batchSummaryText(task.result);
   return h('div', {className:'wiring-batch-progress', role:'status'},
     error,
     h('span', null, ending),
@@ -721,8 +743,7 @@ export function BatchPanel({wiring, actions, batch}: {
   const startDisabled = !canPick || !wiring.controller || !picked.length;
   return h('section', {className:'wiring-batch', 'aria-labelledby':'wiring-batch-title'},
     h('h3', {id:'wiring-batch-title'}, '批量识别'),
-    h('p', {className:'log-note'},
-      '按槽位顺序逐个复位同一个控制器的板卡。识别成功的槽位会立即保存。'),
+    h('p', {className:'log-note'}, passes),
     h('div', {className:'wiring-batch-picker'},
       h('label', {className:'ft-field'}, '控制器',
         h('select', {id:'wiring-batch-controller', value:wiring.controller,
@@ -754,8 +775,9 @@ export function BatchPanel({wiring, actions, batch}: {
       h('label', null, h('input', {type:'checkbox', id:'wiring-batch-restore-os', checked:state.restoreOS,
         disabled:busy, onChange:(event: import('preact').TargetedEvent<HTMLInputElement>) =>
           batch.setRestoreOS(event.currentTarget.checked)}), ' 结束后把已绑定的板卡复位回系统')),
-    h('p', {className:'log-note'},
-      '同一块板在同一槽位重新识别时，保留它原来的 AI 访问设置。复位回系统默认关闭；复位失败只记录，不改变识别结果。'),
+    h('p', {className:'log-note'}, '同一块板在同一槽位重新识别时，保留原来的 AI 访问设置。'),
+    state.restoreOS ? h('p', {className:'log-note'},
+      h('span', null, restoreNote), ' ', h('span', null, '复位失败或未核对到系统启动，都不会改变识别和保存结果。')) : null,
     h('div', {className:'ft-actions'},
       h('button', {type:'button', id:'wiring-batch-start', className:'pri', disabled:startDisabled,
         onClick:() => { void batch.start(wiring); }}, busy ? '批量识别进行中…' : '开始批量识别'),

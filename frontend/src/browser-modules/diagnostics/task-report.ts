@@ -4,7 +4,7 @@ import {taskName, phaseLabel, taskStageTransport, taskTransportRoute} from '../t
 import type {TaskContext} from '../tasks/model';
 import {diagnosisCode} from '../control-slots/model';
 import {batchReceiptLine, batchStatusLabel, batchSummaryText,
-  type BatchReceipt, type BatchSummary} from '../control-slots/batch';
+  type BatchProgressSlot, type BatchReceipt, type BatchSummary} from '../control-slots/batch';
 import {time, translate, known, addTo, type Field, type Report, type Section} from './report-model';
 
 
@@ -20,7 +20,7 @@ export interface Task {
   created?: number;
   updated?: number;
   progress?: {phase?: string; done?: number; total?: number; slot?: number; stages?: {phase: string; at_ms: number; endpoint?: string}[];
-    slots?: {slot?: number; status?: string; serial?: string; port_alias?: string}[];
+    slots?: BatchProgressSlot[];
     channel?: string; source_channel?: string; destination_channel?: string;
     transfer?: {source?: {channel?: string; started_at?: number}; destination?: {channel?: string; started_at?: number}}};
   targets?: {resolved_serial?: string; serial?: string; connection_id?: string}[];
@@ -98,7 +98,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
     'usb-identity-verified':'已确认刷机 USB 属于当前板卡'}, result.control?.observation);
   const facts: Field[] = [
     ['执行结果', outcome], ['板卡序列号', boards.join(' → ')], ['任务通路', route],
-    ['批量识别', result.operation === 'identify-batch' ? batchSummaryText(result.summary) : ''],
+    ['批量识别', result.operation === 'identify-batch' ? batchSummaryText(result) : ''],
     ['发起者', result.collaborator?.name || (t.actor === 'web' ? '网页' : t.actor)],
     ['提交时间', time(t.created)], ['板卡响应', observation],
     ['取消请求', t.cancel_requested ? '已请求取消' : ''],
@@ -170,11 +170,11 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
        save outcome, reason, diagnosis and restore result. */
     const receipts = Array.isArray(result.slots) ? result.slots : [];
     section('批量识别回执', [
-      ['结果统计', batchSummaryText(result.summary)],
+      ['结果统计', batchSummaryText(result)],
       ['批内冲突序列号', (result.identity_conflicts || []).join('、')],
       ...receipts.map(receipt => [
         '槽位 ' + (receipt.slot ?? '?') + ' · ' + (batchStatusLabel(receipt.status) || '状态未知'),
-        batchReceiptLine(receipt)] as Field),
+        batchReceiptLine(receipt, running && Array.isArray(p.slots) ? p.slots : undefined)] as Field),
     ]);
   }
   const steps = (Array.isArray(p.stages) ? p.stages : []).map(stage => ({

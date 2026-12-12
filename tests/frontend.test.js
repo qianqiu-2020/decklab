@@ -5670,7 +5670,7 @@ test('task diagnostics render a finished batch identification per slot', async (
   await drain(); h.select('A');
   const task = {id: '4'.repeat(24), kind: 'hardware-enter-download', actor: 'web', state: 'completed',
     outcome: 'observed', created: 1700000000,
-    result: {operation: 'identify-batch', controller: 'controller-example', allow_agent: true, restore_os: false,
+    result: {operation: 'identify-batch', controller: 'controller-example', allow_agent: true, restore_os: true,
       cleanup_confirmed: true,
       slots: [
         {slot: 0, controller: 'controller-example', status: 'bound', serial: 'SN-EXAMPLE-1',
@@ -5679,7 +5679,8 @@ test('task diagnostics render a finished batch identification per slot', async (
           port_alias: 'PORT_A', identity_task_id: '5'.repeat(24),
           usb: {target_id: 'target-a', target_generation: 'generation-a', endpoint: '2.3', linked: true},
           slot_binding: {state: 'saved', revision: 'r'.repeat(64)},
-          restore: {requested: true, result: 'reset', started_at: 1700000000, finished_at: 1700000003},
+          restore: {requested: true, result: 'reset', started_at: 1700000000, finished_at: 1700000090,
+            verified: false, verification: 'timeout'},
           diagnosis: {code: 'ok'}},
         {slot: 2, controller: 'controller-example', status: 'failed', code: 'uart-not-wired',
           diagnosis: {code: 'unknown'}, message: '回显超时'},
@@ -5692,10 +5693,12 @@ test('task diagnostics render a finished batch identification per slot', async (
   await drain();
   const overview = h.get('diagnostics-body').children[0].textContent;
   assert.match(overview, /批量识别.*计划 2 个槽位 · 绑定 1/);
+  assert.match(overview, /复位未核对 1/);
   const technical = h.get('diagnostics-task-technical').textContent;
   assert.match(technical, /批量识别回执/);
   assert.match(technical, /槽位 0 · 已绑定/);
-  assert.match(technical, /SN-EXAMPLE-1.*接口别名 PORT_A.*USB 2\.3.*已保存.*复位：已复位.*读序列号任务 5555/);
+  assert.match(technical, /SN-EXAMPLE-1.*接口别名 PORT_A.*USB 2\.3.*已保存.*复位：已复位，未看到系统启动（等待超时）.*读序列号任务 5555/);
+  assert.match(technical, /复位未核对 1/);
   assert.match(technical, /槽位 2 · 失败/);
   assert.match(technical, /回显超时.*原串口没有回显（uart-not-wired）/);
 });
@@ -6757,15 +6760,41 @@ test('reopening the wiring panel follows a running batch instead of starting ano
   assert.equal(byId('wiring-batch-cancel'), undefined);
 });
 
+test('a reloaded batch follows live boot checks while keeping its existing binding receipt', async () => {
+  const h = harness({wiring:true});
+  const origin = 'https://ha.example.test';
+  const controllers = [{id:'A', origin, name:'Controller A', credential_saved:true}];
+  void h.wiring.open();
+  h.take('/api/control-slots').resolve({revision:'revision', connections:[origin], controllers, boards:[], bindings:[]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const row = {slot:0, controller:'A', status:'bound', serial:'SN-A', slot_binding:{state:'saved'}};
+  const task = {id:'8'.repeat(24), state:'running', kind:'hardware-enter-download',
+    progress:{phase:'restoring-board-os', slot:0, slots:[{slot:0, restore:{result:'reset', verification:'waiting'}}]},
+    result:{operation:'identify-batch', controller:'A', restore_os:true, slots:[row]}};
+  h.take('/api/tasks').resolve({tasks:[task]});
+  await drain();
+  assert.match(dialog.textContent, /当前槽位 0.*SN-A.*已保存.*正在等待系统启动/);
+  h.take('/api/task').resolve({task:{...task, state:'completed', result:{...task.result,
+    slots:[{...row, restore:{result:'reset', verification:'timeout', verified:false}}], summary:{planned:1, bound:1}}}});
+  await drain();
+  assert.match(dialog.textContent, /复位未核对 1.*SN-A.*已保存.*未看到系统启动/);
+  assert.doesNotMatch(dialog.textContent, /正在等待系统启动/);
+});
+
 test('batch panel starts one controller batch and shows live progress', async () => {
   const {h, dialog, byId, tick, revision} = await openBatchPanel();
   assert.equal(byId('wiring-batch-allow-agent').checked, true, 'AI access is on by default');
   assert.equal(byId('wiring-batch-restore-os').checked, false, 'restoring the system is off by default');
+  assert.match(dialog.textContent, /第一遍逐个识别，不保存。第二遍每个槽位绑定成功后立即保存该槽位。/);
+  assert.doesNotMatch(dialog.textContent, /90 秒/);
   tick(0);
   tick(2);
   assert.equal(byId('wiring-batch-start').disabled, false);
   byId('wiring-batch-start').click();
   assert.match(h.dialogs.at(-1).text, /逐个复位/);
+  assert.match(h.dialogs.at(-1).text, /第一遍逐个识别，不保存。第二遍每个槽位绑定成功后立即保存该槽位。/);
+  assert.doesNotMatch(h.dialogs.at(-1).text, /90 秒/);
   assert.match(h.dialogs.at(-1).text, /槽位 0、槽位 2/);
   const start = h.take('/api/identify-batch');
   assert.deepEqual(Object.keys(start.body).sort(),
@@ -6819,8 +6848,64 @@ test('batch panel starts one controller batch and shows live progress', async ()
   assert.match(dialog.textContent, /2\.3/);
   assert.match(dialog.textContent, /已保存/);
   assert.match(dialog.textContent, /回显超时.*原串口没有回显（uart-not-wired）/);
-  assert.match(dialog.textContent, /已复位/);
+  assert.match(dialog.textContent, /已复位（未核对系统启动）/);
+  assert.doesNotMatch(dialog.textContent, /复位未核对 \d/);
   assert.equal(byId('wiring-batch-cancel'), undefined);
+});
+
+test('batch boot checks retain saved rows, merge live observations and count only finished checks', async () => {
+  const {h, dialog, byId, tick} = await openBatchPanel();
+  [0, 2, 3].forEach(tick);
+  const restore = byId('wiring-batch-restore-os');
+  restore.checked = true;
+  restore.emit('change');
+  assert.match(dialog.textContent, /同时观察.*90 秒.*423.*不会改变识别和保存结果/);
+  byId('wiring-batch-start').click();
+  assert.match(h.dialogs.at(-1).text, /90 秒.*423/);
+  const start = h.take('/api/identify-batch');
+  assert.equal(start.body.restore_os, true);
+  const slots = [0, 2, 3].map(slot => ({slot, status:'bound', serial:'SN-' + slot, slot_binding:{state:'saved'}}));
+  const running = {id:'e'.repeat(24), state:'running', kind:'hardware-enter-download',
+    progress:{phase:'restoring-board-os', slot:0, slots:slots.map(({slot}) =>
+      ({slot, restore:{result:'reset', verified:false, verification:'waiting'}}))},
+    result:{operation:'identify-batch', restore_os:true, slots, summary:{planned:3, bound:3}}};
+  start.resolve({task:running});
+  await drain();
+  assert.match(dialog.textContent, /当前槽位 0.*正在复位并核对系统启动/);
+  assert.equal(dialog.textContent.match(/正在等待系统启动/g).length, 3);
+  assert.match(dialog.textContent, /SN-2.*已保存.*正在等待系统启动/);
+  const finished = [
+    {result:'reset', verification:'linux', verified:true, verified_at:1700000004},
+    {result:'reset', verification:'uart-changed', verified:false},
+    {result:'reset', verification:'not-watched', verified:false},
+  ];
+  // Even if a stale progress row is retained, the completed receipt takes precedence.
+  const task = {...running, state:'completed', result:{...running.result,
+    slots:slots.map((row, i) => ({...row, restore:finished[i]}))}};
+  h.take('/api/task', request => request.url.includes(running.id)).resolve({task});
+  await drain();
+  assert.match(dialog.textContent, /复位未核对 2/);
+  assert.match(dialog.textContent, /SN-0.*已看到 Linux 启动信息.*SN-2.*串口连接已变化.*SN-3.*无法观察串口/);
+  assert.doesNotMatch(dialog.textContent, /正在等待系统启动/);
+});
+
+test('a cancelled boot check differs from a cancelled reset and contradictory evidence never verifies Linux', async () => {
+  const {h, dialog, byId, tick} = await openBatchPanel();
+  [0, 1, 2, 3].forEach(tick);
+  const restore = byId('wiring-batch-restore-os');
+  restore.checked = true;
+  restore.emit('change');
+  byId('wiring-batch-start').click();
+  const rows = [{result:'reset', verification:'cancelled', verified:false}, {result:'cancelled'},
+    {result:'reset', verification:'linux', verified:false}, {result:'failed', error:'reset unavailable'}];
+  h.take('/api/identify-batch').resolve({task:{id:'1'.repeat(24), state:'cancelled', kind:'hardware-enter-download',
+    result:{operation:'identify-batch', restore_os:true, summary:{planned:4, bound:4},
+      slots:rows.map((row, slot) => ({slot, serial:'SN-' + slot, status:'bound',
+        slot_binding:{state:'saved'}, restore:row}))}}});
+  await drain();
+  assert.match(dialog.textContent, /复位未核对 2/);
+  assert.match(dialog.textContent, /SN-0.*启动核对已取消.*SN-1.*复位已取消.*SN-2.*未核对系统启动.*SN-3.*复位失败/);
+  assert.doesNotMatch(dialog.textContent, /已看到 Linux 启动信息/);
 });
 
 test('batch panel falls back to the slot refusal and hides unknown after a successful binding', async () => {
