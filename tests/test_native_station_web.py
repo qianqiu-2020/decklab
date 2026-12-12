@@ -100,6 +100,15 @@ class NativeWebTests(unittest.TestCase):
         from decklab_core import handoff
         from decklab_core.storage import Store
         import select
+        import re
+        import time
+        import sqlite3
+        from contextlib import closing
+        from decklab_core.tasks import TaskStore
+
+        document = dict(kind='serial-command', command="printf '测试 🔎' > /dev/null && echo done",
+                        timeout=3, titanx=None)
+        request_id = secrets.token_hex(12)
 
         @contextmanager
         def collector(root):
@@ -114,6 +123,7 @@ class NativeWebTests(unittest.TestCase):
                 store.bind(dict(serial=serial, hostname='demo', serial_source='device-tree',
                                 identity_status='confirmed'), key, device, label='fixture-a',
                            connection_id=secrets.token_hex(12))
+                TaskStore(store).request_key()
             finally:
                 store.close()
             path = root / 'collector-handoff.json'
@@ -121,6 +131,15 @@ class NativeWebTests(unittest.TestCase):
                                      identity=[ident.st_dev, ident.st_ino, ident.st_rdev])])
             with native_process(self, root, directory):
                 yield
+            store = Store(root / 'registry.sqlite3')
+            try:
+                digest = TaskStore(store).request_digest(document)
+                with closing(sqlite3.connect(store.path)) as db:
+                    persisted, = db.execute('SELECT input_digest FROM flash_requests WHERE request_id=?',
+                                            (request_id,)).fetchone()
+                self.assertTrue(secrets.compare_digest(digest, persisted))
+            finally:
+                store.close()
             hint = handoff.consume(path)
             self.assertTrue(hint.eligible())
             self.assertEqual([entry['serial'] for entry in hint.connections], [serial])
@@ -156,6 +175,30 @@ class NativeWebTests(unittest.TestCase):
             self.assertTrue(select.select([master], [], [], 1)[0])
             self.assertEqual(os.read(master, 1024), send['data'].encode())
             self.assertEqual(rpc('list_recorded_commands', device=serial)['commands'][0]['command'], 'echo demo')
+            target = dict(serial=serial, connection_id=connection, client_id='tab-a')
+            proof = request('/api/input-claim', dict(target, scope='board'))['execution_lease']
+            document.update(serial=serial, connection_id=connection)
+            params = dict(document, client_id='tab-a', execution_lease=proof, request_id=request_id)
+            del params['titanx']
+            task = request('/api/task-start', params)['task']
+            self.assertTrue(select.select([master], [], [], 2)[0])
+            self.assertEqual(os.read(master, 4096), b'\r')
+            os.write(master, b'root@fixture:~# ')
+            self.assertTrue(select.select([master], [], [], 2)[0])
+            wire = os.read(master, 4096)
+            frame = re.search(rb"__SD_B_' '([0-9a-f]{24})__", wire)[1]
+            rc = re.search(rb"__DECKLAB_SERIAL_RC_' '([0-9a-f]{24})__", wire)[1]
+            os.write(master, b'__SD_B_' + frame + b'__\r\ndone\r\n__DECKLAB_SERIAL_RC_' + rc +
+                     b'__:0\r\n\r\n__SD_E_' + frame + b'__\r\n# ')
+            for _ in range(30):
+                current = rpc('get_task', request_id=request_id)['task']
+                if current['state'] == 'completed':
+                    break
+                time.sleep(.03)
+            self.assertEqual((task['id'], 'completed'), (current['id'], current['state']))
+            self.assertEqual(current['result']['serial_receipt']['stdout'], 'done')
+            self.assertEqual(request('/api/task-start', params)['task']['id'], task['id'])
+            self.assertFalse(select.select([master], [], [], .05)[0])
 
     def test_archives_match_legacy_byte_ranges_and_search(self):
         from types import SimpleNamespace

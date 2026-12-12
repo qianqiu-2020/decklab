@@ -65,6 +65,7 @@ type Station struct {
 	ctx      context.Context
 	stop     context.CancelFunc
 	workers  sync.WaitGroup
+	jobs     jobPool
 	once     sync.Once
 	closeErr error
 
@@ -119,6 +120,9 @@ type attachment struct {
 	stop                 chan struct{}
 	done                 chan struct{}
 	write                sync.Mutex
+	newline              string
+	operation            atomic.Pointer[operation]
+	console              consoleSettings
 }
 
 func randomID() string { var b [12]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
@@ -401,6 +405,7 @@ func (s *Station) Close() error { return s.close(true) }
 func (s *Station) close(publish bool) error {
 	s.once.Do(func() {
 		s.stop()
+		s.jobs.close()
 		s.scan.Lock()
 		defer s.scan.Unlock()
 		var records []priorConnection

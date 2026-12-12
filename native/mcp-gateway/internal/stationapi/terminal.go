@@ -3,6 +3,7 @@ package stationapi
 import (
 	"context"
 	"crypto/rand"
+	"decklab/mcp-gateway/internal/stationshell"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -18,10 +19,9 @@ import (
 const commandOutputLimit = 1 << 20
 
 var (
-	ansi     = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)")
-	prompt   = regexp.MustCompile(`[#$]\s*$`)
-	sshID    = regexp.MustCompile(`^ssh[0-9a-f]+$`)
-	unquoted = regexp.MustCompile(`^[a-zA-Z0-9_@%+=:,./-]+$`)
+	ansi   = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)")
+	prompt = regexp.MustCompile(`[#$]\s*$`)
+	sshID  = regexp.MustCompile(`^ssh[0-9a-f]+$`)
 )
 
 func RandomID(bytes int) string {
@@ -77,12 +77,7 @@ func (s *Session) ReadTail(ctx context.Context, a Attachment, sid string, off, t
 	return r, nil
 }
 
-func shellQuote(value string) string {
-	if unquoted.MatchString(value) {
-		return value
-	}
-	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-}
+func shellQuote(value string) string { return stationshell.Quote(value) }
 
 // The interactive terminal echoes commands. Split the markers in the input
 // and isolate the command in a child shell so even exit leaves a receipt.

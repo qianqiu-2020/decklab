@@ -1,0 +1,326 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"slices"
+	"sync"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationtask"
+)
+
+type jobPool struct {
+	mu      sync.Mutex
+	active  map[string]*job
+	closing bool
+	done    sync.WaitGroup
+}
+
+// One job outlives the HTTP request that created it. Its only durable state
+// is the original task journal. Cancellation never submits another command.
+type job struct {
+	s         *Station
+	r         request
+	target    view
+	ctx       context.Context
+	stop      context.CancelFunc
+	id, kind  string
+	admission stationtask.Admission
+	run       func(*job) error
+	stages    []object
+}
+
+func (p *jobPool) close() {
+	p.mu.Lock()
+	p.closing = true
+	for _, j := range p.active {
+		j.stop()
+	}
+	p.mu.Unlock()
+	p.done.Wait()
+}
+func (p *jobPool) abortActor(actor string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, j := range p.active {
+		if j.r.actor == actor {
+			j.stop()
+		}
+	}
+}
+func (p *jobPool) cancel(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if j := p.active[id]; j != nil {
+		j.stop()
+	}
+}
+
+type operation struct {
+	id, kind, actor string
+	start           time.Time
+	timeout         time.Duration
+	ctx             context.Context
+	stop            context.CancelFunc
+}
+
+func (a *attachment) begin(ctx context.Context, stop context.CancelFunc, kind, actor string, timeout time.Duration) func() {
+	op := &operation{randomID(), kind, actor, time.Now(), timeout, ctx, stop}
+	a.operation.Store(op)
+	return func() { a.operation.CompareAndSwap(op, nil) }
+}
+func (a *attachment) status() object {
+	if a == nil {
+		return nil
+	}
+	op := a.operation.Load()
+	if op == nil {
+		return nil
+	}
+	return object{"id": op.id, "kind": op.kind, "actor": op.actor, "connection_id": a.id, "started": float64(op.start.UnixNano()) / 1e9, "remaining": max(0, (op.timeout - time.Since(op.start)).Seconds()), "cancelled": op.ctx.Err() != nil}
+}
+func (s *Station) cancelOperation(r request) (object, error) {
+	v, e := r.target(s)
+	if e != nil {
+		return nil, e
+	}
+	if !v.live() {
+		return nil, problem(404, "operation no longer active")
+	}
+	op := v.a.operation.Load()
+	if op == nil || op.id != text(r.data, "id") {
+		return nil, problem(404, "operation no longer active")
+	}
+	if op.actor != r.actor && r.actor != "web" {
+		return nil, problem(403, "operation belongs to another actor")
+	}
+	op.stop()
+	if v.serial() != "" {
+		_, e = s.registry.Terminal(r.ctx, stationtask.TerminalRequest{Action: "event", Event: r.path, Actor: r.actor, Serial: v.serial(), Detail: op.id})
+	}
+	return object{"ok": true}, e
+}
+func taskKinds() []string { return []string{"serial-command"} }
+
+var (
+	requestPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,100}$`)
+	clientPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{0,80}$`)
+)
+
+func (r request) only(allowed ...string) bool {
+	for k := range r.data {
+		switch k {
+		case "actor", "client_id", "key", "serial", "connection_id", "execution_lease", "kind", "request_id":
+			continue
+		}
+		if !slices.Contains(allowed, k) {
+			return false
+		}
+	}
+	return true
+}
+func (s *Station) submit(r request) (object, error) {
+	id, kind := text(r.data, "request_id"), text(r.data, "kind")
+	if !requestPattern.MatchString(id) || !clientPattern.MatchString(r.client) {
+		return nil, problem(400, "invalid request or client ID")
+	}
+	v, e := r.target(s)
+	if e != nil {
+		return nil, e
+	}
+	j := &job{s: s, r: r, target: v, kind: kind}
+	a := &j.admission
+	a.Actor, a.ClientID, a.Serial, a.ConnectionID, a.Kind, a.RequestID = r.actor, r.client, v.serial(), v.connection(), kind, id
+	a.Proof, e = r.proof()
+	if e != nil {
+		return nil, e
+	}
+	var doc object
+	switch kind {
+	case "serial-command":
+		doc, e = j.serialCommand()
+	default:
+		return nil, problem(400, "invalid task kind")
+	}
+	if e != nil {
+		return nil, e
+	}
+	a.InputDigest, e = s.registry.Digest(r.ctx, doc)
+	if e != nil {
+		return nil, e
+	}
+	match := stationtask.Prior{Actor: r.actor, RequestID: id, InputDigest: a.InputDigest}
+	if kind != "serial-command" && kind != "adb-command" && kind != "ssh-command" {
+		match.Kind = kind
+	}
+	prior, e := s.registry.Match(r.ctx, match)
+	if e != nil {
+		return nil, e
+	}
+	if prior != nil {
+		return s.readJob(r, *prior)
+	}
+	if !v.live() || !s.current(v) || v.connection() != text(r.data, "connection_id") {
+		return nil, problem(409, "board connection changed")
+	}
+	if own := v.a.input.owner(); own != nil && !r.owns(own) {
+		return nil, problem(423, "serial input already owned")
+	}
+	id, e = j.launch()
+	if e != nil {
+		if other := stationtask.BlockingTask(e); other != "" {
+			if _, check := s.readJob(r, other); check == nil {
+				return object{"blocking_task_id": other}, e
+			}
+		}
+		return nil, e
+	}
+	return s.readJob(r, id)
+}
+
+func (j *job) launch() (string, error) {
+	p := &j.s.jobs
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closing || j.s.ctx.Err() != nil {
+		return "", problem(503, "collector is stopping")
+	}
+	if p.active == nil {
+		p.active = make(map[string]*job)
+	}
+	j.admission.Active, j.admission.Limit = len(p.active), 4
+	if err := j.s.grants.CheckActor(j.r.ctx, j.r.actor, j.r.generation); err != nil {
+		return "", err
+	}
+	result, e := j.s.registry.Admit(j.r.ctx, j.admission)
+	if e != nil || result.Replayed {
+		return result.TaskID, e
+	}
+	j.id = result.TaskID
+	j.ctx, j.stop = context.WithCancel(j.s.ctx)
+	j.r.ctx = j.ctx
+	p.active[j.id] = j
+	p.done.Add(1)
+	go j.execute()
+	return j.id, nil
+}
+func (s *Station) readJob(r request, id string) (object, error) {
+	q := stationtask.ReceiptQuery{TaskID: &id, Actor: r.actor, HideBatches: !r.owner, ConnectionScope: r.connection != "", ConnectionID: optional(r.connection), Serial: optional(text(r.data, "serial"))}
+	result, e := s.registry.Receipt(r.ctx, q)
+	if e != nil {
+		return nil, e
+	}
+	if result.Status != 200 {
+		return nil, problem(result.Status, result.Detail)
+	}
+	return object{"task": result.Task}, nil
+}
+func (s *Station) cancelTask(r request) (object, error) {
+	id := text(r.data, "id")
+	if id == "" {
+		return nil, problem(400, "missing task ID")
+	}
+	if _, e := s.readJob(r, id); e != nil {
+		return nil, e
+	}
+	changed, e := s.registry.Queue(r.ctx, stationtask.QueueRequest{Operation: "cancel", TaskID: id, Requester: r.actor})
+	if e != nil {
+		return nil, e
+	}
+	if changed {
+		s.jobs.cancel(id)
+	}
+	return s.readJob(r, id)
+}
+
+func (j *job) execute() {
+	p := &j.s.jobs
+	defer p.done.Done()
+	defer func() { j.stop(); p.mu.Lock(); delete(p.active, j.id); p.mu.Unlock() }()
+	durable := context.WithoutCancel(j.ctx)
+	started, err := j.s.registry.Queue(durable, stationtask.QueueRequest{TaskID: j.id, Operation: "claim", TracksOutcome: true})
+	if err != nil {
+		// Claim was submitted, but cannot safely be repeated. Stop this owner so
+		// startup recovery can reconcile the original persistent task.
+		j.s.registry.Fence()
+		return
+	}
+	if !started {
+		return
+	}
+	if err = j.ctx.Err(); err == nil {
+		err = j.run(j)
+	}
+	if err == nil || j.s.registry.Lost() {
+		return
+	}
+	// The journal only receives public errors. Transport failures may include
+	// addresses, credentials or command text and never go into task history.
+	var q stationtask.Transition
+	q.TaskID, q.Event, q.Entered, q.Cancelled = j.id, "fail", true, j.ctx.Err() != nil
+	q.Error = "operation failed; inspect the original task and terminal"
+	var failure *stationtask.QueueFailure
+	if errors.As(err, &failure) {
+		q.Error = failure.Detail
+	}
+	if q.Cancelled {
+		q.Error = "task cancelled"
+	}
+	j.configure(&q)
+	if _, e := j.s.registry.Change(durable, q); e != nil {
+		// Do not release the held resources or dispatch past a missing final record.
+		j.s.registry.Fence()
+	}
+}
+func (j *job) configure(q *stationtask.Transition) {
+	q.TaskID = j.id
+	if q.Event == "issue" || q.Event == "stage-input" || q.Event == "discard-input" {
+		q.Proof = j.admission.Proof
+	}
+}
+func (j *job) change(event string, result object, outcome string) error {
+	var q stationtask.Transition
+	q.Event, q.Outcome = event, outcome
+	j.configure(&q)
+	var e error
+	if result != nil {
+		q.Result, e = json.Marshal(result)
+		if e != nil {
+			return e
+		}
+	}
+	ok, e := j.s.registry.Change(context.WithoutCancel(j.ctx), q)
+	if e != nil {
+		return e
+	}
+	if !ok {
+		return problem(409, "task changed before dispatch")
+	}
+	return nil
+}
+func (j *job) stage(phase string) error {
+	j.stages = append(j.stages, object{"phase": phase, "at_ms": time.Now().UnixMilli()})
+	if len(j.stages) > 16 {
+		j.stages = j.stages[len(j.stages)-16:]
+	}
+	return j.progress(object{"phase": phase, "done": 0, "total": 0, "stages": j.stages})
+}
+func (j *job) progress(progress object) error {
+	var q stationtask.Transition
+	q.Event = "update"
+	j.configure(&q)
+	q.Progress, _ = json.Marshal(progress)
+	ok, e := j.s.registry.Change(j.ctx, q)
+	if e != nil {
+		return e
+	}
+	if !ok {
+		return problem(409, "task activity interrupted")
+	}
+	return nil
+}

@@ -238,13 +238,14 @@ func (s *Station) snapshot(v view, restricted bool) object {
 		location = lastPath
 	}
 	links := stationuart.Links(stationuart.LinkEvidence{SerialOnly: restricted, UartAlive: v.live(), UartKnown: location != "", UartLocation: location})
+	op := a.status()
 	return object{
-		"operation": nil, "input_owner": input, "profile": "default", "probe_mode": "auto", "ssh_settings": object{}, "serial_settings": settings, "settings_pending": false,
+		"operation": op, "input_owner": input, "profile": "default", "probe_mode": "auto", "ssh_settings": object{}, "serial_settings": settings, "settings_pending": false,
 		"key": key, "serial": serial, "connection_id": conn, "dev": dev, "by_path": path, "last_dev": lastDev, "last_path": lastPath, "last_seen": seen,
 		"state": state, "controller": "", "label": label, "attachment_label": attachmentLabel, "hostname": text(info, "hostname"), "alive": v.live(),
 		"bytes": count, "last_rx": rx, "last_health_check": health, "capture_started": started, "serial_health": object{}, "capture_events": []any{},
 		"capture_paused": false, "last_line": lastLine, "recent_output": recent, "system_usage": object{}, "log": log, "log_error": logError,
-		"probes": 0, "fail_count": 0, "rescue_note": "", "busy": false, "identity_error": "", "reported_serial": "", "needs_provisioning": serial == "" || info["needs_provisioning"] == true, "info": info,
+		"probes": 0, "fail_count": 0, "rescue_note": "", "busy": op != nil, "identity_error": "", "reported_serial": "", "needs_provisioning": serial == "" || info["needs_provisioning"] == true, "info": info,
 		"links": links, "usb_wiring": object{}, "flash_mode_current": "", "flash_target": nil,
 	}
 }

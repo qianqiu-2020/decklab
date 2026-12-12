@@ -180,6 +180,9 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 }
 
 func (s *Station) serialAllowed(ctx context.Context, r request, v view, checkInput bool) error {
+	return s.checkUART(ctx, r, v, checkInput, "")
+}
+func (s *Station) checkUART(ctx context.Context, r request, v view, checkInput bool, task string) error {
 	if s.degrading() {
 		return stationtask.ErrRegistryLost
 	}
@@ -198,8 +201,8 @@ func (s *Station) serialAllowed(ctx context.Context, r request, v view, checkInp
 	if e != nil {
 		return e
 	}
-	q := stationtask.LeaseRequest{Action: "serial-access", Serial: v.serial(), Actor: "service", ConnectionID: v.connection(), UARTPath: v.a.port.Key}
-	if v.serial() != "" && r.actor == "web" {
+	q := stationtask.LeaseRequest{Action: "serial-access", TaskID: task, Serial: v.serial(), Actor: "service", ConnectionID: v.connection(), UARTPath: v.a.port.Key}
+	if task == "" && v.serial() != "" && r.actor == "web" {
 		q.Action, q.Actor, q.ClientID, q.Proof = "serial-write-access", r.actor, r.client, proof
 	} else {
 		if _, e := s.registry.Lease(ctx, q); e != nil {

@@ -1,0 +1,109 @@
+// Package stationshell constructs and parses nonce-delimited console commands.
+// The transport owns authorization, the single reader and the write lock.
+package stationshell
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+var unquoted = regexp.MustCompile(`^[a-zA-Z0-9_@%+=:,./-]+$`)
+var ansi = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
+
+func Quote(s string) string {
+	if unquoted.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
+}
+func Command(command, nonce string) string {
+	return "sh -c " + Quote(command) + ` </dev/null; printf '\n%s%s:%s\n' '__DECKLAB_SERIAL_RC_' '` + nonce + `__' "$?"`
+}
+func Frame(script, nonce, newline string, transfer bool) string {
+	begin := `printf '\n%s%s\n' '__SD_B_' '` + nonce + `__'; ` + script
+	end := `printf '\n%s%s\n' '__SD_E_' '` + nonce + "__'"
+	long := transfer
+	for l := range strings.SplitSeq(begin, "\n") {
+		long = long || len(l) > 512
+	}
+	if !long {
+		return strings.Join([]string{"{", begin, end, "}", ""}, newline)
+	}
+	// Keep each physical line under the BusyBox editor limit. Do not split a
+	// code point or let transfer contents appear on a line of their own.
+	name := "__decklab_command"
+	if transfer {
+		name = "__decklab_transfer"
+	}
+	lines := []string{name + "=''"}
+	if transfer {
+		lines = append(lines, `__decklab_transfer_nl=$(printf '\nx'); __decklab_transfer_nl=${__decklab_transfer_nl%x}`)
+	}
+	prefix := name + "=${" + name + "}"
+	part := func(s string) string {
+		if !transfer {
+			return Quote(s)
+		}
+		parts := strings.Split(s, "\n")
+		for i, v := range parts {
+			parts[i] = Quote(v)
+		}
+		return strings.Join(parts, "${__decklab_transfer_nl}")
+	}
+	for raw := begin + "\n" + end; len(raw) > 0; {
+		n := min(400, len(raw))
+		for {
+			for n < len(raw) && !utf8.RuneStart(raw[n]) {
+				n--
+			}
+			line := prefix + part(raw[:n])
+			if len(line) <= 512 {
+				lines = append(lines, line)
+				break
+			}
+			n /= 2
+		}
+		raw = raw[n:]
+	}
+	clear := name
+	if transfer {
+		clear += " __decklab_transfer_nl"
+	}
+	lines = append(lines, `eval "$`+name+`"; unset `+clear)
+	return strings.Join(lines, newline) + newline
+}
+func Clean(b []byte) string {
+	s := ansi.ReplaceAllString(string(b), "")
+	s = strings.Map(func(ch rune) rune {
+		if ch == 127 || ch < 32 && ch != '\r' && ch != '\n' {
+			return -1
+		}
+		return ch
+	}, s)
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+}
+func Response(raw []byte, nonce string) (string, bool) {
+	s := Clean(raw)
+	_, s, ok := strings.Cut(s, "__SD_B_"+nonce+"__\n")
+	if !ok {
+		return "", false
+	}
+	result, _, ok := strings.Cut(s, "__SD_E_"+nonce+"__\n")
+	return result, ok
+}
+func Exit(output, nonce string) (string, int, bool) {
+	data, after, ok := strings.Cut(output, "\n__DECKLAB_SERIAL_RC_"+nonce+"__:")
+	rc, _, complete := strings.Cut(after, "\n")
+	if !ok || !complete || len(rc) < 1 || len(rc) > 3 {
+		return "", 0, false
+	}
+	for _, c := range rc {
+		if c < '0' || c > '9' {
+			return "", 0, false
+		}
+	}
+	n, e := strconv.Atoi(rc)
+	return data, n, e == nil && n <= 255
+}

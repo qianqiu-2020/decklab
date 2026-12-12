@@ -1,0 +1,282 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/stationshell"
+	"decklab/mcp-gateway/internal/stationuart"
+)
+
+var (
+	shellPrompt  = regexp.MustCompile(`[#$]\s*$`)
+	loginPrompt  = regexp.MustCompile(`(?:login|用户名)[:：]?\s*$`)
+	secretPrompt = regexp.MustCompile(`(?:[Pp]assword|密码)[:：]\s*$`)
+	deniedPrompt = regexp.MustCompile(`[Ll]ogin incorrect|登录错误|认证失败|Authentication failure`)
+)
+
+func (j *job) serialCommand() (object, error) {
+	r, v := j.r, j.target
+	command := text(r.data, "command")
+	timeout, e := intField(r.data, "timeout", 60, 1, 604800)
+	if !r.only("command", "timeout") || e != nil || len(command) > 2048 || strings.TrimSpace(command) == "" || !utf8.ValidString(command) || strings.ContainsFunc(command, func(c rune) bool { return c != '\n' && c < 32 || c == 127 }) {
+		return nil, problem(400, "invalid serial command parameters")
+	}
+	if v.serial() == "" || text(r.data, "serial") != v.serial() {
+		return nil, problem(409, "an identified board is required")
+	}
+	j.run = func(j *job) error { return j.runSerial(command, time.Duration(timeout)*time.Second) }
+	return object{"kind": j.kind, "serial": v.serial(), "connection_id": r.data["connection_id"], "command": command, "timeout": timeout, "titanx": nil}, nil
+}
+
+type console struct {
+	ctx      context.Context
+	a        *attachment
+	guard    func(context.Context) error
+	settings consoleSettings
+}
+type consoleSettings struct {
+	ending, user, password string
+	manual                 bool
+}
+
+func (j *job) console() console {
+	return console{ctx: j.ctx, a: j.target.a, settings: j.target.a.console, guard: func(ctx context.Context) error {
+		return j.s.checkUART(ctx, j.r, j.target, true, j.id)
+	}}
+}
+func (c console) write(line string) error {
+	if e := c.ctx.Err(); e != nil {
+		return e
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+	defer cancel()
+	n, e := c.a.device.Write(ctx, []byte(line), stationuart.WriteGuards{BeforeOpen: c.guard, BeforeWrite: func(ctx context.Context, _ int) error { return c.guard(ctx) }})
+	if e != nil {
+		return e
+	}
+	if n != len(line) {
+		return problem(502, "serial delivery unconfirmed")
+	}
+	return nil
+}
+
+// Wait only on the existing reader's byte cursor. Never consume from the OS
+// descriptor, and never splice an older reply into a new command.
+func (c console) wait(start int64, timeout time.Duration, match func([]byte) bool) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(c.ctx, timeout)
+	defer cancel()
+	off := start
+	var b []byte
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if c.a.stopping.Load() {
+			return nil, problem(409, "serial connection changed")
+		}
+		p := c.a.stream.read(ctx, off, "", 0, time.Second)
+		if p.Start != off || p.End-start > int64(len(c.a.stream.bytes)) {
+			return nil, problem(502, "serial frame exceeded the capture window")
+		}
+		if len(p.Data) == 0 {
+			continue
+		}
+		b = append(b, p.Data...)
+		off = p.End
+		if match(b) {
+			return b, nil
+		}
+	}
+}
+
+func (c console) prompt(base int64, timeout time.Duration, patterns ...*regexp.Regexp) (int, error) {
+	index := -1
+	_, e := c.wait(base, timeout, func(raw []byte) bool {
+		tail := stationshell.Clean(raw[max(0, len(raw)-4096):])
+		for i, p := range patterns {
+			if p.MatchString(tail) {
+				index = i
+				return true
+			}
+		}
+		return false
+	})
+	return index, e
+}
+func (c console) ensure() error {
+	a := c.a
+	if c.settings.manual {
+		return problem(409, "manual terminal; complete login before retrying")
+	}
+	tail := stationshell.Clean(a.stream.read(c.ctx, 0, "tail", 2048, 0).Data)
+	if secretPrompt.MatchString(tail) {
+		return problem(409, "finish the existing serial login first")
+	}
+	if a.newline != "" && shellPrompt.MatchString(tail) {
+		return nil
+	}
+	login := a.newline != "" && loginPrompt.MatchString(tail)
+	if !login {
+		endings := []string{"\r", "\n"}
+		if c.settings.ending != "" {
+			endings = []string{c.settings.ending}
+		} else if a.newline == "\n" {
+			endings[0], endings[1] = endings[1], endings[0]
+		}
+		for _, end := range endings {
+			start := a.stream.cursor()
+			if e := c.write(end); e != nil {
+				return e
+			}
+			i, e := c.prompt(start, 4*time.Second, shellPrompt, loginPrompt, secretPrompt)
+			if errors.Is(e, context.DeadlineExceeded) {
+				continue
+			}
+			if e != nil {
+				return e
+			}
+			if i == 2 {
+				return problem(409, "finish the existing serial login first")
+			}
+			a.newline = end
+			if i == 0 {
+				return nil
+			}
+			login = true
+			break
+		}
+	}
+	if !login || c.settings.user == "" {
+		return problem(409, "serial shell not ready")
+	}
+	start := a.stream.cursor()
+	if e := c.write(c.settings.user + a.newline); e != nil {
+		return e
+	}
+	i, e := c.prompt(start, 12*time.Second, deniedPrompt, shellPrompt, secretPrompt)
+	if e != nil {
+		return e
+	}
+	if i == 1 {
+		return nil
+	}
+	if i != 2 {
+		return problem(409, "serial login refused")
+	}
+	start = a.stream.cursor()
+	if e := c.write(c.settings.password + a.newline); e != nil {
+		return e
+	}
+	i, e = c.prompt(start, 20*time.Second, deniedPrompt, shellPrompt)
+	if e != nil {
+		return e
+	}
+	if i != 1 {
+		return problem(409, "serial login refused")
+	}
+	return nil
+}
+
+func (c console) run(command string, timeout time.Duration, transfer bool, before, after func() error) (string, error) {
+	if c.a.newline == "" {
+		return "", problem(409, "no confirmed console line ending")
+	}
+	nonce := randomID()
+	command = stationshell.Frame(command, nonce, c.a.newline, transfer)
+	start := c.a.stream.cursor()
+	if before != nil {
+		if e := before(); e != nil {
+			return "", e
+		}
+	}
+	if e := c.write(command); e != nil {
+		return "", e
+	}
+	if after != nil {
+		if e := after(); e != nil {
+			return "", e
+		}
+	}
+	end := []byte("__SD_E_" + nonce + "__")
+	raw, e := c.wait(start, timeout, func(b []byte) bool {
+		i := bytes.LastIndex(b, end)
+		return i >= 0 && bytes.IndexByte(b[i+len(end):], '\n') >= 0
+	})
+	if e != nil {
+		return "", e
+	}
+	reply, ok := stationshell.Response(raw, nonce)
+	if !ok {
+		return "", problem(502, "incomplete serial frame")
+	}
+	return reply, nil
+}
+
+func (j *job) runSerial(command string, timeout time.Duration) (err error) {
+	a := j.target.a
+	if !a.write.TryLock() {
+		return problem(423, "serial input busy")
+	}
+	defer a.write.Unlock()
+	defer a.begin(j.ctx, j.stop, j.kind, j.r.actor, timeout)()
+	proof := j.admission.Proof
+	if proof == nil {
+		return problem(423, "current execution lease required")
+	}
+	receipt := object{"command": command, "state": "checking", "stdout": "", "exit_code": nil, "reservation_id": proof.ID}
+	result := object{"serial_receipt": receipt}
+	if e := j.change("update", result, ""); e != nil {
+		return e
+	}
+	if e := j.stage("checking-shell"); e != nil {
+		return e
+	}
+	c := j.console()
+	if e := c.ensure(); e != nil {
+		return e
+	}
+	nonce := randomID()
+	issued, observed := false, false
+	defer func() {
+		if !issued || observed || j.s.registry.Lost() {
+			return
+		}
+		receipt["state"], receipt["finished_at"] = "unconfirmed", epoch()
+
+		if e := j.change("retain", result, ""); e != nil {
+			err = e
+		}
+	}()
+	answer, e := c.run(stationshell.Command(command, nonce), timeout, false, func() error {
+		receipt["serial_window"] = object{"connection_id": a.id, "start_off": a.stream.cursor()}
+		receipt["state"], receipt["started_at"], result["cleanup_confirmed"] = "running", epoch(), false
+		if e := j.change("issue", result, ""); e != nil {
+			return e
+		}
+		issued = true
+		return j.stage("sending-probe")
+	}, func() error { return j.stage("waiting-probe-response") })
+	if e != nil {
+		return e
+	}
+	data, code, ok := stationshell.Exit(answer, nonce)
+	if !ok {
+		return problem(502, "missing serial exit receipt")
+	}
+	receipt["state"], receipt["finished_at"], receipt["exit_code"] = "exited", epoch(), code
+	receipt["end_off"], receipt["stdout"], receipt["stdout_truncated_bytes"] = a.stream.cursor(), data[:min(4096, len(data))], max(0, len(data)-4096)
+	result["cleanup_confirmed"] = true
+	observed = true
+	if e := j.change("update", result, "observed"); e != nil {
+		return e
+	}
+	return j.change("complete", result, "")
+}

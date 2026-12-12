@@ -15,11 +15,14 @@ import (
 // as the inherited protocol. The pinned single writer is never replaced after
 // an indeterminate failure. Serial reads do not enter this critical section.
 type LocalRegistry struct {
-	audit *terminalInputAudit
-	conn  *sql.Conn
-	token chan struct{}
-	dead  atomic.Bool
-	slow  atomic.Int64
+	audit  *terminalInputAudit
+	key    [32]byte
+	hasKey bool
+	base   string
+	conn   *sql.Conn
+	token  chan struct{}
+	dead   atomic.Bool
+	slow   atomic.Int64
 }
 type DirectoryRequest = boardDirectoryRequest
 type DirectoryReply = boardDirectoryReply
@@ -64,7 +67,7 @@ func ConnectLocal(ctx context.Context, db *sql.DB, base string, perBoard bool) (
 		conn.Close()
 		return nil, err
 	}
-	return &LocalRegistry{conn: conn, audit: newTerminalInputAudit(conn, base, perBoard), token: make(chan struct{}, 1)}, nil
+	return &LocalRegistry{conn: conn, base: base, audit: newTerminalInputAudit(conn, base, perBoard), token: make(chan struct{}, 1)}, nil
 }
 
 func (r *LocalRegistry) Close() error {
@@ -77,6 +80,10 @@ func (r *LocalRegistry) Close() error {
 	r.audit.close()
 	return r.conn.Close()
 }
+
+// Fence stops further admission after a durable task could not be settled.
+// Only a new owner running RecoverStation may resume service.
+func (r *LocalRegistry) Fence()     { r.dead.Store(true) }
 func (r *LocalRegistry) Lost() bool { return r == nil || r.dead.Load() }
 func (r *LocalRegistry) Degraded() bool {
 	if r == nil {
@@ -117,7 +124,7 @@ func useLocal[T any](ctx context.Context, r *LocalRegistry, write bool, run func
 		defer stop()
 	}
 	result, err = run(ctx, r.conn)
-	if errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) || write && ctx.Err() != nil && err != nil {
+	if errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) || errors.Is(err, ErrJournalConnection) || write && ctx.Err() != nil && err != nil {
 		r.dead.Store(true)
 		return result, ErrRegistryLost
 	}

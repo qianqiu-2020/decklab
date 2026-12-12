@@ -248,6 +248,15 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 0, nil, stationtask.ErrRegistryLost
 		}
 		switch r.path {
+		case "task-start":
+			data, e := s.submit(r)
+			return 202, data, e
+		case "operation-cancel":
+			data, e := s.cancelOperation(r)
+			return 200, data, e
+		case "task-cancel":
+			data, e := s.cancelTask(r)
+			return 200, data, e
 		case "log-alias":
 			v, e := r.target(s)
 			if e != nil {
@@ -303,6 +312,7 @@ func (s *Station) revoke(r request) (object, error) {
 	if e != nil {
 		return nil, e
 	}
+	s.jobs.abortActor(r.actor)
 	stopped, e := s.registry.StopActor(r.ctx, r.actor)
 	if e != nil {
 		return nil, e
@@ -372,7 +382,7 @@ func (s *Station) capabilities() object {
 		"features":        object{"terminal_stream": true},
 		"execution_lease": object{"supported": true, "scope": "collector", "resource": "board", "optional": true, "claim_endpoint": "/api/input-claim", "claim_scope": "board", "renew_endpoint": "/api/input-renew", "release_endpoint": "/api/input-release", "query_endpoint": "/api/input-owner", "proof_fields": []string{"id", "generation", "token"}, "ttl_seconds": object{"min": 30, "max": 3600}, "generation_type": "integer", "cross_platform_exclusive": false, "expiry": "recovery", "restart": "recovery", "claim_replay_supported": false, "proof_storage": "hash-only"},
 		"tasks": object{
-			"request_dedup":  object{"supported": true, "persistent": true, "parameter": "request_id", "scope": []string{"actor", "request_id"}, "kinds": []string{}},
+			"request_dedup":  object{"supported": true, "persistent": true, "parameter": "request_id", "scope": []string{"actor", "request_id"}, "kinds": taskKinds()},
 			"request_lookup": object{"supported": true, "endpoint": "/api/task", "parameter": "request_id"},
 			"outcome":        object{"field": "outcome", "independent_of_state": true, "values": []string{"not-issued", "issued", "acknowledged", "observed", "verified", "unknown"}},
 		},
