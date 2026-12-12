@@ -82,6 +82,9 @@ func runStationCollector(args []string) (err error) {
 	if *socket == "" {
 		*socket = filepath.Join(o.Base, "decklab.sock")
 	}
+	if o.Profiles, err = stationcore.LoadProfiles(); err != nil {
+		return err
+	}
 	// No listeners or workers have been started yet.
 	syscall.Umask(0007)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -47,11 +47,6 @@ type consoleSettings struct {
 	manual                 bool
 }
 
-func (j *job) console() console {
-	return console{ctx: j.ctx, a: j.target.a, settings: j.target.a.console, guard: func(ctx context.Context) error {
-		return j.s.checkUART(ctx, j.r, j.target, true, j.id)
-	}}
-}
 func (c console) write(line string) error {
 	if e := c.ctx.Err(); e != nil {
 		return e
@@ -239,7 +234,10 @@ func (j *job) runSerial(command string, timeout time.Duration) (err error) {
 	if e := j.stage("checking-shell"); e != nil {
 		return e
 	}
-	c := j.console()
+	c, e := j.console()
+	if e != nil {
+		return e
+	}
 	if e := c.ensure(); e != nil {
 		return e
 	}

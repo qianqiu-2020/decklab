@@ -44,6 +44,7 @@ type Options struct {
 	Version                  string
 	Base, Directory, Handoff string
 	Ports                    map[string]Settings
+	Profiles                 *Profiles
 	Default                  Settings
 	TerminalWorker           string
 	Reserved                 []string
@@ -122,7 +123,8 @@ type attachment struct {
 	write                sync.Mutex
 	newline              string
 	operation            atomic.Pointer[operation]
-	console              consoleSettings
+	banners              banners
+	profile              atomic.Pointer[profile]
 }
 
 func randomID() string { var b [12]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
@@ -156,6 +158,7 @@ func (a *attachment) receive() {
 			a.bytes.Add(int64(n))
 			a.lastRX.Store(time.Now().UnixNano())
 			a.screen.Feed(buf[:n], a.stream.cursor()+int64(n), true)
+			a.banners.observe(buf[:n])
 			a.stream.append(buf[:n])
 			a.log.append(buf[:n])
 		} else if healthy {
@@ -334,10 +337,8 @@ func (s *Station) Scan(ctx context.Context) error {
 }
 
 func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
-	settings, ok := s.config.Ports[p.Key]
-	if !ok {
-		settings = s.config.Default
-	}
+	local := s.localProfile("", p.Key)
+	settings := local.line
 	pending, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "switch-pending", Port: &p.Key})
 	if e != nil {
 		return e
@@ -390,6 +391,13 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 			return e
 		}
 	}
+	// Bad probe preferences must never prevent passive capture.
+	selected, e := s.readProfile(ctx, view{a, a.board})
+	if e != nil {
+		selected.probe, selected.command, selected.automatic = "manual", "", false
+	}
+	a.profile.Store(&selected)
+	a.newline = selected.ending
 	s.mu.Lock()
 	if s.prior.file != nil {
 		delete(s.prior.byPath, p.Key)
