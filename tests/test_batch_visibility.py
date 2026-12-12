@@ -44,6 +44,66 @@ def browser(url, token, route, body=None):
 
 
 class BatchVisibilityTests(unittest.TestCase):
+    def test_batch_inspections_stay_private_without_hiding_single_board_inspections(self):
+        with protected_connection() as fixture:
+            store = fixture.manager.tasks.store
+            ids = history(fixture)
+            rows = []
+            for index, (parent, suffix) in enumerate(((ids[2], ''), (ids[4], '-slot0'), (ids[4], '-slot3'))):
+                request_id = 'identify-usb-' + parent + suffix
+                task = store.create('flash-inspect', 'web', '', [{'serial': '', 'connection_id': 'example'}],
+                                    request_id, '0' * 64)
+                with store.store.lock, store.store.db as db:
+                    db.execute('UPDATE tasks SET created=?,state=? WHERE id=?',
+                               (10 + index, 'running' if index == 2 else 'completed', task))
+                    detail = {'operation': 'eeprom-read', 'parent_task_id': parent}
+                    db.execute('INSERT INTO flash_details VALUES(?,?,0)', (task, json.dumps(detail)))
+                rows.append((task, request_id))
+            member = fixture.grant_store.invite_collaborator('Reviewer', 'maintainer', False, 3600)[0]
+            path = '/api/tasks?category=flashing&limit=1'
+            owner = api_request(fixture.url, path, fixture.owner_token)[1]['tasks']
+            self.assertEqual([t['id'] for t in owner], [rows[2][0]])
+            for route, expected in ((path, [rows[0][0]]), (path + '&offset=1', []),
+                                    ('/api/tasks', [rows[0][0], ids[2], ids[0]])):
+                with self.subTest(route=route):
+                    status, page = browser(fixture.url, member, route)
+                    self.assertEqual(status, 200)
+                    self.assertNotIn(ids[4], json.dumps(page))
+                    self.assertEqual([t['id'] for t in page['tasks']], expected)
+            for task, request_id in rows:
+                for query in ('id=' + task, 'request_id=' + request_id):
+                    with self.subTest(query=query):
+                        route = '/api/task?' + query
+                        self.assertEqual(api_request(fixture.url, route, fixture.owner_token)[0], 200)
+                        self.assertEqual(browser(fixture.url, member, route)[0], 200 if task == rows[0][0] else 404)
+                with self.subTest(events=task):
+                    route = '/api/flash-events?id=' + task
+                    self.assertEqual(api_request(fixture.url, route, fixture.owner_token)[0], 200)
+                    self.assertEqual(browser(fixture.url, member, route)[0], 200 if task == rows[0][0] else 404)
+            with self.subTest(action='flash recovery'):
+                result = browser(fixture.url, member, '/api/flash-recovery',
+                                 {'id': rows[1][0], 'attempt_id': '1' * 24})
+                self.assertEqual(result[0], 404)
+            self.assertEqual(browser(fixture.url, member, '/api/task-cancel', {'id': rows[2][0]})[0], 404)
+            self.assertFalse(store.get(rows[2][0])['cancel_requested'])
+
+            # Scope 1 filtered the parent but still returned the per-slot reads.
+            send = web.Handler.send_header
+
+            def first_scope(handler, name, value):
+                send(handler, name, '1' if name == 'X-DeckLab-Task-Scope' else value)
+
+            with mock.patch.object(web.Handler, 'send_header', first_scope), \
+                    mock.patch.object(web.Handler, '_batch_owner', return_value=True):
+                status, page = browser(fixture.url, member, path)
+                self.assertEqual(status, 200)
+                self.assertEqual([t['id'] for t in page['tasks']], [rows[0][0]])
+                for task, _ in rows:
+                    for prefix in ('/api/flash-events?id=', '/api/task?id='):
+                        with self.subTest(legacy=prefix, task=task):
+                            self.assertEqual(browser(fixture.url, member, prefix + task)[0],
+                                             200 if task == rows[0][0] else 404)
+
     def test_shared_history(self):
         with protected_connection() as fixture:
             ids = history(fixture)
@@ -145,6 +205,9 @@ class BatchVisibilityTests(unittest.TestCase):
             self.assertEqual([t['id'] for t in page['tasks']], [ids[0]])
             self.assertEqual(browser(fixture.url, member, '/api/task?id=' + ids[4])[0], 404)
             reader.ready['hide_batches'] = True
+            _, page = browser(fixture.url, member, '/api/tasks?limit=1&offset=1')
+            self.assertEqual([t['id'] for t in page['tasks']], [ids[0]])
+            reader.ready['hide_batch_readers'] = True
             reader.query.reset_mock()
             reader.query.side_effect = None
             reader.query.return_value = {'tasks': [rows[4]]}

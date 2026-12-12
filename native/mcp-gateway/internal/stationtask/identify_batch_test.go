@@ -127,11 +127,24 @@ func TestIdentifyBatchHistoryScope(t *testing.T) {
 	check(false, 0, id)
 	check(true, 0, fmt.Sprintf("%024x", 2))
 	check(true, 1, fmt.Sprintf("%024x", 1))
+	// The per-slot reader carries both the parent ID and the slot number.
+	// An ordinary single-board reader also has a parent, but no slot suffix.
+	for i, request := range []string{"identify-usb-" + fmt.Sprintf("%024x", 2), batchReaderRequest(id, 3)} {
+		reader := fmt.Sprintf("%024x", i+10)
+		parent := []string{fmt.Sprintf("%024x", 2), id}[i]
+		batchExec(t, conn, "INSERT INTO tasks(id,kind,actor,client_id,state,progress,result,error,created,updated,cancel_requested) "+
+			"VALUES(?,'flash-inspect','web','','completed','{}','{}','',?,?,0)", reader, 3+i, 3+i)
+		batchExec(t, conn, "INSERT INTO flash_requests VALUES('web',?,?,?)", request, strings.Repeat("0", 64), reader)
+		batchExec(t, conn, "INSERT INTO flash_details VALUES(?,?,0)", reader,
+			fmt.Sprintf("{\"operation\":\"eeprom-read\",\"parent_task_id\":%q}", parent))
+	}
+	check(true, 0, fmt.Sprintf("%024x", 10))
+	check(true, 1, fmt.Sprintf("%024x", 2))
 	// An interrupted batch can still be recognized by its stored plan alone.
 	if _, err := conn.ExecContext(ctx, "UPDATE tasks SET result='{}',state='interrupted' WHERE id=?", id); err != nil {
 		t.Fatal(err)
 	}
-	check(true, 0, fmt.Sprintf("%024x", 2))
+	check(true, 0, fmt.Sprintf("%024x", 10))
 }
 
 func TestIdentifyBatchAdmissionAndReplay(t *testing.T) {

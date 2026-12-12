@@ -368,6 +368,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		ProbeLinkBinding      bool   `json:"probe_link_binding,omitempty"`
 		SlotAnyUART           bool   `json:"slot_any_uart,omitempty"`
 		HideBatches           bool   `json:"hide_batches,omitempty"`
+		HideBatchReaders      bool   `json:"hide_batch_readers,omitempty"`
 		IdentifyBatch         bool   `json:"identify_batch,omitempty"`
 		PairSlotControl       bool   `json:"pair_slot_control,omitempty"`
 		USBOnlyDownload       bool   `json:"usb_only_download,omitempty"`
@@ -427,6 +428,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	ready.ProbeLinkBinding = attach.Runtime == boardRuntime || attach.Runtime == stationRuntime || production
 	ready.SlotAnyUART = slotAnyUARTReady(attach.Runtime, production)
 	ready.HideBatches = true
+	ready.HideBatchReaders = true
 	ready.IdentifyBatch = identifyBatchReady(attach.Runtime, production)
 	ready.PairSlotControl = pairSlotControlReady(attach.Runtime, production)
 	ready.USBOnlyDownload = usbOnlyDownloadReady(attach.Runtime, production)

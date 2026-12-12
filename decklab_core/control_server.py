@@ -2440,10 +2440,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 headers[CLIENT_ID_HEADER] = tab
             flash_routes = ('/api/flash-target', '/api/flash-capabilities', '/api/flash-discover', '/api/image-library')
             task_read = route in ('/api/tasks', '/api/task')
-            task_action = route in ('/api/task-cancel', '/api/task-recovery')
+            task_action = route in ('/api/task-cancel', '/api/task-recovery', '/api/flash-recovery')
+            flash_events = route == '/api/flash-events'
             window = (next((v for k, v in parse_qsl(urlparse(target_path).query) if k == 'task_window'), '')
                       if route == '/api/logs' else '')
-            task_route = task_read or task_action or bool(window)
+            task_route = task_read or task_action or flash_events or bool(window)
             if task_route or route in ('/api/devices', '/api/task-start', '/api/rescue', '/api/identify',
                                        '/api/port-history', '/api/identify-batch', '/api/usb-download-resolve',
                                        '/api/port-aliases', *flash_routes):
@@ -2489,7 +2490,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 '/api/flash-selection', '/api/flash-target')
             timeout = 300 if slow else 30
             restricted_task = task_route and headers['X-DeckLab-Owner'] != '1'
-            if (restricted_task and (window or task_action) and (not agent_actor or route == '/api/task-recovery')
+            if (restricted_task and (window or task_action) and (not agent_actor or route in ('/api/task-recovery', '/api/flash-recovery'))
                     and not self._shared_task_allowed(window or load_object(body or b'').get('id'))):
                 return self._json(404, {'error': 'task not found'})
             if grant and self._agent_grant() is None:
@@ -2506,9 +2507,14 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(401, {'error': 'Agent 授权已撤销或过期', 'code': 'unauthorized'})
             if self.collector_link and response.status == 401:
                 return self._json(503, {'error': '后端节点认证失败，请检查节点间访问密钥', 'code': 'backend-unavailable'})
+            if (restricted_task and flash_events and response.status == 200 and not agent_actor
+                    and response.getheader('X-DeckLab-Task-Scope') != '2'):
+                task_id = next((v for k, v in parse_qsl(urlparse(target_path).query) if k == 'id'), '')
+                if not self._shared_task_allowed(task_id):
+                    return self._json(404, {'error': 'flash task not found'})
             if (restricted_task and task_read and response.status == 200
                     and (not agent_actor or recovery_maintainer and route == '/api/task')
-                    and not response.getheader('X-DeckLab-Task-Scope')):
+                    and response.getheader('X-DeckLab-Task-Scope') != '2'):
                 result = self._legacy_task_read(response, target_path, headers)
                 if member and not self._current_collaborator():
                     return self._json(403, {'error': '协作权限已更改，请刷新页面'})

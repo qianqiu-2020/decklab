@@ -91,8 +91,13 @@ ROLE_TOOLS = dict(zip(ROLES, (OBSERVE_TOOLS, OPERATE_TOOLS, MAINTAIN_TOOLS)))
 
 
 def identification_batch(task):
-    # Batches share their task kind with ordinary single-board downloads.
+    # Each batch slot has a separate USB inspection. Its internal request
+    # includes the batch ID and slot, unlike an ordinary single-board reader.
     result, flash = task.get('result'), task.get('flash')
+    if task.get('kind') == 'flash-inspect' and isinstance(flash, dict):
+        parent, request = flash.get('parent_task_id'), task.get('request_id')
+        return (isinstance(parent, str) and isinstance(request, str)
+                and re.fullmatch(r'identify-usb-' + re.escape(parent) + r'-slot[0-3]', request) is not None)
     return (task.get('kind') == 'hardware-enter-download' and
             (isinstance(result, dict) and result.get('operation') == 'identify-batch'
              or isinstance(flash, dict) and isinstance(flash.get('identify_batch'), dict)))

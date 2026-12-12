@@ -159,8 +159,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
-        if 'tasks' in payload or 'task' in payload:
-            self.send_header('X-DeckLab-Task-Scope', '1')
+        if 'tasks' in payload or 'task' in payload or 'events' in payload and 'details' in payload:
+            self.send_header('X-DeckLab-Task-Scope', '2')
         self.end_headers()
         self.wfile.write(body)
 
@@ -757,7 +757,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 (q.get('id') or [''])[0], (q.get('after') or ['0'])[0],
                 self.headers.get('X-DeckLab-Actor') or 'web',
                 (q.get('serial') or [None])[0],
-                self.headers.get('X-DeckLab-Connection'), (q.get('target_id') or [None])[0])
+                self.headers.get('X-DeckLab-Connection'), (q.get('target_id') or [None])[0],
+                batch_owner=self._batch_owner())
             return self._json(result.status, result.payload)
 
         if route == '/api/operation':
@@ -1362,9 +1363,12 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         from . import maintainer_recovery as recovery
         try:
             principal = recovery.principal_from(self.headers, actor)
+            if principal is not None or actor == 'web' and not self._batch_owner():
+                task = self.manager.tasks.store.get(payload.get('id'))
+                if identification_batch(task):
+                    raise TaskError('flash task not found', 404)
             if principal is None:
                 return flash.recovery(payload, device, actor)
-            task = self.manager.tasks.store.get(payload.get('id'))
             if task.get('actor') == actor != 'web':
                 # The caller's own task keeps the scoped maintainer path.
                 return flash.recovery(payload, device, actor)

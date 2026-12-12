@@ -12,6 +12,7 @@ import threading
 import time
 
 from .request_client import request_client_id
+from .collaboration import identification_batch
 from .board_maintenance import maintenance_for
 from .flash_store import AUDIT_EVENTS, FlashStore
 from .protocol import stock_os_id
@@ -1415,7 +1416,7 @@ class FlashActions:
         except (TaskError, TransactionError, ValueError, OSError) as error:
             return _failure(error)
 
-    def events(self, task_id, after=0, actor='web', serial=None, connection_id=None, target_id=None):
+    def events(self, task_id, after=0, actor='web', serial=None, connection_id=None, target_id=None, *, batch_owner=False):
         try:
             try:
                 cursor = int(after)
@@ -1429,7 +1430,8 @@ class FlashActions:
                     raise TaskError('flash task not found', 404)
                 receipt = registry_owner.query(task_id=task_id, actor=actor, serial=serial, target_id=target_id,
                                                connection_id=connection_id, flash_events_after=cursor)
-                result, details = receipt['flash_events'], receipt['task']['flash']
+                task = receipt['task']
+                result, details = receipt['flash_events'], task['flash']
             else:
                 task = self.manager.tasks.store.get(task_id)
                 if (task['kind'] not in ('flash', 'flash-inspect', 'flash-preview', 'ram-boot') or actor != 'web' and task['actor'] != actor
@@ -1439,6 +1441,8 @@ class FlashActions:
                         or connection_id is not None):
                     raise TaskError('flash task not found', 404)
                 result, details = self.store.events(task_id, cursor), self.store.details(task_id)
+            if not batch_owner and identification_batch(task):
+                raise TaskError('flash task not found', 404)
             result.update(details=_public(details), next_after=result['next_cursor'], truncated_before=result['gap'])
             return response(200, result)
         except (TaskError, ValueError, OSError) as error:

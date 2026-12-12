@@ -594,6 +594,9 @@ class TaskStore:
             clauses.append("(kind!='hardware-enter-download' OR (json_extract(result,'$.operation') IS NOT 'identify-batch' "
                            "AND NOT EXISTS (SELECT 1 FROM flash_details d WHERE d.task_id=tasks.id "
                            "AND json_type(d.document,'$.identify_batch')='object')))")
+            clauses.append("(kind!='flash-inspect' OR NOT EXISTS (SELECT 1 FROM flash_details d "
+                           "JOIN flash_requests r ON r.task_id=d.task_id WHERE d.task_id=tasks.id "
+                           "AND r.request_id GLOB ('identify-usb-'||json_extract(d.document,'$.parent_task_id')||'-slot[0-3]')))")
         if flash_history:
             clauses.append("kind IN ('flash','flash-inspect','flash-preview','ram-boot')")
         if file_transfer_history:

@@ -560,7 +560,7 @@ class TaskActions:
                               file_transfer_history=file_transfer_history, connection_scope=connection_scope)
                 if not self.batch_owner and not task_id and request_id is None and actor == 'web':
                     ready = getattr(reader, 'ready', None)
-                    if isinstance(ready, dict) and ready.get('hide_batches') is True:
+                    if isinstance(ready, dict) and ready.get('hide_batch_readers') is True:
                         params['hide_batches'] = True
                     else:
                         def fetch(start):
