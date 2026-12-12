@@ -693,6 +693,86 @@ class BatchWorkerTests(unittest.TestCase):
             world.run()
         self.assertEqual(actions, ['reset', 'reset'])
 
+    def test_resets_are_spaced_and_watches_share_the_wait(self):
+        import threading
+        from decklab_core import native_batch_identify as batch
+        world = BatchWorld((0, 1, 2), restore_os=True)
+        clock = Mock()
+        clock.now = 100.0
+        clock.monotonic.side_effect = clock.time.side_effect = lambda: clock.now
+        clock.time_ns.side_effect = lambda: int(clock.now * 1e9)
+        sent = []
+        for device in world.consoles.values():
+            device.capture_paused = threading.Event()
+            device.cv = threading.Condition()
+            device.base = 0
+            device.text = 'Linux version 5.0\n'
+            device.now_off = lambda d=device: len(d.text)
+            device._since = lambda off, d=device: d.text[off:]
+
+        def wait(seconds):
+            clock.now += seconds
+            if clock.now >= 107:
+                world.consoles[1].text += 'OpenSBI\nLinux version 6.1\n'
+
+        def reset(check, outcome):
+            slot = len(sent)
+            world.consoles[slot].text += 'old login: '
+            outcome('issued')
+            sent.append(clock.now)
+            outcome('acknowledged')
+
+        with patch.object(batch, 'time', clock), patch.object(batch, 'SlotAction') as action, \
+                patch.object(world.context.cancelled, 'wait', side_effect=wait):
+            action.return_value.run.side_effect = reset
+            world.run()
+        self.assertEqual(sent, [100, 102, 104])
+        self.assertEqual(clock.now, 194)
+        records = world.go.params('restore-slot')
+        self.assertEqual([p['slot'] for p in records], [1, 0, 2])
+        linux, first, last = [p['restore'] for p in records]
+        self.assertEqual((linux['verified'], linux['verification'], linux['verified_at']), (True, 'linux', 107))
+        for row in (first, last):
+            self.assertEqual((row['verified'], row['verification']), (False, 'timeout'))
+            self.assertEqual(row['finished_at'] - row['started_at'], 90)
+        progress = [p['progress'] for p in world.go.params('update')]
+        self.assertTrue(any(p.get('slot') == 2 and all(row.get('restore', {}).get('verification') == 'waiting'
+                                                      for row in p['slots']) for p in progress))
+        self.assertEqual(len(world.saved), 3)
+
+    def test_cancel_during_gap_or_observation_archives_pending_resets_once(self):
+        from decklab_core import native_batch_identify as batch
+        from decklab_core.tasks import TaskCancelled
+        for gap in (0, 2):
+            world = BatchWorld(restore_os=True)
+            with patch.object(batch, 'RESTORE_MIN_GAP', gap), patch.object(batch, 'SlotAction') as action, \
+                    patch.object(batch, 'ConsoleBootWatch') as watch, patch.object(
+                        world.context.cancelled, 'wait', side_effect=lambda _: world.context.cancelled.set()):
+                watch.return_value.poll.return_value = ''
+                action.return_value.run.side_effect = lambda check, outcome: outcome('issued')
+                with self.assertRaises(TaskCancelled):
+                    world.run()
+            records = world.go.params('restore-slot')
+            self.assertEqual([p['slot'] for p in records], [0] if gap else [0, 1])
+            self.assertEqual(action.call_count, len(records))
+            for p in records:
+                row = p['restore']
+                self.assertEqual((row['result'], row['verification'], row['verified']), ('reset', 'cancelled', False))
+
+    def test_watcher_failures_cannot_change_identification(self):
+        from decklab_core import native_batch_identify as batch
+        world = BatchWorld(restore_os=True)
+        with patch.object(batch, 'RESTORE_MIN_GAP', 0), patch.object(batch, 'SlotAction') as action, \
+                patch.object(batch, 'ConsoleBootWatch') as watch:
+            action.return_value.run.side_effect = lambda check, outcome: outcome('issued')
+            broken = Mock()
+            broken.poll.side_effect = OSError()
+            watch.side_effect = [ValueError(), broken]
+            self.assertEqual(world.run(), {'ok': True})
+        self.assertEqual(len(world.saved), 2)
+        self.assertEqual([p['restore']['verification'] for p in world.go.params('restore-slot')],
+                         ['not-watched', 'not-watched'])
+
     def test_restore_os_records_each_bound_slot_in_progress_and_the_result(self):
         from decklab_core.tasks import TaskError
         world = BatchWorld(restore_os=True)
@@ -709,7 +789,8 @@ class BatchWorkerTests(unittest.TestCase):
             run.run.side_effect = perform
             return run
 
-        with patch('decklab_core.native_batch_identify.SlotAction', side_effect=slot_action):
+        with patch('decklab_core.native_batch_identify.SlotAction', side_effect=slot_action), \
+                patch('decklab_core.native_batch_identify.RESTORE_MIN_GAP', 0):
             world.run()
         records = [params['restore'] for params in world.go.params('restore-slot')]
         self.assertEqual([record['result'] for record in records], ['reset', 'failed'])

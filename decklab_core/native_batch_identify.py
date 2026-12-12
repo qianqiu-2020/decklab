@@ -39,12 +39,15 @@ from .native_slot_control import AnyLinkProbe, EchoConsole, _targets, _wait_for_
 from .request_client import request_client_id, valid_client_id
 from .storage import IdentityError
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError, task_cancelled
-from .wiring_diagnosis import BootOutputObserver, WiringEvidence, _text, classify, identity_status
+from .wiring_diagnosis import BootOutputObserver, ConsoleBootWatch, WiringEvidence, _text, classify, identity_status
 
 # Worded like the port-history refusal (port_history.HISTORY_UNAVAILABLE).
 BATCH_UNAVAILABLE = '批量识别需要 Go 工位后端'
 WIRING_CHANGED = '接线清单已变化，批量识别已停止，剩余槽位未运行'
 MAX_SLOTS = 4
+RESTORE_MIN_GAP = 2.0
+RESTORE_BOOT_TIMEOUT = 90.0
+RESTORE_POLL_INTERVAL = 0.25
 # The Go bind-slot request accepts at most this many live console IDs.
 MAX_LIVE_CONSOLES = 512
 # Stage names the Go owner accepts in a batch progress document.
@@ -171,12 +174,12 @@ class Progress:
 
     def write(self):
         document = {'phase': self.phase, 'done': self.done, 'total': self.total, 'stages': list(self.stages),
-                    'slots': [self.slots[slot] for slot in sorted(self.slots)]}
+                    'slots': [dict(self.slots[slot]) for slot in sorted(self.slots)]}
         if self.slot is not None:
             document['slot'] = self.slot
         try:
             self.owner.identify_batch('update', task_id=self.id, actor='web', progress=document)
-        except RegistryUnavailable:
+        except (RegistryUnavailable, BatchStopped):
             raise
         except TaskError as error:
             # Progress is advisory; the step receipts are the record.
@@ -217,6 +220,19 @@ class Echo:
     device: object
     connection_id: str
     serial: str
+
+
+@dataclass
+class PendingReset:
+    plan: SlotPlan
+    status: str
+    record: dict
+    watch: ConsoleBootWatch | None = None
+    issued_at: float = 0.0
+
+    @property
+    def deadline(self):
+        return self.issued_at + RESTORE_BOOT_TIMEOUT
 
 
 class Batch:
@@ -609,51 +625,105 @@ class Batch:
                         self.task_id, receipt.get('slot'), type(error).__name__)
 
     def restore(self, receipts, progress):
-        """Reset bound slots back to their OS; a failure never changes the identification.
-
-        Each eligible slot (bound or rotated, with a reset entity and serial)
-        gets a restore receipt (requested, result, error, timing) in progress
-        and in the archived result, so the real resets are reviewable instead
-        of only a log line.
-        """
-        progress.slot = None
-        progress.stage('restoring-board-os')
-        for plan in self.plans:
-            receipt = receipts.get(plan.slot) or {}
-            serial = (receipt.get('identity') or {}).get('serial', '')
-            if receipt.get('status') not in ('bound', 'rotated') or not plan.reset or not serial:
-                continue
-            status = receipt.get('status')
-            record = {'requested': False, 'result': 'skipped', 'started_at': time.time(),
-                      'finished_at': time.time()}
-            if serial in self.slots_service.in_use:
-                record['error'] = 'board-busy'
-                self.record_restore(plan, status, record, progress)
-                continue
-
-            def issued(value):
-                # SlotAction reports "issued" after its last cancellation
-                # check and before the service call. A cancel in between must
-                # not claim a reset that was never sent.
-                if value == 'issued':
-                    record['requested'] = True
-                    record['started_at'] = time.time()
-
-            try:
+        """Space dispatches, then poll every pending console on one clock."""
+        pending = {}
+        next_reset = 0.0
+        try:
+            for plan in self.plans:
+                receipt = receipts.get(plan.slot) or {}
+                identity = receipt.get('identity') or {}
+                serial = identity.get('serial')
+                if receipt.get('status') not in ('bound', 'rotated') or not plan.reset or not serial:
+                    continue
+                progress.slot = plan.slot
+                progress.stage('restoring-board-os')
+                while (remaining := next_reset - time.monotonic()) > 0:
+                    progress.check()
+                    progress.cancelled.wait(min(remaining, RESTORE_POLL_INTERVAL))
                 progress.check()
-                SlotAction(self.origin, self._token, plan.key, 'reset', plan.reset, False).run(
-                    progress.check, outcome=issued)
+                row = PendingReset(plan, receipt['status'], {
+                    'requested': False, 'result': 'skipped', 'started_at': time.time(), 'verified': False})
+                pending[plan.slot] = row
+                if serial in self.slots_service.in_use:
+                    row.record['error'] = 'board-busy'
+                else:
+                    self.reset_slot(row, identity, progress)
+                if row.record['requested']:
+                    next_reset = row.issued_at + RESTORE_MIN_GAP
+                if row.record['result'] == 'reset' and row.watch is not None:
+                    progress.restore(plan.slot, row.status, dict(row.record, verification='waiting'))
+                else:
+                    self.finish_reset(pending.pop(plan.slot), progress, 'not-watched')
+
+            while pending:
+                for slot, row in list(pending.items()):
+                    progress.slot = slot
+                    progress.check()
+                    if time.monotonic() >= row.deadline:
+                        result = 'timeout'
+                    else:
+                        try:
+                            result = row.watch.poll(self.manager)
+                        except (TaskCancelled, BatchStopped, RegistryUnavailable):
+                            raise
+                        except Exception:
+                            result = 'not-watched'
+                        if time.monotonic() >= row.deadline:
+                            result = 'timeout'
+                    if result:
+                        self.finish_reset(pending.pop(slot), progress, result)
+                if pending:
+                    left = min(row.deadline for row in pending.values()) - time.monotonic()
+                    progress.cancelled.wait(max(0, min(left, RESTORE_POLL_INTERVAL)))
+            progress.check()
+        except TaskCancelled:
+            for row in pending.values():
+                if row.record['result'] != 'reset':
+                    row.record.update(result='cancelled', error='task cancelled')
+                self.finish_reset(row, progress, 'cancelled')
+            raise
+
+    def reset_slot(self, row, identity, progress):
+        plan, record = row.plan, row.record
+
+        def issued(value):
+            if value != 'issued':
+                return
+            # Snapshot after HA preparation, immediately before dispatch.
+            echo = self.echoes.get(plan.slot)
+            if echo is not None:
+                try:
+                    row.watch = ConsoleBootWatch(echo.device, identity['connection_id'])
+                except (TaskCancelled, BatchStopped, RegistryUnavailable):
+                    raise
+                except Exception:
+                    row.watch = None
+            progress.check()
+            record.update(requested=True, started_at=time.time())
+            row.issued_at = time.monotonic()
+
+        try:
+            SlotAction(self.origin, self._token, plan.key, 'reset', plan.reset, False).run(
+                progress.check, outcome=issued)
+            if record['requested']:
                 record['result'] = 'reset'
-            except TaskCancelled:
-                record.update(result='cancelled', error='task cancelled')
-                record['finished_at'] = time.time()
-                self.record_restore(plan, status, record, progress)
-                raise
-            except TaskError as error:
-                record.update(result='failed', error=str(error)[:512])
-                log.warning('Batch %s could not restore slot %s (%s)', self.task_id, plan.slot, error.status)
-            record['finished_at'] = time.time()
-            self.record_restore(plan, status, record, progress)
+            else:
+                record.update(result='failed', error='control-not-sent')
+        except (BatchStopped, RegistryUnavailable):
+            raise
+        except TaskError as error:
+            record.update(result='failed', error=self.message(error))
+            log.warning('Batch %s could not restore slot %s (%s)', self.task_id, plan.slot, error.status)
+
+    def finish_reset(self, row, progress, verification):
+        record = row.record
+        progress.slot = row.plan.slot
+        record['finished_at'] = max(record['started_at'], time.time())
+        if record['result'] == 'reset':
+            record.update(verification=verification, verified=verification == 'linux')
+            if record['verified']:
+                record['verified_at'] = record['finished_at']
+        self.record_restore(row.plan, row.status, record, progress)
 
     def record_restore(self, plan, status, record, progress):
         """Show the restore in progress and archive it on the slot receipt."""
