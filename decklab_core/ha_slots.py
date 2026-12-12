@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlsplit
 
 from .esphome_control import POWER_DURATIONS
-from .ha_native import home_assistant_registries, home_assistant_session, http_error
+from .ha_native import close_transport, home_assistant_registries, home_assistant_session, http_error
 from .websocket_io import _protocol_modules
 
 from .tasks import ControllerUnreachable, SlotEntityUnavailable, TaskError
@@ -65,7 +65,7 @@ def request(url, token, path, payload):
         failure = ControllerUnreachable if payload is None else TaskError
         raise failure('Home Assistant 连接失败或回执无效', 502) from None
     finally:
-        con.close()
+        close_transport(con)
 
 
 def registries(url, token):

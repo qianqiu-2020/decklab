@@ -782,6 +782,91 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertEqual([p['restore']['verification'] for p in world.go.params('restore-slot')],
                          ['not-watched', 'not-watched'])
 
+    def test_native_reset_keeps_the_exit_or_read_failure_when_closing(self):
+        from decklab_core import ha_native as native, ha_slots, native_batch_identify as batch
+        for read_error, close_error in ((False, False), (False, True), (True, True)):
+            with self.subTest(read_error=read_error, close_error=close_error):
+                world = BatchWorld((0, 1, 2), restore_os=True)
+                inventory = {p.key: {'entities': {'reset': p.reset}} for p in world.batch.plans}
+                sockets = []
+
+                def connect(*args, **kwargs):
+                    if sockets:
+                        sockets[-1].close.assert_called_once_with()
+                    sock = Mock()
+                    sock.recv.return_value = native._HEADER.pack(native._EXIT, 0)
+                    if len(sockets) == 1:
+                        if read_error:
+                            sock.recv.side_effect = OSError('read failed')
+                        if close_error:
+                            sock.close.side_effect = OSError('private close details')
+                    sockets.append(sock)
+                    transport = native.NativeAdbTerminal(sock)
+                    transport._checked_frame = Mock(return_value=(native._READY, b''))
+                    return transport
+
+                logs = self.assertLogs if close_error else self.assertNoLogs
+                with patch.object(batch, 'RESTORE_MIN_GAP', 0), patch.object(ha_slots, 'inventory', return_value=inventory), \
+                        patch.object(native, 'bundled_gateway', return_value='fixture'), \
+                        patch.object(native.adb_native._worker, 'supports_home_assistant', return_value=True), \
+                        patch.object(native.NativeAdbTerminal, '_connect', side_effect=connect), \
+                        logs(native.__name__, level='WARNING') as warnings:
+                    world.run()
+                if close_error:
+                    self.assertEqual(len(warnings.output), 1)
+                    self.assertNotIn('private close details', warnings.output[0])
+                self.assertEqual(len(sockets), 3)
+                for sock in sockets:
+                    sock.sendall.assert_called_once_with(native._HEADER.pack(native._COMMAND_START, 0))
+                    sock.close.assert_called_once_with()
+                self.assertEqual(len(world.saved), 3)
+                rows = {p['slot']: p['restore'] for p in world.go.params('restore-slot')}
+                for slot in (0, 1, 2):
+                    row = rows[slot]
+                    self.assertTrue(row['requested'])
+                    if slot == 1 and read_error:
+                        self.assertEqual(row['result'], 'failed')
+                        self.assertIn('操作结果未知', row['error'])
+                        self.assertNotIn('private close details', row['error'])
+                    else:
+                        self.assertEqual((row['result'], row['verification']), ('reset', 'not-watched'))
+
+    def test_native_inventory_close_keeps_the_original_exception(self):
+        from decklab_core import ha_native as native
+        from decklab_core.tasks import TaskError
+        failure = TaskError('inventory denied', 403)
+        with patch.object(native, 'bundled_gateway', return_value='fixture'), \
+                patch.object(native.adb_native._worker, 'supports_home_assistant_inventory', return_value=True), \
+                patch.object(native.NativeAdbTerminal, '_connect') as connect, self.assertLogs(native.__name__):
+            transport = connect.return_value
+            transport._checked_frame.side_effect = failure
+            transport.close.side_effect = OSError('close failed')
+            with self.assertRaises(TaskError) as caught:
+                native.home_assistant_registries('http://ha.example.test', 'fixture')
+            self.assertIs(caught.exception, failure)
+            transport.close.assert_called_once_with()
+
+    def test_http_close_preserves_response_and_permission_error(self):
+        from decklab_core import ha_native, ha_slots
+        from decklab_core.tasks import TaskError
+        for status in (200, 403):
+            with self.subTest(status=status), patch.object(ha_slots, 'HTTPConnection') as factory, \
+                    self.assertLogs(ha_native.__name__, level='WARNING'):
+                con = factory.return_value
+                response = con.getresponse.return_value
+                response.status = status
+                response.read.return_value = b'[]'
+                con.close.side_effect = OSError('close failed')
+                args = ('http://ha.example.test', 'fixture', '/api/services/button/press', {})
+                if status == 200:
+                    self.assertEqual(ha_slots.request(*args), [])
+                else:
+                    with self.assertRaisesRegex(TaskError, 'HTTP 403') as caught:
+                        ha_slots.request(*args)
+                    self.assertEqual(caught.exception.status, 403)
+                con.request.assert_called_once()
+                con.close.assert_called_once_with()
+
     def test_malformed_inventory_fails_only_the_unissued_reset(self):
         from contextlib import nullcontext
         from decklab_core import ha_slots, native_batch_identify as batch

@@ -1,6 +1,7 @@
 """Private client for the compiled Home Assistant discovery and control transport."""
 from contextlib import contextmanager
 import json
+import logging
 import time
 
 from . import adb_native
@@ -13,6 +14,14 @@ _HTTP_STATUS = 19
 _INVENTORY_DATA = 24
 _MAX_REGISTRY = 8 * 1024 * 1024
 _REGISTRY_ERROR = '无法读取 Home Assistant 控制器清单，请检查地址和连接'
+
+
+def close_transport(transport):
+    """A close error cannot change the response or replace a request failure."""
+    try:
+        transport.close()
+    except OSError:
+        logging.getLogger(__name__).warning('Failed to close Home Assistant transport')
 
 
 def http_error(status):
@@ -79,7 +88,7 @@ def home_assistant_registries(origin, token):
     except (OSError, ValueError, RecursionError):
         raise ControllerUnreachable(_REGISTRY_ERROR, 502) from None
     finally:
-        transport.close()
+        close_transport(transport)
 
 
 class HomeAssistantSession:
@@ -136,4 +145,4 @@ def home_assistant_session(action, check):
             raise ControllerUnreachable('Home Assistant 连接失败或回执无效', 502) from None
         yield HomeAssistantSession(transport)
     finally:
-        transport.close()
+        close_transport(transport)
