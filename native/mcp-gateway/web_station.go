@@ -30,7 +30,7 @@ import (
 func init() { stationWebCommand = runStationWeb }
 
 func nativeTool(name string) bool {
-	if boardQueries[name] != nil {
+	if boardQueries[name] != nil || stationapi.IsAction(name) {
 		return true
 	}
 	switch name {

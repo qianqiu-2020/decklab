@@ -23,6 +23,7 @@ type Server struct {
 	origin string
 	client *http.Client
 	scans  scans
+	writes writes
 	cli    bool
 }
 
@@ -30,6 +31,7 @@ type Session struct {
 	server        *Server
 	authorization string
 	actor, caller string
+	proof         Object
 }
 
 // Local accepts only numeric addresses on this host. The browser entry point
@@ -110,6 +112,13 @@ func (s *Session) command(ctx context.Context, path string, data Object) (Object
 	payload := make(Object, len(data)+1)
 	for k, v := range data {
 		payload[k] = v
+	}
+	if s.proof != nil {
+		switch path {
+		case "/api/input-claim", "/api/input-renew", "/api/input-release", "/api/agent-revoke":
+		default:
+			payload["execution_lease"] = s.proof
+		}
 	}
 	payload["actor"] = s.actor
 	return s.exchange(ctx, path, nil, payload)
