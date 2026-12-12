@@ -252,7 +252,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `get_workbench_access` | 核对当前安装包版本、运行中的网页版本、授权范围和有效期，以及该凭据能否使用工位设置、USB 拓扑、全站分享等网页能力。用 `tools/list` 查看可调用工具，用 `list_devices` 查看可访问的板卡 |
 | `get_input_owner` | 只读查询公开占用、代次与恢复状态，不返回私密证明 |
 | `claim_board` / `renew_board` / `release_board` | 可选的控制机板级执行占用，证明只存在当前 MCP 进程内，不进入工具结果 |
-| `list_devices` | 获取授权范围内设备、当前连接 ID、接口别名（`port_alias`）和该接口能否按别名寻址（`port_addressable`）。可选 `device` 只保留键名、序列号或连接编号与之相同的那一行，也可以传 `port:<别名>` 只保留此刻接在该接口上的板卡；`compact=true` 只返回选板需要的字段和各链路状态。两者都不传时返回完整列表，顺序不变 |
+| `list_devices` | 获取授权范围内设备、当前连接 ID、接口别名（`port_alias`）和该接口能否按别名寻址（`port_addressable`）。可选 `device` 只保留键名、序列号或连接编号与之相同的那一行，也可以传 `port:<别名>` 只保留此刻接在该接口上的板卡；`compact=true` 只返回选板需要的字段和各链路状态。两者都不传时返回完整列表，顺序不变 `serial_evidence` 只说明下载设备的板号证据。回到系统后，按当前的板号、连接编号及对应的链路状态核对目标。 |
 | `list_terminal_sessions` | 列出网页上的串口、ADB 和 SSH 会话，返回设备连接编号和当前输入控制者 |
 | `read_terminal` | 旁观串口、ADB 或 SSH 会话，返回字节游标和截断信息。已读到最新位置时，可等下一批输出 |
 | `read_terminal_screen` | 查看同一会话在网页上的当前终端画面与输入占用。携带连接编号，得到终端尺寸及 Base64 编码的终端重放字节。画面不可用时仍可用 `read_terminal` 读取设备输出 |
@@ -489,7 +489,7 @@ U-Boot、RTOS 以及自定义终端；适配器不为这些终端强加 shell �
 
 **不预选串口。** 用 `identify_boards_at_control_slots`。传入 `list_control_slots` 返回的已保存 Home Assistant 控制器 ID、`slots` 和稳定的 `request_id`。识别一个槽位也用这个工具，例如 `slots=[2]`。可以选择 1 到 4 个互不重复的槽位号，范围为 0 到 3。工具按原请求编号查找任务，尚无任务时读取配置版本并实时扫描控制器。没有保存控制器凭据或所选槽位已不在清单中时，工具会报错，请先在网页核对接线。
 
-第一遍逐槽探测，不保存。第二遍排除重复板号，每个槽位绑定成功后立即保存。原板被任务、输入占用或中心分配占用时，跳过该槽位。新板和换板使用 `allow_agent`，默认开启。同板保留该槽位原权限。若 `slot_binding.state` 为 `identity-bound-slot-unsaved`，身份已经绑定，请按 `reason` 核实后补存。
+第一遍逐槽探测，不保存。运行中的 `probed` 表示探测完成，原始诊断可能仍是 `unknown`。请等待原任务结束，再核对各槽位的 `status`、`code` 和 `slot_binding`。第二遍排除重复板号，每个槽位绑定成功后立即保存。原板被任务、输入占用或中心分配占用时，跳过该槽位。新板和换板使用 `allow_agent`，默认开启。同板保留该槽位原权限。若 `slot_binding.state` 为 `identity-bound-slot-unsaved`，身份已经绑定，请按 `reason` 核实后补存。
 
 可选的 `restore_os` 默认为 `false`。开启后，工位在第二遍结束后按槽号复位，间隔至少 2 秒，并行观察原串口，每块板最多多等约 90 秒。整批独占 USB 枚举，其他识别、核对和刷机探测可能收到 423。用 `get_task(request_id=…)` 轮询。逐槽查看 `result.slots` 下的 `serial`、`port_alias`、`usb`、`slot_binding`、`diagnosis`、`message` 和 `restore`。复位确认后还要看 `restore.verified` 是否为真，才能知道工位是否观察到 Linux 启动。详见[批量识别槽位](hardware-control.md#批量识别槽位)。
 
