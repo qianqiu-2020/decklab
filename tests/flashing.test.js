@@ -5516,6 +5516,24 @@ test('flash history does not infer a read-only sequence from a lost USB target o
   assert.match(rows[8].textContent, /恢复占用/);
 });
 
+test('flash history keeps the original sequence error after interruption and a lost USB target', async () => {
+  const h = harness();
+  const record = {kind:'flash-inspect', outcome:'unknown', created:1,
+    error:'步骤 2 getvar:serialno（诊断 abcd）: target-not-found',
+    flash:{operation:'fastboot-sequence', write_result:'not-started', storage_writes:'possible'}};
+  h.get('fl-history').click();
+  h.take('/api/tasks?category=flashing').resolve({tasks:['interrupted','cancelled'].map(
+    state => ({...record,id:'lost-' + state,state}))});
+  await drain();
+  const rows = h.get('fl-history-list').children;
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.ok(row.textContent.includes(record.error));
+    assert.match(row.textContent, /写入结果需要核对/);
+    assert.doesNotMatch(row.textContent, /本次未写盘|重新检测设备/);
+  }
+});
+
 test('flash history reads the wait-usb stage first and falls back to version_ic', async () => {
   const h = harness();
   h.get('fl-history').click();

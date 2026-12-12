@@ -86,9 +86,9 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
       const written = writeOutcome(task.result?.write_result) || writeOutcome(evidence?.write_result);
       const diagnostic = error.match(/（诊断 [a-f0-9]+）/)?.[0];
       // A failed step or a lost USB target alone says nothing about earlier storage writes.
-      if (evidence?.operation === 'fastboot-sequence' && task.state === 'failed') {
+      if (evidence?.operation === 'fastboot-sequence' && (task.state === 'failed' || options.missingTarget(task))) {
         const result = task.result;
-        const readOnly = task.kind === 'flash-inspect' && task.outcome === 'not-issued'
+        const readOnly = task.state === 'failed' && task.kind === 'flash-inspect' && task.outcome === 'not-issued'
           && evidence.write_result === 'not-started' && evidence.storage_writes === 'none'
           && evidence.failure?.state === 'failed' && evidence.failure.write_started === false
           && evidence.cleanup_confirmed === true && !evidence.recovery_required
