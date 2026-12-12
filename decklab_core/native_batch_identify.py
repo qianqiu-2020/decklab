@@ -71,6 +71,14 @@ class BatchStopped(TaskError):
     """The batch cannot continue safely; the remaining slots stay not-run."""
 
 
+def _raise_if_stopped(error):
+    """Advisory writes and observation must not absorb a stopped batch."""
+    if isinstance(error, (RegistryUnavailable, BatchStopped)) or task_cancelled(error):
+        raise error
+    if isinstance(error, TaskError) and error.status == 409 and str(error) == 'task cancelled':
+        raise TaskCancelled('task cancelled') from error
+
+
 def available(tasks):
     """Only the Go registry owner keeps batch state and the enumeration lock.
 
@@ -179,9 +187,8 @@ class Progress:
             document['slot'] = self.slot
         try:
             self.owner.identify_batch('update', task_id=self.id, actor='web', progress=document)
-        except (RegistryUnavailable, BatchStopped):
-            raise
         except TaskError as error:
+            _raise_if_stopped(error)
             # Progress is advisory; the step receipts are the record.
             log.debug('Batch %s progress was not stored (%s)', self.id, error.status)
 
@@ -259,10 +266,7 @@ class Batch:
         try:
             return self.owner.identify_batch(action, task_id=self.task_id, actor='web', **params)
         except TaskError as error:
-            if isinstance(error, (RegistryUnavailable, BatchStopped)):
-                raise
-            if error.status == 409 and str(error) == 'task cancelled':
-                raise TaskCancelled('task cancelled') from error
+            _raise_if_stopped(error)
             raise
 
     def check_wiring(self):
@@ -540,9 +544,8 @@ class Batch:
     def diagnose(self, evidence):
         try:
             return classify(self.owner, evidence, propagate_errors=True)
-        except (RegistryUnavailable, BatchStopped):
-            raise
         except TaskError as error:
+            _raise_if_stopped(error)
             log.warning('Batch %s could not classify wiring (%s)', self.task_id, error.status)
 
     def record_bound_diagnosis(self, plan):
@@ -555,9 +558,8 @@ class Batch:
             return
         try:
             self.step('slot-diagnosis', slot=plan.slot, diagnosis=diagnosis)
-        except (RegistryUnavailable, BatchStopped):
-            raise
         except TaskError as error:
+            _raise_if_stopped(error)
             log.warning('Batch %s could not record diagnosis for slot %s (%s)', self.task_id, plan.slot, error.status)
 
     def save_slot(self, plan, serial, receipt, progress):
@@ -588,8 +590,7 @@ class Batch:
             try:
                 self.step('slot-binding', slot=plan.slot, slot_binding=dict(record))
             except TaskError as error:
-                if isinstance(error, (RegistryUnavailable, BatchStopped)):
-                    raise
+                _raise_if_stopped(error)
                 log.warning('Batch %s could not record the unsaved slot %s (%s)',
                             self.task_id, plan.slot, error.status)
             raise BatchStopped(WIRING_CHANGED, 409)
@@ -603,8 +604,7 @@ class Batch:
         try:
             return self.step('slot-binding', slot=plan.slot, slot_binding=record)['receipt']
         except TaskError as error:
-            if isinstance(error, (RegistryUnavailable, BatchStopped)):
-                raise
+            _raise_if_stopped(error)
             # The receipt keeps pending-save, which still offers the manual save.
             log.warning('Batch %s could not record the save of slot %s (%s)', self.task_id, plan.slot, error.status)
             return receipt
@@ -618,9 +618,8 @@ class Batch:
                 manager.apply_batch_rotation(device, previous, serial, pending)
             elif device.serial != serial:
                 manager.bind_linked_console(device, serial, echo.connection_id, registry_bound=True)
-        except (RegistryUnavailable, BatchStopped):
-            raise
         except (IdentityError, OSError, TaskError) as error:
+            _raise_if_stopped(error)
             log.warning('Batch %s bound slot %s in the registry but the live console was not attached (%s)',
                         self.task_id, receipt.get('slot'), type(error).__name__)
 
@@ -664,19 +663,21 @@ class Batch:
                     else:
                         try:
                             result = row.watch.poll(self.manager)
-                        except (TaskCancelled, BatchStopped, RegistryUnavailable):
-                            raise
-                        except Exception:
+                        except Exception as error:
+                            _raise_if_stopped(error)
                             result = 'not-watched'
-                        if time.monotonic() >= row.deadline:
-                            result = 'timeout'
+                        else:
+                            if time.monotonic() >= row.deadline:
+                                result = 'timeout'
                     if result:
                         self.finish_reset(pending.pop(slot), progress, result)
                 if pending:
                     left = min(row.deadline for row in pending.values()) - time.monotonic()
                     progress.cancelled.wait(max(0, min(left, RESTORE_POLL_INTERVAL)))
             progress.check()
-        except TaskCancelled:
+        except (TaskCancelled, TaskError) as error:
+            if not task_cancelled(error):
+                raise
             for row in pending.values():
                 if row.record['result'] != 'reset':
                     row.record.update(result='cancelled', error='task cancelled')
@@ -694,9 +695,8 @@ class Batch:
             if echo is not None:
                 try:
                     row.watch = ConsoleBootWatch(echo.device, identity['connection_id'])
-                except (TaskCancelled, BatchStopped, RegistryUnavailable):
-                    raise
-                except Exception:
+                except Exception as error:
+                    _raise_if_stopped(error)
                     row.watch = None
             progress.check()
             record.update(requested=True, started_at=time.time())
@@ -709,9 +709,8 @@ class Batch:
                 record['result'] = 'reset'
             else:
                 record.update(result='failed', error='control-not-sent')
-        except (BatchStopped, RegistryUnavailable):
-            raise
         except TaskError as error:
+            _raise_if_stopped(error)
             record.update(result='failed', error=self.message(error))
             log.warning('Batch %s could not restore slot %s (%s)', self.task_id, plan.slot, error.status)
 
@@ -731,8 +730,7 @@ class Batch:
         try:
             self.step('restore-slot', slot=plan.slot, restore=dict(record))
         except TaskError as error:
-            if isinstance(error, (RegistryUnavailable, BatchStopped)):
-                raise
+            _raise_if_stopped(error)
             log.warning('Batch %s could not record the restore of slot %s (%s)',
                         self.task_id, plan.slot, error.status)
 

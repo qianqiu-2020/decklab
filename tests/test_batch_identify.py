@@ -177,7 +177,10 @@ class FakeGo:
             result['checks'][-1] = {'step': 'binding', 'status': 'ok', 'code': 'binding-done'}
             result['uart_port'] = evidence['echo']['consoles'][0]['dev']
             return result
-        return _diagnosis({'none': 'uart-not-wired', 'ambiguous': 'uart-ambiguous'}.get(echo, 'unknown'))
+        result = _diagnosis({'none': 'uart-not-wired', 'ambiguous': 'uart-ambiguous'}.get(echo, 'unknown'))
+        if echo == 'unique':
+            result['checks'][-1] = {'step': 'binding', 'status': 'pending', 'code': ''}
+        return result
 
     def params(self, name):
         return [params for action, params in self.calls if action == name]
@@ -443,7 +446,7 @@ class BatchWorkerTests(unittest.TestCase):
         world.run()
         self.assertEqual(len(world.saved), 1)
         for error in (RegistryUnavailable(), RegistryOutcomeUnknown(TASK, 'identify-batch'),
-                      TaskCancelled(), BatchStopped('stopped')):
+                      TaskCancelled(), TaskError('revoked', code='authorization-revoked'), BatchStopped('stopped')):
             for action in ('classify', 'slot-diagnosis'):
                 world = BatchWorld((0,))
                 if action == 'classify':
@@ -534,7 +537,8 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertEqual(stopped.exception.status, 413)
         finished = world.go.params('finish-slot')
         self.assertEqual(len(finished), 1)
-        self.assertEqual(finished[0]['diagnosis'], _diagnosis('unknown'))
+        self.assertEqual(finished[0]['diagnosis']['code'], 'unknown')
+        self.assertEqual(finished[0]['diagnosis']['checks'][-1]['status'], 'pending')
         self.assertEqual(len(world.go.params('prepare-slot')), 1)
         self.assertEqual(world.go.params('commit'), [])
         self.assertTrue(world.batch.cleanup_confirmed)
@@ -772,6 +776,22 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertEqual(len(world.saved), 2)
         self.assertEqual([p['restore']['verification'] for p in world.go.params('restore-slot')],
                          ['not-watched', 'not-watched'])
+
+    def test_observation_propagates_registry_loss_and_cancellation(self):
+        from decklab_core import native_batch_identify as batch
+        from decklab_core.tasks import RegistryUnavailable, TaskCancelled
+        for error in (RegistryUnavailable(), TaskCancelled(), batch.BatchStopped('stopped')):
+            world = BatchWorld((0,), restore_os=True)
+            with patch.object(batch, 'SlotAction') as action, patch.object(batch, 'ConsoleBootWatch') as watch:
+                action.return_value.run.side_effect = lambda check, outcome: outcome('issued')
+                watch.return_value.poll.side_effect = error
+                with self.assertRaises(type(error)):
+                    world.run()
+            records = world.go.params('restore-slot')
+            if isinstance(error, TaskCancelled):
+                self.assertEqual(records[0]['restore']['verification'], 'cancelled')
+            else:
+                self.assertFalse(records)
 
     def test_restore_os_records_each_bound_slot_in_progress_and_the_result(self):
         from decklab_core.tasks import TaskError
