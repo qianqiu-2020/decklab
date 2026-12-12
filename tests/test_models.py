@@ -1,7 +1,10 @@
 """Persistent boards, replaceable connections and independent session ownership."""
+import io
+import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -141,6 +144,61 @@ class ModelTests(unittest.TestCase):
         self.assertFalse(history.ssh_sessions)
         connection.ssh_sessions['ssh-new'] = mock.Mock()
         self.assertFalse(history.ssh_sessions)
+
+    def test_switch_drops_old_flash_mode_from_pending_directory_and_compact_rows(self):
+        from decklab_core import web
+        from decklab_mcp import Adapter
+
+        connection = self.connection()
+        connection.fd = object()
+        original = connection.connection_id
+        offline = self.store.bind({'serial': 'USB-ONLY', 'serial_source': 'fastboot'}, '', '', 'usb-only')
+        self.manager.boards[offline['serial']] = Board(offline)
+        seen = time.time()
+        with self.store.lock, self.store.db:
+            for serial, mode, key in ((self.board.serial, 'loader', 'a'), (offline['serial'], 'bootrom', 'b')):
+                self.store.db.execute('INSERT INTO flash_targets VALUES(?,?,?,?,?,?)',
+                                      (key * 24, 'c' * 24, serial, json.dumps({'mode': mode}), seen, 1))
+        self.manager.refresh_flash_presence()
+        self.manager.all_devices()
+        self.assertEqual(connection.snapshot()['flash_mode_current'], 'loader')
+        self.manager.prepare_switch(connection)
+        self.assertNotEqual(connection.connection_id, original)
+
+        def directory(elapsed):
+            handler = web.Handler.__new__(web.Handler)
+            handler.server = mock.Mock(manager=self.manager, spec=['manager'])
+            handler.path, handler.headers, handler.wfile = '/api/devices', {}, io.BytesIO()
+            handler.send_response, handler.send_header, handler.end_headers = mock.Mock(), mock.Mock(), mock.Mock()
+            with (mock.patch.object(web, 'BASE', self.root), mock.patch.object(web, 'LOG_ROOT', self.root),
+                  mock.patch.object(web, 'usb_serial_warnings', return_value=[]),
+                  mock.patch('decklab_core.usb_topology.serial_usb_path', return_value=''),
+                  mock.patch('decklab_core.board_links.board_links_many', return_value=[{}, {}, {}]),
+                  mock.patch('time.time', return_value=seen + elapsed)):
+                handler.do_GET()
+            self.assertEqual(handler.send_response.call_args.args[0], 200)
+            return json.loads(handler.wfile.getvalue())['devices']
+
+        for elapsed in (0, 30):
+            rows = directory(elapsed)
+            pending, = [row for row in rows if row['state'] == 'pending']
+            self.assertEqual((pending['connection_id'], pending['serial']), (connection.connection_id, ''))
+            for row in (pending, Adapter._compact_device(pending)):
+                self.assertEqual((row['flash_connected'], row['flash_mode'], row['flash_mode_current']),
+                                 (False, '', ''))
+            self.assertEqual(pending['flash_last_seen'], 0)
+            self.assertNotIn('flash', pending['usb_wiring'])
+            usb, = [row for row in rows if row['serial'] == offline['serial']]
+            self.assertFalse(usb['alive'])
+            self.assertEqual(usb['flash_mode'], 'bootrom')
+            self.assertEqual(usb['flash_mode_current'], 'bootrom' if not elapsed else '')
+        self.assertEqual((connection.flash_connected, connection.flash_mode, connection.flash_last_seen,
+                          connection.flash_wiring), (False, '', 0, {}))
+        # A late observation still cannot identify the pending connection.
+        connection.flash_connected, connection.flash_mode, connection.flash_last_seen = True, 'loader', seen
+        pending = connection.snapshot()
+        self.assertEqual((pending['flash_connected'], pending['flash_mode'], pending['flash_mode_current'],
+                          pending['flash_last_seen']), (False, '', '', 0))
 
     def test_late_ssh_opener_releases_its_original_board_reservation(self):
         connection = self.connection()
