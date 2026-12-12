@@ -4,7 +4,7 @@ import {taskName, phaseLabel, taskStageTransport, taskTransportRoute} from '../t
 import type {TaskContext} from '../tasks/model';
 import {diagnosisCode} from '../control-slots/model';
 import {batchReceiptLine, batchStatusLabel, batchSummaryText,
-  type BatchReceipt, type BatchSummary} from '../control-slots/batch';
+  type BatchProgressSlot, type BatchReceipt, type BatchSummary} from '../control-slots/batch';
 import {time, translate, known, addTo, type Field, type Report, type Section} from './report-model';
 
 
@@ -20,7 +20,7 @@ export interface Task {
   created?: number;
   updated?: number;
   progress?: {phase?: string; done?: number; total?: number; slot?: number; stages?: {phase: string; at_ms: number; endpoint?: string}[];
-    slots?: {slot?: number; status?: string; serial?: string; port_alias?: string}[];
+    slots?: BatchProgressSlot[];
     channel?: string; source_channel?: string; destination_channel?: string;
     transfer?: {source?: {channel?: string; started_at?: number}; destination?: {channel?: string; started_at?: number}}};
   targets?: {resolved_serial?: string; serial?: string; connection_id?: string}[];
@@ -73,7 +73,10 @@ const writes = {'not-started':'未写盘', completed:'写入完成', partial:'�
   unknown:'写入结果待核实', 'unknown-or-partial':'可能部分写入，结果待确认', 'partial-or-unknown':'可能部分写入，结果待确认'};
 const verification = {verified:'校验通过', 'not-requested':'未请求', 'not-started':'未开始',
   'not-completed':'未完成', failed:'校验失败', unavailable:'无法校验', skipped:'用户跳过，校验未完成'};
-const stageLabel = (phase?: string) => phaseLabel(phase) || lookup(flashPhaseLabels, phase) || phase;
+const stageLabel = (phase?: string) => {
+  const label = phaseLabel(phase) || lookup(flashPhaseLabels, phase);
+  return label ? translate(label) : phase;
+};
 const outcomeStatus = (value?: FlashOperationOutcome) => typeof value === 'string' ? value : value?.status;
 
 export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t: Task,
@@ -87,6 +90,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   const outcome = known(outcomes, t.outcome);
   const phase = stageLabel(p.phase);
   const result = t.result || {}, dl = result.download || {}, artifact = result.artifact || {};
+  const batch = result.operation === 'identify-batch' || !!t.flash?.identify_batch;
   const tone = t.state === 'failed' ? 'error' : t.outcome === 'unknown' || t.state === 'interrupted' ? 'warning'
     : running ? 'active' : t.state === 'completed' ? 'success' : 'neutral';
   const progress = typeof p.done === 'number' && Number.isFinite(p.done) && p.done >= 0 &&
@@ -98,7 +102,8 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
     'usb-identity-verified':'已确认刷机 USB 属于当前板卡'}, result.control?.observation);
   const facts: Field[] = [
     ['执行结果', outcome], ['板卡序列号', boards.join(' → ')], ['任务通路', route],
-    ['批量识别', result.operation === 'identify-batch' ? batchSummaryText(result.summary) : ''],
+    ['批量识别', batch ? translate(batchSummaryText(result)) : ''],
+    ['探测进度', batch && progress ? progress.done + ' / ' + progress.total : ''],
     ['发起者', result.collaborator?.name || (t.actor === 'web' ? '网页' : t.actor)],
     ['提交时间', time(t.created)], ['板卡响应', observation],
     ['取消请求', t.cancel_requested ? '已请求取消' : ''],
@@ -112,10 +117,9 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   const error = errorMessage(t.error) || (t.outcome === 'unknown' ? uncertainGuidance : '');
   section('任务记录', [['任务编号', id], ['请求编号', t.request_id], ['操作', kindLabel],
     ['状态', state], ...facts, ['发起来源', result.collaborator?.name ? t.actor : ''],
-    ['阶段', phase], ['进度', progress ? progress.done + ' / ' + progress.total : ''],
+    ['阶段', phase], ['进度', !batch && progress ? progress.done + ' / ' + progress.total : ''],
     ['最后更新', time(t.updated)],
-    ['接线诊断', t.kind === 'hardware-enter-download' && result.operation !== 'identify-batch'
-      && !t.flash?.identify_batch ? diagnosisCode(result) : ''],
+    ['接线诊断', t.kind === 'hardware-enter-download' && !batch ? diagnosisCode(result) : ''],
     ['错误代码', t.result?.code], ['错误详情', t.error]]);
   const targets: Field[] = (t.targets || []).map(function (target) {
     return ['目标连接', [target.resolved_serial || target.serial, target.connection_id].filter(Boolean).join(' · ')];
@@ -170,11 +174,11 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
        save outcome, reason, diagnosis and restore result. */
     const receipts = Array.isArray(result.slots) ? result.slots : [];
     section('批量识别回执', [
-      ['结果统计', batchSummaryText(result.summary)],
+      ['结果统计', translate(batchSummaryText(result))],
       ['批内冲突序列号', (result.identity_conflicts || []).join('、')],
       ...receipts.map(receipt => [
         '槽位 ' + (receipt.slot ?? '?') + ' · ' + (batchStatusLabel(receipt.status) || '状态未知'),
-        batchReceiptLine(receipt)] as Field),
+        batchReceiptLine(receipt, running && Array.isArray(p.slots) ? p.slots : undefined)] as Field),
     ]);
   }
   const steps = (Array.isArray(p.stages) ? p.stages : []).map(stage => ({
@@ -195,7 +199,8 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   const serialUrl = ctx?.serial ? '/api/logs?task_window=' + encodeURIComponent(id)
     + '&key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial) : undefined;
   return {sections, task:{id, title:kindLabel, state, running, tone, facts, phase, error, steps, summary, serialUrl,
-    progress: running && progress && progress.total > 1 ? progress : undefined,
+    // Batch counters finish at the first pass. Binding and boot checks can still be running.
+    progress: !batch && running && progress && progress.total > 1 ? progress : undefined,
     recovery:canRecover ? {id, updated, kind:t.kind, state:t.state, outcome:t.outcome} : undefined,
     termination:canTerminate ? {id, updated} : undefined}};
 }
