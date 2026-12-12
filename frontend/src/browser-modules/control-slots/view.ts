@@ -79,7 +79,7 @@ function SerialSource({state, actions, unrecognized}: {
             h('label', {className:'ft-field'}, '控制板本地编号',
               h('input', {id:'wiring-controller-number', type:'number', min:1, max:9999, step:1,
                 value:draft.controllerNumber, onInput:event => actions.local({controllerNumber:event.currentTarget.value})})),
-            h('button', {type:'button', disabled:!validNumber || Number(draft.controllerNumber) === controller.number
+            h('button', {type:'button', disabled:state.degraded || !validNumber || Number(draft.controllerNumber) === controller.number
               || state.busy || !!state.changes.size, onClick:actions.saveNumber}, '保存编号')) : null),
         h('fieldset', {className:'wiring-source'},
           !state.serial && !recognizing ? h('label', {className:'ft-field'}, '开发板',
@@ -115,13 +115,13 @@ function SerialSource({state, actions, unrecognized}: {
           : h('p', {className:'log-note'}, '选择接线槽位，DeckLab 会让板卡进入下载模式，核对刷机 USB 与原串口后读取板号。'),
         h('div', {className:'ft-actions'},
           state.changes.size ? h('small', {className:'log-note'}, '请先保存或撤销网络接线变更。') : null,
-          binding ? h('button', {type:'button', disabled:!!state.changes.size,
+          binding ? h('button', {type:'button', disabled:state.degraded || !!state.changes.size,
             onClick:actions.removeLocal}, '移除串口接线') : null,
           recognizing
-            ? h('button', {type:'button', className:'pri', disabled:!canUseLocalSlot(inventory, draft),
+            ? h('button', {type:'button', className:'pri', disabled:state.degraded || !canUseLocalSlot(inventory, draft),
                 onClick:actions.identifyLocal}, paired ? '重新识别' : '进入下载模式并识别')
             : paired ? null
-            : h('button', {type:'button', className:'pri', disabled:!canSaveLocal(inventory, draft) || !!state.changes.size,
+            : h('button', {type:'button', className:'pri', disabled:state.degraded || !canSaveLocal(inventory, draft) || !!state.changes.size,
                 onClick:actions.saveLocal}, '保存串口接线'))));
 }
 
@@ -142,25 +142,25 @@ function SlotRow({row, inventory, state, actions, unrecognized}: {
     // serial login fills the board number later. A wrong pairing or a
     // re-enumerated target must stay repairable, so identification stays.
     action = identifying && !row.occupied_online && row.present && row.entities['enter-download']
-      ? h('button', {type:'button', disabled:state.busy, onClick:() => actions.identify(row)}, '重新识别')
+      ? h('button', {type:'button', disabled:state.degraded || state.busy, onClick:() => actions.identify(row)}, '重新识别')
       : null;
   } else if (identifying && !row.occupied_online && row.present && row.entities['enter-download']) {
-    action = h('button', {type:'button', disabled:state.busy, onClick:() => actions.identify(row)}, '进入下载模式并识别');
+    action = h('button', {type:'button', disabled:state.degraded || state.busy, onClick:() => actions.identify(row)}, '进入下载模式并识别');
   } else if (!identifying && state.serial) {
     if (current && !delta && !row.suspended) {
-      action = h('button', {type:'button', className:'wiring-remove', onClick:() => actions.pending(row, '', false)}, '移除接线');
+      action = h('button', {type:'button', className:'wiring-remove', disabled:state.degraded, onClick:() => actions.pending(row, '', false)}, '移除接线');
     } else if (delta) {
       action = h('button', {type:'button', onClick:actions.undo}, '撤销变更');
     } else {
-      action = h('button', {type:'button', disabled:!row.present || !!row.occupied_online, onClick:() => actions.bind(row)},
+      action = h('button', {type:'button', disabled:state.degraded || !row.present || !!row.occupied_online, onClick:() => actions.bind(row)},
         row.suspended ? '选为换板接线' : row.serial ? '改绑到此槽' : '绑定到空槽');
     }
   } else if (!identifying && (row.suspended || row.legacy)) {
-    action = h('button', {type:'button', onClick:() => actions.pending(row, selected, allowed)},
+    action = h('button', {type:'button', disabled:state.degraded, onClick:() => actions.pending(row, selected, allowed)},
       row.suspended ? '确认当前板' : '接管旧接线');
   } else if (!unrecognized && !state.serial && !delta && row.serial && row.present && row.entities['enter-download']) {
     // A saved slot of the station wiring: reset it and check its bound board.
-    action = h('button', {type:'button', disabled:state.busy || state.changes.size > 0, onClick:() => actions.verify(row)},
+    action = h('button', {type:'button', disabled:state.degraded || state.busy || state.changes.size > 0, onClick:() => actions.verify(row)},
       '复位核对');
   }
 
@@ -177,7 +177,7 @@ function SlotRow({row, inventory, state, actions, unrecognized}: {
       current && !delta && !row.suspended ? h('small', null, '当前板卡') : null,
       pairing ? h('small', {className:'wiring-pairing'}, '板号待定') : null,
       identifying && row.occupied_online ? h('small', null, '原板卡在线，换板请先在原设备页操作') : null),
-    h('select', {'aria-label':title + ' 的板卡', value:selected, disabled:identifying || !!state.serial,
+    h('select', {'aria-label':title + ' 的板卡', value:selected, disabled:state.degraded || identifying || !!state.serial,
       onChange:(event: SelectChange) => {
         const serial = event.currentTarget.value;
         actions.pending(row, serial, !!serial && (serial === row.serial ? row.allow_agent : true));
@@ -186,7 +186,7 @@ function SlotRow({row, inventory, state, actions, unrecognized}: {
     choices.map(board => h('option', {key:board.serial, value:board.serial, 'data-i18n-ignore':''}, board.label))),
     h('label', null,
       h('input', {type:'checkbox', checked:allowed,
-        disabled:identifying || !selected || (!!state.serial && !current) || (!row.present && !!row.suspended),
+        disabled:state.degraded || identifying || !selected || (!!state.serial && !current) || (!row.present && !!row.suspended),
         onChange:event => actions.pending(row, selected, event.currentTarget.checked)}), ' 允许 AI'),
     action),
     diagnosis ? h(WiringDiagnosisPanel, {diagnosis}) : null);
@@ -329,6 +329,7 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
         disabled:state.busy, onClick:actions.guideAccess}, '工位访问'),
       h('button', {type:'button', 'aria-current':guide.step === 'wiring' ? 'step' : undefined,
         disabled:state.busy, onClick:actions.guideWiring}, '逐板接线')) : null,
+    state.degraded ? h('p', {role:'status'}, '注册库响应慢，暂时无法写入，请等待恢复') : null,
     h('div', {className:'wiring-body', inert:state.busy},
       guide && !showWiring ? h(WorkstationAccess, {guide, actions}) : null,
       showWiring ? h(Fragment, null,
@@ -375,6 +376,6 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
         onClick:actions.guideWiring}, canFinishAccessLater ? '先接线' : '开始接线') : null,
       serialOnly ? h('button', {type:'button', className:saveNetwork ? '' : 'pri', onClick:actions.close}, '完成接线') : null,
       saveNetwork ? h('button', {type:'button', className:'pri',
-        disabled:state.busy || !state.scanId || (unrecognized && !state.serial),
+        disabled:state.degraded || state.busy || !state.scanId || (unrecognized && !state.serial),
         onClick:actions.save}, confirmingHandoff(state) ? '确认换板接线' : '保存接线') : null));
 }

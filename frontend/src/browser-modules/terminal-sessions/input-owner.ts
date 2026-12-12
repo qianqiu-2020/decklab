@@ -5,7 +5,7 @@ type Owner = TerminalInputLease;
 interface View {
   key: string; serial?: string; sid: string; connectionId?: string; readonly: boolean;
   registryDegraded?: boolean;
-  inputOwner?: Owner | null; ownerPending?: boolean;
+  inputOwner?: Owner | null; ownerPending?: boolean | 'stale';
 }
 interface Receipt {ok?: boolean; error?: string; input_owner?: Owner | null}
 interface Options {
@@ -72,17 +72,20 @@ function createMode(options: InputModeOptions) {
   }
 
   function fromInventory(view: InputView, owner?: Owner | null) {
-    if (options.isCurrent(view) && !view.ownerPending) apply(view, owner ?? null);
+    if (!options.isCurrent(view)) return;
+    // Keep another claim blocked until the old operation settles, but trust fresh inventory.
+    if (view.registryDegraded && view.ownerPending) view.ownerPending = 'stale';
+    if (view.ownerPending !== true) apply(view, owner ?? null);
   }
 
   function fromReceipt(view: InputView, owner?: Owner | null) {
-    if (!options.isCurrent(view)) return;
+    if (!options.isCurrent(view) || view.registryDegraded) return;
     apply(view, owner ?? null);
     options.rememberOwner(view, owner ?? null);
   }
 
   function fromStream(view: InputView, owner?: Owner | null) {
-    if (!options.isCurrent(view) || view.ownerPending) return;
+    if (!options.isCurrent(view) || view.registryDegraded || view.ownerPending === true) return;
     options.advance();
     fromReceipt(view, owner);
   }
@@ -225,11 +228,12 @@ function create(options: Options) {
 
   async function changeOwner() {
     const view = options.current();
-    if (!options.isCurrent(view) || view.sid !== 'serial' || view.ownerPending) return;
+    if (!options.isCurrent(view) || view.sid !== 'serial' || view.registryDegraded || view.ownerPending) return;
     const {inputOwner:owner, connectionId, serial} = view;
     const boardOwner = owner?.scope === 'board';
     if (boardOwner && (!options.canRecover() || !serial)) return;
-    const current = () => options.isCurrent(view) && view.sid === 'serial' && view.serial === serial
+    const current = () => options.isCurrent(view) && view.ownerPending === true && !view.registryDegraded
+      && view.sid === 'serial' && view.serial === serial
       && (boardOwner || view.connectionId === connectionId);
     view.ownerPending = true;
     options.advance();

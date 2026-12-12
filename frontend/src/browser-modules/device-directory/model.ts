@@ -70,6 +70,6 @@ export interface TerminalView {
   connectionId?: string;
   byPath?: string;
   registryDegraded?: boolean;
-  ownerPending?: boolean;
+  ownerPending?: boolean | 'stale';
   inputOwner?: InputOwner | null;
 }

@@ -1038,7 +1038,8 @@ function create(options: FlashingOptions) {
     updateControls();
   });
   updateControls();
-  return { open: open, refreshUSB:downloadTargets.refreshUSB, discover: function () { return open(null, null, true, 'normal'); },
+  return { open: open, refreshUSB:downloadTargets.refreshUSB, invalidateUSB:downloadTargets.invalidateUSB,
+    discover: function () { return open(null, null, true, 'normal'); },
     refreshWiring: function () {
       if (pageBoard && $('flash-dialog').open && !task && !preparingBoard && !hasDownloadTarget()) discover();
     } };

@@ -2094,6 +2094,26 @@ test('automatic discovery probes one USB target and flashes without a UART or in
   assert.equal(h.get('fl-usb-hint').textContent, '');
 });
 
+test('an invalidated automatic USB refresh cannot probe an old target after registry recovery', async () => {
+  const h = harness();
+  h.api.discover();
+  h.take('/api/flash-discover').resolve({targets:[]});
+  await drain();
+  h.api.refreshUSB();
+  const old = h.take('/api/flash-discover');
+  h.api.invalidateUSB();
+  h.api.refreshUSB();
+  const fresh = h.take('/api/flash-discover');
+  old.resolve({targets:[{target_id:'old', target_generation:'old-1'}]});
+  await drain();
+  assert.equal(h.requests.length, 0);
+  fresh.resolve({targets:[{target_id:'fresh', target_generation:'fresh-1'}]});
+  await drain();
+  h.take('/api/tasks').resolve({tasks:[]});
+  await drain();
+  assert.equal(h.take('/api/flash-target').payload.target_generation, 'fresh-1');
+});
+
 test('hotplug follows the selected USB connection without switching boards or disturbing choices', async () => {
   const h = harness(), one = {target_id:'one', target_generation:'one-1'}, two = {target_id:'two', target_generation:'two-1'};
   h.api.discover(); h.take('/api/flash-discover').resolve({targets:[]}); await drain();

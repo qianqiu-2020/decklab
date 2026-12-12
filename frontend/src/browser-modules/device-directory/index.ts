@@ -17,7 +17,7 @@ interface Options {
   isCurrent(view: TerminalView | null): boolean;
   followArchive?(view: TerminalView | null, board: Board): void;
   updateBoardHeading?(view: TerminalView, board: Board): void;
-  updateInputOwner?(view: TerminalView, owner: TerminalInputLease | null | undefined): void;
+  updateInputOwner?(view: TerminalView, owner: TerminalInputLease | null | undefined, transition: boolean): void;
   renderInfo(info: DeviceInfo | undefined, board: Board | undefined): void;
   showUsage?(key: string): void;
   updateUsageHistory?(board: Board | undefined): void;
@@ -45,7 +45,7 @@ function create(options: Options) {
   if (warningPanel) warningPanel.textContent = '';
   let selKey: string | null = null;
   let lastDevices: Board[] = [], lastInfoIdentity = '';
-  let ownershipRevision = 0, pollSeq = 0, requestedDevice = '';
+  let ownershipRevision = 0, pollSeq = 0, applied = 0, polling = 0, requestedDevice = '';
   let visibleOrder: string[] = [], directoryOrder: string[] = [];
   let visibleDevices = new Map<string, Board>();
   let rowViews = new Map<string, RowView>(), emptyMessage = '';
@@ -406,6 +406,9 @@ function create(options: Options) {
     render(rows.length ? h(SerialWarningContent, {rows}) : null, warningPanel);
   }
 
+  // Each accepted inventory is normalized to a single station-wide status.
+  function degraded() { return !!lastDevices[0]?.registry_degraded; }
+
   function refreshSelection(ownerRevision: number) {
     let view = options.getView();
     const {serial, key, connectionId, byPath} = view || {};
@@ -423,12 +426,15 @@ function create(options: Options) {
       else adoptKey(view, current.key, current.serial);
     }
     view = options.getView(); // Identity adoption can replace the terminal.
-    if (current && view && options.isCurrent(view)) {
-      view.registryDegraded = !!current.registry_degraded;
-      if (options.updateBoardHeading) options.updateBoardHeading(view, current);
-      else if (current.state === 'pending') $('d-name').textContent = current.label || current.key;
-      if ((view.registryDegraded || ownerRevision === ownershipRevision) && !view.ownerPending) options.updateInputOwner?.(view, current.input_owner);
-      else current.input_owner = view.inputOwner;
+    if (view && options.isCurrent(view)) {
+      const slow = degraded();
+      if (slow || current && ownerRevision === ownershipRevision && view.ownerPending !== true) {
+        const transition = !!view.registryDegraded !== slow;
+        view.registryDegraded = slow;
+        options.updateInputOwner?.(view, current?.input_owner, transition);
+      } else if (current) current.input_owner = view.inputOwner;
+      if (current && options.updateBoardHeading) options.updateBoardHeading(view, current);
+      else if (current?.state === 'pending') $('d-name').textContent = current.label || current.key;
     }
     // Do not recreate the details (and its text selection) on an unchanged poll.
     const identity = infoFingerprint(current);
@@ -439,15 +445,22 @@ function create(options: Options) {
     options.updateUsageHistory?.(current);
   }
 
-  function pollDevices() {
+  function pollDevices(periodic = false) {
+    // Allow a slow read to be overtaken, without piling up periodic reads.
+    if (periodic && polling >= 2) return;
+    polling++;
     const seq = ++pollSeq, ownerRevision = ownershipRevision;
     void fetch('/api/devices', {cache: 'no-store'}).then(response => {
       if (!response.ok) throw new Error('inventory unavailable');
       return response.json();
     }).then((reply: DeviceReply) => {
-      if (seq !== pollSeq) return;
+      if (seq <= applied) return;
+      applied = seq;
       if (order.mode === 'port') loadPortAliases();
       const list = reply.devices || [];
+      if (list.some(row => row.registry_degraded)) {
+        for (const row of list) { row.registry_degraded = true; row.input_owner = null; }
+      }
       const storage = reply.storage?.warning ? reply.storage.available ? 'low' : 'unavailable' : undefined;
       renderConnection({kind:'connected', devices:list.length, checkedAt:Date.now(), storage});
       showSerialWarnings(reply.usb_serial_warnings || []);
@@ -462,10 +475,11 @@ function create(options: Options) {
       options.loadSessions();
       options.loadActivity();
     }).catch(() => {
-      if (seq !== pollSeq) return;
+      if (seq < applied) return;
+      applied = seq;
       renderConnection({kind:'unreachable'});
       showSerialWarnings([]);
-    });
+    }).finally(() => { polling--; });
   }
 
   function markSelected() {
@@ -529,7 +543,7 @@ function create(options: Options) {
   }
 
   const controller = {
-    jump, poll: pollDevices, markSelected, adopt: adoptKey,
+    jump, degraded, poll: pollDevices, markSelected, adopt: adoptKey,
     selectionChanged(key: string | null) { selKey = key; requestedDevice = ''; },
     rememberInfo(board: Board | null | undefined) { lastInfoIdentity = infoFingerprint(board); },
     renderUsageHistory, describeWiring,

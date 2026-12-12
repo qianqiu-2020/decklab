@@ -187,7 +187,7 @@ function bind(options: Options) {
     const matches = () => {
       const board = options.board(key);
       return options.isCurrent(view) && view.key === key && view.serial === serial && view.connectionId === connectionId
-        && !!board && board.serial === serial && board.connection_id === connectionId && (action !== 'switch-mode' || board.alive);
+        && !!board && !board.registry_degraded && board.serial === serial && board.connection_id === connectionId && (action !== 'switch-mode' || board.alive);
     };
     if (!matches()) { showTerminalStatus(changed); return; }
     return {view, key, serial, connectionId, lock, matches};

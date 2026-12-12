@@ -356,7 +356,7 @@ function harness(options = {}) {
     assert.ok(options.flashCapture && url.startsWith('/static/flashing.js'), url);
     flashImports.push(url);
     if (options.flashCapture === 'retry' && flashImports.length === 1) throw new Error('fixture unavailable');
-    return {flashing:{create: () => ({open: (...args) => flashCalls.push(args)})}};
+    return {flashing:{create: () => ({open: (...args) => flashCalls.push(args), refreshUSB:options.refreshUSB})}};
   };
   vm.runInNewContext(appScript, sandbox, { filename: 'app.js' });
   vm.runInNewContext(taskScript, sandbox, { filename: 'tasks.js' });
@@ -925,6 +925,83 @@ test('low log-disk space is visible without disabling terminal access', async ()
   assert.ok(h.get('conn-txt').textContent.includes('日志磁盘空间不足'));
   h.select('A');
   assert.equal(h.get('d-in').disabled, false);
+});
+
+test('continuous slow device replies advance the directory with bounded periodic requests', async () => {
+  const h = harness(), tick = h.intervals.find(item => item.delay === 3000).fn;
+  for (const key of ['A', 'B', 'C']) {
+    const oldest = h.take('/api/devices');
+    tick();
+    tick();
+    assert.equal(h.requests.filter(r => r.url === '/api/devices' && !r.taken).length, 1);
+    oldest.resolve({devices:[{key, alive:true}]});
+    await drain();
+    assert.deepEqual(h.get('grid').children.map(card => card.dataset.key), [key]);
+  }
+});
+
+test('registry degradation overrides a pending claim, drops queued input and rejects late owners after recovery', async () => {
+  const h = await setup({sse:true}), terminal = h.select('A'), stream = h.streams[0];
+  const poll = async devices => {
+    h.intervals.find(item => item.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices});
+    await drain();
+  };
+  terminal.data('sent');
+  terminal.data('queued');
+  h.get('b-input-owner').click();
+  const claim = h.take('/api/input-claim');
+  const board = {key:'A', alive:true};
+  await poll([{...board}, {key:'B', alive:true, registry_degraded:true}]);
+  assert.equal(h.get('d-in').disabled, true);
+  assert.equal(h.get('b-identify').disabled, true);
+  assert.equal(terminal.options.cursorBlink, false);
+  terminal.data('blocked');
+  await poll([{...board, input_owner:{id:'peer', actor:'agent'}}]);
+  claim.resolve({ok:true, input_owner:{id:'mine', actor:'web', client_id:h.clientId}});
+  stream.emit({key:'A',sid:'serial',off:0,alive:true,input_owner:null});
+  await drain();
+  assert.equal(h.get('d-in').disabled, true);
+  assert.equal(h.get('input-owner-label').textContent, '接管输入');
+  await poll([{key:'A', alive:true, input_owner:null}]);
+  h.sends()[0].resolve({ok:false, code:'session-controlled'});
+  await drain();
+  assert.equal(h.get('d-in').disabled, false);
+  terminal.data('new');
+  assert.deepEqual(h.sends().map(r => r.body.data), ['sent', 'new']);
+});
+
+test('registry degradation invalidates a pending clipboard read even after input recovers', async () => {
+  let finish;
+  const h = await setup({clipboard:{readText:() => new Promise(resolve => { finish = resolve; })}});
+  h.select('A');
+  h.get('b-paste').click();
+  for (const registry_degraded of [true, false]) {
+    h.intervals.find(item => item.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:[{key:'A', alive:true, registry_degraded}]});
+    await drain();
+  }
+  assert.equal(h.get('d-in').disabled, false);
+  finish('obsolete');
+  await drain();
+  assert.equal(h.sends().length, 0);
+});
+
+test('registry degradation pauses the open flash workspace refresh until a healthy inventory arrives', async () => {
+  let refreshes = 0;
+  const h = await setup({flashCapture:true, refreshUSB:() => refreshes++});
+  h.get('b-flash-discover').click();
+  await drain();
+  const tick = h.intervals.find(item => item.delay === 3000).fn;
+  tick();
+  h.take('/api/devices').resolve({devices:[{key:'A'}, {key:'B', registry_degraded:true}]});
+  await drain();
+  tick();
+  assert.equal(refreshes, 1);
+  h.take('/api/devices').resolve({devices:[{key:'A'}]});
+  await drain();
+  tick();
+  assert.equal(refreshes, 2);
 });
 
 test('older device polls cannot replace the current directory or connection status', async () => {
@@ -5710,6 +5787,49 @@ test('the workbench opens the wiring editor for the selected board', async () =>
   assert.ok(!h.requests.some(request => request.url === '/api/task-start'));
 });
 
+test('registry degradation reaches the open workbench wiring editor and invalidates its USB draft', async () => {
+  const h = harness({confirm:true});
+  const board = {key:'A', serial:'SN-A', connection_id:'uart', alive:true};
+  const inventory = {revision:'original', connections:[], controllers:[], bindings:[],
+    boards:[{serial:board.serial, uart:'COM8'}], serial_controllers:[
+      {key:'controller', connection_id:'control', port:'COM7', slots:[0], power_slots:[]}]};
+  h.take('/api/access').resolve({board_recovery_authorized:true});
+  h.take('/api/devices').resolve({devices:[board]});
+  await drain();
+  h.select('A');
+  h.take('/api/hardware').resolve({supported:true, actions:['reset']});
+  await drain();
+  h.get('board-slot-launcher').children[0].click();
+  const list = () => h.take('/api/control-slots', r => r.body.action === 'list' && r.body.serial === board.serial);
+  list().resolve(inventory);
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const slot = () => children(dialog).find(n => n.getAttribute?.('id') === 'wiring-local-slot');
+  const save = () => children(dialog).find(n => n.textContent === '保存串口接线' && n.tagName === 'button');
+  slot().value = '0';
+  slot().emit('change');
+  assert.equal(save().disabled, false);
+  const poll = async devices => {
+    h.intervals.find(item => item.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices});
+    await drain();
+  };
+  await poll([{...board}, {key:'B', registry_degraded:true}]);
+  assert.equal(save().disabled, true);
+  save().emit('click');
+  assert.ok(!h.requests.some(r => r.body?.action === 'save-serial'));
+  await poll([board]);
+  list().resolve({...inventory, revision:'fresh'});
+  await drain();
+  assert.equal(slot().value, '');
+  assert.equal(save().disabled, true);
+  slot().value = '0';
+  slot().emit('change');
+  save().click();
+  assert.equal(h.take('/api/control-slots', r => r.body.action === 'save-serial').body.revision, 'fresh');
+});
+
 test('wiring scopes tokens to the chosen controller and opens the task blocking a slot', async () => {
   const h = harness({wiring:true, confirm:true});
   const origin = 'https://ha.example.test', revision = 'fixture-revision';
@@ -6297,6 +6417,64 @@ async function openBatchPanel(details) {
   return {h, dialog, byId, tick, revision};
 }
 
+test('registry degradation blocks an open batch and requires a new scan and selection after recovery', async () => {
+  const {h, dialog, byId, tick} = await openBatchPanel();
+  tick(0);
+  const start = byId('wiring-batch-start');
+  assert.equal(start.disabled, false);
+  h.wiring.setDegraded(true);
+  assert.match(dialog.textContent, /注册库响应慢/);
+  assert.equal(start.disabled, true);
+  start.emit('click');
+  assert.equal(h.dialogs.length, 0);
+  h.wiring.setDegraded(false);
+  const origin = 'https://ha.example.test', controllers = [{id:'A', origin, credential_saved:true}];
+  h.take('/api/control-slots', r => r.body.action === 'list').resolve({
+    revision:'new', connections:[origin], controllers, boards:[], bindings:[]});
+  await drain();
+  const choose = byId('wiring-batch-controller');
+  choose.value = 'A';
+  choose.emit('change');
+  const scan = h.take('/api/control-slots', r => r.body.action === 'discover');
+  assert.equal(scan.body.revision, 'new');
+  scan.resolve({origin, scan:'fresh', controllers, slots:[{key:'A/0', name:'A', present:true,
+    entities:{'enter-download':'button.fixture', reset:'button.reset'}}]});
+  await drain();
+  assert.equal(byId('wiring-batch-start').disabled, true);
+  tick(0);
+  byId('wiring-batch-start').click();
+  assert.equal(h.take('/api/identify-batch').body.scan, 'fresh');
+});
+
+test('registry degradation discards late slot scans and stale pending UART selections', async () => {
+  const {h, byId} = await openBatchPanel();
+  byId('wiring-batch-scan').click();
+  const old = h.take('/api/control-slots', r => r.body.action === 'discover');
+  h.wiring.setDegraded(true);
+  h.wiring.setDegraded(false);
+  h.take('/api/control-slots', r => r.body.action === 'list').resolve({
+    revision:'fresh', connections:[], controllers:[], boards:[], bindings:[]});
+  await drain();
+  old.resolve({origin:'https://ha.example.test', scan:'old', controllers:[], slots:[
+    {key:'A/0', name:'A', present:true, entities:{'enter-download':'button.fixture'}}]});
+  await drain();
+  assert.equal(byId('wiring-batch-slot-0'), undefined);
+  assert.equal(byId('wiring-batch-start').disabled, true);
+
+  const page = harness({wiring:true});
+  void page.wiring.open(null, {key:'pending', connection_id:'before'});
+  const list = () => page.take('/api/control-slots', r => r.body.action === 'list');
+  const first = list();
+  page.wiring.setDegraded(true);
+  page.wiring.setDegraded(false);
+  const inventory = {revision:'new', controllers:[], boards:[], bindings:[], connections:[]};
+  list().resolve({...inventory, pending_uarts:[{key:'pending', connection_id:'after'}]});
+  await drain();
+  first.resolve({...inventory, pending_uarts:[{key:'pending', connection_id:'before'}]});
+  await drain();
+  assert.match(page.document.body.children.at(-1).textContent, /设备连接已变化/);
+});
+
 test('reopening the wiring panel follows a running batch instead of starting another', async () => {
   const h = harness({wiring:true});
   const origin = 'https://ha.example.test', revision = 'fixture-revision';
@@ -6610,6 +6788,10 @@ test('batch panel keeps the repair button when the retry is refused', async () =
   await drain();
   assert.match(dialog.textContent, /槽位接线仍未保存：这块板已绑定在另一个槽位/);
   assert.equal(byId('wiring-batch-repair-0').disabled, false, 'the user can correct the wiring and retry');
+  h.wiring.setDegraded(true);
+  assert.equal(byId('wiring-batch-repair-0').disabled, true);
+  byId('wiring-batch-repair-0').emit('click');
+  assert.equal(h.requests.filter(r => r.body?.action === 'retry-slot-save').length, 1);
 });
 
 test('batch panel opens the archived task after the batch ends', async () => {
@@ -6638,6 +6820,7 @@ test('batch panel cancels through the task cancel route and shows the ending', a
   h.take('/api/identify-batch').resolve({task:{id:taskId, state:'running', kind:'hardware-enter-download',
     progress:{phase:'sending-board-control', done:0, total:1, slot:0}}});
   await drain();
+  h.wiring.setDegraded(true);
   byId('wiring-batch-cancel').click();
   const cancel = h.take('/api/task-cancel');
   assert.deepEqual(cancel.body, {id:taskId, actor:'web'});

@@ -385,7 +385,7 @@ class Panel implements BatchController {
   setRestoreOS(value: boolean) { this.state.restoreOS = value; this.redraw(); }
 
   async start(wiring: WiringState) {
-    if (this.state.busy || active(this.state.task?.state)) return;
+    if (wiring.degraded || !this.present() || this.state.busy || active(this.state.task?.state)) return;
     const controller = wiring.controller;
     const rows = controllerRows(wiring);
     const byNumber = new Map(rows.map(row => [slotNumber(row), row]));
@@ -500,7 +500,7 @@ class Panel implements BatchController {
     const planned = plan?.slots.find(item => item.slot === slot);
     const serial = text(receipt.serial) || text(receipt.identity?.serial);
     const decision = repairState(receipt);
-    if (slot === undefined || !plan || !planned || !serial || !decision || decision.disabled
+    if (wiring.degraded || !wiring.inventory || !this.present() || slot === undefined || !plan || !planned || !serial || !decision || decision.disabled
         || this.state.repairing !== null || this.state.busy || active(this.state.task?.state)) return;
     const origin = controllerOrigin(wiring, plan.controller, plan.origin);
     if (!origin) {
@@ -700,7 +700,7 @@ function SlotTable({state, wiring, batch}: {state: BatchPanelState; wiring: Wiri
         h('td', null, row.restore || '—'),
         h('td', null, row.repair ? h('div', {className:'wiring-batch-repair'},
           h('button', {type:'button', id:'wiring-batch-repair-' + row.slot,
-            disabled:row.repair.disabled || state.repairing !== null || running,
+            disabled:wiring.degraded || !wiring.inventory || row.repair.disabled || state.repairing !== null || running,
             title:running ? '批量识别运行中不能补存' : row.repair.why || '重新保存这个槽位的接线',
             onClick:() => { void batch.repair(wiring, row.receipt); }}, '补存槽位'),
           row.repair.why ? h('span', {className:'log-note'}, row.repair.why) : null) : '—'))))));
@@ -713,7 +713,7 @@ export function BatchPanel({wiring, actions, batch}: {
   const rowsForController = controllerRows(wiring);
   const byNumber = new Map(rowsForController.map(row => [slotNumber(row), row]));
   const busy = state.busy || active(state.task?.state);
-  const canPick = !!wiring.scanId && !!wiring.inventory?.revision && !busy;
+  const canPick = !wiring.degraded && !!wiring.scanId && !!wiring.inventory?.revision && !busy;
   const selected = state.controller === wiring.controller ? state.selected : [];
   const picked = selected.filter(slot => supported(byNumber.get(slot)));
   const startDisabled = !canPick || !wiring.controller || !picked.length;

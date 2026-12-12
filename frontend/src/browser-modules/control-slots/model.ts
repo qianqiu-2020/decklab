@@ -147,6 +147,7 @@ export type WiringBoard = 'pico' | 'com260' | 'muse-pi-pro';
 export type WiringMode = 'serial' | 'power' | 'reset';
 
 export interface WiringState {
+  degraded?: boolean;
   inventory: Inventory | null;
   origin: string;
   token: string;

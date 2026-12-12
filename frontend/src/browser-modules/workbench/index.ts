@@ -200,7 +200,11 @@ import {mountWorkbenchToolbar} from './toolbar';
     openArchive: function (ctx, file, label) { if (isCurrent(ctx)) archiveTabs.open(ctx, file, label); }
   });
   const deviceDirectory: Directory = deviceDirectoryModule.create({
-    byId: $, fetch: fetch, age: ago, devicesChanged: wiringEntry.devices,
+    byId: $, fetch: fetch, age: ago, devicesChanged(boards) {
+      if (deviceDirectory.degraded()) flashing.invalidateUSB();
+      controlSlots.setDegraded(deviceDirectory.degraded());
+      wiringEntry.devices(boards);
+    },
     getView: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
     open: select, followArchive: function (view, board) {
@@ -210,7 +214,15 @@ import {mountWorkbenchToolbar} from './toolbar';
     },
     renderInfo: function (info, board) { identity.check(); probeSettings.check(); ssh.check(); renderInfo(info, board); },
     loadSessions: loadSessions, loadActivity: loadActivity,
-    updateInputOwner: function (view, owner) { if (isCurrent(view)) inputMode.fromInventory(view, owner); },
+    updateInputOwner(view, owner, transition) {
+      if (!isCurrent(view)) return;
+      if (transition && view.sid === 'serial') {
+        view.inputOwnerRevision = (view.inputOwnerRevision ?? 0) + 1;
+        terminalClipboard.reset();
+        if (!view.registryDegraded) terminalView.start(view);
+      }
+      inputMode.fromInventory(view, owner);
+    },
     updateBoardHeading: function (view, board) { boardHeading.updateBoard(view, board); }, showUsage: function (key) {
       select(key); records.open('usage');
     }, updateUsageHistory: updateUsageHistory
@@ -381,7 +393,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   const controlSlots = createControlSlots(window, () => {
     boardControl.invalidate();
-    flashing.refreshWiring();
+    if (!deviceDirectory.degraded()) flashing.refreshWiring();
     wiringEntry.reload();
   });
   const boardControl = boardControlModule.create({
@@ -420,7 +432,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   function connectionCurrent(ctx: {key: string} | null, connectionId?: string) {
     if (!isCurrent(ctx) || ctx.connectionId !== connectionId) return false;
     const board = deviceDirectory.find(ctx.key);
-    return board?.alive === true && board.connection_id === connectionId;
+    return board?.alive === true && !board.registry_degraded && board.connection_id === connectionId;
   }
   function selectSetupSerial() {
     if (terminalView.current?.sid !== 'serial') switchSession('serial');
@@ -475,7 +487,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     const box = $('d-info');
     const selected = board || (terminalView.current && deviceDirectory.find(terminalView.current.key));
     const visible = renderDeviceInfo(box, info, selected?.links, deviceDirectory.describeWiring(selected));
-    deviceMenu.setDegraded(!!selected?.registry_degraded);
+    deviceMenu.setDegraded(deviceDirectory.degraded());
     deviceMenu.setInfoAvailable(visible);
   }
   const identity = identityAssociation.create({
@@ -533,8 +545,8 @@ import {mountWorkbenchToolbar} from './toolbar';
   }
   pollDevices();
   setInterval(function () {
-    pollDevices();
-    flashing.refreshUSB();
+    pollDevices(true);
+    if (!deviceDirectory.degraded()) flashing.refreshUSB();
   }, 3000);
   access.start();
   archives.startRefresh();

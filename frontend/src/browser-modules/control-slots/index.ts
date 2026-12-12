@@ -28,6 +28,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
   const {h, render} = global.preact;
   const tr = (text: string) => global.DeckLabI18n?.translate(text) ?? text;
   const api = <T>(data: object) => requestWiring<T>(global.DeckLabUI.fetch.bind(global.DeckLabUI), data);
+  let degraded = false;
+  let refresh: (() => void) | undefined;
   let active: HTMLDialogElement | null = null;
 
   function errorText(error: unknown): string {
@@ -44,7 +46,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     dialog.setAttribute('aria-labelledby', 'wiring-title');
     document.body.appendChild(dialog);
     const title = guided ? '工位初始化向导' : serial ? '绑定控制槽位 · ' + serial : '工位接线';
-    const state: WiringState = {inventory:null, serial:serial || '', origin:'', token:'', scanId:'',
+    const state: WiringState = {get degraded() { return degraded; }, inventory:null, serial:serial || '', origin:'', token:'', scanId:'',
       groups:null, changes:new Map(), controller:'', controllers:[], query:'', handoff:null, busy:false, status:'',
       local:localDraft(null, serial || ''), networkOpen:true, stationOverview:!serial && !unrecognized,
       diagnoses:new Map(), pairings:new Map()};
@@ -52,12 +54,15 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     let sequence = 0;
     let accessTimer = 0, checkingAccess = false, accessGeneration = 0;
     const present = () => active === dialog && dialog.open;
+    const writable = (inventory: Inventory | null): inventory is Inventory =>
+      present() && !degraded && !!inventory && inventory === state.inventory;
     const batch = createBatchPanel(global, () => draw(), present, async () => {
       /* A batch or repair save moves the wiring revision. Reload it so this
          dialog can scan or start again without being reopened. */
       try {
+        const previous = state.inventory;
         const inventory = await api<Inventory>({action:'list'});
-        if (!state.inventory || inventory.revision === state.inventory.revision) return;
+        if (previous !== state.inventory || !state.inventory || inventory.revision === state.inventory.revision) return;
         onSaved();
         if (!present()) return;
         state.inventory = inventory;
@@ -296,8 +301,9 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       guide.paired = undefined;
       state.localPairing = undefined;
       state.serial = '';
+      const generation = sequence;
       const inventory = await api<Inventory>({action:'list'});
-      if (!present()) return;
+      if (!present() || generation !== sequence) return;
       state.inventory = inventory;
       state.controllers = inventory.controllers.filter(item => item.origin === state.origin);
       const controller = inventory.serial_controllers?.find(item => item.key === selected);
@@ -371,10 +377,10 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
 
     async function identify(row?: Slot) {
       const {inventory, local:draft} = state;
-      if (!present() || state.busy || !inventory || !unrecognized || state.serial) return;
+      if (!writable(inventory) || state.busy || !unrecognized || state.serial) return;
       let selection: object, confirmation: string;
       if (row) {
-        if (!state.scanId || row.occupied_online || !row.entities['enter-download']) return;
+        if (!allRows().includes(row) || !state.scanId || row.occupied_online || !row.entities['enter-download']) return;
         selection = {action:'identify-slot', scan:state.scanId, slot:row.key};
         confirmation = tr('确认让 ') + row.name + ' · ' + tr('槽位 ') + number(row) + tr(' 进入下载模式？板卡会复位。');
       } else {
@@ -420,7 +426,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
             draw();
           }
         }, present);
-        if (!present()) return;
+        if (!writable(inventory)) return;
         rememberDiagnosis(diagnosisKey, result?.diagnosis);
         if (!result?.serial && result?.paired) {
           // Pair-only: the two cables reach one board, but no serial exists yet.
@@ -482,8 +488,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
        console echo or its own USB serial. Nothing is bound or saved. */
     async function verify(row: Slot) {
       const {inventory} = state;
-      if (!present() || state.busy || !inventory || unrecognized || state.serial || state.changes.size
-        || !state.scanId || !row.serial || !row.present || row.suspended || row.legacy
+      if (!writable(inventory) || state.busy || unrecognized || state.serial || state.changes.size
+        || !allRows().includes(row) || !state.scanId || !row.serial || !row.present || row.suspended || row.legacy
         || !row.entities['enter-download']) return;
       const confirmation = tr('确认让 ') + row.name + ' · ' + tr('槽位 ') + number(row)
         + tr(' 复位并核对已绑定的板卡？板卡会复位。') + '\n' + tr('已绑定板卡：') + row.serial;
@@ -516,7 +522,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
               draw();
             }
           }, present);
-        if (!present()) return;
+        if (!writable(inventory)) return;
         rememberDiagnosis(row.key, result?.diagnosis);
         if (result?.serial !== row.serial) throw new Error('未取得已核验的板卡序列号');
         state.status = tr('复位核对通过：') + row.serial
@@ -538,18 +544,19 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     }
 
     async function save() {
-      if (!present() || state.busy || !state.inventory || !state.scanId || (unrecognized && !state.serial)) return;
+      const inventory = state.inventory;
+      if (!writable(inventory) || state.busy || !state.scanId || (unrecognized && !state.serial)) return;
       const rows = allRows();
       const changes = new Map(state.changes);
       const lines = rows.flatMap(row => {
         const change = changes.get(row.key);
         if (!change) return [];
-        const prior = state.inventory?.bindings.find(binding => binding.serial === change.serial
+        const prior = inventory.bindings.find(binding => binding.serial === change.serial
           && (binding.origin !== state.origin || binding.key !== row.key));
         const line = row.name + ' / ' + number(row) + ': ' + (row.serial || tr('未绑定')) + ' → ' + (change.serial || tr('未绑定'));
         const priorChange = prior?.origin === state.origin && changes.get(prior.key);
         if (!prior || priorChange && priorChange.serial !== change.serial) return [line];
-        const controller = state.inventory?.controllers.find(item => item.origin === prior.origin
+        const controller = inventory.controllers.find(item => item.origin === prior.origin
           && item.id === prior.key.split('/')[0]);
         changes.set(row.key, {...change, move_from:{origin:prior.origin, key:prior.key}});
         return [line, tr('解除旧接线 · ') + (controller?.name || prior.key.split('/')[0])
@@ -561,8 +568,9 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       state.busy = true;
       draw();
       try {
-        await api({action:'save', revision:state.inventory.revision, scan:state.scanId, changes:Object.fromEntries(changes)});
+        await api({action:'save', revision:inventory.revision, scan:state.scanId, changes:Object.fromEntries(changes)});
         onSaved();
+        if (!writable(inventory)) return;
         if (state.guide) {
           state.token = '';
           await nextBoard('已保存接线，可选择下一块板。');
@@ -577,7 +585,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
 
     async function applyLocal(remove: boolean) {
       const {inventory, local: draft} = state;
-      if (!present() || !inventory || state.busy || state.changes.size) return;
+      if (!writable(inventory) || state.busy || state.changes.size) return;
       let payload: object;
       if (remove) {
         if (!savedLocal(inventory, draft.serial)
@@ -597,6 +605,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       try {
         await api(payload);
         onSaved();
+        if (!writable(inventory)) return;
         if (state.guide) await nextBoard(remove ? '已移除接线。' : '已保存接线，可选择下一块板。');
         else if (present()) dialog.close();
       } catch (error) {
@@ -610,7 +619,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     async function saveNumber() {
       const {inventory, local: draft} = state;
       const controller = inventory?.serial_controllers?.find(item => item.key === draft.controller);
-      if (!present() || !inventory || !controller || state.busy || state.changes.size
+      if (!writable(inventory) || !controller || state.busy || state.changes.size
         || !/^[1-9][0-9]{0,3}$/.test(draft.controllerNumber)) return;
       const number = Number(draft.controllerNumber);
       state.busy = true;
@@ -618,7 +627,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       try {
         const saved = await api<{revision: string}>({action:'number-serial', revision:inventory.revision,
           controller_key:controller.key, connection_id:controller.connection_id, number});
-        if (!present()) return;
+        if (!writable(inventory)) return;
         inventory.revision = saved.revision;
         controller.number = number;
         controller.label = 'ESPHome #' + number;
@@ -850,44 +859,84 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       batch.dispose();
       state.token = '';
       if (guided) global.clearTimeout(accessTimer);
-      if (active === dialog) active = null;
+      if (active === dialog) { active = null; refresh = undefined; }
       render(null, dialog);
       dialog.remove();
     });
     draw();
     dialog.showModal();
     if (guided) void refreshAccess();
-    try {
-      const inventory = await api<Inventory>({action:'list', serial:state.serial});
-      if (!present()) return;
-      state.inventory = inventory;
-      state.local = localDraft(inventory, state.serial);
-      const attachedController = inventory.serial_controllers?.find(item => item.key === unrecognized?.key
-        && item.connection_id === unrecognized?.connection_id);
-      if (attachedController) {
-        unrecognized = null;
-        state.local.controller = attachedController.key;
-        state.local.controllerNumber = attachedController.number?.toString() || '';
-      }
-      state.networkOpen = !inventory.serial_controllers || (!state.stationOverview &&
-        (!!unrecognized || !(inventory.serial_controllers.length || inventory.serial_bindings?.length)));
-      if (unrecognized?.connection_id) void loadPendingPairing(unrecognized.connection_id);
-      const bound = inventory.bindings.find(row => state.serial && row.serial === state.serial)
-        || inventory.handoff;
-      state.origin = bound?.origin || inventory.connections[0] || '';
-      state.controller = bound?.key.split('/')[0] || '';
-      state.controllers = (inventory.controllers || []).filter(item => item.origin === state.origin);
-      draw();
-      if (state.stationOverview && !state.guide) void batch.resume();
-      if (state.networkOpen) await autoScan();
-    } catch (error) {
-      if (present()) {
-        state.status = errorText(error);
+    refresh = () => {
+      if (degraded) {
         draw();
+        return;
+      }
+      // Never submit a pre-outage draft against a newly read revision.
+      clearScan();
+      state.serial = serial || '';
+      state.inventory = null;
+      state.origin = state.token = state.status = state.controller = '';
+      state.controllers = [];
+      state.localPairing = undefined;
+      state.pairings?.clear();
+      state.diagnoses?.clear();
+      if (state.guide) {
+        state.guide.verified = state.guide.paired = undefined;
+        state.guide.pendingKey = state.serial = '';
+        unrecognized = null;
+        targetPort = undefined;
+      }
+      batch.state.selected = [];
+      if (!batch.state.busy) batch.reset();
+      draw();
+      void load(true);
+    };
+    await load(false);
+
+    async function load(recovering: boolean) {
+      const generation = sequence;
+      try {
+        const inventory = await api<Inventory>({action:'list', serial:state.serial});
+        if (!present() || generation !== sequence) return;
+        const attachedController = inventory.serial_controllers?.find(item => item.key === unrecognized?.key
+          && item.connection_id === unrecognized?.connection_id);
+        if (recovering && unrecognized && !attachedController && !inventory.pending_uarts?.some(item =>
+          item.key === unrecognized?.key && item.connection_id === unrecognized.connection_id)) {
+          state.status = '设备连接已变化，请重新选择设备';
+          draw();
+          return;
+        }
+        state.inventory = inventory;
+        state.local = localDraft(inventory, state.serial);
+        if (attachedController) {
+          unrecognized = null;
+          state.local.controller = attachedController.key;
+          state.local.controllerNumber = attachedController.number?.toString() || '';
+        }
+        state.networkOpen = !inventory.serial_controllers || (!state.stationOverview &&
+          (!!unrecognized || !(inventory.serial_controllers.length || inventory.serial_bindings?.length)));
+        if (unrecognized?.connection_id) void loadPendingPairing(unrecognized.connection_id);
+        const bound = inventory.bindings.find(row => state.serial && row.serial === state.serial)
+          || inventory.handoff;
+        state.origin = bound?.origin || inventory.connections[0] || '';
+        state.controller = bound?.key.split('/')[0] || '';
+        state.controllers = (inventory.controllers || []).filter(item => item.origin === state.origin);
+        draw();
+        if (state.stationOverview && !state.guide) void batch.resume();
+        if (state.networkOpen) await autoScan();
+      } catch (error) {
+        if (present() && generation === sequence) {
+          state.status = errorText(error);
+          draw();
+        }
       }
     }
   }
   const openGuide = (details?: (id: string) => void, step: 'access' | 'wiring' = 'access', secureAutomatically = false) =>
     open(null, null, details, undefined, step, secureAutomatically);
-  return {open, openGuide};
+  return {open, openGuide, setDegraded(value: boolean) {
+    if (degraded === value) return;
+    degraded = value;
+    refresh?.();
+  }};
 }
