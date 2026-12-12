@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 import paramiko
@@ -248,6 +249,32 @@ class IdentitySessionMigration(unittest.TestCase):
         self.assertIn('after migration', text)
         self.assertIs(self.device.get_session(self.session.sid), self.session)
 
+    def test_archive_rollback_only_withdraws_its_own_unchanged_copies(self):
+        source, target = Path(self.root, 'temporary'), Path(self.root, 'archive')
+        source.mkdir()
+        target.mkdir()
+        for name in ('untouched', 'replaced', 'new', 'orphaned'):
+            (source / (name + '.log')).write_bytes(b'original')
+        (target / 'untouched.log').write_bytes(b'original')
+        with ExitStack() as rollback:
+            stage_logs(str(source), str(target), rollback=rollback)
+            (target / 'replaced.log').write_bytes(b'new content')
+            (source / 'orphaned.log').unlink()
+        self.assertFalse((target / 'new.log').exists())
+        self.assertEqual((source / 'new.log').read_bytes(), b'original')
+        self.assertEqual((target / 'untouched.log').read_bytes(), b'original')
+        self.assertEqual((target / 'replaced.log').read_bytes(), b'new content')
+        self.assertEqual((target / 'orphaned.log').read_bytes(), b'original')
+
+    def test_log_directory_occupied_by_file_is_an_archive_conflict(self):
+        from decklab_core.archive import ArchiveConflict
+        target = Path(self.root, self.serial)
+        target.write_bytes(b'untouched')
+        with self.assertRaises(ArchiveConflict):
+            self.manager.identify(self.device, self.fields)
+        self.assertEqual(target.read_bytes(), b'untouched')
+        self.assertEqual(self.store.get(self.serial)['info']['identity_status'], 'provisional')
+
     def test_database_failure_preserves_original_writer_and_identity(self):
         original = self.session.logpath
         with mock.patch.object(self.store, 'bind', side_effect=RuntimeError('database failed')):
@@ -257,6 +284,55 @@ class IdentitySessionMigration(unittest.TestCase):
         self.assertEqual(self.session.logpath, original)
         self.assertEqual(self.store.get(self.serial)['info']['identity_status'], 'provisional')
         self.assertIn('after rollback', Path(original).read_text(encoding='utf-8'))
+
+    def test_live_writers_continue_across_two_rollbacks_without_mixing_or_repeating_logs(self):
+        from decklab_core.queries import ArchiveQueries
+        today = time.strftime('%Y%m%d')
+        stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+        old = Path(self.device.stable_dir())
+        target = Path(self.root, self.serial)
+        target.mkdir(exist_ok=True)
+        uart = old / ('serial-' + today + '.log')
+        uart.write_text(stamp + '  UART first\n')
+        kept = target / uart.name
+        kept.write_text(stamp + '  UART original\n')
+        for line in ('second', 'third'):
+            with mock.patch.object(self.store, 'bind', side_effect=RuntimeError('failed commit')):
+                with self.assertRaisesRegex(RuntimeError, 'failed commit'):
+                    self.manager.identify(self.device, self.fields)
+            self.session._append('SSH ' + line + '\n')
+            with uart.open('a') as stream:
+                stream.write(stamp + '  UART ' + line + '\n')
+        self.manager.identify(self.device, self.fields)
+        self.session._append('SSH final\n')
+        logs = self.device.log_files()
+        self.assertEqual([r['kind'] for r in logs].count('ssh'), 1)
+        text = Path(self.session.logpath).read_text()
+        for marker in ('before migration', 'SSH second', 'SSH third', 'SSH final'):
+            self.assertEqual(text.count(marker), 1)
+        window = ArchiveQueries.serial_interval(self.device, time.time() - 90, time.time() + 90)
+        self.assertNotIn('SSH', window['data'])
+        for marker in ('original', 'first', 'second', 'third'):
+            self.assertEqual(window['data'].count('UART ' + marker), 1)
+
+    def test_migrated_session_logs_keep_their_channel_including_legacy_names(self):
+        from decklab_core.queries import ArchiveQueries
+        source = Path(self.device.stable_dir())
+        target = Path(self.root, self.serial)
+        target.mkdir(exist_ok=True)
+        stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+        for kind in ('ssh', 'adb'):
+            name = kind + '-session-' + time.strftime('%Y%m%d') + '.log'
+            for prefix in ('', 'a' * 12 + '-', 'b' * 24 + '-', 'serial-' + 'c' * 24 + '-'):
+                (target / (prefix + name)).write_text(stamp + '  original ' + kind + '\n')
+            for data in ('one', 'two'):
+                (source / name).write_text(stamp + '  migrated ' + data + '\n')
+                staged = stage_logs(str(source), str(target))
+                path, = [Path(dst) for src, dst in staged if Path(src).name == name]
+                self.assertTrue(path.name.startswith(kind + '-'))
+        self.manager.identify(self.device, self.fields)
+        self.assertTrue(all(item['kind'] in ('ssh', 'adb') for item in self.device.log_files()))
+        self.assertEqual(ArchiveQueries.serial_interval(self.device, time.time() - 90, time.time() + 90)['data'], '')
 
     def test_cleanup_failure_keeps_committed_writer_at_destination(self):
         with mock.patch('decklab_core.devices.finish_staged', side_effect=OSError('cleanup failed')):

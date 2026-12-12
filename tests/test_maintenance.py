@@ -99,6 +99,23 @@ class MaintenanceTests(unittest.TestCase):
         self.assertTrue(serial.exists())
         self.assertTrue(ssh.exists())
 
+    def test_archive_fragments_keep_their_type_for_previews_and_retention(self):
+        from decklab_core.archive import finish_staged, stage_logs
+        from decklab_core.serial_log import SerialLog
+        source, target = self.root / 'pending', self.root / 'confirmed'
+        source.mkdir()
+        for i in range(3):
+            for kind in ('serial', 'ssh', 'adb'):
+                name = kind + '-test-20260901.log'
+                (source / name).write_text(f'2026-09-01 12:00:0{i}  {kind} line {i}\n')
+            staged = stage_logs(str(source), str(target))
+            finish_staged(staged, [])
+            for _, path in staged:
+                os.utime(path, (self.now - 30 * 86400 + i,) * 2)
+        self.assertEqual([p['text'] for p in SerialLog._archive_tail(target)],
+                         ['serial line 0', 'serial line 1', 'serial line 2'])
+        self.assertEqual(self.manager.maintenance.prune(self.manager, self.root, now=self.now)['removed'], 9)
+
     def test_retention_can_skip_a_marked_file_and_every_day_of_a_marked_boot(self):
         from decklab_core.devices import Manager
 

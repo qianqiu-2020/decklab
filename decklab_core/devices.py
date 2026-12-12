@@ -572,15 +572,15 @@ class Manager:
                     raise IdentityError('SSH session ID collision; refusing identity migration')
                 sessions = [session for registry in registries for session in registry.sessions.values()]
                 device.close_log()
-                with relocate_session_logs(sessions, target) as relocation:
+                with relocate_session_logs(sessions, target) as relocation, ExitStack() as rollback:
                     staged = []
                     if previous_dir and previous_dir != target:
-                        staged += stage_logs(previous_dir, target)
+                        staged += stage_logs(previous_dir, target, rollback=rollback)
                     if promotion_dir and promotion_dir not in (target, previous_dir):
-                        staged += stage_logs(promotion_dir, target)
+                        staged += stage_logs(promotion_dir, target, rollback=rollback)
                     if pending_dir not in (target, previous_dir, promotion_dir):
                         staged += stage_logs(pending_dir, target,
-                                             'serial-' + device.connection_id + '-')
+                                             'serial-' + device.connection_id + '-', rollback=rollback)
                     if promotion_record:
                         record = self.board_registry.promote_eeprom_identity(
                             promotion_record['serial'], selected, device.by_path, device.dev,
@@ -600,6 +600,7 @@ class Manager:
                             bind_options['conflict_resolution'] = resolution
                         record = self.board_registry.bind(selected, device.by_path, device.dev,
                                                           **alias_option, **bind_options)
+                    rollback.pop_all()
                     relocation.commit()  # Later cleanup failure cannot revert committed log ownership.
                     board = previous_board or device.board or Board(record)
                     board.update(record)

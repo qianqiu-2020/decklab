@@ -7,6 +7,7 @@ import re
 import threading
 import time
 
+from .archive import log_kind
 from .config import ANSI, DATE_FMT
 from .archive_io import open_archive
 from .log_archive import STAMP
@@ -129,7 +130,7 @@ class SerialLog:
             with os.scandir(directory) as entries:
                 for entry in entries:
                     match = SERIAL_ARCHIVE.fullmatch(entry.name)
-                    if not match:
+                    if not match or log_kind(entry.name) != 'serial':
                         continue
                     try:
                         if entry.is_file(follow_symlinks=False):

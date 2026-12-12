@@ -32,6 +32,7 @@ from .identity import eeprom_serial, hardware_serial, usable_serial
 from .boot_marker import attempt_receipt, init_command, marker_serial
 from .log_archive import boot_epochs
 from .command_archive import CommandArchive, reusable_command
+from .archive import log_kind
 from .archive_io import open_archive
 from .file_transfer import SerialFileTransfer
 from .profiles import ProfileBook, SerialSettings, validate_probe_settings
@@ -328,7 +329,7 @@ class Device:
         try:
             d = self.stable_dir()
             files = sorted(f for f in os.listdir(d)
-                           if f.startswith('serial-') and f.endswith('.log'))
+                           if f.startswith('serial-') and f.endswith('.log') and log_kind(f) == 'serial')
             files.sort(key=lambda name: os.path.getmtime(os.path.join(d, name)))
             if not files:
                 return
@@ -466,7 +467,7 @@ class Device:
             files.append({'name': name, 'size': stat_result.st_size,
                           'mtime': stat_result.st_mtime,
                           'date': ('%s-%s-%s' % (date[:4], date[4:6], date[6:]) if date else ''),
-                          'kind': name.split('-', 1)[0] if name.startswith(('adb-', 'ssh-')) else 'serial'})
+                          'kind': log_kind(name)})
         # Filename prefixes mix serial/SSH logs, so lexicographic order is not time order.
         files.sort(key=lambda item: (item['date'], item['mtime'], item['name']), reverse=True)
         return files
