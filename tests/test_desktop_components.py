@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from decklab_core import desktop_component, updates
 from test_connection_access import api_request, protected_connection
@@ -26,7 +26,7 @@ class DesktopComponentTests(unittest.TestCase):
             folder.mkdir(parents=True, exist_ok=True)
             (folder / '__init__.py').write_bytes(b'')
         layout = libraries / 'aardwolf/keyboard/layouts/layout_KBDUS.py'
-        layout.write_bytes(b"layoutdata = 'US'\n")
+        layout.write_bytes(b"layoutdata = 'US'\n" + b'# key mapping\n' * 1024)
         dutch = layout.with_name('layout_KBDNE.py')
         dutch.write_bytes(b"layoutdata = 'NL'\n")
         protocol = libraries / 'aardwolf/protocol/nested'
@@ -55,6 +55,11 @@ assert ('rdp-sources.zip' in layout.__file__) == bool(int(sys.argv[2]))
         for packed in (False, True):
             if packed:
                 pack_rdp_sources(libraries)
+                with ZipFile(libraries / desktop_component.RDP_SOURCES) as archive:
+                    self.assertEqual(archive.getinfo(layout.relative_to(libraries).as_posix()).compress_type,
+                                     ZIP_DEFLATED)
+                    self.assertEqual(archive.getinfo('aardwolf/protocol/nested/example.py').compress_type,
+                                     ZIP_STORED)
                 self.assertFalse(layout.exists())
                 self.assertTrue(dutch.is_file())
                 self.assertFalse(protocol.exists())

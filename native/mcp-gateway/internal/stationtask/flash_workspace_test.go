@@ -8,9 +8,20 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// These journal fixtures store native absolute paths without accessing the filesystem.
+func fixtureWorkspace(t *testing.T, name string) string {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("fixture", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 func TestFlashWorkspaceOnlyPublishesOriginalSealedSnapshot(t *testing.T) {
 	db, req, artifact := flashExecuteFixture(t)
@@ -45,7 +56,7 @@ func TestFlashWorkspaceOnlyPublishesOriginalSealedSnapshot(t *testing.T) {
 	if replay := call("execute-accept-workspace"); replay.Replayed == nil || !*replay.Replayed {
 		t.Fatalf("wrong replay: %+v", replay)
 	}
-	req.Details = json.RawMessage(`{"workspace":"/tmp/fixture/nor"}`)
+	req.Details = json.RawMessage(fmt.Sprintf(`{"workspace":%q}`, fixtureWorkspace(t, "nor")))
 	call("execute-details")
 	digest, layout := strings.Repeat("5", 64), strings.Repeat("1", 64)
 	name := "nor-" + req.TaskID + "-before.bin"
@@ -104,7 +115,7 @@ func TestFlashWorkspaceBootROMSealsReviewAgainstTheObservedLoader(t *testing.T) 
 	stale.Action = "execute-workspace-prepare"
 	_, err := flashPrepareJournal(ctx, db, stale)
 	checkDesktopFailure(t, err, 409)
-	req.Details = json.RawMessage(`{"workspace":"/tmp/fixture/nor"}`)
+	req.Details = json.RawMessage(fmt.Sprintf(`{"workspace":%q}`, fixtureWorkspace(t, "nor")))
 	workspaceAction(t, db, req, "details")
 	workspaceAction(t, db, req, "check")
 	workspaceAction(t, db, req, "workspace-prepare")
@@ -167,8 +178,9 @@ func TestFlashWorkspaceBootROMSealsReviewAgainstTheObservedLoader(t *testing.T) 
 			    {"storage":"nor","partition":"uboot","artifact_id":%q}]},
 			"executor_plan":{"ready":true,"write_layout":false,"writes":[
 			    {"kind":"partition","storage":"nor","partition":"uboot"}]},
-			"execution_device":%s,"workspace":"/tmp/fixture/write","source_workspaces":["/tmp/fixture/nor"]}`,
-			req.Serial, req.TargetID, boundGeneration, req.InputDigest, req.TaskID, artifact, artifact, selector)
+			"execution_device":%s,"workspace":%q,"source_workspaces":[%q]}`,
+			req.Serial, req.TargetID, boundGeneration, req.InputDigest, req.TaskID, artifact, artifact, selector,
+			fixtureWorkspace(t, "write"), fixtureWorkspace(t, "nor"))
 		hash := sha256.Sum256([]byte(req.PlanDocument))
 		req.PlanDigest = hex.EncodeToString(hash[:])
 	}
@@ -202,7 +214,7 @@ func TestFlashWorkspaceBootROMRecoveryKeepsBothPortsAndProvesNoWriteWasIssued(t 
 	db, req, _ := flashWorkspaceBootROMFixture(t)
 	ctx := t.Context()
 	workspaceAction(t, db, req, "accept-workspace")
-	req.Details = json.RawMessage(`{"workspace":"/tmp/fixture/nor"}`)
+	req.Details = json.RawMessage(fmt.Sprintf(`{"workspace":%q}`, fixtureWorkspace(t, "nor")))
 	workspaceAction(t, db, req, "details")
 	workspaceAction(t, db, req, "workspace-prepare")
 	req.Selector = `{"usb_address":8,"vendor_id":13852,"port_path":[2,8]}`
@@ -236,7 +248,7 @@ func TestK1FlashWorkspaceBindsNORLoaderAndOpenSBIReview(t *testing.T) {
 	checkDesktopFailure(t, err, 400)
 	req.Details = nil
 	workspaceAction(t, db, req, "accept-workspace")
-	req.Details = json.RawMessage(`{"workspace":"/tmp/fixture/nor"}`)
+	req.Details = json.RawMessage(fmt.Sprintf(`{"workspace":%q}`, fixtureWorkspace(t, "nor")))
 	workspaceAction(t, db, req, "details")
 	workspaceAction(t, db, req, "workspace-prepare")
 	req.Selector = `{"usb_address":8,"vendor_id":13852,"port_path":[2,8]}`
@@ -279,8 +291,9 @@ func TestK1FlashWorkspaceBindsNORLoaderAndOpenSBIReview(t *testing.T) {
 			{"storage":"active","partition":"opensbi","artifact_id":%q}]},
 		"executor_plan":{"ready":true,"write_layout":false,"writes":[{"kind":"partition","storage":"active",
 		"partition":"opensbi","target":"opensbi","offset":458752,"capacity":196608,"write_size":136704}]},
-		"execution_device":%s,"workspace":"/tmp/fixture/write"}`,
-		req.Serial, req.TargetID, req.Generation, req.InputDigest, req.TaskID, backup, backup, req.Selector)
+		"execution_device":%s,"workspace":%q}`,
+		req.Serial, req.TargetID, req.Generation, req.InputDigest, req.TaskID, backup, backup, req.Selector,
+		fixtureWorkspace(t, "write"))
 	seal := func(raw string) {
 		req.PlanDocument = raw
 		hash := sha256.Sum256([]byte(raw))

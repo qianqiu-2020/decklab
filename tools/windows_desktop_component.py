@@ -71,11 +71,15 @@ def pack_rdp_sources(libraries):
     if not sources:
         return
     archive = libraries / RDP_SOURCES
-    # The enclosing installer compresses these bytes together. The worker can
-    # import one source at a time without another decompression step on startup.
+    # Compress large layouts inside the installed archive. Leave small modules
+    # stored so the solid installer can share their common text across files.
     with zipfile.ZipFile(archive, 'x') as writer:
         for path in sources:
-            writer.writestr(zipfile.ZipInfo(path.relative_to(libraries).as_posix()), path.read_bytes())
+            data = path.read_bytes()
+            entry = zipfile.ZipInfo(path.relative_to(libraries).as_posix())
+            if len(data) >= 11 * 1024:
+                entry.compress_type = zipfile.ZIP_DEFLATED
+            writer.writestr(entry, data, compresslevel=9)
     with zipfile.ZipFile(archive) as reader:
         for path in sources:
             if reader.read(path.relative_to(libraries).as_posix()) != path.read_bytes():

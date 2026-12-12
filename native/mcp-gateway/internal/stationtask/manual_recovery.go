@@ -156,6 +156,11 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 			return false, &QueueFailure{503, "task recovery registry unavailable"}
 		}
 		now := desktopJournalTime()
+		// A failure and its confirmation can land on the same Windows clock
+		// tick. Never give the changed receipt the revision we just consumed.
+		if now == operation.Updated {
+			now = math.Nextafter(now, math.Inf(1))
+		}
 		confirmation := manualRecoveryConfirmation{Stopped: true, Actor: req.Actor, Reason: reason,
 			ConfirmedAt: now, PreviousUpdated: *operation.ExpectedUpdated}
 		document["recovery_confirmation"], err = json.Marshal(confirmation)

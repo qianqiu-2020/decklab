@@ -65,7 +65,7 @@ func TestManualADBRecoveryAppendsConfirmationAndReplaysOriginalRevision(t *testi
 		t.Fatal(err)
 	}
 	if state != "failed" || outcome != "unknown" || cleanup != 0 || command != "printf fixture" || actor != "web" ||
-		confirmed != 1 || prior != *req.ExpectedUpdated || updated != confirmedAt || holds != 0 || events != 1 ||
+		confirmed != 1 || prior != *req.ExpectedUpdated || updated == prior || updated != confirmedAt || holds != 0 || events != 1 ||
 		reason != "confirmed from shared serial history" || eventDetail != req.TaskID+": "+reason || leaseState != "active" {
 		t.Fatal("confirmation changed original outcome/lease or failed to release and audit the exact holds")
 	}

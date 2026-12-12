@@ -29,7 +29,7 @@ func TestFlashWorkspaceFullSelectionRequiresConfirmation(t *testing.T) {
 	}
 	req.PlanID, req.PlanDigest, req.Details = "", "", nil
 	must("execute-accept-workspace")
-	req.Details = json.RawMessage(`{"workspace":"/tmp/fixture/nor"}`)
+	req.Details = json.RawMessage(fmt.Sprintf(`{"workspace":%q}`, fixtureWorkspace(t, "nor")))
 	must("execute-details")
 	snapshot, layout, binding := strings.Repeat("a", 24), strings.Repeat("1", 64), strings.Repeat("2", 64)
 	name, sha := "nor-"+req.TaskID+"-before.bin", strings.Repeat("b", 64)
@@ -55,8 +55,9 @@ func TestFlashWorkspaceFullSelectionRequiresConfirmation(t *testing.T) {
 			"executor_plan":{"ready":%t,"confirm_after_prepare":true,"write_layout":true,"writes":[
 				{"kind":"layout","storage":"active","partition":"layout"},
 				{"kind":"partition","storage":"active","partition":"rootfs"}]},
-			"execution_device":%s,"workspace":"/tmp/fixture/write","source_workspaces":["/tmp/fixture/nor"]}`,
-			req.Serial, req.TargetID, req.Generation, binding, req.TaskID, artifact, ready, req.Selector)
+			"execution_device":%s,"workspace":%q,"source_workspaces":[%q]}`,
+			req.Serial, req.TargetID, req.Generation, binding, req.TaskID, artifact, ready, req.Selector,
+			fixtureWorkspace(t, "write"), fixtureWorkspace(t, "nor"))
 		hash := sha256.Sum256([]byte(req.PlanDocument))
 		req.PlanDigest = hex.EncodeToString(hash[:])
 	}
@@ -107,7 +108,7 @@ func TestFlashSelectionBindsPlanAndAllSourcesToOriginalWorkspace(t *testing.T) {
 	req.PlanID, req.PlanDigest, req.Details = "", "", nil
 	exec("UPDATE flash_targets SET document=json_set(document,'$.mode','loader') WHERE id=?", req.TargetID)
 	must("execute-accept-workspace")
-	req.Details = json.RawMessage(`{"workspace":"/tmp/fixture/nor"}`)
+	req.Details = json.RawMessage(fmt.Sprintf(`{"workspace":%q}`, fixtureWorkspace(t, "nor")))
 	must("execute-details")
 	snapshot, layout, binding := strings.Repeat("a", 24), strings.Repeat("1", 64), strings.Repeat("2", 64)
 	name, sha := "nor-"+req.TaskID+"-before.bin", strings.Repeat("b", 64)
@@ -141,8 +142,9 @@ func TestFlashSelectionBindsPlanAndAllSourcesToOriginalWorkspace(t *testing.T) {
 			"executor_plan":{"ready":true,"write_layout":false,"writes":[
 			    {"kind":"partition","storage":"nor","partition":"first"},
 			    {"kind":"partition","storage":"nor","partition":%q}]},
-			"execution_device":%s,"workspace":"/tmp/fixture/write","source_workspaces":["/tmp/fixture/nor"]}`,
-			req.Serial, req.TargetID, req.Generation, binding, req.TaskID, artifact, artifact, other, secondPartition, req.Selector)
+			"execution_device":%s,"workspace":%q,"source_workspaces":[%q]}`,
+			req.Serial, req.TargetID, req.Generation, binding, req.TaskID, artifact, artifact, other, secondPartition, req.Selector,
+			fixtureWorkspace(t, "write"), fixtureWorkspace(t, "nor"))
 		hash := sha256.Sum256([]byte(req.PlanDocument))
 		req.PlanDigest = hex.EncodeToString(hash[:])
 	}

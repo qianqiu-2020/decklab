@@ -18,7 +18,7 @@ func ramBootFixture(t *testing.T) (*sql.Conn, flashPrepareRequest) {
 		t.Fatal(err)
 	}
 	req.ArtifactID, req.RequestID = artifact, "native-ram-boot-fixture"
-	req.Workspace = "/fixture/cache/plan-abcdefgh"
+	req.Workspace = fixtureWorkspace(t, "plan-abcdefgh")
 	return db, req
 }
 

@@ -66,7 +66,7 @@ OutputBaseFilename={#ArtifactBase}
 Compression=zip/1
 SolidCompression=no
 #else
-Compression=lzma2
+Compression=lzma2/ultra64
 SolidCompression=yes
 #endif
 WizardStyle=modern

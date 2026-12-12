@@ -20,7 +20,12 @@ import (
 
 func terminalAuditFixture(t *testing.T, version int, enabled bool) *terminalInputAudit {
 	t.Helper()
-	base := t.TempDir()
+	// The registry requires a resolved root. Windows may supply a short
+	// TEMP name or a redirected parent for the test runner.
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	db, err := sql.Open("sqlite", filepath.Join(base, "registry.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
