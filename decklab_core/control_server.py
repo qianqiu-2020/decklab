@@ -31,7 +31,8 @@ from .web_settings import SettingsError
 from .settings_restart import activation_status, configure_control, reexecute
 from .agent_grants import AgentGrantStore, GrantRevoked
 from .access_identity import resolve as access_identity
-from .collaboration import BOARD_METADATA_WRITES, FASTBOOT_PRESET_ACTIONS, FASTBOOT_SEQUENCE_ACTIONS, allows as collaboration_allows
+from .collaboration import (BOARD_METADATA_WRITES, FASTBOOT_PRESET_ACTIONS, FASTBOOT_SEQUENCE_ACTIONS,
+                            allows as collaboration_allows, identification_batch, shared_task_page)
 from .artifact_actions import body_limit
 from .web_tls import https_listener
 from .httpd import TERMINAL_STREAM_LIMIT, WebTCPServer, admit_terminal_stream
@@ -2058,6 +2059,67 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if slots is not None:
                 slots.release()
 
+    @staticmethod
+    def _task_reply(upstream, field):
+        limit = 32 << 20
+        raw = upstream.read(limit + 1)
+        if len(raw) > limit:
+            raise OSError('task response too large')
+        try:
+            value = json.loads(raw)[field]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise OSError('invalid task response') from None
+        if field == 'task' and isinstance(value, dict):
+            return value
+        if field == 'tasks' and isinstance(value, list) and all(isinstance(row, dict) for row in value):
+            return value
+        raise OSError('invalid task response')
+
+    def _legacy_task_read(self, upstream, path, headers):
+        """A Web-only upgrade can still have a collector that ignores the owner header."""
+        parsed = urlparse(path)
+        if parsed.path == '/api/task':
+            task = self._task_reply(upstream, 'task')
+            if identification_batch(task):
+                return api_response(404, {'error': 'task not found'})
+            return api_response(200, {'task': task})
+        first = self._task_reply(upstream, 'tasks')
+        if not first:
+            return api_response(200, {'tasks': []})
+        query = parse_qsl(parsed.query)
+        params = dict(reversed(query))  # Match the collector's first nonempty value.
+        limit, offset = int(params.get('limit', 20)), int(params.get('offset', 0))
+        filters = [(k, v) for k, v in query if k != 'offset']
+
+        def fetch(start):
+            if start == offset:
+                return first
+            target = urlunparse(parsed._replace(query=urlencode(filters + [('offset', start)])))
+            with closing(self._collector_connection()) as conn:
+                conn.request('GET', target, headers=headers)
+                page = conn.getresponse()
+                if page.status != 200:
+                    raise OSError('task history unavailable')
+                return self._task_reply(page, 'tasks')
+
+        return api_response(200, {'tasks': shared_task_page(fetch, limit, offset)})
+
+    def _shared_task_allowed(self, task_id):
+        # A legacy collector could cancel or recover the task before returning
+        # its receipt. Check the immutable task identity before forwarding.
+        if not isinstance(task_id, str) or not re.fullmatch('[0-9a-f]{24}', task_id):
+            return False
+        with closing(self._collector_connection()) as conn:
+            conn.request('GET', '/api/task?id=' + task_id,
+                         headers={'X-DeckLab-Actor': 'web', 'X-DeckLab-Owner': '0'})
+            reply = conn.getresponse()
+            if reply.status == 404:
+                return False
+            if reply.status != 200:
+                raise OSError('task unavailable')
+            task = self._task_reply(reply, 'task')
+            return task.get('id') == task_id and not identification_batch(task)
+
     def _proxy(self, target_override=None):
         connection = None
         headers_sent = False
@@ -2376,8 +2438,14 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if tab is not None:
                 headers[CLIENT_ID_HEADER] = tab
             flash_routes = ('/api/flash-target', '/api/flash-capabilities', '/api/flash-discover', '/api/image-library')
-            if route in ('/api/devices', '/api/task-start', '/api/rescue', '/api/identify', '/api/port-history', '/api/identify-batch',
-                         '/api/usb-download-resolve', '/api/port-aliases', *flash_routes):
+            task_read = route in ('/api/tasks', '/api/task')
+            task_action = route in ('/api/task-cancel', '/api/task-recovery')
+            window = (next((v for k, v in parse_qsl(urlparse(target_path).query) if k == 'task_window'), '')
+                      if route == '/api/logs' else '')
+            task_route = task_read or task_action or bool(window)
+            if task_route or route in ('/api/devices', '/api/task-start', '/api/rescue', '/api/identify',
+                                       '/api/port-history', '/api/identify-batch', '/api/usb-download-resolve',
+                                       '/api/port-aliases', *flash_routes):
                 headers['X-DeckLab-Owner'] = '1' if self._owner_authorized() else '0'
             if share_creator:
                 headers['X-DeckLab-ADB-Share-Creator'] = share_creator
@@ -2396,7 +2464,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 headers['Range'] = self.headers['Range']
             if scoped_maintainer and route.startswith('/api/desktop/'):
                 headers['X-DeckLab-Desktop-Maintainer'] = '1'
-            if agent_actor or route in ('/api/tasks', '/api/task', '/api/artifact', '/api/artifact-download', '/api/hardware', '/api/board-test-cases', '/api/team-test-cases',
+            if agent_actor or task_route or route in ('/api/artifact', '/api/artifact-download', '/api/hardware', '/api/board-test-cases', '/api/team-test-cases',
                                        '/api/flash-capabilities', '/api/flash-events', '/api/image-catalog', '/api/image-library',
                                        '/api/port-history', '/api/identify-batch', '/api/usb-download-resolve'):
                 headers['X-DeckLab-Actor'] = agent_actor or 'web'
@@ -2419,6 +2487,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 '/api/file-transfer/finish', '/api/file-transfer/abort', '/api/artifact-seal', '/api/flash-plan',
                 '/api/flash-selection', '/api/flash-target')
             timeout = 300 if slow else 30
+            restricted_task = task_route and headers['X-DeckLab-Owner'] != '1'
+            if (restricted_task and (window or task_action) and (not agent_actor or route == '/api/task-recovery')
+                    and not self._shared_task_allowed(window or load_object(body or b'').get('id'))):
+                return self._json(404, {'error': 'task not found'})
             if grant and self._agent_grant() is None:
                 return self._json(401, {'error': 'Agent 授权已撤销或过期', 'code': 'unauthorized'})
             if member:
@@ -2433,6 +2505,13 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(401, {'error': 'Agent 授权已撤销或过期', 'code': 'unauthorized'})
             if self.collector_link and response.status == 401:
                 return self._json(503, {'error': '后端节点认证失败，请检查节点间访问密钥', 'code': 'backend-unavailable'})
+            if (restricted_task and task_read and response.status == 200
+                    and (not agent_actor or recovery_maintainer and route == '/api/task')
+                    and not response.getheader('X-DeckLab-Task-Scope')):
+                result = self._legacy_task_read(response, target_path, headers)
+                if member and not self._current_collaborator():
+                    return self._json(403, {'error': '协作权限已更改，请刷新页面'})
+                return self._json(result.status, result.payload)
             if grant and grant['scope'] != 'all' and route == '/api/devices' and response.status == 200:
                 directory = scoped_device_directory(response, grant)
                 return self._json(directory.status, directory.payload)

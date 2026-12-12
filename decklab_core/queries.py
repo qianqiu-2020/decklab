@@ -18,6 +18,7 @@ from .boot_compare import MAX_BOOT_BYTES, compare_boots
 from .terminal_backend import terminal_payload
 from .terminal_access import TerminalWindow
 from .native_terminal_journal import terminal_journal
+from .collaboration import identification_batch
 from .tasks import RegistryUnavailable
 
 
@@ -115,7 +116,8 @@ class SessionQueries:
 
 
 class ArchiveQueries:
-    def __init__(self, manager, log_root=LOG_ROOT, reader=None, searcher=None, comparator=None):
+    def __init__(self, manager, log_root=LOG_ROOT, reader=None, searcher=None, comparator=None, *, batch_owner=False):
+        self.batch_owner = batch_owner
         self.manager, self.log_root = manager, log_root
         self.read_epoch = reader if reader is not None else read_epoch
         self.search_epochs = searcher if searcher is not None else search_epochs
@@ -448,7 +450,8 @@ class ArchiveQueries:
             task = tasks.store.get(task_id)
         except TaskError as error:
             return response(error.status, {'error': str(error)})
-        if (actor != 'web' and task['actor'] != actor) or not tasks.store.visible_serial(task, device.serial):
+        if (not self.batch_owner and identification_batch(task) or actor != 'web' and task['actor'] != actor
+                or not tasks.store.visible_serial(task, device.serial)):
             return response(404, {'error': '该板卡不在此任务的目标中'})
         end = task['updated']
         start = max(task['created'], end - 300)

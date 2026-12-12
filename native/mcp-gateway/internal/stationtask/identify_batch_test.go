@@ -104,6 +104,36 @@ func batchJournalOK(t *testing.T, conn *sql.Conn, req identifyBatchRequest) iden
 	return reply
 }
 
+func TestIdentifyBatchHistoryScope(t *testing.T) {
+	conn, req := identifyBatchFixture(t)
+	ctx := t.Context()
+	id := acceptAndClaimBatch(t, conn, req)
+	for i := 1; i <= 2; i++ {
+		_, err := conn.ExecContext(ctx, `INSERT INTO tasks(id,kind,actor,client_id,state,progress,result,error,created,updated,cancel_requested)
+			VALUES(?,?,'web','','completed','{}','{}','',?,?,0)`, fmt.Sprintf("%024x", i), controlDownloadKind, i, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(hidden bool, offset int64, want string) {
+		t.Helper()
+		reply := ReadReceipt(ctx, conn, ReceiptQuery{Actor: "web", HideBatches: hidden, Limit: 1, Offset: offset})
+		var row TaskReceipt
+		if reply.Status != 200 || reply.Tasks == nil || len(*reply.Tasks) != 1 ||
+			json.Unmarshal((*reply.Tasks)[0], &row) != nil || row.ID != want {
+			t.Fatalf("hidden=%t offset=%d: got %+v, id=%s, want %s", hidden, offset, reply, row.ID, want)
+		}
+	}
+	check(false, 0, id)
+	check(true, 0, fmt.Sprintf("%024x", 2))
+	check(true, 1, fmt.Sprintf("%024x", 1))
+	// An interrupted batch can still be recognized by its stored plan alone.
+	if _, err := conn.ExecContext(ctx, "UPDATE tasks SET result='{}',state='interrupted' WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	check(true, 0, fmt.Sprintf("%024x", 2))
+}
+
 func TestIdentifyBatchAdmissionAndReplay(t *testing.T) {
 	conn, req := identifyBatchFixture(t)
 	ctx := t.Context()

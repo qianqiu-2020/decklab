@@ -21,6 +21,7 @@ type ReceiptQuery struct {
 	TargetSerial        *string `json:"target_serial"`
 	Limit               int     `json:"limit"`
 	Offset              int64   `json:"offset"`
+	HideBatches         bool    `json:"hide_batches,omitempty"`
 	FlashHistory        bool    `json:"flash_history"`
 	FlashEventsAfter    *int64  `json:"flash_events_after"`
 	FileTransferHistory bool    `json:"file_transfer_history"`
@@ -273,6 +274,12 @@ func queryList(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRep
 	}
 	var clauses []string
 	var args []any
+	// Filter the journal before LIMIT/OFFSET. Either the receipt or the saved plan identifies a batch.
+	if req.HideBatches {
+		clauses = append(clauses, "(kind!='hardware-enter-download' OR (json_extract(result,'$.operation') IS NOT 'identify-batch' "+
+			"AND NOT EXISTS (SELECT 1 FROM flash_details d WHERE d.task_id=tasks.id "+
+			"AND json_type(d.document,'$.identify_batch')='object')))")
+	}
 	if req.FlashHistory {
 		clauses = append(clauses, "kind IN ('flash','flash-inspect','flash-preview','ram-boot')")
 	}

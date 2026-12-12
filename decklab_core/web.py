@@ -14,6 +14,7 @@ from urllib.parse import urlparse, parse_qs, quote
 
 from . import platform_tools
 from .compat import LegacyRequest
+from .collaboration import identification_batch
 from .config import BASE, BY_PATH, LOG_ROOT, RESCUE_BIN
 from .transport import try_rescue
 from .log_archive import read_epoch, search_epochs
@@ -158,6 +159,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        if 'tasks' in payload or 'task' in payload:
+            self.send_header('X-DeckLab-Task-Scope', '1')
         self.end_headers()
         self.wfile.write(body)
 
@@ -180,7 +183,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
 
     def _archives(self):
         return ArchiveQueries(self.manager, log_root=LOG_ROOT, reader=read_epoch,
-                              searcher=search_epochs, comparator=compare_boots)
+                              searcher=search_epochs, comparator=compare_boots, batch_owner=self._batch_owner())
 
     def _download_log(self, path, name):
         """Stream one validated regular archive file without loading it into RAM."""
@@ -423,7 +426,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 return self._json(503, {'error': '读取用例或轮次归档失败'})
 
         if route == '/api/port-aliases':
-            if not self._alias_owner():
+            if not self._web_owner():
                 return self._json(403, {'error': '接口别名仅限主访问身份'})
             try:
                 from .port_aliases import PortAliases
@@ -516,15 +519,16 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 except TaskError as error:
                     return self._json(error.status, {'error': str(error)})
 
+            actions = TaskActions(self.manager, batch_owner=self._batch_owner())
+
             def query(reader):
-                return TaskActions(self.manager).query(task_id, reader,
-                                           serial, limit, offset,
-                                           connection_scope or (q.get('connection_id') or [None])[0],
-                                           (q.get('target_serial') or [None])[0],
-                                           (q.get('target_id') or [None])[0], request_id=request_id,
-                                           flash_history=q.get('category') == ['flashing'],
-                                           file_transfer_history=q.get('category') == ['file-transfer'],
-                                           connection_scope=bool(connection_scope))
+                return actions.query(task_id, reader, serial, limit, offset,
+                                     connection_scope or (q.get('connection_id') or [None])[0],
+                                     (q.get('target_serial') or [None])[0],
+                                     (q.get('target_id') or [None])[0], request_id=request_id,
+                                     flash_history=q.get('category') == ['flashing'],
+                                     file_transfer_history=q.get('category') == ['file-transfer'],
+                                     connection_scope=bool(connection_scope))
             result = query(actor)
             if (result.status == 404 and principal is not None and principal['serial'] in ('', serial)
                     and actor != 'web'):
@@ -955,12 +959,16 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         except RegistryUnavailable as error:
             return self._json(error.status, {'ok': False, 'code': 'registry-unavailable', 'error': str(error)})
 
-    def _alias_owner(self):
+    def _web_owner(self):
         return (self.headers.get('X-DeckLab-Owner') == '1'
                 and self.headers.get('X-DeckLab-Actor', 'web') == 'web'
                 and not self.headers.get('X-DeckLab-Connection')
                 and not self.headers.get('X-DeckLab-Grant-Generation')
                 and not self.headers.get('X-DeckLab-Collaborator'))
+
+    def _batch_owner(self):
+        # Older proxies forwarded shared requests without an explicit actor.
+        return self._web_owner() and self.headers.get('X-DeckLab-Actor') == 'web'
 
     def _identify_batch(self, payload):
         """Start a batch identification of one Home Assistant controller's slots.
@@ -971,8 +979,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         # This route is new. A control plane that knows it sends both
         # headers; an older one forwards a share-link or collaborator request
         # without them, so a missing header is never primary access.
-        if (self.headers.get('X-DeckLab-Owner') != '1' or self.headers.get('X-DeckLab-Actor') != 'web'
-                or self.headers.get('X-DeckLab-Connection') or payload.get('actor', 'web') != 'web'):
+        if not self._batch_owner() or payload.get('actor', 'web') != 'web':
             return self._json(403, {'error': IDENTIFY_BATCH_DENIED})
         from .native_batch_identify import BATCH_UNAVAILABLE, available, start
         if not available(self.manager.tasks):
@@ -1088,7 +1095,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                                              or payload.get('actor', 'web') != 'web'):
             return self._json(403, {'error': '只有主访问身份可以准备换板'})
         if route == '/api/port-aliases':
-            if not self._alias_owner() or payload.get('actor', 'web') != 'web':
+            if not self._web_owner() or payload.get('actor', 'web') != 'web':
                 return self._json(403, {'error': '接口别名仅限主访问身份'})
             from .port_aliases import PortAliases
             from .web_settings import SettingsError
@@ -1158,8 +1165,11 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 if type(force) is not bool:
                     raise TaskError('invalid force flag', 400)
                 principal = recovery.principal_from(self.headers, actor)
-                if principal is not None:
+                if principal is not None or not self._batch_owner():
                     original = tasks.store.get(payload.get('id'))
+                    if identification_batch(original):
+                        raise TaskError('task not found', 404)
+                if principal is not None:
                     serials = recovery.authorize(self.manager, principal, recovery.task_serials(original),
                                                  task=original)
                     actor = 'web'
@@ -1215,9 +1225,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             except (sqlite3.Error, OSError):
                 return self._json(503, {'error': '设备偏好保存失败，事务已回滚'})
         if route == '/api/task-cancel':
-            result = TaskActions(self.manager).cancel(str(payload.get('id') or ''),
-                                            str(payload.get('actor') or 'web'), payload.get('serial'),
-                                            self.headers.get('X-DeckLab-Connection'))
+            actions = TaskActions(self.manager, batch_owner=self._batch_owner())
+            result = actions.cancel(str(payload.get('id') or ''), str(payload.get('actor') or 'web'),
+                                    payload.get('serial'), self.headers.get('X-DeckLab-Connection'))
             return self._json(result.status, result.payload)
         if route in ('/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete'):
             result = ArtifactActions(self.manager).execute(route.removeprefix('/api/artifact-'), payload,

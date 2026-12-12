@@ -3,6 +3,7 @@ import hashlib
 import re
 import secrets
 import uuid
+from .collaboration import identification_batch, shared_task_page
 from .request_client import request_client_id
 from .actions import DeviceActions, validate_identify_request
 from .results import response
@@ -26,8 +27,9 @@ def _adb_recovery_uncertain(context):
 class TaskActions:
     kinds = frozenset(BASE_TASK_KINDS) | frozenset('hardware-' + action for action in ACTIONS)
 
-    def __init__(self, manager):
+    def __init__(self, manager, *, batch_owner=False):
         self.manager = manager
+        self.batch_owner = batch_owner
 
     @property
     def tasks(self):
@@ -552,12 +554,23 @@ class TaskActions:
                 raise TaskError('select a task ID or request ID, not both')
             reader = self._receipt_reader()
             if reader is not None:
-                result = reader.query(task_id=task_id, request_id=request_id, actor=actor,
-                                      serial=serial, limit=limit, offset=offset,
-                                      connection_id=connection_id, target_serial=target_serial,
-                                      target_id=target_id, flash_history=flash_history,
-                                      file_transfer_history=file_transfer_history,
-                                      connection_scope=connection_scope)
+                params = dict(task_id=task_id, request_id=request_id, actor=actor, serial=serial, limit=limit,
+                              offset=offset, connection_id=connection_id, target_serial=target_serial,
+                              target_id=target_id, flash_history=flash_history,
+                              file_transfer_history=file_transfer_history, connection_scope=connection_scope)
+                if not self.batch_owner and not task_id and request_id is None and actor == 'web':
+                    ready = getattr(reader, 'ready', None)
+                    if isinstance(ready, dict) and ready.get('hide_batches') is True:
+                        params['hide_batches'] = True
+                    else:
+                        def fetch(start):
+                            return reader.query(**dict(params, offset=start))['tasks']
+                        if not 1 <= limit <= 100 or offset < 0:
+                            raise TaskError('invalid task pagination')
+                        return response(200, {'tasks': shared_task_page(fetch, limit, offset)})
+                result = reader.query(**params)
+                if not self.batch_owner and 'task' in result and identification_batch(result['task']):
+                    raise TaskError('task not found', 404)
                 if request_id is not None and 'task' in result:
                     # Older collectors resolve the right task but may echo a different cache alias.
                     result['task']['request_id'] = request_id
@@ -571,8 +584,9 @@ class TaskActions:
                 if target_id is not None and not any(value['target_id'] == target_id
                                                      for value in task.get('flash_targets', [])):
                     raise TaskError('task not found', 404)
-                if (actor != 'web' and task['actor'] != actor or serial is not None
-                        and not self.tasks.store.visible_serial(task, serial) or connection_id is not None
+                if (not self.batch_owner and identification_batch(task) or actor != 'web' and task['actor'] != actor
+                        or serial is not None and not self.tasks.store.visible_serial(task, serial)
+                        or connection_id is not None
                         and (not task['targets'] or any(target['connection_id'] != connection_id
                                                        for target in task['targets']))):
                     raise TaskError('task not found', 404)
@@ -583,7 +597,8 @@ class TaskActions:
                                          serials=[serial] if serial is not None else None,
                                          limit=limit, offset=offset, connection_id=connection_id, target_serial=target_serial,
                                          target_id=target_id, flash_history=flash_history,
-                                         file_transfer_history=file_transfer_history, connection_scope=connection_scope)
+                                         file_transfer_history=file_transfer_history, connection_scope=connection_scope,
+                                         hide_batches=not self.batch_owner and actor == 'web')
             return response(200, {'tasks': tasks})
         except TaskError as error:
             return response(error.status, {'error': str(error)})

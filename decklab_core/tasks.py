@@ -583,13 +583,17 @@ class TaskStore:
         return record
 
     def list(self, actor=None, serials=None, limit=20, offset=0, connection_id=None, target_serial=None,
-             target_id=None, flash_history=False, file_transfer_history=False, connection_scope=False):
+             target_id=None, flash_history=False, file_transfer_history=False, connection_scope=False, hide_batches=False):
         if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
             raise TaskError('invalid task pagination')
         if target_id is not None and (not isinstance(target_id, str)
                                       or not re.fullmatch(r'[0-9a-f]{24}', target_id)):
             raise TaskError('invalid flash target filter')
         clauses, arguments = [], []
+        if hide_batches:
+            clauses.append("(kind!='hardware-enter-download' OR (json_extract(result,'$.operation') IS NOT 'identify-batch' "
+                           "AND NOT EXISTS (SELECT 1 FROM flash_details d WHERE d.task_id=tasks.id "
+                           "AND json_type(d.document,'$.identify_batch')='object')))")
         if flash_history:
             clauses.append("kind IN ('flash','flash-inspect','flash-preview','ram-boot')")
         if file_transfer_history:

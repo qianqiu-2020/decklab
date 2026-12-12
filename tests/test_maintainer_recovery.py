@@ -56,6 +56,10 @@ class EdgeTests(unittest.TestCase):
         handler = self.handler(route, method, payload, credential)
         connection = mock.Mock()
         connection.getresponse.return_value = mock.Mock(status=200, read=mock.Mock(side_effect=[b'{"ok":true}', b'']))
+        if route == '/api/task-recovery' and not handler._owner_authorized():
+            lookup = json.dumps({'task': {'id': TASK, 'kind': 'adb-command'}}).encode()
+            connection.getresponse.side_effect = [mock.Mock(status=200, read=mock.Mock(side_effect=[lookup, b''])),
+                                                  connection.getresponse.return_value]
         with mock.patch.object(handler, '_collector_connection', return_value=connection) as upstream:
             handler.do_POST() if method == 'POST' else handler.do_GET()
         status = handler.send_response.call_args.args[0]

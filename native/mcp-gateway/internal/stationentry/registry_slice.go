@@ -367,6 +367,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		DesktopClipboard      bool   `json:"desktop_clipboard,omitempty"`
 		ProbeLinkBinding      bool   `json:"probe_link_binding,omitempty"`
 		SlotAnyUART           bool   `json:"slot_any_uart,omitempty"`
+		HideBatches           bool   `json:"hide_batches,omitempty"`
 		IdentifyBatch         bool   `json:"identify_batch,omitempty"`
 		PairSlotControl       bool   `json:"pair_slot_control,omitempty"`
 		USBOnlyDownload       bool   `json:"usb_only_download,omitempty"`
@@ -425,6 +426,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	// rejects those fields; the collector then sends the original finish.
 	ready.ProbeLinkBinding = attach.Runtime == boardRuntime || attach.Runtime == stationRuntime || production
 	ready.SlotAnyUART = slotAnyUARTReady(attach.Runtime, production)
+	ready.HideBatches = true
 	ready.IdentifyBatch = identifyBatchReady(attach.Runtime, production)
 	ready.PairSlotControl = pairSlotControlReady(attach.Runtime, production)
 	ready.USBOnlyDownload = usbOnlyDownloadReady(attach.Runtime, production)

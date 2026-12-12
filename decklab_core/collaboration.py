@@ -90,6 +90,33 @@ MAINTAIN_TOOLS |= MAINTAINER_RECOVERY_TOOLS
 ROLE_TOOLS = dict(zip(ROLES, (OBSERVE_TOOLS, OPERATE_TOOLS, MAINTAIN_TOOLS)))
 
 
+def identification_batch(task):
+    # Batches share their task kind with ordinary single-board downloads.
+    result, flash = task.get('result'), task.get('flash')
+    return (task.get('kind') == 'hardware-enter-download' and
+            (isinstance(result, dict) and result.get('operation') == 'identify-batch'
+             or isinstance(flash, dict) and isinstance(flash.get('identify_batch'), dict)))
+
+
+def shared_task_page(fetch, limit, offset):
+    """Older readers paginate before filtering. Count only visible rows, one page at a time."""
+    rows, start = [], 0
+    while True:
+        page = fetch(start)
+        for task in page:
+            if identification_batch(task):
+                continue
+            if offset:
+                offset -= 1
+            else:
+                rows.append(task)
+                if len(rows) == limit:
+                    return rows
+        if len(page) < limit:
+            return rows
+        start += len(page)
+
+
 def collaboration_name(value, *, required=True):
     if (not isinstance(value, str) or len(value.strip()) > 64 or required and not value.strip()
             or any(unicodedata.category(char).startswith('C') for char in value)):
