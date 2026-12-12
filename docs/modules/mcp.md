@@ -251,7 +251,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `get_capabilities` | 查询公共执行合同、去重、结果与占用能力；不代表某块板支持全部动作 |
 | `get_workbench_access` | 核对当前安装包版本、运行中的网页版本、授权范围和有效期，以及该凭据能否使用工位设置、USB 拓扑、全站分享等网页能力。用 `tools/list` 查看可调用工具，用 `list_devices` 查看可访问的板卡 |
 | `get_input_owner` | 只读查询公开占用、代次与恢复状态，不返回私密证明 |
-| `claim_board` / `renew_board` / `release_board` | 可选的控制机板级执行占用，证明只存在当前 MCP 进程内，不进入工具结果 |
+| `claim_board` / `renew_board` / `release_board` | 申请、续期和释放本工位的板卡执行占用。直连 Go 工位运行 ADB 命令任务前须先申请，证明只保存在当前 MCP 进程内 |
 | `list_devices` | 获取授权范围内设备、当前连接 ID、接口别名（`port_alias`）和该接口能否按别名寻址（`port_addressable`）。可选 `device` 只保留键名、序列号或连接编号与之相同的那一行，也可以传 `port:<别名>` 只保留此刻接在该接口上的板卡；`compact=true` 只返回选板需要的字段和各链路状态。两者都不传时返回完整列表，顺序不变 `serial_evidence` 只说明下载设备的板号证据。回到系统后，按当前的板号、连接编号及对应的链路状态核对目标。 |
 | `list_terminal_sessions` | 列出网页上的串口、ADB 和 SSH 会话，返回设备连接编号和当前输入控制者 |
 | `read_terminal` | 旁观串口、ADB 或 SSH 会话，返回字节游标和截断信息。已读到最新位置时，可等下一批输出 |
@@ -260,7 +260,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `send_input` | 向当前终端发送原始文本或控制字符，可选追加回车；不要求特定操作系统 |
 | `execute_terminal_command` | 在已打开的 ADB 或 SSH 终端执行一条 Shell 命令。旁观者从网页的原页签看输出，工具返回退出码和字节范围。控制权由原会话核对，结果待核实时用 `read_terminal` 从 `start_off` 查询 |
 | `execute_command` | 使用现有 SSH 配置执行 POSIX shell 命令，返回退出码及完成状态 |
-| `execute_adb_command` | 通过已核实的 USB ADB 执行板端命令。按原任务编号读取输出、退出码和串口游标 |
+| `execute_adb_command` | 在已核实的 USB ADB 上执行一条命令并保存回执。直连时先调用 `claim_board`，按原请求号查回任务 |
 | `start_task` | 提交设备识别、建立终端或板卡控制，包括复位、上电、断电、唤醒和进入下载模式。建立 SSH 或 ADB 会话需要板卡授权、全设备授权或主访问凭据。主访问 MCP 可用 `kind=ssh-connect` 和原连接编号、请求编号提交 SSH 用户及密码。登录成功并核对板卡身份后可保存凭据，回执无密码 |
 | `hardware_actions` | 查询可用控制动作、通路、接线版本和控制器观测。用 `list_devices` 返回的 `connection_id` 核对设备连接。带 `request_id` 提交板控任务后，`start_task` 会核对回执中的动作、板卡序列号和连接编号 |
 | `verify_adb_wiring` | 在已识别板卡的当前连接上执行设备信息中的「核实 ADB」，返回物理端口和启动编号，并更新工位接线记录 |
@@ -416,7 +416,13 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 
 使用 `download_controller_image` 时保留原 `request_id`。若提交响应丢失，工具会按原下载参数查询任务。需要再次核对时，带上原参数并传 `lookup_only=true`，对应网页的「核对原下载任务」。若同一镜像已经缓存，新请求编号也会指向原任务。用 `get_task(request_id=原编号)` 查询进度、缓存文件编号和摘要。
 
-单机默认仍可直接使用；平台或 Agent 需要跨连接执行占用时，先查询能力，再申请板级占用。
+在工位直接执行 ADB 命令时，先用 `list_devices` 核对板号与当前连接，用 `get_capabilities` 确认支持板卡执行占用。使用同一凭据和 MCP 进程依次操作。
+
+1. 调用 `claim_board` 申请目标板，确认成功后再执行。资源中心分配的会话由中心管理占用，跳过自行申请和释放。
+2. 调用一次 `execute_adb_command`，带上当前 `connection_id` 和唯一的 `request_id`。命令和输出会进入历史，避免传入敏感信息。
+3. 调用 `get_task`，按原请求号核对任务状态、输出和退出码。响应丢失时仍按原号查询，避免重复执行。
+4. 确认命令已结束，再用 `release_board` 释放本次申请的占用。状态不明时先核实原任务和占用情况。
+
 占用只约束当前 collector，不能代替云平台的业务设备申请。到期、撤销或 collector 重启后进入恢复，
 不自动换一个占用重试。MCP 重启可能丢失内存中的证明，先用 `get_input_owner` 查看；
 原证明无法恢复时由工位管理员或该板卡的维护者明确恢复（网页或 `recover_board_lease`），查询不会泄露证明。

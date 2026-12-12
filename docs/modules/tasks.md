@@ -221,10 +221,14 @@ UTF-8 bytes) and the current board connection ID. Optional `timeout` is the
 number of seconds to wait for the ADB receipt (1–3600, default 60). Access
 requires owner, all-device, or matching identified-board authorization.
 
-```sh
-python3 decklabctl.py --device example-board adb-command 'uname -a' --request-id example-adb-001
-python3 decklabctl.py --device example-board task-request example-adb-001
-```
+With the Go registry, a direct Agent must hold a board execution lease.
+The standalone CLI command does not acquire one. For scripted access keep
+one `decklabctl.Client` instance, select the board, call `claim_board`, and
+submit `adb-command` once with `submit_task`. Use `task_by_request` with the
+original ID to confirm completion and the exit status before calling
+`release_board`. If the outcome is unknown, keep the original request ID
+and check its receipt. The [MCP guide](mcp.md) describes the equivalent
+tools. Resource center sessions use the lease managed by the center.
 
 The private task record stores the command, start time, the first 4 KiB of each
 output stream and the confirmed remote exit code. Keep credentials out of

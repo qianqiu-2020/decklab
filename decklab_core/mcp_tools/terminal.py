@@ -210,7 +210,7 @@ def register_terminal_tools(server, adapter, Context, read_only, write, call):
     @server.tool(annotations=write, structured_output=True)
     def execute_adb_command(device: str, command: str, request_id: str, ctx: Context, timeout: int = 60,
                             connection_id: str = '', execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Start one USB ADB shell command on a verified board. Check get_task for the saved command, output, confirmed exit and serial cursor. Command and output enter history. A lost receipt requires observing the original task."""
+        """Run one audited USB ADB command. On a direct workstation, claim_board first. A center allocation uses its managed lease. Use the current connection_id and a unique request_id. Check get_task by request_id for output and confirmed exit, including after a lost reply. Do not resubmit. After completion release_board only for your own claim."""
         return call(ctx, adapter.adb_command, device=device, command=command, request_id=request_id,
                     timeout=timeout, connection_id=connection_id, execution_lease=execution_lease)
 

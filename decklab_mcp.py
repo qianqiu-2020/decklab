@@ -2836,7 +2836,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=staging, structured_output=True)
     def claim_board(device: str, ctx: Context, ttl: int = 300) -> dict[str, Any]:
-        """Claim the collector's optional board execution lease for 30–3600 seconds. Requires execution_lease.supported from get_capabilities. Proof stays in this MCP process for this Bearer and board; output is public metadata only. Missing proof never permits replacing an existing owner. No fleet or cross-platform exclusivity."""
+        """Claim a board on this collector for 30–3600 seconds. Required before execute_adb_command on direct Go workstations. Check execution_lease.supported in get_capabilities. Proof stays in this MCP process for this Bearer and board. A center allocation manages its own lease. Never replace an existing owner."""
         return call(ctx, adapter.claim_board, device=device, ttl=ttl)
 
     @server.tool(annotations=staging, structured_output=True)

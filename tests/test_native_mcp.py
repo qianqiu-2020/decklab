@@ -161,6 +161,14 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual(error.exception.request_id, 'reconnect-fixture')
             self.assertEqual(client.post.call_count, 3)
 
+    def test_adb_tool_describes_lease_and_original_task_lookup(self):
+        registry = ToolRegistry(mcp.Adapter(mcp.Settings()))
+        descriptions = {tool['name']: tool['description'] for tool in registry.tools}
+        text = descriptions['execute_adb_command']
+        for step in ('claim_board', 'request_id', 'get_task', 'release_board'):
+            self.assertIn(step, text)
+        self.assertIn('execute_adb_command', descriptions['claim_board'])
+
     def test_power_task_schema_covers_the_station_power_and_boot_actions(self):
         from decklab_core.api_contract import BOARD_POWER_ACTIONS
 
