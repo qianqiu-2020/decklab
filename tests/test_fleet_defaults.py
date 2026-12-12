@@ -1,5 +1,5 @@
 """Station deployment defaults, credential scope and real TLS over loopback."""
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -31,11 +31,14 @@ class FleetDefaultsTests(unittest.TestCase):
         self.assertEqual(inspect_edition(self.root), 'internal')
         with mock.patch.object(fleet_defaults, 'ROOT', self.root), mock.patch.dict('os.environ', {}, clear=True):
             transport = mock.Mock(return_value={'node_id': 'a' * 32})
+            # An internal install starts a bootstrap watcher. Stop it before
+            # enrolling the fixture, which has no collector to synchronize.
+            with closing(FleetNode(self.root, None, transport=transport)) as preview:
+                self.assertEqual(preview.start().snapshot()['center_url'], self.center)
+                self.assertFalse(preview.path.exists())
+                transport.assert_not_called()
             node = FleetNode(self.root, None, transport=transport)
             self.addCleanup(node.close)
-            self.assertEqual(node.start().snapshot()['center_url'], self.center)
-            self.assertFalse(node.path.exists())
-            transport.assert_not_called()
             with mock.patch.object(node, 'start'):
                 node.enroll('https://owner.example.test', 'example-invite-code', 'workstation')
             with mock.patch.dict('os.environ', {'DECKLAB_FLEET_CENTER_URL': 'https://different.example.test'}):
