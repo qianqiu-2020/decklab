@@ -109,6 +109,30 @@ class ConnectionAccessTests(unittest.TestCase):
             with urlopen(request, timeout=5) as response:
                 self.assertNotIn('port_candidate', response.read().decode())
 
+    def test_registry_state_survives_empty_filtered_device_directory(self):
+        with protected_connection() as fixture:
+            fixture.device.simulated = True
+            all_token, _ = fixture.grant_store.issue('all')
+            single, _ = fixture.grant_store.issue('device', 'SN-EXAMPLE-OFFLINE')
+            fixture.device.connection_id = 'replacement-connection'
+            original = fixture.device.snapshot
+
+            def degraded():
+                return dict(original(), registry_degraded=True)
+
+            with mock.patch.object(fixture.device, 'snapshot', degraded):
+                for token, count in ((fixture.owner_token, 1), (all_token, 1), (single, 0), (fixture.token, 0)):
+                    status, body = api_request(fixture.url, '/api/devices', token)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(len(body['devices']), count)
+                    self.assertIs(body['registry_degraded'], True)
+                    self.assertNotIn('registry', body)
+                self.assertEqual(set(body), {'devices', 'server_time', 'registry_degraded'})
+            status, body = api_request(fixture.url, '/api/devices', fixture.token)
+            self.assertEqual(status, 200)
+            self.assertEqual(body['devices'], [])
+            self.assertIs(body['registry_degraded'], False)
+
     def test_terminal_wait_returns_new_bytes_and_honors_revocation_during_read(self):
         with protected_connection() as fixture, ThreadPoolExecutor(max_workers=1) as executor:
             device = fixture.device

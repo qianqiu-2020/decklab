@@ -651,8 +651,11 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                     links = board_links_many(self.manager, observations, actor, book, connection_only=connection_only)
                 except UartDiscoveryError as error:
                     return self._json(503, {'error': str(error)})
-            degraded = (any(row.get('registry_degraded') for row in devs)
-                        or inventory and registry.health()['state'] == 'degraded')
+            # An empty inventory has no row to signal a slow or lost owner.
+            # These checks use local state and never dispatch a registry request.
+            degraded = any(row.get('registry_degraded') for row in devs)
+            if callable(getattr(registry, 'health', None)):
+                degraded = degraded or registry.health()['state'] == 'degraded' or not registry.available()
             for snapshot, board in zip(devs, links):
                 snapshot['links'] = board
                 if degraded:
@@ -661,7 +664,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                         link['capabilities'] = []
             annotate_devices(devs, aliases)
             devs.sort(key=lambda x: x['key'])
-            return self._json(200, {'devices': devs, 'by_path': BY_PATH,
+            return self._json(200, {'devices': devs, 'registry_degraded': degraded, 'by_path': BY_PATH,
                                     'storage': disk_status(LOG_ROOT, self.manager.maintenance.policy),
                                     'usb_serial_warnings': usb_serial_warnings(),
                                     'server_time': time.time()})

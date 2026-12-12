@@ -51,7 +51,10 @@ def scoped_device_directory(upstream, grant):
         if 'capture_events' in item:
             item['capture_events'] = [event for event in item['capture_events']
                                       if event.get('connection_id') == connection_id]
-    return response(200, {'devices': devices, 'server_time': payload.get('server_time')})
+    directory = {'devices': devices, 'server_time': payload.get('server_time')}
+    if isinstance(payload.get('registry_degraded'), bool):
+        directory['registry_degraded'] = payload['registry_degraded']
+    return response(200, directory)
 
 
 def read_station_query(connect, route, grant, *, remote=False):

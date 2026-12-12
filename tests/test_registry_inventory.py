@@ -326,18 +326,44 @@ class InventoryTests(unittest.TestCase):
                 if change == 'connection':
                     self.assertIn(change, self.manager.armed_paths)
 
+    def test_empty_inventory_reports_local_registry_state_without_queries(self):
+        self.manager.devices.clear()
+        self.manager.boards.clear()
+
+        def check(expected):
+            status, body = self.get()
+            self.assertEqual(status, 200)
+            self.assertEqual(body['devices'], [])
+            self.assertIs(body['registry_degraded'], expected)
+            self.assertNotIn('registry', body)
+            self.assertFalse(self.calls)
+
+        check(False)
+        self.owner._slow_sequence = 1
+        check(True)
+        self.owner._slow_sequence = None
+        self.owner._worker_slow = True
+        check(True)
+        self.owner._worker_slow = False
+        check(False)
+        self.owner.available.return_value = False
+        check(True)
+
     def test_one_timeout_per_inventory_and_station_wide_recovery(self):
         failed = dict(version=1, status=503, detail='board catalogue read timed out')
         with patch.object(self.owner, '_dispatch', return_value=failed) as calls:
             for retry_at in (0, None, 0):
                 if retry_at is not None:
                     self.owner._retry_at = retry_at
-                rows = self.get()[1]['devices']
-                self.assertTrue(all(r['registry_degraded'] for r in rows))
+                body = self.get()[1]
+                self.assertIs(body['registry_degraded'], True)
+                self.assertTrue(all(r['registry_degraded'] for r in body['devices']))
                 self.assertEqual(calls.call_count, int(retry_at is not None))
                 calls.reset_mock()
         self.owner._retry_at = 0
-        self.assertFalse(any(r.get('registry_degraded') for r in self.get()[1]['devices']))
+        recovered = self.get()[1]
+        self.assertIs(recovered['registry_degraded'], False)
+        self.assertFalse(any(r.get('registry_degraded') for r in recovered['devices']))
         self.assertEqual(self.owner.health()['state'], 'ok')
 
     def test_last_row_failure_disables_every_row(self):
@@ -351,6 +377,7 @@ class InventoryTests(unittest.TestCase):
             with patch.object(self.owner, '_dispatch', fail_pending):
                 status, body = self.get()
                 self.assertEqual(status, 200)
+                self.assertIs(body['registry_degraded'], True)
                 for row in body['devices']:
                     self.assertTrue(row['registry_degraded'])
                     self.assertIsNone(row['input_owner'])
