@@ -5032,7 +5032,8 @@ test('flash wiring shortcuts show pending ports or the station overview without 
   h.select('A');
   h.get('device-search').value='A'; h.get('device-search').emit('input');
   const before = h.terminals.length, start = h.requests.length;
-  flash.openPendingPorts();
+  flash.openPendingPorts('SN-A · ESPHome controller-1 · 槽位 1');
+  assert.match(h.get('share-status').textContent, /SN-A.*controller-1.*槽位 1/);
   assert.equal(h.get('device-search').value, '');
   assert.deepEqual(h.get('grid').children.map(item=>item.dataset.key).sort(), ['first','second']);
   assert.equal(h.terminals.length, before);
@@ -5044,6 +5045,41 @@ test('flash wiring shortcuts show pending ports or the station overview without 
   assert.match(h.document.body.children.at(-1).textContent, /工位接线/);
   assert.ok(!h.requests.some(r=>['/api/task-start','/api/identify-batch','/api/usb-download-resolve'].includes(r.url)
     || r.url === '/api/control-slots' && r.body.action !== 'list'));
+});
+
+test('flash wiring shortcuts locate only a freshly matched network origin, controller, slot and board', async () => {
+  const first = {origin:'https://a.example.test', key:'A/2', serial:'ONE'};
+  const target = {origin:'https://b.example.test', key:'B/2', serial:'TWO'};
+  for (const changed of [null, {key:'B/1'}, {origin:first.origin}, {serial:'OTHER'}, {suspended_on:'example-port'}]) {
+    let flash;
+    const h = harness({flashCapture:true, flashOptions:config=>{ flash=config; }});
+    h.take('/api/access').resolve({board_recovery_authorized:true});
+    h.take('/api/devices').resolve({devices:[]}); await drain();
+    h.get('b-flash-discover').click(); await drain();
+    const start = h.requests.length;
+    flash.openWiring(target);
+    h.take('/api/control-slots', r=>h.requests.indexOf(r) >= start && r.body.action === 'list').resolve({
+      revision:'example', boards:[], serial_controllers:[], connections:[first.origin,target.origin],
+      controllers:[{id:'A',origin:first.origin},{id:'B',origin:target.origin}], bindings:[first,{...target,...changed}]});
+    await drain();
+    const dialog = h.document.body.children.at(-1);
+    const descendants = node => [node, ...(node.children || []).flatMap(descendants)];
+    const byId = id => descendants(dialog).find(node=>node.getAttribute?.('id') === id);
+    const address = descendants(dialog).find(node=>node.getAttribute?.('type') === 'url');
+    assert.equal(address.value, changed ? '' : target.origin);
+    assert.equal(byId('wiring-batch-controller').value, changed ? '' : 'B');
+    assert.match(dialog.textContent, changed ? /无法确认原接线.*重新选择/ : /TWO.*b.example.test.*B\/2.*自行选择/);
+    assert.equal(byId('wiring-batch-slot-2'), undefined);
+    assert.ok(!h.requests.slice(start).some(r=>['/api/identify-batch','/api/task-start'].includes(r.url)
+      || r.url === '/api/control-slots' && r.body.action !== 'list'));
+    if (!changed) {
+      byId('wiring-batch-scan').click();
+      const {body} = h.take('/api/control-slots', r=>r.body.action === 'discover');
+      assert.equal(body.origin, target.origin);
+      assert.equal(body.controller, 'B');
+      assert.equal(body.token, '');
+    }
+  }
 });
 
 test('workbench launchers preserve USB-only and selected-board flashing scopes', async () => {

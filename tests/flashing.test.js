@@ -5693,7 +5693,7 @@ test('only saved slots appear, preferring serial control, with suspended and net
   assert.match(boundRow(h, 'PENDING').textContent, /换板待确认/);
   assert.equal(boundButton(h, 'PENDING'), undefined);
   assert.equal(boundButton(h, 'OFFLINE').disabled, true);
-  assert.match(boundRow(h, 'OFFLINE').textContent, /需要串口板控槽位/);
+  assert.match(boundRow(h, 'OFFLINE').textContent, /此页面不支持仅通过网络槽位/);
   boundButton(h, 'OFFLINE').emit('click');
   assert.match(boundRow(h, liveDevice.serial).textContent, /Home Assistant 槽位 2/);
   boundButton(h, liveDevice.serial).click();
@@ -5787,7 +5787,7 @@ test('degraded device replies and directory invalidation block stale board actio
   degraded = true; h.api.invalidateUSB();
   stale.emit('click');
   degraded = false; h.api.refreshUSB(); await drain();
-  resolve.resolve({mode:'console'}); await drain();
+  resolve.resolve({mode:'console', serial:usbDevice.serial}); await drain();
   await boundInventory(h, {devices:[liveDevice]}, wiring);
   assert.equal(h.paths.filter(p => p === '/api/usb-download-resolve').length, 1);
   assert.ok(!h.paths.includes('/api/flash-capabilities'));
@@ -5799,46 +5799,92 @@ test('console recovery uses the fresh live device even if the wiring request fai
   const h = harness(undefined, panelControls);
   await openBoundHome(h, [usbDevice], [{serial:usbDevice.serial, slot:1}], {usb_only_download:true});
   boundButton(h, usbDevice.serial).click();
-  h.take('/api/usb-download-resolve').resolve({mode:'console'}); await drain();
+  h.take('/api/usb-download-resolve').resolve({mode:'console', serial:usbDevice.serial}); await drain();
   await boundInventory(h, {devices:[{...usbDevice, alive:true, connection_id:'fresh'}]}, {error:'unavailable'});
   h.take('/api/flash-capabilities?key=dev-usb');
 });
 
+const savedUSB = {slot:0, serial:usbDevice.serial, controller_key:'ctrl-example'};
+const missingUSB = {ok:false, mode:'unavailable', error:'请先接上日志串口。请在“USB 串口接线”中核对。',
+  code:'usb-download-no-known-port'};
+
 test('only the missing-port resolve code offers the pending UART list and never retries or chooses a port', async () => {
   for (const code of [undefined, 'usb-download-multiple-ports', 'usb-download-no-known-port']) {
-    let opened = 0;
-    const h = harness(undefined, {...panelControls, openPendingPorts:()=>opened++, openWiring:()=>assert.fail()});
-    await openBoundHome(h, [usbDevice], [{slot:0, serial:usbDevice.serial}]);
+    const visits = [];
+    const h = harness(undefined, {...panelControls, openPendingPorts:hint=>visits.push(hint), openWiring:()=>assert.fail()});
+    await openBoundHome(h, [usbDevice], [savedUSB]);
     boundButton(h, usbDevice.serial).click();
-    const error = '请先接上日志串口。请在“USB 串口接线”中核对。';
-    h.take('/api/usb-download-resolve').resolve({ok:false, mode:'unavailable', error, reason:error, code}, 409);
-    await drain();
+    h.take('/api/usb-download-resolve').resolve({...missingUSB, code}, 409); await drain();
+    if (code === missingUSB.code) {
+      h.take('/api/control-slots').resolve({serial_bindings:[savedUSB]}); await drain();
+    }
     const notice = boundPanel(h).children[0].children.at(-1);
     assert.match(notice.textContent, /接上日志串口.*USB 串口接线/);
     assert.doesNotMatch(notice.textContent, /批量识别/);
     const action = notice.children.find(node=>node.tagName === 'button');
-    assert.equal(opened, 0);
-    if (code === 'usb-download-no-known-port') {
+    assert.equal(visits.length, 0);
+    if (code === missingUSB.code) {
       assert.equal(action.textContent, '查看待识别串口');
       action.click(); action.emit('click');
-      assert.equal(opened, 1);
+      h.take('/api/control-slots').resolve({serial_bindings:[savedUSB]}); await drain();
+      assert.equal(visits.length, 1);
+      assert.match(visits[0], /SN-EXAMPLE-2.*ctrl-example.*槽位 0.*请选择/);
       assert.equal(h.get('flash-dialog').open, false);
     } else assert.equal(action, undefined);
-    assert.deepEqual(h.paths.filter(p=>p === '/api/usb-download-resolve' || p === '/api/control-slots'
-      || p === '/api/identify-batch' || p === '/api/task-start'), ['/api/control-slots', '/api/usb-download-resolve']);
+    assert.deepEqual(h.paths.filter(p=>p === '/api/usb-download-resolve'
+      || p === '/api/identify-batch' || p === '/api/task-start'), ['/api/usb-download-resolve']);
+    assert.ok(!h.requests.some(r=>r.url === '/api/control-slots'));
   }
 });
 
-test('network wiring offers batch identification only through an explicit visit to Manage wiring', async () => {
-  let visits = 0;
-  const h = harness(undefined, {...panelControls, openPendingPorts:()=>assert.fail(), openWiring:()=>visits++});
+test('a missing-port reply cannot offer obsolete serial wiring after a type, controller or slot change', async () => {
+  for (const changed of [{bindings:[{serial:usbDevice.serial, key:'A/2', origin:'https://a.example.test'}]},
+    {}, {serial_bindings:[{...savedUSB, controller_key:'other'}]}, {serial_bindings:[{...savedUSB, slot:2}]},
+    {serial_bindings:[{...savedUSB, suspended_on:'example'}]}, {error:'unavailable'}]) {
+    const h = harness(undefined, {...panelControls, openPendingPorts:()=>assert.fail()});
+    await openBoundHome(h, [usbDevice], [savedUSB]);
+    boundButton(h, usbDevice.serial).click();
+    h.take('/api/usb-download-resolve').resolve(missingUSB, 409); await drain();
+    h.take('/api/control-slots').resolve(changed, changed.error ? 503 : 200); await drain();
+    assert.match(boundPanel(h).textContent, /无法确认原接线.*刷新列表/);
+    assert.doesNotMatch(boundPanel(h).textContent, /查看待识别串口|USB 串口接线/);
+    assert.equal(boundRows(h).length, 0);
+  }
+});
+
+test('a pending-port click rechecks the original slot before leaving the workspace', async () => {
+  const h = harness(undefined, {...panelControls, openPendingPorts:()=>assert.fail()});
+  await openBoundHome(h, [usbDevice], [savedUSB]);
+  boundButton(h, usbDevice.serial).click();
+  h.take('/api/usb-download-resolve').resolve(missingUSB, 409); await drain();
+  h.take('/api/control-slots').resolve({serial_bindings:[savedUSB]}); await drain();
+  boundPanel(h).children[0].children.at(-1).children.find(node=>node.tagName === 'button').click();
+  h.take('/api/control-slots').resolve({serial_bindings:[]}); await drain();
+  assert.equal(h.get('flash-dialog').open, true);
+  assert.match(boundPanel(h).textContent, /无法确认原接线/);
+});
+
+test('network wiring carries the complete saved source and distinguishes reused slot numbers', async () => {
+  const visits = [];
+  const h = harness(undefined, {...panelControls, openPendingPorts:()=>assert.fail(), openWiring:b=>visits.push(b)});
   h.api.open(null); await drain();
-  await boundInventory(h, {devices:[]}, {bindings:[{serial:usbDevice.serial, key:'A/2'}]});
-  const cell = boundRow(h, usbDevice.serial).children[4];
-  assert.match(cell.textContent, /请接上日志串口/);
-  assert.equal(visits, 0);
-  cell.children.find(node=>node.tagName === 'button' && node.textContent.includes('批量识别')).click();
-  assert.equal(visits, 1);
+  const bindings = [{serial:'ONE', key:'A/2', origin:'https://a.example.test'},
+    {serial:'TWO', key:'B/2', origin:'https://b.example.test'}];
+  await boundInventory(h, {devices:[]}, {bindings:[...bindings,
+    {serial:'BAD', key:'C/2', origin:'https://example.test/?private=omit-me'}],
+    serial_bindings:[savedUSB, {...savedUSB, serial:'OTHER', controller_key:'other-controller'}]});
+  assert.doesNotMatch(boundPanel(h).textContent, /omit-me/);
+  assert.match(boundRow(h, savedUSB.serial).textContent, /ctrl-example/);
+  assert.match(boundRow(h, 'OTHER').textContent, /other-controller/);
+  assert.equal(visits.length, 0);
+  for (const binding of bindings) {
+    const row = boundRow(h, binding.serial);
+    assert.ok(row.children[1].textContent.includes(binding.origin + ' · ' + binding.key));
+    assert.match(row.textContent, /请接上日志串口/);
+    row.children[4].children.find(node=>node.tagName === 'button' && node.textContent.includes('批量识别')).click();
+    assert.deepEqual({...visits.at(-1)}, binding);
+  }
+  assert.equal(visits.length, 2);
   assert.equal(h.get('flash-dialog').open, true);
   assert.ok(!h.paths.includes('/api/usb-download-resolve') && !h.paths.includes('/api/identify-batch'));
 });
@@ -5855,6 +5901,82 @@ test('a stale missing-port failure cannot add a pending UART action after reopen
   late.resolve({error:'late failure', code:'usb-download-no-known-port'}, 409); await drain();
   assert.doesNotMatch(boundPanel(h).textContent, /late failure|待识别串口/);
   assert.equal(boundButton(h, liveDevice.serial).disabled, false);
+});
+
+function usbRun(request) {
+  return {id:'example-run', kind:'hardware-enter-download', actor:'web', state:'running',
+    request_id:request.payload.request_id, board_targets:[usbDevice.serial]};
+}
+
+test('choosing and clearing an image preserves the original USB task without adopting it over another selection', async () => {
+  const h = harness(undefined, panelControls);
+  const target = {target_id:'residual', target_generation:'gen', serial:liveDevice.serial, mode:'loader'};
+  h.api.discover();
+  h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target, capabilities}); await drain();
+  const inventory = () => boundInventory(h, {devices:[liveDevice,usbDevice]}, {serial_bindings:[savedUSB]});
+  await inventory();
+  const oldButton = boundButton(h, usbDevice.serial);
+  oldButton.click();
+  const pending = h.take('/api/usb-download-resolve'), task = usbRun(pending);
+  h.get('fl-cache').click(); h.chooseImage(artifact); await drain();
+  assert.equal(boundPanel(h).hidden, true);
+  pending.resolve({mode:'usb-only', task}); await drain();
+  const poll = h.take('/api/task?id=example-run');
+  assert.ok(h.get('fl-bound-run').textContent.includes(task.request_id));
+  assert.match(h.get('fl-bound-run').textContent, /example-run/);
+  h.get('fl-source-clear').click(); await drain();
+  await inventory();
+  oldButton.emit('click');
+  assert.equal(boundButton(h, usbDevice.serial), undefined);
+  assert.match(boundPanel(h).textContent, /example-run/);
+  const before = h.get('fl-status').textContent;
+  poll.resolve({task:{...task,state:'completed',result:{flash_target:{
+    serial:usbDevice.serial, target_id:'new-target', target_generation:'new-generation'}}}}); await drain();
+  assert.equal(h.get('fl-status').textContent, before);
+  assert.match(h.get('fl-bound-run').textContent, /example-run.*下载任务已结束/);
+  assert.equal(h.paths.filter(p=>p === '/api/usb-download-resolve').length, 1);
+  assert.ok(!h.paths.includes('/api/flash-capabilities'));
+});
+
+test('lost USB submissions query the original request only and report an unconfirmed result', async () => {
+  for (const found of [false, true]) {
+    const h = harness(undefined, panelControls);
+    await openBoundHome(h, [usbDevice], [savedUSB]);
+    boundButton(h, usbDevice.serial).click();
+    const request = h.take('/api/usb-download-resolve');
+    request.reject(new Error('lost')); await drain();
+    const query = h.take('/api/task?request_id=' + request.payload.request_id);
+    assert.ok(query.url.endsWith('serial=' + usbDevice.serial));
+    if (found) {
+      const task = usbRun(request);
+      query.resolve({task}); await drain();
+      h.take('/api/task?id=example-run').resolve({task:{...task,state:'failed',outcome:'unknown'}});
+    } else query.resolve({error:'no record'}, 404);
+    await drain();
+    assert.equal(h.paths.filter(p=>p === '/api/usb-download-resolve').length, 1);
+    assert.match(h.get('fl-bound-run').textContent, /未确认/);
+    assert.ok(h.get('fl-bound-run').textContent.includes(request.payload.request_id));
+  }
+});
+
+test('resolve and polling receipts must match the original request, actor, operation and board', async () => {
+  for (const change of [{request_id:'other'}, {actor:'other'}, {kind:'identify'}, {board_targets:['other']}]) {
+    for (const atStart of [true, false]) {
+      const h = harness(undefined, panelControls);
+      await openBoundHome(h, [usbDevice], [savedUSB]);
+      boundButton(h, usbDevice.serial).click();
+      const pending = h.take('/api/usb-download-resolve'), task = usbRun(pending);
+      if (!atStart) { pending.resolve({mode:'usb-only', task}); await drain(); }
+      const reply = atStart ? pending : h.take('/api/task?id=example-run');
+      reply.resolve({mode:'usb-only', task:{...task, ...change, state:'completed', result:{flash_target:{
+        serial:usbDevice.serial, target_id:'wrong-target', target_generation:'generation'}}}}); await drain();
+      assert.match(boundPanel(h).textContent, /不匹配.*未确认/);
+      assert.ok(!h.paths.includes('/api/flash-capabilities'));
+      assert.equal(h.paths.filter(p=>p === '/api/usb-download-resolve').length, 1);
+    }
+  }
 });
 
 test('a USB-only board submits the resolve route and adopts the published flashing target', async () => {

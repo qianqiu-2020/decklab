@@ -259,7 +259,8 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
         h('details', {id:'fl-task-details', class:'fl-details', hidden:true})),
       h('div', {id:'fl-footer', class:'ft-actions fl-actions'},
         h('div', {class:'fl-messages'}, h('p', {id:'fl-status', role:'status'}),
-          h('p', {id:'fl-task-status', role:'status'})),
+          h('p', {id:'fl-task-status', role:'status'}),
+          h('p', {id:'fl-bound-run', role:'status', hidden:true})),
         h('span', {id:'fl-edit-actions', style:'display:contents'}),
         h('label', {id:'fl-target-storage-field', hidden:true}), h('div', {id:'fl-confirm-options'}),
         h('span', {id:'fl-run-actions', style:'display:contents'})));

@@ -376,11 +376,12 @@ import {mountWorkbenchToolbar} from './toolbar';
   }
   const flashing = createWorkbenchFlashEntry({
     degraded:deviceDirectory.degraded,
-    openPendingPorts() {
+    openPendingPorts(hint) {
       boardNavigation.showDirectory();
       deviceDirectory.showPending();
+      UI.showTerminalStatus(hint, $('share-status'));
     },
-    openWiring() { void controlSlots.open(null, null, id => diagnostics.task(null, id)); },
+    openWiring(binding) { void controlSlots.open(binding, null, id => diagnostics.task(null, id)); },
     byId: $, fetch: fetch, formatBytes: fmt, copyText: copyText,
     isOwner: function () { return boardRecoveryAuthorized; },
     canRecoverHolds: canRecoverHolds,

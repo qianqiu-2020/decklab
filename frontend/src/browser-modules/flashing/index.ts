@@ -4,7 +4,7 @@ import type {imageStore as imageStoreModule} from '../image-store';
 import type {imageWorkspaces} from '../image-workspaces';
 import {mountFlashTaskRecord} from './evidence/task-record';
 import {mountCatalogue, mountInspectedCatalogue} from './evidence/catalogue';
-import {mountBoundBoards} from './evidence/bound-boards';
+import {mountBoundBoards, type BoundBoardsOptions} from './evidence/bound-boards';
 import {createControlledDownload, createDownloadPreparation} from './evidence/controlled-download';
 import {createDeviceLaunch} from './evidence/device-launch';
 import {mountEEPROM} from './evidence/eeprom';
@@ -64,8 +64,8 @@ interface FlashingOptions {
   clientId?: string;
   isOwner?(): boolean;
   degraded?(): boolean;
-  openPendingPorts?(): void;
-  openWiring?(): void;
+  openPendingPorts?: BoundBoardsOptions['openPendingPorts'];
+  openWiring?: BoundBoardsOptions['openWiring'];
   canRecoverHolds?(): boolean;
   maintenanceActor?(): string;
   canManageFastbootSequences?(): boolean;
@@ -95,9 +95,9 @@ function create(options: FlashingOptions) {
     isOwner:function () { return !!options.isOwner?.(); },
     degraded:options.degraded,
     openWiring:options.openWiring,
-    openPendingPorts:options.openPendingPorts && function () {
+    openPendingPorts:options.openPendingPorts && function (hint) {
       $('flash-dialog').close();
-      options.openPendingPorts?.();
+      options.openPendingPorts?.(hint);
     },
     currentTarget:() => board,
     targetSerial:() => board?.target_id ? targetView.linkedSerial(board) || capabilities?.board_serial : undefined,
