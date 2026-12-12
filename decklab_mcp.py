@@ -457,7 +457,10 @@ class Adapter:
             rows = [row for row in result.get('devices') or [] if isinstance(row, dict)
                     and (not device or device in (row.get('key'), row.get('serial'), row.get('connection_id')))]
         if compact:
-            return {'devices': [self._compact_device(row) for row in rows], 'server_time': result.get('server_time')}
+            directory = {'devices': [self._compact_device(row) for row in rows], 'server_time': result.get('server_time')}
+            if isinstance(result.get('registry_degraded'), bool):
+                directory['registry_degraded'] = result['registry_degraded']
+            return directory
         return dict(result, devices=rows)
 
     def check_owner(self, token):

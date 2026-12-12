@@ -84,6 +84,9 @@ class InventoryTests(unittest.TestCase):
         return request.do_GET()
 
     def listing(self, grant=None, compact=True):
+        return self.listing_response(grant, compact)['devices']
+
+    def listing_response(self, grant=None, compact=True, device=''):
         connection = Mock()
 
         def forward(method, route, headers):
@@ -100,7 +103,42 @@ class InventoryTests(unittest.TestCase):
 
         adapter = Adapter(SimpleNamespace(url='https://example.test', token='', actor='web', timeout=1),
                           client_factory=lambda *_: SimpleNamespace(request=request, serial=''))
-        return adapter.devices(compact=compact)['devices']
+        return adapter.devices(compact=compact, device=device)
+
+    def test_compact_directory_preserves_only_boolean_status_across_filters(self):
+        for empty in (False, True):
+            if empty:
+                self.manager.devices.clear()
+                self.manager.boards.clear()
+            for degraded in (True, False):
+                self.owner._slow_sequence = 1 if degraded else None
+                for scope in (None, 'all', 'device', 'connection'):
+                    grant = dict(scope=scope, revocation_generation=1, actor='shared-agent/0000000000000000',
+                                 serial='missing', connection_id='old') if scope else None
+                    for selector in ('', 'missing'):
+                        with self.subTest(empty=empty, degraded=degraded, scope=scope, selector=selector):
+                            compact = self.listing_response(grant, device=selector)
+                            full = self.listing_response(grant, compact=False, device=selector)
+                            self.assertEqual(set(compact), {'devices', 'server_time', 'registry_degraded'})
+                            self.assertIs(compact['registry_degraded'], degraded)
+                            self.assertIs(full['registry_degraded'], degraded)
+                            expected = 0 if empty or selector or scope in ('device', 'connection') else 4
+                            self.assertEqual(len(compact['devices']), expected)
+                            self.assertEqual(len(full['devices']), expected)
+                            if scope:
+                                self.assertFalse(any('port_candidate' in row for row in compact['devices']))
+
+    def test_compact_directory_omits_diagnostics_and_non_boolean_status(self):
+        payload = {'devices': [], 'server_time': 1, 'registry': {'timeouts': 42}}
+        adapter = Adapter(SimpleNamespace(url='https://example.test', token='', actor='web', timeout=1),
+                          client_factory=lambda *_: SimpleNamespace(request=lambda _: payload, serial=''))
+        for value in (None, 1, 'true', {'state': 'degraded'}):
+            if value is not None:
+                payload['registry_degraded'] = value
+            self.assertIs(adapter.devices(), payload)
+            self.assertEqual(adapter.devices(compact=True), {'devices': [], 'server_time': 1})
+        payload['registry_degraded'] = True
+        self.assertEqual(adapter.devices(compact=True), {'devices': [], 'server_time': 1, 'registry_degraded': True})
 
     def test_record_loop_devices_health_and_mcp_dispatches(self):
         manager = self.manager
