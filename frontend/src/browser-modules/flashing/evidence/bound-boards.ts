@@ -131,6 +131,7 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
   let loaded = false, loading = false, loadError = '';
   let usbOnlySupported = false, degraded = false;
   let activeSerial = '', activeTask: USBOnlyTask | null = null;
+  let wiringChanged = false;
   const receipt = options.byId('fl-bound-run');
   let adopting: FlashBoard | undefined;
   let lastError = '', lastNotice = '', lastTask = '';
@@ -405,6 +406,16 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
     adopting = undefined;
     activeSerial = '';
     activeTask = null;
+    if (wiringChanged) {
+      wiringChanged = false;
+      // Keep the receipt, but never adopt a target or reuse rows from the
+      // previous wiring. Coalesce all changes during this run into one read.
+      if (outcome.task || outcome.error) report(tr(outcome.error || '下载任务已结束，请查看原任务。'), outcome.task);
+      else receipt.hidden = true;
+      if (!host.hidden && available()) await load(true);
+      else reset();
+      return;
+    }
     if (stale || outcome.mode === 'observed') {
       if (outcome.task || outcome.unknown) report(tr(outcome.error || '下载任务已结束，请查看原任务。'), outcome.task);
       else receipt.hidden = true;
@@ -435,7 +446,11 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
 
   host.hidden = true;
   return {sync, reset, active:() => !!activeSerial, refresh() {
-    if (activeSerial) return;
+    if (activeSerial) {
+      wiringChanged = true;
+      generation++;
+      return;
+    }
     if (!host.hidden) void load(true);
     else if (shown) reset();
   }};

@@ -5935,6 +5935,39 @@ function usbRun(request) {
     request_id:request.payload.request_id, board_targets:[usbDevice.serial]};
 }
 
+test('a wiring change during USB download rechecks bindings before any old row can be reused', async () => {
+  for (const accepted of [false, true]) {
+    const h = harness(undefined, panelControls);
+    await openBoundHome(h, [usbDevice], [savedUSB]);
+    const old = boundButton(h, usbDevice.serial);
+    old.click();
+    const pending = h.take('/api/usb-download-resolve'), task = usbRun(pending);
+    h.api.refreshWiring();
+    h.api.refreshWiring();
+    old.emit('click');
+    assert.equal(h.requests.length, 0);
+    if (accepted) {
+      pending.resolve({mode:'usb-only', task}); await drain();
+      const poll = h.take('/api/task?id=example-run');
+      poll.resolve({task:{...task,state:'completed',result:{flash_target:{
+        serial:usbDevice.serial, target_id:'fresh', target_generation:'next'}}}});
+    } else {
+      pending.resolve({error:'reservation still active'}, 423);
+    }
+    await drain();
+    assert.ok(h.get('fl-bound-run').textContent.includes(pending.payload.request_id));
+    assert.match(h.get('fl-bound-run').textContent, accepted ? /example-run/ : /reservation still active/);
+    old.emit('click');
+    await boundInventory(h, {devices:[liveDevice]}, {serial_bindings:[{slot:2, serial:liveDevice.serial}]});
+    old.emit('click');
+    assert.equal(boundButton(h, usbDevice.serial), undefined);
+    assert.equal(boundButton(h, liveDevice.serial).disabled, false);
+    assert.equal(h.paths.filter(path => path === '/api/usb-download-resolve').length, 1);
+    assert.equal(h.paths.includes('/api/flash-capabilities'), false);
+    assert.equal(h.requests.length, 0);
+  }
+});
+
 test('choosing and clearing an image preserves the original USB task without adopting it over another selection', async () => {
   const h = harness(undefined, panelControls);
   const target = {target_id:'residual', target_generation:'gen', serial:liveDevice.serial, mode:'loader'};
