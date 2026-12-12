@@ -6757,6 +6757,7 @@ test('station wiring offers reset verification only for a bound slot with downlo
   buttons('复位核对')[0].click();
   await drain();
   assert.match(h.dialogs.at(-1).text, /槽位 1 复位并核对已绑定的板卡？板卡会复位。\n已绑定板卡：SN-EXAMPLE-1/);
+  assert.match(h.dialogs.at(-1).text, /停在下载模式（loader）/);
   assert.ok(!h.requests.some(req => req.body?.action === 'verify-slot'), 'a declined confirmation sends nothing');
   accept = true;
   buttons('复位核对')[0].click();
@@ -6767,14 +6768,180 @@ test('station wiring offers reset verification only for a bound slot with downlo
     result:{serial:'SN-EXAMPLE-1', verified_by:'usb-serial'}}});
   await drain();
   assert.match(dialog.textContent, /复位核对通过：SN-EXAMPLE-1（USB 序列号一致，串口无回显）/);
+  assert.match(dialog.textContent, /板卡仍停在下载模式/);
+  assert.equal(buttons('复位回系统').length, 1);
+  assert.ok(!h.requests.some(req => req.url === '/api/task-start'));
   assert.ok(!h.requests.some(req => req.body?.action === 'save'), 'a verification never saves wiring');
   // A busy board reports the blocking task and offers its details.
   buttons('复位核对')[0].click();
   request('verify-slot').resolve({error:'该槽位的板卡仍被控制任务占用', blocking_task_id:blocking}, 423);
   await drain();
   assert.match(dialog.textContent, /该槽位的板卡仍被控制任务占用/);
+  assert.equal(buttons('复位回系统').length, 0);
   buttons('任务详情')[0].click();
   assert.deepEqual(details, [blocking]);
+});
+
+async function verifiedWiring() {
+  const serial = 'SN-EXAMPLE', origin = 'https://ha.example.test', key = 'A/2', details = [];
+  const page = {accept:true};
+  const h = harness({wiring:true, confirm:() => page.accept});
+  h.take('/api/devices').resolve({devices:[]});
+  await drain();
+  const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
+  const inventory = {revision:'fixture-revision', connections:[origin], controllers, boards:[],
+    bindings:[{origin, key, serial}]};
+  const read = action => h.take('/api/control-slots', req => req.body.action === action);
+  const board = {key:'fixture', serial, connection_id:'connection', alive:false};
+  const capability = {supported:true, actions:['reset'], wiring:{number:2, revision:'fixture-control'}};
+  void h.wiring.open(null, null, id => details.push(id));
+  read('list').resolve(inventory);
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
+  const select = children(dialog).find(node => node.tagName === 'select');
+  select.value = 'A'; select.emit('change');
+  read('discover').resolve({origin, scan:'scope-a', controllers,
+    slots:[{key, name:'Controller A', serial, entities:{'enter-download':'button.loader'}, present:true}]});
+  await drain();
+  button('复位核对').click();
+  read('verify-slot').resolve({task:{id:'a'.repeat(24), state:'completed', kind:'hardware-enter-download',
+    result:{serial, verified_by:'uart-echo'}}});
+  await drain();
+  const restore = button('复位回系统');
+  assert.ok(restore);
+  assert.match(dialog.textContent, /串口回显一致/);
+  const starts = () => h.requests.filter(req => req.url === '/api/task-start');
+  const directory = async (rows = {devices:[board]}) => {
+    restore.click();
+    h.take('/api/devices').resolve(rows);
+    await drain();
+  };
+  const hardware = async (reply = capability) => {
+    const target = h.take('/api/hardware');
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(target.url.split('?')[1])),
+      {serial, key:board.key, connection_id:board.connection_id});
+    target.resolve(reply);
+    await drain();
+  };
+  const list = async (reply = inventory) => { read('list').resolve(reply); await drain(); };
+  return Object.assign(page, {h, board, details, dialog, button, restore, starts, directory, hardware, list, inventory, capability});
+}
+
+test('verified wiring requires a second confirmation and a single revision-pinned reset task', async () => {
+  const p = await verifiedWiring(), {h, board} = p;
+  p.accept = false;
+  p.restore.click();
+  assert.match(h.dialogs.at(-1).text, /确认复位回系统？\nController A · 槽位 2\n已绑定板卡：SN-EXAMPLE/);
+  assert.equal(h.requests.filter(r => r.url === '/api/devices' && !r.taken).length, 0);
+  p.accept = true;
+  await p.directory();
+  p.restore.click();
+  await p.hardware();
+  await p.list();
+  const post = h.take('/api/task-start'), id = 'b'.repeat(24), request_id = post.body.request_id;
+  assert.match(request_id, /^[a-f0-9]{32}$/);
+  assert.deepEqual(post.body, {kind:'hardware-reset', actor:'web', request_id, wiring_revision:'fixture-control',
+    key:board.key, serial:board.serial, connection_id:board.connection_id});
+  const task = {id, request_id, kind:'hardware-reset', targets:[board], state:'running'};
+  post.resolve({task});
+  await drain();
+  p.button('任务详情').click();
+  assert.deepEqual(p.details, [id]);
+  h.take('/api/task', r => r.url.includes('id=' + id)).resolve({task:{...task, state:'completed',
+    result:{control_result:'acknowledged'}}});
+  await drain();
+  p.restore.click();
+  assert.equal(p.starts().length, 1);
+  assert.match(p.dialog.textContent, /已发出复位，是否回到系统请看串口/);
+  assert.ok(!p.button('复位回系统'));
+});
+
+test('verified wiring rejects changed bindings, unverified targets, handoff and degraded callbacks', async () => {
+  for (const fault of ['duplicate', 'slow', 'handoff', 'no-reset', 'changed', 'rebound', 'degraded', 'closed']) {
+    const p = await verifiedWiring();
+    if (fault === 'duplicate') await p.directory({devices:[p.board, {...p.board, key:'other'}]});
+    else if (fault === 'slow') await p.directory({devices:[p.board, {registry_degraded:true}]});
+    else {
+      await p.directory();
+      if (fault === 'handoff') await p.hardware({...p.capability, slot_handoff:true});
+      else if (fault === 'no-reset') await p.hardware({...p.capability, actions:[]});
+      else {
+        await p.hardware();
+        if (fault === 'closed') p.dialog.close();
+        if (fault === 'degraded') p.h.wiring.setDegraded(true);
+        if (fault === 'changed') await p.list({...p.inventory, revision:'new'});
+        else if (fault === 'rebound') await p.list({...p.inventory, bindings:[{...p.inventory.bindings[0], serial:'other'}]});
+        else await p.list();
+      }
+    }
+    assert.equal(p.starts().length, 0, fault);
+  }
+});
+
+test('verified wiring keeps unacknowledged or missing reset receipts distinct from success', async () => {
+  for (const [control_result, expected] of [['written', /尚未收到控制器确认/], [undefined, /控制回执未收到/]]) {
+    const p = await verifiedWiring();
+    await p.directory();
+    await p.hardware();
+    await p.list();
+    const post = p.h.take('/api/task-start');
+    post.resolve({task:{id:'b'.repeat(24), request_id:post.body.request_id, kind:'hardware-reset', targets:[p.board],
+      state:'completed', result:{control_result}}});
+    await drain();
+    assert.match(p.dialog.textContent, expected);
+    assert.doesNotMatch(p.dialog.textContent, /已发出复位/);
+  }
+});
+
+test('verified wiring retains the submitted reset receipt across degradation without reviving the action', async () => {
+  for (const timing of ['before-recovery', 'after-recovery', 'identified']) {
+    const p = await verifiedWiring(), {h, board, dialog} = p;
+    await p.directory();
+    await p.hardware();
+    await p.list();
+    const post = h.take('/api/task-start'), request_id = post.body.request_id, id = 'c'.repeat(24);
+    h.wiring.setDegraded(true);
+    const recover = async () => { h.wiring.setDegraded(false); await p.list(); };
+    if (timing === 'after-recovery') await recover();
+    post.reject(new Error('lost'));
+    await drain();
+    const lookup = h.take('/api/task', r => r.url.includes('request_id=' + request_id));
+    if (timing === 'identified') {
+      lookup.resolve({task:{id, request_id, kind:'hardware-reset', state:'completed',
+        targets:[{serial:board.serial, connection_id:board.connection_id}], result:{control_result:'written'}}});
+    } else lookup.resolve({error:'unavailable'}, 503);
+    await drain();
+    if (timing !== 'after-recovery') await recover();
+    assert.ok(dialog.textContent.includes(board.serial));
+    if (timing === 'identified') {
+      assert.match(dialog.textContent, /尚未收到控制器确认/);
+      p.button('任务详情').click();
+      assert.deepEqual(p.details, [id]);
+    } else assert.ok(dialog.textContent.includes('提交结果未知，请先在任务中检查记录。请求编号 ' + request_id));
+    assert.ok(!p.button('复位回系统'));
+    p.restore.click();
+    assert.equal(p.starts().length, 1);
+  }
+});
+
+test('verified wiring looks up a lost submission once and never resubmits a reset', async () => {
+  const p = await verifiedWiring();
+  await p.directory();
+  await p.hardware();
+  await p.list();
+  const post = p.h.take('/api/task-start'), request_id = post.body.request_id;
+  post.resolve({error:'fixture'}, 502);
+  await drain();
+  p.h.take('/api/task', r => r.url.includes('request_id=' + request_id)).resolve({task:{
+    id:'d'.repeat(24), kind:'hardware-reset', state:'completed', request_id,
+    targets:[{...p.board, connection_id:'other'}], result:{control_result:'acknowledged'}}});
+  await drain();
+  p.restore.click();
+  assert.equal(p.starts().length, 1);
+  assert.ok(p.dialog.textContent.includes('提交结果未知，请先在任务中检查记录。请求编号 ' + request_id));
+  assert.doesNotMatch(p.dialog.textContent, /已发出复位/);
 });
 
 test('moving between Home Assistant controllers confirms the old and new wiring together', async () => {

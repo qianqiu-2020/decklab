@@ -1985,6 +1985,8 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-diagnosis-actions { margin-top: .4rem; }
 .wiring-diagnosis-actions ul { margin: .2rem 0 0; padding-inline-start: 1.2rem; }
 .wiring-footer span { margin-right: auto; }
+.wiring-reset-receipt { min-width: 0; overflow-wrap: anywhere; }
+.wiring-reset-receipt button { margin-inline-start: .5rem; }
 @media (max-width: 600px) { .wiring-row { grid-template-columns: 1fr 2fr; } }
 .wiring-batch { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: .8rem; }
 .wiring-batch h3 { margin: 0 0 .4rem; font-size: 1rem; }

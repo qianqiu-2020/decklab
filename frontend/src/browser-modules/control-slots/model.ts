@@ -196,6 +196,10 @@ export interface WiringState {
   busy: boolean;
   status: string;
   details?: string;
+  /** Only the current successful verification may offer a return to the system. */
+  verifiedSlot?: {row: Slot};
+  /** This read-only receipt outlives the scan and its write permissions. */
+  resetReceipt?: {serial: string; requestId: string; taskId?: string; status: string; unknown?: boolean};
   local: SerialDraft;
   networkOpen: boolean;
   stationOverview: boolean;
@@ -222,6 +226,7 @@ export interface WiringActions {
   identify: (row: Slot) => void;
   identifyLocal: () => void;
   verify: (row: Slot) => void;
+  restoreOS: (verified: {row: Slot}) => void;
   save: () => void;
   local: (patch: Partial<SerialDraft>) => void;
   saveLocal: () => void;
