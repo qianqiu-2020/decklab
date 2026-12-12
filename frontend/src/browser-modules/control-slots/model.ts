@@ -60,6 +60,7 @@ interface SerialDraft {
   controllerNumber: string;
 }
 export interface Scan {
+  boards?: Board[];
   scan: string;
   origin: string;
   slots: Slot[];

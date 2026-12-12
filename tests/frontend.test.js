@@ -1074,6 +1074,58 @@ test('registry degradation at station or row level blocks serial input with mixe
   assert.deepEqual(h.sends().map(r => r.body.data), ['healthy']);
 });
 
+test('a replaced UART immediately blocks the old terminal and keeps output available', async () => {
+  const h = harness({sse:true}), board = {key:'A', serial:'SN-A', alive:true, connection_id:'first'};
+  h.take('/api/devices').resolve({devices:[board]});
+  await drain();
+  const terminal = h.select('A'), stream = h.streams[0];
+  terminal.data('one');
+  terminal.data('queued');
+  h.intervals.find(item => item.delay === 3000).fn();
+  h.take('/api/devices').resolve({devices:[{...board, connection_id:'second'}]});
+  await drain();
+  h.sends()[0].resolve({ok:true});
+  stream.emit({...readResponse('A','output'), input_owner:null});
+  await drain();
+  terminal.flush();
+  assert.equal(terminal.parsed, 'output');
+  assert.equal(h.get('d-in').disabled, true);
+  terminal.data('stale');
+  assert.equal(h.sends().length, 1);
+  h.select('A').data('new');
+  assert.deepEqual(h.sends().map(r => r.body.connection_id), ['first','second']);
+});
+
+test('late registry degradation after a newer failure revokes writes without replacing the directory', async () => {
+  const h = await setup(), terminal = h.select('A');
+  const poll = () => {
+    h.intervals.find(item => item.delay === 3000).fn();
+    return h.take('/api/devices');
+  };
+  const board = {key:'A', alive:true};
+  const slow = {devices:[{key:'obsolete', registry_degraded:true}]};
+  for (const reply of [slow, {devices:[board], registry_degraded:false}]) {
+    const old = poll();
+    poll().resolve({}, 503);
+    await drain();
+    old.resolve(reply);
+    await drain();
+    assert.equal(h.get('conn-txt').textContent, '服务不可达');
+    assert.deepEqual(h.get('grid').children.map(row => row.dataset.key), ['A','B']);
+    assert.equal(h.get('d-in').disabled, true);
+    terminal.data('blocked');
+  }
+  assert.equal(h.sends().length, 0);
+  const stale = poll();
+  poll().resolve({devices:[board]});
+  await drain();
+  stale.resolve(slow);
+  await drain();
+  terminal.data('fresh');
+  assert.deepEqual(h.sends().map(r => r.body.data), ['fresh']);
+  assert.match(h.get('conn-txt').textContent, /已连接/);
+});
+
 test('older device polls cannot replace the current directory or connection status', async () => {
   for (const fail of [false, true]) {
     const h = harness(), old = h.take('/api/devices');
@@ -6488,7 +6540,7 @@ async function openBatchPanel(details) {
     box.checked = true;
     box.emit('change');
   };
-  return {h, dialog, byId, tick, revision};
+  return {h, dialog, byId, tick, revision, origin, controllers, slot};
 }
 
 test('registry degradation blocks an open batch and requires a new scan and selection after recovery', async () => {
@@ -6687,6 +6739,126 @@ test('batch panel reports conflict, skip reasons and an unsaved slot', async () 
   assert.match(dialog.textContent, /冲突，未保存/);
   assert.match(dialog.textContent, /同一批里有两个槽位读到相同序列号/);
   assert.match(dialog.textContent, /身份已绑定、槽位未保存（这块板已绑定在另一个槽位）/);
+});
+
+async function unsavedBatch(panel, letter, degradeWhileRunning = false) {
+  const {h, byId, tick} = panel;
+  tick(0);
+  tick(1);
+  byId('wiring-batch-start').click();
+  const task = {id:letter.repeat(24), kind:'hardware-enter-download'};
+  h.take('/api/identify-batch').resolve({task:{...task, state:'running'}});
+  await drain();
+  if (degradeWhileRunning) h.wiring.setDegraded(true);
+  const slots = [0, 1].map(slot => ({slot, controller:'A', status:'bound', serial:'SN-' + letter + slot,
+    slot_binding:{state:'identity-bound-slot-unsaved', reason:'revision-conflict'}}));
+  h.take('/api/task').resolve({task:{...task, state:'completed',
+    result:{operation:'identify-batch', controller:'A', slots, cleanup_confirmed:true}}});
+  await drain();
+  const inventory = {revision:panel.revision, connections:[panel.origin], controllers:panel.controllers,
+    boards:slots.map(row => ({serial:row.serial, uart:'COM' + row.slot})), bindings:[]};
+  h.take('/api/control-slots', r => r.body.action === 'list').resolve(inventory);
+  await drain();
+  return inventory;
+}
+
+test('batch repair preserves completed receipts and requires a matching controller, slot and board after recovery', async () => {
+  for (const during of [false, true]) {
+    const details = [], panel = await openBatchPanel(id => details.push(id));
+    const {h, byId, dialog, origin, controllers, slot} = panel;
+    const inventory = await unsavedBatch(panel, 'a', during);
+    if (!during) h.wiring.setDegraded(true);
+    const repair = () => byId('wiring-batch-repair-0');
+    assert.equal(repair().disabled, true);
+    h.wiring.setDegraded(false);
+    assert.equal(repair().disabled, true);
+    const other = {...controllers[0], id:'B'};
+    h.take('/api/control-slots', r => r.body.action === 'list').resolve({...inventory, controllers:[other,...controllers]});
+    await drain();
+    assert.match(dialog.textContent, /配置版本冲突/);
+    assert.match(dialog.textContent, /请重新选择原控制器/);
+    byId('wiring-batch-details').click();
+    assert.deepEqual(details, ['a'.repeat(24)]);
+    const scan = async (id, rows, boards = inventory.boards) => {
+      const choose = byId('wiring-batch-controller');
+      if (choose.value === id) byId('wiring-batch-scan').click();
+      else { choose.value = id; choose.emit('change'); }
+      h.take('/api/control-slots', r => r.body.action === 'discover').resolve({
+        scan:'fresh', origin, slots:rows, controllers:[other,...controllers], boards});
+      await drain();
+    };
+    await scan('B', [{...slot(0), key:'B/0'}]);
+    assert.equal(repair().disabled, true);
+    await scan('A', [slot(1)]);
+    assert.equal(repair().disabled, true);
+    byId('wiring-batch-scan').click();
+    h.take('/api/control-slots', r => r.body.action === 'discover').resolve({
+      scan:'other', origin:'https://other.example.test', slots:[slot(0)],
+      controllers:[{...controllers[0], origin:'https://other.example.test'}]});
+    await drain();
+    assert.equal(repair().disabled, true, 'the controller ID alone does not establish its origin');
+    await scan('A', [slot(0, 'SN-other')]);
+    assert.equal(repair().disabled, true);
+    await scan('A', [slot(0)], [{serial:'SN-other', uart:'COM0'}]);
+    assert.match(dialog.textContent, /无法核对原槽位和板号/);
+    repair().emit('click');
+    assert.ok(!h.requests.some(r => r.body?.action === 'retry-slot-save'));
+    await scan('A', [slot(0)]);
+    assert.equal(byId('wiring-batch-start').disabled, true, 'old selections stay cleared');
+    assert.equal(repair().disabled, false);
+    repair().click();
+    const retry = h.take('/api/control-slots', r => r.body.action === 'retry-slot-save');
+    assert.deepEqual([retry.body.origin, retry.body.key, retry.body.serial], [origin, 'A/0', 'SN-a0']);
+  }
+});
+
+test('late batch repair success and failure cannot alter another task or release its pending repair', async () => {
+  for (const success of [true, false]) {
+    const panel = await openBatchPanel();
+    const {h, byId, dialog, origin, controllers, slot} = panel;
+    const inventory = await unsavedBatch(panel, 'a');
+    const repair = number => {
+      byId('wiring-batch-repair-' + number).click();
+      return h.take('/api/control-slots', r => r.body.action === 'retry-slot-save');
+    };
+    const first = repair(0);
+    if (success) {
+      h.wiring.setDegraded(true);
+      h.wiring.setDegraded(false);
+      h.take('/api/control-slots', r => r.body.action === 'list').resolve(inventory);
+      await drain();
+      const choose = byId('wiring-batch-controller');
+      choose.value = 'A';
+      choose.emit('change');
+      h.take('/api/control-slots', r => r.body.action === 'discover').resolve({
+        scan:'new', origin, controllers, slots:[slot(0),slot(1)]});
+      await drain();
+    }
+    const fresh = await unsavedBatch(panel, 'b');
+    const second = repair(1);
+    assert.equal(second.body.serial, 'SN-b1');
+    if (success) first.resolve({state:'saved', revision:'old'});
+    else first.resolve({error:'stale refusal'}, 409);
+    await drain();
+    const list = () => h.take('/api/control-slots', r => r.body.action === 'list');
+    const outdated = success && list();
+    assert.match(dialog.textContent, /正在补存/);
+    assert.doesNotMatch(dialog.textContent, /槽位接线已保存|stale refusal/);
+    assert.equal(byId('wiring-batch-repair-0').disabled, true);
+    assert.equal(byId('wiring-batch-repair-1').disabled, true);
+    second.resolve({state:'saved'});
+    await drain();
+    if (outdated) {
+      outdated.resolve({...fresh, revision:'old'});
+      await drain();
+    }
+    list().resolve({...fresh, revision:'authoritative'});
+    await drain();
+    byId('wiring-batch-scan').click();
+    assert.equal(h.take('/api/control-slots', r => r.body.action === 'discover').body.revision, 'authoritative');
+    assert.equal(byId('wiring-batch-repair-0').disabled, false);
+    assert.equal(byId('wiring-batch-repair-1'), undefined);
+  }
 });
 
 test('batch panel retries an unsaved slot save and explains disabled slots', async () => {

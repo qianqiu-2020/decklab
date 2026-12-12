@@ -2199,6 +2199,8 @@
     '回执没有序列号，不能补存。': 'The receipt has no serial number, so the slot cannot be saved.',
     '没有可用的 Home Assistant 地址，不能补存。':
       'No Home Assistant address is available, so the slot cannot be saved.',
+    '请重新选择原控制器并读取槽位，核对后才能补存。': 'Select the original controller and read its slots again before saving.',
+    '无法核对原槽位和板号，不能补存。': 'Cannot verify the original slot and board serial number. Saving is disabled.',
     '重新保存这个槽位的接线': 'Save this slot again',
     '批量识别运行中不能补存': 'Slots cannot be saved while the batch is running',
     '当前工位不支持批量识别，请升级工位后端。':

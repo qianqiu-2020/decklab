@@ -70,6 +70,8 @@ const english = fixture('en').api;
 assert.equal(english.translate('上次是'), 'Previously');
 assert.match(english.translate('请重新识别串口以核对板号'), /verify the board serial/);
 assert.match(english.translate('注册库响应慢，暂时无法写入，请等待恢复'), /registry is slow/);
+assert.match(english.translate('请重新选择原控制器并读取槽位，核对后才能补存。'), /original controller/);
+assert.match(english.translate('无法核对原槽位和板号，不能补存。'), /board serial number/);
 assert.equal(fixture('invalid', 'en-US').api.locale, 'en');
 assert.equal(h.api.translate('未知文本'), '未知文本');
 h.api.setLocale('en');

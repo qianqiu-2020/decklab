@@ -45,7 +45,7 @@ function create(options: Options) {
   if (warningPanel) warningPanel.textContent = '';
   let selKey: string | null = null;
   let lastDevices: Board[] = [], lastInfoIdentity = '', registryDegraded = false;
-  let ownershipRevision = 0, pollSeq = 0, applied = 0, polling = 0, requestedDevice = '';
+  let ownershipRevision = 0, pollSeq = 0, applied = 0, failed = 0, polling = 0, requestedDevice = '';
   let visibleOrder: string[] = [], directoryOrder: string[] = [];
   let visibleDevices = new Map<string, Board>();
   let rowViews = new Map<string, RowView>(), emptyMessage = '';
@@ -425,12 +425,11 @@ function create(options: Options) {
     view = options.getView(); // Identity adoption can replace the terminal.
     if (view && options.isCurrent(view)) {
       // A replacement UART cannot authorize input in the old terminal.
-      if (view.registryDegraded && view.connectionId && current?.connection_id !== view.connectionId) current = undefined;
-      const blocked = registryDegraded || !current;
+      const blocked = registryDegraded || !current || !!view.connectionId && current.connection_id !== view.connectionId;
       if (blocked || ownerRevision === ownershipRevision && view.ownerPending !== true) {
         const transition = !!view.registryDegraded !== blocked;
         view.registryDegraded = blocked;
-        options.updateInputOwner?.(view, current?.input_owner, transition);
+        options.updateInputOwner?.(view, blocked ? null : current?.input_owner, transition);
       } else if (current) current.input_owner = view.inputOwner;
       if (options.updateBoardHeading) options.updateBoardHeading(view, current);
       else if (current?.state === 'pending') $('d-name').textContent = current.label || current.key;
@@ -454,30 +453,37 @@ function create(options: Options) {
       return response.json();
     }).then((reply: DeviceReply) => {
       if (seq <= applied) return;
-      applied = seq;
-      if (order.mode === 'port') loadPortAliases();
       const rows = reply.devices || [];
-      // Older collectors only report degradation on rows. An empty legacy
-      // inventory provides no recovery signal.
-      registryDegraded = rows.some(row => row.registry_degraded)
-        || (reply.registry_degraded ?? (!rows.length && registryDegraded));
-      const list = registryDegraded ? rows.map(row => ({...row, registry_degraded:true, input_owner:null})) : rows;
-      const storage = reply.storage?.warning ? reply.storage.available ? 'low' : 'unavailable' : undefined;
-      renderConnection({kind:'connected', devices:list.length, checkedAt:Date.now(), storage});
-      showSerialWarnings(reply.usb_serial_warnings || []);
+      // A later failure owns the connection warning. An older success can
+      // still revoke writes, but cannot restore them or replace the directory.
+      const late = seq < failed;
+      const slow = reply.registry_degraded || rows.some(row => row.registry_degraded);
+      applied = seq;
+      if (late && (!slow || registryDegraded)) return;
+      if (!late) {
+        if (order.mode === 'port') loadPortAliases();
+        const storage = reply.storage?.warning ? reply.storage.available ? 'low' : 'unavailable' : undefined;
+        renderConnection({kind:'connected', devices:rows.length, checkedAt:Date.now(), storage});
+        showSerialWarnings(reply.usb_serial_warnings || []);
+      }
+      // Empty legacy inventories have no recovery signal.
+      registryDegraded = slow || (!rows.length && reply.registry_degraded == null && registryDegraded);
+      const source = late ? lastDevices : rows;
+      const list = registryDegraded ? source.map(row => ({...row, registry_degraded:true, input_owner:null})) : source;
       lastDevices = list;
       order.indexAttachments(list);
       const liveConnections = new Set(list.map(device => device.connection_id));
       for (const connection of wiringChecks.keys()) if (!liveConnections.has(connection)) wiringChecks.delete(connection);
       renderDevices(list);
       options.devicesChanged?.(list);
-      openLinkedDevice();
+      if (!late) openLinkedDevice();
       if (selKey) refreshSelection(ownerRevision);
+      if (late) return;
       options.loadSessions();
       options.loadActivity();
     }).catch(() => {
-      if (seq < applied) return;
-      applied = seq;
+      if (seq < applied || seq <= failed) return;
+      failed = seq;
       renderConnection({kind:'unreachable'});
       showSerialWarnings([]);
     }).finally(() => { polling--; });

@@ -51,7 +51,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       local:localDraft(null, serial || ''), networkOpen:true, stationOverview:!serial && !unrecognized,
       diagnoses:new Map(), pairings:new Map()};
     if (guideStep) state.guide = {autoSecure:secureAutomatically, step:guideStep, accessStatus:'正在查询中心登记和 HTTPS…', httpsOrigin:'', pendingKey:''};
-    let sequence = 0;
+    let sequence = 0, revisionRequest = 0;
     let accessTimer = 0, checkingAccess = false, accessGeneration = 0;
     const present = () => active === dialog && dialog.open;
     const writable = (inventory: Inventory | null): inventory is Inventory =>
@@ -60,9 +60,9 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       /* A batch or repair save moves the wiring revision. Reload it so this
          dialog can scan or start again without being reopened. */
       try {
-        const previous = state.inventory;
+        const previous = state.inventory, request = ++revisionRequest;
         const inventory = await api<Inventory>({action:'list'});
-        if (previous !== state.inventory || !state.inventory || inventory.revision === state.inventory.revision) return;
+        if (request !== revisionRequest || previous !== state.inventory || !previous || inventory.revision === previous.revision) return;
         onSaved();
         if (!present()) return;
         state.inventory = inventory;
@@ -357,6 +357,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         for (const item of result.controllers) controllers.set(item.id, item);
         state.controllers = [...controllers.values()].sort((left, right) =>
           (left.area + left.name).localeCompare(right.area + right.name));
+        if (result.boards) state.inventory.boards = result.boards;
         state.groups = groupSlots(result.slots);
         state.scanId = result.scan;
         if (unrecognized?.connection_id) void loadPendingPairing(unrecognized.connection_id);
@@ -650,6 +651,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       close: () => dialog.close(),
       origin: value => {
         if (state.origin === value.trim()) return;
+        batch.clearSelection();
         state.origin = value.trim();
         state.token = '';
         state.controller = '';
@@ -662,7 +664,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       scan,
       controller: value => {
         if (state.controller === value) return;
-        batch.reset();
+        batch.clearSelection();
         // The token entered for the first discovery must be explicitly assigned.
         // Switching from an already selected controller never carries its token.
         if (state.controller) state.token = '';
@@ -886,8 +888,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         unrecognized = null;
         targetPort = undefined;
       }
-      batch.state.selected = [];
-      if (!batch.state.busy) batch.reset();
+      batch.clearSelection();
       draw();
       void load(true);
     };
@@ -922,7 +923,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         state.controller = bound?.key.split('/')[0] || '';
         state.controllers = (inventory.controllers || []).filter(item => item.origin === state.origin);
         draw();
-        if (state.stationOverview && !state.guide) void batch.resume();
+        if (state.stationOverview && !state.guide) void batch.resume(inventory);
         if (state.networkOpen) await autoScan();
       } catch (error) {
         if (present() && generation === sequence) {
