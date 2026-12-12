@@ -5,11 +5,9 @@ package stationweb
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"unicode/utf8"
 
@@ -19,25 +17,12 @@ import (
 var invalidConfig = errors.New("invalid Web settings")
 
 func privateObject(path string, max int64) (object, error) {
-	info, err := os.Lstat(path)
+	raw, err := stationowner.ReadPrivate(path, max)
+	if errors.Is(err, stationowner.ErrSettings) {
+		return nil, invalidConfig
+	}
 	if err != nil {
 		return nil, err
-	}
-	if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 || info.Size() > max {
-		return nil, invalidConfig
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	fi, e := f.Stat()
-	if e != nil || !os.SameFile(info, fi) {
-		return nil, invalidConfig
-	}
-	raw, e := io.ReadAll(io.LimitReader(f, max+1))
-	if e != nil || int64(len(raw)) > max || !utf8.Valid(raw) {
-		return nil, invalidConfig
 	}
 	return decode(raw)
 }
@@ -67,22 +52,7 @@ func writeSettings(path string, data object) error {
 	if err != nil || len(b) > 2<<20 {
 		return invalidConfig
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".settings-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(b)
-	if err == nil {
-		err = f.Sync()
-	}
-	if e := f.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	return stationowner.ReplacePrivate(path, b, nil)
 }
 func initialize(path, password string) error {
 	lock, e := stationowner.AcquireFile(path + ".lock")

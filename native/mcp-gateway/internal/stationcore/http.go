@@ -25,7 +25,7 @@ type request struct {
 	principal                       *principal
 	path, actor, client, connection string
 	generation                      int64
-	owner                           bool
+	owner, scoped                   bool
 	q                               url.Values
 	data                            object
 	ctx                             context.Context
@@ -144,6 +144,7 @@ func parseRequest(r *http.Request) (request, error) {
 	if req.actor != "web" {
 		req.client = ""
 	}
+	req.scoped = r.Header.Get("X-DeckLab-Owner") == "0"
 	req.owner = req.actor == "web" && req.connection == "" && r.Header.Get("X-DeckLab-Grant-Generation") == "" && r.Header.Get("X-DeckLab-Owner") == "1"
 	if e = req.readPrincipal(r.Header.Get("X-DeckLab-Recovery-Maintainer")); e != nil {
 		return req, e
@@ -217,6 +218,9 @@ func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
 }
 
 func (s *Station) handle(r request) (int, object, error) {
+	if r.path == "port-aliases" {
+		return s.aliases(r)
+	}
 	if r.data == nil {
 		switch r.path {
 		case "health":
@@ -229,6 +233,9 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 200, s.capabilities(), nil
 		case "tasks", "task":
 			data, e := s.tasks(r)
+			return 200, data, e
+		case "port-history":
+			data, e := s.portHistory(r)
 			return 200, data, e
 		case "boot-compare":
 			data, e := s.compare(r)

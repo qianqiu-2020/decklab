@@ -4,10 +4,7 @@ package stationcore
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -131,21 +128,6 @@ func (s *Station) candidate(v view, rows []view, history map[string]priorConnect
 }
 
 var transientCOM = regexp.MustCompile(`(?i)^COM[1-9][0-9]{0,7}$`)
-
-func (s *Station) portAliases() map[string]string {
-	data, err := os.ReadFile(filepath.Join(s.config.Base, "port-aliases.json"))
-	if err != nil {
-		return nil
-	}
-	var doc struct {
-		Version int
-		Ports   map[string]string
-	}
-	if json.Unmarshal(data, &doc) != nil || doc.Version != 1 || len(doc.Ports) > 1024 {
-		return nil
-	}
-	return doc.Ports
-}
 
 func (s *Station) degrading() bool {
 	return s.ctx.Err() != nil || s.degraded.Load() || s.registry.Degraded()

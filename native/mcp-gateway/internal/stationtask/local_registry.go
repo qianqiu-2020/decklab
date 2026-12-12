@@ -173,3 +173,10 @@ func (r *LocalRegistry) Attach(ctx context.Context, serial, connection string, v
 	})
 	return err
 }
+
+type PortHistoryRequest = portHistoryRequest
+type PortHistoryReply = portHistoryReply
+
+func (r *LocalRegistry) PortHistory(ctx context.Context, q PortHistoryRequest) (PortHistoryReply, error) {
+	return useLocal(ctx, r, false, func(ctx context.Context, c *sql.Conn) (PortHistoryReply, error) { return readPortHistory(ctx, c, q) })
+}
