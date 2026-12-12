@@ -82,6 +82,7 @@ class BoardCommand:
         self.manager, self.device, self.executable = manager, device, executable
         self.serial, self.connection, self.stop = device.serial, device.connection_id, device.stop
         self.port, self.boot_id, self.registered = port, facts['boot_id'], registered
+        self.usb_generation = facts.get('usb_generation')
         self.command, self.timeout = command, timeout
         self.serial_host_keys = facts.get('host_keys')
         self.actor, self.stdin, self.titanx = actor, stdin, titanx
@@ -129,6 +130,8 @@ class BoardCommand:
                     receipt['state'] = 'unavailable'
                     save()
                     raise TaskError('原 USB 调试连接不可用，命令未执行', 409) from error
+                if facts.get('usb_generation') != self.usb_generation:
+                    raise TaskError('原 USB 调试连接不可用，命令未执行', 409)
                 if facts['boot_id'] != self.boot_id:
                     raise TaskError('板卡已重新启动，命令未执行', 409)
             self.check_board()

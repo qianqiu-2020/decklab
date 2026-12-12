@@ -17,6 +17,21 @@ from test_flash_discovery_integration import FakeDiscoveryExecutor, usb_candidat
 
 
 class ControlledDownloadObservationTests(unittest.TestCase):
+    def test_controlled_download_keeps_the_instance_verified_by_adb(self):
+        operation = ControlledDownload.__new__(ControlledDownload)
+        operation.manager, operation.context, operation.device = Mock(), Mock(), Mock()
+        operation.discovery, operation._scan, operation._call = Mock(), Mock(), Mock()
+        operation.serial, operation.connection = 'fixture', 'original'
+        operation.flash_source = operation.proof = None
+        binding = {'serial': 'fixture', 'connection_id': 'original', 'usb_port': '2-1', 'usb_generation': 7}
+        with patch('decklab_core.native_control_download.adb_binding', return_value=binding) as lookup, \
+                patch('decklab_core.native_control_download.usb_device', return_value={'generation': 8}), \
+                patch('decklab_core.native_control_download.download_ports', return_value=[[1]]):
+            with self.assertRaisesRegex(TaskError, '实时 ADB USB 连接'):
+                operation.prepare(Mock())
+        lookup.assert_called_once_with(operation.manager, operation.device, require_unique=True)
+        operation._call.assert_not_called()
+
     def test_verified_fastboot_source_requires_the_existing_usb_generation_and_eeprom_serial(self):
         operation = ControlledDownload.__new__(ControlledDownload)
         operation.serial = 'KNOWN-SERIAL-42'

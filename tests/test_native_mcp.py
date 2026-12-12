@@ -586,7 +586,8 @@ class InstalledGatewayTests(unittest.TestCase):
                     mock.patch('decklab_core.usb_topology.usb_device', return_value={
                         'generation': 'fixture-usb', 'speed_mbps': 5000}), \
                     mock.patch('decklab_core.board_cases.find_transport',
-                               return_value=(expected['usb_port'], 'fixture-adb-transport', expected)) as binding:
+                               return_value=(expected['usb_port'], 'fixture-adb-transport',
+                                             dict(expected, usb_generation='fixture-usb'))) as binding:
                 status, web = api_request(fixture.url, '/api/hardware', fixture.token,
                                           query={**scope, 'adb_binding': '1'})
                 self.assertEqual((status, web['adb_binding']), (200, expected))
@@ -846,7 +847,8 @@ class InstalledGatewayTests(unittest.TestCase):
             candidate.update(mode='loader', serial_source='eeprom')
             candidate['identity']['eeprom-serial'] = serial
             scoped, _ = fixture.grants.issue('device', serial=serial)
-            attachment = {'serial': serial, 'connection_id': device.connection_id, 'usb_port': '1-4'}
+            attachment = {'serial': serial, 'connection_id': device.connection_id, 'usb_port': '1-4',
+                          'usb_generation': 'source-usb'}
             request_id = 'fixture-original-usb-transition'
             start = {'device': device.key, 'connection_id': device.connection_id, 'kind': 'hardware-enter-download',
                      'request_id': request_id, 'wiring_revision': '', 'resolve_flash_target': True}
@@ -1020,7 +1022,8 @@ class InstalledGatewayTests(unittest.TestCase):
                 outcome('acknowledged')
                 return {'exit_code': 0}
 
-            attachment = {'serial': serial, 'connection_id': device.connection_id, 'usb_port': '1-4'}
+            attachment = {'serial': serial, 'connection_id': device.connection_id, 'usb_port': '1-4',
+                          'usb_generation': 'source-usb'}
             with mock.patch('decklab_core.native_control_download.adb_binding', return_value=attachment), \
                     mock.patch('decklab_core.native_control_download.usb_device', return_value={'generation': 'source-usb'}), \
                     mock.patch('decklab_core.native_control_download.download_ports', return_value=[[1, 4]]), \

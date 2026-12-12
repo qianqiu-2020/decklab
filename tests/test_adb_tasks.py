@@ -668,6 +668,15 @@ else:
         self.assertIn('接线配置已变化', str(reply.payload))
         self.assertFalse((self.root / 'commands').exists())
 
+    def test_reenumeration_before_command_rejects_even_the_same_boot(self):
+        self.manager.hardware.board_tests[self.device.serial] = {'usb_port': '2-2'}
+        with patch('decklab_core.usb_topology.usb_device',
+                   side_effect=[{'generation': n} for n in (7, 7, 8, 8)]):
+            task = self.finish()
+        self.assertEqual(task['outcome'], 'not-issued')
+        self.assertIn('原 USB 调试连接不可用', task['error'])
+        self.assertFalse((self.root / 'commands').exists())
+
     def test_records_remote_exit_and_serial_cursor_on_exact_usb_board(self):
         task = self.finish()
         receipt = task['result']['adb_receipt']

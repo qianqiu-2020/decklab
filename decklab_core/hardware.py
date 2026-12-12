@@ -16,6 +16,7 @@ from .external_control import validate_external_routes
 from .serial_relay import reserved_ports, validate_routes
 from .tasks import TaskError, TaskCancelled
 from .transactions import transactions_for, TransactionError
+from .usb_topology import usb_device
 from .board_control import ControlAction, bmc_control, control_actions
 from .esphome_control import PowerKeyBusy, SerialControllerAction
 
@@ -376,6 +377,10 @@ class HardwareOperation:
                 check()
                 if controlled is not None:
                     controlled.recheck_source()
+                elif self.resolve_flash_target and ports:
+                    if (binding['usb_generation'] is None
+                            or usb_device(binding['usb_port']).get('generation') != binding['usb_generation']):
+                        raise TaskError('实时 ADB USB 连接在控制器下发前发生变化', 409)
             if native and value == 'acknowledged':
                 receipt['acknowledged'] = True
                 context.store.update(context.id, outcome=value,
@@ -404,7 +409,7 @@ class HardwareOperation:
                     from .flash_discovery import download_ports
                     from .flash_tasks import _discovery
                     context.stage('recording-existing-usb-targets')
-                    binding = adb_binding(self.manager, device)
+                    binding = adb_binding(self.manager, device, require_unique=True)
                     ports = download_ports(binding['usb_port'])
                     discovery = _discovery(self.manager)
                     scan = discovery.refresh()

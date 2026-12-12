@@ -240,8 +240,9 @@ class HardwareTaskTests(unittest.TestCase):
             outcome('acknowledged')
             return {'exit_code': 0, 'duration_ms': 1}
 
-        binding = {'serial': serial, 'connection_id': self.device.connection_id, 'usb_port': '1-4'}
+        binding = {'serial': serial, 'connection_id': self.device.connection_id, 'usb_port': '1-4', 'usb_generation': 1}
         with ownership.scope(actor, proof=claim['execution_lease']), \
+                mock.patch('decklab_core.hardware.usb_device', return_value={'generation': 1}), \
                 mock.patch('decklab_core.board_cases.adb_binding', return_value=binding), \
                 mock.patch('decklab_core.hardware.run_command', side_effect=control) as sent:
             usb_serial = 'WRONG-BOARD-42'
