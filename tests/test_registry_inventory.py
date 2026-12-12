@@ -200,6 +200,48 @@ class InventoryTests(unittest.TestCase):
             tasks._active.clear()
             self.assertIn('port_candidate', str(self.listing()))
 
+    def test_one_timeout_per_inventory_and_station_wide_recovery(self):
+        failed = dict(version=1, status=503, detail='board catalogue read timed out')
+        with patch.object(self.owner, '_dispatch', return_value=failed) as calls:
+            for retry_at in (0, None, 0):
+                if retry_at is not None:
+                    self.owner._retry_at = retry_at
+                rows = self.get()[1]['devices']
+                self.assertTrue(all(r['registry_degraded'] for r in rows))
+                self.assertEqual(calls.call_count, int(retry_at is not None))
+                calls.reset_mock()
+        self.owner._retry_at = 0
+        self.assertFalse(any(r.get('registry_degraded') for r in self.get()[1]['devices']))
+        self.assertEqual(self.owner.health()['state'], 'ok')
+
+    def test_last_row_failure_disables_every_row(self):
+        for detail in ('board catalogue read timed out', '设备探测设置读取失败'):
+            def fail_pending(request, deadline):
+                if request.get('action') == 'probe-settings' and request.get('port') == 'port':
+                    return dict(version=1, status=503, detail=detail)
+                return self.dispatch(request, deadline)
+
+            self.owner._retry_at = 0
+            with patch.object(self.owner, '_dispatch', fail_pending):
+                status, body = self.get()
+                self.assertEqual(status, 200)
+                for row in body['devices']:
+                    self.assertTrue(row['registry_degraded'])
+                    self.assertIsNone(row['input_owner'])
+                    self.assertIsNone(row['operation'])
+                    self.assertFalse(any(link['capabilities'] for link in row['links'].values()))
+
+    def test_expired_usb_presence_is_historical_during_degradation(self):
+        self.owner._slow_sequence = 1
+        self.manager._flash_presence['C'] = dict(connected=True, seen=time.time() - 16,
+            wiring=dict(state='verified', path='1-2', speed_mbps=480, windows_selector={}))
+        with patch.object(self.online, 'simulated', False), \
+                patch('decklab_core.usb_topology.serial_usb_path', return_value=''), \
+                patch('decklab_core.usb_topology.usb_device', return_value={}):
+            row = next(r for r in self.get()[1]['devices'] if r['serial'] == 'C')
+        self.assertFalse(row['flash_connected'])
+        self.assertEqual(row['usb_wiring']['flash'], dict(state='last_verified', path='1-2'))
+
     def test_degraded_inventory_and_health_survive_slow_or_dead_registry(self):
         with patch.object(self.owner, 'board_lease', side_effect=RegistryUnavailable()):
             rows = self.listing()

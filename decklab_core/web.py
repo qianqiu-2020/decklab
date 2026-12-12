@@ -1,5 +1,6 @@
 """Collector API served only on the local Unix socket."""
 import base64
+from contextlib import nullcontext
 import http.server
 import json
 import os
@@ -631,25 +632,31 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             owner = (browser_archive and self.headers.get('X-DeckLab-Owner') == '1'
                      and not self.headers.get('X-DeckLab-Grant-Generation'))
             candidate = getattr(self.manager, 'port_candidate', None)
-            for device in devices:
-                snapshot = device.snapshot()
-                snapshot.pop('port_candidate', None)
-                if owner and candidate and snapshot.get('state') == 'pending':
-                    hint = candidate(device)
-                    if hint:
-                        snapshot['port_candidate'] = hint
-                if browser_archive and snapshot.get('serial') and snapshot.get('recent_output') == []:
-                    snapshot['recent_output'] = device.archived_output(snapshot['serial'])
-                snapshot['usb_wiring'] = device_wiring(self.manager, device, snapshot)
-                devs.append(snapshot)
-                observations.append((device, snapshot))
-            try:
-                links = board_links_many(self.manager, observations, actor, book, connection_only=connection_only)
-            except UartDiscoveryError as error:
-                return self._json(503, {'error': str(error)})
+            registry = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+            inventory = getattr(registry, 'inventory_reads', None)
+            with inventory() if inventory else nullcontext():
+                for device in devices:
+                    snapshot = device.snapshot()
+                    snapshot.pop('port_candidate', None)
+                    if owner and candidate and snapshot.get('state') == 'pending':
+                        hint = candidate(device)
+                        if hint:
+                            snapshot['port_candidate'] = hint
+                    if browser_archive and snapshot.get('serial') and snapshot.get('recent_output') == []:
+                        snapshot['recent_output'] = device.archived_output(snapshot['serial'])
+                    snapshot['usb_wiring'] = device_wiring(self.manager, device, snapshot)
+                    devs.append(snapshot)
+                    observations.append((device, snapshot))
+                try:
+                    links = board_links_many(self.manager, observations, actor, book, connection_only=connection_only)
+                except UartDiscoveryError as error:
+                    return self._json(503, {'error': str(error)})
+            degraded = (any(row.get('registry_degraded') for row in devs)
+                        or inventory and registry.health()['state'] == 'degraded')
             for snapshot, board in zip(devs, links):
                 snapshot['links'] = board
-                if snapshot.get('registry_degraded'):
+                if degraded:
+                    snapshot.update(registry_degraded=True, input_owner=None, operation=None)
                     for link in board.values():
                         link['capabilities'] = []
             annotate_devices(devs, aliases)

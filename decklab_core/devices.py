@@ -182,10 +182,15 @@ class Manager:
             known = [self._board_view(board) for board in self.boards.values()]
             for device in known:
                 presence = self._flash_presence.get(device.serial, {})
-                device.flash_connected = bool(presence.get('connected'))
+                recent = 0 <= time.time() - presence.get('seen', 0) <= 15
+                device.flash_connected = recent and bool(presence.get('connected'))
                 device.flash_mode = presence.get('mode', '')
                 device.flash_last_seen = presence.get('seen', 0)
                 device.flash_wiring = presence.get('wiring', {})
+                if not recent and device.flash_wiring.get('state') == 'verified':
+                    device.flash_wiring = dict(device.flash_wiring, state='last_verified')
+                    for key in ('speed_mbps', 'windows_selector', 'connection_id'):
+                        device.flash_wiring.pop(key, None)
             pending = [d for d in self.devices.values() if not d.serial and d.present]
             return known + pending
 

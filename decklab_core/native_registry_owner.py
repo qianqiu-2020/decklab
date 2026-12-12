@@ -233,6 +233,8 @@ class NativeRegistryOwner:
         self._sequence = 0
         self._slow_sequence = None
         self._worker_slow = False
+        self._retry_at = 0
+        self._inventory = threading.local()
         self._timeouts = 0
         self._last_timeout = None
         self._last_reply_at = None
@@ -698,12 +700,30 @@ class NativeRegistryOwner:
                 self._serial_authorization_count -= 1
                 self._serial_authorizations.notify_all()
 
+    @contextmanager
+    def inventory_reads(self):
+        # Even a slow device listing that outlasts the cooldown gets at most
+        # one timeout. Another request can independently confirm recovery.
+        self._inventory.start = self._timeouts
+        try:
+            yield
+        finally:
+            del self._inventory.start
+
+    def _check_slow(self, safe, snapshot):
+        if snapshot and (self._slow_sequence is not None or self._worker_slow):
+            raise RegistryUnavailable(_SLOW)
+        if safe and (self._slow_sequence is not None or self._worker_slow and time.monotonic() < self._retry_at
+                     or getattr(self._inventory, 'start', self._timeouts) != self._timeouts):
+            raise RegistryUnavailable(_SLOW)
+
     def _call(self, operation, params, *, mutates=False, consume=None):
         safe = _abandonable(operation, params.get('action'))
-        if safe and self._slow_sequence is not None:
-            raise RegistryUnavailable(_SLOW)
+        snapshot = operation == 'flash-observation' and params.get('action') == 'snapshot'
+        self._check_slow(safe, snapshot)
         serial_authorization = self._is_serial_authorization(operation, params)
         with self._admit_call(serial_authorization):
+            self._check_slow(safe, snapshot)
             if self._closed or self._proc is None:
                 raise _unavailable()
             if reason := self._attachment_loss():
@@ -713,8 +733,9 @@ class NativeRegistryOwner:
                 status = self._reply_status(reply)
                 if safe and status == 503 and str(reply.get('detail', '')).endswith('timed out'):
                     with self._wire:
-                        # registryRequestTimeout in the Go service. A 503 has already
-                        # completed the request, so the next call may try again.
+                        # Go completed the request. Admit a serialized retry
+                        # after a short cooldown instead of once per row.
+                        self._retry_at = time.monotonic() + 2
                         self._record_timeout(operation, params.get('action'), 8)
                         self._worker_slow = True
                     if operation not in ('flash-observation', 'image-prepare'):
@@ -747,6 +768,9 @@ class NativeRegistryOwner:
                     detail = reply.get('detail')
                     if isinstance(detail, str) and detail:
                         raise TaskError(detail, status)
+                if (operation == 'board-directory' and params['action'] == 'probe-settings'
+                        and status == 503 and reply.get('detail') == '设备探测设置读取失败'):
+                    raise RegistryUnavailable(reply['detail'])
                 if (operation == 'device-preferences' or
                         operation == 'board-directory' and params['action'] == 'probe-settings'):
                     detail = reply.get('detail')

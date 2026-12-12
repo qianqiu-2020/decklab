@@ -445,6 +445,33 @@ class NativeRegistryTransportTests(unittest.TestCase):
             self.assertEqual(owner.loss_reason(), 'reply-pipe-closed (pending: control-download/candidate) '
                                                   '(worker exit 67, worker-deadline)')
 
+    def test_degraded_discovery_never_dispatches_snapshot(self):
+        from decklab_core.flash_discovery import FlashDiscovery
+        with self.owner('read(); sys.stdin.buffer.read()') as owner, \
+                patch('decklab_core.native_registry_owner.TIMEOUT', .05):
+            manager = SimpleNamespace(store=None, tasks=SimpleNamespace(registry_owner=owner))
+            executor = Mock()
+            discovery = FlashDiscovery(manager, executor, argv=['fixture'])
+
+            def slow(*args, **kwargs):
+                with self.assertRaises(RegistryUnavailable):
+                    owner.board_directory('snapshot')
+                return {'devices': []}
+
+            executor.discover.side_effect = slow
+            for _ in range(2):
+                with self.assertRaises(RegistryUnavailable) as failure:
+                    discovery.refresh()
+                self.assertNotIsInstance(failure.exception, RegistryOutcomeUnknown)
+                self.assertEqual(owner._sequence, 1)
+                self.assertTrue(owner.available())
+            executor.discover.assert_called_once()
+        with self.owner('read(); sys.stdin.buffer.read()', clean_exit=False) as owner, \
+                patch('decklab_core.native_registry_owner.TIMEOUT', .05):
+            with self.assertRaises(RegistryOutcomeUnknown):
+                owner.flash_observation('snapshot', observed=[])
+            self.assertFalse(owner.available())
+
     def test_flash_observation_read_timeout_keeps_the_owner_available(self):
         program = '''
             request = read()
@@ -459,6 +486,9 @@ class NativeRegistryTransportTests(unittest.TestCase):
                 owner.flash_observation('presence')
             self.assertEqual(timed_out.exception.status, 503)
             self.assertTrue(owner.available())
+            with self.assertRaises(RegistryUnavailable):
+                owner.flash_observation('presence')
+            owner._retry_at = 0
             self.assertEqual(owner.flash_observation('presence'), [])
 
     def test_flash_cache_reference_timeout_skips_cleanup_and_keeps_owner_available(self):
@@ -477,6 +507,9 @@ class NativeRegistryTransportTests(unittest.TestCase):
                 _snapshot(owner, consume=lambda _: self.fail('cleanup ran without a reference snapshot'))
             self.assertEqual(timed_out.exception.status, 503)
             self.assertTrue(owner.available())
+            with self.assertRaises(RegistryUnavailable):
+                owner.flash_observation('presence')
+            owner._retry_at = 0
             self.assertEqual(owner.flash_observation('presence'), [])
 
     def test_oversized_flash_preview_is_rejected_before_sending(self):
@@ -508,6 +541,9 @@ class NativeRegistryTransportTests(unittest.TestCase):
             self.assertTrue(owner.available())
             self.assertEqual(owner.health()['state'], 'degraded')
             self.assertEqual(owner.health()['last_timeout']['action'], 'lookup')
+            with self.assertRaises(RegistryUnavailable):
+                owner.board_directory('lookup', serial='BOARD-A')
+            owner._retry_at = 0
             self.assertEqual(owner.board_directory('lookup', serial='BOARD-A'), {'record': {'detected_at': None}})
             self.assertEqual(owner.health()['state'], 'ok')
 
