@@ -5044,6 +5044,7 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertIn('error', call('unenroll_fleet_station', token=grant, revision=resumed['revision']))
             left = tool('unenroll_fleet_station', revision=resumed['revision'])
             # GET adds the listener's certificate status to the registration snapshot.
+            self.assertNotIn('certificate_status', left)
             self.assertEqual({**left, 'certificate_status': None}, web())
             self.assertFalse(left['enrolled'])
             retired, = registry.tool('list_nodes')['nodes']

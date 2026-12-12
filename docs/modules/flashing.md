@@ -148,7 +148,7 @@ Linux 在加载、写入或内存启动期间可同时记录内核通知。`host
 
 失败时先看 `flash.failure` 的步骤、操作和错误，再对照 `step_receipts`、`steps_completed` 和 `last_step`。若有 `steps_truncated` 或 `script_truncated`，存档仅保留部分明细，不能把节选当成完整脚本重新执行。
 
-`storage_writes` 表示整份脚本能否写板端存储。`possible` 指含可能写入的操作，`none` 指未发现这类命令，`unknown` 指证据不全或命令无法分类。实际结果看 `write_result`。结果未知时，先确认原任务和执行进程已停止并核对板端状态，不自动重发。
+`storage_writes` 表示整份脚本能否写板端存储。`possible` 指含可能写入的操作，`none` 指未发现这类命令，`unknown` 指证据不全或命令无法分类。判断执行情况时，请核对任务终态、`result.steps_completed` 和可用的 `flash.step_receipts`。Go 工位成功完成自定义序列时会清空 `flash.write_result`，不能凭空值推断是否写入。下发后失败时，`not-started` 表示有证据表明写入未开始，`unknown` 表示无法确认。结果未知时，先确认原任务和执行进程已停止并核对板端状态，不自动重发。
 
 从普通刷机工作区的镜像一侧打开「自定义 Fastboot」。左侧列出序列文件，右侧编辑命令。可以上传多个文件或一个目录。目录中的文件按相对于所选目录的路径引用。可以替换文件并保留引用名，也可以移除文件。保存后的命令和文件绑定可以在同一工位重复使用。从设备页进入时，如果下载连接还未核实，可在序列中点击「准备设备」。核实后点「运行序列」，确认本次的 USB 端口和命令序列。
 

@@ -411,13 +411,19 @@ Read `reason` when an older collector omits the code. A 423 response may include
 After a lost reply, query the original request ID and serial. Never resubmit
 the reset to find out what happened.
 
-For a published download target, `result.serial_evidence` accompanies the
+For a download target published by this USB-only route,
+`result.serial_evidence` accompanies the
 existing `result.flash_target`. Match the serial and target generation before
 using a verified reading. `previous_source` describes a past observation.
 Fastboot sequence task details may include `flash.failure`, `step_receipts`,
 `steps_completed` and `last_step`. Check `steps_truncated` and `script_truncated`
 before interpreting a partial record. `storage_writes` classifies the complete
-script. Use `write_result` to assess the outcome of this run.
+script. Check the task state, `result.steps_completed` and any recorded
+`flash.step_receipts` to see what ran. A completed Go sequence clears
+`flash.write_result`. An empty value alone proves neither a write nor its
+absence. After a failure following dispatch, `not-started` indicates evidence
+that writing did not begin. If the result is `unknown`, inspect the original
+task and board state without resubmitting the sequence.
 
 `/api/control-slots` lists saved controller IDs with their `origin`, `name`,
 `area` and `credential_saved`. A `discover` request with `origin` and a

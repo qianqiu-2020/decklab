@@ -307,17 +307,19 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 
 网页点一次按钮就在工位后台跑完整个流程，进度轮询几乎不花时间。MCP 每次轮询都是一次完整的模型回合，所以 `get_task` 和 `get_flash_events` 现在可以带 `wait_seconds`（0–60）。工具在本次调用内用较短间隔重新读取采集器。`get_task` 默认在任务状态、阶段、结果或 `updated` 有变化，或者任务结束时立即返回；只关心最终结果时加 `until="terminal"`，工具会跳过中间状态，等到任务结束或超时。默认值 0 保持原来的立即返回行为。
 
-不少 MCP 客户端在一次调用超过 60 秒后会放弃等待，并报告 `The operation timed out.`，这时工位上的任务其实还在继续。所以所有带等待的工具（`get_task`、`get_flash_events`、`run_fastboot_sequence`、`reboot_to_bootrom`、`verify_control_slot`、`enter_bound_board_download`）都按整次调用计时，在 45 秒内返回。提交、等待和读取剩余步骤事件都算在里面。`wait_seconds` 仍可填 0–60，超过的部分不会生效。任务还没结束时，回执带 `timed_out=true` 和 `hint`，按 `hint` 调用 `get_task(task_id=…, until="terminal", wait_seconds=45)` 即可接着等，不会重复提交任务。
+为避免客户端因长时间等待而断开，`get_task`、`get_flash_events`、`run_fastboot_sequence`、`reboot_to_bootrom`、`verify_control_slot` 和 `enter_bound_board_download` 的等待预算最多为 45 秒。可传的 `wait_seconds` 范围为 0 到 60。传 0 不轮询，提交工具仍可能返回运行中的任务。
 
-`run_fastboot_sequence` 超时返回时，如果任务正停在某个 `wait-usb` 步骤，回执另带 `waiting`：`step` 是步骤编号，`stages` 是等待的启动阶段，`timeout_s` 是这一步的超时。这期间任务一直占着板卡，`reboot_to_bootrom` 等操作会得到 423，这是正常的；等它自己匹配或超时，或者用 `cancel_task` 停掉。板卡被其他任务占用时，423 回复会带 `blocking_task_id`，指出占用它的任务。
+任务未结束时，先核对 `timed_out` 和 `hint`。进度变化或主动选择不等待时也可能提前返回。拿到任务号后用 `get_task(task_id=…, until="terminal", wait_seconds=45)` 继续等待。派发前超时可能没有任务号。提交结果不明时只查原 `request_id`，不要重发。
 
-工位级 USB 枚举占用也会返回 423，消息是 `station USB enumeration is in use by another identification or flash task`，同样带 `blocking_task_id`。会让 USB 重新枚举的任务各持一把共享锁，共享锁之间不冲突。持共享锁的有：板控任务（包括 `reboot_to_bootrom`）、`run_fastboot_sequence`、RAM 启动、带 `reset_after` 的刷机，以及需要在 BootROM 上加载临时 RAM 环境的预览、工作区、EEPROM、磁盘盘点和校准。不带 `reset_after` 且不需要临时加载器的刷机不参与这把锁。单槽识别持独占锁。单槽识别进行时，上面这些任务的提交会被拒绝；反过来，有任务持共享锁时，单槽识别会被拒绝。普通 `adb`、SSH 和串口命令不受影响。完整的参与者列表见[工位级 USB 枚举占用](flashing.md#工位级-usb-枚举占用)。遇到冲突时，先读取或取消 `blocking_task_id` 指向的任务，再用原 `request_id` 重试。
+`run_fastboot_sequence` 超时返回时，如果任务正停在某个 `wait-usb` 步骤，回执另带 `waiting`。其中 `step` 标明步骤编号，`stages` 列出等待的启动阶段，`timeout_s` 给出这一步的超时秒数。这期间任务一直占着板卡，`reboot_to_bootrom` 等操作会得到 423，请先等待原步骤结束。有权查看占用任务且响应提供了 `blocking_task_id` 时，用它查询原任务。只有获准中止该任务时才调用 `cancel_task`，并核实它已停止。
+
+工位级 USB 枚举占用也会返回 423，消息是 `station USB enumeration is in use by another identification or flash task`，有权查看占用任务时可能带 `blocking_task_id`。会让 USB 重新枚举的任务各持一把共享锁，共享锁之间不冲突。持共享锁的任务包括板控任务（包括 `reboot_to_bootrom`）、`run_fastboot_sequence`、RAM 启动、带 `reset_after` 的刷机，以及需要在 BootROM 上加载临时 RAM 环境的预览、工作区、EEPROM、磁盘盘点和校准。不带 `reset_after` 且不需要临时加载器的刷机不参与这把锁。单槽识别和批量识别持独占锁。识别期间，上面这些任务的提交会被拒绝。反过来，有任务持共享锁时，识别会被拒绝。普通 `adb`、SSH 和串口命令不受影响。完整的参与者列表见[工位级 USB 枚举占用](flashing.md#工位级-usb-枚举占用)。确认请求因占用被拒绝、原任务已结束且目标未变化后，才可用原请求号重试。
 
 从 `reboot_to_bootrom` 原样复制的 `flash_target` 带着 `serial`，工具只在提交新操作时核对它；读取已提交任务的事件、跳过回读和确认恢复时不再核对，因为 `wait-usb` 会把任务移到新的 `target_generation`。
 
-`get_task(compact=true)` 只返回 `id`、`kind`、`state`、`outcome`、`error`、`phase`、`request_id`、`updated`，以及从结果中挑出的 `flash_target`、`steps_completed`、`control.observation` 和 `download_error`；Fastboot 序列还会带 `storage_writes`。需要完整进度阶段列表时不要传 `compact`。`reboot_to_bootrom` 和带 `wait_seconds` 的 `run_fastboot_sequence` 默认就是紧凑回执，并且都等到任务结束或 45 秒的调用时限才返回。
+`get_task(compact=true)` 返回任务标识、状态、结果、错误、阶段和更新时间。紧凑回执的 `result` 按实际情况包含 `flash_target`、`serial_evidence`、`steps_completed`、`control.observation`、`download_error`、`storage_writes`、`failure`、`write_result`、`last_step`、`steps_truncated` 和 `script_truncated`。查完整任务时省略 `compact`，在 `task.flash.step_receipts` 中查看已保留的步骤回执，在 `task.result.diagnosis` 中查看接线诊断。
 
-网页上「进入下载模式并识别」创建的 `hardware-enter-download` 任务，在 Go 工位组件上会在 `result.diagnosis` 里写接线诊断。用不带 `compact` 的 `get_task` 读取完整结果。先看 `diagnosis.code` 和 `diagnosis.step`，再按 `checks` 逐步核对。这个字段可能不存在，例如旧版工位或 Python 注册库模式，这时按 `error` 和 `phase` 判断。本次没有新增 MCP 工具。代码和字段见 [槽位识别的接线诊断](hardware-control.md#槽位识别的接线诊断)。
+网页上「进入下载模式并识别」创建的 `hardware-enter-download` 任务，在 Go 工位组件上会在 `result.diagnosis` 里写接线诊断。用不带 `compact` 的 `get_task` 读取完整结果。先看 `diagnosis.code` 和 `diagnosis.step`，再按 `checks` 逐步核对。这个字段可能不存在，例如旧版工位或 Python 注册库模式，这时按 `error` 和 `phase` 判断。代码和字段见 [槽位识别的接线诊断](hardware-control.md#槽位识别的接线诊断)。
 
 已结束的图形用例由工位直接读取原执行记录，执行服务离线时也可查看步骤与回执。
 用 `get_visual_case_replay` 传 `recorded=true` 读取最终截图。读取输入前截图时传入
@@ -483,9 +485,9 @@ U-Boot、RTOS 以及自定义终端；适配器不为这些终端强加 shell �
 
 **执行这些操作前，先让用户确认允许复位的板卡和槽位。** 只需要接线清单时使用 `list_control_slots`。以下工具仅对主访问身份开放。
 
-**已选串口。** 用 `list_devices` 中待识别串口的 `key` 和 `connection_id` 调用 `identify_board_at_control_slot`。串口控制器还需要它自己的连接编号和槽位号，识别成功后单独保存接线。Home Assistant 使用实时扫描的 `scan` 和槽位键，识别后检查 `slot_binding` 的自动保存结果。若得到 `pair-only-pending-serial`、空板号和 `paired`，只证明 USB 和串口已配对。请通过串口登录识别补上板号，不要用空板号保存或重新发起识别。
+**已选串口。** 用 `list_devices` 中待识别串口的 `key` 和 `connection_id`，连同当前配置版本 `revision`、槽位 `slot` 和稳定的 `request_id` 调用 `identify_board_at_control_slot`。串口控制器还要传 `controller_key` 和 `controller_connection_id`，槽位用整数，识别成功后单独保存接线。Home Assistant 使用实时扫描的 `scan` 和槽位键，识别后检查 `slot_binding` 的自动保存结果。若得到 `pair-only-pending-serial`、空板号和 `paired`，只证明 USB 和串口已配对。请通过串口登录识别补上板号，不要用空板号保存或重新发起识别。
 
-**不预选串口。** 用 `identify_boards_at_control_slots`。传入 `list_control_slots` 返回的已保存 Home Assistant 控制器 ID、`slots` 和稳定的 `request_id`。识别一个槽位也用这个工具，例如 `slots=[2]`。可以选择 1 到 4 个互不重复的槽位号，范围为 0 到 3。工具按原请求编号查找任务，尚无任务时读取配置版本并实时扫描控制器。没有保存控制器凭据或所选槽位已不在清单中时，收到 409，请先在网页核对接线。
+**不预选串口。** 用 `identify_boards_at_control_slots`。传入 `list_control_slots` 返回的已保存 Home Assistant 控制器 ID、`slots` 和稳定的 `request_id`。识别一个槽位也用这个工具，例如 `slots=[2]`。可以选择 1 到 4 个互不重复的槽位号，范围为 0 到 3。工具按原请求编号查找任务，尚无任务时读取配置版本并实时扫描控制器。没有保存控制器凭据或所选槽位已不在清单中时，工具会报错，请先在网页核对接线。
 
 第一遍逐槽探测，不保存。第二遍排除重复板号，每个槽位绑定成功后立即保存。原板被任务、输入占用或中心分配占用时，跳过该槽位。新板和换板使用 `allow_agent`，默认开启。同板保留该槽位原权限。若 `slot_binding.state` 为 `identity-bound-slot-unsaved`，身份已经绑定，请按 `reason` 核实后补存。
 
