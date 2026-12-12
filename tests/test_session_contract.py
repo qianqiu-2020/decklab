@@ -207,10 +207,16 @@ class IdentitySessionMigration(unittest.TestCase):
         (target / name).write_bytes(b'confirmed')
         for contents in (b'first', b'other'):
             (source / name).write_bytes(contents)
-            staged = stage_logs(str(source), str(target))
-            self.assertEqual(stage_logs(str(source), str(target)), staged)
-            self.assertEqual((source / name).read_bytes(), contents)
-            finish_staged(staged, [])
+            # Mirror Manager's relocation order. Windows keeps a live SSH
+            # log locked until all its writers pause for the promotion.
+            with relocate_session_logs([self.session], str(target)) as relocation:
+                staged = stage_logs(str(source), str(target))
+                self.assertEqual(stage_logs(str(source), str(target)), staged)
+                self.assertEqual((source / name).read_bytes(), contents)
+                relocation.commit(staged)
+                finish_staged(staged, [])
+        self.assertEqual(Path(self.session.logpath).parent, target)
+        self.assertEqual(Path(self.session.logpath).read_text(encoding='utf-8').count('before migration'), 1)
         (source / name).write_bytes(b'third')
         with mock.patch.object(self.store, 'bind', side_effect=RuntimeError('failed commit')):
             with self.assertRaisesRegex(RuntimeError, 'failed commit'):

@@ -91,8 +91,9 @@ function Get-Command {
     if ($Name -in @('py.exe','node.exe','npm.cmd','go.exe')) { return $Name }
     Microsoft.PowerShell.Core\Get-Command @PSBoundParameters
 }
-function go {
-    if (($args -join ' ') -ne 'env GOVERSION') { throw 'Unexpected Go command' }
+function cmd.exe {
+    if ($args.Count -ne 3 -or $args[0] -ne '/d' -or $args[1] -ne '/c' -or
+        $args[2] -ne 'go env GOVERSION 2>&1') { throw 'Unexpected Go version invocation' }
     $global:LASTEXITCODE = 0
     'go fixture'
 }

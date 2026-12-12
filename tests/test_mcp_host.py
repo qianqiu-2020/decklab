@@ -52,7 +52,7 @@ class MCPHostTests(IsolatedMCPHostTestCase):
         with mock.patch.object(log, 'write', side_effect=RuntimeError):
             host.note_proxy('listen-rejected', 'subscriptions/listen', 200, 0, 'owner')
         self.assertEqual(log.close(), 'startup error')
-        data = log.path.read_text()
+        data = log.path.read_text(encoding='utf-8')
         self.assertEqual(data.count('MCP proxy busy'), 2)
         self.assertIn('method=other caller=owner', data)
         self.assertIn('method=tools/list caller=0123abcd', data)
