@@ -55,7 +55,9 @@ func (s *Session) Packet(ctx context.Context, a Attachment, sid string, off int6
 	if !ok || err != nil || strings.ContainsAny(data, "\r\n") || !valid || end < int64(len(b)) || end < off {
 		return nil, nil, errors.New("Invalid stream response: invalid data or regressed offset; service may have restarted")
 	}
-	r["gap"] = off > 0 && end-int64(len(b)) > off
+	if !has(extra, "window") || !has(r, "head_off") {
+		r["gap"] = off > 0 && end-int64(len(b)) > off
+	}
 	return r, b, nil
 }
 
@@ -70,7 +72,7 @@ func (s *Session) ReadTail(ctx context.Context, a Attachment, sid string, off, t
 		b = b[dropped:]
 	}
 	end, _ := number64(r, "off")
-	r["data"], r["data_b64"] = string(b), base64.StdEncoding.EncodeToString(b)
+	r["data"], r["data_b64"] = displayText(b), base64.StdEncoding.EncodeToString(b)
 	r["truncated_bytes"], r["start_off"] = dropped, end-int64(len(b))
 	return r, nil
 }
@@ -128,7 +130,7 @@ func frameCommand(command, nonce string) (string, error) {
 }
 
 func parseFrame(raw []byte, nonce string) (string, int) {
-	text := "\n" + strings.ReplaceAll(ansi.ReplaceAllString(string(raw), ""), "\r\n", "\n")
+	text := "\n" + strings.ReplaceAll(ansi.ReplaceAllString(displayText(raw), ""), "\r\n", "\n")
 	_, body, ok := strings.Cut(text, "\n__SD_AGENT_B_"+nonce+"__\n")
 	if !ok {
 		return "", -1
@@ -245,7 +247,7 @@ func (s *Session) runShell(ctx context.Context, a Attachment, sid, line, nonce s
 				return nil
 			}
 		} else {
-			r["output"] = string(captured)
+			r["output"] = displayText(captured)
 			tail := ansi.ReplaceAll(captured, nil)
 			if !tooLong && packet["alive"] == true && prompt.Match(tail[max(len(tail)-512, 0):]) {
 				captured = nil

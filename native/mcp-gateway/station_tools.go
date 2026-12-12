@@ -79,6 +79,34 @@ func stationAttachment(ctx context.Context, b *pipeBridge, h http.Header, args s
 	return stationapi.Select(directory, selector)
 }
 
+type boardQuery func(*stationapi.Session, context.Context, stationapi.Attachment, stationapi.Object) (stationapi.Object, error)
+
+// The catalogue determines visibility and validates the public schema first.
+// These operations all resolve exactly one live directory row before use.
+var boardQueries = map[string]boardQuery{
+	"list_logs":                 (*stationapi.Session).Logs,
+	"read_boot":                 (*stationapi.Session).Boot,
+	"search_boots":              (*stationapi.Session).SearchBoots,
+	"read_archive_log":          (*stationapi.Session).ArchiveLog,
+	"read_log_preview":          (*stationapi.Session).LogPreview,
+	"read_live_log_preview":     (*stationapi.Session).LivePreview,
+	"read_task_serial_log":      (*stationapi.Session).TaskLog,
+	"get_log_download":          (*stationapi.Session).LogDownload,
+	"create_log_line_link":      (*stationapi.Session).LogLine,
+	"list_archived_commands":    (*stationapi.Session).ArchivedCommands,
+	"list_recorded_commands":    (*stationapi.Session).RecordedCommands,
+	"get_input_owner":           (*stationapi.Session).InputOwner,
+	"list_terminal_sessions":    (*stationapi.Session).Sessions,
+	"read_terminal":             (*stationapi.Session).Terminal,
+	"read_terminal_screen":      (*stationapi.Session).Screen,
+	"read_command_serial":       (*stationapi.Session).CommandSerial,
+	"get_activity":              (*stationapi.Session).Activity,
+	"hardware_actions":          (*stationapi.Session).Hardware,
+	"verify_adb_wiring":         (*stationapi.Session).VerifyADB,
+	"get_serial_capture_events": (*stationapi.Session).CaptureEvents,
+	"get_board_usage_history":   (*stationapi.Session).Usage,
+}
+
 var callerID = regexp.MustCompile(`^mcpc-[0-9a-f]{16}$`)
 
 // Return nil only for operations not yet routed to this adapter or a parent
@@ -95,7 +123,81 @@ func stationTool(ctx context.Context, b *pipeBridge, server *stationapi.Server, 
 	session := server.Session(h.Get("Authorization"), actor, caller)
 	var data stationapi.Object
 	var err error
+	if read := boardQueries[name]; read != nil {
+		args, e := stationapi.Decode(raw)
+		if e != nil {
+			return toolError("Invalid tool arguments")
+		}
+		a, e := stationAttachment(ctx, b, h, args)
+		if e == nil {
+			e = a.Current(args)
+		}
+		if e != nil {
+			return toolError(e.Error())
+		}
+		result, e := read(session, ctx, a, args)
+		if e != nil {
+			return toolError(e.Error())
+		}
+		return stationResult(a.WithSelection(result))
+	}
 	switch name {
+	case "compare_boots":
+		args, e := stationapi.Decode(raw)
+		if e != nil {
+			return toolError("Invalid tool arguments")
+		}
+		directoryRaw, e := stationRead(ctx, b, h, "/api/devices")
+		if e != nil {
+			return toolError(e.Error())
+		}
+		directory, e := stationapi.Decode(directoryRaw)
+		if e != nil {
+			return toolError(e.Error())
+		}
+		baseline, _ := args["baseline_device"].(string)
+		target, _ := args["target_device"].(string)
+		if baseline == "" || target == "" {
+			return toolError("Boot comparison requires identified boards")
+		}
+		left, e := stationapi.Select(directory, baseline)
+		if e != nil {
+			return toolError(e.Error())
+		}
+		right, e := stationapi.Select(directory, target)
+		if e != nil {
+			return toolError(e.Error())
+		}
+		if left.Serial == "" || right.Serial == "" {
+			return toolError("Boot comparison requires identified boards")
+		}
+		data, err = session.Get(ctx, stationapi.Attachment{}, "/api/boot-compare", stationapi.Object{
+			"left_key": left.Key, "left_serial": left.Serial, "left_id": args["baseline_boot"],
+			"right_key": right.Key, "right_serial": right.Serial, "right_id": args["target_boot"],
+		})
+		if err == nil {
+			if left.Alias != nil && right.Alias != nil && args["baseline_device"] != args["target_device"] {
+				if _, ok := data["resolved_devices"]; !ok {
+					data["resolved_devices"] = []stationapi.Object{left.Alias, right.Alias}
+				}
+			} else {
+				left.WithSelection(data)
+				right.WithSelection(data)
+			}
+		}
+	case "get_usb_diagnostics":
+		if actor != "web" {
+			return toolError("forbidden: Owner credential required")
+		}
+		args, e := stationapi.Decode(raw)
+		if e != nil {
+			return toolError("Invalid tool arguments")
+		}
+		path := "/api/usb-topology"
+		if args["view"] == "throughput" {
+			path = "/api/usb-throughput"
+		}
+		data, err = session.Get(ctx, stationapi.Attachment{}, path, nil)
 	case "get_task", "list_tasks":
 		args, e := stationapi.Decode(raw)
 		if e != nil {
