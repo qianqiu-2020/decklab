@@ -69,6 +69,7 @@ export interface BatchPanelState {
   restoreOS: boolean;
   busy: boolean;
   error: string;
+  refusal?: {raw?: string; blocker?: string};
   startedAt: number;
   endedAt: number;
   cancelRequested: boolean;
@@ -423,6 +424,7 @@ class Panel implements BatchController {
     if (checked) selected.add(slot); else selected.delete(slot);
     this.state.selected = [...selected].sort((left, right) => left - right);
     this.state.error = '';
+    this.state.refusal = undefined;
     this.redraw();
   }
 
@@ -455,6 +457,7 @@ class Panel implements BatchController {
     this.state.plan = plan;
     this.state.task = null;
     this.state.error = '';
+    this.state.refusal = undefined;
     this.state.repairing = null;
     this.state.repairStatus = '';
     this.state.repairError = '';
@@ -478,8 +481,23 @@ class Panel implements BatchController {
       if (this.present()) {
         /* A Web-only update can load this panel against a collector that
            predates the batch route; its fallback answers 404 not found. */
-        this.state.error = (error as TaskFailure)?.status === 404
+        const {status, result} = error as TaskFailure;
+        this.state.error = status === 404
           ? '当前工位不支持批量识别，请升级工位后端。' : failureText(error);
+        // A refused submission has no waiting slots. A timeout can still
+        // represent a running task, so leave its plan intact.
+        if (status && status >= 400 && status < 500 && status !== 408) {
+          this.state.plan = null;
+          this.state.refusal = {};
+          if (status === 423) {
+            const {error: raw, blocking_task_id: id} = (result || {}) as {error?: string; blocking_task_id?: string};
+            if (raw === 'station USB enumeration is in use by another identification or flash task') {
+              this.state.error = '其他任务正在使用 USB，本次批量识别未启动。';
+              this.state.refusal.raw = raw;
+            }
+            if (typeof id === 'string' && /^[a-f0-9]{24}$/.test(id)) this.state.refusal.blocker = id;
+          }
+        }
         this.redraw();
       }
       return;
@@ -602,6 +620,7 @@ class Panel implements BatchController {
      A list failure only means no batch was reattached. */
   async resume(inventory: Inventory, ended: (id: string) => boolean) {
     if (this.disposed || this.state.task || this.state.busy) return;
+    const startedAt = this.state.startedAt;
     let tasks: BatchTask[] = [];
     try {
       const data = await this.client.request<{tasks?: BatchTask[]}>('/api/tasks?limit=20&offset=0');
@@ -609,7 +628,7 @@ class Panel implements BatchController {
     } catch {
       return;
     }
-    if (!this.present() || this.state.task || this.state.busy || this.disposed) return;
+    if (!this.present() || this.state.task || this.state.busy || this.disposed || this.state.startedAt !== startedAt) return;
     const running = tasks.find(task => task.id && !ended(task.id) && active(task.state) && task.kind === 'hardware-enter-download'
       && task.result?.operation === 'identify-batch');
     if (!running) return;
@@ -619,6 +638,7 @@ class Panel implements BatchController {
     this.state.allowAgent = plan.allowAgent;
     this.state.restoreOS = plan.restoreOS;
     this.state.task = running;
+    this.state.refusal = undefined;
     this.state.startedAt = typeof running.created === 'number' && running.created > 0
       ? running.created * 1000 : Date.now();
     this.state.error = '';
@@ -630,6 +650,10 @@ class Panel implements BatchController {
   clearSelection() {
     this.state.selected = [];
     this.state.controller = '';
+    if (this.state.refusal) {
+      this.state.refusal = undefined;
+      this.state.error = '';
+    }
     if (this.state.plan) this.state.plan.recheck = true;
   }
 
@@ -766,6 +790,7 @@ export function BatchPanel({wiring, actions, batch}: {
   const selected = state.controller === wiring.controller ? state.selected : [];
   const picked = selected.filter(slot => supported(byNumber.get(slot)));
   const startDisabled = !canPick || !wiring.controller || !picked.length;
+  const detailId = state.task?.id || state.refusal?.blocker;
   return h('section', {className:'wiring-batch', 'aria-labelledby':'wiring-batch-title'},
     h('h3', {id:'wiring-batch-title'}, '批量识别'),
     h('p', {className:'log-note'}, passes),
@@ -809,9 +834,13 @@ export function BatchPanel({wiring, actions, batch}: {
       active(state.task?.state) ? h('button', {type:'button', id:'wiring-batch-cancel',
         disabled:state.cancelRequested, onClick:() => { void batch.cancel(); }},
         state.cancelRequested ? '正在取消…' : '取消批量识别') : null,
-      state.task?.id && actions.details ? h('button', {type:'button', id:'wiring-batch-details',
-        onClick:() => { if (state.task?.id) actions.details?.(state.task.id); }}, '任务详情') : null),
+      detailId && actions.details ? h('button', {type:'button', id:'wiring-batch-details',
+        onClick:() => actions.details?.(detailId)}, '任务详情') : null),
     h(ProgressLine, {state, wiring, batch}),
+    state.refusal?.blocker ? h('p', {className:'log-note'}, '阻塞任务', ' ',
+      h('code', {'data-i18n-ignore':''}, state.refusal.blocker)) : null,
+    state.refusal?.raw ? h('details', null, h('summary', null, '技术详情'),
+      h('code', {'data-i18n-ignore':''}, state.refusal.raw)) : null,
     h(RepairLine, {state}),
     h(SlotTable, {state, wiring, batch}));
 }

@@ -8234,6 +8234,65 @@ test('batch panel explains Go skip, rotation and conflict codes in Chinese', asy
   assert.match(dialog.textContent, /板载序列号存在身份冲突/);
 });
 
+test('rejected batch drops waiting rows and links only the explicit blocking task', async () => {
+  const raw = 'station USB enumeration is in use by another identification or flash task';
+  const id = 'c'.repeat(24);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  for (const blocker of [id, '', 'bad-' + id]) {
+    const details = [];
+    const {h, dialog, byId, tick} = await openBatchPanel(key => details.push(key));
+    const table = () => children(dialog).find(node => node.className === 'wiring-batch-table');
+    tick(2);
+    byId('wiring-batch-start').click();
+    assert.ok(table());
+    h.take('/api/identify-batch').resolve({error:raw, code:'input-owned', blocking_task_id:blocker}, 423);
+    await drain();
+    assert.ok(!table());
+    assert.equal(byId('wiring-batch-slot-2').checked, true);
+    assert.match(dialog.textContent, /其他任务正在使用 USB，本次批量识别未启动/);
+    const original = children(dialog).find(node => node.tagName === 'code' && node.textContent === raw);
+    assert.equal(original.getAttribute('data-i18n-ignore'), '');
+    assert.ok(!byId('wiring-batch-cancel'));
+    if (blocker === id) {
+      assert.match(dialog.textContent, new RegExp(id));
+      byId('wiring-batch-details').click();
+      assert.deepEqual(details, [id]);
+    } else {
+      assert.doesNotMatch(dialog.textContent, new RegExp(id));
+      assert.ok(!byId('wiring-batch-details'));
+    }
+    byId('wiring-batch-start').click();
+    assert.ok(table());
+    assert.ok(!byId('wiring-batch-details'));
+    assert.ok(!dialog.textContent.includes(raw));
+    h.take('/api/identify-batch').resolve({error:'stale scan ' + id}, 409);
+    await drain();
+    assert.ok(!table());
+    assert.ok(!byId('wiring-batch-details'));
+    assert.match(dialog.textContent, /stale scan/);
+  }
+  assert.match(englishI18n().translate('其他任务正在使用 USB，本次批量识别未启动。'), /Batch identification did not start/);
+});
+
+test('a delayed resume cannot turn a rejected batch into its blocker', async () => {
+  const {h, dialog, byId, tick} = await openBatchPanel();
+  const resume = h.take('/api/tasks', r => r.url.includes('offset=0'));
+  const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state:'running',
+    flash:{identify_batch:{controller:'A', slots:[{slot:0}]}},
+    result:{operation:'identify-batch', controller:'A', slots:[probeReceipt(0, 'unknown')]}};
+  tick(2);
+  byId('wiring-batch-start').click();
+  h.take('/api/identify-batch').resolve({error:'busy', blocking_task_id:task.id}, 423);
+  await drain();
+  resume.resolve({tasks:[task]});
+  await drain();
+  assert.match(dialog.textContent, /busy/);
+  assert.ok(!byId('wiring-batch-cancel'));
+  assert.ok(!h.requests.some(r => r.url.startsWith('/api/task?id=' + task.id)));
+  tick(1);
+  assert.ok(!dialog.textContent.includes(task.id));
+});
+
 test('batch panel explains a station backend without the batch route', async () => {
   const {h, dialog, byId, tick} = await openBatchPanel();
   tick(0);

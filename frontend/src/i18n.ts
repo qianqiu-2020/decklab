@@ -2274,6 +2274,8 @@
     '批量识别运行中不能补存': 'Slots cannot be saved while the batch is running',
     '当前工位不支持批量识别，请升级工位后端。':
       'This station does not support batch identification. Upgrade the station backend.',
+    '其他任务正在使用 USB，本次批量识别未启动。':
+      'Another task is using USB. Batch identification did not start.',
     '确认按槽位顺序逐个复位，让所选板卡进入下载模式？':
       'Reset the selected boards one at a time in slot order to enter download mode?',
     '正在批量识别。': 'Identifying slots…', '批量识别已停止。': 'Batch identification stopped.',
