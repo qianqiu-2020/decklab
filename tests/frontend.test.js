@@ -4903,11 +4903,12 @@ test('a directory promotion before its task receipt keeps only the matching arch
   }
 });
 
-function englishI18n() {
+function englishI18n(onObserve) {
   const root = {nodeType: 1, childNodes: [], getAttribute: () => null};
   const translated = {navigator: {language: 'en-US'},
     document: {documentElement: root, querySelectorAll: () => []},
-    MutationObserver: class {observe() {}}, CustomEvent: class {}, dispatchEvent() {}};
+    MutationObserver: class {constructor(callback) { onObserve?.(callback); } observe() {}},
+    CustomEvent: class {}, dispatchEvent() {}};
   translated.window = translated;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static/i18n.js'), 'utf8'), translated);
   return translated.DeckLabI18n;
@@ -6966,8 +6967,8 @@ test('the initialization guide registers by name and shows board-specific pin po
   assert.equal(children(dialog).find(node => node.tagName === 'a').getAttribute('href'), origin);
 });
 
-async function openBatchPanel(details, prior = '') {
-  const h = harness({wiring:true, confirm:true});
+async function openBatchPanel(details, prior = '', i18n) {
+  const h = harness({wiring:true, confirm:true, i18n});
   const origin = 'https://ha.example.test', revision = 'fixture-revision';
   const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
   const slot = (slotNumber, serial = '') => ({key:'A/' + slotNumber, name:'Controller A', area:'Desk',
@@ -7218,6 +7219,41 @@ test('batch boot checks retain saved rows, merge live observations and count onl
   assert.match(dialog.textContent, /复位未核对 2/);
   assert.match(dialog.textContent, /SN-0.*已看到 Linux 启动信息.*SN-2.*串口连接已变化.*SN-3.*无法观察串口/);
   assert.doesNotMatch(dialog.textContent, /正在等待系统启动/);
+});
+
+test('interrupted batches preserve raw errors and count only recorded boot checks without a summary', async () => {
+  let notify;
+  const i18n = englishI18n(callback => { notify = callback; });
+  const {h, dialog, tick, byId} = await openBatchPanel(null, '', i18n);
+  [0, 1, 2, 3].forEach(tick);
+  const toggle = byId('wiring-batch-restore-os');
+  toggle.checked = true;
+  toggle.emit('change');
+  byId('wiring-batch-start').click();
+  const raw = '原文：已保存，未复位，复位失败';
+  const slot = (slot, restore) => ({slot, status:'bound', serial:'SN-' + slot, slot_binding:{state:'saved'}, restore});
+  h.take('/api/identify-batch').resolve({task:{id:'a'.repeat(24), state:'interrupted', kind:'hardware-enter-download',
+    result:{operation:'identify-batch', restore_os:true, slots:[
+      slot(0, {result:'failed', requested:true, error:'controller-not-acknowledged'}),
+      slot(1, {result:'reset', verification:'not-watched', verified:false}),
+      {...slot(2, {result:'failed', requested:false, error:raw}), message:raw},
+      slot(3, {result:'reset'}),
+    ]}}});
+  await drain();
+  const all = node => (node.children || []).flatMap(child => [child, ...all(child)]);
+  const cells = all(dialog).filter(node => node.tagName === 'td');
+  const rendered = cells.map(cell => {
+    const text = {nodeType:3, nodeValue:cell.textContent, parentElement:{
+      closest: selector => selector.includes('[data-i18n-ignore]') && cell.getAttribute('data-i18n-ignore') != null,
+    }};
+    notify([{type:'characterData', target:text}]);
+    return text.nodeValue;
+  });
+  assert.match(rendered.join(' '), /The controller did not acknowledge the reset request/);
+  assert.doesNotMatch(rendered.join(' '), /download-mode request/);
+  assert.equal(rendered.filter(value => value.includes(raw)).length, 2);
+  assert.match(i18n.translate(dialog.textContent), /Boot unverified 1/);
+  assert.doesNotMatch(dialog.textContent, /计划 \d+ 个槽位 · 绑定/);
 });
 
 test('a cancelled boot check differs from a cancelled reset and contradictory evidence never verifies Linux', async () => {

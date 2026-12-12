@@ -1,4 +1,4 @@
-import {createClient, errorMessage, lookup, stateLabel} from '../tasks/client';
+import {createClient, errorMessage, stateLabel} from '../tasks/client';
 import {phaseLabel} from '../tasks/presentation';
 import {known, translate} from '../diagnostics/report-model';
 import type {TaskFailure} from '../tasks/model';
@@ -181,6 +181,8 @@ const saveReasons: Record<string, string> = {
 const restoreResults: Record<string, string> = {
   failed: '复位失败', skipped: '未复位', cancelled: '复位已取消',
 };
+const restoreErrors = {...blockers, 'controller-not-acknowledged':'控制器未确认复位请求',
+  'control-not-sent':'没有发出复位请求', 'batch-stopped':'批次已停止'};
 const passes = '第一遍逐个识别，不保存。第二遍每个槽位绑定成功后立即保存该槽位。';
 const restoreNote = '回系统时各板依次复位，至少间隔 2 秒。复位后同时观察各板的串口，每块板最多等待约 90 秒。期间工位独占 USB 枚举，其他识别、核对和刷机探测会返回 423。';
 
@@ -238,7 +240,7 @@ function restoreText(restore?: BatchRestore): string {
     }
   }
   let label = known(restoreResults, restore.result) || '';
-  if (restore.error) label += '：' + (lookup(blockers, restore.error) ? blockText(restore.error) : codeText(restore.error));
+  if (restore.error) label += '：' + known(restoreErrors, restore.error);
   return label;
 }
 
@@ -311,11 +313,12 @@ export function batchReceiptLine(receipt: BatchReceipt, live?: BatchProgressSlot
 
 export function batchSummaryText(result?: Pick<BatchResult, 'summary' | 'slots'>): string {
   const summary = result?.summary;
-  if (!summary) return '';
   // Older receipts have no verification field. They cannot be counted as failed checks.
-  const unchecked = Array.isArray(result.slots) ? result.slots.filter(({restore}) =>
+  const unchecked = Array.isArray(result?.slots) ? result.slots.filter(({restore}) =>
     restore?.result === 'reset' && restore.verification && restore.verification !== 'waiting'
     && !linuxObserved(restore)).length : 0;
+  // An interrupted batch can have durable per-slot evidence without a final summary.
+  if (!summary) return unchecked ? '复位未核对 ' + unchecked : '';
   const value = (field?: number) => String(field ?? 0);
   return '计划 ' + value(summary.planned) + ' 个槽位 · 绑定 ' + value(summary.bound)
     + ' · 换板 ' + value(summary.rotated) + (summary.mismatch ? ' · 换板被拒 ' + summary.mismatch : '')
@@ -722,10 +725,10 @@ function SlotTable({state, wiring, batch}: {state: BatchPanelState; wiring: Wiri
         h('td', {'data-i18n-ignore':''}, row.serial || '—'),
         h('td', {'data-i18n-ignore':''}, row.alias || '—'),
         h('td', {'data-i18n-ignore':''}, row.usb || '—'),
-        h('td', null, row.save || '—'),
-        h('td', null, row.reason || '—'),
-        h('td', null, row.diagnosis || '—'),
-        h('td', null, row.restore || '—'),
+        h('td', {'data-i18n-ignore':''}, row.save || '—'),
+        h('td', {'data-i18n-ignore':''}, row.reason || '—'),
+        h('td', {'data-i18n-ignore':''}, row.diagnosis || '—'),
+        h('td', {'data-i18n-ignore':''}, row.restore || '—'),
         h('td', null, row.repair ? h('div', {className:'wiring-batch-repair'},
           h('button', {type:'button', id:'wiring-batch-repair-' + row.slot,
             disabled:wiring.degraded || !wiring.inventory || row.repair.disabled || state.repairing !== null || running,
