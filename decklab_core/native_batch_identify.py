@@ -230,7 +230,7 @@ class Batch:
         # True while nothing this worker started has an unknown outcome.
         self.cleanup_confirmed = True
         self.echoes = {}
-        self.saved = {}
+        self.evidence = {}
         # Consoles and USB targets already attributed to a slot of this batch.
         # A later slot must not take them as its own board: a board reset by
         # an earlier slot can enumerate late and echo on that slot's console.
@@ -242,7 +242,7 @@ class Batch:
         try:
             return self.owner.identify_batch(action, task_id=self.task_id, actor='web', **params)
         except TaskError as error:
-            if isinstance(error, RegistryUnavailable):
+            if isinstance(error, (RegistryUnavailable, BatchStopped)):
                 raise
             if error.status == 409 and str(error) == 'task cancelled':
                 raise TaskCancelled('task cancelled') from error
@@ -411,7 +411,7 @@ class Batch:
                     raise TaskError('板载序列号不可用于绑定', 409)
                 self.echoes[plan.slot] = Echo(console.device, console.connection_id, serial)
                 status = 'probed'
-                diagnosis = classify(self.owner, evidence)
+                diagnosis = self.diagnose(evidence)
             except (BatchStopped, TaskCancelled, RegistryUnavailable):
                 raise
             except TaskError as error:
@@ -419,10 +419,11 @@ class Batch:
                 if probe is not None and probe.evidence['status'] in ('none', 'ambiguous', 'other'):
                     state['code'] = _ECHO_CODES[probe.evidence['status']]
                 evidence.error(str(error))
-                diagnosis = classify(self.owner, evidence)
+                diagnosis = self.diagnose(evidence)
         finally:
             observer.stop()
             self.remember(evidence)
+            self.evidence[plan.slot] = evidence
         code = '' if status == 'probed' else state['code']
         # The classifier's code names the failure more precisely than the
         # step that failed, unless it saw no fault at all.
@@ -502,7 +503,31 @@ class Batch:
             self.attach(device, echo, receipt, serial, pending)
             if (receipt.get('slot_binding') or {}).get('state') == 'pending-save' and serial:
                 receipt = self.save_slot(plan, serial, receipt, progress)
+            self.record_bound_diagnosis(plan)
         return receipt
+
+    def diagnose(self, evidence):
+        try:
+            return classify(self.owner, evidence, propagate_errors=True)
+        except (RegistryUnavailable, BatchStopped):
+            raise
+        except TaskError as error:
+            log.warning('Batch %s could not classify wiring (%s)', self.task_id, error.status)
+
+    def record_bound_diagnosis(self, plan):
+        # Pass one could only report a pending binding. Never delay the
+        # settings save for this second, advisory classification.
+        evidence = self.evidence[plan.slot]
+        evidence.binding('bound')
+        diagnosis = self.diagnose(evidence)
+        if diagnosis is None:
+            return
+        try:
+            self.step('slot-diagnosis', slot=plan.slot, diagnosis=diagnosis)
+        except (RegistryUnavailable, BatchStopped):
+            raise
+        except TaskError as error:
+            log.warning('Batch %s could not record diagnosis for slot %s (%s)', self.task_id, plan.slot, error.status)
 
     def save_slot(self, plan, serial, receipt, progress):
         """Save this slot right after its binding and record the outcome with Go.
@@ -532,7 +557,7 @@ class Batch:
             try:
                 self.step('slot-binding', slot=plan.slot, slot_binding=dict(record))
             except TaskError as error:
-                if isinstance(error, RegistryUnavailable):
+                if isinstance(error, (RegistryUnavailable, BatchStopped)):
                     raise
                 log.warning('Batch %s could not record the unsaved slot %s (%s)',
                             self.task_id, plan.slot, error.status)
@@ -547,7 +572,7 @@ class Batch:
         try:
             return self.step('slot-binding', slot=plan.slot, slot_binding=record)['receipt']
         except TaskError as error:
-            if isinstance(error, RegistryUnavailable):
+            if isinstance(error, (RegistryUnavailable, BatchStopped)):
                 raise
             # The receipt keeps pending-save, which still offers the manual save.
             log.warning('Batch %s could not record the save of slot %s (%s)', self.task_id, plan.slot, error.status)
@@ -562,6 +587,8 @@ class Batch:
                 manager.apply_batch_rotation(device, previous, serial, pending)
             elif device.serial != serial:
                 manager.bind_linked_console(device, serial, echo.connection_id, registry_bound=True)
+        except (RegistryUnavailable, BatchStopped):
+            raise
         except (IdentityError, OSError, TaskError) as error:
             log.warning('Batch %s bound slot %s in the registry but the live console was not attached (%s)',
                         self.task_id, receipt.get('slot'), type(error).__name__)
@@ -619,7 +646,7 @@ class Batch:
         try:
             self.step('restore-slot', slot=plan.slot, restore=dict(record))
         except TaskError as error:
-            if isinstance(error, RegistryUnavailable):
+            if isinstance(error, (RegistryUnavailable, BatchStopped)):
                 raise
             log.warning('Batch %s could not record the restore of slot %s (%s)',
                         self.task_id, plan.slot, error.status)

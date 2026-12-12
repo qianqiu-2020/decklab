@@ -53,6 +53,12 @@ class IdentifyBatchChannelTests(unittest.TestCase):
                          ['match', 'accept', 'prepare-slot', 'controller', 'commit'])
         abort.assert_not_called()
 
+    def test_slot_diagnosis_ack_keeps_channel_open(self):
+        results, _, abort = self.call([{'version': 1, 'status': 200, 'identify_batch': {'changed': True}}],
+                                      ('slot-diagnosis', {'task_id': TASK, 'slot': 0, 'diagnosis': _diagnosis('ok')}))
+        self.assertEqual(results, [{'changed': True}])
+        abort.assert_not_called()
+
     def test_known_refusals_keep_the_channel_open(self):
         from decklab_core.tasks import TaskError
         results, _, abort = self.call([
@@ -155,6 +161,9 @@ class FakeGo:
             receipt.update(identity={'serial': receipt['serial'], 'connection_id': receipt['uart_connection_id']},
                            slot_binding={'state': 'pending-save'})
             return {'receipt': dict(receipt)}
+        if action == 'slot-diagnosis':
+            self.receipts[slot]['diagnosis'] = params['diagnosis']
+            return {'changed': True}
         if action == 'slot-binding':
             receipt = self.receipts[slot]
             receipt['slot_binding'] = params['slot_binding']
@@ -163,7 +172,12 @@ class FakeGo:
 
     def wiring_diagnosis(self, action, evidence):
         echo = (evidence.get('echo') or {}).get('status')
-        return _diagnosis({'none': 'uart-not-wired', 'ambiguous': 'uart-ambiguous'}.get(echo, 'ok'))
+        if (evidence.get('binding') or {}).get('status') == 'bound':
+            result = _diagnosis('ok')
+            result['checks'][-1] = {'step': 'binding', 'status': 'ok', 'code': 'binding-done'}
+            result['uart_port'] = evidence['echo']['consoles'][0]['dev']
+            return result
+        return _diagnosis({'none': 'uart-not-wired', 'ambiguous': 'uart-ambiguous'}.get(echo, 'unknown'))
 
     def params(self, name):
         return [params for action, params in self.calls if action == name]
@@ -406,6 +420,37 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertEqual(world.go.receipts[0]['status'], 'conflict')
         self.assertEqual(world.manager.bind_linked_console.call_count, 1)
 
+    def test_diagnosis_after_immediate_save(self):
+        world = BatchWorld((0,))
+        world.run()
+        self.assertEqual(world.go.params('finish-slot')[0]['diagnosis']['code'], 'unknown')
+        diagnosis = world.go.receipts[0]['diagnosis']
+        self.assertEqual(diagnosis['code'], 'ok')
+        self.assertEqual(diagnosis['checks'][-1]['code'], 'binding-done')
+        self.assertEqual(diagnosis['uart_port'], world.consoles[0].dev)
+        actions = [action for action, _ in world.go.calls]
+        self.assertLess(actions.index('bind-slot'), actions.index('slot-binding'))
+        self.assertLess(actions.index('slot-binding'), actions.index('slot-diagnosis'))
+
+    def test_diagnosis_refusal_does_not_lose_save_or_hide_journal_failure(self):
+        from decklab_core.native_batch_identify import BatchStopped
+        from decklab_core.tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
+        world = BatchWorld((0,))
+        world.refuse['slot-diagnosis'] = TaskError('invalid', 400)
+        world.run()
+        self.assertEqual(len(world.saved), 1)
+        for error in (RegistryUnavailable(), RegistryOutcomeUnknown(TASK, 'identify-batch'),
+                      TaskCancelled(), BatchStopped('stopped')):
+            for action in ('classify', 'slot-diagnosis'):
+                world = BatchWorld((0,))
+                if action == 'classify':
+                    world.go.wiring_diagnosis = Mock(side_effect=[_diagnosis('unknown'), error])
+                else:
+                    world.refuse[action] = error
+                with self.assertRaises(type(error)):
+                    world.run()
+                self.assertEqual(len(world.saved), 1)
+
     def test_pass_two_refuses_a_console_that_changed(self):
         world = BatchWorld()
         world.wrap(lambda action: action == 'commit' and world.consoles[0].stop.set())
@@ -414,6 +459,7 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertNotIn(world.consoles[0].connection_id, bind[0]['live_console_ids'])
         self.assertIn(world.consoles[1].connection_id, bind[1]['live_console_ids'])
         self.assertEqual(world.go.receipts[0]['code'], 'console-changed')
+        self.assertEqual([p['slot'] for p in world.go.params('slot-diagnosis')], [1])
         world.manager.bind_linked_console.assert_called_once()
 
     def test_rotation_receipt_is_relayed_and_applied_locally(self):
@@ -485,7 +531,7 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertEqual(stopped.exception.status, 413)
         finished = world.go.params('finish-slot')
         self.assertEqual(len(finished), 1)
-        self.assertEqual(finished[0]['diagnosis'], _diagnosis('ok'))
+        self.assertEqual(finished[0]['diagnosis'], _diagnosis('unknown'))
         self.assertEqual(len(world.go.params('prepare-slot')), 1)
         self.assertEqual(world.go.params('commit'), [])
         self.assertTrue(world.batch.cleanup_confirmed)

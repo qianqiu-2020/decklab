@@ -299,7 +299,7 @@ def valid_diagnosis(diagnosis):
             and len(json.dumps(diagnosis, ensure_ascii=False).encode()) <= MAX_DIAGNOSIS_BYTES)
 
 
-def classify(owner, evidence):
+def classify(owner, evidence, *, propagate_errors=False):
     """Return the Go owner's diagnosis for ``evidence``, or None.
 
     None means no diagnosis: no Go owner (Python registry mode), evidence
@@ -312,6 +312,8 @@ def classify(owner, evidence):
     try:
         diagnosis = method('classify', evidence=document)
     except TaskError:
+        if propagate_errors:
+            raise
         return None
     return diagnosis if valid_diagnosis(diagnosis) else None
 
@@ -335,6 +337,8 @@ def record_diagnosis(context, owner, evidence, receipt):
         context.store.update(context.id, result={'control': receipt, 'control_result': control_result(receipt),
                                                  'diagnosis': diagnosis})
     except TaskError:
+        if propagate_errors:
+            raise
         return None
     return diagnosis
 

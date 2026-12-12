@@ -1420,3 +1420,52 @@ func TestIdentifyBatchRegistryProtocolRoute(t *testing.T) {
 		t.Fatalf("busy worker must be refused before the registry: %+v %v", wire, err)
 	}
 }
+
+func TestIdentifyBatchSlotDiagnosis(t *testing.T) {
+	conn, req := identifyBatchFixture(t)
+	releaseFixtureLease(t, conn)
+	probe := twoSlotProbes()[0]
+	id := probeOneSlotForBind(t, conn, req, probe)
+	e := identityEvidence()
+	e.AnyUART, e.UART = true, nil
+	d, err := classifyWiringDiagnosis(e)
+	if err != nil || d.Code != "ok" || d.UARTPort != e.Echo.Consoles[0].Dev {
+		t.Fatalf("diagnosis %+v: %v", d, err)
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := identifyBatchRequest{Action: "slot-diagnosis", Actor: "web", TaskID: id, Slot: probe.slot, Diagnosis: raw}
+	_, err = identifyBatchJournal(t.Context(), conn, record)
+	checkDesktopFailure(t, err, 409)
+	batchJournalOK(t, conn, batchBindRequest(id, probe, []string{probe.echo}, batchPending))
+	for status, invalid := range map[int]string{400: "{}", 413: strings.Repeat("x", maxBatchDiagnosisBytes+1)} {
+		bad := record
+		bad.Diagnosis = json.RawMessage(invalid)
+		_, err = identifyBatchJournal(t.Context(), conn, bad)
+		checkDesktopFailure(t, err, status)
+	}
+	reply := batchJournalOK(t, conn, record)
+	if ack, _ := json.Marshal(reply); string(ack) != `{"changed":true}` {
+		t.Fatalf("unexpected acknowledgement %s", ack)
+	}
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "complete", Actor: "web", TaskID: id})
+	_, result := readBatchResult(t, conn, id)
+	if got, ok := decodeWiringDiagnosis(result.receipt(probe.slot).Diagnosis); !ok || got.Code != "ok" || got.UARTPort != d.UARTPort {
+		t.Fatalf("archived diagnosis %+v", got)
+	}
+}
+
+func TestWiringUniqueEchoOnly(t *testing.T) {
+	for _, status := range []string{"other", "ambiguous", "none"} {
+		e := identityEvidence()
+		e.AnyUART, e.UART, e.Echo.Status = true, nil, status
+		if status == "none" {
+			e.Echo.Consoles = nil
+		}
+		if d, err := classifyWiringDiagnosis(e); err != nil || d.UARTPort != "" {
+			t.Fatalf("%s: %+v %v", status, d, err)
+		}
+	}
+}

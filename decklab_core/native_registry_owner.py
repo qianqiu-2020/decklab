@@ -1366,6 +1366,8 @@ class NativeRegistryOwner:
             receipt = result.get('receipt')
             return (type(result.get('proceed')) is bool and set(result) <= {'proceed', 'receipt'}
                     and (receipt is None or isinstance(receipt, dict)) and (result['proceed'] or receipt is not None))
+        if action == 'slot-diagnosis':
+            return set(result) == {'changed'} and result['changed'] is True
         if action in ('finish-slot', 'bind-slot', 'slot-binding'):
             return set(result) == {'receipt'} and isinstance(result['receipt'], dict)
         if action == 'commit':

@@ -1234,6 +1234,25 @@ func identifyBatchSlotSave(ctx context.Context, tx *sql.Tx, req identifyBatchReq
 	return identifyBatchReply{Receipt: &copy}, saveIdentifyBatch(ctx, tx, &task, now)
 }
 
+func identifyBatchSlotDiagnosis(ctx context.Context, tx *sql.Tx, req identifyBatchRequest, now float64) error {
+	if len(req.Diagnosis) > maxBatchDiagnosisBytes {
+		return &QueueFailure{413, "identification batch diagnosis is too large"}
+	}
+	if _, ok := decodeWiringDiagnosis(req.Diagnosis); !ok {
+		return identifyBatchInvalid
+	}
+	task, err := readRunningIdentifyBatch(ctx, tx, req.TaskID, true)
+	if err != nil {
+		return err
+	}
+	receipt := task.Result.receipt(req.Slot)
+	if task.Batch.Phase != "bind" || receipt == nil || receipt.Status != "bound" && receipt.Status != "rotated" {
+		return identifyBatchStale
+	}
+	receipt.Diagnosis = req.Diagnosis
+	return saveIdentifyBatch(ctx, tx, &task, now)
+}
+
 // identifyBatchRestoreSlot records a bound slot's optional reset back to its
 // OS. It changes no identity, connection, interval or hold; a cancelled batch
 // may still record a restore that already ran.
@@ -1468,6 +1487,8 @@ func identifyBatchJournal(ctx context.Context, db *sql.Conn, req identifyBatchRe
 			return identifyBatchBind(ctx, tx, req, now)
 		case "slot-binding":
 			return identifyBatchSlotSave(ctx, tx, req, now)
+		case "slot-diagnosis":
+			return identifyBatchReply{Changed: &changed}, identifyBatchSlotDiagnosis(ctx, tx, req, now)
 		case "restore-slot":
 			return identifyBatchReply{Changed: &changed}, identifyBatchRestoreSlot(ctx, tx, req, now)
 		case "update":
