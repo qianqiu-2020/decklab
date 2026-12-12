@@ -25,10 +25,22 @@ type DirectoryRequest = boardDirectoryRequest
 type DirectoryReply = boardDirectoryReply
 type BoardRecord = boardRegistryRecord
 type IdentityRequest = boardIdentityRequest
+type ArchiveAlias = boardArchiveAlias
 type IdentityReply = boardIdentityReply
 type LeaseRequest = boardLeaseRequest
 type LeaseReply = boardLeaseReply
 type LeaseOwner = boardLeasePublic
+type TerminalRequest = terminalJournalRequest
+type TerminalReply = terminalJournalReply
+type CaptureRecord = terminalCaptureRecord
+type CaptureDetail = terminalCaptureDetail
+
+func (r *LocalRegistry) Terminal(ctx context.Context, q TerminalRequest) (TerminalReply, error) {
+	read := q.Action == "history" || q.Action == "capture" || q.Action == "login-metadata" || q.Action == "identified"
+	return useLocal(ctx, r, !read, func(ctx context.Context, c *sql.Conn) (TerminalReply, error) { return terminalJournal(ctx, c, q) })
+}
+func AllowCommand(command string) bool { return reusableTerminalCommand(command) }
+
 type AuditRequest = terminalInputAuditRequest
 type AuditReply = terminalInputAuditReply
 

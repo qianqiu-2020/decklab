@@ -1,0 +1,121 @@
+package stationlog
+
+import (
+	"bytes"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func fixture(t *testing.T, content string) (Reader, []Boot) {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "serial-20260105.log")
+	if e := os.WriteFile(p, []byte(content), 0600); e != nil {
+		t.Fatal(e)
+	}
+	root, e := os.OpenRoot(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { root.Close() })
+	files, e := Files(root)
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, _, e := new(Index).Snapshot(t.Context(), root, files, func(string) bool { return true }, false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return Reader{root, files}, b
+}
+func TestSearchOverlappingClocks(t *testing.T) {
+	s := "2026-01-05 00:00:00  Linux version 5\n2026-01-05 12:15:16  校验一Straße\n2026-01-05 10:10:20  校验二straße\n"
+	r, b := fixture(t, s)
+	q := url.Values{"q": {"STRASSE"}}
+	m, e := r.Search(t.Context(), b, q, 0, 1)
+	if e != nil || m["more"] != true || m["results"].([]Row)[0]["line"] != int64(2) {
+		t.Fatal(m, e)
+	}
+	a := m["anchor"].(Row)
+	q.Set("anchor_file", a["file"].(string))
+	q.Set("anchor_off", fmt.Sprint(a["file_off"]))
+	next, e := r.Search(t.Context(), b, q, 1, 1)
+	if e != nil || next["more"] != false || next["results"].([]Row)[0]["line"] != int64(3) {
+		t.Fatal(next, e)
+	}
+}
+func TestArchivePreviewContinuationAndLongLines(t *testing.T) {
+	text := "2026-01-05 01:02:03  Linux version 6\n" + strings.Repeat("甲", 47000) + "\n" + strings.Repeat("单行\n", 360) + "last"
+	r, b := fixture(t, text)
+	data, e := r.Body(b[0].Parts)
+	if e != nil || !bytes.Equal(data, []byte(text)) {
+		t.Fatal("bytes changed", e)
+	}
+	q := url.Values{}
+	var last int64
+	var assembled strings.Builder
+	for i := 0; i < 20; i++ {
+		out, e := r.Preview(b[0].Parts, q, true)
+		if e != nil {
+			t.Fatal(e)
+		}
+		span := out["range"].(Row)
+		if span["start"] != last || span["end"].(int64) <= last {
+			t.Fatal(span)
+		}
+		last = span["end"].(int64)
+		for _, row := range out["lines"].([]Row) {
+			assembled.WriteString(row["text"].(string))
+		}
+		if out["next"] == nil {
+			break
+		}
+		q.Set("after", fmt.Sprint(last))
+	}
+	if assembled.String() != strings.ReplaceAll(text, "\n", "") || last != int64(len(text)) {
+		t.Fatal("split UTF-8 or page gap")
+	}
+	q.Set("q", "单行")
+	result, e := r.Search(t.Context(), b, q, 356, 12)
+	if e != nil || result["total"] != int64(360) {
+		t.Fatal("search at block boundary", e)
+	}
+}
+func TestArchiveReadPinAndProvenance(t *testing.T) {
+	r, _ := fixture(t, "test")
+	f := r.Files[0]
+	if e := r.Root.Rename(f.Name, "retired.log"); e != nil {
+		t.Fatal(e)
+	}
+	if e := r.Root.WriteFile(f.Name, []byte("replacement"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := f.Open(r.Root); e == nil {
+		t.Fatal("accepted replaced file")
+	}
+	if _, e := Directory(r.Root, "."); e == nil {
+		t.Fatal("root is not a board")
+	}
+	for _, name := range []string{"ssh-login.log", "serial-1234567890abcdef12345678-ssh-session.log", "abcdef123456-abcdef123456-ssh-x.log"} {
+		if Kind(name) != "ssh" {
+			t.Fatal(name)
+		}
+	}
+}
+func TestBootCompareSpansAndLineLimit(t *testing.T) {
+	result, e := Compare([]byte("[0.1] boot\nvalue 甲\n"), []byte("[0.2] boot\nvalue 乙\nfailed\n"))
+	if e != nil || len(result["clues"].([]Row)) != 1 || len(result["rows"].([]Row)) != 3 {
+		t.Fatal(e)
+	}
+	changed := result["rows"].([]Row)[1]
+	if changed["left_spans"].([]Row)[1]["text"] != "甲" || changed["right_spans"].([]Row)[1]["text"] != "乙" {
+		t.Fatal(changed)
+	}
+	if _, e = Compare(bytes.Repeat([]byte("a\n"), 12001), nil); e == nil {
+		t.Fatal("unbounded compare")
+	}
+}

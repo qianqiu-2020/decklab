@@ -146,6 +146,12 @@ func parseRequest(r *http.Request) (request, error) {
 	req.owner = req.actor == "web" && req.connection == "" && r.Header.Get("X-DeckLab-Grant-Generation") == "" && r.Header.Get("X-DeckLab-Owner") == "1"
 	return req, nil
 }
+func (r request) metadataActor() string {
+	if r.actor == "web" {
+		return ""
+	}
+	return r.actor
+}
 func (r request) target(s *Station) (view, error) {
 	key, serial, id := r.q.Get("key"), r.q.Get("serial"), r.q.Get("connection_id")
 	if r.data != nil {
@@ -183,6 +189,12 @@ func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
 		return
 	}
 	defer finish()
+	if r.data == nil && r.path == "log" && r.q.Get("download") == "1" && r.q.Get("view") == "" {
+		if e = s.downloadLog(w, r); e != nil {
+			respond(w, 404, nil, e)
+		}
+		return
+	}
 	if r.data == nil && r.path == "session-events" {
 		e = s.events(w, raw, r)
 		if e != nil {
@@ -214,7 +226,10 @@ func (s *Station) handle(r request) (int, object, error) {
 		case "tasks", "task":
 			data, e := s.tasks(r)
 			return 200, data, e
-		case "sessions", "session", "serial", "input-owner", "commands":
+		case "boot-compare":
+			data, e := s.compare(r)
+			return 200, data, e
+		case "sessions", "session", "serial", "input-owner", "commands", "activity", "logs", "log", "boot-log", "boot-search":
 			v, e := r.target(s)
 			if e != nil {
 				return 0, nil, e
@@ -233,6 +248,13 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 0, nil, stationtask.ErrRegistryLost
 		}
 		switch r.path {
+		case "log-alias":
+			v, e := r.target(s)
+			if e != nil {
+				return 0, nil, e
+			}
+			data, e := s.logAlias(r, v)
+			return 200, data, e
 		case "input-claim", "input-release", "input-renew", "session-send", "send", "session-resize":
 			v, e := r.target(s)
 			if e != nil {

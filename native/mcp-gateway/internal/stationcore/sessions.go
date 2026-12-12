@@ -104,11 +104,13 @@ func (s *Station) readOwner(ctx context.Context, v view) (any, error) {
 
 func (s *Station) readTerminal(r request, v view) (object, error) {
 	switch r.path {
-	case "commands":
-		if r.q.Get("view") != "" {
-			return nil, problem(400, "invalid view")
+	case "activity":
+		return s.history(r, v)
+	case "commands", "logs", "log", "boot-log", "boot-search":
+		if r.path == "commands" && r.q.Get("view") == "" {
+			return s.commands(r, v)
 		}
-		return s.commands(r, v)
+		return s.archives(r, v)
 	case "input-owner":
 		owner, e := s.ownership(r.ctx, v, r.q.Get("scope") == "serial")
 		if e != nil {

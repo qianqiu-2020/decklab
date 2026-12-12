@@ -74,6 +74,26 @@ def legacy(root, fixture):
             worker.join(5)
 
 
+@contextmanager
+def native_process(test, root, directory):
+    env = {k:v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
+    with subprocess.Popen([BINARY, 'station-collector', '--base', root, '--by-path', directory],
+                          env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as collector:
+        try:
+            test.assertTrue(json.loads(collector.stdout.readline(1024))['ready'])
+            test.assertEqual((root / 'decklab.sock').stat().st_mode & 0o777, 0o660)
+            yield
+        finally:
+            collector.terminate()
+            try:
+                collector.wait(8)
+            except subprocess.TimeoutExpired:
+                collector.kill()
+                collector.wait()
+    test.assertEqual(collector.returncode, 0)
+    test.assertFalse((root / 'decklab.sock').exists())
+
+
 @unittest.skipUnless(BINARY and sys.platform == 'linux', 'requires native gateway and Unix sockets')
 class NativeWebTests(unittest.TestCase):
     def test_private_collector_and_web_share_the_same_terminal_and_lease(self):
@@ -99,22 +119,8 @@ class NativeWebTests(unittest.TestCase):
             path = root / 'collector-handoff.json'
             handoff.write(path, [dict(by_path=key, dev=device, serial=serial,
                                      identity=[ident.st_dev, ident.st_ino, ident.st_rdev])])
-            env = {k:v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
-            with subprocess.Popen([BINARY, 'station-collector', '--base', root, '--by-path', directory],
-                                  env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as collector:
-                try:
-                    self.assertTrue(json.loads(collector.stdout.readline(1024))['ready'])
-                    self.assertEqual((root / 'decklab.sock').stat().st_mode & 0o777, 0o660)
-                    yield
-                finally:
-                    collector.terminate()
-                    try:
-                        collector.wait(8)
-                    except subprocess.TimeoutExpired:
-                        collector.kill()
-                        collector.wait()
-            self.assertEqual(collector.returncode, 0)
-            self.assertFalse((root / 'decklab.sock').exists())
+            with native_process(self, root, directory):
+                yield
             hint = handoff.consume(path)
             self.assertTrue(hint.eligible())
             self.assertEqual([entry['serial'] for entry in hint.connections], [serial])
@@ -150,6 +156,105 @@ class NativeWebTests(unittest.TestCase):
             self.assertTrue(select.select([master], [], [], 1)[0])
             self.assertEqual(os.read(master, 1024), send['data'].encode())
             self.assertEqual(rpc('list_recorded_commands', device=serial)['commands'][0]['command'], 'echo demo')
+
+    def test_archives_match_legacy_byte_ranges_and_search(self):
+        from types import SimpleNamespace
+        from decklab_core.command_archive import CommandArchive
+        from decklab_core.device import Device
+        from decklab_core.log_archive import boot_epochs
+        from decklab_core.queries import ArchiveQueries
+        from decklab_core.storage import Store
+
+        self.maxDiff = None
+        serial = 'BOARD-LOG'
+        day1, day2 = 'serial-20260101.log', 'serial-20260102.log'
+        reference = SimpleNamespace()
+
+        @contextmanager
+        def collector(root):
+            directory = root / 'ports'
+            directory.mkdir()
+            base = root / 'logs'
+            archive = base / serial
+            archive.mkdir(parents=True)
+            (archive / day1).write_text('2026-01-01 23:59:57  sys: 0xaa\n'
+                                        '2026-01-01 23:59:58  U-Boot SPL 2024.04\n'
+                                        '2026-01-01 23:59:59  U-Boot 2024.04\n')
+            (archive / day2).write_text('2026-01-02 00:00:01  [0.10] Linux version 6.6\n'
+                                        '2026-01-02 00:00:02  \x1b[32m启动成功\x1b[0m\n'
+                                        '2026-01-02 00:00:03  # uname -a\n'
+                                        '2026-01-02 00:00:04  # uname -a\n'
+                                        '2026-01-02 00:00:05  # token=sample\n'
+                                        '2026-01-02 00:01:00  [0.5] Linux version 6.6\n'
+                                        '2026-01-02 00:01:01  启动未完成 failed\n'
+                                        '2026-01-02 00:01:02  # dmesg\n')
+            (archive / ('a'*12 + '-ssh-20260102.log')).write_text(
+                '2026-01-02 00:01:05  # uptime\n2026-01-02 00:01:06  Linux version 9\n')
+            (archive / 'other.log').symlink_to(archive / day1)
+            store = Store(root / 'registry.sqlite3')
+            try:
+                store.bind(dict(serial=serial, serial_source='device-tree', identity_status='confirmed'),
+                           'demo', '/dev/fixture', label='archive-board', connection_id=secrets.token_hex(12))
+            finally:
+                store.close()
+            dev = SimpleNamespace(serial=serial, key='archive-board', label='archive-board',
+                                  present=False, logpath='', stable_dir=lambda:str(archive),
+                                  command_archive=CommandArchive())
+            dev.log_files = lambda: Device.log_files(dev)
+            dev.boot_epochs = lambda files=None: boot_epochs(str(archive), files or dev.log_files())
+            reference.dev = dev
+            reference.archive = archive
+            manager = SimpleNamespace(store=SimpleNamespace(log_aliases=lambda serial:{},
+                                                             commands=lambda serial, limit:[]),
+                                      resolve=lambda key:dev)
+            reference.query = ArchiveQueries(manager, log_root=str(base))
+            with native_process(self, root, directory):
+                yield
+
+        with standalone(collector) as (request, rpc):
+            def check(action, **query):
+                if action == 'boot-compare':
+                    result = reference.query.compare(query)
+                else:
+                    query.update(serial=serial)
+                    result = reference.query.execute(action, query, reference.dev)
+                self.assertEqual(result.status, 200)
+                actual = request('/api/' + action + '?' + urlencode(query))
+                for key in ('ok', 'key'):
+                    if key not in result.payload:
+                        actual.pop(key, None)
+                self.assertEqual(actual, result.payload, (action, query))
+                return actual
+
+            listing = check('logs')
+            first, second = [b['id'] for b in reversed(listing['boots'])]
+            check('boot-log', id=first)
+            check('boot-log', id=first, view='preview', complete='auto')
+            check('boot-log', id=first, view='preview', seek='150')
+            check('boot-log', id=first, view='preview', tail='1')
+            check('log', file=day2, view='preview', off='32')
+            check('log', file=day2, view='lines', off='122')
+            check('log', file=day2, full='1')
+            check('commands', view='history')
+            check('commands', view='frequent')
+            page = check('boot-search', q='启动', limit='1')
+            check('boot-search', q='启动', limit='1', offset='1', anchor_file=page['anchor']['file'],
+                  anchor_off=str(page['anchor']['file_off']))
+            check('boot-search', q='LINUX', since='2026-01-02T00:00:05', count='1')
+            check('boot-compare', left_key='archive-board', left_serial=serial, left_id=first,
+                  right_key='archive-board', right_serial=serial, right_id=second)
+            with (reference.archive / day2).open('a') as out:
+                out.write('2026-01-02 00:02:00  Linux version 6.7')
+                out.flush()
+                self.assertEqual(len(check('logs')['boots']), 2)
+                out.write('\n')
+            self.assertEqual(len(check('logs')['boots']), 3)
+            request('/api/log-alias', dict(serial=serial, kind='boot', name=first, alias='cold boot'))
+            self.assertEqual(request('/api/logs?serial=' + serial)['boots'][-1]['alias'], 'cold boot')
+            with self.assertRaises(HTTPError) as rejection:
+                request('/api/log?file=other.log&serial=' + serial)
+            self.assertEqual(rejection.exception.code, 404)
+            rejection.exception.close()
 
     def test_download_single_dispatch_and_shared_history(self):
         from test_native_flash_calibration import NativeFlashCalibrationTests, SERIAL

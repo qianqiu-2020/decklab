@@ -20,6 +20,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationdb"
+	"decklab/mcp-gateway/internal/stationlog"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationterm"
@@ -81,6 +82,7 @@ type board struct {
 	info    object
 	archive string
 	adbPath string
+	index   stationlog.Index
 }
 
 func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
@@ -93,7 +95,7 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &board{v, info, directory, adbPath}, nil
+	return &board{record: v, info: info, archive: directory, adbPath: adbPath}, nil
 }
 
 type attachment struct {
@@ -103,6 +105,7 @@ type attachment struct {
 	board                *board
 	device               *stationuart.Line
 	log                  serialLog
+	index                stationlog.Index
 	input                serialInput
 	commands             commandLines
 	screen               *stationterm.Screen
