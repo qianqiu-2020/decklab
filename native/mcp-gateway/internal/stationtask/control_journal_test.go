@@ -5,6 +5,7 @@ package stationtask
 import (
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -252,4 +253,180 @@ func TestNativeOfflineControlRejectsIdentityConflictAndDoesNotRequireNewLease(t 
 	_, err := change("issue", "", "")
 	checkDesktopFailure(t, err, 409)
 	assertControlRecord(t, conn, id, "running", "not-issued", "active")
+}
+
+func TestControlPreflightReceipt(t *testing.T) {
+	const reason = "该槽位的原板卡已上线或被占用，未发送控制请求"
+	for _, tc := range []struct {
+		name, reason, message string
+		cancelled             bool
+	}{
+		{"refused", reason, reason, false},
+		{"empty", "\n\t", "发送前检查未通过，没有向控制器发出请求。请查看任务记录。", false},
+		{"cancelled", reason, "任务已取消，未向控制器发出指令。", true},
+		{"bounded", "甲\n\t乙\u0085\u2028" + strings.Repeat("板", 1000), "甲 乙 " + strings.Repeat("板", 396) + "…", false},
+		{"unverified", reason + "（阻塞任务：" + strings.Repeat("a", 24) + "）", reason, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, req, _ := setupPendingSlot(t)
+			if _, err := conn.ExecContext(t.Context(), "ALTER TABLE task_flash_targets ADD COLUMN generation TEXT"); err != nil {
+				t.Fatal(err)
+			}
+			id, change := prepareControlTaskWithReceipt(t, conn, req, pendingSlotPrepared)
+			state, code := "failed", "control-not-sent"
+			e := baseEvidence(wiringDiagnosisModeIdentity)
+			e.Control = &wiringControl{Result: "not-sent"}
+			if tc.cancelled {
+				state, code = "cancelled", "cancelled"
+				e.Control, e.Error = nil, "cancelled"
+			}
+			d, err := classifyWiringDiagnosis(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			update := strings.TrimSuffix(pendingSlotPrepared, "}") + `,"control_result":"","diagnosis":` + string(mustJSON(t, d)) + "}"
+			if changed, err := change("update", update, ""); err != nil || !changed {
+				t.Fatalf("store diagnosis: %v", err)
+			}
+			if !tc.cancelled {
+				if changed, err := change("issue", "", ""); err == nil || changed {
+					t.Fatal("issued a previously refused request")
+				}
+			}
+			fail := boardTransition{Control: true, desktopTransition: desktopTransition{TaskID: id, Event: "fail", Error: tc.reason, Cancelled: tc.cancelled, Entered: true}}
+			if changed, err := changeBoard(t.Context(), conn, fail); err != nil || !changed {
+				t.Fatalf("record refusal: %v", err)
+			}
+			if changed, err := change("fail", "", ""); err != nil || changed {
+				t.Fatalf("replayed refusal: %v", err)
+			}
+			assertControlRecord(t, conn, id, state, "not-issued", "")
+			reply := ReadReceipt(t.Context(), conn, ReceiptQuery{Actor: "web", TaskID: &id})
+			var result struct{ Diagnosis wiringDiagnosis }
+			if reply.Status != 200 || reply.Task.Error != tc.message || string(reply.Task.Outcome) != "\"not-issued\"" ||
+				json.Unmarshal(reply.Task.Result, &result) != nil || result.Diagnosis.Code != code {
+				t.Fatalf("wrong archived receipt: %+v %+v", reply, reply.Task)
+			}
+			if other := ReadReceipt(t.Context(), conn, ReceiptQuery{Actor: "agent/other", TaskID: &id}); other.Status != 404 || other.Task != nil {
+				t.Fatalf("another actor read the slot task: %+v", other)
+			}
+		})
+	}
+}
+
+func TestControlPreflightTranslations(t *testing.T) {
+	for input, want := range map[string]string{
+		"BMC control preflight failed; no control request sent":             "BMC 控制器预检未通过，未发出控制请求。",
+		"BMC board mapping changed; no control request sent":                "BMC 槽位映射已变化，未发出控制请求。",
+		"BMC observation failed":                                            "BMC 状态读取失败，未发出控制请求。",
+		"Redfish control preflight failed; no control request sent":         "Redfish 控制器预检未通过，未发出控制请求。",
+		"Redfish system or chassis mapping changed":                         "Redfish 系统或机箱映射已变化，未发出控制请求。",
+		"external control driver preflight failed; no control request sent": "外部控制器预检未通过，未发出控制请求。",
+	} {
+		req := boardTransition{desktopTransition: desktopTransition{Error: input}}
+		if got := controlPreflightError(t.Context(), nil, req, nil); got != want {
+			t.Errorf("%s: %q", input, got)
+		}
+	}
+}
+
+func TestControlPreflightBlockerMustControlPriorBoard(t *testing.T) {
+	conn, req := boardJournalFixture(t)
+	req.Kind, req.USBPort = "hardware-reset", ""
+	id, _ := prepareControlTask(t, conn, req)
+	tx, err := conn.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	reason := strings.Repeat("板", 600)
+	suffix := "（阻塞任务：" + id + "）"
+	fail := boardTransition{desktopTransition: desktopTransition{Error: reason + suffix}}
+	for _, prior := range []string{req.Serial, "", "other-board"} {
+		message := controlPreflightError(t.Context(), tx, fail, &slotControlAdmission{PriorSerial: prior})
+		if len([]rune(message)) != 401 || strings.HasSuffix(message, suffix) != (prior == req.Serial) {
+			t.Fatalf("unexpected blocker for %q: %q", prior, message)
+		}
+	}
+}
+
+func TestControlPreflightReasonIgnoredAfterDispatch(t *testing.T) {
+	conn, req, _ := setupPendingSlot(t)
+	id, change := prepareControlTaskWithReceipt(t, conn, req, pendingSlotPrepared)
+	if changed, err := change("issue", "", ""); err != nil || !changed {
+		t.Fatalf("issue: %v", err)
+	}
+	e := baseEvidence(wiringDiagnosisModeIdentity)
+	e.Control = &wiringControl{Result: "not-sent"}
+	d, err := classifyWiringDiagnosis(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := strings.TrimSuffix(pendingSlotPrepared, "}") + `,"diagnosis":` + string(mustJSON(t, d)) + "}"
+	if changed, err := change("update", stale, ""); err == nil || changed {
+		t.Fatal("stored a refusal after issue")
+	}
+	fail := boardTransition{Control: true, desktopTransition: desktopTransition{TaskID: id, Event: "fail", Error: "未发送控制请求", Entered: true}}
+	if changed, err := changeBoard(t.Context(), conn, fail); err != nil || !changed {
+		t.Fatalf("fail: %v", err)
+	}
+	assertControlRecord(t, conn, id, "failed", "unknown", "recovery")
+	var message string
+	if err := conn.QueryRowContext(t.Context(), "SELECT error FROM tasks WHERE id=?", id).Scan(&message); err != nil || !strings.Contains(message, "outcome unknown") {
+		t.Fatalf("lost uncertainty after dispatch: %q %v", message, err)
+	}
+}
+
+func TestControlPreflightRejectsInconsistentDiagnosis(t *testing.T) {
+	for _, issued := range []bool{false, true} {
+		conn, req, _ := setupPendingSlot(t)
+		id, change := prepareControlTaskWithReceipt(t, conn, req, pendingSlotPrepared)
+		if issued {
+			if changed, err := change("issue", "", ""); err != nil || !changed {
+				t.Fatalf("issue: %v", err)
+			}
+		}
+		for _, mutate := range []func(*wiringDiagnosis){
+			func(d *wiringDiagnosis) { d.Code = "unknown" },
+			func(d *wiringDiagnosis) { d.Checks[1].Code = "controller-not-acknowledged" },
+			func(d *wiringDiagnosis) { d.Checks[1].Status = "ok" },
+			func(d *wiringDiagnosis) { d.Step = "controller" },
+			func(d *wiringDiagnosis) { d.Checks[0].Code = "control-not-sent" },
+		} {
+			e := baseEvidence(wiringDiagnosisModeIdentity)
+			e.Control = &wiringControl{Result: "not-sent"}
+			d, err := classifyWiringDiagnosis(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mutate(&d)
+			update := strings.TrimSuffix(pendingSlotPrepared, "}") + `,"diagnosis":` + string(mustJSON(t, d)) + "}"
+			if changed, err := change("update", update, ""); err == nil || changed {
+				t.Errorf("issued=%v: stored contradictory diagnosis %+v", issued, d)
+			}
+		}
+		if issued {
+			if changed, err := change("fail", "", ""); err != nil || !changed {
+				t.Fatalf("fail: %v", err)
+			}
+			assertControlRecord(t, conn, id, "failed", "unknown", "recovery")
+		} else {
+			// A previously stored inconsistent check must not authorize
+			// a new issue on an old worker's running record.
+			e := baseEvidence(wiringDiagnosisModeIdentity)
+			e.Control = &wiringControl{Result: "not-sent"}
+			d, err := classifyWiringDiagnosis(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.Code = "unknown"
+			if _, err := conn.ExecContext(t.Context(), "UPDATE tasks SET result=json_set(result,'$.diagnosis',json(?)) WHERE id=?", string(mustJSON(t, d)), id); err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := change("issue", "", ""); err == nil || changed {
+				t.Fatal("issued over an inconsistent historical refusal")
+			}
+			assertControlRecord(t, conn, id, "running", "not-issued", "active")
+		}
+	}
 }

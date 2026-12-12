@@ -1,8 +1,9 @@
-import {createClient, errorMessage, stateLabel} from '../tasks/client';
+import {createClient, errorMessage, lookup, stateLabel} from '../tasks/client';
 import {phaseLabel} from '../tasks/presentation';
 import {known, translate} from '../diagnostics/report-model';
 import type {TaskFailure} from '../tasks/model';
-import {diagnosisCode, number, type Inventory, type Slot, type WiringActions, type WiringState, type WiringDiagnosis} from './model';
+import {conflictingControllerEvidence, controllerConflict, diagnosisCode, number,
+  type Inventory, type Slot, type WiringActions, type WiringState, type WiringDiagnosis} from './model';
 
 const {h} = window.preact;
 
@@ -215,7 +216,8 @@ function reasonText(receipt: BatchReceipt): string {
 
 function diagnosisText(receipt: BatchReceipt): string {
   const code = diagnosisCode(receipt);
-  return code ? codeText(code) + '（' + code + '）' : '';
+  const label = conflictingControllerEvidence(receipt) ? translate(controllerConflict) : codeText(code);
+  return code ? label + '（' + code + '）' : '';
 }
 
 function linuxObserved(restore: BatchRestore): boolean {
@@ -236,7 +238,7 @@ function restoreText(restore?: BatchRestore): string {
     }
   }
   let label = known(restoreResults, restore.result) || '';
-  if (restore.error) label += '：' + blockText(restore.error);
+  if (restore.error) label += '：' + (lookup(blockers, restore.error) ? blockText(restore.error) : codeText(restore.error));
   return label;
 }
 
@@ -304,7 +306,7 @@ export function batchReceiptLine(receipt: BatchReceipt, live?: BatchProgressSlot
   const restore = restoreText(receipt.restore ?? live?.find(row => row.slot === receipt.slot)?.restore);
   if (restore) parts.push(translate('复位：') + restore);
   if (receipt.identity_task_id) parts.push(translate('读序列号任务 ') + receipt.identity_task_id);
-  return parts.join(' · ');
+  return parts.join(' · ') || known(statuses, receipt.status) || '';
 }
 
 export function batchSummaryText(result?: Pick<BatchResult, 'summary' | 'slots'>): string {

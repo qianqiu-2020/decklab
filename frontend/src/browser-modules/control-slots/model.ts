@@ -1,4 +1,5 @@
 export interface Slot {
+  slot_digest?: string;
   key: string;
   name: string;
   area: string;
@@ -101,6 +102,8 @@ export interface SlotDiagnosis {
   blocking_task_id?: string;
   origin: string;
   rowSerial?: string;
+  rowDigest?: string;
+  connectionId?: string;
 }
 
 /** A legacy batch can report unknown even after a successful binding. */
@@ -111,8 +114,18 @@ export function diagnosisCode(receipt: {diagnosis?: {code?: string}; code?: stri
   return receipt.code || code || '';
 }
 
+// Older batches sometimes recorded offline despite observing a live
+// controller. Keep the recorded code without inferring a dispatch outcome.
+export function conflictingControllerEvidence(receipt: {diagnosis?: Partial<WiringDiagnosis>; code?: string}) {
+  return diagnosisCode(receipt) === 'controller-offline' && receipt.diagnosis?.checks?.some(
+    check => check.step === 'controller' && check.status === 'ok' && check.code === 'controller-online');
+}
+
+export const controllerConflict = '控制器检查与诊断码矛盾，无法确认是否发出控制请求。';
+
 /** A pair-only result: USB and serial belong together, but the board serial is unknown. */
 export interface Pairing {
+  slot_digest?: string;
   connection_id?: string;
   by_path?: string;
   usb_endpoint?: string;

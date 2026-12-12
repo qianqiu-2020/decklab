@@ -254,6 +254,20 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
 
 
 class NativeControlTaskStore(NativeDesktopTaskStore):
+    @staticmethod
+    def failure_message(error):
+        # Only authored failures belong in a public control receipt. Raw
+        # transport/OS exceptions can contain private paths or credentials.
+        if not isinstance(error, (TaskError, TransactionError)):
+            return ''
+        if getattr(error, 'code', None) == 'input-owned':
+            return '串口输入仍由其他操作占用'
+        # Bound the request even for an oversized provider error. The
+        # journal checks the reference and applies the shorter display limit.
+        message, marker, tail = str(error).partition('（阻塞任务：')
+        suffix = marker + tail if tail.endswith('）') and TASK_ID.fullmatch(tail[:-1]) else ''
+        return message[:2048 - len(suffix)] + suffix
+
     def __init__(self, owner, board_store):
         super().__init__(owner)
         self.board_store = board_store

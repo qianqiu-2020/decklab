@@ -1476,6 +1476,7 @@
     '社区版执行器不读取板载序列号，板号由串口登录识别补上。':
       'The community executor does not read the board EEPROM; serial-login identification adds the board serial later.',
     '回显来自另一根已识别串口：': 'The echo came from another identified serial port: ',
+    '控制器检查与诊断码矛盾，无法确认是否发出控制请求。': 'The controller check conflicts with the diagnosis code. It is unclear whether the control request was sent.',
     '最近一次识别或核对': 'Latest identification or verification',
     '无法读取最近的任务，已有接线诊断可能已过期。': 'Could not load recent tasks. The wiring diagnosis may be out of date.',
     '发送前的检查未通过，没有向控制器发出请求。': 'The preflight check failed. No request was sent to the controller.',

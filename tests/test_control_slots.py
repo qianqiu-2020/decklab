@@ -96,6 +96,17 @@ class ControlSlotsTests(unittest.TestCase):
                      'controller_key':'controller-usb', 'connection_id':'fixture-connection',
                      'slot':1, 'allow_agent':False, 'fallback':False}, **changes)
 
+    def test_scan_returns_the_task_slot_digest_without_changing_inventory_or_revision(self):
+        live = self.scan()
+        self.assertEqual(live['slots'][0]['slot_digest'], _slot_digest(URL, ONE))
+        self.assertNotIn('slot_digest', self.slots.scans[live['scan']].inventory[ONE])
+        self.assertEqual(live['revision'], self.slots.execute({})['revision'])
+        self.assertEqual(self.scan(controller='controllerB')['slots'][0]['slot_digest'], _slot_digest(URL, TWO))
+        self.save(live, {ONE: 'A'})
+        saved = self.scan('', action='saved')
+        self.assertEqual(saved['slots'][0]['slot_digest'], _slot_digest(URL, ONE))
+        self.assertNotIn('slot_digest', self.slots.execute({})['bindings'][0])
+
     def test_saved_network_binding_can_edit_permission_without_reassigning_unseen_slot(self):
         self.save(self.scan(), {ONE:'A'})
         current = self.scan('', action='saved')
@@ -726,6 +737,48 @@ class ControlSlotsTests(unittest.TestCase):
                                                        scan=scan['scan'], slot=TWO, request_id='fixture-verify-2',
                                                        key='k', connection_id='c'), verify=True)
 
+    def test_local_blocker_is_a_visible_running_control_on_the_same_board(self):
+        self.save(self.scan(), {ONE: 'A'})
+        scan = self.scan()
+        owner = Mock(supports_board=True, ready=SLOT_ANY_UART)
+        owner.match_board_request.return_value = None
+        self.manager.tasks = SimpleNamespace(registry_owner=owner, store=Mock(request_digest=Mock(return_value='d' * 64)))
+        payload = dict(revision=scan['revision'], scan=scan['scan'], slot=ONE, request_id='fixture-busy')
+        command = self.manager.hardware.command('A', 'reset', 'web')
+        task_id = 'c' * 24
+        task = dict(id=task_id, state='running', kind='hardware-reset', board_targets=['A'], actor='agent/fixture',
+                    client_id='private-client')
+        owner.query.return_value = {'task': task}
+        with self.slots.using('A', 'reset', command, task_id=task_id):
+            with self.assertRaises(TaskError):
+                with self.slots.using('A', 'reset', command, task_id='e' * 24):
+                    self.fail('second reservation succeeded')
+            for action in ('identify-slot', 'verify-slot'):
+                with self.assertRaises(TaskError) as raised:
+                    self.slots.execute(dict(payload, action=action))
+                owner.query.assert_called_with(actor='web', task_id=task_id, serial='A')
+                self.assertEqual((raised.exception.status, raised.exception.blocking_task_id), (423, task_id))
+                self.assertTrue(str(raised.exception).endswith(f'未发送控制请求（阻塞任务：{task_id}）'))
+                self.assertNotIn('private-client', str(raised.exception))
+                self.assertNotIn(task['actor'], str(raised.exception))
+            owner.query.reset_mock()
+            with self.assertRaises(TaskError) as denied:
+                self.slots.execute(dict(payload, action='verify-slot', actor='agent/other'))
+            self.assertEqual(denied.exception.status, 403)
+            owner.query.assert_not_called()
+            for change in (dict(id='d' * 24), dict(state='completed'), dict(board_targets=['B']),
+                           dict(state='failed', outcome='unknown', result={'cleanup_confirmed': False}),
+                           dict(kind='identify'), None):
+                owner.query.return_value = {'task': dict(task, **(change or {}))}
+                owner.query.side_effect = None if change else TaskError('task not found', 404)
+                with self.assertRaises(TaskError) as raised:
+                    self.slots.execute(dict(payload, action='verify-slot'))
+                self.assertEqual(raised.exception.status, 423)
+                self.assertFalse(hasattr(raised.exception, 'blocking_task_id'))
+                self.assertNotIn(task_id, str(raised.exception))
+        self.assertNotIn('A', self.slots.in_use_tasks)
+        self.assertNotIn('A', self.slots.in_use)
+
     def test_verification_of_an_occupied_board_reports_the_blocking_task(self):
         from decklab_core import native_slot_control
         self.save(self.scan(TOKEN_B, controller='controllerB'), {TWO: 'B'})
@@ -735,6 +788,7 @@ class ControlSlotsTests(unittest.TestCase):
         tasks = self.manager.tasks = SimpleNamespace(registry_owner=Mock(supports_board=True, ready=SLOT_ANY_UART),
                                                      store=Mock(request_digest=Mock(return_value='d' * 64)))
         tasks.registry_owner.match_board_request.return_value = None
+        tasks.registry_owner.query.return_value = {'task': {'id': 'b' * 24, 'state': 'running'}}
         tasks.start_board = Mock(side_effect=blocked)
         scan = self.scan(TOKEN_B, controller='controllerB')
         with patch('decklab_core.flash_tasks._discovery', return_value=Mock(argv=('fixture',))), \
@@ -743,8 +797,23 @@ class ControlSlotsTests(unittest.TestCase):
             self.slots.execute(dict(action='verify-slot', revision=scan['revision'], scan=scan['scan'], slot=TWO,
                                     request_id='fixture-verify-3'))
         self.assertEqual((raised.exception.status, raised.exception.blocking_task_id), (423, 'b' * 24))
+        self.assertTrue(str(raised.exception).endswith('（阻塞任务：' + 'b' * 24 + '）'))
         controller = tasks.start_board.call_args.kwargs['slot_control']
         self.assertEqual((controller['prior_serial'], controller['verify'], controller['any_uart']), ('B', True, True))
+        # Unreadable or unrelated history cannot establish the blocker, even
+        # when the other task looks like it needs manual recovery.
+        unrelated = dict(id='e' * 24, state='failed', outcome='unknown', result={'cleanup_confirmed': False})
+        for reply in (TaskError('task not found', 404), {'task': unrelated}):
+            tasks.registry_owner.query.side_effect = [reply]
+            with patch('decklab_core.flash_tasks._discovery', return_value=Mock(argv=('fixture',))), \
+                    patch('decklab_core.native_slot_control.executor_capabilities', return_value={'eeprom_identity'}), \
+                    self.assertRaises(TaskError) as hidden:
+                self.slots.execute(dict(action='verify-slot', revision=scan['revision'], scan=scan['scan'], slot=TWO,
+                                        request_id='fixture-verify-4'))
+            self.assertEqual(hidden.exception.status, 423)
+            self.assertFalse(hasattr(hidden.exception, 'blocking_task_id'))
+            self.assertNotIn('b' * 24, str(hidden.exception))
+            self.assertNotIn(unrelated['id'], str(hidden.exception))
 
     def test_legacy_shared_token_still_allows_existing_bindings_and_restart(self):
         rows = {key: dict(slot(key.split('/')[0]), serial=serial, allow_agent=True)

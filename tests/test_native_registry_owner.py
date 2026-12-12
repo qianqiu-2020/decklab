@@ -177,6 +177,43 @@ class NativeRegistryOwnerTests(unittest.TestCase):
         self.env['DECKLAB_BASE'] = str(self.base)
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_slot_refusal_names_the_original_failed_task_still_holding_recovery(self):
+        from decklab_core.board_ownership import ownership_for
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.native_slot_control import EchoConsole, start_download, TASK_KIND
+        from decklab_core.tasks import TaskError, TaskManager
+
+        slot = dict(slot_digest='a' * 64, controller='Fixture', slot_number=2)
+        control = dict(provider='home-assistant', controller='Fixture', slot=2, observation='not-checked')
+        with patch.dict(os.environ, dict(self.env, DECKLAB_REGISTRY_OWNER='go'), clear=True), \
+                station_lock(self.base) as guard, station_registry(guard, gateway=self.native) as (_, owner):
+            manager = SimpleNamespace(tasks=TaskManager(None, registry_owner=owner))
+            ownership_for(manager)
+            task_id, _ = owner.accept_board(kind=TASK_KIND, actor='web', client_id='owner-client', serial='',
+                                            connection_id='b' * 24, request_id='first-slot-request',
+                                            input_digest='c' * 64, slot_control=slot, active=0, limit=4)
+            self.assertTrue(owner.transition('claim', task_id, '', tracks_outcome=True))
+            self.assertTrue(owner.board_state(task_id, 'update', control=True, result={'control': control}))
+            self.assertTrue(owner.board_state(task_id, 'issue', control=True))
+            self.assertTrue(owner.board_state(task_id, 'fail', control=True, entered=True))
+            original = owner.query(actor='web', task_id=task_id)['task']
+            self.assertEqual((original['state'], original['outcome']), ('failed', 'unknown'))
+            self.assertIs(original['result']['cleanup_confirmed'], False)
+
+            # Only the admission and journal run. No controller or USB device is used.
+            send = Mock()
+            with patch('decklab_core.flash_tasks._discovery', return_value=Mock(argv=('fixture',))), \
+                    patch('decklab_core.native_slot_control.executor_capabilities', return_value={'eeprom_identity'}), \
+                    self.assertRaises(TaskError) as blocked:
+                start_download(EchoConsole(manager), dict(slot, any_uart=True), 'owner-client', 'new-slot-request',
+                               'd' * 64, Mock(), send, Mock(), connection='e' * 24)
+            self.assertEqual(blocked.exception.status, 423)
+            self.assertEqual(getattr(blocked.exception, 'blocking_task_id', None), task_id)
+            self.assertTrue(str(blocked.exception).endswith(f'（阻塞任务：{task_id}）'))
+            self.assertEqual(owner.query(actor='web', task_id=task_id)['task'], original)
+            send.assert_not_called()
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_shell_case_cleanup_through_the_native_owner(self):
         from decklab_core.board_cases import delete_case, library, save_case
         from decklab_core.collector_runtime import station_lock, station_registry

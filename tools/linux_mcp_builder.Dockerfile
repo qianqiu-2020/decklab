@@ -9,9 +9,12 @@ RUN export DEBIAN_FRONTEND=noninteractive \
     && gpg --batch --dearmor --output /usr/share/keyrings/deadsnakes.gpg /tmp/deadsnakes.asc \
     && rm /tmp/deadsnakes.asc \
     && echo 'deb [signed-by=/usr/share/keyrings/deadsnakes.gpg] https://ppa.launchpadcontent.net/deadsnakes/ppa/ubuntu jammy main' > /etc/apt/sources.list.d/deadsnakes.list \
-    && apt-get update -qq
+    && rm -rf /var/lib/apt/lists/*
 COPY prepare_linux_python.sh /tmp/prepare_linux_python.sh
+# Refresh the indexes in the install layer so a cached parent cannot pin
+# packages that the mirrors have already replaced.
 RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get -o Acquire::Retries=2 -o APT::Update::Error-Mode=any update -qq \
     && sh /tmp/prepare_linux_python.sh \
     && apt-get -o Acquire::Retries=2 install -y --no-install-recommends python3.12 python3.12-venv libpython3.12 \
     && rm -rf /var/lib/apt/lists/*
