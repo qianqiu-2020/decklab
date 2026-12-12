@@ -2420,6 +2420,39 @@ class InstalledGatewayTests(unittest.TestCase):
                 self.assertTrue(host.requests.acquire(False))
                 self.addCleanup(host.requests.release)
 
+    def test_go_station_directory_matches_adapter_without_legacy_dispatch(self):
+        with self.https_owner_gateway(direct_queries=True) as (fixture, host, rpc, _):
+            bridge = host._bridge
+            directory = {'server_time': 10, 'registry_degraded': True, 'devices': [
+                {'key': 'a', 'connection_id': 'current', 'serial': 'A', 'by_path': 'one', 'alive': True,
+                 'port_alias': 'Straße', 'links': {'serial': {'state': 'ok', 'detail': 'other'}},
+                 'serial_evidence': {'offset': 2**54 + 1}, 'port_addressable': False},
+                {'key': 'b', 'connection_id': 'past', 'by_path': 'two', 'alive': False, 'port_alias': 'Straße'}]}
+            auth = 'Bearer ' + fixture.owner_token
+            reader = mock.Mock(return_value=SimpleNamespace(payload=directory, status=200))
+            reference = mcp.Adapter(mcp.Settings(url=fixture.url))
+            with mock.patch.object(bridge, 'station_reader', reader), \
+                    mock.patch.object(bridge.registry, 'invoke', return_value={}) as old, \
+                    mock.patch.object(reference, 'client') as client:
+                client.return_value.request.return_value = directory
+                for compact in (False, True):
+                    for device in ('', 'A', 'past', 'a', 'PoRt:STRASSE ', 'port:', 'unknown'):
+                        options = dict(device=device, compact=compact)
+                        response = rpc(fixture.owner_token, 'tools/call',
+                                       {'name': 'list_devices', 'arguments': options})['result']
+                        expected = reference.devices(**options)
+                        self.assertEqual(response['structuredContent'], expected)
+                        self.assertEqual(json.loads(response['content'][0]['text']), expected)
+                        reader.assert_called_with('/api/devices', fixture.owner_token, True)
+                reader.return_value = SimpleNamespace(status=403, payload={'error': 'revoked', 'code': 'forbidden'})
+                failed = rpc(fixture.owner_token, 'tools/call', {'name': 'get_capabilities', 'arguments': {}})['result']
+                self.assertTrue(failed['isError'])
+                self.assertEqual(failed['content'][0]['text'], 'forbidden: revoked')
+                self.assertTrue(bridge._station_query({'payload': '/api/task', 'authorization': auth,
+                                                       'owner': True})['isError'])
+                self.assertEqual(reader.call_count, 15)
+                old.assert_not_called()
+
     def test_native_station_queries_skip_own_web_proxy_but_use_its_grant_scope(self):
         from decklab_core.control_server import ControlHandler
         from decklab_core.device import Device

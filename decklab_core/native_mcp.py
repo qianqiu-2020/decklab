@@ -9,7 +9,7 @@ from types import SimpleNamespace, UnionType
 from typing import Any, Literal, Union, get_args, get_origin
 
 from decklab_mcp import (Adapter, ClientError, MCP_INSTRUCTIONS, MCP_OWNER, OWNER_TOOLS,
-                         Settings, TOOL_EXCLUSIONS_BY_SCOPE, register_tools, tool_exclusions)
+                         Settings, TOOL_EXCLUSIONS_BY_SCOPE, bearer, register_tools, tool_exclusions)
 from decklabctl import Client
 from .station_queries import STATION_QUERY_ROUTES
 from .tool_dispatch import InvalidToolArguments, ToolUnavailable, dispatch_tool
@@ -175,6 +175,7 @@ class PipeToolBridge:
 
     def __init__(self, control_url, station_reader=None):
         self.registry = _tool_registry(control_url, station_reader)
+        self.station_reader = station_reader
         self.slots = threading.BoundedSemaphore(16)
         self.writer = threading.Lock()
         self.closed = threading.Event()
@@ -195,8 +196,11 @@ class PipeToolBridge:
                     if not isinstance(request, dict) or type(request.get('id')) is not int or request['id'] <= 0:
                         return
                     if request.get('operation') == 'catalog':
-                        self._reply(process.stdin, request['id'], self.registry.catalog())
-                    elif request.get('operation') == 'call':
+                        catalog = self.registry.catalog()
+                        if self.station_reader:
+                            catalog['stationQueries'] = True
+                        self._reply(process.stdin, request['id'], catalog)
+                    elif request.get('operation') in ('call', 'station-query'):
                         if self.slots.acquire(blocking=False):
                             threading.Thread(target=self._invoke, args=(process.stdin, request),
                                              name='mcp-tool-call', daemon=True).start()
@@ -215,10 +219,33 @@ class PipeToolBridge:
                 except OSError:
                     pass
 
+    def _station_query(self, request):
+        # No arbitrary URLs, payloads, header forwarding or caller-selected
+        # identities. The same reader checks the live grant just before use.
+        route = request.get('payload')
+        if not self.station_reader or not isinstance(route, str) or route not in STATION_QUERY_ROUTES:
+            return tool_error('Unsupported station query')
+        owner = request.get('owner') is True
+        try:
+            token = bearer({'Authorization': request.get('authorization', '')}, owner=owner)
+            result = self.station_reader(route, token, owner)
+            if result.status >= 400 or result.payload.get('ok') is False:
+                message = result.payload.get('error') or (f'HTTP {result.status}' if result.status >= 400
+                                                          else 'Service reported failure')
+                raise ClientError(message, code=result.payload.get('code'))
+            return {'data': result.payload}
+        except ClientError as error:
+            return tool_error((error.code + ': ' if error.code else '') + str(error))
+        except Exception:
+            return tool_error('Tool execution failed')
+
     def _invoke(self, target, request):
         try:
-            result = self.registry.invoke(request.get('payload'), request.get('authorization', ''),
-                                          request.get('owner') is True)
+            if request.get('operation') == 'station-query':
+                result = self._station_query(request)
+            else:
+                result = self.registry.invoke(request.get('payload'), request.get('authorization', ''),
+                                              request.get('owner') is True)
             self._reply(target, request['id'], result)
         finally:
             self.slots.release()

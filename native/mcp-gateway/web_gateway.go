@@ -31,6 +31,7 @@ const maxBridgeResult = 8 << 20
 const maxVisualScreenshotResult = maxBridgeResult + 4*(6<<20)
 
 type catalog struct {
+	StationQueries bool                `json:"stationQueries"`
 	Instructions   string              `json:"instructions"`
 	OwnerTools     []string            `json:"ownerTools"`
 	ToolExclusions map[string][]string `json:"toolExclusions"`
@@ -41,7 +42,7 @@ func toolError(message string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
 }
 
-func bridgeHandler(b *pipeBridge, tool *mcp.Tool) (mcp.ToolHandler, error) {
+func bridgeHandler(b *pipeBridge, tool *mcp.Tool, c *catalog) (mcp.ToolHandler, error) {
 	data, err := json.Marshal(tool.InputSchema)
 	if err != nil {
 		return nil, err
@@ -65,6 +66,9 @@ func bridgeHandler(b *pipeBridge, tool *mcp.Tool) (mcp.ToolHandler, error) {
 		}
 		if req.Extra == nil || req.Extra.Header.Get("Authorization") == "" {
 			return toolError("Missing request credential"), nil
+		}
+		if c.StationQueries && (tool.Name == "list_devices" || tool.Name == "get_capabilities") {
+			return stationQuery(ctx, b, req.Extra.Header, tool.Name, args), nil
 		}
 		payload, err := json.Marshal(struct {
 			Name string          `json:"name"`
@@ -126,7 +130,7 @@ func service(b *pipeBridge, proxyKey string) (http.Handler, error) {
 		restricted[name] = true
 	}
 	for _, tool := range c.Tools {
-		handler, err := bridgeHandler(b, tool)
+		handler, err := bridgeHandler(b, tool, &c)
 		if err != nil {
 			return nil, fmt.Errorf("invalid tool schema for %s: %w", tool.Name, err)
 		}
