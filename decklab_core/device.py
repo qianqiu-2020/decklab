@@ -203,19 +203,34 @@ class Device:
         self._sessions.pending = pending
 
     @property
-    def profile(self):
+    def local_profile(self):
+        """Reader framing and line endings never depend on probe preferences."""
         book = getattr(self.manager, 'profiles', None)
         if not isinstance(book, ProfileBook):
             book = ProfileBook.from_env()
-        profile = book.resolve(self.serial, self.by_path)
-        catalogue = getattr(self.manager, 'board_registry', None) or getattr(self.manager, 'store', None)
-        get_settings = getattr(catalogue, 'get_probe_settings', None)
-        settings = get_settings(self.by_path) if callable(get_settings) else None
-        if isinstance(settings, dict) and settings:
+        return book.resolve(self.serial, self.by_path)
+
+    @property
+    def _probe_catalogue(self):
+        return getattr(self.manager, 'board_registry', None) or getattr(self.manager, 'store', None)
+
+    @property
+    def profile(self):
+        profile = self.local_profile
+        get_settings = getattr(self._probe_catalogue, 'get_probe_settings', None)
+        try:
+            settings = get_settings(self.by_path) if callable(get_settings) else None
+            if settings is None:
+                return profile
+            if not isinstance(settings, dict) or set(settings) != {'mode', 'command'}:
+                raise ValueError()
             settings = validate_probe_settings(settings)
-            return replace(profile, probe=settings['mode'], probe_command=settings['command'],
-                           auto_configure_ssh=profile.auto_configure_ssh and settings['mode'] == 'linux')
-        return profile
+        except RegistryUnavailable:
+            raise
+        except (ValueError, sqlite3.Error):
+            raise RegistryUnavailable('设备探测设置读取失败') from None
+        return replace(profile, probe=settings['mode'], probe_command=settings['command'],
+                       auto_configure_ssh=profile.auto_configure_ssh and settings['mode'] == 'linux')
 
     def probe_settings(self, include_default=False):
         profile = self.profile
@@ -343,7 +358,7 @@ class Device:
         """Start a new logical connection on the same UART before a physical board swap."""
         self.visibility.finish(self.visibility.token, discard=True)
         self.record = None
-        self.newline = self.profile.line_ending if line_ending is None else line_ending
+        self.newline = self.local_profile.line_ending if line_ending is None else line_ending
         self.connection_id = connection_id or secrets.token_hex(12)
         self.transactions.interrupt_guarded_write()
         self.adb_wiring = {}
@@ -538,7 +553,7 @@ class Device:
         if had_log_error != failed:
             self.capture_event('serial-archive-write-failed' if failed else 'serial-archive-write-resumed',
                                connection=connection, received=received_before)
-        if replies and getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None) is not None:
+        if replies and self._probe_catalogue is not None:
             # Terminal replies also require registry authorization. Keep them
             # ordered and bounded without parking either platform's reader.
             with self._reply_lock:
@@ -557,6 +572,10 @@ class Device:
                     self._reply_running = False
                     return
                 reply, connection = self._replies.popleft()
+            try:
+                _ = self.profile  # Automatic input requires readable preferences.
+            except RegistryUnavailable:
+                continue
             self._protocol_reply(reply, connection)
 
     def capture_event(self, name, *, connection=None, received=None):
@@ -683,7 +702,7 @@ class Device:
                 or self._controller_candidate is None or self.controller_role or self._controller_input_attempted
                 or self.serial or self.auto_identify or self.serial_settings != SerialSettings()):
             return
-        if getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None) is None:
+        if self._probe_catalogue is None:
             return self._probe_controller(self.connection_id)
         if not self._controller_running:
             self._controller_running = True
@@ -691,6 +710,13 @@ class Device:
 
     def _probe_controller(self, connection):
         try:
+            try:
+                if self.profile.probe == 'manual':
+                    self._controller_probe_until = 0.0
+                    return
+            except RegistryUnavailable:
+                self._controller_probe_after = time.monotonic() + 1
+                return
             with self.transactions.begin('controller-identify', 2, expected_connection=connection) as lease:
                 if (self.serial or self.auto_identify or self._controller_input_attempted
                         or self._controller_candidate is None or self.controller_role
@@ -1308,14 +1334,16 @@ class Device:
         sampler = getattr(self.manager, 'board_usage', None)
         usage = sampler.snapshot(self.serial) if sampler and self.serial and self.present else {}
         degraded = {}
+        identity_error = self.identity_error
         try:
             profile = self.profile
             owner = self.transactions.ownership()
             settings = self.ssh_settings(profile, strict=True)
-        except (TransactionError, RegistryUnavailable):
+        except (TransactionError, RegistryUnavailable) as error:
+            if str(error) == '设备探测设置读取失败':
+                identity_error = str(error)
             # Display local observations only. Never use fallback settings for a probe.
-            book = getattr(self.manager, 'profiles', None)
-            profile = (book if isinstance(book, ProfileBook) else ProfileBook.from_env()).resolve(self.serial, self.by_path)
+            profile = self.local_profile
             owner, settings = None, {}
             degraded = {'registry_degraded': True}
         management = getattr(self.manager, 'management_status', {}).get(self.serial)
@@ -1358,6 +1386,6 @@ class Device:
                 'log_error': self.log_error,
                 'probes': self.probed, 'fail_count': self.fail_count,
                 'rescue_note': self.rescue_note, 'busy': self.probing,
-                'identity_error': self.identity_error, 'reported_serial': self.reported_serial,
+                'identity_error': identity_error, 'reported_serial': self.reported_serial,
                 'needs_provisioning': not self.controller_role and bool(self.probe_info.get('needs_provisioning') or not self.serial),
                 'info': self.probe_info}
