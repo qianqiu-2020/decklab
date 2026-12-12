@@ -5465,6 +5465,28 @@ test('flash history shows a disconnected target and its recorded commands withou
   assert.equal(h.requests.some(r => /flash-capabilities|task-start|flash-plan/.test(r.url)),false);
 });
 
+test('flash history keeps the failed Fastboot step and reports no write only with consistent evidence', async () => {
+  const h = harness();
+  const flash = {operation:'fastboot-sequence', storage_writes:'none', write_result:'not-started',
+    failure:{step:1, state:'failed', write_started:false}, cleanup_confirmed:true};
+  const record = {kind:'flash-inspect', state:'failed', outcome:'not-issued', created:1,
+    error:'步骤 1 getvar:serialno FAIL: Variable not implemented', flash};
+  const cases = [{}, {outcome:'unknown'}, {state:'running'}, {result:{write_result:'unknown'}},
+    {flash:{...flash, failure:undefined}}, {flash:{...flash, storage_writes:'possible'}},
+    {flash:{...flash, failure:{...flash.failure, write_started:true}}},
+    {flash:{...flash, recovery_required:true}}, {flash:{...flash, write_result:'unknown'}},
+    {flash:{...flash, cleanup_confirmed:false}}];
+  h.get('fl-history').click();
+  h.take('/api/tasks?category=flashing').resolve({tasks:cases.map((patch,i) => ({...record, id:'read-' + i, ...patch}))});
+  await drain();
+  const rows = h.get('fl-history-list').children;
+  assert.equal(rows.length, cases.length);
+  for (const [i,row] of Array.from(rows).entries()) {
+    assert.match(row.textContent, /步骤 1 getvar:serialno FAIL: Variable not implemented/);
+    assert.equal(row.textContent.includes('本次未写盘。'), i === 0, 'case ' + i);
+  }
+});
+
 test('flash history reads the wait-usb stage first and falls back to version_ic', async () => {
   const h = harness();
   h.get('fl-history').click();

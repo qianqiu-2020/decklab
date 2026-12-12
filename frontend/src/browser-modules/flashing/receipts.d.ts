@@ -197,6 +197,9 @@ interface FlashRunReceipt {
 }
 
 interface FlashTaskDetailsReceipt extends NonNullable<FlashWorkspaceTaskView['flash']>, Omit<FlashRunReceipt, 'write_result'> {
+  storage_writes?: string;
+  failure?: {state?: string; write_started?: boolean};
+  cleanup_confirmed?: boolean;
   recovery_confirmation?: import('../tasks/recovery').Confirmation;
   request_id?: string;
   request_serial?: string;
@@ -246,6 +249,7 @@ interface FlashTaskDetailsReceipt extends NonNullable<FlashWorkspaceTaskView['fl
 
 interface FlashTaskReceipt extends FlashWorkspaceTaskView {
   kind: string;
+  outcome?: string;
   actor?: string;
   request_id?: string;
   error?: string;

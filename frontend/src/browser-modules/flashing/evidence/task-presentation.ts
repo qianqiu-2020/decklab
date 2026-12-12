@@ -85,6 +85,12 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
       const error = task.error || '', evidence = task.flash, phase = task.progress?.phase;
       const written = writeOutcome(task.result?.write_result) || writeOutcome(evidence?.write_result);
       const diagnostic = error.match(/（诊断 [a-f0-9]+）/)?.[0];
+      // A failed step alone says nothing about earlier storage writes.
+      if (evidence?.operation === 'fastboot-sequence' && task.outcome === 'not-issued'
+          && failedBeforeWriting(task) && evidence.cleanup_confirmed === true
+          && evidence.storage_writes === 'none' && evidence.failure?.state === 'failed'
+          && evidence.failure.write_started === false)
+        return [error, translate('本次未写盘。')].filter(Boolean).join(' ');
       if (options.missingTarget(task)) {
         const messages = [translate(missingStages[phase || ''] || '找不到本次操作绑定的 USB 刷机设备。')];
         const size = evidence?.nor_before?.artifact?.size;
