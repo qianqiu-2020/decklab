@@ -75,6 +75,14 @@ def _check_revision(ports, revision):
         raise SettingsError('接口别名已更新，请刷新后重试', 409)
 
 
+def _check_registry(manager):
+    # Only channel health gates station-wide writes. A single corrupt probe
+    # setting can degrade a directory row while the registry remains healthy.
+    registry = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
+    if registry is not None and (registry.health()['state'] == 'degraded' or not registry.available()):
+        raise SettingsError('注册库暂不可用，请恢复后重试', 503)
+
+
 def _check_attachment(manager, port, connection):
     device = manager.devices.get(port)
     current = device.connection_id if device and device.present else ''
@@ -96,12 +104,13 @@ class PortAliases:
             return _read(self.path)
 
     def update(self, manager, payload):
+        _check_registry(manager)
         # Older pages can still assign aliases or number without removals.
         number = payload.get('action') == 'number'
         if not any(key in payload for key in ('revision', 'remove_ports', 'connection_ids', 'connection_id')):
             if number:
-                return self.number(payload.get('ports'))
-            return self.set(payload.get('port'), payload.get('alias'))
+                return self.number(payload.get('ports'), manager=manager)
+            return self.set(payload.get('port'), payload.get('alias'), manager=manager)
 
         revision = payload.get('revision')
         if not isinstance(revision, str) or not revision:
@@ -117,9 +126,16 @@ class PortAliases:
                     or not isinstance(connection, str)):
                 raise SettingsError('接口位置或连接编号无效')
             _check_attachment(manager, port, connection)
-            return self.set(port, payload.get('alias'), revision=revision)
+            return self.set(port, payload.get('alias'), revision=revision, manager=manager)
 
-    def set(self, port, alias, *, revision=None):
+    def _commit(self, ports, manager):
+        data = json.dumps({'version': 1, 'ports': ports}, ensure_ascii=False, sort_keys=True).encode('utf-8')
+        # Discovery, manager and file locks may have queued this write.
+        _check_registry(manager)
+        _atomic(self.path, data)
+        return _reply(ports)
+
+    def set(self, port, alias, *, revision=None, manager=None):
         """Assign one alias, or remove it when alias is empty."""
         if not _valid_port(port):
             raise SettingsError('接口位置无效')
@@ -141,9 +157,7 @@ class PortAliases:
                 ports[port] = alias
             else:
                 ports.pop(port, None)
-            data = json.dumps({'version': 1, 'ports': ports}, ensure_ascii=False, sort_keys=True).encode('utf-8')
-            _atomic(self.path, data)
-            return _reply(ports)
+            return self._commit(ports, manager)
 
     def number(self, ports, remove_ports=None, *, revision=None, manager=None, connections=None):
         """Assign 0..N-1 to the listed ports in one all-or-nothing write."""
@@ -152,7 +166,10 @@ class PortAliases:
             raise SettingsError('接口编号列表无效')
         if len(set(ports)) != len(ports):
             raise SettingsError('接口编号列表包含重复接口')
-        if manager is not None:
+        if manager is None:
+            if remove_ports is not None or connections is not None:
+                raise SettingsError('移除别名需要核对接线')
+        elif revision is not None or remove_ports is not None or connections is not None:
             if (not revision or not isinstance(remove_ports, list) or len(remove_ports) > MAX_PORTS
                     or not all(_valid_port(port) for port in remove_ports)
                     or len(set(remove_ports)) != len(remove_ports) or set(ports).intersection(remove_ports)):
@@ -169,8 +186,6 @@ class PortAliases:
                 raise SettingsError('历史接口已变化，请刷新后重试', 409)
             for port in remove_ports:
                 _check_attachment(manager, port, '')
-        elif remove_ports is not None:
-            raise SettingsError('移除别名需要核对接线')
         removed = set(remove_ports or [])
         with _LOCK, _disk_lock(self.path):
             current = _read(self.path)
@@ -190,6 +205,4 @@ class PortAliases:
                 if alias.casefold() in seen:
                     raise SettingsError('编号与保留的别名「%s」冲突，请先修改或移除该别名' % alias, 409)
                 seen.add(alias.casefold())
-            data = json.dumps({'version': 1, 'ports': final}, ensure_ascii=False, sort_keys=True).encode('utf-8')
-            _atomic(self.path, data)
-            return _reply(final)
+            return self._commit(final, manager)

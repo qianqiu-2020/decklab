@@ -4,15 +4,17 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
+from decklab_core.device import Device
 from decklab_core.devices import Manager
 from decklab_core.port_aliases import (FILE_NAME, MAX_ALIAS, MAX_PORTS, PortAliases, addressable_port,
                                        annotate_devices)
 from decklab_core.storage import Store
 from decklab_core.web import Handler
-from decklab_core.web_settings import SettingsError, _atomic
+from decklab_core.web_settings import SettingsError, _atomic, _disk_lock
 
 PORT_A = 'pci-0000:00:14.0-usb-0:2.3:1.0-port0'
 PORT_B = 'pci-0000:00:14.0-usb-0:2.4:1.0-port0'
@@ -70,6 +72,17 @@ class PortAliasTests(unittest.TestCase):
         saved = self.aliases.number([PORT_B, PORT_A])
         self.assertEqual(saved['ports'], {PORT_B: '0', PORT_A: '1', PORT_C: 'Rack-1'})
         self.assertEqual(PortAliases(self.base).snapshot(), saved)
+
+    def test_standalone_numbering_accepts_revision_but_cannot_remove_ports(self):
+        revision = self.aliases.set(PORT_C, 'Keep')['revision']
+        saved = self.aliases.number([PORT_A], revision=revision)
+        self.assertEqual(saved['ports'], {PORT_A: '0', PORT_C: 'Keep'})
+        with self.assertRaises(SettingsError) as stale:
+            self.aliases.number([PORT_B], revision=revision)
+        self.assertEqual(stale.exception.status, 409)
+        with self.assertRaises(SettingsError):
+            self.aliases.number([PORT_B], [PORT_C], revision=saved['revision'])
+        self.assertEqual(self.aliases.snapshot(), saved)
 
     def test_numbering_rejects_empty_duplicate_invalid_and_oversized_sets(self):
         self.aliases.set(PORT_A, 'A1')
@@ -215,6 +228,71 @@ class CollectorRouteTests(unittest.TestCase):
             self.assertEqual(self.request(payload)[0], 503)
             self.assertEqual(self.request({'port': PORT_B, 'alias': ''})[0], 503)
         self.assertEqual(self.request()[1]['ports'][PORT_B], '0')
+
+    def test_bad_probe_settings_do_not_block_healthy_registry_alias_writes(self):
+        device = Device(PORT_A, '/fake/tty', self.manager)
+        device.present = True
+        self.manager.devices[PORT_A] = device
+        with self.store.lock, self.store.db:
+            self.store.db.execute('INSERT INTO probe_settings(port,document) VALUES (?,?)', (PORT_A, '{}'))
+        self.assertTrue(device.snapshot()['registry_degraded'])
+        registry = mock.Mock(supports_board=False)
+        registry.health.return_value = {'state': 'ok'}
+        registry.available.return_value = True
+        with mock.patch.object(self.manager.tasks, 'registry_owner', registry):
+            revision = self.request({'port': PORT_A, 'alias': 'A1'})[1]['revision']
+            status, reply = self.request(dict(port=PORT_A, alias='', revision=revision,
+                                              connection_id=device.connection_id))
+        self.assertEqual(status, 200, reply)
+        self.assertEqual(reply['ports'], {})
+
+    def test_alias_writes_recheck_registry_after_waiting_for_locks(self):
+        numbering = self.numbering()
+        remove = dict(port=PORT_B, alias='', connection_id='', revision=numbering['revision'])
+        legacy_set = dict(port=PORT_C, alias='New')
+        legacy_number = dict(action='number', ports=[PORT_B, PORT_A])
+        path = self.root / FILE_NAME
+        original = path.read_bytes()
+        registry = mock.Mock(supports_board=False)
+        waiting = threading.Event()
+
+        def disk_lock(target):
+            waiting.set()
+            return _disk_lock(target)
+
+        with (mock.patch.object(self.manager.tasks, 'registry_owner', registry),
+              mock.patch('decklab_core.port_aliases._disk_lock', side_effect=disk_lock),
+              ThreadPoolExecutor(max_workers=1) as pool):
+            for payload in (remove, numbering, legacy_set, legacy_number):
+                for unavailable in (False, True):
+                    with self.subTest(payload=payload, unavailable=unavailable):
+                        _atomic(path, original)
+                        modified = path.stat().st_mtime_ns
+                        registry.health.return_value = {'state': 'ok'}
+                        registry.available.return_value = True
+                        waiting.clear()
+                        with _disk_lock(path):
+                            request = pool.submit(self.request, payload)
+                            self.assertTrue(waiting.wait(3))
+                            if unavailable:
+                                registry.available.return_value = False
+                            else:
+                                registry.health.return_value = {'state': 'degraded'}
+                        self.assertEqual(request.result(timeout=3)[0], 503)
+                        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), (original, modified))
+            registry.health.return_value = {'state': 'ok'}
+            _atomic(path, original)
+            modified = path.stat().st_mtime_ns
+            registry.available.side_effect = lambda: waiting.set() or True
+            waiting.clear()
+            with self.manager.scan_lock:
+                request = pool.submit(self.request, remove)
+                self.assertTrue(waiting.wait(3))
+                registry.health.return_value = {'state': 'degraded'}
+            self.assertEqual(request.result(timeout=3)[0], 503)
+            self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), (original, modified))
+            registry.health.return_value = {'state': 'ok'}
+            self.assertEqual(self.request(remove)[0], 200)
 
     def test_invalid_or_stale_numbering_never_writes(self):
         payload = self.numbering()

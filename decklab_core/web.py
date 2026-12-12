@@ -1081,9 +1081,6 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             from .port_aliases import PortAliases
             from .web_settings import SettingsError
             try:
-                registry = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
-                if registry and (registry.health()['state'] == 'degraded' or not registry.available()):
-                    raise RegistryUnavailable()
                 return self._json(200, PortAliases(BASE).update(self.manager, payload))
             except SettingsError as error:
                 return self._json(error.status, {'error': str(error)})

@@ -477,8 +477,12 @@ function create(options: Options) {
       const storage = reply.storage?.warning ? reply.storage.available ? 'low' : 'unavailable' : undefined;
       renderConnection({kind:'connected', devices:list.length, checkedAt:Date.now(), storage});
       showSerialWarnings(reply.usb_serial_warnings || []);
-      degraded = !!reply.registry_degraded || list.some(row => row.registry_degraded);
       lastDevices = list;
+      // Empty inventories may still have aliases. A legacy empty response
+      // without station health cannot re-enable their removal.
+      if (reply.devices?.length || reply.registry_degraded != null) {
+        degraded = !!reply.registry_degraded || !!reply.devices?.some(row => row.registry_degraded);
+      }
       order.indexAttachments(list);
       const liveConnections = new Set(list.map(device => device.connection_id));
       for (const connection of wiringChecks.keys()) if (!liveConnections.has(connection)) wiringChecks.delete(connection);

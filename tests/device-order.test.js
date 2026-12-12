@@ -769,6 +769,19 @@ test('old collectors and degraded inventories do not offer guarded numbering', a
   assert.equal(find(next.grid, node => node.className === 'empty-port-remove'), undefined);
 });
 
+test('empty inventories keep alias removal blocked until station health recovers', async () => {
+  const h = harness(), sort = h.byId('device-sort');
+  sort.value = 'port'; sort.emit('change');
+  await h.answer('/api/port-aliases', {guarded:true, ports:{spare:'Shelf'}, revision:'r1'});
+  const remove = () => find(h.grid, node => node.className === 'empty-port-remove');
+  assert.ok(remove());
+  for (const state of [true, undefined, false]) {
+    h.controller.poll();
+    await h.answer('/api/devices', {devices:[], registry_degraded:state});
+    assert.equal(!!remove(), state === false);
+  }
+});
+
 test('a shared physical USB path stays in the same label when changing modes', async () => {
   const h = harness();
   const device = (adb, flash, flashPath = '2-3.1') => board('CoM', {usb_wiring:{
