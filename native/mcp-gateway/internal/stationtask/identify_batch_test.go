@@ -229,8 +229,19 @@ func probeBatchSlot(t *testing.T, conn *sql.Conn, id, client string, p batchProb
 		Observation: json.RawMessage(fmt.Sprintf(`{"connection_id":%q,"serial":%q,"device":%s}`,
 			p.echo, p.serial, p.selector()))}
 	flashEEPROMCall(t, conn, finish, "finish")
+	e := identityEvidence()
+	e.AnyUART, e.UART, e.Identity.Serial, e.Binding = true, nil, p.serial, nil
+	e.Echo.Consoles[0].ConnectionID = p.echo
+	first, err := classifyWiringDiagnosis(e)
+	if err != nil || first.Code != "unknown" || first.Checks[len(first.Checks)-1].Status != "pending" {
+		t.Fatalf("probed diagnosis: %+v %v", first, err)
+	}
+	raw, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
 	done := batchJournalOK(t, conn, identifyBatchRequest{Action: "finish-slot", Actor: "web", TaskID: id, Slot: p.slot,
-		Status: "probed", Diagnosis: json.RawMessage(`{"echo_lines":1}`)})
+		Status: "probed", Diagnosis: raw})
 	if done.Receipt == nil {
 		t.Fatalf("finish-slot returned no receipt for slot %d", p.slot)
 	}
@@ -898,6 +909,7 @@ func TestIdentifyBatchRecordsSlotSaveOncePerSlot(t *testing.T) {
 
 func TestIdentifyBatchRestoreReceiptIsArchivedAndValidatedInProgress(t *testing.T) {
 	conn, req := identifyBatchFixture(t)
+	req.RestoreOS = true
 	ctx := t.Context()
 	releaseFixtureLease(t, conn)
 	probe := twoSlotProbes()[0]
@@ -934,7 +946,7 @@ func TestIdentifyBatchRestoreReceiptIsArchivedAndValidatedInProgress(t *testing.
 
 	batchJournalOK(t, conn, identifyBatchRequest{Action: "complete", Actor: "web", TaskID: id})
 	_, result := readBatchResult(t, conn, id)
-	if receipt := result.receipt(0); receipt == nil || receipt.Restore == nil || !receipt.Restore.Requested ||
+	if receipt := result.receipt(0); !result.RestoreOS || receipt == nil || receipt.Restore == nil || !receipt.Restore.Requested ||
 		!receipt.Restore.Verified || receipt.Restore.Verification != "linux" || receipt.Restore.VerifiedAt != 11 ||
 		receipt.Restore.Result != "reset" || receipt.Restore.StartedAt != 10 || receipt.Restore.FinishedAt != 12 {
 		t.Fatalf("archived receipt lost the restore outcome: %+v", receipt)
@@ -1441,7 +1453,11 @@ func TestIdentifyBatchSlotDiagnosis(t *testing.T) {
 	probe := twoSlotProbes()[0]
 	id := probeOneSlotForBind(t, conn, req, probe)
 	e := identityEvidence()
-	e.AnyUART, e.UART = true, nil
+	e.AnyUART, e.UART, e.Identity.Serial = true, nil, probe.serial
+	_, before := readBatchResult(t, conn, id)
+	if first, ok := decodeWiringDiagnosis(before.receipt(probe.slot).Diagnosis); !ok || first.Code != "unknown" {
+		t.Fatalf("unexpected first pass diagnosis: %+v", first)
+	}
 	d, err := classifyWiringDiagnosis(e)
 	if err != nil || d.Code != "ok" || d.UARTPort != e.Echo.Consoles[0].Dev {
 		t.Fatalf("diagnosis %+v: %v", d, err)
@@ -1466,7 +1482,8 @@ func TestIdentifyBatchSlotDiagnosis(t *testing.T) {
 	}
 	batchJournalOK(t, conn, identifyBatchRequest{Action: "complete", Actor: "web", TaskID: id})
 	_, result := readBatchResult(t, conn, id)
-	if got, ok := decodeWiringDiagnosis(result.receipt(probe.slot).Diagnosis); !ok || got.Code != "ok" || got.UARTPort != d.UARTPort {
+	if got, ok := decodeWiringDiagnosis(result.receipt(probe.slot).Diagnosis); !ok || got.Code != "ok" ||
+		got.UARTPort != d.UARTPort || got.Checks[len(got.Checks)-1].Code != "binding-done" {
 		t.Fatalf("archived diagnosis %+v", got)
 	}
 }
