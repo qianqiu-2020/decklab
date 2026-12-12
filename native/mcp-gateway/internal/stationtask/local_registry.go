@@ -15,6 +15,7 @@ import (
 // as the inherited protocol. The pinned single writer is never replaced after
 // an indeterminate failure. Serial reads do not enter this critical section.
 type LocalRegistry struct {
+	audit *terminalInputAudit
 	conn  *sql.Conn
 	token chan struct{}
 	dead  atomic.Bool
@@ -28,10 +29,18 @@ type IdentityReply = boardIdentityReply
 type LeaseRequest = boardLeaseRequest
 type LeaseReply = boardLeaseReply
 type LeaseOwner = boardLeasePublic
+type AuditRequest = terminalInputAuditRequest
+type AuditReply = terminalInputAuditReply
+
+func (r *LocalRegistry) Audit(ctx context.Context, q AuditRequest) (AuditReply, error) {
+	return useLocal(ctx, r, q.Action != "commands", func(ctx context.Context, _ *sql.Conn) (AuditReply, error) {
+		return r.audit.handle(ctx, q)
+	})
+}
 
 var ErrRegistryLost = errors.New("station registry unavailable")
 
-func ConnectLocal(ctx context.Context, db *sql.DB) (*LocalRegistry, error) {
+func ConnectLocal(ctx context.Context, db *sql.DB, base string, perBoard bool) (*LocalRegistry, error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
@@ -43,7 +52,7 @@ func ConnectLocal(ctx context.Context, db *sql.DB) (*LocalRegistry, error) {
 		conn.Close()
 		return nil, err
 	}
-	return &LocalRegistry{conn: conn, token: make(chan struct{}, 1)}, nil
+	return &LocalRegistry{conn: conn, audit: newTerminalInputAudit(conn, base, perBoard), token: make(chan struct{}, 1)}, nil
 }
 
 func (r *LocalRegistry) Close() error {
@@ -53,6 +62,7 @@ func (r *LocalRegistry) Close() error {
 	r.dead.Store(true)
 	r.token <- struct{}{}
 	defer func() { <-r.token }()
+	r.audit.close()
 	return r.conn.Close()
 }
 func (r *LocalRegistry) Lost() bool { return r == nil || r.dead.Load() }
@@ -111,6 +121,14 @@ func (r *LocalRegistry) Identity(ctx context.Context, q IdentityRequest) (Identi
 func (r *LocalRegistry) Lease(ctx context.Context, q LeaseRequest) (LeaseReply, error) {
 	mutation := q.Action != "status" && q.Action != "serial-access" && q.Action != "check"
 	return useLocal(ctx, r, mutation, func(ctx context.Context, c *sql.Conn) (LeaseReply, error) { return mutateBoardLease(ctx, c, q) })
+}
+func (r *LocalRegistry) StopActor(ctx context.Context, actor string) (bool, error) {
+	return useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (bool, error) {
+		if _, e := fenceBoardActor(ctx, c, actor); e != nil {
+			return false, e
+		}
+		return actorStopped(ctx, c, actor)
+	})
 }
 func (r *LocalRegistry) Receipt(ctx context.Context, q ReceiptQuery) (ReceiptReply, error) {
 	return useLocal(ctx, r, false, func(ctx context.Context, c *sql.Conn) (ReceiptReply, error) {

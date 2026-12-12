@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationdb"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationtask"
@@ -39,6 +40,7 @@ func (s Settings) request() stationuart.CaptureRequest {
 }
 
 type Options struct {
+	Version                  string
 	Base, Directory, Handoff string
 	Ports                    map[string]Settings
 	Default                  Settings
@@ -50,6 +52,9 @@ type Options struct {
 
 type Station struct {
 	config   Options
+	started  time.Time
+	grants   *stationaccess.Store
+	streams  chan struct{}
 	terminal stationterm.Engine
 	owner    *stationowner.Lock
 	db       *stationdb.Database
@@ -98,6 +103,8 @@ type attachment struct {
 	board                *board
 	device               *stationuart.Line
 	log                  serialLog
+	input                serialInput
+	commands             commandLines
 	screen               *stationterm.Screen
 	snapshot             json.RawMessage
 	stream               *window
@@ -174,6 +181,8 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 		return nil, e
 	}
 	s = &Station{config: opts, owner: lock, ports: map[string]*attachment{}, boards: map[string]*board{}}
+	s.streams = make(chan struct{}, 128)
+	s.started = time.Now()
 	s.terminal.Path = opts.TerminalWorker
 	s.ctx, s.stop = context.WithCancel(context.Background())
 	defer func(station *Station) {
@@ -185,7 +194,11 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	if err != nil {
 		return nil, err
 	}
-	s.registry, err = stationtask.ConnectLocal(ctx, s.db.DB)
+	s.registry, err = stationtask.ConnectLocal(ctx, s.db.DB, opts.Base, s.db.WriteAudit)
+	if err != nil {
+		return nil, err
+	}
+	s.grants, err = stationaccess.Open(ctx, filepath.Join(opts.Base, "agent-grants.sqlite3"))
 	if err != nil {
 		return nil, err
 	}
@@ -418,6 +431,9 @@ func (s *Station) close(publish bool) error {
 		}
 		if s.db != nil {
 			collect(s.db.Close())
+		}
+		if s.grants != nil {
+			collect(s.grants.Close())
 		}
 		collect(s.owner.Close())
 	})

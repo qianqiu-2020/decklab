@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import secrets
 import ssl
+import subprocess
+from urllib.error import HTTPError
 import sys
 import tempfile
 import threading
@@ -23,7 +25,6 @@ BINARY = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY')
 
 @contextmanager
 def standalone(fixture):
-    from decklab_core.httpd import BoundedThreadingUnixServer
     with tempfile.TemporaryDirectory(prefix='native-web-') as directory:
         root = Path(directory)
         cert, issuer = local_certificate(root / 'tls', ['127.0.0.1'])
@@ -33,41 +34,123 @@ def standalone(fixture):
         with (root / 'web-settings.json').open('x') as out:
             os.fchmod(out.fileno(), 0o600)
             json.dump(settings, out)
-        with BoundedThreadingUnixServer(str(root / 'decklab.sock'), web.Handler) as listener:
-            listener.manager = fixture.manager
-            worker = threading.Thread(target=listener.serve_forever, daemon=True)
-            worker.start()
-            try:
-                with web_process(BINARY, root, tls=('--tls-cert', cert, '--tls-key', cert)) as (process, ready):
-                    url = 'https://127.0.0.1:%d' % ready['port']
+        with (fixture(root) if callable(fixture) else legacy(root, fixture)):
+            with web_process(BINARY, root, tls=('--tls-cert', cert, '--tls-key', cert)) as (process, ready):
+                url = 'https://127.0.0.1:%d' % ready['port']
 
-                    def request(path, payload=None, token=password):
-                        data = None if payload is None else json.dumps(payload).encode()
-                        req = Request(url + path, data, headers={
-                            'Content-Type':'application/json', 'Authorization':'Bearer ' + token,
-                            'Accept':'application/json, text/event-stream', 'MCP-Protocol-Version':'2025-11-25'})
-                        with urlopen(req, timeout=25, context=trust) as resp:
-                            return json.load(resp)
+                def request(path, payload=None, token=password):
+                    data = None if payload is None else json.dumps(payload).encode()
+                    req = Request(url + path, data, headers={
+                        'Content-Type':'application/json', 'Authorization':'Bearer ' + token,
+                        'Accept':'application/json, text/event-stream', 'MCP-Protocol-Version':'2025-11-25'})
+                    with urlopen(req, timeout=25, context=trust) as resp:
+                        return json.load(resp)
 
-                    def rpc(name, **args):
-                        result = request('/mcp', {'jsonrpc':'2.0', 'id':1, 'method':'tools/call',
-                                                  'params':{'name':name, 'arguments':args}})
-                        if 'error' in result:
-                            raise AssertionError((name, result['error'].get('code')))
-                        if result['result'].get('isError'):
-                            raise AssertionError((name, result['result']['content'][0]['text'][:140]))
-                        return result['result']['structuredContent']
+                def rpc(name, **args):
+                    result = request('/mcp', {'jsonrpc':'2.0', 'id':1, 'method':'tools/call',
+                                              'params':{'name':name, 'arguments':args}})
+                    if 'error' in result:
+                        raise AssertionError((name, result['error'].get('code')))
+                    if result['result'].get('isError'):
+                        raise AssertionError((name, result['result']['content'][0]['text'][:140]))
+                    return result['result']['structuredContent']
 
-                    yield request, rpc
-                    if process.poll() is not None:
-                        raise AssertionError('Web process stopped unexpectedly')
-            finally:
-                listener.shutdown()
-                worker.join(5)
+                yield request, rpc
+                if process.poll() is not None:
+                    raise AssertionError('Web process stopped unexpectedly')
+
+
+@contextmanager
+def legacy(root, fixture):
+    from decklab_core.httpd import BoundedThreadingUnixServer
+    with BoundedThreadingUnixServer(str(root / 'decklab.sock'), web.Handler) as listener:
+        listener.manager = fixture.manager
+        worker = threading.Thread(target=listener.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield
+        finally:
+            listener.shutdown()
+            worker.join(5)
 
 
 @unittest.skipUnless(BINARY and sys.platform == 'linux', 'requires native gateway and Unix sockets')
 class NativeWebTests(unittest.TestCase):
+    def test_private_collector_and_web_share_the_same_terminal_and_lease(self):
+        from decklab_core import handoff
+        from decklab_core.storage import Store
+        import select
+
+        @contextmanager
+        def collector(root):
+            directory = root / 'ports'
+            directory.mkdir()
+            key = 'fixture-uart'
+            device = os.ttyname(slave)
+            ident = os.stat(device)
+            (directory / key).symlink_to(device)
+            store = Store(root / 'registry.sqlite3')
+            try:
+                store.bind(dict(serial=serial, hostname='demo', serial_source='device-tree',
+                                identity_status='confirmed'), key, device, label='fixture-a',
+                           connection_id=secrets.token_hex(12))
+            finally:
+                store.close()
+            path = root / 'collector-handoff.json'
+            handoff.write(path, [dict(by_path=key, dev=device, serial=serial,
+                                     identity=[ident.st_dev, ident.st_ino, ident.st_rdev])])
+            env = {k:v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
+            with subprocess.Popen([BINARY, 'station-collector', '--base', root, '--by-path', directory],
+                                  env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as collector:
+                try:
+                    self.assertTrue(json.loads(collector.stdout.readline(1024))['ready'])
+                    self.assertEqual((root / 'decklab.sock').stat().st_mode & 0o777, 0o660)
+                    yield
+                finally:
+                    collector.terminate()
+                    try:
+                        collector.wait(8)
+                    except subprocess.TimeoutExpired:
+                        collector.kill()
+                        collector.wait()
+            self.assertEqual(collector.returncode, 0)
+            self.assertFalse((root / 'decklab.sock').exists())
+            hint = handoff.consume(path)
+            self.assertTrue(hint.eligible())
+            self.assertEqual([entry['serial'] for entry in hint.connections], [serial])
+
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        serial = 'BOARD-PTY'
+        with standalone(collector) as (request, rpc):
+            listing = request('/api/devices')
+            self.assertFalse(listing['registry_degraded'])
+            row, = listing['devices']
+            self.assertEqual((row['key'], row['serial']), ('fixture-a', serial))
+            connection = row['connection_id']
+            via_mcp, = rpc('list_devices', compact=True)['devices']
+            self.assertEqual(via_mcp['connection_id'], connection)
+            self.assertEqual(rpc('list_terminal_sessions', device=serial)['sessions'][0]['sid'], 'serial')
+            os.write(master, b'from PTY\r\n')
+            packet = rpc('read_terminal', device=serial, connection_id=connection, wait_seconds=2)
+            self.assertEqual(packet['data'], 'from PTY\r\n')
+            direct = request('/api/session?' + urlencode(dict(key=row['key'], connection_id=connection, wait=0)))
+            self.assertEqual(packet['off'], direct['off'])
+            lease = rpc('claim_board', device=serial, ttl=60)['input_owner']
+            self.assertEqual(request('/api/input-owner?serial=' + serial)['input_owner']['id'], lease['id'])
+            send = dict(key=row['key'], connection_id=connection, sid='serial', data='echo demo\r', client_id='tab-a')
+            with self.assertRaises(HTTPError) as rejection:
+                request('/api/session-send', send)
+            self.assertEqual(rejection.exception.code, 423)
+            rejection.exception.close()
+            self.assertFalse(select.select([master], [], [], 0)[0])
+            self.assertIsNone(rpc('release_board', device=serial)['input_owner'])
+            self.assertTrue(request('/api/session-send', send)['ok'])
+            self.assertTrue(select.select([master], [], [], 1)[0])
+            self.assertEqual(os.read(master, 1024), send['data'].encode())
+            self.assertEqual(rpc('list_recorded_commands', device=serial)['commands'][0]['command'], 'echo demo')
+
     def test_download_single_dispatch_and_shared_history(self):
         from test_native_flash_calibration import NativeFlashCalibrationTests, SERIAL
 

@@ -1,0 +1,358 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationaccess"
+	"decklab/mcp-gateway/internal/stationtask"
+)
+
+// Only the authenticated Web service and local administration tools have
+// access to this private listener. It never accepts actor headers from the
+// public network.
+type request struct {
+	path, actor, client, connection string
+	generation                      int64
+	owner                           bool
+	q                               url.Values
+	data                            object
+	ctx                             context.Context
+}
+
+func text(m object, k string) string { v, _ := m[k].(string); return v }
+func problem(status int, message string) error {
+	return &stationtask.QueueFailure{Status: status, Detail: message}
+}
+func respond(w http.ResponseWriter, status int, value object, err error) {
+	if err != nil {
+		var failure *stationtask.QueueFailure
+		switch {
+		case errors.As(err, &failure):
+			status = failure.Status
+			if value == nil {
+				value = object{}
+			}
+			value["error"], value["ok"] = failure.Detail, false
+		case errors.Is(err, stationaccess.ErrDenied):
+			status, value = 403, object{"ok": false, "error": "agent authorization revoked", "code": "forbidden"}
+		default:
+			status, value = 503, object{"ok": false, "error": "station registry unavailable", "code": "registry-unavailable"}
+		}
+	}
+	if value == nil {
+		value = object{}
+	}
+	if _, ok := value["ok"]; !ok {
+		value["ok"] = status < 400
+	}
+	data, e := json.Marshal(value)
+	if e != nil {
+		status, data = 500, []byte(`{"ok":false,"error":"invalid response"}`)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
+}
+func number(v string, def, min, max int64) (int64, error) {
+	if v == "" {
+		return def, nil
+	}
+	n, e := strconv.ParseInt(v, 10, 64)
+	if e != nil || n < min || n > max {
+		return 0, problem(400, "invalid integer")
+	}
+	return n, nil
+}
+func intField(m object, key string, def, min, max int64) (int64, error) {
+	v, ok := m[key]
+	if !ok {
+		return def, nil
+	}
+	n, ok := v.(json.Number)
+	if !ok {
+		return 0, problem(400, "invalid "+key)
+	}
+	return number(string(n), def, min, max)
+}
+func parseRequest(r *http.Request) (request, error) {
+	path := r.URL.Path
+	bad := problem(400, "invalid collector request")
+	q, e := url.ParseQuery(r.URL.RawQuery)
+	if e != nil || len(r.URL.RawQuery) > 65536 {
+		return request{}, bad
+	}
+	for _, v := range q {
+		if len(v) != 1 {
+			return request{}, bad
+		}
+	}
+	req := request{path: strings.TrimPrefix(path, "/api/"), ctx: r.Context(), q: q, actor: r.Header.Get("X-DeckLab-Actor"), connection: r.Header.Get("X-DeckLab-Connection")}
+	if !strings.HasPrefix(path, "/api/") {
+		return req, problem(404, "not found")
+	}
+	if generation := r.Header.Get("X-DeckLab-Grant-Generation"); generation != "" {
+		req.generation, e = strconv.ParseInt(generation, 10, 64)
+		if e != nil || req.generation < 0 {
+			return req, bad
+		}
+	}
+	if r.Method == http.MethodPost {
+		body, e := io.ReadAll(io.LimitReader(r.Body, 2<<20+1))
+		if e != nil || len(body) > 2<<20 {
+			return req, bad
+		}
+		decoder := json.NewDecoder(bytes.NewReader(body))
+		decoder.UseNumber()
+		if decoder.Decode(&req.data) != nil || req.data == nil || decoder.Decode(new(any)) != io.EOF {
+			return req, bad
+		}
+		if actor := text(req.data, "actor"); actor != "" {
+			if req.actor != "" && req.actor != actor {
+				return req, problem(403, "actor mismatch")
+			}
+			req.actor = actor
+		}
+		req.client = text(req.data, "client_id")
+	} else if r.Method == http.MethodGet {
+		req.client = q.Get("client_id")
+	} else {
+		return req, problem(405, "method not allowed")
+	}
+	if req.actor == "" {
+		req.actor = "web"
+	}
+	if req.client == "" {
+		req.client = r.Header.Get("X-DeckLab-Client-Id")
+	}
+	if len(req.actor) > 80 || len(req.client) > 80 {
+		return req, bad
+	}
+	if req.actor != "web" {
+		req.client = ""
+	}
+	req.owner = req.actor == "web" && req.connection == "" && r.Header.Get("X-DeckLab-Grant-Generation") == "" && r.Header.Get("X-DeckLab-Owner") == "1"
+	return req, nil
+}
+func (r request) target(s *Station) (view, error) {
+	key, serial, id := r.q.Get("key"), r.q.Get("serial"), r.q.Get("connection_id")
+	if r.data != nil {
+		key, serial, id = text(r.data, "key"), text(r.data, "serial"), text(r.data, "connection_id")
+	}
+	if r.connection != "" {
+		if id != "" && id != r.connection {
+			return view{}, problem(404, "device connection changed")
+		}
+		id = r.connection
+	}
+	return s.selectView(key, serial, id)
+}
+
+func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
+	r, e := parseRequest(raw)
+	if e != nil {
+		respond(w, 400, nil, e)
+		return
+	}
+	if r.path == "agent-revoke" && r.data != nil {
+		reply, e := s.revoke(r)
+		respond(w, 200, reply, e)
+		return
+	}
+	if s.ctx.Err() != nil {
+		respond(w, 503, nil, stationtask.ErrRegistryLost)
+		return
+	}
+	// No extra database write is needed to track an in-flight grant. The
+	// post-check also drops a reply that raced revocation.
+	finish, e := s.grants.Begin(r.ctx, r.actor, r.generation)
+	if e != nil {
+		respond(w, 403, nil, e)
+		return
+	}
+	defer finish()
+	if r.data == nil && r.path == "session-events" {
+		e = s.events(w, raw, r)
+		if e != nil {
+			respond(w, 400, nil, e)
+		}
+		return
+	}
+	if r.path == "task" || r.path == "tasks" || r.path == "task-cancel" {
+		w.Header().Set("X-DeckLab-Task-Scope", "2")
+	}
+	status, data, e := s.handle(r)
+	if after := finish(); after != nil {
+		data, e = nil, after
+	}
+	respond(w, status, data, e)
+}
+
+func (s *Station) handle(r request) (int, object, error) {
+	if r.data == nil {
+		switch r.path {
+		case "health":
+			return 200, s.health(), nil
+		case "settings-health":
+			return 200, object{"restarting": false}, nil
+		case "devices":
+			return 200, s.inventory(r.ctx, r.owner, r.connection != ""), nil
+		case "capabilities":
+			return 200, s.capabilities(), nil
+		case "tasks", "task":
+			data, e := s.tasks(r)
+			return 200, data, e
+		case "sessions", "session", "serial", "input-owner", "commands":
+			v, e := r.target(s)
+			if e != nil {
+				return 0, nil, e
+			}
+			data, e := s.readTerminal(r, v)
+			if e == nil && !s.current(v) {
+				return 0, nil, problem(404, "device connection changed")
+			}
+			if data != nil {
+				data["key"] = v.key()
+			}
+			return 200, data, e
+		}
+	} else {
+		if s.degrading() {
+			return 0, nil, stationtask.ErrRegistryLost
+		}
+		switch r.path {
+		case "input-claim", "input-release", "input-renew", "session-send", "send", "session-resize":
+			v, e := r.target(s)
+			if e != nil {
+				return 0, nil, e
+			}
+			data, e := s.control(r, v)
+			if data != nil {
+				data["key"] = v.key()
+			}
+			return 200, data, e
+		}
+	}
+	return 404, nil, problem(404, "not found")
+}
+
+func (s *Station) health() object {
+	rows, _ := s.views()
+	online, pending := 0, 0
+	failures := []object{}
+	for _, v := range rows {
+		if v.live() {
+			if v.b != nil {
+				online++
+			} else {
+				pending++
+			}
+		}
+		if v.a != nil && v.a.log.snapshot().Error != "" {
+			failures = append(failures, object{"key": v.key(), "kind": "serial", "error": "serial archive write failed"})
+		}
+	}
+	registry := "ok"
+	if s.degrading() {
+		registry = "degraded"
+	}
+	store := s.storage()
+	return object{"role": "collector", "registry_owner": "go", "registry": object{"state": registry}, "version": s.config.Version, "started": float64(s.started.UnixNano()) / 1e9, "uptime": time.Since(s.started).Seconds(), "devices": len(rows), "online": online, "pending": pending, "offline": len(rows) - pending - online, "disk_total": store["total"], "disk_free": store["free"], "storage": store, "logging_ok": len(failures) == 0, "log_errors": failures}
+}
+
+func (s *Station) revoke(r request) (object, error) {
+	generation, e := intField(r.data, "revocation_generation", 1, 1, 1<<63-1)
+	if e != nil || !strings.HasPrefix(r.actor, "shared-agent/") {
+		return nil, problem(400, "invalid revocation")
+	}
+	n, e := s.grants.Block(r.ctx, r.actor, generation)
+	if e != nil {
+		return nil, e
+	}
+	stopped, e := s.registry.StopActor(r.ctx, r.actor)
+	if e != nil {
+		return nil, e
+	}
+	rows, _ := s.views()
+	for _, v := range rows {
+		if v.a != nil {
+			v.a.input.drop(r.actor)
+		}
+	}
+	return object{"actor": r.actor, "revocation_generation": n, "sessions_closed": stopped && s.grants.Idle(r.actor)}, nil
+}
+
+func optional(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+func (s *Station) tasks(r request) (object, error) {
+	p := r.q.Get
+	q := stationtask.ReceiptQuery{Actor: r.actor, HideBatches: !r.owner, Serial: optional(p("serial")), ConnectionID: optional(p("connection_id")), TargetSerial: optional(p("target_serial")), TargetID: optional(p("target_id")), ConnectionScope: r.connection != ""}
+	if r.connection != "" {
+		q.ConnectionID = &r.connection
+	}
+	if r.path == "task" {
+		q.TaskID = optional(p("id"))
+		q.RequestID = optional(p("request_id"))
+		if (q.TaskID == nil) == (q.RequestID == nil) {
+			return nil, problem(400, "choose a task ID or a request ID")
+		}
+		if actor := p("lookup_actor"); actor != "" && actor != r.actor {
+			return nil, problem(404, "task not found")
+		}
+	} else {
+		limit, e := number(p("limit"), 20, 1, 50)
+		if e != nil {
+			return nil, e
+		}
+		q.Limit = int(limit)
+		q.Offset, e = number(p("offset"), 0, 0, 1<<31-1)
+		if e != nil {
+			return nil, e
+		}
+		q.FlashHistory = p("history") == "flash"
+		q.FileTransferHistory = p("history") == "file-transfer"
+	}
+	result, e := s.registry.Receipt(r.ctx, q)
+	if e != nil {
+		return nil, e
+	}
+	if result.Status != 200 {
+		return nil, problem(result.Status, result.Detail)
+	}
+	if q.TaskID != nil || q.RequestID != nil {
+		return object{"task": result.Task}, nil
+	}
+	return object{"tasks": result.Tasks}, nil
+}
+
+// Advertise only the operations handled by the selected collector build.
+// The same discovery document is used by the Web, CLI and MCP adapters.
+func (s *Station) capabilities() object {
+	return object{
+		"api_version": 1, "version": s.config.Version,
+		"contract":        object{"name": "decklab-execution", "revision": 1},
+		"features":        object{"terminal_stream": true},
+		"execution_lease": object{"supported": true, "scope": "collector", "resource": "board", "optional": true, "claim_endpoint": "/api/input-claim", "claim_scope": "board", "renew_endpoint": "/api/input-renew", "release_endpoint": "/api/input-release", "query_endpoint": "/api/input-owner", "proof_fields": []string{"id", "generation", "token"}, "ttl_seconds": object{"min": 30, "max": 3600}, "generation_type": "integer", "cross_platform_exclusive": false, "expiry": "recovery", "restart": "recovery", "claim_replay_supported": false, "proof_storage": "hash-only"},
+		"tasks": object{
+			"request_dedup":  object{"supported": true, "persistent": true, "parameter": "request_id", "scope": []string{"actor", "request_id"}, "kinds": []string{}},
+			"request_lookup": object{"supported": true, "endpoint": "/api/task", "parameter": "request_id"},
+			"outcome":        object{"field": "outcome", "independent_of_state": true, "values": []string{"not-issued", "issued", "acknowledged", "observed", "verified", "unknown"}},
+		},
+	}
+}

@@ -1,0 +1,250 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationuart"
+)
+
+type view struct {
+	a *attachment
+	b *board
+}
+
+func (v view) key() string {
+	if v.b != nil {
+		return v.b.record.Label
+	}
+	if v.a != nil {
+		return v.a.key()
+	}
+	return ""
+}
+func (v view) serial() string {
+	if v.b != nil {
+		return v.b.record.Serial
+	}
+	return ""
+}
+func (v view) connection() string {
+	if v.a != nil {
+		return v.a.id
+	}
+	return ""
+}
+func (v view) live() bool { return v.a != nil && !v.a.stopping.Load() }
+func (s *Station) views() ([]view, map[string]priorConnection) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows := make([]view, 0, len(s.ports)+len(s.boards))
+	seen := map[string]bool{}
+	for _, a := range s.ports {
+		rows = append(rows, view{a, a.board})
+		if a.board != nil {
+			seen[a.serial()] = true
+		}
+	}
+	for id, b := range s.boards {
+		if !seen[id] {
+			rows = append(rows, view{b: b})
+		}
+	}
+	return rows, maps.Clone(s.prior.byPath)
+}
+func (s *Station) selectView(key, serial, connection string) (view, error) {
+	if key == "" && serial == "" && connection == "" {
+		return view{}, problem(400, "missing device")
+	}
+	rows, _ := s.views()
+	var selected view
+	for _, v := range rows {
+		if key != "" && key != v.key() || serial != "" && serial != v.serial() || connection != "" && connection != v.connection() {
+			continue
+		}
+		if selected.a != nil || selected.b != nil {
+			return view{}, problem(409, "ambiguous device")
+		}
+		selected = v
+	}
+	if selected.b == nil && selected.a == nil {
+		return view{}, problem(404, "device connection changed")
+	}
+	return selected, nil
+}
+func (s *Station) current(v view) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if v.a == nil {
+		for _, a := range s.ports {
+			if a.board == v.b {
+				return false
+			}
+		}
+		return v.b != nil && s.boards[v.serial()] == v.b
+	}
+	return v.live() && s.ports[v.a.port.Key] == v.a && v.a.board == v.b
+}
+
+func (s *Station) candidate(v view, rows []view, history map[string]priorConnection) object {
+	var candidates []object
+	for _, r := range rows {
+		if r.a != nil || r.b == nil {
+			continue
+		}
+		board := r.b.record
+		source, seen := "", 0.0
+		if previous, ok := history[v.a.port.Key]; ok && previous.Serial == board.Serial {
+			source, seen = "handoff", s.prior.created
+		}
+		if board.LastPath == v.a.port.Key && (source == "" || board.LastSeen > seen) {
+			source, seen = "last-path", board.LastSeen
+		}
+		if source != "" {
+			candidates = append(candidates, object{"serial": board.Serial, "label": board.Label, "hostname": text(r.b.info, "hostname"), "source": source, "observed_at": seen})
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	slices.SortFunc(candidates, func(i, j object) int {
+		x, y := i["observed_at"].(float64), j["observed_at"].(float64)
+		if x > y {
+			return -1
+		}
+		if y > x {
+			return 1
+		}
+		return strings.Compare(text(i, "serial"), text(j, "serial"))
+	})
+	candidates[0]["ambiguous"], candidates[0]["others"] = len(candidates) > 1, candidates[1:]
+	return candidates[0]
+}
+
+var transientCOM = regexp.MustCompile(`(?i)^COM[1-9][0-9]{0,7}$`)
+
+func (s *Station) portAliases() map[string]string {
+	data, err := os.ReadFile(filepath.Join(s.config.Base, "port-aliases.json"))
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		Version int
+		Ports   map[string]string
+	}
+	if json.Unmarshal(data, &doc) != nil || doc.Version != 1 || len(doc.Ports) > 1024 {
+		return nil
+	}
+	return doc.Ports
+}
+
+func (s *Station) degrading() bool {
+	return s.ctx.Err() != nil || s.degraded.Load() || s.registry.Degraded()
+}
+
+func (s *Station) inventory(ctx context.Context, owner, restricted bool) object {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	rows, history := s.views()
+	aliases := s.portAliases()
+	devices := make([]object, 0, len(rows))
+	degraded := s.degrading()
+	for _, v := range rows {
+		r := s.snapshot(v, restricted)
+		if !degraded && v.b != nil {
+			if o, e := s.readOwner(ctx, v); e == nil {
+				r["input_owner"] = o
+			} else {
+				degraded = true
+			}
+		}
+		if owner && v.a != nil && v.b == nil && v.live() {
+			if hint := s.candidate(v, rows, history); hint != nil {
+				r["port_candidate"] = hint
+			}
+		}
+		path := text(r, "by_path")
+		if path == "" {
+			path = text(r, "last_path")
+		}
+		r["port_alias"], r["port_addressable"] = aliases[path], path != "" && !transientCOM.MatchString(path)
+		devices = append(devices, r)
+	}
+	degraded = degraded || s.degrading()
+	if degraded {
+		for _, d := range devices {
+			d["registry_degraded"], d["input_owner"], d["operation"] = true, nil, nil
+			l := d["links"].(stationuart.BoardLinks)
+			l.Serial.Capabilities = []string{}
+			for _, p := range []*stationuart.Link{l.Adb, l.Ssh, l.Fastboot, l.Control} {
+				if p != nil {
+					p.Capabilities = []string{}
+				}
+			}
+			d["links"] = l
+		}
+	}
+	slices.SortFunc(devices, func(i, j object) int { return strings.Compare(text(i, "key"), text(j, "key")) })
+	return object{"devices": devices, "registry_degraded": degraded, "by_path": s.config.Directory, "storage": s.storage(), "usb_serial_warnings": []object{}, "server_time": epoch()}
+}
+func (s *Station) snapshot(v view, restricted bool) object {
+	a, b := v.a, v.b
+	state, serial, key, conn := "offline", v.serial(), v.key(), v.connection()
+	info := object{}
+	label, path, dev, lastPath, lastDev, attachmentLabel := "", "", "", "", "", ""
+	var seen float64
+	if b != nil {
+		label, lastPath, lastDev, seen, info = b.record.Label, b.record.LastPath, b.record.LastDev, b.record.LastSeen, b.info
+	}
+	settings := s.config.Default
+	recent := []snippet{}
+	var count int64
+	var rx, health, started float64
+	lastLine, log, logError := "", "", ""
+	var input any
+	if a != nil {
+		if v.live() {
+			state = "online"
+			path, dev = a.port.Key, a.port.Device
+		}
+		settings = a.settings
+		rx, health, started = float64(a.lastRX.Load())/1e9, float64(a.health.Load())/1e9, a.started
+		count = a.bytes.Load()
+		status := a.log.snapshot()
+		recent, log, logError = status.Recent, status.File, status.Error
+		if len(recent) > 0 {
+			lastLine = clipped(recent[len(recent)-1].Text, 160)
+		}
+		if b == nil {
+			state, lastPath, lastDev, seen, attachmentLabel = "pending", a.port.Key, a.port.Device, rx, a.label
+			label = attachmentLabel
+			if label == "" {
+				label = key
+			}
+		}
+		input = a.input.owner()
+	}
+	location := path
+	if location == "" {
+		location = lastPath
+	}
+	links := stationuart.Links(stationuart.LinkEvidence{SerialOnly: restricted, UartAlive: v.live(), UartKnown: location != "", UartLocation: location})
+	return object{
+		"operation": nil, "input_owner": input, "profile": "default", "probe_mode": "auto", "ssh_settings": object{}, "serial_settings": settings, "settings_pending": false,
+		"key": key, "serial": serial, "connection_id": conn, "dev": dev, "by_path": path, "last_dev": lastDev, "last_path": lastPath, "last_seen": seen,
+		"state": state, "controller": "", "label": label, "attachment_label": attachmentLabel, "hostname": text(info, "hostname"), "alive": v.live(),
+		"bytes": count, "last_rx": rx, "last_health_check": health, "capture_started": started, "serial_health": object{}, "capture_events": []any{},
+		"capture_paused": false, "last_line": lastLine, "recent_output": recent, "system_usage": object{}, "log": log, "log_error": logError,
+		"probes": 0, "fail_count": 0, "rescue_note": "", "busy": false, "identity_error": "", "reported_serial": "", "needs_provisioning": serial == "" || info["needs_provisioning"] == true, "info": info,
+		"links": links, "usb_wiring": object{}, "flash_mode_current": "", "flash_target": nil,
+	}
+}

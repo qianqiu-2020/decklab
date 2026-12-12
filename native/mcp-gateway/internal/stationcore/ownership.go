@@ -1,0 +1,285 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"decklab/mcp-gateway/internal/stationaccess"
+	"errors"
+	"maps"
+	"sync"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationlease"
+	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/stationuart"
+)
+
+type serialInput struct {
+	mu                sync.Mutex
+	current, previous object
+}
+
+func (i *serialInput) owner() object {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return maps.Clone(i.current)
+}
+func (i *serialInput) drop(actor string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if text(i.previous, "actor") == actor {
+		i.previous = nil
+		delete(i.current, "return_controller")
+	}
+	if text(i.current, "actor") == actor {
+		i.current, i.previous = i.previous, nil
+	}
+}
+func (r request) owns(owner object) bool {
+	return owner["actor"] == r.actor && (r.actor != "web" || text(owner, "client_id") == r.client)
+}
+func (i *serialInput) handoff(r request, connection string, permitted func(string) bool) (object, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	prior := i.current
+	if r.path == "input-release" {
+		if prior == nil || prior["id"] != r.data["id"] {
+			return nil, problem(404, "serial input ownership ended")
+		}
+		if !r.owns(prior) {
+			return nil, problem(403, "only the current input owner can release it")
+		}
+		if i.previous != nil && !permitted(text(i.previous, "actor")) {
+			i.previous = nil
+		}
+		i.current, i.previous = i.previous, nil
+		return maps.Clone(i.current), nil
+	}
+	takeover, _ := r.data["takeover"].(bool)
+	if r.data["takeover"] != nil && r.data["takeover"] != takeover {
+		return nil, problem(400, "invalid takeover")
+	}
+	if r.owns(prior) {
+		return maps.Clone(prior), nil
+	}
+	if expected, ok := r.data["expected_owner"]; ok && expected != text(prior, "id") {
+		return nil, problem(409, "serial input ownership changed")
+	}
+	if prior != nil && !takeover {
+		return nil, problem(423, "serial input already owned")
+	}
+	if takeover {
+		if r.owns(i.previous) {
+			i.previous = nil
+		} else if i.previous == nil && prior != nil && (text(prior, "actor") != "web" || text(prior, "client_id") != "") {
+			i.previous = prior
+		}
+	}
+	i.current = object{"id": randomID(), "actor": r.actor, "client_id": r.client, "connection_id": connection, "since": epoch()}
+	if i.previous != nil {
+		i.current["return_controller"] = object{"actor": i.previous["actor"], "client_id": i.previous["client_id"]}
+	}
+	return maps.Clone(i.current), nil
+}
+
+func (r request) proof() (*stationlease.Proof, error) {
+	if r.data["execution_lease"] == nil {
+		return nil, nil
+	}
+	p, ok := r.data["execution_lease"].(object)
+	generation, e := intField(p, "generation", 0, 1, 1<<63-1)
+	if !ok || e != nil || generation < 1 || len(p) != 3 || text(p, "id") == "" || text(p, "token") == "" {
+		return nil, problem(400, "invalid execution lease proof")
+	}
+	return &stationlease.Proof{ID: text(p, "id"), Token: text(p, "token"), Generation: generation}, nil
+}
+
+func (s *Station) ownership(ctx context.Context, v view, serial bool) (any, error) {
+	if v.b != nil {
+		status, e := s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "status", Serial: v.serial(), Actor: "service"})
+		if e != nil {
+			return nil, e
+		}
+		if status.InputOwner != nil {
+			return status.InputOwner, nil
+		}
+	}
+	if serial && v.a != nil {
+		if o := v.a.input.owner(); o != nil {
+			return o, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *Station) boardLease(r request, v view) (object, error) {
+	if v.serial() == "" || r.connection != "" {
+		return nil, problem(409, "choose an identified board")
+	}
+	proof, e := r.proof()
+	if e != nil {
+		return nil, e
+	}
+	q := stationtask.LeaseRequest{Actor: r.actor, ClientID: r.client, Serial: v.serial(), Proof: proof, Stopped: r.data["process_stopped_confirmed"] == true, Reason: text(r.data, "reason")}
+	if v.a != nil {
+		if !v.a.write.TryLock() {
+			return nil, problem(423, "serial input busy")
+		}
+		defer v.a.write.Unlock()
+	}
+	if !s.current(v) {
+		return nil, problem(409, "board connection changed")
+	}
+	switch r.path {
+	case "input-claim", "input-renew":
+		ttl, e := intField(r.data, "ttl", 300, 30, 3600)
+		if e != nil {
+			return nil, e
+		}
+		q.TTL = int(ttl)
+		q.Action = "renew"
+		if r.path == "input-claim" {
+			if _, ok := r.data["request_id"]; ok {
+				return nil, problem(400, "claim is not replayable")
+			}
+			if r.data["fleet_claim"] != nil {
+				return nil, problem(403, "center allocation requires a trusted grant")
+			}
+			if !v.live() || !stationuart.Attached(s.config.Directory, v.a.port) {
+				return nil, problem(409, "board connection changed")
+			}
+			if owner := v.a.input.owner(); owner != nil && !r.owns(owner) {
+				return nil, problem(423, "serial input already owned")
+			}
+			q.Action, q.ConnectionID = "claim", v.connection()
+		}
+	case "input-release":
+		q.Action = "release"
+		if proof == nil {
+			if r.actor != "web" {
+				return nil, problem(403, "board recovery requires operator authorization")
+			}
+			n, e := intField(r.data, "expected_generation", 0, 1, 1<<63-1)
+			if e != nil {
+				return nil, e
+			}
+			q.Action, q.ExpectedGeneration = "recover", n
+			q.LocalBusy = v.a != nil && v.a.input.owner() != nil
+		}
+	}
+	result, e := s.registry.Lease(r.ctx, q)
+	if e != nil {
+		return nil, e
+	}
+	data := object{"input_owner": result.InputOwner, "execution_scope": "collector", "cross_platform_exclusive": false}
+	if result.ExecutionLease != nil {
+		data["execution_lease"] = result.ExecutionLease
+	}
+	return data, nil
+}
+
+func (s *Station) serialAllowed(ctx context.Context, r request, v view, checkInput bool) error {
+	if s.degrading() {
+		return stationtask.ErrRegistryLost
+	}
+	if !v.live() || !s.current(v) || !stationuart.Attached(s.config.Directory, v.a.port) {
+		return problem(409, "serial connection changed")
+	}
+	if e := s.grants.CheckActor(ctx, r.actor, r.generation); e != nil {
+		return e
+	}
+	if checkInput {
+		if owner := v.a.input.owner(); owner != nil && !r.owns(owner) {
+			return problem(423, "serial input already owned")
+		}
+	}
+	proof, e := r.proof()
+	if e != nil {
+		return e
+	}
+	q := stationtask.LeaseRequest{Action: "serial-access", Serial: v.serial(), Actor: "service", ConnectionID: v.connection(), UARTPath: v.a.port.Key}
+	if v.serial() != "" && r.actor == "web" {
+		q.Action, q.Actor, q.ClientID, q.Proof = "serial-write-access", r.actor, r.client, proof
+	} else {
+		if _, e := s.registry.Lease(ctx, q); e != nil {
+			return e
+		}
+		if v.serial() == "" {
+			return nil
+		}
+		q = stationtask.LeaseRequest{Action: "check", Serial: v.serial(), Actor: r.actor, ClientID: r.client, Proof: proof}
+	}
+	_, e = s.registry.Lease(ctx, q)
+	return e
+}
+
+func (s *Station) control(r request, v view) (object, error) {
+	if r.path == "input-renew" || ((r.path == "input-claim" || r.path == "input-release") && r.data["scope"] == "board") {
+		return s.boardLease(r, v)
+	}
+	if !v.live() {
+		return nil, problem(409, "terminal is offline")
+	}
+	if sid := text(r.data, "sid"); sid != "" && sid != "serial" {
+		return nil, problem(404, "no such terminal")
+	}
+	a := v.a
+	if !a.write.TryLock() {
+		return nil, problem(423, "serial input busy")
+	}
+	defer a.write.Unlock()
+	if r.path == "input-claim" || r.path == "input-release" {
+		if r.path == "input-claim" {
+			if e := s.serialAllowed(r.ctx, r, v, false); e != nil {
+				return nil, e
+			}
+		}
+		owner, e := a.input.handoff(r, a.id, func(actor string) bool { return s.grants.CheckActor(r.ctx, actor, 0) == nil })
+		return object{"input_owner": owner}, e
+	}
+	if r.path == "session-resize" {
+		cols, ec := intField(r.data, "cols", 0, 20, 500)
+		rows, er := intField(r.data, "rows", 0, 5, 200)
+		off, eo := intField(r.data, "observed_off", -1, 0, 1<<63-1)
+		if ec != nil || er != nil || eo != nil || cols < 20 || rows < 5 {
+			return nil, problem(400, "invalid serial geometry")
+		}
+		if e := s.serialAllowed(r.ctx, r, v, true); e != nil {
+			return nil, e
+		}
+		if off != a.stream.cursor() {
+			return nil, problem(409, "serial output changed")
+		}
+		if !a.screen.Resize(int(cols), int(rows), true) {
+			return nil, problem(409, "managed screen unavailable")
+		}
+		return object{"cols": cols, "rows": rows}, nil
+	}
+	data, ok := r.data["data"].(string)
+	if !ok || len(data) > 32768 {
+		return nil, problem(400, "invalid serial input")
+	}
+	ctx, stop := context.WithTimeout(r.ctx, 10*time.Second)
+	defer stop()
+	guard := func(ctx context.Context) error { return s.serialAllowed(ctx, r, v, true) }
+	audit, e := s.prepareInput(ctx, v.serial(), r.actor, "serial")
+	if e != nil {
+		return object{"code": "input-audit-unavailable"}, problem(503, "input audit unavailable; nothing was sent")
+	}
+	n, e := a.device.Write(ctx, []byte(data), stationuart.WriteGuards{BeforeOpen: guard, BeforeWrite: func(c context.Context, _ int) error { return guard(c) }})
+	if e != nil {
+		var rejected *stationtask.QueueFailure
+		if n == 0 && (errors.As(e, &rejected) || errors.Is(e, stationaccess.ErrDenied) || errors.Is(e, stationtask.ErrRegistryLost)) {
+			return nil, e
+		}
+		return object{"written": n, "outcome": "unknown"}, problem(502, "serial input unconfirmed; inspect the original terminal")
+	}
+	if n > 0 && audit != nil {
+		tail := a.stream.read(s.ctx, 0, "tail", 2048, 0)
+		if e := audit(a.commands.lines(r.actor, r.client, string(tail.Data), data)); e != nil {
+			return object{"written": n, "code": "input-audit-unconfirmed", "outcome": "unknown"}, problem(503, "input audit unconfirmed; inspect the original terminal")
+		}
+	}
+	return object{"written": n, "dev": a.port.Device, "error": ""}, nil
+}

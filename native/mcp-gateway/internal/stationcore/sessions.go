@@ -1,0 +1,194 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"time"
+)
+
+type terminalRead struct {
+	off, revision        int64
+	mode                 string
+	limit                int
+	wait                 time.Duration
+	screen, includeOwner bool
+}
+
+func (r request) terminalRead(last string) (terminalRead, error) {
+	q := r.q.Get
+	if sid := q("sid"); r.path != "serial" && sid != "" && sid != "serial" {
+		return terminalRead{}, problem(404, "no such session")
+	}
+	if last == "" {
+		last = q("off")
+	}
+	off, e1 := number(last, 0, 0, math.MaxInt64)
+	rev, e2 := number(q("terminal_rev"), 0, 0, math.MaxInt64)
+	t := terminalRead{off: off, revision: rev, screen: q("screen") == "1", mode: q("window")}
+	t.includeOwner = t.screen || q("include_owner") == "1" || r.path == "session-events"
+	bad := problem(400, "invalid terminal window or offset")
+	if e1 != nil || e2 != nil {
+		return t, bad
+	}
+	if t.mode != "" && (r.path != "session" || t.mode != "tail" && t.mode != "page") {
+		return t, bad
+	}
+	if t.mode != "" || r.path == "serial" && r.q.Has("max_bytes") {
+		n, e := number(q("max_bytes"), 0, 1, 65536)
+		if e != nil || n == 0 || t.screen {
+			return t, bad
+		}
+		t.limit = int(n)
+	}
+	if r.q.Has("wait_seconds") {
+		n, e := number(q("wait_seconds"), -1, 0, 5)
+		if e != nil || n < 0 || t.mode == "" || n > 0 && q("connection_id") == "" {
+			return t, bad
+		}
+		t.wait = time.Second * time.Duration(n)
+	} else if t.mode == "" && q("wait") != "0" {
+		t.wait = time.Second
+		if !t.screen {
+			t.wait *= 2
+		}
+	}
+	return t, nil
+}
+
+// Ownership is independent of the serial byte stream. A failed status query
+// must never be interpreted as a confirmed release.
+func (s *Station) terminalPage(ctx context.Context, v view, t terminalRead) object {
+	var p page
+	dev := ""
+	if v.a != nil {
+		mode := t.mode
+		if t.limit > 0 && mode == "" {
+			mode = "page"
+		}
+		dev = v.a.port.Device
+		p = v.a.stream.read(ctx, t.off, mode, t.limit, t.wait)
+	}
+	m := p.fields(t.mode)
+	if t.limit > 0 {
+		m["more"] = p.More
+	}
+	m["dev"], m["alive"], m["key"], m["sid"], m["data"] = dev, v.live(), v.key(), "serial", string(p.Data)
+	m["terminal_geometry"], m["terminal_initial_geometry"] = nil, nil
+	if v.a != nil {
+		v.a.screen.Present(m, t.off, t.revision, t.screen)
+	}
+	if t.includeOwner {
+		if owner, e := s.readOwner(ctx, v); e == nil {
+			m["input_owner"] = owner
+		} else {
+			m["registry_degraded"] = true
+		}
+	}
+	return m
+}
+
+func (s *Station) readOwner(ctx context.Context, v view) (any, error) {
+	if s.degrading() {
+		return nil, problem(503, "registry unavailable")
+	}
+	read, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	return s.ownership(read, v, true)
+}
+
+func (s *Station) readTerminal(r request, v view) (object, error) {
+	switch r.path {
+	case "commands":
+		if r.q.Get("view") != "" {
+			return nil, problem(400, "invalid view")
+		}
+		return s.commands(r, v)
+	case "input-owner":
+		owner, e := s.ownership(r.ctx, v, r.q.Get("scope") == "serial")
+		if e != nil {
+			return nil, e
+		}
+		return object{"input_owner": owner, "execution_scope": "collector", "cross_platform_exclusive": false}, nil
+	case "sessions":
+		dev := ""
+		if v.a != nil {
+			dev = v.a.port.Device
+		}
+		return object{"sessions": []object{{"sid": "serial", "kind": "serial", "dev": dev, "alive": v.live()}}, "label": v.key()}, nil
+	}
+	t, e := r.terminalRead("")
+	if e != nil {
+		return nil, e
+	}
+	return s.terminalPage(r.ctx, v, t), nil
+}
+
+func (s *Station) events(w http.ResponseWriter, raw *http.Request, r request) error {
+	v, e := r.target(s)
+	if e != nil {
+		return e
+	}
+	t, e := r.terminalRead(raw.Header.Get("Last-Event-ID"))
+	if e != nil {
+		return e
+	}
+	select {
+	case s.streams <- struct{}{}:
+		defer func() { <-s.streams }()
+	default:
+		return problem(503, "terminal stream limit reached")
+	}
+	rc := http.NewResponseController(w)
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	if rc.Flush() != nil {
+		return nil
+	}
+	var previous []byte
+	last := time.Now()
+	t.wait = 0
+	for r.ctx.Err() == nil && s.ctx.Err() == nil && s.current(v) {
+		m := s.terminalPage(r.ctx, v, t)
+		if !s.current(v) || r.ctx.Err() != nil || s.ctx.Err() != nil || s.grants.CheckActor(r.ctx, r.actor, r.generation) != nil {
+			return nil
+		}
+		t.wait = time.Second
+		end, _ := m["off"].(int64)
+		metadata, _ := json.Marshal([]any{m["input_owner"], m["registry_degraded"], m["terminal_state"]})
+		if end == t.off && v.live() && bytes.Equal(previous, metadata) {
+			if time.Since(last) < 10*time.Second {
+				continue
+			}
+			if _, e = fmt.Fprint(w, ": keepalive\n\n"); e != nil {
+				return nil
+			}
+		} else {
+			delete(m, "data")
+			data, e := json.Marshal(m)
+			if e != nil {
+				return nil
+			}
+			if _, e = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", end, data); e != nil {
+				return nil
+			}
+			t.off, previous = end, metadata
+			if state, ok := m["terminal_state"].(object); ok {
+				if rev, e := number(fmt.Sprint(state["revision"]), 0, 0, math.MaxInt64); e == nil {
+					t.revision = rev
+				}
+			}
+		}
+		if rc.Flush() != nil || !v.live() {
+			return nil
+		}
+		last = time.Now()
+	}
+	return nil
+}
