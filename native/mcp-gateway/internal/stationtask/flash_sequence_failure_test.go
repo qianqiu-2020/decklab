@@ -197,7 +197,7 @@ func TestSequenceFailureRedactsPrivateDiagnosticAndCommand(t *testing.T) {
 }
 
 func TestSequenceFailureScriptTruncationPreservesFullWriteEvidence(t *testing.T) {
-	// The failure and the write are beyond the saved script prefix.
+	// A prefix alone would lose the write when legacy recovery drops new fields.
 	lines := strings.Repeat("stage "+strings.Repeat("é", 120)+"\n", 88)
 	db, req := issuedSequence(t, lines+"erase:boot\ngetvar:serialno")
 	for i := 1; i <= 88; i++ {
@@ -211,7 +211,8 @@ func TestSequenceFailureScriptTruncationPreservesFullWriteEvidence(t *testing.T)
 	recordStep(t, db, req, 89, "erase:boot", "completed", "")
 	recordStep(t, db, req, 90, "getvar:serialno", "failed", "FAIL")
 	d := failedSequence(t, db, req, false)
-	if !d.Truncated || !d.ScriptTruncated || d.Sequence.Steps != 90 || strings.Contains(d.Sequence.Script, "erase") ||
+	if !d.Truncated || !d.ScriptTruncated || d.Sequence.Steps != 90 || !strings.Contains(d.Sequence.Script, "# omitted") ||
+		!strings.HasSuffix(d.Sequence.Script, "erase:boot\ngetvar:serialno") || sequenceStorageWrites(d.Sequence.Script) != "possible" ||
 		d.Write != "unknown" || d.StorageWrites != "possible" || d.Failure == nil || d.Failure.Step != 90 ||
 		d.Failure.WriteStarted == nil || !*d.Failure.WriteStarted {
 		t.Fatalf("truncation changed evidence: %s %s %+v", d.Write, d.StorageWrites, d.Failure)
@@ -223,5 +224,28 @@ func TestSequenceFailureScriptTruncationPreservesFullWriteEvidence(t *testing.T)
 	var document string
 	if err := db.QueryRowContext(t.Context(), "SELECT document FROM flash_details WHERE task_id=?", req.TaskID).Scan(&document); err != nil || len(document) > 64<<10 || flashJSONSize(json.RawMessage(document)) > 64<<10 {
 		t.Fatalf("recovered details: %d bytes %v", len(document), err)
+	}
+}
+
+func TestSequenceFailureKeepsClassificationWhenEscapedCommandsExceedBudget(t *testing.T) {
+	for _, tc := range []struct{ verb, class string }{
+		{"fastboot flash:", "possible"}, {"vendor:", "unknown"}, {"getvar:", "none"},
+	} {
+		line := tc.verb + strings.Repeat("&", 240)
+		script := strings.TrimSuffix(strings.Repeat(line+"\n", 100), "\n")
+		db, req := issuedSequence(t, script)
+		// With no events, even a read-only script cannot prove what ran.
+		d := failedSequence(t, db, req, false)
+		if !d.ScriptTruncated || d.Failure != nil || d.Write != "unknown" || flashJSONSize(d) > d.failureLimit() ||
+			d.StorageWrites != tc.class || sequenceStorageWrites(d.Sequence.Script) != tc.class {
+			t.Fatalf("%s: %d bytes, %s, %s", tc.verb, flashJSONSize(d), d.Write, d.StorageWrites)
+		}
+		lines := strings.Split(d.Sequence.Script, "\n")
+		if len(lines) != 100 || lines[0] != line || lines[99] != "# omitted step 100" {
+			t.Fatal("lost step positions or classification evidence")
+		}
+		if d.Sequence.valid() {
+			t.Fatal("an archived excerpt is not an executable sequence")
+		}
 	}
 }

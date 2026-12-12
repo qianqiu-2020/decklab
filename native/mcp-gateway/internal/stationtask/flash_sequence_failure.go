@@ -61,6 +61,10 @@ func commandWrites(wire string) string {
 func sequenceStorageWrites(script string) string {
 	verdict := "none"
 	for _, line := range strings.Split(script, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
 		switch commandWrites(strings.TrimPrefix(line, "fastboot ")) {
 		case "possible":
 			return "possible"
@@ -293,15 +297,32 @@ func (d *flashProbeDetails) boundFailureDocument() {
 	if d.StorageWrites == "" {
 		d.StorageWrites = sequenceStorageWrites(seq.Script)
 	}
+	// Legacy recovery rewrites only the original sequence fields. Keep
+	// omission markers in the script itself, at the original step numbers.
+	// Both readers ignore comments when classifying storage writes.
 	lines := strings.Split(seq.Script, "\n")
-	seq.Script = ""
-	budget := limit - flashJSONSize(d)
+	excess := flashJSONSize(d) - limit
+	// Remove large RAM-only lines first. Keep step one (wait-usb requires
+	// a predecessor) and a real command proving the full classification.
+	// Normalized commands are at most 256 bytes plus the fastboot prefix.
+	witness := -1
 	for i, line := range lines {
-		// The two JSON quotes per line account for the escaped newline.
-		budget -= flashJSONSize(line)
-		if budget < 0 {
-			lines = lines[:i]
+		if commandWrites(strings.TrimPrefix(line, "fastboot ")) == d.StorageWrites {
+			witness = i
 			break
+		}
+	}
+	for _, class := range []string{"none", "unknown", "possible"} {
+		for i := len(lines) - 1; i > 0 && excess > 0; i-- {
+			if i == witness || commandWrites(strings.TrimPrefix(lines[i], "fastboot ")) != class {
+				continue
+			}
+			marker := fmt.Sprintf("# omitted step %d", i+1)
+			if len(lines[i]) <= len(marker) {
+				continue
+			}
+			excess -= flashJSONSize(lines[i]) - flashJSONSize(marker)
+			lines[i] = marker
 		}
 	}
 	seq.Script = strings.Join(lines, "\n")

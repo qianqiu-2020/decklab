@@ -473,3 +473,74 @@ class NativeProbeRecoveryTests(unittest.TestCase):
                     task = maintenance.confirm_recovery(attempt, 'web', attempt, 'é' * 1024, True, artifacts)
                     self.assertTrue(task['result']['cleanup_confirmed'])
                     encode_document(FlashStore(store).details(attempt))
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_V184_GATEWAY'), 'set the legacy registry under test')
+    def test_sequence_classification_survives_legacy_recovery(self):
+        from decklab_core.flash_store import encode_document
+        from decklab_core.native_flash_sequence import _file_refs, parse_script, public_step, sequence_storage_writes
+
+        name, artifact = 'é' * 120, 'a' * 24
+        source = dict(artifact_id=artifact, size=1, sha256='b' * 64)
+        with self.registry('python') as store, store.db:
+            store.db.execute("""INSERT INTO transfer_artifacts VALUES(?, 'web', '', 'upload', ?, 1, 1, ?,
+                                'ready', NULL, 1, 1)""", (artifact, name, source['sha256']))
+
+        for index, (position, command, missing, ability, result) in enumerate((
+            (89, 'erase:boot', False, 'possible', 'unknown'),
+            (45, 'flash:boot', False, 'possible', 'unknown'),
+            (89, 'getvar:product', False, 'none', 'not-started'),
+            (89, 'vendor-check', False, 'unknown', 'unknown'),
+            (89, 'erase:boot', True, 'possible', 'unknown'),
+        )):
+            attempt = str(index + 1) * 24
+            request = dict(self.request, actor='web', task_id=attempt)
+            lines = ['stage ' + name] * 88
+            lines.insert(position - 1, command)
+            lines.append('getvar:serialno')
+            steps, script = parse_script('\n'.join(lines), _file_refs({name: artifact}))
+            sequence = dict(name='review', revision='d' * 64, script=script, step_count=len(steps), sources=[source])
+
+            def read():
+                flash = owner.query(actor='web', task_id=attempt)['task']['flash']
+                encode_document(flash)
+                self.assertEqual(flash['write_result'], result)
+                self.assertEqual(flash['fastboot_sequence']['step_count'], len(lines))
+                return flash
+
+            with self.registry('go') as owner:
+                owner.flash_probe('accept', **request, request_id='review-' + attempt,
+                                  input_digest='e' * 64, fastboot_sequence=sequence)
+                owner.flash_probe('issue', **request)
+                for number, step in enumerate(steps, 1):
+                    if missing and number == position:
+                        continue
+                    event = public_step(dict(step=number, operation='command' if 'command' in step else 'download',
+                                             state='failed' if number == len(steps) else 'completed', **step))
+                    owner.flash_probe('sequence-event', **request, document=event)
+                owner.flash_probe('finish', **request, error='protocol-failed', cleanup=False)
+                details = read()
+                self.assertEqual(details['storage_writes'], ability)
+                self.assertTrue(details['script_truncated'])
+                self.assertIs(details['failure'].get('write_started'),
+                              None if missing or ability == 'unknown' else ability == 'possible')
+
+            with patch.object(self, 'gateway', Path(os.environ['DECKLAB_TEST_V184_GATEWAY'])), self.registry('go') as owner:
+                self.assertEqual(read()['fastboot_sequence'], details['fastboot_sequence'])
+                with self.assertRaises(TaskError):
+                    owner.flash_probe('recover', **request, attempt_id=attempt, stopped=False, reason='unchecked')
+                owner.flash_probe('recover', **request, attempt_id=attempt, stopped=True, reason='&' * 2048)
+                recovered = read()
+                self.assertNotIn('storage_writes', recovered)
+                saved = recovered['fastboot_sequence']['script']
+                self.assertEqual(sequence_storage_writes(saved), ability)
+                self.assertIn('# omitted', saved)
+                self.assertEqual(saved.splitlines()[position - 1], command)
+
+            with self.registry('go') as owner:
+                self.assertEqual(read(), recovered)
+                owner.flash_probe('recover', **request, attempt_id=attempt, stopped=True, reason='replay')
+                self.assertEqual(read(), recovered)
+            with self.registry('python') as store:
+                events = store.db.execute('SELECT document FROM flash_events WHERE task_id=? ORDER BY cursor', (attempt,))
+                self.assertEqual([json.loads(row[0]).get('command') for row in events],
+                                 [step.get('command') for i, step in enumerate(steps, 1) if not missing or i != position])

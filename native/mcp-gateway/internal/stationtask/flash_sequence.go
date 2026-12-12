@@ -31,6 +31,18 @@ func (s flashSequence) valid() bool {
 		len(s.Sources) > s.Steps || len(s.Script) == 0 || len(s.Script) > 32<<10 {
 		return false
 	}
+	// The collector submits one normalized line per step. Keep that bound
+	// when reserving whole commands in a terminal record. File names are
+	// at most 240 bytes and wire commands at most 256 bytes.
+	lines := strings.Split(s.Script, "\n")
+	if len(lines) != s.Steps {
+		return false
+	}
+	for _, line := range lines {
+		if len(line) > len("fastboot ")+256 || line == "" || strings.HasPrefix(line, "#") {
+			return false
+		}
+	}
 	seen := make(map[string]bool)
 	for _, source := range s.Sources {
 		if !taskReceiptID.MatchString(source.ID) || source.Size <= 0 || source.Size > 1<<30 ||
