@@ -46,6 +46,97 @@ class AdbLookupTests(unittest.TestCase):
         self.probes.append(endpoint)
         return {'serial': self.serials[int(endpoint) - 1], 'boot_id': BOOT1}
 
+    def lookup(self, **options):
+        return find_transport('adb', SERIAL, self.manager.hardware.board_tests[SERIAL],
+                              allow_relocation=True, manager=self.manager, **options)[0]
+
+    def test_current_peer_displaces_the_hint_but_does_not_exclude_a_candidate(self):
+        self.serials = [SERIAL, 'B', 'C', 'D']
+        peer = SimpleNamespace(serial='D', connection_id='peer', present=True,
+            adb_wiring={'serial': 'D', 'connection_id': 'peer', 'path': '2-4', 'generation': 4})
+        self.manager.boards = {'D': SimpleNamespace(connection=peer)}
+        self.manager.lock = threading.Lock()
+        self.manager.adb_usb_paths['D'] = '2-4'
+        stage = Mock()
+        with patch('decklab_core.board_cases.transport_identity', self.identify):
+            for _ in range(3):
+                self.assertEqual(self.lookup(on_stage=stage), '2-1')
+            self.assertEqual(stage.call_args_list[0].args, ('listing-adb-usb', '2-1'))
+            self.assertEqual(self.probes, ['1'] * 3)
+            self.serials[3] = SERIAL
+            with self.assertRaisesRegex(ConnectionError, '多个 USB'):
+                self.lookup(require_unique=True)
+            for connection, generation in [('old', 4), ('peer', 5)]:
+                peer.connection_id = connection
+                self.instances['2-4'] = generation
+                self.probes.clear()
+                with self.assertRaisesRegex(ConnectionError, '多个 USB'):
+                    self.lookup()
+                self.assertEqual(self.probes, ['4', '1'])
+
+    def test_disproved_hint_is_corrected_only_for_the_current_connection(self):
+        self.serials = [SERIAL, 'B', 'C', 'D']
+        self.device.adb_wiring = {}
+        self.manager.boards = {SERIAL: SimpleNamespace(connection=self.device)}
+        self.manager.lock = threading.Lock()
+        with patch('decklab_core.board_cases.transport_identity', self.identify):
+            self.assertEqual(self.lookup(), '2-1')
+            self.assertEqual(self.lookup(), '2-1')
+            self.assertEqual(self.probes, ['4', '1', '1'])
+            self.instances['2-1'] = 7
+            self.assertEqual(self.lookup(), '2-1')
+            self.assertEqual(self.probes[-2:], ['4', '1'])
+        self.manager.remember_adb_usb_path.assert_not_called()
+        self.assertEqual(self.manager.adb_usb_paths[SERIAL], '2-4')
+
+    def test_late_hint_correction_does_not_replace_a_newer_observation(self):
+        self.device.adb_wiring = {}
+        self.manager.boards = {SERIAL: SimpleNamespace(connection=self.device)}
+        self.serials = [SERIAL, 'B', 'C', 'D']
+        def identify(*args):
+            self.device.adb_wiring = {'path': '2-3'}
+            return self.identify(*args)
+        with patch('decklab_core.board_cases.transport_identity', identify):
+            self.assertEqual(self.lookup(), '2-1')
+        self.assertEqual(self.device.adb_wiring, {'path': '2-3'})
+
+    def test_unanswered_hint_allows_only_a_direct_registered_match(self):
+        def identify(executable, endpoint, timeout):
+            return {} if endpoint == '4' else self.identify(executable, endpoint, timeout)
+        with patch('decklab_core.board_cases.transport_identity', identify):
+            self.serials = [SERIAL, 'B', 'C', 'D']
+            self.assertEqual(self.lookup(), '2-1')
+            with self.assertRaises(ConnectionError):
+                self.lookup(require_unique=True)
+            self.serials = ['B', SERIAL, 'C', 'D']
+            with self.assertRaises(ConnectionError):
+                self.lookup()
+
+    def test_only_direct_registration_can_skip_failed_usb_enumeration(self):
+        self.serials = [SERIAL, 'B', 'C', 'D']
+        self.manager.adb_usb_paths.clear()
+        extra = Mock(side_effect=ConnectionError('enumeration failed'))
+        with patch('decklab_core.board_cases.adb_listing', return_value=self.listing + '\nnetwork device transport_id:5'), \
+                patch('decklab_core.board_cases.transport_identity', self.identify):
+            self.assertEqual(self.lookup(usb_endpoints=extra), '2-1')
+            extra.assert_not_called()
+            with self.assertRaises(ConnectionError):
+                self.lookup(require_unique=True, usb_endpoints=extra)
+            self.serials = ['B', SERIAL, 'C', 'D']
+            with self.assertRaises(ConnectionError):
+                self.lookup(usb_endpoints=extra)
+        self.assertEqual(extra.call_count, 2)
+        self.assertNotIn('5', self.probes)
+
+    def test_strict_probe_rejects_whitespace_in_shell_serial(self):
+        def command(executable, *args, timeout):
+            serial = SERIAL if args[1] == '4' else padded
+            return SimpleNamespace(returncode=0, stdout=f'serial={serial}\nboot_id={BOOT1}\n')
+        with patch('decklab_core.board_cases.adb_command', command):
+            for padded in (SERIAL + ' ', ' ' + SERIAL):
+                with self.assertRaisesRegex(ConnectionError, '板号和启动编号'):
+                    self.lookup(require_unique=True)
+
     def test_registered_hit_is_direct_but_strict_checks_for_duplicates(self):
         self.serials = [SERIAL, SERIAL, 'C', 'D']
         with patch('decklab_core.board_cases.transport_identity', self.identify):

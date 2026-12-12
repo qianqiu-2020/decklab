@@ -212,15 +212,17 @@ class WindowsTitanXTests(unittest.TestCase):
                 patch.object(board_cases, 'adb_listing', return_value='') as listing, \
                 patch.object(board_cases, 'transport_identity') as probe:
             discover = Mock(side_effect=ConnectionError('ADB smart socket closed'))
-            with self.assertRaisesRegex(board_cases.AdbTransportUnavailable, '无法读取 Windows'):
+            with self.assertRaisesRegex(ConnectionError, '无法读取 Windows') as failure:
                 board_cases.find_transport('adb.exe', 'BOARD-A', None, usb_endpoints=discover)
+            self.assertNotIsInstance(failure.exception, board_cases.AdbTransportUnavailable)
             listing.assert_called_once_with('adb.exe', timeout=board_cases.WINDOWS_ADB_START_TIMEOUT)
             discover.assert_called_once()
             probe.assert_not_called()
             discover.reset_mock()
             listing.side_effect = TimeoutExpired('adb.exe', board_cases.WINDOWS_ADB_START_TIMEOUT)
-            with self.assertRaises(board_cases.AdbTransportUnavailable):
+            with self.assertRaises(ConnectionError) as failure:
                 board_cases.find_transport('adb.exe', 'BOARD-A', None, usb_endpoints=discover)
+            self.assertNotIsInstance(failure.exception, board_cases.AdbTransportUnavailable)
             discover.assert_not_called()
 
     def test_reuses_verified_usb_discovery_in_one_scan_and_rejects_duplicate_board(self):
@@ -239,9 +241,11 @@ class WindowsTitanXTests(unittest.TestCase):
                 usb_endpoints=endpoints, scan=scan)[1], '2')
             self.assertEqual(probe.call_count, 2)
             endpoints.assert_called_once()
-            identities['2'] = identities['1']
-            with self.assertRaises(board_cases.AdbTransportUnavailable):
-                board_cases.find_transport('adb.exe', 'BOARD-A', {'usb_port': binding}, usb_endpoints=endpoints)
+            for identity in (identities['1'], {}):
+                identities['2'] = identity
+                with self.assertRaises(ConnectionError) as failure:
+                    board_cases.find_transport('adb.exe', 'BOARD-A', {'usb_port': binding}, usb_endpoints=endpoints)
+                self.assertNotIsInstance(failure.exception, board_cases.AdbTransportUnavailable)
 
     def test_starts_edge_registers_boards_and_defers_reconfiguration_until_idle(self):
         settings = {'node_id':'fixture', 'broker':'tcp://localhost:1883', 'slots':{'1': 'BOARD-A'},
