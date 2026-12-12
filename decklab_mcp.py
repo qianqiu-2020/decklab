@@ -128,7 +128,7 @@ TASK_POLL_INTERVAL = 0.25
 TASK_ACTIVE_STATES = ('queued', 'running')
 SEQUENCE_EVENT_PAGES = 20
 FLASH_RECEIPT_FIELDS = ('storage_writes', 'serial_evidence', 'failure', 'write_result',
-                        'steps_completed', 'last_step', 'steps_truncated')
+                        'steps_completed', 'last_step', 'steps_truncated', 'script_truncated')
 # Fields an Agent needs to choose a board and its current attachment.
 DEVICE_COMPACT_FIELDS = ('key', 'serial', 'label', 'connection_id', 'state', 'alive', 'busy', 'operation',
                          'input_owner', 'hostname', 'attachment_label', 'flash_connected', 'flash_mode', 'serial_evidence',

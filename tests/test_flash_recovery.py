@@ -366,3 +366,54 @@ class NativeProbeRecoveryTests(unittest.TestCase):
             result = owner.query(actor='web', task_id=attempt)['task']['result']
             self.assertEqual(result['recovery_confirmation']['reason'], 'stopped')
             self.assertEqual(result['extra'], 42)
+
+    def test_native_failed_sequence_fits_python_metadata_and_recovery(self):
+        from decklab_core.flash_store import encode_document
+        from decklab_core.native_flash_sequence import _file_refs, parse_script, public_step
+
+        name, artifact = 'é' * 120, 'a' * 24
+        steps, script = parse_script('getvar:serialno' + ('\nstage ' + name) * 88, _file_refs({name: artifact}))
+        self.assertEqual((len(steps), len(script.encode())), (89, 21751))
+        source = dict(artifact_id=artifact, size=1, sha256='b' * 64)
+        sequence = dict(name='review', revision='d' * 64, script=script, step_count=len(steps), sources=[source])
+        with self.registry('python') as store, store.db:
+            store.db.execute("""INSERT INTO transfer_artifacts VALUES(?, 'web', '', 'upload', ?, 1, 1, ?,
+                                'ready', NULL, 1, 1)""", (artifact, name, source['sha256']))
+        for cleanup in (True, False):
+            attempt = ('d' if cleanup else 'e') * 24
+            request = dict(self.request, actor='web', task_id=attempt)
+            with self.registry('go') as owner:
+                def read():
+                    flash = owner.query(actor='web', task_id=attempt)['task']['flash']
+                    flash.pop('request_id', None)
+                    self.assertLessEqual(len(encode_document(flash)), 65536)
+                    return flash
+
+                owner.flash_probe('accept', **request, request_id='review-' + attempt,
+                                  input_digest='e' * 64, fastboot_sequence=sequence)
+                self.assertEqual(read()['fastboot_sequence']['script'], script)
+                owner.flash_probe('issue', **request)
+                self.assertEqual(read()['fastboot_sequence']['script'], script)
+                for state in ('running', 'failed'):
+                    event = public_step(dict(step=1, operation='command', state=state, command='getvar:serialno',
+                                             error='é' * 256 if state == 'failed' else ''))
+                    owner.flash_probe('sequence-event', **request, document=event)
+                owner.flash_probe('finish', **request, error='protocol-failed', cleanup=cleanup)
+                details = read()
+                self.assertTrue(details['steps_truncated'])
+                self.assertEqual(details['failure']['step'], 1)
+                self.assertIs(details['failure']['write_started'], False)
+                self.assertEqual(details['write_result'], 'not-started')
+                self.assertEqual(details['fastboot_sequence']['step_count'], 89)
+                self.assertEqual(details['fastboot_sequence']['sources'], [source])
+                self.assertEqual(details.get('script_truncated', False),
+                                 details['fastboot_sequence']['script'] != script)
+            with self.registry('python') as store:
+                events = store.db.execute('SELECT document FROM flash_events WHERE task_id=? ORDER BY cursor', (attempt,))
+                self.assertEqual(json.loads(list(events)[-1][0])['error'], 'é' * 256)
+                if not cleanup:
+                    artifacts = TransferArtifacts(store, self.base / 'spool')
+                    maintenance = maintenance_for(types.SimpleNamespace(store=store))
+                    task = maintenance.confirm_recovery(attempt, 'web', attempt, 'é' * 1024, True, artifacts)
+                    self.assertTrue(task['result']['cleanup_confirmed'])
+                    encode_document(FlashStore(store).details(attempt))

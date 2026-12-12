@@ -167,6 +167,7 @@ func (d *flashProbeDetails) sequenceFailure(ctx context.Context, tx *sql.Tx) (bo
 				safe = false
 			}
 			if event.Redacted {
+				d.Truncated = true
 				event.Command, event.Error = "", ""
 			}
 			if commandWrites(event.Command) == "possible" {
@@ -189,6 +190,9 @@ func (d *flashProbeDetails) sequenceFailure(ctx context.Context, tx *sql.Tx) (bo
 		}
 		r := sequenceReceipt{Step: event.Step, Operation: event.Operation, State: event.State,
 			Command: stepText(event.Command, 240), Error: stepText(event.Error, 512), Elapsed: event.Elapsed}
+		if r.Command != event.Command || r.Error != event.Error {
+			d.Truncated = true
+		}
 		if r.Elapsed != nil && (*r.Elapsed < 0 || *r.Elapsed > 1800000) {
 			r.Elapsed = nil
 		}
@@ -240,12 +244,8 @@ func (d *flashProbeDetails) sequenceFailure(ctx context.Context, tx *sql.Tx) (bo
 }
 
 func (d *flashProbeDetails) boundReceipts(receipts []sequenceReceipt) {
-	// Python escapes non-ASCII characters in the recovery reason too.
-	reserve := 512
-	if !d.Cleanup {
-		reserve += 7 << 10
-	}
-	budget := min(16<<10, (64<<10)-flashJSONSize(d)-reserve)
+	// Leave space for the array key and the final phase and outcome.
+	budget := min(16<<10, d.failureLimit()-flashJSONSize(d)-128)
 	for i := len(receipts) - 1; i >= 0; i-- {
 		budget -= flashJSONSize(receipts[i]) + 1
 		if budget < 2 {
@@ -254,6 +254,57 @@ func (d *flashProbeDetails) boundReceipts(receipts []sequenceReceipt) {
 		}
 		d.Receipts = receipts[i:]
 	}
+}
+
+func (d *flashProbeDetails) failureLimit() int {
+	if d.Cleanup {
+		return 64 << 10
+	}
+	// 2048 bytes of reason can expand to six bytes each under Go's HTML
+	// escaping. Include the confirmation fields and actor as well.
+	return (64 - 13) << 10
+}
+
+// Bound the final document too. The script, last step and failure can
+// exhaust the budget even when the receipt list is already empty.
+func (d *flashProbeDetails) boundFailureDocument() {
+	limit := d.failureLimit()
+	if flashJSONSize(d) <= limit {
+		return
+	}
+	d.Truncated = true
+	d.Receipts = nil
+	d.Last = nil
+	if flashJSONSize(d) <= limit {
+		return
+	}
+	if d.Failure != nil {
+		d.Failure.Error = ""
+		if flashJSONSize(d) <= limit {
+			return
+		}
+	}
+	// Only terminal records can omit script lines. Keep the original
+	// count, revision, artifact claims and full-script write classification.
+	// The unabridged events are still available by task ID.
+	d.ScriptTruncated = true
+	seq := *d.Sequence
+	d.Sequence = &seq
+	if d.StorageWrites == "" {
+		d.StorageWrites = sequenceStorageWrites(seq.Script)
+	}
+	lines := strings.Split(seq.Script, "\n")
+	seq.Script = ""
+	budget := limit - flashJSONSize(d)
+	for i, line := range lines {
+		// The two JSON quotes per line account for the escaped newline.
+		budget -= flashJSONSize(line)
+		if budget < 0 {
+			lines = lines[:i]
+			break
+		}
+	}
+	seq.Script = strings.Join(lines, "\n")
 }
 
 func (f sequenceFailure) summary(message string) string {

@@ -49,13 +49,14 @@ type flashProbeRequest struct {
 }
 
 type flashProbeDetails struct {
-	StorageWrites string            `json:"storage_writes,omitempty"`
-	Receipts      []sequenceReceipt `json:"step_receipts,omitempty"`
-	Last          *sequenceReceipt  `json:"last_step,omitempty"`
-	Truncated     bool              `json:"steps_truncated,omitempty"`
-	Failure       *sequenceFailure  `json:"failure,omitempty"`
-	Completed     *int              `json:"steps_completed,omitempty"`
-	Evidence      *serialEvidence   `json:"serial_evidence,omitempty"`
+	ScriptTruncated bool              `json:"script_truncated,omitempty"`
+	StorageWrites   string            `json:"storage_writes,omitempty"`
+	Receipts        []sequenceReceipt `json:"step_receipts,omitempty"`
+	Last            *sequenceReceipt  `json:"last_step,omitempty"`
+	Truncated       bool              `json:"steps_truncated,omitempty"`
+	Failure         *sequenceFailure  `json:"failure,omitempty"`
+	Completed       *int              `json:"steps_completed,omitempty"`
+	Evidence        *serialEvidence   `json:"serial_evidence,omitempty"`
 
 	Marker     string              `json:"native_probe"`
 	TargetID   string              `json:"target_id"`
@@ -362,6 +363,9 @@ func terminalFlashProbe(ctx context.Context, tx *sql.Tx, id string, d flashProbe
 		d.Phase = "inspection-completed"
 	default:
 		d.Phase = "inspection-stopped"
+	}
+	if d.Sequence != nil && state != "completed" {
+		d.boundFailureDocument()
 	}
 	if err := saveFlashProbeDetails(ctx, tx, id, d); err != nil {
 		return err

@@ -195,3 +195,33 @@ func TestSequenceFailureRedactsPrivateDiagnosticAndCommand(t *testing.T) {
 		t.Fatalf("untrusted step: %+v", d.Failure)
 	}
 }
+
+func TestSequenceFailureScriptTruncationPreservesFullWriteEvidence(t *testing.T) {
+	// The failure and the write are beyond the saved script prefix.
+	lines := strings.Repeat("stage "+strings.Repeat("é", 120)+"\n", 88)
+	db, req := issuedSequence(t, lines+"erase:boot\ngetvar:serialno")
+	for i := 1; i <= 88; i++ {
+		event := req
+		event.Action = "sequence-event"
+		event.Document, _ = json.Marshal(map[string]any{"event": "sequence-step", "step": i, "step_kind": "download", "status": "completed"})
+		if _, err := flashProbeJournal(t.Context(), db, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recordStep(t, db, req, 89, "erase:boot", "completed", "")
+	recordStep(t, db, req, 90, "getvar:serialno", "failed", "FAIL")
+	d := failedSequence(t, db, req, false)
+	if !d.Truncated || !d.ScriptTruncated || d.Sequence.Steps != 90 || strings.Contains(d.Sequence.Script, "erase") ||
+		d.Write != "unknown" || d.StorageWrites != "possible" || d.Failure == nil || d.Failure.Step != 90 ||
+		d.Failure.WriteStarted == nil || !*d.Failure.WriteStarted {
+		t.Fatalf("truncation changed evidence: %s %s %+v", d.Write, d.StorageWrites, d.Failure)
+	}
+	req.Action, req.Attempt, req.Stopped, req.Reason = "recover", req.TaskID, true, strings.Repeat("&", 2048)
+	if _, err := flashProbeJournal(t.Context(), db, req); err != nil {
+		t.Fatal(err)
+	}
+	var document string
+	if err := db.QueryRowContext(t.Context(), "SELECT document FROM flash_details WHERE task_id=?", req.TaskID).Scan(&document); err != nil || len(document) > 64<<10 || flashJSONSize(json.RawMessage(document)) > 64<<10 {
+		t.Fatalf("recovered details: %d bytes %v", len(document), err)
+	}
+}
