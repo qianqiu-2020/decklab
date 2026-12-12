@@ -435,3 +435,7 @@ func (c *Client) Find(parent context.Context, s Search) (Device, error) {
 	}
 	return finish()
 }
+
+// Read public keys together with board identity using the same shell.
+// The caller checks the board number and boot before dialing a host.
+const HostKeyProbe = identityCommand + "cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null\n"

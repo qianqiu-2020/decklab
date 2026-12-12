@@ -43,6 +43,7 @@ func (s Settings) request() stationuart.CaptureRequest {
 
 type Options struct {
 	ADB                      *stationadb.Client
+	OpenSSH                  func(context.Context, stationadb.SSHOptions, string) (stationadb.Channel, error)
 	Version                  string
 	Base, Directory, Handoff string
 	Ports                    map[string]Settings
@@ -233,6 +234,9 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	lock, e := stationowner.Acquire(opts.Base)
 	if e != nil {
 		return nil, e
+	}
+	if opts.OpenSSH == nil {
+		opts.OpenSSH = stationadb.PrepareSSH
 	}
 	if opts.ADB == nil {
 		opts.ADB = stationadb.Local()

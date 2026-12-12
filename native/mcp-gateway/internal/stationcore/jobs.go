@@ -107,7 +107,9 @@ func (s *Station) cancelOperation(r request) (object, error) {
 	}
 	return object{"ok": true}, e
 }
-func taskKinds() []string { return []string{"serial-command", "adb-command", "identify"} }
+func taskKinds() []string {
+	return []string{"serial-command", "adb-command", "ssh-command", "identify"}
+}
 
 var (
 	requestPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,100}$`)
@@ -178,7 +180,7 @@ func (s *Station) submit(r request) (object, error) {
 	switch kind {
 	case "serial-command":
 		doc, e = j.serialCommand()
-	case "adb-command":
+	case "adb-command", "ssh-command":
 		doc, e = j.remoteCommand()
 	case "identify":
 		e = j.identify()

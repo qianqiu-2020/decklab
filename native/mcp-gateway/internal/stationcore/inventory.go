@@ -149,6 +149,13 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 				degraded = true
 			}
 		}
+		if !degraded && v.live() && !restricted {
+			if settings, err := s.sshMetadata(ctx, v); err == nil {
+				r["ssh_settings"] = settings
+			} else {
+				degraded = true
+			}
+		}
 		if owner && v.a != nil && v.b == nil && v.live() {
 			if hint := s.candidate(v, rows, history); hint != nil {
 				r["port_candidate"] = hint

@@ -19,10 +19,14 @@ import (
 )
 
 type remoteCommand struct {
+	authFailed            bool
 	command               string
 	timeout               time.Duration
 	transport, registered string
 	device                stationadb.Device
+	login                 *credentials
+	uart                  bool
+	serialPublic          string
 }
 
 func (s *Station) adbPort(serial string) string {
@@ -60,16 +64,36 @@ func (j *job) remoteCommand() (object, error) {
 	r, v := j.r, j.target
 	command := text(r.data, "command")
 	timeout, e := intField(r.data, "timeout", 60, 1, 604800)
-	if !r.only("command", "timeout") || e != nil || len(command) > 2048 || !utf8.ValidString(command) || strings.TrimSpace(command) == "" || strings.ContainsRune(command, 0) {
+	allowed := []string{"command", "timeout"}
+	if j.kind == "ssh-command" {
+		allowed = append(allowed, "ssh_login")
+	}
+	if !r.only(allowed...) || e != nil || len(command) > 2048 || !utf8.ValidString(command) || strings.TrimSpace(command) == "" || strings.ContainsRune(command, 0) {
 		return nil, problem(400, "invalid board command parameters")
 	}
 	if v.serial() == "" || text(r.data, "serial") != v.serial() {
 		return nil, problem(409, "an identified board is required")
 	}
 	c := &remoteCommand{command: command, timeout: time.Duration(timeout) * time.Second, transport: "adb"}
+	doc := object{"kind": j.kind, "serial": v.serial(), "connection_id": r.data["connection_id"], "command": command, "timeout": timeout}
+	if j.kind == "ssh-command" {
+		c.transport = "ssh"
+		if raw, ok := r.data["ssh_login"]; ok {
+			m, valid := raw.(object)
+			if !valid || len(m) != 2 {
+				return nil, problem(400, "SSH 作业登录参数无效")
+			}
+			c.login, e = parseLogin(m, "user", "password")
+			if e != nil {
+				return nil, e
+			}
+			doc["ssh_user"] = c.login.user
+			delete(j.r.data, "ssh_login")
+		}
+	}
 	j.prepare = c.prepare
 	j.run = c.run
-	return object{"kind": j.kind, "serial": v.serial(), "connection_id": r.data["connection_id"], "command": command, "timeout": timeout}, nil
+	return doc, nil
 }
 
 func (j *job) requireExecution() error {
@@ -87,6 +111,20 @@ func (c *remoteCommand) prepare(j *job) error {
 	}
 	c.registered = j.s.adbPort(j.target.serial())
 	d, e := j.s.findADB(j.r.ctx, j.target, false, nil)
+	if c.transport == "ssh" && (errors.Is(e, stationadb.ErrOffline) || errors.Is(e, stationadb.ErrListing)) {
+		// The SSH job holds the board exclusively once admitted. As on the
+		// legacy path, read only its host keys under the existing lease
+		// before admission. No SSH command gets a serial-write exemption.
+		c.uart = true
+		probe := *j
+		probe.ctx, probe.stop = context.WithTimeout(j.r.ctx, 30*time.Second)
+		defer probe.stop()
+		c.serialPublic, e = c.hostKeys(&probe)
+		if e != nil {
+			return e
+		}
+		return c.current(j)
+	}
 	if e != nil {
 		return problem(409, e.Error())
 	}
@@ -103,13 +141,16 @@ func (c *remoteCommand) current(j *job) error {
 	if s.adbPort(v.serial()) != c.registered {
 		return problem(409, "USB 调试接线配置已变化，命令未执行")
 	}
-	if !s.config.ADB.Verify(c.device) {
+	if !c.uart && !s.config.ADB.Verify(c.device) {
 		return problem(409, "原 USB 调试连接不可用，命令未执行")
 	}
 	return nil
 }
 
 func (c *remoteCommand) open(j *job) (stationadb.Channel, error) {
+	if c.uart {
+		return c.openSSH(j)
+	}
 	d, e := j.s.config.ADB.Find(j.ctx, stationadb.Search{Serial: j.target.serial(), Registered: c.device.Port, Fixed: true})
 	if e != nil {
 		return nil, problem(409, "原 USB 调试连接不可用，命令未执行")
@@ -121,6 +162,9 @@ func (c *remoteCommand) open(j *job) (stationadb.Channel, error) {
 		return nil, err
 	}
 	c.device = d
+	if c.transport == "ssh" {
+		return c.openSSH(j)
+	}
 	channel, e := j.s.config.ADB.Prepare(j.ctx, d)
 	if e != nil {
 		return nil, problem(409, "控制机无法准备 ADB 原生命令通道，命令未执行")
@@ -191,6 +235,9 @@ func (c *remoteCommand) run(j *job) error {
 	channel, e := c.open(j)
 	if e != nil {
 		receipt["state"], receipt["finished_at"] = "unavailable", epoch()
+		if c.authFailed {
+			receipt["state"] = "auth-failed"
+		}
 		if err := j.change("update", result, ""); err != nil {
 			return err
 		}
@@ -200,6 +247,9 @@ func (c *remoteCommand) run(j *job) error {
 	receipt["serial_window"] = object{"connection_id": v.connection(), "start_off": v.a.stream.cursor()}
 	receipt["started_at"], receipt["transport_id"], receipt["transport_engine"] = epoch(), c.device.Transport, channel.Engine()
 	receipt["identity_channel"] = "adb"
+	if c.uart {
+		receipt["identity_channel"], receipt["transport_id"] = "uart", nil
+	}
 	if e = j.ctx.Err(); e != nil {
 		return e
 	}

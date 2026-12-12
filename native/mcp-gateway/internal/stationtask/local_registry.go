@@ -199,3 +199,9 @@ type SwitchReply = boardSwitchReply
 func (r *LocalRegistry) Switch(ctx context.Context, q SwitchRequest) (SwitchReply, error) {
 	return useLocal(ctx, r, q.Action == "apply", func(ctx context.Context, c *sql.Conn) (SwitchReply, error) { return boardSwitch(ctx, c, q) })
 }
+
+type BoardLogin = boardSSHLogin
+
+func (r *LocalRegistry) BoardLogin(ctx context.Context, serial string) (*BoardLogin, error) {
+	return useLocal(ctx, r, false, func(ctx context.Context, c *sql.Conn) (*BoardLogin, error) { return readBoardSSHLogin(ctx, c, serial) })
+}

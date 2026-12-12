@@ -1,0 +1,201 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/netip"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/stationadb"
+	"decklab/mcp-gateway/internal/stationtask"
+)
+
+func parseLogin(m object, user, password string) (*credentials, error) {
+	u, ok := m[user].(string)
+	pass, has := m[password].(string)
+	c := credentials{u, pass, true}
+	if !ok || !has || !validAccount(c) || utf8.RuneCountInString(c.user) > 128 || utf8.RuneCountInString(pass) > 4096 || strings.ContainsFunc(u, func(v rune) bool { return !unicode.IsPrint(v) }) {
+		return nil, problem(400, "SSH 作业登录参数无效")
+	}
+	return &c, nil
+}
+
+func sshAddress(info object) string {
+	rows, _ := info["ips"].([]any)
+	if lines, ok := info["ips"].([]string); ok {
+		for _, line := range lines {
+			rows = append(rows, line)
+		}
+	}
+	for _, row := range rows {
+		line, _ := row.(string)
+		nic, ip, ok := strings.Cut(line, " ")
+		if !ok || nic == "docker0" || strings.HasPrefix(ip, "172.17.") {
+			continue
+		}
+		address, _, _ := strings.Cut(ip, "/")
+		a, e := netip.ParseAddr(address)
+		if e == nil && !a.IsLoopback() && !a.IsMulticast() && !a.IsUnspecified() && a.Zone() == "" {
+			return a.String()
+		}
+	}
+	return ""
+}
+func needsLogin(v view, p profile, family string) bool {
+	if p.ssh != (credentials{"root", "bianbu", false}) {
+		return false
+	}
+	if family == "buildroot" {
+		if v.b == nil || v.a == nil {
+			return true
+		}
+		ts, _ := v.b.info["ts"].(float64)
+		return !strings.EqualFold(strings.Trim(text(v.b.info, "os_id"), "\"'"), family) || v.b.info["sshd"] != "active" || ts < v.a.started
+	}
+	return family == "debian"
+}
+
+func (s *Station) boardLogin(ctx context.Context, v view, custom *credentials) (stationadb.SSHOptions, error) {
+	var cfg stationadb.SSHOptions
+	if v.b == nil || !v.live() {
+		return cfg, problem(409, "请先识别本板")
+	}
+	cfg.Address, cfg.Port = sshAddress(v.b.info), 22
+	if cfg.Address == "" {
+		return cfg, problem(409, "本板暂无可用的 SSH 地址")
+	}
+	saved, e := s.registry.BoardLogin(ctx, v.serial())
+	if e != nil {
+		return cfg, e
+	}
+	switch {
+	case saved != nil:
+		cfg.User, cfg.Password, cfg.Saved = saved.User, saved.Password, true
+	case custom != nil:
+		cfg.User, cfg.Password = custom.user, custom.password
+	default:
+		p, family, e := s.loginProfile(ctx, v, s.localProfile(v.serial(), v.a.port.Key))
+		if e != nil {
+			return cfg, e
+		}
+		if needsLogin(v, p, family) {
+			return cfg, problem(409, "请先在本板的 SSH 设置保存登录信息")
+		}
+		cfg.User, cfg.Password = p.ssh.user, p.ssh.password
+	}
+	return cfg, nil
+}
+
+func (s *Station) sshMetadata(ctx context.Context, v view) (object, error) {
+	p, family, e := s.loginProfile(ctx, v, s.localProfile(v.serial(), v.a.port.Key))
+	if e != nil {
+		return nil, e
+	}
+	m := object{"user": p.ssh.user, "saved": false}
+	if family != "" {
+		m["os_family"] = family
+	}
+	if v.serial() != "" {
+		state, e := s.registry.Terminal(ctx, stationtask.TerminalRequest{Action: "login-metadata", Serial: v.serial()})
+		if e != nil {
+			return nil, e
+		}
+		if state.Login != nil && state.Login.Saved {
+			m["saved"] = true
+			m["user"] = state.Login.User
+			return m, nil
+		}
+	}
+	if needsLogin(v, p, family) {
+		m["needs_credentials"], m["user"] = true, ""
+	}
+	return m, nil
+}
+
+func (j *job) serialKeys() (string, error) {
+	a := j.target.a
+	if !a.write.TryLock() {
+		return "", problem(423, "serial input busy")
+	}
+	defer a.write.Unlock()
+	defer a.begin(j.ctx, j.stop, j.kind, j.r.actor, 15*time.Second)()
+	term, e := j.console()
+	if e != nil {
+		return "", e
+	}
+	if e = term.ensure(); e != nil {
+		return "", e
+	}
+	return term.run(stationadb.HostKeyProbe, 15*time.Second, false, nil, nil)
+}
+
+func (c *remoteCommand) hostKeys(j *job) (string, error) {
+	raw := ""
+	if c.uart {
+		var e error
+		raw, e = j.serialKeys()
+		if e != nil {
+			return "", e
+		}
+	} else {
+		ctx, cancel := context.WithTimeout(j.ctx, 10*time.Second)
+		defer cancel()
+		channel, e := j.s.config.ADB.Prepare(ctx, c.device)
+		if e != nil {
+			return "", problem(409, "无法通过已绑定的 USB 连接核对 SSH 主机公钥")
+		}
+		defer channel.Close()
+		var out commandOutput
+		code, e := channel.Run(ctx, stationadb.HostKeyProbe, nil, &out, io.Discard)
+		if e != nil || code != 0 || out.size > int64(len(out.head)) {
+			return "", problem(409, "未读到与本板身份匹配的 SSH 主机公钥")
+		}
+		raw = string(out.head)
+	}
+	identity, e := stationadb.ParseIdentity(raw)
+	if e != nil || identity.Serial != j.target.serial() || !c.uart && identity.BootID != c.device.BootID {
+		return "", problem(409, "未读到与本板身份匹配的 SSH 主机公钥")
+	}
+	if c.uart {
+		c.device = identity
+	}
+	return raw, nil
+}
+func (c *remoteCommand) openSSH(j *job) (stationadb.Channel, error) {
+	cfg, e := j.s.boardLogin(j.ctx, j.target, c.login)
+	c.login = nil
+	if e != nil {
+		return nil, e
+	}
+	keys := c.serialPublic
+	if !c.uart {
+		keys, e = c.hostKeys(j)
+		if e != nil {
+			return nil, e
+		}
+	}
+	if e = c.current(j); e != nil {
+		return nil, e
+	}
+	if e = j.s.grants.CheckActor(j.ctx, j.r.actor, j.r.generation); e != nil {
+		return nil, e
+	}
+	ch, e := j.s.config.OpenSSH(j.ctx, cfg, keys)
+	if e != nil {
+		if errors.Is(e, stationadb.ErrSSHLogin) {
+			c.authFailed = true
+			if cfg.Saved {
+				return nil, problem(409, "板卡拒绝了 DeckLab 已保存的 SSH 账号，请在本板的 SSH 设置中重新连接并保存")
+			}
+			return nil, problem(409, "板卡拒绝了本次 SSH 登录，请检查账号及 sshd 的登录策略")
+		}
+		return nil, problem(409, "无法建立经主机公钥验证的 SSH 连接")
+	}
+	return ch, nil
+}
