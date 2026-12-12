@@ -225,8 +225,9 @@ class CollectorRouteTests(unittest.TestCase):
         registry = mock.Mock(supports_board=False)
         registry.health.return_value = {'state': 'degraded'}
         with mock.patch.object(self.manager.tasks, 'registry_owner', registry):
-            self.assertEqual(self.request(payload)[0], 503)
-            self.assertEqual(self.request({'port': PORT_B, 'alias': ''})[0], 503)
+            for edit in (payload, {'port': PORT_B, 'alias': ''}):
+                status, failure = self.request(edit)
+                self.assertEqual((status, failure.get('code')), (503, 'registry-unavailable'))
         self.assertEqual(self.request()[1]['ports'][PORT_B], '0')
 
     def test_bad_probe_settings_do_not_block_healthy_registry_alias_writes(self):
@@ -278,7 +279,8 @@ class CollectorRouteTests(unittest.TestCase):
                                 registry.available.return_value = False
                             else:
                                 registry.health.return_value = {'state': 'degraded'}
-                        self.assertEqual(request.result(timeout=3)[0], 503)
+                        status, failure = request.result(timeout=3)
+                        self.assertEqual((status, failure.get('code')), (503, 'registry-unavailable'))
                         self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), (original, modified))
             registry.health.return_value = {'state': 'ok'}
             _atomic(path, original)
@@ -289,7 +291,8 @@ class CollectorRouteTests(unittest.TestCase):
                 request = pool.submit(self.request, remove)
                 self.assertTrue(waiting.wait(3))
                 registry.health.return_value = {'state': 'degraded'}
-            self.assertEqual(request.result(timeout=3)[0], 503)
+            status, failure = request.result(timeout=3)
+            self.assertEqual((status, failure.get('code')), (503, 'registry-unavailable'))
             self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), (original, modified))
             registry.health.return_value = {'state': 'ok'}
             self.assertEqual(self.request(remove)[0], 200)

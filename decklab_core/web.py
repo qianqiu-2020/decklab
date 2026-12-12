@@ -1082,6 +1082,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             from .web_settings import SettingsError
             try:
                 return self._json(200, PortAliases(BASE).update(self.manager, payload))
+            except RegistryUnavailable:
+                raise
             except SettingsError as error:
                 return self._json(error.status, {'error': str(error)})
             except (ValueError, OSError):

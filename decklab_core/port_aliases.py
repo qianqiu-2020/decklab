@@ -80,7 +80,8 @@ def _check_registry(manager):
     # setting can degrade a directory row while the registry remains healthy.
     registry = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
     if registry is not None and (registry.health()['state'] == 'degraded' or not registry.available()):
-        raise SettingsError('注册库暂不可用，请恢复后重试', 503)
+        from .tasks import RegistryUnavailable
+        raise RegistryUnavailable('注册库暂不可用，请恢复后重试')
 
 
 def _check_attachment(manager, port, connection):
