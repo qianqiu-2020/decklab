@@ -36,6 +36,8 @@ type flashObservationRequest struct {
 	TargetID       string             `json:"target_id"`
 	Generation     *string            `json:"generation"`
 	RequirePresent bool               `json:"require_present"`
+	BoardSerial    string             `json:"board_serial,omitempty"`
+	LiveScan       bool               `json:"live_scan,omitempty"`
 }
 
 type flashObservationRow struct {
@@ -48,9 +50,10 @@ type flashObservationRow struct {
 }
 
 type flashObservationReply struct {
-	Seen    *[]string              `json:"seen,omitempty"`
-	Target  *flashObservationRow   `json:"target,omitempty"`
-	Targets *[]flashObservationRow `json:"targets,omitempty"`
+	DownloadPorts *[][]int               `json:"download_ports,omitempty"`
+	Seen          *[]string              `json:"seen,omitempty"`
+	Target        *flashObservationRow   `json:"target,omitempty"`
+	Targets       *[]flashObservationRow `json:"targets,omitempty"`
 }
 
 const flashObservedColumns = "f.id,f.generation,f.serial,f.document,f.seen,f.present"
@@ -346,7 +349,17 @@ func readFlashObservations(ctx context.Context, db *sql.Conn, presence bool) (fl
 }
 
 func observeFlashRegistry(ctx context.Context, db *sql.Conn, req flashObservationRequest) (flashObservationReply, error) {
+	if req.Action != "download-ports" && (req.BoardSerial != "" || req.LiveScan) {
+		return flashObservationReply{}, &QueueFailure{400, "invalid USB flash target request"}
+	}
 	switch req.Action {
+	case "download-ports":
+		if req.BoardSerial == "" || len(req.BoardSerial) > 100 || req.Observed != nil || req.TargetID != "" ||
+			req.Generation != nil || req.RequirePresent {
+			return flashObservationReply{}, &QueueFailure{400, "invalid USB download port request"}
+		}
+		ports, err := downloadPorts(ctx, db, req.BoardSerial, req.LiveScan)
+		return flashObservationReply{DownloadPorts: &ports}, err
 	case "snapshot":
 		return commitFlashSnapshot(ctx, db, req.Observed)
 	case "get":

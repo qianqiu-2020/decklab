@@ -145,6 +145,52 @@ func TestUSBOnlyDownloadMatchesOnlyTheOriginalBoardRequest(t *testing.T) {
 	checkQueueStatus(t, err, 400)
 }
 
+func TestUSBOnlyDownloadPorts(t *testing.T) {
+	conn, req, _ := usbOnlyTask(t)
+	ctx := t.Context()
+	read := func(live bool, want string) {
+		t.Helper()
+		plan, err := observeFlashRegistry(ctx, conn, flashObservationRequest{
+			Action: "download-ports", BoardSerial: req.Serial, LiveScan: live,
+		})
+		encoded, _ := json.Marshal(plan)
+		if err != nil || string(encoded) != "{\"download_ports\":"+want+"}" {
+			t.Fatalf("routes = %s, %v, want %s", encoded, err, want)
+		}
+	}
+	read(false, "[]")
+	read(true, "[[1,2,3]]")
+	mustExec(t, conn, "UPDATE flash_targets SET present=0")
+	read(true, "[]")
+	mustExec(t, conn, "UPDATE flash_targets SET serial=?", req.Serial)
+	read(false, "[[1,2,3]]")
+	mustExec(t, conn, `INSERT INTO flash_targets(id,generation,serial,document,seen,present)
+		VALUES(?,?,?,json_object('endpoint','1.2.4'),1,1)`, strings.Repeat("8", 24), strings.Repeat("9", 24), req.Serial)
+	read(true, "[[1,2,3],[1,2,4]]")
+	if _, err := controlDownloadJournal(ctx, conn, req); !errors.Is(err, controlDownloadUnknownPort) {
+		t.Fatalf("accepted a route that became ambiguous: %v", err)
+	}
+	mustExec(t, conn, "UPDATE flash_targets SET document=json_set(document,'$.superseded_by','new') WHERE present=1")
+	read(true, "[[1,2,3]]")
+	mustExec(t, conn, "UPDATE flash_targets SET document=json_set(document,'$.last_verified_serial','other') WHERE present=0")
+	read(true, "[]")
+	mustExec(t, conn, "INSERT INTO boards VALUES('other')")
+	mustExec(t, conn, "UPDATE flash_targets SET serial='other', document=json_set(document,'$.last_verified_serial',?)", req.Serial)
+	read(true, "[]")
+	for _, key := range []string{"1", "0.1", "65536.1", "1.256", "1.02", "2..1", "1.+3", "1.2.", "1" + strings.Repeat(".1", 16)} {
+		mustExec(t, conn, "UPDATE flash_targets SET serial=?, document=json_object('endpoint',?)", req.Serial, key)
+		read(true, "[]")
+	}
+	for _, bad := range []flashObservationRequest{
+		{Action: "download-ports"}, {Action: "download-ports", BoardSerial: req.Serial, Observed: []flashObservation{}},
+		{Action: "snapshot", BoardSerial: req.Serial}, {Action: "presence", LiveScan: true},
+	} {
+		if _, err := observeFlashRegistry(ctx, conn, bad); err == nil {
+			t.Fatal("accepted malformed route request")
+		}
+	}
+}
+
 func TestUSBOnlyDownloadPreparesWithoutConsoleOrPortHold(t *testing.T) {
 	conn, req, transition := usbOnlyTask(t)
 	ctx := t.Context()

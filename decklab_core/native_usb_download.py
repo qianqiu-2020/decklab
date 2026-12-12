@@ -128,19 +128,40 @@ def console_online(manager, serial):
 
 
 def known_port(manager, serial):
-    """The board's last verified USB flashing port from the registry rows.
-
-    A live scan adds the routing hint of a present re-enumeration whose row has
-    no serial yet but carries ``last_verified_serial``. Both sources only
-    narrow candidates; the Go admission rechecks the same port before it
-    accepts the request.
-    """
+    """Ask the registry for a route after committing the current USB scan."""
+    owner = manager.tasks.registry_owner
+    native = getattr(owner, 'ready', {}).get('download_ports') is True
     try:
-        rows = manager.tasks.registry_owner.flash_observation('presence')
+        if native:
+            scan = _download_scan(manager)
+            ports = owner.flash_observation('download-ports', board_serial=serial, live_scan=bool(scan.get('available')))
+        else:
+            ports = _legacy_download_ports(manager, serial)
     except RegistryUnavailable:
         raise
     except TaskError:
         raise TaskError('当前无法读取已核实的刷机 USB 口，请稍后重试', 409) from None
+    if not ports:
+        raise TaskError(missing_port_hint(manager.hardware, serial), 409, code='usb-download-no-known-port')
+    if len(ports) > 1:
+        raise TaskError('这块板卡记录了多个已核实的刷机 USB 口，请先核对并清理接线', 409,
+                        code='usb-download-multiple-ports')
+    return '.'.join(map(str, ports[0])), ports[0]
+
+
+def _download_scan(manager):
+    try:
+        from .flash_tasks import _discovery
+        return _discovery(manager).refresh()
+    except RegistryUnavailable:
+        raise
+    except TaskError:
+        return {'available': False}
+
+
+def _legacy_download_ports(manager, serial):
+    """Compatibility with a collector paired with a pre-download-ports owner."""
+    rows = manager.tasks.registry_owner.flash_observation('presence')
 
     def port_of(endpoint):
         # flash_targets stores the selector's port path joined with dots.
@@ -166,13 +187,7 @@ def known_port(manager, serial):
 
     for row in rows or ():
         collect(row.get('serial') or '', (row.get('document') or {}).get('endpoint'))
-    try:
-        from .flash_tasks import _discovery
-        scan = _discovery(manager).refresh()
-    except RegistryUnavailable:
-        raise
-    except TaskError:
-        scan = {'available': False}
+    scan = _download_scan(manager)
     if scan.get('available'):
         for target in scan.get('targets') or ():
             usb = target.get('usb') or {}
@@ -183,14 +198,7 @@ def known_port(manager, serial):
             if not board and target.get('last_verified_serial') == serial:
                 board = serial
             collect(board, '.'.join(str(hop) for hop in path))
-    endpoints = sorted(endpoint for endpoint in mine if endpoint not in other)
-    if not endpoints:
-        raise TaskError(missing_port_hint(manager.hardware, serial), 409, code='usb-download-no-known-port')
-    if len(endpoints) > 1:
-        raise TaskError('这块板卡记录了多个已核实的刷机 USB 口，请先核对并清理接线', 409,
-                        code='usb-download-multiple-ports')
-    endpoint = endpoints[0]
-    return endpoint, mine[endpoint]
+    return [mine[endpoint] for endpoint in mine if endpoint not in other]
 
 
 def missing_port_hint(hardware, serial):

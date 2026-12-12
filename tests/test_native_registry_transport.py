@@ -314,7 +314,8 @@ class NativeRegistryTransportTests(unittest.TestCase):
         '''
         for operation, action in [('board-lease', 'status'), ('board-identity', 'touch'),
                                   ('board-usage', 'record'), ('board-usage', 'prune'),
-                                  ('terminal-journal', 'login-metadata'), ('flash-observation', 'presence')]:
+                                  ('terminal-journal', 'login-metadata'), ('flash-observation', 'presence'),
+                                  ('flash-observation', 'download-ports')]:
             with self.subTest(operation=operation, action=action), self.owner(program) as owner, \
                     patch('decklab_core.native_registry_owner.TIMEOUT', .05):
                 stopped = threading.Event()
@@ -546,6 +547,26 @@ class NativeRegistryTransportTests(unittest.TestCase):
             with self.assertRaises(RegistryOutcomeUnknown):
                 owner.flash_observation('snapshot', observed=[])
             self.assertFalse(owner.available())
+
+    def test_download_ports_has_a_bounded_read_only_response(self):
+        program = """
+            for ports in [[], [[1, 2, 3]], [[1, 2], [2, 3]], [[1, True]], [[1, 0]], [[1, 256]], [[1]], [[1, 2]] * 3]:
+                request = read()
+                assert request['operation'] == 'flash-observation' and request['action'] == 'download-ports'
+                assert request['board_serial'] == 'board' and request['live_scan'] is True
+                reply(request, flash_observation={'download_ports': ports})
+            sys.stdin.buffer.read()
+        """
+        with self.owner(program) as owner:
+            def routes():
+                return owner.flash_observation('download-ports', board_serial='board', live_scan=True)
+
+            for expected in ([], [[1, 2, 3]], [[1, 2], [2, 3]]):
+                self.assertEqual(routes(), expected)
+            for _ in range(5):
+                with self.assertRaises(RegistryUnavailable):
+                    routes()
+            self.assertTrue(owner.available())
 
     def test_flash_observation_read_timeout_keeps_the_owner_available(self):
         program = '''

@@ -372,6 +372,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		IdentifyBatch         bool   `json:"identify_batch,omitempty"`
 		PairSlotControl       bool   `json:"pair_slot_control,omitempty"`
 		USBOnlyDownload       bool   `json:"usb_only_download,omitempty"`
+		DownloadPorts         bool   `json:"download_ports,omitempty"`
 	}
 	ready := acknowledgement{Version: attach.Version, Epoch: attach.Epoch, Status: "ready", ApplicationID: registryAppID,
 		Schema: attach.Schema, SQLite: version, SQLiteSource: sourceID, Runtime: attach.Runtime, Guarded: guarded}
@@ -432,6 +433,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	ready.IdentifyBatch = identifyBatchReady(attach.Runtime, production)
 	ready.PairSlotControl = pairSlotControlReady(attach.Runtime, production)
 	ready.USBOnlyDownload = usbOnlyDownloadReady(attach.Runtime, production)
+	ready.DownloadPorts = ready.USBOnlyDownload
 	if recoverTasks != nil {
 		count, err := recoverTasks(ctx, conn)
 		if err != nil {

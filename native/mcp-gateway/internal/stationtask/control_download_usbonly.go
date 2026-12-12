@@ -5,26 +5,74 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strconv"
+	"strings"
 )
 
-// knownDownloadPort reports whether endpoint is the flashing port last
-// verified for serial. The attachment is "known" when the current flash_targets
-// row for that endpoint either names serial directly, or carries
-// last_verified_serial = serial (a re-enumeration hint after the board
-// moved to BootROM). A row that names a different board after a switch or
-// rotation is not a known port for serial.
-//
-// The known port only narrows candidates of a USB-only download; it is
-// never accepted as identity proof.
+// downloadPorts is the single routing decision for a bound board without
+// a live console. A re-enumeration hint is usable only after a live scan.
+// A second distinct port is enough to refuse the operation. The returned
+// port narrows the enumeration and is never proof of board identity.
+func downloadPorts(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, serial string, liveScan bool) ([][]int, error) {
+	rows, err := db.QueryContext(ctx, `WITH targets AS (
+		SELECT coalesce(json_extract(document,'$.endpoint'),'') AS endpoint,
+			coalesce(serial,'') AS board, coalesce(json_extract(document,'$.last_verified_serial'),'') AS hint,
+			present FROM flash_targets WHERE coalesce(json_extract(document,'$.superseded_by'),'')=''
+		)
+		SELECT endpoint FROM targets WHERE typeof(endpoint)='text' AND length(endpoint) BETWEEN 3 AND 65
+		GROUP BY endpoint
+		HAVING max(board=?1 OR (?2 AND present=1 AND board='' AND hint=?1))
+			AND NOT max(board NOT IN ('',?1) OR hint NOT IN ('',?1))
+		ORDER BY endpoint`, serial, liveScan)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ports := [][]int{}
+	for rows.Next() {
+		var endpoint string
+		if err := rows.Scan(&endpoint); err != nil {
+			return nil, err
+		}
+		path, valid := parseDownloadPort(endpoint)
+		if valid {
+			ports = append(ports, path)
+			if len(ports) == 2 {
+				break
+			}
+		}
+	}
+	return ports, rows.Err()
+}
+
+func parseDownloadPort(endpoint string) ([]int, bool) {
+	parts := strings.Split(endpoint, ".")
+	if len(parts) < 2 || len(parts) > 16 {
+		return nil, false
+	}
+	path := make([]int, len(parts))
+	for i, part := range parts {
+		hop, err := strconv.Atoi(part)
+		if err != nil || strconv.Itoa(hop) != part || hop < 1 || hop > 65535 || i > 0 && hop > 255 {
+			return nil, false
+		}
+		path[i] = hop
+	}
+	return path, true
+}
+
+// Recheck uniqueness in the transaction that prepares the command. A
+// second route may have appeared since the page or MCP requested the plan.
 func knownDownloadPort(ctx context.Context, tx *sql.Tx, serial, endpoint string) (bool, error) {
-	var mine, other bool
-	err := tx.QueryRowContext(ctx, `SELECT
-		coalesce(max(f.serial=?1 OR (coalesce(f.serial,'')='' AND json_extract(f.document,'$.last_verified_serial')=?1)),0),
-		coalesce(max((coalesce(f.serial,'') NOT IN ('',?1))
-			OR (coalesce(json_extract(f.document,'$.last_verified_serial'),'') NOT IN ('',?1))),0)
-		FROM flash_targets f WHERE json_extract(f.document,'$.endpoint')=?2
-		AND coalesce(json_extract(f.document,'$.superseded_by'),'')=''`, serial, endpoint).Scan(&mine, &other)
-	return mine && !other, err
+	ports, err := downloadPorts(ctx, tx, serial, true)
+	if err != nil || len(ports) != 1 {
+		return false, err
+	}
+	path, valid := parseDownloadPort(endpoint)
+	return valid && slices.Equal(ports[0], path), nil
 }
 
 var controlDownloadUnknownPort = &QueueFailure{409, "USB-only download needs a flashing port verified for this board"}

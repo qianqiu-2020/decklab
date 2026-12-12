@@ -177,6 +177,22 @@ class NativeRegistryOwnerTests(unittest.TestCase):
         self.env['DECKLAB_BASE'] = str(self.base)
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_usb_route_is_selected_by_the_native_registry(self):
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.native_usb_download import known_port
+        from decklab_core.tasks import TaskError, TaskManager
+        with patch.dict(os.environ, dict(self.env, DECKLAB_REGISTRY_OWNER='go'), clear=True), \
+                station_lock(self.base) as guard, station_registry(guard, gateway=self.native) as (_, owner):
+            self.assertIs(owner.ready['download_ports'], True)
+            manager = SimpleNamespace(tasks=TaskManager(None, registry_owner=owner), hardware=None)
+            with patch('decklab_core.flash_tasks._discovery') as discovery:
+                discovery.return_value.refresh.return_value = {'available': True, 'targets': []}
+                with self.assertRaises(TaskError) as caught:
+                    known_port(manager, 'EXAMPLE-SERIAL')
+            self.assertEqual(caught.exception.code, 'usb-download-no-known-port')
+            self.assertTrue(owner.available())
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_slot_refusal_names_the_original_failed_task_still_holding_recovery(self):
         from decklab_core.board_ownership import ownership_for
         from decklab_core.collector_runtime import station_lock, station_registry

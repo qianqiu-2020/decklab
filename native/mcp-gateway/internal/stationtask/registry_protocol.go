@@ -723,7 +723,7 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			reply.FlashObservation = &result
 		}
 		switch request.Action {
-		case "get", "presence", "recoverable":
+		case "get", "presence", "recoverable", "download-ports":
 			return registryReadReply(ctx, reply, err, "USB flash target read timed out")
 		}
 		return mutationReply(ctx, reply, err)

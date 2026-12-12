@@ -302,6 +302,32 @@ class USBOnlyResolveTests(unittest.TestCase):
         self.assertEqual((caught.exception.status, caught.exception.code), (409, 'usb-download-multiple-ports'))
         self.assertIn('多个', str(caught.exception))
 
+    def test_native_selector_reads_only_the_boards_ports_after_scan(self):
+        from decklab_core import native_usb_download as usb
+        owner = FakeOwner()
+        owner.ready['download_ports'] = True
+        world = manager(owner)
+        for live, ports, code in [(True, [[1, 2, 3]], ''), (False, [], 'usb-download-no-known-port'),
+                                  (True, [[1, 2, 3], [1, 4]], 'usb-download-multiple-ports')]:
+            with self.subTest(live=live, ports=ports), patch('decklab_core.flash_tasks._discovery') as discover:
+                scan = discover.return_value.refresh
+                scan.return_value = {'available': True}
+                if not live:
+                    scan.side_effect = TaskError('scan unavailable')
+
+                def select(action, **params):
+                    scan.assert_called_once_with()
+                    self.assertEqual((action, params), ('download-ports', {'board_serial': SERIAL, 'live_scan': live}))
+                    return ports
+
+                owner.flash_observation = select
+                if not code:
+                    self.assertEqual(usb.known_port(world, SERIAL), ('1.2.3', [1, 2, 3]))
+                else:
+                    with self.assertRaises(TaskError) as failed:
+                        usb.known_port(world, SERIAL)
+                    self.assertEqual(failed.exception.code, code)
+
     def test_a_present_reenumeration_hint_is_the_known_port(self):
         from decklab_core import native_usb_download as usb
         world = manager(FakeOwner())

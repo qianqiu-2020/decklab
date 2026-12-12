@@ -45,7 +45,7 @@ _READ_ACTIONS = {
     'terminal-journal': ('capture', 'history', 'login-metadata', 'identified'),
     'board-usage': ('list',), 'board-ssh-login': (None,), 'terminal-audit': ('commands',),
     'artifact': ('read', 'task', 'scan'),
-    'flash-observation': ('get', 'recoverable', 'presence'),
+    'flash-observation': ('get', 'recoverable', 'presence', 'download-ports'),
     'image-prepare': ('cache',),
     'query': (None,), 'port-history': (None,), 'wiring-diagnosis': ('classify',),
 }
@@ -109,7 +109,7 @@ _WORKER_EXIT_REASONS = {65: 'invalid-request-frame', 66: 'reply-failed', 67: 'wo
                         70: 'worker-operation-failed'}
 _FLASH_DIAGNOSTIC_ACTIONS = {
     'control-download': ('prepare', 'candidate', 'publish', 'stopped'),
-    'flash-observation': ('snapshot', 'get', 'recoverable', 'presence'),
+    'flash-observation': ('snapshot', 'get', 'recoverable', 'presence', 'download-ports'),
     'image-prepare': ('cache',),
 }
 
@@ -1282,6 +1282,11 @@ class NativeRegistryOwner:
         if mutates:
             return reply['seen']
         if isinstance(reply, dict):
+            if action == 'download-ports' and reply.keys() == {'download_ports'}:
+                from .flash_discovery import _valid_usb_port
+                ports = reply['download_ports']
+                if isinstance(ports, list) and len(ports) <= 2 and all(map(_valid_usb_port, ports)):
+                    return ports
             if action == 'get' and reply.keys() == {'target'} and self._flash_row(reply['target']):
                 return reply['target']
             if (action in ('recoverable', 'presence') and reply.keys() == {'targets'}
