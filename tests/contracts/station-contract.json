@@ -2846,6 +2846,43 @@
      "title": "enroll_fleet_stationDictOutput"
     }
    },
+   "enter_bound_board_download": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "serial": {
+       "type": "string",
+       "title": "Serial"
+      },
+      "request_id": {
+       "type": "string",
+       "title": "Request Id"
+      },
+      "wait_seconds": {
+       "type": "integer",
+       "title": "Wait Seconds",
+       "default": 45
+      }
+     },
+     "additionalProperties": false,
+     "title": "enter_bound_board_downloadArguments",
+     "required": [
+      "serial",
+      "request_id"
+     ]
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "enter_bound_board_downloadDictOutput"
+    }
+   },
    "execute_adb_command": {
     "annotations": {
      "readOnlyHint": false,
@@ -4258,6 +4295,11 @@
        "type": "boolean",
        "title": "Allow Agent",
        "default": true
+      },
+      "restore_os": {
+       "type": "boolean",
+       "title": "Restore Os",
+       "default": false
       }
      },
      "additionalProperties": false,
@@ -9455,6 +9497,53 @@
      "title": "verify_adb_wiringDictOutput"
     }
    },
+   "verify_control_slot": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "scan": {
+       "type": "string",
+       "title": "Scan"
+      },
+      "slot": {
+       "type": "string",
+       "title": "Slot"
+      },
+      "revision": {
+       "type": "string",
+       "title": "Revision"
+      },
+      "request_id": {
+       "type": "string",
+       "title": "Request Id"
+      },
+      "wait_seconds": {
+       "type": "integer",
+       "title": "Wait Seconds",
+       "default": 45
+      }
+     },
+     "additionalProperties": false,
+     "title": "verify_control_slotArguments",
+     "required": [
+      "scan",
+      "slot",
+      "revision",
+      "request_id"
+     ]
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "verify_control_slotDictOutput"
+    }
+   },
    "watch_desktop": {
     "annotations": {
      "readOnlyHint": true,
@@ -9573,6 +9662,7 @@
    "download_controller_image",
    "draft_visual_case",
    "enroll_fleet_station",
+   "enter_bound_board_download",
    "export_station_settings",
    "get_desktop_component",
    "get_device_agent_frame",
@@ -9622,7 +9712,8 @@
    "set_titanx_board_participation",
    "set_visual_login_access",
    "unbind_serial_control_slot",
-   "unenroll_fleet_station"
+   "unenroll_fleet_station",
+   "verify_control_slot"
   ],
   "tool_exclusions": {
    "all": [
@@ -9692,6 +9783,7 @@
     "draft_visual_case",
     "edit_image_workspace",
     "enroll_fleet_station",
+    "enter_bound_board_download",
     "export_station_settings",
     "get_board_visual_test",
     "get_desktop_component",
@@ -9766,6 +9858,7 @@
     "start_visual_case_run",
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
+    "verify_control_slot",
     "watch_desktop",
     "write_desktop_clipboard"
    ],
@@ -9814,6 +9907,7 @@
     "draft_visual_case",
     "edit_image_workspace",
     "enroll_fleet_station",
+    "enter_bound_board_download",
     "execute_adb_command",
     "execute_command",
     "execute_terminal_command",
@@ -9926,6 +10020,7 @@
     "unenroll_fleet_station",
     "upload_file",
     "verify_adb_wiring",
+    "verify_control_slot",
     "watch_desktop",
     "write_desktop_clipboard"
    ],
@@ -9962,6 +10057,7 @@
     "draft_visual_case",
     "edit_image_workspace",
     "enroll_fleet_station",
+    "enter_bound_board_download",
     "export_station_settings",
     "flash_capabilities",
     "get_board_stage",
@@ -10061,6 +10157,7 @@
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "verify_adb_wiring",
+    "verify_control_slot",
     "watch_desktop",
     "write_desktop_clipboard"
    ],
@@ -10179,6 +10276,7 @@
     "draft_visual_case",
     "edit_image_workspace",
     "enroll_fleet_station",
+    "enter_bound_board_download",
     "execute_adb_command",
     "execute_command",
     "execute_terminal_command",
@@ -10284,6 +10382,7 @@
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "verify_adb_wiring",
+    "verify_control_slot",
     "watch_desktop",
     "write_desktop_clipboard"
    ],
@@ -10334,6 +10433,7 @@
     "draft_visual_case",
     "edit_image_workspace",
     "enroll_fleet_station",
+    "enter_bound_board_download",
     "execute_adb_command",
     "execute_command",
     "execute_terminal_command",
@@ -10449,6 +10549,7 @@
     "unenroll_fleet_station",
     "upload_file",
     "verify_adb_wiring",
+    "verify_control_slot",
     "watch_desktop",
     "write_desktop_clipboard"
    ],
@@ -10491,6 +10592,7 @@
     "draft_visual_case",
     "edit_image_workspace",
     "enroll_fleet_station",
+    "enter_bound_board_download",
     "execute_adb_command",
     "execute_command",
     "execute_terminal_command",
@@ -10597,6 +10699,7 @@
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "verify_adb_wiring",
+    "verify_control_slot",
     "watch_desktop",
     "write_desktop_clipboard"
    ],
@@ -10658,6 +10761,7 @@
     "download_controller_image",
     "draft_visual_case",
     "enroll_fleet_station",
+    "enter_bound_board_download",
     "export_station_settings",
     "get_desktop_component",
     "get_device_agent_frame",
@@ -10707,7 +10811,8 @@
     "set_titanx_board_participation",
     "set_visual_login_access",
     "unbind_serial_control_slot",
-    "unenroll_fleet_station"
+    "unenroll_fleet_station",
+    "verify_control_slot"
    ],
    "device:observer": [
     "activate_station_settings",
@@ -10754,6 +10859,7 @@
     "draft_visual_case",
     "edit_image_workspace",
     "enroll_fleet_station",
+    "enter_bound_board_download",
     "execute_adb_command",
     "execute_command",
     "execute_terminal_command",
@@ -10866,6 +10972,7 @@
     "unenroll_fleet_station",
     "upload_file",
     "verify_adb_wiring",
+    "verify_control_slot",
     "watch_desktop",
     "write_desktop_clipboard"
    ],
@@ -10903,6 +11010,7 @@
     "draft_visual_case",
     "edit_image_workspace",
     "enroll_fleet_station",
+    "enter_bound_board_download",
     "export_station_settings",
     "flash_capabilities",
     "get_board_stage",
@@ -11002,6 +11110,7 @@
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "verify_adb_wiring",
+    "verify_control_slot",
     "watch_desktop",
     "write_desktop_clipboard"
    ],

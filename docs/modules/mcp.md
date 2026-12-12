@@ -15,6 +15,7 @@ DeckLab 在工位通过 Streamable HTTP 提供 Model Context Protocol（MCP，�
 设备任务提示用于选定本次操作的板卡。注册中心分配板卡时，由中心提供限制到该板卡的授权。
 
 同机客户端可用 `http://127.0.0.1:8898/mcp`，使用单板或全设备范围的 Agent 令牌。
+工位网关启动后工具目录固定。初始化保留 `tools` 和 `logging`，不声明 `tools.listChanged`。客户端收到 `subscriptions/listen` 的 `-32601` 时，直接继续 `tools/list`。不需要保持订阅或为此重连。
 跨机器访问建议选用客户端信任的 HTTPS 地址，例如 `https://decklab.example.test/mcp`。
 跨机器的分享和 MCP 配置默认使用工位已启动的 HTTPS 入口。反向代理部署时，管理员在「系统配置 → 访问与共享 → 网页登录 → 工位对外地址」保存代理的 HTTPS 地址，网页会在所有分享入口使用该地址。本机 MCP 连接仍可选择本机 HTTP 地址。可信客户端需要主访问工具时，使用文中的「主访问工具」配置。
 Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访问这个地址。
@@ -306,7 +307,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 
 网页点一次按钮就在工位后台跑完整个流程，进度轮询几乎不花时间。MCP 每次轮询都是一次完整的模型回合，所以 `get_task` 和 `get_flash_events` 现在可以带 `wait_seconds`（0–60）。工具在本次调用内用较短间隔重新读取采集器。`get_task` 默认在任务状态、阶段、结果或 `updated` 有变化，或者任务结束时立即返回；只关心最终结果时加 `until="terminal"`，工具会跳过中间状态，等到任务结束或超时。默认值 0 保持原来的立即返回行为。
 
-不少 MCP 客户端在一次调用超过 60 秒后会放弃等待，并报告 `The operation timed out.`，这时工位上的任务其实还在继续。所以所有带等待的工具（`get_task`、`get_flash_events`、`run_fastboot_sequence`、`reboot_to_bootrom`）都按整次调用计时，在 45 秒内返回。提交、等待和读取剩余步骤事件都算在里面。`wait_seconds` 仍可填 0–60，超过的部分不会生效。任务还没结束时，回执带 `timed_out=true` 和 `hint`，按 `hint` 调用 `get_task(task_id=…, until="terminal", wait_seconds=45)` 即可接着等，不会重复提交任务。
+不少 MCP 客户端在一次调用超过 60 秒后会放弃等待，并报告 `The operation timed out.`，这时工位上的任务其实还在继续。所以所有带等待的工具（`get_task`、`get_flash_events`、`run_fastboot_sequence`、`reboot_to_bootrom`、`verify_control_slot`、`enter_bound_board_download`）都按整次调用计时，在 45 秒内返回。提交、等待和读取剩余步骤事件都算在里面。`wait_seconds` 仍可填 0–60，超过的部分不会生效。任务还没结束时，回执带 `timed_out=true` 和 `hint`，按 `hint` 调用 `get_task(task_id=…, until="terminal", wait_seconds=45)` 即可接着等，不会重复提交任务。
 
 `run_fastboot_sequence` 超时返回时，如果任务正停在某个 `wait-usb` 步骤，回执另带 `waiting`：`step` 是步骤编号，`stages` 是等待的启动阶段，`timeout_s` 是这一步的超时。这期间任务一直占着板卡，`reboot_to_bootrom` 等操作会得到 423，这是正常的；等它自己匹配或超时，或者用 `cancel_task` 停掉。板卡被其他任务占用时，423 回复会带 `blocking_task_id`，指出占用它的任务。
 
@@ -383,7 +384,9 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `bind_serial_control_slot` / `unbind_serial_control_slot` / `number_serial_controller` | 保存或移除串口接线，设置本地控制器编号 |
 | `scan_home_assistant_slots` / `save_home_assistant_slots` | 查询 Home Assistant 控制器、读取槽位并保存已核对的接线。首次接入时用 `controller=""` 和 `access_token` 列出控制器，选定控制器后再带令牌读取槽位。确认保存时才将新令牌写入工位。后续调用可沿用该控制器的令牌，也可按同一流程轮换。结果中不含令牌 |
 | `identify_board_at_control_slot` | 使用已核对的槽位让待识别板卡进入下载模式，按原任务查询 USB 和串口核对结果 |
-| `identify_boards_at_control_slots` | 对一个已保存的 Home Assistant 控制器的多个槽位逐个复位并识别，每个槽位绑定后立即保存。用 `get_task` 按原请求号轮询 |
+| `identify_boards_at_control_slots` | 通过已保存的 Home Assistant 控制器识别 1 到 4 个槽位，绑定后逐槽保存。可选择复位回系统 |
+| `verify_control_slot` | 复位核对一个已保存的 Home Assistant 槽位，不重新绑定 |
+| `enter_bound_board_download` | 按已绑定板号判断能否进入下载。串口在线时不复位 |
 | `list_local_test_cases` | 查询内置和自定义 Shell 用例及可用的测试连接。单板维护者须指定授权设备，可读取用例名称和版本。工位管理员也可读取命令定义 |
 | `save_local_test_case` / `delete_local_test_case` | 创建 Shell 用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |
 | `run_local_test_case` / `get_local_test_round` | 在当前连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号。单板维护者可通过原凭证读取任务轮次和该轮串口输出 |
@@ -476,15 +479,23 @@ U-Boot、RTOS 以及自定义终端；适配器不为这些终端强加 shell �
 
 串口接线先调用 `list_control_slots`，从返回结果选板卡序列号、控制器、该控制器的当前 `connection_id` 和槽位。保存或移除时传入刚读到的 `revision`。之后再读取一次，核对实际绑定。
 
-网络接线先用 `scan_home_assistant_slots` 读取选定控制器。保存时带上原 `scan`、`revision` 和逐槽位的改动。每项改动包含 `serial` 和 `allow_agent`，空序列号表示解除绑定。跨控制器移交时还需要原接线的 `move_from`，其中包含 `origin` 和 `key`。首次配置或更换 Home Assistant 凭据在网页「工位接线」中完成。
+网络接线先用 `scan_home_assistant_slots` 读取选定控制器。首次只读扫描仍要传 `revision`，可以传空字符串以使用当前版本。保存时带上原 `scan`、`revision` 和逐槽位的改动。每项改动包含 `serial` 和 `allow_agent`，空序列号表示解除绑定。跨控制器移交时还需要原接线的 `move_from`，其中包含 `origin` 和 `key`。首次配置或更换 Home Assistant 凭据在网页「工位接线」中完成。
 
-从槽位识别板卡会触发复位。取得用户确认后，使用 `list_devices` 中待识别串口的原 `key` 和 `connection_id` 提交 `identify_board_at_control_slot`。串口控制器还需要它自己的连接编号及槽位号。Home Assistant 使用实时扫描得到的 `scan` 和槽位键。用 `get_task(request_id=…)` 跟踪原任务，识别成功后再单独保存接线。执行器没有 `eeprom_identity` 能力时，任务仍以 `serial: ''`、`paired` 对象和诊断码 `pair-only-pending-serial` 完成：USB 和串口已配对，板号待定。这时不要重试识别，也不要用空序列号保存接线；之后通过串口登录识别补上板号。接线已变化或保存回执丢失时，先重新读回当前状态。
+**执行这些操作前，先让用户确认允许复位的板卡和槽位。** 只需要接线清单时使用 `list_control_slots`。以下工具仅对主访问身份开放。
 
-批量识别同样会复位板卡，只在取得用户确认后调用 `identify_boards_at_control_slots`。参数只有四个：`controller` 是 `list_control_slots` 返回的 Home Assistant 控制器 ID，`slots` 是 1 到 4 个不重复的槽位号（0 到 3），`request_id` 是稳定的请求编号，`allow_agent` 可选，未提供时默认开启。工具先按 `request_id` 查找原任务，找到就直接返回原任务。找不到时，工具读取当前配置版本，用已保存的控制器凭据实时扫描这个控制器，再提交批次。控制器没有保存凭据，或者所选槽位不在实时清单里时，返回 409，不复位任何板卡。
+**已选串口。** 用 `list_devices` 中待识别串口的 `key` 和 `connection_id` 调用 `identify_board_at_control_slot`。串口控制器还需要它自己的连接编号和槽位号，识别成功后单独保存接线。Home Assistant 使用实时扫描的 `scan` 和槽位键，识别后检查 `slot_binding` 的自动保存结果。若得到 `pair-only-pending-serial`、空板号和 `paired`，只证明 USB 和串口已配对。请通过串口登录识别补上板号，不要用空板号保存或重新发起识别。
 
-工具会按槽位顺序逐个复位。原板卡正被任务、输入占用或中心分配占用的槽位会被跳过，不发控制器命令。每个槽位绑定后立即保存接线；保存失败时身份保持绑定，回执的 `slot_binding` 为 `identity-bound-slot-unsaved` 并给出原因。`allow_agent` 只用于新板卡或换板后的板卡，同一块板保留原有权限。
+**不预选串口。** 用 `identify_boards_at_control_slots`。传入 `list_control_slots` 返回的已保存 Home Assistant 控制器 ID、`slots` 和稳定的 `request_id`。识别一个槽位也用这个工具，例如 `slots=[2]`。可以选择 1 到 4 个互不重复的槽位号，范围为 0 到 3。工具按原请求编号查找任务，尚无任务时读取配置版本并实时扫描控制器。没有保存控制器凭据或所选槽位已不在清单中时，收到 409，请先在网页核对接线。
 
-返回结果包含批次任务和 `slots`。`slots` 每项给出槽位号 `slot`、状态 `status`、诊断码 `code`、序列号 `serial`、接口别名 `port_alias`、串口路径 `port`、USB 目标 `usb`、`slot_binding` 和 `diagnosis`；槽位跳过时还有 `blocking_task_id`。刚提交时 `slots` 为空。之后用 `get_task(request_id=…)` 轮询，从 `result.slots` 读取同样的字段，不要重复调用这个工具。规则详见[批量识别槽位](hardware-control.md#批量识别槽位)。
+第一遍逐槽探测，不保存。第二遍排除重复板号，每个槽位绑定成功后立即保存。原板被任务、输入占用或中心分配占用时，跳过该槽位。新板和换板使用 `allow_agent`，默认开启。同板保留该槽位原权限。若 `slot_binding.state` 为 `identity-bound-slot-unsaved`，身份已经绑定，请按 `reason` 核实后补存。
+
+可选的 `restore_os` 默认为 `false`。开启后，工位在第二遍结束后按槽号复位，间隔至少 2 秒，并行观察原串口，每块板最多多等约 90 秒。整批独占 USB 枚举，其他识别、核对和刷机探测可能收到 423。用 `get_task(request_id=…)` 轮询。逐槽查看 `result.slots` 下的 `serial`、`port_alias`、`usb`、`slot_binding`、`diagnosis`、`message` 和 `restore`。复位确认后还要看 `restore.verified` 是否为真，才能知道工位是否观察到 Linux 启动。详见[批量识别槽位](hardware-control.md#批量识别槽位)。
+
+**核对已保存的槽位。** 先用同一主访问凭据调用 `scan_home_assistant_slots`，传入控制器的 `origin`、`controller`、`live=true` 和接线版本 `revision`（可传空字符串）。从实时扫描结果中取 `scan`、槽位键 `slot`（原行的 `key`）和 `revision`，再用一个新的 `request_id` 调用 `verify_control_slot`。不要用数字序号代替槽位键。MCP 进程只保留最近 32 次实时扫描的核对信息。进程重启、记录被淘汰或接线版本变化后，先重新扫描。核对成功时检查 `serial`、`verified_by` 和 `diagnosis`。板卡会留在下载模式。回系统前再取得复位许可，核实原板当前连接、可用动作和接线版本后，用 `start_task` 提交 `hardware-reset`，通过串口确认启动结果。
+
+**按已绑定板号进入下载。** 用 `enter_bound_board_download` 传入完整的 `serial` 和新的 `request_id`。`mode=console` 且 `started=false` 表示串口在线，未复位。若确实需要复位进入下载，核对当前连接后使用现有的 `reboot_to_bootrom`。只有 USB 时，工位要求有唯一已核实的刷机口及可用控制器。`started=true` 仅表示已提交。`ok` 和 `entered` 均为真时，读取任务和 `flash_target` 核实板号、目标和代次。遇到 `usb-download-no-known-port` 或 `usb-download-multiple-ports`，先核实刷机口，不猜测 USB 设备。
+
+以上两项工具可传 `wait_seconds`，默认 45 秒，可填 0 到 60。正数最多按 45 秒计，包含提交和查询时间。传 0 表示不轮询，仍会提交并在需要时核对原请求。若超时、收到未知结果或连接中断，**只用原请求编号调用 `get_task` 追查**。遇到 423 时，若有 `blocking_task_id`，先检查阻塞任务。不能因为暂时查不到任务就重新发起复位。
 
 ## 文件传输
 

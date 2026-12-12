@@ -116,6 +116,10 @@ decklabctl --device riscv-118 log --file serial-20260919.log
 
 ## 执行与操作归属
 
+工位在 MCP 任务中用 `mcpc-` 开头的 `client_id` 区分调用凭据。这个标记由进程内密钥和凭据生成，重启后可能改变。同一凭据开多个对话时标记相同，不能用它区分对话、推断操作者姓名或代替授权。复核任务时还要比对请求编号、任务编号、目标板号和连接编号。
+
+`list_devices` 返回 `registry_degraded=true` 时先停止写入，恢复后重读清单。主访问用户看到的 `port_candidate` 是历史候选，不能据此认领串口。接线、核对与下载的选择方法见 [MCP 工位接线](mcp.md#工位接线)。
+
 `--actor` 或 `DECKLAB_ACTOR` 指定操作者，例如 `claude-code/session-42`。默认 `agent`。
 这是自报名称，不是认证凭据。网页操作记录显示操作者、命令、会话状态、退出码及日志入口。
 人在网页中旁观 agent SSH 时默认只读；点击“介入此会话”后可以向同一 shell 输入，系统会记录

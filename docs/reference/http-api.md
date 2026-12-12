@@ -190,21 +190,28 @@ revisions and stop the existing collector before that same process re-executes.
 contains SSH passwords, identity/archive data or grants. `probe` uses the
 existing `{mode, command}` schema.
 
-`GET /api/port-aliases` is owner-only and returns `{ports, revision}`, where
-`ports` maps a serial attachment path (the `by_path` of `/api/devices`) to the
-alias of that physical hub port. `POST /api/port-aliases` takes
-`{port, alias}`; an alias is 1–32 characters without control characters and
-names at most one port, compared case-insensitively (409 on a clash). An empty
-`alias` removes it. `POST /api/port-aliases` also accepts
-`{action:"number", ports:[...]}` to assign `"0"`…`"N-1"` in list order in one
-atomic write: an empty list, a duplicate, an invalid port or more than
-`MAX_PORTS` entries returns 400; a clash with an unselected port's alias, or a
-new port that would grow the file past `MAX_PORTS` entries, returns 409 and
-changes nothing. The response is still `{ports, revision}`. Aliases are
-station-wide display metadata and stable port numbers stored in
-`port-aliases.json` under the runtime directory. They are not board identity and
-do not change any device record. Control denies Agent and web-share credentials
-before proxying this API.
+`GET /api/port-aliases` returns `{ports, revision, guarded:true}` to the owner.
+`ports` maps the `by_path` strings in `/api/devices` to physical port aliases.
+Only the owner can read or write this map. New pages require `guarded:true`
+before enabling either form of `POST /api/port-aliases`.
+
+* Send `{port, alias, revision, connection_id}` to edit one port. Use the
+  observed connection ID, or an empty string for an empty port. A nonempty
+  alias has 1–32 characters, excludes control characters and must be unique
+  ignoring case. An empty alias removes the mapping.
+* Send `{action:"number", ports, connection_ids, remove_ports, revision}` to
+  assign `"0"` through `"N-1"` in display order. Supply one connection ID for
+  each live, addressable port in the same order. Include only confirmed,
+  unoccupied historical ports in `remove_ports`, or pass an empty array.
+
+The collector rechecks the revision, attachments and removals before replacing
+`port-aliases.json` atomically. It returns the updated map and revision with
+`guarded:true`. A malformed list returns 400. A stale revision or attachment,
+an alias collision or a full map returns 409. Refresh and confirm the new list
+before retrying. An unavailable registry blocks writes with 503. Older clients
+can still send `{port, alias}` or `{action:"number", ports}` without revision
+checks. Legacy numbering cannot request removals. Editing an alias never
+changes a board identity.
 
 `GET /api/port-history` returns read-only interface intervals recorded at
 identity binding. Query exactly one of `port` (the serial attachment path from
@@ -373,18 +380,44 @@ per-slot receipts in `result.slots` through `/api/task`; cancel with
 result over 48 KiB is refused with 413 and never stored truncated. See
 [batch slot identification](../modules/hardware-control.md#批量识别槽位).
 
+Pass one gathers evidence for all requested slots. Pass two excludes duplicate
+serials and saves each eligible binding immediately. Check the per-slot
+`slot_binding.state`, `diagnosis.code`, `message` and any `blocking_task_id`.
+`control-not-sent` indicates a failure before dispatch. A missing acknowledgement
+after dispatch leaves the outcome uncertain. Poll the original request.
+
+With `restore_os=true`, resets start at least two seconds apart after pass two.
+The station observes the original UARTs concurrently for up to 90 seconds
+each. A `restore.result` of `reset` records an acknowledgement. Look for
+`restore.verification=linux` and `restore.verified=true` for a Linux boot marker.
+Failures during this phase leave the recorded identities and saves intact.
+
 `POST /api/usb-download-resolve` takes `{serial, request_id, client_id}` from
-the primary browser. A live serial console keeps the existing controlled
+the primary caller. A live serial console keeps the existing controlled
 download and answers 200 with `{available: true, mode: "console"}`; nothing is
 reset. Without a console the board must have a verified USB flashing port in
 `flash_targets` and a bound slot controller. The route then starts the Go
-USB-only controlled download and answers 202 with `{task}`. Only a new
+USB-only controlled download and answers 202 with `mode=usb-only` and a task. Only a new
 enumeration on that port is a candidate. A BootROM candidate is read through
 its EEPROM child to load the RAM loader, and only a loader whose strong serial
 equals the board is published. Missing a verified port, a controller or the Go
 `usb_only_download` capability answers 409 with a Chinese reason before any
 controller command. A board swap or rotation removes the port's last verified
 serial, so the route refuses instead of guessing.
+An absent or ambiguous known flashing port adds the machine-readable
+`code` `usb-download-no-known-port` or `usb-download-multiple-ports`, respectively.
+Read `reason` when an older collector omits the code. A 423 response may include
+`blocking_task_id` when the caller may inspect the task that holds the resource.
+After a lost reply, query the original request ID and serial. Never resubmit
+the reset to find out what happened.
+
+For a published download target, `result.serial_evidence` accompanies the
+existing `result.flash_target`. Match the serial and target generation before
+using a verified reading. `previous_source` describes a past observation.
+Fastboot sequence task details may include `flash.failure`, `step_receipts`,
+`steps_completed` and `last_step`. Check `steps_truncated` and `script_truncated`
+before interpreting a partial record. `storage_writes` classifies the complete
+script. Use `write_result` to assess the outcome of this run.
 
 `/api/control-slots` lists saved controller IDs with their `origin`, `name`,
 `area` and `credential_saved`. A `discover` request with `origin` and a
@@ -398,10 +431,24 @@ Assistant checks control permission when the selected action is sent. The
 destination change can include `move_from: {origin, key}` when the user
 confirms a move from an already saved slot. The station checks that the
 source still belongs to the same board and commits both slot changes together.
+
+Only read-only `discover` and `saved` scans can use an omitted or empty
+`revision` to select the current snapshot. A stale explicit revision returns 409.
+Use the resulting version and exact slot key for writes. Match the returned
+`slot_digest` before displaying a historical diagnosis on a slot.
+`verify-slot` takes a live `scan`, `slot`, `revision` and `request_id`. It resets
+the saved board, records the verified download target and does not change the
+binding. On success the board remains in download mode. Returning to the OS
+requires a separate approved `hardware-reset` after checking the connection.
+
 `retry-slot-save` rewrites one Home Assistant slot whose identity is already
 bound while its automatic save failed. Send `origin`, the slot `key` from the
-scan and the identified `serial`; optional `allow_agent` keeps the same
-board's value when omitted and starts a board new to that slot with AI access.
+scan and the identified `serial`. Send the reviewed `expected_serial` (empty
+for an empty slot) together with a boolean `allow_agent`. A changed binding
+returns `wiring-changed`. A matching board keeps its current permission.
+For a new board the page passes the original batch choice, or false when
+that choice is unavailable. Legacy clients omitting both fields default to
+enabled on a new board.
 The action does not bind an identity or reset a board. It returns `{ok, state,
 reason, revision}` with the same meanings as the automatic save. Only the
 primary access identity may call it.
@@ -486,6 +533,20 @@ If waiting expires before a download device is selected, `result.download_observ
 records `original-adb-still-enumerated` when the original physical ADB enumeration
 is still present at the deadline, or `no-matching-download-device` otherwise.
 The original control receipt remains available in `result.control`.
+
+`/api/devices` reports a boolean `registry_degraded` even when the device
+list is empty. If it or any row reports degradation, suspend writes and refresh
+the directory and wiring after recovery. An owner may see `port_candidate`
+on an idle, unidentified attachment. Its `source` is `last-path` or `handoff`.
+`ambiguous` and `others` indicate alternative matches. All candidates are
+historical hints. Never select a board or resume an old terminal on that basis.
+Check `flash_mode_current` for a verified current mode. `flash_mode` and
+`flash_last_seen` may describe an earlier observation. A stale, mismatched
+or degraded observation cannot establish a verified serial in the directory.
+
+`/api/health` reports `registry_owner` and `registry.state`. A slow registry
+can report `degraded` while the collector still responds. Loss of the Go
+registry process returns 503. Check these fields separately from HTTP status.
 
 `/api/health` returns process responsiveness separately from logging and storage
 status: HTTP 200 and `ok=true` do not imply a healthy board or successful log
