@@ -95,6 +95,50 @@ def boot_marker(text):
     return ''
 
 
+class ConsoleBootWatch:
+    """Observe one reset on the bound connection, starting at dispatch."""
+
+    def __init__(self, device, connection_id):
+        self.device, self.connection_id = device, connection_id
+        self.path = device.by_path
+        self.carry = ''
+        self.unavailable = self.status()
+        self.offset = device.now_off() if not self.unavailable else 0
+
+    def status(self):
+        device = self.device
+        if not device.present or device.stop.is_set() or device.connection_id != self.connection_id:
+            return 'uart-changed'
+        if device.fd is None or device.capture_paused.is_set():
+            return 'not-watched'
+        return ''
+
+    def poll(self, manager):
+        if self.unavailable:
+            return self.unavailable
+        device = self.device
+        with manager.lock:
+            if manager.devices.get(self.path) is not device:
+                return 'uart-changed'
+            status = self.status()
+            if status:
+                return status
+            # Snapshot offset and bytes together so the next poll cannot
+            # duplicate a partial line appended between the two calls.
+            with device.cv:
+                end = device.now_off()
+                if end == self.offset:
+                    return ''
+                start = max(self.offset, end - MAX_POLL_TEXT, device.base)
+                if start != self.offset:
+                    self.carry = ''
+                text = device._since(start)
+                self.offset = end
+        lines = (self.carry + text).split('\n')
+        self.carry = lines[-1][-512:]
+        return 'linux' if any(boot_marker(line) == 'linux' for line in lines) else ''
+
+
 class BootOutputObserver:
     """Watch every collected, non-controller, physical UART for new output.
 

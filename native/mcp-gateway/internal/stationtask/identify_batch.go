@@ -180,17 +180,41 @@ type identifyBatchSlotBinding struct {
 // identifyBatchRestore is one bound slot's reset back to its OS after the
 // batch (restore_os). It never changes the identification.
 type identifyBatchRestore struct {
-	Requested  bool    `json:"requested"`
-	Result     string  `json:"result"`
-	Error      string  `json:"error,omitempty"`
-	StartedAt  float64 `json:"started_at,omitempty"`
-	FinishedAt float64 `json:"finished_at,omitempty"`
+	Requested    bool    `json:"requested"`
+	Result       string  `json:"result"`
+	Error        string  `json:"error,omitempty"`
+	StartedAt    float64 `json:"started_at,omitempty"`
+	FinishedAt   float64 `json:"finished_at,omitempty"`
+	Verified     bool    `json:"verified"`
+	Verification string  `json:"verification,omitempty"`
+	VerifiedAt   float64 `json:"verified_at,omitempty"`
 }
 
-func (r identifyBatchRestore) valid() bool {
-	return validBatchCode(r.Result) && r.Result != "" && len(r.Error) <= 512 &&
-		!strings.ContainsFunc(r.Error, func(ch rune) bool { return ch < 32 }) &&
-		r.StartedAt >= 0 && r.FinishedAt >= r.StartedAt
+func (r identifyBatchRestore) valid(progress bool) bool {
+	if len(r.Error) > 512 || strings.ContainsFunc(r.Error, unicode.IsControl) || r.StartedAt < 0 {
+		return false
+	}
+	if r.Verification == "waiting" {
+		return progress && r.Result == "reset" && r.Requested && !r.Verified && r.VerifiedAt == 0 && r.FinishedAt == 0
+	}
+	if r.FinishedAt < r.StartedAt {
+		return false
+	}
+	if r.Verification == "linux" {
+		return r.Result == "reset" && r.Requested && r.Verified && r.VerifiedAt > 0 &&
+			r.VerifiedAt >= r.StartedAt && r.VerifiedAt <= r.FinishedAt
+	}
+	if r.Verified || r.VerifiedAt != 0 {
+		return false
+	}
+	switch r.Result {
+	case "reset":
+		// Old receipts have no verification fields.
+		return r.Verification == "" || r.Requested && slices.Contains([]string{"timeout", "uart-changed", "not-watched", "cancelled"}, r.Verification)
+	case "failed", "skipped", "cancelled":
+		return r.Verification == ""
+	}
+	return false
 }
 
 // identifyBatchReceipt is one slot's archived result. Its JSON, apart from the
@@ -1266,7 +1290,7 @@ func identifyBatchRestoreSlot(ctx context.Context, tx *sql.Tx, req identifyBatch
 	var record identifyBatchRestore
 	decoder := json.NewDecoder(bytes.NewReader(req.Restore))
 	decoder.DisallowUnknownFields()
-	if len(req.Restore) > 512 || decoder.Decode(&record) != nil || decoder.More() || !record.valid() {
+	if len(req.Restore) > 2048 || decoder.Decode(&record) != nil || decoder.More() || !record.valid(false) {
 		return identifyBatchInvalid
 	}
 	task, err := readRunningIdentifyBatch(ctx, tx, req.TaskID, true)
@@ -1327,7 +1351,7 @@ func validBatchProgress(raw json.RawMessage, slots int) bool {
 	}
 	for _, slot := range progress.Slots {
 		if slot.Slot < 0 || slot.Slot > 3 || !validBatchCode(slot.Status) || slot.Serial != "" && !validRegistrySerial(slot.Serial) ||
-			!validPortAlias(slot.PortAlias) || slot.Restore != nil && !slot.Restore.valid() {
+			!validPortAlias(slot.PortAlias) || slot.Restore != nil && !slot.Restore.valid(progress.Phase == "restoring-board-os") {
 			return false
 		}
 	}

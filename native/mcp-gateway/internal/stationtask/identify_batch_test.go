@@ -905,7 +905,20 @@ func TestIdentifyBatchRestoreReceiptIsArchivedAndValidatedInProgress(t *testing.
 	batchJournalOK(t, conn, batchBindRequest(id, probe, []string{probe.echo}, batchPending))
 	batchJournalOK(t, conn, identifyBatchRequest{Action: "slot-binding", Actor: "web", TaskID: id, Slot: 0,
 		SlotSave: json.RawMessage(`{"state":"saved","revision":"` + strings.Repeat("a", 64) + `"}`)})
-	restore := `{"requested":true,"result":"reset","started_at":10,"finished_at":12}`
+	waiting := `{"requested":true,"result":"reset","started_at":10,"verification":"waiting"}`
+	progressOnly := json.RawMessage(`{"phase":"restoring-board-os","slot":0,"total":1,"slots":[{"slot":0,"status":"bound","restore":` + waiting + `}]}`)
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "update", Actor: "web", TaskID: id, Progress: progressOnly})
+	for _, invalid := range []string{waiting,
+		`{"requested":true,"result":"reset","verified":true,"verification":"timeout"}`,
+		`{"requested":true,"result":"failed","verification":"linux","verified":true,"verified_at":1,"finished_at":2}`,
+		`{"requested":true,"result":"reset","verification":"linux"}`,
+		`{"requested":true,"result":"reset","verification":"linux","verified":true,"verified_at":9,"started_at":10,"finished_at":12}`,
+		`{"result":"failed","error":"` + strings.Repeat("板", 171) + `"}`} {
+		_, err := identifyBatchJournal(ctx, conn, identifyBatchRequest{Action: "restore-slot", Actor: "web", TaskID: id,
+			Slot: 0, Restore: json.RawMessage(invalid)})
+		checkDesktopFailure(t, err, 400)
+	}
+	restore := `{"requested":true,"result":"reset","started_at":10,"finished_at":12,"verified":true,"verification":"linux","verified_at":11}`
 	batchJournalOK(t, conn, identifyBatchRequest{Action: "restore-slot", Actor: "web", TaskID: id, Slot: 0,
 		Restore: json.RawMessage(restore)})
 	// One restore record per slot.
@@ -922,6 +935,7 @@ func TestIdentifyBatchRestoreReceiptIsArchivedAndValidatedInProgress(t *testing.
 	batchJournalOK(t, conn, identifyBatchRequest{Action: "complete", Actor: "web", TaskID: id})
 	_, result := readBatchResult(t, conn, id)
 	if receipt := result.receipt(0); receipt == nil || receipt.Restore == nil || !receipt.Restore.Requested ||
+		!receipt.Restore.Verified || receipt.Restore.Verification != "linux" || receipt.Restore.VerifiedAt != 11 ||
 		receipt.Restore.Result != "reset" || receipt.Restore.StartedAt != 10 || receipt.Restore.FinishedAt != 12 {
 		t.Fatalf("archived receipt lost the restore outcome: %+v", receipt)
 	}
@@ -1487,5 +1501,24 @@ func TestIdentifyBatchFailureMessage(t *testing.T) {
 	_, result := readBatchResult(t, conn, id)
 	if got := result.receipt(0); got.Message != finish.Error || got.Code != finish.Code {
 		t.Fatalf("failure cause lost: %+v", got)
+	}
+}
+
+func TestIdentifyBatchRestoreErrorBytes(t *testing.T) {
+	conn, req := identifyBatchFixture(t)
+	releaseFixtureLease(t, conn)
+	probe := twoSlotProbes()[0]
+	id := probeOneSlotForBind(t, conn, req, probe)
+	batchJournalOK(t, conn, batchBindRequest(id, probe, []string{probe.echo}, batchPending))
+	message := strings.Repeat("板", 170) + "!!"
+	restore := `{"result":"failed","error":"` + message + `"}`
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "restore-slot", Actor: "web", TaskID: id, Slot: 0,
+		Restore: json.RawMessage(restore)})
+	_, result := readBatchResult(t, conn, id)
+	if result.receipt(0).Restore.Error != message {
+		t.Fatal("lost restore error")
+	}
+	if !(identifyBatchRestore{Result: "reset", Requested: true}).valid(false) {
+		t.Fatal("legacy reset without verification rejected")
 	}
 }

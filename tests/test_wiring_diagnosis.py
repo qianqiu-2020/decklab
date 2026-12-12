@@ -15,7 +15,7 @@ from decklab_core.transactions import TransactionError
 from decklab_core.tasks import (ControllerUnreachable, RegistryUnavailable, SlotEntityUnavailable,
                                 TaskCancelled, TaskError)
 from decklab_core.wiring_diagnosis import (
-    BootOutputObserver, WiringEvidence, boot_marker, classify, echo_status, identity_status, record_diagnosis,
+    BootOutputObserver, ConsoleBootWatch, WiringEvidence, boot_marker, classify, echo_status, identity_status, record_diagnosis,
     valid_diagnosis,
 )
 
@@ -72,6 +72,41 @@ class FakeTime:
 
 def manager_with(*devices):
     return SimpleNamespace(lock=threading.Lock(), devices={device.by_path: device for device in devices})
+
+
+class ConsoleBootWatchTests(unittest.TestCase):
+    def setUp(self):
+        self.device = FakeDevice('A', capture_paused=threading.Event(), cv=threading.Condition())
+        self.manager = manager_with(self.device)
+
+    def test_only_new_linux_output_on_the_original_connection(self):
+        device = self.device
+        device.receive('Linux version 5.0\n')
+        with patch('os.open', side_effect=AssertionError('opened a second reader')):
+            watch = ConsoleBootWatch(device, device.connection_id)
+            self.assertEqual(watch.poll(self.manager), '')
+            device.receive('getvar Linux version 6\nOpenSBI\nU-Boot 2025.01\nLinux ver')
+            self.assertEqual(watch.poll(self.manager), '')
+            device.receive('sion 6.1\n')
+            self.assertEqual(watch.poll(self.manager), 'linux')
+            device.receive('U-Boot 2025.01\n[  0.00] Linux version 6.1\n')
+            self.assertEqual(watch.poll(self.manager), 'linux')
+            device.connection_id = 'next'
+            device.receive('example login: ')
+            self.assertEqual(watch.poll(self.manager), 'uart-changed')
+
+    def test_unobservable_buffer(self):
+        device = self.device
+        watch = ConsoleBootWatch(device, device.connection_id)
+        device.capture_paused.set()
+        paused = ConsoleBootWatch(device, device.connection_id)
+        self.assertEqual(watch.poll(self.manager), 'not-watched')
+        device.capture_paused.clear()
+        self.assertEqual(paused.poll(self.manager), 'not-watched')
+        device.fd = None
+        self.assertEqual(watch.poll(self.manager), 'not-watched')
+        self.manager.devices.clear()
+        self.assertEqual(watch.poll(self.manager), 'uart-changed')
 
 
 class BootStageTests(unittest.TestCase):
