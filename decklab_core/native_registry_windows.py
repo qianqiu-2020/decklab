@@ -143,7 +143,7 @@ def start_worker(binary, base, guard_file):
         # The collector must drain writes and release its COM handles after Ctrl+Break.
         # This pipe-controlled worker must stay alive throughout that shutdown.
         child = subprocess.Popen([os.fspath(binary), 'station-registry-service', os.fspath(base)],
-                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  close_fds=True, startupinfo=startup, creationflags=subprocess.CREATE_NO_WINDOW)
         return child, {'parent_pid': parent_pid, 'guard_handle': guard.value, 'parent_watch': watch}
     finally:

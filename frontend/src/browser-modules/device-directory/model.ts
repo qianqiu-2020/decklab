@@ -18,7 +18,10 @@ export type PortAliases = Readonly<Record<string, string>>;
 export interface Filters {query: string; filter: Filter; sort: Sort}
 export interface Overview extends Filters {online: number; offline: number; pending: number; canNumber?: boolean}
 type InputOwner = TerminalInputLease;
+interface PreviousBoard {serial: string; label: string; observed_at: number}
 export interface Board {
+  registry_degraded?: boolean;
+  port_candidate?: PreviousBoard & {others: PreviousBoard[]};
   key: string;
   label?: string;
   attachment_label?: string;
@@ -66,6 +69,7 @@ export interface TerminalView {
   serial?: string;
   connectionId?: string;
   byPath?: string;
+  registryDegraded?: boolean;
   ownerPending?: boolean;
   inputOwner?: InputOwner | null;
 }

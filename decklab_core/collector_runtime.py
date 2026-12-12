@@ -81,6 +81,7 @@ def monitor_registry(owner, shutdown):
     if owner is None:
         yield
         return
+    from .native_registry_owner import _journal
     stop = threading.Event()
     loss_reason = None
 
@@ -90,6 +91,7 @@ def monitor_registry(owner, shutdown):
             if not owner.available():
                 loss_reason = owner.loss_reason()
                 shutdown()
+                _journal(f"注册库工作进程已退出或连接已断开（{loss_reason}）")
                 return
 
     watch_thread = threading.Thread(target=watch, name='station-registry-watch', daemon=True)

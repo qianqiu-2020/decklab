@@ -7,6 +7,7 @@ interface Cell {width: number; height: number}
 type Owner = TerminalInputLease;
 interface Gap {from: number; to: number}
 interface Board {
+  registry_degraded?: boolean;
   serial?: string;
   connection_id?: string;
   by_path?: string;
@@ -135,6 +136,7 @@ export interface View {
   connectionId?: string;
   byPath?: string;
   kind: Kind;
+  registryDegraded?: boolean;
   readonly: boolean;
   inputOwner: Owner | null;
   inputOwnerRevision?: number;

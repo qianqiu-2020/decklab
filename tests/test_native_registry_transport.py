@@ -7,7 +7,7 @@ import sys
 import tempfile
 from textwrap import dedent
 import threading
-from time import monotonic
+from time import monotonic, sleep, time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -60,7 +60,7 @@ class NativeRegistryTransportTests(unittest.TestCase):
             if parallel_prepare:
                 capability = 'parallel-prepare'
             with subprocess.Popen([sys.executable, '-B', '-u', '-c', PEER + dedent(program), capability],
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as peer:
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as peer:
                 guard = Mock()
                 guard.start_worker.return_value = (peer, {})
                 try:
@@ -300,6 +300,127 @@ class NativeRegistryTransportTests(unittest.TestCase):
                 self.assertEqual(owner.loss_reason(), f'reply-timeout ({operation})')
                 self.assertFalse(owner.available())
 
+    def test_slow_reads_and_periodic_updates_discard_late_replies_without_replay(self):
+        program = '''
+            import time
+            request = read()
+            time.sleep(.16)
+            reply(request, directory={'wrong': True})
+            next_request = read()
+            assert next_request['sequence'] == 2
+            reply(request, directory={'duplicate': True})
+            reply(next_request, directory={'paths': []})
+            sys.stdin.buffer.read()
+        '''
+        for operation, action in [('board-lease', 'status'), ('board-identity', 'touch'),
+                                  ('board-usage', 'record'), ('board-usage', 'prune'),
+                                  ('terminal-journal', 'login-metadata'), ('flash-observation', 'presence')]:
+            with self.subTest(operation=operation, action=action), self.owner(program) as owner, \
+                    patch('decklab_core.native_registry_owner.TIMEOUT', .05):
+                stopped = threading.Event()
+                with monitor_registry(owner, stopped.set):
+                    with self.assertRaises(RegistryUnavailable):
+                        owner._call(operation, {'action': action})
+                    self.assertEqual(owner.health()['last_timeout']['action'], action)
+                    self.assertEqual(owner.health()['state'], 'degraded')
+                    for _ in range(10):
+                        with self.assertRaisesRegex(RegistryUnavailable, '注册库响应慢'):
+                            owner.board_directory('lookup', serial='BOARD-A')
+                    self.assertEqual(owner._sequence, 1)
+                    until = monotonic() + 2
+                    while owner.health()['state'] == 'degraded' and monotonic() < until:
+                        sleep(.01)
+                    self.assertTrue(owner.available())
+                    self.assertEqual(owner.board_directory('serial-rescue-blocked'), {'paths': []})
+                    self.assertFalse(stopped.is_set())
+                    self.assertEqual(owner.health()['timeouts'], 1)
+
+    def test_mutation_timeout_and_future_sequence_still_stop_owner(self):
+        for action in ('claim', 'renew', 'release'):
+            with self.subTest(action=action), self.owner('read(); sys.stdin.buffer.read()', clean_exit=False) as owner, \
+                    patch('decklab_core.native_registry_owner.TIMEOUT', .05):
+                with self.assertRaises(RegistryOutcomeUnknown):
+                    owner.board_lease(action)
+                self.assertFalse(owner.available())
+        with self.owner('read(); write(dict(sequence=2))', clean_exit=False) as owner:
+            with self.assertRaises(RegistryUnavailable):
+                owner.board_directory('snapshot')
+            self.assertIn('unexpected-reply-sequence', owner.loss_reason())
+
+    def test_worker_exit_discards_untrusted_stderr(self):
+        program = '''
+            read()
+            print('x' * 100000, file=sys.stderr)
+            print('fixture' + chr(7) + 'failure', file=sys.stderr)
+            sys.exit(68)
+        '''
+        with self.owner(program, clean_exit=False) as owner:
+            with self.assertRaises(RegistryUnavailable):
+                owner.board_directory('snapshot')
+            self.assertNotIn('fixture', owner.loss_reason())
+            self.assertIn('database-connection-lost', owner.loss_reason())
+            self.assertNotIn('fixture', str(owner.health()))
+
+    def test_startup_failure_reports_only_phase_budget_and_safe_reason(self):
+        for phase, marker in [('prepare', 'metadata ='), ('activate', 'if sys.argv')]:
+            program = PEER.split(marker)[0] + "print('private fixture', file=sys.stderr)\nsys.exit(67)\n"
+            with patch(__name__ + '.PEER', program), patch('decklab_core.native_registry_owner._journal') as log, \
+                    self.assertRaises(RegistryUnavailable) as failure:
+                with self.owner('', clean_exit=False):
+                    self.fail('unexpected startup success')
+            self.assertRegex(str(failure.exception), phase + '.*30s.*worker exit 67.*worker-deadline')
+            self.assertNotIn('private fixture', str(failure.exception))
+            log.assert_called_once_with(str(failure.exception))
+
+    def test_blocked_log_does_not_block_wire_health_or_shutdown(self):
+        from decklab_core import native_registry_owner as registry
+        entered, release = threading.Event(), threading.Event()
+
+        def block(_):
+            entered.set()
+            release.wait(4)
+
+        program = "import time; request = read(); time.sleep(.2); reply(request); sys.stdin.buffer.read()"
+        with patch.object(sys, 'stderr', Mock(write=block)), patch.object(registry, 'TIMEOUT', .05):
+            try:
+                with self.owner(program) as owner:
+                    with self.assertRaises(RegistryUnavailable):
+                        owner.board_directory('snapshot')
+                    self.assertTrue(entered.wait(1))
+                    self.assertEqual(owner.health()['state'], 'degraded')
+                    for _ in range(100):
+                        registry._journal('fixture')
+                    until = monotonic() + 1
+                    while owner.health()['state'] != 'ok' and monotonic() < until:
+                        sleep(.01)
+                    self.assertEqual(owner.health()['state'], 'ok')
+                stopped = threading.Event()
+                with self.owner(program, clean_exit=False) as owner, \
+                        self.assertRaisesRegex(RuntimeError, 'reply-timeout'), monitor_registry(owner, stopped.set):
+                    start = monotonic()
+                    with self.assertRaises(RegistryOutcomeUnknown):
+                        owner.board_lease('claim')
+                    self.assertFalse(owner.available())
+                    self.assertEqual(owner.health()['timeouts'], 1)
+                    self.assertLess(monotonic() - start, .5)
+                    self.assertTrue(stopped.wait(1))
+            finally:
+                release.set()
+                registry._messages.join()
+
+    def test_startup_stages_have_independent_thirty_second_budgets(self):
+        original = NativeRegistryOwner._dispatch
+        budgets = []
+
+        def observe(owner, request, deadline):
+            budgets.append((request['operation'], round(deadline - monotonic(), 1)))
+            result = original(owner, request, deadline)
+            sleep(.1)
+            return result
+
+        with patch.object(NativeRegistryOwner, '_dispatch', observe), self.owner('sys.stdin.buffer.read()'):
+            self.assertEqual(budgets, [('prepare', 30), ('activate', 30)])
+
     def test_worker_exit_after_reply_eof_keeps_the_safe_failure_reason(self):
         program = '''
             import os
@@ -329,6 +450,103 @@ class NativeRegistryTransportTests(unittest.TestCase):
             self.assertEqual(owner.loss_reason(), 'reply-pipe-closed (pending: control-download/candidate) '
                                                   '(worker exit 67, worker-deadline)')
 
+    def test_capture_log_waits_for_read_recovery_and_is_sent_once(self):
+        from decklab_core.native_terminal_journal import NativeTerminalJournal
+
+        program = """
+            import time
+            request = read()
+            assert request['action'] == 'status'
+            time.sleep(.25)
+            reply(request)
+            request = read()
+            assert request['sequence'] == 2 and request['action'] == 'capture-log'
+            assert len(request['capture']) == 1
+            reply(request, terminal={'changed': True})
+            assert sys.stdin.buffer.read() == b''
+        """
+        with self.owner(program) as owner, patch('decklab_core.native_registry_owner.TIMEOUT', .07):
+            journal = NativeTerminalJournal(owner)
+            journal.queue_capture_event('A', {'event': 'serial-capture-started'})
+            waiting = threading.Event()
+            admit = owner._admit_call
+
+            def observe(*args):
+                waiting.set()
+                return admit(*args)
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                # The flush has passed the initial health check but cannot
+                # enter until the read has timed out and released admission.
+                with owner._lock:
+                    with patch.object(owner, '_admit_call', observe):
+                        pending = pool.submit(journal.flush_capture_events)
+                        self.assertTrue(waiting.wait(1))
+                    with self.assertRaises(RegistryUnavailable):
+                        owner.board_lease('status', serial='A')
+                self.assertFalse(pending.result(timeout=1))
+            with patch.object(owner, '_admit_call', side_effect=AssertionError('unexpected admission')):
+                self.assertFalse(journal.flush_capture_events())
+            self.assertEqual(len(journal._capture_pending), 1)
+            self.assertEqual(owner._sequence, 1)
+            self.assertTrue(owner.available())
+            until = monotonic() + 2
+            while owner.health()['state'] == 'degraded' and monotonic() < until:
+                sleep(.01)
+            self.assertTrue(journal.flush_capture_events())
+            self.assertTrue(journal.flush_capture_events())
+            self.assertFalse(journal._capture_pending)
+            self.assertEqual(owner._sequence, 2)
+
+    def test_dispatched_capture_log_timeout_stops_owner(self):
+        with self.owner('read(); sys.stdin.buffer.read()', clean_exit=False) as owner, \
+                patch('decklab_core.native_registry_owner.TIMEOUT', .05):
+            with self.assertRaises(RegistryOutcomeUnknown):
+                owner.terminal_journal('capture-log', mutates=True, capture=[{}])
+            self.assertFalse(owner.available())
+            self.assertEqual(owner._sequence, 1)
+
+    def test_degraded_background_write_scope(self):
+        from decklab_core.native_registry_owner import _abandonable, _background_write
+        for operation, action, fields in (
+                ('terminal-journal', 'capture-log', {}), ('flash-observation', 'snapshot', {}),
+                ('board-identity', 'attach-connection', {}), ('board-identity', 'record-adb-path', {}),
+                ('board-identity', 'register-observed-bmc', {}),
+                ('board-identity', 'bind', dict(info={'serial_source': 'redfish'}, path='')),
+                ('artifact', 'change', dict(change={'state': 'expired'}))):
+            self.assertTrue(_background_write(operation, dict(fields, action=action)))
+            self.assertFalse(_abandonable(operation, action))
+        for operation, action in [('board-identity', 'bind'), ('terminal-journal', 'close'),
+                                  ('board-lease', 'claim'), ('artifact', 'change')]:
+            self.assertFalse(_background_write(operation, dict(action=action)))
+
+    def test_degraded_discovery_never_dispatches_snapshot(self):
+        from decklab_core.flash_discovery import FlashDiscovery
+        with self.owner('read(); sys.stdin.buffer.read()') as owner, \
+                patch('decklab_core.native_registry_owner.TIMEOUT', .05):
+            manager = SimpleNamespace(store=None, tasks=SimpleNamespace(registry_owner=owner))
+            executor = Mock()
+            discovery = FlashDiscovery(manager, executor, argv=['fixture'])
+
+            def slow(*args, **kwargs):
+                with self.assertRaises(RegistryUnavailable):
+                    owner.board_directory('snapshot')
+                return {'devices': []}
+
+            executor.discover.side_effect = slow
+            for _ in range(2):
+                with self.assertRaises(RegistryUnavailable) as failure:
+                    discovery.refresh()
+                self.assertNotIsInstance(failure.exception, RegistryOutcomeUnknown)
+                self.assertEqual(owner._sequence, 1)
+                self.assertTrue(owner.available())
+            executor.discover.assert_called_once()
+        with self.owner('read(); sys.stdin.buffer.read()', clean_exit=False) as owner, \
+                patch('decklab_core.native_registry_owner.TIMEOUT', .05):
+            with self.assertRaises(RegistryOutcomeUnknown):
+                owner.flash_observation('snapshot', observed=[])
+            self.assertFalse(owner.available())
+
     def test_flash_observation_read_timeout_keeps_the_owner_available(self):
         program = '''
             request = read()
@@ -343,6 +561,9 @@ class NativeRegistryTransportTests(unittest.TestCase):
                 owner.flash_observation('presence')
             self.assertEqual(timed_out.exception.status, 503)
             self.assertTrue(owner.available())
+            with self.assertRaises(RegistryUnavailable):
+                owner.flash_observation('presence')
+            owner._retry_at = 0
             self.assertEqual(owner.flash_observation('presence'), [])
 
     def test_flash_cache_reference_timeout_skips_cleanup_and_keeps_owner_available(self):
@@ -361,6 +582,9 @@ class NativeRegistryTransportTests(unittest.TestCase):
                 _snapshot(owner, consume=lambda _: self.fail('cleanup ran without a reference snapshot'))
             self.assertEqual(timed_out.exception.status, 503)
             self.assertTrue(owner.available())
+            with self.assertRaises(RegistryUnavailable):
+                owner.flash_observation('presence')
+            owner._retry_at = 0
             self.assertEqual(owner.flash_observation('presence'), [])
 
     def test_oversized_flash_preview_is_rejected_before_sending(self):
@@ -376,6 +600,22 @@ class NativeRegistryTransportTests(unittest.TestCase):
             self.assertEqual(rejected.exception.status, 400)
             self.assertEqual(owner.board_directory('lookup', serial='BOARD-A'), {'record': {'detected_at': None}})
 
+    def test_query_timeout_updates_health_and_recovers(self):
+        program = """
+            request = read()
+            write(dict(version=1, sequence=1, status=503, detail='task receipt read timed out'))
+            reply(read(), tasks=[])
+            sys.stdin.buffer.read()
+        """
+        with self.owner(program) as owner:
+            with self.assertRaises(RegistryUnavailable):
+                owner.query(actor='web')
+            self.assertEqual(owner.health()['last_timeout']['operation'], 'query')
+            self.assertEqual(owner.health()['state'], 'degraded')
+            owner._retry_at = 0
+            self.assertEqual(owner.query(actor='web')['tasks'], [])
+            self.assertEqual(owner.health()['state'], 'ok')
+
     def test_board_directory_retryable_reply_does_not_stop_owner(self):
         program = '''
             first = read()
@@ -390,7 +630,13 @@ class NativeRegistryTransportTests(unittest.TestCase):
             with self.assertRaises(RegistryUnavailable):
                 owner.board_directory('lookup', serial='BOARD-A')
             self.assertTrue(owner.available())
+            self.assertEqual(owner.health()['state'], 'degraded')
+            self.assertEqual(owner.health()['last_timeout']['action'], 'lookup')
+            with self.assertRaises(RegistryUnavailable):
+                owner.board_directory('lookup', serial='BOARD-A')
+            owner._retry_at = 0
             self.assertEqual(owner.board_directory('lookup', serial='BOARD-A'), {'record': {'detected_at': None}})
+            self.assertEqual(owner.health()['state'], 'ok')
 
     def test_registry_queue_wait_does_not_spend_the_worker_reply_budget(self):
         program = '''
@@ -419,7 +665,7 @@ class NativeRegistryTransportTests(unittest.TestCase):
                     return gate.acquire(timeout=timeout)
 
                 gate_proxy = SimpleNamespace(acquire=acquire, release=gate.release)
-                clock = SimpleNamespace(monotonic=lambda: monotonic() + clock_offset)
+                clock = SimpleNamespace(time=time, monotonic=lambda: monotonic() + clock_offset)
                 with (patch.object(owner, field, gate_proxy),
                       patch('decklab_core.native_registry_owner.ADMISSION_TIMEOUT', 2),
                       patch('decklab_core.native_registry_owner.TIMEOUT', 2),

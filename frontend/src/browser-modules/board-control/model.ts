@@ -1,7 +1,7 @@
 /* Board control intent, capabilities and dialog state. */
 export const actions = ['reset', 'enter-download', 'power-on', 'power-off', 'wake'] as const;
 export type Action = typeof actions[number];
-export interface View {key: string; serial?: string; connectionId?: string}
+export interface View {registryDegraded?: boolean; key: string; serial?: string; connectionId?: string}
 interface Wiring {name: string; number: number; revision?: string}
 export interface Management {
   provider: string;

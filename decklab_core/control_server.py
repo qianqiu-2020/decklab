@@ -2409,7 +2409,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if tab is not None:
                 headers[CLIENT_ID_HEADER] = tab
             flash_routes = ('/api/flash-target', '/api/flash-capabilities', '/api/flash-discover', '/api/image-library')
-            if route in ('/api/task-start', '/api/rescue', '/api/identify', '/api/port-history', '/api/identify-batch',
+            if route in ('/api/devices', '/api/task-start', '/api/rescue', '/api/identify', '/api/port-history', '/api/identify-batch',
                          '/api/usb-download-resolve', *flash_routes):
                 headers['X-DeckLab-Owner'] = '1' if self._owner_authorized() else '0'
             if share_creator:

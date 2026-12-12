@@ -9,7 +9,7 @@ import sys
 from threading import Lock, Thread
 import time
 
-from .tasks import TaskError
+from .tasks import RegistryUnavailable, TaskError
 
 
 COMMAND = r"""
@@ -195,6 +195,8 @@ class BoardUsageSampler:
             if self.store is not None:
                 try:
                     self.store.record_board_usage(serial, sample)
+                except RegistryUnavailable:
+                    pass  # The owner reports timeouts once per incident.
                 except (sqlite3.Error, TaskError):
                     LOGGER.exception('Could not persist a board resource sample')
             if cache and cache[-1]['sampled_at'] == sample['sampled_at']:
@@ -208,6 +210,8 @@ class BoardUsageSampler:
             if self.store is not None:
                 try:
                     samples = self.store.board_usage_samples(serial, now - USAGE_WINDOWS['hour'], now, 64)
+                except RegistryUnavailable:
+                    pass  # The owner reports timeouts once per incident.
                 except (sqlite3.Error, TaskError):
                     LOGGER.exception('Could not restore board resource samples')
             self.history[serial] = deque(samples, maxlen=64)
@@ -270,6 +274,8 @@ class BoardUsageSampler:
             self.prune_at = now + USAGE_WINDOWS['hour']
             try:
                 self.store.prune_board_usage(time.time() - USAGE_WINDOWS['week'])
+            except RegistryUnavailable:
+                pass
             except (sqlite3.Error, TaskError):
                 LOGGER.exception('Could not prune board resource samples')
         if (sys.platform != 'linux' or self.store is None or now < self.next_at

@@ -133,7 +133,9 @@ def main():
         grants = AgentGrantStore(os.path.join(BASE, 'agent-grants.sqlite3'))
         try:
             with BoundedThreadingTCPServer(('127.0.0.1', 0), web.Handler) as collector:
-                manager = WindowsManager(store, consume_handoff(HANDOFF), profiles=profiles, registry_owner=owner)
+                handoff = consume_handoff(HANDOFF)
+                manager = WindowsManager(store, handoff, profiles=profiles, registry_owner=owner)
+                handoff.commit(HANDOFF)
                 attach_agent_grants(manager, grants)
                 collector.manager = manager
                 configure_collector(collector, SETTINGS)

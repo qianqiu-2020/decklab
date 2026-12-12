@@ -68,12 +68,14 @@ def _adb(ctx):
     return _usb_link(ctx.snapshot['usb_wiring'].get('adb'), 'adb')
 
 
-def _identity_conflict(manager, serial):
+def _identity_conflict(ctx, serial):
+    manager = ctx.manager
     catalogue = getattr(manager, 'board_registry', None) or getattr(manager, 'store', None)
     try:
         return bool(catalogue and catalogue.has_conflict(serial))
     except RegistryUnavailable:
-        raise uart_native.UartDiscoveryError('暂无法核实 Fastboot 板卡身份') from None
+        ctx.snapshot.update(registry_degraded=True, input_owner=None, operation=None)
+        return True
 
 
 def _fastboot(ctx):
@@ -88,7 +90,7 @@ def _fastboot(ctx):
         fastboot['capabilities'] = ['flash'] if flash_book.available(serial, ctx.actor)['supported'] else []
         if fastboot['state'] == 'unknown':
             fastboot['state'] = 'configured'
-    if fastboot['capabilities'] and _identity_conflict(ctx.manager, serial):
+    if fastboot['capabilities'] and _identity_conflict(ctx, serial):
         fastboot.update(state='ambiguous', capabilities=[])
     return fastboot
 
@@ -271,7 +273,7 @@ def _link_evidence(ctx, serial_only):
                     flash_state=flash_state, flash_location=flash.get('path') or '',
                     flash_available=flash_book is not None, flash_configured=flash_configured,
                     flash_supported=flash_supported, identity_error=identity_error,
-                    identity_conflict=check_conflict and _identity_conflict(ctx.manager, serial),
+                    identity_conflict=check_conflict and _identity_conflict(ctx, serial),
                     ssh_active=_ssh_session_active(ctx.device), ssh_address=bool(ssh_address(info)),
                     ssh_service=info.get('sshd') in ('active', 'running'),
                     ssh_saved=bool((snapshot.get('ssh_settings') or {}).get('saved')),

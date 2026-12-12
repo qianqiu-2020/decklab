@@ -98,6 +98,7 @@ function harness(storage = new Map(), clock = Date) {
   for (const name of ['board-links.js', 'devices.js']) {
     vm.runInNewContext(readAsset('static/' + name).toString(), context);
   }
+  context.DeckLabUI = {showTerminalStatus() {}};
   const controller = context.DeckLabDevices.create({ byId,
     fetch: (url, init) => new Promise((resolve, reject) => requests.push(Object.assign(
       payload => resolve({ok: true, json: () => Promise.resolve(payload)}),
@@ -109,7 +110,7 @@ function harness(storage = new Map(), clock = Date) {
   function pointer(name, x, y, target = doc) {
     return target.emit(name, {pointerType:'mouse', pointerId:1, isPrimary:true, button:0, clientX:x, clientY:y});
   }
-  return { byId, controller, opened, usageHistory, storage, card, pointer, doc, grid, requests,
+  return { byId, controller, createMode:context.DeckLabDevices.createMode, opened, usageHistory, storage, card, pointer, doc, grid, requests,
     bindShortcuts: bind => context.DeckLabDevices.bindShortcuts(byId, bind), bindUsbTopology: context.DeckLabDevices.bindUsbTopology,
     renderWiring(key) {
       const board = controller.find(key), host = byId('d-info');
@@ -188,6 +189,32 @@ test('a held pointer reads the current stable board identity even before repaint
   await h.poll([second]);
   card.click();
   assert.deepEqual(h.opened, ['new']);
+});
+
+test('a late stream packet cannot enable serial writing during registry degradation', () => {
+  const h = harness(), view = {sid:'serial', registryDegraded:true, inputQueue:['queued']};
+  const mode = h.createMode({isCurrent:() => true, owns:() => false, display() {}, composer() {},
+    sessionControls() {}, inputControls() {}, advance() {}, rememberOwner() {}});
+  mode.fromInventory(view, null);
+  assert.equal(view.readonly, true);
+  assert.equal(view.inputQueue.length, 0);
+  mode.fromStream(view, null);
+  assert.equal(view.readonly, true);
+  view.registryDegraded = false;
+  mode.fromInventory(view, null);
+  assert.equal(view.readonly, false);
+});
+
+test('pending history and registry warnings refresh without changing the attachment', async () => {
+  const h = harness(), port = pending('example');
+  const hint = {label:'Earlier A', serial:'SN-A', observed_at:20,
+    others:[{label:'Earlier B', serial:'SN-B', observed_at:10}]};
+  await h.poll([port]);
+  assert.doesNotMatch(h.card(port.key).textContent, /上次是/);
+  await h.poll([{...port, port_candidate:hint, registry_degraded:true}]);
+  assert.match(h.card(port.key).textContent, /上次是 Earlier A.*SN-A.*见于.*Earlier B.*SN-B.*重新识别串口.*注册库响应慢/);
+  await h.poll([port]);
+  assert.doesNotMatch(h.card(port.key).textContent, /上次是|注册库响应慢/);
 });
 
 test('reported serial collisions keep pending ports separate from their known archive', async () => {

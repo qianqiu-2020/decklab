@@ -15,7 +15,7 @@ from .flash_runner import FlashBinding, BoardControl, SerialEndpoint
 from .flash_snapshot import plan_flash_snapshot
 from .models import Board
 from .storage import IdentityError
-from .tasks import RegistryOutcomeUnknown, TaskError
+from .tasks import RegistryUnavailable, TaskError
 from .uart_native import UartDiscoveryError, native_linux_download_ports
 
 
@@ -299,7 +299,7 @@ class FlashDiscovery:
         with self.lock:
             try:
                 return self._refresh()
-            except RegistryOutcomeUnknown:
+            except RegistryUnavailable:
                 raise
             except (TaskError, ValueError, OSError):
                 retained = self._recoverable_targets()
@@ -416,6 +416,8 @@ class FlashDiscovery:
         return result
 
     def _refresh(self):
+        if self.registry_owner is not None and self.registry_owner.health()['state'] == 'degraded':
+            raise RegistryUnavailable('注册库响应慢，已暂停 USB 设备刷新')
         if not self.argv:
             return {'available': False, 'reason': 'bundled flashing executor is unavailable',
                     'targets': self._recoverable_targets()}

@@ -99,6 +99,8 @@ class BatchTaskStore(NativeDesktopTaskStore):
     final complete or fail with an honest cleanup_confirmed.
     """
 
+    reserves_pending_uarts = True
+
     def __init__(self, owner, batch):
         super().__init__(owner)
         self.batch = batch

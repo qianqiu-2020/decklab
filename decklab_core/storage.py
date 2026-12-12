@@ -338,7 +338,12 @@ class Store:
         """Port preferences do not assert a persistent board identity."""
         with self.lock:
             row = self.db.execute('SELECT document FROM probe_settings WHERE port=?', (port,)).fetchone()
-        return json.loads(row['document']) if row else None
+        if row is None:
+            return None
+        document = json.loads(row['document'])
+        if document is None:
+            raise ValueError('设备探测设置读取失败')
+        return document
 
     def set_probe_settings(self, port, document):
         from .profiles import validate_probe_settings

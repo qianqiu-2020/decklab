@@ -144,11 +144,7 @@ class WindowsManager(Manager):
                 with device.write_lock:
                     if device.stop.is_set() or device.capture_paused.is_set() or not self._matches(device):
                         return
-                    with device.cv:
-                        device.console_tail = ''
-                        device.terminal.reset_input()
-                        device.newline = device.profile.line_ending
-                    settings = device.profile.serial
+                    settings = device.prepare_reader()
                     candidate = None
                     if not device.serial:
                         try:

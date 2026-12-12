@@ -67,6 +67,14 @@ function harness({owner = false} = {}) {
     switchView(value) { ctx = value; }, select(value) { ctx = value; control.refresh(ctx); }, ctx};
 }
 (async () => {
+  const degraded = harness({owner:true});
+  degraded.select(degraded.ctx);
+  degraded.select({...degraded.ctx, registryDegraded:true});
+  degraded.requests[0].reply({supported:true, actions:['reset']}); await drain();
+  assert.equal(degraded.get('b-board-control').hidden, true);
+  assert.equal(degraded.get('b-board-slot-bind').hidden, true);
+  degraded.select(degraded.ctx);
+  assert.equal(degraded.requests.length, 2);
   const h = harness(); h.control.refresh(h.ctx);
   assert.equal(h.requests.length, 1); assert.equal(h.requests[0].body, undefined);
   h.select({key: 'B', serial: 'SN-B', connectionId: 'B1'});

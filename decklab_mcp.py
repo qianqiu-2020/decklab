@@ -130,7 +130,8 @@ SEQUENCE_EVENT_PAGES = 20
 # Fields an Agent needs to choose a board and its current attachment.
 DEVICE_COMPACT_FIELDS = ('key', 'serial', 'label', 'connection_id', 'state', 'alive', 'busy', 'operation',
                          'input_owner', 'hostname', 'attachment_label', 'flash_connected', 'flash_mode',
-                         'identity_error', 'needs_provisioning', 'port_alias', 'port_addressable')
+                         'identity_error', 'needs_provisioning', 'port_alias', 'port_addressable',
+                         'registry_degraded', 'port_candidate')
 # A Web component update ships this module onto an older station whose
 # decklabctl.py stays at the installed release, so these helpers cannot be
 # imported from it. decklabctl keeps its own copy for its single-file client;
@@ -456,7 +457,10 @@ class Adapter:
             rows = [row for row in result.get('devices') or [] if isinstance(row, dict)
                     and (not device or device in (row.get('key'), row.get('serial'), row.get('connection_id')))]
         if compact:
-            return {'devices': [self._compact_device(row) for row in rows], 'server_time': result.get('server_time')}
+            directory = {'devices': [self._compact_device(row) for row in rows], 'server_time': result.get('server_time')}
+            if isinstance(result.get('registry_degraded'), bool):
+                directory['registry_degraded'] = result['registry_degraded']
+            return directory
         return dict(result, devices=rows)
 
     def check_owner(self, token):
@@ -2521,7 +2525,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_devices(ctx: Context, device: str = '', compact: bool = False) -> dict[str, Any]:
-        """List permitted devices, observed links and available capabilities. Connection-only grants expose their serial attachment. Listing reuses collector observations without starting a probe. Optional device keeps only the row whose key, serial or connection_id equals it, or the live board currently attached to port:<alias>. compact=true returns only key, serial, label, connection_id, state, alive, busy, operation, input_owner, hostname, attachment_label, flash_connected, flash_mode, identity_error, needs_provisioning, port_alias, port_addressable and link states; the default returns the full listing."""
+        """List permitted devices, observed links and available capabilities. Connection-only grants expose their serial attachment. Listing reuses collector observations without starting a probe. Optional device keeps only the row whose key, serial or connection_id equals it, or the live board currently attached to port:<alias>. compact=true returns only key, serial, label, connection_id, state, alive, busy, operation, input_owner, hostname, attachment_label, flash_connected, flash_mode, identity_error, needs_provisioning, port_alias, port_addressable, registry_degraded, port_candidate and link states; the default returns the full listing. When registry_degraded is true, wait for recovery before writing. Owner-only port_candidate is historical evidence. Verify identity through identification before using the board."""
         return call(ctx, adapter.devices, device=device, compact=compact)
 
     register_desktop_tools(server, adapter, Context, read_only, write, staging, call, owner_call, image_result)

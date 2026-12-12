@@ -344,6 +344,23 @@ class NativeRegistryOwnerTests(unittest.TestCase):
                 self.assertEqual(owner.loss_reason(), 'reply-pipe-closed (worker exit 65, invalid-request-frame)')
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_delayed_activation_after_eight_seconds(self):
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.native_registry_owner import NativeRegistryOwner
+        dispatch = NativeRegistryOwner._dispatch
+
+        def delayed(owner, request, deadline):
+            if request['operation'] == 'activate':
+                time.sleep(8.25)
+            return dispatch(owner, request, deadline)
+
+        with patch.dict(os.environ, dict(self.env, DECKLAB_REGISTRY_OWNER='go'), clear=True), \
+                patch.object(NativeRegistryOwner, '_dispatch', delayed), station_lock(self.base) as guard, \
+                station_registry(guard, gateway=self.native) as (_, owner):
+            self.assertEqual(owner.ready['status'], 'ready')
+            self.assertTrue(owner.available())
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_production_owner_advertises_usb_link_binding(self):
         # The collector sends live_console_ids and port_alias in the probe
         # finish only to an owner whose strict decoder accepts them.

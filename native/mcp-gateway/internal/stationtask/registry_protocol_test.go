@@ -201,6 +201,27 @@ func TestRegistryKeepsServingAfterBoardDirectoryTimeout(t *testing.T) {
 
 func TestRegistryFlashDeadlineKeepsReadAndWriteOutcomesDistinct(t *testing.T) {
 	for _, test := range []struct{ operation, action, detail string }{
+		{"board-ssh-login", "", "board-ssh-login timed out"},
+		{"terminal-audit", "commands", "terminal-audit timed out"},
+		{"terminal-audit", "record", ""},
+		{"board-lease", "status", "board-lease timed out"},
+		{"board-lease", "check", "board-lease timed out"},
+		{"board-lease", "serial-access", "board-lease timed out"},
+		{"board-lease", "claim", ""},
+		{"board-identity", "touch", "board-identity timed out"},
+		{"board-identity", "bind", ""},
+		{"board-usage", "list", "board-usage timed out"},
+		{"board-usage", "record", "board-usage timed out"},
+		{"board-usage", "prune", "board-usage timed out"},
+		{"artifact", "read", "artifact timed out"},
+		{"artifact", "task", "artifact timed out"},
+		{"artifact", "scan", "artifact timed out"},
+		{"artifact", "change", ""},
+		{"terminal-journal", "login-metadata", "terminal-journal timed out"},
+		{"terminal-journal", "capture", "terminal-journal timed out"},
+		{"terminal-journal", "history", "terminal-journal timed out"},
+		{"terminal-journal", "identified", "terminal-journal timed out"},
+		{"terminal-journal", "save-login", ""},
 		{"flash-observation", "get", "USB flash target read timed out"},
 		{"flash-observation", "presence", "USB flash target read timed out"},
 		{"flash-observation", "recoverable", "USB flash target read timed out"},
@@ -211,6 +232,9 @@ func TestRegistryFlashDeadlineKeepsReadAndWriteOutcomesDistinct(t *testing.T) {
 		t.Run(test.operation+"/"+test.action, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				first := `{"version":1,"sequence":1,"operation":"` + test.operation + `","action":"` + test.action + `"}`
+				if test.action == "" {
+					first = `{"version":1,"sequence":1,"operation":"` + test.operation + `"}`
+				}
 				second := `{"version":1,"sequence":2,"operation":"flash-observation","action":"presence"}`
 				var output bytes.Buffer
 				calls := 0
@@ -221,6 +245,34 @@ func TestRegistryFlashDeadlineKeepsReadAndWriteOutcomesDistinct(t *testing.T) {
 					}
 				}
 				board := &boardRegistryHandlers{
+					boardLogin: func(ctx context.Context, _ string) (*boardSSHLogin, error) {
+						advance(ctx)
+						return nil, ctx.Err()
+					},
+					terminalAudit: func(ctx context.Context, _ terminalInputAuditRequest) (terminalInputAuditReply, error) {
+						advance(ctx)
+						return terminalInputAuditReply{}, ctx.Err()
+					},
+					lease: func(ctx context.Context, _ boardLeaseRequest) (boardLeaseReply, error) {
+						advance(ctx)
+						return boardLeaseReply{}, ctx.Err()
+					},
+					identity: func(ctx context.Context, _ boardIdentityRequest) (boardIdentityReply, error) {
+						advance(ctx)
+						return boardIdentityReply{}, ctx.Err()
+					},
+					usage: func(ctx context.Context, _ boardUsageRequest) (boardUsageReply, error) {
+						advance(ctx)
+						return boardUsageReply{}, ctx.Err()
+					},
+					artifact: func(ctx context.Context, _ artifactJournalRequest) (artifactJournalReply, error) {
+						advance(ctx)
+						return artifactJournalReply{}, ctx.Err()
+					},
+					terminal: func(ctx context.Context, _ terminalJournalRequest) (terminalJournalReply, error) {
+						advance(ctx)
+						return terminalJournalReply{}, ctx.Err()
+					},
 					observeFlash: func(ctx context.Context, _ flashObservationRequest) (flashObservationReply, error) {
 						advance(ctx)
 						targets := []flashObservationRow{}
@@ -324,4 +376,34 @@ func TestRegistryDoesNotProcessAnotherFrameAfterPartialAcknowledgment(t *testing
 	if !errors.Is(err, io.ErrShortWrite) || RegistryFailureCode(err) != 66 || mutations != 1 {
 		t.Fatalf("did not close after losing a mutation acknowledgment: %v, %d calls", err, mutations)
 	}
+}
+
+func TestRegistryQueryTimeoutAndConnectionLoss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const input = `{"version":1,"sequence":1,"operation":"query","actor":"web"}` + "\n" +
+			`{"version":1,"sequence":2,"operation":"query","actor":"web"}` + "\n"
+		var output bytes.Buffer
+		calls := 0
+		err := serveRegistry(t.Context(), strings.NewReader(input), &output, func(ctx context.Context, _ ReceiptQuery) ReceiptReply {
+			calls++
+			if calls == 1 {
+				<-ctx.Done()
+				return receiptUnavailable(ctx.Err(), "task receipts unavailable")
+			}
+			return readFailure(404, "task not found")
+		}, nil)
+		if err != nil || calls != 2 || !strings.Contains(output.String(), "task receipt read timed out") ||
+			!strings.Contains(output.String(), "task not found") {
+			t.Fatalf("query retry: %v, %s", err, &output)
+		}
+		for _, lost := range []error{ErrJournalConnection, sql.ErrConnDone} {
+			err = serveRegistry(t.Context(), strings.NewReader(input), io.Discard, func(ctx context.Context, _ ReceiptQuery) ReceiptReply {
+				<-ctx.Done()
+				return receiptUnavailable(lost, "task receipts unavailable")
+			}, nil)
+			if !errors.Is(err, lost) {
+				t.Fatalf("connection loss masked by deadline: %v", err)
+			}
+		}
+	})
 }

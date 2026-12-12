@@ -475,6 +475,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     const box = $('d-info');
     const selected = board || (terminalView.current && deviceDirectory.find(terminalView.current.key));
     const visible = renderDeviceInfo(box, info, selected?.links, deviceDirectory.describeWiring(selected));
+    deviceMenu.setDegraded(!!selected?.registry_degraded);
     deviceMenu.setInfoAvailable(visible);
   }
   const identity = identityAssociation.create({

@@ -148,7 +148,9 @@ def main(*, restart=None, ready=None):
                 from .demo import DemoManager
                 manager = DemoManager(store)
             else:
-                manager = Manager(store, consume_handoff(HANDOFF), profiles=ProfileBook.from_env(), registry_owner=owner)
+                handoff = consume_handoff(HANDOFF)
+                manager = Manager(store, handoff, profiles=ProfileBook.from_env(), registry_owner=owner)
+                handoff.commit(HANDOFF)
             grants = attach_agent_grants(manager, os.path.join(BASE, 'agent-grants.sqlite3'))
             server.manager, server.host_settings = manager, SETTINGS
             configure_collector(server, SETTINGS, public_backend=True)

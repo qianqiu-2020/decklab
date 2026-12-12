@@ -5,6 +5,7 @@ package stationtask
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"testing"
 )
 
@@ -118,5 +119,31 @@ func TestDevicePreferencesRollbackAndProtectStandaloneProbeField(t *testing.T) {
 		board.Serial).Scan(&count)
 	if err != nil || count != 1 {
 		t.Fatalf("standalone probe audit missing: %d %v", count, err)
+	}
+}
+
+func TestRegistryProbeSettingsFailClosed(t *testing.T) {
+	conn, _ := preferenceFixture(t)
+	port := "fixture"
+	req := boardDirectoryRequest{Action: "probe-settings", Port: &port}
+	const manual = `{"mode":"manual","command":""}`
+	for _, doc := range []string{"broken", "null", "{}", manual} {
+		if _, err := conn.ExecContext(t.Context(), "INSERT OR REPLACE INTO probe_settings VALUES (?,?)", port, doc); err != nil {
+			t.Fatal(err)
+		}
+		reply, err := readBoardDirectory(t.Context(), conn, req)
+		if doc == manual {
+			if err != nil || string(reply.Probe) != doc {
+				t.Fatalf("valid settings lost: %v", err)
+			}
+		} else {
+			checkDesktopFailure(t, err, 503)
+		}
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBoardDirectory(t.Context(), conn, req); !errors.Is(err, sql.ErrConnDone) {
+		t.Fatalf("lost connection: %v", err)
 	}
 }

@@ -1,5 +1,6 @@
 """Collector API served only on the local Unix socket."""
 import base64
+from contextlib import nullcontext
 import http.server
 import json
 import os
@@ -549,8 +550,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
 
         if route == '/api/health':
             registry = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+            health = registry.health() if callable(getattr(registry, 'health', None)) else {'state': 'ok'}
             if registry is not None and not registry.available():
                 return self._json(503, {'ok': False, 'role': 'collector', 'registry_owner': 'go',
+                                        'registry': dict(health, state='degraded'),
                                         'error': 'station registry unavailable'})
             storage = disk_status(LOG_ROOT, self.manager.maintenance.policy)
             devices = self.manager.all_devices()
@@ -566,7 +569,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                         log_errors.append({'key': device.key, 'kind': 'ssh',
                                            'sid': session.sid, 'error': session.log_error})
             return self._json(200, {'ok': True, 'role': 'collector', 'pid': os.getpid(),
-                                    'registry_owner': 'go' if registry is not None else 'python',
+                                    'registry_owner': 'go' if registry is not None else 'python', 'registry': health,
                                     'version': __version__,
                                     'started': STARTED, 'uptime': time.time() - STARTED,
                                     'devices': len(devices),
@@ -626,22 +629,42 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 book = None
             browser_archive = actor == 'web' and not connection_only
-            for device in devices:
-                snapshot = device.snapshot()
-                if browser_archive and snapshot.get('serial') and snapshot.get('recent_output') == []:
-                    snapshot['recent_output'] = device.archived_output(snapshot['serial'])
-                snapshot['usb_wiring'] = device_wiring(self.manager, device, snapshot)
-                devs.append(snapshot)
-                observations.append((device, snapshot))
-            try:
-                links = board_links_many(self.manager, observations, actor, book, connection_only=connection_only)
-            except UartDiscoveryError as error:
-                return self._json(503, {'error': str(error)})
+            owner = (browser_archive and self.headers.get('X-DeckLab-Owner') == '1'
+                     and not self.headers.get('X-DeckLab-Grant-Generation'))
+            candidate = getattr(self.manager, 'port_candidate', None)
+            registry = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+            inventory = getattr(registry, 'inventory_reads', None)
+            with inventory() if inventory else nullcontext():
+                for device in devices:
+                    snapshot = device.snapshot()
+                    snapshot.pop('port_candidate', None)
+                    if owner and candidate and snapshot.get('state') == 'pending':
+                        hint = candidate(device)
+                        if hint:
+                            snapshot['port_candidate'] = hint
+                    if browser_archive and snapshot.get('serial') and snapshot.get('recent_output') == []:
+                        snapshot['recent_output'] = device.archived_output(snapshot['serial'])
+                    snapshot['usb_wiring'] = device_wiring(self.manager, device, snapshot)
+                    devs.append(snapshot)
+                    observations.append((device, snapshot))
+                try:
+                    links = board_links_many(self.manager, observations, actor, book, connection_only=connection_only)
+                except UartDiscoveryError as error:
+                    return self._json(503, {'error': str(error)})
+            # An empty inventory has no row to signal a slow or lost owner.
+            # These checks use local state and never dispatch a registry request.
+            degraded = any(row.get('registry_degraded') for row in devs)
+            if callable(getattr(registry, 'health', None)):
+                degraded = degraded or registry.health()['state'] == 'degraded' or not registry.available()
             for snapshot, board in zip(devs, links):
                 snapshot['links'] = board
+                if degraded:
+                    snapshot.update(registry_degraded=True, input_owner=None, operation=None)
+                    for link in board.values():
+                        link['capabilities'] = []
             annotate_devices(devs, aliases)
             devs.sort(key=lambda x: x['key'])
-            return self._json(200, {'devices': devs, 'by_path': BY_PATH,
+            return self._json(200, {'devices': devs, 'registry_degraded': degraded, 'by_path': BY_PATH,
                                     'storage': disk_status(LOG_ROOT, self.manager.maintenance.policy),
                                     'usb_serial_warnings': usb_serial_warnings(),
                                     'server_time': time.time()})

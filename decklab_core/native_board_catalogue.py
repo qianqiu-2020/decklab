@@ -75,8 +75,9 @@ class NativeBoardCatalogue:
             raise RegistryUnavailable()
         return label
 
-    def attach_connection(self, serial, connection_id):
-        self._record('attach-connection', serial=serial, connection_id=connection_id)
+    def attach_connection(self, serial, connection_id, *, before_dispatch=None):
+        self._record('attach-connection', serial=serial, connection_id=connection_id,
+                     before_dispatch=before_dispatch)
 
     def switch_pending(self, port):
         when = self.owner.board_directory('switch-pending', port=port).get('switch_pending')

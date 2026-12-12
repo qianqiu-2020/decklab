@@ -336,7 +336,7 @@ function create(options: Options) {
       device.management_observation?.availability,
       device.rescue_note, device.log_error, healthFailed && health.reason, healthFailed,
       device.identity_error, device.reported_serial, device.needs_provisioning && Object.keys(info).length > 0,
-      device.controller?.provider,
+      device.controller?.provider, device.port_candidate, device.registry_degraded,
       info.identity_status, info.serial_source, info.ips]);
     let content = view.props?.content, dragLabel = view.props?.dragLabel ?? '';
     if (!content || view.identity !== identity) {
@@ -424,9 +424,10 @@ function create(options: Options) {
     }
     view = options.getView(); // Identity adoption can replace the terminal.
     if (current && view && options.isCurrent(view)) {
+      view.registryDegraded = !!current.registry_degraded;
       if (options.updateBoardHeading) options.updateBoardHeading(view, current);
       else if (current.state === 'pending') $('d-name').textContent = current.label || current.key;
-      if (ownerRevision === ownershipRevision && !view.ownerPending) options.updateInputOwner?.(view, current.input_owner);
+      if ((view.registryDegraded || ownerRevision === ownershipRevision) && !view.ownerPending) options.updateInputOwner?.(view, current.input_owner);
       else current.input_owner = view.inputOwner;
     }
     // Do not recreate the details (and its text selection) on an unchanged poll.
@@ -504,7 +505,7 @@ function create(options: Options) {
   }
 
   function infoFingerprint(board: Board | null | undefined) {
-    return board ? [board.key, board.connection_id, board.info?.ts || 0, aliasesReadable, portAliases[portOf(board)] || '',
+    return board ? [board.key, board.connection_id, board.registry_degraded, board.info?.ts || 0, aliasesReadable, portAliases[portOf(board)] || '',
       board.info?.serial_source || '', board.info?.identity_status || '',
       JSON.stringify(board.usb_wiring), JSON.stringify(board.links)].join('|') : '';
   }

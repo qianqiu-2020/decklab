@@ -18,6 +18,7 @@ import time
 from .archive import finish_staged, stage_logs
 from .config import BASE, BY_PATH, LOG_ROOT
 from .device import Device
+from .handoff import Handoff, valid_entry
 from .esphome_detection import linux_candidate
 from .identity import eeprom_serial, hardware_serial, select_identity
 from .storage import (CONFIRMED_IDENTITY_SOURCES, IdentityConfirmationRequired, IdentityError, IdentityMismatch,
@@ -35,6 +36,10 @@ from .hardware import HardwareBook
 from .board_control import BmcTarget
 from .serial_relay import is_reserved
 from . import uart_native
+
+
+class _HandoffExpired(Exception):
+    """Only raised before an attachment write is dispatched."""
 
 
 def _source_attachment_plan(observations):
@@ -123,7 +128,6 @@ class Manager:
         self.stopping = threading.Event()
         self.management_status = {}
         self._management_polling = set()
-        self.handoff = {}
         self.armed_paths = {}
         self._flash_presence = {}
         if registry_owner is not None:
@@ -135,26 +139,64 @@ class Manager:
         self.console_links = ConsoleLinks()
         for record in records:
             self.boards[record['serial']] = Board(record)
-        for entry in handoff or []:
-            if (isinstance(entry, dict) and isinstance(entry.get('by_path'), str)
-                    and isinstance(entry.get('dev'), str)
-                    and isinstance(entry.get('serial'), str)
-                    and isinstance(entry.get('identity'), list)
-                    and len(entry['identity']) == 3
-                    and all(type(value) is int for value in entry['identity'])):
-                self.handoff[entry['by_path']] = entry
+        self.handoff_candidates = {}
+        self._handoff_window = handoff if isinstance(handoff, Handoff) else None
+        if self._handoff_window:
+            if not handoff.fresh:
+                for entry in handoff.connections:
+                    self.handoff_candidates.setdefault(entry['by_path'], {})[entry['serial']] = handoff.created
+            handoff = handoff.connections if handoff.fresh else []
+        self.handoff = {entry['by_path']: entry for entry in handoff or [] if valid_entry(entry)}
         from .desktop import DesktopSessions
         self.desktop = DesktopSessions(self)
+
+    def port_candidate(self, device):
+        """Display-only history. Never feed this into attachment selection."""
+        if self.tasks and self.tasks.identification_busy(device.connection_id):
+            return None
+        with self.lock:
+            path = device.by_path
+            if (not path or self.devices.get(path) is not device or device.serial or device.fd is None
+                    or not device.present or device.controller_role
+                    or device._controller_running
+                    or (device._controller_candidate is not None and not device._controller_input_attempted
+                        and time.monotonic() < device._controller_probe_until)
+                    or device.probing or device.operation_lock.locked() or device.auto_identify
+                    or self.armed_paths.get(path, 0) >= time.monotonic()):
+                return None
+            previous = self.handoff_candidates.get(path, {})
+            rows = []
+            for serial, board in self.boards.items():
+                if board.connection and board.connection.present:
+                    continue
+                record = board.record
+                seen = previous.get(serial)
+                if record['last_path'] == path and (seen is None or record['last_seen'] > seen):
+                    source, seen = 'last-path', record['last_seen']
+                elif seen is not None:
+                    source = 'handoff'
+                else:
+                    continue
+                rows.append(dict(serial=serial, label=board.label, hostname=record['info'].get('hostname', ''),
+                                 source=source, observed_at=seen))
+            if rows:
+                rows.sort(key=lambda row: (-row['observed_at'], row['serial']))
+                return dict(rows[0], ambiguous=len(rows) > 1, others=rows[1:])
 
     def all_devices(self):
         with self.lock:
             known = [self._board_view(board) for board in self.boards.values()]
             for device in known:
                 presence = self._flash_presence.get(device.serial, {})
-                device.flash_connected = bool(presence.get('connected'))
+                recent = 0 <= time.time() - presence.get('seen', 0) <= 15
+                device.flash_connected = recent and bool(presence.get('connected'))
                 device.flash_mode = presence.get('mode', '')
                 device.flash_last_seen = presence.get('seen', 0)
                 device.flash_wiring = presence.get('wiring', {})
+                if not recent and device.flash_wiring.get('state') == 'verified':
+                    device.flash_wiring = dict(device.flash_wiring, state='last_verified')
+                    for key in ('speed_mbps', 'windows_selector', 'connection_id'):
+                        device.flash_wiring.pop(key, None)
             pending = [d for d in self.devices.values() if not d.serial and d.present]
             return known + pending
 
@@ -858,7 +900,17 @@ class Manager:
             return record, None
         if choice == 'handoff' and not matches:
             raise uart_native.UartDiscoveryError('本机设备组件没有核实串口交接档案')
-        return (registry.get(entry['serial']) if choice == 'handoff' else None), entry
+        selected = registry.get(entry['serial']) if choice == 'handoff' else None
+        if entry and not self._handoff_valid(key, entry):
+            return None, None
+        return selected, entry
+
+    def _handoff_valid(self, key, entry):
+        if not self._handoff_window or self._handoff_window.eligible():
+            return True
+        self.handoff.pop(key, None)
+        self.handoff_candidates.setdefault(key, {})[entry['serial']] = self._handoff_window.created
+        return False
 
     def scan(self):
         with self.scan_lock:
@@ -938,9 +990,22 @@ class Manager:
                                 armed = True
                         board = self.boards.get(record['serial']) if record else None
                         d = Device(key, dev, self if registry is not None else None, record, board=board)
-                        if record and self.tasks is not None and self.tasks.registry_owner is not None:
+                        if record:
+                            # Device construction reads the attachment label. The native
+                            # owner can also wait for admission. Only reselect before send.
+                            def check_handoff():
+                                if entry and not self._handoff_valid(key, entry):
+                                    raise _HandoffExpired
+
                             try:
-                                registry.attach_connection(record['serial'], d.connection_id)
+                                check_handoff()
+                                if native is not None:
+                                    registry.attach_connection(record['serial'], d.connection_id,
+                                                               before_dispatch=check_handoff)
+                            except _HandoffExpired:
+                                d.terminal.screen.close()
+                                record = entry = None
+                                d = Device(key, dev, self, attachment_label=d.attachment_label)
                             except BaseException:
                                 d.terminal.screen.close()
                                 raise
@@ -1049,11 +1114,7 @@ class Manager:
                         with d.write_lock:
                             if d.stop.is_set() or d.capture_paused.is_set() or not self._matches(d):
                                 break
-                            with d.cv:
-                                d.console_tail = ''
-                                d.terminal.reset_input()
-                                d.newline = d.profile.line_ending
-                            settings = d.profile.serial
+                            settings = d.prepare_reader()
                             path = os.path.join(BY_PATH, d.by_path)
                             d.fd = uart_native.open_capture(path, d.identity, settings)
                             if d.fd is None:
@@ -1245,7 +1306,10 @@ class Manager:
                     d.reap_sessions()
                     d.health.tick()
                     if self.board_registry and d.serial and d.present:
-                        d.record['last_seen'] = self.board_registry.touch(d.serial)
+                        try:
+                            d.record['last_seen'] = self.board_registry.touch(d.serial)
+                        except RegistryUnavailable:
+                            continue
                 self.maintenance.run_due(self, LOG_ROOT)
                 if self.artifacts is not None and time.monotonic() - self.artifacts_checked >= 60:
                     self.artifacts.expire()
@@ -1254,6 +1318,11 @@ class Manager:
                         FlashActions(self).expire()
                     self.artifacts_checked = time.monotonic()
                 # 启动/重连只被动采集;自动回车或 USB 软拔插会干扰正在使用的控制台。
+            except RegistryUnavailable:
+                # The owner logs timeout and recovery once per incident.
+                owner = getattr(self.tasks, 'registry_owner', None)
+                if not owner or owner.health()['state'] != 'degraded':
+                    logging.getLogger(__name__).exception('Registry unavailable during scan')
             except Exception as e:
                 print('decklab scan: %s' % e, file=sys.stderr, flush=True)
             self.stopping.wait(3)
