@@ -91,6 +91,26 @@ export interface WiringDiagnosis {
   actions: string[];
   rotation: {from_serial: string} | null;
 }
+export interface SlotDiagnosis {
+  taskId: string;
+  updated?: number;
+  diagnosis?: Partial<WiringDiagnosis>;
+  code?: string;
+  status?: string;
+  message?: string;
+  blocking_task_id?: string;
+  origin: string;
+  rowSerial?: string;
+}
+
+/** A legacy batch can report unknown even after a successful binding. */
+export function diagnosisCode(receipt: {diagnosis?: {code?: string}; code?: string; status?: string}) {
+  const code = receipt.diagnosis?.code;
+  if (code && code !== 'unknown') return code;
+  if (code === 'unknown' && (receipt.status === 'bound' || receipt.status === 'rotated')) return '';
+  return receipt.code || code || '';
+}
+
 /** A pair-only result: USB and serial belong together, but the board serial is unknown. */
 export interface Pairing {
   connection_id?: string;
@@ -168,7 +188,8 @@ export interface WiringState {
   stationOverview: boolean;
   guide?: WiringGuide;
   /** Diagnosis of the latest slot task, keyed by slot row or by local slot. */
-  diagnoses?: Map<string, WiringDiagnosis>;
+  diagnoses?: Map<string, SlotDiagnosis>;
+  diagnosisUnavailable?: boolean;
   /** Pair-only results, keyed like diagnoses. */
   pairings?: Map<string, Pairing>;
   /** Pair-only record of the pending UART selected on this page. */
@@ -208,7 +229,7 @@ export interface WiringActions {
   guideChoose: (key: string) => void;
 }
 
-function controllerId(row: Slot): string { return row.key.split('/')[0]; }
+export function controllerId(row: Slot): string { return row.key.split('/')[0]; }
 export function number(row: Slot): string { return row.key.split('/')[1]; }
 
 /** Diagnosis and pairing key of the USB serial form, which has no slot row. */

@@ -1,28 +1,32 @@
 import {createClient} from '../tasks/client';
-import {number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots, wiringMode,
+import {controllerId, number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots, wiringMode,
   localSlotKey, type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions,
-  type WiringDiagnosis, type Pairing} from './model';
+  type SlotDiagnosis, type WiringDiagnosis, type Pairing} from './model';
 import {requestWiring} from './client';
-import {createBatchPanel} from './batch';
+import {createBatchPanel, type BatchReceipt} from './batch';
 import {WiringDialog} from './view';
 
 
 /* A draft belongs to a single scan and controller origin. */
 export function createControlSlots(browser: Window, onSaved: () => void) {
   interface PendingDevice {key: string; connection_id: string}
-  interface Task {
-    id: string;
-    state: string;
-    progress?: {phase?: string};
-  }
-  /* The parts of a stored task the wiring page reads. The diagnosis and the
-     pair-only record come from the task result written by the collector. */
   interface TaskRecord {
     id: string;
     kind?: string;
     state?: string;
-    result?: {diagnosis?: WiringDiagnosis; serial?: string; paired?: Pairing; message?: string};
-    flash?: {slot_control?: {slot_number?: number; controller?: string; provider?: string}};
+    created?: number;
+    updated?: number;
+    error?: string;
+    result?: {diagnosis?: WiringDiagnosis; serial?: string; paired?: Pairing; code?: string; message?: string;
+      operation?: string; controller?: string; slots?: BatchReceipt[]; slot_binding?: {state?: string}};
+    flash?: {
+      slot_control?: {slot_number?: number; controller?: string; provider?: string; prior_serial?: string};
+      identify_batch?: {controller?: string};
+    };
+  }
+  interface Task extends TaskRecord {
+    state: string;
+    progress?: {phase?: string};
   }
   const global = browser, secureTryLimit = 15;
   const {h, render} = global.preact;
@@ -79,62 +83,103 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     });
     const allRows = () => state.groups?.flatMap(group => group.rows) || [];
 
-    /* A slot's diagnosis key is its row key, or the controller and slot of the
-       USB serial form, which has no row. */
-    function rememberDiagnosis(key: string, diagnosis?: WiringDiagnosis) {
-      if (key && diagnosis) state.diagnoses?.set(key, diagnosis);
+    function showControlError(error: unknown, taskId?: string) {
+      const blocker = (error as {blockingTask?: string} | null)?.blockingTask;
+      state.status = errorText(error);
+      if (!blocker || !/^[a-f0-9]{24}$/.test(blocker)) return taskId;
+      if (!state.status.includes(blocker)) state.status += '（阻塞任务：' + blocker + '）';
+      return blocker;
     }
 
-    /* Existing task read routes only: no new HTTP route carries the diagnosis. */
-    async function storedTasks(query: string): Promise<TaskRecord[]> {
+    function singleReceipt(task: TaskRecord) {
+      const result = task.result;
+      // The owner validates the exact suffix before archiving it. Never
+      // interpret arbitrary IDs in the error or a batch-wide error as links.
+      const blocker = task.error?.match(/（阻塞任务：([a-f0-9]{24})）$/);
+      return {diagnosis:result?.diagnosis, code:result?.code, serial:result?.serial,
+        status:result?.slot_binding?.state === 'saved' ? 'bound' : task.state,
+        message:blocker ? task.error?.slice(0, blocker.index) : task.error || result?.message,
+        blocking_task_id:blocker?.[1]};
+    }
+
+    function rememberDiagnosis(key: string, task: TaskRecord, row?: Slot, receipt: BatchReceipt = singleReceipt(task)) {
+      if (!key) return;
+      const {diagnosis, code, status, message, blocking_task_id} = receipt;
+      const record: SlotDiagnosis = {taskId:task.id, updated:task.updated || task.created,
+        origin:state.origin, rowSerial:row?.serial, diagnosis, code, status, message, blocking_task_id};
+      state.diagnoses?.set(key, record);
+    }
+
+    async function storedTasks(query: string): Promise<TaskRecord[] | null> {
       try {
-        const response = await global.DeckLabUI.fetch('/api/tasks?' + query);
-        if (!response.ok) return [];
+        const response = await global.DeckLabUI.fetch('/api/tasks?' + query, {cache:'no-store'});
+        if (!response.ok) return null;
         const data = await response.json();
-        return Array.isArray(data?.tasks) ? data.tasks : [];
+        return Array.isArray(data?.tasks) && data.tasks.every((task: TaskRecord) => typeof task?.id === 'string')
+          ? data.tasks : null;
       } catch (_) {
-        return [];
+        return null;
       }
     }
 
-    /* A slot task carries the slot admission in its flash details. Home
-       Assistant tasks have no provider; a serial controller task has one. */
     function isRowTask(task: TaskRecord, row: Slot): boolean {
       const control = task.flash?.slot_control;
-      if (!control || control.provider) return false;
-      if (typeof control.slot_number === 'number' && control.slot_number !== Number(number(row))) return false;
-      if (typeof control.controller === 'string' && control.controller && control.controller !== row.name) return false;
-      return true;
+      return !!control && !control.provider && control.slot_number === Number(number(row))
+        && (control.controller === row.name || control.controller === controllerId(row));
     }
 
-    /* Each saved slot shows the diagnosis of its latest identification or
-       verification task. The task list is already scoped to the board serial;
-       the slot admission picks the row when a board moved between slots. */
-    async function loadSlotDiagnoses(rows: Slot[]) {
-      const generation = sequence;
-      const bySerial = new Map<string, Slot[]>();
-      for (const row of rows) {
-        if (!row.serial) continue;
-        if (!bySerial.has(row.serial)) bySerial.set(row.serial, []);
-        bySerial.get(row.serial)?.push(row);
+    function rowReceipt(task: TaskRecord, row: Slot): BatchReceipt | undefined {
+      if (task.kind !== 'hardware-enter-download' || task.flash?.slot_control?.provider) return;
+      const batch = task.flash?.identify_batch;
+      if (batch) {
+        // slot_control describes only the last slot visited.
+        if (batch.controller !== controllerId(row) || !Array.isArray(task.result?.slots)
+            || (task.result.controller && task.result.controller !== batch.controller)) return;
+        const receipt = task.result.slots.find(item => item?.slot === Number(number(row)));
+        if (!receipt || (receipt.controller && receipt.controller !== batch.controller)) return;
+        if (receipt.serial && receipt.identity?.serial && receipt.serial !== receipt.identity.serial) return;
+        const serial = receipt.serial || receipt.identity?.serial || receipt.prior_serial
+          || (isRowTask(task, row) ? task.flash?.slot_control?.prior_serial : '');
+        if (row.serial && serial !== row.serial) return;
+        return receipt;
       }
-      await Promise.all([...bySerial].map(async ([serial, list]) => {
-        const tasks = await storedTasks('serial=' + encodeURIComponent(serial) + '&limit=10');
-        if (!present() || generation !== sequence) return;
-        for (const row of list) {
-          const task = tasks.find(item => item.kind === 'hardware-enter-download' && isRowTask(item, row));
-          if (!task) continue;
-          // A pair-only task has no board serial and never describes a bound
-          // slot. The task list resolves its UART to this serial after a later
-          // serial login, so only the result may decide whether it applies.
-          if (task.result?.paired && !task.result.serial) continue;
-          if (task.result?.serial && task.result.serial !== row.serial) continue;
-          // The latest task decides: an older diagnosis must not outlive it.
-          if (task.result?.diagnosis) state.diagnoses?.set(row.key, task.result.diagnosis);
-          else state.diagnoses?.delete(row.key);
+      if (task.result?.operation === 'identify-batch' || !isRowTask(task, row)) return;
+      if (task.result?.paired && !task.result.serial) return;
+      const serial = task.result?.serial || task.flash?.slot_control?.prior_serial;
+      if (row.serial && serial !== row.serial) return;
+      return singleReceipt(task);
+    }
+
+    async function loadSlotDiagnoses(rows: Slot[]) {
+      if (!rows.length) return;
+      const generation = sequence;
+      for (const row of rows) {
+        const previous = state.diagnoses?.get(row.key);
+        if (previous && (previous.origin !== state.origin || previous.rowSerial !== row.serial)) {
+          state.diagnoses?.delete(row.key);
+          state.pairings?.delete(row.key);
         }
-      }));
-      if (present() && generation === sequence) draw();
+      }
+      const previous = new Map(state.diagnoses);
+      const tasks = await storedTasks('limit=20');
+      if (!present() || generation !== sequence) return;
+      state.diagnosisUnavailable = !tasks;
+      if (tasks) {
+        const timestamp = (task: TaskRecord) => task.updated || task.created || 0;
+        tasks.sort((a, b) => timestamp(b) - timestamp(a));
+        for (const row of rows) {
+          // A live result or a UART-specific pairing may already have arrived.
+          if (previous.get(row.key) !== state.diagnoses?.get(row.key) || state.pairings?.has(row.key)) continue;
+          state.diagnoses?.delete(row.key);
+          for (const task of tasks) {
+            const receipt = rowReceipt(task, row);
+            if (!receipt) continue;
+            rememberDiagnosis(row.key, task, row, receipt);
+            break;
+          }
+        }
+      }
+      draw();
     }
 
     /* A pair-only task has no board serial, so the selected UART's connection
@@ -144,16 +189,16 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       const generation = sequence;
       const tasks = await storedTasks('connection_id=' + encodeURIComponent(connectionId) + '&limit=10');
       if (!present() || generation !== sequence || unrecognized?.connection_id !== connectionId) return;
-      const task = tasks.find(item => item.kind === 'hardware-enter-download' && item.state === 'completed'
+      const task = tasks?.find(item => item.kind === 'hardware-enter-download' && item.state === 'completed'
         && item.result?.paired && item.result.serial === '');
       const pairing = task?.result?.paired;
       if (!task || !pairing || pairing.connection_id !== connectionId) return;
       const control = task.flash?.slot_control;
       if (control && !control.provider) {
         const row = allRows().find(item => isRowTask(task, item));
-        if (row) {
+        if (row && !row.serial && !state.serial && !state.busy) {
           state.pairings?.set(row.key, pairing);
-          rememberDiagnosis(row.key, task.result?.diagnosis);
+          rememberDiagnosis(row.key, task, row);
         }
       }
       if (control?.provider === 'esphome-board') {
@@ -317,6 +362,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
 
     function clearScan() {
       sequence++;
+      state.diagnosisUnavailable = false;
       state.scanId = '';
       state.groups = null;
       state.handoff = null;
@@ -406,6 +452,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       state.status = '正在等待板卡进入下载模式并核对串口…';
       draw();
       const diagnosisKey = row ? row.key : localSlotKey(draft.controller, draft.slot);
+      const generation = sequence;
       let id: string | undefined;
       try {
         let started: {task: Task};
@@ -420,6 +467,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         id = started.task?.id;
         const result = await client.watchResult<Task, {serial?: string; flash_usb?: string; paired?: Pairing;
           diagnosis?: WiringDiagnosis; slot_binding?: {state?: string; message?: string}}>(started.task, {key:''}, task => {
+          if (generation !== sequence || !present()) return;
+          if (task.state !== 'running' && task.state !== 'queued') rememberDiagnosis(diagnosisKey, task, row);
           if (task.progress?.phase === 'reading-board-serial') {
             state.status = 'USB 和串口已核对，正在读取板载序列号…';
             draw();
@@ -431,8 +480,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
             draw();
           }
         }, present);
-        if (!writable(inventory)) return;
-        rememberDiagnosis(diagnosisKey, result?.diagnosis);
+        if (!writable(inventory) || generation !== sequence) return;
         if (!result?.serial && result?.paired) {
           // Pair-only: the two cables reach one board, but no serial exists yet.
           if (diagnosisKey) state.pairings?.set(diagnosisKey, result.paired);
@@ -473,17 +521,13 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           state.status = '已识别 ' + state.serial + '。核对槽位后点击保存串口接线。';
         }
       } catch (error) {
-        if (present()) {
-          // A failed task still keeps the diagnosis the collector recorded.
-          rememberDiagnosis(diagnosisKey, (error as {result?: {diagnosis?: WiringDiagnosis}} | null)?.result?.diagnosis);
-          const blocker = (error as {blockingTask?: string} | null)?.blockingTask;
-          if (blocker && /^[a-f0-9]{24}$/.test(blocker)) id = blocker;
-          state.status = errorText(error);
+        if (present() && generation === sequence) {
+          id = showControlError(error, id);
         }
       } finally {
         state.busy = false;
         if (present()) {
-          state.details = id;
+          if (generation === sequence) state.details = id;
           draw();
         }
       }
@@ -506,6 +550,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       state.details = undefined;
       state.status = '正在复位板卡并核对…';
       draw();
+      const generation = sequence;
       let id: string | undefined;
       try {
         let started: {task: Task};
@@ -522,27 +567,25 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         const result = await client.watchResult<Task, {serial?: string; verified_by?: string;
           diagnosis?: WiringDiagnosis}>(started.task, {key:''},
           task => {
+            if (generation !== sequence || !present()) return;
+            if (task.state !== 'running' && task.state !== 'queued') rememberDiagnosis(row.key, task, row);
             if (task.progress?.phase === 'reading-board-serial') {
               state.status = 'USB 已核对，正在读取板载序列号…';
               draw();
             }
           }, present);
-        if (!writable(inventory)) return;
-        rememberDiagnosis(row.key, result?.diagnosis);
+        if (!writable(inventory) || generation !== sequence) return;
         if (result?.serial !== row.serial) throw new Error('未取得已核验的板卡序列号');
         state.status = tr('复位核对通过：') + row.serial
           + tr(result.verified_by === 'uart-echo' ? '（串口回显一致）' : '（USB 序列号一致，串口无回显）');
       } catch (error) {
-        if (present()) {
-          rememberDiagnosis(row.key, (error as {result?: {diagnosis?: WiringDiagnosis}} | null)?.result?.diagnosis);
-          const blocker = (error as {blockingTask?: string} | null)?.blockingTask;
-          if (blocker && /^[a-f0-9]{24}$/.test(blocker)) id = blocker;
-          state.status = errorText(error);
+        if (present() && generation === sequence) {
+          id = showControlError(error, id);
         }
       } finally {
         state.busy = false;
         if (present()) {
-          state.details = id;
+          if (generation === sequence) state.details = id;
           draw();
         }
       }

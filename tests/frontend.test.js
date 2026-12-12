@@ -5649,6 +5649,21 @@ test('task diagnostics show original scope, uncertain outcome and recorded execu
   assert.match(body.children.find(child => child.className === 'task-report-timeline').textContent, /执行经过.*发送探测命令/);
 });
 
+test('task diagnostics show the single slot diagnosis before its fallback code', async () => {
+  for (const code of ['control-not-sent', 'unknown']) {
+    const h = harness();
+    h.take('/api/devices').resolve({devices:[{key:'A', serial:'SN-A', connection_id:'current', alive:true}]});
+    await drain(); h.select('A');
+    const task = {id:'4'.repeat(24), kind:'hardware-enter-download', actor:'web', state:'failed',
+      error:'发送前检查失败', result:{code:'prior-board-busy', diagnosis:{code}}};
+    h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+    h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
+    h.take('/api/task').resolve({task}); await drain();
+    assert.ok(h.get('diagnostics-task-technical').textContent.includes(
+      '接线诊断' + (code === 'unknown' ? 'prior-board-busy' : code)));
+  }
+});
+
 test('task diagnostics render a finished batch identification per slot', async () => {
   const h = harness();
   h.take('/api/devices').resolve({devices: [{key: 'A', serial: 'SN-A', connection_id: 'current', alive: true}]});
@@ -5667,7 +5682,7 @@ test('task diagnostics render a finished batch identification per slot', async (
           restore: {requested: true, result: 'reset', started_at: 1700000000, finished_at: 1700000003},
           diagnosis: {code: 'ok'}},
         {slot: 2, controller: 'controller-example', status: 'failed', code: 'uart-not-wired',
-          diagnosis: {code: 'uart-not-wired'}},
+          diagnosis: {code: 'unknown'}, message: '回显超时'},
       ],
       summary: {planned: 2, probed: 2, bound: 1, rotated: 0, mismatch: 0, skipped: 0, failed: 1, conflict: 0, not_run: 0}}};
   h.take('/api/tasks').resolve({tasks: [task]});
@@ -5682,7 +5697,7 @@ test('task diagnostics render a finished batch identification per slot', async (
   assert.match(technical, /槽位 0 · 已绑定/);
   assert.match(technical, /SN-EXAMPLE-1.*接口别名 PORT_A.*USB 2\.3.*已保存.*复位：已复位.*读序列号任务 5555/);
   assert.match(technical, /槽位 2 · 失败/);
-  assert.match(technical, /原串口没有回显（uart-not-wired）/);
+  assert.match(technical, /回显超时.*原串口没有回显（uart-not-wired）/);
 });
 
 test('task diagnostic serial readbacks stay with their report after refreshing', async () => {
@@ -6002,7 +6017,7 @@ test('wiring scopes tokens to the chosen controller and opens the task blocking 
   assert.match(h.dialogs.at(-1).text, /目标板串口：COM13/);
   start.resolve({error:'原槽位任务仍占用', blocking_task_id:blocking}, 423);
   await drain();
-  assert.match(dialog.textContent, /原槽位任务仍占用/);
+  assert.match(dialog.textContent, /原槽位任务仍占用（阻塞任务：f{24}）/);
   button('任务详情').click();
   assert.deepEqual(details, [blocking]);
   assert.equal(h.requests.filter(req => req.body?.action === 'identify-slot').length, 1);
@@ -6057,13 +6072,14 @@ function wiringDiagnosisFixture(code, checks, actions = [], extra = {}) {
 }
 const WIRING_STEPS = ['controller', 'control', 'boot-output', 'usb', 'loader', 'echo', 'identity', 'binding'];
 
-async function openWiringWithDiagnosis(diagnosis, serial = 'SN-EXAMPLE-1') {
-  const h = harness({wiring:true});
+async function openWiringWithDiagnosis(diagnosis, serial = 'SN-EXAMPLE-1', tasks) {
+  const h = harness({wiring:true, confirm:true});
   const origin = 'https://ha.example.test', revision = 'fixture-revision';
   const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
   const row = {key:'A/1', name:'Controller A', area:'Desk', entities:{'enter-download':'button.fixture'},
     present:true, serial, allow_agent:false};
-  void h.wiring.open(null, null);
+  const details = [];
+  void h.wiring.open(null, null, id => details.push(id));
   const request = action => h.take('/api/control-slots', req => req.body.action === action);
   request('list').resolve({revision, connections:[origin], controllers,
     boards:[{serial, uart:'COM8'}], bindings:[{origin, key:'A/1', serial}]});
@@ -6074,18 +6090,25 @@ async function openWiringWithDiagnosis(diagnosis, serial = 'SN-EXAMPLE-1') {
   controllerSelect.value = 'A'; controllerSelect.emit('change');
   request('discover').resolve({origin, scan:'scope-a', controllers, slots:[row]});
   await drain();
-  h.take('/api/tasks', req => req.url.includes('serial=' + encodeURIComponent(serial))).resolve({tasks:[{
+  h.take('/api/tasks', req => req.url === '/api/tasks?limit=20').resolve({tasks:tasks || [{
     id:'a'.repeat(24), kind:'hardware-enter-download', state:'completed',
-    result:{diagnosis}, flash:{slot_control:{slot_number:1, controller:'Controller A'}},
+    result:{diagnosis}, flash:{slot_control:{slot_number:1, controller:'Controller A', prior_serial:serial}},
   }]});
   await drain();
-  return {h, dialog, children};
+  const panels = () => children(dialog).filter(node => node.className === 'wiring-diagnosis');
+  const rescan = async (rows = [row]) => {
+    children(dialog).find(node => node.tagName === 'button' && node.textContent === '读取槽位').click();
+    request('discover').resolve({origin, scan:'scope-a', controllers, slots:rows});
+    await drain();
+    return h.take('/api/tasks', req => req.url === '/api/tasks?limit=20');
+  };
+  return {h, dialog, children, details, panels, rescan, row, request};
 }
 
 test('every stored wiring diagnosis code has one Chinese sentence', () => {
   const h = harness({wiring:true});
   const codes = ['ok', 'ready', 'ready-pair-only', 'pair-only-pending-serial', 'boot-output-unmarked',
-    'echo-from-other-uart', 'controller-offline', 'controller-not-acknowledged', 'no-boot-output', 'no-new-usb',
+    'echo-from-other-uart', 'controller-offline', 'control-not-sent', 'controller-not-acknowledged', 'no-boot-output', 'no-new-usb',
     'ambiguous-new-usb', 'loader-unavailable', 'loader-prepare-failed', 'uart-not-wired', 'uart-not-collected',
     'uart-ambiguous', 'serial-mismatch', 'eeprom-empty', 'eeprom-placeholder', 'eeprom-i2c-failure',
     'eeprom-conflict', 'executor-unavailable', 'uart-already-identified', 'cancelled', 'unknown'];
@@ -6101,7 +6124,7 @@ test('every stored wiring diagnosis code has one Chinese sentence', () => {
   for (const action of ['check-controller-usb', 'check-reset-wire', 'check-uart-cable', 'check-uart-tx-rx',
     'check-usb-cable', 'identify-one-board', 'check-executor', 'start-uart-collection', 'select-echoing-uart',
     'check-board-identity', 'initialise-eeprom', 'check-eeprom-bus', 'resolve-serial-conflict', 'install-executor',
-    'select-pending-uart', 'check-task-receipt', 'retry']) {
+    'select-pending-uart', 'check-board-status', 'check-task-receipt', 'retry']) {
     assert.ok(h.diagnosis.actionText(action), action);
   }
 });
@@ -6125,6 +6148,100 @@ test('a slot row shows the stored diagnosis of its latest task with eight steps 
   assert.match(panel.textContent, /建议动作/);
   assert.match(panel.textContent, /检查串口线/);
   assert.match(panel.textContent, /检查串口 TX\/RX 是否接反/);
+});
+
+test('slot diagnoses use the newest matching receipt, including a failed batch slot without a serial', async () => {
+  const {dialog, panels, row, rescan, children, details} = await openWiringWithDiagnosis(wiringDiagnosisFixture('no-new-usb', []));
+  const old = {id:'a'.repeat(24), kind:'hardware-enter-download', state:'failed', created:20,
+    flash:{slot_control:{slot_number:1, controller:'Controller A', prior_serial:row.serial}},
+    error:'old failure', result:{diagnosis:wiringDiagnosisFixture('no-new-usb', [])}};
+  const batch = {id:'b'.repeat(24), kind:old.kind, state:'completed', created:10, updated:30,
+    flash:{identify_batch:{controller:'A'}, slot_control:{slot_number:3, controller:'A', prior_serial:row.serial}},
+    error:'whole batch error', result:{operation:'identify-batch', slots:[
+      {slot:1, serial:row.serial, status:'bound', diagnosis:{code:'unknown', severity:'error'}},
+      {slot:2, status:'failed', code:'control-not-sent', message:'slot two refusal', blocking_task_id:'c'.repeat(24),
+        diagnosis:{code:'unknown', checks:[wiringCheck('controller', 'ok', 'controller-online')]}},
+      {slot:3, status:'failed', code:'controller-offline', message:'unrelated failure'},
+    ]}};
+  const rows = [row, {...row, key:'A/2', serial:''}];
+  (await rescan(rows)).resolve({tasks:[old, batch]});
+  await drain();
+  assert.equal(panels().length, 1);
+  assert.equal(panels()[0].getAttribute('data-code'), 'control-not-sent');
+  assert.match(panels()[0].textContent, /没有发出控制请求.*slot two refusal.*阻塞任务.*c{24}.*控制器在线/);
+  assert.doesNotMatch(dialog.textContent, /old failure|whole batch error|unrelated failure|未知原因|控制器不在线|没有出现新的下载 USB/);
+  children(panels()[0]).filter(node => node.tagName === 'button').forEach(button => button.click());
+  assert.deepEqual(details, [batch.id, 'c'.repeat(24)]);
+  batch.result.slots[0].diagnosis = wiringDiagnosisFixture('ok', []);
+  batch.result.slots[0].code = 'controller-offline';
+  (await rescan(rows)).resolve({tasks:[old, batch]});
+  await drain();
+  assert.deepEqual(panels().map(panel => panel.getAttribute('data-code')), ['ok', 'control-not-sent']);
+  assert.match(panels()[0].textContent, /八步接线检查全部通过/);
+  batch.result.slots = [{slot:1, prior_serial:row.serial, status:'failed', message:'missing diagnostic evidence'}];
+  (await rescan(rows)).resolve({tasks:[batch]});
+  await drain();
+  assert.equal(panels().length, 1);
+  assert.match(panels()[0].textContent, /missing diagnostic evidence/);
+});
+
+test('slot diagnoses exclude other boards, controllers, providers and missing board references', async () => {
+  const {panels, row, rescan} = await openWiringWithDiagnosis(wiringDiagnosisFixture('ok', []));
+  const task = {id:'a'.repeat(24), kind:'hardware-enter-download', error:'other task'};
+  const single = fields => ({...task, flash:{slot_control:{slot_number:1, controller:'A', ...fields}}});
+  const batch = (controller, receipt) => ({...task, flash:{identify_batch:{controller}, slot_control:{prior_serial:row.serial}},
+    result:{slots:[{slot:1, code:'no-new-usb', ...receipt}]}});
+  (await rescan()).resolve({tasks:[single({}), single({prior_serial:'OTHER'}),
+    single({prior_serial:row.serial, provider:'esphome-board'}),
+    single({prior_serial:row.serial, controller:'B'}), single({prior_serial:row.serial, slot_number:0}),
+    batch('B', {serial:row.serial}), batch('A', {}), batch('A', {serial:'OTHER', prior_serial:row.serial}),
+    batch('A', {serial:row.serial, identity:{serial:'OTHER'}}), batch('A', {controller:'B', serial:row.serial})]});
+  await drain();
+  assert.equal(panels().length, 0);
+});
+
+test('slot diagnosis refresh retains matching panels on failure and ignores obsolete responses', async () => {
+  const {panels, row, rescan, dialog} = await openWiringWithDiagnosis(wiringDiagnosisFixture('ok', []));
+  const late = await rescan();
+  for (const status of [503, 413, 200]) {
+    (await rescan()).resolve({}, status);
+    await drain();
+    assert.match(dialog.textContent, /无法读取最近的任务/);
+    assert.equal(panels()[0].getAttribute('data-code'), 'ok');
+  }
+  late.resolve({tasks:[]});
+  await drain();
+  assert.equal(panels().length, 1);
+  (await rescan([{...row, serial:'OTHER'}])).resolve({}, 503);
+  await drain();
+  assert.equal(panels().length, 0);
+  (await rescan()).resolve({tasks:[]});
+  await drain();
+  assert.doesNotMatch(dialog.textContent, /无法读取最近的任务/);
+});
+
+test('slot preflight refusal links both the failed task and its blocker despite a late history reply', async () => {
+  const {panels, rescan, children, dialog, details, request} = await openWiringWithDiagnosis(null);
+  const late = await rescan();
+  children(dialog).find(node => node.tagName === 'button' && node.textContent === '复位核对').click();
+  const id = 'd'.repeat(24), blocker = 'e'.repeat(24);
+  request('verify-slot').resolve({task:{id, state:'failed', updated:1700000000,
+    error:'该槽位的板卡仍被控制任务占用，未发送控制请求（阻塞任务：' + blocker + '）',
+    result:{diagnosis:wiringDiagnosisFixture('control-not-sent', [], ['check-board-status'])}}});
+  await drain();
+  late.resolve({tasks:[]});
+  await drain();
+  const panel = panels()[0];
+  assert.match(panel.textContent, /2023.*d{24}.*发送前的检查未通过.*仍被控制任务占用.*阻塞任务.*e{24}.*核对原板是否在线或被占用/);
+  children(panel).filter(node => node.tagName === 'button').forEach(button => button.click());
+  assert.deepEqual(details, [id, blocker]);
+});
+
+test('slot diagnosis keeps the preflight reason from old archives without a diagnosis', async () => {
+  const {panels} = await openWiringWithDiagnosis(null, 'SN-A', [{id:'a'.repeat(24), kind:'hardware-enter-download',
+    state:'failed', error:'board control preflight failed; no control request sent',
+    flash:{slot_control:{slot_number:1, controller:'A', prior_serial:'SN-A'}}}]);
+  assert.match(panels()[0].textContent, /发送前检查失败，未向控制器发出指令/);
 });
 
 test('a pending stored diagnosis keeps all eight steps and shows 待运行', async () => {
@@ -6169,11 +6286,11 @@ test('a bound slot ignores the pair-only diagnosis of its UART history', async (
   // The pair-only task is found through the UART's connection identity, which
   // a later serial login resolved to this board. Its empty serial still means
   // it never described this bound slot.
-  h.take('/api/tasks', req => req.url.includes('serial=' + encodeURIComponent(serial))).resolve({tasks:[{
+  h.take('/api/tasks', req => req.url === '/api/tasks?limit=20').resolve({tasks:[{
     id:'a'.repeat(24), kind:'hardware-enter-download', state:'completed',
     result:{serial:'', paired:{connection_id:'fixture-uart', by_path:'/dev/serial/by-path/example',
       usb_endpoint:'2.3.1'}, diagnosis},
-    flash:{slot_control:{slot_number:1, controller:'Controller A'}},
+    flash:{slot_control:{slot_number:1, controller:'Controller A', prior_serial:serial}},
   }]});
   await drain();
   assert.equal(children(dialog).find(node => node.className === 'wiring-diagnosis'), undefined,
@@ -6686,7 +6803,7 @@ test('batch panel starts one controller batch and shows live progress', async ()
         slot_binding:{state:'saved', revision:'r'.repeat(64)},
         restore:{requested:true, result:'reset', started_at:1700000000, finished_at:1700000003},
         diagnosis:{version:1, code:'ok', severity:'ok', step:'', checks:[], actions:[], rotation:null}},
-      {slot:2, controller:'controller-example', status:'failed', code:'uart-not-wired',
+      {slot:2, controller:'controller-example', status:'failed', code:'controller-offline', message:'回显超时',
         diagnosis:{version:1, code:'uart-not-wired', severity:'error', step:'echo', identity_status:'not-read',
           checks:[], actions:['check-uart-cable'], rotation:null}},
     ],
@@ -6701,9 +6818,29 @@ test('batch panel starts one controller batch and shows live progress', async ()
   assert.match(dialog.textContent, /PORT_A/);
   assert.match(dialog.textContent, /2\.3/);
   assert.match(dialog.textContent, /已保存/);
-  assert.match(dialog.textContent, /原串口没有回显（uart-not-wired）/);
+  assert.match(dialog.textContent, /回显超时.*原串口没有回显（uart-not-wired）/);
   assert.match(dialog.textContent, /已复位/);
   assert.equal(byId('wiring-batch-cancel'), undefined);
+});
+
+test('batch panel falls back to the slot refusal and hides unknown after a successful binding', async () => {
+  const {h, dialog, byId, tick} = await openBatchPanel();
+  tick(0);
+  tick(1);
+  byId('wiring-batch-start').click();
+  const task = {id:'7'.repeat(24), kind:'hardware-enter-download'};
+  h.take('/api/identify-batch').resolve({task:{...task, state:'running'}});
+  await drain();
+  const slots = [
+    {slot:0, status:'bound', serial:'SN-A', slot_binding:{state:'saved'}, diagnosis:{code:'unknown'}},
+    {slot:1, status:'failed', code:'control-not-sent', message:'slot one refused',
+      diagnosis:{code:'unknown', checks:[wiringCheck('controller', 'ok', 'controller-online')]}},
+  ];
+  h.take('/api/task').resolve({task:{...task, state:'completed',
+    result:{operation:'identify-batch', controller:'A', slots, cleanup_confirmed:true}}});
+  await drain();
+  assert.match(dialog.textContent, /slot one refused.*没有发出控制请求（control-not-sent）/);
+  assert.doesNotMatch(dialog.textContent, /未知原因|控制器不在线/);
 });
 
 test('batch panel reports conflict, skip reasons and an unsaved slot', async () => {
