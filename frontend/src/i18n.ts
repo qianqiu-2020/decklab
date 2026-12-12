@@ -2438,6 +2438,18 @@
     '已绑定板卡：': 'Bound board: ', '正在复位板卡并核对…': 'Resetting the board and verifying…',
     'USB 已核对，正在读取板载序列号…': 'USB verified. Reading the board serial number…',
     '复位核对通过：': 'Reset verification passed: ', '（串口回显一致）': ' (serial console echo matched)',
+    '核对后板卡会停在下载模式（loader）。需要启动系统时，请点“复位回系统”。':
+      'The board will remain in download mode (loader) after verification. To boot the system, click “Reset to OS”.',
+    '。板卡仍停在下载模式（loader）。': '. The board is still in download mode (loader).',
+    '复位回系统': 'Reset to OS', '确认复位回系统？': 'Reset this board to boot the OS?',
+    '正在核对板卡连接和复位接线…': 'Checking the board connection and reset wiring…',
+    '无法确定唯一的板卡连接，请重新核对接线。': 'Cannot identify a unique board connection. Check the wiring again.',
+    '当前接线无法复位，请检查板卡的复位控制和槽位绑定。':
+      'Reset is unavailable. Check the reset control and slot binding for this board.',
+    '接线或配置已更新，请重新打开': 'The wiring or configuration changed. Reopen the wiring panel.',
+    '正在提交复位请求…': 'Submitting the reset request…',
+    '已发出复位，是否回到系统请看串口。': 'Reset sent. Check the serial console to confirm the OS started.',
+    '提交结果未知，请先在任务中检查记录。请求编号 ': 'Submission outcome unknown. Check the task history first. Request ID ',
     '（USB 序列号一致，串口无回显）': ' (USB serial number matched; no serial console echo)',
     '设备名称': 'Device name', '探测模式': 'Probe mode', '本浏览器的语言与排序': 'Language and device order for this browser',
     '文本': 'Text', '数字': 'Number', '开关': 'Toggle', '分组': 'Group', '列表': 'List',

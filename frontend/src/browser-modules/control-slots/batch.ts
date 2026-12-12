@@ -398,7 +398,7 @@ class Panel implements BatchController {
   setRestoreOS(value: boolean) { this.state.restoreOS = value; this.redraw(); }
 
   async start(wiring: WiringState) {
-    if (wiring.degraded || !this.present() || this.state.busy || active(this.state.task?.state)) return;
+    if (wiring.degraded || wiring.busy || !this.present() || this.state.busy || active(this.state.task?.state)) return;
     const controller = wiring.controller;
     const rows = controllerRows(wiring);
     const byNumber = new Map(rows.map(row => [slotNumber(row), row]));
@@ -415,6 +415,10 @@ class Panel implements BatchController {
         name: text(byNumber.get(slot)?.name), priorSerial: text(byNumber.get(slot)?.serial)})),
       allowAgent: this.state.allowAgent, restoreOS: this.state.restoreOS,
     };
+    if (wiring.verifiedSlot) {
+      wiring.verifiedSlot = undefined;
+      wiring.status = '';
+    }
     this.state.plan = plan;
     this.state.task = null;
     this.state.error = '';

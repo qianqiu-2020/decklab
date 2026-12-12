@@ -1,4 +1,6 @@
-import {createClient} from '../tasks/client';
+import {active as running, createClient, taskError} from '../tasks/client';
+import type {Hardware} from '../board-control/model';
+import type {DeviceReply} from '../device-directory/model';
 import {controllerId, number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots, wiringMode,
   localSlotKey, type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions,
   type SlotDiagnosis, type WiringDiagnosis, type Pairing} from './model';
@@ -440,6 +442,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
 
     function clearScan() {
       sequence++;
+      state.verifiedSlot = undefined;
       state.diagnosisUnavailable = false;
       state.scanId = '';
       state.groups = null;
@@ -450,6 +453,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     }
 
     function updateDraft() {
+      state.verifiedSlot = undefined;
       const count = state.changes.size;
       state.status = count && !confirmingHandoff(state) ? '待保存 ' + count + ' 个槽位' : '';
       state.details = undefined;
@@ -521,6 +525,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           + tr(' 进入下载模式？板卡会复位。');
       }
       if (!global.confirm(confirmation + (targetPort ? '\n' + tr('目标板串口：') + targetPort : ''))) return;
+      state.verifiedSlot = undefined;
       const client = createClient(global.DeckLabUI.fetch);
       const requestId = Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
         byte => byte.toString(16).padStart(2, '0')).join('');
@@ -619,8 +624,10 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         || !allRows().includes(row) || !state.scanId || !row.serial || !row.present || row.suspended || row.legacy
         || !row.entities['enter-download']) return;
       const confirmation = tr('确认让 ') + row.name + ' · ' + tr('槽位 ') + number(row)
-        + tr(' 复位并核对已绑定的板卡？板卡会复位。') + '\n' + tr('已绑定板卡：') + row.serial;
+        + tr(' 复位并核对已绑定的板卡？板卡会复位。') + '\n' + tr('已绑定板卡：') + row.serial
+        + '\n' + tr('核对后板卡会停在下载模式（loader）。需要启动系统时，请点“复位回系统”。');
       if (!global.confirm(confirmation)) return;
+      state.verifiedSlot = undefined;
       const client = createClient(global.DeckLabUI.fetch);
       const requestId = Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
         byte => byte.toString(16).padStart(2, '0')).join('');
@@ -655,8 +662,10 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           }, present);
         if (!writable(inventory) || generation !== sequence) return;
         if (result?.serial !== row.serial) throw new Error('未取得已核验的板卡序列号');
+        state.verifiedSlot = {row};
         state.status = tr('复位核对通过：') + row.serial
-          + tr(result.verified_by === 'uart-echo' ? '（串口回显一致）' : '（USB 序列号一致，串口无回显）');
+          + tr(result.verified_by === 'uart-echo' ? '（串口回显一致）' : '（USB 序列号一致，串口无回显）')
+          + tr('。板卡仍停在下载模式（loader）。');
       } catch (error) {
         if (present() && generation === sequence) {
           id = showControlError(error, id);
@@ -667,6 +676,73 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           if (generation === sequence) state.details = id;
           draw();
         }
+      }
+    }
+
+    // Verification addresses a slot. Reset is a separate, board-scoped task.
+    // Pin both the fresh connection and the controller wiring used for reset.
+    async function restoreOS(verified: {row: Slot}) {
+      const {inventory, origin, scanId} = state, {row} = verified;
+      const {serial} = row, generation = sequence;
+      const current = () => writable(inventory) && generation === sequence && state.origin === origin
+        && state.scanId === scanId && state.controller === controllerId(row) && allRows().includes(row);
+      const ready = () => current() && state.verifiedSlot === verified && !state.changes.size
+        && !batch.state.busy && !batch.state.repairing && !running(batch.state.task || {});
+      if (!inventory?.revision || !scanId || !serial || state.busy || !ready()) return;
+      if (!global.confirm(tr('确认复位回系统？') + '\n' + row.name + ' · ' + tr('槽位 ') + number(row)
+          + '\n' + tr('已绑定板卡：') + serial) || !ready()) return;
+      const client = createClient(global.DeckLabUI.fetch);
+      const requestId = Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
+        byte => byte.toString(16).padStart(2, '0')).join('');
+      state.busy = true;
+      state.status = '正在核对板卡连接和复位接线…';
+      draw();
+      try {
+        const list = await client.request<DeviceReply>('/api/devices');
+        if (!ready()) return;
+        if (list.registry_degraded || list.devices?.some(board => board.registry_degraded)) {
+          throw new Error('注册库响应慢，暂时无法写入，请等待恢复');
+        }
+        const matches = list.devices?.filter(board => board.serial === serial);
+        if (matches?.length !== 1 || !matches[0].key || !matches[0].connection_id) {
+          throw new Error('无法确定唯一的板卡连接，请重新核对接线。');
+        }
+        const target = {serial, key:matches[0].key, connection_id:matches[0].connection_id};
+        const query = new URLSearchParams(target);
+        const hardware = await client.request<Hardware>('/api/hardware?' + query);
+        if (!ready()) return;
+        if (!hardware.supported || !hardware.actions?.includes('reset') || !hardware.wiring?.revision || hardware.slot_handoff) {
+          throw new Error('当前接线无法复位，请检查板卡的复位控制和槽位绑定。');
+        }
+        const latest = await api<Inventory>({action:'list'});
+        if (!ready()) return;
+        if (latest.revision !== inventory.revision || !latest.bindings.some(binding => binding.origin === origin
+            && binding.key === row.key && binding.serial === serial && !binding.suspended_on)) {
+          throw new Error('接线或配置已更新，请重新打开');
+        }
+        state.verifiedSlot = undefined;
+        state.details = undefined;
+        state.status = '正在提交复位请求…';
+        draw();
+        const receipt = await client.start({...target, kind:'hardware-reset', actor:'web', request_id:requestId,
+          wiring_revision:hardware.wiring.revision}, task => {
+          if (state.details !== task.id) {
+            state.details = task.id;
+            draw();
+          }
+        }, target, {query, requireMatchingSubmission:true, matches:task => task.targets?.length === 1
+          && task.targets[0].serial === serial && task.targets[0].connection_id === target.connection_id}, current);
+        if (current()) state.status = receipt?.control_result === 'acknowledged' ? '已发出复位，是否回到系统请看串口。'
+          : receipt?.control_result === 'written' ? '串口命令已写入，尚未收到控制器确认。'
+            : '控制回执未收到，请查看原任务和板卡状态。';
+      } catch (error) {
+        if (!current()) return;
+        const failure = taskError(error);
+        if (failure.submissionUnknown) state.status = tr('提交结果未知，请先在任务中检查记录。请求编号 ') + requestId;
+        else state.details = showControlError(failure, state.details);
+      } finally {
+        state.busy = false;
+        if (present()) draw();
       }
     }
 
@@ -809,8 +885,10 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       identify,
       identifyLocal: () => identify(),
       verify,
+      restoreOS,
       save,
       local: patch => {
+        state.verifiedSlot = undefined;
         const previous = state.local;
         if (patch.serial === undefined) state.local = {...state.local, ...patch};
         else {
@@ -996,6 +1074,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     if (guided) void refreshAccess();
     refresh = () => {
       if (degraded) {
+        state.verifiedSlot = undefined;
         draw();
         return;
       }

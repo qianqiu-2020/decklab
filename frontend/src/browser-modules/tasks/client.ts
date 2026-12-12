@@ -105,7 +105,8 @@ export function createClient(fetch: typeof window.fetch) {
     return watchResult<Task, TaskResult>(task, ctx, onUpdate, stillWatching, {ok:true});
   }
   function start<T extends WatchedTask = Task>(payload: TaskStart, onUpdate?: (task: T) => void, ctx?: TaskContext,
-      recovery?: {query: URLSearchParams; matches(task: T): boolean; requireMatchingSubmission?: boolean}) {
+      recovery?: {query: URLSearchParams; matches(task: T): boolean; requireMatchingSubmission?: boolean},
+      stillWatching?: () => boolean) {
     // Never retry a start whose response was lost: execution may already exist.
     // Keep credentials out of the watcher that can survive for a long task.
     const {kind, request_id: requestId, connection_id: connectionId} = payload;
@@ -135,7 +136,7 @@ export function createClient(fetch: typeof window.fetch) {
       if (!failure.result) failure.submissionUnknown = true;
       throw failure;
     }).then(function (data) {
-      return watchResult<T, TaskResult>(data.task, watchContext, onUpdate, undefined, {ok:true});
+      return watchResult<T, TaskResult>(data.task, watchContext, onUpdate, stillWatching, {ok:true});
     });
   }
   function readSerialPage(board: BoardContext, connectionId: string, offset: number) {

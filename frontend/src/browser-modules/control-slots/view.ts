@@ -313,7 +313,7 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
   title: string; state: WiringState; actions: WiringActions; unrecognized: boolean; targetPort?: string;
   batch: BatchController;
 }) {
-  const taskId = state.details, details = actions.details;
+  const taskId = state.details, details = actions.details, verified = state.verifiedSlot;
   const guide = state.guide;
   const showWiring = !guide || guide.step === 'wiring';
   const pendingSerials = state.inventory?.pending_uarts || [];
@@ -371,6 +371,9 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
       hidden:!!guide && showWiring && !serialOnly && !saveNetwork && (!guide.httpsOrigin || guide.secure) && !state.status && !taskId},
       h('span', {role:'status'}, state.status,
         taskId && details ? h('button', {type:'button', onClick:() => details(taskId)}, '任务详情') : null),
+      showWiring && verified ? h('button', {type:'button', className:'pri',
+        disabled:state.busy || state.degraded || !!state.changes.size || batch.state.busy,
+        onClick:() => actions.restoreOS(verified)}, '复位回系统') : null,
       guide?.httpsOrigin && !guide.secure && showWiring ? h('a', {href:guide.httpsOrigin, target:'_blank', rel:'noopener noreferrer'},
         '打开工位 HTTPS') : null,
       guide && !showWiring ? h('button', {type:'button', className:canFinishAccessLater ? '' : 'pri', disabled:guide.leaving,
