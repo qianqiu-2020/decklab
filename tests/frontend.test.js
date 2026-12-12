@@ -7401,6 +7401,46 @@ test('probe diagnosis never resumes or polls a batch already cancelled in histor
   }
 });
 
+test('probe diagnosis remembers cancellation even when a newer task owns the same history row', async () => {
+  for (const order of ['late resume', 'stale history', 'other task only']) {
+    const cancelled = order !== 'other task only';
+    const {h, dialog, byId, origin, controllers, slot} = await openBatchPanel();
+    const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state:'running', updated:100,
+      flash:{identify_batch:{controller:'A', slots:[{slot:0}]}},
+      result:{operation:'identify-batch', controller:'A', slots:[probeReceipt(0, 'unknown')]}};
+    const stopped = {...task, state:'cancelled', updated:110, result:{...task.result, slots:[
+      {...probeReceipt(0, 'unknown'), status:'not-run', code:'bind-not-run', message:'earlier cancellation'},
+    ]}};
+    const newer = {...task, id:'c'.repeat(24), state:'completed', updated:120, result:{...task.result, slots:[
+      {...probeReceipt(0, 'unknown'), status:'failed', code:'console-changed', message:'newer failure'},
+    ]}};
+    const resume = h.take('/api/tasks', r => r.url.includes('offset=0'));
+    h.take('/api/tasks', r => r.url === '/api/tasks?limit=20').resolve({tasks:cancelled ? [newer, stopped] : [newer]});
+    await drain();
+    if (order === 'stale history') {
+      byId('wiring-batch-scan').click();
+      h.take('/api/control-slots', r => r.body.action === 'discover').resolve({origin, scan:'next', controllers, slots:[slot(0)]});
+      await drain();
+      h.take('/api/tasks', r => r.url === '/api/tasks?limit=20').resolve({tasks:[task]});
+      await drain();
+      assert.match(dialog.textContent, /newer failure/);
+    }
+    resume.resolve({tasks:[task]});
+    await drain();
+    const polls = h.requests.filter(r => r.url.startsWith('/api/task?id=' + task.id));
+    assert.match(dialog.textContent, /回显串口已经不在线.*newer failure/);
+    assert.doesNotMatch(dialog.textContent, /earlier cancellation/);
+    if (cancelled) {
+      assert.equal(polls.length, 0);
+      assert.doesNotMatch(dialog.textContent, /待绑定|取消批量识别/);
+      assert.equal(byId('wiring-batch-cancel'), undefined);
+    } else {
+      assert.equal(polls.length, 1, 'another task alone cannot rule out this running batch');
+      assert.ok(byId('wiring-batch-cancel'));
+    }
+  }
+});
+
 test('probe diagnosis rejects a foreign slot when history tries to settle a watched batch', async () => {
   const {h, byId, dialog} = await openBatchPanel();
   const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state:'running',
