@@ -1,0 +1,91 @@
+package stationadb
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestChannelSingleDispatch(t *testing.T) {
+	t.Setenv("DECKLAB_NATIVE_ADB_COMMAND", "1")
+	for _, kind := range []string{"exit", "truncated", "cancel", "malformed"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			count := 0
+			done := make(chan error, 2)
+			dial := func(context.Context) (net.Conn, error) {
+				c, s := net.Pipe()
+				count++
+				go func(probe bool) {
+					defer s.Close()
+					s.SetDeadline(time.Now().Add(2 * time.Second))
+					done <- func() error {
+						if probe {
+							if e := expectCommandService(s, "host-transport-id:7:features"); e != nil {
+								return e
+							}
+							_, e := io.WriteString(s, "0008shell_v2")
+							return e
+						}
+						if e := expectCommandService(s, "host:transport-id:7"); e != nil {
+							return e
+						}
+						if e := expectCommandService(s, "shell,v2,raw:echo 1"); e != nil {
+							return e
+						}
+						if e := (frame{channel: stdoutChannel, data: []byte("start")}).write(s); e != nil {
+							return e
+						}
+						if e := expectCommandFrame(s, stdinChannel, []byte("payload")); e != nil {
+							return e
+						}
+						if e := expectCommandFrame(s, closeStdin, nil); e != nil {
+							return e
+						}
+						if e := (frame{channel: stderrChannel, data: []byte("diagnostic")}).write(s); e != nil {
+							return e
+						}
+						switch kind {
+						case "truncated":
+							return nil
+						case "cancel":
+							cancel()
+							if _, e := io.Copy(io.Discard, s); e != nil {
+								return e
+							}
+							return nil
+						case "malformed":
+							return (frame{channel: exitChannel, data: []byte{1, 2}}).write(s)
+						}
+						return (frame{channel: exitChannel, data: []byte{9}}).write(s)
+					}()
+				}(count == 1)
+				return c, nil
+			}
+			ch, e := prepareADB(ctx, Device{Transport: "7"}, "", dial)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer ch.Close()
+			var out, errOut bytes.Buffer
+			code, e := ch.Run(ctx, "echo 1", strings.NewReader("payload"), &out, &errOut)
+			for range 2 {
+				if e := <-done; e != nil {
+					t.Fatal(e)
+				}
+			}
+			if (kind == "exit") != (e == nil) || kind == "exit" && code != 9 || out.String() != "start" || errOut.String() != "diagnostic" || count != 2 {
+				t.Fatal(fmt.Sprint(code, e, out.String(), errOut.String(), count))
+			}
+			if _, e = ch.Run(ctx, "echo 1", nil, io.Discard, io.Discard); e == nil {
+				t.Fatal("channel replayed")
+			}
+		})
+	}
+}
