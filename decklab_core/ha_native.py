@@ -6,7 +6,7 @@ import time
 from . import adb_native
 from .adb_native import NativeAdbTerminal, _COMMAND_START, _CONTROL_CONFLICT, _ERROR, _EXIT, _HEADER, _READY
 from .native_binary import bundled_gateway
-from .tasks import TaskError
+from .tasks import ControllerUnreachable, SlotEntityUnavailable, TaskError
 
 
 _HTTP_STATUS = 19
@@ -25,12 +25,14 @@ def _require_frame(channel, data, expected):
     if channel == expected and not data:
         return
     if channel == _CONTROL_CONFLICT and not data:
-        raise TaskError('槽位实体不可用，请检查控制器连接', 409)
+        conflict = SlotEntityUnavailable if expected == _READY else TaskError
+        raise conflict('槽位实体不可用，请检查控制器连接', 409)
     if channel == _HTTP_STATUS and len(data) == 3 and data.isdigit():
         raise http_error(int(data))
     if channel == _ERROR and data == b'invalid-receipt':
         raise TaskError('Home Assistant 回执无效', 502)
-    raise TaskError('Home Assistant 连接失败或回执无效', 502)
+    failure = ControllerUnreachable if expected == _READY else TaskError
+    raise failure('Home Assistant 连接失败或回执无效', 502)
 
 
 def home_assistant_registries(origin, token):
@@ -42,7 +44,7 @@ def home_assistant_registries(origin, token):
         transport = NativeAdbTerminal._connect(binary, 'home-assistant-inventory', timeout=5,
                                                  home_assistant={'origin': origin, 'token': token})
     except (RuntimeError, OSError):
-        raise TaskError(_REGISTRY_ERROR, 502) from None
+        raise ControllerUnreachable(_REGISTRY_ERROR, 502) from None
 
     deadline = time.monotonic() + 13  # The worker's discovery deadline is 12 seconds.
 
@@ -75,7 +77,7 @@ def home_assistant_registries(origin, token):
     except TaskError:
         raise
     except (OSError, ValueError, RecursionError):
-        raise TaskError(_REGISTRY_ERROR, 502) from None
+        raise ControllerUnreachable(_REGISTRY_ERROR, 502) from None
     finally:
         transport.close()
 
@@ -105,7 +107,7 @@ def home_assistant_session(action, check):
         if supported and POWER_KEY.fullmatch(action.entity):
             supported = adb_native._worker.supports_home_assistant_timed_power(binary)
     except (RuntimeError, OSError):
-        raise TaskError('Home Assistant 连接失败或回执无效', 502) from None
+        raise ControllerUnreachable('Home Assistant 连接失败或回执无效', 502) from None
     if not supported:
         yield None
         return
@@ -116,22 +118,22 @@ def home_assistant_session(action, check):
         check()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise TaskError('Home Assistant 连接失败或回执无效', 502)
+            raise ControllerUnreachable('Home Assistant 连接失败或回执无效', 502)
         return remaining
 
     check_time()
     target = dict(origin=action.url, token=action.token, key=action.key, action=action.action, entity=action.entity)
     try:
         transport = NativeAdbTerminal._connect(binary, 'home-assistant-control', timeout=5, home_assistant=target)
-    except OSError:
-        raise TaskError('Home Assistant 连接失败或回执无效', 502) from None
+    except (RuntimeError, OSError):
+        raise ControllerUnreachable('Home Assistant 连接失败或回执无效', 502) from None
     try:
         try:
             channel, data = transport._checked_frame(check_time)
+            _require_frame(channel, data, _READY)
+            transport._sock.settimeout(check_time())
         except OSError:
-            raise TaskError('Home Assistant 连接失败或回执无效', 502) from None
-        _require_frame(channel, data, _READY)
-        transport._sock.settimeout(check_time())
+            raise ControllerUnreachable('Home Assistant 连接失败或回执无效', 502) from None
         yield HomeAssistantSession(transport)
     finally:
         transport.close()

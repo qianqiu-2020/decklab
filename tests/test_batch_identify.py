@@ -248,8 +248,11 @@ class BatchWorld:
         from decklab_core.tasks import TaskError
         self.current = plan.slot
         behaviour = self.control.get(plan.slot, 'ack')
+        if isinstance(behaviour, Exception):
+            raise behaviour
         if behaviour == 'offline':
-            raise TaskError('槽位实体不可用，请检查控制器连接', 409)
+            from decklab_core.tasks import ControllerUnreachable
+            raise ControllerUnreachable('Home Assistant 连接失败或回执无效', 502)
         outcome('issued')
         if behaviour == 'lost':
             outcome('unknown')
@@ -556,6 +559,58 @@ class BatchWorkerTests(unittest.TestCase):
         finished = world.go.params('finish-slot')
         self.assertEqual((finished[0]['status'], finished[0]['code']), ('failed', 'controller-offline'))
         self.assertEqual(finished[1]['status'], 'probed')
+
+    def test_not_sent_preserves_cause_and_sanitizes_before_classification(self):
+        from decklab_core.tasks import SlotEntityUnavailable, TaskError
+        for error in (SlotEntityUnavailable('槽位实体不可用', 409), TaskError('拒绝请求', 403)):
+            world = BatchWorld((0,))
+            world.control[0] = error
+            world.go.wiring_diagnosis = Mock(return_value=_diagnosis('unknown'))
+            world.run()
+            result = world.go.params('finish-slot')[0]
+            self.assertEqual((result['code'], result['error']), ('control-not-sent', str(error)))
+            evidence = world.go.wiring_diagnosis.call_args.kwargs['evidence']
+            self.assertTrue(evidence['controller']['present'])
+            self.assertEqual(evidence['control']['result'], 'not-sent')
+        world = BatchWorld((0,))
+        world.batch._token = 'example-dummy'
+        world.control[0] = TaskError('断开\nexample-dummy Bearer other-dummy ' + '板' * 200)
+        world.go.wiring_diagnosis = Mock(return_value=None)
+        world.run()
+        message = world.go.params('finish-slot')[0]['error']
+        self.assertNotIn('dummy', message)
+        self.assertNotIn('\n', message)
+        self.assertTrue(253 < len(message.encode()) <= 256)
+        self.assertEqual(message, world.go.wiring_diagnosis.call_args.kwargs['evidence']['error'])
+
+    def test_busy_before_send_has_no_dispatch_evidence(self):
+        world = BatchWorld((0,), prior={0: SERIAL_C})
+        world.service.in_use.add(SERIAL_C)
+        world.run()
+        result = world.go.params('finish-slot')[0]
+        self.assertEqual(result['code'], 'prior-board-busy')
+        self.assertNotIn('diagnosis', result)
+        self.assertFalse(world.go.params('controller'))
+
+    def test_native_failure_before_and_after_issue(self):
+        from decklab_core import ha_native as native
+        from decklab_core.tasks import ControllerUnreachable, SlotEntityUnavailable, TaskError
+        with patch.object(native, 'bundled_gateway', side_effect=OSError()):
+            with self.assertRaises(ControllerUnreachable):
+                native.home_assistant_registries('https://example.test', 'dummy')
+            with self.assertRaises(ControllerUnreachable), native.home_assistant_session(Mock(), Mock()):
+                self.fail()
+        for channel, data, kind in ((native._CONTROL_CONFLICT, b'', SlotEntityUnavailable),
+                                    (native._ERROR, b'', ControllerUnreachable),
+                                    (native._HTTP_STATUS, b'403', TaskError)):
+            with self.assertRaises(kind) as failure:
+                native._require_frame(channel, data, native._READY)
+            self.assertIs(type(failure.exception), kind)
+            transport = Mock()
+            transport._read_frame.return_value = channel, data
+            with self.assertRaises(TaskError) as failure:
+                native.HomeAssistantSession(transport).execute()
+            self.assertIs(type(failure.exception), TaskError)
 
     def test_cancel_stops_new_resets_and_reports_cleanup(self):
         from decklab_core.native_batch_identify import BatchTaskStore

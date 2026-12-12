@@ -13,7 +13,7 @@ from .esphome_control import POWER_DURATIONS
 from .ha_native import home_assistant_registries, home_assistant_session, http_error
 from .websocket_io import _protocol_modules
 
-from .tasks import TaskError
+from .tasks import ControllerUnreachable, SlotEntityUnavailable, TaskError
 
 SUFFIX = re.compile(r'(switch|button)\.[a-z0-9_]*board_([0-4])_(reset|fastboot_mode|power_on|power_off)\Z')
 POWER_KEY = re.compile(r'button\.([a-z0-9_]*board_0_power_key)\Z')
@@ -62,7 +62,8 @@ def request(url, token, path, payload):
     except TaskError:
         raise
     except (HTTPException, OSError, ValueError):
-        raise TaskError('Home Assistant 连接失败或回执无效', 502) from None
+        failure = ControllerUnreachable if payload is None else TaskError
+        raise failure('Home Assistant 连接失败或回执无效', 502) from None
     finally:
         con.close()
 
@@ -128,7 +129,7 @@ def registries(url, token):
     except TaskError:
         raise
     except (OSError, ValueError, KeyError, RuntimeError):
-        raise TaskError('无法读取 Home Assistant 控制器清单，请检查地址和连接', 502) from None
+        raise ControllerUnreachable('无法读取 Home Assistant 控制器清单，请检查地址和连接', 502) from None
 
 
 def inventory(url, token):
@@ -216,13 +217,13 @@ class SlotAction:
         if not entity and self.key.endswith('/0') and self.action in POWER_DURATIONS:
             entity = slot.get('power_key')
         if not entity or self.entity and self.entity != entity:
-            raise TaskError('槽位离线或实体已变化，请重新检测接线', 409)
+            raise SlotEntityUnavailable('槽位离线或实体已变化，请重新检测接线', 409)
         target = self if self.entity else replace(self, entity=entity)
         with home_assistant_session(target, check) as native:
             if native is None:
                 state = request(self.url, self.token, '/api/states/' + entity, None)
                 if not isinstance(state, dict) or state.get('entity_id') != entity or state.get('state') == 'unavailable':
-                    raise TaskError('槽位实体不可用，请检查控制器连接', 409)
+                    raise SlotEntityUnavailable('槽位实体不可用，请检查控制器连接', 409)
                 power_key = POWER_KEY.fullmatch(entity)
                 if power_key:
                     prepare_timed_power(self.url, self.token, 'number.' + power_key[1] + '_duration',

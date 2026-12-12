@@ -140,7 +140,7 @@ PORT_SELECTOR = re.compile(r'(?i)^port:(.*)$', re.S)
 # A Home Assistant controller ID as ha_slots.CONTROLLER_ID accepts it.
 BATCH_CONTROLLER = re.compile(r'[a-zA-Z0-9_-]{1,100}')
 # The fields of a batch slot receipt an Agent needs; the task keeps the rest.
-BATCH_SLOT_FIELDS = ('slot', 'status', 'code', 'serial', 'port_alias', 'port', 'usb', 'slot_binding', 'diagnosis',
+BATCH_SLOT_FIELDS = ('slot', 'status', 'code', 'message', 'serial', 'port_alias', 'port', 'usb', 'slot_binding', 'diagnosis',
                      'blocking_task_id')
 
 

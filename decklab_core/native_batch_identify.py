@@ -27,6 +27,7 @@ import secrets
 import time
 
 from .control_slots import _slot_digest
+from .desktop_errors import redact
 from .esphome_control import controller_role
 from .flash_discovery import _encoded, _selector
 from .flash_runner import BoardControl, FlashBinding, SerialEndpoint, executor_capabilities
@@ -37,8 +38,8 @@ from .native_flash_identity import EEPROMTask
 from .native_slot_control import AnyLinkProbe, EchoConsole, _targets, _wait_for_new_target
 from .request_client import request_client_id, valid_client_id
 from .storage import IdentityError
-from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
-from .wiring_diagnosis import BootOutputObserver, WiringEvidence, classify, identity_status
+from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError, task_cancelled
+from .wiring_diagnosis import BootOutputObserver, WiringEvidence, _text, classify, identity_status
 
 # Worded like the port-history refusal (port_history.HISTORY_UNAVAILABLE).
 BATCH_UNAVAILABLE = '批量识别需要 Go 工位后端'
@@ -298,13 +299,12 @@ class Batch:
         """Pass 1 for one slot; returns Go's finish-slot receipt."""
         manager, discovery = self.manager, self.discovery
         evidence = WiringEvidence('identity', any_uart=True)
-        evidence.controller(present=True, provider='home-assistant', identity=self.controller,
-                            transport='home-assistant')
         evidence.executor(available=True, capabilities=self.capabilities)
         observer = BootOutputObserver()
         console = BatchEchoConsole(manager, parent=progress, prior=plan.prior, exclude=frozenset(self.consoles))
         control = {'acknowledged': False}
-        state = {'issued': False, 'code': 'controller-offline', 'probe': None}
+        state = {'issued': False, 'probe': None}
+        message = ''
         status, diagnosis = 'failed', None
         try:
             try:
@@ -338,13 +338,19 @@ class Batch:
                         self.cleanup_confirmed = True
                         progress.stage('board-controller-acknowledged')
 
+                # The plan comes from the controller scan. Dispatch can
+                # invalidate that observation, even before the first write.
+                evidence.controller(present=bool(plan.inventory), provider='home-assistant',
+                                    identity=self.controller, transport='home-assistant')
                 try:
                     self.send(plan, progress.check, outcome)
-                except BatchStopped:
+                except (BatchStopped, RegistryUnavailable, TaskCancelled):
                     raise
                 except TaskError as error:
+                    state['code'] = evidence.send_failure(error, control, issued=state['issued'],
+                                                          code=state.get('code', ''))
                     if state['issued'] and not control['acknowledged']:
-                        raise BatchStopped('控制器结果未知，批量识别已停止：' + str(error), 502) from error
+                        raise BatchStopped('控制器结果未知，批量识别已停止：' + self.message(error), 502) from error
                     raise
                 evidence.control(control, issued=state['issued'])
                 if not control['acknowledged']:
@@ -415,16 +421,20 @@ class Batch:
             except (BatchStopped, TaskCancelled, RegistryUnavailable):
                 raise
             except TaskError as error:
+                if task_cancelled(error):
+                    raise
                 probe = state['probe']
                 if probe is not None and probe.evidence['status'] in ('none', 'ambiguous', 'other'):
                     state['code'] = _ECHO_CODES[probe.evidence['status']]
-                evidence.error(str(error))
-                diagnosis = self.diagnose(evidence)
+                message = self.message(error)
+                evidence.error(message)
+                if 'controller' in evidence.document:
+                    diagnosis = self.diagnose(evidence)
         finally:
             observer.stop()
             self.remember(evidence)
             self.evidence[plan.slot] = evidence
-        code = '' if status == 'probed' else state['code']
+        code = '' if status == 'probed' else state.get('code', '')
         # The classifier's code names the failure more precisely than the
         # step that failed, unless it saw no fault at all.
         classified = str((diagnosis or {}).get('code', ''))
@@ -432,6 +442,8 @@ class Batch:
             code = classified
         progress.stage('finishing-batch-slot')
         fields = {'slot': plan.slot, 'status': status, 'code': code}
+        if message:
+            fields['error'] = message
         if diagnosis is not None:
             fields['diagnosis'] = diagnosis
         try:
@@ -446,6 +458,9 @@ class Batch:
         # Go released the slot's holds; nothing of this slot is pending.
         self.cleanup_confirmed = True
         return receipt
+
+    def message(self, error):
+        return _text(redact(error, {'token': self._token}), 256)
 
     def remember(self, evidence):
         """Keep this slot's consoles away from later slots of the batch.

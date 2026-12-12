@@ -1469,3 +1469,23 @@ func TestWiringUniqueEchoOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestIdentifyBatchFailureMessage(t *testing.T) {
+	conn, req := identifyBatchFixture(t)
+	req.Slots = req.Slots[:1]
+	id := acceptAndClaimBatch(t, conn, req)
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "prepare-slot", Actor: "web", TaskID: id, Slot: 0})
+	finish := identifyBatchRequest{Action: "finish-slot", Actor: "web", TaskID: id, Slot: 0,
+		Status: "failed", Code: "control-not-sent"}
+	for _, bad := range []string{"bad\nline", "bad\u007f", strings.Repeat("板", 86)} {
+		finish.Error = bad
+		_, err := identifyBatchJournal(t.Context(), conn, finish)
+		checkDesktopFailure(t, err, 400)
+	}
+	finish.Error = strings.Repeat("板", 85) + "!"
+	batchJournalOK(t, conn, finish)
+	_, result := readBatchResult(t, conn, id)
+	if got := result.receipt(0); got.Message != finish.Error || got.Code != finish.Code {
+		t.Fatalf("failure cause lost: %+v", got)
+	}
+}

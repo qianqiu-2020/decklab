@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -199,6 +200,7 @@ type identifyBatchReceipt struct {
 	Controller     string                    `json:"controller"`
 	Status         string                    `json:"status"`
 	Code           string                    `json:"code,omitempty"`
+	Message        string                    `json:"message,omitempty"`
 	PriorSerial    string                    `json:"prior_serial,omitempty"`
 	Serial         string                    `json:"serial,omitempty"`
 	Identity       *identifyBatchIdentity    `json:"identity,omitempty"`
@@ -799,6 +801,7 @@ func identifyBatchFinishSlot(ctx context.Context, tx *sql.Tx, req identifyBatchR
 		return identifyBatchReply{}, &QueueFailure{413, "identification batch diagnosis is too large"}
 	}
 	if current == nil || current.Slot != req.Slot || !validBatchCode(req.Code) || !validBatchDiagnosis(req.Diagnosis) ||
+		len(req.Error) > 256 || strings.ContainsFunc(req.Error, unicode.IsControl) ||
 		req.Status != "probed" && req.Status != "failed" {
 		return identifyBatchReply{}, identifyBatchInvalid
 	}
@@ -819,6 +822,9 @@ func identifyBatchFinishSlot(ctx context.Context, tx *sql.Tx, req identifyBatchR
 		PriorSerial: plan.PriorSerial, IdentityTaskID: current.Reader, Diagnosis: req.Diagnosis,
 		Timing: identifyBatchTiming{StartedAt: current.StartedAt, IssuedAt: current.IssuedAt,
 			AcknowledgedAt: current.AcknowledgedAt, EchoAt: current.EchoAt, FinishedAt: now}}
+	if req.Status == "failed" {
+		receipt.Message = req.Error
+	}
 	if req.Status == "probed" {
 		switch {
 		case current.USB == nil:
