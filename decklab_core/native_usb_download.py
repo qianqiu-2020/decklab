@@ -198,11 +198,12 @@ def missing_port_hint(hardware, serial):
     from .ha_slots import active_slot_for_serial
 
     reason = '这块板卡还没有已核实的刷机 USB 口。请先接上日志串口。'
-    route = hardware.serial_controller_routes.get(serial)
+    route = getattr(hardware, 'serial_controller_routes', {}).get(serial)
     if route is not None:
         return (reason + f'ESPHome 槽位 {route.slot}：在设备列表选择这块板的待识别串口，'
                 '点击“绑定控制槽位”，在“USB 串口接线”中选择控制器和槽位，再点击“进入下载模式并识别”。')
-    network = active_slot_for_serial(hardware.document.get('home_assistant', {}), serial)
+    connections = getattr(hardware, 'document', {}).get('home_assistant', {})
+    network = active_slot_for_serial(connections, serial)
     if network:
         return reason + f'Home Assistant 槽位 {network[1].split("/")[1]}：请在“管理接线”中用“批量识别”核对这个槽位。'
     return reason
@@ -210,12 +211,9 @@ def missing_port_hint(hardware, serial):
 
 def controller_command(manager, serial):
     try:
-        command = manager.hardware.command(serial, 'enter-download', 'web')
+        return manager.hardware.command(serial, 'enter-download', 'web')
     except TaskError:
         raise TaskError('这块板卡没有配置进入下载模式的控制器', 409) from None
-    if command.provider == 'home-assistant':
-        raise TaskError('只有 USB 的下载需要串口板控槽位。请接上日志串口。', 409)
-    return command
 
 
 def controller_ready(manager, serial, command):
@@ -258,7 +256,7 @@ class USBOnlyDownload:
 
     def receipt(self):
         """The controller receipt and its bound command, without a console."""
-        command = controller_command(self.manager, self.serial)
+        command = self.manager.hardware.command(self.serial, 'enter-download', 'web')
         bound = command.bind(_CommandTarget(self.manager, self.serial))
         receipt = {'provider': command.provider, 'observation': 'not-checked'}
         if command.provider == 'serial-relay':
@@ -267,6 +265,9 @@ class USBOnlyDownload:
             receipt.update(driver=command.driver.id, slot=command.slot)
         if command.provider == 'esphome-board':
             receipt.update(controller=command.controller_identity, slot=command.slot)
+        wiring = self.manager.hardware.wiring(self.serial)
+        if wiring and command.provider == 'home-assistant':
+            receipt.update(controller=wiring['name'], slot=wiring['number'])
         return receipt, command, bound
 
     def run(self, context):
