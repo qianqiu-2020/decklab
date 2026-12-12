@@ -152,17 +152,30 @@ func existingFlashesForSnapshot(ctx context.Context, tx *sql.Tx, endpoints []any
 	return rowsByPort, stored, rows.Err()
 }
 
-func flashSnapshotDocument(candidate flashObservation, found stationflash.Observation, old json.RawMessage, lastSerial string, reuse bool) ([]byte, error) {
+func flashSnapshotDocument(candidate flashObservation, found stationflash.Observation, old flashObservationRow, reuse bool) ([]byte, error) {
 	document := map[string]any{}
 	var previous map[string]json.RawMessage
-	if old != nil {
-		if err := json.Unmarshal(old, &previous); err != nil || previous == nil {
+	if old.Document != nil {
+		if err := json.Unmarshal(old.Document, &previous); err != nil || previous == nil {
 			return nil, errors.New("invalid stored flash target document")
 		}
 	}
 	if reuse {
 		for key, value := range previous {
 			document[key] = value
+		}
+		// A snapshot reuses the selector, never the probe's verification.
+		if old.Serial != nil && previous["serial_evidence"] != nil {
+			document["serial_evidence"] = selectedSerial(*old.Serial, old)
+		}
+		if candidate.Mode == "bootrom" && string(previous["mode"]) != `"bootrom"` {
+			for _, key := range []string{"identity", "profile", "inspection", "modes", "preparable", "chip"} {
+				delete(document, key)
+			}
+			document["mode"], document["supported"] = "bootrom", false
+			document["reason"] = "select this USB device to read its flashing capabilities"
+		} else if (candidate.Mode == "loader" || candidate.Mode == "fastboot") && string(previous["supported"]) != "true" {
+			document["mode"] = candidate.Mode
 		}
 	} else {
 		document = map[string]any{
@@ -171,8 +184,8 @@ func flashSnapshotDocument(candidate flashObservation, found stationflash.Observ
 			"reason": "select this USB device to read its flashing capabilities",
 		}
 		// This is a routing hint only. The new attachment has no verified serial.
-		if lastSerial != "" {
-			document["last_verified_serial"] = lastSerial
+		if old.Serial != nil && *old.Serial != "" {
+			document["last_verified_serial"] = *old.Serial
 		} else if value := previous["last_verified_serial"]; len(value) != 0 {
 			document["last_verified_serial"] = value
 		}
@@ -220,13 +233,10 @@ func commitFlashSnapshot(ctx context.Context, db *sql.Conn, observed []flashObse
 			}
 			ids[entry.ID], generations[entry.Generation] = true, true
 			var serial *string
-			var lastSerial string
 			if entry.Reuse {
 				serial = old.Serial
-			} else if old.Serial != nil {
-				lastSerial = *old.Serial
 			}
-			document, err := flashSnapshotDocument(observed[index], port, old.Document, lastSerial, entry.Reuse)
+			document, err := flashSnapshotDocument(observed[index], port, old, entry.Reuse)
 			if err != nil {
 				return flashObservationReply{}, err
 			}

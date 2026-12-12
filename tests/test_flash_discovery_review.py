@@ -164,6 +164,33 @@ class DiscoveryReviewTests(unittest.TestCase):
             registry.has_conflict.return_value = True
             self.assertIsNone(self.discovery.current_for_board(serial))
 
+    @patch('decklab_core.usb_topology.usb_device', return_value={'generation': (1, 7, 0x361c, 0x1001), 'speed_mbps': 480})
+    def test_snapshot_reuse_never_revalidates_a_cached_serial(self, _usb):
+        serial = 'BOARD-EXAMPLE'
+        candidate = usb_candidate(serial=serial, strong=True)
+        candidate.update(mode='loader', serial_source='eeprom')
+        candidate['identity']['eeprom-serial'] = serial
+        self.executor.candidates = [candidate]
+        target, = self.discovery.refresh()['targets']
+        probe = self.discovery.probe(target['id'], target['generation'])
+        self.assertTrue(probe['serial_evidence']['verified'])
+        self.assertEqual(probe['serial_evidence']['source'], 'eeprom')
+        for mode in ('bootrom', 'loader', 'loader'):
+            candidate['mode'] = mode
+            current, = self.discovery.refresh()['targets']
+            self.assertEqual(current['generation'], target['generation'])
+            if mode == 'bootrom':
+                self.assertEqual(current['mode'], mode)
+                self.assertFalse(current['supported'])
+                self.assertFalse(current['identity'])
+            proof = current['serial_evidence']
+            self.assertFalse(proof['verified'])
+            self.assertEqual(proof['previous_source'], 'eeprom')
+            self.assertNotIn('matched', proof.get('checks', {}).values())
+            self.assertEqual(self.manager._flash_presence[serial]['serial_evidence'], proof)
+        self.assertTrue(self.discovery.probe(target['id'], target['generation'])['serial_evidence']['verified'])
+        self.assertFalse(self.discovery.refresh()['targets'][0]['serial_evidence']['verified'])
+
     def test_strong_flag_requires_matching_live_serial_and_rejects_factory_values(self):
         candidate = usb_candidate(serial='KNOWN-SERIAL-42', strong=True)
         self.assertEqual(_strong_serial(candidate), 'KNOWN-SERIAL-42')

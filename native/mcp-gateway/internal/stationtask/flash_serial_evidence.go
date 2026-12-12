@@ -71,6 +71,7 @@ func selectedSerial(serial string, row flashObservationRow) *serialEvidence {
 		previous := saved.Evidence
 		if previous.Source == "board-binding" {
 			e.BoardSource = previous.BoardSource
+			e.Previous = previous.Previous
 			if previous.Proof == "port-hold" {
 				e.Proof = previous.Proof
 			}

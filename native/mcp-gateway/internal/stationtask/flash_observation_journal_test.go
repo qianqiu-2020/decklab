@@ -137,3 +137,56 @@ func TestFlashObservationRollsBackPartiallyProcessedSnapshot(t *testing.T) {
 		t.Fatalf("first observation escaped rollback: %s %v", id, err)
 	}
 }
+
+func TestFlashObservationReuseRequiresANewProbeForSerialVerification(t *testing.T) {
+	ctx := t.Context()
+	db, req := flashProbeFixture(t)
+	usb := flashObservation{Selector: `{"port_path":[1,2,3],"product_id":4097,"usb_address":7,"vendor_id":13852}`}
+	seen, err := normalizeObservedFlashDevice(usb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE flash_targets SET document=json_set(document,'$.device',json(?),'$.fingerprint',?)`, usb.Selector, seen.Fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"accept", "issue", "finish"} {
+		req.Action = action
+		if action == "finish" {
+			req.Cleanup = true
+			req.Document = json.RawMessage(`{"mode":"loader","supported":true,"identity":{"serialno":"mock-board","eeprom-serial":"mock-board"},"device":` + usb.Selector + `}`)
+		}
+		if _, err := flashProbeJournal(ctx, db, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, mode := range []string{"bootrom", "loader", "loader"} {
+		usb.Mode = mode
+		if _, err := commitFlashSnapshot(ctx, db, []flashObservation{usb}); err != nil {
+			t.Fatal(err)
+		}
+		row, err := readFlashTarget(ctx, db, flashObservationRequest{TargetID: req.TargetID, Generation: &req.Generation, RequirePresent: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Mode      string          `json:"mode"`
+			Supported bool            `json:"supported"`
+			Identity  json.RawMessage `json:"identity"`
+			Evidence  serialEvidence  `json:"serial_evidence"`
+		}
+		if err := json.Unmarshal(row.Target.Document, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if mode == "bootrom" && (doc.Mode != mode || doc.Supported || doc.Identity != nil) {
+			t.Fatalf("stale loader: %s", row.Target.Document)
+		}
+		if doc.Evidence.Verified || doc.Evidence.Previous != "eeprom" || strings.Contains(string(row.Target.Document), "matched") ||
+			selectedSerial(req.Serial, *row.Target).Previous != "eeprom" {
+			t.Fatalf("unprobed snapshot: %s", row.Target.Document)
+		}
+	}
+	var archived string
+	if err := db.QueryRowContext(ctx, `SELECT json_type(document,'$.serial_evidence.verified') FROM flash_details WHERE task_id=?`, req.TaskID).Scan(&archived); err != nil || archived != "true" {
+		t.Fatalf("changed original evidence: %s %v", archived, err)
+	}
+}

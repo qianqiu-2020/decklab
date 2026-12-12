@@ -218,6 +218,26 @@ def serial_evidence(row, data, *, current):
             'verified': False, 'attachment_proof': 'none'}
 
 
+def _reuse_snapshot(row, mode):
+    # Enumeration can reuse a selector without reading the board identity.
+    document = row['document']
+    proof = serial_evidence(row, document, current=True)
+    if proof['verified']:
+        document['serial_evidence'] = {
+            'serial': row['serial'], 'target_generation': row['generation'],
+            'source': 'board-binding', 'verified': False, 'attachment_proof': 'none',
+            'previous_source': proof['source'],
+        }
+    if mode == 'bootrom' and document.get('mode') != mode:
+        # Never expose loader capabilities or identity on a BootROM scan.
+        for key in ('identity', 'profile', 'inspection', 'modes', 'preparable', 'chip'):
+            document.pop(key, None)
+        document.update(mode=mode, supported=False, reason='select this USB device to read its flashing capabilities')
+    elif mode in ('loader', 'fastboot') and not document.get('supported'):
+        document['mode'] = mode
+    return document
+
+
 class FlashDiscovery:
     def __init__(self, manager, executor, argv=None):
         self.manager, self.store, self.executor = manager, manager.store, executor
@@ -500,7 +520,7 @@ class FlashDiscovery:
                 for found, (selector, candidate), entry in zip(observed, candidates, attachments):
                     old = existing.get(found['endpoint'])
                     reuse = entry['reuse']
-                    document = old['document'] if reuse else {
+                    document = _reuse_snapshot(old, candidate.get('mode')) if reuse else {
                         **found, 'device': selector, 'mode': candidate.get('mode', 'unknown'), 'supported': False,
                         'reason': 'select this USB device to read its flashing capabilities',
                     }
