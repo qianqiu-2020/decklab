@@ -517,11 +517,18 @@ func promoteBoardIdentity(ctx context.Context, tx *sql.Tx, req boardIdentityRequ
 }
 
 func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityRequest) (boardIdentityReply, error) {
+	return mutateObservedIdentity(ctx, db, req, nil)
+}
+
+func mutateObservedIdentity(ctx context.Context, db *sql.Conn, req boardIdentityRequest, valid func() bool) (boardIdentityReply, error) {
 	if err := validateBoardIdentity(req); err != nil {
 		return boardIdentityReply{}, err
 	}
 	return desktopTransaction(ctx, db, func(tx *sql.Tx) (reply boardIdentityReply, err error) {
 		now := desktopJournalTime()
+		if valid != nil && !valid() {
+			return reply, &QueueFailure{409, "serial attachment expired before admission"}
+		}
 		switch req.Action {
 		case "bind":
 			reply.Board, err = upsertBoardIdentity(ctx, tx, req, now)
@@ -617,6 +624,9 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 		if err == nil && (req.Action == "bind" || req.Action == "promote" ||
 			req.Action == "bind-slot-control" || req.Action == "bind-uart-identify") {
 			err = clearPendingBoardSwitch(ctx, tx, req, now)
+		}
+		if err == nil && valid != nil && !valid() {
+			return reply, &QueueFailure{409, "serial attachment changed before commit"}
 		}
 		return reply, err
 	})

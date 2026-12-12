@@ -1,0 +1,430 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationdb"
+	"decklab/mcp-gateway/internal/stationowner"
+	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/stationterm"
+	"decklab/mcp-gateway/internal/stationuart"
+)
+
+type Settings struct {
+	Baud     int    `json:"baud"`
+	DataBits int    `json:"data_bits"`
+	StopBits int    `json:"stop_bits"`
+	Parity   string `json:"parity"`
+	Flow     string `json:"flow_control"`
+}
+
+func DefaultSettings() Settings { return Settings{115200, 8, 1, "N", "none"} }
+func (s Settings) request() stationuart.CaptureRequest {
+	return stationuart.CaptureRequest{Baud: s.Baud, DataBits: s.DataBits, Parity: s.Parity, StopBits: s.StopBits, Flow: s.Flow}
+}
+
+type Options struct {
+	Base, Directory, Handoff string
+	Ports                    map[string]Settings
+	Default                  Settings
+	TerminalWorker           string
+	Reserved                 []string
+	Scrollback               int
+	AuditPolicy              stationdb.AuditPolicy
+}
+
+type Station struct {
+	config   Options
+	terminal stationterm.Engine
+	owner    *stationowner.Lock
+	db       *stationdb.Database
+	registry *stationtask.LocalRegistry
+	logs     *os.Root
+	prior    handoff
+	ctx      context.Context
+	stop     context.CancelFunc
+	workers  sync.WaitGroup
+	once     sync.Once
+	closeErr error
+
+	// The directory lock protects only a snapshot of attachment references.
+	// Never wait for registry, file or device I/O while holding it.
+	mu       sync.RWMutex
+	scan     sync.Mutex
+	ports    map[string]*attachment
+	boards   map[string]*board
+	degraded atomic.Bool
+}
+
+type board struct {
+	record  stationtask.BoardRecord
+	info    object
+	archive string
+	adbPath string
+}
+
+func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
+	var info object
+	if e := json.Unmarshal(v.Info, &info); e != nil || info == nil {
+		return nil, errors.New("invalid stored board metadata")
+	}
+	source, _ := info["serial_source"].(string)
+	directory, e := ArchiveComponent(v.Serial, source)
+	if e != nil {
+		return nil, e
+	}
+	return &board{v, info, directory, adbPath}, nil
+}
+
+type attachment struct {
+	port                 stationuart.Port
+	id, temporary, label string
+	settings             Settings
+	board                *board
+	device               *stationuart.Line
+	log                  serialLog
+	screen               *stationterm.Screen
+	snapshot             json.RawMessage
+	stream               *window
+	started              float64
+	bytes                atomic.Int64
+	lastRX               atomic.Int64
+	health               atomic.Int64
+	stopping             atomic.Bool
+	stop                 chan struct{}
+	done                 chan struct{}
+	write                sync.Mutex
+}
+
+func randomID() string { var b [12]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
+func (a *attachment) key() string {
+	if a.board != nil {
+		return a.board.record.Label
+	}
+	return "unprovisioned-" + a.temporary
+}
+func (a *attachment) serial() string {
+	if a.board != nil {
+		return a.board.record.Serial
+	}
+	return ""
+}
+func (a *attachment) halt() {
+	if !a.stopping.Swap(true) {
+		close(a.stop)
+	}
+}
+func (a *attachment) receive() {
+	defer close(a.done)
+	defer func() { a.snapshot = a.screen.Close() }()
+	defer a.log.close()
+	defer a.stream.close()
+	defer func() { a.halt(); a.write.Lock(); a.device.Close(); a.write.Unlock() }()
+	buf := make([]byte, 65536)
+	for {
+		n, healthy, err := a.device.Read(buf, a.stop)
+		if n > 0 {
+			a.bytes.Add(int64(n))
+			a.lastRX.Store(time.Now().UnixNano())
+			a.screen.Feed(buf[:n], a.stream.cursor()+int64(n), true)
+			a.stream.append(buf[:n])
+			a.log.append(buf[:n])
+		} else if healthy {
+			a.health.Store(time.Now().UnixNano())
+		}
+		if err != nil || a.stopping.Load() {
+			return
+		}
+	}
+}
+
+func Open(ctx context.Context, opts Options) (s *Station, err error) {
+	if !filepath.IsAbs(opts.Base) || opts.Directory == "" || runtime.GOOS != "windows" && !filepath.IsAbs(opts.Directory) {
+		return nil, errors.New("supply an absolute station base and serial directory")
+	}
+	if opts.Scrollback == 0 {
+		opts.Scrollback = 256 << 10
+	}
+	if opts.Scrollback < 4096 || opts.Scrollback > 16<<20 {
+		return nil, errors.New("invalid serial scrollback capacity")
+	}
+	if opts.Default == (Settings{}) {
+		opts.Default = DefaultSettings()
+	}
+	if opts.Handoff == "" {
+		opts.Handoff = filepath.Join(opts.Base, "collector-handoff.json")
+	}
+	lock, e := stationowner.Acquire(opts.Base)
+	if e != nil {
+		return nil, e
+	}
+	s = &Station{config: opts, owner: lock, ports: map[string]*attachment{}, boards: map[string]*board{}}
+	s.terminal.Path = opts.TerminalWorker
+	s.ctx, s.stop = context.WithCancel(context.Background())
+	defer func(station *Station) {
+		if err != nil {
+			station.close(false)
+		}
+	}(s)
+	s.db, err = stationdb.OpenRegistry(ctx, filepath.Join(opts.Base, "registry.sqlite3"), opts.AuditPolicy)
+	if err != nil {
+		return nil, err
+	}
+	s.registry, err = stationtask.ConnectLocal(ctx, s.db.DB)
+	if err != nil {
+		return nil, err
+	}
+	root := filepath.Join(opts.Base, "logs")
+	if err = os.MkdirAll(root, 0750); err != nil {
+		return nil, err
+	}
+	if s.logs, err = os.OpenRoot(root); err != nil {
+		return nil, err
+	}
+	if s.prior, err = readHandoff(opts.Handoff, epoch(), uptime(), bootID()); err != nil {
+		return nil, err
+	}
+	dir, err := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "snapshot"})
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range dir.Snapshot.Boards {
+		record, e := newBoard(v, dir.Snapshot.ADBUSBPaths[v.Serial])
+		if e != nil {
+			return nil, e
+		}
+		s.boards[v.Serial] = record
+	}
+	if err = s.prior.consume(opts.Handoff); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Run is owned by one service listener. A failed discovery leaves already
+// open readers untouched, and a lost database owner ends the service.
+func (s *Station) Run(ctx context.Context) error {
+	tick := time.NewTicker(3 * time.Second)
+	defer tick.Stop()
+	for {
+		err := s.Scan(ctx)
+		if s.registry.Lost() {
+			return stationtask.ErrRegistryLost
+		}
+		if err != nil && s.ctx.Err() != nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.ctx.Done():
+			return nil
+		case <-tick.C:
+		}
+	}
+}
+
+func (s *Station) Scan(ctx context.Context) error {
+	s.scan.Lock()
+	defer s.scan.Unlock()
+	if s.ctx.Err() != nil {
+		return s.ctx.Err()
+	}
+	var prev []stationuart.Port
+	var keys []string
+	stopped := map[string]bool{}
+	for k, a := range s.ports {
+		keys = append(keys, k)
+		prev = append(prev, a.port)
+		stopped[k] = a.stopping.Load()
+	}
+	found, e := stationuart.Discover(s.config.Directory, keys)
+	if e != nil {
+		return e
+	}
+	rescue, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "serial-rescue-blocked"})
+	if e != nil {
+		s.degraded.Store(true)
+		return e
+	}
+	s.degraded.Store(false)
+	found = slices.DeleteFunc(found, func(p stationuart.Port) bool {
+		return slices.Contains(*rescue.Paths, p.Key) || slices.Contains(s.config.Reserved, p.Device) || slices.Contains(s.config.Reserved, p.Key)
+	})
+	plan, e := stationuart.Reconcile(prev, found, stopped)
+	if e != nil {
+		return e
+	}
+	// Retire every old handle first, including when the same adapter acquires
+	// another path. Never let a late reader follow a reassigned device node.
+	var retiring []*attachment
+	byKey := map[string]stationuart.Port{}
+	for _, p := range found {
+		byKey[p.Key] = p
+	}
+	for _, v := range plan {
+		if a := s.ports[v.Key]; a != nil && (v.Retire || v.Next == "replace") {
+			a.halt()
+			retiring = append(retiring, a)
+		}
+	}
+	for _, a := range retiring {
+		select {
+		case <-a.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.ctx.Done():
+			return s.ctx.Err()
+		}
+		s.mu.Lock()
+		delete(s.ports, a.port.Key)
+		s.mu.Unlock()
+	}
+	var first error
+	for _, v := range plan {
+		if v.Next != "create" && v.Next != "replace" {
+			continue
+		}
+		if s.ctx.Err() != nil {
+			return s.ctx.Err()
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if e := s.attach(ctx, byKey[v.Key]); e != nil && first == nil {
+			first = e
+		}
+	}
+	return first
+}
+
+func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
+	settings, ok := s.config.Ports[p.Key]
+	if !ok {
+		settings = s.config.Default
+	}
+	pending, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "switch-pending", Port: &p.Key})
+	if e != nil {
+		return e
+	}
+	alias, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "attachment", Port: &p.Key})
+	if e != nil {
+		return e
+	}
+	line, e := stationuart.OpenLine(p, settings.request())
+	if e != nil {
+		return e
+	}
+	attached := false
+	defer func() {
+		if !attached {
+			line.Close()
+		}
+	}()
+	if !stationuart.Attached(s.config.Directory, p) {
+		return errors.New("serial endpoint replaced")
+	}
+	hash := sha256.Sum256([]byte(p.Key))
+	a := &attachment{port: p, id: randomID(), temporary: hex.EncodeToString(hash[:8]), label: *alias.Label, settings: settings, device: line, stream: newWindow(s.config.Scrollback), started: epoch(), stop: make(chan struct{}), done: make(chan struct{})}
+	a.screen = s.terminal.Screen("serial", 80, 24, s.config.Scrollback)
+	a.log.root = s.logs
+	a.log.directory = filepath.Join("_unprovisioned", a.temporary, a.id)
+	v, match := s.prior.match(p, epoch(), uptime())
+	b := s.boards[v.Serial]
+	if pending.SwitchPending != nil {
+		match = false
+	}
+	for _, existing := range s.ports {
+		if existing.serial() == v.Serial {
+			match = false
+		}
+	}
+	if match && b != nil {
+		valid := func() bool {
+			return s.ctx.Err() == nil && stationuart.Attached(s.config.Directory, p) && s.prior.eligible(epoch(), uptime())
+		}
+		e = s.registry.Attach(ctx, v.Serial, a.id, valid)
+		var failure *stationtask.QueueFailure
+		if e == nil {
+			a.board = b
+			a.log.directory = b.archive
+			if off, ok := a.screen.Restore(v.Screen); ok {
+				a.stream.head = off
+			}
+		} else if !errors.As(e, &failure) || failure.Status != 409 {
+			return e
+		}
+	}
+	s.mu.Lock()
+	if s.prior.file != nil {
+		delete(s.prior.byPath, p.Key)
+	}
+	s.ports[p.Key] = a
+	s.mu.Unlock()
+	attached = true
+	go a.receive()
+	return nil
+}
+
+func (s *Station) Close() error { return s.close(true) }
+func (s *Station) close(publish bool) error {
+	s.once.Do(func() {
+		s.stop()
+		s.scan.Lock()
+		defer s.scan.Unlock()
+		var records []priorConnection
+		for _, a := range s.ports {
+			if publish && a.serial() != "" && !a.stopping.Load() && stationuart.Attached(s.config.Directory, a.port) {
+				records = append(records, priorConnection{Key: a.port.Key, Device: a.port.Device, Serial: a.serial(), Identity: a.port.Identity[:]})
+			}
+			a.halt()
+		}
+		for _, a := range s.ports {
+			<-a.done
+		}
+		s.workers.Wait()
+		s.terminal.Close()
+		for i, r := range records {
+			records[i].Screen = s.ports[r.Key].snapshot
+		}
+		collect := func(e error) {
+			if e != nil {
+				s.closeErr = errors.Join(s.closeErr, e)
+			}
+		}
+		if publish {
+			collect(saveHandoff(s.config.Handoff, records))
+		}
+		if s.logs != nil {
+			collect(s.logs.Close())
+		}
+		if s.registry != nil {
+			collect(s.registry.Close())
+		}
+		if s.db != nil {
+			collect(s.db.Close())
+		}
+		collect(s.owner.Close())
+	})
+	return s.closeErr
+}
+func (s *Station) String() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return fmt.Sprintf("station with %d registered boards and %d attachments", len(s.boards), len(s.ports))
+}

@@ -1,0 +1,178 @@
+//go:build decklab_registry_slice
+
+// Package stationcore owns the collector's attachments and task authority.
+// It is independent of browser sessions and of the agent transport.
+package stationcore
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationuart"
+)
+
+// A clean restart can carry an observed connection across versions. Version
+// two retains display evidence only. Neither a path nor a label proves identity.
+type priorConnection struct {
+	Key      string          `json:"by_path"`
+	Device   string          `json:"dev"`
+	Serial   string          `json:"serial"`
+	Identity []uint64        `json:"identity"`
+	Screen   json.RawMessage `json:"terminal_snapshot,omitempty"`
+	Geometry json.RawMessage `json:"terminal_geometry,omitempty"`
+}
+
+type restartRecord struct {
+	Version     int               `json:"version"`
+	Created     *float64          `json:"created"`
+	Boot        string            `json:"boot_id"`
+	Connections []priorConnection `json:"connections"`
+	Tick        *float64          `json:"monotonic,omitempty"`
+}
+
+type handoff struct {
+	byPath         map[string]priorConnection
+	file           os.FileInfo
+	created, until float64
+}
+
+const adoptionSeconds = 120
+
+func epoch() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+func sameBoot(saved, current string, windows bool) bool {
+	if saved == "" || current == "" {
+		return false
+	}
+	if windows && strings.HasPrefix(saved, "windows:") && strings.HasPrefix(current, "windows:") {
+		then, e := strconv.ParseInt(saved[8:], 10, 64)
+		now, f := strconv.ParseInt(current[8:], 10, 64)
+		return e == nil && f == nil && then > 0 && now > 0 && math.Abs(float64(then-now)) <= 30
+	}
+	return saved == current
+}
+func (h *handoff) eligible(now, tick float64) bool {
+	return h.file != nil && now >= h.created && now <= h.created+adoptionSeconds && tick >= 0 && tick <= h.until
+}
+func (h *handoff) match(p stationuart.Port, now, tick float64) (priorConnection, bool) {
+	v, ok := h.byPath[p.Key]
+	return v, ok && len(v.Identity) == 3 && [3]uint64(v.Identity) == p.Identity && (runtime.GOOS == "windows" || v.Device == p.Device) && h.eligible(now, tick)
+}
+
+func readHandoff(path string, now, tick float64, boot string) (handoff, error) {
+	empty := handoff{byPath: map[string]priorConnection{}}
+	fi, e := os.Lstat(path)
+	if errors.Is(e, os.ErrNotExist) {
+		return empty, nil
+	}
+	if e != nil || !fi.Mode().IsRegular() {
+		return empty, errors.New("invalid collector handoff file")
+	}
+	f, e := os.Open(path)
+	if e != nil {
+		return empty, e
+	}
+	defer f.Close()
+	actual, e := f.Stat()
+	if e != nil || !os.SameFile(actual, fi) {
+		return empty, errors.New("collector handoff replaced")
+	}
+	raw, e := io.ReadAll(io.LimitReader(f, (64<<20)+1))
+	if e != nil {
+		return empty, e
+	}
+	var record restartRecord
+	if len(raw) > 64<<20 || json.Unmarshal(raw, &record) != nil || record.Created == nil || *record.Created < 0 || record.Connections == nil || record.Boot == "" || (record.Version != 1 && record.Version != 2) {
+		return empty, nil
+	}
+	h := handoff{created: *record.Created, byPath: map[string]priorConnection{}}
+	serials := map[string]bool{}
+	for _, v := range record.Connections {
+		if v.Key == "" || v.Serial == "" || v.Device == "" || len(v.Identity) != 3 || h.byPath[v.Key].Key != "" || serials[v.Serial] {
+			return empty, nil
+		}
+		serials[v.Serial] = true
+		h.byPath[v.Key] = v
+	}
+	age := now - h.created
+	clock := tick - age
+	if record.Tick != nil {
+		clock = *record.Tick
+	} else {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil || bytes.Equal(fields["monotonic"], []byte("null")) {
+			clock = -1
+		}
+	}
+	if record.Version == 1 && sameBoot(record.Boot, boot, runtime.GOOS == "windows") && age >= 0 && age <= adoptionSeconds && clock >= 0 && clock <= tick && tick-clock <= adoptionSeconds {
+		h.file = fi
+		h.until = math.Min(clock, tick-age) + adoptionSeconds
+	} else if record.Version == 1 && len(h.byPath) > 0 {
+		// Mark stale evidence durably. A future wall clock rollback must not
+		// reactivate an expired hint, even if an older collector is installed.
+		record.Version = 2
+		if e = publishRecord(path, record, fi); e != nil {
+			return empty, e
+		}
+	}
+	return h, nil
+}
+func (h *handoff) consume(path string) error {
+	if h.file == nil {
+		return nil
+	}
+	current, e := os.Lstat(path)
+	if e != nil {
+		return e
+	}
+	if !os.SameFile(current, h.file) {
+		return errors.New("collector handoff changed during startup")
+	}
+	return os.Remove(path)
+}
+func publishRecord(path string, v restartRecord, previous os.FileInfo) error {
+	file, e := os.CreateTemp(filepath.Dir(path), ".handoff-*")
+	if e != nil {
+		return e
+	}
+	name := file.Name()
+	defer os.Remove(name)
+	defer file.Close()
+	if e = json.NewEncoder(file).Encode(v); e != nil {
+		return e
+	}
+	if e = file.Chmod(0660); e != nil {
+		return e
+	}
+	if e = file.Sync(); e != nil {
+		return e
+	}
+	if e = file.Close(); e != nil {
+		return e
+	}
+	if previous != nil {
+		current, e := os.Lstat(path)
+		if e != nil || !os.SameFile(previous, current) {
+			return errors.New("collector handoff replaced during update")
+		}
+	}
+	return os.Rename(name, path)
+}
+func saveHandoff(path string, connections []priorConnection) error {
+	if len(connections) == 0 {
+		if _, e := os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
+			return e
+		}
+		connections = []priorConnection{}
+	}
+	created, stamp := epoch(), uptime()
+	return publishRecord(path, restartRecord{1, &created, bootID(), connections, &stamp}, nil)
+}

@@ -1,0 +1,130 @@
+//go:build decklab_registry_slice
+
+package stationtask
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"sync/atomic"
+	"time"
+)
+
+// LocalRegistry gives the collector typed access to the very same transactions
+// as the inherited protocol. The pinned single writer is never replaced after
+// an indeterminate failure. Serial reads do not enter this critical section.
+type LocalRegistry struct {
+	conn  *sql.Conn
+	token chan struct{}
+	dead  atomic.Bool
+	slow  atomic.Int64
+}
+type DirectoryRequest = boardDirectoryRequest
+type DirectoryReply = boardDirectoryReply
+type BoardRecord = boardRegistryRecord
+type IdentityRequest = boardIdentityRequest
+type IdentityReply = boardIdentityReply
+type LeaseRequest = boardLeaseRequest
+type LeaseReply = boardLeaseReply
+type LeaseOwner = boardLeasePublic
+
+var ErrRegistryLost = errors.New("station registry unavailable")
+
+func ConnectLocal(ctx context.Context, db *sql.DB) (*LocalRegistry, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err = VerifyRegistry(ctx, conn); err == nil {
+		_, err = RecoverStation(ctx, conn)
+	}
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return &LocalRegistry{conn: conn, token: make(chan struct{}, 1)}, nil
+}
+
+func (r *LocalRegistry) Close() error {
+	if r == nil {
+		return nil
+	}
+	r.dead.Store(true)
+	r.token <- struct{}{}
+	defer func() { <-r.token }()
+	return r.conn.Close()
+}
+func (r *LocalRegistry) Lost() bool { return r == nil || r.dead.Load() }
+func (r *LocalRegistry) Degraded() bool {
+	if r == nil {
+		return true
+	}
+	since := r.slow.Load()
+	return r.Lost() || since != 0 && time.Now().UnixMilli()-since >= 2000
+}
+
+func useLocal[T any](ctx context.Context, r *LocalRegistry, write bool, run func(context.Context, *sql.Conn) (T, error)) (result T, err error) {
+	if r.Lost() {
+		return result, ErrRegistryLost
+	}
+	if write && r.Degraded() {
+		return result, ErrRegistryLost
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	select {
+	case r.token <- struct{}{}:
+	case <-ctx.Done():
+		return result, ctx.Err()
+	}
+	defer func() { r.slow.Store(0); <-r.token }()
+	if r.Lost() {
+		return result, ErrRegistryLost
+	}
+	if e := ctx.Err(); e != nil {
+		return result, e
+	}
+	r.slow.Store(time.Now().UnixMilli())
+	if write {
+		// A disconnected HTTP client cannot cancel a dispatched transaction.
+		// Bound its remaining duration independently and keep the committed receipt.
+		deadline, _ := ctx.Deadline()
+		var stop context.CancelFunc
+		ctx, stop = context.WithDeadline(context.WithoutCancel(ctx), deadline)
+		defer stop()
+	}
+	result, err = run(ctx, r.conn)
+	if errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) || write && ctx.Err() != nil && err != nil {
+		r.dead.Store(true)
+		return result, ErrRegistryLost
+	}
+	return result, err
+}
+
+func (r *LocalRegistry) Directory(ctx context.Context, q DirectoryRequest) (DirectoryReply, error) {
+	return useLocal(ctx, r, false, func(ctx context.Context, c *sql.Conn) (DirectoryReply, error) { return readBoardDirectory(ctx, c, q) })
+}
+func (r *LocalRegistry) Identity(ctx context.Context, q IdentityRequest) (IdentityReply, error) {
+	return useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (IdentityReply, error) { return mutateBoardIdentity(ctx, c, q) })
+}
+func (r *LocalRegistry) Lease(ctx context.Context, q LeaseRequest) (LeaseReply, error) {
+	mutation := q.Action != "status" && q.Action != "serial-access" && q.Action != "check"
+	return useLocal(ctx, r, mutation, func(ctx context.Context, c *sql.Conn) (LeaseReply, error) { return mutateBoardLease(ctx, c, q) })
+}
+func (r *LocalRegistry) Receipt(ctx context.Context, q ReceiptQuery) (ReceiptReply, error) {
+	return useLocal(ctx, r, false, func(ctx context.Context, c *sql.Conn) (ReceiptReply, error) {
+		reply := ReadReceipt(ctx, c, q)
+		return reply, reply.connectionErr
+	})
+}
+
+// Attach checks the short-lived handoff after waiting for write admission and
+// again within the transaction. An expired or replaced UART is never linked.
+func (r *LocalRegistry) Attach(ctx context.Context, serial, connection string, valid func() bool) error {
+	req := boardIdentityRequest{Action: "attach-connection", Serial: serial, ConnectionID: &connection}
+	_, err := useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (boardIdentityReply, error) {
+		return mutateObservedIdentity(ctx, c, req, valid)
+	})
+	return err
+}
