@@ -22,6 +22,7 @@ import (
 // access to this private listener. It never accepts actor headers from the
 // public network.
 type request struct {
+	principal                       *principal
 	path, actor, client, connection string
 	generation                      int64
 	owner                           bool
@@ -144,6 +145,9 @@ func parseRequest(r *http.Request) (request, error) {
 		req.client = ""
 	}
 	req.owner = req.actor == "web" && req.connection == "" && r.Header.Get("X-DeckLab-Grant-Generation") == "" && r.Header.Get("X-DeckLab-Owner") == "1"
+	if e = req.readPrincipal(r.Header.Get("X-DeckLab-Recovery-Maintainer")); e != nil {
+		return req, e
+	}
 	return req, nil
 }
 func (r request) metadataActor() string {
@@ -202,7 +206,7 @@ func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
 		}
 		return
 	}
-	if r.path == "task" || r.path == "tasks" || r.path == "task-cancel" {
+	if r.path == "task" || r.path == "tasks" || r.path == "task-cancel" || r.path == "task-recovery" {
 		w.Header().Set("X-DeckLab-Task-Scope", "2")
 	}
 	status, data, e := s.handle(r)
@@ -255,6 +259,9 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 202, data, e
 		case "operation-cancel":
 			data, e := s.cancelOperation(r)
+			return 200, data, e
+		case "task-recovery":
+			data, e := s.recoverJob(r)
 			return 200, data, e
 		case "task-cancel":
 			data, e := s.cancelTask(r)
@@ -347,7 +354,10 @@ func (s *Station) tasks(r request) (object, error) {
 			return nil, problem(400, "choose a task ID or a request ID")
 		}
 		if actor := p("lookup_actor"); actor != "" && actor != r.actor {
-			return nil, problem(404, "task not found")
+			if q.RequestID == nil || r.actor != "web" || len(actor) > 80 {
+				return nil, problem(404, "task not found")
+			}
+			q.Actor = actor
 		}
 	} else {
 		limit, e := number(p("limit"), 20, 1, 50)
@@ -359,12 +369,23 @@ func (s *Station) tasks(r request) (object, error) {
 		if e != nil {
 			return nil, e
 		}
-		q.FlashHistory = p("history") == "flash"
-		q.FileTransferHistory = p("history") == "file-transfer"
+		q.FlashHistory = p("history") == "flash" || p("category") == "flashing"
+		q.FileTransferHistory = p("history") == "file-transfer" || p("category") == "file-transfer"
 	}
 	result, e := s.registry.Receipt(r.ctx, q)
 	if e != nil {
 		return nil, e
+	}
+	if result.Status == 404 && q.TaskID != nil && r.principal != nil && r.actor != "web" && (r.principal.serial == "" || r.principal.serial == p("serial")) {
+		q.Actor = "web"
+		q.HideBatches = true
+		other, err := s.registry.Receipt(r.ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		if other.Status == 200 && pendingRecovery(other.Task) && r.principal.covers(other.Task.BoardTargets) {
+			result = other
+		}
 	}
 	if result.Status != 200 {
 		return nil, problem(result.Status, result.Detail)

@@ -143,3 +143,11 @@ func (r *LocalRegistry) Digest(ctx context.Context, doc map[string]any) (string,
 		return hex.EncodeToString(h.Sum(nil)), nil
 	})
 }
+
+type OperationRecovery = manualRecoveryRequest
+
+func (r *LocalRegistry) Recover(ctx context.Context, q OperationRecovery) (bool, error) {
+	return useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (bool, error) {
+		return recoverSupportedOperation(ctx, c, q, true, true)
+	})
+}

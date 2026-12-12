@@ -7,6 +7,7 @@ import (
 	"decklab/mcp-gateway/internal/stationaccess"
 	"errors"
 	"maps"
+	"strconv"
 	"sync"
 	"time"
 
@@ -157,9 +158,20 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 	case "input-release":
 		q.Action = "release"
 		if proof == nil {
-			if r.actor != "web" {
-				return nil, problem(403, "board recovery requires operator authorization")
+			var holder string
+			if r.principal != nil {
+				lease, err := s.registry.Lease(r.ctx, stationtask.LeaseRequest{Action: "status", Serial: v.serial(), Actor: "web"})
+				if err != nil {
+					return nil, err
+				}
+				if lease.InputOwner != nil {
+					holder = lease.InputOwner.Actor
+				}
 			}
+			if e = s.authorizeRecovery(r, []string{v.serial()}, "", holder); e != nil {
+				return nil, e
+			}
+			q.Actor = "web"
 			n, e := intField(r.data, "expected_generation", 0, 1, 1<<63-1)
 			if e != nil {
 				return nil, e
@@ -173,6 +185,9 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 		return nil, e
 	}
 	data := object{"input_owner": result.InputOwner, "execution_scope": "collector", "cross_platform_exclusive": false}
+	if q.Action == "recover" {
+		s.noteRecovery(r, []string{v.serial()}, "board-lease", strconv.FormatInt(q.ExpectedGeneration, 10), data)
+	}
 	if result.ExecutionLease != nil {
 		data["execution_lease"] = result.ExecutionLease
 	}
