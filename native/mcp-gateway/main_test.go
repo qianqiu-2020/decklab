@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestPrivateDispatch(t *testing.T) {
@@ -64,6 +65,60 @@ func TestPrivateDispatch(t *testing.T) {
 		reply := httptest.NewRecorder()
 		handler.ServeHTTP(reply, req)
 		return reply
+	}
+	t.Run("fixed catalog", func(t *testing.T) {
+		server := httptest.NewServer(handler)
+		defer server.Close()
+		client := &http.Client{Timeout: time.Second}
+		for _, method := range []string{"initialize", "server/discover", "subscriptions/listen"} {
+			version := "2026-07-28"
+			meta := `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+				"io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},
+				"io.modelcontextprotocol/clientCapabilities":{}}`
+			params := "{" + meta + "}"
+			switch method {
+			case "subscriptions/listen":
+				params = "{" + meta + `,"notifications":{"toolsListChanged":true}}`
+			case "initialize":
+				version = "2025-11-25"
+				params = `{"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}`
+			}
+			req, err := http.NewRequest("POST", server.URL+"/mcp", strings.NewReader(
+				`{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":`+params+`}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Mcp-Protocol-Version", version)
+			req.Header.Set("Mcp-Method", method)
+			req.Header.Set("Authorization", "Bearer client")
+			req.Header.Set("X-DeckLab-Gateway-Key", key)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(method, err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil || resp.StatusCode != 200 {
+				t.Fatalf("%s: %d %s %v", method, resp.StatusCode, body, err)
+			}
+			if method == "subscriptions/listen" {
+				if !strings.Contains(string(body), `"result"`) || strings.Contains(string(body), `"toolsListChanged":true`) {
+					t.Fatalf("expected finite empty subscription: %s", body)
+				}
+				continue
+			}
+			var reply struct {
+				Result struct{ Capabilities map[string]json.RawMessage }
+			}
+			if json.Unmarshal(body, &reply) != nil || string(reply.Result.Capabilities["tools"]) != "{}" || string(reply.Result.Capabilities["logging"]) != "{}" {
+				t.Fatalf("%s: %s", method, body)
+			}
+		}
+	})
+	if resp := post(strings.Repeat(" ", 65537), key); resp.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized request: %d", resp.Code)
 	}
 	read := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read","arguments":{"limit":1}}}`
 	if resp := post(read, ""); resp.Code != http.StatusUnauthorized {

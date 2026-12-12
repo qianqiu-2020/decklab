@@ -39,6 +39,26 @@ class IsolatedMCPHostTestCase(unittest.TestCase):
 
 
 class MCPHostTests(IsolatedMCPHostTestCase):
+    def test_proxy_diagnostics_are_bounded_and_separate_from_startup_errors(self):
+        host = MCPHost('http://localhost')
+        host.note_proxy('busy', 'ping', 429, 0, 'owner')
+        log = host._log = _WorkerLog(host._log_path)
+        self.addCleanup(log.close)
+        log.write('startup error')
+        with mock.patch('decklab_core.mcp_host.time.monotonic', side_effect=[0, 1, 2, 10]):
+            for _ in range(3):
+                host.note_proxy('busy', 'ping\nBearer private', 429, 0, 'owner')
+            host.note_proxy('busy', 'tools/list', 429, .25, '0123abcd')
+        with mock.patch.object(log, 'write', side_effect=RuntimeError):
+            host.note_proxy('listen-rejected', 'subscriptions/listen', 200, 0, 'owner')
+        self.assertEqual(log.close(), 'startup error')
+        data = log.path.read_text()
+        self.assertEqual(data.count('MCP proxy busy'), 2)
+        self.assertIn('method=other caller=owner', data)
+        self.assertIn('method=tools/list caller=0123abcd', data)
+        self.assertNotIn('private', data)
+        self.assertIn('省略 2 次', data)
+
     def test_demo_gateway_is_explicit_and_does_not_change_other_hosts(self):
         gateway = self.directory / 'decklab-mcp-gateway'
         with mock.patch.dict(os.environ, DECKLAB_MCP_PYTHON=sys.executable), \

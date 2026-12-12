@@ -110,7 +110,10 @@ func service(b *pipeBridge, proxyKey string) (http.Handler, error) {
 		return nil, errors.New("missing control tool catalog or gateway key")
 	}
 	impl := &mcp.Implementation{Name: "DeckLab", Version: "0.1.0"}
-	options := &mcp.ServerOptions{Instructions: c.Instructions}
+	// The catalog is fixed at startup. Do not infer listChanged from AddTool.
+	options := &mcp.ServerOptions{Instructions: c.Instructions, Capabilities: &mcp.ServerCapabilities{
+		Tools: &mcp.ToolCapabilities{}, Logging: &mcp.LoggingCapabilities{},
+	}}
 	scoped, owner := mcp.NewServer(impl, options), mcp.NewServer(impl, options)
 	serversByGrant := make(map[string]*mcp.Server)
 	for scope, excluded := range c.ToolExclusions {

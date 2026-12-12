@@ -1868,15 +1868,51 @@ class InstalledGatewayTests(unittest.TestCase):
             with mock.patch.dict(os.environ, DECKLAB_HTTPS_PORT=str(port), DECKLAB_HTTPS_KEY='', DECKLAB_HTTPS_CERT=''), \
                     https_listener(fixture.control, base):
                 trust = ssl.create_default_context(cadata=fixture.control.https_ca)
-                def rpc(token, method, params):
+                def rpc(token, method, params, *, version='2025-11-25', timeout=3):
                     data = json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': method, 'params': params}).encode()
                     request = Request('https://127.0.0.1:%d/mcp' % port, data, headers={
                         'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token,
-                        'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-11-25',
+                        'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': version,
+                        **({'Mcp-Method': method} if version == '2026-07-28' else {}),
                         'X-DeckLab-MCP-Owner': '1'})
-                    with urlopen(request, context=trust, timeout=3) as response:
+                    with urlopen(request, context=trust, timeout=timeout) as response:
                         return json.load(response)
                 yield fixture, host, rpc, base
+
+    def test_fixed_catalog_and_repeated_listens_over_https(self):
+        with self.https_owner_gateway() as (fixture, host, rpc, base):
+            info = {'name': 'test', 'version': '1'}
+            version = '2026-07-28'
+            meta = {'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientInfo': info,
+                    'io.modelcontextprotocol/clientCapabilities': {}}
+            init = rpc(fixture.owner_token, 'initialize', {'protocolVersion': '2025-11-25',
+                       'clientInfo': info, 'capabilities': {}}, timeout=1)
+            self.assertEqual(init['result']['capabilities']['tools'], {})
+            self.assertEqual(init['result']['capabilities']['logging'], {})
+            for _ in range(6):
+                discovered = rpc(fixture.token, 'server/discover', {'_meta': meta}, version=version, timeout=1)
+                caps = discovered['result']['capabilities']
+                self.assertEqual(caps['logging'], {})
+                if caps['tools'].get('listChanged'):
+                    rpc(fixture.token, 'subscriptions/listen', {'_meta': meta}, version=version, timeout=1)
+                self.assertEqual(caps['tools'], {})
+                self.assertTrue(rpc(fixture.token, 'tools/list', {})['result']['tools'])
+            log = Path(base) / 'mcp-worker.log'
+            self.assertNotIn('listen-rejected', log.read_text())
+            for _ in range(20):
+                start = time.monotonic()
+                reply = rpc(fixture.token, 'subscriptions/listen', {'_meta': meta, 'notifications': {
+                    'toolsListChanged': True}}, version=version, timeout=1)
+                self.assertLess(time.monotonic() - start, 1)
+                self.assertEqual(reply['error']['code'], -32601)
+            self.assertTrue(rpc(fixture.token, 'tools/list', {})['result']['tools'])
+            listed = rpc(fixture.token, 'tools/call', {'name': 'list_devices', 'arguments': {}})
+            self.assertTrue(listed['result']['structuredContent']['devices'])
+            self.assertIn('listen-rejected method=subscriptions/listen caller=' + fixture.grant['id'][:8], log.read_text())
+            self.assertNotIn(fixture.token, log.read_text())
+            for _ in range(16):
+                self.assertTrue(host.requests.acquire(False))
+                self.addCleanup(host.requests.release)
 
     def test_native_station_queries_skip_own_web_proxy_but_use_its_grant_scope(self):
         from decklab_core.control_server import ControlHandler

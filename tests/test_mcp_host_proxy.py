@@ -5,6 +5,7 @@ import json
 import os
 from types import SimpleNamespace
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -60,8 +61,114 @@ class MCPProxyTests(unittest.TestCase):
         stream = io.BytesIO(body)
         fields = {'Content-Type': 'application/json', 'Content-Length': str(len(body))}
         fields.update(headers or {})
-        return SimpleNamespace(status=status, read=stream.read,
+        return SimpleNamespace(status=status, read=stream.read, read1=stream.read1, close=stream.close,
                                getheader=lambda name, default=None: fields.get(name, default))
+
+    def test_twenty_listens_never_connect_and_tools_list_still_works(self):
+        self.host.requests = threading.BoundedSemaphore(16)
+        stream = self.reply(headers={'Content-Type': 'text/event-stream'})
+        stream.read = mock.Mock(side_effect=AssertionError('blocking read on endless stream'))
+        stream.read1 = mock.Mock(return_value=b': heartbeat\n\n')
+        with mock.patch.object(control.http.client, 'HTTPConnection') as upstream:
+            # Simulate a Web-only update with a gateway that still invites subscriptions.
+            upstream.return_value.getresponse.return_value = self.reply(
+                b'{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{"listChanged":true}}}}')
+            _, data = self.run_handler(self.handler(body=b'{"jsonrpc":"2.0","id":1,"method":"server/discover"}'))
+            self.assertTrue(json.loads(data)['result']['capabilities']['tools']['listChanged'])
+            upstream.reset_mock()
+            upstream.return_value.getresponse.return_value = stream
+            for index in range(20):
+                identifier = index if index % 2 else str(index)
+                body = json.dumps({'jsonrpc': '2.0', 'method': 'subscriptions/listen', 'id': identifier}).encode()
+                handler = self.handler(body=body)
+                started = time.monotonic()
+                status, data = self.run_handler(handler)
+                self.assertLess(time.monotonic() - started, 1)
+                self.assertEqual(status, 200)
+                reply = json.loads(data)
+                self.assertEqual(reply['id'], identifier)
+                self.assertEqual(reply['error']['code'], -32601)
+                self.assertEqual(reply['error']['data']['code'], 'subscriptions-unsupported')
+            notification = self.handler(body=b'{"jsonrpc":"2.0","method":"subscriptions/listen"}')
+            self.assertEqual(self.run_handler(notification), (202, b''))
+            notification.send_header.assert_any_call('Content-Length', '0')
+            upstream.assert_not_called()
+            stream.read1.assert_not_called()
+            upstream.return_value.getresponse.return_value = self.reply()
+            self.assertEqual(self.run_handler(self.handler(body=b'{"method":"tools/list"}'))[0], 200)
+            upstream.assert_called_once()
+        for _ in range(16):
+            self.assertTrue(self.host.requests.acquire(False))
+            self.addCleanup(self.host.requests.release)
+
+    def test_stream_and_timeouts_release_slot(self):
+        self.host.requests = threading.BoundedSemaphore(1)
+        for phase, expected, code in [('send', 503, 'unavailable'), ('headers', 504, 'gateway-timeout'),
+                                      ('read', 504, 'gateway-timeout'), ('stream', 502, 'event-stream-unsupported')]:
+            with self.subTest(phase=phase), mock.patch.object(control.http.client, 'HTTPConnection') as upstream, \
+                    mock.patch.object(control, 'MCP_METADATA_DEADLINE', .05):
+                conn = upstream.return_value
+                response = self.reply()
+                conn.getresponse.return_value = response
+                if phase == 'send':
+                    conn.request.side_effect = TimeoutError
+                elif phase == 'headers':
+                    conn.getresponse.side_effect = TimeoutError
+                elif phase == 'read':
+                    response.read1 = mock.Mock(side_effect=TimeoutError)
+                else:
+                    response = self.reply(headers={'Content-Type': 'Text/Event-Stream ; charset=utf-8'})
+                    response.read1 = mock.Mock(side_effect=AssertionError('must not read stream'))
+                    conn.getresponse.return_value = response
+                status, data = self.run_handler(self.handler(body=b'[{"method":"subscriptions/listen"}]'))
+                self.assertEqual((status, json.loads(data)['code']), (expected, code))
+                conn.close.assert_called_once()
+                self.assertTrue(self.host.requests.acquire(False))
+                self.host.requests.release()
+
+    def test_body_forwarding_and_deadline_at_header_wait(self):
+        for body, budget in [(b'{"method":"tools/call"}', 3660), (b'{"method":"initialize"}', 60),
+                             (b'{"method":"tools/list"}'.ljust(65536), 60), (b'[{"id":1}]', 60),
+                             (b'{bad json', 60), (b'', 60)]:
+            with self.subTest(budget=budget), mock.patch.object(control.http.client, 'HTTPConnection') as upstream, \
+                    mock.patch.object(control, 'load_object', wraps=control.load_object) as parse:
+                conn = upstream.return_value
+                def headers():
+                    self.assertAlmostEqual(conn.sock.settimeout.call_args.args[0], budget, delta=1)
+                    return self.reply()
+                conn.getresponse.side_effect = headers
+                self.assertEqual(self.run_handler(self.handler(body=body))[0], 200)
+                parse.assert_called_once()
+                self.assertEqual(conn.request.call_args.kwargs['body'], body or None)
+                self.assertEqual(upstream.call_args.kwargs['timeout'], 10)
+
+    def test_dripping_headers_and_chunk_lines_cannot_extend_deadline(self):
+        import socket
+        for prefix in (b'HTTP/1.1 200 OK\r\nX: ',
+                       b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1;'):
+            client, peer = socket.socketpair()
+            with self.subTest(prefix=prefix), client, peer, mock.patch.object(control, 'MCP_METADATA_DEADLINE', .1), \
+                    mock.patch.object(control.http.client.HTTPConnection, 'connect', lambda conn: setattr(conn, 'sock', client)):
+                stop = threading.Event()
+                def drip():
+                    try:
+                        peer.sendall(prefix)
+                        for _ in range(100):
+                            if stop.wait(.015):
+                                break
+                            peer.sendall(b'x')
+                    except OSError:
+                        pass
+                worker = threading.Thread(target=drip)
+                worker.start()
+                try:
+                    start = time.monotonic()
+                    status, data = self.run_handler(self.handler(body=b'{}'))
+                    self.assertEqual((status, json.loads(data)['code']), (504, 'gateway-timeout'))
+                    self.assertLess(time.monotonic() - start, .9)
+                finally:
+                    stop.set()
+                    worker.join()
 
     def test_only_current_revocable_grants_can_reach_plain_http_mcp(self):
         cookie_handler = self.handler()
@@ -262,6 +369,7 @@ class MCPProxyTests(unittest.TestCase):
         self.host.requests.release()
 
     def test_oversized_sdk_response_is_bounded_and_not_partially_forwarded(self):
+        self.host.requests = threading.BoundedSemaphore(1)
         handler = self.handler()
         connection = mock.Mock()
         connection.getresponse.return_value = self.reply(b'x' * (8 * 1024 ** 2 + 1))
@@ -269,6 +377,8 @@ class MCPProxyTests(unittest.TestCase):
             status, body = self.run_handler(handler)
         self.assertEqual(status, 502)
         self.assertLess(len(body), 4096)
+        self.assertTrue(self.host.requests.acquire(False))
+        self.host.requests.release()
         connection.close.assert_called_once()
 
     def test_unavailable_server_component_is_explicit_and_does_not_fall_back_to_owner_access(self):

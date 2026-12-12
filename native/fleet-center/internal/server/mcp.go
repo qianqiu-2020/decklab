@@ -31,7 +31,9 @@ func (s *Server) mcp() (http.Handler, error) {
 	if err := json.Unmarshal(toolsJSON, &catalog); err != nil {
 		return nil, err
 	}
-	protocol := mcp.NewServer(&mcp.Implementation{Name: "DeckLab Fleet", Version: s.options.Version}, nil)
+	protocol := mcp.NewServer(&mcp.Implementation{Name: "DeckLab Fleet", Version: s.options.Version}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{
+		Tools: &mcp.ToolCapabilities{}, Logging: &mcp.LoggingCapabilities{},
+	}})
 	for _, entry := range catalog {
 		if entry.Name == "request_maintenance_access" && s.options.Maintenance == nil {
 			continue

@@ -71,15 +71,16 @@ class _WorkerLog:
             os.close(fd)
             raise
 
-    def write(self, value):
+    def write(self, value, *, tail=True):
         data = _safe_log_text(value).encode('utf-8')
         if not data:
             return
         if len(data) > LOG_LINE_LIMIT:
             data = b'[oversized worker log line omitted]\n'
         with self.lock:
-            self.tail.extend(data)
-            del self.tail[:-LOG_LINE_LIMIT]
+            if tail:
+                self.tail.extend(data)
+                del self.tail[:-LOG_LINE_LIMIT]
             if self.file is None:
                 return
             try:
@@ -164,12 +165,39 @@ class MCPHost:
         self._lock = threading.RLock()
         # Reserve control workers for nested authenticated tool API calls.
         self.requests = threading.BoundedSemaphore(16)
+        self._proxy_events = {}
+        self._proxy_lock = threading.Lock()
         self._closed = threading.Event()
         self._background_start = background_start
         self._startup_thread = None
         self._retry = False
         self._retry_at = 0
         self.error = '服务端 MCP 尚未启动'
+
+    def note_proxy(self, event, method, status, seconds, caller):
+        try:
+            log = self._log
+            if log is None:
+                return
+            with self._proxy_lock:
+                now = time.monotonic()
+                last, skipped = self._proxy_events.get(event, (None, 0))
+                if last is not None and now - last < 10:
+                    self._proxy_events[event] = (last, skipped + 1)
+                    return
+                self._proxy_events[event] = (now, 0)
+            if method not in ('initialize', 'server/discover', 'notifications/initialized',
+                              'subscriptions/listen', 'ping', 'tools/list', 'tools/call'):
+                method = 'other'
+            if caller != 'owner' and not re.fullmatch('[a-f0-9]{8}', caller):
+                caller = 'unknown'
+            stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+            summary = f' 省略 {skipped} 次' if skipped else ''
+            log.write(f'[{stamp}] MCP proxy {event} method={method} caller={caller} '
+                      f'status={status} seconds={seconds:.3f}{summary}\n', tail=False)
+        except Exception:
+            # The worker may be stopping. Diagnostics must never break a reply.
+            pass
 
     def __enter__(self):
         if self._background_start:

@@ -32,7 +32,7 @@ def check(url='http://127.0.0.1:18898', owner_token=None, demo=False):
     # A package check must exercise this listener, independent of proxy settings.
     opener = build_opener(ProxyHandler({}))
 
-    def request(path, body=None, token=None, extra_headers=None):
+    def request(path, body=None, token=None, extra_headers=None, *, timeout=15):
         headers = {'Accept': 'application/json, text/event-stream'}
         if token:
             headers['Authorization'] = 'Bearer ' + token
@@ -44,7 +44,7 @@ def check(url='http://127.0.0.1:18898', owner_token=None, demo=False):
             headers['Content-Type'] = 'application/json'
         message = Request(url + path, data=data, headers=headers)
         try:
-            response = opener.open(message, timeout=15)
+            response = opener.open(message, timeout=timeout)
         except HTTPError as error:
             response = error
         with response:
@@ -114,6 +114,15 @@ def check(url='http://127.0.0.1:18898', owner_token=None, demo=False):
         status, _, _ = request('/mcp', {'jsonrpc': '2.0', 'method': 'notifications/initialized'}, token, headers)
         if status not in (200, 202, 204):
             raise AssertionError('installed MCP rejected initialization notification')
+        caps = initialized.get('capabilities', {})
+        if caps.get('tools') != {} or caps.get('logging') != {}:
+            raise AssertionError('expected fixed tools and logging capabilities')
+        start = time.monotonic()
+        status, reply, _ = request('/mcp', {'jsonrpc': '2.0', 'id': 4, 'method': 'subscriptions/listen'},
+                                   token, headers, timeout=1)
+        if (time.monotonic() - start >= 1 or status != 200 or reply.get('id') != 4
+                or reply.get('error', {}).get('code') != -32601):
+            raise AssertionError('installed MCP did not promptly reject subscriptions/listen')
         tools = rpc(2, 'tools/list')
         names = {row['name'] for row in tools.get('tools', [])}
         if not {'list_devices', 'read_terminal'}.issubset(names):

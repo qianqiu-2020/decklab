@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import queue
 import socket
 import sys
@@ -85,8 +86,10 @@ class WebStartupTests(unittest.TestCase):
         payload = b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 
         class Control(control.ControlHandler):
-            def _agent_grant(self):
-                return None
+            def _mcp_proxy(self):
+                if self.headers.get('Mcp-Method') == 'subscriptions/listen':
+                    draining.set()
+                return super()._mcp_proxy()
 
             def _small_body_length(self, limit):
                 length = super()._small_body_length(limit)
@@ -100,20 +103,36 @@ class WebStartupTests(unittest.TestCase):
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
             try:
-                with socket.create_connection(server.server_address, timeout=3) as connection:
-                    connection.sendall(b'POST /mcp HTTP/1.1\r\nHost: localhost\r\n'
-                                       b'Authorization: Bearer revoked-fixture\r\n'
-                                       b'Content-Length: %d\r\n\r\n' % len(payload))
-                    self.assertTrue(draining.wait(2), 'request was closed with the body still in flight')
-                    connection.sendall(payload)
-                    response = http.client.HTTPResponse(connection)
-                    try:
-                        response.begin()
-                        self.assertEqual(response.status, 401)
-                        self.assertEqual(response.headers['WWW-Authenticate'], 'Bearer')
-                        self.assertEqual(json.loads(response.read())['code'], 'unauthorized')
-                    finally:
-                        response.close()
+                host = server.mcp_host = SimpleNamespace(requests=threading.BoundedSemaphore(1),
+                    snapshot=lambda: {'mcp_error': 'unavailable'})
+                for expected in (401, 403, 400, 503, 429, 200):
+                    draining.clear()
+                    host.target = ('127.0.0.1', 0) if expected in (429, 200) else None
+                    if expected == 429:
+                        host.requests.acquire()
+                    identity = SimpleNamespace(owner=False, credential='grant',
+                                               grant=None if expected == 401 else {'scope': 'device'})
+                    with self.subTest(status=expected), mock.patch.object(control, 'access_identity', return_value=identity), \
+                            socket.create_connection(server.server_address, timeout=3) as connection:
+                        path = '/mcp?bad' if expected == 400 else '/mcp'
+                        authority = 'other.example.test' if expected == 403 else 'localhost:%d' % server.server_port
+                        method = 'subscriptions/listen' if expected == 200 else 'tools/list'
+                        body = payload.replace(b'tools/list', method.encode()).ljust(65536)
+                        connection.sendall((f'POST {path} HTTP/1.1\r\nHost: {authority}\r\nMcp-Method: {method}\r\n'
+                                            f'Content-Length: {len(body)}\r\n\r\n').encode())
+                        self.assertTrue(draining.wait(2), 'request was closed with the body still in flight')
+                        connection.sendall(body)
+                        with http.client.HTTPResponse(connection) as response:
+                            response.begin()
+                            self.assertEqual(response.status, expected)
+                            data = json.loads(response.read())
+                            if expected == 401:
+                                self.assertEqual(response.headers['WWW-Authenticate'], 'Bearer')
+                                self.assertEqual(data['code'], 'unauthorized')
+                            if expected == 200:
+                                self.assertEqual(data['error']['code'], -32601)
+                    if expected == 429:
+                        host.requests.release()
             finally:
                 server.shutdown()
                 worker.join()

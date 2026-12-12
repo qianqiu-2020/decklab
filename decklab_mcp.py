@@ -2337,7 +2337,14 @@ def create_server(settings, adapter=None):
                 raise ToolError('Tool unavailable for this credential')
             return await super().call_tool(name, arguments, context)
 
-    server = DeckLabMCPServer('DeckLab', version='0.1.0', instructions=MCP_INSTRUCTIONS)
+    import inspect
+    options = {}
+    try:
+        if 'subscriptions' in inspect.signature(server_class).parameters:
+            options['subscriptions'] = False
+    except (TypeError, ValueError):
+        pass  # Older SDKs may lack an inspectable constructor.
+    server = DeckLabMCPServer('DeckLab', version='0.1.0', instructions=MCP_INSTRUCTIONS, **options)
     return register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextContent, ImageContent)
 
 

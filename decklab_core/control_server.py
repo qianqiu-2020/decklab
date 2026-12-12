@@ -6,7 +6,7 @@ import hashlib
 import http.client
 import http.server
 import ipaddress
-from io import BytesIO
+from io import BufferedReader, BytesIO, RawIOBase
 import json
 from pathlib import Path
 import os
@@ -218,12 +218,17 @@ def _mcp_authority(value):
     return host, port
 
 
-def _mcp_reply_limit(body):
+MCP_METADATA_DEADLINE = 60
+MCP_TOOL_DEADLINE = 3660
+MCP_BODY_LIMIT = 65536
+
+
+def _mcp_request(body):
     limit = 8 * 1024 * 1024
     try:
         request = load_object(body)
-    except (ValueError, UnicodeError):
-        return limit
+    except ValueError:
+        return {}, limit
     params = request.get('params')
     if (request.get('method') == 'tools/call' and isinstance(params, dict)
             and params.get('name') == 'run_board_visual_test'):
@@ -232,8 +237,61 @@ def _mcp_reply_limit(body):
             from .device_agent import SCREEN_LIMIT
             # The final frame and the set of input observations each have this
             # limit. MCP carries them in both structuredContent and text.
-            return limit + 4 * SCREEN_LIMIT
-    return limit
+            return request, limit + 4 * SCREEN_LIMIT
+    return request, limit
+
+
+class _MCPResponseSocket(RawIOBase):
+    """Apply the absolute deadline even inside header and chunk-line reads."""
+
+    def __init__(self, sock, deadline):
+        self.sock = sock
+        self.deadline = deadline
+
+    def makefile(self, mode):
+        # HTTPResponse owns this file even when HTTPConnection drops its
+        # socket reference on Connection: close.
+        self.raw = self.sock.makefile(mode, buffering=0)
+        return BufferedReader(self)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.sock.settimeout(_mcp_remaining(self.deadline))
+        return self.raw.readinto(buffer)
+
+    def close(self):
+        if hasattr(self, 'raw'):
+            self.raw.close()
+        super().close()
+
+
+def _mcp_remaining(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining
+
+
+def _mcp_response(connection, deadline, limit):
+    def response(sock, *args, **kwargs):
+        return http.client.HTTPResponse(_MCPResponseSocket(sock, deadline), *args, **kwargs)
+
+    connection.response_class = response
+    with closing(connection.getresponse()) as result:
+        _mcp_remaining(deadline)
+        if (result.getheader('Content-Type') or '').partition(';')[0].strip().lower() == 'text/event-stream':
+            return result, None
+        # Buffer before forwarding so an oversized reply fails atomically.
+        data = bytearray()
+        while len(data) <= limit:
+            chunk = result.read1(min(65536, limit + 1 - len(data)))
+            _mcp_remaining(deadline)
+            if not chunk:
+                break
+            data.extend(chunk)
+        return result, data
 
 
 PUBLIC_ORIGIN = station_https_origin(os.environ.get('DECKLAB_PUBLIC_ORIGIN', ''))
@@ -1893,10 +1951,18 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         grant = identity.grant if identity.credential != 'fleet-browser' else None
         if grant and grant.get('fleet_maintenance') and not self._tls_cookie():
             grant = None
-        if not owner and not grant:
+
+        def drain():
             self.close_connection = True
             if self.command == 'POST':
-                self._discard_denied_body(4096)
+                self._discard_denied_body(MCP_BODY_LIMIT)
+
+        def deny(status, payload):
+            drain()
+            return self._json(status, payload)
+
+        if not owner and not grant:
+            drain()
             self.send_response(401)
             self.send_header('WWW-Authenticate', 'Bearer')
             self.send_header('Content-Type', 'application/json')
@@ -1908,39 +1974,69 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         if parsed.query or parsed.fragment:
-            return self._json(400, {'error': 'MCP credentials belong in the Authorization header'})
+            return deny(400, {'error': 'MCP credentials belong in the Authorization header'})
         server = getattr(self, 'server', None)
         if not public_mcp_host_allowed(server, self.headers.get('Host', '')):
-            return self._json(403, {'error': 'MCP Host is not an allowed public service address'})
+            return deny(403, {'error': 'MCP Host is not an allowed public service address'})
         origin = self.headers.get('Origin')
         if origin:
             try:
                 source = urlparse(origin)
             except ValueError:
-                return self._json(403, {'error': 'invalid MCP Origin'})
+                return deny(403, {'error': 'invalid MCP Origin'})
             if (source.scheme not in ('http', 'https') or source.username or source.password
                     or source.netloc.lower() != self.headers.get('Host', '').lower()
                     or (_public_https_authority(source.netloc) and source.scheme != 'https')
                     or source.path not in ('', '/') or source.query or source.fragment):
-                return self._json(403, {'error': 'MCP Origin does not match the public service'})
+                return deny(403, {'error': 'MCP Origin does not match the public service'})
         host = getattr(getattr(self, 'server', None), 'mcp_host', None)
         target = host.target if host is not None else None
         if not target:
-            return self._json(503, {'error': self._mcp_status()['mcp_error'], 'code': 'unavailable'})
-        connection = None
-        headers_sent = False
+            return deny(503, {'error': self._mcp_status()['mcp_error'], 'code': 'unavailable'})
+        started = time.monotonic()
+        method = self.headers.get('Mcp-Method')
+
+        def note(event, status):
+            report = getattr(host, 'note_proxy', None)
+            if report:
+                caller = 'owner' if owner else grant.get('id', '')[:8]
+                report(event, method, status, time.monotonic() - started, caller)
+
         slots = getattr(host, 'requests', None)
         if slots is not None and not slots.acquire(blocking=False):
-            return self._json(429, {'error': 'too many concurrent MCP requests', 'code': 'busy'})
+            note('busy', 429)
+            return deny(429, {'error': 'MCP 并发槽位已满，请稍后重试。如果持续出现，可能有会话未释放槽位，请查看 mcp-worker.log',
+                              'code': 'busy'})
         try:
             if self.headers.get('Transfer-Encoding'):
+                self.close_connection = True
                 return self._json(400, {'error': 'transfer encoding unsupported'})
-            length = int(self.headers.get('Content-Length') or 0)
-            if length < 0 or length > 65536:
+            try:
+                length = int(self.headers.get('Content-Length') or 0)
+            except ValueError:
+                self.close_connection = True
+                return self._json(400, {'error': 'bad content length'})
+            if length < 0 or length > MCP_BODY_LIMIT:
+                self.close_connection = True
                 return self._json(413, {'error': 'MCP request body must be at most 65536 bytes'})
             body = self.rfile.read(length) if length else None
             if length and len(body) != length:
+                self.close_connection = True
                 return self._json(400, {'error': 'incomplete body'})
+            request, reply_limit = _mcp_request(body)
+            method = request.get('method')
+            if self.command == 'POST' and method == 'subscriptions/listen':
+                if 'id' not in request:
+                    note('listen-rejected', 202)
+                    self.send_response(202)
+                    self.send_header('Content-Length', '0')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    return
+                note('listen-rejected', 200)
+                return self._json(200, {'jsonrpc': '2.0', 'id': request['id'], 'error': {
+                    'code': -32601, 'data': {'code': 'subscriptions-unsupported'},
+                    'message': 'DeckLab 工位不提供服务端通知订阅，工具目录在网关启动后固定。请继续调用 tools/list。'}})
             headers = {name: self.headers[name] for name in (
                 'Authorization', 'Content-Type', 'Accept', 'MCP-Protocol-Version',
                 'Mcp-Session-Id', 'Last-Event-ID', 'Mcp-Method', 'Mcp-Name') if self.headers.get(name) is not None}
@@ -1952,16 +2048,30 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 headers['X-DeckLab-Gateway-Key'] = host.proxy_secret
             if length:
                 headers['Content-Length'] = str(length)
-            connection = http.client.HTTPConnection(*target, timeout=3620)
-            connection.request(self.command, '/mcp', body=body, headers=headers)
-            result = connection.getresponse()
-            # This worker uses stateless JSON responses, never an unbounded SSE
-            # stream. Read before sending headers so oversized responses fail
-            # atomically instead of exposing an apparently successful prefix.
-            reply_limit = _mcp_reply_limit(body)
-            data = result.read(reply_limit + 1)
+            budget = MCP_TOOL_DEADLINE if method == 'tools/call' else MCP_METADATA_DEADLINE
+            deadline = time.monotonic() + budget
+            sent = False
+            try:
+                with closing(http.client.HTTPConnection(*target, timeout=min(10, budget))) as connection:
+                    connection.request(self.command, '/mcp', body=body, headers=headers)
+                    sent = True
+                    connection.sock.settimeout(_mcp_remaining(deadline))
+                    result, data = _mcp_response(connection, deadline, reply_limit)
+            except (TimeoutError, socket.timeout):
+                if sent:
+                    note('gateway-timeout', 504)
+                    return self._json(504, {'code': 'gateway-timeout',
+                                            'error': f'MCP 网关响应超时（{budget} 秒），请先核对操作结果'})
+                note('gateway-timeout', 503)
+                return self._json(503, {'error': 'MCP 网关连接或发送超时，请查看 mcp-worker.log'})
+            except (OSError, http.client.HTTPException):
+                return self._json(503, {'error': 'MCP 网关不可用，请检查服务端 MCP 运行状态并查看 mcp-worker.log'})
+            if data is None:
+                note('event-stream', 502)
+                return self._json(502, {'code': 'event-stream-unsupported',
+                                        'error': 'MCP 网关返回了事件流，工位只接受无状态 JSON 响应'})
             if len(data) > reply_limit:
-                return self._json(502, {'error': 'MCP response exceeded the service limit'})
+                return self._json(502, {'error': 'MCP 响应超过服务上限'})
             self.send_response(result.status)
             for name in ('Content-Type', 'WWW-Authenticate', 'Allow', 'Mcp-Session-Id',
                          'MCP-Protocol-Version'):
@@ -1971,16 +2081,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             self.send_header('Content-Length', str(len(data)))
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
-            headers_sent = True
             self.wfile.write(data)
-        except ValueError:
-            return self._json(400, {'error': 'bad content length'})
-        except (OSError, http.client.HTTPException, TimeoutError):
-            if not headers_sent:
-                return self._json(503, {'error': 'MCP worker unavailable', 'code': 'unavailable'})
+        except OSError:
+            self.close_connection = True
         finally:
-            if connection is not None:
-                connection.close()
             if slots is not None:
                 slots.release()
 

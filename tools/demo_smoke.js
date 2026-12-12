@@ -564,11 +564,16 @@ async function until(check, description) {
           params: {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'DeckLab smoke', version: '1'}}})
       });
       const hello = await response.json();
-      const call = method => fetch(url, {method: 'POST', headers: {...headers,
+      const call = (method, signal) => fetch(url, {method: 'POST', signal, headers: {...headers,
         'MCP-Protocol-Version': hello.result.protocolVersion,
         'Content-Type': 'application/json', Accept: 'application/json, text/event-stream'},
         body: JSON.stringify({jsonrpc: '2.0', ...method})});
       await call({method: 'notifications/initialized'});
+      if (${process.argv.includes('--require-mcp')}) {
+        const listen = await call({id: 6, method: 'subscriptions/listen'}, AbortSignal.timeout(1000));
+        if (listen.status !== 200 || !listen.headers.get('content-type')?.startsWith('application/json') ||
+            (await listen.json()).error?.code !== -32601) throw new Error('Unexpected listen response');
+      }
       const tools = await (await call({id: 2, method: 'tools/list'})).json();
       const listed = await (await call({id: 3, method: 'tools/call',
         params: {name: 'list_devices', arguments: {}}})).json();

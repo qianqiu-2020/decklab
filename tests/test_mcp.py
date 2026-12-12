@@ -469,11 +469,32 @@ class StartupFailureTests(unittest.TestCase):
 
 @unittest.skipUnless(SDK, 'optional mcp==2.3.0 SDK is not installed')
 class MCPTransportTests(APICase):
+    def test_python_worker_listen_finishes_with_method_not_found(self):
+        import httpx2
+
+        async def check():
+            app = decklab_mcp.create_http_app(Settings(self.url))
+            headers = {'Authorization': 'Bearer ' + TOKEN_A, 'Mcp-Method': 'subscriptions/listen',
+                       'MCP-Protocol-Version': '2026-07-28', 'Accept': 'application/json, text/event-stream'}
+            meta = {'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                    'io.modelcontextprotocol/clientInfo': {'name': 'test', 'version': '1'},
+                    'io.modelcontextprotocol/clientCapabilities': {}}
+            body = {'jsonrpc': '2.0', 'method': 'subscriptions/listen', 'id': 1,
+                    'params': {'_meta': meta, 'notifications': {'toolsListChanged': True}}}
+            async with app.router.lifespan_context(app), httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app)) as http:
+                response = await asyncio.wait_for(http.post('http://127.0.0.1:8899/mcp', headers=headers, json=body), 1)
+                self.assertLess(response.elapsed.total_seconds(), 1)
+                self.assertRegex(response.text, r'"code"\s*:\s*-32601')
+
+        asyncio.run(check())
+
     def test_official_http_client_legacy_initialize_and_current_protocol(self):
         from mcp_http_client import mcp_client
 
         async def check(mode):
             async with mcp_client(self.url, TOKEN_A, mode=mode) as client:
+                if mode == 'auto':
+                    self.assertFalse(client.server_capabilities.tools.list_changed)
                 tools = await client.list_tools()
                 names = {tool.name for tool in tools.tools}
                 self.assertTrue({'get_capabilities', 'get_input_owner', 'claim_board', 'renew_board', 'release_board',

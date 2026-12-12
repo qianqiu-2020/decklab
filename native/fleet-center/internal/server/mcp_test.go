@@ -50,6 +50,12 @@ func TestMCPReadsSameBoardInventoryAndAllocationAsREST(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { session.Close() })
+	t.Run("fixed catalog", func(t *testing.T) {
+		caps := session.InitializeResult().Capabilities
+		if caps.Tools == nil || caps.Tools.ListChanged || caps.Logging == nil {
+			t.Fatalf("unexpected center capabilities: %+v", caps)
+		}
+	})
 	tools, err := session.ListTools(ctx, nil)
 	if err != nil || len(tools.Tools) != 18 {
 		t.Fatalf("tool catalog: %v, %v", tools, err)
