@@ -375,6 +375,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     };
   }
   const flashing = createWorkbenchFlashEntry({
+    degraded:deviceDirectory.degraded,
     byId: $, fetch: fetch, formatBytes: fmt, copyText: copyText,
     isOwner: function () { return boardRecoveryAuthorized; },
     canRecoverHolds: canRecoverHolds,

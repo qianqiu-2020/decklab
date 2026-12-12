@@ -63,6 +63,7 @@ interface FlashingOptions {
   copyText(text: string, silent?: boolean, container?: HTMLElement): boolean;
   clientId?: string;
   isOwner?(): boolean;
+  degraded?(): boolean;
   canRecoverHolds?(): boolean;
   maintenanceActor?(): string;
   canManageFastbootSequences?(): boolean;
@@ -90,14 +91,13 @@ function create(options: FlashingOptions) {
     byId:$, request:client.request, requestId:id,
     clientId:function () { return options.clientId || window.DeckLabUI?.clientId || ''; },
     isOwner:function () { return !!options.isOwner?.(); },
-    dialogOpen:function () { return $('flash-dialog').open; },
-    // The bound-board list belongs to the free home entry. Once a page board,
-    // a download target, a discovered USB device or any task owns the
-    // workspace it steps aside.
+    degraded:options.degraded,
+    currentTarget:() => board,
+    targetSerial:() => board?.target_id ? targetView.linkedSerial(board) || capabilities?.board_serial : undefined,
+    dialogOpen:() => $('flash-dialog').open,
     entryOpen:function () {
-      return $('flash-dialog').open && !pageBoard && !(board && board.target_id) && !task && !busy && !preparingBoard
-        && !submissionUnknown && !(imageTransfer && imageTransfer.active)
-        && !(downloadTargets && downloadTargets.targets.length);
+      return !pageBoard && !task && !busy && !preparingBoard
+        && !submissionUnknown && !imageTransfer?.active && !plan && !previewTask && !imageInputs?.artifactId;
     },
     status:status,
     openBoard:function (selected) { return open(selected); },
@@ -883,7 +883,7 @@ function create(options: FlashingOptions) {
   function offerReenter(...args: Parameters<typeof downloadPreparation.offerReenter>) { return downloadPreparation.offerReenter(...args); }
   function prepareDevice(...args: Parameters<typeof downloadPreparation.prepare>) { return downloadPreparation.prepare(...args); }
   function resetDiscovery(keepWiring?: boolean) { workspaceLifecycle.resetDiscovery(keepWiring); }
-  function canWatchUSB() { return workspaceLifecycle.canWatchUSB(); }
+  function canWatchUSB() { return !boundBoards.active() && workspaceLifecycle.canWatchUSB(); }
   function discover(expectedTargetId?: string) { return downloadTargets.discover(expectedTargetId); }
   function renderPlan(value: Plan) {
     if (value.reset_after) status('本次写入和所选校验成功后，将自动复位；复位请求不自动重发。');
@@ -1002,6 +1002,7 @@ function create(options: FlashingOptions) {
     if (!$('flash-dialog').open) {
       closeDownloadConfirmation();
       imageDelete.dismiss();
+      boundBoards.sync();
     }
   });
   function editPlan() {
@@ -1038,9 +1039,11 @@ function create(options: FlashingOptions) {
     updateControls();
   });
   updateControls();
-  return { open: open, refreshUSB:downloadTargets.refreshUSB, invalidateUSB:downloadTargets.invalidateUSB,
+  return { open: open, refreshUSB() { boundBoards.sync(); return downloadTargets.refreshUSB(); },
+    invalidateUSB() { downloadTargets.invalidateUSB(); boundBoards.sync(); },
     discover: function () { return open(null, null, true, 'normal'); },
     refreshWiring: function () {
+      boundBoards.refresh();
       if (pageBoard && $('flash-dialog').open && !task && !preparingBoard && !hasDownloadTarget()) discover();
     } };
 }

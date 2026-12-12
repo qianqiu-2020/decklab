@@ -25,7 +25,9 @@ def _presence(target_id, serial, endpoint='1.2.3', mode='loader'):
 
 
 class FakeCommand:
-    provider = 'home-assistant'
+    provider = 'esphome-board'
+    controller_identity = 'example-controller'
+    slot = 0
 
     def __init__(self, behavior='ack', needs_console=False, cleanup_failure=False):
         self.behavior, self.needs_console = behavior, needs_console
@@ -340,6 +342,21 @@ class USBOnlyResolveTests(unittest.TestCase):
                                 {'serial': SERIAL, 'request_id': REQUEST, 'client_id': 'client-1', 'actor': 'web'})
                 self.assertEqual(caught.exception.status, 409)
                 self.assertIn(fragment, str(caught.exception))
+
+    def test_network_slot_alone_cannot_reset_an_offline_board_even_after_rebinding(self):
+        from decklab_core import native_usb_download as usb
+        command = FakeCommand()
+        command.provider = 'home-assistant'
+        command.bind = Mock()
+        world = manager(FakeOwner(rows=[_presence('c' * 24, SERIAL)]), command=command)
+        with self.assertRaisesRegex(TaskError, '串口板控槽位') as caught:
+            usb.resolve(world, {'serial': SERIAL, 'request_id': REQUEST, 'client_id': 'client-1'})
+        self.assertEqual(caught.exception.status, 409)
+        self.assertFalse(world.tasks.store.started)
+        worker = usb.USBOnlyDownload(world, SERIAL, [[1, 2, 3]], '1.2.3', 'client-1')
+        with self.assertRaisesRegex(TaskError, '串口板控槽位'):
+            worker.receipt()
+        command.bind.assert_not_called()
 
     def test_offline_serial_controller_is_refused_before_the_command(self):
         from decklab_core import native_usb_download as usb

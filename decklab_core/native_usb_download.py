@@ -194,9 +194,12 @@ def known_port(manager, serial):
 
 def controller_command(manager, serial):
     try:
-        return manager.hardware.command(serial, 'enter-download', 'web')
+        command = manager.hardware.command(serial, 'enter-download', 'web')
     except TaskError:
         raise TaskError('这块板卡没有配置进入下载模式的控制器', 409) from None
+    if command.provider == 'home-assistant':
+        raise TaskError('只有 USB 的下载需要串口板控槽位。请接上日志串口。', 409)
+    return command
 
 
 def controller_ready(manager, serial, command):
@@ -239,7 +242,7 @@ class USBOnlyDownload:
 
     def receipt(self):
         """The controller receipt and its bound command, without a console."""
-        command = self.manager.hardware.command(self.serial, 'enter-download', 'web')
+        command = controller_command(self.manager, self.serial)
         bound = command.bind(_CommandTarget(self.manager, self.serial))
         receipt = {'provider': command.provider, 'observation': 'not-checked'}
         if command.provider == 'serial-relay':
@@ -248,9 +251,6 @@ class USBOnlyDownload:
             receipt.update(driver=command.driver.id, slot=command.slot)
         if command.provider == 'esphome-board':
             receipt.update(controller=command.controller_identity, slot=command.slot)
-        wiring = self.manager.hardware.wiring(self.serial)
-        if wiring and command.provider == 'home-assistant':
-            receipt.update(controller=wiring['name'], slot=wiring['number'])
         return receipt, command, bound
 
     def run(self, context):

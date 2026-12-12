@@ -1,6 +1,6 @@
 /* Bound boards of this station, ordered by serial-port interface.
  *
- * Every row is a board the station already knows by serial. A row with a live
+ * Each row comes from a saved slot binding. A row with a live
  * console opens the existing flash workspace and its controlled download; a
  * row with only USB is reset through /api/usb-download-resolve and waits for
  * the Go owner to publish the flashing target. USB-only is offered only when
@@ -23,10 +23,11 @@ interface DeviceRow {
   present?: boolean;
   connection_id?: string;
   controller?: unknown;
+  registry_degraded?: boolean;
 }
-interface DevicesReply {devices?: DeviceRow[]}
-interface SerialBinding {serial?: string; slot?: number; controller_key?: string}
-interface WiringReply {serial_bindings?: SerialBinding[]}
+interface DevicesReply {devices?: DeviceRow[]; registry_degraded?: boolean}
+interface Binding {serial?: string; slot?: number; key?: string; suspended_on?: string}
+interface WiringReply {bindings?: Binding[]; serial_bindings?: Binding[]}
 interface CapabilityReply {features?: {usb_only_download?: boolean}}
 
 export interface BoundBoard {
@@ -36,19 +37,25 @@ export interface BoundBoard {
   portPath: string;
   slot: number | null;
   live: boolean;
+  network: boolean;
+  suspended: boolean;
   device?: DeviceRow;
 }
 
 const errorText = (error: unknown) =>
   error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error);
 
+function live(device?: DeviceRow) {
+  return !!(device?.alive && device.present !== false && device.connection_id);
+}
+
 function deviceRank(device: DeviceRow) {
-  return (device.alive === true ? 4 : 0) + (device.present !== false ? 2 : 0)
+  return (live(device) ? 8 : 0) + (device.alive === true ? 4 : 0) + (device.present !== false ? 2 : 0)
     + (device.by_path || device.last_path ? 1 : 0);
 }
 
 /** One row per bound serial, with the live attachment preferred over history. */
-export function mergeBoundBoards(devices: readonly DeviceRow[], bindings: readonly SerialBinding[]): BoundBoard[] {
+export function mergeBoundBoards(devices: readonly DeviceRow[], wiring: WiringReply): BoundBoard[] {
   const bySerial = new Map<string, DeviceRow>();
   for (const device of devices) {
     const serial = typeof device.serial === 'string' ? device.serial.trim() : '';
@@ -56,20 +63,20 @@ export function mergeBoundBoards(devices: readonly DeviceRow[], bindings: readon
     const known = bySerial.get(serial);
     if (!known || deviceRank(device) > deviceRank(known)) bySerial.set(serial, device);
   }
-  const slots = new Map<string, number>();
-  for (const binding of bindings) {
-    if (typeof binding.serial === 'string' && binding.serial && typeof binding.slot === 'number')
-      slots.set(binding.serial, binding.slot);
+  const slots = new Map<string, Binding>();
+  // A serial controller takes precedence over its network fallback.
+  for (const binding of [...(wiring.bindings || []), ...(wiring.serial_bindings || [])]) {
+    const serial = binding.serial?.trim();
+    if (serial && (!binding.suspended_on || !slots.has(serial))) slots.set(serial, binding);
   }
   const rows: BoundBoard[] = [];
-  for (const serial of new Set([...bySerial.keys(), ...slots.keys()])) {
+  for (const [serial, binding] of slots) {
     const device = bySerial.get(serial);
     const portPath = device?.by_path || device?.last_path || '';
-    const slot = slots.get(serial);
-    rows.push({serial, label: device?.label, portAlias: device?.port_alias || '', portPath,
-      slot: typeof slot === 'number' ? slot : null,
-      live: !!(device && device.alive === true && device.present !== false && device.connection_id),
-      device});
+    const number = /\/(\d+)$/.exec(binding.key || '');
+    rows.push({serial, label:device?.label, portAlias:device?.port_alias || '', portPath,
+      slot:binding.slot ?? (number ? Number(number[1]) : null), network:binding.slot == null,
+      suspended:!!binding.suspended_on, live:live(device), device});
   }
   const aliases: Record<string, string> = {};
   for (const row of rows) if (row.portAlias && row.portPath) aliases[row.portPath] = row.portAlias;
@@ -83,9 +90,11 @@ export interface BoundBoardsOptions {
   requestId(): string;
   clientId(): string;
   isOwner(): boolean;
-  /** The workspace is open at its free home entry, with no board or task selected. */
-  entryOpen(): boolean;
+  currentTarget(): FlashBoard | null;
+  targetSerial(): string | undefined;
+  degraded?(): boolean;
   dialogOpen(): boolean;
+  entryOpen(): boolean;
   status(message: string, error?: boolean): void;
   openBoard(board: FlashBoard): Promise<unknown>;
   select(target: FlashBoard, capabilities: FlashCapabilities): Promise<unknown>;
@@ -100,15 +109,16 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
   const host = options.byId('fl-bound-boards');
   let rows: BoundBoard[] = [];
   let loaded = false, loading = false, loadError = '';
-  let usbOnlySupported: boolean | null = null;
+  let usbOnlySupported = false, degraded = false;
   let activeSerial = '', activeTask: USBOnlyTask | null = null;
+  let adopting: FlashBoard | undefined;
   let lastError = '', lastNotice = '', lastTask = '';
   let generation = 0, painted = '', scheduled = false, shown = false;
 
-  function boardOf(row: BoundBoard): FlashBoard | null {
-    if (!row.live || !row.device?.key) return null;
-    return {key: row.device.key, serial: row.serial, label: row.label,
-      connection_id: row.device.connection_id};
+  function boardOf(device?: DeviceRow): FlashBoard | null {
+    if (!live(device) || !device?.key) return null;
+    const {key, serial, label, connection_id} = device;
+    return {key, serial, label, connection_id};
   }
 
   function taskSuffix() { return lastTask ? ' · ' + tr('任务') + ' ' + lastTask : ''; }
@@ -124,10 +134,16 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
     return '';
   }
 
+  function currentTarget(row: Pick<BoundBoard, 'serial' | 'device'>) {
+    const target = options.currentTarget();
+    return target?.serial === row.serial || options.targetSerial() === row.serial
+      || !!target?.key && target.key === row.device?.key;
+  }
+
   function signature() {
-    return JSON.stringify([loaded, loading, loadError, usbOnlySupported, activeSerial, lastError, lastNotice, lastTask,
+    return JSON.stringify([loaded, loading, loadError, degraded, usbOnlySupported, activeSerial, lastError, lastNotice, lastTask,
       activeTask?.progress?.phase, activeTask?.progress?.done, activeTask?.progress?.total, activeTask?.id,
-      rows.map(row => [row.serial, row.label, row.portAlias, row.portPath, row.slot, row.live])]);
+      rows.map(row => [row.serial, row.label, row.portAlias, row.portPath, row.slot, row.live, row.network, row.suspended, currentTarget(row)])]);
   }
 
   function action(row: BoundBoard) {
@@ -138,11 +154,14 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
         ? ' · ' + done + '/' + total : '';
       return h('span', {role:'status'}, tr(phase || '正在进入下载模式…') + counted);
     }
-    const busy = !!activeSerial || loading;
-    if (row.live) return h('button', {type:'button', disabled:busy, onClick:() => { void choose(row); }},
-      tr('进入下载'));
-    if (usbOnlySupported === false) return h('span', null, tr('当前工位后端不支持只有 USB 的下载'));
-    return h('button', {type:'button', disabled:busy, onClick:() => { void choose(row); }}, tr('进入下载'));
+    if (row.suspended) return tr('换板待确认');
+    if (currentTarget(row)) return h('button', {type:'button', disabled:true}, tr('当前目标'));
+    if (!row.live && row.network) return [
+      h('button', {type:'button', disabled:true}, tr('进入下载')),
+      h('small', null, tr('只有 USB 的下载需要串口板控槽位。请接上日志串口。'))];
+    if (!row.live && !usbOnlySupported) return tr('当前工位后端不支持只有 USB 的下载');
+    return h('button', {type:'button', disabled:!!activeSerial || loading || degraded,
+      onClick:() => { void choose(row); }}, tr('进入下载'));
   }
 
   function paint() {
@@ -151,12 +170,13 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
     if (next === painted) return;
     painted = next;
     const table = rows.length ? h('table', {class:'fl-image-table fl-bound-table'},
-      h('tr', null, h('th', null, tr('接口')), h('th', null, tr('ESPHome 槽位')), h('th', null, tr('序列号')),
+      h('tr', null, h('th', null, tr('接口')), h('th', null, tr('控制槽位')), h('th', null, tr('序列号')),
         h('th', null, tr('串口')), h('th', null, tr('操作'))),
       rows.map(row => h('tr', {key:row.serial, 'data-serial':row.serial},
         h('td', null, h('span', null, row.portAlias || tr('未编号接口')),
           row.portPath ? h('small', {'data-i18n-ignore':''}, row.portPath) : null),
-        h('td', null, row.slot === null ? tr('未绑定') : tr('槽位') + ' ' + row.slot),
+        h('td', null, row.network ? 'Home Assistant ' : 'ESPHome ',
+          row.slot === null ? tr('槽位未编号') : tr('槽位') + ' ' + row.slot),
         h('td', null, h('strong', {'data-i18n-ignore':''}, row.serial), row.label ? h('small', null, row.label) : null),
         h('td', null, row.live ? tr('串口在线') : tr('只有 USB')),
         h('td', null, action(row))))) : null;
@@ -167,70 +187,98 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
           tr('刷新列表'))),
       h('p', {class:'fl-hint'},
         tr('按串口接口顺序排列。串口在线的板打开现有刷机工作区；只有 USB 的板由槽位控制器进入下载模式，失败后不会自动重试。')),
-      loadError ? h('p', {class:'fl-hint', role:'status'}, tr('读取已绑定的板卡失败：') + loadError)
+      loadError ? h('p', {class:'fl-hint', role:'status'}, loadError)
+        : degraded ? h('p', {class:'fl-hint', role:'status'}, tr('注册库响应慢，暂时无法写入，请等待恢复'))
         : !loaded ? h('p', {class:'fl-hint', role:'status'}, tr('正在读取已绑定的板卡…'))
-          : !rows.length ? h('p', {class:'fl-hint', role:'status'}, tr('还没有已绑定的板卡。请先识别板卡并保存槽位。')) : null,
+          : !rows.length ? h('p', {class:'fl-hint', role:'status'}, tr('还没有已绑定的板卡。请在“管理接线”中绑定控制槽位。未绑定的板卡仍可从设备列表打开。')) : null,
       table,
       h('p', {class:'fl-hint', role:'status', 'aria-live':'polite'}, message())
     ), host);
   }
 
-  async function load(force = false) {
-    if (loading || !force && (loaded || loadError)) return;
+  function available() {
+    return options.isOwner() && !options.degraded?.() && options.dialogOpen()
+      && (options.entryOpen() || !!adopting && options.currentTarget()?.target_id === adopting.target_id);
+  }
+
+  async function load(force = false, consoleSerial = '') {
+    if (!available() || activeSerial || !force && (loading || loaded)) return;
+    const mine = ++generation;
     loading = true;
     loadError = '';
+    rows = [];
     paint();
-    try {
-      // A slot list is optional detail: a refused or unavailable wiring view
-      // must not hide boards the device list already returned.
-      const [devices, wiring, features] = await Promise.all([
-        options.request<DevicesReply>('/api/devices'),
-        options.request<WiringReply>('/api/control-slots', {action:'list'}).catch(() => null),
-        options.request<CapabilityReply>('/api/capabilities').catch(() => null),
-      ]);
-      rows = mergeBoundBoards(devices.devices || [], wiring?.serial_bindings || []);
-      if (features) usbOnlySupported = features.features?.usb_only_download === true;
-      loaded = true;
-    } catch (error) {
-      loadError = errorText(error);
-    } finally {
-      loading = false;
-      paint();
+    const [devices, wiring, features] = await Promise.allSettled([
+      options.request<DevicesReply>('/api/devices'),
+      options.request<WiringReply>('/api/control-slots', {action:'list'}),
+      options.request<CapabilityReply>('/api/capabilities'),
+    ]);
+    if (mine !== generation || !available()) return;
+    loading = false;
+    loaded = true;
+    usbOnlySupported = features.status === 'fulfilled' && features.value.features?.usb_only_download === true;
+    const errors = [];
+    if (devices.status === 'rejected') errors.push(tr('读取设备列表失败：') + errorText(devices.reason));
+    if (wiring.status === 'rejected') errors.push(tr('读取槽位绑定失败：') + errorText(wiring.reason));
+    loadError = errors.join(' · ');
+    if (devices.status === 'fulfilled') {
+      const list = devices.value.devices || [];
+      degraded = !!devices.value.registry_degraded || list.some(row => row.registry_degraded)
+        || degraded && !list.length && devices.value.registry_degraded == null;
+      if (wiring.status === 'fulfilled') rows = mergeBoundBoards(list, wiring.value);
+      if (consoleSerial && !degraded) {
+        // A failed wiring read must not block a newly opened console. Never
+        // use this fallback to populate the list or start a USB action.
+        const device = wiring.status === 'fulfilled'
+          ? rows.find(row => row.serial === consoleSerial && !row.suspended)?.device
+          : list.find(item => item.serial === consoleSerial && !item.controller && live(item));
+        const board = boardOf(device);
+        if (board && !currentTarget({serial:consoleSerial, device})) { void options.openBoard(board); return; }
+        lastNotice = tr('服务端报告这块板的串口已上线，但列表里仍没有打开的串口。请刷新列表后再试。');
+      }
     }
+    paint();
   }
 
   // An immediate USB discovery opens the same home entry. Let it claim the
   // workspace first so the two entries do not both start reading the station.
   function scheduleLoad() {
-    if (scheduled) return;
+    if (scheduled || loaded || loading) return;
     scheduled = true;
     Promise.resolve().then(() => {
       scheduled = false;
-      if (!options.isOwner() || !options.entryOpen() || host.hidden) return;
+      if (host.hidden) return;
       paint();
       void load();
     });
   }
 
   function sync() {
-    const visible = options.isOwner() && options.entryOpen();
-    if (!visible) { shown = false; host.hidden = true; painted = ''; return; }
+    if (!available()) {
+      generation++;
+      adopting = undefined;
+      shown = loading = false;
+      activeSerial = lastError = lastNotice = lastTask = painted = '';
+      host.hidden = true;
+      return;
+    }
     // Each return to the home entry reads the current station state again.
-    if (!shown) { shown = true; loaded = false; loadError = ''; }
-    host.hidden = false;
+    if (!shown) { shown = true; loaded = false; loadError = ''; rows = []; }
+    host.hidden = !options.entryOpen();
     paint();
     scheduleLoad();
   }
 
   async function choose(row: BoundBoard) {
-    if (activeSerial) return;
+    if (!available() || activeSerial || loading || degraded || !rows.includes(row)
+        || row.suspended || currentTarget(row) || !row.live && row.network) return;
     if (row.live) {
-      const board = boardOf(row);
+      const board = boardOf(row.device);
       if (!board) { lastError = tr('这块板没有当前串口连接，请刷新列表后重试。'); paint(); return; }
       await options.openBoard(board);
       return;
     }
-    if (usbOnlySupported === false) {
+    if (!usbOnlySupported) {
       lastError = tr('当前工位后端不支持只有 USB 的下载');
       paint();
       return;
@@ -240,7 +288,8 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
 
   async function start(row: BoundBoard) {
     const mine = ++generation;
-    const current = () => mine === generation && options.dialogOpen();
+    const original = options.currentTarget();
+    const current = () => mine === generation && available() && options.currentTarget() === original;
     activeSerial = row.serial;
     activeTask = null;
     lastError = '';
@@ -255,27 +304,21 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
       current,
       progress(value) { if (current()) { activeTask = value; paint(); } },
       watch: options.watch,
-      select: options.select,
+      // Selecting this result temporarily makes the workspace busy while
+      // it reads task history. Retain this run until adoption finishes.
+      select(target, capabilities) {
+        adopting = target;
+        return options.select(target, capabilities);
+      },
     });
-    if (mine !== generation) return;
+    if (mine !== generation || !available()) return;
+    const stale = !adopting && !current();
+    adopting = undefined;
     activeSerial = '';
     activeTask = null;
-    if (outcome.mode === 'aborted') { paint(); return; }
+    if (stale || outcome.mode === 'aborted') { paint(); return; }
     if (outcome.mode === 'console') {
-      // The console came online after the list was read: keep the stronger flow.
-      lastNotice = tr('这块板的串口已上线，已切换为现有受控下载。');
-      // The row was painted from an older device list, so its live flag alone
-      // cannot open the board. Read the station again and open the board only
-      // when the fresh list proves an open serial connection.
-      loaded = false;
-      paint();
-      await load(true);
-      if (!current()) return;
-      const fresh = rows.find(item => item.serial === row.serial);
-      const board = fresh ? boardOf(fresh) : null;
-      if (board) { void options.openBoard(board); return; }
-      lastNotice = tr('服务端报告这块板的串口已上线，但列表里仍没有打开的串口。请刷新列表后再试。');
-      paint();
+      await load(true, row.serial);
       return;
     }
     if (outcome.mode === 'failed') {
@@ -287,10 +330,11 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
     }
     lastNotice = tr('已进入下载模式，已核对板卡序列号，可以选择镜像继续刷机。');
     options.status(lastNotice);
-    loaded = false;
     paint();
   }
 
   host.hidden = true;
-  return {sync, refresh: () => load(true)};
+  return {sync, active:() => !!activeSerial, refresh() {
+    if (!host.hidden && !activeSerial) void load(true);
+  }};
 }
