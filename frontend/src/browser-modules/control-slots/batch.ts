@@ -1,6 +1,7 @@
 import {createClient, errorMessage, stateLabel} from '../tasks/client';
 import type {TaskFailure} from '../tasks/model';
-import {number, type Inventory, type Slot, type WiringActions, type WiringState} from './model';
+import {conflictingControllerEvidence, controllerConflict, diagnosisCode, number,
+  type Inventory, type Slot, type WiringActions, type WiringState, type WiringDiagnosis} from './model';
 
 const {h} = window.preact;
 
@@ -11,13 +12,13 @@ const {h} = window.preact;
 export interface BatchUSB {endpoint?: string; target_id?: string; target_generation?: string; linked?: boolean}
 export interface BatchSlotBinding {state?: string; reason?: string; revision?: string}
 export interface BatchRestore {requested?: boolean; result?: string; error?: string; started_at?: number; finished_at?: number}
-export interface BatchDiagnosis {code?: string; severity?: string; step?: string; identity_status?: string}
+export type BatchDiagnosis = Partial<WiringDiagnosis>;
 export interface BatchRotation {checked?: boolean; applied?: boolean; previous_serial?: string; blocked_by?: string[]}
 export interface BatchReceipt {
   slot?: number; controller?: string; status?: string; code?: string; prior_serial?: string;
   serial?: string; identity?: {serial?: string; connection_id?: string}; uart_connection_id?: string;
   port?: string; port_alias?: string; usb?: BatchUSB; identity_task_id?: string; blocked_by?: string[];
-  blocking_task_id?: string; rotation?: BatchRotation; slot_binding?: BatchSlotBinding;
+  blocking_task_id?: string; message?: string; rotation?: BatchRotation; slot_binding?: BatchSlotBinding;
   restore?: BatchRestore; diagnosis?: BatchDiagnosis;
 }
 export interface BatchSummary {
@@ -104,6 +105,8 @@ const statuses: Record<string, string> = {
   conflict: '序列号冲突', 'not-run': '未运行',
 };
 const codes: Record<string, string> = {
+  ok: '八步接线检查全部通过。',
+  'control-not-sent': '没有发出控制请求',
   'controller-offline': '控制器不在线',
   'controller-not-acknowledged': '控制器没有确认下载模式请求',
   'no-boot-output': '复位后没有读到启动输出',
@@ -177,7 +180,7 @@ const restoreResults: Record<string, string> = {
 
 function active(state?: string) { return state === 'queued' || state === 'running'; }
 function text(value: unknown) { return typeof value === 'string' ? value : ''; }
-function codeText(code: string) { return code ? codes[code] || code : ''; }
+export function codeText(code: string) { return code ? codes[code] || code : ''; }
 function blockText(code: string) { return blockers[code] || code; }
 function saveReasonText(reason?: string) { return reason ? saveReasons[reason] || reason : ''; }
 
@@ -196,6 +199,7 @@ function saveText(receipt: BatchReceipt): string {
 
 function reasonText(receipt: BatchReceipt): string {
   const parts: string[] = [];
+  if (receipt.message) parts.push(receipt.message);
   if (receipt.blocked_by?.length) parts.push(receipt.blocked_by.map(blockText).join('、'));
   if (receipt.blocking_task_id) parts.push('阻塞任务 ' + receipt.blocking_task_id);
   if (receipt.rotation?.blocked_by?.length) parts.push(receipt.rotation.blocked_by.map(blockText).join('、'));
@@ -205,13 +209,9 @@ function reasonText(receipt: BatchReceipt): string {
 }
 
 function diagnosisText(receipt: BatchReceipt): string {
-  const code = receipt.diagnosis?.code || '';
-  if (code && code !== 'ok') return codeText(code) + '（' + code + '）';
-  if (receipt.code && !['probed', 'bound', 'rotated', 'conflict', 'mismatch'].includes(receipt.status || '')) {
-    return codeText(receipt.code) + '（' + receipt.code + '）';
-  }
-  if (receipt.status === 'mismatch' && receipt.code) return codeText(receipt.code) + '（' + receipt.code + '）';
-  return '';
+  const code = diagnosisCode(receipt);
+  const label = conflictingControllerEvidence(receipt) ? controllerConflict : codeText(code);
+  return code ? label + '（' + code + '）' : '';
 }
 
 function restoreText(restore?: BatchRestore): string {
@@ -285,7 +285,7 @@ export function batchReceiptLine(receipt: BatchReceipt): string {
   const restore = restoreText(receipt.restore);
   if (restore) parts.push('复位：' + restore);
   if (receipt.identity_task_id) parts.push('读序列号任务 ' + receipt.identity_task_id);
-  return parts.join(' · ');
+  return parts.join(' · ') || batchStatusLabel(receipt.status);
 }
 
 export function batchSummaryText(summary?: BatchSummary): string {

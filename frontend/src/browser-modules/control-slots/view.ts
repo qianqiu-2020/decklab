@@ -102,7 +102,7 @@ function SerialSource({state, actions, unrecognized}: {
         !controllers.length ? h('p', {className:'log-note'}, '未检测到可绑定的 USB 串口控制器。') : null,
         paired ? h('p', {className:'wiring-pairing'},
           '板号待定。USB 和串口已配对，串口登录识别后会补上板号。') : null,
-        diagnosis ? h(WiringDiagnosisPanel, {diagnosis}) : null,
+        diagnosis ? h(WiringDiagnosisPanel, {record:diagnosis, details:actions.details}) : null,
         controller?.power_slots.includes(0) ? h('p', {className:'log-note'},
           '槽位 0 电源键按 1 秒唤醒、3 秒开机、8 秒关机。') : null,
         !recognizing ? h('div', {className:'wiring-local-options'},
@@ -189,7 +189,7 @@ function SlotRow({row, inventory, state, actions, unrecognized}: {
         disabled:state.degraded || identifying || !selected || (!!state.serial && !current) || (!row.present && !!row.suspended),
         onChange:event => actions.pending(row, selected, event.currentTarget.checked)}), ' 允许 AI'),
     action),
-    diagnosis ? h(WiringDiagnosisPanel, {diagnosis}) : null);
+    diagnosis ? h(WiringDiagnosisPanel, {record:diagnosis, details:actions.details}) : null);
 }
 
 function SlotInventory({state, actions, unrecognized}: {
@@ -329,6 +329,7 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
         disabled:state.busy, onClick:actions.guideAccess}, '工位访问'),
       h('button', {type:'button', 'aria-current':guide.step === 'wiring' ? 'step' : undefined,
         disabled:state.busy, onClick:actions.guideWiring}, '逐板接线')) : null,
+    state.diagnosisUnavailable ? h('p', {role:'status'}, '无法读取最近的任务，已有接线诊断可能已过期。') : null,
     state.degraded ? h('p', {role:'status'}, '注册库响应慢，暂时无法写入，请等待恢复') : null,
     h('div', {className:'wiring-body', inert:state.busy},
       guide && !showWiring ? h(WorkstationAccess, {guide, actions}) : null,

@@ -91,6 +91,12 @@ for (const [message, expected] of [
   ['SSH 已连接，但已保存配置或设备身份已变化，本次凭据未保存', 'SSH connected, but the saved configuration or board identity changed; these credentials were not saved'],
 ]) assert.equal(h.api.translate(message), expected);
 for (const [message, expected] of [
+  ['发送前的检查未通过，没有向控制器发出请求。', 'The preflight check failed. No request was sent to the controller.'],
+  ['核对原板是否在线或被占用', 'Check whether the original board is online or in use'],
+  ['控制器检查与诊断码矛盾，无法确认是否发出控制请求。',
+    'The controller check conflicts with the diagnosis code. It is unclear whether the control request was sent.'],
+  ['没有发出控制请求', 'Control request not sent'],
+  ['该槽位的板卡仍被控制任务占用，未发送控制请求', 'A control task is still using the board in this slot. No control request was sent.'],
   ['已换板并绑定', 'Replaced board and bound'],
   ['身份已绑定，保存结果尚未记录', 'Identity bound; save result not recorded'],
   ['已复位', 'Reset'], ['复位已取消', 'Reset cancelled'],

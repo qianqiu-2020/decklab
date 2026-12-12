@@ -2,6 +2,7 @@ import {flashPhaseLabels} from '../flashing/evidence/phase-labels';
 import {active, errorMessage, lookup, stateLabel} from '../tasks/client';
 import {taskName, phaseLabel, taskStageTransport, taskTransportRoute} from '../tasks/presentation';
 import type {TaskContext} from '../tasks/model';
+import {diagnosisCode} from '../control-slots/model';
 import {batchReceiptLine, batchStatusLabel, batchSummaryText,
   type BatchReceipt, type BatchSummary} from '../control-slots/batch';
 import {time, translate, known, addTo, type Field, type Report, type Section} from './report-model';
@@ -28,6 +29,7 @@ export interface Task {
     write_result?: FlashOperationOutcome; verify_result?: FlashOperationOutcome};
   result?: {
     code?: string;
+    diagnosis?: {code?: string};
     collaborator?: {name: string};
     write_result?: FlashOperationOutcome;
     verify_result?: FlashOperationOutcome;
@@ -112,6 +114,8 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
     ['状态', state], ...facts, ['发起来源', result.collaborator?.name ? t.actor : ''],
     ['阶段', phase], ['进度', progress ? progress.done + ' / ' + progress.total : ''],
     ['最后更新', time(t.updated)],
+    ['接线诊断', t.kind === 'hardware-enter-download' && result.operation !== 'identify-batch'
+      && !t.flash?.identify_batch ? diagnosisCode(result) : ''],
     ['错误代码', t.result?.code], ['错误详情', t.error]]);
   const targets: Field[] = (t.targets || []).map(function (target) {
     return ['目标连接', [target.resolved_serial || target.serial, target.connection_id].filter(Boolean).join(' · ')];

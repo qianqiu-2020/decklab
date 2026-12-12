@@ -1,4 +1,7 @@
-import type {DiagnosisCheck, WiringDiagnosis} from './model';
+import {time} from '../diagnostics/report-model';
+import {errorMessage} from '../tasks/client';
+import {batchStatusLabel, codeText} from './batch';
+import {conflictingControllerEvidence, controllerConflict, diagnosisCode, type SlotDiagnosis, type DiagnosisCheck, type WiringDiagnosis} from './model';
 
 const {h} = window.preact;
 
@@ -23,6 +26,7 @@ const CODE_TEXT: Record<string, string> = {
   'pair-only-pending-serial': 'USB 和串口已配对，板号待定，串口登录识别会补上板号。',
   'boot-output-unmarked': '串口有输出，但没有识别出启动阶段，继续检查新 USB。',
   'echo-from-other-uart': '回显来自另一根已识别串口，没有绑定这块板。',
+  'control-not-sent': '发送前的检查未通过，没有向控制器发出请求。',
   'controller-offline': '控制器不在线，没有发出复位。',
   'controller-not-acknowledged': '控制器没有确认收到复位命令。',
   'no-boot-output': '复位后所有串口都没有输出。',
@@ -62,6 +66,7 @@ const CHECK_TEXT: Record<string, string> = {
 };
 
 const ACTION_TEXT: Record<string, string> = {
+  'check-board-status': '核对原板是否在线或被占用',
   'check-controller-usb': '检查控制器的 USB 连接',
   'check-reset-wire': '检查复位线',
   'check-uart-cable': '检查串口线',
@@ -107,7 +112,7 @@ export function actionText(action: string): string {
 
 /* Keep the fixed eight rows even if a stored diagnosis is short or carries an
    unknown step: the page must not change its height with the evidence. */
-export function orderedChecks(diagnosis: WiringDiagnosis): DiagnosisCheck[] {
+export function orderedChecks(diagnosis: Partial<WiringDiagnosis>): DiagnosisCheck[] {
   const byStep = new Map<string, DiagnosisCheck>();
   for (const check of diagnosis.checks || []) byStep.set(check.step, check);
   return DIAGNOSIS_STEPS.map(step => byStep.get(step) || {step, status:'pending', code:''});
@@ -116,23 +121,39 @@ export function orderedChecks(diagnosis: WiringDiagnosis): DiagnosisCheck[] {
 /* Diagnosis of one slot task: the eight steps, one sentence for the code and
    the suggested actions. It renders only stored result data, never console
    text or a token. */
-export function WiringDiagnosisPanel({diagnosis}: {diagnosis: WiringDiagnosis}) {
+export function WiringDiagnosisPanel({record, details}: {record: SlotDiagnosis; details?: (id: string) => void}) {
+  const {taskId, updated} = record;
+  const diagnosis = record.diagnosis || {};
+  const code = diagnosisCode(record);
+  if (!code && diagnosis.code === 'unknown') return null;
+  const failed = ['failed', 'skipped', 'conflict', 'mismatch', 'not-run'].includes(record.status || '');
+  const message = errorMessage(record.message) || (!code && failed ? batchStatusLabel(record.status) : '');
+  const blocker = record.blocking_task_id;
+  if (!code && !message && !blocker) return null;
+  const taskLink = (id: string) => details && /^[a-f0-9]{24}$/.test(id)
+    ? h('button', {type:'button', onClick:() => details(id)}, '任务详情') : null;
   const checks = orderedChecks(diagnosis);
   const actions = (diagnosis.actions || []).map(action => ({action, text:actionText(action)}))
     .filter(item => item.text);
-  const pairOnly = diagnosis.mode === 'pair-only' || diagnosis.code === 'pair-only-pending-serial'
-    || diagnosis.code === 'ready-pair-only';
-  return h('section', {className:'wiring-diagnosis', 'data-code':diagnosis.code,
-      'data-severity':diagnosis.severity, 'aria-label':'接线诊断'},
-    h('p', {className:'wiring-diagnosis-summary'},
-      h('strong', {className:'wiring-diagnosis-severity', 'data-severity':diagnosis.severity},
-        severityText(diagnosis.severity)),
-      h('span', null, diagnosisText(diagnosis.code))),
-    h('ol', {className:'wiring-diagnosis-steps'},
+  const pairOnly = diagnosis.mode === 'pair-only' || code === 'pair-only-pending-serial' || code === 'ready-pair-only';
+  const summary = conflictingControllerEvidence(record) ? controllerConflict + '（' + code + '）'
+    : code === diagnosis.code ? diagnosisText(code) : codeText(code);
+  const severity = code === 'unknown' ? 'warning' : diagnosis.severity ||
+    (record.status === 'failed' ? 'error' : 'warning');
+  return h('section', {className:'wiring-diagnosis', 'data-code':code,
+      'data-severity':severity, 'aria-label':'接线诊断'},
+    h('p', {className:'log-note'}, '最近一次识别或核对', updated ? ' · ' + time(updated) : '',
+      ' · ', '任务编号', ' ', taskId, ' ', taskLink(taskId)),
+    code ? h('p', {className:'wiring-diagnosis-summary'},
+      h('strong', {className:'wiring-diagnosis-severity', 'data-severity':severity}, severityText(severity)),
+      h('span', null, summary)) : null,
+    message ? h('p', null, message) : null,
+    blocker ? h('p', null, '阻塞任务', ' ', blocker, ' ', taskLink(blocker)) : null,
+    record.diagnosis ? h('ol', {className:'wiring-diagnosis-steps'},
       checks.map(check => h('li', {key:check.step, 'data-status':check.status, 'data-step':check.step},
         h('span', {className:'wiring-diagnosis-step'}, stepText(check.step)),
         h('span', {className:'wiring-diagnosis-status'}, statusText(check.status)),
-        checkText(check) ? h('small', null, checkText(check)) : null))),
+        checkText(check) ? h('small', null, checkText(check)) : null))) : null,
     pairOnly ? h('p', {className:'log-note'},
       '社区版执行器不读取板载序列号，板号由串口登录识别补上。') : null,
     diagnosis.rotation ? h('p', {className:'log-note'},

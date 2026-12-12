@@ -593,7 +593,8 @@ class ControlSlots:
             for key in sorted(inventory.keys() | saved_slots.keys()):
                 s = inventory.get(key) or saved_slots[key]
                 binding = saved_slots.get(key) or old.get(key, {})
-                rows.append({'key': key, 'name': s['name'], 'area': s['area'], 'entities': s['entities'],
+                rows.append({'key': key, 'slot_digest': _slot_digest(url, key),
+                             'name': s['name'], 'area': s['area'], 'entities': s['entities'],
                              'timed_power': bool(s.get('power_key')),
                              'present': key in inventory, 'serial': binding.get('serial', ''),
                              'occupied_online': self._online(binding.get('serial', '')),
