@@ -256,7 +256,7 @@ def select_transport(output, port):
         raise ConnectionError(f'ADB 未在已登记的 USB 路径 {port} 发现在线设备。请检查调试线和板端 adbd；'
                               '如果换过 USB 口，请核对登记的路径。')
     if len(matches) > 1:
-        raise ConnectionError(f'USB {port} 报告了多个在线 ADB 连接，请核对控制机的 adb devices -l。')
+        raise ConnectionError('同一 USB 端口报告了多个在线 ADB 连接，请核对控制机的 adb devices -l。')
     return matches[0]
 
 def adb_command(executable, *args, timeout=10):
@@ -349,10 +349,18 @@ class AdbDiscoveryScans:
             return scan
 
 
-def find_transport(executable, serial, registered, *, usb_endpoints=None, allow_relocation=False, on_stage=None, scan=None):
+def find_transport(executable, serial, registered, *, usb_endpoints=None, allow_relocation=False,
+                   manager=None, on_stage=None, scan=None):
     registered_port = registered['usb_port'] if registered else None
     stage = on_stage or (lambda *args: None)
-    stage('listing-adb-usb', registered_port)
+    preferred = registered_port
+    source = '已登记的 USB 路径'
+    if allow_relocation and sys.platform != 'win32':
+        remembered = getattr(manager, 'adb_usb_paths', {}).get(serial)
+        if isinstance(remembered, str) and USB_PORT.fullmatch(remembered):
+            preferred = remembered
+            source = '最近核实的 USB 路径'
+    stage('listing-adb-usb', preferred)
     if sys.platform == 'win32' and (registered_port is None or WINDOWS_ADB_BINDING.fullmatch(registered_port)):
         from .adb_session import usb_endpoints as local_usb_endpoints
         # Windows ADB may omit the bus path. Enumerate only USB transports,
@@ -390,36 +398,34 @@ def find_transport(executable, serial, registered, *, usb_endpoints=None, allow_
         field[4:] for fields in map(str.split, listing.splitlines()) if len(fields) >= 2 and fields[1] == 'device'
         for field in fields[2:]
         if field.startswith('usb:') and USB_PORT.fullmatch(field[4:])}
-    # Only a new operation can follow a moved board. Follow its confirmed
-    # identity, never the ADB serial or the first newly enumerated device.
-    inspect_other_ports = allow_relocation and bool(online_ports.difference({registered_port}))
-    ports = online_ports if not registered or inspect_other_ports else {registered_port}
+    # The last verified port only orders probes. A new operation must still
+    # reject duplicate identities, and a running operation stays on its port.
+    ports = online_ports if allow_relocation or not registered else {registered_port}
     rows = [fields for fields in map(str.split, listing.splitlines()) if len(fields) >= 2
             and (fields[1] in ('device', 'offline', 'unauthorized') or fields[1:3] == ['no', 'permissions'])]
-    relevant = [row for row in rows if len(row) >= 2 and
-                (not registered or 'usb:' + registered['usb_port'] in row[2:])]
-    if allow_relocation and not relevant and not online_ports:
-        visible = sorted({entry.name.split(':', 1)[0] for entry in Path('/sys/bus/usb/devices').glob('*:*')
-                          if USB_PORT.fullmatch(entry.name.split(':', 1)[0])})
-        interfaces = [port for port in visible if usb_adb_interface(port)]
-        if interfaces:
-            raise AdbTransportUnavailable('控制机在 USB ' + '、'.join(interfaces)
-                                           + ' 看到了 ADB 接口，当前没有在线会话可供核对板卡身份。')
+    relevant = [row for row in rows if not preferred or 'usb:' + preferred in row[2:]]
+    path = f'{source} {preferred}'
+    extra = []
+    if usb_endpoints and not registered and any(row[1] == 'device' and not any(
+            field.startswith('usb:') and USB_PORT.fullmatch(field[4:]) for field in row[2:]) for row in rows):
+        extra = usb_endpoints()
+    if allow_relocation and preferred and not relevant and not online_ports and not extra:
+        if usb_adb_interface(preferred):
+            raise AdbTransportUnavailable(f'{path} 已枚举 ADB 接口，但没有在线调试连接。请在板端串口检查 systemctl status adbd。')
+        raise AdbTransportUnavailable(f'还没有看到这块板卡的 USB 调试连接（{path}）。请等待板端 adbd 启动后重试，或核对 USB 接线。')
     if not registered and not rows:
         raise AdbTransportUnavailable('控制机 ADB 列表为空，请检查 USB 调试线和板端 ADB 服务。')
-    if not inspect_other_ports and relevant and all(row[1] == 'no' for row in relevant):
-        raise ConnectionError('控制机没有访问 ADB USB 设备的权限，请检查 USB 设备权限。')
-    if not inspect_other_ports and relevant and all(row[1] == 'unauthorized' for row in relevant):
-        raise ConnectionError('USB 调试未授权，请在板端授权控制机的 ADB 密钥')
-    if not inspect_other_ports and relevant and all(row[1] == 'offline' for row in relevant):
-        raise AdbTransportUnavailable('登记端口的 USB 调试连接离线')
-    if allow_relocation and registered_port and not online_ports and not relevant:
-        raise AdbTransportUnavailable('控制机未发现可核对板号的在线 USB 调试连接。确认板端 adbd 正常运行后重试，换 USB 口时会自动查找。')
+    inspect_other_ports = allow_relocation and bool(online_ports.difference({preferred}) or extra)
+    if relevant and not inspect_other_ports:
+        if all(row[1] == 'no' for row in relevant):
+            raise ConnectionError('控制机没有访问 ADB USB 设备的权限，请检查 USB 设备权限。')
+        if all(row[1] == 'unauthorized' for row in relevant):
+            raise ConnectionError('USB 调试未授权，请在板端授权控制机的 ADB 密钥')
+        if registered and not allow_relocation and all(row[1] == 'offline' for row in relevant):
+            raise AdbTransportUnavailable('登记端口的 USB 调试连接离线')
     candidates = [(port, select_transport(listing, port))
-                  for port in sorted(ports, key=lambda p: (p != registered_port, p))]
-    if usb_endpoints and not registered and any(row[1] == 'device' and not any(
-            field.startswith('usb:') and USB_PORT.fullmatch(field[4:]) for field in row[2:]) for row in relevant):
-        extra = usb_endpoints()
+                  for port in sorted(ports, key=lambda p: (p != preferred, p != registered_port, p))]
+    if extra:
         known = {endpoint for _, endpoint in candidates}
         candidates.extend((port, endpoint) for port, endpoint in extra if endpoint not in known)
     matches = []
@@ -433,23 +439,20 @@ def find_transport(executable, serial, registered, *, usb_endpoints=None, allow_
         timeout = min(3, remaining)
         facts = scan.identity(endpoint, timeout) if scan is not None else transport_identity(executable, endpoint, timeout)
         if facts.get('serial') == serial and BOOT_ID.fullmatch(facts.get('boot_id', '')):
-            if port == registered_port:
-                stage('verified-adb-port', port)
-                return port, endpoint, facts
             matches.append((port, endpoint, facts))
     if len(matches) > 1:
         raise ConnectionError('多个 USB 调试连接报告同一板卡身份，请核对接线')
     if not matches:
         if relevant and all(row[1] == 'offline' for row in relevant):
-            message = '登记端口的 USB 调试连接离线' if registered else '控制机只发现离线的 USB 调试连接'
-            raise AdbTransportUnavailable(message)
+            raise AdbTransportUnavailable(f'{path} 的调试连接离线' if preferred else '控制机只发现离线的 USB 调试连接')
         raise AdbTransportUnavailable('未找到与当前板卡匹配的在线 USB 调试连接，请检查数据线和板端 ADB 服务')
-    stage('verified-moved-adb-port' if registered_port else 'verified-adb-port', matches[0][0])
+    moved = registered_port and matches[0][0] != registered_port
+    stage('verified-moved-adb-port' if moved else 'verified-adb-port', matches[0][0])
     return matches[0]
 
 
-def resolve_connection(executable, serial, registered):
-    port, _, facts = find_transport(executable, serial, registered, allow_relocation=True)
+def resolve_connection(executable, serial, registered, *, manager=None):
+    port, _, facts = find_transport(executable, serial, registered, manager=manager, allow_relocation=True)
     if facts.get('uid') != '0':
         raise ConnectionError('当前板卡的 USB 调试连接缺少 root 权限')
     if registered:
@@ -474,8 +477,9 @@ def adb_binding(manager, device, scan=None, *, require_unique=False):
         raise TaskError('控制机缺少 adb', 503)
     previous_wiring = getattr(device, 'adb_wiring', None)
     try:
-        registered = None if require_unique else manager.hardware.board_tests.get(serial)
-        port, _, facts = find_transport(executable, serial, registered, allow_relocation=True, scan=scan)
+        # Strict Windows discovery needs the full USB transport list even with a configured bus path.
+        registered = None if require_unique and sys.platform == 'win32' else manager.hardware.board_tests.get(serial)
+        port, _, facts = find_transport(executable, serial, registered, manager=manager, allow_relocation=True, scan=scan)
     except ConnectionError as error:
         if (scan is None and device.connection_id == generation
                 and getattr(device, 'adb_wiring', None) is previous_wiring):
@@ -502,7 +506,7 @@ def case_availability(manager, device):
         return {'test_cases': [], 'test_cases_reason': '请先连接并识别当前板卡的串口'}
     registered = manager.hardware.board_tests.get(device.serial)
     try:
-        row = resolve_connection(executable, device.serial, registered)
+        row = resolve_connection(executable, device.serial, registered, manager=manager)
     except ConnectionError as error:
         return {'test_cases': [], 'test_cases_reason': str(error)}
     except (OSError, subprocess.TimeoutExpired):
@@ -1021,7 +1025,7 @@ def start(manager, device, payload, actor, *, maintainer=False):
     if not executable:
         raise TaskError('控制机缺少 adb', 409)
     try:
-        row = resolve_connection(executable, device.serial, registered)
+        row = resolve_connection(executable, device.serial, registered, manager=manager)
     except ConnectionError as error:
         raise TaskError(str(error), 409) from error
     except (OSError, subprocess.TimeoutExpired) as error:

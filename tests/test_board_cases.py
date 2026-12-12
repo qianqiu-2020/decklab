@@ -282,6 +282,52 @@ class BoardCasesTests(unittest.TestCase):
             with self.assertRaisesRegex(ConnectionError, '多个 USB 调试连接'):
                 find_transport('/fixture/adb', SERIAL, registered, allow_relocation=True)
 
+    def test_binding_probes_remembered_port_first_but_requires_one_live_identity(self):
+        registered = {'usb_port': '2-1'}
+        manager = SimpleNamespace(store=SimpleNamespace(has_conflict=lambda serial: False),
+                                  hardware=SimpleNamespace(board_tests={SERIAL: registered}),
+                                  adb_usb_paths={SERIAL: '2-9'})
+        device = SimpleNamespace(serial=SERIAL, connection_id='fixture', present=True)
+        scan = Mock(listing='A device usb:2-1 transport_id:1\nB device usb:2-9 transport_id:9')
+        facts = {'serial': SERIAL, 'boot_id': BOOT1}
+        with patch('decklab_core.platform_tools.adb_executable', return_value='adb'):
+            for strict in (False, True):
+                scan.identity.reset_mock()
+                scan.identity.side_effect = lambda endpoint, timeout: facts if endpoint == '1' else dict(facts, serial='OTHER')
+                self.assertEqual(adb_binding(manager, device, scan, require_unique=strict)['usb_port'], '2-1')
+                self.assertEqual([call.args[0] for call in scan.identity.call_args_list], ['9', '1'])
+                scan.identity.side_effect = [facts, facts]
+                with self.assertRaisesRegex(TaskError, '多个 USB 调试连接'):
+                    adb_binding(manager, device, scan, require_unique=strict)
+        scan.identity.side_effect = lambda endpoint, timeout: facts if endpoint == '9' else dict(facts, serial='OTHER')
+        with self.assertRaisesRegex(ConnectionError, '未找到'):
+            find_transport('adb', SERIAL, registered, manager=manager, scan=scan)
+        self.assertEqual(scan.identity.call_args.args[0], '1')
+
+    def test_adb_failure_only_checks_the_boards_own_path(self):
+        manager = SimpleNamespace(adb_usb_paths={'OTHER': '2-8'})
+        scan = SimpleNamespace(listing='A offline usb:2-8')
+        for hint, visible, expected in [('2-9', True, '最近核实的 USB 路径 2-9 已枚举'),
+                                        ('bad', False, '已登记的 USB 路径 2-1')]:
+            manager.adb_usb_paths[SERIAL] = hint
+            with patch('decklab_core.board_cases.usb_adb_interface', return_value=visible) as interface:
+                with self.assertRaisesRegex(ConnectionError, expected) as error:
+                    find_transport('adb', SERIAL, {'usb_port': '2-1'}, allow_relocation=True, manager=manager, scan=scan)
+                interface.assert_called_once_with('2-9' if visible else '2-1')
+                self.assertIn('adbd', str(error.exception))
+                self.assertNotIn('2-8', str(error.exception))
+        scan.listing = 'A device usb:2-8 transport_id:1\nB device usb:2-8 transport_id:2'
+        with self.assertRaisesRegex(ConnectionError, '多个在线') as error:
+            find_transport('adb', SERIAL, None, allow_relocation=True, manager=manager, scan=scan)
+        self.assertNotIn('2-8', str(error.exception))
+
+    def test_remembered_path_does_not_hide_usb_transports_without_bus_paths(self):
+        manager = SimpleNamespace(adb_usb_paths={SERIAL: '2-9'})
+        scan = Mock(listing='A device transport_id:1')
+        scan.identity.return_value = {'serial': SERIAL, 'boot_id': BOOT1}
+        self.assertEqual(find_transport('adb', SERIAL, None, manager=manager, scan=scan,
+                                        allow_relocation=True, usb_endpoints=lambda: [('USB', '1')])[:2], ('USB', '1'))
+
     def test_rpmi_clock_uses_its_wakeup_event_counter_instead_of_the_shared_irq(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(board_case_target, 'RTC', directory):
             count_file = Path(directory) / 'device/wakeup/wakeup11/event_count'
@@ -571,7 +617,7 @@ class BoardCasesTests(unittest.TestCase):
                 self.assertEqual(manager.tasks.store.get(first.payload['task']['id'])['outcome'], 'not-issued')
                 self.assertTrue(maintenance_for(manager).holds(SERIAL))
                 transport.assert_called_once_with('/fixture/adb', SERIAL, manager.hardware.board_tests[SERIAL],
-                                                  allow_relocation=True)
+                                                  manager=manager, allow_relocation=True)
                 self.assertEqual(cases_executed[0]['script'], fields['script'])
                 save_case(store, dict(fields, id=custom['id'], revision=1, script='exit 1'))
                 duplicate = actions.start(payload, device, 'web')

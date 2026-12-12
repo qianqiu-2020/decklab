@@ -69,6 +69,7 @@ os.execve('/bin/sh', ['sh', '-c', sys.argv[5]], env)
             self.assertEqual(run("printf '%s\\n' '" + data + "'", 4), data + '\n')
             self.assertEqual(run("printf 'second\\n'", 4), 'second\n')
             scan.assert_called_once()
+            self.assertIs(scan.call_args.kwargs['manager'], self.manager)
             self.assertNotIn('private file text', ' '.join(json.loads((self.root / 'last-argv').read_text())))
             (self.root / 'connected').write_text('REPLACEMENT')
             with self.assertRaisesRegex(TaskError, '启动编号已变化'):
