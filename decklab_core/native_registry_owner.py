@@ -52,6 +52,26 @@ _READ_ACTIONS = {
 _PERIODIC = {('board-identity', 'touch'), ('board-usage', 'record'), ('board-usage', 'prune')}
 
 
+# Background writes that can wait for the next scan. Once dispatched, all
+# remain ordinary mutations: a timeout makes the outcome unknown and is fatal.
+_DEFER_WHILE_SLOW = {
+    'flash-observation': ('snapshot',),
+    'terminal-journal': ('capture-log',),
+    'board-identity': ('attach-connection', 'record-adb-path', 'register-observed-bmc'),
+}
+
+
+def _background_write(operation, params):
+    action = params.get('action')
+    if operation == 'artifact' and action == 'change':
+        change = params.get('change')
+        return isinstance(change, dict) and change.get('state') == 'expired'
+    if operation == 'board-identity' and action == 'bind':
+        info = params.get('info')
+        return isinstance(info, dict) and info.get('serial_source') == 'redfish' and params.get('path') == ''
+    return action in _DEFER_WHILE_SLOW.get(operation, ())
+
+
 def _abandonable(operation, action):
     return (action in _READ_ACTIONS.get(operation, ()) or
             isinstance(action, str) and (operation, action) in _PERIODIC)
@@ -674,11 +694,18 @@ class NativeRegistryOwner:
                 and type(reply.get('status')) is int
                 and (reply['status'] != 200 or self._lease_reply(reply, 'serial-write-access')))
 
+    def _admission_timeout(self):
+        # Exhaust this listing only. No request reached the worker, and the
+        # next listing may enter normally without a global cooldown.
+        if hasattr(self._inventory, 'start'):
+            self._inventory.start = None
+        return _unavailable()
+
     @contextmanager
     def _admit_call(self, serial_authorization):
         deadline = time.monotonic() + ADMISSION_TIMEOUT
         if not self._lock.acquire(timeout=ADMISSION_TIMEOUT):
-            raise _unavailable()
+            raise self._admission_timeout()
         try:
             # Go still checks each write in request order. Keep ordinary calls
             # and their Python callbacks exclusive across this window.
@@ -687,7 +714,7 @@ class NativeRegistryOwner:
                 if not self._serial_authorizations.wait_for(
                         lambda: self._serial_authorization_count < limit,
                         max(0, deadline - time.monotonic())):
-                    raise _unavailable()
+                    raise self._admission_timeout()
                 if serial_authorization:
                     self._serial_authorization_count += 1
             if not serial_authorization:
@@ -712,8 +739,8 @@ class NativeRegistryOwner:
         finally:
             del self._inventory.start
 
-    def _check_slow(self, safe, snapshot):
-        if snapshot and (self._slow_sequence is not None or self._worker_slow):
+    def _check_slow(self, safe, background):
+        if background and (self._slow_sequence is not None or self._worker_slow):
             raise RegistryUnavailable(_SLOW)
         if safe and (self._slow_sequence is not None or self._worker_slow and time.monotonic() < self._retry_at
                      or getattr(self._inventory, 'start', self._timeouts) != self._timeouts):
@@ -721,11 +748,11 @@ class NativeRegistryOwner:
 
     def _call(self, operation, params, *, mutates=False, consume=None, before_dispatch=None):
         safe = _abandonable(operation, params.get('action'))
-        snapshot = operation == 'flash-observation' and params.get('action') == 'snapshot'
-        self._check_slow(safe, snapshot)
+        background = _background_write(operation, params)
+        self._check_slow(safe, background)
         serial_authorization = self._is_serial_authorization(operation, params)
         with self._admit_call(serial_authorization):
-            self._check_slow(safe, snapshot)
+            self._check_slow(safe, background)
             if self._closed or self._proc is None:
                 raise _unavailable()
             if reason := self._attachment_loss():

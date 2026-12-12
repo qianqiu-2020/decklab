@@ -450,6 +450,76 @@ class NativeRegistryTransportTests(unittest.TestCase):
             self.assertEqual(owner.loss_reason(), 'reply-pipe-closed (pending: control-download/candidate) '
                                                   '(worker exit 67, worker-deadline)')
 
+    def test_capture_log_waits_for_read_recovery_and_is_sent_once(self):
+        from decklab_core.native_terminal_journal import NativeTerminalJournal
+
+        program = """
+            import time
+            request = read()
+            assert request['action'] == 'status'
+            time.sleep(.25)
+            reply(request)
+            request = read()
+            assert request['sequence'] == 2 and request['action'] == 'capture-log'
+            assert len(request['capture']) == 1
+            reply(request, terminal={'changed': True})
+            assert sys.stdin.buffer.read() == b''
+        """
+        with self.owner(program) as owner, patch('decklab_core.native_registry_owner.TIMEOUT', .07):
+            journal = NativeTerminalJournal(owner)
+            journal.queue_capture_event('A', {'event': 'serial-capture-started'})
+            waiting = threading.Event()
+            admit = owner._admit_call
+
+            def observe(*args):
+                waiting.set()
+                return admit(*args)
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                # The flush has passed the initial health check but cannot
+                # enter until the read has timed out and released admission.
+                with owner._lock:
+                    with patch.object(owner, '_admit_call', observe):
+                        pending = pool.submit(journal.flush_capture_events)
+                        self.assertTrue(waiting.wait(1))
+                    with self.assertRaises(RegistryUnavailable):
+                        owner.board_lease('status', serial='A')
+                self.assertFalse(pending.result(timeout=1))
+            with patch.object(owner, '_admit_call', side_effect=AssertionError('unexpected admission')):
+                self.assertFalse(journal.flush_capture_events())
+            self.assertEqual(len(journal._capture_pending), 1)
+            self.assertEqual(owner._sequence, 1)
+            self.assertTrue(owner.available())
+            until = monotonic() + 2
+            while owner.health()['state'] == 'degraded' and monotonic() < until:
+                sleep(.01)
+            self.assertTrue(journal.flush_capture_events())
+            self.assertTrue(journal.flush_capture_events())
+            self.assertFalse(journal._capture_pending)
+            self.assertEqual(owner._sequence, 2)
+
+    def test_dispatched_capture_log_timeout_stops_owner(self):
+        with self.owner('read(); sys.stdin.buffer.read()', clean_exit=False) as owner, \
+                patch('decklab_core.native_registry_owner.TIMEOUT', .05):
+            with self.assertRaises(RegistryOutcomeUnknown):
+                owner.terminal_journal('capture-log', mutates=True, capture=[{}])
+            self.assertFalse(owner.available())
+            self.assertEqual(owner._sequence, 1)
+
+    def test_degraded_background_write_scope(self):
+        from decklab_core.native_registry_owner import _abandonable, _background_write
+        for operation, action, fields in (
+                ('terminal-journal', 'capture-log', {}), ('flash-observation', 'snapshot', {}),
+                ('board-identity', 'attach-connection', {}), ('board-identity', 'record-adb-path', {}),
+                ('board-identity', 'register-observed-bmc', {}),
+                ('board-identity', 'bind', dict(info={'serial_source': 'redfish'}, path='')),
+                ('artifact', 'change', dict(change={'state': 'expired'}))):
+            self.assertTrue(_background_write(operation, dict(fields, action=action)))
+            self.assertFalse(_abandonable(operation, action))
+        for operation, action in [('board-identity', 'bind'), ('terminal-journal', 'close'),
+                                  ('board-lease', 'claim'), ('artifact', 'change')]:
+            self.assertFalse(_background_write(operation, dict(action=action)))
+
     def test_degraded_discovery_never_dispatches_snapshot(self):
         from decklab_core.flash_discovery import FlashDiscovery
         with self.owner('read(); sys.stdin.buffer.read()') as owner, \

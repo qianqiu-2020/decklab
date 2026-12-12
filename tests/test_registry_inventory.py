@@ -416,6 +416,70 @@ class InventoryTests(unittest.TestCase):
         self.owner.available.return_value = False
         check(True)
 
+    def test_loop_defers_pending_capture_log_after_mid_scan_timeout(self):
+        manager = self.manager
+        manager._discover = lambda: {key: (d.dev, d.identity) for key, d in manager.devices.items()}
+        manager.maintenance.last_run = time.time()
+        manager.artifacts_checked = time.monotonic()
+        self.online.capture_event('serial-capture-started')
+        list_devices = manager.all_devices
+        writes = []
+
+        def dispatch(request, deadline):
+            result = self.dispatch(request, deadline)
+            if request.get('action') == 'status':
+                return dict(version=1, status=503, detail='board-lease timed out')
+            if request.get('action') == 'capture-log':
+                writes.extend(request['capture'])
+                result['terminal'] = {'changed': True}
+            return result
+
+        def devices():
+            result = list_devices()
+            if not self.owner.health()['timeouts']:
+                with self.assertRaises(RegistryUnavailable):
+                    self.owner.board_lease('status', serial='C')
+            return result
+
+        with patch.object(self.owner, '_dispatch', dispatch), patch.object(manager, 'all_devices', devices), \
+                patch.object(manager.board_usage, 'tick'), \
+                patch.object(manager.stopping, 'wait', side_effect=lambda _: manager.stopping.set()):
+            manager.loop()
+            self.assertEqual(self.owner.health()['state'], 'degraded')
+            self.assertFalse(writes)
+            self.assertEqual(len(manager.terminal_registry._capture_pending), 1)
+            self.owner._retry_at = 0
+            manager.stopping.clear()
+            manager.loop()
+            self.assertEqual(self.owner.health()['state'], 'ok')
+            self.assertTrue(manager.terminal_registry.flush_capture_events())
+            self.assertEqual([row['event']['event'] for row in writes], ['serial-capture-started'])
+
+    def test_inventory_waits_for_admission_once_and_next_listing_recovers(self):
+        for gate in ('lock', 'serial'):
+            with self.subTest(gate=gate), ExitStack() as stack:
+                stack.enter_context(patch('decklab_core.native_registry_owner.ADMISSION_TIMEOUT', .02))
+                if gate == 'lock':
+                    lock = threading.Lock()
+                    stack.enter_context(lock)
+                    blocked = Mock(wraps=lock)
+                    stack.enter_context(patch.object(self.owner, '_lock', blocked))
+                    attempts = blocked.acquire
+                else:
+                    stack.enter_context(patch.object(self.owner, '_serial_authorization_count', 1))
+                    condition = self.owner._serial_authorizations
+                    attempts = stack.enter_context(patch.object(condition, 'wait_for', wraps=condition.wait_for))
+                self.calls.clear()
+                status, body = self.get()
+                self.assertEqual(status, 200)
+                self.assertTrue(body['registry_degraded'])
+                self.assertTrue(all(row['registry_degraded'] for row in body['devices']))
+                self.assertFalse(self.calls)
+                self.assertEqual(self.owner.health()['timeouts'], 0)
+                self.assertEqual(attempts.call_count, 1)
+            self.assertFalse(self.get()[1]['registry_degraded'])
+            self.assertTrue(self.calls)
+
     def test_one_timeout_per_inventory_and_station_wide_recovery(self):
         failed = dict(version=1, status=503, detail='board catalogue read timed out')
         with patch.object(self.owner, '_dispatch', return_value=failed) as calls:
