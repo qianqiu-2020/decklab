@@ -35,7 +35,7 @@ func (d Download) valid(verify bool) error {
 		}
 	}
 	if !requestID.MatchString(d.Request) {
-		return errors.New("request_id must contain 8–100 ASCII letters, digits, underscores or hyphens")
+		return errors.New(invalidRequest)
 	}
 	if d.Wait != nil && (*d.Wait < 0 || *d.Wait > 60) {
 		return errors.New("wait_seconds must be an integer between 0 and 60")

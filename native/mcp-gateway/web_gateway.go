@@ -74,7 +74,7 @@ func bridgeHandler(b *pipeBridge, tool *mcp.Tool, c *catalog) (mcp.ToolHandler, 
 			return stationQuery(ctx, b, req.Extra.Header, tool.Name, args), nil
 		}
 		if c.api != nil {
-			if result := stationTool(ctx, c.api, req.Extra.Header, tool.Name, args); result != nil {
+			if result := stationTool(ctx, b, c.api, req.Extra.Header, tool.Name, args); result != nil {
 				return result, nil
 			}
 		}

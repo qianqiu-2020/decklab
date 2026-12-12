@@ -1,6 +1,8 @@
 package stationtask
 
 import (
+	"decklab/mcp-gateway/internal/stationflash"
+
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -221,7 +223,7 @@ func acceptFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, no
 			return flashProbeStale
 		}
 		details.Operation, details.Sequence = "fastboot-sequence", req.Sequence
-		details.StorageWrites = sequenceStorageWrites(req.Sequence.Script)
+		details.StorageWrites = stationflash.SequenceStorageWrites(req.Sequence.Script)
 	}
 	encoded, err := json.Marshal(details)
 	if err != nil {

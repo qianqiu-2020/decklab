@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 
@@ -17,22 +18,9 @@ func stationQuery(ctx context.Context, b *pipeBridge, h http.Header, name string
 	if name == "list_devices" {
 		route = "/api/devices"
 	}
-	query, _ := json.Marshal(route)
-	var reply struct {
-		Data    json.RawMessage `json:"data"`
-		IsError bool            `json:"isError"`
-		Content []struct {
-			Text string `json:"text"`
-		} `json:"content"`
-	}
-	if err := b.request(ctx, "station-query", query, h, &reply, maxVisualScreenshotResult); err != nil {
+	raw, err := stationRead(ctx, b, h, route)
+	if err != nil {
 		return toolError(err.Error())
-	}
-	if reply.IsError && len(reply.Content) > 0 {
-		return toolError(reply.Content[0].Text)
-	}
-	if reply.IsError || len(reply.Data) == 0 {
-		return toolError("Invalid station query result")
 	}
 	if name == "list_devices" {
 		var opts stationapi.DirectoryOptions
@@ -40,7 +28,7 @@ func stationQuery(ctx context.Context, b *pipeBridge, h http.Header, name string
 			return toolError("Invalid tool arguments")
 		}
 		if opts.Device != "" || opts.Compact {
-			result, err := stationapi.Decode(reply.Data)
+			result, err := stationapi.Decode(raw)
 			if err != nil {
 				return toolError(err.Error())
 			}
@@ -51,14 +39,51 @@ func stationQuery(ctx context.Context, b *pipeBridge, h http.Header, name string
 			return stationResult(result)
 		}
 	}
-	return stationResult(reply.Data)
+	return stationResult(raw)
+}
+
+func stationRead(ctx context.Context, b *pipeBridge, h http.Header, route string) (json.RawMessage, error) {
+	query, _ := json.Marshal(route)
+	var reply struct {
+		Data    json.RawMessage `json:"data"`
+		IsError bool            `json:"isError"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := b.request(ctx, "station-query", query, h, &reply, maxVisualScreenshotResult); err != nil {
+		return nil, err
+	}
+	if reply.IsError && len(reply.Content) > 0 {
+		return nil, errors.New(reply.Content[0].Text)
+	}
+	if reply.IsError || len(reply.Data) == 0 {
+		return nil, errors.New("Invalid station query result")
+	}
+	return reply.Data, nil
+}
+
+func stationAttachment(ctx context.Context, b *pipeBridge, h http.Header, args stationapi.Object) (stationapi.Attachment, error) {
+	selector, _ := args["device"].(string)
+	if selector == "" {
+		return stationapi.Attachment{}, nil
+	}
+	raw, err := stationRead(ctx, b, h, "/api/devices")
+	if err != nil {
+		return stationapi.Attachment{}, err
+	}
+	directory, err := stationapi.Decode(raw)
+	if err != nil {
+		return stationapi.Attachment{}, err
+	}
+	return stationapi.Select(directory, selector)
 }
 
 var callerID = regexp.MustCompile(`^mcpc-[0-9a-f]{16}$`)
 
 // Return nil only for operations not yet routed to this adapter or a parent
 // without caller markers. A dispatched request always returns a final result.
-func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, name string, raw json.RawMessage) *mcp.CallToolResult {
+func stationTool(ctx context.Context, b *pipeBridge, server *stationapi.Server, h http.Header, name string, raw json.RawMessage) *mcp.CallToolResult {
 	caller := h.Get("X-DeckLab-MCP-Caller")
 	if !callerID.MatchString(caller) {
 		return nil
@@ -71,6 +96,20 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 	var data stationapi.Object
 	var err error
 	switch name {
+	case "get_task", "list_tasks":
+		args, e := stationapi.Decode(raw)
+		if e != nil {
+			return toolError("Invalid tool arguments")
+		}
+		a, e := stationAttachment(ctx, b, h, args)
+		if e != nil {
+			return toolError(e.Error())
+		}
+		if name == "get_task" {
+			data, err = session.GetTask(ctx, a, args)
+		} else {
+			data, err = session.ListTasks(ctx, a, args)
+		}
 	case "list_control_slots", "scan_home_assistant_slots":
 		args, e := stationapi.Decode(raw)
 		if e != nil {

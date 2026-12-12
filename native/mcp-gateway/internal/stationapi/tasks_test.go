@@ -1,0 +1,116 @@
+package stationapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestSelectUsesKeyThenOneLiveAlias(t *testing.T) {
+	row := Object{"key": "key", "label": "label", "serial": serial, "by_path": "usb-wire", "port_alias": "A", "connection_id": "conn", "alive": true}
+	other := Object{"key": "port:A", "label": "label", "by_path": "usb-alt", "port_alias": "A", "alive": true}
+	directory := Object{"devices": []any{row, other}}
+	if a, err := Select(directory, "port:A"); err != nil || a.Key != "port:A" || a.Alias != nil {
+		t.Fatal(a, err)
+	}
+	for _, selector := range []string{"label", "unseen", "conn", "port:a", "port:", "port:absent"} {
+		if _, err := Select(directory, selector); err == nil {
+			t.Fatal(selector)
+		}
+	}
+	other["alive"] = false
+	row["by_path"] = "COM260"
+	if _, err := Select(directory, "port:a"); err == nil || !strings.HasPrefix(err.Error(), "port-not-addressable:") {
+		t.Fatal(err)
+	}
+	row["by_path"] = "path"
+	a, err := Select(directory, "PORT:a")
+	if err != nil || a.Serial != serial || a.Alias["connection_id"] != "conn" {
+		t.Fatal(a, err)
+	}
+	if merged := a.WithSelection(Object{"resolved_device": "keep"}); merged["resolved_device"] != "keep" {
+		t.Fatal(merged)
+	}
+}
+
+func TestTaskProjection(t *testing.T) {
+	for _, tc := range []struct{ script, writes string }{
+		{"stage boot\ncontinue", "none"}, {"# omitted\nfastboot erase:boot", "possible"}, {"vendor-operation", "unknown"},
+	} {
+		task := Object{"id": "example", "request_id": "req", "kind": "flash", "progress": Object{"phase": "running"},
+			"flash":  Object{"fastboot_sequence": Object{"script": tc.script}, "steps_completed": 3, "failure": Object{"error": "failure"}},
+			"result": Object{"control": Object{"observation": "banner", "private": 1}, "steps_completed": 2, "unrelated": 1}}
+		result := taskView(Object{"task": task}, true)
+		summary := obj(result, "result")
+		if result["phase"] != "running" || summary["storage_writes"] != tc.writes || summary["steps_completed"] != 3 ||
+			has(summary, "unrelated") || !reflect.DeepEqual(summary["control"], Object{"observation": "banner"}) {
+			t.Fatal(result)
+		}
+		obj(task, "flash")["storage_writes"] = "possible"
+		if v := taskView(Object{"task": task}, true); obj(v, "result")["storage_writes"] != "possible" {
+			t.Fatal(v)
+		}
+	}
+}
+
+func TestOriginalTaskWaitAndLookup(t *testing.T) {
+	for _, until := range []string{"change", "terminal"} {
+		var count atomic.Int32
+		s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+			n := count.Add(1)
+			want := url.Values{"request_id": {request}, "lookup_actor": {"web"}, "key": {"k"}}
+			if r.Method != "GET" || r.URL.Path != "/api/task" || !reflect.DeepEqual(r.URL.Query(), want) {
+				t.Errorf("query %v", r.URL)
+			}
+			task := Object{"id": taskID, "kind": "flash", "state": "running", "request_id": request, "outcome": "issued", "updated": n}
+			if n == 3 {
+				task["state"] = "completed"
+				task["outcome"] = "unknown"
+			}
+			json.NewEncoder(w).Encode(Object{"task": task})
+		})
+		result, err := s.GetTask(context.Background(), Attachment{Key: "k", Alias: Object{"key": "k"}}, Object{
+			"request_id": request, "compact": true, "wait_seconds": json.Number("3"), "until": until})
+		if err != nil || result["id"] != taskID || result["resolved_device"] == nil || result["timed_out"] != nil {
+			t.Fatal(result, err)
+		}
+		if until == "change" && count.Load() != 2 || until == "terminal" && (count.Load() != 3 || result["outcome"] != "unknown") {
+			t.Error(result)
+		}
+	}
+}
+
+func TestTaskFilterAndInputValidation(t *testing.T) {
+	var calls atomic.Int32
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		want := url.Values{"target_serial": {serial}, "key": {"k"}, "offset": {"0"}, "limit": {"20"}, "category": {"flashing"}}
+		if r.Method != "GET" || r.URL.Path != "/api/tasks" || !reflect.DeepEqual(r.URL.Query(), want) {
+			t.Error(r.URL)
+		}
+		json.NewEncoder(w).Encode(Object{"tasks": []any{}})
+	})
+	ctx := context.Background()
+	a := Attachment{Key: "k", Serial: serial, Connection: "link"}
+	for _, args := range []Object{{"limit": json.Number("51")}, {"offset": true}, {"target_id": "invalid"}} {
+		if _, err := s.ListTasks(ctx, a, args); err == nil {
+			t.Fatal(args)
+		}
+	}
+	for _, args := range []Object{{"task_id": "a", "request_id": request}, {"task_id": "a", "wait_seconds": json.Number("1.0")}, {"request_id": "bad"}} {
+		if _, err := s.GetTask(ctx, a, args); err == nil {
+			t.Fatal(args)
+		}
+	}
+	if _, err := s.ListTasks(ctx, Attachment{Key: "k", Connection: "link"}, Object{"connection_id": "old"}); err == nil {
+		t.Fatal("stale")
+	}
+	if _, err := s.ListTasks(ctx, a, Object{"category": "flashing"}); err != nil || calls.Load() != 1 {
+		t.Fatal(err, calls.Load())
+	}
+}

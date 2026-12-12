@@ -3,6 +3,8 @@
 package stationtask
 
 import (
+	"decklab/mcp-gateway/internal/stationflash"
+
 	"database/sql"
 	"encoding/json"
 	"strings"
@@ -212,7 +214,7 @@ func TestSequenceFailureScriptTruncationPreservesFullWriteEvidence(t *testing.T)
 	recordStep(t, db, req, 90, "getvar:serialno", "failed", "FAIL")
 	d := failedSequence(t, db, req, false)
 	if !d.Truncated || !d.ScriptTruncated || d.Sequence.Steps != 90 || !strings.Contains(d.Sequence.Script, "# omitted") ||
-		!strings.HasSuffix(d.Sequence.Script, "erase:boot\ngetvar:serialno") || sequenceStorageWrites(d.Sequence.Script) != "possible" ||
+		!strings.HasSuffix(d.Sequence.Script, "erase:boot\ngetvar:serialno") || stationflash.SequenceStorageWrites(d.Sequence.Script) != "possible" ||
 		d.Write != "unknown" || d.StorageWrites != "possible" || d.Failure == nil || d.Failure.Step != 90 ||
 		d.Failure.WriteStarted == nil || !*d.Failure.WriteStarted {
 		t.Fatalf("truncation changed evidence: %s %s %+v", d.Write, d.StorageWrites, d.Failure)
@@ -237,7 +239,7 @@ func TestSequenceFailureKeepsClassificationWhenEscapedCommandsExceedBudget(t *te
 		// With no events, even a read-only script cannot prove what ran.
 		d := failedSequence(t, db, req, false)
 		if !d.ScriptTruncated || d.Failure != nil || d.Write != "unknown" || flashJSONSize(d) > d.failureLimit() ||
-			d.StorageWrites != tc.class || sequenceStorageWrites(d.Sequence.Script) != tc.class {
+			d.StorageWrites != tc.class || stationflash.SequenceStorageWrites(d.Sequence.Script) != tc.class {
 			t.Fatalf("%s: %d bytes, %s, %s", tc.verb, flashJSONSize(d), d.Write, d.StorageWrites)
 		}
 		lines := strings.Split(d.Sequence.Script, "\n")

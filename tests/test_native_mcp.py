@@ -2461,6 +2461,13 @@ class InstalledGatewayTests(unittest.TestCase):
             self.assertTrue(evidence['verified'])
             self.assertEqual((evidence['serial'], evidence['source']), (SERIAL, 'eeprom'))
             self.assertEqual(evidence['target_generation'], result['flash_target']['target_generation'])
+            for query in ({'task_id': result['task_id']}, {'request_id': arguments['request_id']}):
+                response = rpc(fixture.token, 'tools/call', {'name': 'get_task', 'arguments': query})
+                self.assertEqual(response['result']['structuredContent']['task'], reply['task'])
+            response = rpc(fixture.token, 'tools/call', {'name': 'list_tasks', 'arguments': {}})
+            tasks = response['result']['structuredContent']['tasks']
+            self.assertEqual([t['id'] for t in tasks].count(result['task_id']), 1)
+            old.assert_not_called()
             self.assertEqual(calls, ['/api/services/button/press'])
 
     def test_go_download_uses_authenticated_web_routes_and_recovers_lost_post_once(self):

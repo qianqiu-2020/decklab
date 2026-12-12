@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/stationflash"
 )
 
 type sequenceReceipt struct {
@@ -42,37 +44,6 @@ func clipStepText(s string, limit int) string {
 		s = s[:limit]
 	}
 	return s
-}
-
-// Mirror native_flash_sequence.sequence_storage_writes for the persisted
-// normalized script without changing the collector's strict request schema.
-func commandWrites(wire string) string {
-	verb, _, _ := strings.Cut(strings.ToLower(wire), ":")
-	verb, _, _ = strings.Cut(verb, " ")
-	switch verb {
-	case "flash", "erase", "format", "wipe", "resize", "create-logical-partition", "delete-logical-partition", "set_active", "set-active", "oem":
-		return "possible"
-	case "stage", "continue", "getvar", "wait-usb", "download", "reboot", "reboot-bootloader":
-		return "none"
-	}
-	return "unknown"
-}
-
-func sequenceStorageWrites(script string) string {
-	verdict := "none"
-	for _, line := range strings.Split(script, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		switch commandWrites(strings.TrimPrefix(line, "fastboot ")) {
-		case "possible":
-			return "possible"
-		case "unknown":
-			verdict = "unknown"
-		}
-	}
-	return verdict
 }
 
 // Match the normalized wire command, not just the verb. Unknown commands,
@@ -174,7 +145,7 @@ func (d *flashProbeDetails) sequenceFailure(ctx context.Context, tx *sql.Tx) (bo
 				d.Truncated = true
 				event.Command, event.Error = "", ""
 			}
-			if commandWrites(event.Command) == "possible" {
+			if stationflash.CommandWrites(event.Command) == "possible" {
 				started = true
 			}
 			if event.Kind == "command" {
@@ -295,7 +266,7 @@ func (d *flashProbeDetails) boundFailureDocument() {
 	seq := *d.Sequence
 	d.Sequence = &seq
 	if d.StorageWrites == "" {
-		d.StorageWrites = sequenceStorageWrites(seq.Script)
+		d.StorageWrites = stationflash.SequenceStorageWrites(seq.Script)
 	}
 	// Legacy recovery rewrites only the original sequence fields. Keep
 	// omission markers in the script itself, at the original step numbers.
@@ -307,14 +278,14 @@ func (d *flashProbeDetails) boundFailureDocument() {
 	// Normalized commands are at most 256 bytes plus the fastboot prefix.
 	witness := -1
 	for i, line := range lines {
-		if commandWrites(strings.TrimPrefix(line, "fastboot ")) == d.StorageWrites {
+		if stationflash.CommandWrites(strings.TrimPrefix(line, "fastboot ")) == d.StorageWrites {
 			witness = i
 			break
 		}
 	}
 	for _, class := range []string{"none", "unknown", "possible"} {
 		for i := len(lines) - 1; i > 0 && excess > 0; i-- {
-			if i == witness || commandWrites(strings.TrimPrefix(lines[i], "fastboot ")) != class {
+			if i == witness || stationflash.CommandWrites(strings.TrimPrefix(lines[i], "fastboot ")) != class {
 				continue
 			}
 			marker := fmt.Sprintf("# omitted step %d", i+1)
