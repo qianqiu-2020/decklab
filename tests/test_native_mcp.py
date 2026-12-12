@@ -5,7 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 import hashlib
+from io import BytesIO
 from http.cookiejar import CookieJar
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 import re
@@ -329,6 +331,17 @@ class RegistryTests(unittest.TestCase):
                                        'revision': 'wire-rev', 'allow_agent': True, 'restore_os': False,
                                        'request_id': 'batch-fixture-1'})
 
+    def test_single_slot_batch_uses_only_the_scanned_key_without_a_uart(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        with mock.patch.object(adapter, 'client') as factory:
+            client = factory.return_value
+            client.task_by_request.side_effect = mcp.ClientError('missing', status=404)
+            client.request.side_effect = [self.BATCH_LIST, self.BATCH_SCAN, {'task': self.BATCH_TASK}]
+            adapter.identify_control_batch('ctrl-example', [0], 'batch-fixture-1', allow_agent=False)
+            self.assertEqual(client.request.call_args, mock.call('/api/identify-batch', payload={
+                'scan': 'scan-example', 'revision': 'wire-rev', 'request_id': 'batch-fixture-1',
+                'slots': ['ctrl-example/0'], 'allow_agent': False, 'restore_os': False}))
+
     def test_batch_identification_optional_restore_and_detail_fields(self):
         adapter = mcp.Adapter(mcp.Settings())
         rows = [{'slot': 0, 'status': 'bound', 'restore': {'verified': True, 'verification': 'linux'}},
@@ -570,6 +583,471 @@ class RegistryTests(unittest.TestCase):
                     if field in reference:
                         reference[field] = schema_contract(reference[field], native=False)
                 self.assertEqual(tool, reference)
+
+
+class BoundDownloadFixture(unittest.TestCase):
+    VERIFY = 'verify_control_slot'
+    USB = 'enter_bound_board_download'
+    SCAN = dict(scan='example-scan', revision='example-revision', slot='ctrl-example/0')
+    SERIAL = 'EXAMPLE-A'
+    TARGET = dict(serial=SERIAL, target_id='a' * 24, target_generation='b' * 24)
+    REQUEST = 'example-request'
+    ID = 'c' * 24
+
+    def call(self, name, **fields):
+        args = dict(self.SCAN if name == self.VERIFY else {'serial': self.SERIAL}, request_id=self.REQUEST)
+        return self.registry.call(name, {**args, **fields}, 'Bearer fixture-owner', owner=True)['structuredContent']
+
+    def task(self, name, completed=False):
+        verify = name == self.VERIFY
+        flash = dict(request_id=self.REQUEST, attempt_id=self.REQUEST)
+        target = dict(serial='' if verify else self.SERIAL, connection_id='e' * 24 if verify else '')
+        task = dict(id=self.ID, request_id=self.REQUEST, kind='hardware-enter-download', actor='web',
+                    client_id=self.client_id, targets=[target], state='running', outcome='issued', flash=flash,
+                    result=None, error='')
+        if verify:
+            flash['slot_control'] = dict(slot_digest='d' * 64, prior_serial=self.SERIAL, controller='Controller',
+                                         slot_number=0, verify=True, any_uart=True)
+        else:
+            flash.update(usb_only=True, resolve_flash_target=True)
+            task['board_targets'] = [self.SERIAL]
+        if completed:
+            data = dict(flash_target=self.TARGET.copy(), control_result='acknowledged')
+            task.update(state='completed', outcome='observed', board_targets=[self.SERIAL], result=data,
+                        flash_targets=[dict(target_id='a' * 24, generation='b' * 24)])
+            usb = dict(target_id='a' * 24, target_generation='b' * 24, endpoint='1.2')
+            if verify:
+                flash['slot_evidence'] = dict(reader='f' * 24, usb=usb)
+                data.update(verified_by='usb-serial', serial=self.SERIAL, flash_usb='1.2', identity_task_id='f' * 24,
+                            control=dict(provider='home-assistant', controller='Controller', slot=0, acknowledged=True),
+                            diagnosis=dict(mode='verify', code='ok'))
+            else:
+                flash['control_download'] = dict(candidate=usb, usb_only=True, published=True, known_port='1.2')
+                data.update(action='enter-download', usb_only=True, known_port='1.2',
+                            serial_evidence=dict(serial=self.SERIAL, target_generation='b' * 24, verified=True, source='eeprom'))
+        return task
+
+
+class BoundDownloadTests(BoundDownloadFixture):
+    def setUp(self):
+        adapter = mcp.Adapter(mcp.Settings())
+        self.registry = ToolRegistry(adapter)
+        self.client_id = adapter.client('fixture-owner').client_id
+        self.calls = []
+        self.responses = [dict(scan=self.SCAN['scan'], revision=self.SCAN['revision'], slots=[
+            dict(key=self.SCAN['slot'], present=True, name='Controller', serial=self.SERIAL, slot_digest='d' * 64)])]
+
+        def respond(request, timeout):
+            url = urlsplit(request.full_url)
+            self.assertEqual(request.get_header('Authorization'), 'Bearer fixture-owner')
+            self.assertEqual(request.get_header('X-decklab-client-id'), self.client_id)
+            self.assertGreater(timeout, 0)
+            self.calls.append((url.path, json.loads(request.data) if request.data else parse_qs(url.query), timeout))
+            response = self.responses.pop(0)
+            if isinstance(response, BaseException):
+                raise response
+            status = response.pop('_status', 202 if response.get('mode') == 'usb-only' else 200)
+            body = BytesIO(json.dumps(response).encode())
+            body.status = status
+            return body
+
+        for patcher in (mock.patch('decklabctl.urlopen', side_effect=respond),
+                        mock.patch.object(mcp, 'build_opener', return_value=SimpleNamespace(open=respond))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.registry.call('scan_home_assistant_slots', dict(origin='https://example.test', controller='ctrl-example',
+                                                           revision=''), 'Bearer fixture-owner', owner=True)
+        self.calls.clear()
+
+    def test_owner_catalog_and_dispatch(self):
+        catalog = self.registry.catalog()
+        for name, required in [(self.VERIFY, set(self.SCAN)), (self.USB, {'serial'})]:
+            tool = next(t for t in catalog['tools'] if t['name'] == name)
+            self.assertIn(name, catalog['ownerTools'])
+            self.assertEqual(set(tool['inputSchema']['required']), required | {'request_id'})
+            self.assertEqual(set(tool['inputSchema']['properties']), required | {'request_id', 'wait_seconds'})
+            self.assertEqual(tool['inputSchema']['properties']['wait_seconds']['default'], 45)
+            self.assertTrue(tool['annotations']['destructiveHint'])
+            self.assertFalse(tool['annotations']['idempotentHint'])
+            for scope, excluded in catalog['toolExclusions'].items():
+                if ':' in scope:
+                    self.assertIn(name, excluded)
+            with self.assertRaisesRegex(mcp.ClientError, 'unavailable'):
+                self.registry.call(name, {}, 'Bearer fixture-grant', owner=False)
+            for overrides in [dict(request_id='bad'), dict(wait_seconds=61), dict(wait_seconds=-1),
+                              dict(scan='other') if name == self.VERIFY else dict(serial='port:example')]:
+                with self.assertRaises(mcp.ClientError):
+                    self.call(name, **overrides)
+        self.assertEqual(self.calls, [])
+
+    def test_verify_submission_and_uart_retarget(self):
+        final = self.task(self.VERIFY, True)
+        final['flash']['slot_evidence']['uart_connection_id'] = '1' * 24
+        final['targets'][0].update(connection_id='1' * 24, resolved_serial=self.SERIAL)
+        final['result'].update(verified_by='uart-echo', uart_connection_id='1' * 24)
+        self.responses.extend([dict(task=self.task(self.VERIFY)), dict(task=final)])
+        reply = self.call(self.VERIFY)
+        self.assertTrue(reply['ok'] and reply['entered'])
+        self.assertEqual(reply['verified_by'], 'uart-echo')
+        self.assertEqual(reply['diagnosis']['code'], 'ok')
+        self.assertEqual(self.calls[0][:2], ('/api/control-slots', dict(self.SCAN, action='verify-slot',
+                                                                     request_id=self.REQUEST, actor='web')))
+        self.assertEqual(self.calls[1][:2], ('/api/task', {'id': [self.ID]}))
+
+    def test_recovery_by_original_request_only(self):
+        for name in (self.USB, self.VERIFY):
+            self.calls.clear()
+            self.responses.extend([OSError('lost'), dict(task=self.task(name, True))])
+            query = dict(request_id=[self.REQUEST], lookup_actor=['web'])
+            if name == self.USB:
+                query['serial'] = [self.SERIAL]
+                self.responses.append(dict(capabilities=dict(self.TARGET, board_serial=self.SERIAL, present=True)))
+            reply = self.call(name)
+            self.assertTrue(reply['ok'], reply)
+            self.assertEqual(reply['flash_target'], self.TARGET)
+            self.assertEqual(self.calls[1][:2], ('/api/task', query))
+            self.assertEqual(len(self.calls), 3 if name == self.USB else 2)
+            if name == self.USB:
+                self.assertEqual(self.calls[2][:2], ('/api/flash-capabilities', {k: [v] for k, v in self.TARGET.items()}))
+
+    def test_console_requires_original_serial_and_does_not_reset(self):
+        console = dict(ok=True, available=True, mode='console', serial=self.SERIAL)
+        self.responses.append(console)
+        reply = self.call(self.USB)
+        self.assertTrue(reply['ok'])
+        self.assertFalse(reply['entered'] or reply['started'])
+        self.assertEqual(reply['board_state_after'], 'unchanged')
+        self.assertEqual(self.calls[0][:2], ('/api/usb-download-resolve',
+                                            dict(serial=self.SERIAL, actor='web', request_id=self.REQUEST)))
+        for changes in [dict(serial='other'), dict(task={}), dict(mode='other'), dict(available=False), dict(_status=202)]:
+            self.responses.append(dict(console, **changes))
+            self.assertTrue(self.call(self.USB)['unknown'])
+        self.assertEqual(len(self.calls), 6)
+
+    def test_http_failures_remain_structured_and_never_resubmit(self):
+        for name, status, extra in [(self.VERIFY, 423, {}), (self.VERIFY, 423, dict(blocking_task_id=self.ID)),
+                                    (self.USB, 409, dict(reason='missing', code='usb-download-no-known-port')),
+                                    (self.USB, 409, dict(reason='multiple', code='usb-download-multiple-ports')),
+                                    (self.USB, 409, dict(reason='legacy'))]:
+            self.calls.clear()
+            failure = dict(error='denied', **extra)
+            self.responses.append(HTTPError('', status, '', {}, BytesIO(json.dumps(failure).encode())))
+            reply = self.call(name)
+            self.assertFalse(reply['ok'] or reply['unknown'])
+            self.assertEqual(reply['status'], status)
+            for field in ('error', 'reason', 'code', 'blocking_task_id'):
+                self.assertEqual(reply.get(field), failure.get(field))
+            self.assertEqual(len(self.calls), 1)
+        self.responses.append(dict(ok=False, reason='legacy', error='rejected', blocking_task_id=self.ID))
+        reply = self.call(self.USB)
+        self.assertFalse(reply['unknown'])
+        self.assertEqual((reply['reason'], reply['blocking_task_id']), ('legacy', self.ID))
+        for status in (408, 503):
+            self.calls.clear()
+            self.responses.extend([HTTPError('', status, '', {}, BytesIO(b'{}')),
+                                   HTTPError('', 404, '', {}, BytesIO(b'{}'))])
+            reply = self.call(self.USB)
+            self.assertTrue(reply['unknown'])
+            self.assertNotIn('task_id', reply)
+            self.assertEqual([path for path, _, _ in self.calls], ['/api/usb-download-resolve', '/api/task'])
+
+    def test_wrong_receipts_stop_before_another_poll(self):
+        for name in (self.USB, self.VERIFY):
+            for field, value in [('id', '2' * 24), ('request_id', 'other'), ('actor', 'agent'), ('kind', 'hardware-reset'),
+                                 ('client_id', 'another'), ('board_targets', ['other']), ('targets', []),
+                                 ('flash', {}), ('result', {'action': 'reset'})]:
+                with self.subTest(name=name, field=field):
+                    self.calls.clear()
+                    initial = self.task(name)
+                    wrong = dict(initial, **{field: value})
+                    accepted = dict(task=initial)
+                    if name == self.USB:
+                        accepted.update(ok=True, available=True, mode='usb-only')
+                    self.responses.extend([accepted, dict(task=wrong)])
+                    with mock.patch.object(mcp.time, 'sleep'):
+                        reply = self.call(name)
+                    self.assertTrue(reply['unknown'])
+                    self.assertFalse(reply['ok'])
+                    self.assertEqual(reply['task_id'], self.ID)
+                    self.assertEqual(len(self.calls), 2)
+        for name in (self.VERIFY, self.USB):
+            task = self.task(name)
+            task['flash']['attempt_id'] = 'another-request'
+            self.responses.extend([OSError('lost'), dict(task=task)])
+            self.assertTrue(self.call(name)['unknown'])
+        for field, value in [('slot_digest', 'x'), ('slot_number', 1), ('prior_serial', 'other'),
+                             ('controller', 'other'), ('verify', False), ('any_uart', False)]:
+            task = self.task(self.VERIFY)
+            task['flash']['slot_control'][field] = value
+            self.responses.extend([OSError('lost'), dict(task=task)])
+            reply = self.call(self.VERIFY)
+            self.assertTrue(reply['unknown'])
+            self.assertNotIn('task_id', reply)
+
+    def test_failed_verification_preserves_diagnosis_and_never_guesses_a_target(self):
+        task = self.task(self.VERIFY)
+        diagnosis = dict(mode='verify', code='serial-mismatch')
+        task.update(state='failed', outcome='acknowledged', error='mismatch', result=dict(diagnosis=diagnosis))
+        self.responses.append(dict(task=task))
+        reply = self.call(self.VERIFY)
+        self.assertEqual((reply['error'], reply['diagnosis']), ('mismatch', diagnosis))
+        self.assertFalse(reply['ok'] or reply['unknown'])
+        self.assertIsNone(reply['flash_target'])
+
+    def test_completed_needs_real_evidence_and_current_usb(self):
+        for name, changes in [(self.VERIFY, dict(serial='')), (self.VERIFY, dict(verified_by='')),
+                              (self.VERIFY, dict(verified_by='uart-echo')), (self.VERIFY, dict(flash_usb='other')),
+                              (self.USB, dict(flash_target=dict(self.TARGET, serial='other'))),
+                              (self.USB, dict(flash_target=dict(self.TARGET, target_generation=''))),
+                              (self.USB, dict(flash_target=None))]:
+            task = self.task(name, True)
+            task['result'].update(changes)
+            self.responses.append(dict(task=task) if name == self.VERIFY else
+                                  dict(task=task, mode='usb-only', ok=True, available=True))
+            reply = self.call(name)
+            self.assertFalse(reply['ok'])
+            self.assertEqual(reply['board_state_after'], 'unknown')
+            self.assertIsNone(reply['flash_target'])
+        for changes in [dict(present=False), dict(board_serial='other'), dict(target_generation='f' * 24),
+                        dict(target_id='f' * 24), dict(serial='other')]:
+            latest = dict(self.TARGET, board_serial=self.SERIAL, present=True)
+            self.responses.extend([dict(task=self.task(self.USB, True), mode='usb-only', ok=True, available=True),
+                                   dict(latest, **changes)])
+            self.assertFalse(self.call(self.USB)['ok'])
+
+    def test_accepted_unknown_and_timeout_are_not_success(self):
+        task = self.task(self.USB)
+        self.responses.append(dict(ok=True, mode='usb-only', available=True, task=task))
+        reply = self.call(self.USB, wait_seconds=0)
+        self.assertFalse(reply['ok'] or reply['entered'])
+        self.assertIn('get_task', reply['hint'])
+        task.update(state='failed', outcome='unknown', error='controller', result=dict(download_error='reader'))
+        self.responses.append(dict(ok=True, mode='usb-only', available=True, task=task))
+        reply = self.call(self.USB)
+        self.assertTrue(reply['unknown'])
+        self.assertEqual((reply['error'], reply['download_error']), ('controller', 'reader'))
+        self.calls.clear()
+        self.responses.extend([dict(task=self.task(self.VERIFY)), dict(task=self.task(self.VERIFY, True))])
+        with mock.patch.object(mcp.time, 'sleep'), mock.patch.object(mcp.time, 'monotonic',
+                side_effect=[0, 0, 0, 1, 1, 1.5, 2.1, 2.1, 2.1]):
+            reply = self.call(self.VERIFY, wait_seconds=2)
+        self.assertFalse(reply['ok'])
+        self.assertTrue(reply['timed_out'])
+        self.assertEqual([timeout for _, _, timeout in self.calls], [2, 0.5])
+
+
+class BoundDownloadDeadlineTests(BoundDownloadFixture):
+    def setUp(self):
+        local = mock.patch.dict(os.environ, NO_PROXY='127.0.0.1', no_proxy='127.0.0.1')
+        local.start()
+        self.addCleanup(local.stop)
+        self.calls = []
+        self.replies = []
+        self.stop = threading.Event()
+        case = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.do_GET()
+
+            def do_GET(self):
+                url = urlsplit(self.path)
+                data = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+                args = json.loads(data) if data else parse_qs(url.query)
+                case.calls.append((self.command, url.path, args, self.headers.get('X-DeckLab-Client-Id')))
+                if not case.replies:
+                    return
+                response = case.replies.pop(0)
+                if response is None:  # Drop the reply after reading the complete POST.
+                    return
+                if isinstance(response, bytes):
+                    try:
+                        self.connection.sendall(response)
+                        for _ in range(40):
+                            if case.stop.wait(.03):
+                                break
+                            self.connection.sendall(b' ')
+                    except OSError:
+                        pass
+                    return
+                status = response.pop('_status', 202 if response.get('mode') == 'usb-only' else 200)
+                body = json.dumps(response).encode()
+                self.send_response(status)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = HTTPServer(('127.0.0.1', 0), Handler)
+        self.server = server
+        self.addCleanup(server.server_close)
+        worker = threading.Thread(target=server.serve_forever, args=(.01,))
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(self.stop.set)
+        self.adapter = mcp.Adapter(mcp.Settings(url='http://127.0.0.1:%d' % server.server_port))
+        self.client_id = self.adapter.client('fixture-owner').client_id
+        self.registry = ToolRegistry(self.adapter)
+        self.replies.append(dict(scan=self.SCAN['scan'], revision=self.SCAN['revision'], slots=[
+            dict(key=self.SCAN['slot'], present=True, name='Controller', serial=self.SERIAL, slot_digest='d' * 64)]))
+        self.registry.call('scan_home_assistant_slots', dict(origin='https://example.test', controller='ctrl-example',
+                                                           revision=''), 'Bearer fixture-owner', owner=True)
+        self.calls.clear()
+
+    def test_lock_wait_expires_before_dispatch(self):
+        lock = self.adapter._lock_guard
+        lock.acquire()
+        release = threading.Timer(.8, lock.release)
+        release.start()
+        try:
+            with mock.patch.object(mcp, 'WAIT_CALL_BUDGET_SECONDS', .15):
+                reply = self.call(self.VERIFY)
+        finally:
+            release.join()
+        self.assertEqual(self.calls, [])
+        self.assertTrue(reply['timed_out'])
+        self.assertFalse(reply['unknown'] or reply['started'])
+        self.assertGreaterEqual(reply['elapsed_s'], .13)
+        self.assertLess(reply['elapsed_s'], .6)
+
+    def test_client_setup_uses_the_same_deadline(self):
+        original = self.adapter.client
+
+        def delayed(token):
+            time.sleep(.2)
+            return original(token)
+
+        with mock.patch.object(self.adapter, 'client', delayed), mock.patch.object(mcp, 'WAIT_CALL_BUDGET_SECONDS', .1):
+            reply = self.call(self.USB, wait_seconds=0)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(reply['timed_out'])
+        self.assertFalse(reply['unknown'] or reply['started'])
+        self.assertGreaterEqual(reply['elapsed_s'], .19)
+
+    def test_expired_connect_does_not_send(self):
+        import http.client
+        connect = http.client.HTTPConnection.connect
+
+        def late(connection):
+            connect(connection)
+            time.sleep(.25)
+
+        with mock.patch.object(http.client.HTTPConnection, 'connect', late), \
+                mock.patch.object(mcp, 'WAIT_CALL_BUDGET_SECONDS', .15):
+            reply = self.call(self.USB)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(reply['timed_out'])
+        self.assertFalse(reply['unknown'] or reply['started'])
+
+    def test_tls_handshake_must_finish_before_dispatch(self):
+        import http.client
+        from decklab_core.web_tls import local_certificate
+
+        with tempfile.TemporaryDirectory() as folder:
+            pem, ca = local_certificate(Path(folder), {'127.0.0.1'})
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(pem)
+            trust = ssl.create_default_context(cadata=ca)
+        accept = self.server.get_request
+        connect = http.client.HTTPSConnection.connect
+        handshakes = []
+
+        def secure():
+            sock, addr = accept()
+            return context.wrap_socket(sock, server_side=True), addr
+
+        def delayed(connection):
+            connect(connection)
+            handshakes.append(True)
+            time.sleep(.3)
+
+        self.server.get_request = secure
+        self.adapter.settings = mcp.Settings(url='https://127.0.0.1:%d' % self.server.server_port)
+        self.replies.append(dict(ok=True, available=True, mode='console', serial=self.SERIAL))
+        create = socket.create_connection
+        wrap = trust.wrap_socket
+        budgets = []
+
+        def slow_tcp(*args, **kwargs):
+            time.sleep(.15)
+            return create(*args, **kwargs)
+
+        def handshake(sock, **kwargs):
+            budgets.append(sock.gettimeout())
+            return wrap(sock, **kwargs)
+
+        with mock.patch.object(ssl, '_create_default_https_context', return_value=trust):
+            with mock.patch.object(socket, 'create_connection', slow_tcp), mock.patch.object(trust, 'wrap_socket', handshake):
+                self.assertTrue(self.call(self.USB, wait_seconds=2)['ok'])
+            self.assertEqual(len(budgets), 1)
+            self.assertLess(budgets[0], 1.9)
+            self.calls.clear()
+            with mock.patch.object(http.client.HTTPSConnection, 'connect', delayed), \
+                    mock.patch.object(mcp, 'WAIT_CALL_BUDGET_SECONDS', .2):
+                reply = self.call(self.USB, request_id='late-https')
+        self.assertEqual(handshakes, [True])
+        self.assertEqual(self.calls, [])
+        self.assertTrue(reply['timed_out'])
+        self.assertFalse(reply['unknown'] or reply['started'])
+
+    def test_header_and_body_drips_cannot_extend_budget(self):
+        for prefix in (b'HTTP/1.1 200 OK\r\nX-Slow: ',
+                       b'HTTP/1.1 200 OK\r\nContent-Length: 80\r\n\r\n{'):
+            with self.subTest(prefix=prefix), mock.patch.object(mcp, 'WAIT_CALL_BUDGET_SECONDS', .2):
+                self.calls.clear()
+                self.replies.append(prefix)
+                start = time.monotonic()
+                reply = self.call(self.USB)
+                self.assertLess(time.monotonic() - start, .75)
+                self.assertTrue(reply['timed_out'] and reply['unknown'])
+                self.assertFalse(reply['ok'])
+                self.assertEqual([row[0] for row in self.calls], ['POST'])
+
+    def test_explicit_http_denial_never_looks_up_or_retries(self):
+        self.replies.append(dict(_status=423, error='busy', code='input-owned', blocking_task_id=self.ID))
+        reply = self.call(self.USB)
+        self.assertEqual([row[0] for row in self.calls], ['POST'])
+        self.assertEqual((reply['status'], reply['code'], reply['blocking_task_id']), (423, 'input-owned', self.ID))
+        self.assertFalse(reply['ok'] or reply['unknown'] or reply['started'])
+
+    def test_slow_poll_keeps_the_accepted_task_and_stops(self):
+        self.replies.extend([dict(task=self.task(self.VERIFY)),
+                             b'HTTP/1.1 200 OK\r\nContent-Length: 80\r\n\r\n{'])
+        with mock.patch.object(mcp, 'WAIT_CALL_BUDGET_SECONDS', .45):
+            reply = self.call(self.VERIFY)
+        self.assertEqual([row[0] for row in self.calls], ['POST', 'GET'])
+        self.assertEqual(reply['task_id'], self.ID)
+        self.assertTrue(reply['timed_out'] and reply['unknown'])
+        self.assertFalse(reply['ok'])
+        self.assertLess(reply['elapsed_s'], .95)
+
+    def test_normal_and_lost_reply_never_repeat_submission(self):
+        for name in (self.VERIFY, self.USB):
+            for lost in (False, True):
+                with self.subTest(name=name, lost=lost):
+                    self.calls.clear()
+                    initial = dict(task=self.task(name))
+                    if name == self.USB:
+                        initial.update(mode='usb-only', available=True, ok=True)
+                    if lost:
+                        self.replies.append(None)
+                    self.replies.extend([initial, dict(task=self.task(name, True))])
+                    if name == self.USB:
+                        self.replies.append(dict(self.TARGET, board_serial=self.SERIAL, present=True))
+                    reply = self.call(name, wait_seconds=3)
+                    self.assertTrue(reply['ok'] and reply['entered'], reply)
+                    self.assertEqual(reply['task_id'], self.ID)
+                    self.assertEqual([row[0] for row in self.calls], ['POST'] + ['GET'] * (1 + lost + (name == self.USB)))
+                    self.assertTrue(all(row[3] == self.client_id for row in self.calls))
+                    self.assertEqual(self.calls[0][2]['request_id'], self.REQUEST)
+                    scope = dict(serial=[self.SERIAL]) if name == self.USB else {}
+                    if lost:
+                        self.assertEqual(self.calls[1][1:3], ('/api/task', dict(scope, request_id=[self.REQUEST],
+                                                                               lookup_actor=['web'])))
+                    self.assertEqual(self.calls[1 + lost][1:3], ('/api/task', dict(scope, id=[self.ID])))
 
 
 BINARY = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY', '')
@@ -1991,6 +2469,48 @@ class InstalledGatewayTests(unittest.TestCase):
             board, _ = fixture.grant_store.issue('device', 'CATALOG-FIXTURE')
             all_boards, _ = fixture.grant_store.issue('all')
             board_names, all_names = names(board), names(all_boards)
+            maintainer, _ = fixture.grant_store.issue('all', role='maintainer')
+            maintained = names(maintainer)
+            self.assertEqual(len(maintained), 88)
+            self.assertEqual(len(owner), 185)
+            for name, args in [('verify_control_slot', BoundDownloadTests.SCAN),
+                               ('enter_bound_board_download', {'serial': BoundDownloadTests.SERIAL})]:
+                self.assertIn(name, owner)
+                self.assertNotIn(name, maintained)
+                params = dict(name=name, arguments=dict(args, request_id='example-download'))
+                for token in (fixture.token, board, all_boards, maintainer):
+                    self.assertIn('error', rpc(token, 'tools/call', params))
+            # Exercise both complete owner routes, with only the collector hardware mocked.
+            from decklab_core.request_client import request_client_id
+            from decklab_core.tasks import TaskError
+            callers = []
+
+            def slots(payload):
+                callers.append((payload['actor'], request_client_id(payload)))
+                if payload['action'] == 'discover':
+                    return dict(scan='example-scan', revision='example-revision', slots=[
+                        dict(key='ctrl-example/0', name='Example', slot_digest='d' * 64, serial='A', present=True)])
+                self.assertEqual(payload['action'], 'verify-slot')
+                raise TaskError('busy', 423, blocking_task_id=BoundDownloadTests.ID)
+
+            def resolve(manager, payload):
+                callers.append((payload['actor'], request_client_id(payload)))
+                raise TaskError('missing', 409, code='usb-download-no-known-port')
+
+            def owner_call(name, **args):
+                return rpc(fixture.owner_token, 'tools/call', dict(name=name, arguments=args))['result']['structuredContent']
+
+            with mock.patch.object(fixture.manager.control_slots, 'execute', side_effect=slots), \
+                    mock.patch('decklab_core.native_usb_download.available', return_value=True), \
+                    mock.patch('decklab_core.native_usb_download.resolve', side_effect=resolve):
+                owner_call('scan_home_assistant_slots', origin='https://example.test', controller='ctrl-example',
+                           revision='')
+                verify = owner_call('verify_control_slot', **BoundDownloadTests.SCAN, request_id='verify-owner')
+                self.assertEqual((verify['status'], verify['blocking_task_id']), (423, BoundDownloadTests.ID))
+                usb = owner_call('enter_bound_board_download', serial='A', request_id='download-owner')
+                self.assertEqual((usb['status'], usb['code'], usb['reason']), (409, 'usb-download-no-known-port', 'missing'))
+            self.assertEqual(callers, [('web', callers[0][1])] * 3)
+            self.assertRegex(callers[0][1], r'^mcpc-[0-9a-f]{16}$')
             for scope in (connection, board_names, all_names):
                 self.assertFalse(scope & mcp.OWNER_TOOLS)
                 self.assertTrue({'list_devices', 'read_terminal', 'get_workbench_access'} <= scope)

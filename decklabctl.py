@@ -32,11 +32,12 @@ def environment_setting(name, default=None):
 
 
 class ClientError(Exception):
-    def __init__(self, message, status=None, code=None, blocking_task_id=None):
+    def __init__(self, message, status=None, code=None, blocking_task_id=None, *, failure=None):
         super().__init__(message)
         self.status = status
         self.code = code
         self.blocking_task_id = blocking_task_id
+        self.failure = failure if isinstance(failure, dict) else {}
 
 
 class SubmissionUnconfirmed(ClientError):
@@ -141,6 +142,8 @@ class Client:
             raise ClientError('URL must be an http(s) service URL without credentials/query/fragment')
         self.url = url.rstrip('/')
         self.timeout = timeout
+        self.response_status = None
+        self.opener = None
         self.key = None
         self.serial = None
         self.connection_id = None
@@ -187,29 +190,37 @@ class Client:
         if self.token:
             headers['Authorization'] = 'Bearer ' + self.token
         request = Request(url, data=data, headers=headers)
+        self.response_status = None
         try:
-            with urlopen(request, timeout=timeout or self.timeout) as response:
+            open_request = self.opener.open if self.opener is not None else urlopen
+            with open_request(request, timeout=timeout or self.timeout) as response:
+                self.response_status = getattr(response, 'status', None)
                 result = json.load(response)
         except HTTPError as error:
-            with error:
-                detail = error.read(256 * 1024 if route.startswith('/api/desktop/') else 4096).decode('utf-8', 'replace')
+            self.response_status = error.code
+            try:
+                with error:
+                    detail = error.read(256 * 1024 if route.startswith('/api/desktop/') else 4096).decode('utf-8', 'replace')
+            except (OSError, http.client.HTTPException) as read_error:
+                raise ClientError('HTTP %s: incomplete error response' % error.code, status=error.code) from read_error
             try:
                 failure = json.loads(detail)
                 code = failure.get('code') if isinstance(failure, dict) else None
                 blocking = failure.get('blocking_task_id') if isinstance(failure, dict) else None
             except ValueError:
-                code = blocking = None
+                failure = code = blocking = None
             message = 'HTTP %s: %s' % (error.code, detail)
             if isinstance(blocking, str) and blocking:
                 message += ' (blocking task %s)' % blocking
             raise ClientError(message, status=error.code, code=code,
-                              blocking_task_id=blocking if isinstance(blocking, str) else None) from error
+                              blocking_task_id=blocking if isinstance(blocking, str) else None, failure=failure) from error
         except (URLError, OSError, ValueError, http.client.HTTPException) as error:
             raise ClientError(str(error)) from error
         if not isinstance(result, dict):
             raise ClientError('Expected a JSON object from decklab')
         if result.get('ok') is False:
-            raise ClientError(result.get('error') or 'Service reported failure', code=result.get('code'))
+            raise ClientError(result.get('error') or 'Service reported failure', code=result.get('code'),
+                              blocking_task_id=result.get('blocking_task_id'), failure=result)
         return result
 
     def _adopt(self, device):
