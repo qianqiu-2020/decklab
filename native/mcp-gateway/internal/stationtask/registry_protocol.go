@@ -749,6 +749,7 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			return reply, nil
 		}
 		reply.ReceiptReply = query(ctx, req.ReceiptQuery)
+		return finishRegistryRead(ctx, reply, reply.connectionErr, "task receipt read timed out")
 	case "recover-operation":
 		var req struct {
 			registryHeader
@@ -1189,25 +1190,38 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 // Discard any partial or late result. Parent cancellation and connection loss
 // still close the registry, as does a timeout with an uncertain write.
 func registryReadReply(ctx context.Context, reply registryReply, err error, detail string) (registryReply, error) {
+	reply, err = operationReply(reply, err)
+	return finishRegistryRead(ctx, reply, err, detail)
+}
+
+func finishRegistryRead(ctx context.Context, reply registryReply, err error, detail string) (registryReply, error) {
 	if errors.Is(err, ErrJournalConnection) || errors.Is(err, sql.ErrConnDone) {
 		return reply, err
 	}
-	if context.Cause(ctx) == errRegistryRequestDeadline {
+	switch cause := context.Cause(ctx); cause {
+	case nil:
+		return reply, err
+	case errRegistryRequestDeadline:
 		return registryReply{Version: reply.Version, Sequence: reply.Sequence, ReceiptReply: readFailure(503, detail)}, nil
+	default:
+		return reply, cause
 	}
-	return mutationReply(ctx, reply, err)
 }
 
 func mutationReply(ctx context.Context, reply registryReply, err error) (registryReply, error) {
 	if ctx.Err() != nil {
 		return reply, ctx.Err()
 	}
+	return operationReply(reply, err)
+}
+
+func operationReply(reply registryReply, err error) (registryReply, error) {
 	if err == nil {
 		reply.ReceiptReply = ReceiptReply{Status: 200}
 		return reply, nil
 	}
 	var failure *QueueFailure
-	if errors.Is(err, ErrJournalConnection) || !errors.As(err, &failure) {
+	if errors.Is(err, ErrJournalConnection) || errors.Is(err, sql.ErrConnDone) || !errors.As(err, &failure) {
 		return reply, err
 	}
 	var conflict *resourceTaskConflict

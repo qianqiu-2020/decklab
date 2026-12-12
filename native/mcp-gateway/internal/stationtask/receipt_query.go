@@ -59,11 +59,12 @@ type TaskReceipt struct {
 }
 
 type ReceiptReply struct {
-	Status      int                `json:"status"`
-	Detail      string             `json:"detail,omitempty"`
-	Task        *TaskReceipt       `json:"task,omitempty"`
-	Tasks       *[]json.RawMessage `json:"tasks,omitempty"`
-	FlashEvents *flashEventsPage   `json:"flash_events,omitempty"`
+	connectionErr error              // Internal only. A lost pinned connection invalidates the owner.
+	Status        int                `json:"status"`
+	Detail        string             `json:"detail,omitempty"`
+	Task          *TaskReceipt       `json:"task,omitempty"`
+	Tasks         *[]json.RawMessage `json:"tasks,omitempty"`
+	FlashEvents   *flashEventsPage   `json:"flash_events,omitempty"`
 }
 
 const MaxReceiptBytes = 20 << 20
@@ -75,6 +76,14 @@ var (
 
 func readFailure(status int, detail string) ReceiptReply {
 	return ReceiptReply{Status: status, Detail: detail}
+}
+
+func receiptUnavailable(err error, detail string) ReceiptReply {
+	reply := readFailure(503, detail)
+	if errors.Is(err, ErrJournalConnection) || errors.Is(err, sql.ErrConnDone) {
+		reply.connectionErr = err
+	}
+	return reply
 }
 
 func validOptional(value *string, limit int) bool {
@@ -109,7 +118,7 @@ func ReadReceipt(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptR
 			return readFailure(404, "task not found")
 		}
 		if err != nil {
-			return readFailure(503, "task receipt unavailable")
+			return receiptUnavailable(err, "task receipt unavailable")
 		}
 		req.TaskID = &taskID
 	}
@@ -129,7 +138,7 @@ func queryOne(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRepl
 		return readFailure(404, "task not found")
 	}
 	if err != nil {
-		return readFailure(503, "task receipt unavailable")
+		return receiptUnavailable(err, "task receipt unavailable")
 	}
 	if !visibleReceipt(record, req) {
 		return readFailure(404, "task not found")
@@ -147,7 +156,7 @@ func queryOne(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRepl
 		}
 		events, err := readFlashEvents(ctx, conn, record.ID, *req.FlashEventsAfter)
 		if err != nil {
-			return readFailure(503, "flash events unavailable")
+			return receiptUnavailable(err, "flash events unavailable")
 		}
 		reply.FlashEvents = &events
 	}
@@ -311,18 +320,18 @@ func queryList(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRep
 	statement += " ORDER BY created DESC,id DESC LIMIT ? OFFSET ?"
 	ids, err := readStrings(ctx, conn, statement, append(args, req.Limit, req.Offset)...)
 	if err != nil {
-		return readFailure(503, "task receipts unavailable")
+		return receiptUnavailable(err, "task receipts unavailable")
 	}
 	result := make([]json.RawMessage, 0, len(ids))
 	replyBytes := len(`{"status":200,"tasks":[]}`)
 	for _, id := range ids {
 		record, err := readTask(ctx, conn, id, req.Actor)
 		if err != nil {
-			return readFailure(503, "task receipts unavailable")
+			return receiptUnavailable(err, "task receipts unavailable")
 		}
 		encoded, err := json.Marshal(record)
 		if err != nil {
-			return readFailure(503, "task receipts unavailable")
+			return receiptUnavailable(err, "task receipts unavailable")
 		}
 		if len(result) != 0 {
 			replyBytes++

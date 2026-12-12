@@ -377,3 +377,33 @@ func TestRegistryDoesNotProcessAnotherFrameAfterPartialAcknowledgment(t *testing
 		t.Fatalf("did not close after losing a mutation acknowledgment: %v, %d calls", err, mutations)
 	}
 }
+
+func TestRegistryQueryTimeoutAndConnectionLoss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const input = `{"version":1,"sequence":1,"operation":"query","actor":"web"}` + "\n" +
+			`{"version":1,"sequence":2,"operation":"query","actor":"web"}` + "\n"
+		var output bytes.Buffer
+		calls := 0
+		err := serveRegistry(t.Context(), strings.NewReader(input), &output, func(ctx context.Context, _ ReceiptQuery) ReceiptReply {
+			calls++
+			if calls == 1 {
+				<-ctx.Done()
+				return receiptUnavailable(ctx.Err(), "task receipts unavailable")
+			}
+			return readFailure(404, "task not found")
+		}, nil)
+		if err != nil || calls != 2 || !strings.Contains(output.String(), "task receipt read timed out") ||
+			!strings.Contains(output.String(), "task not found") {
+			t.Fatalf("query retry: %v, %s", err, &output)
+		}
+		for _, lost := range []error{ErrJournalConnection, sql.ErrConnDone} {
+			err = serveRegistry(t.Context(), strings.NewReader(input), io.Discard, func(ctx context.Context, _ ReceiptQuery) ReceiptReply {
+				<-ctx.Done()
+				return receiptUnavailable(lost, "task receipts unavailable")
+			}, nil)
+			if !errors.Is(err, lost) {
+				t.Fatalf("connection loss masked by deadline: %v", err)
+			}
+		}
+	})
+}
