@@ -56,7 +56,11 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     const present = () => active === dialog && dialog.open;
     const writable = (inventory: Inventory | null): inventory is Inventory =>
       present() && !degraded && !!inventory && inventory === state.inventory;
-    const batch = createBatchPanel(global, () => draw(), present, async () => {
+    const batch = createBatchPanel(global, () => draw(), present, async stale => {
+      if (stale) {
+        batch.clearSelection();
+        clearScan();
+      }
       /* A batch or repair save moves the wiring revision. Reload it so this
          dialog can scan or start again without being reopened. */
       try {

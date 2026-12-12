@@ -47,7 +47,7 @@ interface StoredBatch {
   controller?: string; allow_agent?: boolean; restore_os?: boolean; slots?: StoredBatchSlot[];
 }
 
-interface BatchRequestSlot {slot: number; key: string; name: string; priorSerial?: string}
+interface BatchRequestSlot {slot: number; key: string; name: string; priorSerial: string}
 interface BatchPlan {
   controller: string; origin: string; recheck?: boolean; slots: BatchRequestSlot[];
   allowAgent: boolean; restoreOS: boolean;
@@ -225,7 +225,7 @@ function restoreText(restore?: BatchRestore): string {
    its wiring write is not confirmed. Conflict and failed slots carry no
    bound identity, so the button stays disabled and says why. A receipt
    whose save was recorded needs no button. */
-function repairState(receipt: BatchReceipt, plan: BatchPlan, wiring: WiringState): {disabled: boolean; why: string} | null {
+function repairState(receipt: BatchReceipt, plan: BatchPlan, wiring: WiringState): {disabled: boolean; why: string; expected?: string} | null {
   if (receipt.status === 'conflict') {
     return {disabled: true, why: '序列号冲突，这个槽位没有绑定身份，不能补存。'};
   }
@@ -256,6 +256,7 @@ function repairState(receipt: BatchReceipt, plan: BatchPlan, wiring: WiringState
         || wiring.inventory.bindings.some(row => row.serial === serial && (row.origin !== origin || row.key !== key))) {
       return {disabled:true, why:'无法核对原槽位和板号，不能补存。'};
     }
+    return {disabled:false, why:'', expected:slot.serial};
   }
   return {disabled: false, why: ''};
 }
@@ -323,7 +324,7 @@ function planFromTask(task: BatchTask, inventory: Inventory): BatchPlan | null {
   // The archived task has no origin. Never infer it from a later picker change.
   const matches = (inventory.controllers || []).filter(item => item.id === controller);
   return {controller, origin:matches.length === 1 ? matches[0].origin : '', recheck:true, slots,
-    allowAgent: (stored?.allow_agent ?? result.allow_agent) !== false,
+    allowAgent: (stored?.allow_agent ?? result.allow_agent) === true,
     restoreOS: (stored?.restore_os ?? result.restore_os) === true};
 }
 
@@ -372,7 +373,7 @@ class Panel implements BatchController {
   private ended = false;
 
   constructor(private browser: Window, private redraw: () => void, private present: () => boolean,
-              private wiringChanged: () => void | Promise<void>) {
+              private wiringChanged: (stale?: boolean) => void | Promise<void>) {
     this.client = createClient(browser.DeckLabUI.fetch.bind(browser.DeckLabUI));
   }
 
@@ -515,7 +516,7 @@ class Panel implements BatchController {
     const decision = repairState(receipt, plan, wiring);
     if (wiring.degraded || !wiring.inventory || !this.present() || !planned || !serial || !decision || decision.disabled
         || this.state.repairing !== null || this.state.busy || active(this.state.task?.state)) return;
-    const {origin} = plan;
+    const {origin} = plan, scan = wiring.scanId;
     // A slot number is reused by later batches. Only the original receipt owns this request.
     this.state.repairing = receipt;
     const current = () => this.present() && this.state.plan === plan && this.state.task?.id === task.id
@@ -524,13 +525,15 @@ class Panel implements BatchController {
     this.state.repairError = '';
     this.redraw();
     try {
-      const allow = planned.priorSerial === serial ? undefined : plan.allowAgent;
       const saved = await this.client.request<{state?: string; reason?: string; message?: string; revision?: string}>(
         '/api/control-slots', {action: 'retry-slot-save', origin, key: planned.key, serial,
-          ...(allow === undefined ? {} : {allow_agent: allow})});
+          expected_serial: decision.expected ?? planned.priorSerial, allow_agent: plan.allowAgent});
       const record: BatchSlotBinding = {state: saved?.state, reason: saved?.reason, revision: saved?.revision};
       if (current()) {
         receipt.slot_binding = record;
+        if (wiring.scanId === scan && (record.reason === 'wiring-changed' || record.reason === 'revision-conflict')) {
+          void this.wiringChanged(true);
+        }
         this.state.repairStatus = record.state === 'saved' ? '槽位接线已保存。'
           : '槽位接线仍未保存：' + (saveReasonText(record.reason) || saved?.message || '原因未知');
       }
@@ -585,7 +588,7 @@ class Panel implements BatchController {
 }
 
 export function createBatchPanel(browser: Window, redraw: () => void, present: () => boolean,
-                                 wiringChanged: () => void | Promise<void>): BatchController {
+                                 wiringChanged: (stale?: boolean) => void | Promise<void>): BatchController {
   return new Panel(browser, redraw, present, wiringChanged);
 }
 

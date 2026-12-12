@@ -33,6 +33,30 @@ def slot(prefix, number=1):
                          'enter-download': 'button.' + entity_prefix + '_fastboot_mode'}}
 
 
+def check_batch_retries(requests):
+    """Replay the batch panel's requests with and without a concurrent binding change."""
+    for request in requests:
+        case = ControlSlotsTests()
+        try:
+            case.setUp()
+            origin, key, serial = request['origin'], request['key'], request['serial']
+            row = slot('A', 0)
+            case.inventory.return_value = {key: row}
+            for bound in ('', serial):
+                slots = {key: dict(row, serial=bound, allow_agent=False)} if bound else {}
+                case.save_hardware({'home_assistant': {origin: {'controller_tokens': {'A': TOKEN}, 'slots': slots}}})
+                before = case.settings.snapshot()['revision']
+                result = case.slots.execute(request)
+                if request['expected_serial'] != bound:
+                    case.assertEqual(result['reason'], 'wiring-changed')
+                    case.assertEqual(case.settings.snapshot()['revision'], before)
+                else:
+                    case.assertEqual(result['state'], 'saved')
+                    case.assertIs(case.slot_row(key)['allow_agent'], False)
+        finally:
+            case.doCleanups()
+
+
 class ControlSlotsTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -587,12 +611,35 @@ class ControlSlotsTests(unittest.TestCase):
                          ('identity-bound-slot-unsaved', 'token-not-saved'))
         self.inventory.assert_not_called()
 
+    def test_retry_slot_save_checks_binding_during_discovery_and_allows_independent_slots(self):
+        self.save(self.scan(), {})
+        request = dict(action='retry-slot-save', origin=URL, key=ONE, serial='B', expected_serial='', allow_agent=True)
+        second = 'controllerA/2'
+        self.inventory.return_value[second] = slot('controllerA', 2)
+        self.assertEqual(self.slots.execute(dict(request, key=second, serial='A'))['state'], 'saved')
+        self.assertEqual(self.slots.execute(request)['state'], 'saved')
+        self.assertTrue(self.slot_row(ONE)['allow_agent'])
+        self.slots.execute(dict(request, expected_serial='B', allow_agent=False))
+        self.assertTrue(self.slot_row(ONE)['allow_agent'])
+        self.save(self.scan(), {ONE: ''})
+        scan = self.scan()
+
+        def changed(*args):
+            self.slots.execute(dict(action='save', revision=scan['revision'], scan=scan['scan'],
+                                    changes={ONE: {'serial': 'B', 'allow_agent': False}}))
+            return self.inventory.return_value
+
+        self.inventory.side_effect = changed
+        self.assertEqual(self.slots.execute(request)['reason'], 'wiring-changed')
+        self.assertFalse(self.slot_row(ONE)['allow_agent'])
+
     def test_retry_slot_save_rejects_an_invalid_slot_or_request(self):
         for request in (
                 {'action': 'retry-slot-save', 'origin': URL, 'key': 'controllerA/9', 'serial': 'A'},
                 {'action': 'retry-slot-save', 'origin': URL, 'key': 'controllerA', 'serial': 'A'},
                 {'action': 'retry-slot-save', 'origin': URL, 'key': ONE, 'serial': ''},
                 {'action': 'retry-slot-save', 'origin': URL, 'key': ONE, 'serial': 'A', 'allow_agent': 1},
+                {'action': 'retry-slot-save', 'origin': URL, 'key': ONE, 'serial': 'A', 'expected_serial': ''},
                 {'action': 'retry-slot-save', 'origin': URL, 'key': ONE, 'serial': 'A', 'extra': True}):
             with self.subTest(request=request), self.assertRaises(TaskError) as raised:
                 self.slots.execute(request)

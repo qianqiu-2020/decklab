@@ -6515,7 +6515,7 @@ test('the initialization guide registers by name and shows board-specific pin po
   assert.equal(children(dialog).find(node => node.tagName === 'a').getAttribute('href'), origin);
 });
 
-async function openBatchPanel(details) {
+async function openBatchPanel(details, prior = '') {
   const h = harness({wiring:true, confirm:true});
   const origin = 'https://ha.example.test', revision = 'fixture-revision';
   const controllers = [{id:'A', origin, name:'Controller A', area:'Desk', credential_saved:true}];
@@ -6533,7 +6533,7 @@ async function openBatchPanel(details) {
   choose.value = 'A';
   choose.emit('change');
   h.take('/api/control-slots', request => request.body.action === 'discover').resolve(
-    {origin, scan:'scan-batch', controllers, slots:[slot(0), slot(1), slot(2), slot(3)]});
+    {origin, scan:'scan-batch', controllers, slots:[slot(0, prior), slot(1), slot(2), slot(3)]});
   await drain();
   const tick = slotNumber => {
     const box = byId('wiring-batch-slot-' + slotNumber);
@@ -6616,10 +6616,10 @@ test('reopening the wiring panel follows a running batch instead of starting ano
   const running = {id:taskId, state:'running', kind:'hardware-enter-download', created:1700000000,
     progress:{phase:'checking-usb-identity', done:1, total:2, slot:2,
       slots:[{slot:0, status:'probed', serial:'SN-EXAMPLE-1', port_alias:'PORT_A'}]},
-    result:{operation:'identify-batch', controller:'A', allow_agent:true, restore_os:false,
+    result:{operation:'identify-batch', controller:'A', restore_os:false,
       slots:[{slot:0, controller:'A', status:'probed', serial:'SN-EXAMPLE-1', port_alias:'PORT_A',
         prior_serial:'SN-OLD-1'}]},
-    flash:{identify_batch:{controller:'A', allow_agent:true, restore_os:false,
+    flash:{identify_batch:{controller:'A', restore_os:false,
       slots:[{slot:0, prior_serial:'SN-OLD-1'}, {slot:2, prior_serial:''}]}}};
   const tasks = h.take('/api/tasks');
   assert.ok(tasks.url.includes('limit=20'));
@@ -6628,6 +6628,7 @@ test('reopening the wiring panel follows a running batch instead of starting ano
   assert.match(dialog.textContent, /当前槽位 2/);
   assert.match(dialog.textContent, /阶段：等待新 USB 并核对串口/);
   assert.match(dialog.textContent, /已完成 1\/2 个槽位/);
+  assert.equal(byId('wiring-batch-allow-agent').checked, false, 'an older task without a recorded choice grants nothing');
   assert.equal(byId('wiring-batch-start').disabled, true, 'a running batch cannot be started again');
   assert.equal(byId('wiring-batch-start').textContent, '批量识别进行中…');
   assert.ok(byId('wiring-batch-cancel'));
@@ -6812,6 +6813,58 @@ test('batch repair preserves completed receipts and requires a matching controll
   }
 });
 
+test('batch repair pairs the reviewed binding and original AI choice with the collector', async () => {
+  const serial = 'SN-a0', requests = [];
+  for (const [prior, bound, allow] of [['', serial, true], [serial, '', false], ['', '', false], [serial, serial, true]]) {
+    const panel = await openBatchPanel(null, prior);
+    const {h, byId, origin, controllers, slot} = panel;
+    const toggle = value => {
+      const box = byId('wiring-batch-allow-agent');
+      box.checked = value;
+      box.emit('change');
+    };
+    toggle(allow);
+    const inventory = await unsavedBatch(panel, 'a', true);
+    h.wiring.setDegraded(false);
+    const list = () => h.take('/api/control-slots', r => r.body.action === 'list');
+    list().resolve({...inventory, bindings:bound ? [{origin, ...slot(0, bound)}] : []});
+    await drain();
+    const choose = byId('wiring-batch-controller');
+    choose.value = 'A';
+    choose.emit('change');
+    const scan = async current => {
+      h.take('/api/control-slots', r => r.body.action === 'discover').resolve({
+        scan:'fresh', origin, controllers, slots:[slot(0, current)]});
+      await drain();
+    };
+    await scan(bound);
+    toggle(!allow);
+    const repair = () => byId('wiring-batch-repair-0');
+    const submit = () => {
+      repair().click();
+      return h.take('/api/control-slots', r => r.body.action === 'retry-slot-save');
+    };
+    const retry = submit();
+    assert.deepEqual(retry.body, {action:'retry-slot-save', origin, key:'A/0', serial,
+      expected_serial:bound, allow_agent:allow});
+    requests.push(retry.body);
+    retry.resolve({state:'identity-bound-slot-unsaved', reason:'wiring-changed'});
+    await drain();
+    assert.equal(repair().disabled, true);
+    list().resolve({...inventory, revision:'changed', bindings:bound ? [] : [{origin, ...slot(0, serial)}]});
+    await drain();
+    assert.equal(repair().disabled, true);
+    byId('wiring-batch-scan').click();
+    await scan(bound ? '' : serial);
+    assert.equal(submit().body.expected_serial, bound ? '' : serial);
+  }
+  // Replay the exact browser payloads against temporary settings, including changes after discovery.
+  const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  require('node:child_process').execFileSync(python, ['-c',
+    "import sys,json; sys.path.insert(0,'tests'); from test_control_slots import check_batch_retries; check_batch_retries(json.load(sys.stdin))"],
+    {cwd:path.join(__dirname, '..'), input:JSON.stringify(requests)});
+});
+
 test('late batch repair success and failure cannot alter another task or release its pending repair', async () => {
   for (const success of [true, false]) {
     const panel = await openBatchPanel();
@@ -6896,7 +6949,7 @@ test('batch panel retries an unsaved slot save and explains disabled slots', asy
   byId('wiring-batch-repair-2').click();
   const repair = h.take('/api/control-slots', request => request.body.action === 'retry-slot-save');
   assert.deepEqual(repair.body, {action:'retry-slot-save', origin:'https://ha.example.test',
-    key:'A/2', serial:'SN-EXAMPLE-2', allow_agent:true});
+    key:'A/2', serial:'SN-EXAMPLE-2', expected_serial:'', allow_agent:true});
   repair.resolve({ok:true, state:'saved', revision:'r'.repeat(64)});
   await drain();
   h.take('/api/control-slots', request => request.body.action === 'list');

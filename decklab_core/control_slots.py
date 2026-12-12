@@ -288,14 +288,16 @@ class ControlSlots:
         This is the same write as the automatic save, so a repeated request
         is harmless and later changes are reported the same way. The caller
         supplies the Home Assistant origin, the slot key it scanned and the
-        serial the receipt identified. ``allow_agent`` is optional: absent
-        keeps the same board's permission and defaults a new board to AI
-        access, exactly as an automatic save does.
+        serial the receipt identified. Batch retries include the binding
+        reviewed by the operator (empty string for a free slot) and the
+        explicit permission for a new board. Older clients omit the binding.
         """
-        fields = {'action', 'origin', 'key', 'serial', 'allow_agent'}
+        fields = {'action', 'origin', 'key', 'serial', 'allow_agent', 'expected_serial'}
         origin, key, serial = payload.get('origin'), payload.get('key'), payload.get('serial')
         allow_agent = payload.get('allow_agent')
-        if set(payload) - fields:
+        expected = payload.get('expected_serial')
+        if set(payload) - fields or ('expected_serial' in payload and
+                                     (not isinstance(expected, str) or type(allow_agent) is not bool)):
             raise TaskError('补存槽位的请求无效')
         if (not isinstance(origin, str) or not isinstance(key, str) or not key
                 or not isinstance(serial, str) or not serial or len(serial.encode()) > 100
@@ -316,6 +318,13 @@ class ControlSlots:
         document = snapshot['configuration']['documents'].get('hardware', {})
         config = document.get('home_assistant', {}).get(url) or {}
         current = (config.get('slots') or {}).get(key)
+        # Pin this decision through discovery and the settings compare-and-swap.
+        # Other slots may have been saved since the operator reviewed this one.
+        bound = (current or {}).get('serial', '')
+        if expected is not None and (bound != expected or (current or {}).get('suspended_on')):
+            return dict(_unsaved('wiring-changed'), ok=True)
+        if bound == serial:
+            allow_agent = None
         inventory = None
         if current is None:
             token = ha_slots.controller_token(config, controller)
@@ -328,7 +337,7 @@ class ControlSlots:
                 if not isinstance(inventory, dict) or not inventory.get('entities'):
                     raise TaskError('没有读到这个槽位的控制实体，请重新检测槽位', 409)
         return dict(self.save_identified_slot(url, key, serial, allow_agent=allow_agent,
-                                              inventory=inventory), ok=True)
+                                              inventory=inventory, expected_revision=snapshot['revision']), ok=True)
 
     def unbind(self, serial, *, restore_on_rejection=False):
         """An explicit board change empties the old board's control slot."""
