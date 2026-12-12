@@ -1,8 +1,10 @@
 """Remote MCP authenticates at the control origin without rewriting tool payloads."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
+import socket
 from types import SimpleNamespace
 import threading
 import time
@@ -61,7 +63,7 @@ class MCPProxyTests(unittest.TestCase):
         stream = io.BytesIO(body)
         fields = {'Content-Type': 'application/json', 'Content-Length': str(len(body))}
         fields.update(headers or {})
-        return SimpleNamespace(status=status, read=stream.read, read1=stream.read1, close=stream.close,
+        return SimpleNamespace(status=status, length=None, read=stream.read, read1=stream.read1, close=stream.close,
                                getheader=lambda name, default=None: fields.get(name, default))
 
     def test_twenty_listens_never_connect_and_tools_list_still_works(self):
@@ -142,19 +144,69 @@ class MCPProxyTests(unittest.TestCase):
                 self.assertEqual(conn.request.call_args.kwargs['body'], body or None)
                 self.assertEqual(upstream.call_args.kwargs['timeout'], 10)
 
-    def test_dripping_headers_and_chunk_lines_cannot_extend_deadline(self):
-        import socket
-        for prefix in (b'HTTP/1.1 200 OK\r\nX: ',
-                       b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1;'):
+    def test_gateway_response_framing_and_slot_release(self):
+        self.host.requests = threading.BoundedSemaphore(1)
+        ok = b'HTTP/1.1 200 OK\r\nConnection: close\r\n'
+        fixed = ok + b'Content-Length: 99\r\n\r\n'
+        chunked = ok + b'Transfer-Encoding: chunked\r\n\r\n'
+        complete = b'{"id":1}'.ljust(65537)
+        limit = 8 * 1024 ** 2
+        cases = [
+            ('partial', [fixed, b'{"id":1'], 503, 'unavailable'),
+            ('missing', [fixed], 503, 'unavailable'),
+            ('no headers', [], 503, 'unavailable'),
+            ('short chunk', [chunked, b'8\r\n{}'], 503, 'unavailable'),
+            ('oversized', [ok + b'Content-Length: %d\r\n\r\n' % (limit + 2), b'x' * (limit + 1)], 502, 'remote-failure'),
+            ('segmented', [ok + b'Content-Length: 65537\r\n\r\n', complete[:4], complete[4:]], 200, complete),
+            ('until EOF', [ok + b'\r\n{}'], 200, b'{}'),
+            ('chunked', [chunked, b'1\r\n{\r\n1\r\n}\r\n0\r\n\r\n'], 200, b'{}'),
+            ('empty', [ok + b'Content-Length: 0\r\n\r\n'], 200, b''),
+            ('no content', [b'HTTP/1.1 204 No Content\r\n\r\n'], 204, b''),
+        ]
+
+        def respond(peer, parts):
+            with peer, peer.makefile('rb') as request:
+                peer.settimeout(3)
+                while request.readline() not in (b'\r\n', b''):
+                    pass
+                self.assertEqual(request.read(2), b'{}')
+                for part in parts:
+                    peer.sendall(part)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for name, parts, expected, value in cases:
+                with self.subTest(name=name):
+                    client, peer = socket.socketpair()
+                    handler = self.handler(body=b'{}')
+                    with client, mock.patch.object(control.http.client.HTTPConnection, 'connect',
+                                                   lambda conn: setattr(conn, 'sock', client)):
+                        sent = pool.submit(respond, peer, parts)
+                        status, data = self.run_handler(handler)
+                        sent.result()
+                        self.assertEqual(client.fileno(), -1)
+                    self.assertTrue(self.host.requests.acquire(False))
+                    self.host.requests.release()
+                    handler.send_response.assert_called_once_with(expected)
+                    handler.send_header.assert_any_call('Content-Length', str(len(data)))
+                    if status >= 400:
+                        self.assertEqual(json.loads(data)['code'], value)
+                        self.assertNotIn(b'{"id":1', data)
+                    else:
+                        self.assertEqual(data, value)
+
+    def test_silent_body_and_dripping_responses_cannot_extend_deadline(self):
+        body = b'HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\na'
+        chunk = b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1;'
+        for prefix, interval in ((b'HTTP/1.1 200 OK\r\nX: ', .015), (chunk, .015), (body, .015), (body, 1)):
             client, peer = socket.socketpair()
-            with self.subTest(prefix=prefix), client, peer, mock.patch.object(control, 'MCP_METADATA_DEADLINE', .1), \
+            with self.subTest(prefix=prefix, interval=interval), client, peer, mock.patch.object(control, 'MCP_METADATA_DEADLINE', .1), \
                     mock.patch.object(control.http.client.HTTPConnection, 'connect', lambda conn: setattr(conn, 'sock', client)):
                 stop = threading.Event()
                 def drip():
                     try:
                         peer.sendall(prefix)
                         for _ in range(100):
-                            if stop.wait(.015):
+                            if stop.wait(interval):
                                 break
                             peer.sendall(b'x')
                     except OSError:

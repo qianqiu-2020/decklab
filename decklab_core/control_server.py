@@ -289,6 +289,9 @@ def _mcp_response(connection, deadline, limit):
             chunk = result.read1(min(65536, limit + 1 - len(data)))
             _mcp_remaining(deadline)
             if not chunk:
+                # read1 leaves the outstanding Content-Length on premature EOF.
+                if result.length:
+                    raise http.client.IncompleteRead(data, result.length)
                 break
             data.extend(chunk)
         return result, data
