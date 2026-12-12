@@ -40,7 +40,7 @@ WEB_AGENT_MODULES = frozenset({'agent_tool_catalog.py', 'agent_turn.py', 'device
 NODE_TERMINAL_SCRIPTS = ('decklab_core/terminal_worker.js', 'decklab_core/terminal_snapshot.js')
 NATIVE_COLLECTOR_PACKAGES = (
     'stationentry', 'stationadb', 'stationdriver', 'stationflash', 'stationlease', 'stationowner', 'stationtask',
-    'stationuart', 'controllerhttp', 'homeassistant', 'modbusrtu', 'redfish', 'spacemitbmc', 'strictjson',
+    'stationuart', 'stationusb', 'controllerhttp', 'homeassistant', 'modbusrtu', 'redfish', 'spacemitbmc', 'strictjson',
 )
 
 
@@ -395,7 +395,6 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             put('packaging/' + unit, 'lib/systemd/system/' + unit)
         for unit in ('decklab-update.socket', 'decklab-update@.service'):
             put('packaging/' + unit, 'lib/systemd/system/' + unit)
-        put('tools/usb_throughput_sample.py', 'usr/libexec/decklab/usb_throughput_sample.py')
         put('packaging/decklab.env', 'etc/decklab/decklab.env', 0o640)
         write('etc/sudoers.d/decklab-rescue', 'decklab ALL=(root) NOPASSWD: /usr/libexec/decklab/rescue.sh\n', 0o440)
         publish_docs(stage / 'usr/share/doc/decklab', 'linux')

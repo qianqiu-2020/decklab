@@ -4,7 +4,7 @@ Description=DeckLab USB throughput sample
 [Service]
 Type=exec
 ExecStartPre=-+/bin/sh -c '[ -c /dev/usbmon0 ] || /sbin/modprobe usbmon'
-ExecStart=/usr/bin/python3 -I /usr/libexec/decklab/usb_throughput_sample.py
+ExecStart=/usr/lib/decklab/decklab-mcp-gateway station-usb-throughput
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
