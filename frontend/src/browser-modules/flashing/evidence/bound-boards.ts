@@ -117,7 +117,7 @@ export interface BoundBoardsOptions {
   entryOpen(includeBusy?: boolean): boolean;
   status(message: string, error?: boolean): void;
   openBoard(board: FlashBoard): Promise<unknown>;
-  select(target: FlashBoard, capabilities: FlashCapabilities): Promise<unknown>;
+  select(target: FlashBoard, capabilities: FlashCapabilities, stillBound: () => boolean): Promise<unknown>;
   watch(task: USBOnlyTask, serial: string, onUpdate: (task: USBOnlyTask) => void, current: () => boolean):
     Promise<import('./usb-only-download').USBOnlyTaskResult | null>;
   translate(label: string): string;
@@ -310,11 +310,11 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
   // An immediate USB discovery opens the same home entry. Let it claim the
   // workspace first so the two entries do not both start reading the station.
   function scheduleLoad() {
-    if (scheduled || loaded || loading) return;
+    if (scheduled || loaded || loading || wiringChanged) return;
     scheduled = true;
     Promise.resolve().then(() => {
       scheduled = false;
-      if (host.hidden) return;
+      if (host.hidden || wiringChanged) return;
       paint();
       void load();
     });
@@ -398,7 +398,7 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
       // it reads task history. Retain this run until adoption finishes.
       select(target, capabilities) {
         adopting = target;
-        return options.select(target, capabilities);
+        return options.select(target, capabilities, () => mine === generation && available());
       },
     });
     const stale = mine !== generation || !available() || (adopting

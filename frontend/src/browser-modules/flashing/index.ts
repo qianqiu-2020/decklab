@@ -108,8 +108,8 @@ function create(options: FlashingOptions) {
     },
     status:status,
     openBoard:function (selected) { return open(selected); },
-    select:function (target, capabilities) {
-      return selectTarget(target, true, {target:target, capabilities:capabilities}).then(function (result) {
+    select:function (target, capabilities, stillBound) {
+      return selectTarget(target, true, {target, capabilities}, null, false, stillBound).then(function (result) {
         // targetEntry.select reports its own failures through status() and
         // never rethrows, and a changed connection or a history flow makes it
         // return without adopting the target. Do not let the USB-only success

@@ -6077,6 +6077,40 @@ test('a USB-only board submits the resolve route and adopts the published flashi
   assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false);
 });
 
+test('USB adoption discards the provisional target when wiring changes during history lookup', async () => {
+  for (const change of ['moved','unbound','degraded','history-failed']) {
+    let degraded = false;
+    const h = harness(undefined, {...panelControls, degraded:()=>degraded});
+    await openBoundHome(h, [usbDevice], [savedUSB]);
+    boundButton(h, usbDevice.serial).click();
+    const request = h.take('/api/usb-download-resolve'), task = usbRun(request);
+    request.resolve({mode:'usb-only',task}); await drain();
+    const published = {target_id:'before-change',target_generation:'old-usb',serial:usbDevice.serial};
+    h.take('/api/task?id=example-run').resolve({task:{...task,state:'completed',
+      result:{flash_target:published}}}); await drain();
+    h.take('/api/flash-capabilities').resolve({...capabilities, ...published, present:true,
+      board_serial:usbDevice.serial, usb:{port_path:[1,2]}, eeprom_identity_supported:true}); await drain();
+    const history = h.take('/api/tasks');
+    if (change === 'degraded') { degraded = true; h.api.invalidateUSB(); }
+    else h.api.refreshWiring();
+    if (change === 'history-failed') history.resolve({error:'unreachable'}, 503);
+    else history.resolve({tasks:[]});
+    await drain();
+    if (degraded) { degraded = false; h.api.refreshUSB(); await drain(); }
+    const moved = change === 'moved';
+    await boundInventory(h, {devices:[usbDevice]}, {serial_bindings:moved ? [
+      {...savedUSB, slot:3, controller_key:'other-controller'}] : []});
+    if (moved) assert.equal(boundButton(h, usbDevice.serial).disabled, false);
+    else assert.equal(boundButton(h, usbDevice.serial), undefined);
+    assert.match(h.get('fl-bound-run').textContent, /example-run/);
+    assert.doesNotMatch(h.get('fl-status').textContent, /已进入下载模式/);
+    h.get('fl-identity-read').emit('click'); await drain();
+    assert.equal(h.paths.includes('/api/flash-target'), false, change);
+    assert.equal(h.paths.filter(p=>p === '/api/devices').length, 2, change);
+    assert.equal(h.paths.filter(p=>p === '/api/usb-download-resolve').length, 1);
+  }
+});
+
 test('a console reply for a row read as USB-only reloads the list and opens the board', async () => {
   const h = harness(undefined, panelControls);
   await openBoundHome(h, [usbDevice], [{serial:'SN-EXAMPLE-2', slot:1}], {usb_only_download:true});

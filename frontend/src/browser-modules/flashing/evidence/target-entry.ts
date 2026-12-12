@@ -141,7 +141,8 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       }
     }
 
-    async function select(target?: FlashBoard, fresh = false, probed?: FlashTargetProbe | null, manualPage?: FlashBoard | null, automatic = false) {
+    async function select(target?: FlashBoard, fresh = false, probed?: FlashTargetProbe | null,
+                          manualPage?: FlashBoard | null, automatic = false, stillBound?: () => boolean) {
       const view = options.view(), targetId = target && idOf(target), generation = target && generationOf(target);
       if (!target || !targetId || view.busy || view.transferring || active(view.task)) return;
       const selected: FlashBoard = {target_id:targetId, target_generation:generation, discoveryGeneration:generation,
@@ -159,7 +160,7 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
         && !linkConflicts(target.console_link) && (!view.page || view.page.serial === selected.serial);
       try {
         // A running task owns the USB endpoint; avoid a competing capability probe after refresh.
-        if (await history() || !current()) return;
+        if (await history() || !current() || stillBound && !stillBound()) return;
         if (selected.present === false) { status('设备未连接，原任务待处理'); return; }
         const result = probed || (alreadyInspected ? {
           target, capabilities:await options.request<FlashCapabilities>('/api/flash-capabilities?' + query(selected).slice(1))
@@ -193,6 +194,7 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
         options.showAttachment(selected);
         linkStatus(resolved.console_link);
       } catch (error) {
+        if (stillBound && !stillBound()) return;
         if (current() && errorStatus(error) === 423) {
           try { if (await history()) return; } catch (_) { /* Preserve the original endpoint error. */ }
         }
@@ -207,7 +209,12 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
           } else status(errorText(error));
         }
       } finally {
-        if (current()) options.release();
+        if (current()) {
+          // The tentative USB selection belongs to this exact workspace.
+          // A restored running task owns its target and must remain visible.
+          if (stillBound && !stillBound() && !options.view().task) options.clearManualChoice();
+          options.release();
+        }
       }
     }
 
