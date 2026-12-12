@@ -626,24 +626,25 @@ class Batch:
     def restore(self, receipts, progress):
         """Space dispatches, then poll every pending console on one clock."""
         pending = {}
+        for plan in self.plans:
+            receipt = receipts.get(plan.slot) or {}
+            if (receipt.get('status') in ('bound', 'rotated') and plan.reset
+                    and (receipt.get('identity') or {}).get('serial')):
+                pending[plan.slot] = PendingReset(plan, receipt['status'], {
+                    'requested': False, 'result': 'skipped', 'verified': False})
         next_reset = 0.0
         try:
-            for plan in self.plans:
-                receipt = receipts.get(plan.slot) or {}
-                identity = receipt.get('identity') or {}
-                serial = identity.get('serial')
-                if receipt.get('status') not in ('bound', 'rotated') or not plan.reset or not serial:
-                    continue
+            for row in list(pending.values()):
+                plan = row.plan
+                identity = receipts[plan.slot]['identity']
                 progress.slot = plan.slot
                 progress.stage('restoring-board-os')
                 while (remaining := next_reset - time.monotonic()) > 0:
                     progress.check()
                     progress.cancelled.wait(min(remaining, RESTORE_POLL_INTERVAL))
                 progress.check()
-                row = PendingReset(plan, receipt['status'], {
-                    'requested': False, 'result': 'skipped', 'started_at': time.time(), 'verified': False})
-                pending[plan.slot] = row
-                if serial in self.slots_service.in_use:
+                row.record['started_at'] = time.time()
+                if identity['serial'] in self.slots_service.in_use:
                     row.record['error'] = 'board-busy'
                 else:
                     self.reset_slot(row, identity, progress)
@@ -675,19 +676,43 @@ class Batch:
                     left = min(row.deadline for row in pending.values()) - time.monotonic()
                     progress.cancelled.wait(max(0, min(left, RESTORE_POLL_INTERVAL)))
             progress.check()
-        except (TaskCancelled, TaskError) as error:
-            if not task_cancelled(error):
-                raise
-            for row in pending.values():
-                if row.record['result'] != 'reset':
-                    row.record.update(result='cancelled', error='task cancelled')
-                self.finish_reset(row, progress, 'cancelled')
+        except RegistryUnavailable:
+            # The last write may have committed. Only the owner can settle
+            # its persisted waiting rows on failure or startup recovery.
             raise
+        except Exception as error:
+            self.stop_resets(pending, progress, cancelled=task_cancelled(error))
+            raise
+
+    def stop_resets(self, pending, progress, *, cancelled):
+        for row in pending.values():
+            record = row.record
+            if 'started_at' not in record:
+                if cancelled:
+                    continue
+                record.update(started_at=time.time(), error='batch-stopped')
+            elif record['result'] != 'reset':
+                if cancelled:
+                    record.update(result='cancelled', error='task cancelled')
+                else:
+                    record.update(result='failed', error='controller-not-acknowledged' if record['requested']
+                                  else 'control-not-sent')
+            try:
+                self.finish_reset(row, progress, 'cancelled' if cancelled else 'not-watched')
+            except Exception as secondary:
+                # Never repeat an uncertain journal write or replace the
+                # exception that stopped the batch with a reporting error.
+                log.warning('Batch %s could not settle reset for slot %s (%s)',
+                            self.task_id, row.plan.slot, type(secondary).__name__)
+                if isinstance(secondary, RegistryUnavailable):
+                    break
 
     def reset_slot(self, row, identity, progress):
         plan, record = row.plan, row.record
 
         def issued(value):
+            if value == 'acknowledged' and record['requested']:
+                record['result'] = 'reset'
             if value != 'issued':
                 return
             # Snapshot after HA preparation, immediately before dispatch.
@@ -705,13 +730,13 @@ class Batch:
         try:
             SlotAction(self.origin, self._token, plan.key, 'reset', plan.reset, False).run(
                 progress.check, outcome=issued)
-            if record['requested']:
-                record['result'] = 'reset'
-            else:
-                record.update(result='failed', error='control-not-sent')
+            if record['result'] != 'reset':
+                record.update(result='failed', error='controller-not-acknowledged' if record['requested']
+                              else 'control-not-sent')
         except TaskError as error:
             _raise_if_stopped(error)
-            record.update(result='failed', error=self.message(error))
+            if record['result'] != 'reset':
+                record.update(result='failed', error=self.message(error))
             log.warning('Batch %s could not restore slot %s (%s)', self.task_id, plan.slot, error.status)
 
     def finish_reset(self, row, progress, verification):
@@ -726,13 +751,13 @@ class Batch:
 
     def record_restore(self, plan, status, record, progress):
         """Show the restore in progress and archive it on the slot receipt."""
-        progress.restore(plan.slot, status, record)
         try:
             self.step('restore-slot', slot=plan.slot, restore=dict(record))
         except TaskError as error:
             _raise_if_stopped(error)
             log.warning('Batch %s could not record the restore of slot %s (%s)',
                         self.task_id, plan.slot, error.status)
+        progress.restore(plan.slot, status, record)
 
 
 def start(slots, payload):

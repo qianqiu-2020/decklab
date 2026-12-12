@@ -329,6 +329,11 @@ class BatchWorld:
         self.go.identify_batch = step
 
 
+def acknowledge_reset(check, outcome):
+    outcome('issued')
+    outcome('acknowledged')
+
+
 class BatchWorkerTests(unittest.TestCase):
     def test_busy_original_board_is_skipped_without_a_command(self):
         world = BatchWorld(prior={0: SERIAL_C})
@@ -753,7 +758,7 @@ class BatchWorkerTests(unittest.TestCase):
                     patch.object(batch, 'ConsoleBootWatch') as watch, patch.object(
                         world.context.cancelled, 'wait', side_effect=lambda _: world.context.cancelled.set()):
                 watch.return_value.poll.return_value = ''
-                action.return_value.run.side_effect = lambda check, outcome: outcome('issued')
+                action.return_value.run.side_effect = acknowledge_reset
                 with self.assertRaises(TaskCancelled):
                     world.run()
             records = world.go.params('restore-slot')
@@ -768,7 +773,7 @@ class BatchWorkerTests(unittest.TestCase):
         world = BatchWorld(restore_os=True)
         with patch.object(batch, 'RESTORE_MIN_GAP', 0), patch.object(batch, 'SlotAction') as action, \
                 patch.object(batch, 'ConsoleBootWatch') as watch:
-            action.return_value.run.side_effect = lambda check, outcome: outcome('issued')
+            action.return_value.run.side_effect = acknowledge_reset
             broken = Mock()
             broken.poll.side_effect = OSError()
             watch.side_effect = [ValueError(), broken]
@@ -777,21 +782,134 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertEqual([p['restore']['verification'] for p in world.go.params('restore-slot')],
                          ['not-watched', 'not-watched'])
 
+    def test_malformed_inventory_fails_only_the_unissued_reset(self):
+        from contextlib import nullcontext
+        from decklab_core import ha_slots, native_batch_identify as batch
+        world = BatchWorld((0, 1, 2, 3), restore_os=True)
+        valid = ([], [{'id': 'ctl'}], [
+            {'platform': 'esphome', 'device_id': 'ctl', 'entity_id': p.reset} for p in world.batch.plans])
+        sent = []
+
+        def request(url, token, path, payload):
+            if payload is None:
+                return {'entity_id': path.split('/')[-1], 'state': 'unknown'}
+            sent.append(payload['entity_id'])
+            return []
+
+        with patch.object(batch, 'RESTORE_MIN_GAP', 0), patch.object(ha_slots, 'request', side_effect=request), \
+                patch.object(ha_slots, 'home_assistant_session', return_value=nullcontext(None)), \
+                patch.object(ha_slots, 'registries', side_effect=[valid, ([{}], [], []), ([], [], [None]), valid]), \
+                patch.object(batch, 'ConsoleBootWatch') as watch:
+            watch.return_value.poll.return_value = 'not-watched'
+            world.run()
+        self.assertEqual(watch.return_value.poll.call_count, 2)
+        self.assertEqual(sent, ['button.board_0_reset', 'button.board_3_reset'])
+        self.assertEqual(len(world.saved), 4)
+        rows = {p['slot']: p['restore'] for p in world.go.params('restore-slot')}
+        self.assertEqual(rows[0]['verification'], 'not-watched')
+        for slot in (1, 2):
+            self.assertFalse(rows[slot]['requested'])
+            self.assertEqual(rows[slot]['result'], 'failed')
+            self.assertIn('清单', rows[slot]['error'])
+
+    def test_exception_during_later_reset_preserves_previous_and_unissued_slots(self):
+        from decklab_core import native_batch_identify as batch
+        for after_issue in (False, True):
+            world = BatchWorld((0, 1, 2), restore_os=True)
+            failure = RuntimeError('unexpected stop')
+
+            def run(check, outcome):
+                if action.call_count == 1:
+                    outcome('issued')
+                    outcome('acknowledged')
+                    return
+                if after_issue:
+                    outcome('issued')
+                raise failure
+
+            with patch.object(batch, 'RESTORE_MIN_GAP', 0), patch.object(batch, 'SlotAction') as action, \
+                    patch.object(batch, 'ConsoleBootWatch'):
+                action.return_value.run.side_effect = run
+                with self.assertRaises(RuntimeError) as caught:
+                    world.run()
+            self.assertIs(caught.exception, failure)
+            self.assertEqual(action.call_count, 2)
+            self.assertEqual(len(world.saved), 3)
+            first, second, last = [p['restore'] for p in world.go.params('restore-slot')]
+            self.assertEqual((first['result'], first['verification'], first['verified']), ('reset', 'not-watched', False))
+            self.assertEqual((second['requested'], second['result']), (after_issue, 'failed'))
+            self.assertEqual((last['requested'], last['result']), (False, 'skipped'))
+
+    def test_registry_loss_does_not_retry_or_mask_the_first_error(self):
+        from decklab_core import native_batch_identify as batch
+        from decklab_core.tasks import RegistryOutcomeUnknown, RegistryUnavailable
+        for during_cleanup in (False, True):
+            world = BatchWorld((0, 1, 2), restore_os=True)
+            original = world.go.identify_batch
+            primary = batch.BatchStopped('aborted') if during_cleanup else RegistryOutcomeUnknown(TASK, 'update')
+            lost = False
+            retries = []
+
+            def journal(action, **params):
+                nonlocal lost
+                if lost:
+                    retries.append(action)
+                    raise RegistryUnavailable()
+                if during_cleanup and action == 'restore-slot':
+                    lost = True
+                    raise RegistryUnavailable()
+                if not during_cleanup and action == 'update':
+                    rows = params['progress']['slots']
+                    if sum(row.get('restore', {}).get('verification') == 'waiting' for row in rows) == 2:
+                        lost = True
+                        raise primary
+                return original(action, **params)
+
+            def run(check, outcome):
+                if during_cleanup and action.call_count == 2:
+                    raise primary
+                outcome('issued')
+                outcome('acknowledged')
+
+            world.go.identify_batch = journal
+            with patch.object(batch, 'RESTORE_MIN_GAP', 0), patch.object(batch, 'SlotAction') as action, \
+                    patch.object(batch, 'ConsoleBootWatch'):
+                action.return_value.run.side_effect = run
+                with self.assertRaises(type(primary)) as caught:
+                    world.run()
+            self.assertIs(caught.exception, primary)
+            self.assertTrue(lost)
+            self.assertEqual(retries, [])
+            self.assertEqual(action.call_count, 2)
+            self.assertEqual(len(world.saved), 3)
+
     def test_observation_propagates_registry_loss_and_cancellation(self):
         from decklab_core import native_batch_identify as batch
         from decklab_core.tasks import RegistryUnavailable, TaskCancelled
         for error in (RegistryUnavailable(), TaskCancelled(), batch.BatchStopped('stopped')):
             world = BatchWorld((0,), restore_os=True)
             with patch.object(batch, 'SlotAction') as action, patch.object(batch, 'ConsoleBootWatch') as watch:
-                action.return_value.run.side_effect = lambda check, outcome: outcome('issued')
+                action.return_value.run.side_effect = acknowledge_reset
                 watch.return_value.poll.side_effect = error
                 with self.assertRaises(type(error)):
                     world.run()
             records = world.go.params('restore-slot')
-            if isinstance(error, TaskCancelled):
-                self.assertEqual(records[0]['restore']['verification'], 'cancelled')
-            else:
+            if isinstance(error, RegistryUnavailable):
                 self.assertFalse(records)
+            else:
+                self.assertEqual(len(records), 1)
+                self.assertEqual(records[0]['restore']['verification'],
+                                 'cancelled' if isinstance(error, TaskCancelled) else 'not-watched')
+
+    def test_no_reset_success_without_acknowledgement(self):
+        from decklab_core import native_batch_identify as batch
+        world = BatchWorld((0,), restore_os=True)
+        with patch.object(batch, 'SlotAction') as action:
+            action.return_value.run.side_effect = lambda check, outcome: outcome('issued')
+            world.run()
+        row = world.go.params('restore-slot')[0]['restore']
+        self.assertEqual((row['requested'], row['result'], row['error']), (True, 'failed', 'controller-not-acknowledged'))
+        self.assertNotIn('verification', row)
 
     def test_restore_os_records_each_bound_slot_in_progress_and_the_result(self):
         from decklab_core.tasks import TaskError
@@ -803,8 +921,7 @@ class BatchWorkerTests(unittest.TestCase):
             def perform(check, outcome=None):
                 if key == 'ctl/1':
                     raise TaskError('槽位实体不可用', 409)
-                if outcome:
-                    outcome('issued')
+                acknowledge_reset(check, outcome)
 
             run.run.side_effect = perform
             return run

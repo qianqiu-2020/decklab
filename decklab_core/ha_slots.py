@@ -133,7 +133,16 @@ def registries(url, token):
 
 
 def inventory(url, token):
-    areas, devices, entities = registries(url, token)
+    records = registries(url, token)
+    try:
+        return _inventory(*records)
+    except (KeyError, TypeError, AttributeError):
+        # The transport validates the lists, but individual entries can
+        # still be malformed. Never expose their contents in the receipt.
+        raise TaskError('Home Assistant 控制器清单格式无效，请重新检测接线', 502) from None
+
+
+def _inventory(areas, devices, entities):
     areas = {a['area_id']: a['name'] for a in areas}
     devices = {d['id']: d for d in devices}
     enabled = {(row.get('device_id'), row.get('entity_id')) for row in entities
