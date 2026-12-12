@@ -998,6 +998,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         except TaskError as error:
             failure = {'ok': False, 'available': False, 'mode': 'unavailable',
                        'error': str(error), 'reason': str(error)}
+            if getattr(error, 'code', None):
+                failure['code'] = error.code
             if getattr(error, 'blocking_task_id', None):
                 failure['blocking_task_id'] = error.blocking_task_id
             return self._json(getattr(error, 'status', 400), failure)

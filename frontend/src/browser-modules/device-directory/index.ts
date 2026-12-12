@@ -551,6 +551,11 @@ function create(options: Options) {
 
   const controller = {
     jump, degraded: () => registryDegraded, poll: pollDevices, markSelected, adopt: adoptKey,
+    showPending() {
+      requestedDevice = searchText = '';
+      statusFilter = 'pending';
+      renderDevices(lastDevices);
+    },
     selectionChanged(key: string | null) { selKey = key; requestedDevice = ''; },
     rememberInfo(board: Board | null | undefined) { lastInfoIdentity = infoFingerprint(board); },
     renderUsageHistory, describeWiring,

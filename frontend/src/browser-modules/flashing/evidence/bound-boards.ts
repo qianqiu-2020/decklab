@@ -93,6 +93,8 @@ export interface BoundBoardsOptions {
   currentTarget(): FlashBoard | null;
   targetSerial(): string | undefined;
   degraded?(): boolean;
+  openPendingPorts?(): void;
+  openWiring?(): void;
   dialogOpen(): boolean;
   entryOpen(): boolean;
   status(message: string, error?: boolean): void;
@@ -113,6 +115,7 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
   let activeSerial = '', activeTask: USBOnlyTask | null = null;
   let adopting: FlashBoard | undefined;
   let lastError = '', lastNotice = '', lastTask = '';
+  let missingPort: BoundBoard | undefined;
   let generation = 0, painted = '', scheduled = false, shown = false;
 
   function boardOf(device?: DeviceRow): FlashBoard | null {
@@ -141,7 +144,8 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
   }
 
   function signature() {
-    return JSON.stringify([loaded, loading, loadError, degraded, usbOnlySupported, activeSerial, lastError, lastNotice, lastTask,
+    return JSON.stringify([loaded, loading, loadError, degraded, usbOnlySupported, activeSerial,
+      missingPort?.serial, lastError, lastNotice, lastTask,
       activeTask?.progress?.phase, activeTask?.progress?.done, activeTask?.progress?.total, activeTask?.id,
       rows.map(row => [row.serial, row.label, row.portAlias, row.portPath, row.slot, row.live, row.network, row.suspended, currentTarget(row)])]);
   }
@@ -158,10 +162,21 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
     if (currentTarget(row)) return h('button', {type:'button', disabled:true}, tr('当前目标'));
     if (!row.live && row.network) return [
       h('button', {type:'button', disabled:true}, tr('进入下载')),
-      h('small', null, tr('只有 USB 的下载需要串口板控槽位。请接上日志串口。'))];
+      h('small', null, tr('只有 USB 的下载需要串口板控槽位。请接上日志串口。')),
+      options.openWiring && h('button', {type:'button', disabled:!!activeSerial || degraded, onClick:() => {
+        if (available() && !degraded && !activeSerial && rows.includes(row)) options.openWiring?.();
+      }}, tr('打开管理接线查看批量识别'))];
     if (!row.live && !usbOnlySupported) return tr('当前工位后端不支持只有 USB 的下载');
     return h('button', {type:'button', disabled:!!activeSerial || loading || degraded,
       onClick:() => { void choose(row); }}, tr('进入下载'));
+  }
+
+  function pendingEntry(row: BoundBoard) {
+    return h('button', {type:'button', onClick:() => {
+      if (missingPort !== row || !available() || degraded || !rows.includes(row)) return;
+      missingPort = undefined;
+      options.openPendingPorts?.();
+    }}, tr('查看待识别串口'));
   }
 
   function paint() {
@@ -192,7 +207,8 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
         : !loaded ? h('p', {class:'fl-hint', role:'status'}, tr('正在读取已绑定的板卡…'))
           : !rows.length ? h('p', {class:'fl-hint', role:'status'}, tr('还没有已绑定的板卡。请在“管理接线”中绑定控制槽位。未绑定的板卡仍可从设备列表打开。')) : null,
       table,
-      h('p', {class:'fl-hint', role:'status', 'aria-live':'polite'}, message())
+      h('p', {class:'fl-hint', role:'status', 'aria-live':'polite'}, message(),
+        missingPort && options.openPendingPorts ? pendingEntry(missingPort) : null)
     ), host);
   }
 
@@ -204,6 +220,7 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
   async function load(force = false, consoleSerial = '') {
     if (!available() || activeSerial || !force && (loading || loaded)) return;
     const mine = ++generation;
+    missingPort = undefined;
     loading = true;
     loadError = '';
     rows = [];
@@ -253,15 +270,17 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
     });
   }
 
+  function reset() {
+    generation++;
+    adopting = missingPort = undefined;
+    shown = loading = false;
+    activeTask = null;
+    activeSerial = lastError = lastNotice = lastTask = painted = '';
+    host.hidden = true;
+  }
+
   function sync() {
-    if (!available()) {
-      generation++;
-      adopting = undefined;
-      shown = loading = false;
-      activeSerial = lastError = lastNotice = lastTask = painted = '';
-      host.hidden = true;
-      return;
-    }
+    if (!available()) return reset();
     // Each return to the home entry reads the current station state again.
     if (!shown) { shown = true; loaded = false; loadError = ''; rows = []; }
     host.hidden = !options.entryOpen();
@@ -290,6 +309,7 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
     const mine = ++generation;
     const original = options.currentTarget();
     const current = () => mine === generation && available() && options.currentTarget() === original;
+    missingPort = undefined;
     activeSerial = row.serial;
     activeTask = null;
     lastError = '';
@@ -312,7 +332,7 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
       },
     });
     if (mine !== generation || !available()) return;
-    const stale = !adopting && !current();
+    const stale = adopting ? options.currentTarget()?.target_id !== adopting.target_id : !current();
     adopting = undefined;
     activeSerial = '';
     activeTask = null;
@@ -322,7 +342,8 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
       return;
     }
     if (outcome.mode === 'failed') {
-      lastError = outcome.error || tr('下载任务失败');
+      if (outcome.code === 'usb-download-no-known-port' && !outcome.task) missingPort = row;
+      lastError = tr(outcome.error || '下载任务失败');
       lastTask = typeof outcome.task?.id === 'string' ? outcome.task.id : '';
       options.status(lastError + taskSuffix(), true);
       paint();
@@ -334,7 +355,7 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
   }
 
   host.hidden = true;
-  return {sync, active:() => !!activeSerial, refresh() {
+  return {sync, reset, active:() => !!activeSerial, refresh() {
     if (!host.hidden && !activeSerial) void load(true);
   }};
 }

@@ -978,6 +978,13 @@
     "控制槽位": "Control slot",
     "槽位未编号": "Unnumbered slot",
     "当前目标": "Current target",
+    "查看待识别串口": "View unidentified serial ports",
+    "打开管理接线查看批量识别": "View batch identification in Manage wiring",
+    "这块板卡还没有已核实的刷机 USB 口。请先接上日志串口。": "This board has no verified flashing USB port. Connect its serial console first. ",
+    "：在设备列表选择这块板的待识别串口，点击“绑定控制槽位”，在“USB 串口接线”中选择控制器和槽位，再点击“进入下载模式并识别”。":
+      ": Select this board’s unidentified serial port in the device list. Click “Bind controller slot”, choose the controller and slot under “USB serial wiring”, then click “Enter download mode and identify”.",
+    "：请在“管理接线”中用“批量识别”核对这个槽位。": ": Check this slot using batch identification in Manage wiring.",
+    "这块板卡记录了多个已核实的刷机 USB 口，请先核对并清理接线": "This board has multiple verified flashing USB ports. Check and correct the wiring first.",
     "只有 USB 的下载需要串口板控槽位。请接上日志串口。": "USB-only download requires a serial controller slot. Connect the serial console.",
     "读取设备列表失败：": "Could not read devices: ",
     "读取槽位绑定失败：": "Could not read slot bindings: ",

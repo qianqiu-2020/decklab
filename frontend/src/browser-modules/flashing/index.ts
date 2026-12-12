@@ -64,6 +64,8 @@ interface FlashingOptions {
   clientId?: string;
   isOwner?(): boolean;
   degraded?(): boolean;
+  openPendingPorts?(): void;
+  openWiring?(): void;
   canRecoverHolds?(): boolean;
   maintenanceActor?(): string;
   canManageFastbootSequences?(): boolean;
@@ -92,6 +94,11 @@ function create(options: FlashingOptions) {
     clientId:function () { return options.clientId || window.DeckLabUI?.clientId || ''; },
     isOwner:function () { return !!options.isOwner?.(); },
     degraded:options.degraded,
+    openWiring:options.openWiring,
+    openPendingPorts:options.openPendingPorts && function () {
+      $('flash-dialog').close();
+      options.openPendingPorts?.();
+    },
     currentTarget:() => board,
     targetSerial:() => board?.target_id ? targetView.linkedSerial(board) || capabilities?.board_serial : undefined,
     dialogOpen:() => $('flash-dialog').open,
@@ -704,7 +711,7 @@ function create(options: FlashingOptions) {
     reset:{
       state:{
         useBoard:function (selected) { board = selected; return ++sequence; },
-        usePage:function (page) { pageBoard = page; }, newSession:function () { workspaceSession = {}; },
+        usePage:function (page) { pageBoard = page; }, newSession:function () { workspaceSession = {}; boundBoards.reset(); },
         busy:function (value) { busy = value; }, clearTask:function () { task = null; }, clearAttachmentDraft:clearAttachmentDraft,
         clearPreview:function () { previewTask = null; previewRequestId = ''; },
         clearImageDraft:function () { artifacts = []; selectionRequestId = ''; selectionPlan = null; renderedBackup = ''; },

@@ -45,6 +45,7 @@ export interface USBOnlyRun {
   mode: 'console' | 'usb-only' | 'aborted' | 'failed';
   target?: FlashBoard;
   error?: string;
+  code?: string;
   unknown?: boolean;
   task?: USBOnlyTask;
 }
@@ -66,13 +67,15 @@ const errorText = (error: unknown) =>
 
 const UNKNOWN_HINT = '控制器结果未确认。请核对控制器接线、复位线和刷机 USB；这次操作不会自动重试。';
 
-function downloadFailure(error: unknown): {message: string; task?: USBOnlyTask; unknown: boolean} {
-  const failure = error as {message?: string; task?: USBOnlyTask} | null;
+function downloadFailure(error: unknown): USBOnlyRun {
+  const failure = error as {result?: {code?: unknown}; task?: USBOnlyTask} | null;
+  const code = failure?.result?.code;
   const task = failure?.task;
   const unknown = task?.outcome === 'unknown';
   // The Go fail receipt keeps the collector's own reason in download_error.
   const reason = typeof task?.result?.download_error === 'string' ? task.result.download_error : '';
-  return {message: unknown ? UNKNOWN_HINT : reason || errorText(error), task, unknown};
+  return {mode:'failed', error:unknown ? UNKNOWN_HINT : reason || errorText(error), task, unknown,
+    code:typeof code === 'string' ? code : undefined};
 }
 
 export async function runUSBOnlyDownload(serial: string, options: USBOnlyRunOptions): Promise<USBOnlyRun> {
@@ -81,7 +84,7 @@ export async function runUSBOnlyDownload(serial: string, options: USBOnlyRunOpti
     reply = await options.request<ResolveReply>('/api/usb-download-resolve',
       {serial, request_id: options.requestId(), client_id: options.clientId(), actor: 'web'});
   } catch (error) {
-    return {mode: 'failed', error: errorText(error)};
+    return downloadFailure(error);
   }
   if (!options.current()) return {mode: 'aborted'};
   // A live console keeps the stronger existing controlled download; nothing was reset.
@@ -93,8 +96,7 @@ export async function runUSBOnlyDownload(serial: string, options: USBOnlyRunOpti
   try {
     result = await options.watch(task, serial, value => options.progress(value), options.current);
   } catch (error) {
-    const failure = downloadFailure(error);
-    return {mode: 'failed', error: failure.message, unknown: failure.unknown, task: failure.task};
+    return downloadFailure(error);
   }
   if (!result || !options.current()) return {mode: 'aborted', task};
   const confirmed = result.flash_target;

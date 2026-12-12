@@ -376,6 +376,11 @@ import {mountWorkbenchToolbar} from './toolbar';
   }
   const flashing = createWorkbenchFlashEntry({
     degraded:deviceDirectory.degraded,
+    openPendingPorts() {
+      boardNavigation.showDirectory();
+      deviceDirectory.showPending();
+    },
+    openWiring() { void controlSlots.open(null, null, id => diagnostics.task(null, id)); },
     byId: $, fetch: fetch, formatBytes: fmt, copyText: copyText,
     isOwner: function () { return boardRecoveryAuthorized; },
     canRecoverHolds: canRecoverHolds,
