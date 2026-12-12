@@ -13,14 +13,20 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
   interface TaskRecord {
     id: string;
     kind?: string;
+    request_id?: string;
+    targets?: {connection_id?: string}[];
     state?: string;
     created?: number;
     updated?: number;
     error?: string;
     result?: {diagnosis?: WiringDiagnosis; serial?: string; paired?: Pairing; code?: string; message?: string;
+      control?: {controller?: string; slot?: number; provider?: string};
       operation?: string; controller?: string; slots?: BatchReceipt[]; slot_binding?: {state?: string}};
     flash?: {
-      slot_control?: {slot_number?: number; slot_digest?: string; controller?: string; provider?: string; prior_serial?: string};
+      request_id?: string;
+      attempt_id?: string;
+      slot_control?: {slot_number?: number; slot_digest?: string; controller?: string; provider?: string;
+        prior_serial?: string; any_uart?: boolean; verify?: boolean};
       identify_batch?: {controller?: string; slots?: {slot: number; slot_digest?: string; prior_serial?: string}[]};
     };
   }
@@ -124,12 +130,10 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     }
 
     // The collector hashes the origin and full slot key. Never substitute a
-    // display name if the receipt has a digest but this scan cannot verify it.
-    function matchesSlot(row: Slot, controller: string | undefined, digests: (string | undefined)[], live = false) {
+    // display name for an unverifiable digest when loading history.
+    function matchesSlot(row: Slot, controller: string | undefined, digests: (string | undefined)[]) {
       const supplied = digests.filter(value => value !== undefined);
       if (supplied.length) return !!row.slot_digest && supplied.every(value => value === row.slot_digest);
-      // A live response is already tied to this scan's request and task ID.
-      if (live && !controller) return true;
       const id = controllerId(row);
       if (!controller || (controller !== id && controller !== row.name)) return false;
       // Older archives have no digest. Only use an unambiguous legacy match.
@@ -138,12 +142,16 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           && (item.id !== id || item.origin !== state.origin));
     }
 
-    function singleSlotMatches(task: TaskRecord, row: Slot, live = false) {
+    function singleSlotMatches(task: TaskRecord, row: Slot, live?: {digest?: string}) {
       const control = task.flash?.slot_control, pairing = task.result?.paired;
       if (task.flash?.identify_batch || task.result?.operation === 'identify-batch' || control?.provider) return false;
       if (control ? control.slot_number !== Number(number(row)) : !live) return false;
       if (pairing && (pairing.connection_id !== unrecognized?.connection_id || !pairing.connection_id)) return false;
-      return matchesSlot(row, control?.controller, [control?.slot_digest, pairing?.slot_digest], live);
+      if (!live) return matchesSlot(row, control?.controller, [control?.slot_digest, pairing?.slot_digest]);
+      // Pin the first accepted digest for this task only. A later poll or
+      // pairing record may confirm it, but must never replace it.
+      live.digest ??= control?.slot_digest;
+      return [control?.slot_digest, pairing?.slot_digest].every(value => value === undefined || value === live.digest);
     }
 
     function rowReceipt(task: TaskRecord, row: Slot): BatchReceipt | undefined {
@@ -177,11 +185,38 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       return singleReceipt(task);
     }
 
-    function rememberLive(key: string, task: Task, row?: Slot) {
-      if (task.state === 'running' || task.state === 'queued') return;
-      if (row && !singleSlotMatches(task, row, true)) throw new Error('任务响应与请求不匹配');
-      rememberDiagnosis(key, task, row);
-      if (!task.result?.paired) state.pairings?.delete(key);
+    // watchResult pins the task ID from this POST (or its request-ID lookup).
+    // v1.19.184 reports the digest in slot_control but not in the scan. Only
+    // this live operation can supply the missing association, never history.
+    function liveSlotObserver(key: string, row: Slot | undefined, requestId: string) {
+      const pending = unrecognized, scan = state.scanId;
+      const live = {digest:row?.slot_digest};
+      function matchesRequest(task: Task, slot: Slot) {
+        if (!scan || state.scanId !== scan || !allRows().includes(slot) || state.controller !== controllerId(slot)
+            || pending !== unrecognized || (task.kind && task.kind !== 'hardware-enter-download')) return false;
+        const ids = [task.request_id, task.flash?.request_id, task.flash?.attempt_id];
+        if (ids.some(id => id != null && id !== requestId)) return false;
+        if (pending && task.targets && (task.targets.length !== 1
+            || task.targets[0]?.connection_id !== pending.connection_id)) return false;
+        const control = task.flash?.slot_control, result = task.result?.control;
+        const controller = (name?: string) => name === slot.name || name === controllerId(slot);
+        if (control) {
+          if (!controller(control.controller) || (pending && (control.any_uart || control.verify))) return false;
+          if (control.prior_serial != null && control.prior_serial !== slot.serial) return false;
+        }
+        if (result) {
+          if (result.provider && result.provider !== 'home-assistant') return false;
+          if (result.controller && !controller(result.controller)) return false;
+          if (result.slot != null && result.slot !== Number(number(slot))) return false;
+        }
+        return singleSlotMatches(task, slot, live);
+      }
+      return (task: Task) => {
+        if (row && !matchesRequest(task, row)) throw new Error('任务响应与请求不匹配');
+        if (task.state === 'running' || task.state === 'queued') return;
+        rememberDiagnosis(key, task, row);
+        if (!task.result?.paired) state.pairings?.delete(key);
+      };
     }
 
     function loadSlotDiagnoses(rows: Slot[]) {
@@ -494,6 +529,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       state.status = '正在等待板卡进入下载模式并核对串口…';
       draw();
       const diagnosisKey = row ? row.key : localSlotKey(draft.controller, draft.slot);
+      const observe = liveSlotObserver(diagnosisKey, row, requestId);
       const generation = sequence;
       let id: string | undefined;
       try {
@@ -506,11 +542,11 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           started = await client.request<{task: Task}>('/api/task?request_id=' + encodeURIComponent(requestId))
             .catch(() => { throw new Error('控制回执未收到，请查看原任务和板卡状态。'); });
         }
-        id = started.task?.id;
         const result = await client.watchResult<Task, {serial?: string; flash_usb?: string; paired?: Pairing;
           diagnosis?: WiringDiagnosis; slot_binding?: {state?: string; message?: string}}>(started.task, {key:''}, task => {
           if (generation !== sequence || !present()) return;
-          rememberLive(diagnosisKey, task, row);
+          observe(task);
+          id = task.id;
           if (task.progress?.phase === 'reading-board-serial') {
             state.status = 'USB 和串口已核对，正在读取板载序列号…';
             draw();
@@ -592,6 +628,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       state.details = undefined;
       state.status = '正在复位板卡并核对…';
       draw();
+      const observe = liveSlotObserver(row.key, row, requestId);
       const generation = sequence;
       let id: string | undefined;
       try {
@@ -605,12 +642,12 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           started = await client.request<{task: Task}>('/api/task?request_id=' + encodeURIComponent(requestId))
             .catch(() => { throw new Error('控制回执未收到，请查看原任务和板卡状态。'); });
         }
-        id = started.task?.id;
         const result = await client.watchResult<Task, {serial?: string; verified_by?: string;
           diagnosis?: WiringDiagnosis}>(started.task, {key:''},
           task => {
             if (generation !== sequence || !present()) return;
-            rememberLive(row.key, task, row);
+            observe(task);
+            id = task.id;
             if (task.progress?.phase === 'reading-board-serial') {
               state.status = 'USB 已核对，正在读取板载序列号…';
               draw();

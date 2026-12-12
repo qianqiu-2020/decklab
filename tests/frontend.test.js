@@ -6378,6 +6378,111 @@ async function pendingWiringHistory(duplicateName = false) {
   return {h, dialog, request, paired, failure, row, panel, button, scan};
 }
 
+// v1.19.184 scans omit the digest, but the task already carries the
+// admission and the original UART target. A successful read has no slot_binding.
+async function startWiringIdentification(legacy, compactStart = false) {
+  const ui = await pendingWiringHistory();
+  const {h, row, button, request, scan} = ui;
+  const scanned = {...row};
+  if (legacy) delete scanned.slot_digest;
+  const history = await scan(true, scanned);
+  button('进入下载模式并识别').click();
+  const post = request('identify-slot');
+  const {request_id, connection_id} = post.body;
+  const task = {id:'d'.repeat(24), kind:'hardware-enter-download', actor:'web', request_id,
+    targets:[{connection_id, serial:''}],
+    flash:{request_id, attempt_id:request_id, slot_control:{controller:row.name, slot_number:1,
+      prior_serial:'', slot_digest:row.slot_digest}}};
+  post.resolve({task:{...(compactStart ? {id:task.id} : task), state:'running'}});
+  await drain();
+  const poll = h.take('/api/task', req => req.url.includes('id=' + task.id));
+  const result = {serial:'SN-EXAMPLE-1', control_result:'acknowledged', flash_usb:'2.3',
+    control:{provider:'home-assistant', controller:row.name, slot:1, acknowledged:true, observation:'usb-identity-verified'}};
+  return {...ui, history, poll, task:{...task, state:'completed', result}};
+}
+
+test('live slot identification accepts v1.19.184 and current receipts without reviving late pairing history', async () => {
+  for (const legacy of [true, false]) {
+    const {dialog, button, task, poll, history, paired, h} = await startWiringIdentification(legacy);
+    poll.resolve({task});
+    await drain();
+    history.pair.resolve({tasks:[paired]});
+    history.recent.resolve({tasks:[]});
+    await drain();
+    assert.match(dialog.textContent, /已识别 SN-EXAMPLE-1。核对槽位后点击保存接线/);
+    assert.ok(button('撤销变更'));
+    assert.doesNotMatch(dialog.textContent, /任务响应与请求不匹配|板号待定/);
+    assert.equal(h.requests.filter(item => item.body?.action === 'identify-slot').length, 1);
+    assert.ok(!h.requests.some(item => item.body?.action === 'save'));
+  }
+});
+
+test('live slot identification preserves original errors and matching pair-only results across scan versions', async () => {
+  for (const legacy of [true, false]) {
+    const failed = await startWiringIdentification(legacy, true);
+    failed.poll.resolve({task:{...failed.task, state:'failed', result:null, error:'原板卡已上线，未发送控制请求'}});
+    await drain();
+    assert.match(failed.panel().textContent, /原板卡已上线，未发送控制请求/);
+    assert.doesNotMatch(failed.dialog.textContent, /任务响应与请求不匹配/);
+    // Pair-only support predates scan digests but was added after v1.19.184.
+    const paired = await startWiringIdentification(legacy);
+    paired.poll.resolve({task:{...paired.task, result:paired.paired.result}});
+    await drain();
+    assert.ok(paired.button('重新识别'));
+    assert.match(paired.panel().textContent, /板号待定/);
+    paired.button('重新识别').click();
+    const retry = paired.request('identify-slot');
+    retry.resolve({task:{id:'e'.repeat(24), state:'failed', error:'new failure', request_id:retry.body.request_id,
+      flash:{slot_control:paired.task.flash.slot_control}}});
+    await drain();
+    paired.history.pair.resolve({tasks:[paired.paired]});
+    paired.history.recent.resolve({tasks:[]});
+    await drain();
+    assert.match(paired.panel().textContent, /new failure/);
+    assert.doesNotMatch(paired.panel().textContent, /板号待定/);
+  }
+});
+
+test('live slot identification rejects wrong task, request, controller, slot, UART and conflicting digests', async () => {
+  for (const legacy of [true, false]) {
+    for (const change of [
+      task => { task.id = 'f'.repeat(24); },
+      task => { task.request_id = 'f'.repeat(32); },
+      task => { task.flash.slot_control.controller = 'Other'; },
+      task => { task.flash.slot_control.slot_number = 2; },
+      task => { task.targets[0].connection_id = 'other-uart'; },
+      task => { task.result.control.controller = 'Other'; },
+      task => { task.flash.attempt_id = 'f'.repeat(32); },
+      task => { task.flash.slot_control.slot_digest = 'f'.repeat(64); },
+      task => { task.result = {serial:'', paired:{connection_id:'fixture-uart', slot_digest:'f'.repeat(64)}}; },
+      task => { task.result = {serial:'', paired:{connection_id:'other-uart'}}; },
+    ]) {
+      const {dialog, button, poll, task, panel} = await startWiringIdentification(legacy);
+      change(task);
+      poll.resolve({task});
+      await drain();
+      assert.match(dialog.textContent, /任务响应与请求不匹配/, String(change));
+      assert.equal(panel(), undefined);
+      assert.equal(button('撤销变更'), undefined);
+      assert.doesNotMatch(dialog.textContent, /SN-EXAMPLE-1|板号待定/);
+    }
+  }
+});
+
+test('late live slot completion during registry recovery cannot bind a new scan', async () => {
+  const {h, button, poll, task, scan, dialog} = await startWiringIdentification(true);
+  h.wiring.setDegraded(true);
+  h.wiring.setDegraded(false);
+  poll.resolve({task});
+  await drain();
+  const recovered = await scan(true);
+  recovered.recent.resolve({tasks:[]});
+  recovered.pair.resolve({tasks:[]});
+  await drain();
+  assert.equal(button('撤销变更'), undefined);
+  assert.doesNotMatch(dialog.textContent, /SN-EXAMPLE-1|任务响应与请求不匹配/);
+});
+
 test('legacy slot history rejects ambiguous names while a matching digest survives a rename', async () => {
   const {failure, paired, panel, scan} = await pendingWiringHistory(true);
   const first = await scan(true);
