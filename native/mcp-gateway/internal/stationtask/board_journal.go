@@ -1083,6 +1083,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 		type recovery struct {
 			id, result string
 			release    bool
+			batch      bool
 		}
 		var pending []recovery
 		var interruptedProbes, interruptedEEPROMReads []string
@@ -1225,7 +1226,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				(row.Kind == serialBoardTask || row.Kind == sshEnableKind) && (confirmed || !binding.Issued && binding.InputArtifact == "" && row.Outcome == "not-issued") ||
 				controlTaskKind(row.Kind) && !binding.Issued && ((row.CleanupConfirmed == nil && row.Outcome == "not-issued") || batchUnissued) ||
 				downloadStopped || caseStopped || row.Kind == serialRescueKind && !binding.Issued || (terminalOpenTaskKind(row.Kind) || row.Kind == uartIdentifyKind) && (!binding.Issued || confirmed)
-			pending = append(pending, recovery{id, string(encoded), release})
+			pending = append(pending, recovery{id, string(encoded), release, binding.Batch != nil})
 		}
 		if err := rows.Err(); err != nil {
 			return 0, err
@@ -1319,6 +1320,11 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			if _, err := tx.ExecContext(ctx, "UPDATE tasks SET state='interrupted',result=?,updated=?,error=? WHERE id=?",
 				row.result, now, interruptedReason, row.id); err != nil {
 				return 0, err
+			}
+			if row.batch {
+				if err := finishBatchProgress(ctx, tx, row.id, now); err != nil {
+					return 0, err
+				}
 			}
 			if err := finishBoardHolds(ctx, tx, row.id, now, row.release); err != nil {
 				return 0, err

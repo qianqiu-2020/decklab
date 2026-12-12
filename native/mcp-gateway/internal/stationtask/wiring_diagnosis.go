@@ -541,6 +541,9 @@ func classifyWiringDiagnosis(e wiringDiagnosisEvidence) (wiringDiagnosis, error)
 	if e.UART != nil {
 		d.UARTPort = e.UART.Dev
 	}
+	if d.UARTPort == "" && e.Echo != nil && e.Echo.Status == "unique" && len(e.Echo.Consoles) == 1 {
+		d.UARTPort = e.Echo.Consoles[0].Dev
+	}
 	if accepted := e.acceptedUSB(); len(accepted) == 1 {
 		d.USBPath, d.TargetID, d.TargetGeneration = accepted[0].Endpoint, accepted[0].TargetID, accepted[0].TargetGeneration
 	}

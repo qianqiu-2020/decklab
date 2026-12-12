@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -179,17 +180,41 @@ type identifyBatchSlotBinding struct {
 // identifyBatchRestore is one bound slot's reset back to its OS after the
 // batch (restore_os). It never changes the identification.
 type identifyBatchRestore struct {
-	Requested  bool    `json:"requested"`
-	Result     string  `json:"result"`
-	Error      string  `json:"error,omitempty"`
-	StartedAt  float64 `json:"started_at,omitempty"`
-	FinishedAt float64 `json:"finished_at,omitempty"`
+	Requested    bool    `json:"requested"`
+	Result       string  `json:"result"`
+	Error        string  `json:"error,omitempty"`
+	StartedAt    float64 `json:"started_at,omitempty"`
+	FinishedAt   float64 `json:"finished_at,omitempty"`
+	Verified     bool    `json:"verified"`
+	Verification string  `json:"verification,omitempty"`
+	VerifiedAt   float64 `json:"verified_at,omitempty"`
 }
 
-func (r identifyBatchRestore) valid() bool {
-	return validBatchCode(r.Result) && r.Result != "" && len(r.Error) <= 512 &&
-		!strings.ContainsFunc(r.Error, func(ch rune) bool { return ch < 32 }) &&
-		r.StartedAt >= 0 && r.FinishedAt >= r.StartedAt
+func (r identifyBatchRestore) valid(progress bool) bool {
+	if len(r.Error) > 512 || strings.ContainsFunc(r.Error, unicode.IsControl) || r.StartedAt < 0 {
+		return false
+	}
+	if r.Verification == "waiting" {
+		return progress && r.Result == "reset" && r.Requested && !r.Verified && r.VerifiedAt == 0 && r.FinishedAt == 0
+	}
+	if r.FinishedAt < r.StartedAt {
+		return false
+	}
+	if r.Verification == "linux" {
+		return r.Result == "reset" && r.Requested && r.Verified && r.VerifiedAt > 0 &&
+			r.VerifiedAt >= r.StartedAt && r.VerifiedAt <= r.FinishedAt
+	}
+	if r.Verified || r.VerifiedAt != 0 {
+		return false
+	}
+	switch r.Result {
+	case "reset":
+		// Old receipts have no verification fields.
+		return r.Verification == "" || r.Requested && slices.Contains([]string{"timeout", "uart-changed", "not-watched", "cancelled"}, r.Verification)
+	case "failed", "skipped", "cancelled":
+		return r.Verification == ""
+	}
+	return false
 }
 
 // identifyBatchReceipt is one slot's archived result. Its JSON, apart from the
@@ -199,6 +224,7 @@ type identifyBatchReceipt struct {
 	Controller     string                    `json:"controller"`
 	Status         string                    `json:"status"`
 	Code           string                    `json:"code,omitempty"`
+	Message        string                    `json:"message,omitempty"`
 	PriorSerial    string                    `json:"prior_serial,omitempty"`
 	Serial         string                    `json:"serial,omitempty"`
 	Identity       *identifyBatchIdentity    `json:"identity,omitempty"`
@@ -799,6 +825,7 @@ func identifyBatchFinishSlot(ctx context.Context, tx *sql.Tx, req identifyBatchR
 		return identifyBatchReply{}, &QueueFailure{413, "identification batch diagnosis is too large"}
 	}
 	if current == nil || current.Slot != req.Slot || !validBatchCode(req.Code) || !validBatchDiagnosis(req.Diagnosis) ||
+		len(req.Error) > 256 || strings.ContainsFunc(req.Error, unicode.IsControl) ||
 		req.Status != "probed" && req.Status != "failed" {
 		return identifyBatchReply{}, identifyBatchInvalid
 	}
@@ -819,6 +846,9 @@ func identifyBatchFinishSlot(ctx context.Context, tx *sql.Tx, req identifyBatchR
 		PriorSerial: plan.PriorSerial, IdentityTaskID: current.Reader, Diagnosis: req.Diagnosis,
 		Timing: identifyBatchTiming{StartedAt: current.StartedAt, IssuedAt: current.IssuedAt,
 			AcknowledgedAt: current.AcknowledgedAt, EchoAt: current.EchoAt, FinishedAt: now}}
+	if req.Status == "failed" {
+		receipt.Message = req.Error
+	}
 	if req.Status == "probed" {
 		switch {
 		case current.USB == nil:
@@ -1234,6 +1264,25 @@ func identifyBatchSlotSave(ctx context.Context, tx *sql.Tx, req identifyBatchReq
 	return identifyBatchReply{Receipt: &copy}, saveIdentifyBatch(ctx, tx, &task, now)
 }
 
+func identifyBatchSlotDiagnosis(ctx context.Context, tx *sql.Tx, req identifyBatchRequest, now float64) error {
+	if len(req.Diagnosis) > maxBatchDiagnosisBytes {
+		return &QueueFailure{413, "identification batch diagnosis is too large"}
+	}
+	if _, ok := decodeWiringDiagnosis(req.Diagnosis); !ok {
+		return identifyBatchInvalid
+	}
+	task, err := readRunningIdentifyBatch(ctx, tx, req.TaskID, true)
+	if err != nil {
+		return err
+	}
+	receipt := task.Result.receipt(req.Slot)
+	if task.Batch.Phase != "bind" || receipt == nil || receipt.Status != "bound" && receipt.Status != "rotated" {
+		return identifyBatchStale
+	}
+	receipt.Diagnosis = req.Diagnosis
+	return saveIdentifyBatch(ctx, tx, &task, now)
+}
+
 // identifyBatchRestoreSlot records a bound slot's optional reset back to its
 // OS. It changes no identity, connection, interval or hold; a cancelled batch
 // may still record a restore that already ran.
@@ -1241,7 +1290,7 @@ func identifyBatchRestoreSlot(ctx context.Context, tx *sql.Tx, req identifyBatch
 	var record identifyBatchRestore
 	decoder := json.NewDecoder(bytes.NewReader(req.Restore))
 	decoder.DisallowUnknownFields()
-	if len(req.Restore) > 512 || decoder.Decode(&record) != nil || decoder.More() || !record.valid() {
+	if len(req.Restore) > 2048 || decoder.Decode(&record) != nil || decoder.More() || !record.valid(false) {
 		return identifyBatchInvalid
 	}
 	task, err := readRunningIdentifyBatch(ctx, tx, req.TaskID, true)
@@ -1302,7 +1351,7 @@ func validBatchProgress(raw json.RawMessage, slots int) bool {
 	}
 	for _, slot := range progress.Slots {
 		if slot.Slot < 0 || slot.Slot > 3 || !validBatchCode(slot.Status) || slot.Serial != "" && !validRegistrySerial(slot.Serial) ||
-			!validPortAlias(slot.PortAlias) || slot.Restore != nil && !slot.Restore.valid() {
+			!validPortAlias(slot.PortAlias) || slot.Restore != nil && !slot.Restore.valid(progress.Phase == "restoring-board-os") {
 			return false
 		}
 	}
@@ -1321,6 +1370,51 @@ func identifyBatchUpdate(ctx context.Context, tx *sql.Tx, req identifyBatchReque
 		return identifyBatchInvalid
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE tasks SET progress=?,updated=? WHERE id=?", string(req.Progress), now, task.ID)
+	return err
+}
+
+// finishBatchProgress reconciles only resets acknowledged in durable progress.
+// An absent row cannot distinguish a command not sent from a lost receipt.
+// Run inside the same transaction as terminal state and lock release.
+func finishBatchProgress(ctx context.Context, tx *sql.Tx, id string, now float64) error {
+	var raw, saved string
+	if err := tx.QueryRowContext(ctx, "SELECT progress,result FROM tasks WHERE id=?", id).Scan(&raw, &saved); err != nil {
+		return err
+	}
+	var p identifyBatchProgress
+	var result identifyBatchResult
+	if json.Unmarshal([]byte(raw), &p) != nil || p.Phase != "restoring-board-os" ||
+		json.Unmarshal([]byte(saved), &result) != nil || !result.RestoreOS {
+		_, err := tx.ExecContext(ctx, "UPDATE tasks SET progress=json_set(progress,'$.phase','batch-finished') WHERE id=?", id)
+		return err
+	}
+	for i := range p.Slots {
+		row := &p.Slots[i]
+		r := result.receipt(row.Slot)
+		reset := row.Restore
+		row.Restore = nil
+		if r == nil || r.Status != "bound" && r.Status != "rotated" || row.Status != r.Status ||
+			row.Serial != "" && row.Serial != r.Serial {
+			continue
+		}
+		if r.Restore == nil && reset != nil && reset.Verification == "waiting" && reset.valid(true) && reset.StartedAt > 0 {
+			reset.Verification = "not-watched"
+			reset.FinishedAt = max(reset.StartedAt, now)
+			r.Restore = reset
+		}
+		row.Restore = r.Restore
+	}
+	p.Phase = "batch-finished"
+	progress, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	slots, err := json.Marshal(result.Slots)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE tasks SET progress=?,result=json_set(result,'$.slots',json(?)) WHERE id=?",
+		string(progress), string(slots), id)
 	return err
 }
 
@@ -1402,8 +1496,10 @@ func identifyBatchFinish(ctx context.Context, tx *sql.Tx, req identifyBatchReque
 	if err := saveIdentifyBatch(ctx, tx, &task, now); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state=?,updated=?,error=?,
-		progress=json_set(progress,'$.phase','batch-finished') WHERE id=?`, state, now, req.Error, task.ID); err != nil {
+	if err := finishBatchProgress(ctx, tx, task.ID, now); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE tasks SET state=?,updated=?,error=? WHERE id=?", state, now, req.Error, task.ID); err != nil {
 		return err
 	}
 	return finishBoardHolds(ctx, tx, task.ID, now, release)
@@ -1468,6 +1564,8 @@ func identifyBatchJournal(ctx context.Context, db *sql.Conn, req identifyBatchRe
 			return identifyBatchBind(ctx, tx, req, now)
 		case "slot-binding":
 			return identifyBatchSlotSave(ctx, tx, req, now)
+		case "slot-diagnosis":
+			return identifyBatchReply{Changed: &changed}, identifyBatchSlotDiagnosis(ctx, tx, req, now)
 		case "restore-slot":
 			return identifyBatchReply{Changed: &changed}, identifyBatchRestoreSlot(ctx, tx, req, now)
 		case "update":

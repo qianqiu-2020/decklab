@@ -27,6 +27,7 @@ import secrets
 import time
 
 from .control_slots import _slot_digest
+from .desktop_errors import redact
 from .esphome_control import controller_role
 from .flash_discovery import _encoded, _selector
 from .flash_runner import BoardControl, FlashBinding, SerialEndpoint, executor_capabilities
@@ -37,13 +38,16 @@ from .native_flash_identity import EEPROMTask
 from .native_slot_control import AnyLinkProbe, EchoConsole, _targets, _wait_for_new_target
 from .request_client import request_client_id, valid_client_id
 from .storage import IdentityError
-from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
-from .wiring_diagnosis import BootOutputObserver, WiringEvidence, classify, identity_status
+from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError, task_cancelled
+from .wiring_diagnosis import BootOutputObserver, ConsoleBootWatch, WiringEvidence, _text, classify, identity_status
 
 # Worded like the port-history refusal (port_history.HISTORY_UNAVAILABLE).
 BATCH_UNAVAILABLE = '批量识别需要 Go 工位后端'
 WIRING_CHANGED = '接线清单已变化，批量识别已停止，剩余槽位未运行'
 MAX_SLOTS = 4
+RESTORE_MIN_GAP = 2.0
+RESTORE_BOOT_TIMEOUT = 90.0
+RESTORE_POLL_INTERVAL = 0.25
 # The Go bind-slot request accepts at most this many live console IDs.
 MAX_LIVE_CONSOLES = 512
 # Stage names the Go owner accepts in a batch progress document.
@@ -65,6 +69,14 @@ log = logging.getLogger(__name__)
 
 class BatchStopped(TaskError):
     """The batch cannot continue safely; the remaining slots stay not-run."""
+
+
+def _raise_if_stopped(error):
+    """Advisory writes and observation must not absorb a stopped batch."""
+    if isinstance(error, (RegistryUnavailable, BatchStopped)) or task_cancelled(error):
+        raise error
+    if isinstance(error, TaskError) and error.status == 409 and str(error) == 'task cancelled':
+        raise TaskCancelled('task cancelled') from error
 
 
 def available(tasks):
@@ -170,14 +182,13 @@ class Progress:
 
     def write(self):
         document = {'phase': self.phase, 'done': self.done, 'total': self.total, 'stages': list(self.stages),
-                    'slots': [self.slots[slot] for slot in sorted(self.slots)]}
+                    'slots': [dict(self.slots[slot]) for slot in sorted(self.slots)]}
         if self.slot is not None:
             document['slot'] = self.slot
         try:
             self.owner.identify_batch('update', task_id=self.id, actor='web', progress=document)
-        except RegistryUnavailable:
-            raise
         except TaskError as error:
+            _raise_if_stopped(error)
             # Progress is advisory; the step receipts are the record.
             log.debug('Batch %s progress was not stored (%s)', self.id, error.status)
 
@@ -218,6 +229,19 @@ class Echo:
     serial: str
 
 
+@dataclass
+class PendingReset:
+    plan: SlotPlan
+    status: str
+    record: dict
+    watch: ConsoleBootWatch | None = None
+    issued_at: float = 0.0
+
+    @property
+    def deadline(self):
+        return self.issued_at + RESTORE_BOOT_TIMEOUT
+
+
 class Batch:
     def __init__(self, slots, owner, *, origin, token, controller, plans, allow_agent, restore_os,
                  client, document, revision, discovery, capabilities):
@@ -230,7 +254,7 @@ class Batch:
         # True while nothing this worker started has an unknown outcome.
         self.cleanup_confirmed = True
         self.echoes = {}
-        self.saved = {}
+        self.evidence = {}
         # Consoles and USB targets already attributed to a slot of this batch.
         # A later slot must not take them as its own board: a board reset by
         # an earlier slot can enumerate late and echo on that slot's console.
@@ -242,10 +266,7 @@ class Batch:
         try:
             return self.owner.identify_batch(action, task_id=self.task_id, actor='web', **params)
         except TaskError as error:
-            if isinstance(error, RegistryUnavailable):
-                raise
-            if error.status == 409 and str(error) == 'task cancelled':
-                raise TaskCancelled('task cancelled') from error
+            _raise_if_stopped(error)
             raise
 
     def check_wiring(self):
@@ -298,13 +319,12 @@ class Batch:
         """Pass 1 for one slot; returns Go's finish-slot receipt."""
         manager, discovery = self.manager, self.discovery
         evidence = WiringEvidence('identity', any_uart=True)
-        evidence.controller(present=True, provider='home-assistant', identity=self.controller,
-                            transport='home-assistant')
         evidence.executor(available=True, capabilities=self.capabilities)
         observer = BootOutputObserver()
         console = BatchEchoConsole(manager, parent=progress, prior=plan.prior, exclude=frozenset(self.consoles))
         control = {'acknowledged': False}
-        state = {'issued': False, 'code': 'controller-offline', 'probe': None}
+        state = {'issued': False, 'probe': None}
+        message = ''
         status, diagnosis = 'failed', None
         try:
             try:
@@ -338,13 +358,19 @@ class Batch:
                         self.cleanup_confirmed = True
                         progress.stage('board-controller-acknowledged')
 
+                # The plan comes from the controller scan. Dispatch can
+                # invalidate that observation, even before the first write.
+                evidence.controller(present=bool(plan.inventory), provider='home-assistant',
+                                    identity=self.controller, transport='home-assistant')
                 try:
                     self.send(plan, progress.check, outcome)
-                except BatchStopped:
+                except (BatchStopped, RegistryUnavailable, TaskCancelled):
                     raise
                 except TaskError as error:
+                    state['code'] = evidence.send_failure(error, control, issued=state['issued'],
+                                                          code=state.get('code', ''))
                     if state['issued'] and not control['acknowledged']:
-                        raise BatchStopped('控制器结果未知，批量识别已停止：' + str(error), 502) from error
+                        raise BatchStopped('控制器结果未知，批量识别已停止：' + self.message(error), 502) from error
                     raise
                 evidence.control(control, issued=state['issued'])
                 if not control['acknowledged']:
@@ -411,19 +437,24 @@ class Batch:
                     raise TaskError('板载序列号不可用于绑定', 409)
                 self.echoes[plan.slot] = Echo(console.device, console.connection_id, serial)
                 status = 'probed'
-                diagnosis = classify(self.owner, evidence)
+                diagnosis = self.diagnose(evidence)
             except (BatchStopped, TaskCancelled, RegistryUnavailable):
                 raise
             except TaskError as error:
+                if task_cancelled(error):
+                    raise
                 probe = state['probe']
                 if probe is not None and probe.evidence['status'] in ('none', 'ambiguous', 'other'):
                     state['code'] = _ECHO_CODES[probe.evidence['status']]
-                evidence.error(str(error))
-                diagnosis = classify(self.owner, evidence)
+                message = self.message(error)
+                evidence.error(message)
+                if 'controller' in evidence.document:
+                    diagnosis = self.diagnose(evidence)
         finally:
             observer.stop()
             self.remember(evidence)
-        code = '' if status == 'probed' else state['code']
+            self.evidence[plan.slot] = evidence
+        code = '' if status == 'probed' else state.get('code', '')
         # The classifier's code names the failure more precisely than the
         # step that failed, unless it saw no fault at all.
         classified = str((diagnosis or {}).get('code', ''))
@@ -431,6 +462,8 @@ class Batch:
             code = classified
         progress.stage('finishing-batch-slot')
         fields = {'slot': plan.slot, 'status': status, 'code': code}
+        if message:
+            fields['error'] = message
         if diagnosis is not None:
             fields['diagnosis'] = diagnosis
         try:
@@ -445,6 +478,9 @@ class Batch:
         # Go released the slot's holds; nothing of this slot is pending.
         self.cleanup_confirmed = True
         return receipt
+
+    def message(self, error):
+        return _text(redact(error, {'token': self._token}), 256)
 
     def remember(self, evidence):
         """Keep this slot's consoles away from later slots of the batch.
@@ -502,7 +538,29 @@ class Batch:
             self.attach(device, echo, receipt, serial, pending)
             if (receipt.get('slot_binding') or {}).get('state') == 'pending-save' and serial:
                 receipt = self.save_slot(plan, serial, receipt, progress)
+            self.record_bound_diagnosis(plan)
         return receipt
+
+    def diagnose(self, evidence):
+        try:
+            return classify(self.owner, evidence, propagate_errors=True)
+        except TaskError as error:
+            _raise_if_stopped(error)
+            log.warning('Batch %s could not classify wiring (%s)', self.task_id, error.status)
+
+    def record_bound_diagnosis(self, plan):
+        # Pass one could only report a pending binding. Never delay the
+        # settings save for this second, advisory classification.
+        evidence = self.evidence[plan.slot]
+        evidence.binding('bound')
+        diagnosis = self.diagnose(evidence)
+        if diagnosis is None:
+            return
+        try:
+            self.step('slot-diagnosis', slot=plan.slot, diagnosis=diagnosis)
+        except TaskError as error:
+            _raise_if_stopped(error)
+            log.warning('Batch %s could not record diagnosis for slot %s (%s)', self.task_id, plan.slot, error.status)
 
     def save_slot(self, plan, serial, receipt, progress):
         """Save this slot right after its binding and record the outcome with Go.
@@ -532,8 +590,7 @@ class Batch:
             try:
                 self.step('slot-binding', slot=plan.slot, slot_binding=dict(record))
             except TaskError as error:
-                if isinstance(error, RegistryUnavailable):
-                    raise
+                _raise_if_stopped(error)
                 log.warning('Batch %s could not record the unsaved slot %s (%s)',
                             self.task_id, plan.slot, error.status)
             raise BatchStopped(WIRING_CHANGED, 409)
@@ -547,8 +604,7 @@ class Batch:
         try:
             return self.step('slot-binding', slot=plan.slot, slot_binding=record)['receipt']
         except TaskError as error:
-            if isinstance(error, RegistryUnavailable):
-                raise
+            _raise_if_stopped(error)
             # The receipt keeps pending-save, which still offers the manual save.
             log.warning('Batch %s could not record the save of slot %s (%s)', self.task_id, plan.slot, error.status)
             return receipt
@@ -563,66 +619,145 @@ class Batch:
             elif device.serial != serial:
                 manager.bind_linked_console(device, serial, echo.connection_id, registry_bound=True)
         except (IdentityError, OSError, TaskError) as error:
+            _raise_if_stopped(error)
             log.warning('Batch %s bound slot %s in the registry but the live console was not attached (%s)',
                         self.task_id, receipt.get('slot'), type(error).__name__)
 
     def restore(self, receipts, progress):
-        """Reset bound slots back to their OS; a failure never changes the identification.
-
-        Each eligible slot (bound or rotated, with a reset entity and serial)
-        gets a restore receipt (requested, result, error, timing) in progress
-        and in the archived result, so the real resets are reviewable instead
-        of only a log line.
-        """
-        progress.slot = None
-        progress.stage('restoring-board-os')
+        """Space dispatches, then poll every pending console on one clock."""
+        pending = {}
         for plan in self.plans:
             receipt = receipts.get(plan.slot) or {}
-            serial = (receipt.get('identity') or {}).get('serial', '')
-            if receipt.get('status') not in ('bound', 'rotated') or not plan.reset or not serial:
-                continue
-            status = receipt.get('status')
-            record = {'requested': False, 'result': 'skipped', 'started_at': time.time(),
-                      'finished_at': time.time()}
-            if serial in self.slots_service.in_use:
-                record['error'] = 'board-busy'
-                self.record_restore(plan, status, record, progress)
-                continue
-
-            def issued(value):
-                # SlotAction reports "issued" after its last cancellation
-                # check and before the service call. A cancel in between must
-                # not claim a reset that was never sent.
-                if value == 'issued':
-                    record['requested'] = True
-                    record['started_at'] = time.time()
-
-            try:
+            if (receipt.get('status') in ('bound', 'rotated') and plan.reset
+                    and (receipt.get('identity') or {}).get('serial')):
+                pending[plan.slot] = PendingReset(plan, receipt['status'], {
+                    'requested': False, 'result': 'skipped', 'verified': False})
+        next_reset = 0.0
+        try:
+            for row in list(pending.values()):
+                plan = row.plan
+                identity = receipts[plan.slot]['identity']
+                progress.slot = plan.slot
+                progress.stage('restoring-board-os')
+                while (remaining := next_reset - time.monotonic()) > 0:
+                    progress.check()
+                    progress.cancelled.wait(min(remaining, RESTORE_POLL_INTERVAL))
                 progress.check()
-                SlotAction(self.origin, self._token, plan.key, 'reset', plan.reset, False).run(
-                    progress.check, outcome=issued)
+                row.record['started_at'] = time.time()
+                if identity['serial'] in self.slots_service.in_use:
+                    row.record['error'] = 'board-busy'
+                else:
+                    self.reset_slot(row, identity, progress)
+                if row.record['requested']:
+                    next_reset = row.issued_at + RESTORE_MIN_GAP
+                if row.record['result'] == 'reset' and row.watch is not None:
+                    progress.restore(plan.slot, row.status, dict(row.record, verification='waiting'))
+                else:
+                    self.finish_reset(pending.pop(plan.slot), progress, 'not-watched')
+
+            while pending:
+                for slot, row in list(pending.items()):
+                    progress.slot = slot
+                    progress.check()
+                    if time.monotonic() >= row.deadline:
+                        result = 'timeout'
+                    else:
+                        try:
+                            result = row.watch.poll(self.manager)
+                        except Exception as error:
+                            _raise_if_stopped(error)
+                            result = 'not-watched'
+                        else:
+                            if time.monotonic() >= row.deadline:
+                                result = 'timeout'
+                    if result:
+                        self.finish_reset(pending.pop(slot), progress, result)
+                if pending:
+                    left = min(row.deadline for row in pending.values()) - time.monotonic()
+                    progress.cancelled.wait(max(0, min(left, RESTORE_POLL_INTERVAL)))
+            progress.check()
+        except RegistryUnavailable:
+            # The last write may have committed. Only the owner can settle
+            # its persisted waiting rows on failure or startup recovery.
+            raise
+        except Exception as error:
+            self.stop_resets(pending, progress, cancelled=task_cancelled(error))
+            raise
+
+    def stop_resets(self, pending, progress, *, cancelled):
+        for row in pending.values():
+            record = row.record
+            if 'started_at' not in record:
+                if cancelled:
+                    continue
+                record.update(started_at=time.time(), error='batch-stopped')
+            elif record['result'] != 'reset':
+                if cancelled:
+                    record.update(result='cancelled', error='task cancelled')
+                else:
+                    record.update(result='failed', error='controller-not-acknowledged' if record['requested']
+                                  else 'control-not-sent')
+            try:
+                self.finish_reset(row, progress, 'cancelled' if cancelled else 'not-watched')
+            except Exception as secondary:
+                # Never repeat an uncertain journal write or replace the
+                # exception that stopped the batch with a reporting error.
+                log.warning('Batch %s could not settle reset for slot %s (%s)',
+                            self.task_id, row.plan.slot, type(secondary).__name__)
+                if isinstance(secondary, RegistryUnavailable):
+                    break
+
+    def reset_slot(self, row, identity, progress):
+        plan, record = row.plan, row.record
+
+        def issued(value):
+            if value == 'acknowledged' and record['requested']:
                 record['result'] = 'reset'
-            except TaskCancelled:
-                record.update(result='cancelled', error='task cancelled')
-                record['finished_at'] = time.time()
-                self.record_restore(plan, status, record, progress)
-                raise
-            except TaskError as error:
-                record.update(result='failed', error=str(error)[:512])
-                log.warning('Batch %s could not restore slot %s (%s)', self.task_id, plan.slot, error.status)
-            record['finished_at'] = time.time()
-            self.record_restore(plan, status, record, progress)
+            if value != 'issued':
+                return
+            # Snapshot after HA preparation, immediately before dispatch.
+            echo = self.echoes.get(plan.slot)
+            if echo is not None:
+                try:
+                    row.watch = ConsoleBootWatch(echo.device, identity['connection_id'])
+                except Exception as error:
+                    _raise_if_stopped(error)
+                    row.watch = None
+            progress.check()
+            record.update(requested=True, started_at=time.time())
+            row.issued_at = time.monotonic()
+
+        try:
+            SlotAction(self.origin, self._token, plan.key, 'reset', plan.reset, False).run(
+                progress.check, outcome=issued)
+            if record['result'] != 'reset':
+                record.update(result='failed', error='controller-not-acknowledged' if record['requested']
+                              else 'control-not-sent')
+        except TaskError as error:
+            _raise_if_stopped(error)
+            if record['result'] != 'reset':
+                record.update(result='failed', error=self.message(error))
+            log.warning('Batch %s could not restore slot %s (%s)', self.task_id, plan.slot, error.status)
+
+    def finish_reset(self, row, progress, verification):
+        record = row.record
+        progress.slot = row.plan.slot
+        record['finished_at'] = max(record['started_at'], time.time())
+        if record['result'] == 'reset':
+            record.update(verification=verification, verified=verification == 'linux')
+            if record['verified']:
+                record['verified_at'] = record['finished_at']
+        self.record_restore(row.plan, row.status, record, progress)
 
     def record_restore(self, plan, status, record, progress):
         """Show the restore in progress and archive it on the slot receipt."""
-        progress.restore(plan.slot, status, record)
         try:
             self.step('restore-slot', slot=plan.slot, restore=dict(record))
         except TaskError as error:
-            if isinstance(error, RegistryUnavailable):
-                raise
+            _raise_if_stopped(error)
             log.warning('Batch %s could not record the restore of slot %s (%s)',
                         self.task_id, plan.slot, error.status)
+        progress.restore(plan.slot, status, record)
 
 
 def start(slots, payload):

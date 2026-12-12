@@ -229,8 +229,19 @@ func probeBatchSlot(t *testing.T, conn *sql.Conn, id, client string, p batchProb
 		Observation: json.RawMessage(fmt.Sprintf(`{"connection_id":%q,"serial":%q,"device":%s}`,
 			p.echo, p.serial, p.selector()))}
 	flashEEPROMCall(t, conn, finish, "finish")
+	e := identityEvidence()
+	e.AnyUART, e.UART, e.Identity.Serial, e.Binding = true, nil, p.serial, nil
+	e.Echo.Consoles[0].ConnectionID = p.echo
+	first, err := classifyWiringDiagnosis(e)
+	if err != nil || first.Code != "unknown" || first.Checks[len(first.Checks)-1].Status != "pending" {
+		t.Fatalf("probed diagnosis: %+v %v", first, err)
+	}
+	raw, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
 	done := batchJournalOK(t, conn, identifyBatchRequest{Action: "finish-slot", Actor: "web", TaskID: id, Slot: p.slot,
-		Status: "probed", Diagnosis: json.RawMessage(`{"echo_lines":1}`)})
+		Status: "probed", Diagnosis: raw})
 	if done.Receipt == nil {
 		t.Fatalf("finish-slot returned no receipt for slot %d", p.slot)
 	}
@@ -898,6 +909,7 @@ func TestIdentifyBatchRecordsSlotSaveOncePerSlot(t *testing.T) {
 
 func TestIdentifyBatchRestoreReceiptIsArchivedAndValidatedInProgress(t *testing.T) {
 	conn, req := identifyBatchFixture(t)
+	req.RestoreOS = true
 	ctx := t.Context()
 	releaseFixtureLease(t, conn)
 	probe := twoSlotProbes()[0]
@@ -905,7 +917,20 @@ func TestIdentifyBatchRestoreReceiptIsArchivedAndValidatedInProgress(t *testing.
 	batchJournalOK(t, conn, batchBindRequest(id, probe, []string{probe.echo}, batchPending))
 	batchJournalOK(t, conn, identifyBatchRequest{Action: "slot-binding", Actor: "web", TaskID: id, Slot: 0,
 		SlotSave: json.RawMessage(`{"state":"saved","revision":"` + strings.Repeat("a", 64) + `"}`)})
-	restore := `{"requested":true,"result":"reset","started_at":10,"finished_at":12}`
+	waiting := `{"requested":true,"result":"reset","started_at":10,"verification":"waiting"}`
+	progressOnly := json.RawMessage(`{"phase":"restoring-board-os","slot":0,"total":1,"slots":[{"slot":0,"status":"bound","restore":` + waiting + `}]}`)
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "update", Actor: "web", TaskID: id, Progress: progressOnly})
+	for _, invalid := range []string{waiting,
+		`{"requested":true,"result":"reset","verified":true,"verification":"timeout"}`,
+		`{"requested":true,"result":"failed","verification":"linux","verified":true,"verified_at":1,"finished_at":2}`,
+		`{"requested":true,"result":"reset","verification":"linux"}`,
+		`{"requested":true,"result":"reset","verification":"linux","verified":true,"verified_at":9,"started_at":10,"finished_at":12}`,
+		`{"result":"failed","error":"` + strings.Repeat("板", 171) + `"}`} {
+		_, err := identifyBatchJournal(ctx, conn, identifyBatchRequest{Action: "restore-slot", Actor: "web", TaskID: id,
+			Slot: 0, Restore: json.RawMessage(invalid)})
+		checkDesktopFailure(t, err, 400)
+	}
+	restore := `{"requested":true,"result":"reset","started_at":10,"finished_at":12,"verified":true,"verification":"linux","verified_at":11}`
 	batchJournalOK(t, conn, identifyBatchRequest{Action: "restore-slot", Actor: "web", TaskID: id, Slot: 0,
 		Restore: json.RawMessage(restore)})
 	// One restore record per slot.
@@ -921,7 +946,8 @@ func TestIdentifyBatchRestoreReceiptIsArchivedAndValidatedInProgress(t *testing.
 
 	batchJournalOK(t, conn, identifyBatchRequest{Action: "complete", Actor: "web", TaskID: id})
 	_, result := readBatchResult(t, conn, id)
-	if receipt := result.receipt(0); receipt == nil || receipt.Restore == nil || !receipt.Restore.Requested ||
+	if receipt := result.receipt(0); !result.RestoreOS || receipt == nil || receipt.Restore == nil || !receipt.Restore.Requested ||
+		!receipt.Restore.Verified || receipt.Restore.Verification != "linux" || receipt.Restore.VerifiedAt != 11 ||
 		receipt.Restore.Result != "reset" || receipt.Restore.StartedAt != 10 || receipt.Restore.FinishedAt != 12 {
 		t.Fatalf("archived receipt lost the restore outcome: %+v", receipt)
 	}
@@ -1418,5 +1444,157 @@ func TestIdentifyBatchRegistryProtocolRoute(t *testing.T) {
 	wire, err = handleRegistryRequest(ctx, header, line, nil, nil, nil, handlers, nil)
 	if err != nil || wire.Status != 429 {
 		t.Fatalf("busy worker must be refused before the registry: %+v %v", wire, err)
+	}
+}
+
+func TestIdentifyBatchSlotDiagnosis(t *testing.T) {
+	conn, req := identifyBatchFixture(t)
+	releaseFixtureLease(t, conn)
+	probe := twoSlotProbes()[0]
+	id := probeOneSlotForBind(t, conn, req, probe)
+	e := identityEvidence()
+	e.AnyUART, e.UART, e.Identity.Serial = true, nil, probe.serial
+	_, before := readBatchResult(t, conn, id)
+	if first, ok := decodeWiringDiagnosis(before.receipt(probe.slot).Diagnosis); !ok || first.Code != "unknown" {
+		t.Fatalf("unexpected first pass diagnosis: %+v", first)
+	}
+	d, err := classifyWiringDiagnosis(e)
+	if err != nil || d.Code != "ok" || d.UARTPort != e.Echo.Consoles[0].Dev {
+		t.Fatalf("diagnosis %+v: %v", d, err)
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := identifyBatchRequest{Action: "slot-diagnosis", Actor: "web", TaskID: id, Slot: probe.slot, Diagnosis: raw}
+	_, err = identifyBatchJournal(t.Context(), conn, record)
+	checkDesktopFailure(t, err, 409)
+	batchJournalOK(t, conn, batchBindRequest(id, probe, []string{probe.echo}, batchPending))
+	for status, invalid := range map[int]string{400: "{}", 413: strings.Repeat("x", maxBatchDiagnosisBytes+1)} {
+		bad := record
+		bad.Diagnosis = json.RawMessage(invalid)
+		_, err = identifyBatchJournal(t.Context(), conn, bad)
+		checkDesktopFailure(t, err, status)
+	}
+	reply := batchJournalOK(t, conn, record)
+	if ack, _ := json.Marshal(reply); string(ack) != `{"changed":true}` {
+		t.Fatalf("unexpected acknowledgement %s", ack)
+	}
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "complete", Actor: "web", TaskID: id})
+	_, result := readBatchResult(t, conn, id)
+	if got, ok := decodeWiringDiagnosis(result.receipt(probe.slot).Diagnosis); !ok || got.Code != "ok" ||
+		got.UARTPort != d.UARTPort || got.Checks[len(got.Checks)-1].Code != "binding-done" {
+		t.Fatalf("archived diagnosis %+v", got)
+	}
+}
+
+func TestWiringUniqueEchoOnly(t *testing.T) {
+	for _, status := range []string{"other", "ambiguous", "none"} {
+		e := identityEvidence()
+		e.AnyUART, e.UART, e.Echo.Status = true, nil, status
+		if status == "none" {
+			e.Echo.Consoles = nil
+		}
+		if d, err := classifyWiringDiagnosis(e); err != nil || d.UARTPort != "" {
+			t.Fatalf("%s: %+v %v", status, d, err)
+		}
+	}
+}
+
+func TestIdentifyBatchFailureMessage(t *testing.T) {
+	conn, req := identifyBatchFixture(t)
+	req.Slots = req.Slots[:1]
+	id := acceptAndClaimBatch(t, conn, req)
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "prepare-slot", Actor: "web", TaskID: id, Slot: 0})
+	finish := identifyBatchRequest{Action: "finish-slot", Actor: "web", TaskID: id, Slot: 0,
+		Status: "failed", Code: "control-not-sent"}
+	for _, bad := range []string{"bad\nline", "bad\u007f", strings.Repeat("板", 86)} {
+		finish.Error = bad
+		_, err := identifyBatchJournal(t.Context(), conn, finish)
+		checkDesktopFailure(t, err, 400)
+	}
+	finish.Error = strings.Repeat("板", 85) + "!"
+	batchJournalOK(t, conn, finish)
+	_, result := readBatchResult(t, conn, id)
+	if got := result.receipt(0); got.Message != finish.Error || got.Code != finish.Code {
+		t.Fatalf("failure cause lost: %+v", got)
+	}
+}
+
+func TestIdentifyBatchRestoreErrorBytes(t *testing.T) {
+	conn, req := identifyBatchFixture(t)
+	releaseFixtureLease(t, conn)
+	probe := twoSlotProbes()[0]
+	id := probeOneSlotForBind(t, conn, req, probe)
+	batchJournalOK(t, conn, batchBindRequest(id, probe, []string{probe.echo}, batchPending))
+	message := strings.Repeat("板", 170) + "!!"
+	restore := `{"result":"failed","error":"` + message + `"}`
+	batchJournalOK(t, conn, identifyBatchRequest{Action: "restore-slot", Actor: "web", TaskID: id, Slot: 0,
+		Restore: json.RawMessage(restore)})
+	_, result := readBatchResult(t, conn, id)
+	if result.receipt(0).Restore.Error != message {
+		t.Fatal("lost restore error")
+	}
+	if !(identifyBatchRestore{Result: "reset", Requested: true}).valid(false) {
+		t.Fatal("legacy reset without verification rejected")
+	}
+}
+
+func TestIdentifyBatchRestoreInterrupted(t *testing.T) {
+	for _, mode := range []string{"fail", "restart", "archived", "unconfirmed", "mismatched"} {
+		t.Run(mode, func(t *testing.T) {
+			conn, req := identifyBatchFixture(t)
+			req.RestoreOS = true
+			releaseFixtureLease(t, conn)
+			probe := twoSlotProbes()[0]
+			id := probeOneSlotForBind(t, conn, req, probe)
+			batchJournalOK(t, conn, batchBindRequest(id, probe, []string{probe.echo}, batchPending))
+			batchJournalOK(t, conn, identifyBatchRequest{Action: "slot-binding", Actor: "web", TaskID: id, Slot: 0,
+				SlotSave: json.RawMessage(`{"state":"saved","revision":"` + strings.Repeat("a", 64) + `"}`)})
+			row := identifyBatchProgressSlot{Slot: 0, Status: "bound", Serial: probe.serial}
+			if mode != "unconfirmed" {
+				row.Restore = &identifyBatchRestore{Requested: true, Result: "reset", StartedAt: 10, Verification: "waiting"}
+			}
+			if mode == "mismatched" {
+				row.Serial = "OTHER-BOARD"
+			}
+			progress, _ := json.Marshal(identifyBatchProgress{Phase: "restoring-board-os", Total: 1,
+				Slots: []identifyBatchProgressSlot{row}})
+			batchJournalOK(t, conn, identifyBatchRequest{Action: "update", Actor: "web", TaskID: id, Progress: progress})
+			if mode == "archived" {
+				batchJournalOK(t, conn, identifyBatchRequest{Action: "restore-slot", Actor: "web", TaskID: id,
+					Restore: json.RawMessage(`{"requested":true,"result":"reset","started_at":10,"finished_at":12,"verified":true,"verification":"linux","verified_at":11}`)})
+			}
+			want := "interrupted"
+			if mode == "fail" {
+				want = "failed"
+				batchJournalOK(t, conn, identifyBatchRequest{Action: "fail", Actor: "web", TaskID: id, Error: "worker stopped"})
+			} else if count, err := RecoverBoard(t.Context(), conn); err != nil || count != 1 {
+				t.Fatalf("restart: %d %v", count, err)
+			}
+			state, result := readBatchResult(t, conn, id)
+			receipt := result.receipt(0)
+			if state != want || receipt.Status != "bound" || receipt.SlotBinding.State != "saved" ||
+				batchCountRows(t, conn, "SELECT count(*) FROM station_usb_enumeration") != 0 {
+				t.Fatalf("lost identification or lock not released: %s %+v", state, receipt)
+			}
+			var raw string
+			var final identifyBatchProgress
+			if err := conn.QueryRowContext(t.Context(), "SELECT progress FROM tasks WHERE id=?", id).Scan(&raw); err != nil ||
+				json.Unmarshal([]byte(raw), &final) != nil || final.Phase != "batch-finished" || len(final.Slots) != 1 ||
+				strings.Contains(raw, "waiting") {
+				t.Fatalf("unfinished progress: %s %v", raw, err)
+			}
+			r := receipt.Restore
+			if mode == "unconfirmed" || mode == "mismatched" {
+				if r != nil || final.Slots[0].Restore != nil {
+					t.Fatal("invented reset")
+				}
+			} else if r == nil || !r.valid(false) || r.StartedAt != 10 || !r.Requested || r.Result != "reset" ||
+				final.Slots[0].Restore == nil || *final.Slots[0].Restore != *r ||
+				mode == "archived" && !r.Verified || mode != "archived" && (r.Verified || r.Verification != "not-watched") {
+				t.Fatalf("lost reset: %+v %s", r, raw)
+			}
+		})
 	}
 }

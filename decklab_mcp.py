@@ -140,8 +140,8 @@ PORT_SELECTOR = re.compile(r'(?i)^port:(.*)$', re.S)
 # A Home Assistant controller ID as ha_slots.CONTROLLER_ID accepts it.
 BATCH_CONTROLLER = re.compile(r'[a-zA-Z0-9_-]{1,100}')
 # The fields of a batch slot receipt an Agent needs; the task keeps the rest.
-BATCH_SLOT_FIELDS = ('slot', 'status', 'code', 'serial', 'port_alias', 'port', 'usb', 'slot_binding', 'diagnosis',
-                     'blocking_task_id')
+BATCH_SLOT_FIELDS = ('slot', 'status', 'code', 'message', 'serial', 'port_alias', 'port', 'usb', 'slot_binding',
+                     'diagnosis', 'blocking_task_id', 'restore')
 
 
 def batch_slot_rows(task):
@@ -1023,7 +1023,7 @@ class Adapter:
         except ClientError as error:
             raise SubmissionUnconfirmed(request_id, error) from error
 
-    def identify_control_batch(self, controller, slots, request_id, *, allow_agent=True, token=None):
+    def identify_control_batch(self, controller, slots, request_id, *, allow_agent=True, restore_os=False, token=None):
         """Start one batch identification of a saved Home Assistant controller.
 
         The adapter reads the wiring revision, scans the controller with its
@@ -1039,6 +1039,8 @@ class Adapter:
             raise ClientError('Choose one saved controller ID and 1 to 4 distinct slot numbers from 0 to 3')
         if type(allow_agent) is not bool:
             raise ClientError('allow_agent must be a boolean')
+        if type(restore_os) is not bool:
+            raise ClientError('restore_os must be a boolean')
         client = self.client(token)
 
         def verified(result):
@@ -1068,7 +1070,7 @@ class Adapter:
         if not scanned.get('scan') or any(key not in present for key in keys):
             raise ClientError('A selected slot is not in the live controller inventory', status=409)
         payload = {'scan': scanned['scan'], 'slots': keys, 'revision': scanned.get('revision', listed.get('revision')),
-                   'allow_agent': allow_agent, 'request_id': request_id}
+                   'allow_agent': allow_agent, 'restore_os': restore_os, 'request_id': request_id}
         try:
             result = client.request('/api/identify-batch', payload=payload)
         except ClientError as error:
@@ -2949,10 +2951,10 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=write, structured_output=True)
     def identify_boards_at_control_slots(controller: str, slots: list[int], request_id: str, ctx: Context,
-                                         allow_agent: bool = True) -> dict[str, Any]:
-        """Owner only. With explicit user approval reset the listed slots (0-3) of one saved Home Assistant controller into USB download mode, one at a time, and identify each board by its USB serial and the UART that echoed. A slot whose previous board is busy is skipped without a reset. Each bound slot is saved right after binding; a slot that could not be saved stays bound and unsaved with the reason. allow_agent defaults to true and applies only to boards new to their slot; the same board keeps its existing value. Returns the batch task; poll get_task(request_id=...) instead of calling again. Each slot reports serial, port_alias, the USB port, its slot number, slot_binding and diagnosis."""
+                                         allow_agent: bool = True, restore_os: bool = False) -> dict[str, Any]:
+        """Owner only, with explicit user approval. Identify slots 0-3 of one saved Home Assistant controller in two passes. First reset each selected slot into USB download mode and probe its serial and unique UART echo without saving. Skip busy boards. Then exclude duplicate serials and bind each eligible slot, saving it immediately after binding. A failed save leaves the identity bound with a reason. allow_agent defaults to true for new boards. The same board keeps its setting. After pass two, optional restore_os (default false) resets bound boards in slot order at least 2 seconds apart and watches their UARTs in parallel for Linux startup. Reset or observation failure leaves identification and saves unchanged. Allow up to 90 extra seconds per board. The batch holds exclusive USB enumeration throughout, so other identification, verification and flash probes return HTTP 423. Poll get_task(request_id=...) instead of resubmitting. Check each slot's serial, port_alias, USB port, slot_binding, diagnosis, message and restore. Only restore.verified=true confirms a Linux marker."""
         return owner_call(ctx, adapter.identify_control_batch, controller=controller, slots=slots,
-                          request_id=request_id, allow_agent=allow_agent)
+                          request_id=request_id, allow_agent=allow_agent, restore_os=restore_os)
 
     return server
 
