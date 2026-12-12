@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 )
 
 const controlDownloadKind = "hardware-enter-download"
@@ -663,17 +662,4 @@ func controlDownloadJournal(ctx context.Context, db *sql.Conn, req controlDownlo
 			return controlDownloadReply{}, controlDownloadInvalid
 		}
 	})
-}
-
-// boundedDownloadError returns a single-line, bounded copy of a collector
-// failure for the hardware task receipt.
-func boundedDownloadError(text string) string {
-	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool {
-		return r < 32 || r == 127 || r >= 128 && r <= 159
-	}), " ")
-	text = strings.TrimSpace(text)
-	if runes := []rune(text); len(runes) > 400 {
-		text = string(runes[:400]) + "…"
-	}
-	return text
 }

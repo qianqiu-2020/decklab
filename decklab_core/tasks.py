@@ -32,13 +32,29 @@ DISCRETE_TASK_KINDS = ('identify', 'ssh-enable', 'ssh-connect', 'adb-connect', '
 
 
 class TaskError(ValueError):
-    def __init__(self, message, status=400):
+    def __init__(self, message, status=400, *, blocking_task_id=None, code=None):
         super().__init__(message)
         self.status = status
+        if blocking_task_id is not None:
+            self.blocking_task_id = blocking_task_id
+        if code is not None:
+            self.code = code
+
+
+class ControllerUnreachable(TaskError):
+    """The controller could not be reached before dispatch."""
+
+
+class SlotEntityUnavailable(TaskError):
+    """The controller responded but the requested slot is unavailable."""
 
 
 class TaskCancelled(Exception):
     pass
+
+
+def task_cancelled(error):
+    return isinstance(error, TaskCancelled) or getattr(error, 'code', '') in ('cancelled', 'authorization-revoked')
 
 
 class TaskPolicyUnavailable(TaskError):
@@ -1341,11 +1357,12 @@ class TaskManager:
                 logging.getLogger(__name__).warning(
                     'Task %s lost its native registry receipt and its final state', context.id)
         except Exception as error:
-            cancelled = isinstance(error, TaskCancelled) or getattr(error, 'code', '') in ('cancelled', 'authorization-revoked')
+            cancelled = task_cancelled(error)
             if context.store is self.store:
                 self._record_failure(context.id, str(error), cancelled, entered)
             else:
-                self._record_failure(context.id, str(error), cancelled, entered, store=context.store)
+                failure_message = getattr(type(context.store), 'failure_message', str)
+                self._record_failure(context.id, failure_message(error), cancelled, entered, store=context.store)
         finally:
             if not getattr(context, 'defer_active_release', False):
                 with self._lock:

@@ -387,7 +387,7 @@ class HardwareOperation:
             receipt['transport'] = name
             context.store.update(context.id, result={'control': receipt})
         slots = getattr(self.manager, 'control_slots', None)
-        guard = slots.using(self.serial, self.action, self.command) if slots else nullcontext()
+        guard = slots.using(self.serial, self.action, self.command, task_id=context.id) if slots else nullcontext()
         with guard, transactions.actor_scope(self.actor, self.client_id), \
                 transactions.task_scope(context.cancelled, self.connection, self.stop, task_id=context.id), \
                 transactions.begin('hardware-' + self.action, self.command.timeout + (16 if controlled else 1),

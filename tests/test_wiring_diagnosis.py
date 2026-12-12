@@ -11,7 +11,9 @@ from decklab_core import boot_stage
 from decklab_core.esphome_control import PROVIDER
 from decklab_core.native_slot_control import SlotConsole, _wait_for_new_target, start_download
 from decklab_core.storage import IdentityError
-from decklab_core.tasks import TaskError
+from decklab_core.transactions import TransactionError
+from decklab_core.tasks import (ControllerUnreachable, RegistryUnavailable, SlotEntityUnavailable,
+                                TaskCancelled, TaskError)
 from decklab_core.wiring_diagnosis import (
     BootOutputObserver, WiringEvidence, boot_marker, classify, echo_status, identity_status, record_diagnosis,
     valid_diagnosis,
@@ -326,7 +328,7 @@ class FakeReader:
 
 class StartDownloadTests(unittest.TestCase):
     def run_identification(self, *, serial='SN-EXAMPLE-1', echo=None, owner_reply=None, link_sent=True,
-                           bind_error=None):
+                           bind_error=None, dispatch=None, check_wiring=lambda: None):
         clock = FakeTime()
         device = FakeDevice('a', 'uart-a')
         other = FakeDevice('b', 'uart-b', serial='SN-EXAMPLE-2')
@@ -345,7 +347,7 @@ class StartDownloadTests(unittest.TestCase):
         def start_board(kind, actor, client, serial_, run, **options):
             try:
                 outcome['result'] = run(context)
-            except (TaskError, IdentityError) as error:
+            except (TaskError, TaskCancelled, IdentityError, TransactionError) as error:
                 outcome['error'] = error
             return {'id': context.id}
         manager.tasks = SimpleNamespace(registry_owner=owner, store=store, start_board=start_board)
@@ -378,10 +380,102 @@ class StartDownloadTests(unittest.TestCase):
                 patch('decklab_core.native_slot_control.EEPROMTask', reader), \
                 patch('decklab_core.native_slot_control.time', clock), \
                 patch('decklab_core.native_control_download.time', clock):
-            start_download(console, controller, 'client-1', 'request-1', 'digest', lambda: None, send, lambda: None)
+            start_download(console, controller, 'client-1', 'request-1', 'digest', check_wiring, dispatch or send, lambda: None)
         evidence = owner.wiring_diagnosis.call_args.kwargs['evidence'] if owner.wiring_diagnosis.called else None
         return SimpleNamespace(outcome=outcome, manager=manager, device=device, other=other, updates=updates,
-                               evidence=evidence)
+                               evidence=evidence, issued=context.issued)
+
+    def test_refusal_inside_send_records_the_second_wiring_check(self):
+        refusal = TaskError('原板已上线，未发送控制请求', 423)
+        check_wiring = Mock(side_effect=[None, refusal])
+
+        def dispatch(check, report, transport):
+            check()
+            report('issued')
+
+        run = self.run_identification(dispatch=dispatch, check_wiring=check_wiring,
+                                      owner_reply=diagnosis('control-not-sent'))
+        self.assertIs(run.outcome['error'], refusal)
+        self.assertEqual(check_wiring.call_count, 2)
+        run.issued.assert_not_called()
+        self.assertEqual(run.evidence['control'], {'result': 'not-sent', 'serial_written': False})
+        self.assertEqual(run.evidence['error'], str(refusal))
+        self.assertEqual(run.updates[-1]['result']['diagnosis']['code'], 'control-not-sent')
+        run.manager.bind_linked_console.assert_not_called()
+
+    def test_missing_dispatch_callback_is_not_evidence_of_refusal(self):
+        run = self.run_identification(dispatch=Mock())
+        self.assertNotIn('control', run.evidence)
+        self.assertEqual(run.outcome['error'].status, 502)
+
+    def test_dispatch_error_after_issue_is_never_preflight(self):
+        def dispatch(check, report, transport):
+            report('issued')
+            raise ControllerUnreachable('控制器未回复', 502)
+
+        run = self.run_identification(dispatch=dispatch, owner_reply=diagnosis('controller-not-acknowledged'))
+        run.issued.assert_called_once_with()
+        self.assertTrue(run.evidence['controller']['present'])
+        self.assertEqual(run.evidence['control']['result'], 'not-acknowledged')
+        self.assertEqual(run.updates[-1]['result']['diagnosis']['code'], 'controller-not-acknowledged')
+
+    def test_no_dispatch_evidence_for_cancellation_registry_loss_or_prior_check(self):
+        for error in (TaskCancelled(), TransactionError('cancelled', '已取消'),
+                      TaskError('已撤销', code='authorization-revoked'), RegistryUnavailable()):
+            run = self.run_identification(dispatch=Mock(side_effect=error), owner_reply=diagnosis('cancelled'))
+            self.assertIs(run.outcome['error'], error)
+            run.issued.assert_not_called()
+            if isinstance(error, RegistryUnavailable):
+                self.assertIsNone(run.evidence)
+            else:
+                self.assertNotIn('control', run.evidence)
+                self.assertEqual(run.evidence['error'], 'cancelled')
+        dispatch = Mock()
+        run = self.run_identification(dispatch=dispatch, check_wiring=Mock(side_effect=TaskError('接线已变化')))
+        dispatch.assert_not_called()
+        self.assertNotIn('control', run.evidence)
+
+    def test_send_failure_uses_types_not_the_text_and_keeps_prior_codes(self):
+        for cls, code in ((ControllerUnreachable, 'controller-offline'),
+                          (SlotEntityUnavailable, 'control-not-sent'), (TaskError, 'control-not-sent')):
+            evidence = WiringEvidence()
+            evidence.controller(present=True, identity='fixture')
+            self.assertEqual(evidence.send_failure(cls('相同消息'), {}, issued=False), code)
+            self.assertEqual(evidence.document['controller']['present'], cls is not ControllerUnreachable)
+            self.assertEqual(evidence.document['control']['result'], 'not-sent')
+        evidence = WiringEvidence()
+        evidence.controller(present=True)
+        self.assertEqual(evidence.send_failure(TaskError('占用'), {}, issued=False, code='prior-board-busy'),
+                         'prior-board-busy')
+        self.assertNotIn('control', evidence.document)
+        self.assertEqual(evidence.send_failure(TaskError('写入'), {'serial_written': True}, issued=False),
+                         'controller-not-acknowledged')
+        for error in (RegistryUnavailable(), TaskCancelled()):
+            with self.assertRaises(type(error)):
+                evidence.send_failure(error, {}, issued=False)
+
+    def test_native_control_failure_keeps_only_operator_errors(self):
+        from decklab_core.native_board_tasks import NativeControlTaskStore
+        from decklab_core.tasks import TaskContext, TaskManager
+
+        owner = Mock(supports_board=True, supports_desktop=False, supports_transfer=False)
+        manager = TaskManager(None, registry_owner=owner)
+        context = TaskContext('c' * 24, NativeControlTaskStore(owner, manager.store), tracks_outcome=True)
+        for error, expected in ((TaskError('接线变化', 409), '接线变化'), (OSError('private helper path'), ''),
+                                (TransactionError('input-owned', '串口已由 private-actor 占用', 423), '串口输入仍由其他操作占用')):
+            manager._run(context, Mock(side_effect=error))
+            owner.board_state.assert_called_once_with(context.id, 'fail', control=True, error=expected,
+                                                      cancelled=False, entered=True)
+            owner.board_state.reset_mock()
+        suffix = '（阻塞任务：' + 'b' * 24 + '）'
+        message = NativeControlTaskStore.failure_message(TaskError('板' * 3000 + suffix, 423))
+        self.assertEqual(len(message), 2048)
+        self.assertTrue(message.endswith(suffix))
+        legacy = TaskError('reason', 423)
+        self.assertEqual((str(legacy), legacy.status), ('reason', 423))
+        self.assertFalse(hasattr(legacy, 'blocking_task_id'))
+        error = TaskError('reason', 423, blocking_task_id='b' * 24, code='busy')
+        self.assertEqual((error.code, error.blocking_task_id), ('busy', 'b' * 24))
 
     def test_success_binds_and_returns_the_diagnosis(self):
         run = self.run_identification()

@@ -83,6 +83,7 @@ type controlResult struct {
 	// Diagnosis is the slot identification's wiring evidence chain; it may
 	// appear on any update and stays in the final result.
 	Diagnosis json.RawMessage `json:"diagnosis,omitempty"`
+	notSent   bool
 }
 
 var controlIdentifier = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,100}$`)
@@ -95,9 +96,11 @@ func readControlResult(raw json.RawMessage) (controlResult, bool) {
 		return result, false
 	}
 	if result.Diagnosis != nil {
-		if _, ok := decodeWiringDiagnosis(result.Diagnosis); !ok {
+		diagnosis, ok := decodeWiringDiagnosis(result.Diagnosis)
+		if !ok {
 			return result, false
 		}
+		result.notSent = diagnosis.Code == "control-not-sent"
 	}
 	r := result.Control
 	expectedResult := ""
@@ -294,6 +297,11 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				string(req.Progress), desktopJournalTime(), req.TaskID)
 			return err == nil, err
 		}
+		// A diagnosis cannot contradict a durable dispatch or survive a
+		// later dispatch after a refusal.
+		if binding.Issued && after.notSent {
+			return false, invalid
+		}
 		if req.Result != nil && binding.SlotControl != nil && !binding.SlotControl.matchesReceipt(after.Control) {
 			return false, invalid
 		}
@@ -315,6 +323,9 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 		var audit, message string
 		switch req.Event {
 		case "issue":
+			if diagnosis, ok := decodeWiringDiagnosis(value["diagnosis"]); ok && diagnosis.Code == "control-not-sent" {
+				return false, invalid
+			}
 			if cancelled {
 				return false, &QueueFailure{409, "task cancelled"}
 			}
@@ -473,7 +484,7 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 					message = "download controller acknowledged; USB observation did not complete"
 					// Keep the collector's reason so a caller can tell a held,
 					// ambiguous or vanished target from a missing device.
-					if reason := boundedDownloadError(req.Error); reason != "" {
+					if reason := boundedControlError(req.Error, 400); reason != "" {
 						message += ": " + reason
 						value["download_error"], _ = json.Marshal(reason)
 					}
@@ -488,7 +499,7 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 					}
 				}
 			} else {
-				message = "board control preflight failed; no control request sent"
+				message = controlPreflightError(ctx, tx, req, binding.SlotControl)
 			}
 		default:
 			return false, invalid
@@ -530,4 +541,55 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 		}
 		return true, nil
 	})
+}
+
+// boundedControlError returns a single-line, bounded copy of a collector
+// failure for the hardware task receipt.
+func boundedControlError(text string, limit int) string {
+	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	}), " ")
+	text = strings.TrimSpace(text)
+	if runes := []rune(text); len(runes) > limit {
+		text = string(runes[:limit]) + "…"
+	}
+	return text
+}
+
+var controlPreflightMessages = map[string]string{
+	"BMC control preflight failed; no control request sent":             "BMC 控制器预检未通过，未发出控制请求。",
+	"BMC board mapping changed; no control request sent":                "BMC 槽位映射已变化，未发出控制请求。",
+	"BMC observation failed":                                            "BMC 状态读取失败，未发出控制请求。",
+	"Redfish control preflight failed; no control request sent":         "Redfish 控制器预检未通过，未发出控制请求。",
+	"Redfish system or chassis mapping changed":                         "Redfish 系统或机箱映射已变化，未发出控制请求。",
+	"external control driver preflight failed; no control request sent": "外部控制器预检未通过，未发出控制请求。",
+}
+
+func controlPreflightError(ctx context.Context, tx *sql.Tx, req boardTransition, slot *slotControlAdmission) string {
+	if req.Cancelled {
+		return "任务已取消，未向控制器发出指令。"
+	}
+	// The slot is owner-only. A task reference in its error must name an
+	// actual control on the prior board, never an arbitrary ID from text.
+	reason, tail, found := strings.Cut(req.Error, "（阻塞任务：")
+	suffix := ""
+	if found && slot != nil && slot.PriorSerial != "" {
+		id, closed := strings.CutSuffix(tail, "）")
+		if closed && taskReceiptID.MatchString(id) && id != req.TaskID {
+			var kind string
+			err := tx.QueryRowContext(ctx, "SELECT t.kind FROM tasks t JOIN "+boardSingleTarget+
+				" WHERE t.id=? AND t.state='running' AND x.serial=?", id, slot.PriorSerial).Scan(&kind)
+			if err == nil && controlTaskKind(kind) {
+				suffix = "（阻塞任务：" + id + "）"
+			}
+		}
+	}
+	reason = boundedControlError(reason, 400-utf8.RuneCountInString(suffix))
+	if translated, ok := controlPreflightMessages[reason]; ok {
+		reason = translated
+	}
+	if reason == "" {
+		reason = "发送前检查未通过，没有向控制器发出请求。请查看任务记录。"
+	}
+	return reason + suffix
 }

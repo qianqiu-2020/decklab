@@ -59,7 +59,7 @@ var wiringDiagnosisSteps = [wiringDiagnosisStepCount]string{
 var wiringDiagnosisCodes = map[string]string{
 	"ok": "ok", "ready": "ok", "ready-pair-only": "ok",
 	"pair-only-pending-serial": "warning", "boot-output-unmarked": "warning", "echo-from-other-uart": "warning",
-	"controller-offline": "error", "controller-not-acknowledged": "error", "no-boot-output": "error",
+	"control-not-sent": "error", "controller-offline": "error", "controller-not-acknowledged": "error", "no-boot-output": "error",
 	"no-new-usb": "error", "ambiguous-new-usb": "error", "loader-unavailable": "error",
 	"loader-prepare-failed": "error", "uart-not-wired": "error", "uart-not-collected": "error",
 	"uart-ambiguous": "error", "serial-mismatch": "error", "eeprom-empty": "error",
@@ -76,6 +76,7 @@ var wiringCheckCodes = map[string]bool{
 }
 
 var wiringDiagnosisActions = map[string][]string{
+	"control-not-sent":            {"check-board-status", "check-task-receipt"},
 	"controller-offline":          {"check-controller-usb"},
 	"controller-not-acknowledged": {"check-controller-usb", "retry"},
 	"no-boot-output":              {"check-reset-wire", "check-uart-cable"},
@@ -355,6 +356,9 @@ func (e wiringDiagnosisEvidence) controllerStep() wiringStep {
 func (e wiringDiagnosisEvidence) controlStep() wiringStep {
 	if e.Control == nil {
 		return wiringPending()
+	}
+	if e.Control.Result == "not-sent" && !e.Control.SerialWritten {
+		return wiringFail("control-not-sent")
 	}
 	if e.Control.Result != "acknowledged" {
 		return wiringFail("controller-not-acknowledged")
