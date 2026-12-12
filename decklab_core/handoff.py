@@ -52,7 +52,6 @@ class Handoff:
     created: float = 0
     fresh: bool = False
     identity: object = None
-
     expires: float = 0
     wall_expires: float = 0
 
@@ -97,7 +96,7 @@ def consume(path, max_age=120):
     if (not isinstance(data, dict) or data.get('version') not in (1, 2)
             or not isinstance(saved_boot, str) or not saved_boot
             or type(data.get('created')) not in (int, float)
-            or not 0 <= data['created'] < float('inf')
+            or not 0 <= data['created'] <= sys.float_info.max
             or not isinstance(data.get('connections'), list)
             or not all(map(valid_entry, data['connections']))):
         return Handoff([])
