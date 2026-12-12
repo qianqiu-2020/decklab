@@ -499,7 +499,7 @@ func classifyWiringDiagnosis(e wiringDiagnosisEvidence) (wiringDiagnosis, error)
 	}
 	d := wiringDiagnosis{Version: wiringDiagnosisVersion, Mode: e.Mode, Checks: make([]wiringDiagnosisCheck, 0, wiringDiagnosisStepCount),
 		Actions: []string{}, IdentityStatus: "not-read"}
-	failed, complete := -1, true
+	failed, complete, passed := -1, true, 0
 	for index, step := range results {
 		check := wiringDiagnosisCheck{Step: wiringDiagnosisSteps[index], Status: step.status, Code: step.code}
 		if failed >= 0 {
@@ -508,6 +508,8 @@ func classifyWiringDiagnosis(e wiringDiagnosisEvidence) (wiringDiagnosis, error)
 			failed = index
 		} else if !step.decided() {
 			complete = false
+		} else if step.status == "ok" {
+			passed++
 		}
 		d.Checks = append(d.Checks, check)
 	}
@@ -525,6 +527,12 @@ func classifyWiringDiagnosis(e wiringDiagnosisEvidence) (wiringDiagnosis, error)
 		}
 	case e.Error == "cancelled":
 		d.Code = "cancelled"
+	case e.Error == "" && e.Mode == wiringDiagnosisModeIdentity && e.AnyUART &&
+		e.Binding == nil && passed == wiringDiagnosisStepCount-1 &&
+		e.Identity != nil && e.Identity.Serial != "" && e.Echo != nil && e.Echo.Sent && len(e.Echo.Consoles) == 1:
+		// Batch pass one stops here by design. Keep binding pending until
+		// pass two supplies its own evidence. Ready does not imply a save.
+		d.Code = "ready"
 	default:
 		// An unfinished chain reports its first warning, such as boot output
 		// without a known banner, before falling back to "unknown".

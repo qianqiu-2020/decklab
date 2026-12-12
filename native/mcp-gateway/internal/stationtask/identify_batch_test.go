@@ -233,7 +233,8 @@ func probeBatchSlot(t *testing.T, conn *sql.Conn, id, client string, p batchProb
 	e.AnyUART, e.UART, e.Identity.Serial, e.Binding = true, nil, p.serial, nil
 	e.Echo.Consoles[0].ConnectionID = p.echo
 	first, err := classifyWiringDiagnosis(e)
-	if err != nil || first.Code != "unknown" || first.Checks[len(first.Checks)-1].Status != "pending" {
+	if err != nil || first.Code != "ready" || first.Severity != "ok" || len(first.Actions) != 0 ||
+		first.Checks[len(first.Checks)-1] != (wiringDiagnosisCheck{Step: "binding", Status: "pending"}) {
 		t.Fatalf("probed diagnosis: %+v %v", first, err)
 	}
 	raw, err := json.Marshal(first)
@@ -1080,6 +1081,24 @@ func batchHolds(t *testing.T, conn *sql.Conn, id, state string) int {
 }
 
 func TestIdentifyBatchCancelAndTerminalReleaseEverything(t *testing.T) {
+	t.Run("cancel after probe before commit", func(t *testing.T) {
+		conn, req := identifyBatchFixture(t)
+		releaseFixtureLease(t, conn)
+		id := acceptAndClaimBatch(t, conn, req)
+		probeBatchSlot(t, conn, id, req.ClientID, twoSlotProbes()[0])
+		if _, err := Schedule(t.Context(), conn, QueueRequest{TaskID: id, Operation: "cancel", Requester: "web"}); err != nil {
+			t.Fatal(err)
+		}
+		stated := true
+		batchJournalOK(t, conn, identifyBatchRequest{Action: "fail", Actor: "web", TaskID: id,
+			Error: "task cancelled", CleanupStated: &stated})
+		state, result := readBatchResult(t, conn, id)
+		slot := result.receipt(0)
+		if state != "cancelled" || slot.Status != "not-run" || slot.Code != "bind-not-run" ||
+			slot.SlotBinding != nil || result.Summary.Bound != 0 || result.receipt(1).Code != "" {
+			t.Fatalf("cancelled after probe: %s %+v", state, result)
+		}
+	})
 	t.Run("cancel queued", func(t *testing.T) {
 		conn, req := identifyBatchFixture(t)
 		reply := batchJournalOK(t, conn, req)
@@ -1455,7 +1474,7 @@ func TestIdentifyBatchSlotDiagnosis(t *testing.T) {
 	e := identityEvidence()
 	e.AnyUART, e.UART, e.Identity.Serial = true, nil, probe.serial
 	_, before := readBatchResult(t, conn, id)
-	if first, ok := decodeWiringDiagnosis(before.receipt(probe.slot).Diagnosis); !ok || first.Code != "unknown" {
+	if first, ok := decodeWiringDiagnosis(before.receipt(probe.slot).Diagnosis); !ok || first.Code != "ready" {
 		t.Fatalf("unexpected first pass diagnosis: %+v", first)
 	}
 	d, err := classifyWiringDiagnosis(e)

@@ -106,9 +106,25 @@ export interface SlotDiagnosis {
   connectionId?: string;
 }
 
-/** A legacy batch can report unknown even after a successful binding. */
-export function diagnosisCode(receipt: {diagnosis?: {code?: string}; code?: string; status?: string}) {
-  const code = receipt.diagnosis?.code;
+export const DIAGNOSIS_STEPS = ['controller', 'control', 'boot-output', 'usb', 'loader', 'echo', 'identity', 'binding'];
+export const pendingBinding = '待绑定';
+
+/** Pass one is only a wiring snapshot. A later slot outcome takes precedence
+    until pass two replaces the snapshot with its final diagnosis. */
+export function diagnosisCode(receipt: {diagnosis?: Partial<WiringDiagnosis>; code?: string; status?: string}) {
+  const {diagnosis, status} = receipt;
+  const code = diagnosis?.code;
+  if (code === 'ready' && diagnosis?.identity_status === 'confirmed' && status) {
+    return receipt.code || (status === 'probed' ? code : '');
+  }
+  // Older collectors called this exact intermediate result unknown.
+  const checks = diagnosis?.checks;
+  if (status === 'probed' && !receipt.code && code === 'unknown' && diagnosis?.mode === 'identity'
+      && diagnosis.identity_status === 'confirmed' && !diagnosis.step && checks?.length === DIAGNOSIS_STEPS.length
+      && DIAGNOSIS_STEPS.every((step, i) => checks[i]?.step === step &&
+        (step === 'binding' ? checks[i].status === 'pending' && checks[i].code === '' : checks[i].status === 'ok'))) {
+    return 'ready';
+  }
   if (code && code !== 'unknown') return code;
   if (code === 'unknown' && (receipt.status === 'bound' || receipt.status === 'rotated')) return '';
   return receipt.code || code || '';

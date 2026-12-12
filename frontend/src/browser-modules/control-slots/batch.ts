@@ -2,7 +2,7 @@ import {createClient, errorMessage, stateLabel} from '../tasks/client';
 import {phaseLabel} from '../tasks/presentation';
 import {known, translate} from '../diagnostics/report-model';
 import type {TaskFailure} from '../tasks/model';
-import {conflictingControllerEvidence, controllerConflict, diagnosisCode, number,
+import {conflictingControllerEvidence, controllerConflict, diagnosisCode, number, pendingBinding,
   type Inventory, type Slot, type WiringActions, type WiringState, type WiringDiagnosis} from './model';
 
 const {h} = window.preact;
@@ -218,6 +218,7 @@ function reasonText(receipt: BatchReceipt): string {
 
 function diagnosisText(receipt: BatchReceipt): string {
   const code = diagnosisCode(receipt);
+  if (code === 'ready' && receipt.status === 'probed') return translate(pendingBinding);
   const label = conflictingControllerEvidence(receipt) ? translate(controllerConflict) : codeText(code);
   return code ? label + '（' + code + '）' : '';
 }

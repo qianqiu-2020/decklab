@@ -6191,6 +6191,64 @@ function wiringDiagnosisFixture(code, checks, actions = [], extra = {}) {
 }
 const WIRING_STEPS = ['controller', 'control', 'boot-output', 'usb', 'loader', 'echo', 'identity', 'binding'];
 
+function probeDiagnosis(code = 'ready') {
+  return wiringDiagnosisFixture(code, WIRING_STEPS.map(step => wiringCheck(step, step === 'binding' ? 'pending' : 'ok')),
+    code === 'unknown' ? ['check-task-receipt'] : []);
+}
+
+test('probe diagnosis keeps pending binding separate from failures in slot history', async () => {
+  const {row, panels, rescan} = await openWiringWithDiagnosis(null);
+  const receipt = {slot:1, serial:row.serial, status:'probed', message:'original detail'};
+  const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state:'running',
+    flash:{identify_batch:{controller:'A'}}, result:{operation:'identify-batch', slots:[receipt]}};
+  async function show(diagnosis) {
+    receipt.diagnosis = diagnosis;
+    (await rescan()).resolve({tasks:[task]});
+    await drain();
+    return panels()[0];
+  }
+  for (const code of ['ready', 'unknown']) {
+    const panel = await show(probeDiagnosis(code));
+    assert.match(panel.textContent, /待绑定.*original detail.*绑定待运行/);
+    assert.doesNotMatch(panel.textContent, /全部通过|预检通过|查看任务记录|失败|已保存/);
+  }
+  const incomplete = probeDiagnosis('unknown');
+  incomplete.checks[3].status = 'pending';
+  assert.match((await show(incomplete)).textContent, /没有留下足够的证据.*查看任务记录/);
+  receipt.status = 'failed';
+  assert.match((await show(probeDiagnosis('unknown'))).textContent, /没有留下足够的证据.*original detail/);
+  receipt.code = 'console-changed';
+  assert.match((await show(probeDiagnosis())).textContent, /失败.*回显串口已经不在线.*original detail/);
+});
+
+test('probe diagnosis in task details preserves the later cancellation and restore result', async () => {
+  for (const running of [true, false]) {
+    const h = harness({i18n:englishI18n()});
+    h.take('/api/devices').resolve({devices:[{key:'A', serial:'SN-A', connection_id:'current', alive:true}]});
+    await drain(); h.select('A');
+    const task = {id:'b'.repeat(24), kind:'hardware-enter-download', state:running ? 'running' : 'cancelled',
+      result:{operation:'identify-batch', slots:running ? [
+        {slot:0, status:'probed', diagnosis:probeDiagnosis()},
+        {slot:1, status:'probed', diagnosis:probeDiagnosis('unknown')},
+      ] : [
+        {slot:0, status:'not-run', code:'bind-not-run', diagnosis:probeDiagnosis(), message:'raw detail'},
+        {slot:1, status:'not-run', code:'bind-not-run', diagnosis:probeDiagnosis('unknown')},
+        {slot:2, status:'bound', diagnosis:probeDiagnosis(), restore:{result:'reset', verification:'linux', verified:true}},
+      ]}};
+    h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+    h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
+    h.take('/api/task').resolve({task}); await drain();
+    const body = h.get('diagnostics-task-technical').textContent;
+    if (running) {
+      assert.match(body, /Binding pending.*Binding pending/);
+      assert.doesNotMatch(body, /Unknown reason|Saved|All eight/);
+    } else {
+      assert.match(body, /raw detail.*bind-not-run.*bind-not-run.*Linux boot messages seen/);
+      assert.doesNotMatch(body, /Binding pending|Unknown reason|Ready/);
+    }
+  }
+});
+
 async function openWiringWithDiagnosis(diagnosis, serial = 'SN-EXAMPLE-1', tasks) {
   const h = harness({wiring:true, confirm:true});
   const origin = 'https://ha.example.test', revision = 'fixture-revision';
@@ -7225,6 +7283,33 @@ async function openBatchPanel(details, prior = '', i18n) {
   };
   return {h, dialog, byId, tick, revision, origin, controllers, slot};
 }
+
+test('probe diagnosis on a live batch distinguishes old and new receipts from a real unknown', async () => {
+  for (const english of [false, true]) {
+    const {h, dialog, byId, tick} = await openBatchPanel(null, '', english ? englishI18n() : undefined);
+    tick(0); tick(1); tick(2);
+    byId('wiring-batch-start').click();
+    const task = {id:'b'.repeat(24), state:'running', kind:'hardware-enter-download',
+      result:{operation:'identify-batch', controller:'A', slots:[
+        {slot:0, status:'probed', diagnosis:probeDiagnosis()},
+        {slot:1, status:'probed', diagnosis:probeDiagnosis('unknown')},
+        {slot:2, status:'failed', diagnosis:probeDiagnosis('unknown'), message:'raw failure'},
+      ]}};
+    h.take('/api/identify-batch').resolve({task});
+    await drain();
+    assert.equal(dialog.textContent.split(english ? 'Binding pending' : '待绑定').length, 3);
+    assert.equal(dialog.textContent.split('（unknown）').length, 2);
+    assert.match(dialog.textContent, /raw failure/);
+    const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+    const table = children(dialog).find(node => node.className === 'wiring-batch-table');
+    assert.doesNotMatch(table.textContent, /全部通过|已保存|All eight|Saved/);
+    h.take('/api/task').resolve({task:{...task, state:'cancelled', result:{...task.result,
+      slots:[{slot:0, status:'not-run', code:'bind-not-run', diagnosis:probeDiagnosis()}]}}});
+    await drain();
+    assert.match(dialog.textContent, /bind-not-run/);
+    assert.doesNotMatch(dialog.textContent, /待绑定|Binding pending/);
+  }
+});
 
 test('registry degradation blocks an open batch and requires a new scan and selection after recovery', async () => {
   const {h, dialog, byId, tick} = await openBatchPanel();

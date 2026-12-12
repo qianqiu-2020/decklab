@@ -179,6 +179,8 @@ class FakeGo:
             return result
         result = _diagnosis({'none': 'uart-not-wired', 'ambiguous': 'uart-ambiguous'}.get(echo, 'unknown'))
         if echo == 'unique':
+            if (evidence.get('identity') or {}).get('status') == 'confirmed' and not evidence.get('error'):
+                result.update(code='ready', severity='ok', identity_status='confirmed')
             result['checks'][-1] = {'step': 'binding', 'status': 'pending', 'code': ''}
         return result
 
@@ -434,7 +436,9 @@ class BatchWorkerTests(unittest.TestCase):
     def test_diagnosis_after_immediate_save(self):
         world = BatchWorld((0,))
         world.run()
-        self.assertEqual(world.go.params('finish-slot')[0]['diagnosis']['code'], 'unknown')
+        first = world.go.params('finish-slot')[0]
+        self.assertEqual((first['status'], first['code'], first['diagnosis']['code']), ('probed', '', 'ready'))
+        self.assertEqual(first['diagnosis']['checks'][-1]['status'], 'pending')
         diagnosis = world.go.receipts[0]['diagnosis']
         self.assertEqual(diagnosis['code'], 'ok')
         self.assertEqual(diagnosis['checks'][-1]['code'], 'binding-done')
@@ -542,7 +546,7 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertEqual(stopped.exception.status, 413)
         finished = world.go.params('finish-slot')
         self.assertEqual(len(finished), 1)
-        self.assertEqual(finished[0]['diagnosis']['code'], 'unknown')
+        self.assertEqual(finished[0]['diagnosis']['code'], 'ready')
         self.assertEqual(finished[0]['diagnosis']['checks'][-1]['status'], 'pending')
         self.assertEqual(len(world.go.params('prepare-slot')), 1)
         self.assertEqual(world.go.params('commit'), [])
