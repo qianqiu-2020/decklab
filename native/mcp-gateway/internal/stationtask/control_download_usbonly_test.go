@@ -334,6 +334,10 @@ func TestUSBOnlyDownloadPublishesOnlyAStrongLoaderSerial(t *testing.T) {
 				}
 				return
 			}
+			var proof serialEvidence
+			if json.Unmarshal(published.Evidence, &proof) != nil || proof.Source != "eeprom" || !proof.Verified || proof.Serial != req.Serial {
+				t.Fatalf("loader proof: %s", published.Evidence)
+			}
 			if err != nil || published.FlashTarget == nil || published.FlashTarget.Serial != req.Serial ||
 				published.FlashTarget.TargetID != row.ID {
 				t.Fatalf("publish: %+v %v", published, err)

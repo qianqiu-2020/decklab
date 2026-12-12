@@ -628,6 +628,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             browser_archive = actor == 'web' and not connection_only
             for device in devices:
                 snapshot = device.snapshot()
+                proof = getattr(device, 'flash_serial_evidence', None)
+                if not connection_only and proof and proof['serial'] == snapshot.get('serial'):
+                    snapshot['serial_evidence'] = proof
                 if browser_archive and snapshot.get('serial') and snapshot.get('recent_output') == []:
                     snapshot['recent_output'] = device.archived_output(snapshot['serial'])
                 snapshot['usb_wiring'] = device_wiring(self.manager, device, snapshot)

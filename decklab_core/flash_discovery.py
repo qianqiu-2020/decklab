@@ -203,6 +203,21 @@ def placeholder_serial(serial):
                         'device', '123456789abcdef', '0123456789abcdef') or len(set(compact)) <= 1)
 
 
+def serial_evidence(row, data, *, current):
+    """An old attachment's identity is not a reading from this enumeration."""
+    serial = row['serial'] or ''
+    proof = data.get('serial_evidence')
+    if (serial and isinstance(proof, dict) and proof.get('serial') == serial
+            and proof.get('target_generation') == row['generation']):
+        if proof.get('source') == 'board-binding' and proof.get('verified') is False:
+            return proof
+        if (current and data.get('mode') in ('loader', 'fastboot') and proof.get('verified') is True
+                and proof.get('source') in ('eeprom', 'fastboot-serialno', 'usb-descriptor')):
+            return proof
+    return {'serial': serial, 'source': 'board-binding' if serial else 'none',
+            'verified': False, 'attachment_proof': 'none'}
+
+
 class FlashDiscovery:
     def __init__(self, manager, executor, argv=None):
         self.manager, self.store, self.executor = manager, manager.store, executor
@@ -246,6 +261,7 @@ class FlashDiscovery:
         data = row['document']
         return {'id': row['id'], 'target_id': row['id'], 'generation': row['generation'],
                 'target_generation': row['generation'], 'serial': row.get('serial') or '',
+                'serial_evidence': serial_evidence(row, data, current=row['present']),
                 'label': data.get('label', 'USB ' + '.'.join(map(str, data['device']['port_path']))),
                 'usb': data['device'], 'mode': data.get('mode', 'unknown'),
                 'usb_link_speed': _link_speed(data) if row['present'] else None,
@@ -359,7 +375,7 @@ class FlashDiscovery:
             if (not verified['supported'] or verified['serial'] != serial or self.store.has_conflict(serial)
                     or link.get('state') in ('ambiguous', 'mismatch')):
                 raise TaskError(verified.get('reason') or 'USB flash target is not ready', 409)
-            return {key: verified[key] for key in ('serial', 'target_id', 'target_generation')}
+            return {key: verified[key] for key in ('serial', 'target_id', 'target_generation', 'serial_evidence')}
         if not ports:
             raise TaskError('控制器已确认请求，但未发现唯一的新下载设备', 409)
         raise TaskError('控制器已确认请求，但已核实的 USB 端口未出现新的下载设备', 409)
@@ -603,6 +619,11 @@ class FlashDiscovery:
                 if serial not in self.manager.boards:
                     self.manager.boards[serial] = Board(record)
         profile = _profile(candidate['profile']) if candidate.get('profile') is not None else None
+        data.pop('serial_evidence', None)
+        if serial and candidate.get('mode') in ('loader', 'fastboot'):
+            source = 'eeprom' if candidate['serial_source'] == 'eeprom' else 'fastboot-serialno'
+            data['serial_evidence'] = {'serial': serial, 'target_generation': generation, 'source': source,
+                                       'verified': True, 'attachment_proof': source}
         data.update(identity=candidate.get('identity') or {}, mode=candidate.get('mode', 'unknown'),
                     usb_link_speed=_link_speed(candidate),
                     chip=candidate.get('chip', ''), profile=profile,

@@ -136,3 +136,22 @@ func TestFlashProbeCancelledThroughRegistryBeforeTransport(t *testing.T) {
 		t.Fatalf("cancelled probe was issued: %q %q %v", state, outcome, err)
 	}
 }
+
+func TestFlashProbeFailureDoesNotClaimAStorageWrite(t *testing.T) {
+	db, req := flashProbeFixture(t)
+	for _, action := range []string{"accept", "issue", "finish"} {
+		req.Action = action
+		if action == "finish" {
+			req.Error, req.Cleanup = "probe failed", true
+		}
+		if _, err := flashProbeJournal(t.Context(), db, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reply := ReadReceipt(t.Context(), db, ReceiptQuery{Actor: req.Actor, TaskID: &req.TaskID})
+	var d flashProbeDetails
+	if reply.Status != 200 || reply.Task == nil || reply.Task.State != "failed" || string(reply.Task.Outcome) != `"not-issued"` ||
+		json.Unmarshal(reply.Task.Flash, &d) != nil || d.Write != "not-started" || !d.Cleanup || d.Failure != nil {
+		t.Fatalf("probe failure: %+v", reply.Task)
+	}
+}

@@ -305,6 +305,7 @@ func readFlashObservations(ctx context.Context, db *sql.Conn, presence bool) (fl
 		SELECT f.id,f.generation,f.serial,json_object('device',json_extract(f.document,'$.device'),
 			'mode',coalesce(json_extract(f.document,'$.mode'),'unknown'),
 			'endpoint',coalesce(json_extract(f.document,'$.endpoint'),''),
+			'serial_evidence',json_extract(f.document,'$.serial_evidence'),
 			'uart_link',json_extract(f.document,'$.uart_link')),f.seen,f.present
 		FROM visible f WHERE f.board IS NOT NULL
 			AND NOT EXISTS(SELECT 1 FROM identity_conflicts c WHERE c.serial=f.board)`

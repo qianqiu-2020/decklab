@@ -7084,8 +7084,9 @@ class McpLatencyTests(unittest.TestCase):
         acknowledged = {'task': dict(base, state='running', outcome='acknowledged', updated=1.0,
                                      progress={'phase': 'board-controller-acknowledged'})}
         checking = {'task': dict(acknowledged['task'], updated=2.0, progress={'phase': 'checking-usb-identity'})}
+        evidence = {'source': 'board-binding', 'verified': False, 'serial': target['serial']}
         completed = {'task': dict(base, state='completed', outcome='observed', updated=3.0,
-                                  result={'flash_target': target,
+                                  result={'flash_target': target, 'serial_evidence': evidence,
                                           'control': {'observation': 'usb-identity-verified'}})}
         not_found = mcp.ClientError('task not found', status=404)
 
@@ -7106,6 +7107,8 @@ class McpLatencyTests(unittest.TestCase):
         self.assertTrue(reply['ok'], reply)
         self.assertEqual((reply['state'], reply['outcome']), ('completed', 'observed'))
         self.assertEqual(reply['flash_target'], target)
+        self.assertEqual(reply['serial_evidence'], evidence)
+        self.assertEqual(adapter._compact_task(completed)['result']['serial_evidence'], evidence)
         self.assertEqual(reply['stage'], 'bootrom')
         self.assertEqual((reply['error'], reply['download_error'], reply['timed_out']), ('', '', False))
         self.assertEqual(start.call_args.kwargs['kind'], 'hardware-enter-download')
@@ -7182,6 +7185,21 @@ class McpLatencyTests(unittest.TestCase):
         self.assertEqual(reply['steps'][1]['expected']['version_ic'], 'k3')
         self.assertEqual(reply['storage_writes'], 'none')
         self.assertFalse(reply['timed_out'])
+
+    def test_failed_sequence_wait_and_compact_task_keep_persisted_failure(self):
+        adapter = self.adapter()
+        target = mcp.FlashTarget(target_id='a' * 24, target_generation='b' * 24)
+        flash = {'serial_evidence': {'source': 'board-binding', 'verified': False},
+                 'write_result': 'not-started', 'storage_writes': 'none',
+                 'failure': {'step': 1, 'error': 'FAIL: Variable not implemented'}}
+        record = {'task': {'id': 'c' * 24, 'state': 'failed', 'outcome': 'not-issued', 'flash': flash}}
+        with mock.patch.object(adapter, '_submit_usb_operation', return_value=record), \
+                mock.patch.object(adapter, 'flash_events', return_value={'events': []}), \
+                mock.patch.object(adapter, 'task', return_value=record):
+            reply = adapter.run_fastboot_sequence(target, 'd' * 24, 'e' * 64, 'sequence-request', wait_seconds=10)
+        for key, value in flash.items():
+            self.assertEqual(reply[key], value)
+            self.assertEqual(adapter._compact_task(record)['result'][key], value)
 
     def fake_clock(self):
         """A monotonic clock that only advances when the code under test waits."""
