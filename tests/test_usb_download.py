@@ -122,6 +122,8 @@ class FakeStore:
 class FakeHardware:
     def __init__(self, command, wiring=True):
         self._command, self._wiring = command, wiring
+        self.document = {}
+        self.serial_controller_routes = {}
 
     def command(self, serial, action, actor):
         if self._command is None:
@@ -270,10 +272,17 @@ class USBOnlyResolveTests(unittest.TestCase):
 
     def test_missing_known_port_names_the_next_step(self):
         from decklab_core import native_usb_download as usb
+        world = manager(FakeOwner())
+        world.hardware.serial_controller_routes[SERIAL] = SimpleNamespace(slot=0)
         with self.assertRaises(TaskError) as caught:
-            usb.resolve(manager(FakeOwner()), {'serial': SERIAL, 'request_id': REQUEST,
-                                               'client_id': 'client-1', 'actor': 'web'})
+            usb.resolve(world, {'serial': SERIAL, 'request_id': REQUEST, 'client_id': 'client-1', 'actor': 'web'})
         self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(caught.exception.code, 'usb-download-no-known-port')
+        self.assertIn('日志串口', str(caught.exception))
+        self.assertIn('ESPHome 槽位 0', str(caught.exception))
+        self.assertIn('待识别串口', str(caught.exception))
+        self.assertIn('USB 串口接线', str(caught.exception))
+        self.assertNotIn('批量识别', str(caught.exception))
         self.assertIn('已核实', str(caught.exception))
 
     def test_port_verified_for_another_board_is_not_known(self):
@@ -290,6 +299,7 @@ class USBOnlyResolveTests(unittest.TestCase):
         with self.assertRaises(TaskError) as caught:
             usb.resolve(manager(owner), {'serial': SERIAL, 'request_id': REQUEST,
                                          'client_id': 'client-1', 'actor': 'web'})
+        self.assertEqual((caught.exception.status, caught.exception.code), (409, 'usb-download-multiple-ports'))
         self.assertIn('多个', str(caught.exception))
 
     def test_a_present_reenumeration_hint_is_the_known_port(self):
@@ -324,6 +334,7 @@ class USBOnlyResolveTests(unittest.TestCase):
             manager=world, _json=reply)
         web.Handler._usb_download_resolve(handler, {'serial': SERIAL, 'request_id': REQUEST, 'client_id': 'client-1'})
         self.assertEqual((response['code'], response['payload']['available']), (423, False))
+        self.assertNotIn('code', response['payload'])
 
     def test_controller_reasons_are_chinese_one_fact_sentences(self):
         from decklab_core import native_usb_download as usb
@@ -340,6 +351,47 @@ class USBOnlyResolveTests(unittest.TestCase):
                                 {'serial': SERIAL, 'request_id': REQUEST, 'client_id': 'client-1', 'actor': 'web'})
                 self.assertEqual(caught.exception.status, 409)
                 self.assertIn(fragment, str(caught.exception))
+
+    def test_saved_network_download_and_serial_fallback_keep_their_authorized_routes(self):
+        from decklab_core import native_usb_download as usb
+        from decklab_core.hardware import HardwareBook
+        origin = 'https://b.example.test'
+        slot = dict(serial=SERIAL, area='', name='B', allow_agent=False,
+                    entities={'enter-download': 'button.board_2_fastboot_mode'})
+        network = {origin: {'secret_token': 'dummy', 'slots': {'B/2': slot}}}
+        control = dict(provider='esphome-board', controller_key='ctrl', controller_identity='example',
+                       slot=2, allow_agent=False)
+        payload = dict(serial=SERIAL, request_id=REQUEST, client_id='client-1')
+        for dual in (False, True):
+            boards = {SERIAL: {'control': control}} if dual else {}
+            book = HardwareBook({'home_assistant': network, 'boards': boards})
+            for console in (None, SimpleNamespace(present=True, fd=None, stop=threading.Event()),
+                            SimpleNamespace(present=True, fd=1, stop=threading.Event())):
+                with self.subTest(dual=dual, console=console), patch('decklab_core.flash_tasks._discovery',
+                                                                   return_value=FakeDiscovery()):
+                    world = manager(FakeOwner(rows=[_presence('c' * 24, SERIAL)]), console=console)
+                    world.hardware = book
+                    reply = usb.resolve(world, payload)
+                    if console and console.fd:
+                        self.assertEqual(reply['payload']['mode'], 'console')
+                        self.assertFalse(world.tasks.store.started)
+                        continue
+                    self.assertEqual(reply['status'], 202)
+                    receipt, command, bound = world.tasks.store.started[0]['run'].__self__.receipt()
+                    if dual:
+                        self.assertEqual(receipt['provider'], 'esphome-board')
+                        command = command.fallback_for('web')
+                    else:
+                        self.assertIs(bound, command)
+                        self.assertEqual(receipt, dict(provider='home-assistant', controller='B',
+                                                       slot=2, observation='not-checked'))
+                    self.assertEqual((command.url, command.key), (origin, 'B/2'))
+        slot['entities'] = {'reset': 'button.board_2_reset'}
+        world.hardware = HardwareBook({'home_assistant': network})
+        world.boards[SERIAL].connection = None
+        with self.assertRaisesRegex(TaskError, '没有配置进入下载'):
+            usb.resolve(world, payload)
+        self.assertFalse(world.tasks.store.started)
 
     def test_offline_serial_controller_is_refused_before_the_command(self):
         from decklab_core import native_usb_download as usb
@@ -547,6 +599,36 @@ class USBOnlyRouteTests(unittest.TestCase):
     def _resolve(self, handler, payload):
         from decklab_core import web
         return web.Handler._usb_download_resolve(handler, payload)
+
+    def test_port_conflicts_reach_the_browser_before_any_command_or_task(self):
+        multiple = [_presence('c' * 24, SERIAL), _presence('e' * 24, SERIAL, '1.2.4')]
+        for rows, expected in [([], 'usb-download-no-known-port'), (multiple, 'usb-download-multiple-ports')]:
+            with self.subTest(expected=expected):
+                handler, response = self._handler(FakeOwner(rows=rows))
+                handler.manager.hardware.command = Mock(side_effect=AssertionError)
+                self._resolve(handler, {'serial': SERIAL, 'request_id': REQUEST, 'client_id': 'client-1'})
+                result = response['payload']
+                self.assertEqual((response['code'], result['code']), (409, expected))
+                self.assertEqual(result['reason'], result['error'])
+                self.assertFalse(handler.manager.tasks.store.started)
+
+    def test_only_an_active_network_binding_points_to_batch_identification(self):
+        handler, response = self._handler(FakeOwner())
+        hardware = handler.manager.hardware
+        hardware.serial_controller_routes[SERIAL] = SimpleNamespace(slot=0)
+        row = {'serial': SERIAL}
+        hardware.document = {'home_assistant': {'https://example.test': {'slots': {'A/3': row}}}}
+        for route in ('dual', 'network', 'suspended'):
+            if route == 'network':
+                hardware.serial_controller_routes.clear()
+            if route == 'suspended':
+                row['suspended_on'] = 'example-port'
+            self._resolve(handler, {'serial': SERIAL, 'request_id': REQUEST, 'client_id': 'client-1'})
+            reason = response['payload']['reason']
+            self.assertIn('接上日志串口', reason)
+            self.assertEqual('USB 串口接线' in reason, route == 'dual')
+            self.assertEqual('Home Assistant 槽位 3' in reason, route == 'network')
+            self.assertEqual('批量识别' in reason, route == 'network')
 
     def test_non_owner_request_is_refused_before_the_worker(self):
         handler, response = self._handler(FakeOwner(), owner_header='0',

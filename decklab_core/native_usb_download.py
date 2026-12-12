@@ -185,11 +185,28 @@ def known_port(manager, serial):
             collect(board, '.'.join(str(hop) for hop in path))
     endpoints = sorted(endpoint for endpoint in mine if endpoint not in other)
     if not endpoints:
-        raise TaskError('这块板卡还没有已核实的刷机 USB 口。请先用 USB 识别一次，或接上串口。', 409)
+        raise TaskError(missing_port_hint(manager.hardware, serial), 409, code='usb-download-no-known-port')
     if len(endpoints) > 1:
-        raise TaskError('这块板卡记录了多个已核实的刷机 USB 口，请先核对并清理接线', 409)
+        raise TaskError('这块板卡记录了多个已核实的刷机 USB 口，请先核对并清理接线', 409,
+                        code='usb-download-multiple-ports')
     endpoint = endpoints[0]
     return endpoint, mine[endpoint]
+
+
+def missing_port_hint(hardware, serial):
+    """Explain the saved route without resolving or issuing a controller command."""
+    from .ha_slots import active_slot_for_serial
+
+    reason = '这块板卡还没有已核实的刷机 USB 口。请先接上日志串口。'
+    route = getattr(hardware, 'serial_controller_routes', {}).get(serial)
+    if route is not None:
+        return (reason + f'ESPHome 槽位 {route.slot}：在设备列表选择这块板的待识别串口，'
+                '点击“绑定控制槽位”，在“USB 串口接线”中选择控制器和槽位，再点击“进入下载模式并识别”。')
+    connections = getattr(hardware, 'document', {}).get('home_assistant', {})
+    network = active_slot_for_serial(connections, serial)
+    if network:
+        return reason + f'Home Assistant 槽位 {network[1].split("/")[1]}：请在“管理接线”中用“批量识别”核对这个槽位。'
+    return reason
 
 
 def controller_command(manager, serial):

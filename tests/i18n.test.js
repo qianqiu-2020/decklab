@@ -67,6 +67,17 @@ assert.equal(h.labelText.nodeValue, '设备');
 assert.equal(h.diffText.nodeValue, '启动 timeout');
 assert.equal(fixture('en', 'zh-CN').api.locale, 'en');
 const english = fixture('en').api;
+assert.equal(english.translate('当前目标'), 'Current target');
+assert.match(english.translate('此页面不支持仅通过网络槽位进入下载。请接上日志串口。'), /This page.*network slot/);
+assert.match(english.translate('无法确认原接线。请重新选择地址、控制器和槽位。'), /address, controller and slot/);
+assert.match(english.translate('下载任务已结束，请查看原任务。'), /original task/);
+assert.equal(english.translate('查看待识别串口'), 'View unidentified serial ports');
+assert.match(english.translate('打开管理接线查看批量识别'), /batch identification/);
+const missingPort = '这块板卡还没有已核实的刷机 USB 口。请先接上日志串口。';
+assert.match(english.translate(missingPort + 'ESPHome 槽位 0：在设备列表选择这块板的待识别串口，点击“绑定控制槽位”，在“USB 串口接线”中选择控制器和槽位，再点击“进入下载模式并识别”。'),
+  /Connect its serial console first.*ESPHome slot 0.*unidentified serial port.*USB serial wiring/);
+assert.match(english.translate(missingPort + 'Home Assistant 槽位 3：请在“管理接线”中用“批量识别”核对这个槽位。'),
+  /Home Assistant Slot 3.*batch identification/);
 assert.equal(english.translate('上次是'), 'Previously');
 assert.match(english.translate('请重新识别串口以核对板号'), /verify the board serial/);
 assert.match(english.translate('注册库响应慢，暂时无法写入，请等待恢复'), /registry is slow/);

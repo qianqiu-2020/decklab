@@ -396,7 +396,7 @@ function createLifecycle<Board extends BoardScope, View extends {term: {focus():
   }
 
   workspace.bindDirectoryNavigation(showDirectory);
-  return {open, createView, viewSelected, focusTerminal};
+  return {open, createView, viewSelected, focusTerminal, showDirectory};
 }
 
 export const workspace = {create, createLifecycle, mountSearch};

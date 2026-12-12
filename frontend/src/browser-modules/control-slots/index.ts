@@ -2,7 +2,7 @@ import {active as running, createClient, taskError} from '../tasks/client';
 import type {Hardware} from '../board-control/model';
 import type {DeviceReply} from '../device-directory/model';
 import {controllerId, number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots, wiringMode,
-  localSlotKey, type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions,
+  localSlotKey, type Binding, type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions,
   type SlotDiagnosis, type WiringDiagnosis, type Pairing} from './model';
 import {requestWiring} from './client';
 import {createBatchPanel, type BatchReceipt} from './batch';
@@ -48,9 +48,11 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     return error instanceof Error ? error.message : String(error);
   }
 
-  async function open(serial?: string | null, unrecognized?: PendingDevice | null,
+  async function open(source?: string | Binding | null, unrecognized?: PendingDevice | null,
     openTaskDetails?: ((id: string) => void) | null, targetPort?: string, guideStep?: 'access' | 'wiring', secureAutomatically = false) {
     if (active) return;
+    const serial = typeof source === 'string' ? source : '';
+    const hint = source && typeof source === 'object' ? source : null;
     const guided = !!guideStep;
     const dialog = document.createElement('dialog');
     active = dialog;
@@ -1132,10 +1134,26 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           || inventory.handoff;
         state.origin = bound?.origin || inventory.connections[0] || '';
         state.controller = bound?.key.split('/')[0] || '';
+        if (hint) {
+          // Navigate only to a still-saved binding. A missing match must not
+          // fall through to the first origin or trigger a controller scan.
+          const matches = inventory.bindings.filter(row => row.serial === hint.serial);
+          const row = matches[0];
+          const controller = hint.key.split('/')[0];
+          const known = matches.length === 1 && !row.suspended_on && row.origin === hint.origin && row.key === hint.key
+            && !inventory.serial_bindings?.some(item => item.serial === hint.serial)
+            && inventory.connections.includes(row.origin)
+            && inventory.controllers.some(item => item.origin === row.origin && item.id === controller);
+          state.networkOpen = true;
+          state.origin = known ? row.origin : '';
+          state.controller = known ? controller : '';
+          state.status = known ? 'SN ' + row.serial + ' · ' + row.origin + ' · ' + row.key + ' · ' + tr('请读取槽位并核对后自行选择。')
+            : tr('无法确认原接线。请重新选择地址、控制器和槽位。');
+        }
         state.controllers = (inventory.controllers || []).filter(item => item.origin === state.origin);
         draw();
         if (state.stationOverview && !state.guide) void batch.resume(inventory);
-        if (state.networkOpen) await autoScan();
+        if (state.networkOpen && !hint) await autoScan();
       } catch (error) {
         if (present() && generation === sequence) {
           state.status = errorText(error);
