@@ -180,3 +180,15 @@ type PortHistoryReply = portHistoryReply
 func (r *LocalRegistry) PortHistory(ctx context.Context, q PortHistoryRequest) (PortHistoryReply, error) {
 	return useLocal(ctx, r, false, func(ctx context.Context, c *sql.Conn) (PortHistoryReply, error) { return readPortHistory(ctx, c, q) })
 }
+
+type PreferenceRequest = devicePreferencesRequest
+type PreferenceReply = devicePreferencesReply
+type PreferenceBoard = preferenceBoard
+type PreferencePort = preferencePort
+type PreferenceConfig = preferenceConfiguration
+type PreferenceConnection = preferenceConnection
+
+func ValidLabel(s string) bool { return validRegistryLabel(s) }
+func (r *LocalRegistry) Preferences(ctx context.Context, q PreferenceRequest) (PreferenceReply, error) {
+	return useLocal(ctx, r, q.Action == "apply", func(ctx context.Context, c *sql.Conn) (PreferenceReply, error) { return devicePreferences(ctx, c, q) })
+}

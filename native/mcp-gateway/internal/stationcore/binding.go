@@ -96,7 +96,7 @@ func (j *job) offer(o observations, ev stationuart.IdentityEvidence) error {
 		return refusal
 	}
 	record := old.record
-	offer := object{"nonce": randomID() + randomID(), "serial": id, "label": record.Label, "hostname": text(old.info, "hostname"), "last_seen": record.LastSeen, "last_dev": record.LastDev, "last_path": record.LastPath, "detected_at": o.conflicts[id], "expires_at": epoch() + 600, "connection_id": j.target.connection()}
+	offer := object{"nonce": randomID() + randomID(), "serial": id, "label": old.name(), "hostname": text(old.info, "hostname"), "last_seen": record.LastSeen, "last_dev": record.LastDev, "last_path": record.LastPath, "detected_at": o.conflicts[id], "expires_at": epoch() + 600, "connection_id": j.target.connection()}
 	if e := j.change("association-offer", offer, ""); e != nil {
 		return e
 	}

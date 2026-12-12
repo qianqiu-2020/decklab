@@ -80,6 +80,7 @@ type Station struct {
 }
 
 type board struct {
+	renamed atomic.Pointer[string]
 	record  stationtask.BoardRecord
 	info    object
 	archive string
@@ -101,6 +102,8 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 }
 
 type attachment struct {
+	updatedLabel         atomic.Pointer[string]
+	probeEdited          atomic.Bool
 	port                 stationuart.Port
 	id, temporary, label string
 	settings             Settings
@@ -132,7 +135,7 @@ type attachment struct {
 func randomID() string { var b [12]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 func (a *attachment) key() string {
 	if a.board != nil {
-		return a.board.record.Label
+		return a.board.name()
 	}
 	return "unprovisioned-" + a.temporary
 }

@@ -20,7 +20,7 @@ type view struct {
 
 func (v view) key() string {
 	if v.b != nil {
-		return v.b.record.Label
+		return v.b.name()
 	}
 	if v.a != nil {
 		return "unprovisioned-" + v.a.temporary
@@ -107,7 +107,7 @@ func (s *Station) candidate(v view, rows []view, history map[string]priorConnect
 			source, seen = "last-path", board.LastSeen
 		}
 		if source != "" {
-			candidates = append(candidates, object{"serial": board.Serial, "label": board.Label, "hostname": text(r.b.info, "hostname"), "source": source, "observed_at": seen})
+			candidates = append(candidates, object{"serial": board.Serial, "label": r.b.name(), "hostname": text(r.b.info, "hostname"), "source": source, "observed_at": seen})
 		}
 	}
 	if len(candidates) == 0 {
@@ -185,7 +185,7 @@ func (s *Station) snapshot(v view, restricted bool) object {
 	label, path, dev, lastPath, lastDev, attachmentLabel := "", "", "", "", "", ""
 	var seen float64
 	if b != nil {
-		label, lastPath, lastDev, seen, info = b.record.Label, b.record.LastPath, b.record.LastDev, b.record.LastSeen, b.info
+		label, lastPath, lastDev, seen, info = key, b.record.LastPath, b.record.LastDev, b.record.LastSeen, b.info
 	}
 	settings := s.config.Default
 	recent := []snippet{}
@@ -207,7 +207,7 @@ func (s *Station) snapshot(v view, restricted bool) object {
 			lastLine = clipped(recent[len(recent)-1].Text, 160)
 		}
 		if b == nil {
-			state, lastPath, lastDev, seen, attachmentLabel = "pending", a.port.Key, a.port.Device, rx, a.label
+			state, lastPath, lastDev, seen, attachmentLabel = "pending", a.port.Key, a.port.Device, rx, a.attachmentName()
 			label = attachmentLabel
 			if label == "" {
 				label = key

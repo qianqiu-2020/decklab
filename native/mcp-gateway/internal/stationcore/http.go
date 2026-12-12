@@ -25,7 +25,7 @@ type request struct {
 	principal                       *principal
 	path, actor, client, connection string
 	generation                      int64
-	owner, scoped                   bool
+	owner, scoped, maintainLabel    bool
 	q                               url.Values
 	data                            object
 	ctx                             context.Context
@@ -144,6 +144,7 @@ func parseRequest(r *http.Request) (request, error) {
 	if req.actor != "web" {
 		req.client = ""
 	}
+	req.maintainLabel = r.Header.Get("X-DeckLab-Device-Maintainer") == "1"
 	req.scoped = r.Header.Get("X-DeckLab-Owner") == "0"
 	req.owner = req.actor == "web" && req.connection == "" && r.Header.Get("X-DeckLab-Grant-Generation") == "" && r.Header.Get("X-DeckLab-Owner") == "1"
 	if e = req.readPrincipal(r.Header.Get("X-DeckLab-Recovery-Maintainer")); e != nil {
@@ -218,6 +219,10 @@ func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
 }
 
 func (s *Station) handle(r request) (int, object, error) {
+	if r.path == "device-preferences" || r.path == "probe-settings" {
+		data, err := s.preferences(r)
+		return 200, data, err
+	}
 	if r.path == "port-aliases" {
 		return s.aliases(r)
 	}
@@ -273,6 +278,9 @@ func (s *Station) handle(r request) (int, object, error) {
 		case "task-cancel":
 			data, e := s.cancelTask(r)
 			return 200, data, e
+		case "label":
+			data, err := s.rename(r)
+			return 200, data, err
 		case "log-alias":
 			v, e := r.target(s)
 			if e != nil {
