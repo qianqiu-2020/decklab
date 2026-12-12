@@ -132,13 +132,20 @@ func (slot slotControlAdmission) validateTarget(ctx context.Context, tx *sql.Tx,
 	if !known {
 		return &QueueFailure{409, "pending UART or previous slot identity changed"}
 	}
+	// An execution lease and a task hold can coexist. Prefer the actual
+	// resource conflict so the operator can locate its receipt. A lease
+	// alone still blocks, without attributing it to an unrelated task.
+	if taskID == "" {
+		if err := boardLeaseIdle(ctx, tx, slot.PriorSerial); err != nil {
+			return err
+		}
+	} else if err := checkBoardHoldsExcept(ctx, tx, slot.PriorSerial, taskID, connection); err != nil {
+		return err
+	}
 	if leased {
 		return &QueueFailure{423, "previous board still has an execution lease"}
 	}
-	if taskID == "" {
-		return boardLeaseIdle(ctx, tx, slot.PriorSerial)
-	}
-	return checkBoardHoldsExcept(ctx, tx, slot.PriorSerial, taskID, connection)
+	return nil
 }
 
 // Reads are allowed for observers. A writer to this UART must be the

@@ -333,6 +333,34 @@ func TestSlotVerificationRejectsAnotherSerialWithoutTouchingTheBinding(t *testin
 	}
 }
 
+func TestSlotVerificationReportsActualBlockerEvenWithAnExecutionLease(t *testing.T) {
+	conn, req, previous := setupPendingSlot(t)
+	ctx := t.Context()
+	req.SlotControl.AnyUART, req.SlotControl.Verify, req.SlotControl.PriorSerial = true, true, previous
+	assertBlocked := func(want string) {
+		t.Helper()
+		_, failure := acceptBoard(ctx, conn, req)
+		checkDesktopFailure(t, failure, 423)
+		reply, err := operationReply(registryReply{}, failure)
+		if err != nil || reply.BlockingTaskID != want {
+			t.Fatalf("blocked by %q, want %q: %v", reply.BlockingTaskID, want, err)
+		}
+	}
+	assertBlocked("") // A lease by itself is not evidence of a running task.
+	id := strings.Repeat("a", 24)
+	if _, err := conn.ExecContext(ctx, "INSERT INTO tasks VALUES(?, 'adb-command','shared-agent/fixture','c','running','{}','{}','',1,1,0)", id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?, ?, 'active', 1)", "board:"+previous, id); err != nil {
+		t.Fatal(err)
+	}
+	assertBlocked(id)
+	if _, err := conn.ExecContext(ctx, "DELETE FROM flash_resource_holds WHERE task_id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	assertBlocked("")
+}
+
 func TestSlotVerificationAdmissionKeepsOccupiedAndReceiptRules(t *testing.T) {
 	conn, req, previous := setupPendingSlot(t)
 	ctx := t.Context()

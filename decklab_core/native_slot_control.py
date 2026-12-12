@@ -309,14 +309,21 @@ def pair_slot_control_available(tasks):
             and isinstance(ready, dict) and ready.get('pair_slot_control') is True)
 
 
-def _blocking_task(owner, task_id, *, serial=None):
+def _blocking_task(owner, task_id, *, serial=None, check_hold=False):
     """Only the web owner can start a slot task. Use its receipt scope.
 
     Local reservations must refer to a running control on that exact board.
-    Without a serial, the ID comes only from this accept-board conflict.
-    Go already looked up the resource holder in the admission transaction.
-    Its task can be terminal and still hold the resource for recovery.
+    A registry conflict can also refer to a terminal task awaiting recovery.
+    When the online-board check prevents admission, only a fresh read of
+    that board's resource hold can supply the missing task ID.
     """
+    local = serial is not None and task_id is not None
+    if check_hold and serial and task_id is None:
+        try:
+            owner.board_lease('serial-access', serial=serial, actor='service')
+        except TaskError as error:
+            if error.status == 423:
+                task_id = getattr(error, 'blocking_task_id', None)
     if not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id):
         return None
     try:
@@ -326,15 +333,20 @@ def _blocking_task(owner, task_id, *, serial=None):
         return None
     if not isinstance(task, dict) or task.get('id') != task_id:
         return None
-    if serial is not None:
+    if local:
         if (task.get('kind') not in BOARD_CONTROL_TASK_KINDS or task.get('state') != 'running'
                 or task.get('board_targets') != [serial]):
             return None
     return task_id
 
 
-def _busy_error(message, owner, task_id, *, serial=None, code=None):
-    task_id = _blocking_task(owner, task_id, serial=serial)
+def _busy_error(message, owner, task_id, *, serial=None, code=None, check_hold=False):
+    task_id = _blocking_task(owner, task_id, serial=serial, check_hold=check_hold)
+    message = {
+        'previous board still has an execution lease': '该槽位的板卡仍被独占',
+        'board operation or recovery hold is active': '该槽位的板卡正在执行任务或等待恢复',
+        'board task is still active': '该槽位的板卡正在执行任务',
+    }.get(message, message)
     message = message.partition('（阻塞任务：')[0] + ('，未发送控制请求' if serial else '，本次未发送控制请求')
     if task_id:
         message += f'（阻塞任务：{task_id}）'
@@ -365,8 +377,8 @@ def start(slots, payload, *, verify=False):
     digest = tasks.store.request_digest({key: payload.get(key) for key in ('action', 'slot', 'scan', 'connection_id')})
     validate_request(request_id, digest)
 
-    def busy(message):
-        return _busy_error(message, owner, slots.in_use_tasks.get(prior), serial=prior)
+    def busy(message, *, check_hold=False):
+        return _busy_error(message, owner, slots.in_use_tasks.get(prior), serial=prior, check_hold=check_hold)
 
     def replay():
         original = owner.match_board_request('web', request_id, digest)
@@ -407,7 +419,7 @@ def start(slots, payload, *, verify=False):
             if prior in slots.in_use:
                 raise busy('该槽位的板卡仍被控制任务占用')
         elif prior and (slots._online(prior) or prior in slots.in_use):
-            raise busy('该槽位的原板卡在线或仍被任务占用')
+            raise busy('该槽位的原板卡在线或仍被任务占用', check_hold=True)
         if any_uart:
             console = EchoConsole(manager, prior if verify else '')
             # The admission key stands in for the unknown UART. It derives

@@ -823,6 +823,35 @@ class ControlSlotsTests(unittest.TestCase):
         self.assertNotIn('A', self.slots.in_use_tasks)
         self.assertNotIn('A', self.slots.in_use)
 
+    def test_online_identification_shows_only_a_visible_board_resource_holder(self):
+        self.save(self.scan(), {ONE: 'A'})
+        scan = self.scan()
+        owner = Mock(supports_board=True, ready=SLOT_ANY_UART)
+        owner.match_board_request.return_value = None
+        self.manager.tasks = SimpleNamespace(registry_owner=owner, store=Mock(request_digest=Mock(return_value='d' * 64)))
+        payload = dict(action='identify-slot', revision=scan['revision'], scan=scan['scan'], slot=ONE,
+                       request_id='fixture-online')
+        task_id = 'b' * 24
+        active = dict(id=task_id, state='running', kind='adb-command', targets=[{'serial': 'A'}])
+        holder = TaskError('board operation or recovery hold is active', 423, blocking_task_id=task_id)
+        with patch.object(self.slots, '_online', return_value=True):
+            for error, reply, expected in (
+                    (holder, {'task': active}, task_id),
+                    (holder, TaskError('task not found', 404), None),
+                    (holder, {'task': dict(active, id='f' * 24)}, None),
+                    (None, {'task': active}, None)):
+                owner.board_lease.side_effect = error
+                owner.query.side_effect = [reply]
+                with self.assertRaises(TaskError) as caught:
+                    self.slots.execute(payload)
+                self.assertEqual(caught.exception.status, 423)
+                self.assertEqual(getattr(caught.exception, 'blocking_task_id', None), expected)
+                self.assertEqual(task_id in str(caught.exception), bool(expected))
+                self.assertIn('未发送控制请求', str(caught.exception))
+                owner.board_lease.assert_called_with('serial-access', serial='A', actor='service')
+                if error:
+                    owner.query.assert_called_with(actor='web', task_id=task_id, serial='A')
+
     def test_verification_of_an_occupied_board_reports_the_blocking_task(self):
         from decklab_core import native_slot_control
         self.save(self.scan(TOKEN_B, controller='controllerB'), {TWO: 'B'})
@@ -841,6 +870,7 @@ class ControlSlotsTests(unittest.TestCase):
             self.slots.execute(dict(action='verify-slot', revision=scan['revision'], scan=scan['scan'], slot=TWO,
                                     request_id='fixture-verify-3'))
         self.assertEqual((raised.exception.status, raised.exception.blocking_task_id), (423, 'b' * 24))
+        self.assertIn('该槽位的板卡正在执行任务，本次未发送控制请求', str(raised.exception))
         self.assertTrue(str(raised.exception).endswith('（阻塞任务：' + 'b' * 24 + '）'))
         controller = tasks.start_board.call_args.kwargs['slot_control']
         self.assertEqual((controller['prior_serial'], controller['verify'], controller['any_uart']), ('B', True, True))

@@ -121,6 +121,7 @@ _INPUT_ERRORS = {'invalid task query', 'invalid task actor', 'invalid flash requ
 _BOARD_DENIALS = frozenset((
     'execution lease is stale', 'execution lease requires recovery', 'board execution is owned by another client',
     'current execution lease is required', 'board operation or recovery hold is active', 'board task is still active',
+    'previous board still has an execution lease',
     'board execution lease no longer matches the accepted task', 'board task no longer owns both resources',
     'board or USB endpoint is reserved by another task', 'pending UART is reserved for slot identification',
     'station USB enumeration is in use by another identification or flash task',
