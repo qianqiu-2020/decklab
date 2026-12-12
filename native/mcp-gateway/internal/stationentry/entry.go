@@ -11,14 +11,11 @@ import (
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
-var sampleUSB func(io.Writer) error
 var runRegistryService func(io.Reader, io.Writer, string) error
 
 // Run reports whether args identify a collector command and runs that command.
 func Run(args []string, input io.Reader, output io.Writer) (bool, error) {
 	switch {
-	case len(args) == 1 && args[0] == "station-usb-throughput" && sampleUSB != nil:
-		return true, sampleUSB(output)
 	case len(args) == 1 && args[0] == "station-uart-discovery":
 		return true, stationuart.Run(input, output)
 	case len(args) == 1 && args[0] == "station-adb-terminal":

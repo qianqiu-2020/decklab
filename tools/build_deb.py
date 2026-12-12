@@ -40,7 +40,7 @@ WEB_AGENT_MODULES = frozenset({'agent_tool_catalog.py', 'agent_turn.py', 'device
 NODE_TERMINAL_SCRIPTS = ('decklab_core/terminal_worker.js', 'decklab_core/terminal_snapshot.js')
 NATIVE_COLLECTOR_PACKAGES = (
     'stationentry', 'stationadb', 'stationdriver', 'stationflash', 'stationlease', 'stationowner', 'stationtask',
-    'stationuart', 'stationusb', 'controllerhttp', 'homeassistant', 'modbusrtu', 'redfish', 'spacemitbmc', 'strictjson',
+    'stationuart', 'controllerhttp', 'homeassistant', 'modbusrtu', 'redfish', 'spacemitbmc', 'strictjson',
 )
 
 
@@ -372,13 +372,14 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             stage_platform_tools('linux', stage / 'usr/lib/decklab/platform-tools')
         stage_desktop_runtime(runtime, desktop_stage / 'usr/lib/decklab/mcp-runtime', descriptor['files'])
         for command, invocation in [('decklabctl', '/usr/lib/decklab/decklabctl.py'),
-                                    ('decklab-access', '-m decklab_core.access_info'),
                                     ('decklab-admin', '-m decklab_core.admin'),
                                     ('decklab-collector', '-m decklab_core.collector_server'),
                                     ('decklab-control', '-m decklab_core.control_server'),
                                     ('decklab-web', '-m decklab_core.web_runtime'),
                                     ('decklab-backend', '-m decklab_core.backend_server')]:
             write('usr/bin/' + command, '#!/bin/sh\nexport PYTHONPATH=/usr/lib/decklab\nexec /usr/bin/python3 ' + invocation + ' "$@"\n', 0o755)
+        write('usr/bin/decklab-access',
+              '#!/bin/sh\nexec /usr/lib/decklab/decklab-mcp-gateway station-access "$@"\n', 0o755)
         put('rescue.sh', 'usr/libexec/decklab/rescue.sh', 0o755)
         write('usr/bin/decklab-update',
               '#!/bin/sh\nexec /usr/bin/python3 -I -c \'import sys; sys.path.insert(0, "/usr/lib/decklab"); from decklab_core.updates import main; sys.exit(main())\' "$@"\n',
