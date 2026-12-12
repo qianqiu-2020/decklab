@@ -60,6 +60,7 @@ export interface Board {
 }
 export interface SerialWarning {chip: string; port: string; brltty_rule?: boolean}
 export interface DeviceReply {
+  registry_degraded?: boolean;
   devices?: Board[];
   storage?: {warning?: boolean; available?: boolean};
   usb_serial_warnings?: SerialWarning[];

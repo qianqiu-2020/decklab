@@ -223,7 +223,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       }
       inputMode.fromInventory(view, owner);
     },
-    updateBoardHeading: function (view, board) { boardHeading.updateBoard(view, board); }, showUsage: function (key) {
+    updateBoardHeading: function (view, board) { boardHeading.updateBoard(view, board, deviceDirectory.degraded()); }, showUsage: function (key) {
       select(key); records.open('usage');
     }, updateUsageHistory: updateUsageHistory
   });
@@ -232,7 +232,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     byId: $, fetch: fetch, ownsInput: ownsInput, setInputMode: inputMode.render, displayControls: true,
     keyboardEnabled: function () { return serialInputOwner.keyboardEnabled(); },
     onControlChange: function () { renderTabs(); },
-    board: function (key) { return deviceDirectory.items.find(function (board) { return board.key === key; }); },
+    board: key => deviceDirectory.find(key) ?? {registry_degraded:true},
     session: sessionList.find,
     takenOver: terminalSessions.takenOver,
     onSelect: function (key) { boardNavigation.viewSelected(key); },
@@ -487,7 +487,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     const box = $('d-info');
     const selected = board || (terminalView.current && deviceDirectory.find(terminalView.current.key));
     const visible = renderDeviceInfo(box, info, selected?.links, deviceDirectory.describeWiring(selected));
-    deviceMenu.setDegraded(deviceDirectory.degraded());
+    deviceMenu.setDegraded(!selected || deviceDirectory.degraded());
     deviceMenu.setInfoAvailable(visible);
   }
   const identity = identityAssociation.create({

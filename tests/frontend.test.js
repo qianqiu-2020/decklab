@@ -1004,6 +1004,76 @@ test('registry degradation pauses the open flash workspace refresh until a healt
   assert.equal(refreshes, 2);
 });
 
+test('registry degradation survives an empty directory and late polls until explicit station recovery', async () => {
+  let refreshes = 0;
+  const h = harness({sse:true, flashCapture:true, refreshUSB:() => refreshes++});
+  const board = {key:'A', serial:'SN-A', alive:true, connection_id:'uart'};
+  h.take('/api/devices').resolve({devices:[board]});
+  await drain();
+  h.get('b-flash-discover').click();
+  await drain();
+  const terminal = h.select('A'), stream = h.streams[0];
+  const poll = () => {
+    h.intervals.find(item => item.delay === 3000).fn();
+    return h.take('/api/devices');
+  };
+  terminal.data('sent');
+  terminal.data('queued');
+  const old = poll();
+  poll().resolve({devices:[], registry_degraded:true});
+  await drain();
+  old.resolve({devices:[board], registry_degraded:false});
+  h.sends()[0].resolve({ok:true});
+  stream.emit({...readResponse('A','output'), input_owner:null});
+  await drain();
+  terminal.flush();
+  assert.equal(terminal.parsed, 'output');
+  assert.equal(h.get('grid').children.some(row => row.dataset.key === 'A'), false);
+  assert.match(h.get('d-dev').textContent, /注册库响应慢/);
+  for (const id of ['d-in','b-input-owner','d-name','b-identify','b-rescue']) assert.equal(h.get(id).disabled, true, id);
+  const before = refreshes;
+  poll().resolve({devices:[]});
+  await drain();
+  const late = poll();
+  poll().resolve({devices:[], registry_degraded:false});
+  await drain();
+  late.resolve({devices:[], registry_degraded:true});
+  await drain();
+  assert.equal(refreshes, before);
+  assert.doesNotMatch(h.get('d-dev').textContent, /注册库响应慢/);
+  assert.equal(h.get('d-in').disabled, true, 'station recovery cannot verify the missing UART');
+  terminal.data('absent');
+  poll().resolve({devices:[{...board, connection_id:'replacement'}]});
+  await drain();
+  assert.equal(refreshes, before + 1);
+  assert.equal(h.get('d-in').disabled, true, 'a different connection cannot unlock the previous view');
+  poll().resolve({devices:[board]});
+  await drain();
+  assert.equal(h.get('d-in').disabled, false);
+  assert.equal(h.get('d-name').disabled, false);
+  terminal.data('new');
+  assert.deepEqual(h.sends().map(r => r.body.data), ['sent', 'new']);
+});
+
+test('registry degradation at station or row level blocks serial input with mixed-version inventories', async () => {
+  const h = harness(), board = {key:'A', alive:true};
+  h.take('/api/devices').resolve({registry_degraded:true, devices:[board]});
+  await drain();
+  const terminal = h.select('A');
+  assert.equal(h.get('d-in').disabled, true);
+  const poll = async reply => {
+    h.intervals.find(item => item.delay === 3000).fn();
+    h.take('/api/devices').resolve(reply);
+    await drain();
+  };
+  await poll({registry_degraded:false, devices:[board, {key:'B', registry_degraded:true}]});
+  terminal.data('blocked');
+  assert.equal(h.sends().length, 0);
+  await poll({devices:[board]});
+  terminal.data('healthy');
+  assert.deepEqual(h.sends().map(r => r.body.data), ['healthy']);
+});
+
 test('older device polls cannot replace the current directory or connection status', async () => {
   for (const fail of [false, true]) {
     const h = harness(), old = h.take('/api/devices');
@@ -5810,16 +5880,20 @@ test('registry degradation reaches the open workbench wiring editor and invalida
   slot().value = '0';
   slot().emit('change');
   assert.equal(save().disabled, false);
-  const poll = async devices => {
+  const poll = async reply => {
     h.intervals.find(item => item.delay === 3000).fn();
-    h.take('/api/devices').resolve({devices});
+    h.take('/api/devices').resolve(reply);
     await drain();
   };
-  await poll([{...board}, {key:'B', registry_degraded:true}]);
+  await poll({devices:[board, {key:'B', registry_degraded:true}]});
+  assert.equal(save().disabled, true);
+  await poll({devices:[], registry_degraded:true});
+  await poll({devices:[]});
+  assert.match(dialog.textContent, /注册库响应慢/);
   assert.equal(save().disabled, true);
   save().emit('click');
   assert.ok(!h.requests.some(r => r.body?.action === 'save-serial'));
-  await poll([board]);
+  await poll({devices:[], registry_degraded:false});
   list().resolve({...inventory, revision:'fresh'});
   await drain();
   assert.equal(slot().value, '');

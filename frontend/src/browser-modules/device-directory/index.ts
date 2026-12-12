@@ -16,7 +16,7 @@ interface Options {
   getView(): TerminalView | null;
   isCurrent(view: TerminalView | null): boolean;
   followArchive?(view: TerminalView | null, board: Board): void;
-  updateBoardHeading?(view: TerminalView, board: Board): void;
+  updateBoardHeading?(view: TerminalView, board?: Board): void;
   updateInputOwner?(view: TerminalView, owner: TerminalInputLease | null | undefined, transition: boolean): void;
   renderInfo(info: DeviceInfo | undefined, board: Board | undefined): void;
   showUsage?(key: string): void;
@@ -44,7 +44,7 @@ function create(options: Options) {
   // A web-only update can run inside an older page with pre-rendered warning children.
   if (warningPanel) warningPanel.textContent = '';
   let selKey: string | null = null;
-  let lastDevices: Board[] = [], lastInfoIdentity = '';
+  let lastDevices: Board[] = [], lastInfoIdentity = '', registryDegraded = false;
   let ownershipRevision = 0, pollSeq = 0, applied = 0, polling = 0, requestedDevice = '';
   let visibleOrder: string[] = [], directoryOrder: string[] = [];
   let visibleDevices = new Map<string, Board>();
@@ -406,9 +406,6 @@ function create(options: Options) {
     render(rows.length ? h(SerialWarningContent, {rows}) : null, warningPanel);
   }
 
-  // Each accepted inventory is normalized to a single station-wide status.
-  function degraded() { return !!lastDevices[0]?.registry_degraded; }
-
   function refreshSelection(ownerRevision: number) {
     let view = options.getView();
     const {serial, key, connectionId, byPath} = view || {};
@@ -427,13 +424,15 @@ function create(options: Options) {
     }
     view = options.getView(); // Identity adoption can replace the terminal.
     if (view && options.isCurrent(view)) {
-      const slow = degraded();
-      if (slow || current && ownerRevision === ownershipRevision && view.ownerPending !== true) {
-        const transition = !!view.registryDegraded !== slow;
-        view.registryDegraded = slow;
+      // A replacement UART cannot authorize input in the old terminal.
+      if (view.registryDegraded && view.connectionId && current?.connection_id !== view.connectionId) current = undefined;
+      const blocked = registryDegraded || !current;
+      if (blocked || ownerRevision === ownershipRevision && view.ownerPending !== true) {
+        const transition = !!view.registryDegraded !== blocked;
+        view.registryDegraded = blocked;
         options.updateInputOwner?.(view, current?.input_owner, transition);
       } else if (current) current.input_owner = view.inputOwner;
-      if (current && options.updateBoardHeading) options.updateBoardHeading(view, current);
+      if (options.updateBoardHeading) options.updateBoardHeading(view, current);
       else if (current?.state === 'pending') $('d-name').textContent = current.label || current.key;
     }
     // Do not recreate the details (and its text selection) on an unchanged poll.
@@ -457,10 +456,12 @@ function create(options: Options) {
       if (seq <= applied) return;
       applied = seq;
       if (order.mode === 'port') loadPortAliases();
-      const list = reply.devices || [];
-      if (list.some(row => row.registry_degraded)) {
-        for (const row of list) { row.registry_degraded = true; row.input_owner = null; }
-      }
+      const rows = reply.devices || [];
+      // Older collectors only report degradation on rows. An empty legacy
+      // inventory provides no recovery signal.
+      registryDegraded = rows.some(row => row.registry_degraded)
+        || (reply.registry_degraded ?? (!rows.length && registryDegraded));
+      const list = registryDegraded ? rows.map(row => ({...row, registry_degraded:true, input_owner:null})) : rows;
       const storage = reply.storage?.warning ? reply.storage.available ? 'low' : 'unavailable' : undefined;
       renderConnection({kind:'connected', devices:list.length, checkedAt:Date.now(), storage});
       showSerialWarnings(reply.usb_serial_warnings || []);
@@ -543,7 +544,7 @@ function create(options: Options) {
   }
 
   const controller = {
-    jump, degraded, poll: pollDevices, markSelected, adopt: adoptKey,
+    jump, degraded: () => registryDegraded, poll: pollDevices, markSelected, adopt: adoptKey,
     selectionChanged(key: string | null) { selKey = key; requestedDevice = ''; },
     rememberInfo(board: Board | null | undefined) { lastInfoIdentity = infoFingerprint(board); },
     renderUsageHistory, describeWiring,
