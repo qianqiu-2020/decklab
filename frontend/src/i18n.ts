@@ -2448,6 +2448,7 @@
       'Reset is unavailable. Check the reset control and slot binding for this board.',
     '接线或配置已更新，请重新打开': 'The wiring or configuration changed. Reopen the wiring panel.',
     '正在提交复位请求…': 'Submitting the reset request…',
+    '等待复位任务完成…': 'Waiting for the reset task to finish…',
     '已发出复位，是否回到系统请看串口。': 'Reset sent. Check the serial console to confirm the OS started.',
     '提交结果未知，请先在任务中检查记录。请求编号 ': 'Submission outcome unknown. Check the task history first. Request ID ',
     '（USB 序列号一致，串口无回显）': ' (USB serial number matched; no serial console echo)',

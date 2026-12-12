@@ -6846,6 +6846,37 @@ test('verified wiring keeps unacknowledged or missing reset receipts distinct fr
   }
 });
 
+test('verified wiring retains the submitted reset receipt across degradation without reviving the action', async () => {
+  for (const timing of ['before-recovery', 'after-recovery', 'identified']) {
+    const p = await verifiedWiring(), {h, board, dialog} = p;
+    await p.directory();
+    await p.hardware();
+    await p.list();
+    const post = h.take('/api/task-start'), request_id = post.body.request_id, id = 'c'.repeat(24);
+    h.wiring.setDegraded(true);
+    const recover = async () => { h.wiring.setDegraded(false); await p.list(); };
+    if (timing === 'after-recovery') await recover();
+    post.reject(new Error('lost'));
+    await drain();
+    const lookup = h.take('/api/task', r => r.url.includes('request_id=' + request_id));
+    if (timing === 'identified') {
+      lookup.resolve({task:{id, request_id, kind:'hardware-reset', state:'completed',
+        targets:[{serial:board.serial, connection_id:board.connection_id}], result:{control_result:'written'}}});
+    } else lookup.resolve({error:'unavailable'}, 503);
+    await drain();
+    if (timing !== 'after-recovery') await recover();
+    assert.ok(dialog.textContent.includes(board.serial));
+    if (timing === 'identified') {
+      assert.match(dialog.textContent, /尚未收到控制器确认/);
+      p.button('任务详情').click();
+      assert.deepEqual(p.details, [id]);
+    } else assert.ok(dialog.textContent.includes('提交结果未知，请先在任务中检查记录。请求编号 ' + request_id));
+    assert.ok(!p.button('复位回系统'));
+    p.restore.click();
+    assert.equal(p.starts().length, 1);
+  }
+});
+
 test('verified wiring looks up a lost submission once and never resubmits a reset', async () => {
   const p = await verifiedWiring();
   await p.directory();

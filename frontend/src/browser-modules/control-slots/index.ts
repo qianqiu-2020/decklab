@@ -696,6 +696,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         byte => byte.toString(16).padStart(2, '0')).join('');
       state.busy = true;
       state.status = '正在核对板卡连接和复位接线…';
+      let submitted: WiringState['resetReceipt'];
       draw();
       try {
         const list = await client.request<DeviceReply>('/api/devices');
@@ -722,24 +723,29 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         }
         state.verifiedSlot = undefined;
         state.details = undefined;
-        state.status = '正在提交复位请求…';
+        state.status = '';
+        const record: NonNullable<WiringState['resetReceipt']> = {serial, requestId, status:'正在提交复位请求…'};
+        state.resetReceipt = submitted = record;
+        const tracking = () => present() && state.resetReceipt === record;
         draw();
         const receipt = await client.start({...target, kind:'hardware-reset', actor:'web', request_id:requestId,
           wiring_revision:hardware.wiring.revision}, task => {
-          if (state.details !== task.id) {
-            state.details = task.id;
+          if (record.taskId !== task.id) {
+            record.taskId = task.id;
+            record.status = '等待复位任务完成…';
             draw();
           }
         }, target, {query, requireMatchingSubmission:true, matches:task => task.targets?.length === 1
-          && task.targets[0].serial === serial && task.targets[0].connection_id === target.connection_id}, current);
-        if (current()) state.status = receipt?.control_result === 'acknowledged' ? '已发出复位，是否回到系统请看串口。'
+          && task.targets[0].serial === serial && task.targets[0].connection_id === target.connection_id}, tracking);
+        if (tracking()) record.status = receipt?.control_result === 'acknowledged' ? '已发出复位，是否回到系统请看串口。'
           : receipt?.control_result === 'written' ? '串口命令已写入，尚未收到控制器确认。'
             : '控制回执未收到，请查看原任务和板卡状态。';
       } catch (error) {
-        if (!current()) return;
-        const failure = taskError(error);
-        if (failure.submissionUnknown) state.status = tr('提交结果未知，请先在任务中检查记录。请求编号 ') + requestId;
-        else state.details = showControlError(failure, state.details);
+        if (submitted && submitted === state.resetReceipt) {
+          const failure = taskError(error);
+          submitted.unknown = failure.submissionUnknown;
+          submitted.status = failure.submissionUnknown ? '提交结果未知，请先在任务中检查记录。请求编号 ' : failure.message;
+        } else if (current()) state.details = showControlError(error, state.details);
       } finally {
         state.busy = false;
         if (present()) draw();
