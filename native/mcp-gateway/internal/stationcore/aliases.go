@@ -4,19 +4,16 @@ package stationcore
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationtask"
 	"golang.org/x/text/cases"
@@ -55,22 +52,12 @@ func readAliases(path string) (map[string]string, error) {
 	return doc.Ports, nil
 }
 
-// The installed Web client uses the hash of the sorted, UTF-8 JSON document
-// including its spaces. Valid port names and aliases have no C0/C1 characters.
-func aliasRevision(ports map[string]string) string {
-	h := sha256.New()
-	quote := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
-	h.Write([]byte("{"))
-	for i, key := range slices.Sorted(maps.Keys(ports)) {
-		if i > 0 {
-			h.Write([]byte(", "))
-		}
-		h.Write([]byte(`"` + quote.Replace(key) + `": "` + quote.Replace(ports[key]) + `"`))
+func aliasRevision(p map[string]string) string {
+	if p == nil {
+		p = map[string]string{}
 	}
-	h.Write([]byte("}"))
-	return hex.EncodeToString(h.Sum(nil))
+	return stationconfig.Digest(p)
 }
-
 func (s *Station) aliasPath() string { return filepath.Join(s.config.Base, "port-aliases.json") }
 func (s *Station) portAliases() map[string]string {
 	ports, _ := readAliases(s.aliasPath())

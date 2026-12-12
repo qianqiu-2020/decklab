@@ -8,9 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"unicode/utf8"
 
+	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationowner"
 )
 
@@ -27,25 +27,11 @@ func privateObject(path string, max int64) (object, error) {
 	return decode(raw)
 }
 func saved(path string) (object, error) {
-	data, e := privateObject(path, 2<<20)
-	if errors.Is(e, os.ErrNotExist) {
-		return object{"version": json.Number("1"), "environment": object{}, "documents": object{}}, nil
-	}
-	if e != nil {
-		return nil, e
-	}
-	env, ok := data["environment"].(object)
-	_, docs := data["documents"].(object)
-	if !ok || !docs || len(data) != 3 || data["version"] != json.Number("1") {
+	doc, err := stationconfig.Saved(path)
+	if errors.Is(err, stationconfig.ErrInvalid) || errors.Is(err, stationowner.ErrSettings) {
 		return nil, invalidConfig
 	}
-	for k, v := range env {
-		text, ok := v.(string)
-		if !ok || len(text) > 16384 || strings.ContainsRune(text, 0) || k != "PROBE_COMMAND" && strings.ContainsAny(text, "\r\n") {
-			return nil, invalidConfig
-		}
-	}
-	return data, nil
+	return doc, err
 }
 func writeSettings(path string, data object) error {
 	b, err := json.Marshal(data)

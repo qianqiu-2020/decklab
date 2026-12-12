@@ -4,8 +4,6 @@ package stationcore
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -14,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/stationtask"
 )
@@ -33,42 +32,6 @@ func (a *attachment) attachmentName() string {
 	return a.label
 }
 
-// Existing clients hash a sorted UTF-8 document, using a space after each
-// structural colon and comma. Round-trip the typed fields to sort nested keys.
-func preferenceJSON(value any) []byte {
-	raw, _ := json.Marshal(value)
-	var sorted any
-	_ = json.Unmarshal(raw, &sorted)
-	var buffer bytes.Buffer
-	enc := json.NewEncoder(&buffer)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(sorted)
-	b := bytes.TrimSuffix(buffer.Bytes(), []byte{'\n'})
-	result := make([]byte, 0, len(b))
-	inside := false
-	for i := 0; i < len(b); i++ {
-		c := b[i]
-		if inside && c == '\\' && i+1 < len(b) {
-			if i+6 <= len(b) && string(b[i+1:i+5]) == "u202" && (b[i+5] == '8' || b[i+5] == '9') {
-				result = append(result, 0xe2, 0x80, 0xa8+(b[i+5]-'8'))
-				i += 5
-			} else {
-				result = append(result, c, b[i+1])
-				i++
-			}
-			continue
-		}
-		result = append(result, c)
-		if c == '"' {
-			inside = !inside
-		}
-		if !inside && (c == ',' || c == ':') {
-			result = append(result, ' ')
-		}
-	}
-	return result
-}
-
 type preferences struct {
 	config      stationtask.PreferenceConfig
 	connections map[string]stationtask.PreferenceConnection
@@ -77,10 +40,8 @@ type preferences struct {
 }
 
 func (p preferences) revision() string {
-	sum := sha256.Sum256(preferenceJSON([]any{p.config, p.connections, p.conflicts}))
-	return hex.EncodeToString(sum[:])
+	return stationconfig.Digest([]any{p.config, p.connections, p.conflicts})
 }
-
 func (s *Station) loadPreferences(r request) (preferences, error) {
 	reply, err := s.registry.Preferences(r.ctx, stationtask.PreferenceRequest{Action: "read"})
 	if err != nil {
@@ -187,7 +148,7 @@ func (p *preferences) merge(raw any) (stationtask.PreferenceRequest, []string, e
 						port.Probe = v
 					}
 				}
-				if reflect.DeepEqual(before, port) || bytes.Equal(preferenceJSON(before), preferenceJSON(port)) {
+				if reflect.DeepEqual(before, port) || bytes.Equal(stationconfig.Canonical(before), stationconfig.Canonical(port)) {
 					continue
 				}
 				if port.Label == nil && port.Probe == nil {
@@ -207,7 +168,7 @@ func (p *preferences) merge(raw any) (stationtask.PreferenceRequest, []string, e
 		}
 		labels[b.Label] = true
 	}
-	if len(preferenceJSON(p.config)) > 1<<20 {
+	if len(stationconfig.Canonical(p.config)) > 1<<20 {
 		return req, nil, problem(400, "设备偏好超过 1 MiB")
 	}
 	return req, changes, nil
