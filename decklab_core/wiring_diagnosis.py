@@ -381,8 +381,6 @@ def record_diagnosis(context, owner, evidence, receipt):
         context.store.update(context.id, result={'control': receipt, 'control_result': control_result(receipt),
                                                  'diagnosis': diagnosis})
     except TaskError:
-        if propagate_errors:
-            raise
         return None
     return diagnosis
 
