@@ -1,4 +1,4 @@
-; Compile with tools/build_windows_installer.ps1 after PyInstaller packaging.
+; Compile with tools/build_windows_installer.ps1 after staging the application bundle.
 #ifndef AppVersion
   #error "AppVersion must be supplied by the builder"
 #endif
@@ -171,6 +171,8 @@ Name: "{group}\卸载 DeckLab"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\DeckLab"; Filename: "{app}\Start-decklab-LAN.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"; Tasks: desktopicon
 
 [CustomMessages]
+english.FreshDirectoryError=Could not create a private installation folder. Check the selected drive or choose another folder.
+chinesesimplified.FreshDirectoryError=无法创建当前用户专用的安装目录。请检查所选磁盘，或选择其他目录。
 english.EditionMismatch=The installed DeckLab edition conflicts with this installer or cannot be identified. Use the original release channel and restore its installation metadata.
 chinesesimplified.EditionMismatch=此安装包与现有 DeckLab 的发行渠道不符，或无法识别原渠道。请核对原安装渠道和安装清单后重试。
 english.TitanXMissing=To keep the installed TitanX worker, use the internal installer and keep the existing installation directory.
@@ -208,6 +210,7 @@ var
   RetirementRoot: String;
   RetirementToolsReady, NativeInstallStarted, NativeInstallDone, RetirementAccepted, PreviousSplit: Boolean;
   PreserveTitanX: Boolean;
+  SuggestedFreshDir, CreatedFreshDir: String;
 
 function IsAutomaticUpdate: Boolean;
 begin
@@ -393,6 +396,48 @@ begin
   if Result = '' then RetirementRoot := '';
 end;
 
+{ A volume root may grant read access to all local users. Give the owner,
+  SYSTEM and administrators access at creation, before writing any files.
+  Pass the same descriptor for the probe and the actual fresh directory. }
+type
+  TDirectorySecurity = record
+    Size: LongWord;
+    Descriptor: THandle;
+    InheritHandle: Integer;
+  end;
+
+function ParseDirectorySecurity(Text: String; Revision: LongWord;
+  var Descriptor: THandle; Length: THandle): Integer;
+  external 'ConvertStringSecurityDescriptorToSecurityDescriptorW@advapi32.dll stdcall';
+function CreateInstallDirectory(Path: String; var Security: TDirectorySecurity): Integer;
+  external 'CreateDirectoryW@kernel32.dll stdcall';
+function ReleaseDescriptor(Descriptor: THandle): THandle;
+  external 'LocalFree@kernel32.dll stdcall';
+
+function CreatePrivateDirectory(Dir: String): Boolean;
+var
+  Security: TDirectorySecurity;
+begin
+  Result := False;
+  Security.Size := SizeOf(Security);
+  Security.InheritHandle := 0;
+  if ParseDirectorySecurity('D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)',
+      1, Security.Descriptor, 0) = 0 then Exit;
+  try
+    Result := CreateInstallDirectory(Dir, Security) <> 0;
+  finally
+    ReleaseDescriptor(Security.Descriptor);
+  end;
+end;
+
+procedure ReleaseEmptyDirectory;
+begin
+  if CreatedFreshDir = '' then Exit;
+  { Never recurse, including when the user returns from Preparing. }
+  if not RemoveDir(CreatedFreshDir) then Log('New installation folder kept: ' + CreatedFreshDir);
+  CreatedFreshDir := '';
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Dir, UndoError: String;
@@ -402,9 +447,23 @@ begin
     Result := UndoRetirement;
     if Result <> '' then Exit;
   end;
-  Result := PrepareExistingInstall(NeedsRestart);
-  if Result <> '' then Exit;
+  ReleaseEmptyDirectory;
   Dir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  if (SuggestedFreshDir <> '') and (CompareText(Dir, SuggestedFreshDir) = 0) then
+  begin
+    { Do not adopt a directory that appeared after drive selection. }
+    if not CreatePrivateDirectory(Dir) then
+    begin
+      Result := ExpandConstant('{cm:FreshDirectoryError}');
+      Exit;
+    end;
+    CreatedFreshDir := Dir;
+  end;
+  Result := PrepareExistingInstall(NeedsRestart);
+  if Result <> '' then begin
+    ReleaseEmptyDirectory;
+    Exit;
+  end;
   if not RetirementRequired(Dir) then Exit;
   RetirementRoot := Dir;
   NativeInstallDone := False;
@@ -422,7 +481,9 @@ var
   Error: String;
 begin
   { Back from Preparing, including a Restart Manager prompt. }
-  if (CurPageID < wpPreparing) and not NativeInstallDone and (RetirementRoot <> '') then begin
+  if (CurPageID < wpPreparing) and not NativeInstallDone then begin
+    ReleaseEmptyDirectory;
+    if RetirementRoot = '' then Exit;
     Error := UndoRetirement;
     if Error <> '' then Log(Error);
   end;
@@ -499,6 +560,7 @@ var
   Code: Integer;
 begin
   if NativeInstallDone then Exit;
+  ReleaseEmptyDirectory;
   Error := UndoRetirement;
   if Error <> '' then Log(Error)
   else if PreviousSplit and not NativeInstallStarted then
@@ -570,7 +632,7 @@ var
 begin
   Result := False;
   if DirExists(Dir) or FileExists(Dir) then Exit;
-  if not CreateDir(Dir) then Exit;
+  if not CreatePrivateDirectory(Dir) then Exit;
   try
     { GENERIC_WRITE | DELETE, CREATE_NEW, DELETE_ON_CLOSE | TEMPORARY.
       A failed permission check must not leave a probe file behind. }
@@ -652,8 +714,10 @@ begin
   Result := AddBackslash(SourceDir) + 'seriald-installed';
   if FileExists(AddBackslash(Result) + 'seriald.exe') then Exit;
   DataDrive := PreferredDataDrive();
-  if DataDrive <> '' then Result := DataDrive + 'decklab-installed'
-  else Result := ExpandConstant('{localappdata}\Programs\DeckLab');
+  if DataDrive <> '' then begin
+    Result := DataDrive + 'decklab-installed';
+    SuggestedFreshDir := Result;
+  end else Result := ExpandConstant('{localappdata}\Programs\DeckLab');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

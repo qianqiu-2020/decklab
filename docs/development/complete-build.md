@@ -229,7 +229,7 @@ python tools/build_local_release.py --edition community --profile both `
 
 私有 Windows 安装包可用 `-StationDefaults <JSON>` 填入 `DECKLAB_DEVICE_AGENT_URL` 和 `DECKLAB_IMAGE_INTERNAL_BROWSE` 的 HTTPS 默认地址。已有用户设置优先。
 
-两种 Windows 安装包都按当前用户安装。新装优先选择 C 盘以外可用空间最大的本地 NTFS 固定盘。为兼容升级时的文件校验，跳过 SUBST 映射和已占用的目标目录，并确认当前账户能在新的 `decklab-installed` 目录里创建和删除文件。没有合适的盘时使用 `%LOCALAPPDATA%\Programs\DeckLab`。注册过的安装升级时沿用原目录，旧便携安装也可以在原位置升级。
+两种 Windows 安装包都按当前用户安装。新装优先选择 C 盘以外可用空间最大的本地 NTFS 固定盘。为兼容升级时的文件校验，跳过 SUBST 映射和已占用的目标目录，并确认当前账户能在新的 `decklab-installed` 目录里创建和删除文件。自动选择非 C 盘时，安装程序创建专用目录，只给所有者、系统和管理员授权。升级保留原目录的权限，手动另选路径时由用户管理目录权限。没有合适的盘时使用 `%LOCALAPPDATA%\Programs\DeckLab`。注册过的安装升级时沿用原目录，旧便携安装也可以在原位置升级。
 
 `-StationDockerInstaller <UNC 批处理路径>` 在安装向导的完成页提供「运行公司容器组件安装程序」。接入能访问该共享的网络后勾选此项并点击完成。使用组织脚本迁移到 Rancher Desktop 时，更新构建所用的私有脚本。未指定组织脚本时，若检测到可用的 WinGet 且 Rancher Desktop 尚未安装，完成页会提供 Rancher Desktop 安装选项。两种选项默认均不勾选。[Windows 容器引擎配置](../operations/install-windows.md#联网安装容器引擎)
 

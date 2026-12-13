@@ -43,8 +43,20 @@ class WindowsInstallerDefaults(unittest.TestCase):
         self.assertIn('getvolumenameforvolumemountpointw@', code)
         self.assertIn('getvolumeinformationw@', code)
         self.assertIn("'ntfs' + #0", code)
-        self.assertRegex(code, r"(?s)if not createdir\(dir\) then exit;.*?createprobefile\([^;]*?, 1, \$04000100, 0\);"
+        self.assertRegex(code, r"(?s)if not createprivatedirectory\(dir\) then exit;.*?createprobefile\([^;]*?, 1, \$04000100, 0\);"
                                r".*?closeprobe\(probe\).*?finally\s+if not removedir\(dir\)")
+
+    def test_automatic_directory_is_private_at_creation(self):
+        code = self.sections['code']
+        self.assertIn('createdirectoryw@kernel32.dll', code)
+        self.assertIn("'d:p(a;oici;fa;;;ow)(a;oici;fa;;;sy)(a;oici;fa;;;ba)'", code)
+        self.assertIn('createinstalldirectory(dir, security)', code)
+        prepare = code.split('function preparetoinstall(', 1)[1].split('procedure curpagechanged(', 1)[0]
+        self.assertRegex(prepare, r'(?s)comparetext\(dir, suggestedfreshdir\) = 0.*?'
+                                  r'if not createprivatedirectory\(dir\) then.*?\bexit;.*?'
+                                  r'createdfreshdir := dir;.*?prepareexistinginstall\(')
+        self.assertIn('removedir(createdfreshdir)', code)
+        self.assertNotIn('deltree(createdfreshdir', code)
 
     def test_optional_driver_and_container_actions(self):
         def flags(section, pattern):
