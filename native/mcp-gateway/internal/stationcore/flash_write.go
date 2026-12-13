@@ -122,7 +122,14 @@ func (w *writeAttempt) write(j *job, baseline object) (object, error) {
 	if baseline != nil && partial {
 		parts[0].request["nor_baseline"] = baseline
 	}
-	if e = w.details(j, object{"write_inspection": stationflash.Public(record["inspection"]), "payload_candidates": stationflash.Public(record["payload_candidates"]), "can_skip_verification": w.profile["ram_loader_protocol"] != stationflash.K1NOR}); e != nil {
+	details := object{"write_inspection": stationflash.Public(record["inspection"]), "payload_candidates": stationflash.Public(record["payload_candidates"]), "can_skip_verification": w.profile["ram_loader_protocol"] != stationflash.K1NOR}
+	if family, replaced := stationflash.WrittenSystem(record); replaced {
+		// If a write is interrupted, the next login must not use the previous
+		// OS. Non-issued attempts are excluded by lookupLatestFlashOS.
+		details["system_os"] = ""
+		w.systemOS = family
+	}
+	if e = w.details(j, details); e != nil {
 		return nil, e
 	}
 	if e = w.event(j, "")(object{"event": "phase", "phase": "checking-image"}); e != nil {

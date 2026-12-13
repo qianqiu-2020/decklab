@@ -143,3 +143,27 @@ func TestAliasHistoryRequiresScope(t *testing.T) {
 	r.q = map[string][]string{"port": {"demo"}}
 	denied()
 }
+
+func TestAliasHistoryByteLimitDoesNotBlockIdentification(t *testing.T) {
+	for _, tc := range []struct{ alias, want string }{
+		{"一二三四五六七八九十AB", "一二三四五六七八九十AB"},
+		{"一二三四五六七八九十甲", ""},
+	} {
+		t.Run(tc.alias, func(t *testing.T) {
+			f := pendingStation(t)
+			f.call(t, "port-aliases", object{"port": "demo", "alias": tc.alias}, 200)
+			id := text(f.call(t, "task-start", f.identifyParams(), 202)["task"].(object), "id")
+			f.sendProbe(t, id, "BOARD-1")
+			if row := f.waitJob(t, id); row["state"] != "completed" {
+				t.Fatal("alias blocked binding", row["state"], row["error"])
+			}
+			if dev := f.call(t, "devices", nil, 200)["devices"].([]any)[0].(object); dev["serial"] != "BOARD-1" || dev["port_alias"] != tc.alias {
+				t.Fatalf("wrong device or display alias %v / %v", dev["serial"], dev["port_alias"])
+			}
+			history := f.call(t, "port-history?port=demo", nil, 200)["intervals"].([]any)
+			if len(history) != 1 || history[0].(object)["alias"] != tc.want {
+				t.Fatalf("historical alias %v", history)
+			}
+		})
+	}
+}

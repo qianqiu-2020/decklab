@@ -79,7 +79,7 @@ func (b *identificationBatch) attach(row *batchRow) error {
 	if e := b.check(); e != nil {
 		return e
 	}
-	q := stationtask.BatchRequest{Action: "bind-slot", Actor: "web", TaskID: b.id, Slot: row.slot, Path: v.a.port.Key, Device: v.a.port.Device, PortAlias: s.portAliases()[v.a.port.Key], Pending: randomID(), LiveConsoles: []string{}}
+	q := stationtask.BatchRequest{Action: "bind-slot", Actor: "web", TaskID: b.id, Slot: row.slot, Path: v.a.port.Key, Device: v.a.port.Device, PortAlias: s.historyAlias(v.a.port.Key), Pending: randomID(), LiveConsoles: []string{}}
 	rows, _ := s.views()
 	for _, other := range rows {
 		if other.live() && stationuart.Attached(s.config.Directory, other.a.port) {

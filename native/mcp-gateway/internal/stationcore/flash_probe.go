@@ -221,7 +221,7 @@ func (s *Station) commitProbe(ctx context.Context, q stationtask.FlashProbe, p p
 				link["state"], link["reason"] = "bind-failed", "串口连接已变化，未自动绑定"
 				echo = view{}
 			} else {
-				q.PortAlias = s.portAliases()[echo.a.port.Key]
+				q.PortAlias = s.historyAlias(echo.a.port.Key)
 				if len(live) <= 16 {
 					q.LiveConsoleIDs = &live
 				}

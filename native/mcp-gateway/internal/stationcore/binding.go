@@ -206,7 +206,7 @@ func (j *job) bindIdentity(info object, ev stationuart.IdentityEvidence, pairing
 	if e != nil {
 		return e
 	}
-	q := stationtask.IdentityRequest{Action: "bind-uart-identify", Serial: serial, Path: a.port.Key, Device: a.port.Device, ConnectionID: &a.id, IdentifyTaskID: j.id, Info: raw, PortAlias: s.portAliases()[a.port.Key]}
+	q := stationtask.IdentityRequest{Action: "bind-uart-identify", Serial: serial, Path: a.port.Key, Device: a.port.Device, ConnectionID: &a.id, IdentifyTaskID: j.id, Info: raw, PortAlias: s.historyAlias(a.port.Key)}
 	if j.automatic {
 		q.Action = "bind"
 	}

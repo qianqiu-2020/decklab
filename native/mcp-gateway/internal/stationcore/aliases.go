@@ -64,6 +64,16 @@ func (s *Station) portAliases() map[string]string {
 	return ports
 }
 
+// The user-facing alias allows 32 characters. The history request permits
+// only 32 bytes, and a missing annotation must never prevent a binding.
+func (s *Station) historyAlias(port string) string {
+	alias := s.portAliases()[port]
+	if len(alias) > 32 {
+		return ""
+	}
+	return alias
+}
+
 func (s *Station) aliases(r request) (int, object, error) {
 	if actor, ok := r.data["actor"]; !r.owner || ok && actor != "web" {
 		return 0, nil, problem(403, "接口别名仅限主访问身份")

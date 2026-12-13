@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"decklab/mcp-gateway/internal/stationimage"
 	"decklab/mcp-gateway/internal/strictjson"
@@ -137,6 +138,56 @@ func payloadInfo(d Document, folders []string, part string, inputs map[string]Se
 	}
 	return doc, nil
 }
+func payloadKey(d Document) [3]string {
+	return [3]string{str(d, "storage"), str(d, "partition"), str(d, "sha256")}
+}
+
+// WrittenSystem identifies the console login hint from the exact planned
+// payload. true with an empty family invalidates an older system hint.
+// Firmware and unrelated partition writes leave it untouched.
+func WrittenSystem(record Document) (string, bool) {
+	writes, _ := sub(record, "executor_plan")["writes"].([]any)
+	selected := make(map[[3]string]bool)
+	replaced := false
+	for _, raw := range writes {
+		d, _ := raw.(Document)
+		switch strings.ToLower(str(d, "storage")) {
+		case "nor", "mtd":
+			continue
+		}
+		if d["kind"] == "disk" || strings.EqualFold(str(d, "target"), "gpt") {
+			replaced = true
+		}
+		switch strings.ToLower(str(d, "partition")) {
+		case "os", "system", "root", "rootfs":
+			replaced = true
+		}
+		if (d["kind"] == "disk" || d["kind"] == "partition") && digestRE.MatchString(str(d, "sha256")) {
+			selected[payloadKey(d)] = true
+		}
+	}
+	metadata, _ := record["payload_metadata"].([]any)
+	family, found := "", false
+	for _, raw := range metadata {
+		d, _ := raw.(Document)
+		info := sub(sub(d, "content"), "os")
+		if len(info) == 0 || !selected[payloadKey(d)] {
+			continue
+		}
+		id := strings.ToLower(strings.Trim(strings.TrimSpace(str(info, "id")), "\"'"))
+		switch id {
+		case "debian", "bianbu", "buildroot":
+		default:
+			id = ""
+		}
+		if found && family != id {
+			return "", true
+		}
+		family, found = id, true
+	}
+	return family, found || replaced
+}
+
 func PayloadMetadata(ctx context.Context, base string, folders []string, result Document, inputs map[string]SealedPayload) ([]any, error) {
 	cached := []any{}
 	for _, dir := range folders {
@@ -173,7 +224,7 @@ func PayloadMetadata(ctx context.Context, base string, folders []string, result 
 			break
 		}
 		d, _ := raw.(Document)
-		key := [3]string{str(d, "storage"), str(d, "partition"), str(d, "sha256")}
+		key := payloadKey(d)
 		if seen[key] || !digestRE.MatchString(key[2]) {
 			continue
 		}

@@ -4,7 +4,10 @@ package stationcore
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,7 +25,12 @@ func TestExecuteFromVerifiedPreview(t *testing.T) {
 			row := f.stageNamed(t, "fixture.img", []byte("sealed"))
 			m := f.diskSetup(t, func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
 				if op != "execute" {
-					return imageFixture(t, op, q)
+					output, err := imageFixture(t, op, q)
+					if op == "prepare-image" && err == nil && kind != "skip-explicit" {
+						meta, _ := json.Marshal(object{"payload_metadata": []any{object{"partition": "os", "sha256": child(q, "artifact")["sha256"], "content": object{"os": object{"id": "debian"}}}}})
+						err = os.WriteFile(filepath.Join(text(q, "workspace"), "image-metadata.json"), meta, 0600)
+					}
+					return output, err
 				}
 				if calls.Add(1) != 1 {
 					t.Error("unconfirmed write repeated")
@@ -36,7 +44,7 @@ func TestExecuteFromVerifiedPreview(t *testing.T) {
 				}
 				switch kind {
 				case "interrupted":
-					return nil, &stationflash.Failure{Status: 502, Message: "partial transfer", Outcome: object{"write_result": "partial", "written_bytes": 3}}
+					return nil, &stationflash.Failure{Status: 502, Message: "partial transfer", Outcome: object{"write_result": "partial", "written_bytes": 3, "system_os": "buildroot"}}
 				case "cleanup-unknown":
 					return nil, &stationflash.Failure{Status: 502, Message: "worker detached", CleanupUnknown: true}
 				case "unconfirmed":
@@ -45,7 +53,7 @@ func TestExecuteFromVerifiedPreview(t *testing.T) {
 				if e := event(object{"event": "progress", "phase": "verifying", "done": 0, "total": 6}); e != nil {
 					return nil, e
 				}
-				result := object{"ok": true, "write_result": "completed", "written_bytes": 6, "verify_result": "verified", "verified_bytes": 6, "boot_result": "reset"}
+				result := object{"ok": true, "write_result": "completed", "written_bytes": 6, "verify_result": "verified", "verified_bytes": 6, "boot_result": "reset", "system_os": "buildroot"}
 				switch kind {
 				case "cancel", "skip-explicit":
 					close(ready)
@@ -132,6 +140,17 @@ func TestExecuteFromVerifiedPreview(t *testing.T) {
 			}
 			if calls.Load() != 1 {
 				t.Fatalf("calls %d: %v", calls.Load(), task)
+			}
+			wantOS := ""
+			if kind == "verified" {
+				wantOS = "debian"
+			}
+			if result["system_os"] != wantOS || child(task, "flash")["system_os"] != wantOS {
+				t.Fatalf("unconfirmed or stale OS: result=%v receipt=%v, want %q", result["system_os"], child(task, "flash")["system_os"], wantOS)
+			}
+			_, family, err := f.s.loginProfile(t.Context(), view{f.a, f.a.board}, profile{})
+			if err != nil || family != wantOS {
+				t.Fatalf("login family=%q, want %q: %v", family, wantOS, err)
 			}
 			switch kind {
 			case "verified":

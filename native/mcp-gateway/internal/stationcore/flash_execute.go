@@ -112,6 +112,7 @@ type writeAttempt struct {
 	recorded object
 	claimed  []string
 	progress *stationflash.WriteProgress
+	systemOS string
 }
 
 func (w *writeAttempt) run(j *job) error {
@@ -131,13 +132,16 @@ func (w *writeAttempt) complete(j *job, result object, err error) error {
 	}
 	if result != nil {
 		allowed := object{}
-		for _, k := range []string{"write_result", "ec_result", "verify_result", "boot_result", "written_bytes", "verified_bytes", "readback_bytes", "verification_scope", "system_os"} {
+		for _, k := range []string{"write_result", "ec_result", "verify_result", "boot_result", "written_bytes", "verified_bytes", "readback_bytes", "verification_scope"} {
 			if v, ok := result[k]; ok {
 				allowed[k] = stationflash.Public(v)
 			}
 		}
 		if err == nil {
 			allowed["ok"] = true
+			if w.systemOS != "" {
+				allowed["system_os"] = w.systemOS
+			}
 		}
 		var e error
 		q.Result, e = flashDocument(allowed, 16384)
