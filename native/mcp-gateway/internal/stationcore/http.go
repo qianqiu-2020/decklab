@@ -331,11 +331,17 @@ func (s *Station) handle(r request) (int, object, error) {
 		case "flash-plan":
 			return s.startPreview(r)
 		case "flash-selection":
+			if r.data["action"] == "skip-verification" {
+				return s.skipVerification(r)
+			}
 			if r.data["action"] == "boot-priority" {
 				return s.startPriority(r)
 			}
 			return 400, nil, problem(400, "invalid flash selection")
 		case "task-start":
+			if text(r.data, "kind") == "flash" {
+				return s.executeFlash(r)
+			}
 			if text(r.data, "kind") == "ram-boot" {
 				return s.startRAM(r)
 			}

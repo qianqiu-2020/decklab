@@ -156,6 +156,13 @@ func Executor(program, base string) Execute {
 		if e != nil {
 			return nil, e
 		}
+		if signal, _ := ctx.Value(verificationKey{}).(*Verification); operation == "execute" && signal != nil {
+			detach, err := signal.attach(file.Name() + ".skip-verification")
+			if err != nil {
+				return nil, err
+			}
+			defer detach()
+		}
 		cmd := exec.Command(program, operation, "--request", file.Name())
 		return runProgram(ctx, cmd, func(r io.Reader) (Document, error) { return readEvents(r, operation, report) })
 	}

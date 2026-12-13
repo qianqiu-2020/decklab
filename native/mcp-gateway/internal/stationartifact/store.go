@@ -171,6 +171,15 @@ func (s *Store) state(ctx context.Context, r *Record, value string) (*Record, er
 }
 
 func (s *Store) Create(ctx context.Context, o Owner, direction, name string, size int64, task *string) (*Record, error) {
+	return s.create(ctx, o, direction, name, size, task, 0660)
+}
+
+// CreatePrivate protects hardware readbacks from the first byte onward.
+func (s *Store) CreatePrivate(ctx context.Context, o Owner, name string, size int64, task string) (*Record, error) {
+	return s.create(ctx, o, "download", name, size, &task, 0600)
+}
+
+func (s *Store) create(ctx context.Context, o Owner, direction, name string, size int64, task *string, mode os.FileMode) (*Record, error) {
 	free, e := s.free()
 	if e != nil {
 		return nil, e
@@ -185,7 +194,7 @@ func (s *Store) Create(ctx context.Context, o Owner, direction, name string, siz
 	if e != nil {
 		return nil, e
 	}
-	f, e := s.root.OpenFile(id+".part", os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0660)
+	f, e := s.root.OpenFile(id+".part", os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
 	if e == nil {
 		e = f.Close()
 	}

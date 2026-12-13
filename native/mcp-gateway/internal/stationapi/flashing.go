@@ -17,7 +17,7 @@ import (
 
 func FlashTool(name string) bool {
 	switch name {
-	case "preview_flash", "boot_ram", "set_boot_priority", "inspect_flash_disks", "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
+	case "start_flash", "skip_flash_verification", "preview_flash", "boot_ram", "set_boot_priority", "inspect_flash_disks", "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
 		return true
 	}
 	return false
@@ -108,7 +108,7 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 	var v flashScope
 	var e error
 	if name != "get_flash_events" || args["target"] != nil {
-		v, e = s.flashScope(ctx, obj(args, "target"), name != "get_flash_events" && name != "flash_capabilities", name == "flash_capabilities" || name == "get_flash_events" || name == "create_flash_artifact")
+		v, e = s.flashScope(ctx, obj(args, "target"), name != "get_flash_events" && name != "flash_capabilities" && name != "skip_flash_verification", name == "flash_capabilities" || name == "get_flash_events" || name == "create_flash_artifact")
 		if e != nil {
 			return nil, e
 		}
@@ -144,6 +144,13 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 		return response, e
 	case "get_flash_events":
 		return s.getFlashEvents(ctx, v, args)
+	case "skip_flash_verification":
+		id := str(args, "task_id")
+		if args["confirm_skip"] != true || !receiptID.MatchString(id) {
+			return nil, errors.New("Explicit confirmation and the original task ID are required to stop readback")
+		}
+		fields["id"], fields["action"] = id, "skip-verification"
+		return s.updateUSB(ctx, v, fields, id, "flash-skip-unconfirmed", func(t Object) bool { return obj(t, "flash")["verify_skip_requested"] == true })
 	case "probe_flash_target":
 		w, release, e := s.usbWrite(v, args)
 		if e != nil {
@@ -160,6 +167,17 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 	wait := 0
 	operation := "eeprom-read"
 	switch name {
+	case "start_flash":
+		operation = "flash"
+		if !receiptID.MatchString(str(args, "plan_id")) {
+			return nil, errors.New("Choose the original ready flash preview")
+		}
+		fields["kind"], fields["plan_id"], fields["binding_revision"] = "flash", args["plan_id"], args["binding_revision"]
+		for _, k := range []string{"temporary_snapshot", "retain_backup"} {
+			if args[k] == true {
+				fields[k] = true
+			}
+		}
 	case "preview_flash":
 		operation = "flash-preview"
 		fields["verify"], fields["target_storage"], fields["selections"] = "required", "", []any{}
@@ -271,7 +289,7 @@ func (s *Session) submitUSB(ctx context.Context, scope flashScope, op string, in
 			return false
 		}
 		f, targets := obj(r.task, "flash"), list(r.task, "flash_targets")
-		if op != "flash-preview" && f["operation"] != op || len(targets) != 1 {
+		if op != "flash-preview" && op != "flash" && f["operation"] != op || len(targets) != 1 {
 			return false
 		}
 		target, _ := targets[0].(Object)
@@ -279,6 +297,8 @@ func (s *Session) submitUSB(ctx context.Context, scope flashScope, op string, in
 			return false
 		}
 		switch op {
+		case "flash":
+			return r.task["kind"] == "flash" && f["plan_id"] == input["plan_id"] && f["binding_revision"] == input["binding_revision"]
 		case "flash-preview":
 			return r.task["kind"] == "flash-preview" && (f["operation"] == nil || f["operation"] == "")
 		case "ram-boot":

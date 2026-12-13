@@ -603,6 +603,24 @@ if sys.argv[1] == 'check-plan':
                 writes=[dict(kind='disk', storage='nvme:0', size=6, path=q['artifact']['path'],sha256=q['artifact']['sha256'])])
     print(json.dumps(dict(event='result', result=dict(plan=plan, requires_prepare=False))))
     sys.exit()
+if sys.argv[1] == 'execute':
+    import time
+    assert q['board_serial'] == 'BOARD-ACTION' and q['task_id'] == q['attempt_id']
+    assert q['plan']['ready'] and q['plan']['writes'][0]['storage'] == 'nvme:0'
+    with (root / 'executions').open('a') as record:
+        record.write('1')
+    print(json.dumps(dict(event='progress',phase='writing',done=6,total=6)),flush=True)
+    print(json.dumps(dict(event='progress',phase='verifying',done=1,total=6)),flush=True)
+    signal = Path(sys.argv[3]+'.skip-verification')
+    if (root / 'ask-stop').exists():
+        for _ in range(300):
+            if signal.exists():
+                break
+            time.sleep(.02)
+    verified = 'skipped' if signal.exists() else 'verified'
+    print(json.dumps(dict(event='result', result=dict(ok=True, write_result='completed', written_bytes=6,
+                                                       verify_result=verified, boot_result='not-requested'))))
+    sys.exit()
 if sys.argv[1] == 'boot-priority':
     assert q['boot_priority'] == {'expected':'SSD', 'value':'MMC'}
     with (root / 'changes').open('a') as record:
@@ -721,6 +739,28 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             self.assertNotIn('path',plan['writes'][0])
             self.assertEqual(rpc('preview_flash',**preview)['task']['id'],planned['id'])
             self.assertEqual((base / 'previews').read_text(),'1')
+            for skip in (False,True):
+                execute = dict(target=target,plan_id=plan['plan_id'],binding_revision=plan['binding_revision'],
+                               request_id=secrets.token_hex(12))
+                if skip:
+                    (base / 'ask-stop').touch()
+                started = rpc('start_flash',**execute)['task']
+                signalled = False
+                for _ in range(100):
+                    job = request('/api/task?id=' + started['id'])['task']
+                    if job['state'] in ('completed','failed','cancelled'):
+                        break
+                    if skip and not signalled and job['progress'].get('phase') == 'verifying':
+                        stop = rpc('skip_flash_verification',target=target,task_id=job['id'],confirm_skip=True)
+                        self.assertTrue(stop['task']['flash']['verify_skip_requested'])
+                        signalled = True
+                    time.sleep(.05)
+                self.assertEqual(job['state'],'completed',job.get('error'))
+                self.assertEqual(job['result']['plan_digest'],plan['digest'])
+                self.assertEqual(job['result']['verify_result'],'skipped' if skip else 'verified')
+                self.assertEqual(rpc('start_flash',**execute)['task']['id'],job['id'])
+            self.assertEqual((base / 'executions').read_text(),'11')
+            self.assertFalse(list((base/'flashing'/'requests').glob('*.skip-verification')))
             self.assertEqual([x[1]['entity_id'] for x in presses], [entity, download])
 
     def test_download_single_dispatch_and_shared_history(self):

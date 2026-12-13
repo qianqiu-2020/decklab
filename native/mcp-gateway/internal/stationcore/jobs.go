@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
@@ -29,6 +30,7 @@ type job struct {
 	accept         func(*job, stationtask.WorkerCapacity) (stationtask.Accepted, error)
 	settled        chan error
 	stageUpload    func(request) (int, object, error)
+	verify         *stationflash.Verification
 	boardControl   *hardwareRoute
 	download       *controlledDownload
 	transfer       *stationtask.TransferAdmission
@@ -305,6 +307,7 @@ func (j *job) launch() (string, error) {
 	var result stationtask.Accepted
 	var e error
 	if j.accept != nil {
+		j.verify = new(stationflash.Verification)
 		result, e = j.accept(j, stationtask.WorkerCapacity{Active: j.admission.Active, Limit: j.admission.Limit})
 	} else if j.transfer != nil {
 		j.transfer.Active, j.transfer.Limit = j.admission.Active, j.admission.Limit
