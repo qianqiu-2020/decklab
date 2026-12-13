@@ -17,6 +17,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import ANY, Mock, call, patch
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -500,6 +501,7 @@ def run_suite(service, directory, record, *_args):
         service._write(directory, dict(record, state='completed', lease_released=True))
         service.active.discard(record['run_id'])
         service.active_boards.discard(board['serial'])
+    (base / 'agent-suite-saved').touch()
 
 if sys.argv[1] == 'agent':
     config = ('docker', 'fixture-image', 'fixture-model', 'https://fixture.example.test', 'fixture-key')
@@ -610,20 +612,46 @@ _run_station(options, [sys.executable, script], _settings(base), runtime, base,
                     self.assertEqual(call(chat)['turns'][0]['id'], turn_id)
                     self.assertEqual(call(chat)['turns'][0]['state'], 'running')
                     run = '/api/visual-case-run?run_id=' + run_id
-                    self.assertEqual(call(run)['state'], 'running')
+
+                    def read_suite(timeout=5):
+                        try:
+                            return call(run, timeout=timeout)
+                        except HTTPError as error:
+                            if error.code == 503:
+                                # Keep the HTTP failure, but never log an untrusted response.
+                                try:
+                                    with error:
+                                        body = error.read(4096)
+                                except (OSError, http.client.HTTPException):
+                                    body = b""
+                                if '图形用例记录暂不可用'.encode() in body:
+                                    error.msg = 'visual run record unavailable'
+                                elif '设备助手执行服务未返回结果，请查看原运行记录'.encode() in body:
+                                    error.msg = 'Agent proxy received no response'
+                                else:
+                                    error.msg = 'unclassified visual run failure'
+                            raise
+
+                    self.assertEqual(read_suite()['state'], 'running')
                     self.assertEqual(call('/api/device-agent/chats?chat_id=' + run_id)['turns'][0]['id'], 'e' * 32)
                     (base / 'agent-turn-finish').touch()
                     deadline = time.monotonic() + 5
-                    while time.monotonic() < deadline:
-                        turn = call(chat)['turns'][0]
-                        suite = call(run)
-                        if turn['state'] == suite['state'] == 'completed':
-                            self.assertEqual((turn['id'], turn['answer']), (turn_id, 'The original Agent finished'))
-                            self.assertTrue(suite['lease_released'])
-                            break
-                        time.sleep(.05)
+                    # The Agent replaces run.json under a process-local lock. Let it
+                    # publish the result before the new Web process opens that file.
+                    while (remaining := deadline - time.monotonic()) > 0:
+                        if (base / 'agent-suite-saved').is_file():
+                            turn = call(chat, timeout=remaining)['turns'][0]
+                            if turn['state'] == 'completed':
+                                self.assertEqual((turn['id'], turn['answer']), (turn_id, 'The original Agent finished'))
+                                break
+                        time.sleep(min(.05, max(0, deadline - time.monotonic())))
                     else:
-                        self.fail('the original Agent turn did not complete')
+                        self.fail('the original Agent turn or suite did not complete')
+                    remaining = deadline - time.monotonic()
+                    self.assertGreater(remaining, 0, 'timed out before reading the archived suite')
+                    suite = read_suite(timeout=remaining)
+                    self.assertEqual((suite['run_id'], suite['state']), (run_id, 'completed'))
+                    self.assertTrue(suite['lease_released'])
                     self.assertEqual(call('/healthz')['windows_update_proof'], 'verified-source')
                     self.assertIn(b'<title>Windows update proof</title>', call('/index.html'))
                     current = next(row for row in call('/api/devices')['devices'] if row['serial'] == board['serial'])
