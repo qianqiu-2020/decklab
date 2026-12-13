@@ -171,6 +171,20 @@ func configDir(root, platform string) string {
 	}
 	return root
 }
+func installationRecord(root string) object {
+	// Windows includes the complete driver inventory in this descriptor.
+	return readObject(filepath.Join(root, "installation.json"), 1<<20)
+}
+
+func (s *Service) selectWeb(a *slots) {
+	s.assets = a
+	selection, err := a.selection()
+	if err == nil {
+		// Incompatible slots left by a full upgrade are never launched.
+		s.active, _ = a.load(get(selection, "active"), true)
+	}
+}
+
 func New(root, base, version string, required map[string]bool) *Service {
 	platform := runtime.GOOS
 	s := &Service{Root: root, Base: base, Platform: platform, Version: version, setupErr: errInstallation, statusPath: receiptPath, socket: installerSocket, collector: collectorSocket, temporary: "/var/tmp", run: execute}
@@ -181,7 +195,7 @@ func New(root, base, version string, required map[string]bool) *Service {
 	if runtime.GOARCH != "amd64" || !filepath.IsAbs(root) || platform != "linux" && platform != "windows" {
 		return s
 	}
-	record := readObject(filepath.Join(root, "installation.json"), 4096)
+	record := installationRecord(root)
 	switch record["profile"] {
 	case "station":
 		s.thin = true
@@ -202,11 +216,7 @@ func New(root, base, version string, required map[string]bool) *Service {
 	s.channel, s.setupErr = stationrelease.Open(configDir(root, platform), s.Version)
 	if s.setupErr == nil && installed == s.Version && required != nil {
 		if slots, e := newSlots(root, platform, required); e == nil {
-			s.assets = slots
-			selection, e := slots.selection()
-			if e == nil {
-				s.active, _ = slots.load(get(selection, "active"), true)
-			}
+			s.selectWeb(slots)
 		}
 	}
 	return s

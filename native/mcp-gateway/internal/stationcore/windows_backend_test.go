@@ -18,7 +18,7 @@ import (
 
 func TestWindowsBackend(t *testing.T) {
 	token, lease := strings.Repeat("a", 48), strings.Repeat("b", 48)
-	handler := WindowsBackend(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := AuthenticatedBackend(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
 			t.Error("bearer passed on")
 		}
@@ -70,7 +70,7 @@ func TestWindowsBackendLease(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	server.Config.Handler = WindowsBackend(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server.Config.Handler = AuthenticatedBackend(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Value(updatePeerKey{}) != true {
 			http.Error(w, "denied", 403)
 			return

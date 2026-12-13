@@ -133,6 +133,7 @@ type Search struct {
 	Stage    func(phase, port string) error
 }
 type Client struct {
+	Usage      UsageProbe
 	Prepare    func(context.Context, Device) (Channel, error)
 	Listing    func(context.Context) (string, error)
 	Identify   func(context.Context, string) (Device, error)
@@ -186,6 +187,7 @@ func clientFor(path string) *Client {
 		return out.buffer.String(), nil
 	}
 	return &Client{
+		Usage:   usageProbe(run),
 		Prepare: func(ctx context.Context, d Device) (Channel, error) { return prepareADB(ctx, d, path, localDial) },
 		Listing: func(ctx context.Context) (string, error) { return run(ctx, "devices", "-l") },
 		Identify: func(ctx context.Context, id string) (Device, error) {

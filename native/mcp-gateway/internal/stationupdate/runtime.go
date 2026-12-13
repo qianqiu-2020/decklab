@@ -116,5 +116,5 @@ func VerifyWebArchive(installation, archive, sha string, required map[string]boo
 }
 
 func nativeCapable(installation string, identity object) bool {
-	return readObject(filepath.Join(installation, "installation.json"), 4096)["web_runtime"] == "go-v1" && newer(get(identity, "station_version"), "1.19.185")
+	return installationRecord(installation)["web_runtime"] == "go-v1" && newer(get(identity, "station_version"), "1.19.185")
 }

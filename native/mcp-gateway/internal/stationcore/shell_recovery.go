@@ -103,7 +103,7 @@ func (j *job) idleCommand(command string, before func() error) (string, error) {
 	if a.stream.cursor() != tail.Head {
 		return "", busy
 	}
-	return c.run(command, 5*time.Second, false, nil, nil)
+	return c.run(command, 5*time.Second, j.kind == "board-usage", nil, nil)
 }
 func (j *job) diagnoseADB() error {
 	if e := j.stage("checking-adbd-over-serial"); e != nil {

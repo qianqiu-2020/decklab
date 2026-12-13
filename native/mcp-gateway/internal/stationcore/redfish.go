@@ -16,7 +16,7 @@ func (s *Station) checkClaimBinding(r request, v view, q *stationtask.LeaseReque
 		return stale
 	}
 	if v.a != nil {
-		if !v.live() || !stationuart.Attached(s.config.Directory, v.a.port) {
+		if !v.live() || !s.config.simulated && !stationuart.Attached(s.config.Directory, v.a.port) {
 			return stale
 		}
 		if owner := v.a.input.owner(); owner != nil && !r.owns(owner) {

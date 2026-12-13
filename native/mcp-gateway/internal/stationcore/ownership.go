@@ -205,7 +205,7 @@ func (s *Station) checkUART(ctx context.Context, r request, v view, checkInput b
 	if s.degrading() {
 		return stationtask.ErrRegistryLost
 	}
-	if !v.live() || !s.current(v) || !stationuart.Attached(s.config.Directory, v.a.port) {
+	if !v.live() || !s.current(v) || !(s.config.simulated || stationuart.Attached(s.config.Directory, v.a.port)) {
 		return problem(409, "serial connection changed")
 	}
 	if e := s.grants.CheckActor(ctx, r.actor, r.generation); e != nil {

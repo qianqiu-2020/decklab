@@ -60,7 +60,7 @@ func Compatibility(root, platform string) (object, error) {
 		collector, _ = fileHash(filepath.Join(root, "decklab.exe"), 512<<20)
 		agent = collector
 	case "linux":
-		version = get(readObject(filepath.Join(root, "installation.json"), 4096), "version")
+		version = get(installationRecord(root), "version")
 		collector = line(filepath.Join(root, ".collector-build-id"))
 		agent = line(filepath.Join(root, ".agent-build-id"))
 	}

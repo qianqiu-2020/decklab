@@ -24,6 +24,7 @@ func (app windowsInstallation) collector() (stationcore.Options, error) {
 		TerminalWorker:        filepath.Join(app.Internal, "terminal-worker", "decklab-terminal-worker.exe"),
 		DesktopWorkerResolver: func() string { return stationupdate.DesktopWorker(app.Root, app.Version) },
 		Loaders:               os.Getenv("DECKLAB_FLASH_LOADERS")}
+	o.AuditPolicy.FreshDefault = app.PerBoardAudit()
 	socket, flash := os.Getenv("DECKLAB_SOCKET"), os.Getenv("DECKLAB_FLASH_EXECUTOR")
 	if flash == "" {
 		bundled := filepath.Join(app.Internal, "decklab-flash.exe")
@@ -70,14 +71,10 @@ func (app windowsInstallation) backend(ctx context.Context, args []string, boot 
 		address = net.JoinHostPort(options.Bind, strconv.Itoa(options.Port))
 		o.Settings.OverrideDefaults(map[string]string{"BACKEND_BIND": options.Bind, "BACKEND_PORT": strconv.Itoa(options.Port)})
 		token = env["BACKEND_TOKEN"]
-		if _, e = stationweb.Remote("https://127.0.0.1", token, ""); e != nil {
-			return errors.New("invalid backend token")
-		}
-		cert, e := tls.LoadX509KeyPair(env["BACKEND_CERT"], env["BACKEND_KEY"])
+		config, e = backendTLS(env)
 		if e != nil {
-			return errors.New("invalid backend TLS certificate or key")
+			return e
 		}
-		config = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	}
 	listener, e := tls.Listen("tcp", address, config)
 	if e != nil {
@@ -104,7 +101,7 @@ func (app windowsInstallation) backend(ctx context.Context, args []string, boot 
 	}
 	defer func() { err = errors.Join(err, s.Close()) }()
 	defer context.AfterFunc(ctx, s.ReleaseWindows)()
-	return s.ServeHTTPWith(ctx, listener, stationcore.WindowsBackend(s, token, lease), ready)
+	return s.ServeHTTPWith(ctx, listener, stationcore.AuthenticatedBackend(s, token, lease), ready)
 }
 
 func windowsBackendLink(b stationwindows.Bootstrap) (*stationweb.Link, error) {

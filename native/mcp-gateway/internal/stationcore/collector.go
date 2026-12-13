@@ -46,6 +46,7 @@ func (s Settings) request() stationuart.CaptureRequest {
 }
 
 type Options struct {
+	simulated                  bool
 	Settings                   *stationsettings.Service
 	DesktopWorker              string
 	DesktopWorkerResolver      func() string
@@ -75,6 +76,7 @@ type Options struct {
 }
 
 type Station struct {
+	usage          usageSampler
 	rescue         rescueHelper
 	discovery      wiringDiscovery
 	adbScans       adbWiringScans
@@ -398,6 +400,7 @@ func (s *Station) expireStagedFiles() {
 // open readers untouched, and a lost database owner ends the service.
 func (s *Station) Run(ctx context.Context) error {
 	s.startManagement(ctx)
+	s.startUsage(ctx)
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for {
@@ -419,6 +422,9 @@ func (s *Station) Run(ctx context.Context) error {
 }
 
 func (s *Station) Scan(ctx context.Context) error {
+	if s.config.simulated {
+		return nil
+	}
 	s.scan.Lock()
 	defer s.scan.Unlock()
 	if s.ctx.Err() != nil {
@@ -582,6 +588,9 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 
 func (s *Station) Close() error { return s.close(true) }
 func (s *Station) close(publish bool) error {
+	if s.config.simulated {
+		publish = false
+	}
 	s.once.Do(func() {
 		s.stop()
 		if runtime.GOOS == "windows" {

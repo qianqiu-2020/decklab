@@ -67,10 +67,18 @@ func listenCollector(path string) (*net.UnixListener, func(), error) {
 }
 
 func runStationCollector(args []string) error {
-	return serveConfigured(func(restart func()) error { return serveCollector(args, restart) })
+	return serveConfigured(func(restart func()) error { return serveCollector(args, restart, false) })
 }
-func serveCollector(args []string, restart func()) (err error) {
-	flags := flag.NewFlagSet("station-collector", flag.ContinueOnError)
+func serveCollector(args []string, restart func(), backend bool) (err error) {
+	name := "station-collector"
+	if backend {
+		name = "station-backend"
+	}
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	var remote backendOptions
+	if backend {
+		remote.register(flags)
+	}
 	flags.SetOutput(io.Discard)
 	var o stationcore.Options
 	flags.StringVar(&o.Loaders, "flash-loaders", os.Getenv("DECKLAB_FLASH_LOADERS"), "installed RAM loader manifest")
@@ -82,7 +90,7 @@ func serveCollector(args []string, restart func()) (err error) {
 	flags.BoolVar(&o.AuditPolicy.FreshDefault, "per-board-audit", false, "per-board audits on first install")
 	socket := flags.String("socket", os.Getenv("DECKLAB_SOCKET"), "local Web service socket")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || !filepath.IsAbs(o.Base) {
-		return errors.New("invalid station-collector options")
+		return errors.New("invalid " + name + " options")
 	}
 	if err = configureCollector(&o, socket, flash); err != nil {
 		return err
@@ -99,6 +107,9 @@ func serveCollector(args []string, restart func()) (err error) {
 			restart()
 			stop()
 		}
+	}
+	if backend {
+		return remote.serve(ctx, o)
 	}
 	s, e := stationcore.Open(ctx, o)
 	if e != nil {

@@ -97,6 +97,62 @@ def native_process(test, root, directory, *extra):
 
 @unittest.skipUnless(BINARY and sys.platform == 'linux', 'requires native gateway and Unix sockets')
 class NativeWebTests(unittest.TestCase):
+    def test_tls_backend_and_legacy_headers(self):
+        @contextmanager
+        def backend(root):
+            backend = root / 'backend'
+            backend.mkdir()
+            cert, issuer = local_certificate(backend / 'tls', ['127.0.0.1'])
+            trust = ssl.create_default_context(cadata=issuer)
+            ca = root / 'backend-ca.crt'
+            ca.write_text(ssl.DER_cert_to_PEM_cert(issuer))
+            token = secrets.token_urlsafe(32)
+            data = {'version':1,'environment':{'BACKEND_TOKEN':token, 'BACKEND_CERT':str(cert),
+                                                'BACKEND_KEY':str(cert)}, 'documents':{}}
+            with (backend / 'web-settings.json').open('x') as out:
+                os.fchmod(out.fileno(), 0o600)
+                json.dump(data, out)
+            env = {k:v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
+            env.update(SERIALD_BASE=str(backend), SERIALD_BACKEND_BIND='127.0.0.1', TMPDIR=str(backend))
+            with subprocess.Popen([BINARY, 'station-backend', '--port', '0', '--demo'], env=env,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
+                try:
+                    event = json.loads(proc.stdout.readline(1024))
+                    self.assertTrue(event['ready'])
+                    address = 'https://127.0.0.1:%d' % event['port']
+                    h = {'Authorization':'Bearer ' + token, 'X-Seriald-Actor':'web'}
+                    def check(path, headers):
+                        with urlopen(Request(address + '/api/' + path, headers=headers),
+                                     context=trust, timeout=5) as response:
+                            return json.load(response)
+                    self.assertEqual(check('health', h)['pid'], proc.pid)
+                    self.assertEqual(len(check('devices', h)['devices']), 3)
+                    for path, headers, status in [('devices', {}, 401), ('local-update-lease', h, 401),
+                                                  ('devices', {**h, 'X-DeckLab-Actor':'agent'}, 400)]:
+                        with self.assertRaises(HTTPError) as exc:
+                            check(path, headers)
+                        self.assertEqual(exc.exception.code, status)
+                    target = root / 'web-settings.json'
+                    web_settings = json.loads(target.read_text())
+                    web_settings['environment'].update(BACKEND_URL=address, BACKEND_CA=str(ca), BACKEND_TOKEN=token)
+                    target.write_text(json.dumps(web_settings))
+                    yield
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(8)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+            self.assertEqual(proc.returncode, 0)
+            self.assertFalse(any(backend.glob('decklab-backend-demo-*')))
+            self.assertFalse((backend / 'decklab.sock').exists())
+            self.assertEqual(json.loads((backend / 'web-settings.json').read_text()), data)
+
+        with standalone(backend) as (get, rpc):
+            self.assertEqual(len(get('/api/devices')['devices']), 3)
+            self.assertEqual(len(rpc('list_devices', compact=True)['devices']), 3)
+
     def test_private_collector_and_web_share_the_same_terminal_and_lease(self):
         from decklab_core import handoff
         from decklab_core.storage import Store

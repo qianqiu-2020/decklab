@@ -33,7 +33,12 @@ func (s *Station) ServeHTTPWith(ctx context.Context, l net.Listener, handler htt
 		cancel()
 	}()
 	ready()
-	runErr := s.Run(ctx)
+	var runErr error
+	if s.config.simulated {
+		<-ctx.Done()
+	} else {
+		runErr = s.Run(ctx)
+	}
 	cancel()
 	wait, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()

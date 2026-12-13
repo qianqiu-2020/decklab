@@ -226,7 +226,7 @@ func loadImage(src io.ReadSeeker, name string, run dockerCommand) (string, error
 	return id.config, nil
 }
 func (s *Service) hermes(ctx context.Context, archive, sha string) (string, error) {
-	name := get(readObject(filepath.Join(s.Root, "installation.json"), 4096), "hermes_image")
+	name := get(installationRecord(s.Root), "hermes_image")
 	if !hermesTag.MatchString(name) {
 		return "", errors.New("当前安装不含 Hermes 镜像标识")
 	}

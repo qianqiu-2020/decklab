@@ -160,3 +160,77 @@ func TestUpdateWebRejectsUntrustedArchive(t *testing.T) {
 		t.Fatal("followed selection symlink")
 	}
 }
+
+func TestUpdateInstalledLegacyWebAfterFullUpgrade(t *testing.T) {
+	for _, platform := range []string{"linux", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			a := updateSlots(t)
+			a.platform = platform
+			a.identity["station_version"] = "1.19.186"
+			record := filepath.Join(t.TempDir(), "installation.json")
+			if err := write(record, object{"web_runtime": "go-v1", "driver_files": []string{strings.Repeat("f", 4096)}}); err != nil {
+				t.Fatal(err)
+			}
+			a.native = nativeCapable(filepath.Dir(record), a.identity)
+			if !a.native {
+				t.Fatal("new station did not advertise native Web")
+			}
+			sha := digest([]byte("old archive"))
+			dir := filepath.Join(a.root, "slots", sha)
+			if err := os.Mkdir(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			old := a.binding()
+			old["station_version"], old["version"], old["archive_sha256"] = "1.19.185", "1.19.185", sha
+			old["files"] = object{"index.html": digest([]byte("old page")), "static/app.js": digest([]byte("old script")), "decklab_core/control_server.py": digest([]byte("old service"))}
+			if err := write(filepath.Join(dir, webManifest), old); err != nil {
+				t.Fatal(err)
+			}
+			state := object{"active": sha, "previous": nil}
+			if err := write(filepath.Join(a.root, "selection.json"), state); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.load(sha, true); !errors.Is(err, errVersion) {
+				t.Fatal("old binding not rejected", err)
+			}
+			stock := func() {
+				s := &Service{Platform: platform}
+				s.selectWeb(a)
+				if !s.WebSupported() || s.WebRuntime() != nil || s.WebComponent() != nil || s.StaticRoot() != "" || s.Rollback() != nil || s.EnsureWebRuntime() != nil {
+					t.Fatal("expected installed page and installed Web server")
+				}
+			}
+			stock()
+			next := a.binding()
+			next["version"] = "1.19.187"
+			path, hash := updateZip(t, next, map[string]string{"index.html": "new page", "static/app.js": "new script"})
+			target, err := a.stage(path, hash, "1.19.187")
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored := false
+			if err = a.change(state, target, func(item *slot) error {
+				if item == target {
+					return errReady
+				}
+				restored = item == nil
+				stock()
+				return nil
+			}); err == nil || !restored {
+				t.Fatal("failed switch did not restore installed Web")
+			}
+			if err = a.change(state, target, func(*slot) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			s := &Service{Platform: platform}
+			s.selectWeb(a)
+			current, err := a.selection()
+			if err != nil || current["previous"] != nil || s.WebVersion() != "1.19.187" || s.Rollback()["version"] != "1.19.186" {
+				t.Fatal("old service selected as rollback candidate", err)
+			}
+			if err = a.change(current, nil, func(*slot) error { stock(); return nil }); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

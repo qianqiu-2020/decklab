@@ -29,7 +29,14 @@ type flashSource struct {
 func (s *Station) flashContract() object {
 	return object{"configuration": "automatic-usb-or-explicit-board-binding", "discovery": "local-usb", "requires_executor": true,
 		"automatic_actor": "web", "reset": "manual", "task_target": "board-or-usb-target", "download_target_resolution_field": "resolve_flash_target",
-		"agent_preview_requires_board_lease": true, "availability_endpoint": "/api/flash-capabilities", "discovery_endpoint": "/api/flash-discover", "probe_endpoint": "/api/flash-target"}
+		"agent_preview_requires_board_lease": true, "reset_after": "explicit-preview-option",
+		"availability_endpoint": "/api/flash-capabilities", "discovery_endpoint": "/api/flash-discover", "probe_endpoint": "/api/flash-target",
+		"plan_endpoint": "/api/flash-plan", "selection_endpoint": "/api/flash-selection",
+		"events_endpoint": "/api/flash-events", "recovery_endpoint": "/api/flash-recovery",
+		"modes": []string{"full", "partitions"}, "verification": []string{"required", "if-supported", "none"}, "readback": "per-target",
+		"nor_backup": object{"submit_kind": "nor-backup", "task_kind": "flash", "availability_field": "nor_workspace_supported", "requires_supported_k3_usb_target": true},
+		"storage_inventory": object{"availability_field": "storage_inventory_supported"},
+	}
 }
 func (j *job) downloadEvent(q stationtask.ControlDownload) (stationtask.DownloadResult, error) {
 	ctx := j.ctx

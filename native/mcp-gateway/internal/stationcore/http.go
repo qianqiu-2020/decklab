@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -99,6 +100,18 @@ func intField(m object, key string, def, min, max int64) (int64, error) {
 func parseRequest(r *http.Request) (request, error) {
 	path := r.URL.Path
 	bad := problem(400, "invalid collector request")
+	// Only the authenticated backend or private socket can assert an identity.
+	// Accept the old node protocol without resolving ambiguous identities.
+	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin"} {
+		current, legacy := "X-DeckLab-"+key, "X-Seriald-"+key
+		n, l := r.Header.Values(current), r.Header.Values(legacy)
+		if len(n) > 1 || len(l) > 1 || len(n) == 1 && len(l) == 1 && n[0] != l[0] {
+			return request{}, bad
+		}
+		if len(n) == 0 && len(l) == 1 {
+			r.Header.Set(current, l[0])
+		}
+	}
 	q, e := url.ParseQuery(r.URL.RawQuery)
 	if e != nil || len(r.URL.RawQuery) > 65536 {
 		return request{}, bad
@@ -203,6 +216,9 @@ func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
 	r, e := parseRequest(raw)
 	if e != nil {
 		respond(w, 400, nil, e)
+		return
+	}
+	if s.config.simulated && s.serveDemo(w, r) {
 		return
 	}
 	if s.serveUpdateLease(w, raw, r) {
@@ -314,6 +330,8 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 200, s.health(), nil
 		case "diagnostics":
 			return 200, s.settingsDiagnostics(), nil
+		case "board-usage-history":
+			return s.usageHistory(r)
 		case "devices":
 			return 200, s.inventory(r.ctx, r.owner, r.connection != ""), nil
 		case "hardware":
@@ -478,7 +496,7 @@ func (s *Station) health() object {
 		registry = "degraded"
 	}
 	store := s.storage()
-	return object{"role": "collector", "registry_owner": "go", "registry": object{"state": registry}, "version": s.config.Version, "started": float64(s.started.UnixNano()) / 1e9, "uptime": time.Since(s.started).Seconds(), "devices": len(rows), "online": online, "pending": pending, "offline": len(rows) - pending - online, "disk_total": store["total"], "disk_free": store["free"], "storage": store, "retention": s.retentionStatus(), "logging_ok": len(failures) == 0, "log_errors": failures}
+	return object{"role": "collector", "pid": os.Getpid(), "registry_owner": "go", "registry": object{"state": registry}, "version": s.config.Version, "started": float64(s.started.UnixNano()) / 1e9, "uptime": time.Since(s.started).Seconds(), "devices": len(rows), "online": online, "pending": pending, "offline": len(rows) - pending - online, "disk_total": store["total"], "disk_free": store["free"], "storage": store, "retention": s.retentionStatus(), "logging_ok": len(failures) == 0, "log_errors": failures}
 }
 
 func (s *Station) revoke(r request) (object, error) {
@@ -599,21 +617,5 @@ func (s *Station) tasks(r request) (object, error) {
 // Advertise only the operations handled by the selected collector build.
 // The same discovery document is used by the Web, CLI and MCP adapters.
 func (s *Station) capabilities() object {
-	return object{
-		"api_version": 1, "version": s.config.Version,
-		"desktop":         desktopContract(),
-		"flashing":        s.flashContract(),
-		"images":          object{"catalog_endpoint": "/api/image-catalog", "library_endpoint": "/api/image-library", "import_endpoint": "/api/image-download", "import_task_kind": "image-download", "prepare_endpoint": "/api/image-prepare", "prepare_task_kind": "image-prepare", "preparation_requires_device": false, "workspace_endpoint": "/api/image-workspace", "workspace_owner_only": true, "directory_location": "control-host", "editable_revisions": true, "companion_firmware_field": "firmware_artifact_id"},
-		"contract":        object{"name": "decklab-execution", "revision": 1},
-		"features":        object{"serial_reconnect_task": runtime.GOOS == "linux", "desktop": true, "terminal_stream": true, "image_catalog": true, "managed_artifacts": true, "durable_controller_image_import": true, "controller_archive_import_mode": true, "durable_controller_image_download": true, "image_workspace_edit_lookup": true},
-		"input_ownership": "optional-client", "ssh_provisioning": "profile-controlled",
-		"artifacts":       object{"chunk_size": 1 << 20, "append_body_limit": 2 << 20, "download": "stream", "integrity": "sha256", "actions": []string{"create", "append", "seal", "delete", "download"}},
-		"file_transfer":   object{"transport": "serial", "requires_linux_shell": true, "integrity": "sha256", "channels": []string{"serial", "adb", "ssh"}, "default_channel": "serial", "channel_parameter": "channel", "copy_channel_parameters": []string{"source_channel", "destination_channel"}, "automatic_fallback": false},
-		"execution_lease": object{"supported": true, "scope": "collector", "resource": "board", "optional": true, "claim_endpoint": "/api/input-claim", "claim_scope": "board", "renew_endpoint": "/api/input-renew", "release_endpoint": "/api/input-release", "query_endpoint": "/api/input-owner", "proof_fields": []string{"id", "generation", "token"}, "ttl_seconds": object{"min": 30, "max": 3600}, "generation_type": "integer", "cross_platform_exclusive": false, "expiry": "recovery", "restart": "recovery", "claim_replay_supported": false, "proof_storage": "hash-only"},
-		"tasks": object{
-			"request_dedup":  object{"supported": true, "persistent": true, "parameter": "request_id", "scope": []string{"actor", "request_id"}, "kinds": taskKinds()},
-			"request_lookup": object{"supported": true, "endpoint": "/api/task", "parameter": "request_id"},
-			"outcome":        object{"field": "outcome", "independent_of_state": true, "values": []string{"not-issued", "issued", "acknowledged", "observed", "verified", "unknown"}},
-		},
-	}
+	return s.executionContract(runtime.GOOS)
 }

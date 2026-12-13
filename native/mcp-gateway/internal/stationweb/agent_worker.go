@@ -175,7 +175,13 @@ func ServeAgent(ctx context.Context, o AgentOptions, cfg Config, ready func()) e
 	defer ln.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	srv := &http.Server{Handler: http.HandlerFunc(server.agentPrivate), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, MaxHeaderBytes: 65536, IdleTimeout: 15 * time.Second, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
+	// A Web upgrade can close the caller socket while a turn is underway.
+	// Its original worker must still record the result. Worker shutdown and
+	// the turn's own deadline remain authoritative.
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server.agentPrivate(w, r.WithContext(ctx))
+	})
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, MaxHeaderBytes: 65536, IdleTimeout: 15 * time.Second, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -293,7 +299,7 @@ func (s *Server) agentRoute(w http.ResponseWriter, r *http.Request, p principal)
 		return false
 	}
 	o := s.cfg.Agent
-	if p.owner && !o.worker && s.admin() == "" && !direct(r) {
+	if p.owner && !o.worker && s.admin() == "" && !direct(r) && !tailnetOwner(r, o.Base, nil) {
 		failure(w, 403, "远程使用设备助手前，请先设置并应用主访问密码。", "owner-password-required")
 		return true
 	}
@@ -312,6 +318,16 @@ func (s *Server) agentRoute(w http.ResponseWriter, r *http.Request, p principal)
 		return true
 	}
 	if !get {
+		if path != "/api/visual-login-account" {
+			if g := p.grant; g != nil && g.Fleet != nil && g.Fleet.Allocation != "" {
+				failure(w, 409, "此用例入口暂不支持中心租约。请通过中心提交用例任务。", "maintenance-lease-route-unavailable")
+				return true
+			}
+			if receipt := agentObject(s.cfg.Updates.Receipt(false)["update_install_status"]); receipt["state"] == "installing" && !one(str(receipt, "component"), "web", "web-rollback") {
+				failure(w, 423, "DeckLab 正在安装更新", "")
+				return true
+			}
+		}
 		if !mediaJSON(r) || len(r.TransferEncoding) != 0 || r.ContentLength <= 0 || r.ContentLength > agentLimit(path) {
 			failure(w, 400, "设备助手请求大小或类型无效", "")
 			return true
@@ -320,7 +336,7 @@ func (s *Server) agentRoute(w http.ResponseWriter, r *http.Request, p principal)
 			failure(w, 403, "请通过 HTTPS 或本机页面提交敏感配置", "")
 			return true
 		}
-		if !o.worker && p.member != nil && !s.sameOrigin(r) {
+		if !o.worker && p.member != nil && (r.Header.Get("Sec-Fetch-Site") == "cross-site" || len(r.Header.Values("Origin")) > 0 && !s.sameOrigin(r)) {
 			failure(w, 403, "请从同一工位页面提交操作", "")
 			return true
 		}

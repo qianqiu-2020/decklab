@@ -157,7 +157,9 @@ func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
 	if output(t, call(t, s, member("/api/device-agent", ""), 200))["can_configure"] != false {
 		t.Fatal("member configuration")
 	}
-	call(t, s, member("/api/device-agent", "{}"), 403)
+	cross := member("/api/device-agent", "{}")
+	cross.Header.Set("Sec-Fetch-Site", "cross-site")
+	call(t, s, cross, 403)
 	c, e := stationagent.OpenChats(t.Context(), base)
 	if e != nil {
 		t.Fatal(e)

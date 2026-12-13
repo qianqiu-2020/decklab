@@ -31,7 +31,7 @@ func TestWindowsBackendLiveGate(t *testing.T) {
 	defer cancel()
 	done, ready := make(chan error, 1), make(chan struct{})
 	go func() {
-		done <- s.ServeHTTPWith(ctx, tls.NewListener(ln, cfg), WindowsBackend(s, b.Backend.Token, b.Lease), func() { close(ready) })
+		done <- s.ServeHTTPWith(ctx, tls.NewListener(ln, cfg), AuthenticatedBackend(s, b.Backend.Token, b.Lease), func() { close(ready) })
 	}()
 	select {
 	case <-ready:

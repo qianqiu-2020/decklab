@@ -16,7 +16,7 @@ import (
 
 const haProvider = "home-assistant"
 
-var hardwareActions = []string{"reset", "enter-download", "wake", "power-on", "power-off"}
+var hardwareActions = []string{"reset", "enter-download", "wake", "power-on", "power-off", "flash"}
 
 func hardwareKind(kind string) bool {
 	return strings.HasPrefix(kind, "hardware-") && slices.Contains(hardwareActions, kind[9:])

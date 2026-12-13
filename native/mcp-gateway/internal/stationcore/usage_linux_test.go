@@ -1,0 +1,234 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationadb"
+	"decklab/mcp-gateway/internal/stationapi"
+	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/stationusb"
+)
+
+func TestUsageHistory(t *testing.T) {
+	f := apiStation(t, false)
+	s := f.s
+	ctx := t.Context()
+	v := view{f.a, f.a.board}
+	sn := v.serial()
+	live := map[string]view{sn: v}
+	now := float64(time.Now().Unix()) - 1
+	s.restoreUsage(ctx, live)
+	for i, age := range []int{8 * usageDay, 6 * usageDay, 2 * usageDay, usageDay / 2, 300, 0, 0} {
+		cpu := float64(i)
+		s.recordUsage(ctx, sn, usageSample{At: now - float64(age), CPU: &cpu})
+	}
+	s.restoreUsage(ctx, nil)
+	s.restoreUsage(ctx, live)
+	recent := s.usageSnapshot(v, false)
+	if recent["cpu"] != float64(6) || len(recent["trend"].([][]any)) != 2 || len(s.usageSnapshot(v, true)) != 0 {
+		t.Fatal(recent)
+	}
+	base := "board-usage-history?key=" + url.QueryEscape(v.key())
+	for window, n := range map[string]int{"hour": 2, "day": 3, "week": 5} {
+		result := f.call(t, base+"&range="+window, nil, 200)
+		if len(child(result, "usage")["trend"].([]any)) != n {
+			t.Fatal(window, result)
+		}
+	}
+	past := f.call(t, fmt.Sprintf("%s&range=week&end=%.0f", base, now-usageDay), nil, 200)
+	if past["start"] != now-8*usageDay || len(child(past, "usage")["trend"].([]any)) != 2 {
+		t.Fatal(past)
+	}
+	for suffix, status := range map[string]int{"&serial=OTHER": 404, "&range=invalid": 400, "&end=nan": 400, "&end=inf": 400, "&end=0": 400} {
+		f.call(t, base+suffix, nil, status)
+	}
+	if status, _, _ := s.handle(request{ctx: ctx, path: "board-usage-history", connection: v.connection()}); status != 403 {
+		t.Fatal(status)
+	}
+	api, attachment := f.adapter("web")
+	result, e := api.Usage(ctx, attachment, stationapi.Object{"window": "week", "limit": json.Number("2"), "offset": json.Number("1")})
+	if e != nil || result["total"] != 5 || result["next_offset"] != 3 || len(result["samples"].([]any)) != 2 {
+		t.Fatal(result, e)
+	}
+	cutoff := now - usageWeek
+	if _, e := s.registry.Usage(ctx, stationtask.UsageRequest{Action: "prune", Cutoff: &cutoff}); e != nil {
+		t.Fatal(e)
+	}
+	if samples, e := s.usageList(ctx, sn, 0, now, 64); e != nil || len(samples) != 5 {
+		t.Fatal(samples, e)
+	}
+	// History belongs to the board after its UART has gone away.
+	if e := os.Remove(filepath.Join(s.config.Directory, f.a.port.Key)); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.Scan(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if archived := f.call(t, base, nil, 200); child(archived, "usage")["cpu"] != float64(6) {
+		t.Fatal(archived)
+	}
+	s.registry.Fence()
+	if failure := f.call(t, base, nil, 503); failure["code"] != "board-usage-unavailable" {
+		t.Fatal(failure)
+	}
+}
+
+func TestUsageBoardBatch(t *testing.T) {
+	const n = 20
+	opts := Options{Base: t.TempDir(), Directory: t.TempDir()}
+	var ports []testPort
+	devices := map[string]stationusb.Instance{}
+	gen := stationusb.Instance{Node: 1, Address: 7, Vendor: 2, Product: 3}
+	var listing strings.Builder
+	for i := 1; i <= n; i++ {
+		ports = append(ports, virtualPort(t, opts.Directory, fmt.Sprintf("demo-%d", i)))
+		devices[fmt.Sprintf("1-%d", i)] = gen
+		fmt.Fprintf(&listing, "demo%d device usb:1-%d transport_id:%d\n", i, i, i)
+	}
+	prepareStation(t, opts, ports...)
+	calls, probes := 0, 0
+	opts.ADB = &stationadb.Client{
+		Generation: func(string) stationusb.Instance { return gen },
+		Listing:    func(context.Context) (string, error) { calls++; return listing.String(), nil },
+		Identify: func(context.Context, string) (stationadb.Device, error) {
+			t.Error("unexpected second identity probe")
+			return stationadb.Device{}, stationadb.ErrUnknown
+		},
+		Usage: func(_ context.Context, id string, serials []string) (stationadb.Device, string, error) {
+			probes++
+			if len(serials) != n {
+				t.Error("wrong serial count")
+			}
+			d := stationadb.Device{Serial: "BOARD-" + id, BootID: sampleBoot}
+			return d, "mem=100 " + id + "\n", nil
+		},
+	}
+	s := newTestStation(t, opts)
+	ctx := t.Context()
+	if e := s.Scan(ctx); e != nil {
+		t.Fatal(e)
+	}
+	rows, _ := s.views()
+	live := map[string]view{}
+	for _, v := range rows {
+		if v.live() {
+			live[v.serial()] = v
+		}
+	}
+	if len(live) != n {
+		t.Fatal(len(live))
+	}
+	s.restoreUsage(ctx, live)
+	s.collectUsage(ctx, rows, live, devices, nil)
+	for range 3 {
+		s.discoverADB(ctx, rows, devices)
+		for i := 1; i <= n; i++ {
+			v := live[fmt.Sprintf("BOARD-%d", i)]
+			sample := s.usageSnapshot(v, false)
+			if sample["source"] != "adb" || sample["memory"].(*usageCapacity).Percent != float64(100-i) {
+				t.Fatal(i, sample)
+			}
+		}
+	}
+	if calls != 1 || probes != n {
+		t.Fatal(calls, probes)
+	}
+}
+
+func TestUsagePrivateFallback(t *testing.T) {
+	f := apiStation(t, false)
+	f.ip()
+	s := f.s
+	v := view{f.a, f.a.board}
+	ctx := t.Context()
+	seen := 0
+	raw := "serial=BOARD-1\nboot_id=" + sampleBoot + "\nmem=4096 3072\n"
+	s.config.OpenSSH = func(ctx context.Context, login stationadb.SSHOptions, public string) (stationadb.Channel, error) {
+		seen++
+		if login.Address != "192.0.2.12" || public != "ssh-ed25519 synthetic" {
+			return nil, stationadb.ErrSSHHost
+		}
+		return remoteSample{run: func(script string, out io.Writer) error {
+			if !strings.Contains(script, sampleBoot) || !strings.Contains(script, v.serial()) || strings.Contains(script, "host_key_") {
+				return stationadb.ErrUnknown
+			}
+			_, e := io.WriteString(out, raw)
+			return e
+		}}, nil
+	}
+	if s.usageFallback(ctx, v, usagePin{}).sample != nil || seen != 0 {
+		t.Fatal("no confirmed newline")
+	}
+	f.expect(t, "")
+	f.a.write.Lock()
+	f.a.newline = "\r"
+	f.a.write.Unlock()
+	f.v.feed(t, "root@fixture:~# ")
+	awaitBytes(t, f.a, "root@fixture:~# ")
+	done := make(chan usageReading, 1)
+	go func() { done <- s.usageFallback(ctx, v, usagePin{}) }()
+	wire := f.readWire(t, "", "unset __decklab_transfer __decklab_transfer_nl\r")
+	marker := regexp.MustCompile(`([0-9a-f]{24})__`).FindStringSubmatch(wire)
+	if len(marker) != 2 || !strings.Contains(wire, "SD_USAGE_") {
+		t.Fatal("private idle command missing")
+	}
+	facts := raw + "host_key_1=ssh-ed25519 synthetic\n"
+	reply := "SD_USAGE_" + strings.ReplaceAll(strings.TrimSpace(facts), "\n", "\r\nSD_USAGE_")
+	f.v.feed(t, "\r\n__SD_B_"+marker[1]+"__\r\n"+reply+"\r\n__SD_E_"+marker[1]+"__\r\n# ")
+	reading := <-done
+	if seen != 1 || reading.sample == nil || reading.sample.Source != "ssh" || reading.sample.Memory.Percent != 25 {
+		t.Fatal(seen, reading.sample)
+	}
+	if got := s.usageFallback(ctx, v, reading.pin); got.sample == nil || got.sample.Source != "ssh" || seen != 2 {
+		t.Fatal(got.sample, seen)
+	}
+	f.expect(t, "")
+	for _, invalid := range []string{"serial=OTHER\nboot_id=" + sampleBoot + "\nmem=2 1\n", "serial=BOARD-1\nboot_id=11234567-0123-4567-8901-0123456789ab\nmem=2 1\n"} {
+		raw = invalid
+		if s.usageSSH(ctx, v, reading.pin) != nil {
+			t.Fatal("stale SSH identity accepted")
+		}
+	}
+	// A failed pinned login may use an idle private serial sample.
+	go func() { done <- s.usageFallback(ctx, v, reading.pin) }()
+	wire = f.readWire(t, "", "unset __decklab_transfer __decklab_transfer_nl\r")
+	marker = regexp.MustCompile(`([0-9a-f]{24})__`).FindStringSubmatch(wire)
+	if len(marker) != 2 {
+		t.Fatal("private fallback frame missing")
+	}
+	f.v.feed(t, "\r\n__SD_B_"+marker[1]+"__\r\n"+reply+"\r\n__SD_E_"+marker[1]+"__\r\n# ")
+	if fallback := <-done; fallback.sample == nil || fallback.sample.Source != "serial" || seen != 5 {
+		t.Fatal(fallback.sample, seen)
+	}
+	f.a.write.Lock()
+	f.a.commands.lines("web", "fixture", "", "unfinished")
+	f.a.write.Unlock()
+	if s.usageSerial(ctx, v).sample != nil {
+		t.Fatal("pending command not respected")
+	}
+	f.expect(t, "")
+	f.a.write.Lock()
+	f.a.commands.lines("web", "fixture", "", "\r")
+	f.a.write.Unlock()
+	reading.pin.connection = "retired"
+	if s.usageSSH(ctx, v, reading.pin) != nil || seen != 5 {
+		t.Fatal("retired connection reused")
+	}
+	f.serialArgs(t)
+	if s.usageSerial(ctx, v).sample != nil {
+		t.Fatal("active lease not respected")
+	}
+	f.expect(t, "")
+}

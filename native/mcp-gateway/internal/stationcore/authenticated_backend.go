@@ -10,9 +10,9 @@ import (
 	"strings"
 )
 
-// WindowsBackend must be served over TLS. The split station passes a separate
+// AuthenticatedBackend must be served over TLS. The split station passes a separate
 // shutdown credential to its supervisor. A remote backend never accepts it.
-func WindowsBackend(handler http.Handler, token, lease string) http.Handler {
+func AuthenticatedBackend(handler http.Handler, token, lease string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		values := r.Header.Values("Authorization")
 		authorized := func(expected string) bool {

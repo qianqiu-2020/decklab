@@ -155,6 +155,9 @@ func demoteProof(d object) {
 }
 
 func (s *Station) discoverADB(ctx context.Context, rows []view, devices map[string]stationusb.Instance) map[string]string {
+	return s.discoverADBWith(ctx, rows, devices, nil)
+}
+func (s *Station) discoverADBWith(ctx context.Context, rows []view, devices map[string]stationusb.Instance, batch *usageBatch) map[string]string {
 	if len(devices) == 0 || s.config.ADB == nil || s.degrading() {
 		return nil
 	}
@@ -171,10 +174,10 @@ func (s *Station) discoverADB(ctx context.Context, rows []view, devices map[stri
 	c := &s.discovery
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if time.Since(c.at) < 2*time.Second && maps.Equal(devices, c.devices) && maps.Equal(current, c.connections) {
+	if batch == nil && time.Since(c.at) < 2*time.Second && maps.Equal(devices, c.devices) && maps.Equal(current, c.connections) {
 		return c.states
 	}
-	states, found := s.config.ADB.Topology(ctx, devices)
+	states, found := batch.client(s.config.ADB).Topology(ctx, devices)
 	if ctx.Err() != nil {
 		return states
 	}
@@ -204,6 +207,7 @@ func (s *Station) discoverADB(ctx context.Context, rows []view, devices map[stri
 		if !v.a.verifiedADB.CompareAndSwap(previous, &d) {
 			continue
 		}
+		batch.accept(v, d)
 		if v.b.rememberedADB() == d.Port {
 			continue
 		}

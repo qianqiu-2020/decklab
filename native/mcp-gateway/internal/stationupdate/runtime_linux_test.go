@@ -93,7 +93,7 @@ func TestUpdatePackedWebArchive(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	a := &slots{root: filepath.Join(t.TempDir(), "windows"), platform: "windows", installation: installation, identity: identity, required: required, owner: os.Getuid(), native: nativeCapable(installation, identity)}
+	a := &slots{root: filepath.Join(t.TempDir(), "DeckLab", "windows"), platform: "windows", installation: installation, identity: identity, required: required, owner: os.Getuid(), native: nativeCapable(installation, identity)}
 	lock, e := a.initialize()
 	if e != nil {
 		t.Fatal(e)

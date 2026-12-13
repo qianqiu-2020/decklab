@@ -145,7 +145,7 @@ func (j *job) bindIdentity(info object, ev stationuart.IdentityEvidence, pairing
 	s.scan.Lock()
 	defer s.scan.Unlock()
 	valid := func() bool {
-		return j.ctx.Err() == nil && !s.degrading() && s.current(v) && stationuart.Attached(s.config.Directory, a.port)
+		return j.ctx.Err() == nil && !s.degrading() && s.current(v) && (s.config.simulated || stationuart.Attached(s.config.Directory, a.port))
 	}
 	if !valid() {
 		return problem(409, "serial attachment changed")

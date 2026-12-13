@@ -88,6 +88,7 @@ func TestAgentPrivateLiveAndArchived(t *testing.T) {
 		}
 	})
 	key := stationagent.NewID()
+	partial, complete := make(chan struct{}), make(chan struct{})
 	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		if r.Header.Get("Authorization") != "Bearer "+key || strings.Contains(string(raw), key) || strings.Contains(string(raw), "execution_lease") {
@@ -132,6 +133,18 @@ func TestAgentPrivateLiveAndArchived(t *testing.T) {
 				t.Error("diagnostics leaked another board")
 			}
 			msg["content"] = "complete"
+		case 5:
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
+			w.(http.Flusher).Flush()
+			close(partial)
+			select {
+			case <-complete:
+			case <-time.After(4 * time.Second):
+				return
+			}
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\" done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
 		default:
 			t.Error("unexpected model callback")
 			w.WriteHeader(400)
@@ -185,6 +198,46 @@ func TestAgentPrivateLiveAndArchived(t *testing.T) {
 	result := output(t, call(t, s, bearer(request("/api/board-agent", `{"key":"board","connection_id":"link","message":"inspect"}`), agent), 200))
 	if result["answer"] != "complete" || called.Load() != 4 {
 		t.Fatal("board diagnostics")
+	}
+	// Drop the Web process' upstream connection mid-turn. The replacement
+	// Web reads live and finished evidence through the shared archive.
+	chat2, id2 := stationagent.NewID(), stationagent.NewID()
+	r := bearer(request("/api/device-agent", agentBody(object{"chat_id": chat2, "request_id": id2, "message": "report", "stream_answer": true})), s.admin())
+	parent, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); s.ServeHTTP(httptest.NewRecorder(), r.WithContext(parent)) }()
+	select {
+	case <-partial:
+	case <-time.After(4 * time.Second):
+		t.Fatal("missing worker progress")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Web did not detach")
+	}
+	restarted := agentFixture(t, o, nil)
+	waitFor := func(state, text string) {
+		t.Helper()
+		path := "/api/device-agent/chats?chat_id=" + chat2 + "&turn_id=" + id2
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			v := output(t, call(t, restarted, bearer(request(path, ""), restarted.admin()), 200))
+			turn := agentObject(v["turn"])
+			if turn["state"] == state && turn["answer"] == text {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatal("worker did not retain the original turn", state)
+	}
+	waitFor("running", "partial")
+	close(complete)
+	waitFor("completed", "partial done")
+	if called.Load() != 5 {
+		t.Fatal("Web restart replayed the turn")
 	}
 	stop()
 	if _, e := os.Stat(o.Socket); !os.IsNotExist(e) {

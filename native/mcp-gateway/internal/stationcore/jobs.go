@@ -120,7 +120,7 @@ func (s *Station) cancelOperation(r request) (object, error) {
 	return object{"ok": true}, e
 }
 func taskKinds() []string {
-	return []string{"serial-command", "adb-command", "ssh-command", "identify", "ssh-connect", "adb-connect", "ssh-enable", "file-upload", "file-download", "file-copy", "hardware-reset", "hardware-enter-download", "hardware-power-on", "hardware-power-off", "hardware-wake", "image-prepare", "image-download", "flash-preview", "flash", "ram-boot", "nor-backup", "desktop-input", "board-test", "serial-rescue"}
+	return []string{"serial-command", "adb-command", "ssh-command", "identify", "ssh-connect", "adb-connect", "ssh-enable", "file-upload", "file-download", "file-copy", "hardware-reset", "hardware-enter-download", "hardware-power-on", "hardware-power-off", "hardware-wake", "hardware-flash", "image-prepare", "image-download", "flash-preview", "flash", "ram-boot", "nor-backup", "desktop-input", "board-test", "serial-rescue"}
 }
 
 var (

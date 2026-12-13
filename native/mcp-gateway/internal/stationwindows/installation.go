@@ -157,3 +157,8 @@ func (o Options) Prepare() (Bootstrap, error) {
 	}
 	return NewRun(o.Bind, ports[0], ports[1], ports[2])
 }
+
+// Existing registry and legacy audit settings still take precedence in OpenRegistry.
+func (p Installation) PerBoardAudit() bool {
+	return metadata(filepath.Join(p.Root, "installation.json"), 1<<20)["terminal_audit_default"] == "per-board-fresh"
+}
