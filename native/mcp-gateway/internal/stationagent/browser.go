@@ -119,6 +119,25 @@ func (b *browserTurn) expire() {
 		b.complete(Object{"error": "网页已停止推进本轮设备助手"}, 504)
 	}
 }
+
+// Idle includes turns waiting for the browser's next step. Completed
+// responses cached briefly for retransmission do not own a device.
+func (r *BrowserTurns) Idle() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, b := range r.active {
+		if !b.mu.TryLock() {
+			return false
+		}
+		running := b.turn != nil
+		b.mu.Unlock()
+		if running {
+			return false
+		}
+	}
+	return !r.stopped
+}
+
 func (r *BrowserTurns) Close() {
 	r.mu.Lock()
 	r.stopped = true

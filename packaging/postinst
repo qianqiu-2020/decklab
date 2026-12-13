@@ -91,6 +91,16 @@ case "$1" in
         fi
       }
       refresh_agent() {
+        agent_idle() {
+          pid=$(systemctl show --property=MainPID --value "$agent_unit") || return 1
+          case "$pid" in ''|0|*[!0-9]*) return 1;; esac
+          # Older runners have one thread when idle. Native ones report
+          # in-flight requests and outstanding work over their private socket.
+          case "$(cat "/proc/$pid/comm" 2>/dev/null)" in
+            python3|python3.*) [ "$(systemctl show --property=TasksCurrent --value "$agent_unit")" = 1 ];;
+            *) /usr/lib/decklab/decklab-mcp-gateway station-agent idle /run/decklab-agent-runner/control.sock "$pid";;
+          esac
+        }
         web_unit=$1
         agent_unit=decklab-agent-runner.service
         [ -e "$agent_marker" ] || return 0
@@ -99,15 +109,15 @@ case "$1" in
           rm -f "$agent_marker"
           return 0
         fi
-        if [ "$(systemctl show --property=TasksCurrent --value "$agent_unit")" != 1 ]; then
+        if ! agent_idle; then
           echo 'decklab: Agent reload deferred while work is running'
           return 0
         fi
         # All Agent requests enter through this Web service. Close admission
-        # before the final idle check. A visual run holds its own worker thread.
+        # before the final idle check. Visual jobs outlive their HTTP requests.
         service_action stop "$web_unit"
         if $deferred; then return 0; fi
-        if [ "$(systemctl show --property=TasksCurrent --value "$agent_unit")" != 1 ]; then
+        if ! agent_idle; then
           echo 'decklab: Agent reload deferred while work is running'
           return 0
         fi

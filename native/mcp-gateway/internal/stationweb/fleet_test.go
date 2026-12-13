@@ -3,6 +3,7 @@
 package stationweb
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
@@ -14,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -88,6 +90,56 @@ func TestFleetNoCenterAndLocalHTTPSRestart(t *testing.T) {
 	}
 }
 
+func TestFleetDirectAuthority(t *testing.T) {
+	t.Setenv("DECKLAB_FLEET_CENTER_URL", "")
+	t.Setenv("DECKLAB_FLEET_CENTER_CA", "")
+	const path = "/api/fleet-node"
+	for _, locked := range []bool{false, true} {
+		base := t.TempDir()
+		s := fixture(t, nil, func(c *Config) {
+			if !locked {
+				c.RequireLogin, c.Password = false, ""
+			}
+			c.Agent.Base = base
+			var e error
+			c.Fleet, e = OpenFleet(t.Context(), base, base, *c)
+			if e != nil {
+				t.Fatal(e)
+			}
+			t.Cleanup(func() { c.Fleet.Close() })
+		})
+		local := request(path, "")
+		if locked {
+			call(t, s, local, 403)
+			call(t, s, bearer(local, s.admin()), 200)
+		} else {
+			call(t, s, local, 200)
+		}
+		share := request(path, "")
+		share.AddCookie(&http.Cookie{Name: "decklab_share", Value: "fixture"})
+		call(t, s, share, 403)
+		for _, name := range []string{"Forwarded", "X-Real-IP", "X-Forwarded-For", "Tailscale-User-Login"} {
+			r := request(path, "")
+			r.Header.Set(name, "example.test")
+			call(t, s, r, 403)
+		}
+		for _, ip := range []netip.Addr{netip.MustParseAddr("192.0.2.2"), tailnetIPv4.Addr().Next(), tailnetIPv6.Addr().Next()} {
+			addr := net.TCPAddrFromAddrPort(netip.AddrPortFrom(ip, 8898))
+			r := request(path, "")
+			r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, addr))
+			r.Host = addr.String()
+			r.RemoteAddr = "192.0.2.1:1234"
+			r.Header.Set("Origin", "http://"+r.Host)
+			call(t, s, r, 403)
+			if locked {
+				// A matching listener and source family cannot replace login.
+				r.RemoteAddr = netip.AddrPortFrom(ip.Next(), 1234).String()
+				call(t, s, r, 403)
+			}
+		}
+	}
+}
+
 func TestFleetWebAuthAndMCPOwner(t *testing.T) {
 	t.Setenv("DECKLAB_FLEET_CENTER_URL", "")
 	t.Setenv("DECKLAB_FLEET_CENTER_CA", "")
@@ -123,6 +175,7 @@ func TestFleetWebAuthAndMCPOwner(t *testing.T) {
 }
 
 func TestFleetMaintenanceSignedExchangeAndLease(t *testing.T) {
+	agentSettings(t)
 	base := t.TempDir()
 	origin := "https://station.example.test"
 	node, allocation, lease := strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32)
@@ -195,6 +248,9 @@ func TestFleetMaintenanceSignedExchangeAndLease(t *testing.T) {
 		reply(w, 200, object{"ok": true})
 	}, func(c *Config) {
 		c.PublicOrigin = origin
+		if err := ConfigureAgent(c, AgentOptions{Base: base, Root: base}); err != nil {
+			t.Fatal(err)
+		}
 		c.MCP = func(w http.ResponseWriter, r *http.Request, caller Caller) {
 			reply(w, 200, object{"scope": caller.Scope})
 		}
@@ -244,6 +300,25 @@ func TestFleetMaintenanceSignedExchangeAndLease(t *testing.T) {
 	}
 	if output(t, call(t, s, bearer(secure("/mcp", `{"method":"tools/list","id":1}`), token), 200))["scope"] != "device:maintainer" {
 		t.Fatal("MCP role lost")
+	}
+	defer s.CloseAgent()
+	for _, browser := range []bool{false, true} {
+		asGrant := func(path, body string) *http.Request {
+			r := secure(path, body)
+			if browser {
+				r.AddCookie(cookie)
+				return r
+			}
+			return bearer(r, token)
+		}
+		status := output(t, call(t, s, asGrant("/api/device-agent", ""), 200))
+		if status["can_configure"] != false || has(status, "url") {
+			t.Fatal("fleet grant exposed model settings")
+		}
+		if output(t, call(t, s, asGrant("/api/board-agent", "{}"), 409))["code"] != "maintenance-lease-route-unavailable" {
+			t.Fatal("fleet grant started independent work")
+		}
+		call(t, s, asGrant("/api/device-agent/config", "{}"), 403)
 	}
 	command := func() *http.Request {
 		return bearer(secure("/api/session-send", `{"key":"demo","sid":"serial","data":"x"}`), token)

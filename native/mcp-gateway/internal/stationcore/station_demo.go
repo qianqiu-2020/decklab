@@ -15,6 +15,7 @@ import (
 	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationdemo"
 	"decklab/mcp-gateway/internal/stationimage"
+	"decklab/mcp-gateway/internal/stationsettings"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
 )
@@ -38,7 +39,8 @@ func OpenDemo(ctx context.Context, base, terminalWorker, version string) (*Stati
 		return nil, errors.New("demo board offline")
 	}
 	opts := Options{simulated: true, Base: base, Directory: filepath.Join(base, "simulated"), TerminalWorker: terminalWorker, Version: version,
-		ADB: &stationadb.Client{Listing: func(context.Context) (string, error) { return "", stationadb.ErrListing }},
+		Settings: stationsettings.NewDemo(base),
+		ADB:      &stationadb.Client{Listing: func(context.Context) (string, error) { return "", stationadb.ErrListing }},
 		ADBTerminal: func(context.Context, stationadb.Device, int, int) (stationadb.Terminal, error) {
 			return nil, stationadb.ErrOffline
 		},
@@ -128,6 +130,7 @@ func (s *Station) demoBoard(ctx context.Context, index int, dev *stationdemo.Boa
 	a.screen = s.terminal.Screen("serial", 80, 24, s.config.Scrollback)
 	a.log.root, a.log.directory = s.logs, b.archive
 	a.profile.Store(&p)
+	s.startCapture(a)
 	s.ports[path] = a
 	a.consume([]byte("DeckLab demo: no real hardware or shell execution\r\n" + dev.Prompt()))
 	go a.receive()
@@ -139,7 +142,7 @@ func (s *Station) demoBoard(ctx context.Context, index int, dev *stationdemo.Boa
 func (s *Station) serveDemo(w http.ResponseWriter, r request) bool {
 	if r.data == nil {
 		switch r.path {
-		case "health", "capabilities", "devices", "hardware", "diagnostics", "session-events", "sessions", "session", "serial", "input-owner", "commands", "activity", "logs", "log", "boot-log", "boot-search", "boot-compare", "tasks", "task", "port-history", "artifact", "artifact-download", "board-test-cases", "device-preferences", "probe-settings", "port-aliases", "image-library":
+		case "backend-settings", "health", "capabilities", "devices", "hardware", "diagnostics", "session-events", "sessions", "session", "serial", "input-owner", "operation", "commands", "activity", "logs", "log", "boot-log", "boot-search", "boot-compare", "tasks", "task", "port-history", "artifact", "artifact-download", "board-test-cases", "device-preferences", "probe-settings", "port-aliases", "image-library":
 			return false
 		case "usb-topology", "usb-throughput":
 			if r.owner {
@@ -148,8 +151,16 @@ func (s *Station) serveDemo(w http.ResponseWriter, r request) bool {
 			}
 		}
 	} else {
+		// The virtual SSH endpoint does not authenticate with real credentials.
+		if r.path == "ssh-connect" || r.path == "task-start" && text(r.data, "kind") == "ssh-connect" {
+			delete(r.data, "ssh_user")
+			delete(r.data, "ssh_password")
+		}
+		if r.path == "task-start" && text(r.data, "kind") == "ssh-command" {
+			delete(r.data, "ssh_login")
+		}
 		switch r.path {
-		case "input-claim", "input-release", "input-renew", "session-send", "send", "session-resize", "session-close", "session-release", "session-result", "session-takeover", "operation-cancel", "file-transfer/start", "file-transfer/chunk", "file-transfer/batch", "file-transfer/finish", "file-transfer/abort", "artifact-create", "artifact-append", "artifact-seal", "artifact-delete", "identify", "ssh-connect", "task-cancel", "label", "log-alias", "agent-revoke", "board-test-cases", "port-aliases", "image-download":
+		case "input-claim", "input-release", "input-renew", "session-send", "send", "probe", "session-resize", "session-close", "session-release", "session-result", "session-takeover", "operation-cancel", "file-transfer/start", "file-transfer/chunk", "file-transfer/batch", "file-transfer/finish", "file-transfer/abort", "artifact-create", "artifact-append", "artifact-seal", "artifact-delete", "identify", "ssh-connect", "task-cancel", "label", "log-alias", "agent-revoke", "board-test-cases", "port-aliases", "image-download":
 			return false
 		case "control-slots":
 			if r.data["action"] == nil || r.data["action"] == "list" {

@@ -1,5 +1,33 @@
 #!/bin/sh
 set -e
+# Releases up to 1.19.185 count OS threads to decide if the runner is
+# idle. Stop a confirmed idle native runner before handing control back.
+if [ "$1" = upgrade ] && [ -n "${2:-}" ] && [ -d /run/systemd/system ] &&
+   dpkg --compare-versions "$2" le 1.19.185 &&
+   systemctl is-active --quiet decklab-agent-runner.service; then
+  agent_idle() {
+    pid=$(systemctl show --property=MainPID --value decklab-agent-runner.service) || return 1
+    /usr/lib/decklab/decklab-mcp-gateway station-agent idle /run/decklab-agent-runner/control.sock "$pid"
+  }
+  if ! agent_idle; then
+    echo 'decklab: finish active Agent work before downgrading' >&2
+    exit 1
+  fi
+  web_unit=decklab.service
+  if systemctl is-active --quiet decklab-web.service; then web_unit=decklab-web.service; fi
+  resume_web=false
+  if systemctl is-active --quiet "$web_unit"; then
+    deb-systemd-invoke stop "$web_unit"
+    if systemctl is-active --quiet "$web_unit"; then exit 1; fi
+    resume_web=true
+  fi
+  if ! agent_idle || ! deb-systemd-invoke stop decklab-agent-runner.service ||
+     systemctl is-active --quiet decklab-agent-runner.service; then
+    if $resume_web; then deb-systemd-invoke start "$web_unit"; fi
+    echo 'decklab: could not safely stop the Agent before downgrading' >&2
+    exit 1
+  fi
+fi
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
   if [ -e /lib/systemd/system/decklab-titanx.path ]; then
     deb-systemd-invoke stop decklab-titanx-boards.path decklab-titanx.path decklab-titanx.service || true

@@ -64,8 +64,13 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 	device := p.maintainer()
 	desktop := strings.HasPrefix(n, "desktop/")
 	private := p.owner && (s.admin() != "" || direct(r))
-	if n == "plugins/board-control" && !private {
-		return nil, forbidden
+	if n == "plugins/board-control" {
+		if !p.owner {
+			return nil, &problem{403, "请先登录工位管理账号", "owner-sign-in-required"}
+		}
+		if s.admin() == "" && !privateStationRequest(r, s.cfg.Agent.Base) {
+			return nil, &problem{403, "远程安装插件前，请先设置并应用主访问密码。", "owner-password-required"}
+		}
 	}
 	named := p.member != nil
 	metadata := one(n, "label", "log-alias")
@@ -309,7 +314,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 	if flash && (g != nil && g.Scope == "all" && g.Role == "maintainer" || c.member != nil && c.member.Role == "maintainer") {
 		h.Set("X-DeckLab-Flash-All", "1")
 	}
-	if c.task || flash || strings.HasPrefix(n, "desktop/") || one(n, "plugins/board-control", "board-test-cases", "team-test-cases", "devices", "task-start", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "control-slots", "hardware", "usb-topology", "usb-throughput") {
+	if c.task || flash || strings.HasPrefix(n, "desktop/") || one(n, "plugins/board-control", "board-test-cases", "team-test-cases", "devices", "task-start", "ssh-connect", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "control-slots", "hardware", "usb-topology", "usb-throughput") {
 		bit := "0"
 		if c.owner {
 			bit = "1"

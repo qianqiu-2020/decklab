@@ -10,18 +10,7 @@ import (
 func (s *Station) history(r request, v view) (object, error) {
 	q := r.q.Get
 	if q("capture") == "1" {
-		result := object{"capture_events": []object{}}
-		if v.b != nil && r.connection == "" {
-			saved, e := s.registry.Terminal(r.ctx, stationtask.TerminalRequest{Action: "capture", Serial: v.serial()})
-			if e != nil {
-				return nil, e
-			}
-			if saved.Capture != nil {
-				items := *saved.Capture
-				result["capture_events"] = items[:min(len(items), 24)]
-			}
-		}
-		return result, nil
+		return s.captureTimeline(r, v)
 	}
 	if r.connection != "" {
 		return nil, problem(403, "board history requires an identified board")

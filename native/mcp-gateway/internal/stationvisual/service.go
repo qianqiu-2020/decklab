@@ -39,6 +39,13 @@ func (s *Service) Init(base, root string, archive bool) {
 	})
 }
 
+// Idle stays false after a start request returns until its worker finishes cleanup.
+func (s *Service) Idle() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.active) == 0
+}
+
 type Error struct {
 	Status        int
 	Message, Code string

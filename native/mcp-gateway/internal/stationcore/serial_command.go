@@ -46,6 +46,7 @@ func (j *job) serialCommand() (object, error) {
 
 type console struct {
 	capture  *window
+	idleAt   *int64
 	ctx      context.Context
 	a        *attachment
 	guard    func(context.Context) error
@@ -63,7 +64,18 @@ func (c console) write(line string) error {
 	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
 	defer cancel()
 	c.a.preventProbe()
-	n, e := c.a.device.Write(ctx, []byte(line), stationuart.WriteGuards{BeforeOpen: c.guard, BeforeWrite: func(ctx context.Context, _ int) error { return c.guard(ctx) }})
+	beforeWrite := func(ctx context.Context, written int) error {
+		if err := c.guard(ctx); err != nil {
+			return err
+		}
+		// Recheck after admission and opening the writer. Once a byte has
+		// been sent, a new cursor can be our own command echo.
+		if written == 0 && c.idleAt != nil && (c.a.stream.cursor() != *c.idleAt || c.a.input.owner() != nil) {
+			return problem(409, "console no longer idle")
+		}
+		return nil
+	}
+	n, e := c.a.device.Write(ctx, []byte(line), stationuart.WriteGuards{BeforeOpen: c.guard, BeforeWrite: beforeWrite})
 	if e != nil {
 		return e
 	}

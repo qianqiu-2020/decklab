@@ -52,6 +52,9 @@ func (v view) connection() string {
 }
 func (v view) live() bool { return v.a != nil && !v.a.stopping.Load() }
 func (s *Station) views() ([]view, map[string]priorConnection) {
+	return s.directoryViews(false)
+}
+func (s *Station) directoryViews(includeFailed bool) ([]view, map[string]priorConnection) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows := make([]view, 0, len(s.ports)+len(s.boards))
@@ -65,6 +68,11 @@ func (s *Station) views() ([]view, map[string]priorConnection) {
 	for id, b := range s.boards {
 		if !seen[id] {
 			rows = append(rows, view{b: b})
+		}
+	}
+	if includeFailed {
+		for _, a := range s.failed {
+			rows = append(rows, view{a: a})
 		}
 	}
 	return rows, maps.Clone(s.prior.byPath)
@@ -147,7 +155,7 @@ func (s *Station) degrading() bool {
 func (s *Station) inventory(ctx context.Context, owner, restricted bool) object {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	rows, history := s.views()
+	rows, history := s.directoryViews(!restricted)
 	aliases := s.portAliases()
 	devices := make([]object, 0, len(rows))
 	degraded := s.degrading()
@@ -220,7 +228,11 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 		}
 	}
 	slices.SortFunc(devices, func(i, j object) int { return strings.Compare(text(i, "key"), text(j, "key")) })
-	return object{"devices": devices, "registry_degraded": degraded, "by_path": s.config.Directory, "storage": s.storage(), "usb_serial_warnings": []object{}, "server_time": epoch()}
+	warnings := []object{}
+	if list := s.serialWarnings.Load(); !restricted && list != nil {
+		warnings = *list
+	}
+	return object{"devices": devices, "registry_degraded": degraded, "by_path": s.config.Directory, "storage": s.storage(), "usb_serial_warnings": warnings, "server_time": epoch()}
 }
 func (s *Station) snapshot(v view, restricted bool) object {
 	a, b := v.a, v.b
@@ -306,8 +318,14 @@ func (s *Station) snapshot(v view, restricted bool) object {
 			reported, note = f.serial, f.reason
 		}
 	}
+	failCount := 0
+	probes := int64(0)
 	rescueNote := ""
 	if a != nil {
+		probes, failCount = a.probes.Load(), a.failCount
+		if failCount > 0 {
+			path, dev = a.port.Key, a.port.Device
+		}
 		if p := a.rescueNote.Load(); p != nil {
 			rescueNote = *p
 		}
@@ -316,9 +334,9 @@ func (s *Station) snapshot(v view, restricted bool) object {
 		"operation": op, "input_owner": input, "profile": p.name, "probe_mode": p.probe, "ssh_settings": object{}, "serial_settings": settings, "settings_pending": a != nil && p.line != settings,
 		"key": key, "serial": serial, "connection_id": conn, "dev": dev, "by_path": path, "last_dev": lastDev, "last_path": lastPath, "last_seen": seen,
 		"state": state, "controller": controller, "label": label, "attachment_label": attachmentLabel, "hostname": text(info, "hostname"), "alive": v.live(),
-		"bytes": count, "last_rx": rx, "last_health_check": health, "capture_started": started, "serial_health": object{}, "capture_events": []any{},
+		"bytes": count, "last_rx": rx, "last_health_check": health, "capture_started": started, "serial_health": a.serialHealth(), "capture_events": v.captureEvents(),
 		"capture_paused": a.capturePaused(), "last_line": lastLine, "recent_output": recent, "system_usage": s.usageSnapshot(v, restricted), "log": log, "log_error": logError,
-		"probes": 0, "fail_count": 0, "rescue_note": rescueNote, "busy": op != nil, "identity_error": note, "reported_serial": reported, "needs_provisioning": !a.controllerReady() && (serial == "" || info["needs_provisioning"] == true), "info": info,
+		"probes": probes, "fail_count": failCount, "rescue_note": rescueNote, "busy": op != nil, "identity_error": note, "reported_serial": reported, "needs_provisioning": !a.controllerReady() && (serial == "" || info["needs_provisioning"] == true), "info": info,
 		"links": links, "usb_wiring": object{}, "flash_mode_current": "", "flash_target": nil,
 	}
 }

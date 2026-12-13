@@ -2,7 +2,9 @@ package stationsettings
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
+	"path/filepath"
 	"sync"
 
 	"decklab/mcp-gateway/internal/stationconfig"
@@ -15,6 +17,7 @@ type Service struct {
 	Combined         bool
 	ValidateProfiles func(map[string]string, Object) error
 
+	demo       bool
 	path, node string
 	defaults   map[string]string
 	active     *stationconfig.Snapshot
@@ -53,6 +56,20 @@ func New(base, node string) *Service {
 		s.loadReceipt()
 	}
 	return s
+}
+
+// NewDemo keeps the simulated backend independent of the station environment,
+// including any external hardware, profile or credential documents. Supplying
+// every document explicitly prevents Proposed from resolving external files.
+func NewDemo(base string) *Service {
+	documents := Object{}
+	for _, name := range docs {
+		documents[name] = Object{}
+	}
+	current, err := stationconfig.Proposed(Object{"version": json.Number("1"), "environment": Object{}, "documents": documents})
+	return &Service{demo: true, path: stationconfig.Path(base), node: "backend", active: current, bootError: err,
+		defaults: map[string]string{"BASE": base, "STATIC": base, "BY_PATH": filepath.Join(base, "simulated"),
+			"RESCUE_BIN": "", "AUTO_CONFIGURE_SSH": "0", "SSH_PASSWORD": ""}}
 }
 
 func (s *Service) Err() error { return s.bootError }
@@ -144,6 +161,14 @@ func (s *Service) Request(ctx context.Context, body Object, p Policy) (int, Obje
 func (s *Service) request(ctx context.Context, body Object, p Policy) (Object, func(), error) {
 	if s.bootError != nil {
 		return nil, nil, diskError(s.bootError)
+	}
+	if s.demo {
+		if body != nil {
+			return nil, nil, &Failure{Status: 409, Message: "演示环境配置只读"}
+		}
+		result := s.snapshot(s.active, s.node, false)
+		result["active_revision"], result["restart_available"], result["activation"] = s.active.Revision, false, nil
+		return result, nil, nil
 	}
 	action := str(body, "action")
 	if body != nil && !has(body, "action") {

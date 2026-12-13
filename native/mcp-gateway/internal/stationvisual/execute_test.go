@@ -166,6 +166,9 @@ func TestVisualNativeLiveAndArchived(t *testing.T) {
 	}
 	select {
 	case <-modelReady:
+		if s.Idle() {
+			t.Fatal("detached visual run reported idle")
+		}
 	case <-time.After(5 * time.Second):
 		st, _ := s.Status(id, "web", "")
 		t.Fatal("model did not start", st["state"], st["error"])
@@ -185,6 +188,9 @@ func TestVisualNativeLiveAndArchived(t *testing.T) {
 	}
 	close(resume)
 	status := completion(t, s, id)
+	if !s.Idle() {
+		t.Fatal("completed visual run still active")
+	}
 	result := find(status["results"], "UI")
 	if status["state"] != "completed" || result["verdict"] != "PASS" || !f.claimed || !f.closed || !f.released || !f.revoked || f.inputs != 1 {
 		t.Fatal("missing evidence or cleanup", status["error"], result["answer"])

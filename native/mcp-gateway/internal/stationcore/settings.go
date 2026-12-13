@@ -71,6 +71,15 @@ func (o *Options) LoadSettings() error {
 	if o.Handoff == "" || o.Settings.Saved("HANDOFF") {
 		o.Handoff = env["HANDOFF"]
 	}
+	// These process-level overrides are never read from Web settings. An
+	// explicitly empty audit variable disables the fresh-install default.
+	if value, set := os.LookupEnv("DECKLAB_TERMINAL_AUDIT_PER_BOARD"); set {
+		enabled := value == "1"
+		o.AuditPolicy.Override = &enabled
+	}
+	if worker := os.Getenv("DECKLAB_TERMINAL_GO_WORKER"); worker != "" {
+		o.TerminalWorker = worker
+	}
 	_, override := os.LookupEnv("DECKLAB_CONSOLE_PASSWORD")
 	return o.loadProposed(env, o.Settings.Documents(), override || o.Settings.Saved("CONSOLE_PASSWORD"))
 }

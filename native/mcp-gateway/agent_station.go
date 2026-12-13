@@ -9,13 +9,23 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
+	"decklab/mcp-gateway/internal/stationupdate"
 	"decklab/mcp-gateway/internal/stationweb"
 )
 
 func init() { stationAgentCommand = runStationAgent }
 func runStationAgent(args []string) error {
+	if len(args) > 0 && args[0] == "idle" {
+		if len(args) == 3 {
+			if pid, err := strconv.Atoi(args[2]); err == nil && stationupdate.CheckAgentIdle(args[1], pid) {
+				return nil
+			}
+		}
+		return errors.New("station agent is active or unavailable")
+	}
 	flags := flag.NewFlagSet("station-agent", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	base := flags.String("base", os.Getenv("DECKLAB_BASE"), "station data directory")

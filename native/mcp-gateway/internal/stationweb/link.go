@@ -72,6 +72,7 @@ func Remote(origin, token, ca string) (*Link, error) {
 }
 
 var unavailable = errors.New("collector unavailable")
+var backendAuthError = errors.New("后端节点认证失败，请检查节点间访问密钥")
 
 // Only derived headers from the caller's access decision may cross the node
 // boundary. Never forward a browser cookie, public bearer or proxy credentials.
@@ -109,7 +110,7 @@ func (l *Link) send(ctx context.Context, method, path string, q url.Values, h ht
 	}
 	if l.token != "" && resp.StatusCode == 401 {
 		resp.Body.Close()
-		return nil, errors.New("后端节点认证失败，请检查节点间访问密钥")
+		return nil, backendAuthError
 	}
 	return resp, nil
 }

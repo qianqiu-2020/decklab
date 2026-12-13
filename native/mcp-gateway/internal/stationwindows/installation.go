@@ -103,6 +103,7 @@ type Options struct {
 	Bind      string
 	Port      int
 	NoBrowser bool
+	Demo      bool
 }
 
 func Parse(role string, args []string, active map[string]string, saved func(string) bool) (Options, error) {
@@ -116,8 +117,26 @@ func Parse(role string, args []string, active map[string]string, saved func(stri
 	host, port := prefix+"BIND", prefix+"PORT"
 	fs.StringVar(&o.Bind, "bind", active[host], "")
 	value := fs.String("port", active[port], "")
-	if role != "backend" {
+	if role == "backend" {
+		fs.BoolFunc("demo", "", func(value string) error {
+			if value != "true" {
+				return errors.New("expected --demo")
+			}
+			o.Demo = true
+			return nil
+		})
+	} else {
 		fs.BoolVar(&o.NoBrowser, "no-browser", false, "")
+	}
+	if role == "web" {
+		// The standalone Web role always requires an authenticated remote
+		// backend. Accept the historical explicit flag without relaxing this.
+		fs.BoolFunc("require-backend", "", func(value string) error {
+			if value != "true" {
+				return errors.New("expected --require-backend")
+			}
+			return nil
+		})
 	}
 	if e := fs.Parse(args); e != nil {
 		return o, e

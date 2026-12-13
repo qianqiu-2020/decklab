@@ -53,6 +53,7 @@ func (app windowsInstallation) backend(ctx context.Context, args []string, boot 
 		return e
 	}
 	var token, lease, address string
+	var demo bool
 	var config *tls.Config
 	if boot != nil {
 		address = boot.Backend.Address()
@@ -68,6 +69,7 @@ func (app windowsInstallation) backend(ctx context.Context, args []string, boot 
 		if e != nil {
 			return e
 		}
+		demo = options.Demo
 		address = net.JoinHostPort(options.Bind, strconv.Itoa(options.Port))
 		o.Settings.OverrideDefaults(map[string]string{"BACKEND_BIND": options.Bind, "BACKEND_PORT": strconv.Itoa(options.Port)})
 		token = env["BACKEND_TOKEN"]
@@ -81,6 +83,9 @@ func (app windowsInstallation) backend(ctx context.Context, args []string, boot 
 		return e
 	}
 	defer listener.Close()
+	if demo {
+		return serveBackendDemo(ctx, listener, o.TerminalWorker, o.Version, token, ready)
+	}
 	if boot == nil {
 		o.Settings.OverrideDefaults(map[string]string{"BACKEND_PORT": strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)})
 	}

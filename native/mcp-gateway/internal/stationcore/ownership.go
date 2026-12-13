@@ -261,24 +261,12 @@ func (s *Station) control(r request, v view) (object, error) {
 		return object{"input_owner": owner}, e
 	}
 	if r.path == "session-resize" {
-		cols, ec := intField(r.data, "cols", 0, 20, 500)
-		rows, er := intField(r.data, "rows", 0, 5, 200)
-		off, eo := intField(r.data, "observed_off", -1, 0, 1<<63-1)
-		if ec != nil || er != nil || eo != nil || cols < 20 || rows < 5 {
-			return nil, problem(400, "invalid serial geometry")
-		}
-		if e := s.serialAllowed(r.ctx, r, v, true); e != nil {
-			return nil, e
-		}
-		if off != a.stream.cursor() {
-			return nil, problem(409, "serial output changed")
-		}
-		if !a.screen.Resize(int(cols), int(rows), true) {
-			return nil, problem(409, "managed screen unavailable")
-		}
-		return object{"cols": cols, "rows": rows}, nil
+		return s.resizeSerial(r, v)
 	}
 	data, ok := r.data["data"].(string)
+	if r.path == "probe" {
+		data, ok = "\r", true
+	}
 	if !ok || len(data) > 32768 {
 		return nil, problem(400, "invalid serial input")
 	}
@@ -290,13 +278,27 @@ func (s *Station) control(r request, v view) (object, error) {
 		return object{"code": "input-audit-unavailable"}, problem(503, "input audit unavailable; nothing was sent")
 	}
 	a.preventProbe()
-	n, e := a.device.Write(ctx, []byte(data), stationuart.WriteGuards{BeforeOpen: guard, BeforeWrite: func(c context.Context, _ int) error { return guard(c) }})
+	n, e := a.device.Write(ctx, []byte(data), stationuart.WriteGuards{BeforeOpen: guard, BeforeWrite: func(c context.Context, off int) error {
+		if err := guard(c); err != nil {
+			return err
+		}
+		if off == 0 {
+			a.dispatch.Lock()
+			a.display.inputPending = true
+			a.dispatch.Unlock()
+		}
+		return nil
+	}})
 	if e != nil {
 		var rejected *stationtask.QueueFailure
 		if n == 0 && (errors.As(e, &rejected) || errors.Is(e, stationaccess.ErrDenied) || errors.Is(e, stationtask.ErrRegistryLost)) {
 			return nil, e
 		}
 		return object{"written": n, "outcome": "unknown"}, problem(502, "serial input unconfirmed; inspect the original terminal")
+	}
+	if r.path == "probe" && n == 1 {
+		a.probes.Add(1)
+		defer a.serialNote("手动探测:已发送回车")
 	}
 	if n > 0 && audit != nil {
 		tail := a.stream.read(s.ctx, 0, "tail", 2048, 0)

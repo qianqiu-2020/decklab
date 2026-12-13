@@ -210,6 +210,7 @@ func (s *Station) replaceAttachment(a *attachment, id string, assigned *board, s
 	if assigned == nil {
 		s.armProbe(next)
 	}
+	s.startCapture(next)
 	a.successor = next
 	a.halt()
 	s.mu.Lock()

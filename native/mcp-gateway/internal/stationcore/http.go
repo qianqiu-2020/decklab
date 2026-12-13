@@ -333,7 +333,7 @@ func (s *Station) handle(r request) (int, object, error) {
 		case "board-usage-history":
 			return s.usageHistory(r)
 		case "devices":
-			return 200, s.inventory(r.ctx, r.owner, r.connection != ""), nil
+			return 200, s.serialDirectory(r), nil
 		case "hardware":
 			v, e := r.target(s)
 			if e != nil {
@@ -354,7 +354,7 @@ func (s *Station) handle(r request) (int, object, error) {
 		case "boot-compare":
 			data, e := s.compare(r)
 			return 200, data, e
-		case "sessions", "session", "serial", "input-owner", "commands", "activity", "logs", "log", "boot-log", "boot-search":
+		case "sessions", "session", "serial", "input-owner", "operation", "commands", "activity", "logs", "log", "boot-log", "boot-search":
 			v, e := r.target(s)
 			if e != nil {
 				return 0, nil, e
@@ -456,7 +456,7 @@ func (s *Station) handle(r request) (int, object, error) {
 			}
 			data, e := s.logAlias(r, v)
 			return 200, data, e
-		case "input-claim", "input-release", "input-renew", "session-send", "send", "session-resize", "session-close", "session-release", "session-result", "session-takeover":
+		case "input-claim", "input-release", "input-renew", "session-send", "send", "probe", "session-resize", "session-close", "session-release", "session-result", "session-takeover":
 			v, e := r.target(s)
 			if e != nil {
 				return 0, nil, e
@@ -476,7 +476,7 @@ func (s *Station) handle(r request) (int, object, error) {
 }
 
 func (s *Station) health() object {
-	rows, _ := s.views()
+	rows, _ := s.directoryViews(true)
 	online, pending := 0, 0
 	failures := []object{}
 	for _, v := range rows {
@@ -486,6 +486,9 @@ func (s *Station) health() object {
 			} else {
 				pending++
 			}
+		}
+		if v.a != nil && v.a.failCount > 0 {
+			pending++
 		}
 		if v.a != nil && v.a.log.snapshot().Error != "" {
 			failures = append(failures, object{"key": v.key(), "kind": "serial", "error": "serial archive write failed"})

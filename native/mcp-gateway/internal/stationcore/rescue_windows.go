@@ -2,4 +2,4 @@
 
 package stationcore
 
-func platformRescue() rescueHelper { return rescueHelper{} }
+func (s *Station) platformRescue() rescueHelper { return rescueHelper{} }

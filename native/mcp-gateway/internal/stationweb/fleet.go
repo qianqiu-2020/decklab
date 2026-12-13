@@ -93,14 +93,18 @@ func fleetBody(w http.ResponseWriter, r *http.Request, limit int64) object {
 }
 func (s *Server) fleetSettings(w http.ResponseWriter, r *http.Request, p principal) {
 	auth := r.Header.Get("Authorization")
-	local, secure := direct(r), s.secure(r)
+	local, secure := direct(r) && privateHeaders(r), s.secure(r)
 	owner := p.owner
 	if s.cfg.RequireLogin {
 		owner = owner && s.admin() != ""
 	} else if auth != "" {
-		owner = owner && s.admin() != "" && (secure || local)
+		owner = owner && s.admin() != ""
+		if owner && !secure && !local {
+			failure(w, 403, "工位未确认此连接使用 HTTPS。请使用工位本机地址，或检查工位的 HTTPS 入口配置。", "")
+			return
+		}
 	} else {
-		owner = owner && local && s.shareCookie(r) == ""
+		owner = owner && s.shareCookie(r) == "" && privateStationRequest(r, s.cfg.Agent.Base)
 	}
 	if !owner {
 		failure(w, 403, "请从工位本机或已认证的 HTTPS 管理页面设置资源共享", "")

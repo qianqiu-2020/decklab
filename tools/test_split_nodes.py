@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Real separate Web/backend processes and TLS, using explicitly simulated boards.
 
-Runs on Windows/Ubuntu; optional --exe exercises the packaged Windows entrypoint.
+Runs on Windows/Ubuntu; optional --exe exercises the native package entrypoint.
 No serial discovery, USB opening, reset, SSH or board storage writes occur.
 """
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -71,19 +72,31 @@ def main():
         web.mkdir()
         backend_port, web_port = port(), port()
         address = 'http://127.0.0.1:%d' % web_port
-        common = {key: value for key, value in os.environ.items() if not key.startswith('DECKLAB_')}
-        static = args.exe.resolve().parent / '_internal' if args.exe else ROOT
+        common = {key: value for key, value in os.environ.items() if not key.upper().startswith(('DECKLAB_', 'SERIALD_'))}
+        static = ROOT
+        native_linux = bool(args.exe and sys.platform.startswith('linux'))
+        native = native_linux
+        if args.exe:
+            static = args.exe.resolve().parent
+            if not native_linux:
+                descriptor = static / 'installation.json'
+                native = descriptor.is_file() and json.loads(descriptor.read_text(encoding='utf-8-sig')).get('web_runtime') == 'go-v1'
+                static /= '_internal'
+        common['NO_PROXY'] = '127.0.0.1'
         common.update(DECKLAB_STATIC=str(static), DECKLAB_MCP_ENABLED='0', DECKLAB_AUTH_TOKEN='split-web-owner',
                       DECKLAB_BACKEND_TOKEN='split-backend-' + 'x' * 48)
         cert = ROOT / 'tests/fixtures/backend-tls/certificate.pem'
         key = ROOT / 'tests/fixtures/backend-tls/public-test-key.pem'
         backend_environment = dict(common, DECKLAB_BASE=str(hardware), DECKLAB_BACKEND_BIND='127.0.0.1',
             DECKLAB_BACKEND_PORT=str(backend_port), DECKLAB_BACKEND_CERT=str(cert), DECKLAB_BACKEND_KEY=str(key))
+        # Native backends keep the simulated registry in a fresh disposable
+        # directory, never in the installation's configured station database.
+        backend_environment.update(TMPDIR=str(hardware), TMP=str(hardware), TEMP=str(hardware))
         web_environment = dict(common, DECKLAB_BASE=str(web), DECKLAB_BACKEND_URL='https://127.0.0.1:%d' % backend_port,
             DECKLAB_BACKEND_CA=str(cert), DECKLAB_PORT=str(web_port), DECKLAB_BIND='127.0.0.1')
         def command(role):
             if args.exe:
-                return [str(args.exe.resolve()), role]
+                return [str(args.exe.resolve()), 'station-' + role if native_linux else role]
             return [sys.executable, '-m', 'decklab_core.' + ('backend_server' if role == 'backend' else 'control_server')]
         backend_log, web_log = base / 'backend.log', base / 'web.log'
         with backend_log.open('wb') as backend_output, web_log.open('wb') as web_output:
@@ -91,21 +104,43 @@ def main():
                 backend = subprocess.Popen(command('backend') + ['--demo'], cwd=ROOT, env=backend_environment,
                     stdout=backend_output, stderr=subprocess.STDOUT)
                 def start_web():
-                    return subprocess.Popen(command('web') + ['--no-browser', '--require-backend'], cwd=ROOT,
+                    flags = ['--require-backend'] if native_linux else ['--no-browser', '--require-backend']
+                    return subprocess.Popen(command('web') + flags, cwd=ROOT,
                         env=web_environment, stdout=web_output, stderr=subprocess.STDOUT)
                 control = start_web()
                 devices = ready(address, '/api/devices', control, web_log)['devices']
                 if len(devices) != 3:
                     raise AssertionError('demo backend boards unavailable')
                 board = next(row for row in devices if row.get('serial') == 'DEMO-001')
-                if not (hardware / 'registry.sqlite3').is_file() or (web / 'registry.sqlite3').exists() or (web / '.collector-owner.lock').exists():
+                registries = list(hardware.rglob('registry.sqlite3'))
+                if len(registries) != 1 or not registries[0].is_file():
+                    raise AssertionError('missing or duplicate backend registry')
+                if native:
+                    if not registries[0].parent.name.startswith('decklab-backend-demo-'):
+                        raise AssertionError('simulated backend opened the station registry')
+                elif registries[0] != hardware / 'registry.sqlite3':
+                    raise AssertionError('missing legacy backend registry')
+                if any(web.rglob('registry.sqlite3')) or any(web.rglob('.collector-owner.lock')):
                     raise AssertionError('hardware ownership leaked into Web node')
                 scope = {'key': board['key'], 'serial': board['serial']}
                 request(address, '/api/session-send', dict(scope, sid='serial', data='echo split-node-proof\r'))
-                output = request(address, '/api/session?key=' + board['key'] + '&sid=serial&off=0')
-                if 'split-node-proof' not in output['data']:
+                for _ in range(50):
+                    output = request(address, '/api/session?key=' + board['key'] + '&sid=serial&off=0')
+                    data = output.get('data')
+                    if data is None:
+                        data = base64.b64decode(output['data_b64'], validate=True).decode()
+                    if 'split-node-proof' in data:
+                        break
+                    time.sleep(.05)
+                else:
                     raise AssertionError('terminal write did not reach backend')
                 snapshot = request(address, '/api/settings?target=backend')
+                if native:
+                    env = snapshot['configuration']['environment']
+                    if (Path(env['BASE']).resolve() != registries[0].parent.resolve()
+                            or env.get('BACKEND_TOKEN') or env.get('BACKEND_KEY')
+                            or snapshot['restart_available']):
+                        raise AssertionError('simulated settings did not use the isolated registry')
                 if snapshot['node_role'] != 'backend':
                     raise AssertionError('wrong settings node')
                 web_snapshot = request(address, '/api/settings')

@@ -297,6 +297,7 @@ func (s *Station) installBoard(ctx context.Context, v view, old *board, serial, 
 	s.mu.Lock()
 	s.boards[serial] = b
 	a.board = b
+	a.captures.bind(b)
 	b.offline.Store(nil)
 	a.probeEdited.Store(true)
 	a.lastIdentity.Store(nil)

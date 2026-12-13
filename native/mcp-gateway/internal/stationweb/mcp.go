@@ -27,7 +27,7 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		failure(w, 400, "MCP credentials belong in the Authorization header", "")
 		return
 	}
-	if !s.hostAllowed(r) {
+	if !s.mcpAliasAllowed(r.Host) && !s.hostAllowed(r) {
 		failure(w, 403, "MCP Host is not an allowed public service address", "")
 		return
 	}

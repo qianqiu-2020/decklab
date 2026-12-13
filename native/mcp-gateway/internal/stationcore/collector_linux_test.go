@@ -51,9 +51,26 @@ func virtualPort(t *testing.T, directory, key string) testPort {
 }
 func (p testPort) feed(t *testing.T, data string) {
 	t.Helper()
-	n, e := unix.Write(p.fd, []byte(data))
-	if e != nil || n != len(data) {
-		t.Fatal("pty input", n, e)
+	// The PTY master is nonblocking. Even a successful write can accept
+	// only a prefix while the collector is processing an earlier chunk.
+	remaining := []byte(data)
+	deadline := time.Now().Add(3 * time.Second)
+	for len(remaining) != 0 {
+		n, err := unix.Write(p.fd, remaining)
+		if n > 0 {
+			remaining = remaining[n:]
+		}
+		if err != nil && err != unix.EAGAIN && err != unix.EINTR || n == 0 && err == nil {
+			t.Fatalf("pty input %d/%d bytes: %v", len(data)-len(remaining), len(data), err)
+		}
+		if len(remaining) > 0 && time.Now().After(deadline) {
+			t.Fatalf("pty input stalled after %d/%d bytes", len(data)-len(remaining), len(data))
+		}
+		if err == unix.EAGAIN {
+			if _, e := unix.Poll([]unix.PollFd{{Fd: int32(p.fd), Events: unix.POLLOUT}}, 20); e != nil && e != unix.EINTR {
+				t.Fatal(e)
+			}
+		}
 	}
 }
 func newTestStation(t *testing.T, opts Options) *Station {

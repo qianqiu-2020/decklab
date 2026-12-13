@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -126,6 +127,13 @@ func serveConfigured(start func(func()) error) error {
 		}
 	}
 }
+func stationBindAddress(bind string) string {
+	if strings.EqualFold(bind, "localhost") {
+		return "127.0.0.1"
+	}
+	return bind
+}
+
 func runStationWeb(args []string) error {
 	return serveConfigured(func(restart func()) error { return serveStationWeb(args, restart) })
 }
@@ -145,7 +153,7 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 	cert := flags.String("tls-cert", "", "HTTPS certificate")
 	key := flags.String("tls-key", "", "HTTPS private key")
 	require := flags.Bool("require-backend", false, "require HTTPS backend")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *port < 0 || *port > 65535 || *root == "" || *base == "" || (*cert == "") != (*key == "") || net.ParseIP(*bind) == nil {
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *port < 0 || *port > 65535 || *root == "" || *base == "" || (*cert == "") != (*key == "") || net.ParseIP(stationBindAddress(*bind)) == nil {
 		return errors.New("invalid station-web options")
 	}
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
@@ -183,9 +191,10 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 	}
 	if cfg.Settings.Saved("BIND") || defaults["BIND"] == "" && os.Getenv("DECKLAB_BIND") != "" {
 		*bind = env["BIND"]
-		if net.ParseIP(*bind) == nil {
-			return errors.New("invalid station-web address")
-		}
+	}
+	*bind = stationBindAddress(*bind)
+	if net.ParseIP(*bind) == nil {
+		return errors.New("invalid station-web address")
 	}
 	if cfg.Settings.Saved("BASE") {
 		*base = env["BASE"]

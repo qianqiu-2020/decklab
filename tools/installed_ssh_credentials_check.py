@@ -1,8 +1,9 @@
 """Check installed credential persistence with fake SSH and a separate fixture DB.
 
 Run as the service account inside a disposable package-test container or VM.
-The installed Store and Device are real; authentication and transports are
-strictly mocked. No collector is created and no UART or network is opened.
+The native package supplies its own isolated demo with simulated transports.
+Earlier packages use their installed Store and Device with mocked transports.
+Neither mode ever opens a real serial port or an SSH network connection.
 """
 import argparse
 from contextlib import ExitStack, closing
@@ -18,7 +19,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 
-SERIAL = 'installation-ssh-fixture-one'
+SERIAL = 'DEMO-002'
 OTHER_SERIAL = 'installation-ssh-fixture-two'
 USER = 'fixture-user'
 PASSWORD = "  synthetic-installation-only:$'password  "
@@ -172,17 +173,134 @@ def installed(database, code_root, seed):
     private_files(database)
 
 
+def copy_fixture(source, destination):
+    destination.parent.mkdir(mode=0o700, exist_ok=True)
+    destination.touch(mode=0o600, exist_ok=False)
+    with closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as src, \
+            closing(sqlite3.connect(destination)) as dst:
+        src.backup(dst)
+
+
+def native(database, gateway, seed):
+    """Use the demo's public API to save, reuse and isolate a synthetic login."""
+    import re
+    import select
+    import subprocess
+    import tempfile
+    from urllib.request import ProxyHandler, Request, build_opener
+
+    if seed:
+        assert not database.exists(), 'refusing to overwrite a credential fixture'
+    else:
+        purged(database)
+    with tempfile.TemporaryDirectory() as folder:
+        env = dict(os.environ, TMPDIR=folder, DECKLAB_MCP_ENABLED='0')
+        with subprocess.Popen([str(gateway), 'demo', '--port', '0'], env=env,
+                              stdout=subprocess.PIPE) as demo:
+            try:
+                assert select.select([demo.stdout], [], [], 10)[0], 'demo did not start'
+                match = re.match(rb'DeckLab DEMO: (http://127\.0\.0\.1:[0-9]+)/ ', demo.stdout.readline())
+                assert match, 'invalid demo address'
+                url = match[1].decode('ascii')
+                opener = build_opener(ProxyHandler({}))
+
+                def request(path, body=None, token=None):
+                    data = json.dumps(body).encode() if body is not None else None
+                    headers = {'Content-Type': 'application/json', 'Origin': url}
+                    if token:
+                        headers['Authorization'] = 'Bearer ' + token
+                    with opener.open(Request(url + '/api/' + path, data, headers), timeout=10) as response:
+                        result = json.load(response)
+                    assert PASSWORD not in json.dumps(result), 'public API leaked a fixture password'
+                    return result
+
+                def boards():
+                    return {d['serial']: d for d in request('devices')['devices']}
+
+                def connect(board, token=None, **fields):
+                    target = {k: board[k] for k in ('key', 'serial', 'connection_id')}
+                    args = dict(target, client_id='fixture', request_id=os.urandom(12).hex(), **fields)
+                    if token:
+                        return request('ssh-connect', args, token)
+                    task = request('task-start', dict(args, kind='ssh-connect'))['task']
+                    deadline = time.monotonic() + 8
+                    while task['state'] in ('queued', 'running') and time.monotonic() < deadline:
+                        time.sleep(.05)
+                        task = request('task?id=' + task['id'])['task']
+                    assert task['state'] == 'completed', 'simulated SSH connection failed'
+                    return task['result']
+
+                active, = Path(folder).glob('decklab-demo-*/registry.sqlite3')
+                private_files(active)
+                simulated = 'DEMO-001'
+                primary = boards()[simulated]
+                default_user = primary['ssh_settings']['user']
+                assert default_user and default_user != USER
+                grant = request('agent-share', {'scope': 'device', 'serial': simulated})
+                second = connect(primary, grant['token'])
+                assert second['sid'].startswith('ssh') and not second.get('ssh_credentials_saved')
+                request('agent-revoke', {'id': grant['grant']['id']})
+                select_rows = ('SELECT serial,ssh_user,ssh_password,revision FROM ssh_credentials '
+                               'ORDER BY serial')
+                insert = ('INSERT INTO ssh_credentials(serial,ssh_user,ssh_password,revision) '
+                          'VALUES(?,?,?,?)')
+                with closing(sqlite3.connect(active)) as db, db:
+                    assert db.execute(select_rows).fetchall() == [], 'agent saved credentials'
+                    if not seed:
+                        # The demo always creates a new disposable registry. Load
+                        # only the two retained fixture logins for this restart.
+                        with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as retained:
+                            rows = retained.execute(select_rows).fetchall()
+                        assert len(rows) == 2 and rows[1] == (SERIAL, USER, PASSWORD, 1)
+                        db.executemany(insert, rows)
+                # The demo deliberately discards supplied secrets. Verify the
+                # real default-login write, then test a distinct migration row.
+                answer = connect(primary, ssh_user=USER, ssh_password=PASSWORD) if seed else connect(primary)
+                assert answer['sid'].startswith('ssh') and answer['ssh_credentials_saved'] is True
+                assert boards()[simulated]['ssh_settings'] == {'saved': True, 'user': default_user}
+                with closing(sqlite3.connect(active.as_uri() + '?mode=ro', uri=True)) as db:
+                    saved = db.execute(select_rows).fetchall()
+                assert saved[0][0:2] == (simulated, default_user) and saved[0][3] == 1
+                assert saved[0][2] and saved[0][2] != PASSWORD
+                if seed:
+                    assert len(saved) == 1 and not boards()[SERIAL]['ssh_settings']['saved']
+                    copy_fixture(active, database)
+                    with closing(sqlite3.connect(database)) as db, db:
+                        db.execute(insert, (SERIAL, USER, PASSWORD, 1))
+                    copy_fixture(database, database.parent / 'backups' / (database.name + '.fixture.sqlite3'))
+                else:
+                    assert saved == rows
+                    assert boards()[SERIAL]['ssh_settings'] == {'saved': True, 'user': USER}
+                    assert connect(boards()[SERIAL])['ssh_credentials_saved'] is True
+                    with closing(sqlite3.connect(active.as_uri() + '?mode=ro', uri=True)) as db:
+                        assert db.execute(select_rows).fetchall() == rows
+                private_files(active)
+                purged(database)
+            finally:
+                demo.terminate()
+                try:
+                    demo.wait(timeout=6)
+                except subprocess.TimeoutExpired:
+                    demo.kill()
+                    raise
+            assert demo.returncode == 0 and not active.exists(), 'demo failed to clean up'
+    print('PASS: native simulated SSH, verified credential persistence and board isolation', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--database', required=True, type=Path)
     parser.add_argument('--code-root', default='/usr/lib/decklab', type=Path)
     parser.add_argument('--phase', required=True, choices=('seed', 'check', 'purged'))
+    parser.add_argument('--native', action='store_true', help='exercise the installed Go demo')
     args = parser.parse_args()
     database = args.database.resolve()
     if database.name != 'ssh-credentials-fixture.sqlite3':
         parser.error('use a separate ssh-credentials-fixture.sqlite3, never a live collector database')
     if args.phase == 'purged':
         purged(database)
+    elif args.native:
+        native(database, args.code_root.resolve() / 'decklab-mcp-gateway', args.phase == 'seed')
     else:
         installed(database, args.code_root.resolve(), args.phase == 'seed')
 

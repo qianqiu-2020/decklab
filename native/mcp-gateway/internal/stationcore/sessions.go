@@ -10,10 +10,13 @@ import (
 	"math"
 	"net/http"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationlease"
 )
 
 type terminalRead struct {
 	shell                *shell
+	viewer               stationlease.Controller
 	off, revision        int64
 	mode                 string
 	limit                int
@@ -32,6 +35,7 @@ func (r request) terminalRead(last string) (terminalRead, error) {
 	off, e1 := number(last, 0, 0, math.MaxInt64)
 	rev, e2 := number(q("terminal_rev"), 0, 0, math.MaxInt64)
 	t := terminalRead{off: off, revision: rev, screen: q("screen") == "1", mode: q("window")}
+	t.viewer = stationlease.Controller{Actor: r.actor, Client: r.client}
 	t.includeOwner = t.screen || q("include_owner") == "1" || r.path == "session-events"
 	bad := problem(400, "invalid terminal window or offset")
 	if e1 != nil || e2 != nil {
@@ -66,7 +70,11 @@ func (r request) terminalRead(last string) (terminalRead, error) {
 // must never be interpreted as a confirmed release.
 func (s *Station) terminalPage(ctx context.Context, v view, t terminalRead) object {
 	if t.shell != nil {
-		return t.shell.page(ctx, t)
+		m := t.shell.page(ctx, t)
+		state, _ := m["terminal_state"].(object)
+		controller, _ := state["controller"].(*stationlease.Controller)
+		m["terminal_writable"] = controller != nil && *controller == t.viewer
+		return m
 	}
 	var p page
 	dev := ""
@@ -85,7 +93,7 @@ func (s *Station) terminalPage(ctx context.Context, v view, t terminalRead) obje
 	m["dev"], m["alive"], m["key"], m["sid"], m["data"] = dev, v.live(), v.key(), "serial", string(p.Data)
 	m["terminal_geometry"], m["terminal_initial_geometry"] = nil, nil
 	if v.a != nil {
-		v.a.screen.Present(m, t.off, t.revision, t.screen)
+		v.a.presentSerial(m, t, p.Start)
 	}
 	if t.includeOwner {
 		if owner, e := s.readOwner(ctx, v); e == nil {
@@ -115,6 +123,9 @@ func (s *Station) readTerminal(r request, v view) (object, error) {
 			return s.commands(r, v)
 		}
 		return s.archives(r, v)
+	case "operation":
+		owner, e := s.ownership(r.ctx, v, true)
+		return object{"operation": v.a.status(), "input_owner": owner}, e
 	case "input-owner":
 		owner, e := s.ownership(r.ctx, v, r.q.Get("scope") == "serial")
 		if e != nil {

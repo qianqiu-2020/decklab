@@ -186,7 +186,7 @@ func TestUsagePrivateFallback(t *testing.T) {
 	}
 	facts := raw + "host_key_1=ssh-ed25519 synthetic\n"
 	reply := "SD_USAGE_" + strings.ReplaceAll(strings.TrimSpace(facts), "\n", "\r\nSD_USAGE_")
-	f.v.feed(t, "\r\n__SD_B_"+marker[1]+"__\r\n"+reply+"\r\n__SD_E_"+marker[1]+"__\r\n# ")
+	f.v.feed(t, "\r\n__SD_B_"+marker[1]+"__\r\n"+reply+"\r\n__SD_E_"+marker[1]+"__\r\nroot@fixture:~# ")
 	reading := <-done
 	if seen != 1 || reading.sample == nil || reading.sample.Source != "ssh" || reading.sample.Memory.Percent != 25 {
 		t.Fatal(seen, reading.sample)
@@ -208,7 +208,7 @@ func TestUsagePrivateFallback(t *testing.T) {
 	if len(marker) != 2 {
 		t.Fatal("private fallback frame missing")
 	}
-	f.v.feed(t, "\r\n__SD_B_"+marker[1]+"__\r\n"+reply+"\r\n__SD_E_"+marker[1]+"__\r\n# ")
+	f.v.feed(t, "\r\n__SD_B_"+marker[1]+"__\r\n"+reply+"\r\n__SD_E_"+marker[1]+"__\r\nroot@fixture:~# ")
 	if fallback := <-done; fallback.sample == nil || fallback.sample.Source != "serial" || seen != 5 {
 		t.Fatal(fallback.sample, seen)
 	}
@@ -229,6 +229,51 @@ func TestUsagePrivateFallback(t *testing.T) {
 	f.serialArgs(t)
 	if s.usageSerial(ctx, v).sample != nil {
 		t.Fatal("active lease not respected")
+	}
+	f.expect(t, "")
+}
+
+func TestAutomaticCommandRequiresIdlePrompt(t *testing.T) {
+	f := apiStation(t, false)
+	a, ctx := f.a, t.Context()
+	a.write.Lock()
+	a.newline = "\r"
+	a.write.Unlock()
+	v := view{a, a.board}
+	command := job{s: f.s, r: request{ctx: ctx, actor: "service"}, ctx: ctx, target: v, kind: "board-usage"}
+	var tail string
+	feed := func(data string) {
+		tail += data
+		f.v.feed(t, data)
+		awaitBytes(t, a, tail)
+	}
+	blocked := func() {
+		t.Helper()
+		if _, err := command.idleCommand(":", func() error {
+			t.Fatal("automatic command admitted without an idle prompt")
+			return nil
+		}); err == nil {
+			t.Fatal("unexpected command result")
+		}
+		f.expect(t, "")
+	}
+	feed("progress # ")
+	blocked()
+	feed("\r\n# ")
+	blocked()
+	feed("\r\nroot@fixture:~# ")
+	a.dispatch.Lock()
+	a.display.inputPending = true
+	a.dispatch.Unlock()
+	blocked()
+	feed("\r\n~ # ")
+	called := false
+	if _, err := command.idleCommand(":", func() error {
+		called = true
+		feed("uname")
+		return nil
+	}); err == nil || !called {
+		t.Fatalf("prompt change not detected: admitted=%v err=%v", called, err)
 	}
 	f.expect(t, "")
 }

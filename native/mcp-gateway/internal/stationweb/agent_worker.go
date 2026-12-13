@@ -257,6 +257,14 @@ func (s *Server) agentCurrent(ctx context.Context, r *http.Request, p principal)
 	}
 	return p.owner
 }
+func (s *Server) agentIdle() bool {
+	if !s.agentRequests.TryLock() {
+		return false
+	}
+	defer s.agentRequests.Unlock()
+	return s.cfg.Agent.turns != nil && s.cfg.Agent.turns.Idle() && s.visualService().Idle()
+}
+
 func (s *Server) agentPrivate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	o := s.cfg.Agent
@@ -265,9 +273,11 @@ func (s *Server) agentPrivate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "GET" && r.URL.Path == "/healthz" {
-		reply(w, 200, object{"ok": true, "role": "agent", "pid": os.Getpid()})
+		reply(w, 200, object{"ok": true, "role": "agent", "pid": os.Getpid(), "idle": s.agentIdle()})
 		return
 	}
+	s.agentRequests.RLock()
+	defer s.agentRequests.RUnlock()
 	p := s.agentPrincipal(r.Context(), r)
 	if !p.valid() || !p.allows(r.Method, r.URL.Path, nil) {
 		failure(w, 403, "需要主访问凭证或板卡设备授权", "")
@@ -299,7 +309,7 @@ func (s *Server) agentRoute(w http.ResponseWriter, r *http.Request, p principal)
 		return false
 	}
 	o := s.cfg.Agent
-	if p.owner && !o.worker && s.admin() == "" && !direct(r) && !tailnetOwner(r, o.Base, nil) {
+	if p.owner && !o.worker && s.admin() == "" && !privateStationRequest(r, o.Base) {
 		failure(w, 403, "远程使用设备助手前，请先设置并应用主访问密码。", "owner-password-required")
 		return true
 	}

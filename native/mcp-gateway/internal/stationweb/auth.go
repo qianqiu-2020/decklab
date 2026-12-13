@@ -51,16 +51,19 @@ type Config struct {
 }
 
 type Server struct {
-	visual     stationvisual.Service
-	https      *webTLS
-	cfg        Config
-	passwordMu sync.RWMutex
-	password   string
-	wake       chan struct{}
-	streams    chan struct{}
-	assets     assetCache
-	mcpSlots   chan struct{}
-	marker     string
+	agentRequests sync.RWMutex
+	plugins       legacyBoardMarket
+	visual        stationvisual.Service
+	https         *webTLS
+	cfg           Config
+	passwordMu    sync.RWMutex
+	password      string
+	wake          chan struct{}
+	streams       chan struct{}
+	assets        assetCache
+	mcpSlots      chan struct{}
+	mcpAliases    map[mcpAuthority]bool
+	marker        string
 }
 
 func New(cfg Config) (*Server, error) {
@@ -85,6 +88,9 @@ func New(cfg Config) (*Server, error) {
 	s.cfg.Password = ""
 	s.assets.init(cfg.StaticRoot)
 	s.mcpSlots = make(chan struct{}, 16)
+	if cfg.Settings != nil && cfg.MCP != nil {
+		s.mcpAliases = mcpAliases(cfg.Settings.Environment()["MCP_ALLOWED_HOSTS"])
+	}
 	var key [32]byte
 	rand.Read(key[:])
 	s.marker = string(key[:])
@@ -92,6 +98,8 @@ func New(cfg Config) (*Server, error) {
 }
 
 func (s *Server) Reconcile(ctx context.Context) {
+	stop := s.plugins.serve(ctx)
+	defer stop()
 	s.cfg.Store.Reconcile(ctx, s.cfg.Backend.Stop, s.wake)
 }
 

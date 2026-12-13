@@ -68,3 +68,38 @@ func TestWindowsLaunchOptions(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestWindowsSplitNodeFlags(t *testing.T) {
+	env := map[string]string{"BIND": "127.0.0.1", "PORT": "8898", "BACKEND_BIND": "127.0.0.1", "BACKEND_PORT": "8899"}
+	unsaved := func(string) bool { return false }
+	o, err := Parse("backend", []string{"--demo"}, env, unsaved)
+	if err != nil || !o.Demo || o.Port != 8899 {
+		t.Fatal(o, err)
+	}
+	for _, args := range [][]string{{"--demo=false"}, {"--demo", "--demo=false"}, {"--require-backend"}} {
+		if _, err := Parse("backend", args, env, unsaved); err == nil {
+			t.Fatal(args)
+		}
+	}
+	for _, role := range []string{"station", "--legacy-single-process"} {
+		for _, flag := range []string{"--demo", "--require-backend"} {
+			if _, err := Parse(role, []string{flag}, env, unsaved); err == nil {
+				t.Fatal(role, flag)
+			}
+		}
+	}
+	flags := []string{"--no-browser", "--require-backend"}
+	if _, err := Parse("web", flags, env, unsaved); err == nil {
+		t.Fatal("missing backend")
+	}
+	env["BACKEND_URL"] = "https://example.test"
+	o, err = Parse("web", flags, env, unsaved)
+	if err != nil || o.Demo || !o.NoBrowser || o.Port != 8898 {
+		t.Fatal(o, err)
+	}
+	for _, flag := range []string{"--demo", "--require-backend=false"} {
+		if _, err := Parse("web", []string{flag}, env, unsaved); err == nil {
+			t.Fatal(flag)
+		}
+	}
+}

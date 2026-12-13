@@ -469,8 +469,10 @@ web_stopped=$2
 before=$3
 after=$4
 deferred=false
+cat() { echo python3; }
 systemctl() {
     if [ "$1" = show ]; then
+        if [ "$2" = --property=MainPID ]; then echo 123; return; fi
         if [ -e "$web_stopped" ]; then echo "$after"; else echo "$before"; fi
     fi
 }
@@ -488,6 +490,59 @@ service_action() {
                 self.assertEqual('stop decklab.service' in output, before == 1)
                 self.assertEqual('restart decklab-agent-runner.service' in output, after == 1)
                 self.assertEqual(marker.exists(), after != 1)
+
+    @unittest.skipUnless(shutil.which('dpkg'), 'requires Debian version comparisons')
+    def test_installer_checks_native_runner_pid_and_background_work(self):
+        postinst = (ROOT / 'packaging/postinst').read_text()
+        refresh = postinst[postinst.index('      refresh_agent() {'):postinst.index('      # Adopt the old node')]
+        prerm = (ROOT / 'packaging/prerm').read_text().replace('[ -d /run/systemd/system ]', 'true')
+        gateway = '/usr/lib/decklab/decklab-mcp-gateway'
+        # Simulate a multi-threaded runner and an activity change while Web
+        # stops. No service or active socket on this host may be contacted.
+        helpers = r"""
+set -e
+agent_marker=marker
+deferred=false
+cat() { echo decklab; }
+systemctl() {
+    case "$1" in
+      show) [ "$2" = --property=MainPID ] && echo 843 || echo 11;;
+      is-active) [ "$3" != decklab-web.service ] && [ ! -e "$3" ];;
+      *) exit 2;;
+    esac
+}
+run_agent() {
+    [ "$*" = "station-agent idle /run/decklab-agent-runner/control.sock 843" ] || exit 2
+    if [ -e decklab.service ]; then [ "$AFTER" = idle ]; else [ "$BEFORE" = idle ]; fi
+}
+service_action() {
+    echo "$*"
+    case "$1" in
+      stop) : > "$2";;
+      start|restart) rm -f "$2";;
+      *) exit 2;;
+    esac
+}
+test_deb_systemd_invoke() { service_action "$@"; }
+"""
+        for before, after in [('idle', 'idle'), ('busy', 'busy'), ('idle', 'busy')]:
+            for downgrade in (False, True):
+                with self.subTest(before=before, after=after, downgrade=downgrade), tempfile.TemporaryDirectory() as tmp:
+                    marker = Path(tmp) / 'marker'
+                    marker.touch()
+                    body = prerm if downgrade else refresh + '\nrefresh_agent decklab.service\n'
+                    proc = subprocess.run(['sh', '-c', helpers + body.replace(gateway, 'run_agent').replace('deb-systemd-invoke', 'test_deb_systemd_invoke'),
+                                           'fixture', 'upgrade', '1.19.185'],
+                                          cwd=tmp, env=dict(os.environ, BEFORE=before, AFTER=after),
+                                          text=True, capture_output=True)
+                    self.assertEqual(proc.returncode, 1 if downgrade and after == 'busy' else 0, proc.stderr)
+                    self.assertEqual('stop decklab.service' in proc.stdout, before == 'idle')
+                    action = 'stop' if downgrade else 'restart'
+                    self.assertEqual(f'{action} decklab-agent-runner.service' in proc.stdout, after == 'idle')
+                    if downgrade and after == 'busy':
+                        self.assertFalse((Path(tmp) / 'decklab.service').exists())
+                    if not downgrade:
+                        self.assertEqual(marker.exists(), after == 'busy')
 
     @unittest.skipUnless(shutil.which('go'), 'requires Go to read the station dependency graph')
     def test_collector_modules_do_not_depend_on_web_agent_modules(self):

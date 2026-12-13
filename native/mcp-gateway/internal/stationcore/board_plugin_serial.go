@@ -52,6 +52,7 @@ func (a *attachment) readManaged(buf []byte) (int, bool, error) {
 			return 0, false, io.EOF
 		}
 		if req := p.request; req != nil {
+			a.captureEvent("serial-capture-paused")
 			a.device.Close()
 			a.device = nil
 			close(req.released)
@@ -72,6 +73,9 @@ func (a *attachment) readManaged(buf []byte) (int, bool, error) {
 			p.mu.Lock()
 			p.request = nil
 			p.mu.Unlock()
+			if err == nil {
+				a.captureEvent("serial-capture-started")
+			}
 			req.done <- err
 			if err != nil {
 				return 0, false, err

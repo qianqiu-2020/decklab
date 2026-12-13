@@ -21,8 +21,12 @@ import (
 var tailnetIPv4 = netip.MustParsePrefix("100.64.0.0/10")
 var tailnetIPv6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
 
-func tailnetOwner(r *http.Request, base string, localAPI http.RoundTripper) bool {
-	if len(r.Header.Values("Authorization")) != 0 || r.Header.Get("Sec-Fetch-Site") == "cross-site" || len(r.Header.Values("Origin")) > 1 {
+func privateStationRequest(r *http.Request, base string) bool {
+	return direct(r) && privateHeaders(r) || filepath.IsAbs(base) && tailnetOwner(r, base, nil)
+}
+
+func privateHeaders(r *http.Request) bool {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" || len(r.Header.Values("Origin")) > 1 {
 		return false
 	}
 	for key := range r.Header {
@@ -30,6 +34,13 @@ func tailnetOwner(r *http.Request, base string, localAPI http.RoundTripper) bool
 		if k == "forwarded" || k == "x-real-ip" || strings.HasPrefix(k, "x-forwarded-") || strings.HasPrefix(k, "tailscale-") {
 			return false
 		}
+	}
+	return true
+}
+
+func tailnetOwner(r *http.Request, base string, localAPI http.RoundTripper) bool {
+	if len(r.Header.Values("Authorization")) != 0 || !privateHeaders(r) {
+		return false
 	}
 	remote, e := netip.ParseAddrPort(r.RemoteAddr)
 	addr, _ := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)

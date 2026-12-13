@@ -70,7 +70,7 @@ func (j *job) prepareRescue() error {
 	}
 	helper := s.rescue
 	if helper.snapshot == nil {
-		helper = platformRescue()
+		helper = s.platformRescue()
 	}
 	if helper.snapshot == nil || helper.run == nil {
 		return problem(409, "当前控制机不支持串口重连")

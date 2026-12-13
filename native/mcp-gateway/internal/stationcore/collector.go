@@ -76,6 +76,8 @@ type Options struct {
 }
 
 type Station struct {
+	serialWarnings atomic.Pointer[[]object]
+	journal        captureJournal
 	usage          usageSampler
 	rescue         rescueHelper
 	discovery      wiringDiscovery
@@ -113,6 +115,7 @@ type Station struct {
 	mu       sync.RWMutex
 	scan     sync.Mutex
 	ports    map[string]*attachment
+	failed   map[string]*attachment // diagnostic-only, never available for input
 	boards   map[string]*board
 	degraded atomic.Bool
 	wiring   atomic.Pointer[object]
@@ -121,6 +124,8 @@ type Station struct {
 }
 
 type board struct {
+	preview   atomic.Pointer[archivePreview]
+	captures  atomic.Pointer[captureHistory]
 	adbRecent atomic.Pointer[string]
 	offline   atomic.Pointer[string]
 	renamed   atomic.Pointer[string]
@@ -145,6 +150,10 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 }
 
 type attachment struct {
+	failCount            int
+	retryAt              time.Time
+	roundTrip            serialRoundTrip
+	captures             *captureHistory
 	rescueNote           atomic.Pointer[string]
 	pause                boardPause
 	echo                 *echoWatch
@@ -177,6 +186,8 @@ type attachment struct {
 	// The reader, private capture and board switch serialize on dispatch. One line
 	// descriptor is transferred between consecutive attachment generations.
 	dispatch     sync.Mutex
+	display      serialDisplay
+	probes       atomic.Int64
 	private      *internalCapture
 	transfer     atomic.Pointer[directTransfer]
 	successor    *attachment
@@ -217,7 +228,7 @@ func (a *attachment) receive() {
 func (a *attachment) readGeneration() *attachment {
 	defer close(a.done)
 	defer func() { a.snapshot = a.screen.Close() }()
-	defer a.log.close()
+	defer a.stopCapture()
 	defer a.stream.close()
 	defer func() {
 		a.halt()
@@ -257,7 +268,10 @@ func (a *attachment) consume(data []byte) {
 	}
 	a.bytes.Add(int64(len(data)))
 	a.lastRX.Store(time.Now().UnixNano())
+	a.health.Store(a.lastRX.Load())
+	defer a.observeArchive()
 	off := a.stream.cursor() + int64(len(data))
+	a.display.observe(data, off, len(a.stream.bytes))
 	if p := a.private; p != nil {
 		p.receive(a, data, off)
 		a.stream.append(data)
@@ -376,6 +390,9 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	if err = s.prior.consume(opts.Handoff); err != nil {
 		return nil, err
 	}
+	s.journal.wake = make(chan struct{}, 1)
+	s.journal.done = s.ctx.Done()
+	s.workers.Go(s.runCaptureJournal)
 	s.workers.Go(s.expireStagedFiles)
 	return s, nil
 }
@@ -404,6 +421,10 @@ func (s *Station) Run(ctx context.Context) error {
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for {
+		if !s.config.simulated && runtime.GOOS == "linux" {
+			rows := usbSerialWarnings("/sys/bus/usb/devices", "/run/udev/data")
+			s.serialWarnings.Store(&rows)
+		}
 		err := s.Scan(ctx)
 		if s.registry.Lost() {
 			return stationtask.ErrRegistryLost
@@ -463,6 +484,13 @@ func (s *Station) Scan(ctx context.Context) error {
 	for _, p := range found {
 		byKey[p.Key] = p
 	}
+	s.mu.Lock()
+	for key, a := range s.failed {
+		if byKey[key] != a.port {
+			delete(s.failed, key)
+		}
+	}
+	s.mu.Unlock()
 	for _, v := range plan {
 		if a := s.ports[v.Key]; a != nil && (v.Retire || v.Next == "replace") {
 			a.halt()
@@ -492,12 +520,23 @@ func (s *Station) Scan(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if previous := s.failed[v.Key]; previous != nil && time.Now().Before(previous.retryAt) {
+			continue
+		}
 		if e := s.attach(ctx, byKey[v.Key]); e != nil && first == nil {
 			first = e
 		}
 	}
 	if first == nil {
 		s.retention.once.Do(s.startRetention)
+	}
+	if !s.degrading() {
+		for _, a := range s.ports {
+			if !a.stopping.Load() && a.roundTrip.claim(time.Now()) {
+				v := view{a, a.board}
+				s.workers.Go(func() { s.checkSerialHealth(v) })
+			}
+		}
 	}
 	return first
 }
@@ -513,8 +552,11 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 	if e != nil {
 		return e
 	}
+	hash := sha256.Sum256([]byte(p.Key))
+	a := &attachment{echo: &s.echo, port: p, id: randomID(), temporary: hex.EncodeToString(hash[:8]), label: *alias.Label, settings: settings, started: epoch()}
 	line, e := stationuart.OpenLine(p, settings.request())
 	if e != nil {
+		s.noteOpenFailure(a)
 		return e
 	}
 	attached := false
@@ -526,8 +568,8 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 	if !stationuart.Attached(s.config.Directory, p) {
 		return errors.New("serial endpoint replaced")
 	}
-	hash := sha256.Sum256([]byte(p.Key))
-	a := &attachment{echo: &s.echo, port: p, id: randomID(), temporary: hex.EncodeToString(hash[:8]), label: *alias.Label, settings: settings, device: line, stream: newWindow(s.config.Scrollback), started: epoch(), stop: make(chan struct{}), done: make(chan struct{})}
+	a.device, a.stream = line, newWindow(s.config.Scrollback)
+	a.stop, a.done = make(chan struct{}), make(chan struct{})
 	a.screen = s.terminal.Screen("serial", 80, 24, s.config.Scrollback)
 	a.log.root = s.logs
 	a.log.directory = filepath.Join("_unprovisioned", a.temporary, a.id)
@@ -572,10 +614,12 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 			s.setControllerCandidate(a, id)
 		}
 	}
+	s.startCapture(a)
 	s.mu.Lock()
 	if s.prior.file != nil {
 		delete(s.prior.byPath, p.Key)
 	}
+	delete(s.failed, p.Key)
 	s.ports[p.Key] = a
 	s.mu.Unlock()
 	attached = true
@@ -636,6 +680,7 @@ func (s *Station) close(publish bool) error {
 			collect(s.logs.Close())
 		}
 		if s.registry != nil {
+			collect(s.flushCapture())
 			collect(s.registry.Close())
 		}
 		if s.db != nil {
@@ -652,4 +697,22 @@ func (s *Station) String() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return fmt.Sprintf("station with %d registered boards and %d attachments", len(s.boards), len(s.ports))
+}
+
+// Use the same per-endpoint backoff as the legacy collector. These snapshots
+// have no descriptor, reader or board identity. A replaced adapter starts fresh.
+func (s *Station) noteOpenFailure(a *attachment) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failed == nil {
+		s.failed = map[string]*attachment{}
+	}
+	a.failCount = 1
+	if old := s.failed[a.port.Key]; old != nil && old.port == a.port {
+		a.id, a.started = old.id, old.started
+		a.failCount += old.failCount
+	}
+	a.retryAt = time.Now().Add(min(time.Minute, 5*time.Second<<min(a.failCount-1, 4)))
+	a.stopping.Store(true)
+	s.failed[a.port.Key] = a
 }

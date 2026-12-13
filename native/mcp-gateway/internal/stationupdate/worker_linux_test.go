@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,59 @@ import (
 	"testing"
 	"time"
 )
+
+func TestUpdateAgentIdle(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "a.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responses := make(chan string, 1)
+	server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/healthz" || len(r.Header.Values("Authorization")) != 0 {
+			t.Error("unexpected agent check")
+		}
+		select {
+		case body := <-responses:
+			_, _ = io.WriteString(w, body)
+		default:
+			t.Error("unexpected agent check without PID")
+		}
+	})}
+	go server.Serve(ln)
+	defer server.Close()
+	pid := "123"
+	s := Service{run: func(_ context.Context, path string, args ...string) (string, error) {
+		if path != "/usr/bin/systemctl" || !slices.Equal(args, []string{"show", "decklab-agent-runner.service", "-p", "MainPID", "--value"}) {
+			t.Fatal("use the process identity, not a thread count")
+		}
+		if pid == "error" {
+			return "0", errors.New("service unavailable")
+		}
+		return pid, nil
+	}}
+	const good = `{"ok":true,"role":"agent","pid":123,"idle":true}`
+	for _, raw := range []string{
+		good,
+		strings.Replace(good, "123", "124", 1),
+		strings.Replace(good, "agent", "web", 1),
+		strings.Replace(good, `"idle":true`, `"idle":false`, 1),
+		strings.Replace(good, `,"idle":true`, "", 1),
+		strings.Replace(good, `"idle":true`, `"idle":false,"idle":true`, 1),
+		strings.Repeat(" ", 1025) + good,
+	} {
+		responses <- raw
+		if s.agentIdle(t.Context(), socket) != (raw == good) {
+			t.Fatal("invalid idle decision", raw)
+		}
+	}
+	for _, v := range []string{"error", "[not set]", "", "0", "-1"} {
+		pid = v
+		if s.agentIdle(t.Context(), socket) != (v == "0") {
+			t.Fatal("invalid service check", v)
+		}
+	}
+}
 
 func TestUpdateSocketProtocolAndInterruption(t *testing.T) {
 	token := strings.Repeat("a", 64)

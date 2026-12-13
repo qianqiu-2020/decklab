@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -49,13 +48,8 @@ func runStationDemo(args []string) error {
 	// An installed demo is a separate process. No station path, token,
 	// executable override, model URL or password may reach the simulation.
 	mcpEnabled := os.Getenv("DECKLAB_MCP_ENABLED") != "0"
-	for _, pair := range os.Environ() {
-		key, _, _ := strings.Cut(pair, "=")
-		if strings.HasPrefix(strings.ToUpper(key), "DECKLAB_") {
-			if e = os.Unsetenv(key); e != nil {
-				return e
-			}
-		}
+	if e = clearDemoEnvironment(); e != nil {
+		return e
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

@@ -77,7 +77,7 @@ func (j *job) idleCommand(command string, before func() error) (string, error) {
 		return "", busy
 	}
 	defer a.write.Unlock()
-	if a.newline == "" || a.input.owner() != nil {
+	if a.input.owner() != nil || !a.idleSerial(nil) {
 		return "", busy
 	}
 	if owner, e := j.s.ownership(j.ctx, j.target, false); e != nil || owner != nil {
@@ -87,8 +87,10 @@ func (j *job) idleCommand(command string, before func() error) (string, error) {
 	if e != nil || p.probe != "linux" {
 		return "", busy
 	}
-	tail := a.stream.read(j.ctx, 0, "tail", 2048, 0)
-	if !shellPrompt.MatchString(stationshell.Clean(tail.Data)) {
+	// A diagnostic and a background sample both require a complete idle
+	// Linux prompt. Firmware and application output may end in '#' too.
+	head := a.stream.cursor()
+	if !a.idleSerial(nil) {
 		return "", busy
 	}
 	c, e := j.console()
@@ -100,9 +102,10 @@ func (j *job) idleCommand(command string, before func() error) (string, error) {
 			return "", e
 		}
 	}
-	if a.stream.cursor() != tail.Head {
+	if a.stream.cursor() != head || !a.idleSerial(nil) {
 		return "", busy
 	}
+	c.idleAt = &head
 	return c.run(command, 5*time.Second, j.kind == "board-usage", nil, nil)
 }
 func (j *job) diagnoseADB() error {

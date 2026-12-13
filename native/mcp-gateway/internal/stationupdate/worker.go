@@ -3,6 +3,7 @@ package stationupdate
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -161,6 +162,40 @@ func execute(ctx context.Context, path string, args ...string) (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
+// CheckAgentIdle asks the package-owned Unix service about pending work.
+// A stale socket, another PID or an old reply cannot authorize a restart.
+func CheckAgentIdle(socket string, pid int) bool {
+	if pid < 1 || !filepath.IsAbs(socket) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	tr := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 4096,
+		DialContext: func(c context.Context, _, _ string) (net.Conn, error) { return connect(c, socket) }}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/healthz", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1025))
+	if err != nil || len(b) > 1024 || resp.StatusCode != http.StatusOK {
+		return false
+	}
+	data := decode(b)
+	return data["ok"] == true && data["role"] == "agent" &&
+		data["pid"] == json.Number(strconv.Itoa(pid)) && data["idle"] == true
+}
+
+func (s *Service) agentIdle(ctx context.Context, socket string) bool {
+	value, err := s.run(ctx, "/usr/bin/systemctl", "show", "decklab-agent-runner.service", "-p", "MainPID", "--value")
+	pid, parseErr := strconv.Atoi(value)
+	return err == nil && parseErr == nil && (pid == 0 || CheckAgentIdle(socket, pid))
+}
+
 func (s *Service) lease(ctx context.Context) (net.Conn, error) {
 	c, e := connect(ctx, s.collector)
 	if e != nil {
@@ -184,9 +219,7 @@ func (s *Service) lease(ctx context.Context) (net.Conn, error) {
 	}
 	check, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	tasks, e := s.run(check, "/usr/bin/systemctl", "show", "decklab-agent-runner.service", "-p", "TasksCurrent", "--value")
-	count, parseErr := strconv.Atoi(tasks)
-	if e != nil || parseErr != nil && tasks != "[not set]" && tasks != "" || count > 1 {
+	if !s.agentIdle(check, "/run/decklab-agent-runner/control.sock") {
 		c.Close()
 		return nil, errors.New("设备助手或图形用例仍在运行，请结束后再升级")
 	}

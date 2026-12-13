@@ -239,7 +239,7 @@ func TestInteractiveADBDiagnosis(t *testing.T) {
 		if m == "" || !strings.Contains(wire, token) {
 			t.Fatal("unexpected console operation")
 		}
-		f.v.feed(t, fmt.Sprintf("\r\n__SD_B_%s\r\n%s\r\n__SD_E_%s\r\n# ", m, raw, m))
+		f.v.feed(t, fmt.Sprintf("\r\n__SD_B_%s\r\n%s\r\n__SD_E_%s\r\nroot@fixture:~# ", m, raw, m))
 	}
 	reply(original, "journalctl", "adbd=running\r\ngadget=configured\r\nusb_event=closed\r\nboot_id="+sampleBoot)
 	task := f.waitJob(t, original)

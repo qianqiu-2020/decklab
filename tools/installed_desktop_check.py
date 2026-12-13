@@ -2,6 +2,7 @@
 import argparse
 import base64
 import json
+import json
 import socket
 import struct
 import subprocess
@@ -104,9 +105,29 @@ def serve(listener):
                 raise AssertionError('unexpected VNC client message: %s' % message)
 
 
-def check(code):
-    sys.path.insert(0, str(code.resolve()))
-    from decklab_core.desktop_providers import DesktopWorker
+def native_screenshot(executable, config):
+    with subprocess.Popen([str(executable), '--desktop-worker'], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as worker:
+        try:
+            for number, body in enumerate(({'config': config}, {'action': 'screenshot'}), 1):
+                worker.stdin.write(json.dumps(dict(body, id=number)).encode() + b'\n')
+                worker.stdin.flush()
+                for line in worker.stdout:
+                    result = json.loads(line)
+                    if result.get('type') == 'reply':
+                        assert result['id'] == number and result['ok'] is True
+                        break
+                else:
+                    raise AssertionError('native desktop worker closed before replying')
+            worker.stdin.close()
+            assert worker.wait(timeout=10) == 0
+            return base64.b64decode(result['png_base64'], validate=True)
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+
+
+def check(code, native_worker=None):
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
         listener.listen(1)
@@ -122,13 +143,19 @@ def check(code):
         thread = threading.Thread(target=peer, daemon=True)
         thread.start()
         config = {'provider': 'vnc', 'secret_url': 'vnc+plain://127.0.0.1:%d' % listener.getsockname()[1]}
-        worker = DesktopWorker(config)
-        try:
-            expected = code.resolve() / 'mcp-runtime/decklab-mcp-worker'
-            assert Path(worker.process.args[0]) == expected, worker.process.args
-            payload = base64.b64decode(worker.screenshot()['png_base64'], validate=True)
-        finally:
-            worker.close()
+        if native_worker:
+            assert native_worker == code.resolve() / 'desktop-worker/decklab-mcp-worker'
+            payload = native_screenshot(native_worker, config)
+        else:
+            sys.path.insert(0, str(code.resolve()))
+            from decklab_core.desktop_providers import DesktopWorker
+            worker = DesktopWorker(config)
+            try:
+                expected = code.resolve() / 'mcp-runtime/decklab-mcp-worker'
+                assert Path(worker.process.args[0]) == expected, worker.process.args
+                payload = base64.b64decode(worker.screenshot()['png_base64'], validate=True)
+            finally:
+                worker.close()
         thread.join(5)
         assert not thread.is_alive() and not problems, problems
     assert payload.startswith(b'\x89PNG\r\n\x1a\n')
@@ -148,12 +175,16 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--code-root', type=Path, default=Path('/usr/lib/decklab'))
     parser.add_argument('--native-pixels', type=Path, help='check this installed gateway executable only')
+    parser.add_argument('--native-worker', type=Path, help='check the installed Go desktop worker directly')
     parser.add_argument('--pixels-only', action='store_true')
     options = parser.parse_args()
+    if options.native_worker and (options.native_pixels or options.pixels_only):
+        parser.error('--native-worker checks VNC separately from pixel assertions')
     if options.native_pixels:
         count = check_pixel_executable(options.native_pixels.resolve())
         print(f'PASS: {count} installed screenshot assertions and frame bounds')
         raise SystemExit(0)
-    check_pixel_assertions(options.code_root)
+    if not options.native_worker:
+        check_pixel_assertions(options.code_root)
     if not options.pixels_only:
-        check(options.code_root)
+        check(options.code_root, options.native_worker)

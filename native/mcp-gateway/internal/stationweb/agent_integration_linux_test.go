@@ -21,6 +21,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationagent"
 	"decklab/mcp-gateway/internal/stationapi"
+	"decklab/mcp-gateway/internal/stationupdate"
 )
 
 // Exercise the independent worker with a real Unix socket and a TLS-only
@@ -165,6 +166,41 @@ func TestAgentPrivateLiveAndArchived(t *testing.T) {
 	if info, e := os.Stat(o.Socket); e != nil || info.Mode().Perm() != 0600 {
 		t.Fatal("socket permissions")
 	}
+	pid := os.Getpid()
+	if !stationupdate.CheckAgentIdle(o.Socket, pid) || stationupdate.CheckAgentIdle(o.Socket, os.Getppid()) {
+		t.Fatal("idle worker PID mismatch")
+	}
+	waitIdle := func() {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for !stationupdate.CheckAgentIdle(o.Socket, pid) {
+			if time.Now().After(deadline) {
+				t.Fatal("worker still busy after turn completion")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	assertBusy := func() {
+		t.Helper()
+		// A timeout also makes CheckAgentIdle return false. Require a real
+		// health response while the provider is still waiting for the test.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		link := s.cfg.Agent.link
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, link.origin+"/healthz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := link.transport.RoundTrip(req)
+		if err != nil {
+			t.Fatal("busy worker blocked health request", err)
+		}
+		defer res.Body.Close()
+		data, err := readObject(res.Body, 1024)
+		if err != nil || res.StatusCode != 200 || data["idle"] != false || data["ok"] != true || data["role"] != "agent" || fmt.Sprint(data["pid"]) != fmt.Sprint(pid) || stationupdate.CheckAgentIdle(o.Socket, pid) || ctx.Err() != nil {
+			t.Fatal("worker did not promptly confirm active work")
+		}
+	}
 	chat, id := stationagent.NewID(), stationagent.NewID()
 	data := object{"chat_id": chat, "request_id": id, "key": "board", "connection_id": "link", "message": "inspect", "desktop": "observe", "browser_execution": true, "stream_answer": true}
 	post := func(path string, v object, status int) object {
@@ -175,6 +211,7 @@ func TestAgentPrivateLiveAndArchived(t *testing.T) {
 	if token == "" || start["browser_method"] != "model" {
 		t.Fatal("private turn start")
 	}
+	assertBusy()
 	var last object
 	for n, method := range []string{"model", "tools/call", "model"} {
 		params := object{"request_id": id, "token": token, "step": n, "method": method}
@@ -191,6 +228,7 @@ func TestAgentPrivateLiveAndArchived(t *testing.T) {
 	if last["answer"] != "observed" || last["desktop_cleanup_confirmed"] != true || opened.Load() != 1 || captured.Load() != 1 || stopped.Load() != 1 || called.Load() != 2 {
 		t.Fatal("step replay or cleanup mismatch")
 	}
+	waitIdle()
 	if post("/api/device-agent", data, 202)["answer"] != "observed" {
 		t.Fatal("completed browser replay mismatch")
 	}
@@ -212,6 +250,7 @@ func TestAgentPrivateLiveAndArchived(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("missing worker progress")
 	}
+	assertBusy()
 	cancel()
 	select {
 	case <-done:
@@ -234,12 +273,17 @@ func TestAgentPrivateLiveAndArchived(t *testing.T) {
 		t.Fatal("worker did not retain the original turn", state)
 	}
 	waitFor("running", "partial")
+	assertBusy()
 	close(complete)
 	waitFor("completed", "partial done")
+	waitIdle()
 	if called.Load() != 5 {
 		t.Fatal("Web restart replayed the turn")
 	}
 	stop()
+	if stationupdate.CheckAgentIdle(o.Socket, pid) {
+		t.Fatal("missing worker reported idle")
+	}
 	if _, e := os.Stat(o.Socket); !os.IsNotExist(e) {
 		t.Fatal("worker socket left behind")
 	}

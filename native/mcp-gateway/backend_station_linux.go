@@ -30,7 +30,13 @@ type backendOptions struct {
 func (b *backendOptions) register(flags *flag.FlagSet) {
 	flags.StringVar(&b.bind, "bind", "", "standalone backend listen address")
 	flags.IntVar(&b.port, "port", -1, "standalone backend port")
-	flags.BoolVar(&b.demo, "demo", false, "simulate boards in a temporary station")
+	flags.BoolFunc("demo", "simulate boards in a temporary station", func(value string) error {
+		if value != "true" {
+			return errors.New("expected --demo")
+		}
+		b.demo = true
+		return nil
+	})
 }
 
 func (b backendOptions) serve(ctx context.Context, o stationcore.Options) (err error) {
@@ -57,22 +63,16 @@ func (b backendOptions) serve(ctx context.Context, o stationcore.Options) (err e
 	defer l.Close()
 	port := l.Addr().(*net.TCPAddr).Port
 	o.Settings.OverrideDefaults(map[string]string{"BACKEND_BIND": b.bind, "BACKEND_PORT": strconv.Itoa(port)})
-	var s *stationcore.Station
-	if b.demo {
-		base, e := os.MkdirTemp("", "decklab-backend-demo-")
-		if e != nil {
-			return e
-		}
-		defer os.RemoveAll(base)
-		s, err = stationcore.OpenDemo(ctx, base, o.TerminalWorker, o.Version)
-	} else {
-		s, err = stationcore.Open(ctx, o)
+	ready := func() {
+		fmt.Fprintf(os.Stdout, "{\"ready\":true,\"role\":\"backend\",\"port\":%d}\n", port)
 	}
+	if b.demo {
+		return serveBackendDemo(ctx, l, o.TerminalWorker, o.Version, env["BACKEND_TOKEN"], ready)
+	}
+	s, err := stationcore.Open(ctx, o)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, s.Close()) }()
-	return s.ServeHTTPWith(ctx, l, stationcore.AuthenticatedBackend(s, env["BACKEND_TOKEN"], ""), func() {
-		fmt.Fprintf(os.Stdout, "{\"ready\":true,\"role\":\"backend\",\"port\":%d}\n", port)
-	})
+	return s.ServeHTTPWith(ctx, l, stationcore.AuthenticatedBackend(s, env["BACKEND_TOKEN"], ""), ready)
 }

@@ -19,7 +19,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func platformRescue() rescueHelper { return rescueHelper{rescueSnapshot, guardedRebind} }
+func (s *Station) platformRescue() rescueHelper {
+	return rescueHelper{rescueSnapshot, s.guardedRebind}
+}
 
 func rescueSnapshot(dir string, p stationuart.Port) *stationtask.RescueAttachment {
 	if !strings.HasPrefix(p.Device, "/dev/tty") || !stationuart.Attached(dir, p) {
@@ -61,10 +63,53 @@ func rescueSnapshot(dir string, p stationuart.Port) *stationtask.RescueAttachmen
 	return nil
 }
 
-func guardedRebind(ctx context.Context, t *stationtask.RescueAttachment) object {
-	const helper = "/usr/libexec/decklab/rescue.sh"
-	var st unix.Stat_t
-	if unix.Lstat(helper, &st) != nil || st.Uid != 0 || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0022 != 0 || st.Mode&0111 == 0 {
+const packagedRescue = "/usr/libexec/decklab/rescue.sh"
+
+// An editable settings file can select a known helper but cannot authorize a
+// new executable. Only the service's startup environment can do that.
+func (s *Station) rescuePath() string {
+	admin, set := os.LookupEnv("DECKLAB_RESCUE_BIN")
+	if !set {
+		admin = packagedRescue
+	}
+	if admin == "" {
+		return ""
+	}
+	if cfg := s.config.Settings; cfg != nil && cfg.Saved("RESCUE_BIN") {
+		path := cfg.Environment()["RESCUE_BIN"]
+		if path != admin && path != packagedRescue && path != "/usr/local/sbin/decklab-rescue.sh" {
+			return ""
+		}
+		return path
+	}
+	return admin
+}
+
+// Reject symlinks and replaceable ancestors as well as writable helpers.
+func protectedRescue(path string, lstat func(string, *unix.Stat_t) error) bool {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
+		return false
+	}
+	current := "/"
+	for _, part := range strings.Split(path, "/") {
+		current = filepath.Join(current, part)
+		var st unix.Stat_t
+		if lstat(current, &st) != nil || st.Uid != 0 || st.Mode&0022 != 0 {
+			return false
+		}
+		if current == path {
+			return st.Mode&unix.S_IFMT == unix.S_IFREG && st.Mode&0111 != 0
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+			return false
+		}
+	}
+	return false
+}
+
+func (s *Station) guardedRebind(ctx context.Context, t *stationtask.RescueAttachment) object {
+	helper := s.rescuePath()
+	if !protectedRescue(helper, unix.Lstat) {
 		return rebindResult("not-issued", "工位未安装受保护的串口恢复辅助程序", true)
 	}
 	args := []string{helper, t.USBPort, "rebind", t.Device, t.TTYIdentity, t.USBIdentity}

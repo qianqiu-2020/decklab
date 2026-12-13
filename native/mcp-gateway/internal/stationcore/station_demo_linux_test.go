@@ -3,6 +3,7 @@
 package stationcore
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -86,5 +87,50 @@ func TestDemoNativeSerialAndSSH(t *testing.T) {
 		if row["state"] != "completed" || receipt["state"] != "exited" || !strings.Contains(text(receipt, "stdout"), "demo-k1 6.18.0-demo") {
 			t.Fatalf("%s %s %v", channel, text(row, "state"), row["error"])
 		}
+	}
+}
+
+func TestDemoNativeSSHHandoff(t *testing.T) {
+	f := demoTestStation(t)
+	sid := f.openShell(t, f.openArgs("ssh"))
+	read := func(viewer string, writable bool) any {
+		row := f.call(t, "session?serial=DEMO-001&sid="+sid+"&wait=0&client_id="+viewer, nil, 200)
+		if row["terminal_writable"] != writable {
+			t.Fatalf("viewer %s writable %v", viewer, row["terminal_writable"])
+		}
+		return child(row, "terminal_state")["control_revision"]
+	}
+	revision := read("first", true)
+	read("second", false)
+	q := object{"serial": "DEMO-001", "connection_id": f.a.id, "sid": sid, "client_id": "second", "control_revision": revision}
+	f.call(t, "session-takeover", q, 200)
+	read("first", false)
+	q["control_revision"] = read("second", true)
+	f.call(t, "session-release", q, 200)
+	read("first", true)
+	read("second", false)
+}
+
+func TestDemoTemporaryBackendSettings(t *testing.T) {
+	// Even an unreadable external document must not enter a demo snapshot.
+	t.Setenv("DECKLAB_HARDWARE", filepath.Join(t.TempDir(), "no-such-configuration"))
+	t.Setenv("DECKLAB_SSH_USER", "fixture-operator")
+	t.Setenv("DECKLAB_BACKEND_TOKEN", "fixture-credential")
+	t.Setenv("DECKLAB_TEAM_CATALOGUE_URL", "https://example.test/fixture-team")
+	f := demoTestStation(t)
+	result := f.call(t, "backend-settings", nil, 200)
+	body, e := json.Marshal(result)
+	if e != nil || strings.Contains(string(body), "fixture-") || strings.Contains(string(body), "no-such-configuration") {
+		t.Fatal("demo imported a station field")
+	}
+	env := child(result, "configuration", "environment")
+	if result["node_role"] != "backend" || result["restart_available"] != false || env["BASE"] != f.s.config.Base || env["SSH_PASSWORD"] != "" {
+		t.Fatal("wrong demo settings")
+	}
+	for _, action := range []string{"save", "activate", "export"} {
+		f.call(t, "backend-settings", object{"action": action}, 409)
+	}
+	if _, err := os.Stat(f.s.settingsPath()); !os.IsNotExist(err) {
+		t.Fatal("demo saved configuration")
 	}
 }
