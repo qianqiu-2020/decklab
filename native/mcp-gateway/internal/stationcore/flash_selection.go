@@ -169,7 +169,7 @@ func (ws *storageWorkspace) selectionIntent(r request) (object, error) {
 	return in, nil
 }
 
-func (ws *storageWorkspace) preview(r request, q stationtask.FlashPrepare) (object, error) {
+func (ws *storageWorkspace) preview(r request, q stationtask.FlashPrepare) (value object, err error) {
 	in, e := ws.selectionIntent(r)
 	if e != nil {
 		return nil, e
@@ -192,6 +192,7 @@ func (ws *storageWorkspace) preview(r request, q stationtask.FlashPrepare) (obje
 	a := *ws.w.diskAttempt
 	sources, e := a.previewSources(j, in)
 	defer sources.close()
+	defer sources.timing.finish(&err)
 	if e != nil {
 		return nil, e
 	}

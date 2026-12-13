@@ -25,7 +25,7 @@ def worker_command(executable):
     layout = root / 'installation.json'
     if layout.is_file() and json.loads(layout.read_text(encoding='utf-8-sig')).get('web_runtime') == 'go-v1':
         for parent in (root, root / 'desktop-component'):
-            worker = parent / '_internal/desktop-worker/decklab-mcp-worker.exe'
+            worker = parent / '_internal/desktop-runtime/worker/decklab-mcp-worker.exe'
             if worker.is_file() and not worker.is_symlink():
                 return [str(worker), '--desktop-worker']
         raise ValueError('Installed native desktop worker is missing')

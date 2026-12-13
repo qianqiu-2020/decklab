@@ -177,7 +177,7 @@ function Get-DesktopRetirement($Files) {
     [pscustomobject]@{name=$name; sha256=(Hash-Bytes $raw)}
 }
 
-function Confirm-NativeOwnership($Rows, $IncomingFiles) {
+function Confirm-NativeOwnership($Rows, $IncomingFiles, $PreviousFiles) {
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($name in $hostFiles) {
         if (!$IncomingFiles.PSObject.Properties[$name]) { throw ('Incoming native package missing ' + $name) }
@@ -200,9 +200,16 @@ function Confirm-NativeOwnership($Rows, $IncomingFiles) {
         }
         if ($item.PSIsContainer) {
             foreach ($child in $item.GetFileSystemInfos()) { $todo.Push($name + '/' + $child.Name) }
+        } elseif ($name -match '^_internal/desktop-runtime/worker/' -and $IncomingFiles.PSObject.Properties[$name]) {
+            # A matching destination name alone does not establish ownership.
+            $prior = $PreviousFiles.PSObject.Properties[$name]
+            if (!$prior -or $prior.Value.sha256 -cnotmatch '^[a-f0-9]{64}$') {
+                throw ('Unrecognized desktop worker file preserved: ' + $name)
+            }
+            [MigrationFile]::CheckRetained($item.FullName, $prior.Value.sha256)
         } elseif (!$IncomingFiles.PSObject.Properties[$name] -and !$seen.Contains($name) -and
                   ($name -match '[.](?:pyd|pyc?|pyo|pyw|whl|pyz|egg)$|/python[0-9.]*[.]dll$' -or
-                   $name -match '^(?:desktop-component/|_internal/desktop-worker/|decklab-mcp-gateway[.]exe$)')) {
+                   $name -match '^(?:desktop-component/|_internal/desktop-worker/|_internal/desktop-runtime/|decklab-mcp-gateway[.]exe$)')) {
             throw ('Unrecognized previous runtime file preserved: ' + $name)
         }
     }
@@ -401,7 +408,7 @@ try {
             if ($rows.Count -gt 20000) { throw 'Too many files in previous runtime' }
             if ($NativeStation) {
                 if (!$incomingFiles) { throw 'Native retirement requires the incoming inventory' }
-                Confirm-NativeOwnership $rows $incomingFiles
+                Confirm-NativeOwnership $rows $incomingFiles (Convert-Inventory $oldBytes)
             }
             if (!$rows.Count) { exit 0 }
             # No file moves until every old member has passed read/write-delete

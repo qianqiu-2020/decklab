@@ -75,7 +75,7 @@ func flashDocument(data any, limit int) (json.RawMessage, error) {
 // and producing no events. Wait for cleanup even if a checkpoint fails.
 func (j *job) flashCall(op string, payload object, limit time.Duration, check func() error, event stationflash.EventSink) (object, error) {
 	keep := op == "boot-priority" || op == "ram-boot" && child(payload, "ram_boot")["files"] != nil
-	return j.flashWork(limit, check, keep, func(ctx context.Context) (object, error) { return j.s.config.Flash(ctx, op, payload, event) })
+	return j.flashWork(limit, check, keep, func(ctx context.Context) (object, error) { return j.s.flashRun(ctx, op, payload, event) })
 }
 
 func (j *job) flashWork(limit time.Duration, check func() error, keepReceipt bool, run func(context.Context) (object, error)) (object, error) {
@@ -140,4 +140,31 @@ func flashFailure(e error) string {
 		return "USB operation timed out"
 	}
 	return flashDetail(e)
+}
+
+func (s *Station) flashRun(ctx context.Context, op string, payload object, event stationflash.EventSink) (object, error) {
+	if event == nil {
+		return s.config.Flash(ctx, op, payload, nil)
+	}
+	result, err := s.config.Flash(stationflash.WithEvidence(ctx, s.config.Version), op, payload, func(d object) error {
+		if d["event"] != "ddr-training" {
+			return event(d)
+		}
+		// Calibration bytes are private board data. The optional cache has
+		// its own integrity checks and must not interrupt an in-flight write.
+		if child(payload, "profile")["chip_family"] == "k3" {
+			if materials, e := stationflash.LoadMaterials(s.config.Loaders); e == nil {
+				_ = s.training.Record(s.flashRoot(), child(payload, "device"), materials.FSBLDigest(), child(d, "result"))
+			}
+		}
+		return nil
+	})
+	var failed *stationflash.Failure
+	if errors.As(err, &failed) {
+		switch failed.Code {
+		case "loader-fsbl-timeout", "device-ram-unstable", "loader-training-mismatch":
+			_ = s.discardTraining(child(payload, "device"))
+		}
+	}
+	return result, err
 }

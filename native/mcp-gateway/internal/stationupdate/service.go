@@ -106,6 +106,9 @@ func fileHash(path string, limit int64) (string, error) {
 		return "", e
 	}
 	defer f.Close()
+	return openFileHash(f, limit)
+}
+func openFileHash(f *os.File, limit int64) (string, error) {
 	info, e := f.Stat()
 	if e != nil || !info.Mode().IsRegular() || info.Size() > limit {
 		return "", errInstallation
@@ -287,7 +290,8 @@ func (s *Service) Receipt(includeError bool) object {
 	state := get(m, "state")
 	// Setup asks the supervisor to stop its Web child. The replacement
 	// process observes its installed version instead of waiting on a lost PID.
-	if s.Platform == "windows" && state == "installing" && kind == "" && m["version"] == s.Version {
+	if s.Platform == "windows" && state == "installing" && m["version"] == s.Version &&
+		(kind == "" || kind == "desktop" && s.Installed("desktop")) {
 		state = "installed"
 	}
 	if s.Platform == "windows" && (state == "downloading" || state == "installing") && float64(time.Now().Unix())-updated > 1500 {
@@ -311,7 +315,13 @@ func (s *Service) Receipt(includeError bool) object {
 	return data
 }
 func (s *Service) record(req request, state string, reason error) error {
+	return s.recordDownload(req, state, reason, nil)
+}
+func (s *Service) recordDownload(req request, state string, reason error, setup object) error {
 	m := object{"version": req.version, "state": state, "updated": float64(time.Now().UnixMilli()) / 1000}
+	if setup != nil {
+		m["setup"] = setup
+	}
 	if req.kind != "" {
 		m["component"] = req.kind
 	}

@@ -15,7 +15,9 @@ from tools.check_native_install import inventory as python_inventory
 
 NAME = 'desktop-component'
 MANIFEST = 'component-manifest.json'
-WORKER = '_internal/desktop-worker'
+# The 1.19.185 installer retires this runtime directory on downgrade. Keep
+# the native worker and its private DLLs together inside that boundary.
+WORKER = '_internal/desktop-runtime/worker'
 PLATFORM = 'windows-amd64'
 
 

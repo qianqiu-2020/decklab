@@ -27,6 +27,9 @@ type Failure struct {
 	Code, Message  string
 	CleanupUnknown bool
 	Outcome        Document
+	DiagnosticID   string
+	boundary       string
+	exitStatus     *int
 }
 
 func (f *Failure) Error() string { return f.Message }
@@ -97,6 +100,7 @@ func readEvents(src io.Reader, operation string, report EventSink) (Document, er
 			if code, _ := event["code"].(string); safeCode.MatchString(code) {
 				failure.Code = code
 			}
+			failure.diagnostic(operation, event["message"])
 			return nil, failure
 		case "progress", "phase", "command", "command-limit", "loader-material", "firmware-skipped", "usb-link", "ddr-training":
 		case "sequence-step":
@@ -113,7 +117,7 @@ func readEvents(src io.Reader, operation string, report EventSink) (Document, er
 		}
 	}
 	if result == nil {
-		return nil, badStream()
+		return nil, &Failure{Status: 502, Code: "host-process-no-result", Message: "flashing executor exited without a result"}
 	}
 	return result, nil
 }
@@ -164,7 +168,9 @@ func Executor(program, base string) Execute {
 			defer detach()
 		}
 		cmd := exec.Command(program, operation, "--request", file.Name())
-		return runProgram(ctx, cmd, func(r io.Reader) (Document, error) { return readEvents(r, operation, report) })
+		return recorded(ctx, program, operation, q, report, func(sink EventSink) (Document, error) {
+			return runProgram(ctx, cmd, func(r io.Reader) (Document, error) { return readEvents(r, operation, sink) })
+		})
 	}
 }
 
@@ -274,11 +280,14 @@ func runProgram(ctx context.Context, cmd *exec.Cmd, read func(io.Reader) (Docume
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if readErr != nil {
+	var failed *Failure
+	noResult := errors.As(readErr, &failed) && failed.Code == "host-process-no-result"
+	if readErr != nil && (!noResult || exit == nil || cmd.ProcessState.ExitCode() <= 0) {
 		return nil, readErr
 	}
 	if exit != nil {
-		return nil, &Failure{Status: 502, Message: "flashing executor exited unsuccessfully", Outcome: result}
+		status := cmd.ProcessState.ExitCode()
+		return nil, &Failure{Status: 502, Code: "host-process-exit", exitStatus: &status, Message: "flashing executor exited unsuccessfully", Outcome: result}
 	}
 	return result, nil
 }

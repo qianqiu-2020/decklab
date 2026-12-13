@@ -12,7 +12,7 @@ import (
 
 const (
 	desktopExe      = "decklab-mcp-worker.exe"
-	desktopPrefix   = "_internal/desktop-worker/"
+	desktopPrefix   = "_internal/desktop-runtime/worker/"
 	sdkPrefix       = "_internal/desktop-runtime/freerdp/"
 	desktopManifest = "component-manifest.json"
 	runtimeManifest = "runtime-manifest.json"

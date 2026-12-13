@@ -155,13 +155,25 @@ func (s *Service) installWindows(ctx context.Context, r request, p packages, mar
 	if e != nil {
 		return e
 	}
-	defer os.RemoveAll(dir)
 	path, e := p.download(ctx, dir, p.main)
 	if e != nil {
+		if path != "" {
+			_ = os.Remove(path)
+		}
+		_ = os.Remove(dir)
 		return e
 	}
-	if e = mark(); e != nil {
-		return e
+	setup := strings.HasSuffix(path, ".exe")
+	if setup {
+		defer removeSetup(filepath.Dir(dir), setupDownload(dir, p.main))
+	} else {
+		defer os.Remove(dir)
+		defer os.Remove(path)
+	}
+	if !online || !setup {
+		if e = mark(); e != nil {
+			return e
+		}
 	}
 	if r.kind == "titanx" {
 		return stationtitanx.InstallWindows(path, s.Root, r.version, p.main.SHA256)
@@ -169,7 +181,7 @@ func (s *Service) installWindows(ctx context.Context, r request, p packages, mar
 	if r.kind == "desktop" && strings.HasSuffix(path, ".zip") {
 		return s.desktopArchive(path, p.main.SHA256)
 	}
-	if !interactive() || !strings.HasSuffix(path, ".exe") {
+	if !interactive() || !setup {
 		return errUnavailable
 	}
 	args := []string{}
@@ -182,14 +194,35 @@ func (s *Service) installWindows(ctx context.Context, r request, p packages, mar
 	}
 	cmd := exec.Command(path, args...)
 	if online {
+		if e = s.prepareSetup(cmd, r, p.main); e != nil {
+			return e
+		}
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_BREAKAWAY_FROM_JOB}
 	}
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "DECKLAB_BASE="+s.Base)
 	if e = cmd.Run(); e != nil {
 		return errors.New("Windows 安装器未完成，请在控制机桌面检查安装状态")
 	}
 	return nil
+}
+
+func (s *Service) FinishSetup() {
+	if privileged() || s.setupErr != nil {
+		return
+	}
+	setup := s.pendingSetup(os.Getenv(setupReceipt))
+	if setup == nil {
+		return
+	}
+	go func() {
+		// The installer resumes the host before its executable is unlocked.
+		for attempt := range 4 {
+			time.Sleep(time.Second << attempt)
+			if e := removeSetup(os.TempDir(), setup); !errors.Is(e, windows.ERROR_SHARING_VIOLATION) && !errors.Is(e, windows.ERROR_ACCESS_DENIED) {
+				return
+			}
+		}
+	}()
 }
 func quietInput() error          { return errUnavailable }
 func launchRuntime(string) error { return errReady }

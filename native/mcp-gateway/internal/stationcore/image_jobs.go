@@ -197,10 +197,13 @@ func (j *job) prepStage(phase string, done, total int64) error {
 	}
 	return j.prepChange(stationtask.ImagePrepare{Event: "update", Progress: raw})
 }
-func (j *job) prepSink() stationflash.EventSink {
+func (j *job) prepSink(timing *previewTiming) stationflash.EventSink {
 	last := ""
 	var at time.Time
 	return func(value object) error {
+		if stationflash.IsAudit(text(value, "event")) {
+			return nil
+		}
 		if e := j.ctx.Err(); e != nil {
 			return e
 		}
@@ -213,6 +216,11 @@ func (j *job) prepSink() stationflash.EventSink {
 			return nil
 		}
 		last, at = phase, time.Now()
+		if timing.p.Event(value, at) {
+			if err := timing.save(timing.p); err != nil {
+				return err
+			}
+		}
 		return j.prepStage(phase, int64(max(done, 0)), int64(max(total, 0)))
 	}
 }
@@ -321,7 +329,7 @@ func (j *job) preparePinned(ctx context.Context, row *stationartifact.Record, o 
 	if checked.SHA256 != row.SHA256 || checked.Size != row.Size {
 		return nil, problem(409, "image changed before preparation")
 	}
-	return j.s.prepareLocked(ctx, row, j.prepSink())
+	return j.prepareLocked(ctx, row, nil)
 }
 
 func (s *Station) recoverImage(r request) (int, object, error) {

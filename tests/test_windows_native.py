@@ -111,6 +111,28 @@ class WindowsNativeTest(unittest.TestCase):
             bundled = self.put(native.WORKER + '/decklab-mcp-worker.exe')
             self.assertEqual(test_desktop_security.worker_command(host), [str(bundled), '--desktop-worker'])
 
+    def test_worker_paths_are_retired_by_the_previous_installer(self):
+        # The released 1.19.185 [InstallDelete] already removes both roots.
+        # An unlisted sibling left after downgrade blocks the next thin Setup.
+        self.assertEqual(native.WORKER, '_internal/desktop-runtime/worker')
+        self.assertEqual(desktop.NAME, 'desktop-component')
+        for prefix in ('', desktop.NAME + '/'):
+            with self.subTest(prefix=prefix):
+                host = self.put('decklab.exe')
+                self.put('installation.json', b'{"web_runtime":"go-v1"}')
+                worker = self.put(prefix + desktop.WORKER + '/decklab-mcp-worker.exe')
+                sdk = self.put(prefix + desktop.WORKER + '/_internal/desktop-runtime/freerdp/sdk.dll')
+                settings = self.put('data/web-settings.json', b'{}')
+                log = self.put('data/logs/previous.log', b'keep')
+                retired = self.bundle / (desktop.NAME if prefix else '_internal/desktop-runtime')
+                self.assertTrue(worker.is_relative_to(retired) and sdk.is_relative_to(retired))
+                retired.rename(self.root / ('retired-addon' if prefix else 'retired-bundled'))
+                self.assertEqual(settings.read_bytes(), b'{}')
+                self.assertEqual(log.read_bytes(), b'keep')
+                with patch.object(test_desktop_security.sys, 'platform', 'win32'):
+                    with self.assertRaises(ValueError):
+                        test_desktop_security.worker_command(host)
+
     def test_publish_only_replaces_verified_previous_tree(self):
         destination = self.root / 'decklab'
         self.put('decklab.exe')

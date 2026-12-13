@@ -145,6 +145,11 @@ func (run *sequenceRun) segments(j *job) error {
 					if e != nil {
 						return e
 					}
+					for _, key := range []string{"operation", "invocation", "received_ms", "elapsed_ms", "phase"} {
+						if d[key] != nil {
+							value[key] = d[key]
+						}
+					}
 					return run.event(j, value)
 				}
 				return run.event(j, stationflash.Public(d).(object))

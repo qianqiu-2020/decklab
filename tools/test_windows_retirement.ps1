@@ -186,6 +186,43 @@ try {
     Assert-File $data $data
     Assert-File $extra $extra
     Write-Output 'Native transition preserved unknown content and verified the replacement before cleanup.'
+
+    # A native worker is installed entirely below the 1.19.185 removal root.
+    # Reject an unowned collision and a modified prior worker before moving it.
+    $worker = '_internal/desktop-runtime/worker/decklab-mcp-worker.exe'
+    $workerPath = Join-Path $app $worker
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $workerPath))
+    [IO.File]::WriteAllText($workerPath, $worker)
+    $complete = $hostFiles.Clone()
+    $complete[$worker] = @{sha256=(Digest $workerPath)}
+    Write-Json $incoming @{schema=1; scope='complete-distribution-files'; files=$complete}
+    $incomingHash = Digest $incoming
+    Run-Phase Prepare $false -NativeStation
+    Assert-File $worker $worker
+    Copy-Item -LiteralPath $incoming -Destination $installed -Force
+    [IO.File]::WriteAllText($workerPath, 'changed')
+    Run-Phase Prepare $false -NativeStation
+    Assert-File $worker 'changed'
+    [IO.File]::WriteAllText($workerPath, $worker)
+    Run-Phase Prepare -NativeStation
+    Write-Json $incoming @{schema=1; scope='complete-distribution-files'; files=$hostFiles}
+    $incomingHash = Digest $incoming
+    $unowned = '_internal/desktop-runtime/worker/keep.log'
+    [IO.File]::WriteAllText((Join-Path $app $unowned), $unowned)
+    Run-Phase Prepare $false -NativeStation
+    Assert-File $worker $worker
+    Assert-File $unowned $unowned
+    Remove-Item -LiteralPath (Join-Path $app $unowned)
+    Run-Phase Prepare -NativeStation
+    Run-Phase Rollback -NativeStation
+    Assert-File $worker $worker
+    Run-Phase Prepare -NativeStation
+    Copy-Item -LiteralPath $incoming -Destination $installed -Force
+    Run-Phase Accept -NativeStation
+    Run-Phase Clean -NativeStation
+    if (Test-Path -LiteralPath $workerPath) { throw 'Bundled desktop worker survived thin installation.' }
+    Assert-File $data $data
+    Assert-File $extra $extra
 } finally {
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
 }

@@ -49,6 +49,7 @@ type imagePrepareReply struct {
 }
 
 type imagePrepareDetails struct {
+	PreviewProgress      json.RawMessage           `json:"preview_progress,omitempty"`
 	NativeImagePrepare   bool                      `json:"native_image_prepare"`
 	AttemptID            string                    `json:"attempt_id"`
 	Operation            string                    `json:"operation"`
@@ -307,6 +308,13 @@ func changeImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareReq
 	}
 	outcome := journalOutcome(value)
 	switch req.Event {
+	case "preview-progress":
+		if d.Operation != "image-preparation" || !d.Dispatched || d.CleanupConfirmed || d.RecoveryRequired || len(req.Progress) == 0 || len(req.Progress) > 8192 || req.Progress[0] != '{' || !safeFlashExecuteValue(req.Progress) {
+			return false, badImagePrepare
+		}
+		d.PreviewProgress = req.Progress
+		err = saveImagePreparation(ctx, tx, req.TaskID, d, false)
+		return err == nil, err
 	case "bind-workspace-output", "discard-workspace-output":
 		if d.Operation != "image-workspace" || !d.Dispatched || d.CleanupConfirmed {
 			return false, staleImagePrepare

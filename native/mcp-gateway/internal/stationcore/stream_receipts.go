@@ -107,7 +107,7 @@ func (a *diskAttempt) stream(j *job, payload object) error {
 	e := a.issue(j)
 	if e == nil {
 		result, e = j.flashWork(4*time.Hour, func() error { return a.check(j) }, true, func(ctx context.Context) (object, error) {
-			return j.s.config.Flash(ctx, "stream-flash", payload, p.event)
+			return j.s.flashRun(ctx, "stream-flash", payload, p.event)
 		})
 	}
 	if e == nil {
@@ -128,9 +128,13 @@ func (a *diskAttempt) stream(j *job, payload object) error {
 		q.Error = flashFailure(e)
 		q.Cancelled = errors.Is(e, context.Canceled) || q.Error == "task cancelled"
 		var failed *stationflash.Failure
-		if errors.As(e, &failed) && failed.Code != "" {
+		if errors.As(e, &failed) && failed.Code != "" && len(failed.Code) <= 80 {
 			q.FailureCode = failed.Code
-			q.Error = "URL flash executor failed: " + failed.Code
+			q.Error = "URL flash executor failed"
+			if failed.DiagnosticID != "" {
+				q.Error += "（诊断 " + failed.DiagnosticID + "）"
+			}
+			q.Error += ": " + failed.Code
 			out := stationtask.StreamResult(failed.Outcome)
 			delete(out, "ok")
 			delete(out, "write_result")

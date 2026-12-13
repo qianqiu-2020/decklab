@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationaccess"
-	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationlease"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/strictjson"
@@ -66,7 +65,7 @@ func respond(w http.ResponseWriter, status int, value object, err error) {
 	if _, ok := value["ok"]; !ok {
 		value["ok"] = status < 400
 	}
-	data, e := json.Marshal(value)
+	data, e := marshalHTTPResponse(value)
 	if e != nil {
 		status, data = 500, []byte(`{"ok":false,"error":"invalid response"}`)
 	}
@@ -606,10 +605,11 @@ func (s *Station) tasks(r request) (object, error) {
 			return nil, problem(404, "flash task not found")
 		}
 		raw, e := strictjson.Decode(result.Task.Flash)
-		if e != nil {
+		details, err := publicFlash(raw, result.Task.RequestID)
+		if e != nil || err != nil {
 			return nil, problem(503, "invalid flash task details")
 		}
-		return object{"events": page.Events, "next_cursor": page.Next, "has_more": page.More, "gap": page.Gap, "details": stationflash.Public(raw), "next_after": page.Next, "truncated_before": page.Gap}, nil
+		return object{"events": page.Events, "next_cursor": page.Next, "has_more": page.More, "gap": page.Gap, "details": details, "next_after": page.Next, "truncated_before": page.Gap}, nil
 	}
 	if q.TaskID != nil || q.RequestID != nil {
 		return object{"task": result.Task}, nil

@@ -1,0 +1,322 @@
+package stationflash
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type evidenceKey struct{}
+
+// WithEvidence enables per-process receipts for a task's journal. Discovery
+// and metadata reads without an event sink never open an observation socket.
+func WithEvidence(ctx context.Context, version string) context.Context {
+	return context.WithValue(ctx, evidenceKey{}, version)
+}
+
+func evidencePort(parts []int) string {
+	if len(parts) < 2 || len(parts) > 16 || parts[0] < 1 || parts[0] > 65535 {
+		return ""
+	}
+	var suffix []string
+	for _, n := range parts[1:] {
+		if n < 1 || n > 255 {
+			return ""
+		}
+		suffix = append(suffix, strconv.Itoa(n))
+	}
+	return strconv.Itoa(parts[0]) + "-" + strings.Join(suffix, ".")
+}
+
+func executorEvidence(program, version string, req Document) Document {
+	d := Document{"event": "executor-start", "decklab_version": version}
+	if file, err := os.Open(program); err == nil {
+		defer file.Close()
+		hash := sha256.New()
+		if _, err = io.Copy(hash, file); err == nil {
+			d["executor_sha256"] = hex.EncodeToString(hash.Sum(nil))
+		}
+	}
+	device := sub(req, "device")
+	var parts []int
+	raw, _ := json.Marshal(device["port_path"])
+	if json.Unmarshal(raw, &parts) == nil {
+		if port := evidencePort(parts); port != "" {
+			d["usb_port"] = port
+		}
+	}
+	for k, limit := range map[string]int64{"usb_address": 127, "vendor_id": 65535, "product_id": 65535} {
+		if n := count64(device[k]); n > 0 && n <= limit {
+			d[k] = n
+		}
+	}
+	if req["skip_usb3"] == true {
+		d["usb_speed_policy"] = "skip-superspeed-request"
+	}
+	image := sub(req, "artifact")
+	if len(image) == 0 {
+		image = sub(sub(req, "plan"), "artifact")
+	}
+	digest := str(image, "sha256")
+	if digest == "" {
+		digest = str(req, "archive_sha256")
+	}
+	materials := sub(req, "boot_materials")
+	if len(materials) == 0 {
+		materials = sub(req, "loader")
+	}
+	for k, v := range map[string]string{"image_sha256": digest, "fsbl_sha256": str(sub(materials, "fsbl"), "sha256"), "uboot_sha256": str(sub(materials, "uboot"), "sha256")} {
+		if fingerprint.MatchString(v) {
+			d[k] = v
+		}
+	}
+	return d
+}
+
+func IsAudit(event string) bool {
+	switch event {
+	case "command", "command-limit", "loader-material", "firmware-skipped", "usb-link", "executor-start", "executor-end", "executor-error", "host-usb", "sequence-step":
+		return true
+	}
+	return false
+}
+
+var protocolCommand = regexp.MustCompile(`^(?:(?:getvar|flash):[A-Za-z0-9_.:-]+|download:[0-9a-fA-F]+|continue|upload|boot|reboot(?:-bootloader)?|(?:UCmd:|ACmd:|oem )[A-Za-z0-9_ .=,:;?&|+*\x24{}()!<>/-]+)$`)
+var sensitiveArgument = regexp.MustCompile(`(?i)(?:password|token|authorization|cookie|secret|private[-_]?key|bearer)(?:$|[^a-z0-9])|://`)
+var eventName = regexp.MustCompile(`^[A-Za-z0-9_.:/ -]{1,160}$`)
+
+// Do not forward arbitrary diagnostics, request paths or caller-supplied
+// timestamps. Sequence steps and DDR material have their own typed decoders.
+func publicProtocol(d Document) (Document, error) {
+	if d["event"] == "sequence-step" {
+		return Document{"event": "sequence-step", "result": d["result"]}, nil
+	}
+	if d["event"] == "ddr-training" {
+		return d, nil
+	}
+	out := Document{"event": d["event"]}
+	for _, k := range []string{"phase", "storage", "partition", "status", "code"} {
+		if d[k] != nil {
+			if !eventName.MatchString(str(d, k)) || strings.HasPrefix(str(d, k), "/") || !SafeText(str(d, k)) {
+				return nil, badStream()
+			}
+			out[k] = d[k]
+		}
+	}
+	for _, k := range []string{"done", "total"} {
+		if _, ok := d[k]; ok {
+			if count64(d[k]) < 0 {
+				return nil, badStream()
+			}
+			out[k] = d[k]
+		}
+	}
+	if count64(d["total"]) > 0 && count64(d["done"]) > count64(d["total"]) {
+		return nil, badStream()
+	}
+	if d["event"] == "usb-link" {
+		if n := count64(d["usb_link_speed"]); n < 1 || n > 6 {
+			return nil, badStream()
+		}
+		out["usb_link_speed"] = d["usb_link_speed"]
+	}
+	if d["event"] == "command" {
+		switch str(d, "status") {
+		case "issuing", "send-error", "read-error", "invalid-reply", "DATA", "OKAY", "FAIL":
+			cmd := str(d, "command")
+			if len(cmd) <= 256 && protocolCommand.MatchString(cmd) && !sensitiveArgument.MatchString(cmd) {
+				out["command"] = cmd
+			} else {
+				out["redacted"] = true
+			}
+		}
+	}
+	return out, nil
+}
+
+func (f *Failure) diagnostic(operation string, message any) {
+	text, ok := message.(string)
+	if operation == "stream-flash" && f.Code == "image-invalid" {
+		switch {
+		case text == "package is missing the requested system or NOR partition table" || text == "ZIP is missing the requested system or NOR partition table":
+			f.Code = "stream-layout-media-mismatch"
+		case strings.HasPrefix(text, "package stores ") && strings.HasSuffix(text, " before partition_universal.json; fast mode needs the partition table first, use the normal flashing path"):
+			f.Code = "stream-layout-order"
+		}
+	}
+	if ok {
+		if id, e := newID(); e == nil {
+			f.DiagnosticID = id[:12]
+			f.Message += "（诊断 " + f.DiagnosticID + "）"
+		}
+	}
+	switch f.Code {
+	case "loader-superspeed-failed":
+		f.boundary = "waiting-for-uboot-usb"
+	case "loader-fsbl-timeout":
+		if strings.Contains(text, "RAM FSBL did not reach its download stage") {
+			f.boundary = "waiting-for-fsbl-usb"
+		} else if strings.Contains(text, "RAM U-Boot did not start after the FSBL loaded it") {
+			f.boundary = "waiting-for-uboot-usb"
+		}
+	}
+}
+
+func executionError(err error) Document {
+	d := Document{"event": "executor-error"}
+	var f *Failure
+	switch {
+	case errors.As(err, &f):
+		if safeCode.MatchString(f.Code) {
+			d["code"] = f.Code
+		}
+		if f.DiagnosticID != "" {
+			d["diagnostic_id"] = f.DiagnosticID
+		}
+		if f.boundary != "" {
+			d["boundary"] = f.boundary
+		}
+		if f.exitStatus != nil {
+			d["exit_status"] = *f.exitStatus
+		}
+	case errors.Is(err, context.Canceled):
+		d["code"] = "cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		d["code"] = "timeout"
+	}
+	return d
+}
+
+type usbMonitor struct {
+	close func()
+	drain func(EventSink) error
+}
+
+// A loader may be silent while its USB endpoint changes. Publish the
+// kernel notifications during that wait and serialize access to the task
+// sink. The poller cannot outlive the executor or its observation socket.
+func (m usbMonitor) watch(record EventSink) (EventSink, func() error) {
+	if m.drain == nil {
+		return record, func() error { return nil }
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	var err error
+	poll := func(d Document) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if err == nil {
+			err = m.drain(record)
+		}
+		if err == nil && d != nil {
+			err = record(d)
+		}
+		return err
+	}
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if poll(nil) != nil {
+					return
+				}
+			}
+		}
+	}()
+	return poll, func() error { close(stop); <-done; return poll(nil) }
+}
+
+func executorConfirmed(ctx context.Context, operation string, q, result Document) bool {
+	if result["ok"] == false || result["status"] == "failed" || result["status"] == "FAIL" || result["status"] == "error" {
+		return false
+	}
+	if operation == "stream-flash" {
+		return result["ok"] == true && result["write_result"] == "completed"
+	}
+	if operation != "execute" {
+		return true
+	}
+	if result["ok"] != true || result["write_result"] != "completed" {
+		return false
+	}
+	if result["verify_result"] == "skipped" {
+		v, _ := ctx.Value(verificationKey{}).(*Verification)
+		return v != nil && v.Requested()
+	}
+	return sub(q, "plan")["verify"] != "required" || result["verify_result"] == "verified"
+}
+
+func recorded(ctx context.Context, program, operation string, q Document, report EventSink, run func(EventSink) (Document, error)) (Document, error) {
+	version, ok := ctx.Value(evidenceKey{}).(string)
+	if !ok || report == nil || operation == "storage-metadata" {
+		return run(report)
+	}
+	id, e := newID()
+	if e != nil {
+		return nil, e
+	}
+	started := time.Now()
+	phase := ""
+	record := func(d Document) error {
+		if IsAudit(str(d, "event")) {
+			now := time.Now()
+			d["operation"], d["invocation"], d["received_ms"], d["elapsed_ms"] = operation, id[:12], now.UnixMilli(), now.Sub(started).Milliseconds()
+			if phase != "" && str(d, "phase") == "" {
+				d["phase"] = phase
+			}
+		} else if current := str(d, "phase"); current != "" {
+			phase = current
+		}
+		return report(d)
+	}
+	start := executorEvidence(program, version, q)
+	var monitor usbMonitor
+	switch operation {
+	case "prepare", "stream-flash", "execute", "ram-boot", "fastboot-sequence":
+		if port := str(start, "usb_port"); port != "" {
+			monitor = observeUSB(port, start)
+			if monitor.close != nil {
+				defer monitor.close()
+			}
+		}
+	}
+	if e = record(start); e != nil {
+		return nil, e
+	}
+	emit, finish := monitor.watch(record)
+	result, err := run(func(d Document) error {
+		safe, e := publicProtocol(d)
+		if e != nil {
+			return e
+		}
+		return emit(safe)
+	})
+	observed := finish()
+	if err != nil {
+		// Preserve cleanup state and any partial write receipt on journal failure.
+		_ = record(executionError(err))
+		return result, err
+	}
+	end := Document{"event": "executor-end", "status": "completed"}
+	if !executorConfirmed(ctx, operation, q, result) {
+		end = Document{"event": "executor-error", "code": "executor-result-unconfirmed"}
+	}
+	if e = record(end); e != nil || observed != nil {
+		return nil, &Failure{Status: 503, Message: "executor receipt could not be saved", Outcome: result}
+	}
+	return result, nil
+}

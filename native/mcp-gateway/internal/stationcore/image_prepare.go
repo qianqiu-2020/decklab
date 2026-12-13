@@ -99,12 +99,13 @@ func (j *job) prepareImage(row *stationartifact.Record, check func() error, even
 		if e = ctx.Err(); e != nil {
 			return nil, e
 		}
-		return s.prepareLocked(ctx, row, event)
+		return j.prepareLocked(ctx, row, event)
 	})
 }
 
 // The digest lock also covers claiming and releasing the persistent hold.
-func (s *Station) prepareLocked(ctx context.Context, row *stationartifact.Record, event stationflash.EventSink) (object, error) {
+func (j *job) prepareLocked(ctx context.Context, row *stationartifact.Record, event stationflash.EventSink) (result object, err error) {
+	s := j.s
 	dir, seal, e := s.openPreparation(row.SHA256)
 	if e != nil {
 		return nil, e
@@ -125,7 +126,15 @@ func (s *Station) prepareLocked(ctx context.Context, row *stationartifact.Record
 		op = "prepare-directory"
 		req["directory_source"] = origin.Root
 	}
-	value, e := s.config.Flash(ctx, op, req, event)
+	if event == nil {
+		timing, e := j.imageTiming(row, origin)
+		if e != nil {
+			return nil, e
+		}
+		defer timing.finish(&err)
+		event = j.prepSink(timing)
+	}
+	value, e := s.flashRun(ctx, op, req, event)
 	if e != nil {
 		if confirmedCleanup(e) {
 			if _, e := os.Lstat(filepath.Join(dir, seal)); errors.Is(e, fs.ErrNotExist) && stationflash.OwnedWorkspace(s.flashRoot(), dir) {
@@ -169,6 +178,7 @@ func (s *Station) prepareLocked(ctx context.Context, row *stationartifact.Record
 }
 
 type imageSources struct {
+	timing    *previewTiming
 	catalog   map[string]object
 	artifacts map[string]object
 	dirs      []string
@@ -228,8 +238,13 @@ func (a *diskAttempt) previewSources(j *job, in object) (imageSources, error) {
 			return m, e
 		}
 	}
+	var e error
+	m.timing, e = a.previewTiming(j, source)
+	if e != nil {
+		return m, e
+	}
 	for _, id := range ids {
-		prep, e := j.prepareImage(rows[id], func() error { return a.check(j) }, a.events(j))
+		prep, e := j.prepareImage(rows[id], func() error { return a.check(j) }, m.timing.wrap(a.events(j)))
 		if e != nil {
 			return m, e
 		}

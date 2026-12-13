@@ -59,10 +59,11 @@ func (s *Station) startPreview(r request) (int, object, error) {
 		return a.finish(j, end, e)
 	})
 }
-func (a *diskAttempt) preview(j *job, intent object) (stationtask.FlashPrepare, error) {
-	end := a.record("finish")
+func (a *diskAttempt) preview(j *job, intent object) (end stationtask.FlashPrepare, err error) {
+	end = a.record("finish")
 	sources, e := a.previewSources(j, intent)
 	defer sources.close()
+	defer sources.timing.finish(&err)
 	if e != nil {
 		return end, e
 	}
@@ -107,6 +108,9 @@ func (a *diskAttempt) preview(j *job, intent object) (stationtask.FlashPrepare, 
 	if e = a.check(j); e != nil {
 		return end, e
 	}
+	if e = p.phase("sealing-preview"); e != nil {
+		return end, e
+	}
 	binding := a.binding()
 	record, e := stationflash.PlanRecord(a.q.Actor, binding, stationflash.BindingDigest(binding, []string{j.s.config.FlashProgram}), intent, result, nil)
 	if e != nil {
@@ -137,7 +141,7 @@ type imagePlan struct {
 }
 
 func (p *imagePlan) phase(phase string) error {
-	return p.a.events(p.j)(object{"event": "phase", "phase": phase})
+	return p.sources.timing.wrap(p.a.events(p.j))(object{"event": "phase", "phase": phase})
 }
 func (p *imagePlan) plan(intent object) (object, error) {
 	id := text(intent, "artifact_id")
@@ -216,7 +220,7 @@ func (p *imagePlan) component(intent object, id, scope string) (object, error) {
 	} else if loader != "" {
 		return nil, problem(409, "设备已运行刷机环境；如需更换加载器，请重新进入 BootROM 下载模式")
 	}
-	image, e := j.flashCall("image-plan", b, time.Hour, check, a.events(j))
+	image, e := j.flashCall("image-plan", b, time.Hour, check, p.sources.timing.wrap(a.events(j)))
 	if e != nil {
 		return nil, e
 	}
@@ -255,7 +259,7 @@ func (p *imagePlan) component(intent object, id, scope string) (object, error) {
 	if e = p.phase("checking-layout"); e != nil {
 		return nil, e
 	}
-	result, e := j.flashCall("check-plan", b, time.Hour, check, a.events(j))
+	result, e := j.flashCall("check-plan", b, time.Hour, check, p.sources.timing.wrap(a.events(j)))
 	if e != nil {
 		return nil, e
 	}

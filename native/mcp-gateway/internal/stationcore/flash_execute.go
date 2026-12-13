@@ -111,6 +111,7 @@ type writeAttempt struct {
 	*diskAttempt
 	recorded object
 	claimed  []string
+	progress *stationflash.WriteProgress
 }
 
 func (w *writeAttempt) run(j *job) error {
@@ -168,12 +169,16 @@ func (w *writeAttempt) event(j *job, component string) stationflash.EventSink {
 		if m["event"] != "progress" && m["event"] != "phase" {
 			return nil
 		}
-		p := object{"done": 0, "total": 0, "phase": "flash"}
+		p := object{"done": 0, "total": 0, "phase": "flash", "event": m["event"]}
 		for _, k := range []string{"phase", "done", "total", "storage", "partition", "component", "partition_done", "partition_total", "step_started_ms", "bytes_per_second"} {
 			if m[k] != nil {
 				p[k] = m[k]
 			}
 		}
+		if p["phase"] == "writing" {
+			w.progress.Measure(p, time.Now())
+		}
+		delete(p, "event")
 		q := w.record("progress")
 		var e error
 		q.Progress, e = flashDocument(p, 4096)
@@ -184,8 +189,9 @@ func (w *writeAttempt) event(j *job, component string) stationflash.EventSink {
 	}
 }
 func (w *writeAttempt) call(j *job, req object, component string) (object, error) {
+	w.progress = stationflash.NewWriteProgress(child(w.recorded, "executor_plan"))
 	result, e := j.flashWork(time.Hour, func() error { return w.check(j) }, true, func(ctx context.Context) (object, error) {
-		return j.s.config.Flash(j.verify.Context(ctx), "execute", req, w.event(j, component))
+		return j.s.flashRun(j.verify.Context(ctx), "execute", req, w.event(j, component))
 	})
 	if e != nil {
 		var failed *stationflash.Failure

@@ -298,8 +298,12 @@ func (app windowsInstallation) web(ctx context.Context, opts stationwindows.Opti
 		return stationweb.ConfigureAgent(cfg, o)
 	}
 	return serveStationWebWith(ctx, args, restart, configure, func(cfg stationweb.Config) error {
-		return ready(stationwindows.Ready{PID: os.Getpid(), Bind: cfg.Settings.Environment()["BIND"], Port: cfg.LocalPort,
+		err := ready(stationwindows.Ready{PID: os.Getpid(), Bind: cfg.Settings.Environment()["BIND"], Port: cfg.LocalPort,
 			Root: cfg.StaticRoot, Component: cfg.Updates.WebComponent(), Runtime: cfg.Updates.WebRuntime()})
+		if err == nil {
+			cfg.Updates.FinishSetup()
+		}
+		return err
 	})
 }
 
