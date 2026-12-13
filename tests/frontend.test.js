@@ -8760,6 +8760,8 @@ test('stale task history cannot replace newly selected board tasks', async () =>
   assert.equal(h.get('d-tasks').children[0].children[0].children[2].textContent, 'SN SN-B');
 });
 
+test('terminal receipts follow the latest authorized directory refresh', require('./session-list.test.js'));
+
 (async () => {
   for (const [name, fn] of tests) {
     await fn(); console.log('ok - ' + name);
