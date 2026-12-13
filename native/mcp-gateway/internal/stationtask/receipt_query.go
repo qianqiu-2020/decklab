@@ -134,7 +134,7 @@ func queryOne(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRepl
 		!validConnection(req.ConnectionID) {
 		return readFailure(404, "task not found")
 	}
-	record, err := readTask(ctx, conn, *req.TaskID, req.Actor)
+	record, err := readTask(ctx, conn, *req.TaskID, req.Actor, req.HideBatches)
 	if errors.Is(err, sql.ErrNoRows) {
 		return readFailure(404, "task not found")
 	}
@@ -274,15 +274,9 @@ func queryList(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRep
 	}
 	var clauses []string
 	var args []any
-	// Filter the journal before LIMIT/OFFSET. Either the receipt or the saved plan identifies a batch.
+	// Apply the same scope before pagination as for individual receipts.
 	if req.HideBatches {
-		clauses = append(clauses, "(kind!='hardware-enter-download' OR (json_extract(result,'$.operation') IS NOT 'identify-batch' "+
-			"AND NOT EXISTS (SELECT 1 FROM flash_details d WHERE d.task_id=tasks.id "+
-			"AND json_type(d.document,'$.identify_batch')='object')))")
-		// batchReaderRequest identifies the per-slot children, including after a restart.
-		clauses = append(clauses, "(kind!='flash-inspect' OR NOT EXISTS (SELECT 1 FROM flash_details d "+
-			"JOIN flash_requests r ON r.task_id=d.task_id WHERE d.task_id=tasks.id "+
-			"AND r.request_id GLOB ('identify-usb-'||json_extract(d.document,'$.parent_task_id')||'-slot[0-3]')))")
+		clauses = append(clauses, outsideIdentificationBatch)
 	}
 	if req.FlashHistory {
 		clauses = append(clauses, "kind IN ('flash','flash-inspect','flash-preview','ram-boot')")
@@ -336,7 +330,7 @@ func queryList(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRep
 	result := make([]json.RawMessage, 0, len(ids))
 	replyBytes := len(`{"status":200,"tasks":[]}`)
 	for _, id := range ids {
-		record, err := readTask(ctx, conn, id, req.Actor)
+		record, err := readTask(ctx, conn, id, req.Actor, false)
 		if err != nil {
 			return receiptUnavailable(err, "task receipts unavailable")
 		}
@@ -373,12 +367,26 @@ func readStrings(ctx context.Context, conn *sql.Conn, statement string, args ...
 	return result, rows.Err()
 }
 
-func readTask(ctx context.Context, conn *sql.Conn, id, actor string) (TaskReceipt, error) {
+// A batch may keep only its saved plan after interruption. Match its
+// per-slot readers by batchReaderRequest, not by the parent ID alone.
+// These predicates also guard request-ID lookups and flash event pages.
+const outsideIdentificationBatch = `(kind!='hardware-enter-download' OR (
+	json_extract(result,'$.operation') IS NOT 'identify-batch'
+	AND NOT EXISTS (SELECT 1 FROM flash_details d WHERE d.task_id=tasks.id
+		AND json_type(d.document,'$.identify_batch')='object')))
+	AND (kind!='flash-inspect' OR NOT EXISTS (SELECT 1 FROM flash_details d
+		JOIN flash_requests r ON r.task_id=d.task_id WHERE d.task_id=tasks.id
+		AND r.request_id GLOB ('identify-usb-'||json_extract(d.document,'$.parent_task_id')||'-slot[0-3]')))`
+
+func readTask(ctx context.Context, conn *sql.Conn, id, actor string, hideBatches bool) (TaskReceipt, error) {
 	const detailQuery = "SELECT id,kind,actor,client_id,state,progress,result,error,created,updated,cancel_requested," +
-		"(SELECT request_id FROM flash_requests r WHERE r.task_id=t.id)," +
-		"(SELECT document FROM flash_details d WHERE d.task_id=t.id) " +
-		"FROM tasks t WHERE id=?"
+		"(SELECT request_id FROM flash_requests r WHERE r.task_id=tasks.id)," +
+		"(SELECT document FROM flash_details d WHERE d.task_id=tasks.id) " +
+		"FROM tasks WHERE id=?"
 	statement := detailQuery
+	if hideBatches {
+		statement += " AND " + outsideIdentificationBatch
+	}
 	args := []any{id}
 	if actor != "web" {
 		statement += " AND actor=?"

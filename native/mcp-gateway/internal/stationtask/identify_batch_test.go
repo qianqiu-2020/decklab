@@ -124,11 +124,35 @@ func TestIdentifyBatchHistoryScope(t *testing.T) {
 			t.Fatalf("hidden=%t offset=%d: got %+v, id=%s, want %s", hidden, offset, reply, row.ID, want)
 		}
 	}
+	checkOne := func(task, request string, batch, events bool) {
+		t.Helper()
+		all := []ReceiptQuery{{TaskID: &task}, {RequestID: &request}}
+		if events {
+			var cursor int64
+			all = append(all, ReceiptQuery{TaskID: &task, FlashEventsAfter: &cursor})
+		}
+		for i, query := range all {
+			for _, hidden := range []bool{false, true} {
+				query.Actor = "web"
+				query.HideBatches = hidden
+				reply := ReadReceipt(ctx, conn, query)
+				if hidden && batch {
+					if reply.Status != 404 || reply.Task != nil || reply.FlashEvents != nil {
+						t.Errorf("batch %s query %d: restricted status=%d, want 404 without data", task, i, reply.Status)
+					}
+				} else if reply.Status != 200 || reply.Task == nil || reply.Task.ID != task || (i == 2 && reply.FlashEvents == nil) {
+					t.Errorf("task %s query %d hidden=%t: status=%d, want matching receipt", task, i, hidden, reply.Status)
+				}
+			}
+		}
+	}
 	check(false, 0, id)
+	checkOne(id, req.RequestID, true, false)
 	check(true, 0, fmt.Sprintf("%024x", 2))
 	check(true, 1, fmt.Sprintf("%024x", 1))
 	// The per-slot reader carries both the parent ID and the slot number.
 	// An ordinary single-board reader also has a parent, but no slot suffix.
+	batchExec(t, conn, "CREATE TABLE IF NOT EXISTS flash_events(task_id TEXT,cursor INTEGER,document TEXT,PRIMARY KEY(task_id,cursor))")
 	for i, request := range []string{"identify-usb-" + fmt.Sprintf("%024x", 2), batchReaderRequest(id, 3)} {
 		reader := fmt.Sprintf("%024x", i+10)
 		parent := []string{fmt.Sprintf("%024x", 2), id}[i]
@@ -137,6 +161,7 @@ func TestIdentifyBatchHistoryScope(t *testing.T) {
 		batchExec(t, conn, "INSERT INTO flash_requests VALUES('web',?,?,?)", request, strings.Repeat("0", 64), reader)
 		batchExec(t, conn, "INSERT INTO flash_details VALUES(?,?,0)", reader,
 			fmt.Sprintf("{\"operation\":\"eeprom-read\",\"parent_task_id\":%q}", parent))
+		checkOne(reader, request, i == 1, true)
 	}
 	check(true, 0, fmt.Sprintf("%024x", 10))
 	check(true, 1, fmt.Sprintf("%024x", 2))
@@ -145,6 +170,7 @@ func TestIdentifyBatchHistoryScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true, 0, fmt.Sprintf("%024x", 10))
+	checkOne(id, req.RequestID, true, false)
 }
 
 func TestIdentifyBatchAdmissionAndReplay(t *testing.T) {
