@@ -12,6 +12,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/stationusb"
 )
 
 var caseChannels = []string{"adb-command", "ssh-command", "serial-command"}
@@ -127,15 +128,21 @@ func (c *teamCase) check(ctx context.Context, j *job) (string, bool, error) {
 	if j.s.config.ADB == nil {
 		return "", false, problem(503, "控制机缺少 adb")
 	}
+	if e := j.s.checkADBBoard(ctx, j.target); e != nil {
+		return "", false, e
+	}
 	d, e := j.s.findADB(ctx, j.target, false, nil)
-	if e != nil || d.Serial != j.target.serial() || !j.s.config.ADB.Verify(d) {
+	if e != nil || d.Serial != j.target.serial() || stationusb.ValidPath(d.Port) && !d.Generation.Known() || !j.s.config.ADB.Verify(d) {
 		return "", false, problem(409, "无法确认团队任务当前的板卡 USB 接线")
 	}
 	project, delegated, e := c.platform.Match(ctx, c.mapping, d.Serial, d.Port)
 	if e != nil {
 		return "", false, e
 	}
-	if !j.s.current(j.target) || !j.s.config.ADB.Verify(d) {
+	if e := j.s.checkADBBoard(ctx, j.target); e != nil {
+		return "", false, e
+	}
+	if !j.s.config.ADB.Verify(d) {
 		return "", false, problem(409, "当前板卡连接已变化")
 	}
 	return project, delegated, nil
@@ -323,6 +330,9 @@ func (c *teamCase) await(j *job) error {
 			_ = c.platform.Cancel(ctx, tid)
 		}
 		status, e := c.platform.State(ctx, tid)
+		if errors.Is(e, stationcases.ErrPlanState) {
+			return e
+		}
 		if e == nil && stationcases.Terminal(status) {
 			if e = j.team(stationtask.TeamRun{Action: "terminal", PlatformID: tid, PlatformStatus: &status}); e != nil {
 				return e

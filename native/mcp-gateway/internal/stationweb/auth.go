@@ -7,6 +7,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"decklab/mcp-gateway/internal/stationvisual"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -23,9 +24,12 @@ import (
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationfleet"
 	"decklab/mcp-gateway/internal/stationsettings"
+	"decklab/mcp-gateway/internal/stationupdate"
 )
 
 type Config struct {
+	Updates                             *stationupdate.Service
+	Agent                               AgentOptions
 	Fleet                               *stationfleet.Node
 	Settings                            *stationsettings.Service
 	Store                               *stationaccess.Store
@@ -47,6 +51,7 @@ type Config struct {
 }
 
 type Server struct {
+	visual     stationvisual.Service
 	https      *webTLS
 	cfg        Config
 	passwordMu sync.RWMutex

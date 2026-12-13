@@ -35,7 +35,7 @@ func (s *Station) observations(ctx context.Context, ev stationuart.IdentityEvide
 		if record := res.Record.Board; record != nil {
 			var adb string
 			if old := s.boards[id]; old != nil {
-				adb = old.adbPath
+				adb = old.rememberedADB()
 			}
 			b, e := newBoard(*record, adb)
 			if e != nil {
@@ -260,7 +260,7 @@ func (s *Station) installBoard(ctx context.Context, v view, old *board, serial, 
 	}()
 	var adb string
 	if old != nil {
-		adb = old.adbPath
+		adb = old.rememberedADB()
 		if e = move.Stage(ctx, old.archive, ""); e != nil {
 			return e
 		}

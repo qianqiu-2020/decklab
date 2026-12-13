@@ -182,7 +182,7 @@ func (b *identificationBatch) attach(row *batchRow) error {
 	previous.record.LastSeen, previous.record.Label = epoch(), v.key()
 	path := ""
 	if old != nil {
-		path = old.adbPath
+		path = old.rememberedADB()
 	}
 	board, e := newBoard(*record, path)
 	if e != nil {

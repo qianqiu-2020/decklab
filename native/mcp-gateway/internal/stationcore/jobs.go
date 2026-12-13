@@ -120,7 +120,7 @@ func (s *Station) cancelOperation(r request) (object, error) {
 	return object{"ok": true}, e
 }
 func taskKinds() []string {
-	return []string{"serial-command", "adb-command", "ssh-command", "identify", "ssh-connect", "adb-connect", "ssh-enable", "file-upload", "file-download", "file-copy", "hardware-reset", "hardware-enter-download", "hardware-power-on", "hardware-power-off", "hardware-wake", "image-prepare", "image-download", "flash-preview", "flash", "ram-boot", "nor-backup", "desktop-input", "board-test"}
+	return []string{"serial-command", "adb-command", "ssh-command", "identify", "ssh-connect", "adb-connect", "ssh-enable", "file-upload", "file-download", "file-copy", "hardware-reset", "hardware-enter-download", "hardware-power-on", "hardware-power-off", "hardware-wake", "image-prepare", "image-download", "flash-preview", "flash", "ram-boot", "nor-backup", "desktop-input", "board-test", "serial-rescue"}
 }
 
 var (
@@ -190,9 +190,15 @@ func (s *Station) submit(r request) (object, error) {
 	}
 	// A previously pending attachment may have acquired its final label.
 	// Resolve its immutable request before looking up the mutable directory.
-	if kind == "identify" || isTerminalJob(kind) {
+	if kind == "serial-rescue" && (r.path != "rescue" || !r.owner || r.actor != "web") {
+		return nil, problem(400, "invalid serial rescue route")
+	}
+	if kind == "identify" || kind == "serial-rescue" || isTerminalJob(kind) {
 		var err error
 		doc := r.operationInput()
+		if kind == "serial-rescue" {
+			doc = object{"kind": kind, "mode": "rebind", "serial": text(r.data, "serial"), "connection_id": text(r.data, "connection_id")}
+		}
 		digest, err = s.registry.Digest(r.ctx, doc)
 		if err != nil {
 			return nil, err
@@ -224,6 +230,8 @@ func (s *Station) submit(r request) (object, error) {
 		doc, e = j.remoteCommand()
 	case "identify":
 		e = j.identify()
+	case "serial-rescue":
+		e = j.prepareRescue()
 	case "ssh-enable":
 		if !r.owner {
 			return nil, problem(403, "只有主访问身份可以启用 SSH")
@@ -417,6 +425,7 @@ func (j *job) execute() {
 }
 func (j *job) configure(q *stationtask.Transition) {
 	q.ShellCase = j.kind == "board-test"
+	q.SerialRescue = j.kind == "serial-rescue"
 	q.TaskID = j.id
 	q.Control = j.boardControl != nil
 	if isTerminalJob(j.kind) {

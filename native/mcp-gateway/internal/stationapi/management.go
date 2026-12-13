@@ -46,7 +46,7 @@ func managementTool(name string) bool {
 		"list_agent_grants", "create_agent_grant", "revoke_agent_grant", "create_web_share_link", "set_log_alias", "confirm_task_recovery":
 		return true
 	}
-	return settingsTool(name) || fleetTool(name)
+	return settingsTool(name) || fleetTool(name) || updateTool(name)
 }
 
 func (s *Session) manage(ctx context.Context, a Attachment, name string, args Object) (Object, error) {
@@ -74,6 +74,9 @@ func (s *Session) manage(ctx context.Context, a Attachment, name string, args Ob
 	}
 	if fleetTool(name) {
 		return s.fleet(ctx, name, args)
+	}
+	if updateTool(name) {
+		return s.update(ctx, name, args)
 	}
 	if settingsTool(name) {
 		return s.settings(ctx, name, args)

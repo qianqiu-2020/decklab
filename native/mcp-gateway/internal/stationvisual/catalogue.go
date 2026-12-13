@@ -1,0 +1,318 @@
+//go:build decklab_registry_slice
+
+package stationvisual
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+
+	"decklab/mcp-gateway/internal/stationagent"
+	"decklab/mcp-gateway/internal/stationconfig"
+)
+
+var loginActions = []string{"reject-password", "sign-in", "lock-unlock", "logout-login"}
+var samples = []string{"release-image.png", "release-document.pdf", "release-video.mp4", "release-tone.ogg"}
+var inputTools = []string{"click_desktop", "press_desktop_key", "drag_desktop", "scroll_desktop", "type_desktop_text"}
+var fields = []string{"title", "steps", "assertion"}
+
+func definition(payload Object) (Object, error) {
+	d := Object{}
+	for _, k := range fields {
+		limit := 2000
+		if k == "title" {
+			limit = 120
+		}
+		v := strings.TrimSpace(str(payload, k))
+		if v == "" || strings.ContainsRune(v, 0) || !fits(v, limit) {
+			return nil, problem(400, "请填写用例名称、执行步骤和判据，并核对长度")
+		}
+		d[k] = v
+	}
+	return d, nil
+}
+
+func inputs(value any, mode string) (Object, error) {
+	limits, e := stationagent.CheckLimits(mode, value)
+	if e != nil {
+		return nil, problem(400, "图形输入类型或次数无效")
+	}
+	return limits, nil
+}
+
+func (s *Service) loadCatalogue(path string) (Object, error) {
+	invalid := problem(503, "图形用例目录格式无效")
+	var doc Object
+	if e := readJSON(path, 512<<10, &doc); e != nil {
+		if errors.Is(e, os.ErrNotExist) {
+			return nil, e
+		}
+		return nil, invalid
+	}
+	user := str(doc, "media_test_user")
+	if has(doc, "media_test_user") && doc["media_test_user"] != user || user != "" && !accountPattern.MatchString(user) {
+		return nil, invalid
+	}
+	items, _ := doc["gui_checks"].([]any)
+	if len(items) < 1 || len(items) > 100 {
+		return nil, invalid
+	}
+	var legacy Object
+	cases := []Object{}
+	for _, item := range items {
+		row, _ := item.(Object)
+		key, stage, mode := str(row, "id"), str(row, "session"), str(row, "desktop")
+		if !casePattern.MatchString(key) || find(cases, key) != nil || stage != "login" && stage != "desktop" && stage != "setup" || mode != "interact" && mode != "observe" {
+			return nil, invalid
+		}
+		if _, e := definition(row); e != nil {
+			return nil, invalid
+		}
+		c := Object{}
+		for _, k := range []string{"id", "title", "session", "desktop", "steps", "assertion"} {
+			c[k] = row[k]
+		}
+		if stage == "login" {
+			action := str(row, "login_action")
+			if !has(row, "login_action") {
+				if legacy == nil {
+					legacy = Object{}
+					e := readJSON(filepath.Join(s.root, "legacy-components.json"), 512<<10, &legacy)
+					if e != nil && !errors.Is(e, os.ErrNotExist) {
+						return nil, invalid
+					}
+				}
+				action = str(obj(legacy, "login_actions"), key)
+			}
+			if !slices.Contains(loginActions, action) {
+				return nil, problem(503, "登录用例需要有效的 login_action")
+			}
+			c["login_action"] = action
+		} else if has(row, "login_action") {
+			return nil, problem(503, "login_action 仅适用于登录用例")
+		}
+		required, ok := row["required_inputs"].([]any)
+		if !ok {
+			if has(row, "required_inputs") {
+				return nil, invalid
+			}
+			required = []any{}
+		}
+		limits, e := inputs(row["input_limits"], mode)
+		if e != nil || limits != nil && stage == "login" {
+			return nil, invalid
+		}
+		if limits != nil {
+			c["input_limits"] = limits
+		}
+		counts := map[string]int{}
+		for _, entry := range required {
+			tool, _ := entry.(string)
+			counts[tool]++
+			if !slices.Contains(inputTools, tool) || limits != nil && counts[tool] > integer(limits[tool]) {
+				return nil, invalid
+			}
+		}
+		fixture := str(row, "fixture")
+		camera, _ := row["camera_test_card"].(bool)
+		if has(row, "fixture") && row["fixture"] != fixture || fixture != "" && (!slices.Contains(samples, fixture) || !strings.Contains(str(row, "steps"), "{sample}")) || has(row, "camera_test_card") && row["camera_test_card"] != camera {
+			return nil, invalid
+		}
+		requirement := ""
+		switch {
+		case stage == "login":
+			requirement = "需要已保存的专用 GNOME 登录账号"
+		case fixture != "":
+			requirement = "使用专用测试账号和固定媒体样例"
+		case camera:
+			requirement = "需要相机和测试卡"
+		}
+		c["fixture"], c["camera_test_card"], c["required_inputs"], c["requirement"], c["pixel_check"] = fixture, camera, required, requirement, str(row, "pixel_check")
+		if has(row, "pixel_check") {
+			c["pixel_check"] = row["pixel_check"]
+		}
+		cases = append(cases, c)
+	}
+	return Object{"media_test_user": user, "cases": cases, "revision": digest(stationconfig.Canonical([]any{user, cases}))}, nil
+}
+
+func (s *Service) custom() ([]Object, error) {
+	var cases []Object
+	err := readJSON(filepath.Join(s.base, "visual-custom-cases.json"), 4<<20, &cases)
+	if errors.Is(err, os.ErrNotExist) {
+		return []Object{}, nil
+	}
+	if err != nil || cases == nil || len(cases) > 100 {
+		return nil, problem(503, "自定义图形用例目录格式无效")
+	}
+	for _, c := range cases {
+		if _, err := definition(c); err != nil || !casePattern.MatchString(str(c, "id")) || c["custom"] != true || c["session"] != "desktop" || c["desktop"] != "observe" && c["desktop"] != "interact" {
+			return nil, problem(503, "自定义图形用例目录格式无效")
+		}
+		if _, err := inputs(c["input_limits"], str(c, "desktop")); err != nil {
+			return nil, err
+		}
+	}
+	return cases, nil
+}
+
+func (s *Service) catalogue() (Object, error) {
+	roots := []string{s.base}
+	if runtime.GOOS != "windows" {
+		roots = append(roots, "/etc/decklab")
+	}
+	roots = append(roots, s.root)
+	result := Object{"revision": "", "cases": []Object{}, "media_test_user": ""}
+	for _, base := range roots {
+		if base == "" {
+			continue
+		}
+		c, e := s.loadCatalogue(filepath.Join(base, "visual-cases.json"))
+		if errors.Is(e, os.ErrNotExist) {
+			continue
+		}
+		if e != nil {
+			return nil, e
+		}
+		result = c
+		break
+	}
+	custom, e := s.custom()
+	if e != nil {
+		return nil, e
+	}
+	if len(custom) > 0 {
+		result["cases"] = append(rows(result["cases"]), custom...)
+		result["revision"] = digest(stationconfig.Canonical([]any{result["revision"], custom}))
+	}
+	return result, nil
+}
+
+func (s *Service) Catalogue() (Object, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.catalogue()
+}
+
+func (s *Service) SaveCase(payload Object) (Object, error) {
+	d, e := definition(payload)
+	if e != nil {
+		return nil, e
+	}
+	if has(payload, "desktop") {
+		if payload["desktop"] != "observe" && payload["desktop"] != "interact" {
+			return nil, problem(400, "图形用例的桌面权限无效")
+		}
+		d["desktop"] = payload["desktop"]
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cases, e := s.custom()
+	if e != nil {
+		return nil, e
+	}
+	var c Object
+	if payload["case_id"] == nil {
+		if len(cases) >= 100 {
+			return nil, problem(409, "自定义图形用例已达 100 项上限")
+		}
+		mode := "observe"
+		if payload["input_limits"] != nil {
+			mode = "interact"
+		}
+		c = Object{"id": "CASE-" + strings.ToUpper(uid()), "version": 0, "session": "desktop", "desktop": mode, "input_limits": nil, "required_inputs": []any{}, "requirement": "", "custom": true, "pixel_check": "", "fixture": "", "camera_test_card": false}
+		cases = append(cases, c)
+	} else {
+		c = find(cases, str(payload, "case_id"))
+		if c == nil {
+			return nil, problem(404, "找不到可修改的自定义图形用例")
+		}
+		if integer(c["version"]) != integer(payload["version"]) {
+			return nil, problem(409, "用例已修改，请刷新目录后重新编辑")
+		}
+	}
+	maps.Copy(c, d)
+	if has(payload, "input_limits") || has(d, "desktop") {
+		limits, err := inputs(payload["input_limits"], str(c, "desktop"))
+		if err != nil {
+			return nil, err
+		}
+		c["input_limits"] = limits
+	}
+	c["version"] = integer(c["version"]) + 1
+	if e = saveJSON(filepath.Join(s.base, "visual-custom-cases.json"), cases); e != nil {
+		return nil, e
+	}
+	return c, nil
+}
+
+const draftInstruction = "为已登录桌面的图形测试生成可复现的中文用例。用 record_case_definition 返回名称、步骤和判据。写清起始条件、可操作步骤、画面证据和通过、失败、环境阻塞判据。可操作对象只限截图、鼠标、滚轮和键盘。网页用例写清站点、搜索词、找不到指定内容时的结果、用两次观察确认播放进度。遇到可关闭的验证码弹窗可点关闭，验证挡住且无法关闭时记录并判无结论。缺失的专用账号、内容链接、样例或依赖写为前置条件，不编造。不要加入密码，不执行任何操作。"
+
+func Draft(ctx context.Context, payload Object, model string, request func(context.Context, Object) (Object, error)) (Object, error) {
+	description := str(payload, "description")
+	if has(payload, "description") && payload["description"] != description || !fits(description, 3000) {
+		return nil, problem(400, "测试描述无效")
+	}
+	current := obj(payload, "current")
+	if current == nil {
+		if has(payload, "current") {
+			return nil, problem(400, "当前草稿格式无效")
+		}
+		current = Object{}
+	}
+	empty := strings.TrimSpace(description) == ""
+	for k, v := range current {
+		text, ok := v.(string)
+		if !ok || !fits(text, 2000) || !slices.Contains(fields, k) {
+			return nil, problem(400, "当前草稿格式无效")
+		}
+		if strings.TrimSpace(text) != "" {
+			empty = false
+		}
+	}
+	if empty {
+		return nil, problem(400, "请先填写测试描述或用例草稿")
+	}
+	params := Object{}
+	for _, k := range fields {
+		params[k] = Object{"type": "string"}
+	}
+	user, _ := json.Marshal(Object{"description": description, "current": current})
+	fn := Object{"name": "record_case_definition", "description": "Return one editable graphical test case draft", "parameters": Object{"type": "object", "properties": params, "required": fields}}
+	body := Object{"model": model, "messages": []Object{{"role": "system", "content": draftInstruction}, {"role": "user", "content": string(user)}}, "tools": []Object{{"type": "function", "function": fn}}, "max_tokens": 4096}
+	if strings.HasPrefix(strings.ToLower(model), "deepseek-") {
+		body["thinking"] = Object{"type": "disabled"}
+	}
+	answer, e := request(ctx, body)
+	if e != nil {
+		return nil, e
+	}
+	if obj(answer, "body") != nil {
+		answer = obj(answer, "body")
+	}
+	invalid := problem(502, "模型未返回完整的用例草稿，请重试或手动填写")
+	choices := rows(answer["choices"])
+	if len(choices) == 0 {
+		return nil, invalid
+	}
+	message := obj(choices[0], "message")
+	content := str(message, "content")
+	if calls := rows(message["tool_calls"]); len(calls) > 0 {
+		f := obj(calls[0], "function")
+		if len(calls) != 1 || f["name"] != "record_case_definition" {
+			return nil, invalid
+		}
+		content = str(f, "arguments")
+	}
+	var d Object
+	if json.Unmarshal([]byte(content), &d) != nil {
+		return nil, invalid
+	}
+	return definition(d)
+}

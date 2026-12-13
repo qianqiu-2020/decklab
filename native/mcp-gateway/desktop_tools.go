@@ -27,6 +27,10 @@ func desktopResult(ctx context.Context, s *stationapi.Session, name string, raw 
 	if name != "capture_desktop" && name != "watch_desktop" && name != "desktop_input" {
 		return stationResult(data)
 	}
+	return desktopImageResult(data)
+}
+
+func desktopImageResult(data stationapi.Object) *mcp.CallToolResult {
 	image, _ := data["png_base64"].(string)
 	delete(data, "png_base64")
 	meta, err := json.Marshal(data)

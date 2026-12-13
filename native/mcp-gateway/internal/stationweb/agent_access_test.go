@@ -1,0 +1,225 @@
+//go:build decklab_registry_slice
+
+package stationweb
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationaccess"
+	"decklab/mcp-gateway/internal/stationagent"
+)
+
+func agentBody(v object) string { b, _ := json.Marshal(v); return string(b) }
+func agentSettings(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"KEY", "MODEL", "URL", "HTTPS_PROXY"} {
+		t.Setenv("DECKLAB_DEVICE_AGENT_"+k, "")
+	}
+}
+func agentFixture(t *testing.T, o AgentOptions, backend http.HandlerFunc) *Server {
+	t.Helper()
+	agentSettings(t)
+	s := fixture(t, backend, func(c *Config) {
+		store, e := stationaccess.Open(t.Context(), filepath.Join(o.Base, "agent-grants.sqlite3"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { store.Close() })
+		c.Store = store
+		if e = ConfigureAgent(c, o); e != nil {
+			t.Fatal(e)
+		}
+	})
+	t.Cleanup(s.CloseAgent)
+	return s
+}
+func startPrivateAgent(t *testing.T, s *Server, o AgentOptions) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- ServeAgent(ctx, o, Config{Backend: s.cfg.Backend}, func() { close(ready) }) }()
+	select {
+	case <-ready:
+	case e := <-done:
+		cancel()
+		t.Fatal("private worker startup", e)
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("private worker unavailable")
+	}
+	stopped := false
+	closeWorker := func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		cancel()
+		select {
+		case e := <-done:
+			if e != nil {
+				t.Error(e)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("worker did not exit")
+		}
+	}
+	t.Cleanup(closeWorker)
+	return closeWorker
+}
+func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
+	// Reserve the test certificate and port locally. The worker then opens its
+	// own HTTPS listener with a per-run token and the same private trust root.
+	cert := httptest.NewTLSServer(nil)
+	roots := x509.NewCertPool()
+	roots.AddCert(cert.Certificate())
+	base := t.TempDir()
+	o := AgentOptions{Base: base, Root: base, URL: cert.URL, Token: stationagent.NewID(), TLS: cert.TLS.Clone(), RootCAs: roots}
+	cert.Close()
+	s := agentFixture(t, o, nil)
+	stop := startPrivateAgent(t, s, o)
+	client := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DisableKeepAlives: true}}
+	for _, test := range []struct {
+		path, token string
+		status      int
+	}{{"/healthz", "", 403}, {"/healthz", o.Token, 200}, {"/api/device-agent", o.Token, 403}, {"/api/devices", o.Token, 403}} {
+		r, _ := http.NewRequest("GET", o.URL+test.path, nil)
+		r.Header.Set(runnerToken, test.token)
+		res, e := client.Do(r)
+		if e != nil {
+			t.Fatal(e)
+		}
+		res.Body.Close()
+		if res.StatusCode != test.status {
+			t.Fatal("private worker authentication", res.StatusCode)
+		}
+	}
+	owner := s.admin()
+	maintainer := issue(t, s, "device", "maintainer")
+	all := issue(t, s, "all", "maintainer")
+	observer := issue(t, s, "device", "observer")
+	operator := issue(t, s, "device", "operator")
+	connection := issue(t, s, "connection", "maintainer")
+	for _, test := range []struct {
+		token   string
+		status  int
+		manager bool
+	}{{owner, 200, true}, {maintainer, 200, false}, {all, 200, false}, {observer, 403, false}, {operator, 403, false}, {connection, 403, false}} {
+		r := bearer(request("/api/device-agent", ""), test.token)
+		// An external runner assertion must not promote the authenticated caller.
+		r.Header.Set(runnerOwner, "1")
+		r.Header.Set(runnerToken, o.Token)
+		v := output(t, call(t, s, r, test.status))
+		if has(v, "url") != test.manager || has(v, "config_revision") != test.manager {
+			t.Fatal("model settings exposed")
+		}
+		if !test.manager {
+			for _, path := range []string{"/api/device-agent/config", "/api/device-agent/runtime"} {
+				call(t, s, bearer(request(path, "{}"), test.token), 403)
+			}
+		}
+	}
+	state := output(t, call(t, s, bearer(request("/api/device-agent", ""), owner), 200))
+	key := stationagent.NewID()
+	rev := stationagent.NewID()
+	data := object{"url": "https://models.example.test", "expected_revision": state["config_revision"], "request_id": rev, "key": key}
+	remote := bearer(request("/api/device-agent/config", agentBody(data)), owner)
+	remote.RemoteAddr = "192.0.2.1:1024"
+	call(t, s, remote, 403)
+	saved := call(t, s, bearer(request("/api/device-agent/config", agentBody(data)), owner), 200)
+	if strings.Contains(saved.Body.String(), key) || output(t, saved)["config_revision"] != rev {
+		t.Fatal("credential exposure or missing save")
+	}
+	if output(t, call(t, s, bearer(request("/api/device-agent/config", agentBody(data)), owner), 409))["code"] != "model-endpoint-changed" {
+		t.Fatal("stale save was accepted")
+	}
+	token, m, e := s.cfg.Store.Invite(t.Context(), "helper", "maintainer", false, 3600)
+	if e != nil {
+		t.Fatal(e)
+	}
+	member := func(path, body string) *http.Request {
+		r := request(path, body)
+		r.AddCookie(&http.Cookie{Name: "decklab_share", Value: token})
+		return r
+	}
+	if output(t, call(t, s, member("/api/device-agent", ""), 200))["can_configure"] != false {
+		t.Fatal("member configuration")
+	}
+	call(t, s, member("/api/device-agent", "{}"), 403)
+	c, e := stationagent.OpenChats(t.Context(), base)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	chat, turn := stationagent.NewID(), stationagent.NewID()
+	doc := object{"principal": "collaborator/" + m.ID, "principal_name": m.Name, "chat_id": chat, "turn_id": turn, "message": "demo", "source": "web"}
+	if e = c.Begin(t.Context(), doc); e != nil {
+		t.Fatal(e)
+	}
+	png := []byte("\x89PNG\r\n\x1a\n")
+	if ok, e := c.SaveFrame(t.Context(), turn, object{"id": "frame"}, base64.StdEncoding.EncodeToString(png)); e != nil || !ok {
+		t.Fatal("frame save", e)
+	}
+	query := fmt.Sprintf("?chat_id=%s&turn_id=%s", chat, turn)
+	if agentObject(output(t, call(t, s, member("/api/device-agent/chats"+query, ""), 200))["turn"])["state"] != "running" {
+		t.Fatal("live turn")
+	}
+	for _, path := range []string{"/api/device-agent/chats" + query, "/api/device-agent/frame" + query + "&frame_id=frame"} {
+		call(t, s, bearer(request(path, ""), maintainer), 404)
+	}
+	if e = c.Finish(t.Context(), turn, object{"answer": "done"}, 200); e != nil {
+		t.Fatal(e)
+	}
+	stop()
+	if agentObject(output(t, call(t, s, bearer(request("/api/device-agent/chats"+query, ""), owner), 200))["turn"])["answer"] != "done" {
+		t.Fatal("archive unavailable during worker restart")
+	}
+	if w := call(t, s, member("/api/device-agent/frame"+query+"&frame_id=frame", ""), 200); w.Header().Get("Content-Type") != "image/png" || w.Body.String() != string(png) {
+		t.Fatal("original screenshot unavailable")
+	}
+	if _, e = s.cfg.Store.Change(t.Context(), m, true); e != nil {
+		t.Fatal(e)
+	}
+	call(t, s, member("/api/device-agent/chats"+query, ""), 401)
+	call(t, s, bearer(request("/api/device-agent", ""), owner), 503)
+	if _, e = os.Stat(filepath.Join(base, "fleet-node.sqlite3")); !os.IsNotExist(e) {
+		t.Fatal("worker started a second registration")
+	}
+}
+func TestAgentAdmissionAndRequestScope(t *testing.T) {
+	base := t.TempDir()
+	s := agentFixture(t, AgentOptions{Base: base, Root: base}, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/devices" {
+			t.Fatal("unexpected board change")
+		}
+		reply(w, 200, object{"devices": []object{{"key": "board", "serial": "other", "connection_id": "link", "alive": true}}})
+	})
+	maintainer := issue(t, s, "device", "maintainer")
+	call(t, s, bearer(request("/api/device-agent/check", `{"key":"board","connection_id":"link"}`), maintainer), 404)
+	call(t, s, bearer(request("/api/board-agent", `{"key":"board","connection_id":"link","message":"status"}`), s.admin()), 403)
+	for _, extra := range []object{{"desktop": "interact"}, {"allow_board_commands": true}, {"share_terminal": true}, {"allow_visual_cases": true}, {"browser_execution": true}, {"stream_answer": true}, {"include_screenshot": true}, {"chat_id": stationagent.NewID()}} {
+		extra["key"] = "board"
+		extra["connection_id"] = "link"
+		extra["message"] = "inspect"
+		call(t, s, bearer(request("/api/board-agent", agentBody(extra)), maintainer), 400)
+	}
+	for _, msg := range []string{`{"message":" " }`, `{"message":"test","desktop":123}`, `{"message":"test","key":false}`, `{"message":"a","message":"b"}`, `{"message":"test","share_serial":"true"}`} {
+		call(t, s, bearer(request("/api/device-agent", msg), s.admin()), 400)
+	}
+	v := output(t, call(t, s, bearer(request("/api/device-agent/check", "{}"), s.admin()), 200))
+	if v["ready"] != false || v["runtime"] != "unconfigured" {
+		t.Fatal("unconfigured runtime")
+	}
+}

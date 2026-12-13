@@ -1,0 +1,245 @@
+//go:build decklab_registry_slice
+
+package stationweb
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"decklab/mcp-gateway/internal/stationagent"
+	"decklab/mcp-gateway/internal/stationvisual"
+)
+
+func (s *Server) visualService() *stationvisual.Service {
+	s.visual.Init(s.cfg.Agent.Base, s.cfg.Agent.Root, s.cfg.Agent.link != nil)
+	return &s.visual
+}
+func (s *Server) visualArchive(runID string) (string, object, error) {
+	return s.visualService().Archive(runID)
+}
+func (s *Server) visualScreenshot(runID, caseID, principal, serial, before string) ([]byte, error) {
+	return s.visualService().Screenshot(runID, caseID, principal, serial, before)
+}
+
+func visualParams(r *http.Request) (object, error) {
+	if r.Method == http.MethodPost {
+		limit := agentLimit(r.URL.Path)
+		if r.URL.Path == "/api/visual-case-run" {
+			limit = 4096
+		}
+		raw, e := readBody(r, limit)
+		if e != nil || !mediaJSON(r) {
+			return nil, visualError(400, "图形用例请求无效")
+		}
+		d, e := decode(raw)
+		if e != nil {
+			return nil, visualError(400, "图形用例请求无效")
+		}
+		return d, nil
+	}
+	q, e := url.ParseQuery(r.URL.RawQuery)
+	if e != nil {
+		return nil, visualError(400, "图形用例查询无效")
+	}
+	data := object{}
+	for k, v := range q {
+		if len(v) != 1 {
+			return nil, visualError(400, "图形用例查询无效")
+		}
+		data[k] = v[0]
+	}
+	return data, nil
+}
+
+func (s *Server) visualRoute(w http.ResponseWriter, r *http.Request, p principal) {
+	if !p.owner && (p.grant == nil || p.grant.Scope != "device") {
+		failure(w, 403, "需要主访问凭证或板卡设备授权", "")
+		return
+	}
+	params, e := visualParams(r)
+	if e != nil || !p.allows(r.Method, r.URL.Path, params) {
+		if e != nil {
+			failure(w, 400, e.Error(), "")
+		} else {
+			failure(w, 403, "当前分享权限不包含此操作", "collaboration-permission-required")
+		}
+		return
+	}
+	result, png, status, e := s.visualCall(r, p, params)
+	if !s.agentCurrent(r.Context(), r, p) {
+		failure(w, 403, "授权已过期或撤销", "")
+		return
+	}
+	if e != nil {
+		issue := stationvisual.SafeError(e)
+		failure(w, issue.Status, issue.Message, issue.Code)
+		return
+	}
+	if status == 0 {
+		s.agentProxy(w, r, p)
+		return
+	}
+	if png != nil {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Length", strconv.Itoa(len(png)))
+		w.WriteHeader(200)
+		_, _ = w.Write(png)
+		return
+	}
+	reply(w, status, result)
+}
+
+func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []byte, int, error) {
+	ctx := r.Context()
+	write := r.Method == http.MethodPost
+	actor, reader, serial, readSerial := "web", "web", "", ""
+	if !p.owner {
+		actor, reader, serial = p.grant.Actor, p.grant.Actor, p.grant.Serial
+		if p.maintainer() {
+			reader, readSerial = "web", serial
+		}
+	}
+	path := strings.TrimPrefix(r.URL.Path, "/api/")
+	service := s.visualService()
+	var data object
+	var pixels []byte
+	var e error
+	switch path {
+	case "visual-case-catalog":
+		data, e = service.Catalogue()
+		if !p.owner && e == nil {
+			data["can_edit"] = false
+		}
+	case "visual-case-definition":
+		if !p.owner {
+			return nil, nil, 403, visualError(403, "需要主访问权限才能管理图形用例")
+		}
+		switch d["action"] {
+		case "save":
+			data, e = service.SaveCase(d)
+		case "draft":
+			model, err := stationagent.ModelConfig(s.cfg.Agent.Base, s.cfg.Agent.Root)
+			if err != nil {
+				return nil, nil, 503, err
+			}
+			data, e = stationvisual.Draft(ctx, d, model.Name, model.Request)
+		default:
+			return nil, nil, 400, visualError(400, "未知的图形用例操作")
+		}
+	case "visual-login-account":
+		if !p.owner && (write || !p.maintainer()) {
+			return nil, nil, 403, visualError(403, "只有主访问凭证可以设置专用登录账号")
+		}
+		board, err := s.visualBoard(ctx, p, d)
+		if err != nil {
+			return nil, nil, 409, err
+		}
+		if !write {
+			d = nil
+		}
+		data, e = service.Account(str(board, "serial"), p.owner, d)
+	case "visual-case-screenshot":
+		pixels, e = service.Screenshot(str(d, "run_id"), str(d, "case_id"), reader, readSerial, str(d, "before"))
+	case "visual-case-run":
+		if write {
+			board, err := s.visualBoard(ctx, p, d)
+			if err != nil {
+				return nil, nil, 409, err
+			}
+			data, e = service.Start(d, actor, board, false, s.visualBind(r, p, board), s.visualModel(true))
+			return data, nil, 202, e
+		}
+		if has(d, "serial") {
+			if !p.owner && d["serial"] != serial {
+				return nil, nil, 403, visualError(403, "只能查看授权板卡的图形执行记录")
+			}
+			data, e = service.History(str(d, "serial"), str(d, "before"))
+		} else {
+			data, e = service.Status(str(d, "run_id"), reader, readSerial)
+			if e == nil && s.cfg.Agent.link != nil && data["state"] == "running" {
+				return nil, nil, 0, nil
+			}
+		}
+	case "visual-case-replay":
+		var store *stationagent.Chats
+		if d["recorded"] != "1" {
+			if s.cfg.Agent.link != nil {
+				run, err := service.Status(str(d, "run_id"), "web", serial)
+				if err != nil {
+					return nil, nil, 404, err
+				}
+				if run["state"] == "running" {
+					return nil, nil, 0, nil
+				}
+			}
+			store, e = stationagent.OpenChats(ctx, s.cfg.Agent.Base)
+			if e != nil {
+				return nil, nil, 503, e
+			}
+			defer store.Close()
+		}
+		data, pixels, e = service.Replay(ctx, store, serial, d)
+	case "board-visual-test":
+		if p.owner {
+			return nil, nil, 403, visualError(403, "需要原图形测试的板卡设备授权")
+		}
+		if write {
+			board, err := s.visualBoard(ctx, p, d)
+			if err != nil {
+				return nil, nil, 409, err
+			}
+			result, status, err := service.AdHoc(ctx, d, board, s.visualBind(r, p, board), s.visualModel(false))
+			return result, nil, status, err
+		}
+		store, err := stationagent.OpenChats(ctx, s.cfg.Agent.Base)
+		if err != nil {
+			return nil, nil, 503, err
+		}
+		defer store.Close()
+		data, pixels, e = stationvisual.BoardReplay(ctx, store, serial, actor, d)
+	default:
+		return nil, nil, 404, visualError(404, "not found")
+	}
+	return data, pixels, 200, e
+}
+
+func (s *Server) visualTool(ctx context.Context, r *http.Request, p principal, board object, turnID, name string, args object) (object, error) {
+	if !p.owner || !s.agentCurrent(ctx, r, p) || str(board, "serial") == "" {
+		return nil, visualError(403, "图形用例需要主访问凭证及指定板卡")
+	}
+	service := s.visualService()
+	var data object
+	var e error
+	switch name {
+	case "list_visual_cases":
+		catalog, e := service.Catalogue()
+		if e != nil {
+			return nil, stationvisual.SafeError(e)
+		}
+		list, _ := catalog["cases"].([]object)
+		entries := []object{}
+		for _, c := range list {
+			entries = append(entries, object{"id": c["id"], "title": c["title"], "session": c["session"], "requirement": c["requirement"]})
+		}
+		return object{"revision": catalog["revision"], "cases": entries}, nil
+	case "start_visual_case_run":
+		data, e = service.Start(stationvisual.AgentRequest(turnID, args), "web", board, true, s.visualBind(r, p, board), s.visualModel(true))
+	case "get_visual_case_run":
+		data, e = service.Status(str(args, "run_id"), "web", str(board, "serial"))
+	default:
+		return nil, visualError(400, "未知的图形用例操作")
+	}
+	if e != nil {
+		return nil, stationvisual.SafeError(e)
+	}
+	summary := object{}
+	for _, k := range []string{"run_id", "title", "state", "results", "error"} {
+		if has(data, k) {
+			summary[k] = data[k]
+		}
+	}
+	return summary, nil
+}

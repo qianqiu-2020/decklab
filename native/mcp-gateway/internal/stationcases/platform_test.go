@@ -2,6 +2,7 @@ package stationcases
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +36,8 @@ func fixturePlatform(t *testing.T, handler func(*http.Request, object) any) *Pla
 				return
 			}
 			conn.Close()
+		case "denied":
+			w.WriteHeader(http.StatusForbidden)
 		case "redirect":
 			http.Redirect(w, r, "/unexpected", http.StatusFound)
 		case "duplicate":
@@ -279,5 +282,56 @@ func TestCasePlatformMappingAndRetry(t *testing.T) {
 	}
 	if rows, _, e := p.Logs(ctx, "job", 3, 2); e != nil || len(rows) != 1 {
 		t.Fatal("missing logs", e)
+	}
+}
+
+func TestCasePlanAndEnrollmentIdentity(t *testing.T) {
+	var calls atomic.Int32
+	p := fixturePlatform(t, func(r *http.Request, body object) any {
+		calls.Add(1)
+		switch r.URL.Path {
+		case "/api/deviceNode/add":
+			return "denied"
+		case "/api/taskInfo/9":
+			return object{"id": 8, "status": 2}
+		default:
+			t.Error("unexpected platform call")
+			return nil
+		}
+	})
+	if _, e := p.State(t.Context(), 9); !errors.Is(e, ErrPlanState) {
+		t.Fatal("accepted another plan's status")
+	}
+	var denied *HTTPError
+	if e := p.Register(t.Context(), "/deviceNode/add", object{}); !errors.As(e, &denied) || denied.Status != 403 {
+		t.Fatal("upstream permission denial lost")
+	}
+	if e := p.Register(t.Context(), "/taskInfo/start", object{}); e == nil || calls.Load() != 2 {
+		t.Fatal("unexpected write or automatic retry")
+	}
+}
+func TestCaseWorkbenchSource(t *testing.T) {
+	dir := t.TempDir()
+	w := Workbench{Base: dir, System: filepath.Join(dir, "system.json"), GUI: dir}
+	if e := os.WriteFile(w.System, []byte(`{"node_id":"station","first_com":1,"slots":{"1":"ONE"}}`), 0640); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(w.ConfigPath(), []byte(`{"node_id":"other"}`), 0600); e != nil {
+		t.Fatal(e)
+	}
+	extra := `{"station":[null,null,null,"station",1],"boards":{"2":{"serial":"TWO","project":"K1"}},"paused_slots":["1"]}`
+	if e := os.WriteFile(w.Additions(), []byte(extra), 0600); e != nil {
+		t.Fatal(e)
+	}
+	cfg, _, e := w.Read()
+	if e != nil || cfg["node_id"] != "station" || cfg["slots"].(object)["2"] != "TWO" || cfg["projects"].(object)["2"] != "K1" {
+		t.Fatal("incorrect merge", e)
+	}
+	if e = os.WriteFile(w.Additions(), []byte(strings.Replace(extra, "station\",1", "other\",1", 1)), 0600); e != nil {
+		t.Fatal(e)
+	}
+	cfg, _, e = w.Read()
+	if e != nil || cfg["slots"].(object)["2"] != nil {
+		t.Fatal("applied another station's overlay")
 	}
 }

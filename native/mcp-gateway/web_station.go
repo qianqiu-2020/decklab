@@ -29,10 +29,16 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func init() { stationWebCommand = runStationWeb }
+func init() {
+	stationUpdateCommand = func(args []string) error {
+		return stationweb.RunUpdate(args, "/usr/lib/decklab", os.Getenv("DECKLAB_BASE"), nil)
+	}
+	stationWebCommand = runStationWeb
+	stationTitanXCommand = stationweb.TitanXCommand
+}
 
 func nativeTool(name string) bool {
-	if boardQueries[name] != nil || stationapi.IsAction(name) || stationapi.CaseTool(name) || stationapi.DesktopTool(name) || stationapi.FlashTool(name) {
+	if boardQueries[name] != nil || stationapi.IsAction(name) || stationapi.TitanXTool(name) || stationapi.CaseTool(name) || stationapi.AgentTool(name) || stationapi.VisualTool(name) || stationapi.DesktopTool(name) || stationapi.FlashTool(name) {
 		return true
 	}
 	switch name {
@@ -124,10 +130,15 @@ func runStationWeb(args []string) error {
 	return serveConfigured(func(restart func()) error { return serveStationWeb(args, restart) })
 }
 func serveStationWeb(args []string, restart func()) error {
+	return serveStationWebWith(context.Background(), args, restart, nil, nil)
+}
+
+func serveStationWebWith(parent context.Context, args []string, restart func(), configure func(*stationweb.Config) error, ready func(stationweb.Config) error) error {
 	flags := flag.NewFlagSet("station-web", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	base := flags.String("base", os.Getenv("DECKLAB_BASE"), "station data directory")
 	root := flags.String("static", os.Getenv("DECKLAB_STATIC"), "Web assets directory")
+	agentSocket := flags.String("agent-socket", "", "private agent socket")
 	path := flags.String("catalog", "", "verified tool catalogue")
 	bind := flags.String("bind", "127.0.0.1", "local listener address")
 	port := flags.Int("port", 8898, "listener port")
@@ -137,11 +148,16 @@ func serveStationWeb(args []string, restart func()) error {
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *port < 0 || *port > 65535 || *root == "" || *base == "" || (*cert == "") != (*key == "") || net.ParseIP(*bind) == nil {
 		return errors.New("invalid station-web options")
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	cfg, e := stationweb.ReadConfig(*base, *root, *require)
 	if e != nil {
 		return errors.New("unable to load station settings")
+	}
+	if configure != nil {
+		if e = configure(&cfg); e != nil {
+			return e
+		}
 	}
 	cfg.Settings.ValidateProfiles = stationcore.ValidateProfiles
 	cfg.Settings.Restart = func() {
@@ -175,6 +191,16 @@ func serveStationWeb(args []string, restart func()) error {
 		*base = env["BASE"]
 	}
 	installationRoot := *root
+	if cfg.Updates == nil {
+		executable, e := os.Executable()
+		if e != nil {
+			return e
+		}
+		stationweb.ConfigureUpdates(&cfg, filepath.Dir(executable), *base)
+		if e = cfg.Updates.EnsureWebRuntime(); e != nil {
+			return e
+		}
+	}
 	*root = cfg.StaticRoot
 	var c catalog
 	if *path != "" && env["MCP_ENABLED"] != "0" {
@@ -212,16 +238,26 @@ func serveStationWeb(args []string, restart func()) error {
 		return e
 	}
 	defer cfg.Fleet.Close()
+	if cfg.Agent.Base == "" {
+		if e = stationweb.ConfigureAgent(&cfg, stationweb.AgentOptions{Base: *base, Root: installationRoot, Socket: *agentSocket}); e != nil {
+			return e
+		}
+	}
 	h, e := nativeWeb(cfg, c)
 	if e != nil {
 		return e
 	}
+	defer h.CloseAgent()
 	if *cert == "" {
 		stopHTTPS := h.StartHTTPS(ctx, *base, *bind, env)
 		defer stopHTTPS()
 	}
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 65536, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
-	if e = json.NewEncoder(os.Stdout).Encode(map[string]any{"port": cfg.LocalPort, "tools": len(c.Tools), "https": *cert != ""}); e != nil {
+	if ready != nil {
+		if e = ready(cfg); e != nil {
+			return e
+		}
+	} else if e = json.NewEncoder(os.Stdout).Encode(map[string]any{"port": cfg.LocalPort, "tools": len(c.Tools), "https": *cert != ""}); e != nil {
 		return e
 	}
 	done := make(chan struct{})

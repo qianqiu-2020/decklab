@@ -48,6 +48,7 @@ func (s Settings) request() stationuart.CaptureRequest {
 type Options struct {
 	Settings                   *stationsettings.Service
 	DesktopWorker              string
+	DesktopWorkerResolver      func() string
 	FetchImage                 stationimage.Exchange
 	Loaders                    string
 	Flash                      stationflash.Execute
@@ -74,6 +75,8 @@ type Options struct {
 }
 
 type Station struct {
+	rescue         rescueHelper
+	discovery      wiringDiscovery
 	adbScans       adbWiringScans
 	retention      retentionState
 	management     boardManagement
@@ -116,13 +119,14 @@ type Station struct {
 }
 
 type board struct {
-	offline atomic.Pointer[string]
-	renamed atomic.Pointer[string]
-	record  stationtask.BoardRecord
-	info    object
-	archive string
-	adbPath string
-	index   stationlog.Index
+	adbRecent atomic.Pointer[string]
+	offline   atomic.Pointer[string]
+	renamed   atomic.Pointer[string]
+	record    stationtask.BoardRecord
+	info      object
+	archive   string
+	adbPath   string
+	index     stationlog.Index
 }
 
 func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
@@ -139,6 +143,7 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 }
 
 type attachment struct {
+	rescueNote           atomic.Pointer[string]
 	pause                boardPause
 	echo                 *echoWatch
 	controller           *controllerProbe
@@ -174,6 +179,7 @@ type attachment struct {
 	transfer     atomic.Pointer[directTransfer]
 	successor    *attachment
 	armedUntil   time.Time
+	exitBoard    *board // Windows handoff candidate, protected by Station.scan
 	newline      string
 	operation    atomic.Pointer[operation]
 	banners      banners
@@ -578,13 +584,22 @@ func (s *Station) Close() error { return s.close(true) }
 func (s *Station) close(publish bool) error {
 	s.once.Do(func() {
 		s.stop()
+		if runtime.GOOS == "windows" {
+			s.ReleaseWindows()
+		}
 		s.jobs.close()
 		s.desktops.close("")
 		s.scan.Lock()
 		defer s.scan.Unlock()
 		var records []priorConnection
+		if publish && runtime.GOOS == "windows" {
+			ports, err := stationuart.Discover(s.config.Directory, nil)
+			if err == nil {
+				records = s.windowsHandoff(ports)
+			}
+		}
 		for _, a := range s.ports {
-			if publish && a.serial() != "" && !a.stopping.Load() && stationuart.Attached(s.config.Directory, a.port) {
+			if runtime.GOOS != "windows" && publish && a.serial() != "" && !a.stopping.Load() && stationuart.Attached(s.config.Directory, a.port) {
 				records = append(records, priorConnection{Key: a.port.Key, Device: a.port.Device, Serial: a.serial(), Identity: a.port.Identity[:]})
 			}
 			a.halt()

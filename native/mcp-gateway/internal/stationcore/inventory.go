@@ -151,8 +151,15 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 	aliases := s.portAliases()
 	devices := make([]object, 0, len(rows))
 	degraded := s.degrading()
+	var presence map[string]usbPresence
+	if !degraded && !restricted && len(rows) > 0 {
+		presence = s.usbFlashPresence(ctx)
+	}
 	for _, v := range rows {
 		r := s.snapshot(v, restricted)
+		if !restricted {
+			s.applyUSB(v, r, presence[v.serial()])
+		}
 		if v.b != nil && !restricted {
 			actor := "agent"
 			if owner {
@@ -200,6 +207,7 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 	degraded = degraded || s.degrading()
 	if degraded {
 		for _, d := range devices {
+			demoteProof(d)
 			d["registry_degraded"], d["input_owner"], d["operation"] = true, nil, nil
 			l := d["links"].(stationuart.BoardLinks)
 			l.Serial.Capabilities = []string{}
@@ -264,8 +272,8 @@ func (s *Station) snapshot(v view, restricted bool) object {
 		evidence.SshService = info["sshd"] == "active"
 		if port := s.adbPort(v.serial()); port != "" {
 			evidence.AdbState, evidence.AdbLocation = "registered", port
-		} else if v.b.adbPath != "" {
-			evidence.AdbState, evidence.AdbLocation = "last_verified", v.b.adbPath
+		} else if v.b.rememberedADB() != "" {
+			evidence.AdbState, evidence.AdbLocation = "last_verified", v.b.rememberedADB()
 		}
 		if v.live() {
 			for _, h := range a.shells.all() {
@@ -298,13 +306,19 @@ func (s *Station) snapshot(v view, restricted bool) object {
 			reported, note = f.serial, f.reason
 		}
 	}
+	rescueNote := ""
+	if a != nil {
+		if p := a.rescueNote.Load(); p != nil {
+			rescueNote = *p
+		}
+	}
 	return object{
 		"operation": op, "input_owner": input, "profile": p.name, "probe_mode": p.probe, "ssh_settings": object{}, "serial_settings": settings, "settings_pending": a != nil && p.line != settings,
 		"key": key, "serial": serial, "connection_id": conn, "dev": dev, "by_path": path, "last_dev": lastDev, "last_path": lastPath, "last_seen": seen,
 		"state": state, "controller": controller, "label": label, "attachment_label": attachmentLabel, "hostname": text(info, "hostname"), "alive": v.live(),
 		"bytes": count, "last_rx": rx, "last_health_check": health, "capture_started": started, "serial_health": object{}, "capture_events": []any{},
 		"capture_paused": a.capturePaused(), "last_line": lastLine, "recent_output": recent, "system_usage": object{}, "log": log, "log_error": logError,
-		"probes": 0, "fail_count": 0, "rescue_note": "", "busy": op != nil, "identity_error": note, "reported_serial": reported, "needs_provisioning": !a.controllerReady() && (serial == "" || info["needs_provisioning"] == true), "info": info,
+		"probes": 0, "fail_count": 0, "rescue_note": rescueNote, "busy": op != nil, "identity_error": note, "reported_serial": reported, "needs_provisioning": !a.controllerReady() && (serial == "" || info["needs_provisioning"] == true), "info": info,
 		"links": links, "usb_wiring": object{}, "flash_mode_current": "", "flash_target": nil,
 	}
 }

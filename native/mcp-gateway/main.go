@@ -15,7 +15,8 @@ import (
 )
 
 // Platform-only installation commands do not change the collector's inputs.
-var stationWebCommand, stationCollectorCommand, stationAgentCommand func([]string) error
+var stationWebCommand, stationCollectorCommand, stationAgentCommand, stationTitanXCommand func([]string) error
+var stationAdminCommand, stationUpdateCommand func([]string) error
 var platformCommand func([]string, io.Writer) (bool, error)
 
 func run() error {
@@ -23,14 +24,26 @@ func run() error {
 		return stationCollectorCommand(os.Args[2:])
 	}
 	if len(os.Args) > 1 && os.Args[1] == "station-agent" && stationAgentCommand != nil {
- return stationAgentCommand(os.Args[2:])
- }
- if len(os.Args) > 1 && os.Args[1] == "station-web" && stationWebCommand != nil {
+		return stationAgentCommand(os.Args[2:])
+	}
+	if len(os.Args) > 1 && os.Args[1] == "station-web" && stationWebCommand != nil {
 		return stationWebCommand(os.Args[2:])
+	}
+	if len(os.Args) > 1 && os.Args[1] == "station-titanx" && stationTitanXCommand != nil {
+		return stationTitanXCommand(os.Args[2:])
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "admin" || os.Args[1] == "station-admin") && stationAdminCommand != nil {
+		return stationAdminCommand(os.Args[2:])
 	}
 	if platformCommand != nil {
 		if handled, err := platformCommand(os.Args[1:], os.Stdout); handled {
 			return err
+		}
+	}
+	if len(os.Args) > 1 && stationUpdateCommand != nil {
+		switch os.Args[1] {
+		case "update", "update-web", "update-worker", "update-interrupted":
+			return stationUpdateCommand(os.Args[1:])
 		}
 	}
 	if handled, err := stationentry.Run(os.Args[1:], os.Stdin, os.Stdout); handled {

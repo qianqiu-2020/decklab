@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -204,6 +205,9 @@ func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
 		respond(w, 400, nil, e)
 		return
 	}
+	if s.serveUpdateLease(w, raw, r) {
+		return
+	}
 	if s.serveSettings(w, raw, r) {
 		return
 	}
@@ -291,6 +295,12 @@ func (s *Station) handle(r request) (int, object, error) {
 	}
 	if r.data == nil {
 		switch r.path {
+		case "usb-topology", "usb-throughput":
+			if !r.owner {
+				return 403, nil, problem(403, "USB 诊断仅限主访问")
+			}
+			data, e := s.usbStatus(r)
+			return 200, data, e
 		case "image-library", "image-catalog":
 			data, e := s.imageIndex(r)
 			return 200, data, e
@@ -351,6 +361,8 @@ func (s *Station) handle(r request) (int, object, error) {
 			return s.handleFlashTarget(r)
 		case "artifact-create", "artifact-append", "artifact-seal", "artifact-delete":
 			return s.handleArtifact(r)
+		case "rescue":
+			return s.reconnect(r)
 		case "identify":
 			return s.legacyIdentify(r)
 		case "ssh-connect", "adb-connect", "ssh-enable":
@@ -593,7 +605,7 @@ func (s *Station) capabilities() object {
 		"flashing":        s.flashContract(),
 		"images":          object{"catalog_endpoint": "/api/image-catalog", "library_endpoint": "/api/image-library", "import_endpoint": "/api/image-download", "import_task_kind": "image-download", "prepare_endpoint": "/api/image-prepare", "prepare_task_kind": "image-prepare", "preparation_requires_device": false, "workspace_endpoint": "/api/image-workspace", "workspace_owner_only": true, "directory_location": "control-host", "editable_revisions": true, "companion_firmware_field": "firmware_artifact_id"},
 		"contract":        object{"name": "decklab-execution", "revision": 1},
-		"features":        object{"desktop": true, "terminal_stream": true, "image_catalog": true, "managed_artifacts": true, "durable_controller_image_import": true, "controller_archive_import_mode": true, "durable_controller_image_download": true, "image_workspace_edit_lookup": true},
+		"features":        object{"serial_reconnect_task": runtime.GOOS == "linux", "desktop": true, "terminal_stream": true, "image_catalog": true, "managed_artifacts": true, "durable_controller_image_import": true, "controller_archive_import_mode": true, "durable_controller_image_download": true, "image_workspace_edit_lookup": true},
 		"input_ownership": "optional-client", "ssh_provisioning": "profile-controlled",
 		"artifacts":       object{"chunk_size": 1 << 20, "append_body_limit": 2 << 20, "download": "stream", "integrity": "sha256", "actions": []string{"create", "append", "seal", "delete", "download"}},
 		"file_transfer":   object{"transport": "serial", "requires_linux_shell": true, "integrity": "sha256", "channels": []string{"serial", "adb", "ssh"}, "default_channel": "serial", "channel_parameter": "channel", "copy_channel_parameters": []string{"source_channel", "destination_channel"}, "automatic_fallback": false},

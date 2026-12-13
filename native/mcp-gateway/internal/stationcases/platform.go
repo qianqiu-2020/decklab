@@ -88,7 +88,7 @@ func (p *Platform) request(ctx context.Context, path string, body object) (any, 
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return nil, &Error{502, fmt.Sprintf("测试平台返回 HTTP %d", res.StatusCode)}
+		return nil, &HTTPError{res.StatusCode, &Error{502, fmt.Sprintf("测试平台返回 HTTP %d", res.StatusCode)}}
 	}
 	const limit = 4 << 20
 	raw, e := io.ReadAll(io.LimitReader(res.Body, limit+1))
@@ -275,4 +275,28 @@ func (p *Platform) Browse(ctx context.Context, q url.Values) (object, error) {
 		return nil, &Error{400, "未知团队用例查询"}
 	}
 	return out, nil
+}
+
+// HTTPError distinguishes a definite permission denial from a lost reply.
+// Consumers still see the same sanitized gateway failure via errors.As.
+type HTTPError struct {
+	Status int
+	Cause  *Error
+}
+
+func (e *HTTPError) Error() string { return e.Cause.Message }
+func (e *HTTPError) Unwrap() error { return e.Cause }
+func (p *Platform) Rows(ctx context.Context, path string, body object) ([]object, error) {
+	switch path {
+	case "/deviceNamespace/list", "/deviceNode/list", "/deviceNode/listVO", "/deviceBoard/unregistered":
+		return p.many(ctx, path, body)
+	}
+	return nil, invalid
+}
+func (p *Platform) Register(ctx context.Context, path string, body object) error {
+	if path != "/deviceNode/add" && path != "/deviceBoard/add" {
+		return invalid
+	}
+	_, e := p.request(ctx, path, body)
+	return e
 }

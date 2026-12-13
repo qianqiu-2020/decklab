@@ -97,7 +97,8 @@ func (d *desktopSession) command(r request, clip bool) (object, error) {
 				return nil, bad
 			}
 			if action == "secret" {
-				if !r.owner || r.client == "" || d.stage != "login" || d.config["engine"] != "freerdp" || text(d.config, "certificate_sha256") == "" {
+				reservedLogin := r.reservedDesktop() && d.systemLogin && reservedDesktop.MatchString(d.id)
+				if !reservedLogin && (!r.owner || r.client == "") || d.stage != "login" || d.config["engine"] != "freerdp" || text(d.config, "certificate_sha256") == "" {
 					return nil, problem(403, "口令输入仅限原操作者的已核验系统登录桌面")
 				}
 				if t == "" || utf8.RuneCountInString(t) > 256 || strings.ContainsFunc(t, func(ch rune) bool { return !unicode.IsPrint(ch) }) {

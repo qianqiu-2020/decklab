@@ -304,6 +304,17 @@ func (s *Station) submitAndWait(r request, timeout time.Duration) (int, object, 
 	if len(row.Result) > 0 && json.Unmarshal(row.Result, &payload) != nil {
 		return unknown()
 	}
+	if kind == "serial-rescue" {
+		if _, ok := payload["ok"]; !ok {
+			state := "not-issued"
+			if string(row.Outcome) == `"unknown"` {
+				state = "unknown"
+			}
+			payload = rebindResult(state, "请查看原任务并核对串口状态", false)
+		}
+		delete(payload, "status")
+		return 200, payload, nil
+	}
 	if !marker {
 		ref["device_key"] = r.data["key"]
 	}

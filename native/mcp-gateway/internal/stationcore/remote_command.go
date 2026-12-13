@@ -42,7 +42,7 @@ func (s *Station) findADB(ctx context.Context, v view, strict bool, stage func(s
 	if !v.live() || v.b == nil || !s.current(v) {
 		return stationadb.Device{}, problem(409, "板卡串口连接已变化")
 	}
-	hint := v.b.adbPath
+	hint := v.b.rememberedADB()
 	previous := v.a.verifiedADB.Load()
 	if previous != nil && previous.Serial == v.serial() {
 		hint = previous.Port

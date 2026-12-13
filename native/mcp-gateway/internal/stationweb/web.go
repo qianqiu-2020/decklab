@@ -144,6 +144,7 @@ func (s *Server) access(r *http.Request, p principal) object {
 			payload["fleet_allocation_id"] = g.Fleet.Allocation
 		}
 	}
+	s.updateAccess(r, p, payload)
 	return payload
 }
 
@@ -215,7 +216,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if s.cfg.Backend.token != "" {
 				mode = "https"
 			}
-			reply(w, 200, object{"ok": true, "role": "control", "pid": os.Getpid(), "version": s.cfg.Version, "web_assets_supported": false, "web_assets": nil, "web_runtime_supported": false, "web_runtime": nil, "backend_transport": mode, "collector_socket": nil, "listeners": object{"http_port": s.cfg.LocalPort, "https": s.httpsStatus()}})
+			reply(w, 200, object{"ok": true, "role": "control", "pid": os.Getpid(), "version": s.cfg.Version, "web_assets_supported": s.cfg.Updates != nil && s.cfg.Updates.WebSupported(), "web_assets": s.cfg.Updates.WebComponent(), "web_runtime_supported": s.cfg.Updates.WebRuntimeSupported(), "web_runtime": s.cfg.Updates.WebRuntime(), "backend_transport": mode, "collector_socket": nil, "listeners": object{"http_port": s.cfg.LocalPort, "https": s.httpsStatus()}})
 		} else if (get || method == "HEAD") && s.cfg.StaticRoot != "" {
 			s.assets.serve(w, r, s.cfg.StaticRoot)
 		} else {
@@ -233,6 +234,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !p.allows(method, path, nil) {
 		failure(w, 403, "当前分享权限不包含此操作", "collaboration-permission-required")
+		return
+	}
+	if s.agentRoute(w, r, p) {
 		return
 	}
 	n := strings.TrimPrefix(path, "/api/")
@@ -268,6 +272,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if n == "settings" {
 		s.settings(w, r, p, payload)
+		return
+	}
+	if s.updateRequest(w, r, p, n, payload) {
 		return
 	}
 	if n == "collaborators" || get && n == "agent-grants" || !get && one(n, "agent-share", "agent-revoke", "share-link", "access-password") {

@@ -309,7 +309,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 	if flash && (g != nil && g.Scope == "all" && g.Role == "maintainer" || c.member != nil && c.member.Role == "maintainer") {
 		h.Set("X-DeckLab-Flash-All", "1")
 	}
-	if c.task || flash || strings.HasPrefix(n, "desktop/") || one(n, "plugins/board-control", "board-test-cases", "team-test-cases", "devices", "task-start", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "control-slots", "hardware") {
+	if c.task || flash || strings.HasPrefix(n, "desktop/") || one(n, "plugins/board-control", "board-test-cases", "team-test-cases", "devices", "task-start", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "control-slots", "hardware", "usb-topology", "usb-throughput") {
 		bit := "0"
 		if c.owner {
 			bit = "1"

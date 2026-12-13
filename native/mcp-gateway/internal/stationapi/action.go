@@ -16,18 +16,20 @@ import (
 type action func(*Session, context.Context, Attachment, Object) (Object, error)
 
 var actions = map[string]action{
-	"rename_device":              (*Session).rename,
-	"prepare_device_replacement": (*Session).replace,
-	"start_task":                 (*Session).start,
-	"execute_adb_command":        (*Session).adbCommand,
-	"execute_command":            (*Session).sshCommand,
-	"execute_terminal_command":   (*Session).sharedCommand,
-	"send_input":                 (*Session).sendInput,
-	"resize_terminal":            (*Session).resize,
-	"close_ssh":                  (*Session).closeSession,
-	"close_adb":                  (*Session).closeADB,
-	"close_terminal_sessions":    (*Session).closeMany,
-	"manage_terminal_input":      (*Session).handoff,
+	"confirm_device_archive_association": (*Session).confirmArchive,
+	"reconnect_serial":                   (*Session).reconnectSerial,
+	"rename_device":                      (*Session).rename,
+	"prepare_device_replacement":         (*Session).replace,
+	"start_task":                         (*Session).start,
+	"execute_adb_command":                (*Session).adbCommand,
+	"execute_command":                    (*Session).sshCommand,
+	"execute_terminal_command":           (*Session).sharedCommand,
+	"send_input":                         (*Session).sendInput,
+	"resize_terminal":                    (*Session).resize,
+	"close_ssh":                          (*Session).closeSession,
+	"close_adb":                          (*Session).closeADB,
+	"close_terminal_sessions":            (*Session).closeMany,
+	"manage_terminal_input":              (*Session).handoff,
 }
 
 func leaseAction(name string) bool {

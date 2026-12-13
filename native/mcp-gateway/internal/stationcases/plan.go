@@ -11,10 +11,11 @@ import (
 )
 
 var (
-	decimal  = regexp.MustCompile("^[1-9][0-9]{0,17}$")
-	jobID    = regexp.MustCompile("^[A-Za-z0-9_-]{1,100}$")
-	badPlan  = &Error{409, "平台保存的计划与选择不一致"}
-	badRetry = &Error{409, "原失败记录与这块板或本次复测不符"}
+	ErrPlanState = &Error{502, "测试平台返回的任务编号或状态无效，请核对原计划"}
+	decimal      = regexp.MustCompile("^[1-9][0-9]{0,17}$")
+	jobID        = regexp.MustCompile("^[A-Za-z0-9_-]{1,100}$")
+	badPlan      = &Error{409, "平台保存的计划与选择不一致"}
+	badRetry     = &Error{409, "原失败记录与这块板或本次复测不符"}
 )
 
 func ValidReference(ref object) bool {
@@ -111,7 +112,7 @@ func (p *Platform) State(ctx context.Context, tid int64) (int, error) {
 	}
 	state := int(number(row["status"]))
 	if number(row["id"]) != tid || state != 0 && state != 1 && !Terminal(state) {
-		return 0, invalid
+		return 0, ErrPlanState
 	}
 	return state, nil
 }

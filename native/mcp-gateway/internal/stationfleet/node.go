@@ -482,3 +482,11 @@ func (n *Node) unenroll(ctx context.Context, c settings) error {
 	n.mu.Unlock()
 	return nil
 }
+
+// Reader shares the persisted registration and lease checks with a private
+// Agent worker without starting another heartbeat or dispatch loop.
+func Reader(base string, collector Collector) *Node {
+	done := make(chan struct{})
+	close(done)
+	return &Node{base: base, collector: collector, cancel: func() {}, done: done}
+}

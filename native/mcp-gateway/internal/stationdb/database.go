@@ -360,27 +360,7 @@ func snapshot(ctx context.Context, path string, version, target int) (string, er
 		return "", err
 	}
 	defer reader.Close()
-	conn, err := reader.Conn(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer conn.Close()
-	if err = conn.Raw(func(raw any) error {
-		source, ok := raw.(interface {
-			NewBackup(string) (*sqlite.Backup, error)
-		})
-		if !ok {
-			return errors.New("SQLite backup API unavailable")
-		}
-		copy, err := source.NewBackup(dsn(name, "rw"))
-		if err != nil {
-			return err
-		}
-		for more := true; more && err == nil && ctx.Err() == nil; {
-			more, err = copy.Step(256)
-		}
-		return errors.Join(err, ctx.Err(), copy.Finish())
-	}); err != nil {
+	if err = CopyRegistry(ctx, reader, name); err != nil {
 		return "", err
 	}
 	check, err := sql.Open("sqlite", dsn(name, "ro"))
@@ -408,4 +388,30 @@ func snapshot(ctx context.Context, path string, version, target int) (string, er
 		return "", err
 	}
 	return final, nil
+}
+
+// CopyRegistry copies an open registry, including committed WAL records,
+// to a fresh private database prepared by the caller.
+func CopyRegistry(ctx context.Context, reader *sql.DB, name string) error {
+	conn, err := reader.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return conn.Raw(func(raw any) error {
+		source, ok := raw.(interface {
+			NewBackup(string) (*sqlite.Backup, error)
+		})
+		if !ok {
+			return errors.New("SQLite backup API unavailable")
+		}
+		copy, err := source.NewBackup(dsn(name, "rw"))
+		if err != nil {
+			return err
+		}
+		for more := true; more && err == nil && ctx.Err() == nil; {
+			more, err = copy.Step(256)
+		}
+		return errors.Join(err, ctx.Err(), copy.Finish())
+	})
 }

@@ -1,0 +1,264 @@
+//go:build decklab_registry_slice
+
+package stationweb
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationapi"
+	"decklab/mcp-gateway/internal/stationdb"
+)
+
+func fleetSecret(size int) string {
+	raw := make([]byte, size)
+	rand.Read(raw)
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func TestFleetNoCenterAndLocalHTTPSRestart(t *testing.T) {
+	t.Setenv("DECKLAB_FLEET_CENTER_URL", "")
+	t.Setenv("DECKLAB_FLEET_CENTER_CA", "")
+	base := t.TempDir()
+	l, e := net.Listen("tcp", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	address := l.Addr().String()
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	l.Close()
+	env := map[string]string{"HTTPS_PORT": port, "HTTPS_BIND": ""}
+	var previous string
+	for range 2 {
+		s := fixture(t, nil, func(c *Config) {
+			c.Fleet, e = OpenFleet(t.Context(), base, base, *c)
+			if e != nil {
+				t.Fatal(e)
+			}
+		})
+		stop := s.StartHTTPS(t.Context(), base, "127.0.0.1", env)
+		if s.httpsStatus()["certificate"] != "decklab-local" {
+			stop()
+			s.cfg.Fleet.Close()
+			t.Fatal("local HTTPS not active")
+		}
+		w := call(t, s, request("/DeckLab-Root-CA.cer", ""), 200)
+		if previous != "" && previous != w.Body.String() {
+			t.Error("local CA changed after restart")
+		}
+		previous = w.Body.String()
+		cert, err := x509.ParseCertificate(w.Body.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots := x509.NewCertPool()
+		roots.AddCert(cert)
+		client := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DisableKeepAlives: true}}
+		r, _ := http.NewRequest("GET", "https://"+address+"/api/fleet-node", nil)
+		resp, err := client.Do(bearer(r, s.admin()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, err := readObject(resp.Body, 65536)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || state["enrolled"] != false || state["token"] != nil || state["center_url"] != "" {
+			t.Error("unregistered local state unavailable")
+		}
+		stop()
+		s.cfg.Fleet.Close()
+	}
+	if _, err := os.Stat(filepath.Join(base, "fleet-node.sqlite3")); !os.IsNotExist(err) {
+		t.Fatal("idle installation should not create an outbox")
+	}
+}
+
+func TestFleetWebAuthAndMCPOwner(t *testing.T) {
+	t.Setenv("DECKLAB_FLEET_CENTER_URL", "")
+	t.Setenv("DECKLAB_FLEET_CENTER_CA", "")
+	base := t.TempDir()
+	s := fixture(t, nil, func(c *Config) {
+		var e error
+		c.Fleet, e = OpenFleet(t.Context(), base, base, *c)
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { c.Fleet.Close() })
+	})
+	const path = "/api/fleet-node"
+	call(t, s, request(path, ""), 403)
+	call(t, s, bearer(request(path, ""), issue(t, s, "all", "maintainer")), 403)
+	auth := s.admin()
+	for _, key := range []string{"Origin", "Sec-Fetch-Site"} {
+		r := bearer(request(path, `{"action":"unenroll","revision":0}`), auth)
+		r.Header.Set(key, "cross-site")
+		call(t, s, r, 403)
+	}
+	call(t, s, bearer(request(path, `{"action":"unenroll","revision":0,"actor":"agent"}`), auth), 400)
+	call(t, s, bearer(request(path, `{"action":"unenroll","revision":0,"actor":"web"}`), auth), 409)
+	session := stationapi.InProcess(s).Session("Bearer "+auth, "web", "")
+	state, e := session.Action(t.Context(), stationapi.Attachment{}, "get_fleet_station", nil)
+	if e != nil || state["enrolled"] != false {
+		t.Fatal("MCP owner state unavailable", e)
+	}
+	if _, e = session.Action(t.Context(), stationapi.Attachment{}, "unenroll_fleet_station", object{"revision": 1}); e == nil {
+		t.Fatal("stale revision accepted")
+	}
+	call(t, s, request("/fleet-maintenance", ""), 403)
+}
+
+func TestFleetMaintenanceSignedExchangeAndLease(t *testing.T) {
+	base := t.TempDir()
+	origin := "https://station.example.test"
+	node, allocation, lease := strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32)
+	stationToken, leaseToken := fleetSecret(40), fleetSecret(32)
+	pub, key, e := ed25519.GenerateKey(rand.Reader)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var inactive atomic.Bool
+	center := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+stationToken {
+			t.Error("invalid center credential")
+		}
+		switch r.URL.Path {
+		case "/api/fleet/maintenance-key":
+			reply(w, 200, object{"public_key": base64.RawURLEncoding.EncodeToString(pub), "algorithm": "Ed25519"})
+		case "/api/fleet/maintenance-allocations/" + allocation:
+			if inactive.Load() {
+				reply(w, 409, object{"error": "maintenance-lease-inactive"})
+				return
+			}
+			reply(w, 200, object{"expires": time.Now().Unix() + 90})
+		case "/api/fleet/sync":
+			reply(w, 200, object{"commands": []any{}})
+		case "/api/fleet/work":
+			w.WriteHeader(404)
+		default:
+			w.WriteHeader(500)
+		}
+	}))
+	defer center.Close()
+	t.Setenv("DECKLAB_FLEET_CENTER_URL", center.URL)
+	ca := filepath.Join(base, "test.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: center.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DECKLAB_FLEET_CENTER_CA", ca)
+	db, e := stationdb.OpenFleet(t.Context(), filepath.Join(base, "fleet-node.sqlite3"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	doc, _ := json.Marshal(object{"center_url": center.URL, "node_id": node, "token": stationToken, "enrolled": true, "share_all": true, "maintenance_serials": []string{"A"}, "revision": 1})
+	if _, e = db.Exec("INSERT INTO settings VALUES(1,?)", string(doc)); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Exec(`INSERT INTO allocations VALUES(?, 'A','demo','A','attached','fleet/test',?,?,3,'active','[]')`, allocation, leaseToken, lease); e != nil {
+		t.Fatal(e)
+	}
+	db.Close()
+	var writes atomic.Int32
+	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/devices" {
+			if r.Header.Get("X-DeckLab-Fleet") != "1" || r.Header.Get("Authorization") != "" {
+				t.Error("incorrect private inventory headers")
+			}
+			reply(w, 200, object{"devices": []object{{"serial": "A", "key": "demo", "connection_id": "attached", "links": object{"uart": object{"state": "connected", "capabilities": []string{"serial"}}}, "info": object{"identity_status": "confirmed"}, "input_owner": nil}}})
+			return
+		}
+		if r.URL.Path != "/api/session-send" {
+			t.Error("unexpected station route")
+			w.WriteHeader(500)
+			return
+		}
+		m, _ := readObject(r.Body, 4096)
+		p, _ := m["execution_lease"].(object)
+		if p["token"] != leaseToken || p["delegate"] != m["actor"] || r.Header.Get("X-DeckLab-Fleet-Delegate") != "1" || m["connection_id"] != "attached" || m["serial"] != "A" {
+			t.Error("missing delegated ownership")
+		}
+		writes.Add(1)
+		reply(w, 200, object{"ok": true})
+	}, func(c *Config) {
+		c.PublicOrigin = origin
+		c.MCP = func(w http.ResponseWriter, r *http.Request, caller Caller) {
+			reply(w, 200, object{"scope": caller.Scope})
+		}
+		c.Fleet, e = OpenFleet(t.Context(), base, base, *c)
+		if e != nil {
+			t.Fatal(e)
+		}
+	})
+	defer s.cfg.Fleet.Close()
+	secure := func(path, body string) *http.Request {
+		r := request(path, body)
+		r.Host = "station.example.test"
+		r.TLS = &tls.ConnectionState{}
+		r.Header.Set("Origin", origin)
+		return r
+	}
+	page := call(t, s, secure("/fleet-maintenance", ""), 200)
+	if !strings.Contains(page.Header().Get("Content-Security-Policy"), "nonce-") || page.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatal("unsafe maintenance page")
+	}
+	issueTicket := func(purpose string) string {
+		now := time.Now().Unix()
+		data, _ := json.Marshal(object{"version": 2, "issuer": center.URL, "project": "demo", "node_id": node, "resource_id": "A", "serial": "A", "connection_id": "attached", "station_origin": origin, "purpose": purpose, "role": "maintainer", "nonce": fleetSecret(24), "issued": now, "expires": now + 120, "allocation_id": allocation})
+		message := "decklab-fleet-v2." + base64.RawURLEncoding.EncodeToString(data)
+		body, _ := json.Marshal(object{"ticket": message + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, []byte(message))), "purpose": purpose})
+		return string(body)
+	}
+	ticket := issueTicket("web")
+	w := call(t, s, secure("/fleet-maintenance", ticket), 200)
+	if strings.Contains(w.Body.String(), "token") || len(w.Result().Cookies()) != 1 {
+		t.Fatal("invalid browser exchange")
+	}
+	cookie := w.Result().Cookies()[0]
+	if !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
+		t.Fatal("unsafe grant cookie")
+	}
+	call(t, s, secure("/fleet-maintenance", ticket), 403)
+	r := secure("/api/access", "")
+	r.AddCookie(cookie)
+	if output(t, call(t, s, r, 200))["fleet_allocation_id"] != allocation {
+		t.Fatal("allocation grant missing")
+	}
+	mcp := output(t, call(t, s, secure("/fleet-maintenance", issueTicket("mcp")), 200))
+	token := str(mcp, "token")
+	if token == "" || mcp["url"] != origin+"/mcp" {
+		t.Fatal("bad MCP exchange")
+	}
+	if output(t, call(t, s, bearer(secure("/mcp", `{"method":"tools/list","id":1}`), token), 200))["scope"] != "device:maintainer" {
+		t.Fatal("MCP role lost")
+	}
+	command := func() *http.Request {
+		return bearer(secure("/api/session-send", `{"key":"demo","sid":"serial","data":"x"}`), token)
+	}
+	call(t, s, command(), 200)
+	inactive.Store(true)
+	if output(t, call(t, s, command(), 409))["code"] != "maintenance-lease-inactive" {
+		t.Fatal("stale lease not refused")
+	}
+	if writes.Load() != 1 {
+		t.Fatal("stale lease reached collector")
+	}
+	call(t, s, bearer(secure("/api/fleet-node", `{"action":"configure","revision":1,"paused":true,"share_all":true,"shared_serials":[]}`), s.admin()), 200)
+	call(t, s, bearer(secure("/api/access", ""), token), 401)
+	if b, e := io.ReadAll(w.Result().Body); e != nil || strings.Contains(string(b), leaseToken) {
+		t.Fatal("private proof in browser result")
+	}
+}

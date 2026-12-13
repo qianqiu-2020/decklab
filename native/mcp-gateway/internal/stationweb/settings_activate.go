@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationsettings"
@@ -61,7 +62,7 @@ func (s *Server) prepareSettings(ctx context.Context, plan *stationsettings.Plan
 		return nil
 	}
 	current, next := s.cfg.Backend, s.cfg.Backend
-	if env["SOCKET"] != old["SOCKET"] {
+	if runtime.GOOS != "windows" && env["SOCKET"] != old["SOCKET"] {
 		if _, e := os.Lstat(env["SOCKET"]); !os.IsNotExist(e) {
 			return &stationsettings.Failure{Status: 409, Message: "新通信路径已被占用，当前服务保留"}
 		}

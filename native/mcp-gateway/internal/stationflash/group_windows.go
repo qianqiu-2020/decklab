@@ -13,12 +13,25 @@ import (
 // The main thread cannot run or create a descendant before assignment to
 // the kill-on-close job. A failure to join the job prevents execution.
 func startGroup(cmd *exec.Cmd) (func() bool, error) {
+	return startWindowsGroup(cmd, false)
+}
+
+// Only an explicitly detached installer may outlive the Windows Web host.
+// Never set SILENT_BREAKAWAY_OK or change the containment of board workers.
+func StartWebHost(cmd *exec.Cmd) (func() bool, error) {
+	return startWindowsGroup(cmd, true)
+}
+
+func startWindowsGroup(cmd *exec.Cmd, web bool) (func() bool, error) {
 	job, e := windows.CreateJobObject(nil, nil)
 	if e != nil {
 		return nil, e
 	}
 	var limit windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	limit.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if web {
+		limit.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK
+	}
 	_, e = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit)))
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW}
 	if e == nil {

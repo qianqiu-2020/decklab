@@ -14,9 +14,12 @@ import (
 // timeouts belong to the independently restartable Web service. Do not bind
 // this handler directly to a network port.
 func (s *Station) Serve(ctx context.Context, l net.Listener, ready func()) error {
+	return s.ServeHTTPWith(ctx, l, s, ready)
+}
+func (s *Station) ServeHTTPWith(ctx context.Context, l net.Listener, handler http.Handler, ready func()) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	server := &http.Server{Handler: s, BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 65536}
+	server := &http.Server{Handler: handler, ConnContext: updatePeer, BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 65536}
 	if err := s.Scan(ctx); err != nil && s.registry.Lost() {
 		return err
 	}

@@ -48,7 +48,7 @@ type desktopSession struct {
 	ctx                                   context.Context
 	cancel                                context.CancelFunc
 	mu                                    sync.Mutex
-	closed                                bool
+	closed, systemLogin                   bool
 	config                                object
 	stage                                 string
 	worker                                *stationdesktop.Worker
@@ -156,14 +156,14 @@ func (d *desktopSession) public(r request) object {
 	}
 	if d.controls(r) {
 		m["client_id"] = d.client
-		if clip := d.clipboard(); clip != nil && (r.actor == "web" || r.maintainLabel) {
+		if clip := d.clipboard(); !reservedDesktop.MatchString(d.id) && clip != nil && (r.actor == "web" || r.maintainLabel) {
 			m["clipboard"] = object{"read": clip["read"] == true, "write": clip["discrete_write"] == true, "encoding": clip["encoding"]}
 		}
 	}
 	return m
 }
 func (s *Station) desktopTarget(r request) (view, error) {
-	if r.connection != "" || r.share != "" {
+	if r.connection != "" && !r.reservedDesktop() || r.share != "" {
 		return view{}, problem(403, "desktop requires a registered board grant")
 	}
 	v, e := r.target(s)
@@ -234,6 +234,9 @@ func (s *Station) desktopRoute(r request) (int, object, error) {
 	get := route == "sessions" || route == "frame" || route == "preview"
 	if get != (r.data == nil) {
 		return 405, nil, problem(405, "method not allowed")
+	}
+	if r.reservedDesktop() {
+		return s.reservedRoute(r, route)
 	}
 	v, e := s.desktopTarget(r)
 	if e != nil {
@@ -308,7 +311,7 @@ func (s *Station) desktopRoute(r request) (int, object, error) {
 		}
 		return 200, object{"ok": true}, nil
 	}
-	if !d.controls(r) {
+	if reservedDesktop.MatchString(d.id) || !d.controls(r) {
 		return 403, nil, problem(403, "此桌面属于其他操作者，请使用旁观桌面")
 	}
 	if d.connection != v.connection() {
@@ -455,7 +458,8 @@ func (s *Station) configureDesktop(r request, v view) (object, error) {
 
 func (d *desktopSession) quickConfig(r request, v view, saved object, stageOnly, system bool) (object, string, error) {
 	hosts := stationdesktop.Hosts(v.b.info)
-	if !system && !stationdesktop.Eligible(saved, hosts) {
+	initial := r.reservedDesktop() && r.data["initial_setup"] == true
+	if !system && !initial && !stationdesktop.Eligible(saved, hosts) {
 		return nil, "", nil
 	}
 	if !v.live() || d.s.config.ADB == nil {
@@ -476,7 +480,13 @@ func (d *desktopSession) quickConfig(r request, v view, saved object, stageOnly,
 	if !d.s.current(v) || !d.s.config.ADB.Verify(adb) {
 		return nil, "", problem(409, "板卡接线已变化")
 	}
-	c, stage, e := stationdesktop.Login(ctx, channel, adb, stationadb.Executable(), hosts, saved, stageOnly, system)
+	requiredStage := ""
+	if system {
+		requiredStage = "login"
+	} else if initial {
+		requiredStage = "initial"
+	}
+	c, stage, e := stationdesktop.Login(ctx, channel, adb, stationadb.Executable(), hosts, saved, stageOnly, requiredStage)
 	if !d.s.current(v) || !d.s.config.ADB.Verify(adb) {
 		return nil, "", problem(409, "板卡接线已变化，结果已丢弃")
 	}
@@ -493,7 +503,8 @@ func (d *desktopSession) quickConfig(r request, v view, saved object, stageOnly,
 
 func (s *Station) openDesktop(r request, v view, saved object, quick bool) (object, error) {
 	system, ok := r.data["system_login"].(bool)
-	if _, set := r.data["system_login"]; set && (!ok || !quick) {
+	initial := r.reservedDesktop() && r.data["initial_setup"] == true
+	if _, set := r.data["system_login"]; set && (!ok || !quick && !r.reservedDesktop()) {
 		return nil, problem(400, "system_login 必须为布尔值且仅限快速连接")
 	}
 	usb := saved["transport"] == "usb"
@@ -514,7 +525,7 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		p.mu.Unlock()
 		old.mu.Lock()
 		defer old.mu.Unlock()
-		if !old.closed && old.worker != nil && old.controls(r) && (!system || old.stage == "login") {
+		if !r.reservedDesktop() && !reservedDesktop.MatchString(old.id) && !old.closed && old.worker != nil && old.controls(r) && (!system || old.stage == "login") {
 			if old.connection != v.connection() {
 				return nil, problem(409, "板卡接线已变化，请关闭原会话后重新打开桌面")
 			}
@@ -531,6 +542,10 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	d := &desktopSession{s: s, id: "desktop-" + randomID(), serial: v.serial(), connection: v.connection(), actor: r.actor, client: r.client, member: r.member, created: epoch(), ctx: ctx, cancel: cancel, config: saved}
+	if r.reservedDesktop() {
+		d.id = text(r.data, "sid")
+		d.systemLogin = system
+	}
 	d.mu.Lock()
 	p.boards[d.serial] = d
 	p.mu.Unlock()
@@ -547,6 +562,9 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	defer detach()
 	r.ctx = openCtx
 	check := func() error {
+		if e := s.checkReserved(r, v); e != nil {
+			return e
+		}
 		if e := s.grants.CheckActor(r.ctx, r.actor, r.generation); e != nil {
 			return e
 		}
@@ -577,9 +595,12 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 			return nil, e
 		}
 		d.stage = stage
+		if initial && stage != "usb-unavailable" && (c == nil || stage != "initial") {
+			return object{"login_stage": stage}, problem(409, "未找到经过 USB 核验的 GNOME 首次设置桌面")
+		}
 		if c == nil {
 			d.log("desktop-connection", "自动连接未就绪 · "+stage)
-			if stage == "usb-unavailable" && (usb || system) {
+			if stage == "usb-unavailable" && (usb || system || initial) {
 				return object{"code": "desktop-usb-unavailable", "login_stage": stage}, problem(409, "USB ADB 未就绪，无法核对板卡的桌面入口")
 			}
 			if system || usb {
@@ -598,7 +619,17 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	if e := check(); e != nil {
 		return nil, e
 	}
-	worker, details, e := stationdesktop.Open(r.ctx, s.config.DesktopWorker, d.config)
+	workerPath := s.config.DesktopWorker
+	if resolve := s.config.DesktopWorkerResolver; resolve != nil && d.config["provider"] != "helper" {
+		workerPath = resolve()
+		if workerPath == "" {
+			return object{"code": "desktop-component-missing"}, problem(409, "此工位尚未安装桌面组件")
+		}
+		if e := check(); e != nil {
+			return nil, e
+		}
+	}
+	worker, details, e := stationdesktop.Open(r.ctx, workerPath, d.config)
 	if e != nil {
 		if errors.Is(e, stationdesktop.ErrMissing) {
 			return object{"code": "desktop-component-missing"}, problem(409, "此工位尚未安装桌面组件")
@@ -636,6 +667,9 @@ func (d *desktopSession) check(r request, v view) error {
 		return problem(409, "设备连接已变化，请重新截图")
 	}
 	if e := d.s.grants.CheckActor(r.ctx, r.actor, r.generation); e != nil {
+		return e
+	}
+	if e := d.s.checkReserved(r, v); e != nil {
 		return e
 	}
 	if conflict, e := d.s.registry.DesktopConflict(r.ctx, d.serial); e != nil {

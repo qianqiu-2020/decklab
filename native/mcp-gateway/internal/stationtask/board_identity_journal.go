@@ -488,23 +488,8 @@ func promoteBoardIdentity(ctx context.Context, tx *sql.Tx, req boardIdentityRequ
 		WHERE serial=?`, req.Serial, string(req.Info), now, req.Path, req.Device, req.OldSerial); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO connection_identities(connection_id,serial,identified)
-		SELECT DISTINCT connection_id,serial,? FROM task_targets WHERE serial=?
-		ON CONFLICT(connection_id) DO NOTHING`, now, req.OldSerial); err != nil {
+	if err := migrateBoardReferences(ctx, tx, req.OldSerial, req.Serial, now); err != nil {
 		return nil, err
-	}
-	// Historical task targets deliberately keep the original serial. Known
-	// live ownership and artifacts follow the same board to the new serial.
-	for _, statement := range []string{
-		"UPDATE sessions SET serial=? WHERE serial=?",
-		"UPDATE events SET serial=? WHERE serial=?",
-		"UPDATE commands SET serial=? WHERE serial=?",
-		"UPDATE connection_identities SET serial=? WHERE serial=?",
-		"UPDATE transfer_artifacts SET serial=? WHERE serial=?",
-	} {
-		if _, err := tx.ExecContext(ctx, statement, req.Serial, req.OldSerial); err != nil {
-			return nil, err
-		}
 	}
 	if err := bindBoardConnection(ctx, tx, req.Serial, req.ConnectionID, now); err != nil {
 		return nil, err
@@ -653,4 +638,26 @@ func setBoardArchiveAlias(ctx context.Context, tx *sql.Tx, req boardIdentityRequ
 	_, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
 		VALUES(?,?,?,'log-alias-changed',?)`, req.Serial, now, req.Actor, string(detail))
 	return err
+}
+
+func migrateBoardReferences(ctx context.Context, tx *sql.Tx, oldSerial, serial string, now float64) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO connection_identities(connection_id,serial,identified)
+		SELECT DISTINCT connection_id,serial,? FROM task_targets WHERE serial=?
+		ON CONFLICT(connection_id) DO NOTHING`, now, oldSerial); err != nil {
+		return err
+	}
+	// Historical task targets deliberately keep the original serial. Known
+	// live ownership and artifacts follow the same board to the new serial.
+	for _, statement := range []string{
+		"UPDATE sessions SET serial=? WHERE serial=?",
+		"UPDATE events SET serial=? WHERE serial=?",
+		"UPDATE commands SET serial=? WHERE serial=?",
+		"UPDATE connection_identities SET serial=? WHERE serial=?",
+		"UPDATE transfer_artifacts SET serial=? WHERE serial=?",
+	} {
+		if _, err := tx.ExecContext(ctx, statement, serial, oldSerial); err != nil {
+			return err
+		}
+	}
+	return nil
 }

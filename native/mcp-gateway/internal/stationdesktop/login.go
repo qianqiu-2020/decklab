@@ -57,7 +57,7 @@ func (o *loginOutput) Write(p []byte) (int, error) {
 }
 
 // Login never returns a raw target response or includes its values in errors.
-func Login(ctx context.Context, channel stationadb.Channel, d stationadb.Device, adb string, hosts []string, saved Object, stageOnly, system bool) (Object, string, error) {
+func Login(ctx context.Context, channel stationadb.Channel, d stationadb.Device, adb string, hosts []string, saved Object, stageOnly bool, requiredStage string) (Object, string, error) {
 	if !stationadb.ValidBoot(d.BootID) || d.Serial == "" || d.Transport == "" {
 		return nil, "", stationadb.ErrChanged
 	}
@@ -76,7 +76,7 @@ func Login(ctx context.Context, channel stationadb.Channel, d stationadb.Device,
 	if !one(stage, "initial", "finishing", "login", "no-user", "lxqt-initial", "lxqt-finishing", "lxqt-greeter", "lxqt-desktop", "lxqt-unavailable") {
 		return nil, "", nil
 	}
-	if stageOnly || system && stage != "login" || one(stage, "no-user", "lxqt-unavailable") {
+	if stageOnly || requiredStage != "" && stage != requiredStage || one(stage, "no-user", "lxqt-unavailable") {
 		return nil, stage, nil
 	}
 	argv := func(script string) []string {
@@ -88,7 +88,7 @@ func Login(ctx context.Context, channel stationadb.Channel, d stationadb.Device,
 	}
 	c["display"] = "desktop"
 	if strings.HasPrefix(stage, "lxqt-") {
-		if adb == "" || usb && saved != nil {
+		if adb == "" || usb && saved != nil || Fields(saved)["port"] == 3390 {
 			return nil, stage, nil
 		}
 		for _, k := range []string{"engine", "secret_url", "text_input", "certificate_sha256", "certificate_policy"} {
@@ -101,7 +101,7 @@ func Login(ctx context.Context, channel stationadb.Channel, d stationadb.Device,
 		c["usb_vnc_argv"] = argv("exec python3 -I -c " + stationshell.Quote(lxqt+"\nserve_lxqt()"))
 		return c, stage, nil
 	}
-	if !system && saved["transport"] == "usb" && saved["provider"] == "vnc" {
+	if requiredStage == "" && saved["transport"] == "usb" && saved["provider"] == "vnc" {
 		return nil, stage, nil
 	}
 	pin, port := str(data, "pin"), integer(data["port"])
@@ -114,7 +114,10 @@ func Login(ctx context.Context, channel stationadb.Channel, d stationadb.Device,
 			return nil, stage, nil
 		}
 	}
-	host := str(Fields(saved), "host")
+	host := ""
+	if requiredStage == "" {
+		host = str(Fields(saved), "host")
+	}
 	delete(c, "transport")
 	if usb {
 		host = "127.0.0.1"

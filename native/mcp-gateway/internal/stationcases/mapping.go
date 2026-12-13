@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -35,58 +36,6 @@ func fileObject(path string) (object, error) {
 		return nil, configError
 	}
 	return doc, nil
-}
-
-func workbench(base string) (object, error) {
-	gui := "/var/lib/decklab-workbench"
-	if runtime.GOOS == "windows" {
-		gui = filepath.Join(base, "titanx")
-	}
-	var config object
-	var e error
-	if runtime.GOOS != "windows" {
-		config, e = fileObject("/etc/decklab/titanx.json")
-		if e != nil {
-			return nil, e
-		}
-	}
-	if config == nil {
-		config, e = fileObject(filepath.Join(gui, "titanx.json"))
-		if e != nil || config == nil {
-			return nil, e
-		}
-	}
-	extra, e := fileObject(filepath.Join(gui, "titanx-boards.json"))
-	if e != nil {
-		return nil, e
-	}
-	first := config["first_com"]
-	if first == nil {
-		first = json.Number("1")
-	}
-	key := []any{config["api_url"], config["lab_id"], config["broker"], config["node_id"], first}
-	if extra != nil && reflect.DeepEqual(extra["station"], key) {
-		slots := stationconfig.ObjectAt(config, "slots")
-		if slots == nil {
-			slots = stationconfig.ObjectAt(extra, "original_slots")
-		}
-		if slots == nil {
-			slots = object{}
-		}
-		for k, board := range stationconfig.ObjectAt(extra, "boards") {
-			b, ok := board.(object)
-			if !ok || str(b["serial"]) == "" || slots[k] != nil && slots[k] != str(b["serial"]) {
-				return nil, configError
-			}
-			slots[k] = b["serial"]
-		}
-		if len(slots) != 0 {
-			config["slots"] = slots
-		}
-		maps.Copy(config, stationconfig.ObjectAt(extra, "connection"))
-		config["paused_slots"] = extra["paused_slots"]
-	}
-	return config, nil
 }
 
 // Saved settings take precedence, including an explicit disable.
@@ -226,7 +175,7 @@ func (p *Platform) commissioned(ctx context.Context, base, serial string, w obje
 		first = number(w["first_com"])
 	}
 	m := mapping("pending", str(w["node_id"])+":"+selected)
-	if m == nil || first < 1 || first > 65535 {
+	if m == nil || first < 1 || first > 65535 || first+m.slot-1 > 65535 || number(w["lab_id"]) < 1 {
 		return nil, true, configError
 	}
 	m.com, m.lab = first+m.slot-1, w["lab_id"]
@@ -324,4 +273,131 @@ func (p *Platform) Match(ctx context.Context, m *Mapping, serial, port string) (
 		return "", false, invalid
 	}
 	return str(r["project"]), delegated, nil
+}
+
+// Workbench is shared by local commissioning, enrollment and case dispatch.
+// The system file can be group-readable (root:decklab 0640). GUI files are
+// private and never override a system configuration's station identity.
+type Workbench struct{ Base, System, GUI string }
+
+func Paths(base string) Workbench {
+	if runtime.GOOS == "windows" {
+		return Workbench{Base: base, GUI: filepath.Join(base, "titanx")}
+	}
+	return Workbench{base, "/etc/decklab/titanx.json", "/var/lib/decklab-workbench"}
+}
+func (w Workbench) ConfigPath() string { return filepath.Join(w.GUI, "titanx.json") }
+func (w Workbench) Additions() string  { return filepath.Join(w.GUI, "titanx-boards.json") }
+func (w Workbench) source() (object, error) {
+	if w.System != "" {
+		info, e := os.Lstat(w.System)
+		if e == nil {
+			if !info.Mode().IsRegular() || info.Mode().Perm()&0037 != 0 || info.Size() > 65536 {
+				return nil, configError
+			}
+			f, e := os.Open(w.System)
+			if e != nil {
+				return nil, configError
+			}
+			defer f.Close()
+			check, e := f.Stat()
+			if e != nil || !os.SameFile(info, check) {
+				return nil, configError
+			}
+			raw, e := io.ReadAll(io.LimitReader(f, 65537))
+			if e != nil || len(raw) > 65536 || !utf8.Valid(raw) {
+				return nil, configError
+			}
+			v, e := strictjson.Decode(raw)
+			doc, ok := v.(object)
+			if e != nil || !ok {
+				return nil, configError
+			}
+			return doc, nil
+		}
+		if !errors.Is(e, os.ErrNotExist) {
+			return nil, configError
+		}
+	}
+	return fileObject(w.ConfigPath())
+}
+func StationKey(config object) []any {
+	first, ok := config["first_com"]
+	if !ok {
+		first = json.Number("1")
+	}
+	return []any{config["api_url"], config["lab_id"], config["broker"], config["node_id"], first}
+}
+func (w Workbench) Read() (object, object, error) {
+	config, e := w.source()
+	if e != nil || config == nil {
+		return nil, nil, e
+	}
+	for k := range config {
+		switch k {
+		case "broker", "node_id", "username", "password", "slots", "first_com", "api_url", "api_token", "lab_id", "project", "projects", "web_origin", "accept_dispatch":
+		default:
+			return nil, nil, configError
+		}
+	}
+	extra, e := fileObject(w.Additions())
+	if e != nil {
+		return nil, nil, e
+	}
+	if extra == nil || !reflect.DeepEqual(extra["station"], StationKey(config)) {
+		return config, nil, nil
+	}
+	slots := stationconfig.ObjectAt(config, "slots")
+	if slots == nil {
+		slots = maps.Clone(stationconfig.ObjectAt(extra, "original_slots"))
+	}
+	if slots == nil {
+		slots = object{}
+	}
+	projects := stationconfig.ObjectAt(config, "projects")
+	if projects == nil {
+		projects = object{}
+	}
+	boards := stationconfig.ObjectAt(extra, "boards")
+	if boards == nil {
+		return nil, nil, configError
+	}
+	for k, board := range boards {
+		b, ok := board.(object)
+		if !ok || str(b["serial"]) == "" || slots[k] != nil && slots[k] != str(b["serial"]) {
+			return nil, nil, configError
+		}
+		slots[k] = b["serial"]
+		if _, ok := projects[k]; !ok {
+			projects[k] = b["project"]
+		}
+	}
+	if len(slots) > 0 {
+		config["slots"] = slots
+		config["projects"] = projects
+	}
+	for k, v := range stationconfig.ObjectAt(extra, "connection") {
+		switch k {
+		case "broker", "username", "password", "api_token", "api_url", "lab_id", "project", "accept_dispatch":
+			config[k] = v
+		default:
+			return nil, nil, configError
+		}
+	}
+	paused, ok := extra["paused_slots"].([]any)
+	if !ok {
+		if _, present := extra["paused_slots"]; present {
+			return nil, nil, configError
+		}
+		paused = []any{}
+	}
+	config["paused_slots"] = paused
+	return config, extra, nil
+}
+func workbench(base string) (object, error) { cfg, _, e := Paths(base).Read(); return cfg, e }
+func ArchiveMatches(row object, node any, device, serial string, slot, com int64) bool {
+	if number(node) < 1 {
+		return false
+	}
+	return (&Mapping{Device: device, node: node, slot: slot, com: com}).matches(row, serial)
 }

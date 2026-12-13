@@ -152,6 +152,23 @@ func stationTool(ctx context.Context, b *pipeBridge, server *stationapi.Server, 
 		}
 		return stationResult(a.WithSelection(result))
 	}
+	if b == nil && stationapi.TitanXTool(name) {
+		args, e := stationapi.Decode(raw)
+		if e != nil {
+			return toolError("Invalid tool arguments")
+		}
+		result, err := session.TitanX(ctx, name, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return stationResult(result)
+	}
+	if b == nil && stationapi.AgentTool(name) {
+		return agentResult(ctx, session, name, raw)
+	}
+	if b == nil && stationapi.VisualTool(name) {
+		return visualResult(ctx, session, name, raw)
+	}
 	if b == nil && stationapi.DesktopTool(name) {
 		return desktopResult(ctx, session, name, raw)
 	}

@@ -176,18 +176,33 @@ func (c *Channel) Component(ctx context.Context, key, filename string, limit int
 	if c.base != "" {
 		addr = c.base + "/v" + c.version + "/release.json"
 	}
+	m, e := c.manifest(ctx, addr)
+	if e != nil {
+		return Package{}, e
+	}
+	return c.asset(m, "components", key, filename, limit)
+}
+
+func (c *Channel) manifest(ctx context.Context, addr string) (object, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	body, e := c.get(ctx, addr)
 	if e != nil {
-		return Package{}, errManifest
+		return nil, errManifest
 	}
 	defer body.Close()
 	raw, e := io.ReadAll(io.LimitReader(body, 1<<20+1))
 	if e != nil || len(raw) > 1<<20 {
+		return nil, errManifest
+	}
+	return decode(raw), nil
+}
+
+func (c *Channel) asset(m object, group, key, filename string, limit int64) (Package, error) {
+	if !segment.MatchString(filename) || filename == "." || filename == ".." {
 		return Package{}, errManifest
 	}
-	m := decode(raw)
+	var e error
 	pkg := Package{Name: filename}
 	var entry object
 	if c.base == "" {
@@ -217,7 +232,7 @@ func (c *Channel) Component(ctx context.Context, key, filename string, limit int
 		if m["schema"] != json.Number("1") || m["edition"] != "internal" || m["version"] != c.version {
 			return Package{}, errManifest
 		}
-		components, _ := m["components"].(object)
+		components, _ := m[group].(object)
 		entry, _ = components[key].(object)
 		if entry["name"] != filename {
 			return Package{}, errManifest

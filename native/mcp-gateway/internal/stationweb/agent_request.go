@@ -1,0 +1,293 @@
+//go:build decklab_registry_slice
+
+package stationweb
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/stationagent"
+	"decklab/mcp-gateway/internal/stationconfig"
+)
+
+func (s *Server) agentOperation(r *http.Request, p principal, d object) (object, int, error) {
+	o := s.cfg.Agent
+	path := r.URL.Path
+	ctx := r.Context()
+	id := assistant(p)
+	if path == "/api/device-agent/check" {
+		return s.agentCheck(r, p, d)
+	}
+	diagnostic := path == "/api/board-agent"
+	if diagnostic {
+		if p.grant == nil || p.grant.Scope != "device" {
+			return nil, 0, agentError(403, "此调用需要该板卡的设备授权")
+		}
+		id = assistantIdentity{id: "web", serial: p.grant.Serial}
+	} else if id.id == "" {
+		return nil, 0, agentError(403, "使用设备助手需要主访问凭证或板卡维护权限")
+	}
+	if path == "/api/device-agent/step" {
+		turn, token, method := str(d, "request_id"), str(d, "token"), str(d, "method")
+		n, ok := d["step"].(json.Number)
+		step, e := n.Int64()
+		if !ok || e != nil || step < 0 || !one(method, "model", "tools/call") || stationagent.CheckID(turn, token) != nil {
+			return nil, 0, agentError(400, "设备助手步骤无效")
+		}
+		return o.turns.Advance(ctx, turn, id.id, token, method, int(step))
+	}
+	if r.Method == "GET" || one(path, "/api/device-agent/config", "/api/device-agent/runtime") {
+		rev := ""
+		if r.Method == "POST" {
+			if !p.owner {
+				return nil, 0, agentError(403, "只有主访问凭证可以修改设备助手的模型和运行配置")
+			}
+			if path == "/api/device-agent/config" {
+				var e error
+				rev, e = stationagent.SaveModel(o.Base, o.Root, d)
+				var f *stationagent.Error
+				if errors.As(e, &f) && f.Status == 409 {
+					return object{"error": f.Message, "code": "model-endpoint-changed"}, 409, nil
+				}
+				if e != nil {
+					return nil, 0, e
+				}
+			} else if len(d) != 0 {
+				return nil, 0, agentError(400, "重新准备运行环境时无需提交模型配置")
+			}
+		}
+		status := stationagent.ModelStatus(o.Base, o.Root)
+		if rev != "" && status["config_revision"] != rev {
+			return object{"error": "模型配置已变化，请核对当前配置后再保存", "code": "model-endpoint-changed"}, 409, nil
+		}
+		if !p.owner {
+			status = object{"available": status["available"], "configured": status["configured"], "runtime": status["runtime"], "can_configure": false}
+		}
+		status["board_commands"] = true
+		status["terminal_observe"] = true
+		return status, 200, nil
+	}
+	return s.agentStart(r, p, id, d, diagnostic)
+}
+func (s *Server) agentCheck(r *http.Request, p principal, d object) (object, int, error) {
+	ctx := r.Context()
+	o := s.cfg.Agent
+	if !p.owner {
+		if p.grant == nil || p.grant.Scope != "device" {
+			return nil, 0, agentError(403, "需要主访问凭证或板卡设备授权")
+		}
+		if str(d, "key") == "" || str(d, "connection_id") == "" || !strField(d, "key", 256) || !strField(d, "connection_id", 80) {
+			return nil, 0, agentError(400, "图形模型检查请求无效")
+		}
+		board := s.agentBoard(r, p, d, assistantIdentity{serial: p.grant.Serial}, "")
+		row, e := board.Selected(ctx)
+		if e != nil {
+			return nil, 0, e
+		}
+		if row == nil {
+			return nil, 0, agentError(404, "板卡不在授权范围内或连接已变化")
+		}
+		if e = board.Check(ctx); e != nil {
+			return nil, 0, e
+		}
+	}
+	m, e := stationagent.ModelConfig(o.Base, o.Root)
+	if e != nil {
+		return object{"ready": false, "runtime": "unconfigured", "answer": "设备助手的模型未配置，请核对模型设置"}, 200, nil
+	}
+	e = m.Ready(ctx)
+	var f *stationagent.Error
+	if errors.As(e, &f) && f.Details != nil {
+		return object{"ready": false, "runtime": "ready", "answer": f.Message, "model_error": f.Details}, 200, nil
+	}
+	if e != nil {
+		return nil, 0, e
+	}
+	return object{"ready": true, "runtime": "ready", "answer": "已验证图片读取和工具调用"}, 200, nil
+}
+
+type assistantRequest struct {
+	chat, turn, message, mode, assertion string
+	visual, stream, browser              bool
+	limits                               object
+}
+
+func parseAssistant(d object, owner, diagnostic bool) (assistantRequest, error) {
+	invalid := agentError(400, "设备助手请求无效")
+	var v assistantRequest
+	for _, k := range []string{"share_serial", "allow_visual_cases", "allow_board_commands", "share_terminal", "include_screenshot", "initial_setup", "stream_answer", "browser_execution"} {
+		if _, ok := d[k].(bool); has(d, k) && !ok {
+			return v, invalid
+		}
+	}
+	if !has(d, "desktop") {
+		d["desktop"] = "none"
+	}
+	v.message = strings.TrimSpace(str(d, "message"))
+	v.mode = str(d, "desktop")
+	v.assertion = strings.TrimSpace(str(d, "assertion"))
+	v.stream = d["stream_answer"] == true
+	v.browser = d["browser_execution"] == true
+	v.visual = d["allow_visual_cases"] == true
+	key, conn := str(d, "key"), str(d, "connection_id")
+	commands := d["allow_board_commands"] == true || d["share_terminal"] == true
+	if v.message == "" || utf8.RuneCountInString(v.message) > 2000 || !strField(d, "key", 256) || !strField(d, "connection_id", 80) || !one(v.mode, "none", "observe", "interact") || !strField(d, "assertion", 2000) || str(d, "assertion") != "" && (v.assertion == "" || v.mode == "none") ||
+		(commands || v.stream || v.browser) && (diagnostic || v.assertion != "") || v.visual && (!owner || v.assertion != "") ||
+		(!owner || commands || v.visual || v.mode != "none") && (key == "" || conn == "") || diagnostic && (v.mode != "none" || d["chat_id"] != nil || d["request_id"] != nil) ||
+		d["include_screenshot"] == true || d["initial_setup"] == true || d["run_title"] != nil {
+		return v, invalid
+	}
+	var e error
+	v.limits, e = stationagent.CheckLimits(v.mode, d["input_limits"])
+	if e != nil || v.limits != nil && v.assertion == "" {
+		return v, invalid
+	}
+	v.chat, v.turn = str(d, "chat_id"), str(d, "request_id")
+	if d["chat_id"] == nil {
+		v.chat = stationagent.NewID()
+	}
+	if d["request_id"] == nil {
+		v.turn = stationagent.NewID()
+	}
+	return v, stationagent.CheckID(v.chat, v.turn)
+}
+func (v assistantRequest) document(id assistantIdentity, b *stationagent.Board, board object, diagnostic bool) object {
+	target := str(board, "label")
+	if target == "" {
+		target = str(board, "hostname")
+	}
+	if target == "" {
+		target = b.Key
+	}
+	binding := str(board, "serial")
+	if board != nil && binding == "" {
+		binding = b.Key + "@" + b.ConnectionID
+	}
+	source, fp := "web", ""
+	switch {
+	case v.assertion != "":
+		source = "visual"
+	case diagnostic:
+		source = "diagnostics"
+	default:
+		fields := []any{b.Key, b.ConnectionID, b.ShareSerial, v.mode, v.visual, b.Commands, b.ShareTerminal, v.stream}
+		if v.browser {
+			fields = append(fields, true)
+		}
+		fp = fmt.Sprintf("%x", sha256.Sum256([]byte(stationconfig.ASCIIJSON(fields))))
+	}
+	return object{"chat_id": v.chat, "turn_id": v.turn, "source": source, "target": target, "board": binding, "message": v.message, "request_fingerprint": fp, "principal": id.id, "principal_name": id.name}
+}
+func (s *Server) agentStart(r *http.Request, p principal, id assistantIdentity, d object, diagnostic bool) (object, int, error) {
+	ctx := r.Context()
+	o := s.cfg.Agent
+	v, e := parseAssistant(d, p.owner, diagnostic)
+	if e != nil {
+		return nil, 0, e
+	}
+	m, e := stationagent.ModelConfig(o.Base, o.Root)
+	if e != nil {
+		return nil, 0, e
+	}
+	b := s.agentBoard(r, p, d, id, v.turn)
+	var board object
+	if b.Key != "" {
+		if b.ConnectionID != "" {
+			board, e = b.Selected(ctx)
+			if e != nil {
+				return nil, 0, e
+			}
+		}
+		if board == nil {
+			return nil, 0, agentError(409, "原板卡连接已改变，请重新选择在线设备")
+		}
+		if (b.Commands || b.ShareTerminal || v.visual) && str(board, "serial") == "" {
+			return nil, 0, agentError(409, "请选择已识别的在线板卡")
+		}
+		b.Serial = str(board, "serial")
+	}
+	if b.Commands {
+		b.Actor = "device-agent/" + v.chat
+	}
+	c, e := stationagent.OpenChats(ctx, o.Base)
+	if e != nil {
+		return nil, 0, e
+	}
+	previous, history, e := c.Start(ctx, v.document(id, b, board, diagnostic))
+	if e != nil {
+		c.Close()
+		return nil, 0, e
+	}
+	if previous != nil {
+		c.Close()
+		if v.browser {
+			if state := o.turns.Resume(v.turn, id.id); state != nil {
+				state["chat_id"] = v.chat
+				state["turn_id"] = v.turn
+				return state, 202, nil
+			}
+		}
+		status := 200
+		if previous["state"] == "running" {
+			status = 202
+		}
+		return object{"chat_id": v.chat, "turn_id": v.turn, "turn": previous}, status, nil
+	}
+	opts := stationagent.TurnOptions{Message: v.message, Assertion: v.assertion, TurnID: v.turn, ConnectionID: b.ConnectionID, History: history, Chats: c, Library: v.visual, Commands: b.Commands, Terminal: b.ShareTerminal, Stream: v.stream, Check: b.Check, Call: b.Call}
+	desktop := &assistantDesktop{server: s, board: b, collaborator: id.collaborator}
+	if v.mode != "none" {
+		opts.Desktop = &stationagent.DesktopTurn{Serial: b.Serial, Mode: v.mode, InputLimits: v.limits, Check: b.Check, Request: desktop.request}
+	}
+	finish := func(res object, status int) object {
+		defer c.Close()
+		cleanup, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		b.ReturnInputs(cleanup)
+		if desktop.grant != nil {
+			ok := desktop.revoke(cleanup)
+			res["desktop_cleanup_confirmed"] = ok
+			if !ok && res["verdict"] != nil {
+				res["verdict"] = "INCONCLUSIVE"
+			}
+		}
+		if v.limits != nil {
+			res["input_limits"] = v.limits
+		}
+		if c.Finish(cleanup, v.turn, res, status) != nil {
+			res["history_error"] = "远程操作已结束，会话记录写入失败"
+		}
+		res["chat_id"], res["turn_id"] = v.chat, v.turn
+		return res
+	}
+	turn, e := m.Start(ctx, opts)
+	if e != nil {
+		var f *stationagent.Error
+		if !errors.As(e, &f) {
+			f = agentError(503, "设备助手未能开始当前操作")
+		}
+		return finish(object{"error": f.Message}, f.Status), f.Status, nil
+	}
+	var res object
+	if v.browser {
+		res, e = o.turns.Start(turn, id.id, finish)
+		if e == nil {
+			res["chat_id"], res["turn_id"] = v.chat, v.turn
+			return res, 202, nil
+		}
+	} else {
+		res, e = turn.Run(ctx)
+	}
+	turn.Close()
+	status := 200
+	if e != nil {
+		res, status = turn.Failure(e)
+	}
+	return finish(res, status), status, nil
+}

@@ -1,0 +1,299 @@
+//go:build decklab_registry_slice
+
+package stationvisual
+
+import (
+	"context"
+	"maps"
+	"strings"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationagent"
+)
+
+type execution struct {
+	*registration
+	backend *Backend
+	login   *loginRun
+	store   *stationagent.Chats
+	safe    bool
+}
+
+// Register durably before launching the worker. The browser may leave
+// immediately after the POST. Reusing the same run ID only reads the receipt.
+func (s *Service) Start(payload Object, principal string, board Object, fromAgent bool, bind Bind, load LoadModel) (Object, error) {
+	registration, response, e := s.begin(payload, principal, board, fromAgent)
+	if registration == nil || e != nil {
+		return response, e
+	}
+	work := &execution{registration: registration, safe: true}
+	go work.run(bind, load)
+	return response, nil
+}
+func (w *execution) run(bind Bind, load LoadModel) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	defer cancel()
+	defer func() {
+		if recover() != nil {
+			w.safe = false
+			w.record["error"] = "图形测试意外中断，请核对原板卡占用和桌面会话"
+		}
+		w.cleanup()
+	}()
+	if e := w.execute(ctx, bind, load); e != nil {
+		w.record["error"] = SafeError(e).Message
+	}
+}
+func (w *execution) cleanup() {
+	if w.store != nil {
+		_ = w.store.Close()
+	}
+	if l := w.login; l != nil {
+		e := l.close()
+		if e != nil && w.record["error"] == nil {
+			w.record["error"] = SafeError(e).Message
+		}
+		w.safe = w.safe && e == nil && !l.backend.unknown && !l.desktop.InputUnconfirmed
+		l.backend.record["desktop_cleanup_confirmed"] = e == nil
+		if l.boot != "" {
+			l.backend.record["boot_id"] = l.boot
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	b := w.backend
+	switch {
+	case w.external != nil:
+		w.record["lease_reusable"] = w.safe
+	case !w.safe:
+		w.record["lease_released"] = false
+	case b != nil:
+		if b.proof != nil {
+			w.record["lease_released"] = b.lease(ctx, "release") == nil
+		}
+		if b.Revoke != nil && (b.proof == nil || w.record["lease_released"] == true) {
+			if e := b.Revoke(ctx); e != nil && w.record["error"] == nil {
+				w.record["error"] = "临时授权回收待核对"
+			}
+		}
+	}
+	// A failed final write leaves the last durable record in "running". Once
+	// removed from active, the status reader reports that record as interrupted.
+	_ = w.finish()
+}
+func (w *execution) fixture(name string) *fixtureBoard {
+	m := Object{"tasks": []Object{}}
+	w.record[name] = m
+	return &fixtureBoard{backend: w.backend, record: m, checkpoint: w.checkpoint}
+}
+
+func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) error {
+	var visual []Object
+	cases := rows(w.record["cases"])
+	eligible := w.account != nil
+	for _, c := range cases {
+		if c["session"] != "login" {
+			visual = append(visual, c)
+		}
+		if w.requirement(c) == "" {
+			eligible = true
+		}
+	}
+	if !eligible {
+		results := []Object{}
+		for _, c := range cases {
+			results = append(results, Object{"id": c["id"], "verdict": "INCONCLUSIVE", "answer": w.requirement(c)})
+		}
+		w.record["results"] = results
+		return nil
+	}
+	var model *Model
+	var err error
+	if len(visual) > 0 {
+		model, err = load(ctx)
+		if err != nil {
+			return err
+		}
+		w.record["agent_runtime"] = Object{"model": model.Name, "engine": stationagent.Engine}
+	}
+	w.store, err = stationagent.OpenChats(ctx, w.service.base)
+	if err != nil {
+		return err
+	}
+	b, err := bind(ctx)
+	w.backend = b
+	if err != nil {
+		return err
+	}
+	action := "claim"
+	if w.external != nil {
+		b.proof = w.external
+		action = "renew"
+	}
+	w.safe = false
+	if err = b.lease(ctx, action); err != nil {
+		w.safe = rejected(err)
+		return err
+	}
+	w.safe = true
+	w.record["lease"] = publicProof(b.proof)
+	var release *fixtureBoard
+	if w.record["stage"] == "setup" || w.record["stage"] == "post-setup" {
+		release = w.fixture("release_identity")
+		if err = release.releaseIdentity(ctx, "before"); err != nil {
+			w.safe = !release.unknown
+			return err
+		}
+	}
+	var identity desktopIdentity
+	session := ""
+	if w.account != nil {
+		f := w.fixture("login")
+		f.record["executor"] = "GNOME"
+		l := &loginRun{ctx: ctx, user: str(w.account, "username"), password: str(w.account, "password"), backend: f, chats: w.store, desktop: b.newDesktop(str(w.board, "serial"), "interact", "", false, nil)}
+		w.login = l
+		for _, c := range cases {
+			if c["session"] == "login" {
+				if e := w.loginCase(ctx, c); e != nil {
+					return e
+				}
+			}
+		}
+		if len(visual) == 0 {
+			return nil
+		}
+		if e := l.current("no"); e != nil {
+			return e
+		}
+		identity, session = l.desktopIdentity, l.desktop.SessionID
+		f.record["desktop_handoff"] = Object{"boot_id": l.boot, "session": l.session}
+		delete(w.record, "current_case")
+		if e := w.checkpoint(); e != nil {
+			return e
+		}
+	}
+	w.record["model"] = Object{"name": model.Name, "engine": stationagent.Engine}
+	fixtures := map[string]bool{}
+	for _, c := range visual {
+		if name := str(c, "fixture"); name != "" && w.requirement(c) == "" {
+			fixtures[name] = true
+		}
+	}
+	var paths, issues map[string]string
+	if len(fixtures) > 0 {
+		f := w.fixture("media")
+		f.record["state"] = "preparing"
+		if err = w.checkpoint(); err != nil {
+			return err
+		}
+		paths, issues, err = w.service.prepare(ctx, f, str(w.record, "media_test_user"), fixtures, identity)
+		if err != nil {
+			if f.unknown {
+				w.safe = false
+				f.record["state"] = "unconfirmed"
+				return err
+			}
+			issues = map[string]string{}
+			for name := range fixtures {
+				issues[name] = SafeError(err).Message
+			}
+		}
+		f.record["state"], f.record["errors"] = "prepared", issues
+	}
+	for _, c := range visual {
+		w.record["current_case"] = c["id"]
+		if e := w.checkpoint(); e != nil {
+			return e
+		}
+		name := str(c, "fixture")
+		missing := w.requirement(c)
+		if missing == "" {
+			missing = issues[name]
+		}
+		if missing != "" {
+			w.record["results"] = append(rows(w.record["results"]), Object{"id": c["id"], "verdict": "INCONCLUSIVE", "answer": missing})
+			continue
+		}
+		if name != "" {
+			c = maps.Clone(c)
+			c["steps"] = strings.ReplaceAll(str(c, "steps"), "{sample}", paths[name])
+		}
+		if err = b.lease(ctx, "renew"); err != nil {
+			return err
+		}
+		if w.login != nil {
+			if err = w.login.current("no"); err != nil {
+				return err
+			}
+		}
+		w.safe = false
+		result, e := w.runCase(ctx, b, w.store, model, c, session)
+		if result != nil {
+			w.record["results"] = append(rows(w.record["results"]), result)
+		}
+		if e != nil {
+			return e
+		}
+		w.safe = result["input_unconfirmed"] != true && (session != "" || result["desktop_cleanup_confirmed"] == true)
+		if !w.safe {
+			return problem(409, "原桌面操作待核对，已停止后续用例")
+		}
+		if err = b.Check(ctx); err != nil {
+			return err
+		}
+		if result["model_error"] != nil {
+			return problem(503, "模型服务失败，已停止后续用例")
+		}
+	}
+	if release != nil && release.record["before"] != nil {
+		if err = release.releaseIdentity(ctx, "after"); err != nil {
+			w.safe = !release.unknown
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *execution) loginCase(ctx context.Context, c Object) error {
+	l := w.login
+	id := str(c, "id")
+	w.record["current_case"] = id
+	turn, e := w.beginTurn(ctx, w.store, c, w.backend.Actor)
+	if e != nil {
+		return e
+	}
+	l.turn = turn
+	event := func(phase string, success bool) error {
+		return w.store.Event(ctx, turn, Object{"tool": "gnome_login", "step": "login", "phase": phase, "ok": success})
+	}
+	if e = event("tool-start", false); e != nil {
+		return e
+	}
+	frame, answer, err := l.execute(str(c, "login_action"))
+	result := Object{"id": id, "turn_id": turn, "verdict": "INCONCLUSIVE"}
+	if err == nil {
+		_, _, err = w.saveScreen(id, frame, 0)
+	}
+	if err == nil {
+		err = l.observe(frame, answer)
+	}
+	if err == nil && l.before != nil {
+		err = w.saveObservations(id, result, []Object{l.before})
+	}
+	if err != nil {
+		result["answer"] = SafeError(err).Message
+	} else {
+		result["screenshot"], result["answer"], result["verdict"] = frame["frame"], answer, "PASS"
+	}
+	w.record["results"] = append(rows(w.record["results"]), result)
+	if e = event("tool-end", err == nil); e != nil {
+		return e
+	}
+	if e = w.store.Finish(ctx, turn, result, 200); e != nil {
+		return e
+	}
+	if e = w.checkpoint(); e != nil {
+		return e
+	}
+	return err
+}

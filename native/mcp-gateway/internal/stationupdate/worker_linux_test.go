@@ -1,0 +1,157 @@
+package stationupdate
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestUpdateSocketProtocolAndInterruption(t *testing.T) {
+	token := strings.Repeat("a", 64)
+	for _, line := range []string{"1.2.3", "desktop 1.2.3", "titanx 1.2.3", "web 1.2.3", "web-rollback 1.2.3 " + token} {
+		if r, e := parse(line); e != nil || r.line() != line {
+			t.Errorf("valid command %q", line)
+		}
+	}
+	for _, line := range []string{"", "latest", "web  1.2.3", "desktop 2.0.1 --force", "web-rollback 1.2.3", "web-rollback 1.2.3 " + strings.ToUpper(token), "web 1.2.3\n", "agent 1.0.0", "0.2.0;echo"} {
+		if _, e := parse(line); e == nil {
+			t.Errorf("accepted %q", line)
+		}
+	}
+	s := &Service{statusPath: filepath.Join(t.TempDir(), "status.json"), setupErr: errInstallation}
+	client, server := net.Pipe()
+	defer client.Close()
+	done := make(chan error)
+	go func() { done <- s.serve(t.Context(), server) }()
+	client.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, e := io.WriteString(client, "desktop 1.2.3\n"); e != nil {
+		t.Fatal(e)
+	}
+	r := bufio.NewReader(client)
+	if _, e := os.Stat(s.statusPath); e == nil {
+		// The status may already have been written even before reading the ack.
+		if child(s.Receipt(false), "update_install_status")["state"] != "downloading" {
+			t.Fatal("unexpected pre-ack state")
+		}
+	}
+	ack, e := r.ReadString('\n')
+	if e != nil || ack != "accepted\n" {
+		t.Fatal("missing ack", e)
+	}
+	if e = <-done; !errors.Is(e, errInstallation) {
+		t.Fatal(e)
+	}
+	if child(s.Receipt(false), "update_install_failure")["error"] != nil || child(s.Receipt(true), "update_install_failure")["component"] != "desktop" {
+		t.Fatal("receipt privacy or component")
+	}
+	req := request{kind: "web", version: "1.2.4"}
+	if s.record(req, "installing", nil) != nil || s.interrupted() != nil {
+		t.Fatal("failed to record interruption")
+	}
+	failure := child(s.Receipt(true), "update_install_failure")
+	if failure["version"] != "1.2.4" || failure["error"] != errInterrupted.Error() {
+		t.Fatal(failure)
+	}
+	if s.record(req, "installed", nil) != nil || s.interrupted() != nil || child(s.Receipt(false), "update_install_status")["state"] != "installed" {
+		t.Fatal("post-stop overwrote success")
+	}
+}
+
+type mockChannel struct{ internal bool }
+
+func (c mockChannel) Internal() bool { return c.internal }
+func (c mockChannel) Download(_ context.Context, p artifact, dst io.Writer) error {
+	_, e := io.WriteString(dst, p.Name)
+	return e
+}
+func TestUpdateDebValidation(t *testing.T) {
+	s := &Service{Platform: "linux", Root: t.TempDir(), temporary: t.TempDir(), Version: "1.9.0", thin: true}
+	expected := map[string]string{"Package": "decklab-desktop", "Version": "1.9.0", "Architecture": "amd64", "DeckLab-Edition": "community"}
+	calls := 0
+	s.run = func(_ context.Context, path string, args ...string) (string, error) {
+		switch path {
+		case "/usr/bin/dpkg-query":
+			if args[2] != "decklab-station" {
+				t.Fatal("wrong profile")
+			}
+			return s.Version, nil
+		case "/usr/bin/dpkg-deb":
+			if args[0] != "-f" || !strings.HasPrefix(args[1], s.temporary+string(filepath.Separator)) {
+				t.Fatal("unexpected package inspection")
+			}
+			return expected[args[2]], nil
+		case "/usr/bin/apt-get":
+			if !slices.Contains(args, "--no-remove") || !regular(args[len(args)-1]) {
+				t.Fatal("unsafe install")
+			}
+			calls++
+			return "", nil
+		}
+		t.Fatalf("unexpected %s", path)
+		return "", errUnavailable
+	}
+	r := request{kind: "desktop", version: s.Version}
+	p := packages{source: mockChannel{}, main: artifact{Name: "decklab-desktop_1.9.0_amd64.deb"}}
+	install := func() error { return s.installDeb(t.Context(), r, p, func() error { return nil }, true) }
+	for key, value := range expected {
+		expected[key] = "mismatch"
+		if !errors.Is(install(), errVersion) || calls != 0 {
+			t.Fatal("unsafe package accepted", key)
+		}
+		expected[key] = value
+	}
+	if install() != nil || calls != 1 {
+		t.Fatal("verified addon failed")
+	}
+	if entries, e := os.ReadDir(s.temporary); e != nil || len(entries) != 0 {
+		t.Fatal("stale downloads")
+	}
+	if !newer("1.10.0", "1.9.0") || newer("1.2.3a", "1.2.3") {
+		t.Fatal("release ordering")
+	}
+}
+func TestUpdateAptMigration(t *testing.T) {
+	for _, trial := range []struct {
+		plan  string
+		allow bool
+	}{
+		{"Remv decklab-station:amd64 [1.0.0]\nRemv decklab-desktop", true},
+		{"Remv decklab-desktop", false},
+		{"Remv decklab-station\nPurg decklab-desktop", false},
+		{"Remv decklab-station\nRemv unrelated", false},
+	} {
+		installed := false
+		s := Service{run: func(_ context.Context, path string, args ...string) (string, error) {
+			if path != "/usr/bin/apt-get" || !slices.Contains(args, "--no-purge") {
+				t.Fatal("unexpected command")
+			}
+			if slices.Contains(args, "-s") {
+				return trial.plan, nil
+			}
+			installed = true
+			return "", nil
+		}}
+		e := s.applyDeb(t.Context(), []string{"fixture.deb"}, true)
+		if installed != trial.allow || (e == nil) != trial.allow {
+			t.Fatal(trial, e)
+		}
+	}
+}
+func TestUpdateLinuxPeerProof(t *testing.T) {
+	if procAddr(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 80}, false) != "0100007F:0050" {
+		t.Fatal("wrong /proc socket format")
+	}
+	for _, name := range []string{"bad", "1.0", "1.2.3; echo", "v1.2.3"} {
+		if e := (&Service{}).cli(t.Context(), []string{name}, io.Discard); e == nil {
+			t.Fatal("accepted bad version")
+		}
+	}
+}

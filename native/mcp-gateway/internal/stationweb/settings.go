@@ -32,6 +32,9 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request, p principal, b
 		return
 	}
 	remote := svc.Environment()["BACKEND_URL"] != ""
+	if s.titanxSettings(w, r, body, remote || q.Get("target") == "backend") {
+		return
+	}
 	if q.Get("target") == "backend" {
 		if !remote {
 			failure(w, 409, "当前没有配置远程后端", "")

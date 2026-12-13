@@ -97,7 +97,7 @@ func TestDesktopNativeVerifiedLogin(t *testing.T) {
 	raw, _ := json.Marshal(fixture)
 	channel.reply = string(raw)
 	saved := Object{"provider": "rdp", "transport": "usb", "allow_agent": true}
-	c, stage, e := Login(t.Context(), channel, d, "adb", nil, saved, false, true)
+	c, stage, e := Login(t.Context(), channel, d, "adb", nil, saved, false, "login")
 	if e != nil || stage != "login" || c["usb_rdp_endpoint"] != "17" || c["certificate_sha256"] != pin || c["allow_agent"] != true || c["certificate_policy"] != nil {
 		t.Fatal("incorrect verified GNOME binding")
 	}
@@ -106,12 +106,23 @@ func TestDesktopNativeVerifiedLogin(t *testing.T) {
 		t.Fatal("unsafe transport handover")
 	}
 	channel.reply = `{"stage":"initial"}`
-	c, stage, e = Login(t.Context(), channel, d, "adb", nil, saved, true, false)
+	c, stage, e = Login(t.Context(), channel, d, "adb", nil, saved, true, "")
 	if e != nil || stage != "initial" || c != nil || !strings.Contains(channel.script, "--stage-only") {
 		t.Fatal("incorrect stage-only query")
 	}
+	previous := Object{"provider": "vnc", "transport": "usb", "allow_agent": true}
+	fixture["stage"] = "initial"
+	raw, _ = json.Marshal(fixture)
+	channel.reply = string(raw)
+	c, stage, e = Login(t.Context(), channel, d, "adb", []string{"192.0.2.11"}, previous, false, "initial")
+	if e != nil || stage != "initial" || c["provider"] != "rdp" || c["certificate_sha256"] != pin || previous["provider"] != "vnc" || previous["secret_url"] != nil {
+		t.Fatal("initial setup should preserve the saved connection")
+	}
+	if c, _, e = Login(t.Context(), channel, d, "adb", []string{"192.0.2.11"}, previous, false, "login"); e != nil || c != nil {
+		t.Fatal("initial setup accepted as system login")
+	}
 	channel.reply = `{"stage":"lxqt-initial","headless":true}`
-	c, stage, e = Login(t.Context(), channel, d, "adb", nil, Object{"provider": "vnc", "transport": "usb"}, false, false)
+	c, stage, e = Login(t.Context(), channel, d, "adb", nil, Object{"provider": "vnc", "transport": "usb"}, false, "")
 	if e != nil || stage != "lxqt-initial" || c["display_kind"] != "virtual" || c["usb_vnc_argv"].([]string)[2] != d.Transport {
 		t.Fatal("invalid WayVNC transport")
 	}

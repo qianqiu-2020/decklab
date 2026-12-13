@@ -1,0 +1,223 @@
+//go:build decklab_registry_slice
+
+package stationvisual
+
+import (
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationconfig"
+)
+
+var titles = map[string]string{"setup": "首次设置图形自测", "login": "登录与锁屏自测", "desktop": "桌面图形自测", "post-setup": "登录与桌面图形自测"}
+
+type registration struct {
+	service                          *Service
+	board, record, account, external Object
+}
+
+func identity(board Object) Object {
+	return Object{"serial": board["serial"], "key": board["key"], "connection_id": board["connection_id"]}
+}
+
+func (s *Service) begin(payload Object, principal string, board Object, fromAgent bool) (*registration, Object, error) {
+	id, stage, selection := str(payload, "run_id"), str(payload, "stage"), payload["case_id"]
+	if !runPattern.MatchString(id) {
+		return nil, nil, problem(400, "无效的会话或消息编号")
+	}
+	if principal == "" || str(board, "serial") == "" || str(board, "key") == "" || str(board, "connection_id") == "" {
+		return nil, nil, problem(409, "板卡身份或当前连接已变化")
+	}
+	combined := stage == "post-setup"
+	_, selected := selection.(string)
+	if titles[stage] == "" || selection != nil && (!selected || combined) {
+		return nil, nil, problem(400, "请选择图形用例阶段")
+	}
+	camera, ok := payload["camera_test_card"].(bool)
+	if has(payload, "camera_test_card") && !ok || camera && stage != "desktop" && !combined {
+		return nil, nil, problem(400, "相机用例需要在已登录桌面确认测试卡")
+	}
+	external := obj(payload, "execution_lease")
+	if payload["execution_lease"] != nil {
+		if principal == "web" || stage != "desktop" || str(payload, "case_id") == "" {
+			return nil, nil, problem(403, "复用占用需要板卡设备授权及指定的桌面用例")
+		}
+		if !validProof(external) {
+			return nil, nil, problem(400, "无效的板卡占用凭证")
+		}
+	}
+	target := identity(board)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous, err := s.readLocked(id, "web", "")
+	if err == nil && principal != "web" && previous["principal"] != principal {
+		return nil, nil, problem(404, "找不到图形测试运行")
+	}
+	if err == nil {
+		if previous["principal"] != principal || !maps.Equal(obj(previous, "board"), target) || previous["stage"] != stage || previous["case_id"] != selection || previous["revision"] != payload["revision"] || (previous["camera_test_card"] == true) != camera || !reflect.DeepEqual(publicProof(obj(previous, "external_lease")), publicProof(external)) {
+			return nil, nil, problem(409, "运行编号已用于另一份图形测试")
+		}
+		delete(previous, "principal")
+		delete(previous, "case_turns")
+		return nil, previous, nil
+	}
+	var issue *Error
+	if !errors.As(err, &issue) || issue.Status != 404 {
+		return nil, nil, err
+	}
+	catalogue, e := s.catalogue()
+	if e != nil {
+		return nil, nil, e
+	}
+	cases := []Object{}
+	stages := map[string]bool{}
+	canSignIn, needsMedia := false, false
+	for _, c := range rows(catalogue["cases"]) {
+		session := str(c, "session")
+		if session != stage && (!combined || session != "login" && session != "desktop") {
+			continue
+		}
+		if selection == nil && c["custom"] == true || selection != nil && c["id"] != selection {
+			continue
+		}
+		cases = append(cases, c)
+		stages[session] = true
+		if session == "login" && c["login_action"] != loginActions[0] {
+			canSignIn = true
+		}
+		if str(c, "fixture") != "" {
+			needsMedia = true
+		}
+	}
+	if !combined && !stages[stage] || combined && (!stages["login"] || !stages["desktop"]) || catalogue["revision"] != payload["revision"] {
+		return nil, nil, problem(409, "图形用例已变更，请重新读取目录")
+	}
+	var account Object
+	if stages["login"] {
+		rank := func(c Object) int {
+			if c["session"] == "login" {
+				return slices.Index(loginActions, str(c, "login_action"))
+			}
+			return len(loginActions)
+		}
+		slices.SortStableFunc(cases, func(a, b Object) int { return rank(a) - rank(b) })
+		if combined && !canSignIn {
+			return nil, nil, problem(409, "整组自测需要一个能够建立 GNOME 会话的登录用例")
+		}
+		account, _, err = s.loadAccount(str(target, "serial"))
+		if err != nil {
+			return nil, nil, err
+		}
+		if account == nil {
+			return nil, nil, problem(409, "请先在图形用例页保存这块板的专用登录账号")
+		}
+		if (fromAgent || principal != "web") && account["allow_mcp"] != true {
+			return nil, nil, problem(403, "板卡操作者尚未允许通过 MCP 启动此板的登录用例")
+		}
+		if combined && needsMedia && account["username"] != catalogue["media_test_user"] {
+			return nil, nil, problem(409, "整组自测的专用登录账号须与工位媒体用例账号一致")
+		}
+	}
+	if len(s.active) >= 2 {
+		return nil, nil, problem(429, "已有图形测试运行中，请稍后再试")
+	}
+	for _, sn := range s.active {
+		if sn == target["serial"] {
+			return nil, nil, problem(409, "这块板已有图形用例正在运行")
+		}
+	}
+	if e = os.MkdirAll(s.runs, 0700); e != nil {
+		return nil, nil, e
+	}
+	dir := filepath.Join(s.runs, id)
+	if e = os.Mkdir(dir, 0700); e != nil {
+		if errors.Is(e, os.ErrExist) {
+			return nil, nil, problem(409, "图形测试编号已登记，请先核对原运行")
+		}
+		return nil, nil, e
+	}
+	record := Object{"run_id": id, "principal": principal, "board": target, "stage": stage, "case_id": selection, "title": titles[stage], "revision": catalogue["revision"], "cases": cases, "results": []Object{}, "state": "running", "created": float64(time.Now().UnixNano()) / 1e9, "lease_released": nil, "camera_test_card": camera, "media_test_user": catalogue["media_test_user"]}
+	if external != nil {
+		record["external_lease"] = publicProof(external)
+	}
+	if e = saveJSON(filepath.Join(dir, "run.json"), record); e != nil {
+		_ = os.Remove(dir)
+		return nil, nil, e
+	}
+	s.active[id] = str(target, "serial")
+	response := maps.Clone(record)
+	delete(response, "principal")
+	return &registration{s, board, record, account, external}, response, nil
+}
+func (r *registration) checkpoint() error { return r.service.write(r.record) }
+func (r *registration) finish() error {
+	r.service.mu.Lock()
+	defer r.service.mu.Unlock()
+	id := str(r.record, "run_id")
+	defer delete(r.service.active, id)
+	if r.record["error"] != nil && r.record["current_case"] != nil {
+		r.record["stopped_at"] = r.record["current_case"]
+	}
+	delete(r.record, "current_case")
+	r.record["state"] = "completed"
+	if r.record["error"] != nil || r.record["lease_released"] == false || r.record["lease_reusable"] == false {
+		r.record["state"] = "failed"
+	}
+	return saveJSON(filepath.Join(r.service.runs, id, "run.json"), r.record)
+}
+func (r *registration) requirement(c Object) string {
+	if str(c, "fixture") != "" && str(r.record, "media_test_user") != "" || c["camera_test_card"] == true && r.record["camera_test_card"] == true {
+		return ""
+	}
+	return str(c, "requirement")
+}
+
+func AgentRequest(turnID string, args Object) Object {
+	id := args["case_id"]
+	if id == "" {
+		id = nil
+	}
+	req := Object{"stage": args["stage"], "case_id": id, "revision": args["revision"]}
+	req["run_id"] = digest(stationconfig.Canonical([]any{turnID, req}))[:32]
+	return req
+}
+
+func validAdHoc(p Object) (Object, error) {
+	invalid := problem(400, "设备助手请求无效")
+	for _, k := range []string{"message", "assertion"} {
+		v := str(p, k)
+		if strings.TrimSpace(v) == "" || !fits(v, 2000) {
+			return nil, invalid
+		}
+	}
+	if p["desktop"] != "observe" && p["desktop"] != "interact" || !validProof(obj(p, "execution_lease")) {
+		return nil, invalid
+	}
+	for _, k := range []string{"include_screenshot", "initial_setup", "share_serial", "allow_visual_cases", "allow_board_commands", "share_terminal", "stream_answer", "browser_execution"} {
+		v, ok := p[k].(bool)
+		if has(p, k) && (!ok || v && k != "include_screenshot" && k != "initial_setup") {
+			return nil, invalid
+		}
+	}
+	for _, k := range []string{"chat_id", "request_id"} {
+		if p[k] != nil && !runPattern.MatchString(str(p, k)) {
+			return nil, invalid
+		}
+	}
+	if p["chat_id"] == nil && (p["request_id"] != nil || p["run_title"] != nil) {
+		return nil, invalid
+	}
+	if p["run_title"] != nil {
+		title := strings.TrimSpace(str(p, "run_title"))
+		if title == "" || !fits(title, 80) {
+			return nil, invalid
+		}
+	}
+	return inputs(p["input_limits"], str(p, "desktop"))
+}

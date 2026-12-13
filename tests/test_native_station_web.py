@@ -1191,7 +1191,10 @@ print(json.dumps(dict(event='result', result=result)))
             payload = {'jsonrpc':'2.0', 'id':1, 'method':'tools/list', 'params':{}}
             tools = {t['name'] for t in request('/mcp', payload)['result']['tools']}
             self.assertTrue({'list_devices','list_tasks','enter_bound_board_download'} <= tools)
-            self.assertLessEqual(tools, {t['name'] for t in contract['tools']})
+            # Diagnostics issued by the built-in agent are specific to its
+            # scoped grant. They are intentionally absent from the owner view.
+            catalog = {t['name'] for t in contract['tools']}
+            self.assertEqual(tools, catalog - set(contract['toolExclusions']['owner']))
             for scope in ('all','device','connection'):
                 for role in ('observer','operator','maintainer'):
                     with self.subTest(scope=scope, role=role):
@@ -1201,6 +1204,6 @@ print(json.dumps(dict(event='result', result=result)))
                         try:
                             scoped = request('/mcp', payload, grant['token'])['result']['tools']
                             hidden = set(contract['ownerTools']) | set(contract['toolExclusions'][scope+':'+role])
-                            self.assertEqual({t['name'] for t in scoped}, tools-hidden)
+                            self.assertEqual({t['name'] for t in scoped}, catalog - hidden)
                         finally:
                             request('/api/agent-revoke', {'id':grant['grant']['id']})
