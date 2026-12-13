@@ -92,7 +92,17 @@ func (w *writeAttempt) backupBefore(j *job, inspection, snapshot object) (object
 	if e != nil {
 		return nil, e
 	}
-	if e = w.details(j, object{"nor_before": backup}); e != nil {
+	if w.storage {
+		w.recorded["nor_before"] = backup
+		q := w.record("workspace-snapshot")
+		q.Details, e = flashDocument(object{"inspection": stationflash.Public(inspection), "nor_before": backup}, 64<<10)
+		if e == nil {
+			e = w.persist(j, q)
+		}
+	} else {
+		e = w.details(j, object{"nor_before": backup})
+	}
+	if e != nil {
 		return nil, e
 	}
 	return object{"id": child(backup, "artifact")["id"], "path": raw["path"], "size": raw["size"], "sha256": raw["sha256"]}, nil

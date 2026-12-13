@@ -84,7 +84,14 @@ func payloadFile(roots []string, path string) (*os.File, error) {
 	return nil, bad
 }
 
-func payloadInfo(d Document, folders []string, part string) (Document, error) {
+// A raw, uncompressed upload need not have a second copy in the image
+// cache. Use only the handle pinned by this preview for its exact digest.
+type SealedPayload struct {
+	File   *os.File
+	SHA256 string
+}
+
+func payloadInfo(d Document, folders []string, part string, inputs map[string]SealedPayload) (Document, error) {
 	firmware := slices.Contains([]string{"bootinfo", "fsbl", "env", "esos", "opensbi", "uboot"}, part)
 	if !firmware && d["kind"] != "partition" && d["kind"] != "disk" {
 		return nil, nil
@@ -93,20 +100,30 @@ func payloadInfo(d Document, folders []string, part string) (Document, error) {
 	if n <= 0 || firmware && n > 16<<20 {
 		return nil, nil
 	}
-	file, e := payloadFile(folders, str(d, "path"))
-	if e != nil {
-		if !firmware {
-			return nil, nil
+	path := str(d, "path")
+	var file *os.File
+	if sealed, ok := inputs[path]; ok {
+		if sealed.SHA256 != d["sha256"] || sealed.File == nil {
+			return nil, badPlan("selected image checksum changed")
 		}
-		return nil, e
+		file = sealed.File
+	} else {
+		var e error
+		file, e = payloadFile(folders, path)
+		if e != nil {
+			if !firmware {
+				return nil, nil
+			}
+			return nil, e
+		}
+		defer file.Close()
 	}
-	defer file.Close()
 	info, e := file.Stat()
 	if e != nil || info.Size() != n {
 		return nil, badPlan("image payload size changed during metadata read")
 	}
 	if firmware {
-		raw, e := io.ReadAll(io.LimitReader(file, n+1))
+		raw, e := io.ReadAll(io.NewSectionReader(file, 0, n+1))
 		if e != nil || int64(len(raw)) != n || checksum(raw) != d["sha256"] {
 			return nil, badPlan("NOR payload checksum changed during metadata read")
 		}
@@ -120,7 +137,7 @@ func payloadInfo(d Document, folders []string, part string) (Document, error) {
 	}
 	return doc, nil
 }
-func PayloadMetadata(ctx context.Context, base string, folders []string, result Document) ([]any, error) {
+func PayloadMetadata(ctx context.Context, base string, folders []string, result Document, inputs map[string]SealedPayload) ([]any, error) {
 	cached := []any{}
 	for _, dir := range folders {
 		if !OwnedWorkspace(base, dir) {
@@ -169,7 +186,7 @@ func PayloadMetadata(ctx context.Context, base string, folders []string, result 
 			}
 		}
 		if row == nil {
-			data, e := payloadInfo(d, folders, key[1])
+			data, e := payloadInfo(d, folders, key[1], inputs)
 			if e != nil {
 				return nil, e
 			}

@@ -98,7 +98,7 @@ func TestImageCatalogueAndMemberChecks(t *testing.T) {
 	}
 	w := Document{"path": f, "partition": "bootinfo", "sha256": checksum(data), "size": len(data)}
 	inspect := func() error {
-		_, e := PayloadMetadata(context.Background(), base, []string{dir}, Document{"plan": Document{"writes": []any{w}}})
+		_, e := PayloadMetadata(context.Background(), base, []string{dir}, Document{"plan": Document{"writes": []any{w}}}, nil)
 		return e
 	}
 	if e := inspect(); e != nil {

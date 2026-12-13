@@ -17,7 +17,7 @@ import (
 
 func FlashTool(name string) bool {
 	switch name {
-	case "start_flash", "skip_flash_verification", "preview_flash", "boot_ram", "set_boot_priority", "inspect_flash_disks", "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
+	case "read_device_storage", "preview_flash_selection", "confirm_flash_selection", "start_flash", "skip_flash_verification", "preview_flash", "boot_ram", "set_boot_priority", "inspect_flash_disks", "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
 		return true
 	}
 	return false
@@ -144,6 +144,8 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 		return response, e
 	case "get_flash_events":
 		return s.getFlashEvents(ctx, v, args)
+	case "preview_flash_selection", "confirm_flash_selection":
+		return s.selectFlash(ctx, v, args, name == "preview_flash_selection")
 	case "skip_flash_verification":
 		id := str(args, "task_id")
 		if args["confirm_skip"] != true || !receiptID.MatchString(id) {
@@ -207,6 +209,9 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 			return nil, errors.New("Use the storage inventory task and its exact USB target and generation")
 		}
 		fields["action"], fields["id"], fields["expected"], fields["value"] = operation, args["task_id"], args["expected"], args["value"]
+	case "read_device_storage":
+		operation = "nor-workspace"
+		fields["kind"], fields["read_system"], fields["binding_revision"], fields["temporary_snapshot"] = "nor-backup", args["read_system"] != false, args["binding_revision"], args["temporary_snapshot"] == true
 	case "inspect_flash_disks":
 		operation = "storage-inventory"
 		fields["kind"], fields["read_system"], fields["inventory_only"] = "nor-backup", true, true

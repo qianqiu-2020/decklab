@@ -194,7 +194,7 @@ func (p *imagePlan) component(intent object, id, scope string) (object, error) {
 	stationflash.SetCatalogue(b, prep, intent, scope)
 	var bundle object
 	loader := text(intent, "loader_source")
-	if len(child(a.profile, "bootrom_identity")) > 0 {
+	if !a.storage && len(child(a.profile, "bootrom_identity")) > 0 {
 		catalogue, _ := prep["catalogue"].([]any)
 		archive := len(catalogue) > 0 || slices.ContainsFunc([]string{".tar.gz", ".tgz", ".tar", ".zip", ".directory"}, func(s string) bool { return strings.HasSuffix(strings.ToLower(text(source, "name")), s) })
 		if loader == "image" && !archive {
@@ -233,7 +233,14 @@ func (p *imagePlan) component(intent object, id, scope string) (object, error) {
 	}
 	b["plan"], b["payload_candidates"] = initial, candidates
 	prepared := child(image, "execution_profile")
-	if image["execution_profile"] != nil {
+	if a.storage && a.profile["ram_loader_protocol"] == stationflash.K1NOR {
+		// K1 keeps the trusted FSBL and FIT in the loader workspace, not in
+		// the uploaded image. A returned profile may only echo that binding.
+		if image["execution_profile"] != nil && stationconfig.CompactASCII(prepared) != stationconfig.CompactASCII(a.profile) {
+			return nil, problem(409, "K1 NOR workspace loader changed")
+		}
+		prepared = nil
+	} else if image["execution_profile"] != nil {
 		if e = stationflash.CheckExecutionProfile(j.ctx, base, workspace, a.profile, prepared, bundle); e != nil {
 			return nil, e
 		}
@@ -264,6 +271,6 @@ func (p *imagePlan) component(intent object, id, scope string) (object, error) {
 	if e = p.phase("reading-payload-metadata"); e != nil {
 		return nil, e
 	}
-	result["payload_metadata"], e = stationflash.PayloadMetadata(j.ctx, base, append([]string{workspace}, dirs...), result)
+	result["payload_metadata"], e = stationflash.PayloadMetadata(j.ctx, base, append([]string{workspace}, dirs...), result, p.sources.sealed)
 	return result, e
 }

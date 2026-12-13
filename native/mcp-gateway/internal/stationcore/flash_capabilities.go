@@ -97,6 +97,7 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	if r.actor != "web" && !r.flashMaintainer {
 		return caps, nil
 	}
+	caps["nor_workspace_supported"] = gpt && family && (k3 && ready && p["ram_loader_protocol"] == stationflash.K3RAM || rom && s.loaderAvailable(text(p, "chip_family"), "nor", false))
 	if !ready && !rom {
 		return caps, nil
 	}

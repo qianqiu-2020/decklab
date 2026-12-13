@@ -156,6 +156,7 @@ type imageSources struct {
 	artifacts map[string]object
 	dirs      []string
 	readers   []*stationartifact.Reader
+	sealed    map[string]stationflash.SealedPayload
 }
 
 func (i *imageSources) close() {
@@ -164,25 +165,28 @@ func (i *imageSources) close() {
 	}
 }
 func (a *diskAttempt) previewSources(j *job, in object) (imageSources, error) {
-	m := imageSources{catalog: map[string]object{}, artifacts: map[string]object{}}
+	m := imageSources{sealed: map[string]stationflash.SealedPayload{}, catalog: map[string]object{}, artifacts: map[string]object{}}
 	ids := stationflash.SourceIDs(in)
 	rows := map[string]*stationartifact.Record{}
 	for _, id := range ids {
 		if e := a.check(j); e != nil {
 			return m, e
 		}
-		if _, e := j.s.artifacts.Claim(j.ctx, id, a.owner(), a.q.TaskID); e != nil {
-			return m, e
+		if !a.storage {
+			if _, e := j.s.artifacts.Claim(j.ctx, id, a.owner(), a.q.TaskID); e != nil {
+				return m, e
+			}
 		}
 		row, reader, e := j.s.artifacts.Read(j.ctx, id, a.owner(), a.q.TaskID)
 		if e != nil {
 			return m, e
 		}
 		m.readers = append(m.readers, reader)
-		if row.State != "claimed" || !stationtask.ValidDigest(row.SHA256) {
+		if row.Direction != "upload" || row.Size <= 0 || (row.State != "claimed" && !(a.storage && row.State == "ready")) || !stationtask.ValidDigest(row.SHA256) {
 			return m, problem(409, "flash image must be sealed")
 		}
 		rows[id], m.artifacts[id] = row, j.s.imageArtifact(row)
+		m.sealed[text(m.artifacts[id], "path")] = stationflash.SealedPayload{File: reader.File, SHA256: row.SHA256}
 	}
 	source := rows[text(in, "artifact_id")]
 	a.workspace = j.s.imageDir(source.SHA256)
@@ -196,14 +200,16 @@ func (a *diskAttempt) previewSources(j *job, in object) (imageSources, error) {
 	if m.dirs == nil {
 		m.dirs = []string{}
 	}
-	q := a.record("details")
-	var e error
-	q.Details, e = flashDocument(object{"workspace": a.workspace, "source_workspaces": m.dirs, "preview_intent": in, "preview_source": stationflash.Public(m.artifacts[source.ID])}, 65536)
-	if e != nil {
-		return m, e
-	}
-	if e = a.persist(j, q); e != nil {
-		return m, e
+	if !a.storage {
+		q := a.record("details")
+		var e error
+		q.Details, e = flashDocument(object{"workspace": a.workspace, "source_workspaces": m.dirs, "preview_intent": in, "preview_source": stationflash.Public(m.artifacts[source.ID])}, 65536)
+		if e != nil {
+			return m, e
+		}
+		if e = a.persist(j, q); e != nil {
+			return m, e
+		}
 	}
 	for _, id := range ids {
 		prep, e := j.prepareImage(rows[id], func() error { return a.check(j) }, a.events(j))

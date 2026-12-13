@@ -337,7 +337,7 @@ func (s *Station) handle(r request) (int, object, error) {
 			if r.data["action"] == "boot-priority" {
 				return s.startPriority(r)
 			}
-			return 400, nil, problem(400, "invalid flash selection")
+			return s.selectFlash(r)
 		case "task-start":
 			if text(r.data, "kind") == "flash" {
 				return s.executeFlash(r)

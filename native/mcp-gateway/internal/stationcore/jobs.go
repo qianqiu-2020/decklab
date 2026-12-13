@@ -29,6 +29,7 @@ type job struct {
 	// share this pool, cancellation and actor revocation with board jobs.
 	accept         func(*job, stationtask.WorkerCapacity) (stationtask.Accepted, error)
 	settled        chan error
+	selection      *storageWorkspace
 	stageUpload    func(request) (int, object, error)
 	verify         *stationflash.Verification
 	boardControl   *hardwareRoute

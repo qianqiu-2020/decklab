@@ -68,6 +68,13 @@ func (a *diskAttempt) makeLoader(j *job, mode string) error {
 	}
 	q := a.record("workspace")
 	q.Workspace = path
+	if a.storage {
+		q = a.record("details")
+		q.Details, e = flashDocument(object{"workspace": path}, 4096)
+		if e != nil {
+			return e
+		}
+	}
 	if e = a.persist(j, q); e != nil {
 		return e
 	}
@@ -81,11 +88,23 @@ func (a *diskAttempt) prepareLoader(j *job) error {
 	if a.profile["ram_loader_protocol"] == stationflash.K1NOR {
 		base["mode"] = "partitions"
 	}
-	prepared, e := j.flashCall("prepare", base, time.Hour, j.flashCheck, a.events(j))
+	check := j.flashCheck
+	if a.storage {
+		if e := a.persist(j, a.record("workspace-prepare")); e != nil {
+			return e
+		}
+		check = func() error {
+			if e := j.flashCheck(); e != nil {
+				return e
+			}
+			return a.persist(j, a.record("workspace-checkpoint"))
+		}
+	}
+	prepared, e := j.flashCall("prepare", base, time.Hour, check, a.events(j))
 	if e != nil {
 		return e
 	}
-	if a.prefix == "ram-" && a.profile["chip_family"] == "k1" && (prepared["prepared"] != true || prepared["final_checked"] != true || prepared["write_result"] != "not-started") {
+	if (a.prefix == "ram-" || a.storage) && a.profile["chip_family"] == "k1" && (prepared["prepared"] != true || prepared["final_checked"] != true || prepared["write_result"] != "not-started") {
 		return problem(409, "K1 临时加载器未确认准备完成")
 	}
 	identity := child(prepared, "final_identity")
@@ -174,6 +193,8 @@ func (a *diskAttempt) publishLoader(j *job, protocol string) error {
 	if e = a.persist(j, q); e != nil {
 		return e
 	}
-	a.profile = profile
+	if !a.storage || protocol != stationflash.K1NOR {
+		a.profile = profile
+	}
 	return a.check(j)
 }

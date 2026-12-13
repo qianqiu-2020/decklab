@@ -580,6 +580,21 @@ if sys.argv[1] == '--capabilities':
     sys.exit()
 assert sys.argv[2] == '--request'
 q = json.loads(Path(sys.argv[3]).read_text())
+if sys.argv[1] == 'snapshot-nor':
+    import hashlib
+    task = q['task_id']
+    path = Path(q['workspace']) / ('nor-' + task + '-' + task + '-before.bin')
+    raw = bytes(8 << 20)
+    path.write_bytes(raw)
+    offset, parts = 0, []
+    for name, size in zip(('bootinfo','fsbl','env','esos','opensbi','uboot'), (128,512,64,1024,384,4096)):
+        size *= 1024
+        parts.append(dict(name=name, offset=offset, size=size, sha256=hashlib.sha256(raw[offset:offset+size]).hexdigest()))
+        offset += size
+    target = dict(id='active', capacity_source='spacemit-ram-v1', size=len(raw), verify=True, partitions=parts)
+    snapshot = dict(path=str(path), layout_digest='b'*64, partitions=parts, size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    print(json.dumps(dict(event='result', result=dict(ok=True, snapshot=snapshot, inspection=dict(layout_digest='b'*64, storages=[target])))))
+    sys.exit()
 if sys.argv[1] == 'nor-read-profile':
     print(json.dumps(dict(event='result', result=q['profile'])))
     sys.exit()
@@ -761,6 +776,37 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
                 self.assertEqual(rpc('start_flash',**execute)['task']['id'],job['id'])
             self.assertEqual((base / 'executions').read_text(),'11')
             self.assertFalse(list((base/'flashing'/'requests').glob('*.skip-verification')))
+            (base / 'ask-stop').unlink()
+            inspect = dict(target=target, binding_revision=caps['binding_revision'], request_id=secrets.token_hex(12),
+                           temporary_snapshot=True, read_system=False)
+            workspace = rpc('read_device_storage', **inspect)['task']['id']
+            for _ in range(100):
+                active = request('/api/task?id=' + workspace)['task']
+                if active['progress'].get('phase') == 'awaiting-selection' or active['state'] == 'failed':
+                    break
+                time.sleep(.05)
+            self.assertEqual(active['progress'].get('phase'), 'awaiting-selection', active.get('error'))
+            before = active['flash']['nor_before']
+            self.assertEqual(before['artifact']['size'], 8 << 20)
+            self.assertEqual(rpc('read_device_storage', **inspect)['task']['id'],workspace)
+            prepared = rpc('create_flash_artifact', target=target, task_id=workspace, name='prepared.img', size=6)['artifact']['id']
+            request('/api/artifact-append',dict(id=prepared, offset=0, data_b64='YWJjZGVm'))
+            rpc('seal_artifact',artifact_id=prepared)
+            selection = dict(target=target, task_id=workspace, layout_digest=before['layout_digest'])
+            selected = rpc('preview_flash_selection', **selection, artifact_id=prepared, selections=[],
+                           mode='full', verify='required')['plan']
+            self.assertEqual((base / 'executions').read_text(),'11')
+            confirm = dict(**selection, request_id=secrets.token_hex(12), plan_id=selected['plan_id'], retain_backup=True)
+            self.assertEqual(rpc('confirm_flash_selection', **confirm)['task']['id'],workspace)
+            for _ in range(100):
+                closed = request('/api/task?id=' + workspace)['task']
+                if closed['state'] in ('completed','failed','cancelled'):
+                    break
+                time.sleep(.05)
+            self.assertEqual(closed['state'],'completed',closed.get('error'))
+            self.assertEqual(closed['result']['plan_digest'],selected['digest'])
+            self.assertEqual(rpc('confirm_flash_selection', **confirm)['task']['id'],workspace)
+            self.assertEqual((base / 'executions').read_text(),'111')
             self.assertEqual([x[1]['entity_id'] for x in presses], [entity, download])
 
     def test_download_single_dispatch_and_shared_history(self):

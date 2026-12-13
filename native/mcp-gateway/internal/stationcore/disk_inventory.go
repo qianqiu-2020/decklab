@@ -26,6 +26,7 @@ type diskAttempt struct {
 	q                 stationtask.FlashPrepare
 	profile, device   object
 	workspace, prefix string
+	storage           bool
 }
 
 func (s *Station) startStorage(r request) (int, object, error) {
@@ -53,7 +54,7 @@ func (s *Station) startStorage(r request) (int, object, error) {
 	}
 	q := stationtask.FlashPrepare{Action: "match", Actor: r.actor, RequestID: text(m, "request_id"), InputDigest: fingerprint(stationconfig.CompactASCII(identity)), IncludeVersions: m["include_versions"] == true, Maintainer: r.flashMaintainer}
 	if m["inventory_only"] != true {
-		return 409, nil, problem(409, "storage snapshot unavailable")
+		q.Action, q.BindingRevision = "execute-match", 1
 	}
 	old, e := s.registry.Prepare(r.ctx, q)
 	if e != nil {
@@ -65,6 +66,9 @@ func (s *Station) startStorage(r request) (int, object, error) {
 	a, e := s.newDiskAttempt(r, q)
 	if e != nil {
 		return 0, nil, e
+	}
+	if m["inventory_only"] != true {
+		return a.openStorage(s, r)
 	}
 	if a.profile["chip_family"] != "k3" || !a.canReadNOR(s) {
 		return 409, nil, problem(409, "disk inventory requires a detected K3 USB target and its managed NOR loader")
@@ -111,6 +115,12 @@ func (a *diskAttempt) canReadNOR(s *Station) bool {
 }
 func (a *diskAttempt) launch(s *Station, r request, run func(*job) error) (int, object, error) {
 	j := &job{s: s, r: r, kind: text(r.data, "kind"), run: run}
+	if a.storage {
+		ws := &storageWorkspace{j: j, w: &writeAttempt{diskAttempt: a}, selected: make(chan struct{})}
+		j.run = ws.run
+		j.stageUpload = ws.upload
+		j.selection = ws
+	}
 	j.accept = func(j *job, cap stationtask.WorkerCapacity) (stationtask.Accepted, error) {
 		if e := s.checkBoardInput(r, a.q.Serial); e != nil {
 			return stationtask.Accepted{}, e
@@ -118,11 +128,17 @@ func (a *diskAttempt) launch(s *Station, r request, run func(*job) error) (int, 
 		q := a.q
 		q.WorkerCapacity = &cap
 		q.Action = a.prefix + "accept"
+		if a.storage {
+			q.Action += "-workspace"
+		}
 		return flashAccepted(s.registry.Prepare(r.ctx, q))
 	}
 	return j.launchFlash(a.q.TaskID)
 }
 func (a *diskAttempt) record(action string) stationtask.FlashPrepare {
+	if a.storage && (action == "handoff" || action == "loader-observation") {
+		action = "workspace-" + action
+	}
 	return stationtask.FlashPrepare{Action: a.prefix + action, TaskID: a.q.TaskID, Actor: a.q.Actor, Generation: a.q.Generation, Proof: a.q.Proof}
 }
 func (a *diskAttempt) persist(j *job, q stationtask.FlashPrepare) error {
@@ -212,6 +228,9 @@ func (a *diskAttempt) readInventory(j *job) (object, error) {
 	if e := a.check(j); e != nil {
 		return nil, e
 	}
+	return a.inventoryAtLoader(j)
+}
+func (a *diskAttempt) inventoryAtLoader(j *job) (object, error) {
 	request := a.binding()
 	request["mode"] = "partitions"
 	event := a.events(j)
