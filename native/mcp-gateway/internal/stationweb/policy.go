@@ -177,8 +177,11 @@ func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *probl
 		if n == "desktop/discover" && (has(m, "host") || has(m, "port") || has(m, "provider")) {
 			return forbidden
 		}
-		if n == "flash-target" && (action == "eeprom-save" || action == "eeprom-read" && c.share == "" && !device || (preset || action == "sequence-run") && !c.recovery()) {
-			return forbidden
+		if n == "flash-target" {
+			memberRead := c.member != nil && c.member.Role == "maintainer" && !has(m, "serial") && !has(m, "expected_serial")
+			if action == "eeprom-save" || action == "eeprom-read" && !memberRead && !device || (preset || action == "sequence-run") && !c.recovery() {
+				return forbidden
+			}
 		}
 		if one(n, "task-recovery", "flash-recovery") && !c.recovery() || n == "input-release" && m["scope"] == "board" && m["execution_lease"] == nil && !c.recovery() {
 			return forbidden

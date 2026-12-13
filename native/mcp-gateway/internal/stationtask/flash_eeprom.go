@@ -186,7 +186,7 @@ func acceptFlashEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	if !row.Present || row.Generation != req.Generation || digest != selection {
 		return flashPrepareReply{}, flashEEPROMStale
 	}
-	if req.Actor != "web" && (row.Serial == nil || *row.Serial != req.Serial) {
+	if (req.Actor != "web" || req.Maintainer) && (req.Serial == "" || row.Serial == nil || *row.Serial != req.Serial) {
 		return flashPrepareReply{}, flashEEPROMStale
 	}
 	if req.Serial != "" {

@@ -24,11 +24,26 @@ type eepromAttempt struct {
 	workspace   string
 }
 
+func (r request) canReadEEPROM(serial string, evidence, link object) bool {
+	if r.owner {
+		return true
+	}
+	if !r.canFlash() || serial == "" {
+		return false
+	}
+	if r.actor != "web" {
+		return true
+	}
+	return evidence["verified"] == true && evidence["serial"] == serial &&
+		link["state"] != "mismatch" && link["state"] != "ambiguous"
+}
+
 func (s *Station) startEEPROM(r request) (int, object, error) {
 	m := r.data
 	op := text(m, "action")
 	save := op == "eeprom-save"
-	if r.connection != "" || !r.owner && (save || r.actor == "web" || !r.flashMaintainer) {
+	member := !r.owner && r.actor == "web"
+	if !r.canFlash() || !r.owner && save {
 		return 403, nil, problem(403, "读取已核实板卡的身份需要单板维护授权，修改需要主访问身份")
 	}
 	scope := "expected_serial"
@@ -40,7 +55,7 @@ func (s *Station) startEEPROM(r request) (int, object, error) {
 		case "actor", "client_id", "request_id", "action", "target_id", "target_generation":
 			continue
 		case "execution_lease":
-			if !save {
+			if !save && !member {
 				continue
 			}
 		case "read_id", "field", "value":
@@ -48,7 +63,7 @@ func (s *Station) startEEPROM(r request) (int, object, error) {
 				continue
 			}
 		case scope:
-			if !save {
+			if !save && !member {
 				continue
 			}
 		}
@@ -62,6 +77,28 @@ func (s *Station) startEEPROM(r request) (int, object, error) {
 	q := stationtask.FlashPrepare{Action: "match", Actor: r.actor, RequestID: text(m, "request_id"), InputDigest: r.flashDigest(), EEPROMOperation: op}
 	if !taskID.MatchString(text(m, "target_id")) || !taskID.MatchString(text(m, "target_generation")) {
 		return 409, nil, problem(409, "请重新选择物理 USB 端口")
+	}
+	// The browser submits only the USB target and generation. Bind its read
+	// to the current verified board before looking up any shared web receipt.
+	var row flashRow
+	if member {
+		var err error
+		row, err = s.submittedFlash(r)
+		if err != nil {
+			return 0, nil, err
+		}
+		doc, err := usbDoc(row)
+		if err != nil {
+			return 0, nil, err
+		}
+		safe, err := s.registry.FlashSelection(r.ctx, row)
+		if err != nil {
+			return 0, nil, err
+		}
+		if !safe || !r.canReadEEPROM(serialOf(row), serialProof(row, doc, row.Present), child(doc, "uart_link")) {
+			return 403, nil, problem(403, "读取板载身份前，请先核对当前 USB 连接")
+		}
+		q.InputDigest = fingerprint("member-eeprom\x00" + text(r.member, "id") + "\x00" + serialOf(row) + "\x00" + q.InputDigest)
 	}
 	prev, e := s.registry.EEPROM(r.ctx, q)
 	if e != nil {
@@ -82,9 +119,11 @@ func (s *Station) startEEPROM(r request) (int, object, error) {
 			return 409, nil, problem(409, "请先读取此 USB 端口的当前 EEPROM 内容")
 		}
 	}
-	row, e := s.submittedFlash(r)
-	if e != nil {
-		return 0, nil, e
+	if !member {
+		row, e = s.submittedFlash(r)
+		if e != nil {
+			return 0, nil, e
+		}
 	}
 	_, given := m[scope]
 	if !given && r.owner && m["execution_lease"] != nil {
@@ -98,6 +137,9 @@ func (s *Station) startEEPROM(r request) (int, object, error) {
 	}
 	if given || !r.owner {
 		q.Serial = text(m, scope)
+		if member {
+			q.Serial = serialOf(row)
+		}
 		if !stationtask.ValidFlashSerial(q.Serial) {
 			return 400, nil, problem(400, "invalid expected board serial")
 		}
@@ -286,6 +328,14 @@ func (a *eepromAttempt) execute(j *job) (object, error) {
 		obs, e := stationtask.ObserveUSB(devices[0])
 		if e != nil || obs.Selector != a.q.Selector {
 			return nil, stale
+		}
+		if a.q.Actor == "web" && a.q.Maintainer {
+			// A replacement can reuse the same USB address and port.
+			id := child(devices[0], "identity")["eeprom-serial"]
+			if obs.Mode != "loader" || stationtask.StrongFlashSerial(devices[0]) != a.expected ||
+				id != nil && id != "" && id != a.expected {
+				return nil, stale
+			}
 		}
 		switch obs.Mode {
 		case "bootrom":
