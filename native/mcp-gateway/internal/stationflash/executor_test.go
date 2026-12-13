@@ -1,0 +1,118 @@
+package stationflash
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestFlashExecutorRejectsBadStreams(t *testing.T) {
+	result := `{"event":"result","result":{}}` + "\n"
+	for name, raw := range map[string]string{
+		"none": "", "malformed": "{", "unknown": "{\"event\":\"ok\"}\n" + result,
+		"duplicate_key":    `{"event":"result","result":{},"result":{}}`,
+		"missing_object":   `{"event":"result","result":true}`,
+		"large":            strings.Repeat(" ", 256<<10) + result,
+		"duplicate_result": result + result,
+		"after":            result + `{"event":"phase"}`,
+		"secret":           `{"event":"result","result":{"more":[{"client-Secret":"example"}]}}`,
+		"invalid_sequence": `{"event":"sequence-step"}` + "\n" + result,
+		"bad_encoding":     "\xff" + result,
+		"host_text":        `{"event":"error","code":"bad","diagnostic":"PRIVATE"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, e := readEvents(strings.NewReader(raw), "discover", nil); got != nil || e == nil || strings.Contains(e.Error(), "PRIVATE") {
+				t.Fatalf("%v %v", got, e)
+			}
+		})
+	}
+}
+
+func TestFlashExecutorRunsProtectedRequest(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("shell fixture")
+	}
+	for _, action := range []string{"ok", "bad_exit", "timeout", "silent_stall", "after", "report_error", "inherited_fd"} {
+		t.Run(action, func(t *testing.T) {
+			base := t.TempDir()
+			script := filepath.Join(base, "executor")
+			body := `#!/bin/sh
+set -eu
+test "$2" = --request
+test "$(stat -c %a "$3")" = 600
+test "$(cat "$3")" = '{"version":1}'
+test -z "${TEST_FLASH_SECRET:-}"
+echo '{"event":"phase","phase":"reading"}'
+case "$1" in
+    timeout|report_error) exec sleep 30 ;;
+    silent_stall) exec 1>&- ; exec sleep 30 ;;
+    inherited_fd) sleep 30 & ;;
+esac
+echo '{"event":"result","result":{"devices":[]}}'
+case "$1" in
+    bad_exit) exit 1 ;;
+    after) echo '{"event":"phase"}' ;;
+esac
+`
+			if e := os.WriteFile(script, []byte(body), 0700); e != nil {
+				t.Fatal(e)
+			}
+			t.Setenv("TEST_FLASH_SECRET", "redacted")
+			run := Executor(script, base)
+			timeout := 5 * time.Second
+			if action == "timeout" || action == "silent_stall" {
+				timeout = 150 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
+			events := 0
+			denied := errors.New("event save refused")
+			started := time.Now()
+			result, e := run(ctx, action, Document{"version": 1}, func(d Document) error {
+				if d["phase"] != "reading" {
+					t.Errorf("bad phase")
+				}
+				events++
+				if action == "report_error" {
+					return denied
+				}
+				return nil
+			})
+			if events != 1 || time.Since(started) > 3*time.Second {
+				t.Fatalf("%d %v", events, e)
+			}
+			switch action {
+			case "ok":
+				if e != nil || result["devices"] == nil {
+					t.Fatal(e)
+				}
+			case "inherited_fd":
+				var f *Failure
+				if e != nil && (!errors.As(e, &f) || !f.CleanupUnknown) {
+					t.Fatal(e)
+				}
+			case "report_error":
+				if !errors.Is(e, denied) {
+					t.Fatal(e)
+				}
+			case "timeout":
+				if !errors.Is(e, context.DeadlineExceeded) {
+					t.Fatal(e)
+				}
+			default:
+				if e == nil || result != nil {
+					t.Fatal("accepted failed executor")
+				}
+			}
+			entries, e := os.ReadDir(filepath.Join(base, "requests"))
+			if len(entries) > 0 || e != nil {
+				t.Fatal("request left behind", e)
+			}
+		})
+	}
+}
