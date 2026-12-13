@@ -105,6 +105,9 @@ func TestPreferenceRename(t *testing.T) {
 		f.call(t, "label", payload, 409)
 		payload["label"] = "Next"
 		reply := f.call(t, "label", payload, 200)
+		if reply["key"] != key {
+			t.Fatalf("rename response omitted original key: %v", reply)
+		}
 		if pending {
 			if f.a.key() != key || reply["attachment_label"] != "Next" {
 				t.Fatal(reply)

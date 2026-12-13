@@ -276,11 +276,62 @@ func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
 	if r.path == "task" || r.path == "tasks" || r.path == "task-cancel" || r.path == "task-recovery" || r.path == "flash-recovery" {
 		w.Header().Set("X-DeckLab-Task-Scope", "2")
 	}
+	key := r.deviceReplyKey()
 	status, data, e := s.handle(r)
 	if after := finish(); after != nil {
 		data, e = nil, after
+	} else if key != "" && !(r.path == "team-test-cases" && data["configured"] == false) {
+		var failure *stationtask.QueueFailure
+		if e == nil || errors.As(e, &failure) && failure.Status != http.StatusForbidden {
+			if data == nil {
+				data = object{}
+			}
+			data["key"] = key
+		}
 	}
 	respond(w, status, data, e)
+}
+
+// A device reply echoes the requested key, even across a rename or a stale
+// connection. This is a correlation field, never a substitute for authorization
+// or a result's device_key. A global query may also take a key as a filter.
+func (r request) deviceReplyKey() string {
+	if r.data == nil {
+		key := r.q.Get("key")
+		switch r.path {
+		case "hardware", "probe-settings", "board-usage-history", "desktop/sessions", "desktop/frame", "desktop/preview",
+			"sessions", "session", "serial", "input-owner", "operation", "commands", "activity", "logs", "log", "boot-log", "boot-search":
+			return key
+		case "flash-capabilities":
+			if r.q.Get("target_id") == "" {
+				return key
+			}
+		case "board-test-cases":
+			if !r.owner || r.q.Get("view") == "round" {
+				return key
+			}
+		case "team-test-cases":
+			if r.q.Get("view") == "round" || r.teamDeviceScope() {
+				return key
+			}
+		}
+		return ""
+	}
+	if text(r.data, "target_id") != "" {
+		return ""
+	}
+	switch r.path {
+	case "input-claim", "input-release", "input-renew", "session-send", "send", "probe", "session-resize", "session-close",
+		"session-release", "session-result", "session-takeover", "ssh-connect", "adb-connect", "ssh-enable",
+		"probe-settings", "operation-cancel", "switch-mode", "label", "log-alias",
+		"task-start", "image-download", "artifact-create", "flash-plan", "flash-selection", "flash-recovery",
+		"file-transfer/start", "file-transfer/chunk", "file-transfer/batch", "file-transfer/finish", "file-transfer/abort":
+		return text(r.data, "key")
+	}
+	if strings.HasPrefix(r.path, "desktop/") && r.path != "desktop/reserved-close" {
+		return text(r.data, "key")
+	}
+	return ""
 }
 
 func (s *Station) handle(r request) (int, object, error) {

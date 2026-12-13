@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,6 +121,65 @@ func TestCoreSerialInputAndAudit(t *testing.T) {
 			f.expect(t, "")
 		})
 	}
+}
+
+func TestDeviceResponseScope(t *testing.T) {
+	for _, path := range []string{"task", "tasks", "port-history", "boot-compare", "flash-events", "board-test-cases", "flash-capabilities"} {
+		r := request{owner: true, path: path, q: url.Values{"key": {"demo"}, "target_id": {"usb"}}}
+		if r.deviceReplyKey() != "" {
+			t.Errorf("GET %s echoed an unrelated filter", path)
+		}
+	}
+	for _, path := range []string{"task-start", "image-download", "artifact-create", "flash-plan", "flash-selection", "flash-recovery"} {
+		r := request{path: path, data: object{"key": "demo", "target_id": "usb"}}
+		if r.deviceReplyKey() != "" {
+			t.Errorf("%s labeled a standalone USB target", path)
+		}
+		delete(r.data, "target_id")
+		if r.deviceReplyKey() != "demo" {
+			t.Errorf("%s lost the board key", path)
+		}
+	}
+	for _, path := range []string{"identify-batch", "control-slots", "task-cancel", "task-recovery", "usb-download-resolve", "desktop/reserved-close", "device-preferences"} {
+		r := request{path: path, data: object{"key": "demo"}}
+		if r.deviceReplyKey() != "" {
+			t.Errorf("POST %s echoed an unrelated key", path)
+		}
+	}
+}
+
+func TestDeviceResponseKey(t *testing.T) {
+	f := apiStation(t, false)
+	key := f.a.key()
+	q := "?key=" + url.QueryEscape(key) + "&serial=BOARD-1&connection_id=" + f.a.id
+	check := func(path string, data object, status int, want string) {
+		t.Helper()
+		got, present := f.call(t, path, data, status)["key"]
+		if present != (want != "") || present && got != want {
+			t.Errorf("%s: got key %v, want %q", path, got, want)
+		}
+	}
+	for _, path := range []string{"hardware", "flash-capabilities", "probe-settings", "sessions", "desktop/sessions", "board-usage-history"} {
+		check(path+q, nil, 200, key)
+	}
+	check("hardware"+q+"0", nil, 404, key)
+	check("hardware?serial=BOARD-1", nil, 200, "")
+	check("session"+q+"&off=-1", nil, 400, key)
+	check("devices"+q, nil, 200, "")
+	check("board-test-cases"+q, nil, 200, "")
+	// An explicit local disable keeps the test independent of any system catalogue.
+	settings := []byte(`{"version":1,"environment":{"TEAM_CATALOGUE_URL":"","TEAM_CATALOGUE_TOKEN":""},"documents":{}}`)
+	if err := os.WriteFile(f.s.settingsPath(), settings, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("team-test-cases"+q+"&view=cases", nil, 200, "")
+	check("hardware"+q, nil, 200, key)
+	input := object{"key": key, "serial": "BOARD-1", "client_id": "first", "scope": "serial", "connection_id": f.a.id}
+	check("input-claim", input, 200, key)
+	input["client_id"] = "other"
+	input["data"] = "test"
+	check("session-send", input, 423, key)
+	f.expect(t, "")
 }
 
 func TestCoreExecutionLease(t *testing.T) {

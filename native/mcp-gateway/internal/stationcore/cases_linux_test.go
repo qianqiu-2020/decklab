@@ -113,11 +113,15 @@ func TestCaseLibraryAndWiring(t *testing.T) {
 		t.Fatal("case definitions missing")
 	}
 	f.call(t, "board-test-cases", object{"action": "delete", "id": item["id"], "revision": 2}, 200)
-	path := "hardware?serial=BOARD-1&connection_id=" + f.a.id
-	key := text(f.call(t, path+"&adb_discovery=start", nil, 200), "adb_scan")
+	path := "hardware?serial=BOARD-1&key=" + f.a.key() + "&connection_id=" + f.a.id
+	scan := f.call(t, path+"&adb_discovery=start", nil, 200)
+	if scan["key"] != f.a.key() {
+		t.Fatal("discovery did not echo board key")
+	}
+	key := text(scan, "adb_scan")
 	for range 2 {
 		reply := f.call(t, path+"&adb_binding=1&adb_scan="+key, nil, 200)
-		if child(reply, "adb_binding")["boot_id"] != sampleBoot {
+		if reply["key"] != f.a.key() || child(reply, "adb_binding")["boot_id"] != sampleBoot {
 			t.Fatal("stale binding")
 		}
 	}

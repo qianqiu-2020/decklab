@@ -17,6 +17,12 @@ import (
 
 var caseChannels = []string{"adb-command", "ssh-command", "serial-command"}
 
+func (r request) teamDeviceScope() bool {
+	view := r.q.Get("view")
+	return !r.owner || view == "retry" || view == "detail" && r.q.Has("key") ||
+		view == "cases" && r.q.Has("key") && r.q.Has("connection_id")
+}
+
 func (s *Station) teamCatalogue(r request) (object, error) {
 	q := r.q
 	view := q.Get("view")
@@ -30,8 +36,7 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 	if p == nil {
 		return object{"configured": false}, nil
 	}
-	scoped := !r.owner || view == "retry" || view == "detail" && q.Has("key") || view == "cases" && q.Has("key") && q.Has("connection_id")
-	if !scoped {
+	if !r.teamDeviceScope() {
 		return p.Browse(r.ctx, q)
 	}
 	v, e := r.target(s)

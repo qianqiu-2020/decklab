@@ -70,6 +70,31 @@ func (f *apiFixture) resetFixture(t *testing.T, variant string) (*apiFixture, *a
 	f.s.wiring.Store(&doc)
 	return console, count
 }
+func TestHardwareAgentReplyKey(t *testing.T) {
+	f := apiStation(t, false)
+	_, calls := f.resetFixture(t, "network")
+	api, a := f.adapter("shared-agent/0123456789abcdef")
+	info, err := api.Hardware(t.Context(), a, nil)
+	revision := text(child(info, "wiring"), "revision")
+	if err != nil || info["key"] != a.Key || info["connection_id"] != a.Connection || revision == "" {
+		t.Fatalf("hardware_actions: %v, %v", info, err)
+	}
+	request := randomID()
+	args := object{"connection_id": a.Connection, "wiring_revision": revision, "request_id": request, "kind": "hardware-reset"}
+	reply, err := api.Action(t.Context(), a, "start_task", args)
+	id := text(child(reply, "task"), "id")
+	if err != nil || reply["key"] != a.Key || id == "" {
+		t.Fatalf("start_task: %v, %v", reply, err)
+	}
+	if task := f.waitJob(t, id); task["state"] != "completed" || task["outcome"] != "acknowledged" {
+		t.Fatalf("unexpected result: %v", task)
+	}
+	original, err := api.Original(t.Context(), a, request)
+	if err != nil || child(original, "task")["id"] != id || original["key"] != nil || calls.Load() != 1 {
+		t.Fatalf("original request: %v, %v, calls=%d", original, err, calls.Load())
+	}
+}
+
 func TestHardwareDispatch(t *testing.T) {
 	for _, name := range []string{"serial", "network", "silent", "timeout", "rejection", "lost", "swap", "duplicate", "offline", "busy"} {
 		t.Run(name, func(t *testing.T) {
