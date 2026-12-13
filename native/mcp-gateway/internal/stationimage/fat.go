@@ -194,14 +194,14 @@ func (x *fat) lookup(p string) (node, bool) {
 
 // FATFiles reads only explicitly requested files under their individual limits.
 func FATFiles(src io.ReaderAt, size int64, limits map[string]int64) (map[string][]byte, error) {
-	d := &device{src, size, &budget{left: 256 << 20}}
+	d := &device{src, size, &budget{left: 576 << 20}}
 	f := fatFilesystem(d)
 	if f == nil {
 		return nil, errImage
 	}
 	out := map[string][]byte{}
 	for name, limit := range limits {
-		if limit <= 0 || limit > maxKernel {
+		if limit <= 0 || limit > 256<<20 {
 			return nil, errImage
 		}
 		b := f.read(name, limit)

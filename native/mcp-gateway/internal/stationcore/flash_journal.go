@@ -68,6 +68,11 @@ func flashDocument(data any, limit int) (json.RawMessage, error) {
 // Cancellation can arrive while the executor is waiting for a re-enumeration
 // and producing no events. Wait for cleanup even if a checkpoint fails.
 func (j *job) flashCall(op string, payload object, limit time.Duration, check func() error, event stationflash.EventSink) (object, error) {
+	keep := op == "boot-priority" || op == "ram-boot" && child(payload, "ram_boot")["files"] != nil
+	return j.flashWork(limit, check, keep, func(ctx context.Context) (object, error) { return j.s.config.Flash(ctx, op, payload, event) })
+}
+
+func (j *job) flashWork(limit time.Duration, check func() error, keepReceipt bool, run func(context.Context) (object, error)) (object, error) {
 	if e := check(); e != nil {
 		return nil, e
 	}
@@ -76,7 +81,7 @@ func (j *job) flashCall(op string, payload object, limit time.Duration, check fu
 	done := make(chan struct{})
 	var result object
 	var err error
-	go func() { defer close(done); result, err = j.s.config.Flash(ctx, op, payload, event) }()
+	go func() { defer close(done); result, err = run(ctx) }()
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	var abort error
@@ -88,7 +93,7 @@ func (j *job) flashCall(op string, payload object, limit time.Duration, check fu
 			}
 			// Preserve the executor's verified readback even if cancellation
 			// won the race to the registry. The held task makes the final decision.
-			if op == "boot-priority" && result != nil {
+			if keepReceipt && result != nil {
 				return result, nil
 			}
 			if ctx.Err() != nil {
@@ -103,7 +108,7 @@ func (j *job) flashCall(op string, payload object, limit time.Duration, check fu
 	}
 	cancel()
 	<-done
-	if op == "boot-priority" && err == nil && result != nil {
+	if keepReceipt && err == nil && result != nil {
 		return result, nil
 	}
 	if !confirmedCleanup(err) {

@@ -334,6 +334,9 @@ func (s *Station) handle(r request) (int, object, error) {
 			}
 			return 400, nil, problem(400, "invalid flash selection")
 		case "task-start":
+			if text(r.data, "kind") == "ram-boot" {
+				return s.startRAM(r)
+			}
 			if text(r.data, "kind") == "nor-backup" {
 				return s.startStorage(r)
 			}

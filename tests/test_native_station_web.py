@@ -721,6 +721,117 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             self.assertEqual([r['id'] for r in rpc('list_tasks')['tasks']].count(task['id']), 1)
             self.assertEqual(presses, ['/api/services/button/press'])
 
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_RAM_MANIFEST'), 'requires installed RAM preparation tools')
+    def test_native_ram_upload_and_handoff(self):
+        import base64
+        import gzip
+        import io
+        import time
+        import zipfile
+
+        @contextmanager
+        def collector(root):
+            nonlocal base
+            base = root
+            directory = root / 'empty'
+            directory.mkdir()
+            executor = root / 'ram-usb'
+            executor.write_text('#!' + sys.executable + '\n' + """
+import json, hashlib, sys
+from pathlib import Path
+op = sys.argv[1]
+if op == '--capabilities':
+    print(json.dumps(dict(ram_boot=True)))
+    sys.exit()
+assert sys.argv[2] == '--request'
+q = json.loads(Path(sys.argv[3]).read_text())
+sn = 'SAMPLE-RAM'
+if op == 'discover':
+    dev = dict(device=dict(port_path=[1,2,3], vendor_id=0x361c, product_id=0x1001, usb_address=11),
+               mode='loader', usb_link_speed=3)
+    if q.get('probe'):
+        dev.update(identity={'serialno':sn,'eeprom-serial':sn}, serial=sn, serial_source='eeprom',
+                   strong_serial=True, supported=True, inspection=dict(storages=[dict(verify=True)]),
+                   profile=dict(id='auto-spacemit-gpt-v1', chip_family='k3', ram_loader_protocol='spacemit-ram-v1',
+                                storages=[dict(id='active', layout_source='spacemit-gpt', size_getvar='__decklab_gpt_capacity')]))
+    result = dict(devices=[dev])
+elif op == 'ram-boot':
+    assert q['board_serial'] == q['ram_boot']['serial'] == sn
+    if 'files' not in q['ram_boot']:
+        result = dict(model='SpacemiT K3 Pico-ITX', serial=sn, ram_bytes=8<<30)
+    else:
+        files = q['ram_boot']['files']
+        assert set(files) == {'initrd.img','board.dtb','Image'}
+        for name, info in files.items():
+            path = Path(info['path'])
+            assert path.parent == Path(q['workspace']) and path.name == name
+            assert path.stat().st_size == info['size'] and hashlib.sha256(path.read_bytes()).hexdigest() == info['sha256']
+        with Path(__file__).with_name('dispatches').open('a') as out:
+            out.write('x')
+        print(json.dumps(dict(event='phase',phase='ramboot-handoff')))
+        result = dict(handoff='acknowledged')
+else:
+    raise RuntimeError('unexpected operation')
+print(json.dumps(dict(event='result',result=result)))
+""")
+            executor.chmod(0o700)
+            with native_process(self, root, directory, '--flash-executor', executor,
+                                '--flash-loaders', os.environ['DECKLAB_TEST_RAM_MANIFEST']):
+                yield
+
+        base = None
+        with standalone(collector) as (request, rpc):
+            tree = base / 'tree'
+            version = '6.12.0'
+            for name in ('boot','usr/lib/systemd','usr/lib/linux-image-'+version+'/spacemit'):
+                (tree / name).mkdir(parents=True)
+            (tree / 'usr/lib/os-release').write_text('ID=debian\n')
+            (tree / 'usr/lib/systemd/systemd').write_bytes(b'\x7fELF\x02\x01'+bytes(12)+b'\xf3\0')
+            (tree / 'boot' / ('Image-'+version)).write_bytes(bytes(48)+b'RISCV\0\0\0RSC\x05'+bytes(64))
+            (tree / 'boot' / ('config-'+version)).write_text(''.join('CONFIG_'+k+'=y\n' for k in (
+                'BLK_DEV_LOOP','EXT4_FS','BLK_DEV_INITRD','OVERLAY_FS')))
+            init = base / 'initrd'
+            (init / 'scripts').mkdir(parents=True)
+            (init / 'init').touch()
+            (init / 'scripts/local').touch()
+            archive = subprocess.run(['cpio','--quiet','-o','-H','newc'], cwd=init, check=True,
+                                     input=b'init\nscripts\nscripts/local\n', capture_output=True).stdout
+            (tree / 'boot' / ('initrd.img-'+version)).write_bytes(gzip.compress(archive, mtime=0))
+            dtb = tree / 'usr/lib' / ('linux-image-'+version) / 'spacemit' / 'test.dtb'
+            subprocess.run(['dtc','-I','dts','-O','dtb','-o',dtb], check=True, capture_output=True,
+                input=b'/dts-v1/; / { model = "SpacemiT K3 Pico-ITX"; compatible = "spacemit,k3-pico-itx"; mmc { }; };')
+            image = base / 'rootfs.ext4'
+            subprocess.run(['mke2fs','-t','ext4','-d',tree,'-q',image,'16M'], check=True, capture_output=True)
+            zipped = io.BytesIO()
+            with zipfile.ZipFile(zipped, 'w', zipfile.ZIP_DEFLATED) as out:
+                out.write(image, image.name)
+            row, = rpc('list_flash_targets')['targets']
+            target = dict(target_id=row['id'],target_generation=row['generation'])
+            rpc('probe_flash_target',target=target)
+            caps = rpc('flash_capabilities',target=target)
+            self.assertTrue(caps['ram_boot_supported'], caps.get('ram_boot_reason'))
+            for content, state in ((b'invalid archive','failed'),(zipped.getvalue(),'completed')):
+                artifact = rpc('create_flash_artifact',target=target,name='sample.zip',size=len(content))['artifact']['id']
+                request('/api/artifact-append', dict(id=artifact,offset=0,data_b64=base64.b64encode(content).decode()))
+                rpc('seal_artifact',artifact_id=artifact)
+                args = dict(target=target,artifact_id=artifact,request_id=secrets.token_hex(12),binding_revision=1)
+                row = rpc('boot_ram',**args)['task']
+                for _ in range(200):
+                    task = request('/api/task?id='+row['id'])['task']
+                    if task['state'] in ('completed','failed','cancelled'):
+                        break
+                    time.sleep(.05)
+                self.assertEqual(task['state'],state,task.get('error'))
+                self.assertEqual(rpc('boot_ram',**args)['task']['id'],row['id'])
+                self.assertEqual(rpc('get_task',task_id=row['id'])['task'],task)
+                self.assertEqual(task['result']['write_result'],'not-started')
+                if state == 'failed':
+                    self.assertFalse((base / 'dispatches').exists())
+                else:
+                    self.assertEqual(task['result']['handoff'],'acknowledged')
+                    self.assertEqual((base / 'dispatches').read_text(),'x')
+                    self.assertEqual(task['result']['ram_boot']['disabled_device_tree_nodes'], ['/mmc'])
+
     def test_native_usb_scope_and_replay(self):
         import hashlib
         import time

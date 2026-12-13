@@ -343,3 +343,41 @@ func (f *apiFixture) waitCacheClean(t *testing.T) {
 	}
 	t.Fatal("workspace not removed")
 }
+
+func TestOfflineManagedRAMProfile(t *testing.T) {
+	path, program := os.Getenv("DECKLAB_TEST_RAM_MANIFEST"), os.Getenv("DECKLAB_TEST_FLASH_EXECUTOR")
+	if path == "" || program == "" {
+		t.Skip("installed RAM materials not specified")
+	}
+	materials, e := stationflash.LoadMaterials(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, entry := range []struct{ family, mode, op, protocol string }{{"k1", "ram-boot", "ram-boot-profile", stationflash.K1Boot}, {"k3", "nor", "nor-read-profile", stationflash.K3RAM}} {
+		t.Run(entry.family, func(t *testing.T) {
+			base := t.TempDir()
+			work := filepath.Join(base, "cache", "plan-abcd1234")
+			if e := os.MkdirAll(work, 0700); e != nil {
+				t.Fatal(e)
+			}
+			bundle, e := materials.Stage(t.Context(), base, work, entry.family, entry.mode, false, nil)
+			if e != nil {
+				t.Fatal(e)
+			}
+			dev := bootUSB(entry.family)
+			p := child(dev, "profile")
+			q := flashBinding(randomID(), randomID(), "BOARD-1", child(dev, "device"), p)
+			q["workspace"], q["max_cache_bytes"], q["mode"], q["boot_materials"] = work, 800<<20, "partitions", bundle
+			out, e := stationflash.Executor(program, base)(t.Context(), entry.op, q, nil)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if out["ram_loader_protocol"] != entry.protocol {
+				t.Fatal("unexpected loader protocol")
+			}
+			if e = stationflash.ValidateLoader(t.Context(), base, work, p, out, bundle); e != nil {
+				t.Fatal(e)
+			}
+		})
+	}
+}

@@ -85,6 +85,9 @@ func (a *diskAttempt) prepareLoader(j *job) error {
 	if e != nil {
 		return e
 	}
+	if a.prefix == "ram-" && a.profile["chip_family"] == "k1" && (prepared["prepared"] != true || prepared["final_checked"] != true || prepared["write_result"] != "not-started") {
+		return problem(409, "K1 临时加载器未确认准备完成")
+	}
 	identity := child(prepared, "final_identity")
 	if identity["serialno"] != a.q.Serial || identity["eeprom-serial"] != a.q.Serial {
 		return problem(409, "prepared loader did not confirm the original EEPROM board identity")
@@ -144,4 +147,33 @@ func (j *job) observedLoader(device object) (string, object, error) {
 		return "", nil, changed
 	}
 	return obs.Selector, final, nil
+}
+
+func (a *diskAttempt) publishLoader(j *job, protocol string) error {
+	row, e := j.s.getFlash(j.ctx, a.q.TargetID, &a.q.Generation)
+	if e != nil {
+		return e
+	}
+	facts, e := j.s.inspectUSB(j.ctx, row, probeExpectation{board: a.q.Serial})
+	if e != nil {
+		return e
+	}
+	profile := child(facts.doc, "profile")
+	if facts.strong != a.q.Serial || facts.doc["mode"] != "loader" || facts.doc["supported"] != true || profile["chip_family"] != a.profile["chip_family"] || len(child(profile, "bootrom_identity")) != 0 || protocol != "" && protocol != stationflash.K1NOR && profile["ram_loader_protocol"] != protocol {
+		return problem(409, "ready loader did not confirm the original board and chip")
+	}
+	if e = a.check(j); e != nil {
+		return e
+	}
+	delete(facts.doc, "inspection")
+	q := a.record("loader-observation")
+	q.Observation, e = flashDocument(facts.doc, 64<<10)
+	if e != nil {
+		return e
+	}
+	if e = a.persist(j, q); e != nil {
+		return e
+	}
+	a.profile = profile
+	return a.check(j)
 }

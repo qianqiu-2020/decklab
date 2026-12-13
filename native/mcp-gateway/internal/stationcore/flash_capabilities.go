@@ -100,6 +100,13 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	if !ready && !rom {
 		return caps, nil
 	}
+	if gpt && family && (rom || ready && k3 && p["ram_loader_protocol"] == stationflash.K3RAM) {
+		reason := s.ramReason(p, flags)
+		caps["ram_boot_supported"] = reason == ""
+		if reason != "" {
+			caps["ram_boot_reason"] = reason
+		}
+	}
 	artifacts, e := s.registry.Artifact(r.ctx, stationtask.ArtifactRequest{Action: "scan", Scan: "flash-ready"})
 	if e != nil {
 		return nil, e

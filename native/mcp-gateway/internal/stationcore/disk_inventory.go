@@ -94,6 +94,11 @@ func (s *Station) newDiskAttempt(r request, q stationtask.FlashPrepare) (*diskAt
 	if s.config.Flash == nil || doc["supported"] != true || d["usb_address"] == nil || !stationflash.ValidProfile(p) || p["id"] != "auto-spacemit-gpt-v1" {
 		return nil, problem(409, "USB operation requires a supported SpacemiT target")
 	}
+	selected, e := stationtask.ObserveUSB(doc)
+	if e != nil {
+		return nil, e
+	}
+	q.Selector = selected.Selector
 	q.TaskID, q.ClientID, q.TargetID, q.Generation = randomID(), r.client, row.ID, row.Generation
 	return &diskAttempt{q: q, profile: p, device: d}, nil
 }

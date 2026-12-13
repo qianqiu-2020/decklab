@@ -17,7 +17,7 @@ import (
 
 func FlashTool(name string) bool {
 	switch name {
-	case "set_boot_priority", "inspect_flash_disks", "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
+	case "boot_ram", "set_boot_priority", "inspect_flash_disks", "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
 		return true
 	}
 	return false
@@ -160,6 +160,9 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 	wait := 0
 	operation := "eeprom-read"
 	switch name {
+	case "boot_ram":
+		operation = "ram-boot"
+		fields["kind"], fields["artifact_id"], fields["binding_revision"] = operation, args["artifact_id"], args["binding_revision"]
 	case "set_boot_priority":
 		operation = "boot-priority"
 		if !receiptID.MatchString(str(args, "task_id")) {
@@ -256,6 +259,8 @@ func (s *Session) submitUSB(ctx context.Context, scope flashScope, op string, in
 			return false
 		}
 		switch op {
+		case "ram-boot":
+			return r.task["kind"] == "ram-boot" && f["artifact_id"] == input["artifact_id"] && f["binding_revision"] == input["binding_revision"]
 		case "boot-priority":
 			c := obj(f, "boot_priority_change")
 			return r.task["kind"] == "flash" && f["native_priority"] == "native-boot-priority-v1" && f["source_inventory_task_id"] == input["id"] && c["request_id"] == id && c["expected"] == input["expected"] && c["value"] == input["value"]
