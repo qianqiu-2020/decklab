@@ -3,7 +3,6 @@ package stationsettings
 import (
 	"encoding/json"
 	"errors"
-	"maps"
 	"reflect"
 	"strings"
 
@@ -79,13 +78,7 @@ func restore(value, old any) (any, error) {
 }
 
 func restartRevision(snapshot *stationconfig.Snapshot) string {
-	saved := maps.Clone(snapshot.Saved)
-	env := maps.Clone(child(saved, "environment"))
-	for k := range live {
-		delete(env, k)
-	}
-	saved["environment"] = env
-	return stationconfig.Digest(Object{"saved": saved, "external_documents": snapshot.External})
+	return snapshot.RevisionWithout(live)
 }
 
 func (s *Service) snapshot(snapshot *stationconfig.Snapshot, role string, secrets bool) Object {

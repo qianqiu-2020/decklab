@@ -43,7 +43,7 @@ func (s *Snapshot) resolve() error {
 			s.Documents[name], s.External[name] = value, value
 		}
 	}
-	s.Revision = Digest(Object{"saved": s.Saved, "external_documents": s.External})
+	s.Revision = s.RevisionWithout(nil)
 	return nil
 }
 

@@ -84,6 +84,21 @@ func valid(doc Object) bool {
 	return true
 }
 
+// Earlier v1 files could omit either section. Supply the mutable maps
+// only in memory. An explicit null must still fail validation.
+func withSections(doc Object) Object {
+	if len(doc) >= 3 || doc == nil {
+		return doc
+	}
+	filled := maps.Clone(doc)
+	for _, key := range []string{"environment", "documents"} {
+		if _, ok := filled[key]; !ok {
+			filled[key] = Object{}
+		}
+	}
+	return filled
+}
+
 func Saved(path string) (Object, error) {
 	raw, e := stationowner.ReadPrivate(path, MaxSize)
 	if errors.Is(e, os.ErrNotExist) {
@@ -93,7 +108,7 @@ func Saved(path string) (Object, error) {
 		return nil, e
 	}
 	record, e := parse(raw)
-	if e != nil || !valid(record) {
+	if e != nil || !valid(withSections(record)) {
 		return nil, ErrInvalid
 	}
 	return record, nil
@@ -106,6 +121,25 @@ type Snapshot struct {
 	Revision  string
 	key       string
 	previous  Object
+	legacy    Object
+}
+
+// RevisionWithout preserves the original v1 shape for outstanding edits
+// and excludes settings that can be applied without a restart.
+func (s *Snapshot) RevisionWithout(excluded map[string]bool) string {
+	record := s.Saved
+	if s.legacy != nil {
+		record = s.legacy
+	}
+	if env := ObjectAt(record, "environment"); len(excluded) > 0 && env != nil {
+		record = maps.Clone(record)
+		values := maps.Clone(env)
+		for name := range excluded {
+			delete(values, name)
+		}
+		record["environment"] = values
+	}
+	return Digest(Object{"saved": record, "external_documents": s.External})
 }
 
 func (s *Snapshot) Get(key string) string {
@@ -184,6 +218,10 @@ func Load(path string) (*Snapshot, error) {
 				return nil, e
 			}
 			continue
+		}
+		if len(s.Saved) < 3 {
+			s.legacy = s.Saved
+			s.Saved = withSections(s.Saved)
 		}
 		if e = s.resolve(); e != nil {
 			return nil, e

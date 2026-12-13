@@ -99,10 +99,64 @@ func TestConfigExternalChange(t *testing.T) {
 	}
 }
 
+func TestLegacySettingsWithOmittedSections(t *testing.T) {
+	// These are the revisions returned by the previous Web settings API.
+	for _, tc := range []struct{ saved, revision, restart string }{
+		{`{"version":1}`, "096a8ff251348c54481a6068fbfb394a4cd6fbcf923f62a260efc0a0a6ae1805", ""},
+		{`{"version":1,"documents":{"hardware":{}}}`, "31dc4ebd54eaa0d08fe7c524da3238f7859f02a3542a94577377100901f86d4c", ""},
+		{`{"version":1,"environment":{"PORT":"8080","FLASH_K3_USB_SPEED":"usb2"}}`,
+			"90d2faaf9d3dc7b41268ab3a3a00f11fc5e8cb4285d9ea2406f0f477dda1c139", "c909491d501dc11c67315f8d404f9477d0c4134408f3bf2dc457d655dd0bb92d"},
+	} {
+		t.Run(tc.saved, func(t *testing.T) {
+			path := clean(t)
+			if err := os.WriteFile(path, []byte(tc.saved), 0600); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := Begin(path, tc.revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Close()
+			if !valid(tx.Saved) || tx.Documents == nil {
+				t.Fatal("missing mutable settings section")
+			}
+			want := tc.restart
+			if want == "" {
+				want = tc.revision
+			}
+			if tx.RevisionWithout(map[string]bool{"FLASH_K3_USB_SPEED": true}) != want {
+				t.Fatal("restart revision changed")
+			}
+			if b, err := os.ReadFile(path); err != nil || string(b) != tc.saved {
+				t.Fatal("read changed original settings")
+			}
+			next := Clone(tx.Saved)
+			ObjectAt(next, "environment")["PORT"] = "9090"
+			if err := tx.Commit(next, nil); err != nil {
+				t.Fatal(err)
+			}
+			if now, err := Load(path); err != nil || now.Get("PORT") != "9090" || now.Revision == tc.revision {
+				t.Fatal("edit not saved", err)
+			}
+			if err := tx.Restore(); err != nil {
+				t.Fatal(err)
+			}
+			if b, err := os.ReadFile(path); err != nil || string(b) != tc.saved {
+				t.Fatal("rollback changed original settings")
+			}
+		})
+	}
+}
+
 func TestConfigMalformed(t *testing.T) {
 	path := clean(t)
 	for _, v := range []string{
 		`{"version":1,"version":1,"environment":{},"documents":{}}`,
+		`{"version":1,"environment":null}`,
+		`{"version":1,"documents":null}`,
+		`{"version":1,"unknown":{}}`,
+		`{"environment":{}}`,
+		`{}`,
 		`{"version":1,"environment":{"PORT":"1\n"},"documents":{}}`,
 		`{"version":1,"environment":{},"documents":{"hardware":{"home_assistant":{"a":{"secret_token":"` + scopePrefix + strings.Repeat("0", 32) + `","slots":{"x":{}}}}}}}`,
 	} {
