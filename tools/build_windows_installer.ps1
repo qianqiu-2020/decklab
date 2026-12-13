@@ -14,7 +14,7 @@ $notices = Join-Path $bundle 'third-party\inventory.json'
 if (-not (Test-Path -LiteralPath $notices -PathType Leaf)) {
     throw 'Third-party inventory is missing. Rebuild with Build-decklab.cmd.'
 }
-if (-not $BuildPython) { $BuildPython = (Get-Command python.exe -CommandType Application).Source }
+if (-not $BuildPython) { $BuildPython = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source }
 & $BuildPython (Join-Path $PSScriptRoot 'bundle_manifest.py') $bundle --verify
 if ($LASTEXITCODE -ne 0) { throw 'Complete bundle changed or its manifest is missing. Rebuild with Build-decklab.cmd.' }
 & $BuildPython (Join-Path $PSScriptRoot 'stage_windows_native.py') verify $bundle

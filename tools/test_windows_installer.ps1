@@ -27,7 +27,7 @@ if (-not (Get-Command go.exe -CommandType Application -ErrorAction SilentlyConti
 }
 $python = if ($BuildPython) { (Resolve-Path -LiteralPath $BuildPython).Path }
           elseif (Get-Command py.exe -CommandType Application -ErrorAction SilentlyContinue) { & py.exe -3.12 -c 'import sys; print(sys.executable)' }
-          else { (Get-Command python.exe -CommandType Application).Source }
+          else { (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source }
 if (-not $python -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'A build interpreter is required for installer acceptance.' }
 if (!$Station) {
     & $python -B -c 'from cryptography import x509'

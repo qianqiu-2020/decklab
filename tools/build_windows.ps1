@@ -110,7 +110,7 @@ try {
     $temporaryBundle = Join-Path $StagingRoot ('.decklab-' + [Guid]::NewGuid().ToString('N'))
     $bundle = $temporaryBundle
     # The build interpreter never supplies runtime files to the installer.
-    if ($UseCurrentPython) { $python = (Get-Command python.exe -CommandType Application).Source }
+    if ($UseCurrentPython) { $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source }
     else {
         $python = & py.exe -3.12 -c 'import sys; print(sys.executable)'
         if ($LASTEXITCODE -ne 0) { throw 'Install Python 3.12 for the packaging tools or use -UseCurrentPython.' }
