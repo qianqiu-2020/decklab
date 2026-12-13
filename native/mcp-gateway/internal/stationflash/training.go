@@ -49,7 +49,9 @@ func (t *Training) embed(b []byte, slots Document) error {
 	kind := []string{"lpddr4x", "lpddr5"}[binary.LittleEndian.Uint32(data[28:])]
 	var slot struct{ Offset, Size int }
 	raw, _ := json.Marshal(slots[kind])
-	size := binary.LittleEndian.Uint64(b[0xff0:])
+	// AIHD stores the payload length in its first uint64. The CRC excludes
+	// both the 4 KiB header and any alignment padding after the payload.
+	size := binary.LittleEndian.Uint64(b[0xfe8:0xff0])
 	if json.Unmarshal(raw, &slot) != nil || slot.Size != trainingSize || slot.Offset < 4096 || size > uint64(len(b)-4096) || slot.Offset > 4096+int(size)-trainingSize {
 		return badLoader
 	}

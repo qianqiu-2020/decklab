@@ -1,6 +1,7 @@
 package stationflash
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -18,9 +19,10 @@ func TestLoaderTrainingAndReuse(t *testing.T) {
 		t.Fatal(e)
 	}
 	d := Document{"port_path": []int{1, 3}}
-	image := make([]byte, 0x1000+trainingSize)
+	image := make([]byte, 0x1000+trainingSize+256)
 	copy(image[0xfe0:], "AIHD")
-	binary.LittleEndian.PutUint64(image[0xff0:], trainingSize)
+	image[0xfe4] = 1
+	binary.LittleEndian.PutUint64(image[0xfe8:], trainingSize)
 	sum := checksum(image)
 	file := func(k string, b []byte) Document {
 		if e := os.WriteFile(filepath.Join(dir, k), b, 0600); e != nil {
@@ -64,7 +66,9 @@ func TestLoaderTrainingAndReuse(t *testing.T) {
 		t.Fatal("expected training", e)
 	}
 	got, e := os.ReadFile(str(sub(out, "fsbl"), "path"))
-	if e != nil || checksum(got[4096:]) != checksum(b) || binary.LittleEndian.Uint32(got[0xffc:]) != crc32.ChecksumIEEE(b) {
+	if e != nil || len(got) != len(image) || !bytes.Equal(got[4096:4096+trainingSize], b) ||
+		!bytes.Equal(got[4096+trainingSize:], image[4096+trainingSize:]) ||
+		binary.LittleEndian.Uint32(got[0xffc:]) != crc32.ChecksumIEEE(b) {
 		t.Fatal("bad training checksum")
 	}
 	stock, e := os.ReadFile(filepath.Join(dir, "fsbl"))
@@ -96,5 +100,41 @@ func TestLoaderTrainingAndReuse(t *testing.T) {
 	first["command"] = "ignored"
 	if _, e = load().Stage(t.Context(), base, work, "k3", "nor", false, nil); e == nil {
 		t.Fatal("unexpected key")
+	}
+}
+
+func TestTrainingUsesDeclaredAIHDPayload(t *testing.T) {
+	const size = 0x6f700
+	const start = 4096
+	payload := make([]byte, trainingSize)
+	binary.LittleEndian.PutUint32(payload, 0x54524444)
+	binary.LittleEndian.PutUint32(payload[28:], 1)
+	binary.LittleEndian.PutUint32(payload[4:], crc32.ChecksumIEEE(payload[8:]))
+	tr := Training{Serial: "board1", FSBL: checksum(nil), Port: "1-2", Data: base64.StdEncoding.EncodeToString(payload)}
+	const offset = 252464
+	slots := Document{"lpddr5": Document{"size": trainingSize, "offset": offset}}
+	image := make([]byte, start+size+256)
+	copy(image[0xfe0:], "AIHD")
+	image[0xfe4] = 1
+	binary.LittleEndian.PutUint64(image[0xfe8:], size)
+	image[len(image)-1] = 0xff
+	got := bytes.Clone(image)
+	if err := tr.embed(got, slots); err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Clone(image)
+	copy(want[offset:], payload)
+	binary.LittleEndian.PutUint32(want[0xffc:], crc32.ChecksumIEEE(want[start:start+size]))
+	if !bytes.Equal(got, want) {
+		t.Fatal("training must update only its slot and the CRC of the declared payload")
+	}
+	// The following 64-bit field cannot substitute for a missing or invalid length.
+	binary.LittleEndian.PutUint64(image[0xff0:], size)
+	for _, length := range []uint64{0, offset - start + trainingSize - 1, size + 257, ^uint64(0)} {
+		binary.LittleEndian.PutUint64(image[0xfe8:], length)
+		got := bytes.Clone(image)
+		if err := tr.embed(got, slots); err == nil || !bytes.Equal(got, image) {
+			t.Fatalf("accepted or modified invalid payload of length %d", length)
+		}
 	}
 }
