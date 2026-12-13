@@ -110,11 +110,13 @@ func (ws *storageWorkspace) confirm(ctx context.Context, q stationtask.FlashPrep
 	if e = ws.ready(); e != nil {
 		return e
 	}
-	if _, e = ws.j.s.registry.Prepare(ctx, q); e != nil {
+	ids := stationflash.SourceIDs(child(plan, "intent"))
+	e = ws.j.s.artifacts.WithClaims(ids, false, func() error { _, err := ws.j.s.registry.Prepare(ctx, q); return err })
+	if e != nil {
 		return e
 	}
 	ws.w.recorded = plan
-	ws.w.claimed = stationflash.SourceIDs(child(plan, "intent"))
+	ws.w.claimed = ids
 	ws.open = false
 	close(ws.selected)
 	return nil

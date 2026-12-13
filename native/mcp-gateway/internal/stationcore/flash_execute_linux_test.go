@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationflash"
 )
 
@@ -165,6 +166,35 @@ func TestExecuteFromVerifiedPreview(t *testing.T) {
 			artifact := child(f.call(t, "artifact?id="+text(row, "id")+"&serial=BOARD-1", nil, 200), "artifact")
 			if (artifact["state"] == "claimed") != (kind == "cleanup-unknown") {
 				t.Fatalf("unexpected image state %v", artifact["state"])
+			}
+			if kind == "cleanup-unknown" {
+				flash := child(task, "flash")
+				recover := object{"id": id, "attempt_id": flash["attempt_id"], "confirm_stopped": true, "reason": "Confirmed test executor stopped", "target_id": submit["target_id"], "target_generation": submit["target_generation"]}
+				for k, v := range (object{"attempt_id": randomID(), "target_generation": randomID(), "reason": " ", "confirm_stopped": false}) {
+					bad := maps.Clone(recover)
+					bad[k] = v
+					status := 409
+					if k == "reason" || k == "confirm_stopped" {
+						status = 400
+					}
+					f.call(t, "flash-recovery", bad, status)
+				}
+				_, reader, e := f.s.artifacts.Read(t.Context(), text(row, "id"), stationartifact.Owner{Actor: "web"}, id)
+				if e != nil {
+					t.Fatal(e)
+				}
+				f.call(t, "flash-recovery", recover, 409)
+				reader.Close()
+				for range 2 {
+					resumed := child(f.call(t, "flash-recovery", recover, 200), "task")
+					proof := child(resumed, "flash", "recovery_confirmation")
+					if proof["attempt_id"] != flash["attempt_id"] || proof["reason"] != recover["reason"] || resumed["state"] != task["state"] || resumed["outcome"] != task["outcome"] || calls.Load() != 1 {
+						t.Fatal("recovery changed outcome", proof)
+					}
+				}
+				if after := child(f.call(t, "artifact?id="+text(row, "id")+"&serial=BOARD-1", nil, 200), "artifact"); after["state"] != "ready" {
+					t.Fatal("image not released")
+				}
 			}
 		})
 	}

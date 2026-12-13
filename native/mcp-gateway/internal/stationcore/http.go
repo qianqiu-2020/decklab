@@ -232,7 +232,7 @@ func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
 		}
 		return
 	}
-	if r.path == "task" || r.path == "tasks" || r.path == "task-cancel" || r.path == "task-recovery" {
+	if r.path == "task" || r.path == "tasks" || r.path == "task-cancel" || r.path == "task-recovery" || r.path == "flash-recovery" {
 		w.Header().Set("X-DeckLab-Task-Scope", "2")
 	}
 	status, data, e := s.handle(r)
@@ -355,6 +355,9 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 200, data, e
 		case "operation-cancel":
 			data, e := s.cancelOperation(r)
+			return 200, data, e
+		case "flash-recovery":
+			data, e := s.recoverFlash(r)
 			return 200, data, e
 		case "task-recovery":
 			data, e := s.recoverJob(r)
