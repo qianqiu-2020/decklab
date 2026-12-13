@@ -114,6 +114,7 @@ def check_web_component(expected_config):
     assert bool(active['web_runtime']) == metadata['runtime']
     assert active['pid'] != original['pid'] and served_index == candidate_index
     assert active_roles == roles and ready() == first
+    check_mcp()
 
     command('decklab-web-update', '--rollback')
     restored, served_index, restored_roles = snapshot()
@@ -121,6 +122,7 @@ def check_web_component(expected_config):
     assert restored['web_runtime'] == original['web_runtime']
     assert restored['pid'] != active['pid'] and served_index == original_index
     assert restored_roles == roles and ready() == first
+    check_mcp()
     assert config.read_bytes() == expected_config and marker.read_text() == 'preserve runtime across service upgrades'
     print('PASS: installed updater switched and rolled back Web runtime without restarting the collector or Agent', flush=True)
 

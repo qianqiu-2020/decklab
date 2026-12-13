@@ -60,7 +60,7 @@ def compatibility(installation, platform='linux'):
         version = (root / 'package-version.txt').read_text(encoding='ascii').strip()
         version_key(version)
         edition = (root / '_internal' / 'release-edition.txt').read_text(encoding='ascii').strip()
-        # Both Windows roles start from this same frozen interpreter.
+        # Both Windows roles start from the same host executable.
         digest = hashlib.sha256()
         with (root / 'decklab.exe').open('rb') as image:
             while block := image.read(1024 * 1024):
