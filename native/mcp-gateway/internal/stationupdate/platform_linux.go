@@ -160,56 +160,85 @@ func localProbe() (webProbe, error) {
 	l.Close()
 	return webProbe{net.JoinHostPort(bind, port), env["AUTH_TOKEN"]}, nil
 }
-func (p webProbe) read(ctx context.Context, pid int, path string, max int64) []byte {
+
+type probeResponse struct {
+	body       []byte
+	redirected bool
+	etag       string
+}
+
+func (p webProbe) read(ctx context.Context, pid int, method, path string, max int64) probeResponse {
 	if pid <= 0 {
-		return nil
+		return probeResponse{}
 	}
 	d := net.Dialer{Timeout: time.Second}
 	c, e := d.DialContext(ctx, "tcp", p.addr)
 	if e != nil {
-		return nil
+		return probeResponse{}
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(time.Second))
 	end := time.Now().Add(500 * time.Millisecond)
 	for !peerAccepted("/proc/"+strconv.Itoa(pid), c) {
 		if time.Now().After(end) || ctx.Err() != nil {
-			return nil
+			return probeResponse{}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	req, e := http.NewRequestWithContext(ctx, "GET", "http://"+p.addr+path, nil)
+	req, e := http.NewRequestWithContext(ctx, method, "http://"+p.addr+path, nil)
 	if e != nil {
-		return nil
+		return probeResponse{}
 	}
+	req.Header.Set("Accept-Encoding", "identity")
 	if p.token != "" {
 		req.Header.Set("Authorization", "Bearer "+p.token)
 	}
 	req.Close = true
 	if req.Write(c) != nil {
-		return nil
+		return probeResponse{}
 	}
 	res, e := http.ReadResponse(bufio.NewReader(c), req)
 	if e != nil {
-		return nil
+		return probeResponse{}
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return nil
+	if res.StatusCode == http.StatusSeeOther {
+		location := res.Header.Get("Location")
+		return probeResponse{redirected: strings.HasPrefix(location, "https://") && strings.HasSuffix(location, "/index.html")}
+	}
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Encoding") != "" {
+		return probeResponse{}
+	}
+	if method == http.MethodHead {
+		if res.ContentLength <= 0 || res.ContentLength > max || len(res.Header.Values("ETag")) != 1 {
+			return probeResponse{}
+		}
+		return probeResponse{etag: res.Header.Get("ETag")}
 	}
 	b, e := io.ReadAll(io.LimitReader(res.Body, max+1))
 	if e != nil || int64(len(b)) > max {
-		return nil
+		return probeResponse{}
 	}
-	return b
+	return probeResponse{body: b}
 }
 func (p webProbe) healthy(ctx context.Context, pid int, target *slot, page string) bool {
-	m := decode(p.read(ctx, pid, "/healthz", 16384))
+	m := decode(p.read(ctx, pid, http.MethodGet, "/healthz", 16384).body)
 	observed, ok := m["web_assets"]
 	if !ok || m["ok"] != true || m["role"] != "control" || m["pid"] != json.Number(strconv.Itoa(pid)) || m["web_assets_supported"] != true || m["web_runtime"] != target.runtimeHash() || target.runtimeHash() != nil && m["web_runtime_supported"] != true || !reflect.DeepEqual(observed, target.component()) {
 		return false
 	}
-	return page == "" || digest(p.read(ctx, pid, "/index.html", 2<<20)) == page
+	if page == "" {
+		return true
+	}
+	index := p.read(ctx, pid, http.MethodGet, "/index.html", 2<<20)
+	if !index.redirected {
+		return len(index.body) > 0 && digest(index.body) == page
+	}
+	// A managed station redirects browser GETs to HTTPS. Never replay the
+	// credential there. HEAD on the same verified listener authenticates and
+	// hashes the whole file via stationweb.assetCache.serve.
+	head := p.read(ctx, pid, http.MethodHead, "/index.html", 2<<20)
+	return head.etag == `W/"`+page+`-identity"`
 }
 func (s *Service) restart(ctx context.Context) (reload, error) {
 	unit := ""
