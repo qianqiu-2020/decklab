@@ -1,3 +1,4 @@
+import type {BootScan} from './serial-boot';
 import type {createSerialProgress} from '../terminal-text/serial-progress';
 
 type Kind = 'serial' | 'log' | 'ssh' | 'adb';
@@ -73,6 +74,7 @@ interface TerminalBuffer {
   type: 'normal' | 'alternate';
   baseY: number;
   cursorY: number;
+  cursorX: number;
   viewportY: number;
   getLine(row: number): TerminalTextLine | undefined;
 }
@@ -95,7 +97,7 @@ export interface Xterm {
   rows: number;
   options: TerminalOptions;
   element?: HTMLElement;
-  buffer: {active: TerminalBuffer};
+  buffer: {active: TerminalBuffer; normal?: TerminalBuffer};
   modes: {mouseTrackingMode: string};
   parser: {
     registerCsiHandler(id: EscapeIdentifier, handler: (params: (number | number[])[]) => boolean): unknown;
@@ -196,8 +198,7 @@ export interface View {
   preferredGridKey?: string;
   presentationAttempt?: string;
   fixedFitSignature?: string;
-  bootScanTail: string;
-  phaseScanTail: string;
+  bootScan: BootScan;
   linuxConsole: boolean;
   sizeTimer?: number;
   refreshFrame?: number;

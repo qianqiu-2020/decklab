@@ -347,6 +347,30 @@ class SharedTerminalTests(unittest.TestCase):
         self.assertEqual(state['cursor']['buffer'], 'normal')
         self.assertNotIn(b'EDK2', base64.b64decode(state['data']))
         self.assertNotIn(b'\x1b[47m', base64.b64decode(state['data']))
+        data = base64.b64decode(state['data'])
+        self.assertEqual(data.count(b'OpenSBI boot log '), 100)
+        self.assertLess(data.index(b'OpenSBI boot log 99'), data.index(b'Linux version 6.18.0'))
+
+    def test_kernel_handoff_sends_one_complete_screen_to_a_connected_observer(self):
+        terminal = self.terminal('serial', 80, 24)
+        firmware = (b'\x00sys: 0x200\r\nU-Boot SPL 2025.10\r\nU-Boot 2025.10\r\n'
+                    b'\x1b[2J\x1b[15;10Hfirmware menu\r\n<6>[    0.000')
+        terminal.feed(firmware, len(firmware))
+        revision = terminal.metadata()['revision']
+        kernel = b'000] Linux version 6.6\r\n' + b'output\r\n' * 150
+        off = len(firmware) + len(kernel)
+        terminal.feed(kernel, off)
+        result = terminal.presentation(len(firmware), revision)
+        screen = result['terminal_snapshot']
+        self.assertEqual(screen['off'], off)
+        self.assertEqual(screen['cursor']['buffer'], 'normal')
+        data = base64.b64decode(screen['data'])
+        self.assertNotIn(b'firmware menu', data)
+        for text in (b'sys: 0x200', b'U-Boot SPL', b'U-Boot 2025', b'<6>[    0.000000] Linux version'):
+            self.assertEqual(data.count(text), 1, text)
+        terminal.feed(b'login:', off + 6)
+        delta = terminal.presentation(off, screen['revision'])
+        self.assertEqual(base64.b64decode(delta['data_b64']), b'login:')
 
     def test_clean_handoff_restores_dimensions_parser_prefix_and_uses_a_new_revision(self):
         original, resumed = self.terminal('serial'), self.terminal('serial')

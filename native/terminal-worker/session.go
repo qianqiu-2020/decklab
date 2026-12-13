@@ -17,6 +17,7 @@ const writeQuantum = 4 * 1024
 type adapter struct {
 	Phase        string    `json:"phase"`
 	Linux        bool      `json:"linux,omitempty"`
+	BootStage    string    `json:"boot_stage,omitempty"`
 	Scan         string    `json:"scan"`
 	TextGeometry *geometry `json:"text_geometry"`
 	Progress     *progress `json:"progress"`
@@ -206,20 +207,29 @@ func (s *session) endInternal(r request) string {
 	return prompt
 }
 
+func (s *session) feed(data []byte, live bool) []byte {
+	if s.kind == "serial" {
+		data = s.Progress.rewrite(data, s.term.Rows())
+	}
+	s.pending = carryAfter(s.pending, data)
+	if len(s.pending) > maxPendingControl {
+		data = append(bytes.Clone(data), 0x18)
+		s.pending = nil
+	}
+	s.push(data, live)
+	return data
+}
+
 func (s *session) handle(r request) (map[string]any, error) {
 	switch r.Action {
 	case "feed":
-		data := r.Data
-		if s.kind == "serial" {
-			data = s.serialInput(data)
-		}
-		s.pending = carryAfter(s.pending, data)
-		if len(s.pending) > maxPendingControl {
-			data = append(bytes.Clone(data), 0x18)
-			s.pending = nil
-		}
 		s.replies = []string{}
-		s.push(data, r.Live)
+		var data []byte
+		if s.kind == "serial" {
+			data = s.serialInput(r.Data, r.Live)
+		} else {
+			data = s.feed(r.Data, r.Live)
+		}
 		s.offset = r.Off
 		info := s.info()
 		info["replies"] = s.replies

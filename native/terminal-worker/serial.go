@@ -10,8 +10,9 @@ import (
 	xterm "github.com/gitpod-io/xterm-go"
 )
 
-var bootBanner = regexp.MustCompile("(?i)\\x00sys:\\s*0x[0-9a-f]+|(?:^|[\\r\\n])U-Boot(?: SPL)? [0-9]{4}\\.[0-9]{2}|(?:^|[\\r\\n])(?:\\[[^\\r\\n]{1,40}\\]\\s*)?Linux version [0-9]|(?:^|[\\r\\n])\\[\\s*[0-9]+\\.[0-9]{6}\\] ")
-var kernelBanner = regexp.MustCompile("Linux version|\\[\\s*[0-9]+\\.[0-9]{6}\\]")
+// Match only the first ROM hex digit. Extending the value in another read
+// must not make the same ROM marker look like a second boot.
+var bootBanner = regexp.MustCompile(`(?i)\x00sys:[ \t]*0x[0-9a-f]|(?:^|[\r\n])(?:U-Boot(?: SPL)? [0-9]{4}\.[0-9]{2}|(?:<\d+>)?(?:(?:\[[^\r\n]{1,40}\][ \t]*)?Linux version [0-9]|\[[ \t]*[0-9]+\.[0-9]{6}\] ))`)
 
 func (s *session) registerSerialGeometry() {
 	enterFirmware := func() {
@@ -71,37 +72,113 @@ func fromLatin1(input string) []byte {
 	return output
 }
 
-func (s *session) serialInput(input []byte) []byte {
-	previous := fromLatin1(s.Scan)
-	joined := append(previous, input...)
-	cut, linux := -1, s.Linux
-	for _, match := range bootBanner.FindAllIndex(joined, -1) {
-		if match[1] <= len(previous) {
+func bootStage(banner []byte) string {
+	switch {
+	case banner[0] == 0:
+		return "rom"
+	case len(banner) >= 10 && bytes.EqualFold(banner[:10], []byte("u-boot spl")):
+		return "spl"
+	case banner[0] == 'U' || banner[0] == 'u':
+		return "uboot"
+	default:
+		return "linux"
+	}
+}
+
+// Only carry normal-buffer text into the next boot phase. In particular
+// neither the alternate menu nor its drawing attributes, margins and
+// pending control sequences belong in the kernel console.
+func (s *session) bootHistory() []byte {
+	buf := s.term.NormalBuffer()
+	var history bytes.Buffer
+	for i := 0; i <= buf.YBase+buf.Y; i++ {
+		line := buf.Lines.Get(i)
+		if line == nil {
 			continue
 		}
-		if kernelBanner.Match(joined[match[0]:match[1]]) {
-			if linux {
-				continue
+		if i > 0 && !line.IsWrapped {
+			history.WriteString("\r\n")
+		}
+		end := line.GetTrimmedLength()
+		if i == buf.YBase+buf.Y {
+			// A partial banner can end in a space, even after handoff
+			// through a serializer that represented the space as a move.
+			end = max(end, buf.X)
+		}
+		history.WriteString(line.TranslateToString(false, 0, min(end, line.Len)))
+	}
+	if s.term.IsAltBufferActive() && history.Len() > 0 && !bytes.HasSuffix(history.Bytes(), []byte("\n")) {
+		history.WriteString("\r\n")
+	}
+	return history.Bytes()
+}
+
+func (s *session) resetSerial(history []byte) {
+	s.internal, s.pending, s.Phase = nil, nil, "text"
+	s.Progress = newProgress()
+	target := geometry{Cols: 80, Rows: 24}
+	if s.TextGeometry != nil {
+		target = *s.TextGeometry
+	}
+	s.replace(target)
+	s.revision++
+	if len(history) > 0 {
+		s.push(history, false)
+	}
+}
+
+func (s *session) serialInput(input []byte, live bool) []byte {
+	previous := fromLatin1(s.Scan)
+	joined := append(previous, input...)
+	legacy := s.BootStage == "" && !s.Linux
+	cursor, scanStart := len(previous), 0
+	var output []byte
+	for _, match := range bootBanner.FindAllIndex(joined, -1) {
+		start := match[0]
+		if joined[start] == '\r' || joined[start] == '\n' {
+			start++
+		}
+		stage := bootStage(joined[start:match[1]])
+		if match[1] <= len(previous) {
+			// Old handoffs only have linux and the short scan window.
+			if legacy && stage != "linux" {
+				s.BootStage = stage
 			}
-			linux = true
-		} else {
-			linux = false
+			continue
 		}
-		cut = match[0]
-	}
-	if cut >= 0 {
-		s.internal, s.pending, s.Phase, s.Linux = nil, nil, "text", linux
-		target := geometry{Cols: 80, Rows: 24}
-		if s.TextGeometry != nil {
-			target = *s.TextGeometry
+		if stage == "linux" && s.Linux {
+			continue
 		}
-		s.replace(target)
-		s.revision++
-		input = joined[cut:]
-		s.Progress = newProgress()
+		// A single read can contain a menu, the first kernel log and a
+		// shell resize. Dispatch each part under its own parser state.
+		if cursor < start {
+			output = append(output, s.feed(joined[cursor:start], live)...)
+			cursor = start
+		}
+		// Firmware can request geometry via CSI 8 t without starting a shell.
+		loader := !s.Linux && (s.BootStage == "rom" || s.BootStage == "spl" || s.BootStage == "uboot")
+		fresh := s.internal != nil || s.Phase == "shell" && !loader || stage == "rom" ||
+			stage != "linux" && (s.Linux || s.BootStage == "uboot" || stage == "spl" && s.BootStage == "spl")
+		if fresh {
+			s.resetSerial(nil)
+			s.replies = []string{}
+			output, cursor, scanStart = nil, start, start
+		} else if stage == "linux" || s.Phase == "firmware" {
+			// A split prefix on the normal screen is already in history.
+			// Replay it only if it was drawn on the discarded menu.
+			if s.term.IsAltBufferActive() {
+				cursor = start
+			}
+			s.resetSerial(s.bootHistory())
+		}
+		s.BootStage, s.Linux = stage, stage == "linux"
 	}
-	s.Scan = latin1(joined[max(0, len(joined)-128):])
-	return s.Progress.rewrite(input, s.term.Rows())
+	s.Scan = latin1(joined[max(scanStart, len(joined)-128):])
+	data := s.feed(joined[cursor:], live)
+	if output == nil {
+		return data
+	}
+	return append(output, data...)
 }
 
 type progress struct {

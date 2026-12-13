@@ -130,6 +130,108 @@ function create(m) {
   }
   terminals.set(m.sid, s); return s;
 }
+
+// Stop the ROM match at the first digit. A longer match would look like
+// another reset each time a fragmented hexadecimal value grows.
+const bootBanner = /\x00sys:[ \t]*0x[0-9a-f]|(?:^|[\r\n])(?:U-Boot(?: SPL)? \d{4}\.\d{2}|(?:<\d+>)?(?:(?:\[[^\r\n]{1,40}\][ \t]*)?Linux version \d|\[[ \t]*[0-9]+\.[0-9]{6}\] ))/ig;
+function bootStage(marker) {
+  if (marker[0] === '\x00') return 'rom';
+  if (/^[\r\n]*U-Boot SPL/i.test(marker)) return 'spl';
+  if (/^[\r\n]*U-Boot/i.test(marker)) return 'uboot';
+  return 'linux';
+}
+
+// Preserve visible text without carrying the firmware's attributes, margins,
+// cursor modes or alternate screen into the kernel's terminal.
+function bootHistory(term) {
+  const b = term.buffer.normal, last = b.baseY + b.cursorY;
+  const parts = [];
+  for (let i = 0; i <= last; i++) {
+    const line = b.getLine(i);
+    if (!line) continue;
+    if (i && !line.isWrapped) parts.push('\r\n');
+    const text = line.translateToString(true);
+    if (i === last && b.cursorX > 0) {
+      // A split banner can end with a space that belongs to the next word.
+      const prefix = line.translateToString(false, 0, b.cursorX);
+      parts.push(prefix.length > text.length ? prefix : text);
+    } else parts.push(text);
+  }
+  const history = parts.join('');
+  if (term.buffer.active.type === 'alternate' && history && !history.endsWith('\n')) return history + '\r\n';
+  return history;
+}
+
+async function feed(s, bytes) {
+  if (s.kind === 'serial') {
+    const raw = bytes.toString('latin1');
+    const rewritten = s.progress.rewrite(raw);
+    if (rewritten !== raw) bytes = Buffer.from(rewritten, 'latin1');
+  }
+  s.carry = carryAfter(s.carry, bytes);
+  if (s.carry.length > maxPendingControl) {
+    // Cancel the unfinished sequence in both the canonical screen and its
+    // viewers. The capture and byte offset still reflect the original input.
+    bytes = Buffer.concat([bytes, cancelControl]);
+    s.carry = Buffer.alloc(0);
+  }
+  await new Promise(resolve => s.term.write(bytes, resolve));
+  return bytes;
+}
+
+async function serialInput(s, input) {
+  const previous = s.scan.length, joined = s.scan + input.toString('latin1');
+  const rendered = [];
+  let start = previous, scanStart = 0;
+  for (const match of joined.matchAll(bootBanner)) {
+    if (match.index + match[0].length <= previous) continue;
+    const next = bootStage(match[0]);
+    if (next === 'linux' && s.linux) continue;
+    // Finish this part before inspecting the buffer. A single UART read can
+    // contain the entire firmware menu and the first Linux message.
+    const at = match.index + (/^[\r\n]/.test(match[0]) ? 1 : 0);
+    if (at > start) {
+      rendered.push(await feed(s, Buffer.from(joined.slice(start, at), 'latin1')));
+      start = at;
+    }
+    // Firmware can send CSI 8 ; rows ; cols t too. Its geometry request
+    // alone does not end an observed bootloader sequence.
+    const loader = !s.linux && ['rom', 'spl', 'uboot'].includes(s.bootStage);
+    const fresh = s.internal || s.phase === 'shell' && !loader || next === 'rom' ||
+      next !== 'linux' && (s.linux || s.bootStage === 'uboot' || next === 'spl' && s.bootStage === 'spl');
+    const alternate = s.term.buffer.active.type === 'alternate';
+    s.bootStage = next;
+    s.linux = next === 'linux';
+    if (!fresh && s.phase !== 'firmware' && !s.linux) continue;
+    const history = fresh ? '' : bootHistory(s.term);
+    // The normal buffer already contains the prefix of a fragmented banner.
+    // A reset or discarded menu instead needs that prefix from the scan.
+    if (fresh || alternate) start = at;
+    if (fresh) {
+      rendered.length = 0;
+      s.replies = [];
+      scanStart = at;
+    }
+    s.internal = null;
+    s.term.reset();
+    s.phase = 'text';
+    const geometry = s.textGeometry || {cols: 80, rows: 24};
+    resize(s, geometry.cols, geometry.rows);
+    s.revision++;
+    s.carry = Buffer.alloc(0);
+    s.progress = window.DeckLabSerialProgress.create({canonical: true, sourceRows: () => s.term.rows});
+    if (history) {
+      const live = s.live;
+      s.live = false;
+      await new Promise(resolve => s.term.write(Buffer.from(history), resolve));
+      s.live = live;
+    }
+  }
+  s.scan = joined.slice(Math.max(scanStart, joined.length - 128));
+  const tail = await feed(s, start === previous ? input : Buffer.from(joined.slice(start), 'latin1'));
+  return rendered.length ? Buffer.concat([...rendered, tail]) : tail;
+}
+
 async function handle(m) {
   const s = m.action === 'create' ? create(m) : terminals.get(m.sid);
   if (!s) throw new Error('terminal does not exist');
@@ -171,44 +273,8 @@ async function handle(m) {
     s.revision++;
   } else if (m.action === 'feed') {
     input = Buffer.from(m.data, 'base64');
-    let bytes = input;
     s.live = m.live === true; s.replies = [];
-    if (s.kind === 'serial') {
-      const joined = s.scan + bytes.toString('latin1');
-      let cut = -1, linux = s.linux;
-      const pattern = /(?:\x00sys:\s*0x[0-9a-f]+|(?:^|[\r\n])U-Boot(?: SPL)? \d{4}\.\d{2})|(?:^|[\r\n])(?:\[[^\r\n]{1,40}\]\s*)?Linux version \d|(?:^|[\r\n])\[\s*[0-9]+\.[0-9]{6}\] /ig;
-      let match;
-      while ((match = pattern.exec(joined))) {
-        if (match.index + match[0].length <= s.scan.length) continue;
-        if (/Linux version|\[\s*[0-9]+\.[0-9]{6}\]/.test(match[0])) { if (linux) continue; linux = true; }
-        else linux = false;
-        cut = match.index;
-      }
-      if (cut >= 0) {
-        s.internal = null;
-        s.term.reset(); s.phase = 'text'; s.linux = linux;
-        // Firmware owns its fixed grid. Plain boot text reuses the controller's
-        // approved viewport without sending any input or stty to the board.
-        const geometry = s.textGeometry || {cols: 80, rows: 24};
-        resize(s, geometry.cols, geometry.rows);
-        bytes = Buffer.from(joined.slice(cut), 'latin1');
-        s.revision++; s.carry = Buffer.alloc(0);
-        s.progress = window.DeckLabSerialProgress.create({canonical: true, sourceRows: () => s.term.rows});
-      }
-      s.scan = joined.slice(-128);
-      const raw = bytes.toString('latin1');
-      const rewritten = s.progress.rewrite(raw);
-      if (rewritten !== raw) bytes = Buffer.from(rewritten, 'latin1');
-    }
-    s.carry = carryAfter(s.carry, bytes);
-    if (s.carry.length > maxPendingControl) {
-      // Cancel the unfinished sequence in both the canonical screen and its
-      // viewers. The capture and byte offset still reflect the original input.
-      bytes = Buffer.concat([bytes, cancelControl]);
-      s.carry = Buffer.alloc(0);
-    }
-    bytesForRender = bytes;
-    await new Promise(resolve => s.term.write(bytes, resolve));
+    bytesForRender = s.kind === 'serial' ? await serialInput(s, input) : await feed(s, input);
     s.live = false; s.off = m.off;
   } else if (m.action === 'restore') {
     s.live = false;
@@ -220,6 +286,14 @@ async function handle(m) {
     const adapter = m.snapshot.adapter_state || {};
     s.phase = adapter.phase || (s.kind === 'serial' ? 'text' : 'shell');
     s.linux = !!adapter.linux; s.scan = adapter.scan || '';
+    s.bootStage = adapter.boot_stage || (s.linux ? 'linux' : undefined);
+    if (s.kind === 'serial' && !s.bootStage) {
+      // Older workers saved only the Linux flag and the raw scan window.
+      for (const match of s.scan.matchAll(bootBanner)) {
+        const stage = bootStage(match[0]);
+        if (stage !== 'linux') s.bootStage = stage;
+      }
+    }
     s.textGeometry = validGeometry(adapter.text_geometry) ? adapter.text_geometry : null;
     if (s.progress && adapter.progress) s.progress.restore(adapter.progress);
     s.carry = Buffer.from(m.snapshot.pending || '', 'base64');
@@ -243,7 +317,7 @@ async function handle(m) {
   if (m.action === 'snapshot') {
     result.data = Buffer.from(s.internal ? s.internal.data : serialize(s.term, s.serializer, {scrollback: 8000}), 'utf8').toString('base64');
     result.pending = s.internal ? s.internal.pending : s.carry.toString('base64');
-    result.adapter_state = {phase: s.phase, linux: s.linux, scan: s.scan,
+    result.adapter_state = {phase: s.phase, linux: s.linux, scan: s.scan, boot_stage: s.bootStage,
       text_geometry: s.textGeometry, progress: s.progress ? s.progress.snapshot() : null};
   }
   return result;

@@ -4685,8 +4685,93 @@ test('boot banner split across reads still resets the live terminal once', async
   h.take('/api/session').resolve(readResponse('A', 'L 2022.10 fresh', 35));
   await drain(); terminal.flush(); await drain();
   assert.equal(terminal.wasReset, true);
+  assert.ok(terminal.parsed.includes('U-Boot SPL 2022.10 fresh'));
   assert.ok(terminal.parsed.includes('L 2022.10 fresh'));
   assert.ok(!terminal.parsed.includes('stale'));
+});
+
+test('legacy UART displays idle banner prefixes immediately without replaying them', async () => {
+  const h = await setup({sse:true}), term = h.select('A'), stream = h.streams.at(-1);
+  let text = '';
+  for (const chunk of ['ok\r\nL', 'eft\r\n[', 'x]\r\nU', 'ser\r\n<', '6>\r\ns', 'hell']) {
+    text += chunk;
+    stream.emit(readResponse('A', chunk, text.length));
+    term.flush();
+    assert.equal(term.parsed, text);
+  }
+  stream.emit(readResponse('A', 'old', 3));
+  stream.emit(readResponse('A', 'shell!', text.length + 1));
+  term.flush();
+  assert.equal(term.parsed, text + '!');
+});
+
+test('legacy UART keeps a split kernel prefix in place on the normal screen', async () => {
+  const h = await setup({sse:true}), term = h.select('A'), stream = h.streams.at(-1);
+  const loader = 'U-Boot 2022.10\r\n', prefix = 'Linux ver', rest = 'sion 6.1\r\n';
+  stream.emit(readResponse('A', loader + prefix));
+  term.flush();
+  assert.equal(term.parsed, loader + prefix);
+  Object.assign(term.buffer.active, {cursorY:1, cursorX:prefix.length});
+  stream.emit(readResponse('A', rest, loader.length + prefix.length + rest.length));
+  term.flush();
+  assert.equal(term.parsed.split(prefix).length, 2);
+  assert.ok(term.parsed.endsWith('\x1b[42;1H\n\x1b[1;10H' + rest));
+});
+
+test('legacy UART keeps each loader once and leaves firmware before the first kernel line', async () => {
+  const rom = 'sys: 0x10000200', spl = 'U-Boot SPL 2022.10', loader = 'U-Boot 2022.10';
+  const menu = '\x1b[2J\x1b[47m\x1b[50;1Hmenu\x1b[?25l\x1b[2;40r';
+  const kernel = '<6>[    0.000000] Linux version 6.18';
+  const boot = '\x00' + [rom, spl, loader, menu, kernel, '[    1.123456] ready', ''].join('\r\n');
+  for (const chunks of [[boot], [...boot]]) {
+    const h = await setup({sse:true}), term = h.select('A'), stream = h.streams.at(-1);
+    let off = 0, resets = 0;
+    const reset = term.reset.bind(term);
+    term.reset = () => { resets++; reset(); };
+    for (const chunk of chunks) {
+      stream.emit(readResponse('A', chunk, off += chunk.length));
+      term.flush();
+    }
+    assert.equal(resets, 1);
+    assert.equal(term.rows, 42);
+    assert.equal(term.cols, 140);
+    let end = 0;
+    for (const token of [rom, spl, loader, '\x1b[?1049h', menu, '\x1b[?1049l', '\x1b[!p',
+      '\x1b[?25h', '\x1b[r', '\x1b[42;1H', '\x1b[H' + kernel, 'ready']) {
+      assert.equal(term.parsed.split(token).length, 2, 'render once: ' + token);
+      const at = term.parsed.indexOf(token);
+      assert.ok(at >= end, 'ordered stage: ' + token);
+      end = at + token.length;
+    }
+    assert.match(term.parsed, /\x1b\[42;1H\n{3,}\x1b\[H<6>/);
+    for (const chunk of ['U-Boot SP', 'L 2022.10 restarted\r\n']) {
+      stream.emit(readResponse('A', chunk, off += chunk.length));
+      term.flush();
+    }
+    assert.equal(resets, 2);
+    assert.equal(term.parsed, 'U-Boot SPL 2022.10 restarted\r\n');
+    assert.equal(h.sends().length, 0);
+  }
+});
+
+test('legacy UART drops earlier boots, rejects overlapping bytes and keeps scan state per view', async () => {
+  const h = await setup({sse:true}), first = h.select('A'), stream = h.streams.at(-1);
+  const old = 'U-Boot SPL 2022.10 old\r\nU-Boot 2022.10 old\r\nLinux version 6.1 old\r\n';
+  const fresh = 'U-Boot SPL 2022.10 fresh\r\nU-Boot 2022.10 fresh\r\nLinux version 6.2 fresh\r\n';
+  stream.emit(readResponse('A', old + fresh.slice(0, 5)));
+  stream.emit(readResponse('A', fresh, old.length + fresh.length));
+  first.flush();
+  assert.doesNotMatch(first.parsed, /old/);
+  assert.equal(first.parsed.split('fresh').length, 4);
+  assert.ok(first.parsed.startsWith('U-Boot SPL 2022.10 fresh'));
+  const partial = 'U-Boot SP';
+  stream.emit(readResponse('A', partial, old.length + fresh.length + partial.length));
+  first.flush();
+  const second = h.select('B');
+  h.streams.at(-1).emit(readResponse('B', 'L 2022.10 unrelated\r\n'));
+  second.flush();
+  assert.equal(second.parsed, 'L 2022.10 unrelated\r\n');
+  assert.equal(second.wasReset, undefined);
 });
 
 

@@ -5,6 +5,7 @@ import {createTerminalInput} from './input';
 import {createTerminalLayout} from './layout';
 import type {Fit, Geometry, Mode, Options, Payload, SizeRequest, TerminalOptions, View, Xterm} from './model';
 import {startTerminalOutput} from './output-stream';
+import {splitBoot} from './serial-boot';
 import {bindTerminalScrolling} from './scroll';
 import {createSessionClient} from './session-client';
 import {install as installTerminalPolicy} from './terminal-policy';
@@ -151,7 +152,7 @@ function create(options: Options) {
                 navEntries: [], navSelected: -1, navTimer: 0, navRendered: false,
                 commandDecorations: [], commandColorSignature: '',
                 lastSel: '', searchQuery: '', searchMatch: -1,
-                renderQueue: [], renderBusy: false, renderEpoch: 0, geometryGen: 0, serialRows: 24, serialMode: 'text', bootScanTail: '', phaseScanTail: '', linuxConsole: false };
+                renderQueue: [], renderBusy: false, renderEpoch: 0, geometryGen: 0, serialRows: 24, serialMode: 'text', bootScan: {prefix:''}, linuxConsole: false };
     view = ctx;
     resetProgress(ctx);
     setInputMode(ctx);
@@ -225,7 +226,7 @@ function create(options: Options) {
     ctx.term.write('\x1bc', function () {
       if (!isCurrent(ctx) || epoch !== ctx.renderEpoch) return;
       ctx.serialCols = null; ctx.serialRows = 24; ctx.serialMode = 'text'; ctx.linuxConsole = false;
-      ctx.bootScanTail = ''; ctx.phaseScanTail = '';
+      ctx.bootScan = {prefix:''};
       resetProgress(ctx);
       ctx.renderBusy = false; drainRenderQueue(ctx);
     });
@@ -493,83 +494,65 @@ function create(options: Options) {
       var lines = payload.data.split('\n').length + 10;
       if (lines > ctx.term.options.scrollback) ctx.term.options.scrollback = lines;
     }
+    if (ctx.sid === 'serial' && payload.off !== undefined && ctx.lastRenderedOff != null
+        && payload.off < ctx.lastRenderedOff) { done(); return; }
     if (payload.terminal_initial_geometry) applySerialGeometry(ctx, payload.terminal_initial_geometry);
     var redraw = false;
-    function newestBootCycle(raw: string) {
-      if (ctx.sid !== 'serial' || !raw) return raw;
-      // The collector buffer can contain several resets.  Replaying an old
-      // EDK2 screen followed by a new boot's plain text preserves highlighted
-      // background rows because Boot ROM/U-Boot do not clear a terminal they
-      // did not create.  Treat an unmistakable boot banner as a new terminal
-      // epoch and show only the newest epoch from this payload onward.
-      var prefix = ctx.bootScanTail || '';
-      var joined = prefix + raw;
-      var pattern = /(?:\x00sys:\s*0x[0-9a-f]+|(?:^|\r?\n)U-Boot(?: SPL)? \d{4}\.\d{2})/ig;
-      var match, cut = -1;
-      while ((match = pattern.exec(joined))) {
-        if (match.index + match[0].length > prefix.length) {
-          cut = Math.max(0, match.index - prefix.length);
-        }
-      }
-      ctx.bootScanTail = joined.slice(-32);
-      if (cut < 0) return raw;
+    function startStage(reset: boolean, kernel: boolean, shown: string) {
+      if (!kernel && !reset && ctx.serialMode === 'text') return '';
+      const menu = ctx.serialMode === 'firmware' || ctx.term.buffer.active.type === 'alternate';
       options.clearCommandDecorations(ctx);
-      try { ctx.term.reset(); ctx.term.clear(); ctx.term.clearSelection(); } catch (e) {}
+      ctx.term.clearSelection();
       ctx.serialRows = 24; ctx.serialCols = null; ctx.serialMode = 'text'; ctx.geometryGen++;
-      ctx.phaseScanTail = '';
-      ctx.linuxConsole = false;
-      ctx.initialRendered = false;
+      ctx.linuxConsole = kernel;
       resetProgress(ctx);
-      return raw.slice(cut);
+      if (reset) {
+        ctx.term.reset(); ctx.term.clear();
+        ctx.initialRendered = false;
+      }
+      fitTerminal(ctx);
+      syncTerminalLayers(ctx);
+      if (reset) return shown;
+      // Return from any firmware menu. DECSTR resets attributes and margins
+      // without RIS destroying the loader's scrollback. Push occupied rows of
+      // the normal screen into history before starting Linux at the top left.
+      const restore = '\x18\x1b[?1049l\x1b[!p\x1b[0m\x1b[?25h\x1b[?7h\x1b[r';
+      const buffer = ctx.term.buffer.normal || ctx.term.buffer.active;
+      // A split banner is already visible. Only restore its prefix when
+      // the screen carrying it disappeared (reset or alternate buffer).
+      const keep = shown && !menu;
+      let rows = keep ? buffer.cursorY : ctx.term.rows;
+      if (!keep) while (rows && !buffer.getLine(buffer.baseY + rows - 1)?.translateToString(true)) rows--;
+      const home = keep ? '\x1b[1;' + (buffer.cursorX + 1) + 'H' : '\x1b[H' + shown;
+      return restore + '\x1b[' + ctx.term.rows + ';1H' + '\n'.repeat(rows) + home;
     }
     function prepareSerialGeometry(raw: string) {
-      if (ctx.sid !== 'serial' || !raw) return raw;
-      // UEFI commonly paints an 80x50 text console with absolute CUP/HVP
-      // coordinates.  Clamping row 50 into a browser-fitted 40-row terminal
-      // makes later erases overwrite the whole visible menu.  A full clear
-      // starts a new logical screen: GRUB/Linux can therefore leave EDK2's
-      // 50-row mode, while another row-50 CUP later in the same frame restores
-      // it before xterm parses the payload. Linux boot output ends firmware
-      // mode even if firmware never sent a final clear-screen sequence.
-      var prefix = ctx.phaseScanTail || '';
-      var joined = prefix + raw;
-      var pattern = /\x1b\[(?:([0-9]{1,3})(?:;[0-9]{0,3})?[Hf]|2J)|(?:^|\r?\n)(?:\[[^\r\n]{1,40}\]\s*)?Linux version [0-9]|(?:^|\r?\n)\[\s*[0-9]+\.[0-9]{6}\] /g;
-      var match, rows = ctx.serialRows || 24, oldMode = ctx.serialMode, oldCols = ctx.serialCols, kernelCut = -1;
-      while ((match = pattern.exec(joined))) {
-        if (match.index + match[0].length <= prefix.length) continue;
-        var kernelBanner = /Linux version [0-9]/.test(match[0]);
-        var kernelClock = /\[\s*[0-9]+\.[0-9]{6}\] /.test(match[0]);
-        var kernelReset = kernelClock && (!ctx.linuxConsole || payload.terminal_initial_geometry && payload.terminal_geometry === null && kernelCut < 0);
-        if (kernelBanner || kernelReset) {
-          if (kernelReset || !ctx.linuxConsole || ctx.serialMode === 'firmware') kernelCut = match.index;
-          ctx.linuxConsole = true; ctx.geometryGen++;
-          ctx.serialCols = null; ctx.serialMode = 'text'; rows = 24;
-          continue;
-        }
-        if (kernelClock) continue;
-        if (!match[1]) {
+      // The progress decoder joins split CSI sequences. Fit all absolute
+      // firmware positions in this stage before xterm starts parsing it.
+      if (ctx.linuxConsole || !raw) return raw;
+      const pattern = /\x1b\[(?:([0-9]{0,3})(?:;[0-9]{0,3})?[Hf]|2J)/g;
+      let rows = ctx.serialRows || 24, first = -1;
+      for (const match of raw.matchAll(pattern)) {
+        if (match[1] === undefined) {
           if (!ctx.serialCols) rows = 24;
-          if (!ctx.linuxConsole) ctx.serialMode = 'firmware';
-          try { ctx.term.clearSelection(); } catch (e) {}
-          continue;
+          ctx.term.clearSelection();
+        } else {
+          const row = Number(match[1] || 1);
+          if (row < 1 || row > 200) continue;
+          rows = Math.max(rows, row);
         }
-        var row = Number(match[1] || 1);
-        if (!ctx.linuxConsole && row >= 1 && row <= 200) {
-          ctx.serialMode = 'firmware'; rows = Math.max(rows, row);
-        }
+        if (first < 0) first = match.index!;
       }
-      ctx.phaseScanTail = joined.slice(-128);
-      if (rows !== ctx.serialRows || oldMode !== ctx.serialMode || oldCols !== ctx.serialCols) {
-        ctx.serialRows = rows;
-        fitTerminal(ctx);
-        syncTerminalLayers(ctx);
+      if (first < 0) return raw;
+      if (ctx.serialMode !== 'firmware') {
+        // UEFI and GRUB repaint with CUP and ED. Isolate them from the
+        // preceding normal buffer, including when a menu starts mid-packet.
+        raw = raw.slice(0, first) + '\x1b[?1049h\x1b[H' + raw.slice(first);
+        ctx.serialMode = 'firmware';
       }
-      if (kernelCut >= 0) {
-        resetProgress(ctx); options.clearCommandDecorations(ctx);
-        // RIS clears attributes, origin/scroll modes, saved cursor and old
-        // firmware cells in parse order, including previously queued writes.
-        return '\x1bc' + joined.slice(kernelCut).replace(/^[\r\n]+/, '');
-      }
+      ctx.serialRows = rows;
+      fitTerminal(ctx);
+      syncTerminalLayers(ctx);
       return raw;
     }
     function written() {
@@ -590,32 +573,37 @@ function create(options: Options) {
       var raw = atob(payload.data_b64);
       if (ctx.sid === 'serial' && payload.off !== undefined && ctx.lastRenderedOff != null) {
         const start = payload.off - raw.length;
-        if (start !== ctx.lastRenderedOff) {
-          if (start > ctx.lastRenderedOff) ctx.lastCaptureGap = {from:ctx.lastRenderedOff, to:start, at:Date.now() / 1000};
+        if (start > ctx.lastRenderedOff) {
+          ctx.lastCaptureGap = {from:ctx.lastRenderedOff, to:start, at:Date.now() / 1000};
+          ctx.bootScan.prefix = '';
           resetProgress(ctx);
+        } else if (start < ctx.lastRenderedOff) {
+          raw = raw.slice(ctx.lastRenderedOff - start);
         }
       }
-      ctx.lastRenderedOff = payload.off;
-      raw = newestBootCycle(raw);
-      raw = prepareSerialGeometry(raw);
-      if (ctx.progress) raw = ctx.progress.rewrite(raw);
-      // Firmware menus paint the screen with cursor positioning and erases.
-      // xterm normally tracks dirty rows, but a large sequence split across
-      // HTTP reads can leave canvas layers visually stale until the next input.
-      redraw = /\x1b(?:\[[0-9;?]*[ABCDEFGHJKSTfhl]|[78])/.test(raw);
-      if (raw.length) {
-        // Initial geometry was applied outside the ordered byte stream above.
-        // A CSI prefix here would interrupt split OSC/DCS and UTF-8 characters.
-        ctx.term.write(Uint8Array.from(raw, function (c) { return c.charCodeAt(0); }),
-          written);
-      } else written();
-    } else if (payload.data) {
-      var text = newestBootCycle(payload.data);
-      text = prepareSerialGeometry(text);
-      if (ctx.progress) text = ctx.progress.rewrite(text);
-      redraw = /\x1b(?:\[[0-9;?]*[ABCDEFGHJKSTfhl]|[78])/.test(text);
-      ctx.term.write(text, written);
-    } else written();
+      if (payload.off !== undefined) ctx.lastRenderedOff = payload.off;
+    } else raw = payload.data || '';
+    const binary = typeof payload.data_b64 === 'string';
+    function write(raw: string, next: () => void) {
+      if (!raw) { next(); return; }
+      if (/\x1b(?:\[[0-9;?]*[ABCDEFGHJKSTfhl]|[78])/.test(raw)) redraw = true;
+      ctx.term.write(binary ? Uint8Array.from(raw, c => c.charCodeAt(0)) : raw, next);
+    }
+    if (ctx.sid !== 'serial') { write(raw, written); return; }
+    const lostShellSize = payload.terminal_initial_geometry && payload.terminal_geometry === null;
+    const parts = splitBoot(ctx.bootScan, raw, ctx.linuxConsole && !lostShellSize);
+    let index = 0;
+    function nextStage() {
+      if (!isCurrent(ctx) || epoch !== ctx.renderEpoch) return;
+      const part = parts[index++];
+      if (!part) { written(); return; }
+      // Geometry and buffer changes must wait for the previous stage's last
+      // byte, even when a single poll contains firmware and kernel together.
+      const prefix = part.start ? startStage(part.start === 'reset', part.kernel, part.shown) : '';
+      const bytes = ctx.progress ? ctx.progress.rewrite(part.raw) : part.raw;
+      write(prefix + prepareSerialGeometry(bytes), nextStage);
+    }
+    nextStage();
   }
 
   function scheduleFullRefresh(ctx: View) {
