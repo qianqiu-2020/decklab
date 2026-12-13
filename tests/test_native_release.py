@@ -1,8 +1,13 @@
 """Verify matching native installer inputs and reject incomplete receipts."""
+import hashlib
+import io
 import json
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from tools import build_desktop_worker as desktop
 from tools import build_terminal_worker as terminal
@@ -72,6 +77,40 @@ class NativeStationRelease(unittest.TestCase):
             for number, changes in enumerate(changed):
                 with self.subTest(case=number), self.assertRaises(ValueError):
                     read(**changes)
+
+    def test_native_release_cli_reports_verified_package_without_python_notice_count(self):
+        report = self.windows_report()
+        version = report['version']
+        setup = b'MZ test installer'
+        report['sha256'] = hashlib.sha256(setup).hexdigest()
+        files = {
+            f'decklab-{version}-windows-x64-setup.exe': setup,
+            f'decklab_{version}_amd64.deb': b'test deb',
+            'windows-install-verification.json': json.dumps(report).encode(),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for name, data in files.items():
+                (directory / name).write_bytes(data)
+            manifest = ''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n' for name, data in files.items())
+            (directory / 'SHA256SUMS.txt').write_text(manifest, encoding='ascii')
+            output = io.StringIO()
+            with patch.object(verify, 'inspect_linux_packages') as linux, \
+                    patch.object(sys, 'argv', ['verify_release.py', tmp, '--version', version]), redirect_stdout(output):
+                verify.main()
+            linux.assert_called_once()
+            self.assertIn(f'Verified native Go release {version} with 20 bundle files', output.getvalue())
+            self.assertNotIn('distribution notice sets', output.getvalue())
+
+    def test_legacy_release_still_requires_python_distribution_notices(self):
+        report = self.windows_report()
+        report.pop('web_runtime')
+        report['version'] = '1.19.185'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'report.json'
+            path.write_text(json.dumps(report), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'installed-file verification'):
+                verify.check_windows_receipt(path, report['version'], report['sha256'], 'community')
 
     def test_compare_native_editions_binds_individual_files_and_gateway(self):
         station = verify.native_resources()

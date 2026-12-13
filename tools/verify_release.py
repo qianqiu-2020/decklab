@@ -933,8 +933,12 @@ def inspect_release(directory, version, require_components=False, require_center
     for driver, names in driver_files.items():
         for platform, name in names.items():
             verify_driver_archive(directory / name, platform, driver=driver)
-    return {'version': version, 'debian_architectures': ['amd64'],
-            'bundle_files': report['bundle_files'], 'distribution_notice_sets': report['distribution_notice_sets']}
+    summary = {'version': version, 'debian_architectures': ['amd64'], 'bundle_files': report['bundle_files']}
+    if report.get('web_runtime') == 'go-v1':
+        summary['web_runtime'] = report['web_runtime']
+    else:
+        summary['distribution_notice_sets'] = report['distribution_notice_sets']
+    return summary
 
 
 def main():
@@ -1075,8 +1079,11 @@ def main():
                                  require_visual_runner=args.require_visual_runner, **web_options)
     except (ValueError, OSError, KeyError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, 'Release verification failed: %s\n' % error)
-    print('Release verified: %s; %s bundle files; %s distribution notice sets' %
-          (result['version'], result['bundle_files'], result['distribution_notice_sets']))
+    if result.get('web_runtime') == 'go-v1':
+        print('Verified native Go release %s with %s bundle files' % (result['version'], result['bundle_files']))
+    else:
+        print('Release verified: %s; %s bundle files; %s distribution notice sets' %
+              (result['version'], result['bundle_files'], result['distribution_notice_sets']))
 
 
 if __name__ == '__main__':
