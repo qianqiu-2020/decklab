@@ -569,14 +569,15 @@ func (s *Station) tasks(r request) (object, error) {
 			q.Actor = actor
 		}
 	} else {
-		limit, e := number(p("limit"), 20, 1, 50)
+		// The browser restores up to 100 tasks. MCP enforces its own smaller page size.
+		limit, e := number(p("limit"), 20, 1, 100)
 		if e != nil {
-			return nil, e
+			return nil, problem(400, "invalid task pagination")
 		}
 		q.Limit = int(limit)
-		q.Offset, e = number(p("offset"), 0, 0, 1<<31-1)
+		q.Offset, e = number(p("offset"), 0, 0, 1<<63-1)
 		if e != nil {
-			return nil, e
+			return nil, problem(400, "invalid task pagination")
 		}
 		q.FlashHistory = p("history") == "flash" || p("category") == "flashing"
 		q.FileTransferHistory = p("history") == "file-transfer" || p("category") == "file-transfer"
