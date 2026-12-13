@@ -229,7 +229,6 @@ export function createFileTransfer(browser: Window, options: Options) {
   function open(selected: Board, available: Board[]) {
     if (busy) { dialog.show(); return; }
     dialog.removeAttribute('style');
-    if (!formVersion) dialog.textContent = ''; // Also accept existing HTML with the original static controls.
     formVersion++;
     board = {...selected};
     devices = available.filter(item => item.alive && item.key !== selected.key && item.connection_id).map(item => ({...item}));

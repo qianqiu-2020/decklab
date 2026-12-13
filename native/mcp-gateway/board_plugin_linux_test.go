@@ -38,10 +38,9 @@ func TestBoardPluginNativeMCP(t *testing.T) {
 		if r.URL.Path != "/api/plugins/board-control" || r.Header.Get("X-DeckLab-Owner") != "1" || r.Header.Get("Authorization") != "" {
 			t.Error("invalid backend scope")
 		}
-		// List once, probe the collector before installation, then issue
-		// exactly one POST even on mixed Web/collector versions.
+		// Each tool maps to exactly one collector request.
 		n := calls.Add(1)
-		if n > 3 || n <= 2 && (r.Method != "GET" || r.ContentLength != 0) || n == 3 && r.Method != "POST" {
+		if n > 2 || n == 1 && (r.Method != "GET" || r.ContentLength != 0) || n == 2 && r.Method != "POST" {
 			t.Errorf("collector request %d: unexpected %s", n, r.Method)
 			w.WriteHeader(400)
 			return
@@ -100,7 +99,7 @@ func TestBoardPluginNativeMCP(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+password)
 		w := httptest.NewRecorder()
 		web.ServeHTTP(w, r)
-		if w.Code != 200 || !strings.Contains(w.Body.String(), "modbus-driver") || strings.Contains(w.Body.String(), password) || calls.Load() != []int32{1, 3}[i] {
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "modbus-driver") || strings.Contains(w.Body.String(), password) || calls.Load() != int32(i+1) {
 			t.Fatalf("MCP request failed: HTTP %d calls %d", w.Code, calls.Load())
 		}
 	}

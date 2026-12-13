@@ -14,8 +14,6 @@ export function createReview(taskClient: ReturnType<typeof createClient>, review
   let history = false, loading = false, hasNext = false;
   let rows: TransferTask[] = [], selected: TransferTask | null = null;
   let notice = '', literalNotice = false;
-  // Older signed Web slots still contain the static dialog children.
-  reviewDialog.textContent = '';
   const phases = {checking:'核对设备和传输通路', staging:'暂存文件', uploading:'写入开发板',
     downloading:'从开发板读取', copying:'在板卡之间传输', verifying:'校验文件',
     publishing:'保存文件', completed:'传输完成'};

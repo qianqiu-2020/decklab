@@ -234,8 +234,6 @@ function createActivity(options: HistoryOptions) {
       }
     }
   }
-  // Keep the server-rendered panel elements, their tab roles and IDs on older HTML.
-  for (const panel of names) panels[panel].textContent = '';
   draw();
   return {load, reset};
 }

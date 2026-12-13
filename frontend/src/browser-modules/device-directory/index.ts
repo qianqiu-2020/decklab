@@ -102,9 +102,7 @@ function create(options: Options) {
     renderDevices(lastDevices);
   }, () => numberPorts());
 
-  // A collector that supports numbering marks every row with a boolean
-  // port_addressable. An older collector omits the field and rejects every
-  // numbering request, so a missing field never counts as addressable.
+  // Number only ports explicitly marked addressable for this connection.
   function numberablePort(device: Board): device is Board & {by_path: string; connection_id: string} {
     return !!device.by_path && !!device.connection_id && device.port_addressable === true;
   }

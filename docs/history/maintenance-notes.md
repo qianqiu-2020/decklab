@@ -31,12 +31,6 @@ and whole-chip readback checking bytes outside selected partitions.
 See [storage workspace design](../modules/flashing.md) for the native protocol,
 source/build constraints and hardware validation limits.
 
-Single-host deployments support Linux and Windows. Split deployments use a
-Windows/Linux Web host and one authenticated HTTPS Linux hardware owner.
-All serial readers, durable hardware tasks, image downloads
-and cache stay on that backend. A Web restart must not restart the backend or
-replay task submissions. Each node keeps private storage; do not share SQLite.
-
 Board control providers share HardwareOperation authorization, task persistence
 and console leases. Fixed commands remain compatible; BMC control pins the
 configured board/module/USB mapping before one HTTP mutation. Lost receipts

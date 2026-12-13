@@ -77,8 +77,6 @@ export function createCommandReceipt(options: CommandUIOptions) {
   const client = createClient(options.fetch);
   let generation = 0;
   let receipt: CommandView | null = null;
-  // The previous installed HTML includes the former static body.
-  dialog.textContent = '';
 
   function current(view: CommandView) {
     const target = options.getView();

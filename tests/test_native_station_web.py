@@ -1,4 +1,4 @@
-"""HTTPS client through the standalone Web and MCP entry to a simulated station."""
+"""HTTPS client through the local Web and MCP entry to a simulated station."""
 from contextlib import closing, contextmanager
 import hashlib
 import hmac

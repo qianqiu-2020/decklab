@@ -7,8 +7,6 @@ import type {BoardScope, ButtonClick, FormSubmit, View} from './view';
 export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
   const {fetch: clientFetch} = browser.DeckLabUI;
   const {h, render} = browser.preact;
-  // Station-only Web updates can still use the previous dialog markup.
-  if (dialog.firstChild) dialog.textContent = '';
   let current: View | null = null;
   let statusRequest: AbortController | undefined;
   let labRequest: AbortController | undefined;

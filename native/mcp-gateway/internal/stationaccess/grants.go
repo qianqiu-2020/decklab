@@ -1,7 +1,7 @@
 //go:build decklab_registry_slice
 
 // Package stationaccess implements the shared station authorization store.
-// It uses the existing Web and collector database, including split installs.
+// The Web service and collector use the same local database.
 package stationaccess
 
 import (
