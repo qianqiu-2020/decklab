@@ -32,6 +32,19 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-demo-browser-'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let demo, chrome, ws;
 const errors = [];
+const expectedAudit = [];
+let installedStderr = '';
+function assertInstalledDemoAudit(stderr, expected) {
+  // Only the two deliberate MCP rejections may write diagnostics. Avoid
+  // echoing unexpected stderr, which could contain private information.
+  const lines = stderr.split('\n');
+  assert.ok(lines.pop() === '', 'unterminated installed demo diagnostic');
+  const actual = lines.map(line => {
+    const match = /^\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d MCP proxy ([a-z-]+ method=[a-z/]+ caller=[a-z]+ status=\d{3}) seconds=\d+\.\d{3} skipped=0\r?$/.exec(line);
+    return match && expected.includes(match[1]) ? match[1] : 'unexpected installed demo diagnostic';
+  });
+  assert.deepEqual(actual, expected);
+}
 async function until(check, description) {
   for (let n = 0; n < 100; n++) {
     if (await check()) return;
@@ -51,7 +64,8 @@ async function until(check, description) {
   }
   let output = '';
   demo.stdout.on('data', chunk => { output += chunk; });
-  demo.stderr.on('data', chunk => errors.push(String(chunk)));
+  if (installedDemo) demo.stderr.setEncoding('utf8').on('data', chunk => { installedStderr += chunk; });
+  else demo.stderr.on('data', chunk => errors.push(String(chunk)));
   demo.on('error', error => errors.push(error.message));
   await until(() => /http:\/\/127.0.0.1:\d+\//.test(output), 'demo launch');
   const address = output.match(/http:\/\/127.0.0.1:\d+\//)[0];
@@ -619,6 +633,10 @@ async function until(check, description) {
     await evaluate('document.querySelector("#agent-share-grants button").click()');
     await until(() => evaluate('document.querySelector("#agent-share-text").hidden && !document.querySelector("#agent-share-create").disabled'), 'revoked grant cleared');
     assert.equal(await evaluate('checkRevokedGrant()'), 401, 'revoked HTTP MCP grants cannot list tools');
+    if (installedDemo) {
+      if (process.argv.includes('--require-mcp')) expectedAudit.push('listen-rejected method=subscriptions/listen caller=grant status=200');
+      expectedAudit.push('rejected method=other caller=unknown status=401');
+    }
     await evaluate('delete window.checkRevokedGrant');
     console.log('ok - Chromium Streamable HTTP MCP: initialize, list scoped tools, list one granted board and revoke');
   } else {
@@ -1488,4 +1506,9 @@ async function until(check, description) {
     }
   }
   await fs.promises.rm(profile, {recursive: true, force: true, maxRetries: 10, retryDelay: 100});
-});
+  if (installedDemo && !process.exitCode) {
+    await until(() => demo.stderr.readableEnded, 'installed demo diagnostics drained');
+    assertInstalledDemoAudit(installedStderr, expectedAudit);
+    if (expectedAudit.length) console.log('ok - installed demo MCP audit records match the deliberate rejections');
+  }
+}).catch(error => {console.error(error); process.exitCode = 1;});
