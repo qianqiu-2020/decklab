@@ -202,6 +202,21 @@ func (r *LocalRegistry) Switch(ctx context.Context, q SwitchRequest) (SwitchRepl
 
 type BoardLogin = boardSSHLogin
 
+// CommitWiring serializes validation and an atomic settings replacement
+// with task admission. The callback must not re-enter the registry.
+func (r *LocalRegistry) CommitWiring(ctx context.Context, targets map[string]bool, slots []string, task string, save func() error) error {
+	_, err := useLocal(ctx, r, true, func(c context.Context, conn *sql.Conn) (bool, error) {
+		if err := checkControlWiring(c, conn, targets, slots, task); err != nil {
+			return false, err
+		}
+		if err := c.Err(); err != nil {
+			return false, err
+		}
+		return true, save()
+	})
+	return err
+}
+
 func (r *LocalRegistry) BoardLogin(ctx context.Context, serial string) (*BoardLogin, error) {
 	return useLocal(ctx, r, false, func(ctx context.Context, c *sql.Conn) (*BoardLogin, error) { return readBoardSSHLogin(ctx, c, serial) })
 }

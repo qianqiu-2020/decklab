@@ -37,6 +37,9 @@ func newMarker() string {
 }
 func (j *job) identify() error {
 	r, v := j.r, j.target
+	if v.a.controllerReady() {
+		return problem(409, "串口控制器不作为开发板识别")
+	}
 	if !v.live() || text(r.data, "serial") != v.serial() {
 		return problem(409, "select the original online serial connection")
 	}

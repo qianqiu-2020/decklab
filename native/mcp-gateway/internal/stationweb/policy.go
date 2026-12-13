@@ -297,7 +297,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 	}
 	c.task = c.window != "" || one(n, "tasks", "task", "task-cancel", "task-recovery", "flash-recovery", "flash-events")
 	flash := one(n, "flash-target", "flash-capabilities", "flash-discover", "image-library")
-	if c.task || flash || one(n, "devices", "task-start", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases") {
+	if c.task || flash || one(n, "devices", "task-start", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "control-slots", "hardware") {
 		bit := "0"
 		if c.owner {
 			bit = "1"

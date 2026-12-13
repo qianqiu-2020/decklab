@@ -340,6 +340,11 @@ class NativeWebTests(unittest.TestCase):
                                               connection_id=connection))
             self.assertEqual(request('/api/port-history?' + urlencode(dict(alias='调试 0')))['intervals'],
                              request('/api/port-history?port=' + key)['intervals'])
+            wiring = rpc('list_control_slots', serial=serial)
+            self.assertEqual(wiring, request('/api/control-slots', dict(action='list', serial=serial)))
+            self.assertEqual(wiring['boards'][0]['serial'], serial)
+            self.assertEqual(wiring['serial_controllers'], [])
+            self.assertEqual(wiring['pending_uarts'], [])
             access = rpc('get_workbench_access')
             self.assertTrue(access['workbench_actions']['web_sharing'])
             self.assertNotIn('lan_hosts', access)

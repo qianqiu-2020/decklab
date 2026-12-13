@@ -288,6 +288,7 @@ func (s *Station) control(r request, v view) (object, error) {
 	if e != nil {
 		return object{"code": "input-audit-unavailable"}, problem(503, "input audit unavailable; nothing was sent")
 	}
+	a.preventProbe()
 	n, e := a.device.Write(ctx, []byte(data), stationuart.WriteGuards{BeforeOpen: guard, BeforeWrite: func(c context.Context, _ int) error { return guard(c) }})
 	if e != nil {
 		var rejected *stationtask.QueueFailure

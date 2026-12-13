@@ -88,6 +88,8 @@ type Station struct {
 	boards   map[string]*board
 	degraded atomic.Bool
 	wiring   atomic.Pointer[object]
+	numbers  atomic.Pointer[controllerNumbers]
+	scans    controlScans
 }
 
 type board struct {
@@ -113,6 +115,7 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 }
 
 type attachment struct {
+	controller           *controllerProbe
 	shells               shellSet
 	verifiedADB          atomic.Pointer[stationadb.Device]
 	updatedLabel         atomic.Pointer[string]
@@ -224,6 +227,9 @@ func (a *attachment) consume(data []byte) {
 	}
 	a.screen.Feed(data, off, true)
 	a.banners.observe(data)
+	if a.controller != nil {
+		a.controller.observe(data)
+	}
 	a.stream.append(data)
 	a.log.append(data)
 	if a.watch != nil {
@@ -280,6 +286,9 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 		}
 	}(s)
 	s.initializeWiring()
+	if numbers, e := s.loadNumbers(); e == nil {
+		s.numbers.Store(&numbers)
+	}
 	s.db, err = stationdb.OpenRegistry(ctx, filepath.Join(opts.Base, "registry.sqlite3"), opts.AuditPolicy)
 	if err != nil {
 		return nil, err
@@ -504,6 +513,11 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 	a.profile.Store(&selected)
 	a.newline = selected.ending
 	s.armProbe(a)
+	if a.board == nil && pending.SwitchPending == nil {
+		if id, ok := stationuart.ControllerCandidate(a.port.Device); ok {
+			s.setControllerCandidate(a, id)
+		}
+	}
 	s.mu.Lock()
 	if s.prior.file != nil {
 		delete(s.prior.byPath, p.Key)
@@ -512,6 +526,9 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 	s.mu.Unlock()
 	attached = true
 	go a.receive()
+	if a.controller != nil && !a.controllerReady() {
+		s.workers.Go(func() { s.inspectController(a) })
+	}
 	return nil
 }
 

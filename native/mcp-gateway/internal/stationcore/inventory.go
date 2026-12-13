@@ -258,6 +258,11 @@ func (s *Station) snapshot(v view, restricted bool) object {
 		p = *a.profile.Load()
 	}
 	op := a.status()
+	var controller any = ""
+	if b == nil && a.controllerReady() {
+		state, label = "online", s.controllerLabel(a)
+		controller = object{"provider": espProvider, "slots": []int{0, 1, 2, 3}, "power_slots": []int{0}, "controller_identity": a.controller.identity}
+	}
 	reported, note := text(info, "reported_serial"), ""
 	if a != nil {
 		if f := a.lastIdentity.Load(); f != nil {
@@ -267,10 +272,10 @@ func (s *Station) snapshot(v view, restricted bool) object {
 	return object{
 		"operation": op, "input_owner": input, "profile": p.name, "probe_mode": p.probe, "ssh_settings": object{}, "serial_settings": settings, "settings_pending": a != nil && p.line != settings,
 		"key": key, "serial": serial, "connection_id": conn, "dev": dev, "by_path": path, "last_dev": lastDev, "last_path": lastPath, "last_seen": seen,
-		"state": state, "controller": "", "label": label, "attachment_label": attachmentLabel, "hostname": text(info, "hostname"), "alive": v.live(),
+		"state": state, "controller": controller, "label": label, "attachment_label": attachmentLabel, "hostname": text(info, "hostname"), "alive": v.live(),
 		"bytes": count, "last_rx": rx, "last_health_check": health, "capture_started": started, "serial_health": object{}, "capture_events": []any{},
 		"capture_paused": false, "last_line": lastLine, "recent_output": recent, "system_usage": object{}, "log": log, "log_error": logError,
-		"probes": 0, "fail_count": 0, "rescue_note": "", "busy": op != nil, "identity_error": note, "reported_serial": reported, "needs_provisioning": serial == "" || info["needs_provisioning"] == true, "info": info,
+		"probes": 0, "fail_count": 0, "rescue_note": "", "busy": op != nil, "identity_error": note, "reported_serial": reported, "needs_provisioning": !a.controllerReady() && (serial == "" || info["needs_provisioning"] == true), "info": info,
 		"links": links, "usb_wiring": object{}, "flash_mode_current": "", "flash_target": nil,
 	}
 }

@@ -242,6 +242,10 @@ func (s *Station) handle(r request) (int, object, error) {
 		data, err := s.preferences(r)
 		return 200, data, err
 	}
+	if r.path == "control-slots" && r.data != nil {
+		d, e := s.slots(r)
+		return 200, d, e
+	}
 	if r.path == "port-aliases" {
 		return s.aliases(r)
 	}

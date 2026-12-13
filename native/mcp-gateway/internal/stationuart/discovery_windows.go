@@ -20,6 +20,34 @@ var (
 )
 
 func windowsEnumerate() ([]Port, error) {
+	rows, err := windowsPorts()
+	if err != nil {
+		return nil, err
+	}
+	return windowsSnapshot(rows)
+}
+
+func ControllerCandidate(device string) (string, bool) {
+	rows, err := windowsPorts()
+	if err != nil {
+		return "", false
+	}
+	found := false
+	var id string
+	for _, row := range rows {
+		if !strings.EqualFold(device, row.Device) {
+			continue
+		}
+		if found || row.Vendor != decimalUSBID("303a") || row.Product != decimalUSBID("1001") {
+			return "", false
+		}
+		found = true
+		id = strings.TrimSpace(row.Serial)
+	}
+	return id, found
+}
+
+func windowsPorts() ([]WindowsPort, error) {
 	var rows []WindowsPort
 	seen := make(map[windows.GUID]bool)
 	// Setup classes also include CDC ports that do not publish the COM interface
@@ -41,7 +69,7 @@ func windowsEnumerate() ([]Port, error) {
 			rows = append(rows, ports...)
 		}
 	}
-	return windowsSnapshot(rows)
+	return rows, nil
 }
 
 func windowsClassPorts(class windows.GUID) ([]WindowsPort, error) {

@@ -62,6 +62,7 @@ func (c console) write(line string) error {
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
 	defer cancel()
+	c.a.preventProbe()
 	n, e := c.a.device.Write(ctx, []byte(line), stationuart.WriteGuards{BeforeOpen: c.guard, BeforeWrite: func(ctx context.Context, _ int) error { return c.guard(ctx) }})
 	if e != nil {
 		return e
