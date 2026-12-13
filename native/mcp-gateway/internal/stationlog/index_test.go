@@ -2,6 +2,8 @@ package stationlog
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -46,6 +48,60 @@ func TestSearchOverlappingClocks(t *testing.T) {
 	next, e := r.Search(t.Context(), b, q, 1, 1)
 	if e != nil || next["more"] != false || next["results"].([]Row)[0]["line"] != int64(3) {
 		t.Fatal(next, e)
+	}
+}
+
+func TestBootHandoffs(t *testing.T) {
+	rom := "2026-01-05 12:00:00  tail\x00sys: 0x200\n2026-01-05 12:00:00  ROM: usb download handler\n"
+	loader := "2026-01-05 12:00:38  U-Boot SPL 2025.10\n2026-01-05 12:00:39  U-Boot 2025.10\n"
+	handoff := "2026-01-05 12:13:48  Starting kernel ...\n"
+	kernel := "2026-01-05 12:13:48  [    0.000000] Linux version 6.6\n"
+	raw := rom + loader + handoff + kernel
+	r, boots := fixture(t, raw+kernel)
+	if len(boots) != 2 || boots[0].Marker != "Linux" || boots[1].Marker != "Boot ROM" {
+		t.Fatalf("expected one complete boot and a Linux-only restart: %+v", boots)
+	}
+	b := boots[1]
+	body, err := r.Body(b.Parts)
+	if err != nil || string(body) != raw {
+		t.Fatal("merged boot changed raw bytes", err)
+	}
+	meta, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, off := range []int{0, len(rom), len(rom + loader + handoff)} {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("serial-20260105.log:%d", off)))
+		id := fmt.Sprintf("boot-%x", sum[:8])
+		if !b.Matches(id) || boots[0].Matches(id) || bytes.Contains(meta, []byte(id)) != (i == 0) {
+			t.Fatal("incorrect identity", i, string(meta))
+		}
+		if data, err := r.Body(b.PartsFrom(id)); err != nil || string(data) != raw[off:] {
+			t.Fatal("legacy cursor changed origin", i, err)
+		}
+	}
+}
+
+func TestBootHandoffBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		line, stamp, next string
+		count             int
+	}{
+		{"Starting kernel ...", "12:59:50", "13:00:00", 1},
+		{"<4>[   0.000000] Booting Linux on hartid 0", "12:59:59", "13:00:00", 1},
+		{"\x1b[0mEFI stub: Booting Linux", "12:59:59", "13:00:00", 1},
+		{"Starting kernel ...", "12:59:49", "13:00:00", 2},
+		{"Starting kernel ...", "13:00:00", "13:00:01", 2},
+		{"Starting kernel ...", "13:00:01", "13:00:00", 2},
+		{"Starting kernel ...", "12:59:59", "11:59:59", 2},
+		{"echo Starting kernel ...", "12:59:59", "13:00:00", 2},
+		{"ROM: usb download handler", "12:59:59", "13:00:00", 2},
+		{"console idle", "12:59:59", "13:00:00", 2},
+	} {
+		_, boots := fixture(t, fmt.Sprintf("2026-01-05 12:00:00  U-Boot 2025.10\n2026-01-05 %s  %s\n2026-01-05 %s  Linux version 6.6\n", tc.stamp, tc.line, tc.next))
+		if len(boots) != tc.count {
+			t.Fatalf("%+v: got %d", tc, len(boots))
+		}
 	}
 }
 func TestArchivePreviewContinuationAndLongLines(t *testing.T) {

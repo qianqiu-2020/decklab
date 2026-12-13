@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -147,7 +148,7 @@ func (s *Station) protectArchive(ctx context.Context, dir string, keep bool) (ar
 	}
 	p.unknownBoot = v.a != nil && len(boots) == 0
 	for i, boot := range boots {
-		if i == 0 && v.a != nil || marked[boot.ID] {
+		if i == 0 && v.a != nil || marked[boot.ID] || slices.ContainsFunc(boot.Legacy, func(p stationlog.LegacyStart) bool { return marked[p.ID] }) {
 			for _, part := range boot.Parts {
 				p.files[part.File] = true
 			}

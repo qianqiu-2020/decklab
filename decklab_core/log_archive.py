@@ -16,6 +16,9 @@ BOOT_MARKERS = (
     (re.compile(br'^U-Boot SPL \d{4}\.\d{2}', re.I), 'U-Boot SPL'),
     (re.compile(br'^U-Boot \d{4}\.\d{2}', re.I), 'U-Boot'),
     (re.compile(br'^(?:<\d+>)?(?:\[\s*\d+(?:\.\d+)?\]\s*)?Linux version \d', re.I), 'Linux'),
+    (re.compile(br'^(?:ROM: usb download handler|fastboot_handle_command: continue)\b', re.I), 'firmware handoff'),
+    (re.compile(br'^(?:Starting kernel \.\.\.|EFI stub: Booting Linux\b|'
+                br'(?:<\d+>)?\[\s*0(?:\.0+)?\]\s*Booting Linux on\b)', re.I), 'kernel handoff'),
 )
 
 
@@ -49,6 +52,26 @@ def _archive_date(entry):
     return '%s-%s-%s' % (date[:4], date[4:6], date[6:]) if re.fullmatch(r'\d{8}', date) else date
 
 
+def _boot_id(name, offset):
+    return 'boot-' + hashlib.sha256(f'{name}:{offset}'.encode()).hexdigest()[:16]
+
+
+def boot_ids(boot):
+    """Canonical ID, then only the former segment starts folded into this boot."""
+    return (boot['id'], *boot.get('_legacy_ids', ()))
+
+
+def boot_parts(boot, requested):
+    """Keep a saved preview or MCP byte cursor relative to its original banner."""
+    if requested == boot['id']:
+        return boot['parts']
+    name, offset = boot['_legacy_ids'][requested]
+    for i, part in enumerate(boot['parts']):
+        if part['file'] == name and part['start'] <= offset < part['end']:
+            return [dict(part, start=offset, size=part['end'] - offset), *boot['parts'][i + 1:]]
+    raise OSError('no such boot')
+
+
 def boot_epochs(root, files, cache=None):
     """Return boot ranges spanning one or more chronological daily files.
 
@@ -63,6 +86,7 @@ def boot_epochs(root, files, cache=None):
     last_stamp = ''
     last_marker_kind = ''
     last_marker_time = None
+    handoffs = {}
     for index, entry in enumerate(ordered):
         path = os.path.join(root, entry['name'])
         stat = os.stat(path)
@@ -116,7 +140,9 @@ def boot_epochs(root, files, cache=None):
                                 time_high = at
                             latest_stamp = at
                         lower = line.lower()
-                        if b'sys:' in lower or b'u-boot' in lower or b'linux' in lower or b'\x1b' in lower:
+                        if (b'sys:' in lower or b'u-boot' in lower or b'linux' in lower or b'\x1b' in lower
+                                or b'starting kernel' in lower or b'rom: usb download handler' in lower
+                                or b'fastboot_handle_command: continue' in lower):
                             kind = _marker(line)
                             if kind:
                                 markers.append((resume, latest_stamp.decode('ascii') if stamp else '', kind, line_count))
@@ -135,19 +161,30 @@ def boot_epochs(root, files, cache=None):
         for offset, stamp, kind, line_index in markers:
             # Firmware banners and the first Linux banner form one boot.
             marker_time = _stamp_seconds(stamp)
-            close_chain = (marker_time is not None and last_marker_time is not None
-                           and 0 <= marker_time - last_marker_time <= (120 if kind == 'Linux' else 10))
+            if kind in ('firmware handoff', 'kernel handoff'):
+                if marker_time is not None:
+                    handoffs[kind] = marker_time
+                continue
+            hint = handoffs.get('kernel handoff' if kind == 'Linux' else 'firmware handoff')
+            handoffs.clear()
+            elapsed = (marker_time - last_marker_time
+                       if marker_time is not None and last_marker_time is not None else -1)
+            close_chain = 0 <= elapsed <= (120 if kind == 'Linux' else 10)
+            delayed = (0 <= elapsed <= 3600 and hint is not None and last_marker_time <= hint <= marker_time
+                       and (kind != 'Linux' or marker_time - hint <= 10))
             same_chain = ((last_marker_kind == 'Boot ROM' and kind in ('U-Boot SPL', 'U-Boot'))
                           or (last_marker_kind == 'U-Boot SPL' and kind == 'U-Boot')
                           or (last_marker_kind in ('Boot ROM', 'U-Boot SPL', 'U-Boot')
                               and kind == 'Linux'))
-            if candidates and close_chain and same_chain:
+            if candidates and same_chain and (close_chain or delayed):
+                if not close_chain:
+                    candidates[-1]['_legacy_ids'][_boot_id(entry['name'], offset)] = (entry['name'], offset)
                 # Advance the phase even when it belongs to the same boot;
                 # a later Linux-only restart must not chain to stale firmware.
                 last_marker_kind, last_marker_time = kind, marker_time
                 continue
             candidates.append({'file_index': index, 'offset': offset, 'line_index': line_index,
-                               'started': stamp, 'marker': kind})
+                               'started': stamp, 'marker': kind, '_legacy_ids': {}})
             last_marker_kind, last_marker_time = kind, marker_time
 
     epochs = []
@@ -169,9 +206,8 @@ def boot_epochs(root, files, cache=None):
                               'size': finish - begin, 'line_end': line_end, 'file_index': index, 'times': times})
         dates = list(dict.fromkeys(part['date'] for part in parts))
         dates = [date for date in dates if date]
-        identity = '%s:%d' % (snapshots[start['file_index']][0], start['offset'])
         epochs.append({
-            'id': 'boot-' + hashlib.sha256(identity.encode()).hexdigest()[:16],
+            'id': _boot_id(snapshots[start['file_index']][0], start['offset']),
             'number': number + 1,
             'started': start['started'],
             'ended': (end['started'] if end else last_stamp),
@@ -182,6 +218,8 @@ def boot_epochs(root, files, cache=None):
             'size': sum(part['size'] for part in parts),
             'parts': parts,
         })
+        if start['_legacy_ids']:
+            epochs[-1]['_legacy_ids'] = start['_legacy_ids']
     return list(reversed(epochs))
 
 

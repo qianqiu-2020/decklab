@@ -12,7 +12,7 @@ from .api_contract import TERMINAL_WAIT_MAX_SECONDS
 from .archive_io import open_archive
 from .command_archive import frequent_commands, group_consecutive_commands, reusable_command
 from .config import LOG_ROOT
-from .log_archive import read_complete_preview, read_epoch, read_line_context, read_preview_page, search_epochs
+from .log_archive import boot_ids, boot_parts, read_complete_preview, read_epoch, read_line_context, read_preview_page, search_epochs
 from .serial_log import serial_archive
 from .boot_compare import MAX_BOOT_BYTES, compare_boots
 from .terminal_backend import terminal_payload
@@ -115,6 +115,14 @@ class SessionQueries:
         return response(200, result)
 
 
+def _boot_metadata(boot):
+    return {k: v for k, v in boot.items() if k not in ('parts', '_legacy_ids')}
+
+
+def _boot_alias_key(boot, aliases):
+    return next((key for key in boot_ids(boot) if ('boot', key) in aliases), boot['id'])
+
+
 class ArchiveQueries:
     def __init__(self, manager, log_root=LOG_ROOT, reader=None, searcher=None, comparator=None, *, batch_owner=False):
         self.batch_owner = batch_owner
@@ -148,16 +156,22 @@ class ArchiveQueries:
         if (kind not in ('file', 'boot') or not isinstance(name, str) or not isinstance(alias, str)
                 or len(alias) > 80 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in alias)):
             return response(400, {'error': '日志别名最多 80 个字符，请填写单行文字'})
+        registry = getattr(self.manager, 'board_registry', None) or self.manager.store
         try:
             files = device.log_files()
-            known = (any(row['id'] == name for row in device.boot_epochs(files)) if kind == 'boot'
-                     else any(row['name'] == name and row['kind'] == 'serial' for row in files))
+            if kind == 'boot':
+                boot = next((row for row in device.boot_epochs(files) if name in boot_ids(row)), None)
+                known = boot is not None
+                if known and name == boot['id'] and boot.get('_legacy_ids'):
+                    # Edit the key that supplied the displayed alias, including when clearing it.
+                    name = _boot_alias_key(boot, registry.log_aliases(serial))
+            else:
+                known = any(row['name'] == name and row['kind'] == 'serial' for row in files)
         except OSError:
             known = False
         if not known or device.serial != serial:
             return response(404, {'error': '找不到该日志'})
         alias = alias.strip()
-        registry = getattr(self.manager, 'board_registry', None) or self.manager.store
         registry.set_log_alias(serial, kind, name, alias, actor=actor)
         return response(200, {'alias': alias})
 
@@ -247,8 +261,8 @@ class ArchiveQueries:
             files = [dict(file, alias=aliases.get(('file', file['name']), '')) for file in files]
             epochs = []
             for boot in boots():
-                epoch = {k: v for k, v in boot.items() if k != 'parts'}
-                epoch['alias'] = aliases.get(('boot', boot['id']), '')
+                epoch = _boot_metadata(boot)
+                epoch['alias'] = aliases.get(('boot', _boot_alias_key(boot, aliases)), '')
                 if boot.get('parts'):
                     epoch['start_file'] = boot['parts'][0]['file']
                     epoch['start_off'] = boot['parts'][0]['start']
@@ -307,13 +321,14 @@ class ArchiveQueries:
         if action == 'boot-log':
             boot_id = params.get('id', '')
             indexed_boots = boots()
-            boot = next((item for item in indexed_boots if item['id'] == boot_id), None)
+            boot = next((item for item in indexed_boots if boot_id in boot_ids(item)), None)
             if not boot:
                 return response(404, {'error': 'no such boot'})
+            parts = boot_parts(boot, boot_id)
             if params.get('view') == 'preview':
-                return self._preview(root, boot['parts'], params, current=bool(online and boot is indexed_boots[0]))
+                return self._preview(root, parts, params, current=bool(online and boot is indexed_boots[0]))
             try:
-                data = self.read_epoch(root, boot)
+                data = self.read_epoch(root, dict(boot, parts=parts))
             except OSError:
                 return response(404, {'error': 'boot log unavailable'})
             return response(200, {'id': boot_id, 'data': data.decode('utf-8', 'replace'),
@@ -496,7 +511,7 @@ class ArchiveQueries:
             if not device or not serial or device.serial != serial:
                 return response(404, {'error': '%s device unavailable' % side})
             try:
-                boot = next((item for item in device.boot_epochs() if item['id'] == boot_id), None)
+                boot = next((item for item in device.boot_epochs() if boot_id in boot_ids(item)), None)
             except OSError:
                 return response(404, {'error': 'boot log unavailable'})
             if not boot:
@@ -512,7 +527,7 @@ class ArchiveQueries:
         except ValueError as error:
             return response(413, {'error': str(error)})
         comparison['left'] = {'key': selected[0][0].key, 'serial': selected[0][0].serial,
-                              'boot': {k: v for k, v in selected[0][1].items() if k != 'parts'}}
+                              'boot': _boot_metadata(selected[0][1])}
         comparison['right'] = {'key': selected[1][0].key, 'serial': selected[1][0].serial,
-                               'boot': {k: v for k, v in selected[1][1].items() if k != 'parts'}}
+                               'boot': _boot_metadata(selected[1][1])}
         return response(200, comparison)

@@ -46,3 +46,12 @@ func TestBootCandidateIndexRetainsCoordinatesAndTrailingFragment(t *testing.T) {
 		t.Fatal(res, err)
 	}
 }
+
+func TestBootCandidatesIncludeFirmwareAndKernelHandoffs(t *testing.T) {
+	data := []byte("ROM: usb download handler\nfastboot_handle_command: continue\nStarting kernel ...\n" +
+		"EFI stub: Booting Linux Kernel\n<6>[    0.000000] Booting Linux on CPU 0\n")
+	res, err := bootRanges(bytes.NewReader(data), 0, int64(len(data)), "")
+	if err != nil || len(res.Candidates) != 5 {
+		t.Fatal(res, err)
+	}
+}

@@ -28,6 +28,34 @@ class NativeArchiveSearchTests(unittest.TestCase):
                 self.assertEqual(log_archive.search_epochs(tmp, boots, 'boot', count_all=True), expected)
 
     @unittest.skipUnless(GATEWAY, 'set DECKLAB_TEST_NATIVE_GATEWAY to the binary under test')
+    def test_delayed_boot_handoffs_match_reference_after_append(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(archive_scan, 'MIN_SCAN_BYTES', 1):
+            path = Path(tmp) / 'serial-20260314.log'
+            rows = [{'name': path.name, 'date': '20260314', 'kind': 'serial'}]
+            cached = {}
+            for block in (b'2026-03-14 10:00:00  sys: 0x10\n'
+                          b'2026-03-14 10:00:10  ROM: usb download handler\n',
+                          b'2026-03-14 10:02:00  U-Boot SPL 2024.10\n'
+                          b'2026-03-14 10:03:00  fastboot_handle_command: continue\n'
+                          b'2026-03-14 10:05:00  U-Boot 2024.10\n'
+                          b'2026-03-14 10:08:00  Starting kernel ...\n'
+                          b'2026-03-14 10:08:01  EFI stub: Booting Linux Kernel...\n'
+                          b'2026-03-14 10:08:02  <6>[ 0.000] Booting Linux on CPU 0\n'
+                          b'2026-03-14 10:08:03  Linux version 6',
+                          b'\n'):
+                with path.open('ab') as out:
+                    out.write(block)
+                reference = {}
+                with patch.object(archive_scan, 'bundled_gateway', return_value=None):
+                    expected = log_archive.boot_epochs(tmp, rows, reference)
+                with patch.object(archive_scan, 'bundled_gateway', return_value=GATEWAY):
+                    actual = log_archive.boot_epochs(tmp, rows, cached)
+                self.assertEqual(cached, reference)
+                self.assertEqual(actual, expected)
+                self.assertEqual(len(actual), 1)
+            self.assertEqual(len(log_archive.boot_ids(actual[0])), 4)
+
+    @unittest.skipUnless(GATEWAY, 'set DECKLAB_TEST_NATIVE_GATEWAY to the binary under test')
     def test_boot_snapshot_and_incremental_append_match_reference(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

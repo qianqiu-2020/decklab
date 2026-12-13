@@ -58,7 +58,10 @@ func bootRanges(input io.ReaderAt, start, end int64, previous string) (bootIndex
 			}
 		}
 		if bytes.Contains(payload, []byte("sys:")) || bytes.Contains(payload, []byte("u-boot")) ||
-			bytes.Contains(payload, []byte("linux version ")) || bytes.IndexByte(payload, 0x1b) >= 0 {
+			bytes.Contains(payload, []byte("linux version ")) || bytes.Contains(payload, []byte("booting linux")) ||
+			bytes.Contains(payload, []byte("starting kernel")) ||
+			bytes.Contains(payload, []byte("rom: usb download handler")) || bytes.Contains(payload, []byte("fastboot_handle_command: continue")) ||
+			bytes.IndexByte(payload, 0x1b) >= 0 {
 			out.Candidates = append(out.Candidates, [2]int64{out.End, out.Lines})
 			if len(out.Candidates) > 8192 {
 				return out, errors.New("dense candidate set requires the complete marker reader")

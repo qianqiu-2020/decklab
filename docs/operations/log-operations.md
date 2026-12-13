@@ -28,6 +28,20 @@ in a log preview to see the content as you move. Small
 archives scroll locally. A large archive reads preview pages and keeps up with
 the latest selected position without downloading the entire log.
 
+## Boot records
+
+An uninterrupted boot can span several daily files. The archive normally
+groups consecutive loader stages within 10 seconds and the first Linux
+banner within 120 seconds. A ROM download or an explicit handoff to Linux
+can extend the gap between successive stages to one hour. For Linux, the
+handoff must occur within 10 seconds of the kernel banner. A new ROM banner
+or a second Linux boot starts another record.
+
+Search and **Boot records** use the earliest banner of the combined boot.
+Existing links and byte cursors for a former segment still read from that
+segment's banner. A mark on any segment protects every file in the combined
+boot when **Keep marked logs** is enabled.
+
 ## Unidentified serial connections
 
 Before a board serial is confirmed, each connection is stored separately under

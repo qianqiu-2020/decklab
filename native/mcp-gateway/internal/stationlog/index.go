@@ -35,24 +35,64 @@ type Part struct {
 	File              string
 	Start, End, Lines int64
 }
+type LegacyStart struct {
+	ID, File string
+	Off      int64
+}
 type Boot struct {
-	ID         string   `json:"id"`
-	Number     int      `json:"number"`
-	Started    string   `json:"started"`
-	Ended      string   `json:"ended"`
-	Marker     string   `json:"marker"`
-	Files      int      `json:"files"`
-	Dates      []string `json:"dates"`
-	CrossDay   bool     `json:"cross_day"`
-	Size       int64    `json:"size"`
-	StartFile  string   `json:"start_file"`
-	StartOff   int64    `json:"start_off"`
-	Alias      string   `json:"alias"`
-	Parts      []Part   `json:"-"`
+	ID         string        `json:"id"`
+	Number     int           `json:"number"`
+	Started    string        `json:"started"`
+	Ended      string        `json:"ended"`
+	Marker     string        `json:"marker"`
+	Files      int           `json:"files"`
+	Dates      []string      `json:"dates"`
+	CrossDay   bool          `json:"cross_day"`
+	Size       int64         `json:"size"`
+	StartFile  string        `json:"start_file"`
+	StartOff   int64         `json:"start_off"`
+	Alias      string        `json:"alias"`
+	Parts      []Part        `json:"-"`
+	Legacy     []LegacyStart `json:"-"`
 	disordered bool
 }
 
+func (b *Boot) Matches(id string) bool {
+	return b.ID == id || slices.ContainsFunc(b.Legacy, func(p LegacyStart) bool { return p.ID == id })
+}
+
+// Old links and MCP cursors count bytes from the requested banner. The list
+// and search index use the full boot, while a saved cursor keeps its origin.
+func (b *Boot) PartsFrom(id string) []Part {
+	if id == b.ID {
+		return b.Parts
+	}
+	for _, p := range b.Legacy {
+		if p.ID != id {
+			continue
+		}
+		for i, part := range b.Parts {
+			if part.File == p.File && part.Start <= p.Off && p.Off < part.End {
+				parts := slices.Clone(b.Parts[i:])
+				parts[0].Start = p.Off
+				return parts
+			}
+		}
+	}
+	return nil
+}
+
+func bootID(name string, off int64) string {
+	id := sha256.Sum256([]byte(fmt.Sprintf("%s:%d", name, off)))
+	return fmt.Sprintf("boot-%x", id[:8])
+}
+
 const Clock = "2006-01-02 15:04:05"
+
+const (
+	firmwareHandoff = "firmware handoff"
+	kernelHandoff   = "kernel handoff"
+)
 
 var (
 	day       = regexp.MustCompile(`(\d{4})(\d\d)(\d\d)\.log$`)
@@ -68,6 +108,8 @@ var (
 		{regexp.MustCompile(`(?i)^U-Boot SPL \d{4}\.\d{2}`), "U-Boot SPL"},
 		{regexp.MustCompile(`(?i)^U-Boot \d{4}\.\d{2}`), "U-Boot"},
 		{regexp.MustCompile(`(?i)^(?:<\d+>)?(?:\[\s*\d+(?:\.\d+)?\]\s*)?Linux version \d`), "Linux"},
+		{regexp.MustCompile(`(?i)^(?:ROM: usb download handler|fastboot_handle_command: continue)\b`), firmwareHandoff},
+		{regexp.MustCompile(`(?i)^(?:Starting kernel \.\.\.|EFI stub: Booting Linux\b|(?:<\d+>)?\[\s*0(?:\.0+)?\]\s*Booting Linux on\b)`), kernelHandoff},
 	}
 	ErrMissing = errors.New("log unavailable")
 	ErrCursor  = errors.New("invalid archive cursor")
@@ -271,8 +313,12 @@ func marker(payload []byte) string {
 	if len(payload) == 0 {
 		return ""
 	}
-	if first := payload[0]; first != 's' && first != 'S' && first != 'U' && first != 'u' && first != '<' && first != '[' && first != 'L' && first != 'l' && bytes.IndexByte(payload, 0) < 0 {
-		return ""
+	switch payload[0] {
+	case 's', 'S', 'U', 'u', '<', '[', 'L', 'l', 'R', 'r', 'F', 'f', 'E', 'e':
+	default:
+		if bytes.IndexByte(payload, 0) < 0 {
+			return ""
+		}
 	}
 	for _, m := range bootKinds {
 		if m.test.Match(payload) {
@@ -281,9 +327,13 @@ func marker(payload []byte) string {
 	}
 	return ""
 }
-func chain(previous, current point) bool {
+
+// A user can pause in the ROM downloader or the loader menu. Extend the
+// ordinary banner window only with a handoff between two forward stages.
+// The second return value identifies a formerly independent segment.
+func chain(previous, current point, handoff string) (same, extended bool) {
 	if current.marker == "Boot ROM" || previous.marker == "" || previous.marker == "Linux" {
-		return false
+		return false, false
 	}
 	interval := 10 * time.Second
 	switch current.marker {
@@ -291,16 +341,26 @@ func chain(previous, current point) bool {
 		interval = 120 * time.Second
 	case "U-Boot":
 		if previous.marker != "Boot ROM" && previous.marker != "U-Boot SPL" {
-			return false
+			return false, false
 		}
 	case "U-Boot SPL":
 		if previous.marker != "Boot ROM" {
-			return false
+			return false, false
 		}
 	}
 	t, e := time.ParseInLocation(Clock, current.at, time.Local)
 	u, f := time.ParseInLocation(Clock, previous.at, time.Local)
-	return e == nil && f == nil && !t.Before(u) && t.Sub(u) <= interval
+	if e != nil || f != nil || t.Before(u) || t.Sub(u) > time.Hour {
+		return false, false
+	}
+	if t.Sub(u) <= interval {
+		return true, false
+	}
+	h, err := time.ParseInLocation(Clock, handoff, time.Local)
+	if err != nil || h.Before(u) || h.After(t) || current.marker == "Linux" && t.Sub(h) > 10*time.Second {
+		return false, false
+	}
+	return true, true
 }
 
 func (i *Index) Snapshot(ctx context.Context, root *os.Root, files []File, allow func(string) bool, commands bool) ([]Boot, []Entry, error) {
@@ -316,8 +376,10 @@ func (i *Index) Snapshot(ctx context.Context, root *os.Root, files []File, allow
 	}
 	var series []snapshot
 	var points []point
+	legacy := make(map[int][]LegacyStart)
 	entries := []Entry{}
 	var prior point
+	var firmware, kernel string
 	last, high := "", ""
 	unordered := false
 	for _, f := range slices.Backward(files) {
@@ -343,10 +405,28 @@ func (i *Index) Snapshot(ctx context.Context, root *os.Root, files []File, allow
 		high = max(high, s.high)
 		for _, p := range s.markers {
 			p.index = len(series)
-			if !chain(prior, p) {
+			handoff := firmware
+			switch p.marker {
+			case firmwareHandoff, kernelHandoff:
+				if _, err := time.ParseInLocation(Clock, p.at, time.Local); err == nil {
+					if p.marker == firmwareHandoff {
+						firmware = p.at
+					} else {
+						kernel = p.at
+					}
+				}
+				continue
+			case "Linux":
+				handoff = kernel
+			}
+			if same, extended := chain(prior, p, handoff); !same {
 				points = append(points, p)
+			} else if extended {
+				n := len(points) - 1
+				legacy[n] = append(legacy[n], LegacyStart{bootID(f.Name, p.off), f.Name, p.off})
 			}
 			prior = p
+			firmware, kernel = "", ""
 		}
 		series = append(series, s)
 	}
@@ -355,8 +435,8 @@ func (i *Index) Snapshot(ctx context.Context, root *os.Root, files []File, allow
 	}
 	boots := make([]Boot, 0, len(points))
 	for n, p := range points {
-		id := sha256.Sum256([]byte(fmt.Sprintf("%s:%d", series[p.index].file.Name, p.off)))
-		b := Boot{disordered: unordered, ID: fmt.Sprintf("boot-%x", id[:8]), Number: n + 1, Started: p.at, Ended: last, Marker: p.marker, StartFile: series[p.index].file.Name, StartOff: p.off, Dates: []string{}}
+		name := series[p.index].file.Name
+		b := Boot{disordered: unordered, ID: bootID(name, p.off), Legacy: legacy[n], Number: n + 1, Started: p.at, Ended: last, Marker: p.marker, StartFile: name, StartOff: p.off, Dates: []string{}}
 		var line int64
 		for j := p.index; j < len(series); j++ {
 			s := series[j]

@@ -3,12 +3,14 @@
 package stationcore
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationlog"
 )
 
 func datedFixture(t *testing.T, dir, name, content string) string {
@@ -83,6 +85,64 @@ func TestSettingsRetentionPreservesMarksWritersAndBoots(t *testing.T) {
 	}
 	if status := f.s.retentionStatus(); status["removed"] != 3 || status["last_run"].(float64) <= 0 {
 		t.Fatal("missing evidence")
+	}
+}
+
+func TestDelayedBootKeepsLegacyLinksAliasesAndRetention(t *testing.T) {
+	t.Setenv("DECKLAB_LOG_RETENTION_DAYS", "0")
+	f := apiStation(t, false)
+	v := view{a: f.a, b: f.a.board}
+	dir := filepath.Join(f.s.logs.Name(), f.a.board.archive)
+	r := request{ctx: t.Context(), path: "logs"}
+	list := func(count int) stationlog.Boot {
+		t.Helper()
+		res, err := f.s.archives(r, v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := res["boots"].([]stationlog.Boot)
+		if len(b) != count {
+			t.Fatalf("unexpected boots: %+v", b)
+		}
+		return b[len(b)-1]
+	}
+	label := func(id, alias string) {
+		t.Helper()
+		r.data = object{"serial": v.serial(), "name": id, "kind": "boot", "alias": alias}
+		if _, err := f.s.logAlias(r, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loader := "2003-01-02 23:47:00  U-Boot 2003.01\n"
+	kernel := "2003-01-03 00:00:07  Starting kernel ...\n2003-01-03 00:00:07  Linux version 6.1\n"
+	datedFixture(t, dir, "serial-20030103.log", kernel)
+	id := list(1).ID
+	label(id, "kernel")
+	datedFixture(t, dir, "serial-20030102.log", loader)
+	datedFixture(t, dir, "serial-20030104.log", "2003-01-04 00:00:00  U-Boot 2003.01\n")
+	b := list(2)
+	if b.ID == id || !b.CrossDay || b.Alias != "kernel" {
+		t.Fatalf("missing marked boot: %+v", b)
+	}
+	for key, expected := range map[string]string{b.ID: loader + kernel, id: "2003-01-03 00:00:07  Linux version 6.1\n"} {
+		body, err := f.s.archives(request{ctx: t.Context(), path: "boot-log", q: url.Values{"id": {key}}}, v)
+		if err != nil || body["id"] != key || body["data"] != expected || body["size"] != int64(len(expected)) {
+			t.Fatal(key, body, err)
+		}
+	}
+	if result := f.s.pruneLogs(t.Context(), time.Now(), 7, true); result.removed != 0 || result.errors != 0 {
+		t.Fatalf("merged boot not protected: %+v", result)
+	}
+	label(b.ID, "both")
+	if list(2).Alias != "both" {
+		t.Fatal("cannot rename former kernel alias")
+	}
+	label(b.ID, "")
+	if list(2).Alias != "" {
+		t.Fatal("old alias appeared again")
+	}
+	if result := f.s.pruneLogs(t.Context(), time.Now(), 7, true); result.removed != 2 || result.errors != 0 {
+		t.Fatalf("unexpected protection after clearing alias: %+v", result)
 	}
 }
 

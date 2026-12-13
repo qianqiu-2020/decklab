@@ -14,6 +14,7 @@ import threading
 import time
 
 from . import __version__
+from .log_archive import boot_ids
 from .tasks import RegistryUnavailable
 
 
@@ -106,10 +107,10 @@ class LogMaintenance:
         if cached is not None and cached[:2] == (directory, marks):
             return cached[2]
         files = {name for kind, name in marks if kind == 'file'}
-        boot_ids = {name for kind, name in marks if kind == 'boot'}
-        if boot_ids:
+        marked_boots = {name for kind, name in marks if kind == 'boot'}
+        if marked_boots:
             for boot in device.boot_epochs(directory=directory):
-                if boot['id'] in boot_ids:
+                if not marked_boots.isdisjoint(boot_ids(boot)):
                     files.update(part['file'] for part in boot['parts'])
         cache[device.serial] = (directory, marks, files)
         return files

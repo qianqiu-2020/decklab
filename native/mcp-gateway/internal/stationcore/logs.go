@@ -85,7 +85,7 @@ func (l logs) boot(r request, id string) (stationlog.Boot, bool, error) {
 	boots, _, e := l.snapshot(r, false)
 	if e == nil {
 		for i, b := range boots {
-			if b.ID == id {
+			if b.Matches(id) {
 				return b, i == 0, nil
 			}
 		}
@@ -147,6 +147,33 @@ func (s *Station) connections(v view) []object {
 	})
 	return result
 }
+func (s *Station) logAliases(r request, serial string) (map[string]string, error) {
+	reply, e := s.registry.Directory(r.ctx, stationtask.DirectoryRequest{Action: "archive-aliases", Serial: optional(serial)})
+	if e != nil {
+		return nil, e
+	}
+	aliases := map[string]string{}
+	if reply.Aliases != nil {
+		for _, x := range *reply.Aliases {
+			aliases[x.Kind+"/"+x.Name] = x.Alias
+		}
+	}
+	return aliases, nil
+}
+
+// Edit the same alias that was displayed, even if it was set on a former
+// kernel-only segment. Leave independently named segments intact.
+func bootAliasKey(b *stationlog.Boot, aliases map[string]string) string {
+	if _, ok := aliases["boot/"+b.ID]; !ok {
+		for _, p := range b.Legacy {
+			if _, ok := aliases["boot/"+p.ID]; ok {
+				return p.ID
+			}
+		}
+	}
+	return b.ID
+}
+
 func (s *Station) listing(r request, v view, l logs) (object, error) {
 	boots, _, e := l.snapshot(r, false)
 	if e != nil {
@@ -154,21 +181,15 @@ func (s *Station) listing(r request, v view, l logs) (object, error) {
 	}
 	connections := []object{}
 	if v.serial() != "" {
-		reply, e := s.registry.Directory(r.ctx, stationtask.DirectoryRequest{Action: "archive-aliases", Serial: optional(v.serial())})
+		aliases, e := s.logAliases(r, v.serial())
 		if e != nil {
 			return nil, e
 		}
-		if reply.Aliases != nil {
-			aliases := map[string]string{}
-			for _, x := range *reply.Aliases {
-				aliases[x.Kind+"/"+x.Name] = x.Alias
-			}
-			for i, f := range l.Files {
-				l.Files[i].Alias = aliases["file/"+f.Name]
-			}
-			for i, b := range boots {
-				boots[i].Alias = aliases["boot/"+b.ID]
-			}
+		for i, f := range l.Files {
+			l.Files[i].Alias = aliases["file/"+f.Name]
+		}
+		for i := range boots {
+			boots[i].Alias = aliases["boot/"+bootAliasKey(&boots[i], aliases)]
 		}
 	} else if r.connection == "" {
 		connections = s.connections(v)
@@ -264,15 +285,16 @@ func (s *Station) archives(r request, v view) (data object, err error) {
 		if e != nil {
 			return nil, e
 		}
+		parts := b.PartsFrom(q("id"))
 		if q("view") == "preview" {
-			return l.Preview(b.Parts, r.q, first && v.live() && q("archive_connection") == "")
+			return l.Preview(parts, r.q, first && v.live() && q("archive_connection") == "")
 		}
-		data, e := l.Body(b.Parts)
+		data, e := l.Body(parts)
 		if e != nil {
 			return nil, e
 		}
-		res := stationlog.Body(data, 0, b.Size)
-		res["id"] = b.ID
+		res := stationlog.Body(data, 0, int64(len(data)))
+		res["id"] = q("id")
 		return res, nil
 	}
 	if q("view") == "live" {
@@ -382,7 +404,15 @@ func (s *Station) logAlias(r request, v view) (object, error) {
 	}
 	defer l.close()
 	if kind == "boot" {
-		_, _, e = l.boot(r, name)
+		var b stationlog.Boot
+		b, _, e = l.boot(r, name)
+		if e == nil && name == b.ID && len(b.Legacy) != 0 {
+			aliases, err := s.logAliases(r, v.serial())
+			if err != nil {
+				return nil, err
+			}
+			name = bootAliasKey(&b, aliases)
+		}
 	} else {
 		_, e = stationlog.Lookup(l.Files, name)
 	}

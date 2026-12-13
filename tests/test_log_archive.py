@@ -1,4 +1,5 @@
 """Boot indexing keeps daily files intact while exposing logical boot epochs."""
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -7,6 +8,7 @@ from unittest import mock
 
 from decklab_core.log_archive import boot_epochs, read_epoch, read_line_context, read_preview_page, search_epochs
 from decklab_core.archive_io import open_archive
+from decklab_core.maintenance import LogMaintenance
 from decklab_core.queries import ArchiveQueries
 from decklab_core.storage import Store
 
@@ -130,6 +132,83 @@ class LogArchiveTests(unittest.TestCase):
             b'2026-10-09 10:00:10  [    0.000000] Linux version 6.18.3\n'
             b'2026-10-09 10:01:00  [    0.000000] Linux version 6.18.3\n')
         self.assertEqual(len(boot_epochs(str(self.root), self.files())), 2)
+
+    def test_delayed_boot_requires_forward_handoff_and_valid_host_times(self):
+        path = self.root / 'serial-20261009.log'
+        for hint in ('Starting kernel ...', 'EFI stub: Booting Linux Kernel...',
+                     '<6>[    0.000000] Booting Linux on hartid 0'):
+            with self.subTest(hint=hint):
+                path.write_text('2026-10-09 10:00:00  U-Boot 2022.10\n'
+                                f'2026-10-09 10:59:50  \x1b[0m  {hint}\n'
+                                '2026-10-09 11:00:00  Linux version 6\n'
+                                '2026-10-09 11:00:01  Starting kernel ...\n'
+                                '2026-10-09 11:00:02  Linux version 6\n', encoding='ascii')
+                boots = boot_epochs(str(self.root), self.files())
+                self.assertEqual([b['marker'] for b in boots], ['Linux', 'U-Boot'])
+        for when, hint, end in (
+                ('10:59:49', 'Starting kernel ...', '11:00:00'),
+                ('11:00:00', 'Starting kernel ...', '11:00:01'),
+                ('10:59:59', 'Starting kernel ...', '10:59:58'),
+                ('10:59:59', 'Starting kernel ...', '09:59:59'),
+                ('10:59:59', 'shell# echo Starting kernel ...', '11:00:00'),
+                ('10:59:59', '[0.100] Booting Linux on hartid 1', '11:00:00'),
+                ('10:59:59', 'ROM: usb download handler', '11:00:00'),
+                ('99:99:99', 'EFI stub: Booting Linux', '11:00:00')):
+            with self.subTest(when=when, hint=hint, end=end):
+                path.write_text('2026-10-09 10:00:00  U-Boot 2022.10\n'
+                                f'2026-10-09 {when}  {hint}\n'
+                                f'2026-10-09 {end}  Linux version 6\n', encoding='ascii')
+                self.assertEqual(len(boot_epochs(str(self.root), self.files())), 2)
+
+    def test_download_hints_expire_at_the_next_real_banner(self):
+        path = self.root / 'serial-20261009.log'
+        path.write_bytes(b'2026-10-09 10:00:00  sys: 0x01\n'
+                         b'2026-10-09 10:00:01  ROM: usb download handler\n'
+                         b'2026-10-09 10:05:01  U-Boot SPL 2022.10\n'
+                         b'2026-10-09 10:06:01  U-Boot 2022.10\n'
+                         b'2026-10-09 10:07:00  fastboot_handle_command: continue\n'
+                         b'2026-10-09 10:08:00  U-Boot 2022.10\n')
+        boots = boot_epochs(str(self.root), self.files())
+        self.assertEqual([b['marker'] for b in boots], ['U-Boot', 'U-Boot', 'Boot ROM'])
+
+    def test_delayed_boot_preserves_old_links_alias_and_retention_across_midnight(self):
+        first = self.root / 'serial-20261009.log'
+        second = self.root / 'serial-20261010.log'
+        first.write_bytes(b'2026-10-09 23:50:00  U-Boot SPL 2022.10\n'
+                          b'2026-10-09 23:51:00  fastboot_handle_command: continue 0\n'
+                          b'2026-10-09 23:52:00  U-Boot 2022.10\n'
+                          b'2026-10-09 23:59:58  Starting kernel ...\n')
+        second.write_bytes(b'2026-10-10 00:00:01  Linux version 6\n')
+        old = 'boot-' + hashlib.sha256(f'{second.name}:0'.encode()).hexdigest()[:16]
+        store = Store(self.root / 'registry.sqlite3')
+        self.addCleanup(store.close)
+        serial = 'SERIAL-A'
+        store.bind({'serial': serial}, '', '')
+        store.set_log_alias(serial, 'boot', old, 'old name')
+        device = SimpleNamespace(serial=serial, key='fixture', label='fixture', stable_dir=lambda: str(self.root),
+                                 log_files=self.files, boot_epochs=lambda files=None, directory=None:
+                                 boot_epochs(str(self.root), files or self.files()))
+        manager = SimpleNamespace(store=store, resolve=lambda key: device)
+        query = ArchiveQueries(manager, log_root=str(self.root))
+        boot, = query.execute('logs', {}, device).payload['boots']
+        self.assertTrue(boot['cross_day'])
+        self.assertEqual(boot['alias'], 'old name')
+        self.assertNotIn('_legacy_ids', boot)
+        self.assertNotEqual(boot['id'], old)
+        read = query.execute('boot-log', {'id': old}, device)
+        self.assertEqual(read.payload['data'], second.read_text())
+        self.assertEqual(read.payload['id'], old)
+        combined = query.execute('boot-log', {'id': boot['id']}, device)
+        self.assertEqual(combined.payload['data'], first.read_text() + second.read_text())
+        compared = query.compare(dict(left_key=device.key, right_key=device.key, left_serial=serial,
+                                      right_serial=serial, left_id=old, right_id=boot['id']))
+        self.assertEqual(compared.status, 200)
+        self.assertNotIn('_legacy_ids', compared.payload['left']['boot'])
+        protected = LogMaintenance._marked_files(store, device, str(self.root), {})
+        self.assertEqual(protected, {first.name, second.name})
+        request = dict(serial=serial, kind='boot', name=boot['id'], alias='')
+        self.assertEqual(query.set_alias(device, request).status, 200)
+        self.assertNotIn(('boot', old), store.log_aliases(serial))
 
     def test_search_reads_full_history_and_cross_day_parts_with_pagination(self):
         (self.root / 'serial-20260920.log').write_bytes(
