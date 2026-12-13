@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
@@ -326,6 +327,11 @@ func (o *Options) loadEnvironment(lookup func(string) (string, bool)) error {
 	if idle != 0 {
 		o.TerminalIdle = time.Duration(idle) * time.Second
 	}
+	limits, err := stationartifact.Environment(lookup)
+	if err != nil {
+		return err
+	}
+	o.Artifacts = limits
 	p, err := loadProfiles(lookup)
 	if err == nil {
 		o.Profiles = p

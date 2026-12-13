@@ -20,6 +20,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationadb"
+	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationdb"
 	"decklab/mcp-gateway/internal/stationlog"
 	"decklab/mcp-gateway/internal/stationowner"
@@ -42,6 +43,7 @@ func (s Settings) request() stationuart.CaptureRequest {
 }
 
 type Options struct {
+	Artifacts                stationartifact.Policy
 	ADBTerminal              func(context.Context, stationadb.Device, int, int) (stationadb.Terminal, error)
 	SSHTerminal              func(context.Context, stationadb.SSHOptions, int, int, func() error) (stationadb.Terminal, error)
 	TerminalIdle             time.Duration
@@ -60,22 +62,23 @@ type Options struct {
 }
 
 type Station struct {
-	config   Options
-	started  time.Time
-	grants   *stationaccess.Store
-	streams  chan struct{}
-	terminal stationterm.Engine
-	owner    *stationowner.Lock
-	db       *stationdb.Database
-	registry *stationtask.LocalRegistry
-	logs     *os.Root
-	prior    handoff
-	ctx      context.Context
-	stop     context.CancelFunc
-	workers  sync.WaitGroup
-	jobs     jobPool
-	once     sync.Once
-	closeErr error
+	artifacts *stationartifact.Store
+	config    Options
+	started   time.Time
+	grants    *stationaccess.Store
+	streams   chan struct{}
+	terminal  stationterm.Engine
+	owner     *stationowner.Lock
+	db        *stationdb.Database
+	registry  *stationtask.LocalRegistry
+	logs      *os.Root
+	prior     handoff
+	ctx       context.Context
+	stop      context.CancelFunc
+	workers   sync.WaitGroup
+	jobs      jobPool
+	once      sync.Once
+	closeErr  error
 
 	// The directory lock protects only a snapshot of attachment references.
 	// Never wait for registry, file or device I/O while holding it.
@@ -277,6 +280,13 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	if err != nil {
 		return nil, err
 	}
+	s.artifacts, err = stationartifact.Open(opts.Base, s.registry, opts.Artifacts, disk)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.artifacts.Recover(ctx); err != nil {
+		return nil, err
+	}
 	s.grants, err = stationaccess.Open(ctx, filepath.Join(opts.Base, "agent-grants.sqlite3"))
 	if err != nil {
 		return nil, err
@@ -305,7 +315,24 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	if err = s.prior.consume(opts.Handoff); err != nil {
 		return nil, err
 	}
+	s.workers.Go(s.expireStagedFiles)
 	return s, nil
+}
+
+// A large digest or a busy file must not hold up attachment discovery.
+func (s *Station) expireStagedFiles() {
+	expiry := time.NewTicker(time.Minute)
+	defer expiry.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-expiry.C:
+			if !s.degrading() {
+				_ = s.artifacts.Expire(s.ctx)
+			}
+		}
+	}
 }
 
 // Run is owned by one service listener. A failed discovery leaves already
@@ -509,6 +536,9 @@ func (s *Station) close(publish bool) error {
 		}
 		if publish {
 			collect(saveHandoff(s.config.Handoff, records))
+		}
+		if s.artifacts != nil {
+			collect(s.artifacts.Close())
 		}
 		if s.logs != nil {
 			collect(s.logs.Close())

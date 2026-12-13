@@ -208,6 +208,12 @@ func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
 		return
 	}
 	defer finish()
+	if r.data == nil && r.path == "artifact-download" {
+		if e = s.downloadArtifact(w, raw, r); e != nil {
+			respond(w, 404, nil, e)
+		}
+		return
+	}
 	if r.data == nil && r.path == "log" && r.q.Get("download") == "1" && r.q.Get("view") == "" {
 		if e = s.downloadLog(w, r); e != nil {
 			respond(w, 404, nil, e)
@@ -249,6 +255,8 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 200, s.inventory(r.ctx, r.owner, r.connection != ""), nil
 		case "capabilities":
 			return 200, s.capabilities(), nil
+		case "artifact":
+			return s.handleArtifact(r)
 		case "tasks", "task":
 			data, e := s.tasks(r)
 			return 200, data, e
@@ -277,6 +285,8 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 0, nil, stationtask.ErrRegistryLost
 		}
 		switch r.path {
+		case "artifact-create", "artifact-append", "artifact-seal", "artifact-delete":
+			return s.handleArtifact(r)
 		case "identify":
 			return s.legacyIdentify(r)
 		case "ssh-connect", "adb-connect", "ssh-enable":
