@@ -92,8 +92,25 @@ func (s *Station) usbOnly(r request) (int, object, error) {
 	if e != nil {
 		return 409, nil, problem(409, "这块板卡没有配置进入下载模式的控制器")
 	}
-	if h.provider == espProvider && h.network.Origin == "" {
-		if _, e = s.matchingController(h.identity, h.key); e != nil {
+	// A configured command alone does not establish a physical slot. Do
+	// not count a suspended network binding waiting for a board handoff.
+	if h.managed != nil {
+		if _, _, slot := activeSlot(child(*h.wiring, "home_assistant"), serial); slot == nil {
+			return 409, nil, problem(409, "这块板卡还没有绑定槽位控制器，无法一键进入下载模式")
+		}
+		if h.provider == "command" {
+			c := h.managed.config
+			if _, err := c.Expand(serial, "", ""); err != nil || c.Exclusive {
+				return 409, nil, problem(409, "这块板卡的进入下载命令需要在线串口，无法只靠 USB 使用")
+			}
+		}
+	}
+	if h.provider == espProvider {
+		controller, err := s.matchingController(h.identity, h.key)
+		if err != nil {
+			return 409, nil, err
+		}
+		if controller == nil && h.network.Origin == "" {
 			return 409, nil, problem(409, "串口控制器未连接，请检查控制器 USB 接线")
 		}
 	}
