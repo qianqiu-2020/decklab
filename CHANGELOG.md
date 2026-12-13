@@ -6,7 +6,7 @@
 
 ## [Unreleased]
 
-## [1.19.186] - 2026-12-13
+## [1.19.187] - 2026-12-13
 
 ### Changed
 
@@ -18,10 +18,18 @@
 
 ### Fixed
 
+- 修复 K3 复用内存训练结果时可能误报缺少加载器的问题。读取 NOR、准备刷机和启动临时系统时，按加载器镜像头声明的有效长度校验数据。
+- 修复原生安装包完成校验后，汇总结果仍尝试读取旧版 Python 清单字段的问题。
 - 修复网页启动 ADB 或 SSH 终端后可能无法直接输入的问题。后台任务沿用提交时核对的网页标签页标识。
 - 保留完整中文接口别名。超出历史注释长度的别名不再阻止板卡识别。
 - 自定义刷机加载器目录时，仍能找到随包提供的 Fastboot 示例和内存启动工具。
 - 升级和回装时先核对 Agent 是否空闲。因安装渠道不符而拒绝回装后，恢复本次安装停下的服务。
+
+## [1.19.186] - 2026-12-13
+
+### Changed
+
+- 此候选版在实板验收时发现 K3 加载器问题，未发布安装包。上方 1.19.187 条目包含本轮迁移内容。
 
 ## [1.19.185] - 2026-12-13
 
@@ -1084,7 +1092,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.186...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.187...HEAD
+[1.19.187]: https://github.com/qianqiu-2020/decklab/compare/v1.19.185...v1.19.187
 [1.19.186]: https://github.com/qianqiu-2020/decklab/compare/v1.19.185...v1.19.186
 [1.19.185]: https://github.com/qianqiu-2020/decklab/compare/v1.19.184...v1.19.185
 [1.19.184]: https://github.com/qianqiu-2020/decklab/compare/v1.19.183...v1.19.184

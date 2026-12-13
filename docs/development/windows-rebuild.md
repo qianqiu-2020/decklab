@@ -1,6 +1,6 @@
 # Rebuilding the Windows application
 
-DeckLab 1.19.186 builds the workstation host as `decklab.exe` from
+DeckLab 1.19.187 builds the workstation host as `decklab.exe` from
 `native/mcp-gateway/`. The host uses Go SSH and Gorilla WebSocket.
 The terminal worker runs separately. The desktop worker implements VNC
 in Go and calls FreeRDP for RDP. Python runs packaging tools and Node.js
@@ -89,7 +89,7 @@ saved settings and logs separately.
 
 Use a separate checkout of `v1.19.185` for these steps. Its Windows builder
 supports `-ParamikoSource` and freezes the Python application with PyInstaller.
-The 1.5.0 draft predates that option. The Go host in 1.19.186 has no Paramiko
+The 1.5.0 draft predates that option. The Go host in 1.19.187 has no Paramiko
 dependency or replacement switch.
 
 Extract `third-party/sources/paramiko-source.tar.gz` from the installed package

@@ -1,6 +1,6 @@
 # Windows native dependency attribution
 
-For 1.19.186, use the [third-party inventory](../../THIRD_PARTY.md) and
+For 1.19.187, use the [third-party inventory](../../THIRD_PARTY.md) and
 [Windows rebuild guide](windows-rebuild.md) to locate notices for the Go
 host, terminal worker, FreeRDP SDK and visual runner. The Windows installer
 no longer includes the frozen Python host.

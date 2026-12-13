@@ -89,6 +89,11 @@ class NativeInstallTests(unittest.TestCase):
                     receipt.write_text(json.dumps(dict(record, **changes)))
                     gate.check_release(*args)
             scan.assert_not_called()
+            for version in ('1.19.186', '1.19.187'):
+                with self.subTest(version=version), self.assertRaisesRegex(ValueError, 'running upgrade'):
+                    receipt.write_text(json.dumps(dict(record, version=version)))
+                    gate.check_release(args[0], args[1], version, *args[3:])
+            scan.assert_not_called()
             receipt.write_text(json.dumps(record))
             self.assertEqual(gate.check_release(*args), {'windows': clean, 'linux': clean})
             scan.return_value = dict(clean, findings={'package_dependency': 1})

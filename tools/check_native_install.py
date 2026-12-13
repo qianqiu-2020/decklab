@@ -138,8 +138,11 @@ def check_release(directory, assets, version, edition, receipt_name):
         raise ValueError('Windows installation scan does not match this build')
     result = {'windows': windows.get('python_inventory')}
     _require_clean(result['windows'], windows['bundle_files'], 'Windows')
-    if version == '1.19.186' or 'running_upgrade' in windows:
-        result['windows_upgrade'] = upgraded_windows(windows, migrating=version == '1.19.186')
+    # The first native candidate was tagged before its hardware checks finished.
+    # Both builds must exercise the last published Python installer.
+    migrating = version in ('1.19.186', '1.19.187')
+    if migrating or 'running_upgrade' in windows:
+        result['windows_upgrade'] = upgraded_windows(windows, migrating=migrating)
     linux = directory / assets['linux']['name']
     if linux.is_symlink() or sha256(linux.read_bytes()).hexdigest() != assets['linux']['sha256']:
         raise ValueError('Linux package changed before runtime check')

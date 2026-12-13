@@ -312,7 +312,7 @@ jobs:
         run: |
           $python = Join-Path $env:pythonLocation 'python.exe'
           $version = (Get-Content -Raw dist/decklab/package-version.txt).Trim()
-          if ($version -eq '1.19.186') {
+          if ($version -in @('1.19.186', '1.19.187')) {
             $expected = 'eeaae5daad2c574ca6e2b1cfbe5666861ba1ecf90da3cce5a63d76c8fa8a4d9b'
             $directory = Join-Path $env:RUNNER_TEMP ('decklab-upgrade-' + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $directory | Out-Null
@@ -406,7 +406,7 @@ jobs:
                       or installed['desktop_runtime_manifest_sha256'] != os.environ['DECKLAB_REVIEWED_DESKTOP_MANIFEST']):
                   raise ValueError(f'Installed {profile} differs from the reviewed build')
               if profile == 'complete':
-                  upgraded_windows(installed, migrating=version == '1.19.186')
+                  upgraded_windows(installed, migrating=version in ('1.19.186', '1.19.187'))
               elif installed['desktop_sha256'] != desktop:
                   raise ValueError('Installed desktop differs from the separate archive')
 
