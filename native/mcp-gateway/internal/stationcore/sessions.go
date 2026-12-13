@@ -127,7 +127,15 @@ func (s *Station) readTerminal(r request, v view) (object, error) {
 		owner, e := s.ownership(r.ctx, v, true)
 		return object{"operation": v.a.status(), "input_owner": owner}, e
 	case "input-owner":
-		owner, e := s.ownership(r.ctx, v, r.q.Get("scope") == "serial")
+		if r.q.Get("scope") == "serial" {
+			// Only a serial input owner may be named in an expected_owner handoff.
+			var owner object
+			if v.a != nil {
+				owner = v.a.input.owner()
+			}
+			return object{"input_owner": owner}, nil
+		}
+		owner, e := s.ownership(r.ctx, v, false)
 		if e != nil {
 			return nil, e
 		}

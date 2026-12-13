@@ -153,6 +153,20 @@ func (s *Station) route(serial, actor, action string) (*hardwareRoute, error) {
 	return nil, problem(404, "hardware action is not configured for this board")
 }
 
+func (r request) checkControlInput(v view) error {
+	if v.a == nil {
+		return nil
+	}
+	if v.a.transfer.Load() != nil {
+		return problem(423, "file transfer in progress")
+	}
+	if o := v.a.input.owner(); o != nil && !r.owns(o) {
+		// Older flashing pages use this response to offer an explicit handoff.
+		return problem(423, "board input is owned by another client")
+	}
+	return nil
+}
+
 func (s *Station) submitHardware(r request) (object, error) {
 	m := r.data
 	kind, id := text(m, "kind"), text(m, "request_id")
@@ -203,13 +217,8 @@ func (s *Station) submitHardware(r request) (object, error) {
 	if revision, ok := m["wiring_revision"]; ok && revision != text(s.boardWiring(h.wiring, v.serial()), "revision") {
 		return nil, staleWiring()
 	}
-	if v.a != nil {
-		if v.a.transfer.Load() != nil {
-			return nil, problem(423, "file transfer in progress")
-		}
-		if o := v.a.input.owner(); o != nil && !r.owns(o) {
-			return nil, problem(423, "serial input already owned")
-		}
+	if e := r.checkControlInput(v); e != nil {
+		return nil, e
 	}
 	j := &job{r: r, s: s, kind: kind, boardControl: h, target: v, run: (*job).runHardware}
 	a := &j.admission
@@ -259,13 +268,8 @@ func (j *job) runHardware() error {
 		if j.s.wiring.Load() != h.wiring || !j.s.current(v) || !j.admission.DownloadUSBOnly && v.connection() != j.admission.ConnectionID {
 			return staleWiring()
 		}
-		if v.a != nil {
-			if v.a.transfer.Load() != nil {
-				return problem(423, "file transfer in progress")
-			}
-			if o := v.a.input.owner(); o != nil && !j.r.owns(o) {
-				return problem(423, "serial input already owned")
-			}
+		if e := j.r.checkControlInput(v); e != nil {
+			return e
 		}
 		return j.s.grants.CheckActor(j.ctx, j.r.actor, j.r.generation)
 	}

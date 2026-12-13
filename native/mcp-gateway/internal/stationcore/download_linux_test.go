@@ -14,6 +14,56 @@ import (
 	"decklab/mcp-gateway/internal/stationusb"
 )
 
+func TestDownloadConsoleHandoff(t *testing.T) {
+	f := apiStation(t, false)
+	control, _ := f.resetFixture(t, "serial")
+	args := object{"serial": "BOARD-1", "connection_id": f.a.id, "client_id": "other-tab"}
+	owner := child(f.call(t, "input-claim", args, 200), "input_owner")
+	if text(owner, "id") == "" {
+		t.Fatal("expected serial owner")
+	}
+	const console = "input-owner?serial=BOARD-1&scope=serial"
+	if child(f.call(t, console, nil, 200), "input_owner")["id"] != owner["id"] {
+		t.Fatal("missing console owner")
+	}
+	prepare := object{"serial": "BOARD-1", "connection_id": f.a.id, "client_id": "flashing-tab",
+		"request_id": randomID(), "kind": "hardware-enter-download", "resolve_flash_target": true}
+	blocked := func() {
+		t.Helper()
+		result := f.call(t, "task-start", prepare, 423)
+		if result["error"] != "board input is owned by another client" || result["task"] != nil {
+			t.Fatalf("browser cannot identify the console conflict: %v", result["error"])
+		}
+		control.expect(t, "")
+	}
+	blocked()
+	claim := object{"serial": "BOARD-1", "connection_id": f.a.id, "client_id": "flashing-tab",
+		"takeover": true, "expected_owner": randomID()}
+	f.call(t, "input-claim", claim, 409)
+	blocked()
+	claim["expected_owner"] = owner["id"]
+	next := child(f.call(t, "input-claim", claim, 200), "input_owner")
+	if next["client_id"] != "flashing-tab" || next["id"] == owner["id"] {
+		t.Fatal("explicit takeover did not change controller")
+	}
+	control.expect(t, "")
+}
+
+func TestDownloadSerialScopeDoesNotClaimBoardLease(t *testing.T) {
+	f := apiStation(t, false)
+	args := object{"serial": "BOARD-1", "connection_id": f.a.id, "scope": "board", "client_id": "another-tab"}
+	claim := f.call(t, "input-claim", args, 200)
+	const path = "input-owner?serial=BOARD-1"
+	if f.call(t, path, nil, 200)["input_owner"] == nil {
+		t.Fatal("board lease was not visible")
+	}
+	if f.call(t, path+"&scope=serial", nil, 200)["input_owner"] != nil {
+		t.Fatal("board lease presented as a transferable serial input owner")
+	}
+	args["execution_lease"] = claim["execution_lease"]
+	f.call(t, "input-release", args, 200)
+}
+
 func TestResolvedBoardDownload(t *testing.T) {
 	for _, scenario := range []string{"echo", "wrong", "swapped", "adb", "moved", "retry-enumeration", "duplicate", "usb-only", "unverified", "ram-reader", "ram-wrong"} {
 		t.Run(scenario, func(t *testing.T) {
