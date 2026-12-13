@@ -53,7 +53,10 @@ func (s *Station) usbDevices(ctx context.Context, selected object, nonce string)
 	request := object{"version": 1, "probe": selected != nil}
 	timeout := 10 * time.Second
 	if selected != nil {
-		request["device"], request["link_token"] = selected, nonce
+		request["device"] = selected
+		if nonce != "" {
+			request["link_token"] = nonce
+		}
 		timeout *= 2
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)

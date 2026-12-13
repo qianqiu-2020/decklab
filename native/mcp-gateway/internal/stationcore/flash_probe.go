@@ -48,6 +48,9 @@ func (s *Station) submittedFlash(r request) (flashRow, error) {
 }
 
 func (s *Station) handleFlashTarget(r request) (int, object, error) {
+	if op := text(r.data, "action"); op == "eeprom-read" || op == "eeprom-save" {
+		return s.startEEPROM(r)
+	}
 	for key := range r.data {
 		switch key {
 		case "target_id", "target_generation", "actor", "client_id", "serial", "execution_lease":

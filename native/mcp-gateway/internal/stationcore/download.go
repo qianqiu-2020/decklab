@@ -190,6 +190,7 @@ func (d *controlledDownload) verify(j *job, check checkControl) (err error) {
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	var prior error
+	var reader *eepromAttempt
 	for {
 		if e := check(); e != nil {
 			return e
@@ -234,7 +235,25 @@ func (d *controlledDownload) verify(j *job, check checkControl) (err error) {
 				return e
 			}
 			if doc["mode"] != "loader" {
-				return problem(409, "需要读取下载加载器的板载序列号")
+				if reader != nil {
+					return problem(409, "RAM 加载器没有重新枚举，板卡仍停在 BootROM")
+				}
+				if e = check(); e != nil {
+					return e
+				}
+				request.Action = "discard-candidate"
+				if _, e = j.downloadEvent(request); e != nil {
+					return e
+				}
+				if reader, e = j.downloadReader(row); e != nil {
+					return e
+				}
+				deadline = time.Now().Add(30 * time.Second)
+				prior = nil
+				continue
+			}
+			if reader != nil && (row.ID != reader.q.TargetID || row.Generation != reader.q.Generation) {
+				return problem(409, "下载加载器的 USB 连接已变化")
 			}
 		}
 		facts, e := j.s.inspectUSB(j.ctx, row, want)
@@ -278,4 +297,39 @@ func (d *controlledDownload) verify(j *job, check checkControl) (err error) {
 		published = true
 		return j.stage("board-usb-identity-verified")
 	}
+}
+
+func (j *job) downloadReader(row flashRow) (*eepromAttempt, error) {
+	if e := j.stage("reading-board-serial"); e != nil {
+		return nil, e
+	}
+	digest, e := j.s.registry.Digest(j.ctx, object{"parent": j.id, "target": row.ID, "generation": row.Generation})
+	if e != nil {
+		return nil, e
+	}
+	q := stationtask.FlashPrepare{Actor: "web", TaskID: randomID(), Action: "accept", EEPROMOperation: "eeprom-read", ParentTaskID: j.id, RequestID: "usb-download-eeprom-" + j.id, ClientID: j.r.client, InputDigest: digest}
+	reader, e := j.s.beginEEPROM(j.ctx, row, q)
+	if e != nil {
+		return nil, e
+	}
+	reader.expected = j.target.serial()
+	accepted, e := flashAccepted(j.s.registry.EEPROM(j.ctx, reader.q))
+	if e != nil {
+		return nil, e
+	}
+	if accepted.TaskID != q.TaskID || accepted.Replayed {
+		return nil, problem(409, "EEPROM child is already active")
+	}
+	if e = reader.run(j); e != nil {
+		return nil, e
+	}
+	resp, e := j.s.registry.Receipt(j.ctx, stationtask.ReceiptQuery{Actor: "web", TaskID: &q.TaskID})
+	if e != nil {
+		return nil, e
+	}
+	var result object
+	if resp.Task == nil || resp.Task.State != "completed" || json.Unmarshal(resp.Task.Result, &result) != nil || result["target_generation"] != reader.q.Generation || result["serial"] != reader.expected {
+		return nil, problem(409, "未能读取下载加载器的板载序列号")
+	}
+	return reader, nil
 }

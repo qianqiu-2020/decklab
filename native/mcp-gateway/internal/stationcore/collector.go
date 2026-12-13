@@ -44,6 +44,7 @@ func (s Settings) request() stationuart.CaptureRequest {
 }
 
 type Options struct {
+	Loaders                  string
 	Flash                    stationflash.Execute
 	FlashFlags               stationflash.Capabilities
 	Artifacts                stationartifact.Policy
@@ -65,25 +66,27 @@ type Options struct {
 }
 
 type Station struct {
-	usb       flashScan
-	echo      echoWatch
-	artifacts *stationartifact.Store
-	config    Options
-	started   time.Time
-	grants    *stationaccess.Store
-	streams   chan struct{}
-	terminal  stationterm.Engine
-	owner     *stationowner.Lock
-	db        *stationdb.Database
-	registry  *stationtask.LocalRegistry
-	logs      *os.Root
-	prior     handoff
-	ctx       context.Context
-	stop      context.CancelFunc
-	workers   sync.WaitGroup
-	jobs      jobPool
-	once      sync.Once
-	closeErr  error
+	usb        flashScan
+	flashCache flashCache
+	training   stationflash.TrainingCache
+	echo       echoWatch
+	artifacts  *stationartifact.Store
+	config     Options
+	started    time.Time
+	grants     *stationaccess.Store
+	streams    chan struct{}
+	terminal   stationterm.Engine
+	owner      *stationowner.Lock
+	db         *stationdb.Database
+	registry   *stationtask.LocalRegistry
+	logs       *os.Root
+	prior      handoff
+	ctx        context.Context
+	stop       context.CancelFunc
+	workers    sync.WaitGroup
+	jobs       jobPool
+	once       sync.Once
+	closeErr   error
 
 	// The directory lock protects only a snapshot of attachment references.
 	// Never wait for registry, file or device I/O while holding it.

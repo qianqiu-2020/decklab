@@ -15,14 +15,15 @@ import (
 )
 
 func TestResolvedBoardDownload(t *testing.T) {
-	for _, scenario := range []string{"echo", "wrong", "swapped", "adb", "moved", "retry-enumeration", "duplicate", "usb-only", "unverified"} {
+	for _, scenario := range []string{"echo", "wrong", "swapped", "adb", "moved", "retry-enumeration", "duplicate", "usb-only", "unverified", "ram-reader", "ram-wrong"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := apiStation(t, false)
 			control, _ := f.resetFixture(t, "serial")
 			const board = "BOARD-1"
 			args := object{"serial": board, "client_id": "tab-one", "request_id": randomID()}
 			endpoint := "task-start"
-			only := scenario == "usb-only" || scenario == "unverified"
+			ram := scenario == "ram-reader" || scenario == "ram-wrong"
+			only := scenario == "usb-only" || scenario == "unverified" || ram
 			var issued, changed atomic.Bool
 			var probes atomic.Int32
 			c := (&simulatedCommand{}).client()
@@ -80,12 +81,23 @@ func TestResolvedBoardDownload(t *testing.T) {
 				}
 				return singleUSB(device), nil
 			}
+			var sim *usbReaderFixture
+			if ram {
+				sim = &usbReaderFixture{family: "k3"}
+				if scenario == "ram-wrong" {
+					sim.scenario = "wrong"
+				}
+				sim.initial.Store(true)
+				f.s.config.Loaders = loaderFixture(t)
+				f.s.config.FlashFlags = fakeIdentityFlags
+				f.s.config.Flash = sim.executor(t)
+			}
 			if only {
 				endpoint = "usb-download-resolve"
 				if mode := f.call(t, endpoint, args, 200)["mode"]; mode != "console" {
 					t.Fatal(mode)
 				}
-				if scenario == "usb-only" {
+				if scenario == "usb-only" || ram {
 					target := f.discoverOne(t)
 					f.call(t, "flash-target", usbParams(target), 200)
 				}
@@ -118,11 +130,14 @@ func TestResolvedBoardDownload(t *testing.T) {
 				if got := control.readWire(t, id, "fastboot 0\n"); got != "fastboot 0\n" {
 					t.Fatal(got)
 				}
+				if ram {
+					sim.initial.Store(false)
+				}
 				issued.Store(true)
 				control.v.feed(t, "ok: fastboot 0\r\n")
 			}
 			receipt := f.waitJob(t, id)
-			ok := scenario == "echo" || scenario == "adb" || scenario == "retry-enumeration" || only
+			ok := scenario == "echo" || scenario == "adb" || scenario == "retry-enumeration" || only && scenario != "ram-wrong"
 			target := child(receipt, "result", "flash_target")
 			if ok {
 				if receipt["state"] != "completed" || receipt["outcome"] != "observed" || target["serial"] != board ||
@@ -137,6 +152,11 @@ func TestResolvedBoardDownload(t *testing.T) {
 			}
 			n := int32(1)
 			switch scenario {
+			case "ram-reader", "ram-wrong":
+				n = 0
+				if sim.reads.Load() != 1 || sim.loads.Load() != 1 {
+					t.Fatalf("child loads %d reads %d, outcome %v", sim.loads.Load(), sim.reads.Load(), receipt["error"])
+				}
 			case "moved", "duplicate":
 				n = 0
 			case "retry-enumeration":

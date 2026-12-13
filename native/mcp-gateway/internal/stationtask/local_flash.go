@@ -96,3 +96,13 @@ func (r *LocalRegistry) CheckDownloadBoard(ctx context.Context, sn string) error
 	})
 	return e
 }
+
+type FlashPrepare = flashPrepareRequest
+type PrepareReply = flashPrepareReply
+
+func (r *LocalRegistry) EEPROM(ctx context.Context, q FlashPrepare) (PrepareReply, error) {
+	return useLocal(ctx, r, q.Action != "match" && q.Action != "check" && q.Action != "checkpoint", func(c context.Context, db *sql.Conn) (PrepareReply, error) { return flashEEPROMJournal(c, db, q) })
+}
+func ValidEEPROMChange(field, value string) bool { return validFlashEEPROMChange(field, value) }
+func ValidFlashSerial(serial string) bool        { return flashSerialPattern.MatchString(serial) }
+func ValidDigest(digest string) bool             { return desktopDigest.MatchString(digest) }

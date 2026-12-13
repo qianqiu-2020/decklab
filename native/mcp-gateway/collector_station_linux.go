@@ -71,6 +71,7 @@ func runStationCollector(args []string) (err error) {
 	flags := flag.NewFlagSet("station-collector", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var o stationcore.Options
+	flags.StringVar(&o.Loaders, "flash-loaders", os.Getenv("DECKLAB_FLASH_LOADERS"), "installed RAM loader manifest")
 	flash := flags.String("flash-executor", os.Getenv("DECKLAB_FLASH_EXECUTOR"), "absolute path to the bundled flashing executor")
 	flags.StringVar(&o.Base, "base", os.Getenv("DECKLAB_BASE"), "station data directory")
 	flags.StringVar(&o.Directory, "by-path", "", "serial port link directory")
@@ -85,7 +86,14 @@ func runStationCollector(args []string) (err error) {
 		if !filepath.IsAbs(*flash) {
 			return errors.New("invalid flash executor path")
 		}
-		o.Flash = stationflash.Executor(*flash, filepath.Join(o.Base, "flash"))
+		if o.Loaders == "" {
+			root := os.Getenv("DECKLAB_STATIC")
+			if root == "" {
+				root = "/usr/lib/decklab"
+			}
+			o.Loaders = filepath.Join(root, "flash-loaders", "manifest.json")
+		}
+		o.Flash = stationflash.Executor(*flash, filepath.Join(o.Base, "flashing"))
 		o.FlashFlags = stationflash.Features(*flash)
 	}
 	if *socket == "" {
