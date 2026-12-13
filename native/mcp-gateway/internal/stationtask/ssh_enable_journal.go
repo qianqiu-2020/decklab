@@ -31,10 +31,11 @@ func parseSSHEnableReceipt(raw json.RawMessage) (sshEnableReceipt, bool) {
 	closed := saved.FinishedAt != nil && *saved.FinishedAt >= *saved.StartedAt &&
 		saved.EndOff != nil && *saved.EndOff >= *saved.SerialWindow.StartOff
 	return saved, closed && (saved.State == "unconfirmed" && saved.Service == "" ||
-		saved.State == "exited" && *saved.EndOff > *saved.SerialWindow.StartOff && sshEnableServiceState(saved.Service))
+		saved.State == "exited" && *saved.EndOff > *saved.SerialWindow.StartOff && SSHEnableServiceState(saved.Service))
 }
 
-func sshEnableServiceState(service string) bool {
+// SSHEnableServiceState validates the status emitted by the fixed setup command.
+func SSHEnableServiceState(service string) bool {
 	switch service {
 	case "active", "activating", "inactive", "requires-root", "unsupported-systemd",
 		"unsupported-package-manager", "install-failed":

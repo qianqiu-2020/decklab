@@ -314,7 +314,7 @@ func (s *Station) submitAndWait(r request, timeout time.Duration) (int, object, 
 	if refusal, ok := payload["boot_marker_refusal"].(object); ok {
 		return 502, ref, problem(502, "/boot 标记初始化失败: "+text(refusal, "reason"))
 	}
-	for _, key := range []string{"code", "identity_confirmation", "ssh_user"} {
+	for _, key := range []string{"code", "identity_confirmation", "ssh_user", "sshd"} {
 		if val, ok := payload[key]; ok {
 			ref[key] = val
 		}

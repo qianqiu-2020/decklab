@@ -699,7 +699,7 @@ func canonicalBoardReceiptFields(raw json.RawMessage) bool {
 }
 
 func boardRecordedError(value string, cancelled bool) string {
-	if state, ok := strings.CutPrefix(value, "sshd 未能启动: "); ok && sshEnableServiceState(state) {
+	if state, ok := strings.CutPrefix(value, "sshd 未能启动: "); ok && SSHEnableServiceState(state) {
 		return value
 	}
 	switch value {

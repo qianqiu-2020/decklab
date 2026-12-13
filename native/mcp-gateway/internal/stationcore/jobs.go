@@ -24,17 +24,18 @@ type jobPool struct {
 // One job outlives the HTTP request that created it. Its only durable state
 // is the original task journal. Cancellation never submits another command.
 type job struct {
-	automatic bool
-	prepare   func(*job) error
-	s         *Station
-	r         request
-	target    view
-	ctx       context.Context
-	stop      context.CancelFunc
-	id, kind  string
-	admission stationtask.Admission
-	run       func(*job) error
-	stages    []object
+	automatic      bool
+	temporaryLease bool
+	prepare        func(*job) error
+	s              *Station
+	r              request
+	target         view
+	ctx            context.Context
+	stop           context.CancelFunc
+	id, kind       string
+	admission      stationtask.Admission
+	run            func(*job) error
+	stages         []object
 }
 
 func (p *jobPool) close() {
@@ -108,7 +109,7 @@ func (s *Station) cancelOperation(r request) (object, error) {
 	return object{"ok": true}, e
 }
 func taskKinds() []string {
-	return []string{"serial-command", "adb-command", "ssh-command", "identify", "ssh-connect", "adb-connect"}
+	return []string{"serial-command", "adb-command", "ssh-command", "identify", "ssh-connect", "adb-connect", "ssh-enable"}
 }
 
 var (
@@ -135,7 +136,7 @@ func (s *Station) submit(r request) (object, error) {
 		return nil, problem(403, "invalid shared terminal")
 	}
 	var digest string
-	if isTerminalJob(kind) {
+	if isTerminalJob(kind) || kind == "ssh-enable" {
 		if _, ok := r.data["request_id"]; !ok {
 			id = randomID()
 			r.data["request_id"] = id
@@ -203,6 +204,19 @@ func (s *Station) submit(r request) (object, error) {
 		doc, e = j.remoteCommand()
 	case "identify":
 		e = j.identify()
+	case "ssh-enable":
+		if !r.owner {
+			return nil, problem(403, "只有主访问身份可以启用 SSH")
+		}
+		if !r.only() {
+			return nil, problem(400, "invalid SSH enable request")
+		}
+		if !v.live() || v.serial() == "" || text(r.data, "serial") != v.serial() {
+			return nil, problem(409, "启用 SSH 需要已识别且在线的原串口连接")
+		}
+		doc = r.operationInput()
+		j.run = (*job).enableSSH
+		j.temporaryLease = r.path == "ssh-enable" && a.Proof == nil
 	case "ssh-connect", "adb-connect":
 		e = j.terminalJob()
 	default:
@@ -266,8 +280,14 @@ func (j *job) launch() (string, error) {
 	if err := j.s.grants.CheckActor(j.r.ctx, j.r.actor, j.r.generation); err != nil {
 		return "", err
 	}
+	if j.temporaryLease {
+		if e := j.acquireTemporaryLease(); e != nil {
+			return "", e
+		}
+	}
 	result, e := j.s.registry.Admit(j.r.ctx, j.admission)
 	if e != nil || result.Replayed {
+		j.releaseTemporaryLease()
 		return result.TaskID, e
 	}
 	j.id = result.TaskID
@@ -311,6 +331,7 @@ func (j *job) execute() {
 	p := &j.s.jobs
 	defer p.done.Done()
 	defer func() { j.stop(); p.mu.Lock(); delete(p.active, j.id); p.mu.Unlock() }()
+	defer j.releaseTemporaryLease()
 	durable := context.WithoutCancel(j.ctx)
 	started, err := j.s.registry.Queue(durable, stationtask.QueueRequest{TaskID: j.id, Operation: "claim", TracksOutcome: true})
 	if err != nil {

@@ -85,6 +85,9 @@ func (i *serialInput) handoff(r request, connection string, permitted func(strin
 }
 
 func (r request) proof() (*stationlease.Proof, error) {
+	if r.temporary != nil {
+		return r.temporary, nil
+	}
 	if r.data["execution_lease"] == nil {
 		return nil, nil
 	}

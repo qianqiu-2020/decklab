@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationaccess"
+	"decklab/mcp-gateway/internal/stationlease"
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
@@ -22,6 +23,7 @@ import (
 // access to this private listener. It never accepts actor headers from the
 // public network.
 type request struct {
+	temporary                       *stationlease.Proof
 	member                          object
 	share                           string
 	principal                       *principal
@@ -277,7 +279,7 @@ func (s *Station) handle(r request) (int, object, error) {
 		switch r.path {
 		case "identify":
 			return s.legacyIdentify(r)
-		case "ssh-connect", "adb-connect":
+		case "ssh-connect", "adb-connect", "ssh-enable":
 			if r.data["kind"] != nil {
 				return 400, nil, problem(400, "invalid terminal request")
 			}
@@ -286,6 +288,9 @@ func (s *Station) handle(r request) (int, object, error) {
 				return 404, nil, e
 			}
 			r.data["kind"], r.data["serial"], r.data["connection_id"] = r.path, v.serial(), v.connection()
+			if r.path == "ssh-enable" {
+				return s.submitAndWait(r, 270*time.Second)
+			}
 			return s.submitAndWait(r, time.Minute)
 		case "task-start":
 			data, e := s.submit(r)
