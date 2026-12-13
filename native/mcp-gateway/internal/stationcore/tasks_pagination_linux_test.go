@@ -3,7 +3,6 @@
 package stationcore
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,7 +17,7 @@ import (
 
 func TestHTTPTasksPagination(t *testing.T) {
 	f := apiStation(t, false)
-	db, err := sql.Open("sqlite", filepath.Join(f.s.config.Base, "registry.sqlite3"))
+	db, err := openFixtureRegistry(f.s)
 	if err != nil {
 		t.Fatal(err)
 	}

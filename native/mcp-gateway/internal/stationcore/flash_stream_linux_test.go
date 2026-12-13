@@ -4,11 +4,9 @@ package stationcore
 
 import (
 	"context"
-	"database/sql"
 	"decklab/mcp-gateway/internal/stationflash"
 	"encoding/json"
 	"maps"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -161,7 +159,7 @@ func TestStreamPreparationRequiresConfirmation(t *testing.T) {
 		return nil, context.Canceled
 	}
 	d := f.discoverOne(t)
-	db, e := sql.Open("sqlite", filepath.Join(f.s.config.Base, "registry.sqlite3"))
+	db, e := openFixtureRegistry(f.s)
 	if e != nil {
 		t.Fatal(e)
 	}

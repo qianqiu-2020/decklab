@@ -5,6 +5,7 @@ package stationcore
 import (
 	"bufio"
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -26,6 +27,16 @@ type apiFixture struct {
 	a      *attachment
 	server *httptest.Server
 	client *http.Client
+}
+
+// These fixtures need an attachment ID or a flash target from a running
+// collector. Wait for its journal writer at transaction start, just as the
+// registry does. Never create a new registry if the path is wrong.
+func openFixtureRegistry(s *Station) (*sql.DB, error) {
+	opts := url.Values{"mode": {"rw"}, "_pragma": {"busy_timeout(10000)"}, "_txlock": {"immediate"}}
+	path := filepath.Join(s.config.Base, "registry.sqlite3")
+	dsn := url.URL{Scheme: "file", Path: path, OmitHost: true, RawQuery: opts.Encode()}
+	return sql.Open("sqlite", dsn.String())
 }
 
 func apiStation(t *testing.T, perBoard bool) *apiFixture {

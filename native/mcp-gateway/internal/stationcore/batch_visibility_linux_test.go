@@ -3,7 +3,6 @@
 package stationcore
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,7 +18,7 @@ import (
 
 func taskWeb(t *testing.T, f *apiFixture) (*stationaccess.Store, *httptest.Server, string, func(string, ...any)) {
 	t.Helper()
-	db, err := sql.Open("sqlite", filepath.Join(f.s.config.Base, "registry.sqlite3"))
+	db, err := openFixtureRegistry(f.s)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,7 +4,6 @@ package stationcore
 
 import (
 	"context"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"maps"
@@ -220,7 +219,7 @@ func TestStorageHandoff(t *testing.T) {
 				return v, e
 			}
 			d := f.discoverOne(t)
-			db, e := sql.Open("sqlite", filepath.Join(f.s.config.Base, "registry.sqlite3"))
+			db, e := openFixtureRegistry(f.s)
 			if e != nil {
 				t.Fatal(e)
 			}

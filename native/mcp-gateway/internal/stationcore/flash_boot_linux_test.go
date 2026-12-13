@@ -4,7 +4,6 @@ package stationcore
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -83,7 +82,7 @@ func TestFlashBootCapabilities(t *testing.T) {
 			}
 			d := f.discoverOne(t)
 			// Establish the same association as a verified controlled download.
-			db, e := sql.Open("sqlite", filepath.Join(f.s.config.Base, "registry.sqlite3"))
+			db, e := openFixtureRegistry(f.s)
 			if e != nil {
 				t.Fatal(e)
 			}
