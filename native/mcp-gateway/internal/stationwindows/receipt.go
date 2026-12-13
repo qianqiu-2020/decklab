@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	receipt  = "station-processes.json"
+	receipt  = stationowner.ProcessReceipt
 	reload   = "station-web-reload.json"
 	shutdown = "station-shutdown.json"
 )
@@ -25,7 +25,9 @@ type record = map[string]any
 var errStopFailed = errors.New("station child shutdown failed; inspect station-processes.json")
 
 func read(base, name string) record {
-	raw, e := stationowner.ReadPrivate(filepath.Join(base, name), 64<<10)
+	return parseRecord(stationowner.ReadPrivate(filepath.Join(base, name), 64<<10))
+}
+func parseRecord(raw []byte, e error) record {
 	if e != nil {
 		return nil
 	}
@@ -98,7 +100,10 @@ func request(ctx context.Context, base, file string) (record, error) {
 		return nil, e
 	}
 	defer lock.Close()
-	current := read(base, receipt)
+	current := parseRecord(stationowner.ReadProcessReceipt(ctx, base))
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if current["state"] == "stopped" && file == shutdown {
 		return current, nil
 	}
@@ -163,7 +168,7 @@ func request(ctx context.Context, base, file string) (record, error) {
 // ConfirmParent rejects accidental direct launches and delayed bootstrap
 // messages from another supervisor generation.
 func (b Bootstrap) ConfirmParent(base string, parentPID int) bool {
-	m := read(base, receipt)
+	m := parseRecord(stationowner.ReadProcessReceipt(context.Background(), base))
 	pid, _ := m["supervisor_pid"].(json.Number)
 	n, e := pid.Int64()
 	if e != nil || parentPID <= 0 || n != int64(parentPID) || m["run_id"] != b.RunID {

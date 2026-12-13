@@ -1,12 +1,34 @@
-//go:build decklab_registry_slice
-
 package stationowner
 
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"time"
 )
+
+// ProcessReceipt is shared by the supervisor and its clients.
+const ProcessReceipt = "station-processes.json"
+
+// ReadProcessReceipt tolerates a brief Windows sharing conflict during
+// publication. It never retries a command or substitutes an earlier read.
+func ReadProcessReceipt(ctx context.Context, base string) ([]byte, error) {
+	path := filepath.Join(base, ProcessReceipt)
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		b, err := ReadPrivate(path, 64<<10)
+		if err == nil || attempt == 4 || !receiptBusy(err) {
+			return b, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
 
 // ReplaceRecord publishes a snapshot while other processes may be reading it.
 // The writer serializes updates. Only retry a rename blocked by a Windows

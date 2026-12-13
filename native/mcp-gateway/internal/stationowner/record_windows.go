@@ -1,5 +1,3 @@
-//go:build decklab_registry_slice
-
 package stationowner
 
 import (
@@ -8,6 +6,11 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+func receiptBusy(err error) bool {
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
+		errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
+}
 
 // RecordBusy identifies a failed rename that a reader could have blocked.
 func RecordBusy(path string, err error) bool {

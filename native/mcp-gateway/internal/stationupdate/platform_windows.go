@@ -1,6 +1,7 @@
 package stationupdate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 	"unsafe"
 
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationtitanx"
 	"golang.org/x/sys/windows"
 )
@@ -66,28 +68,37 @@ func interactive() bool {
 }
 func (s *Service) available() bool      { return interactive() || s.WebStatus() == "ready" }
 func (s *Service) PackageAllowed() bool { return s != nil && s.setupErr == nil && interactive() }
-func (s *Service) station() object {
-	return readObject(filepath.Join(s.Base, "station-processes.json"), 64<<10)
+
+// Validate the same snapshot whose process IDs will be checked after reload.
+func (s *Service) station(ctx context.Context) object {
+	if !s.WebSupported() {
+		return nil
+	}
+	b, err := stationowner.ReadProcessReceipt(ctx, s.Base)
+	if err != nil {
+		return nil
+	}
+	observed := decode(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")))
+	if observed["state"] != "running" && observed["state"] != "web-exited" || !maps.Equal(child(observed, "web_compatibility"), s.assets.identity) || observed["agent_pid"] == nil || observed["backend_pid"] == nil {
+		return nil
+	}
+	return observed
 }
 func (s *Service) WebStatus() string {
 	if privileged() {
 		return "administrator-token"
 	}
-	if !s.WebSupported() {
-		return "split-unavailable"
-	}
-	observed := s.station()
-	if observed["state"] != "running" && observed["state"] != "web-exited" || !maps.Equal(child(observed, "web_compatibility"), s.assets.identity) || observed["agent_pid"] == nil || observed["backend_pid"] == nil {
+	if s.station(context.Background()) == nil {
 		return "split-unavailable"
 	}
 	return "ready"
 }
 func (s *Service) restart(ctx context.Context) (reload, error) {
-	if s.WebStatus() != "ready" || s.reload == nil {
+	if privileged() || s == nil || s.reload == nil {
 		return nil, errReady
 	}
-	before := s.station()
-	if before["web_runtime"] != s.WebRuntime() || !reflect.DeepEqual(before["web_component"], s.WebComponent()) {
+	before := s.station(ctx)
+	if before == nil || before["web_runtime"] != s.WebRuntime() || !reflect.DeepEqual(before["web_component"], s.WebComponent()) {
 		return nil, errReady
 	}
 	return func(target *slot) error {
@@ -99,14 +110,25 @@ func (s *Service) restart(ctx context.Context) (reload, error) {
 		if e != nil || observed["web_pid"] == nil || observed["web_runtime"] != target.runtimeHash() || !reflect.DeepEqual(observed["web_component"], target.component()) {
 			return errReady
 		}
-		for _, k := range []string{"agent_pid", "backend_pid"} {
-			if fmt.Sprint(observed[k]) != fmt.Sprint(before[k]) {
-				return errReady
-			}
+		if !sameStationWorkers(before, observed) {
+			return errReady
 		}
 		return nil
 	}, nil
 }
+
+func sameStationWorkers(before, observed object) bool {
+	if run := get(before, "run_id"); run != "" && get(observed, "run_id") != run {
+		return false
+	}
+	for _, k := range []string{"agent_pid", "backend_pid"} {
+		if fmt.Sprint(observed[k]) != fmt.Sprint(before[k]) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) submit(ctx context.Context, r request) error {
 	if !s.gate.TryLock() {
 		return errBusy

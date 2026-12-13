@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationcases"
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationtitanx"
 )
 
@@ -57,7 +58,7 @@ func titanXStation(base string, link *Link) stationtitanx.Station {
 	}
 	s.State = func(ctx context.Context) string {
 		if runtime.GOOS == "windows" {
-			raw, e := os.ReadFile(filepath.Join(base, "station-processes.json"))
+			raw, e := stationowner.ReadProcessReceipt(ctx, base)
 			if e != nil {
 				return "inactive"
 			}
