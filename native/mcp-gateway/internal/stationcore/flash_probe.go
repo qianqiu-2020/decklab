@@ -4,6 +4,7 @@ package stationcore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"decklab/mcp-gateway/internal/stationtask"
@@ -96,23 +97,23 @@ func (s *Station) handleFlashTarget(r request) (int, object, error) {
 	case <-r.ctx.Done():
 		return 0, object{"task_id": id}, r.ctx.Err()
 	case e = <-j.settled:
-		if e != nil {
-			if s.registry.Lost() {
-				return 503, object{"task_id": id}, problem(503, "USB capability probe outcome unknown; read the original task")
-			}
-			return 0, object{"task_id": id}, e
+		if s.registry.Lost() {
+			return 503, object{"task_id": id}, problem(503, "USB capability probe outcome unknown; read the original task")
 		}
 	}
-	receipt, e := s.readJob(r, id)
-	if e != nil {
-		return 0, nil, e
-	}
+	receipt, readErr := s.readJob(r, id)
 	task, _ := receipt["task"].(*stationtask.TaskReceipt)
+	if e != nil {
+		return 0, probeFailureReference(q, task), e
+	}
+	if readErr != nil {
+		return 0, object{"task_id": id}, readErr
+	}
 	if task == nil {
 		return 503, object{"task_id": id}, problem(503, "missing USB inspection receipt")
 	}
 	if task.State != "completed" {
-		return 409, object{"task_id": id}, problem(409, task.Error)
+		return 409, probeFailureReference(q, task), problem(409, task.Error)
 	}
 	row, e = s.getFlash(r.ctx, row.ID, &row.Generation)
 	if e != nil {
@@ -130,6 +131,29 @@ func (s *Station) handleFlashTarget(r request) (int, object, error) {
 		return 0, nil, e
 	}
 	return 200, object{"ok": true, "target": s.presentFlash(row, doc), "capabilities": caps}, nil
+}
+
+// The browser stops inspecting other candidates when an error carries a
+// task ID. Only the committed terminal receipt proves the probe released
+// its holds. Missing or inconsistent evidence must keep the original ID.
+func probeFailureReference(q stationtask.FlashProbe, task *stationtask.TaskReceipt) object {
+	ref := object{"task_id": q.TaskID}
+	if task == nil || task.ID != q.TaskID || task.Actor != q.Actor || task.Kind != "flash-inspect" ||
+		len(task.FlashTargets) != 1 || task.FlashTargets[0].TargetID != q.TargetID || task.FlashTargets[0].Generation != q.Generation {
+		return ref
+	}
+	if pendingRecovery(task) {
+		ref["recovery_required"] = true
+		return ref
+	}
+	var result, flash object
+	if (task.State == "failed" || task.State == "cancelled") && string(task.Outcome) == `"not-issued"` &&
+		json.Unmarshal(task.Result, &result) == nil && result["cleanup_confirmed"] == true &&
+		json.Unmarshal(task.Flash, &flash) == nil && flash["phase"] == "inspection-stopped" &&
+		flash["cleanup_confirmed"] == true && flash["recovery_required"] == false {
+		return nil
+	}
+	return ref
 }
 
 func flashDetail(e error) string {
