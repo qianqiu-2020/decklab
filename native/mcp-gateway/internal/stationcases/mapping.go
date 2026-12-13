@@ -292,7 +292,8 @@ func (w Workbench) source() (object, error) {
 	if w.System != "" {
 		info, e := os.Lstat(w.System)
 		if e == nil {
-			if !info.Mode().IsRegular() || info.Mode().Perm()&0037 != 0 || info.Size() > 65536 {
+			// Windows mode bits reflect the read-only attribute, not the file ACL.
+			if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0037 != 0 || info.Size() > 65536 {
 				return nil, configError
 			}
 			f, e := os.Open(w.System)

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -333,5 +334,34 @@ func TestCaseWorkbenchSource(t *testing.T) {
 	cfg, _, e = w.Read()
 	if e != nil || cfg["slots"].(object)["2"] != nil {
 		t.Fatal("applied another station's overlay")
+	}
+	for _, mode := range []os.FileMode{0644, 0660} {
+		if e := os.Chmod(w.System, mode); e != nil {
+			t.Fatal(e)
+		}
+		cfg, _, err := w.Read()
+		if runtime.GOOS == "windows" {
+			if err != nil || cfg["node_id"] != "station" {
+				t.Fatalf("Windows system file rejected or replaced by GUI settings: %v", err)
+			}
+		} else if !errors.Is(err, configError) {
+			t.Fatalf("expected system file mode %04o to be rejected, got %v", mode, err)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		base := t.TempDir()
+		user := Paths(base)
+		if user.System != "" || user.ConfigPath() != filepath.Join(base, "titanx", "titanx.json") {
+			t.Fatal("expected a per-user Windows workbench")
+		}
+		if err := os.Mkdir(user.GUI, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(user.ConfigPath(), []byte(`{"node_id":"local"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if cfg, err := workbench(base); err != nil || cfg["node_id"] != "local" {
+			t.Fatalf("failed to read Windows user configuration: %v", err)
+		}
 	}
 }
