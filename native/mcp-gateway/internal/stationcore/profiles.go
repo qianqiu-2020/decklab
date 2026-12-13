@@ -304,6 +304,8 @@ func (o *Options) LoadEnvironment() error {
 	return o.loadEnvironment(os.LookupEnv)
 }
 func (o *Options) loadEnvironment(lookup func(string) (string, bool)) error {
+	o.K3USBSpeed, _ = lookup("DECKLAB_FLASH_K3_USB_SPEED")
+	o.USB2Ports, _ = lookup("DECKLAB_FLASH_USB2_PORTS")
 	var idle int
 	for _, v := range []struct {
 		name     string

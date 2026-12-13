@@ -49,7 +49,7 @@ func (a *diskAttempt) makeLoader(j *job, mode string) error {
 			return e
 		}
 		train := s.training.Find(root, a.device, mat.FSBLDigest())
-		bundle, e = mat.Stage(j.ctx, root, path, text(a.profile, "chip_family"), mode, false, train)
+		bundle, e = mat.Stage(j.ctx, root, path, text(a.profile, "chip_family"), mode, a.usb2(s), train)
 		if e != nil {
 			return e
 		}
@@ -84,6 +84,12 @@ func (a *diskAttempt) makeLoader(j *job, mode string) error {
 
 func (a *diskAttempt) prepareLoader(j *job) error {
 	base := a.binding()
+	if a.usb2(j.s) {
+		if !j.s.flashFeatures(j.ctx)["k3_usb_speed"] {
+			return problem(503, "USB 2 transfer requires an updated executor")
+		}
+		base["skip_usb3"] = true
+	}
 	base["task_id"], base["attempt_id"] = a.q.TaskID, a.q.TaskID
 	if a.profile["ram_loader_protocol"] == stationflash.K1NOR {
 		base["mode"] = "partitions"

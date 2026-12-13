@@ -101,6 +101,10 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	if !ready && !rom {
 		return caps, nil
 	}
+	if k3 && gpt {
+		caps["calibrate_supported"] = true
+		caps["flash_configuration"] = s.tuning.Find(s.flashRoot(), usb)
+	}
 	if gpt && family && (rom || ready && k3 && p["ram_loader_protocol"] == stationflash.K3RAM) {
 		reason := s.ramReason(p, flags)
 		caps["ram_boot_supported"] = reason == ""

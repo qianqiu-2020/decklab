@@ -27,6 +27,7 @@ type diskAttempt struct {
 	profile, device   object
 	workspace, prefix string
 	storage           bool
+	settled           chan error
 }
 
 func (s *Station) startStorage(r request) (int, object, error) {
@@ -85,7 +86,7 @@ func (s *Station) newDiskAttempt(r request, q stationtask.FlashPrepare) (*diskAt
 	if q.Serial == "" {
 		return nil, problem(409, "USB storage inspection requires the previously verified board")
 	}
-	if r.data["binding_revision"] != json.Number("1") {
+	if q.Action != "calibrate-match" && r.data["binding_revision"] != json.Number("1") {
 		return nil, problem(409, "flash binding changed; refresh capabilities")
 	}
 	if q.Proof, e = r.proof(); e != nil {
@@ -114,7 +115,7 @@ func (a *diskAttempt) canReadNOR(s *Station) bool {
 	return a.profile["chip_family"] == "k3" && a.profile["ram_loader_protocol"] == stationflash.K3RAM
 }
 func (a *diskAttempt) launch(s *Station, r request, run func(*job) error) (int, object, error) {
-	j := &job{s: s, r: r, kind: text(r.data, "kind"), run: run}
+	j := &job{s: s, r: r, kind: text(r.data, "kind"), run: run, settled: a.settled}
 	if a.storage {
 		ws := &storageWorkspace{j: j, w: &writeAttempt{diskAttempt: a}, selected: make(chan struct{})}
 		j.run = ws.run

@@ -23,6 +23,7 @@ func (w *writeAttempt) components(ctx context.Context, s *Station) ([]flashPart,
 		return nil, e
 	}
 	reset := in["reset_after"] == true
+	config := w.tuning(s)
 	var out []flashPart
 	add := func(label string, component object, last bool) error {
 		plan, dir := child(component, "plan"), text(component, "workspace")
@@ -34,6 +35,9 @@ func (w *writeAttempt) components(ctx context.Context, s *Station) ([]flashPart,
 			return problem(409, "flash plan is not ready to write")
 		}
 		req := w.binding()
+		if config != nil {
+			req["tuning"] = config["tuning"]
+		}
 		if profile := child(component, "execution_profile"); profile != nil {
 			if e := stationflash.CheckExecutionProfile(ctx, s.flashRoot(), dir, w.profile, profile, nil); e != nil {
 				return e

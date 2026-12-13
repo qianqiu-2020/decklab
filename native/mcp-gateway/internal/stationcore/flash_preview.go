@@ -207,7 +207,7 @@ func (p *imagePlan) component(intent object, id, scope string) (object, error) {
 				return nil, e
 			}
 			train := j.s.training.Find(base, a.device, mat.FSBLDigest())
-			bundle, e = mat.Stage(j.ctx, base, workspace, family, "flash", false, train)
+			bundle, e = mat.Stage(j.ctx, base, workspace, family, "flash", a.usb2(j.s), train)
 			if e != nil {
 				return nil, e
 			}

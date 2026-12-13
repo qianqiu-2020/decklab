@@ -48,6 +48,7 @@ type Options struct {
 	Flash                    stationflash.Execute
 	FlashProgram             string
 	FlashFlags               stationflash.Capabilities
+	K3USBSpeed, USB2Ports    string
 	Artifacts                stationartifact.Policy
 	ADBTerminal              func(context.Context, stationadb.Device, int, int) (stationadb.Terminal, error)
 	SSHTerminal              func(context.Context, stationadb.SSHOptions, int, int, func() error) (stationadb.Terminal, error)
@@ -70,6 +71,7 @@ type Station struct {
 	usb        flashScan
 	flashCache flashCache
 	training   stationflash.TrainingCache
+	tuning     stationflash.TuningStore
 	echo       echoWatch
 	artifacts  *stationartifact.Store
 	config     Options
