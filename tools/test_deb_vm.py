@@ -23,14 +23,17 @@ import grp, importlib.util, os, pathlib, pwd, stat, subprocess, time
 import installed_native_check as native
 from contextlib import contextmanager
 from hashlib import sha256
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from http.cookiejar import CookieJar
+from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 from zipfile import ZipFile
 import json
 
 # Measure the service actions requested by DeckLab's package scripts. Keep
 # Ubuntu's needrestart in list mode so it cannot replace the collector itself.
 os.environ['NEEDRESTART_MODE'] = 'l'
-owner_password = pathlib.Path('/etc/decklab-check-web.env').read_text().partition('=')[2].strip()
+owner_password = pathlib.Path('/etc/decklab-check-web').read_text().strip()
 
 def command(*args):
     return subprocess.check_output(args, text=True)
@@ -40,6 +43,43 @@ def check_mcp():
     subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', 'http://127.0.0.1:8898',
                     '--owner-token-env', 'DECKLAB_TOKEN'], env=dict(os.environ, DECKLAB_TOKEN=owner_password),
                    check=True, timeout=30)
+def check_browser_session(browser):
+    with browser.open('http://127.0.0.1:8898/api/access', timeout=5) as response:
+        access = json.load(response)
+        assert access['admin_signed_in'] is True and access['admin_browser_session'] is True
+
+def first_login():
+    # Persist the administrator password where both the Web service and
+    # component updater will find it, including after a service restart.
+    origin = 'http://127.0.0.1:8898'
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            with urlopen(origin + '/', timeout=2) as page:
+                assert page.geturl() == origin + '/setup'
+                break
+        except OSError:
+            time.sleep(.1)
+    else:
+        raise AssertionError('first-run page unavailable')
+    try:
+        urlopen(origin + '/api/devices', timeout=2).close()
+    except HTTPError as error:
+        assert error.code == 428
+    else:
+        raise AssertionError('device access before first login')
+    body = urlencode({'password': owner_password, 'confirm': owner_password}).encode()
+    request = Request(origin + '/setup', data=body, headers={'Origin': origin,
+                      'Content-Type': 'application/x-www-form-urlencoded'})
+    browser = build_opener(HTTPCookieProcessor(CookieJar()))
+    with browser.open(request, timeout=5) as response:
+        assert response.status == 200 and response.geturl() == origin + '/?setup=workstation'
+    check_browser_session(browser)
+    with station_request(origin + '/api/access', timeout=5) as response:
+        assert json.load(response)['admin_signed_in'] is True
+    print('PASS: first login saved through the installed setup form', flush=True)
+    return browser
+
 def ready():
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
@@ -227,6 +267,7 @@ for family in ('-4', '-6'):
     assert not command('ip', family, 'route', 'show', 'default').strip()
 assert importlib.util.find_spec('mcp') is None
 assert not os.environ.get('DECKLAB_MCP_PYTHON')
+browser = first_login()
 first = ready()
 fingerprint = pathlib.Path('/usr/lib/decklab/.collector-build-id')
 installed_id = fingerprint.read_bytes()
@@ -288,6 +329,7 @@ with https_acceptance(config) as (check_https, image_https):
         first = upgrade_previous(first, check_https, config.read_bytes())
         # This exercises the native prerm/postinst abort-upgrade pair too.
         reject_wrong_edition(first, check_https, config.read_bytes())
+    check_browser_session(browser)
     native.assert_dependencies('/tmp/decklab.deb')
     native.installed_layout(installed_version())
     agent_ready()
@@ -302,6 +344,7 @@ with https_acceptance(config) as (check_https, image_https):
     subprocess.run(['decklabctl', 'devices'], env=dict(os.environ, DECKLAB_TOKEN=owner_password), check=True)
     credentials('seed')
     check_web_component(config.read_bytes())
+    check_browser_session(browser)
     unchanged = install('/tmp/decklab.deb')
     assert 'collector kept running (collector code unchanged)' in unchanged
     assert ready() == first
@@ -336,6 +379,7 @@ if previous and native.package_field(initial, 'Version') == '1.19.185':
         assert current != second and current == int(command(
             'systemctl', 'show', '-p', 'MainPID', '--value', 'decklab-collector.service'))
         second = current
+        check_browser_session(browser)
         agent_ready()
         credentials('check')
         check_mcp()
@@ -449,10 +493,8 @@ def main():
             '      - ' + key.with_suffix('.pub').read_text().strip() + '\n'
             'write_files:\n  - path: /etc/systemd/system/decklab-collector.service.d/check.conf\n'
             '    content: |\n      [Service]\n      Environment=DECKLAB_BY_PATH=/tmp/no-serial-devices\n'
-            '  - path: /etc/systemd/system/decklab.service.d/check.conf\n'
-            '    content: |\n      [Service]\n      EnvironmentFile=/etc/decklab-check-web.env\n'
-            '  - path: /etc/decklab-check-web.env\n    permissions: "0600"\n'
-            f'    content: |\n      DECKLAB_AUTH_TOKEN={secrets.token_hex(24)}\n'
+            '  - path: /etc/decklab-check-web\n    permissions: "0600"\n'
+            f'    content: |\n      {secrets.token_hex(24)}\n'
             'runcmd:\n  - [mkdir, -p, /tmp/no-serial-devices]\n')
         subprocess.run(['genisoimage', '-quiet', '-output', str(root / 'seed.iso'), '-volid', 'cidata',
                         '-joliet', '-rock', str(root / 'user-data'), str(root / 'meta-data')], check=True)
