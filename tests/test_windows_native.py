@@ -38,7 +38,13 @@ class WindowsInstallerDefaults(unittest.TestCase):
         self.assertRegex(code, r"if\s+letter\s*=\s*ord\('c'\)\s+then\s+continue")
         self.assertRegex(code, r"getdrivetype\(drive\)\s*<>\s*3\s+then\s+continue")
         self.assertRegex(code, r"getspaceondisk64\(drive,\s*free,\s*total\).*free\s*<=\s*bestfree")
-        self.assertRegex(code, r"(?s)if not createdir\(dir\) then exit;.*?deletefile\(probe\).*?finally\s+if not removedir\(dir\)")
+        self.assertLess(code.index('if not supportsupgrade(drive)'), code.index("if caninstallin(drive +"))
+        self.assertIn(r"if copy(buffer, 1, 4) = '\??\' then exit", code)
+        self.assertIn('getvolumenameforvolumemountpointw@', code)
+        self.assertIn('getvolumeinformationw@', code)
+        self.assertIn("'ntfs' + #0", code)
+        self.assertRegex(code, r"(?s)if not createdir\(dir\) then exit;.*?createprobefile\([^;]*?, 1, \$04000100, 0\);"
+                               r".*?closeprobe\(probe\).*?finally\s+if not removedir\(dir\)")
 
     def test_optional_driver_and_container_actions(self):
         def flags(section, pattern):

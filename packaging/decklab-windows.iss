@@ -535,26 +535,47 @@ end;
 function GetDriveType(RootPath: String): LongWord;
   external 'GetDriveTypeW@kernel32.dll stdcall';
 
-function CreateProbeFile(Dir, Prefix: String; Unique: LongWord; Buffer: String): LongWord;
-  external 'GetTempFileNameW@kernel32.dll stdcall';
+function DriveTarget(Name, Buffer: String; Capacity: LongWord): LongWord;
+  external 'QueryDosDeviceW@kernel32.dll stdcall';
+function VolumeRoot(Drive, Buffer: String; Capacity: LongWord): Integer;
+  external 'GetVolumeNameForVolumeMountPointW@kernel32.dll stdcall';
+function VolumeInfo(Drive: String; LabelBuffer: THandle; LabelSize: LongWord;
+  Serial, ComponentSize, Flags: THandle; FileSystem: String; Capacity: LongWord): Integer;
+  external 'GetVolumeInformationW@kernel32.dll stdcall';
+function CreateProbeFile(Name: String; Access, Share: LongWord; Security: THandle;
+  Disposition, Flags: LongWord; Template: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function CloseProbe(Handle: THandle): Integer;
+  external 'CloseHandle@kernel32.dll stdcall';
 
-{ A disk may be writable even if the current user cannot create files at
-  its root. Check the actual application directory with the current token. }
-function CanInstallIn(Dir: String): Boolean;
+{ Use real NTFS volume roots, as required by the upgrade transaction.
+  SUBST aliases can report DRIVE_FIXED even when they point inside C:. }
+function SupportsUpgrade(Drive: String): Boolean;
 var
-  Probe: String;
+  Buffer: String;
 begin
   Result := False;
-  { Never test inside a pre-existing directory or adopt another user's data. }
+  SetLength(Buffer, 512);
+  if DriveTarget(Copy(Drive, 1, 2), Buffer, Length(Buffer)) = 0 then Exit;
+  if Copy(Buffer, 1, 4) = '\??\' then Exit;
+  if VolumeRoot(Drive, Buffer, Length(Buffer)) = 0 then Exit;
+  if VolumeInfo(Drive, 0, 0, 0, 0, 0, Buffer, Length(Buffer)) = 0 then Exit;
+  Result := Copy(Buffer, 1, 5) = 'NTFS' + #0;
+end;
+
+{ Test create, write and delete access only inside a new directory. }
+function CanInstallIn(Dir: String): Boolean;
+var
+  Probe: THandle;
+begin
+  Result := False;
   if DirExists(Dir) or FileExists(Dir) then Exit;
   if not CreateDir(Dir) then Exit;
   try
-    SetLength(Probe, 260);
-    if CreateProbeFile(Dir, 'dlb', 0, Probe) <> 0 then
-    begin
-      if Pos(#0, Probe) > 0 then SetLength(Probe, Pos(#0, Probe) - 1);
-      Result := DeleteFile(Probe);
-    end;
+    { GENERIC_WRITE | DELETE, CREATE_NEW, DELETE_ON_CLOSE | TEMPORARY.
+      A failed permission check must not leave a probe file behind. }
+    Probe := CreateProbeFile(AddBackslash(Dir) + 'dlb.tmp', $40010000, 0, 0, 1, $04000100, 0);
+    if Probe <> THandle(-1) then Result := CloseProbe(Probe) <> 0;
   finally
     if not RemoveDir(Dir) then
     begin
@@ -578,6 +599,7 @@ begin
     Drive := Chr(Letter) + ':\';
     if GetDriveType(Drive) <> 3 then Continue;
     if not GetSpaceOnDisk64(Drive, Free, Total) or (Free <= BestFree) then Continue;
+    if not SupportsUpgrade(Drive) then Continue;
     if CanInstallIn(Drive + 'decklab-installed') then
     begin
       BestFree := Free;

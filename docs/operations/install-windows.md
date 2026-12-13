@@ -2,7 +2,14 @@
 
 从[最新版发布页](https://github.com/qianqiu-2020/decklab/releases/latest)顶部下载并运行 Windows x64 完整安装器。网页、终端、MCP、ADB、Fastboot、刷机、远程桌面、设备助手与图形用例随包安装。
 
-用日常 Windows 账户直接运行安装器。安装、启动、升级和卸载 DeckLab 默认无需管理员权限。首次安装优先选 C 盘以外剩余空间最大的可写本地固定盘，安装目录为盘符下的 `decklab-installed`。没有合适的盘时使用 `%LOCALAPPDATA%\Programs\DeckLab`。升级沿用原安装目录。若安装器旁边有旧版便携安装或保留的数据，请核对向导显示的原位置。也可以手动选择当前账户有写入权限的目录。
+用日常 Windows 账户直接运行安装器。安装、启动、升级和卸载 DeckLab 默认无需管理员权限。首次安装优先选 C 盘以外剩余空间最大的可写 NTFS 本地固定盘，安装到该盘根目录下的 `decklab-installed`。选盘时会跳过映射的文件夹和已占用的目标目录。没有合适的盘时使用 `%LOCALAPPDATA%\Programs\DeckLab`。升级沿用原安装目录。若安装器旁边有旧版便携安装或保留的数据，请核对向导显示的原位置。手动选址时，请选择本机 NTFS 卷上当前账户可写的目录，确保后续能升级。
+
+如需确认当前账户的安装位置，可在 PowerShell 中只读查询安装记录。
+
+```powershell
+Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA}_is1' |
+    Select-Object InstallLocation, DisplayVersion
+```
 
 安装后从开始菜单打开 DeckLab，默认入口是 `http://127.0.0.1:8898/`。接入串口后按 COM 端口或板卡名称查找。外置板控驱动可在「系统配置 → 插件市场」安装。[设备身份](../modules/device-identity.md) · [硬件控制](../modules/hardware-control.md)
 
