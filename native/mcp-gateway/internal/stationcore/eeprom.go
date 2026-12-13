@@ -16,10 +16,12 @@ import (
 // eepromAttempt lives only for one accepted journal entry. The registry
 // owns the generation, digest of the prior read and all endpoint holds.
 type eepromAttempt struct {
-	q         stationtask.FlashPrepare
-	device    object
-	expected  string
-	workspace string
+	slot        *slotAttempt
+	observation json.RawMessage
+	q           stationtask.FlashPrepare
+	device      object
+	expected    string
+	workspace   string
 }
 
 func (s *Station) startEEPROM(r request) (int, object, error) {
@@ -195,6 +197,7 @@ func (a *eepromAttempt) run(j *job) error {
 		return stationtask.ErrRegistryLost
 	}
 	finish := a.record("finish")
+	finish.Observation = a.observation
 	finish.Cleanup = confirmedCleanup(err)
 	if err == nil {
 		finish.Result, err = flashDocument(result, 8192)
@@ -263,7 +266,16 @@ func (a *eepromAttempt) execute(j *job) (object, error) {
 		if e = a.check(j, false); e != nil {
 			return nil, e
 		}
-		devices, e := j.s.usbDevices(j.ctx, a.device, "")
+		var devices []object
+		if a.slot == nil {
+			devices, e = j.s.usbDevices(j.ctx, a.device, "")
+		} else {
+			candidate, err := a.slot.linkedDevice(j, a.device, a.q.Selector, true)
+			if err != nil {
+				return nil, err
+			}
+			devices = []object{candidate}
+		}
 		if e != nil {
 			return nil, e
 		}
@@ -280,9 +292,31 @@ func (a *eepromAttempt) execute(j *job) (object, error) {
 			if e = a.prepareReader(j, devices[0]); e != nil {
 				return nil, e
 			}
+			if a.slot != nil {
+				devices[0], e = a.slot.linkedDevice(j, a.device, a.q.Selector, false)
+				if e != nil {
+					return nil, e
+				}
+			}
 		case "loader":
 		default:
 			return nil, problem(409, "当前 USB 设备没有可读取 EEPROM 的下载加载器")
+		}
+		if a.slot != nil {
+			if id := child(devices[0], "identity")["eeprom-serial"]; id != nil {
+				if _, ok := id.(string); !ok {
+					return nil, problem(409, "下载设备身份字段无效")
+				}
+			}
+			a.slot.probed = text(child(devices[0], "identity"), "eeprom-serial")
+			if a.slot.stage != nil {
+				if e = a.slot.stage("reading-board-serial"); e != nil {
+					return nil, e
+				}
+			}
+			if e = a.check(j, false); e != nil {
+				return nil, e
+			}
 		}
 	}
 	m["device"] = a.device
@@ -298,6 +332,12 @@ func (a *eepromAttempt) execute(j *job) (object, error) {
 	}
 	if a.expected != "" && sn != a.expected {
 		return nil, problem(409, "USB 读到的板载序列号与当前开发板不一致，请核对接线。")
+	}
+	if a.slot != nil {
+		a.observation, e = a.slot.observation(j, a, sn)
+		if e != nil {
+			return nil, e
+		}
 	}
 	result := object{"ok": true, "serial": sn, "mac": mac, "digest": digest}
 	if save {

@@ -2,27 +2,13 @@ package stationapi
 
 import (
 	"context"
+	"decklab/mcp-gateway/internal/stationlog"
 	"encoding/json"
 	"errors"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
-)
-
-var (
-	bannerTime  = regexp.MustCompile(`^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?\s+`)
-	bannerNoise = regexp.MustCompile(`(?i)fastboot_handle_command|unknown variable|usb_[rt]x_bytes|getvar`)
-	bootBanners = []struct {
-		name string
-		re   *regexp.Regexp
-	}{
-		{"bootrom", regexp.MustCompile(`^ROM: usb download handler`)},
-		{"spl", regexp.MustCompile(`^(U-Boot SPL \d{4}\.|DDR training consume)`)},
-		{"uboot-download", regexp.MustCompile(`^U-Boot \d{4}\.\d\d`)},
-		{"linux", regexp.MustCompile(`^((\[\s*\d+\.\d+\]\s*)?Linux version \d|\S+ login:\s*$|Welcome to .*Linux)`)},
-	}
 )
 
 func shortLine(s string) string {
@@ -54,17 +40,10 @@ func stageEvidence(mode string, lines []any, ev Object) (string, string) {
 		if i+3 >= len(lines) {
 			tail = append(tail, shortLine(text))
 		}
-		line := strings.TrimLeft(bannerTime.ReplaceAllString(text, ""), "\x00 \t")
-		if bannerNoise.MatchString(line) {
-			continue
-		}
-		for _, b := range bootBanners {
-			if b.re.MatchString(line) {
-				last = b.name
-				saw = saw || same(last)
-				ev["serial_last_marker"] = Object{"stage": last, "text": shortLine(text)}
-				break
-			}
+		if stage := stationlog.BootStage(text); stage != "" {
+			last = stage
+			saw = saw || same(last)
+			ev["serial_last_marker"] = Object{"stage": last, "text": shortLine(text)}
 		}
 	}
 	if len(tail) > 0 {

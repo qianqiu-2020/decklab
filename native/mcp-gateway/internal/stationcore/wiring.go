@@ -171,6 +171,10 @@ func (s *Station) slots(r request) (object, error) {
 	if e != nil {
 		return nil, problem(503, "无法读取工位接线")
 	}
+	switch action {
+	case "verify-slot", "identify-slot", "identify-serial-slot":
+		return s.startSlot(r, cfg)
+	}
 	if action == "retry-slot-save" {
 		return s.retrySlotSave(r, cfg)
 	}
