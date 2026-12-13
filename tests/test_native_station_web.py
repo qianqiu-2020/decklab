@@ -508,6 +508,8 @@ class NativeWebTests(unittest.TestCase):
 
         serial, key = 'BOARD-ACTION', 'fixture-uart'
         entity = 'button.fixture_board_0_reset'
+        download = 'button.fixture_board_0_fastboot_mode'
+        base = None
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
@@ -519,15 +521,17 @@ class NativeWebTests(unittest.TestCase):
                 pass
 
             def do_GET(self):
-                if self.headers.get('Authorization') != 'Bearer ' + secret or self.path != '/api/states/' + entity:
+                if self.headers.get('Authorization') != 'Bearer ' + secret or self.path not in ('/api/states/' + entity, '/api/states/' + download):
                     self.send_error(404)
                     return
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(json.dumps(dict(entity_id=entity, state='idle')).encode())
+                self.wfile.write(json.dumps(dict(entity_id=self.path.split('/')[-1], state='idle')).encode())
 
             def do_POST(self):
                 presses.append((self.path, json.loads(self.rfile.read(int(self.headers['Content-Length'])))))
+                if presses[-1][1]['entity_id'] == download:
+                    (base / 'pressed').touch()
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(b'[]')
@@ -539,7 +543,7 @@ class NativeWebTests(unittest.TestCase):
         self.addCleanup(thread.join, 4)
         self.addCleanup(srv.shutdown)
         origin = 'http://127.0.0.1:%d' % srv.server_port
-        slot = dict(serial=serial, name='控制器 🚀', area='台架', allow_agent=False, entities={'reset': entity})
+        slot = dict(serial=serial, name='控制器 🚀', area='台架', allow_agent=False, entities={'reset': entity, 'enter-download': download})
         doc = dict(home_assistant={origin:dict(slots={'station/0':slot}, secret_token=secret)})
 
         @contextmanager
@@ -563,8 +567,52 @@ class NativeWebTests(unittest.TestCase):
                 store.close()
             handoff.write(root / 'collector-handoff.json', [dict(by_path=key, dev=device, serial=serial,
                           identity=[info.st_dev, info.st_ino, info.st_rdev])])
-            with native_process(self, root, directory):
-                yield
+            nonlocal base
+            base = root
+            executor = root / 'fake-usb'
+            executor.write_text('#!' + sys.executable + '\n' + """
+import json
+from pathlib import Path
+import sys
+root = Path(__file__).parent
+if sys.argv[1] == '--capabilities':
+    print('{}')
+    sys.exit()
+assert sys.argv[1:3] == ['discover', '--request']
+q = json.loads(Path(sys.argv[3]).read_text())
+devices = []
+if (root / 'pressed').exists():
+    dev = dict(device=dict(port_path=[1,2,3], vendor_id=0x361c, product_id=0x1001, usb_address=11),
+               mode='loader', usb_link_speed=3)
+    if q.get('probe'):
+        (root / 'echo').write_text(q['link_token'])
+        sn = 'BOARD-ACTION'
+        dev.update(identity={'serialno':sn,'eeprom-serial':sn,'version-bootloader':'U-Boot 2025'},
+                   serial=sn, serial_source='eeprom', strong_serial=True, supported=True, link_sent=True,
+                   inspection=dict(storages=[dict(verify=True)]),
+                   profile=dict(id='auto-spacemit-gpt-v1', chip_family='k3', storages=[
+                       dict(id='active', layout_source='spacemit-gpt', size_getvar='__decklab_gpt_capacity')]))
+    devices.append(dev)
+print(json.dumps(dict(event='result', result=dict(devices=devices))))
+""")
+            executor.chmod(0o700)
+
+            def console():
+                while not stopped.wait(.005):
+                    echo = root / 'echo'
+                    if echo.exists() and (nonce := echo.read_text()):
+                        os.write(master, ('decklab-link-' + nonce + '\nU-Boot 2025.01\n').encode())
+                        return
+
+            stopped = threading.Event()
+            reader = threading.Thread(target=console, daemon=True)
+            with native_process(self, root, directory, '--flash-executor', executor):
+                reader.start()
+                try:
+                    yield
+                finally:
+                    stopped.set()
+                    reader.join(2)
 
         with standalone(collector) as (request, rpc):
             device, = request('/api/devices')['devices']
@@ -581,6 +629,15 @@ class NativeWebTests(unittest.TestCase):
             self.assertEqual((task['state'], task['outcome']), ('completed','acknowledged'))
             self.assertEqual(rpc('start_task', **payload)['task']['id'], issued['id'])
             self.assertEqual(presses, [('/api/services/button/press', dict(entity_id=entity))])
+            args = dict(device=serial, request_id=secrets.token_hex(12), wait_seconds=6)
+            result = rpc('reboot_to_bootrom', **args)
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(result['flash_target']['serial'], serial)
+            task = request('/api/task?id=' + result['task_id'])['task']
+            self.assertEqual(task['result']['flash_target'], result['flash_target'])
+            self.assertEqual(rpc('reboot_to_bootrom', **args)['task_id'], result['task_id'])
+            self.assertEqual(rpc('get_board_stage', device=serial)['stage'], 'uboot-download')
+            self.assertEqual([x[1]['entity_id'] for x in presses], [entity, download])
 
     def test_download_single_dispatch_and_shared_history(self):
         from test_native_flash_calibration import NativeFlashCalibrationTests, SERIAL

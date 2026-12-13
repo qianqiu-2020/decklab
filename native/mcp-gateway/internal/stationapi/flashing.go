@@ -17,7 +17,7 @@ import (
 
 func FlashTool(name string) bool {
 	switch name {
-	case "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
+	case "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
 		return true
 	}
 	return false
@@ -91,6 +91,8 @@ func (s *Session) usbWrite(v flashScope, args Object) (*Session, func(), error) 
 func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, error) {
 	started := time.Now()
 	switch name {
+	case "get_board_stage", "reboot_to_bootrom":
+		return s.bootTool(ctx, name, args)
 	case "list_flash_targets":
 		return s.Get(ctx, Attachment{}, "/api/flash-discover", nil)
 	case "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence":
