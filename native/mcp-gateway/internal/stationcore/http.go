@@ -23,16 +23,16 @@ import (
 // access to this private listener. It never accepts actor headers from the
 // public network.
 type request struct {
-	temporary                       *stationlease.Proof
-	member                          object
-	share                           string
-	principal                       *principal
-	path, actor, client, connection string
-	generation                      int64
-	owner, scoped, maintainLabel    bool
-	q                               url.Values
-	data                            object
-	ctx                             context.Context
+	temporary                                     *stationlease.Proof
+	member                                        object
+	share                                         string
+	principal                                     *principal
+	path, actor, client, connection               string
+	generation                                    int64
+	owner, scoped, maintainLabel, flashMaintainer bool
+	q                                             url.Values
+	data                                          object
+	ctx                                           context.Context
 }
 
 func text(m object, k string) string { v, _ := m[k].(string); return v }
@@ -157,6 +157,7 @@ func parseRequest(r *http.Request) (request, error) {
 	if req.actor != "web" {
 		req.client = ""
 	}
+	req.flashMaintainer = r.Header.Get("X-DeckLab-Flash-Maintainer") == "1"
 	req.maintainLabel = r.Header.Get("X-DeckLab-Device-Maintainer") == "1"
 	req.scoped = r.Header.Get("X-DeckLab-Owner") == "0"
 	req.owner = req.member == nil && req.share == "" && req.actor == "web" && req.connection == "" && r.Header.Get("X-DeckLab-Grant-Generation") == "" && r.Header.Get("X-DeckLab-Owner") == "1"
@@ -251,6 +252,12 @@ func (s *Station) handle(r request) (int, object, error) {
 	}
 	if r.data == nil {
 		switch r.path {
+		case "flash-discover":
+			d, e := s.discoverFlash(r)
+			return 200, d, e
+		case "flash-capabilities":
+			d, e := s.flashCapabilities(r)
+			return 200, d, e
 		case "health":
 			return 200, s.health(), nil
 		case "settings-health":
@@ -296,6 +303,8 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 0, nil, stationtask.ErrRegistryLost
 		}
 		switch r.path {
+		case "flash-target":
+			return s.handleFlashTarget(r)
 		case "artifact-create", "artifact-append", "artifact-seal", "artifact-delete":
 			return s.handleArtifact(r)
 		case "identify":

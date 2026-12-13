@@ -71,3 +71,19 @@ func StrongFlashSerial(candidate map[string]any) string {
 	}
 	return sequenceBoardSerial(serial)
 }
+
+// FlashSelection is the read-only capability view. A later request still
+// rechecks the physical generation and identity in its admission transaction.
+func (r *LocalRegistry) FlashSelection(ctx context.Context, row FlashRow) (bool, error) {
+	if row.Serial == nil || *row.Serial == "" || !row.Present {
+		return false, nil
+	}
+	return useLocal(ctx, r, false, func(c context.Context, db *sql.Conn) (bool, error) {
+		var safe bool
+		e := db.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM flash_targets WHERE id=? AND generation=? AND serial=? AND present=1
+       AND coalesce(json_extract(document,'$.superseded_by'),'')='') AND NOT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)
+       AND (SELECT count(*) FROM flash_targets WHERE serial=? AND present=1 AND coalesce(json_extract(document,'$.superseded_by'),'')='')=1`,
+			row.ID, row.Generation, *row.Serial, *row.Serial, *row.Serial).Scan(&safe)
+		return safe, e
+	})
+}

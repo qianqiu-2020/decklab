@@ -204,8 +204,15 @@ func (j *job) bind(info object, ev stationuart.IdentityEvidence) (err error) {
 }
 
 func (s *Station) bindArchive(ctx context.Context, v view, old *board, q stationtask.IdentityRequest, source string, valid func() bool) error {
+	return s.installBoard(ctx, v, old, q.Serial, source, valid, func() (*stationtask.BoardRecord, error) {
+		reply, e := s.registry.Bind(ctx, q, valid)
+		return reply.Board, e
+	})
+}
+
+func (s *Station) installBoard(ctx context.Context, v view, old *board, serial, source string, valid func() bool, commit func() (*stationtask.BoardRecord, error)) error {
 	a := v.a
-	path, e := ArchiveComponent(q.Serial, source)
+	path, e := ArchiveComponent(serial, source)
 	if e != nil {
 		return e
 	}
@@ -243,7 +250,7 @@ func (s *Station) bindArchive(ctx context.Context, v view, old *board, q station
 	if !valid() {
 		return problem(409, "serial attachment changed")
 	}
-	reply, e := s.registry.Bind(ctx, q, valid)
+	record, e := commit()
 	if e != nil {
 		if errors.Is(e, stationtask.ErrRegistryLost) {
 			outcome = stationlog.Uncertain
@@ -251,23 +258,23 @@ func (s *Station) bindArchive(ctx context.Context, v view, old *board, q station
 		return e
 	}
 	outcome = stationlog.Uncertain
-	if reply.Board == nil || reply.Board.Serial != q.Serial {
+	if record == nil || record.Serial != serial {
 		s.registry.Fence()
 		return stationtask.ErrRegistryLost
 	}
-	b, e := newBoard(*reply.Board, adb)
+	b, e := newBoard(*record, adb)
 	if e != nil || b.archive != path {
 		s.registry.Fence()
 		return stationtask.ErrRegistryLost
 	}
-	p := s.localProfile(q.Serial, a.port.Key)
+	p := s.localProfile(serial, a.port.Key)
 	if prefs, err := s.readProfile(ctx, view{a, b}); err == nil {
 		p = prefs
 	} else {
 		p.probe, p.command, p.automatic = "manual", "", false
 	}
 	s.mu.Lock()
-	s.boards[q.Serial] = b
+	s.boards[serial] = b
 	a.board = b
 	b.offline.Store(nil)
 	a.probeEdited.Store(true)

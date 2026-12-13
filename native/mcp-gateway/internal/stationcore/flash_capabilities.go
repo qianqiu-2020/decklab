@@ -1,0 +1,131 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationtask"
+	"maps"
+)
+
+func (s *Station) flashCapabilities(r request) (object, error) {
+	if r.connection != "" && (r.q.Get("resolve_target") == "1" || r.q.Get("target_id") != "") {
+		return nil, problem(403, "刷机目标查询需要已登记板卡范围的授权")
+	}
+	id := r.q.Get("target_id")
+	if id == "" {
+		v, e := r.target(s)
+		if e != nil {
+			return nil, e
+		}
+		if v.b == nil {
+			return nil, problem(404, "flashing requires a registered board")
+		}
+		_, e = s.route(v.serial(), r.actor, "enter-download")
+		return object{"supported": false, "board_serial": v.serial(), "modes": []string{}, "artifacts": []object{}, "storages": []object{},
+			"can_upload": false, "controlled_download_supported": v.live() && (r.actor == "web" || r.flashMaintainer) && e == nil,
+			"reason": "请先选择已核实的 USB 下载设备。"}, nil
+	}
+	var gen *string
+	if r.q.Has("target_generation") {
+		g := r.q.Get("target_generation")
+		gen = &g
+	}
+	row, e := s.getFlash(r.ctx, id, gen)
+	if e != nil {
+		return nil, e
+	}
+	if r.q.Has("serial") && r.q.Get("serial") != serialOf(row) || !r.owner && (serialOf(row) == "" || !r.q.Has("serial")) {
+		return nil, problem(403, "USB flash target board identity changed")
+	}
+	doc, e := usbDoc(row)
+	if e != nil {
+		return nil, e
+	}
+	return s.inspectCapabilities(r, row, doc)
+}
+
+func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (object, error) {
+	p := child(doc, "profile")
+	usb := child(doc, "device")
+	serial := serialOf(row)
+	caps := s.presentFlash(row, doc)
+	flags := s.flashFeatures(r.ctx)
+	flashOptions(r, caps, flags)
+	holds, e := s.registry.Probe(r.ctx, stationtask.FlashProbe{Action: "holds", TargetID: row.ID})
+	if e != nil {
+		return nil, e
+	}
+	stores, _ := child(doc, "inspection")["storages"].([]any)
+	if stores == nil {
+		stores = []any{}
+	}
+	reason := text(doc, "reason")
+	if reason == "" {
+		reason = "当前 USB 设备没有可用的刷机配置。"
+	}
+	if serial == "" && caps["eeprom_identity_supported"] == true && doc["supported"] == true {
+		reason = "board-identity-read-required"
+	}
+	maps.Copy(caps, object{
+		"board_serial": serial, "binding_revision": 1, "profile": text(p, "id"),
+		"control": object{"provider": "manual", "node": "local"}, "console": object{"provider": "none"},
+		"executor": object{"provider": "goflash", "node": "local", "endpoint": "auto-" + row.ID},
+		"storages": stores, "maintenance": *holds.Holds, "modes": []string{}, "verification": []string{}, "artifacts": []object{},
+		"can_upload": false, "reset_required": false, "supported": false, "reason": reason, "readback_supported": false,
+		"reset_after_supported": false, "preparable": false, "can_prepare_from_image": false, "nor_workspace_supported": false,
+		"stream_flash_supported": false, "storage_inventory_supported": false, "storage_inventory_only": false, "ram_boot_supported": false,
+	})
+	if serial == "" || s.config.Flash == nil || doc["supported"] != true || usb["usb_address"] == nil || !stationflash.ValidProfile(p) {
+		return caps, nil
+	}
+	safe, e := s.registry.FlashSelection(r.ctx, row)
+	if e != nil {
+		return nil, e
+	}
+	if !safe {
+		return caps, nil
+	}
+	gpt := p["id"] == "auto-spacemit-gpt-v1"
+	k3 := p["chip_family"] == "k3"
+	family := k3 || p["chip_family"] == "k1"
+	rom := doc["mode"] == "bootrom" && gpt && family && doc["preparable"] == true && len(child(p, "bootrom_identity")) > 0
+	ready := doc["mode"] != "bootrom" && (p["bootrom_identity"] == nil || p["bootrom_identity"] == false)
+	if k3 && gpt {
+		caps["storage_inventory_supported"], caps["storage_inventory_only"] = true, true
+	}
+	if r.actor != "web" && !r.flashMaintainer {
+		return caps, nil
+	}
+	if !ready && !rom {
+		return caps, nil
+	}
+	artifacts, e := s.registry.Artifact(r.ctx, stationtask.ArtifactRequest{Action: "scan", Scan: "flash-ready"})
+	if e != nil {
+		return nil, e
+	}
+	list := []object{}
+	for _, row := range *artifacts.Rows {
+		a := row.Artifact
+		if r.actor != "web" && (a.Actor != r.actor || a.Serial != serial) {
+			continue
+		}
+		list = append(list, object{"id": a.ID, "name": a.Name, "size": a.Size, "sha256": a.SHA256})
+	}
+	verify := len(stores) > 0
+	for _, v := range stores {
+		store, _ := v.(object)
+		verify = verify && store["verify"] == true
+	}
+	modes, _ := doc["modes"].([]any)
+	if len(modes) == 0 {
+		modes = []any{"full"}
+	}
+	maps.Copy(caps, object{"supported": true, "reason": "", "modes": modes, "can_upload": true, "artifacts": list, "readback_supported": verify,
+		"verification": object{"required": verify}, "reset_after_supported": true, "skip_verification_supported": true, "image_preparation_supported": true})
+	if rom {
+		caps["bootrom_preview_supported"], caps["preparable"], caps["can_prepare_from_image"] = true, true, true
+		caps["loader_sources"] = []string{"image"}
+	}
+	return caps, nil
+}

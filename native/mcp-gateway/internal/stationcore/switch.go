@@ -182,7 +182,7 @@ func (s *Station) prepareSwitch(r request) (object, error) {
 		return object{"code": "board-switch-disconnected", "old_serial": v.serial()}, problem(409, "换板已登记，串口已断开")
 	}
 	local := s.localProfile("", a.port.Key)
-	next := &attachment{port: a.port, id: q.Pending, temporary: a.temporary, label: a.attachmentName(), settings: a.settings, device: a.device, stream: newWindow(s.config.Scrollback), started: epoch(), stop: make(chan struct{}), done: make(chan struct{}), newline: local.ending, armedUntil: autoDeadline(result.Switched, time.Now())}
+	next := &attachment{echo: &s.echo, port: a.port, id: q.Pending, temporary: a.temporary, label: a.attachmentName(), settings: a.settings, device: a.device, stream: newWindow(s.config.Scrollback), started: epoch(), stop: make(chan struct{}), done: make(chan struct{}), newline: local.ending, armedUntil: autoDeadline(result.Switched, time.Now())}
 	next.log.root = s.logs
 	next.log.directory = filepath.Join("_unprovisioned", next.temporary, next.id)
 	next.screen = s.terminal.Screen("serial", 80, 24, s.config.Scrollback)

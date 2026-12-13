@@ -22,6 +22,7 @@ import (
 	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationdb"
+	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationlog"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationtask"
@@ -43,6 +44,8 @@ func (s Settings) request() stationuart.CaptureRequest {
 }
 
 type Options struct {
+	Flash                    stationflash.Execute
+	FlashFlags               stationflash.Capabilities
 	Artifacts                stationartifact.Policy
 	ADBTerminal              func(context.Context, stationadb.Device, int, int) (stationadb.Terminal, error)
 	SSHTerminal              func(context.Context, stationadb.SSHOptions, int, int, func() error) (stationadb.Terminal, error)
@@ -62,6 +65,8 @@ type Options struct {
 }
 
 type Station struct {
+	usb       flashScan
+	echo      echoWatch
 	artifacts *stationartifact.Store
 	config    Options
 	started   time.Time
@@ -116,6 +121,7 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 }
 
 type attachment struct {
+	echo                 *echoWatch
 	controller           *controllerProbe
 	shells               shellSet
 	verifiedADB          atomic.Pointer[stationadb.Device]
@@ -218,6 +224,9 @@ func (a *attachment) readGeneration() *attachment {
 	}
 }
 func (a *attachment) consume(data []byte) {
+	if a.echo != nil {
+		a.echo.feed(a, data)
+	}
 	a.bytes.Add(int64(len(data)))
 	a.lastRX.Store(time.Now().UnixNano())
 	off := a.stream.cursor() + int64(len(data))
@@ -475,7 +484,7 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 		return errors.New("serial endpoint replaced")
 	}
 	hash := sha256.Sum256([]byte(p.Key))
-	a := &attachment{port: p, id: randomID(), temporary: hex.EncodeToString(hash[:8]), label: *alias.Label, settings: settings, device: line, stream: newWindow(s.config.Scrollback), started: epoch(), stop: make(chan struct{}), done: make(chan struct{})}
+	a := &attachment{echo: &s.echo, port: p, id: randomID(), temporary: hex.EncodeToString(hash[:8]), label: *alias.Label, settings: settings, device: line, stream: newWindow(s.config.Scrollback), started: epoch(), stop: make(chan struct{}), done: make(chan struct{})}
 	a.screen = s.terminal.Screen("serial", 80, 24, s.config.Scrollback)
 	a.log.root = s.logs
 	a.log.directory = filepath.Join("_unprovisioned", a.temporary, a.id)

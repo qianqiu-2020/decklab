@@ -24,6 +24,10 @@ type jobPool struct {
 // One job outlives the HTTP request that created it. Its only durable state
 // is the original task journal. Cancellation never submits another command.
 type job struct {
+	// Specialized journals reserve their own resources atomically. They
+	// share this pool, cancellation and actor revocation with board jobs.
+	accept         func(*job, stationtask.WorkerCapacity) (stationtask.Accepted, error)
+	settled        chan error
 	boardControl   *hardwareRoute
 	transfer       *stationtask.TransferAdmission
 	automatic      bool
@@ -298,7 +302,9 @@ func (j *job) launch() (string, error) {
 	}
 	var result stationtask.Accepted
 	var e error
-	if j.transfer != nil {
+	if j.accept != nil {
+		result, e = j.accept(j, stationtask.WorkerCapacity{Active: j.admission.Active, Limit: j.admission.Limit})
+	} else if j.transfer != nil {
 		j.transfer.Active, j.transfer.Limit = j.admission.Active, j.admission.Limit
 		result, e = j.s.registry.AdmitTransfer(j.r.ctx, *j.transfer)
 	} else {
@@ -350,6 +356,13 @@ func (j *job) execute() {
 	defer p.done.Done()
 	defer func() { j.stop(); p.mu.Lock(); delete(p.active, j.id); p.mu.Unlock() }()
 	defer j.releaseTemporaryLease()
+	if j.accept != nil {
+		err := j.run(j)
+		if j.settled != nil {
+			j.settled <- err
+		}
+		return
+	}
 	durable := context.WithoutCancel(j.ctx)
 	started, err := j.s.registry.Queue(durable, stationtask.QueueRequest{TaskID: j.id, Operation: "claim", TracksOutcome: true})
 	if err != nil {
