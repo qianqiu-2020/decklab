@@ -45,7 +45,7 @@ func Run(args []string, installation, base string, required map[string]bool, rel
 	if role == "update-interrupted" {
 		return s.interrupted()
 	}
-	if s.setupErr != nil {
+	if s.setupErr != nil && !(s.checkOnly != nil && role == "update" && len(args) == 1) {
 		return s.setupErr
 	}
 	switch role {

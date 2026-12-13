@@ -124,10 +124,16 @@ func (s *Service) Desktop(ctx context.Context, onlyStatus, local bool) (object, 
 }
 
 func (s *Service) Check(ctx context.Context, local, web bool) (object, error) {
-	if s.setupErr != nil {
+	current := s.Version
+	latest := s.checkOnly
+	if latest != nil {
+		current = localSuffix.ReplaceAllString(current, "")
+	} else if s.setupErr != nil {
 		return nil, s.setupErr
+	} else {
+		latest = s.channel.Latest
 	}
-	r, e := s.channel.Latest(ctx)
+	r, e := latest(ctx)
 	if e != nil {
 		return nil, e
 	}
@@ -135,7 +141,12 @@ func (s *Service) Check(ctx context.Context, local, web bool) (object, error) {
 	if r.Internal() {
 		ch = "nexus"
 	}
-	m := object{"current": s.Version, "latest": r.Version, "available": newer(r.Version, s.Version), "platform": s.Platform, "channel": ch, "release_url": r.Link, "notes": r.Notes, "package": s.upgrade(r).metadata(), "local_install": local}
+	m := object{"current": current, "latest": r.Version, "available": newer(r.Version, current), "platform": s.Platform, "channel": ch, "release_url": r.Link, "notes": r.Notes, "local_install": local && s.checkOnly == nil}
+	if s.checkOnly != nil {
+		// A package URL also enables the manual installer command in the Web UI.
+		return m, nil
+	}
+	m["package"] = s.upgrade(r).metadata()
 	if web {
 		if p, runtime, e := s.webRelease(ctx, r); e == nil && (!runtime || s.WebRuntimeSupported()) {
 			m["web_component"] = object{"version": r.Version, "size": p.Size, "can_install": true}

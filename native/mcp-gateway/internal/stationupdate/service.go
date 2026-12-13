@@ -36,6 +36,7 @@ const (
 
 var (
 	digestPattern   = regexp.MustCompile("^[a-f0-9]{64}$")
+	localSuffix     = regexp.MustCompile(`\+local\.g[0-9a-f]{8,40}$`)
 	errInstallation = errors.New("安装配置损坏，请使用原渠道安装包修复")
 	errVersion      = errors.New("安装包与所选版本或发行渠道不符，请重新检查更新")
 	errComponent    = errors.New("此工位无需安装该组件或缺少同版本的配套安装包")
@@ -48,6 +49,7 @@ var (
 type Service struct {
 	Root, Base, Platform, Version, Language string
 	channel                                 *stationrelease.Channel
+	checkOnly                               func(context.Context) (*stationrelease.Release, error)
 	setupErr                                error
 	thin                                    bool
 	assets                                  *slots
@@ -212,6 +214,17 @@ func New(root, base, version string, required map[string]bool) *Service {
 	}
 	if s.Version == "" {
 		s.Version = installed
+	}
+	// A local Debian build can compare its source version with the release
+	// channel. Never give installers or slot selection a release identity.
+	if platform == "linux" && strings.Contains(installed, "+local") {
+		baseVersion := localSuffix.ReplaceAllString(installed, "")
+		if installed == s.Version && stationrelease.ValidVersion(baseVersion) {
+			if source, err := stationrelease.Open(root, baseVersion); err == nil {
+				s.checkOnly = source.Latest
+			}
+		}
+		return s
 	}
 	if stationrelease.ValidVersion(installed) && installed != s.Version {
 		return s
