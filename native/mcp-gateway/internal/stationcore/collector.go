@@ -23,6 +23,7 @@ import (
 	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationdb"
 	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationimage"
 	"decklab/mcp-gateway/internal/stationlog"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationtask"
@@ -44,6 +45,7 @@ func (s Settings) request() stationuart.CaptureRequest {
 }
 
 type Options struct {
+	FetchImage                 stationimage.Exchange
 	Loaders                    string
 	Flash                      stationflash.Execute
 	FlashProgram               string
@@ -69,28 +71,30 @@ type Options struct {
 }
 
 type Station struct {
-	usb        flashScan
-	flashCache flashCache
-	training   stationflash.TrainingCache
-	tuning     stationflash.TuningStore
-	echo       echoWatch
-	artifacts  *stationartifact.Store
-	config     Options
-	started    time.Time
-	grants     *stationaccess.Store
-	streams    chan struct{}
-	terminal   stationterm.Engine
-	owner      *stationowner.Lock
-	db         *stationdb.Database
-	registry   *stationtask.LocalRegistry
-	logs       *os.Root
-	prior      handoff
-	ctx        context.Context
-	stop       context.CancelFunc
-	workers    sync.WaitGroup
-	jobs       jobPool
-	once       sync.Once
-	closeErr   error
+	catalog        stationimage.Catalog
+	imageAdmission sync.Mutex
+	usb            flashScan
+	flashCache     flashCache
+	training       stationflash.TrainingCache
+	tuning         stationflash.TuningStore
+	echo           echoWatch
+	artifacts      *stationartifact.Store
+	config         Options
+	started        time.Time
+	grants         *stationaccess.Store
+	streams        chan struct{}
+	terminal       stationterm.Engine
+	owner          *stationowner.Lock
+	db             *stationdb.Database
+	registry       *stationtask.LocalRegistry
+	logs           *os.Root
+	prior          handoff
+	ctx            context.Context
+	stop           context.CancelFunc
+	workers        sync.WaitGroup
+	jobs           jobPool
+	once           sync.Once
+	closeErr       error
 
 	// The directory lock protects only a snapshot of attachment references.
 	// Never wait for registry, file or device I/O while holding it.

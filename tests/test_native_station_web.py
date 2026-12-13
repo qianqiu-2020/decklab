@@ -828,6 +828,11 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             self.assertEqual(rpc('stream_flash', **stream)['task']['id'], streaming['id'])
             self.assertEqual(rpc('get_task', task_id=streaming['id'])['task'], status)
             self.assertEqual((base / 'streams').read_text(), '1')
+            library = rpc('list_downloaded_images')
+            self.assertEqual({row['id'] for row in library['artifacts']},
+                             {row['id'] for row in request('/api/image-library')['artifacts']})
+            self.assertEqual(rpc('list_downloaded_images', history=True),
+                             request('/api/image-library?history=1'))
             self.assertEqual([x[1]['entity_id'] for x in presses], [entity, download])
 
     def test_download_single_dispatch_and_shared_history(self):

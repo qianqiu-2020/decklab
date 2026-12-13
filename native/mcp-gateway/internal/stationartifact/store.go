@@ -101,7 +101,21 @@ func Open(base string, db Registry, p Policy, disk func(string) (uint64, uint64,
 	}
 	return &Store{base: base, root: root, registry: db, policy: p, disk: disk, locks: make(map[string]*entry)}, nil
 }
-func (s *Store) Close() error   { return s.root.Close() }
+func (s *Store) Close() error { return s.root.Close() }
+
+// Cached checks the file itself before an image-cache hit is advertised.
+// A sealed file can be held by a preparation worker during this check.
+func (s *Store) Cached(id string, size int64) bool {
+	if !validID.MatchString(id) || size < 1 {
+		return false
+	}
+	f, e := s.file(id+".bin", size, false)
+	if e != nil {
+		return false
+	}
+	return f.Close() == nil
+}
+
 func (s *Store) Limits() Policy { return s.policy }
 
 func (s *Store) lock(id string) *entry {

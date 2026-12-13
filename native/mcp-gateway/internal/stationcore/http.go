@@ -256,6 +256,9 @@ func (s *Station) handle(r request) (int, object, error) {
 	}
 	if r.data == nil {
 		switch r.path {
+		case "image-library", "image-catalog":
+			data, e := s.imageIndex(r)
+			return 200, data, e
 		case "flash-discover":
 			d, e := s.discoverFlash(r)
 			return 200, d, e
@@ -328,6 +331,8 @@ func (s *Station) handle(r request) (int, object, error) {
 				return s.submitAndWait(r, 270*time.Second)
 			}
 			return s.submitAndWait(r, time.Minute)
+		case "image-download":
+			return s.startImageDownload(r)
 		case "flash-stream":
 			return s.startStream(r)
 		case "flash-calibrate":

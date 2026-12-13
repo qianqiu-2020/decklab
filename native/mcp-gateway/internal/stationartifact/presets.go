@@ -47,6 +47,15 @@ func (s *Store) loadLibrary() (map[string]Preset, error) {
 }
 
 func (s *Store) Presets(owner string) ([]Preset, error) {
+	return s.workspacePresets(owner, nil)
+}
+
+// WorkspacePresets hides all sequence payloads from the flat image list.
+// Only the caller's own sequence names and scripts are returned.
+func (s *Store) WorkspacePresets(owner string, members map[string]bool) ([]Preset, error) {
+	return s.workspacePresets(owner, members)
+}
+func (s *Store) workspacePresets(owner string, members map[string]bool) ([]Preset, error) {
 	s.library.Lock()
 	defer s.library.Unlock()
 	all, e := s.loadLibrary()
@@ -55,6 +64,11 @@ func (s *Store) Presets(owner string) ([]Preset, error) {
 	}
 	out := []Preset{}
 	for _, p := range all {
+		if members != nil {
+			for _, id := range p.Artifacts {
+				members[id] = true
+			}
+		}
 		if p.Owner == owner {
 			out = append(out, p)
 		}

@@ -296,7 +296,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 		c.window = c.q.Get("task_window")
 	}
 	c.task = c.window != "" || one(n, "tasks", "task", "task-cancel", "task-recovery", "flash-recovery", "flash-events")
-	flash := one(n, "flash-target", "flash-capabilities", "flash-discover", "image-library", "artifact-create", "flash-plan", "flash-selection", "flash-stream", "flash-recovery", "flash-calibrate") || n == "task-start" && str(c.payload, "target_id") != ""
+	flash := one(n, "flash-target", "flash-capabilities", "flash-discover", "image-library", "image-download", "artifact-create", "flash-plan", "flash-selection", "flash-stream", "flash-recovery", "flash-calibrate") || n == "task-start" && str(c.payload, "target_id") != ""
 	// Only the authenticated grant can extend access to identified USB
 	// targets outside an injected device scope. The original request headers
 	// never enter the collector socket.
