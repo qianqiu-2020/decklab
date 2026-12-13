@@ -101,6 +101,11 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 		return nil, forbidden
 	}
 	c.flashList = device && n == "flash-discover"
+	if !c.post && n == "task" && p.actor != "" && q.Get("request_id") != "" {
+		// CLI and MCP clients may only know their generic actor name.
+		// Resolve their own requests using the authenticated actor header.
+		q.Del("lookup_actor")
+	}
 	if g != nil && g.Scope != "all" {
 		if one(n, "health", "diagnostics") || g.Scope == "connection" && (desktop || one(n, "image-download", "image-catalog", "image-library", "boot-compare")) {
 			return nil, forbidden
