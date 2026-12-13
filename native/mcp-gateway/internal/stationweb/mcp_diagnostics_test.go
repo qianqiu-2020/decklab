@@ -3,9 +3,12 @@
 package stationweb
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/tls"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +17,55 @@ import (
 	"testing"
 	"time"
 )
+
+func TestMCPRejectedClosingRequest(t *testing.T) {
+	s := fixture(t, nil, func(c *Config) {
+		c.MCP = func(http.ResponseWriter, *http.Request, Caller) { t.Error("unauthorized dispatch") }
+	})
+	for _, sendBody := range []bool{true, false} {
+		remaining := make(chan int64, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body := &io.LimitedReader{R: r.Body, N: r.ContentLength}
+			r.Body = io.NopCloser(body)
+			s.ServeHTTP(w, r)
+			remaining <- body.N
+		}))
+		defer server.Close()
+		conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		// A client may send headers and the body in separate packets. The 401
+		// must go out immediately, even if the body never arrives.
+		if _, err := io.WriteString(conn, "POST /mcp HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\nContent-Length: 2\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != 401 || res.Header.Get("WWW-Authenticate") != "Bearer" || !bytes.Contains(data, []byte("unauthorized")) {
+			t.Fatalf("missing rejection: %d %v", res.StatusCode, err)
+		}
+		if sendBody {
+			if _, err := io.WriteString(conn, "{}"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		select {
+		case left := <-remaining:
+			if sendBody && left != 0 {
+				t.Errorf("closing connection with %d bytes unread", left)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing body kept the handler open")
+		}
+	}
+}
 
 func TestMCPDiagnosticsOverloadAndRecovery(t *testing.T) {
 	var output bytes.Buffer

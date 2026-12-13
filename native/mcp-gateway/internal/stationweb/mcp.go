@@ -16,6 +16,8 @@ import (
 
 type verifiedOrigin struct{}
 
+const mcpBodyLimit = 65536
+
 // Both listeners share one fixed set of windows. Neither a new credential
 // nor a different client-supplied method creates a new logging allowance.
 type mcpWindow struct {
@@ -78,6 +80,15 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnos
 	reject := func(status int, message, code string) {
 		d.note(status, method, owner, p.grant != nil, started)
 		failure(w, status, message, code)
+		// net/http skips draining Connection: close requests. On Windows an
+		// unread packet can reset the socket and hide the error from the client.
+		// Send the reply first, then discard only a bounded, announced body.
+		if r.ProtoMajor == 1 && r.Close && r.ContentLength > 0 && r.ContentLength <= mcpBodyLimit && r.Header.Get("Expect") == "" {
+			rc := http.NewResponseController(w)
+			if rc.Flush() == nil && rc.SetReadDeadline(time.Now().Add(250*time.Millisecond)) == nil {
+				_, _ = io.CopyN(io.Discard, r.Body, r.ContentLength)
+			}
+		}
 	}
 	if !owner && (p.grant == nil || p.fleet || p.grant.Fleet != nil && !s.secure(r)) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
@@ -115,11 +126,11 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnos
 		reject(429, "MCP 并发槽位已满，请稍后重试。", "busy")
 		return
 	}
-	if r.ContentLength > 65536 {
+	if r.ContentLength > mcpBodyLimit {
 		reject(413, "MCP request body too large", "")
 		return
 	}
-	b, e := readBody(r, 65536)
+	b, e := readBody(r, mcpBodyLimit)
 	if e != nil {
 		reject(400, "bad content length", "")
 		return
