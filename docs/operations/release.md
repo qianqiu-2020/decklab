@@ -38,7 +38,7 @@ python3 tools/publish_release.py "$VERSION" --commit "$CORE_COMMIT" \
 
 脚本先核对成品与公共提交，再推送带注释的版本标签。它上传 Nexus 版本附件并核对服务器记录的 SHA-256，随后发布 GitHub 草稿，最后将 Nexus 的网页更新入口指向新版本。回执保存两条渠道读回的版本、提交和附件摘要。省略 `--publish` 可先在本地核对候选包。需要从 GitHub 读回包内容时加 `--verify-github-downloads`。
 
-从 1.19.185 之后的版本起，发布前对两个渠道分别执行安装内容检查。Linux 检查 DEB 的依赖、安装脚本和解包文件，Windows 在安装验证时扫描安装目录，并将结果与安装包摘要一起写入回执。可用 `python3 tools/check_native_install.py <DEB 文件或安装目录>` 单独复查。找到 Python 运行依赖或缺少有效回执时，发布命令会停止。静态扫描有覆盖边界，仍需在没有 Python 环境的系统中验证安装、启动、使用、升级和卸载。
+从 1.19.186 起，两个渠道都要检查全新安装和从 1.19.185 升级的结果。首次迁移需记录原 Windows 安装器的版本和 SHA-256。分别核对安装前后的 HTTPS 访问、已有配置和原生进程。Linux 检查 DEB 的依赖、安装脚本和解包文件，Windows 在安装验证时扫描安装目录，并将结果与安装包摘要一起写入回执。可用 `python3 tools/check_native_install.py <DEB 文件或安装目录>` 单独复查。找到 Python 运行依赖或缺少有效回执时，发布命令会停止。静态扫描有覆盖边界，仍需在没有 Python 环境的系统中验证安装、启动、使用、升级和卸载。
 
 遇到网络中断，可以用相同目录及提交重跑。已经核对的附件会复用。若同名版本记录或附件的内容不同，脚本会停止并报告差异。两条渠道各自确认发布，GitHub 已公开而 Nexus 尚未生效时，可以用同一命令继续完成发布。
 
@@ -80,7 +80,7 @@ Linux 构建工作流也生成 amd64 的 Linux 和 Windows 独立板控驱动包
 python3 tools/verify_release.py /path/to/draft-assets --version 1.19.0 --require-go-terminal --require-center --require-modbus-driver --require-esphome-board-driver
 ```
 
-开发验证可从轻量工位安装包生成独立 Web ZIP 和兼容元数据。校验器核对源码、发行渠道、工位版本、采集器与执行服务指纹。同版附件用于离线启用和恢复。网页「仅更新网页」要求组件版本高于当前网页版本，并绑定目标工位的采集器与 Agent。交付跨版组件时，从 1.19.148 开始选取同渠道受支持的工位版本，按[独立网页更新流程](install-linux.md#独立更新网页资源与服务)验收安装和回滚。
+从已审核的工位安装目录生成独立 Web ZIP 和兼容元数据。构建工具默认打入 Go Web 服务，需要 1.19.186 或更新的工位，且安装记录要声明 `web_runtime=go-v1`。1.19.185 及更早的工位应先升级完整安装包。仅更新兼容的浏览器文件时使用 `--static-only`，并在目标版本上验证。校验器核对源码、发行渠道、工位版本、采集器与执行服务指纹。同版附件用于离线启用和恢复。网页「仅更新网页」要求组件版本高于当前网页版本，并绑定目标工位的采集器与 Agent。交付跨版组件时，从 1.19.148 开始选取同渠道受支持的工位版本，按[独立网页更新流程](install-linux.md#独立更新网页资源与服务)验收安装和回滚。
 
 验证跨版附件时，从原发行渠道取得旧工位包，核对该包已发布的 SHA-256，再以解包得到的安装目录运行以下命令。校验结果列出绑定的工位、ZIP 和 JSON 的摘要。Windows 使用 `--web-component windows` 和原安装目录，内部渠道额外传入 `--edition internal`。Linux 手动构建还用旧工位更新器将 ZIP 暂存到临时目录，核对旧版允许的网页资源。跨版候选需要用实际候选索引和旧工位更新器单独验收，每个平台的发布索引只能指向一对 Web 附件。
 
@@ -107,7 +107,7 @@ python3 tools/check_web_predecessors.py --version "$VERSION" --public-source-com
 
 维护历史版 Ubuntu 22.04 amd64 离线安装介质时，在对应渠道的版本目录一并交付离线清单、APT 依赖归档和安装脚本。GitHub 发布将摘要写入 `SHA256SUMS.txt`，Nexus 发布将摘要写入渠道的组件记录。清单引用该渠道已经验收的同版工位包、桌面包、Hermes 镜像和可选的内部 TitanX 包。每个渠道分别校验实际附件，在断网环境验收安装、Docker Engine 和 Hermes 导入。从正式渠道回读离线附件及清单引用的文件，逐项核对名称、大小和 SHA-256。当前工位使用对应渠道的完整包和更新入口。[离线构建与校验](../development/complete-build.md#ubuntu-2204-离线安装介质)
 
-Windows Web 组件使用 `python3 tools/build_web_assets.py --platform windows --installation <旧版安装目录> --version <组件版本>`。安装目录来自已审核的原渠道分离工位包。附带 `--include-runtime` 时，ZIP 也包含 Web 服务代码。ZIP 和同名 JSON 对应 `windows-web-assets` 和 `windows-web-assets-metadata`。发布后回读两份文件的摘要，按 [Windows 独立更新流程](install-windows.md#独立更新网页)验收切换及回滚。
+Windows Web 组件使用 `python3 tools/build_web_assets.py --platform windows --installation <旧版安装目录> --version <组件版本>`。安装目录来自已审核的原渠道分离工位包。默认包含 Go Web 服务。仅交付兼容的浏览器资源时加 `--static-only`。ZIP 和同名 JSON 对应 `windows-web-assets` 和 `windows-web-assets-metadata`。发布后回读两份文件的摘要，按 [Windows 独立更新流程](install-windows.md#独立更新网页)验收切换及回滚。
 
 历史版 Windows 完整离线介质依赖已审核的同渠道完整包、Hermes 镜像和本地厂商安装文件。按[离线构建流程](../development/complete-build.md#windows-x64-离线安装介质)记录清单和 SHA-256，在断网 Windows 核对操作系统、WSL 及清单指定的 Linux 容器引擎，验证当前工位账户导入 Hermes 和两种 Agent worker。组织分发的第三方文件按其授权来源交付，发布标签流水线只处理正常 DeckLab 附件。
 

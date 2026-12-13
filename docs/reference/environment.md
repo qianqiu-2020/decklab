@@ -94,6 +94,8 @@ each registered board when the collector initializes a fresh data directory.
 The registry remembers that choice. Existing data directories retain their
 audit mode. Set `DECKLAB_TERMINAL_AUDIT_PER_BOARD=1` to enable board audit
 writes explicitly or `0` to write new audits to the registry instead.
+Only `1` enables the override. To restore the recorded default, remove the
+variable completely. An explicitly empty value disables per-board writes.
 Command history continues to include existing board audits in either mode.
 See [database upgrades](../operations/storage-upgrades.md) for the recovery set.
 
@@ -101,29 +103,29 @@ See [database upgrades](../operations/storage-upgrades.md) for the recovery set.
 
 ### Host paths, listening and authentication
 
-The native MCP launcher generates `DECKLAB_MCP_GATEWAY_KEY` for its private
-child process. It authenticates the Web process to the gateway on loopback.
-The gateway calls the tool adapter over inherited process pipes. Clients send
-their own credentials to the workstation's `/mcp` endpoint.
+The native Web process handles `/mcp` and the HTTP API together. Clients
+supply their own credentials. In 1.19.185 the Web launcher generated
+`DECKLAB_MCP_GATEWAY_KEY` for a separate gateway. It is an internal value
+and should never be set by a client.
 
-The archive reader supplies `DECKLAB_ARCHIVE_QUERY` to its short-lived search
-process for a single request. The search term stays out of the command line.
+`DECKLAB_ARCHIVE_QUERY` carries a single search term for the standalone
+archive scanner. It is not a persistent station setting.
 
 | Variable | Default / behavior |
 | --- | --- |
 | `DECKLAB_BASE` | Source Linux checkout root; Windows entry point uses adjacent `data/`; installed Ubuntu uses `/data/decklab-data` |
-| `DECKLAB_STATIC` | Source assets or frozen executable assets; normally leave unchanged |
-| `DECKLAB_TERMINAL_GO_WORKER` | Empty uses the installed package’s default parser. Set an absolute path to a reviewed Go terminal worker before starting the collector to override it. See [terminal worker build and verification](../development/complete-build.md#可选-go-终端解析器). |
+| `DECKLAB_STATIC` | Browser assets. Ubuntu uses `/usr/lib/decklab` and Windows uses `_internal` under the installation directory. Normally leave unchanged. |
+| `DECKLAB_TERMINAL_GO_WORKER` | Empty uses the installed package’s default parser. Set an absolute path to a reviewed Go terminal worker before starting the collector to override it. See [terminal worker build and verification](../development/complete-build.md#原生-go-终端解析器). |
 | `DECKLAB_PORT` | 8898; launch arguments apply until overridden by saved Web settings |
 | `DECKLAB_BIND` | Source/control default `127.0.0.1`; Ubuntu package and Windows LAN launchers select `0.0.0.0` |
 | `DECKLAB_SOCKET` | Linux source `<base>/decklab.sock`; Ubuntu `/run/decklab/collector.sock`; ignored by Windows loopback collector |
-| `DECKLAB_REGISTRY_OWNER` | Hardware-role launch setting. New Linux and Windows station and complete installers default to `go`. Select `python` to use the previous registry owner after stopping the collector. Source, core and older installations without a declared default use Python. A Go start fails if the guarded worker cannot take ownership. Demo mode uses Python. |
+| `DECKLAB_REGISTRY_OWNER` | Source and 1.19.185 compatibility setting (`go` or `python`). The native collector owns the registry directly. To roll back, stop the station and reinstall the compatible previous package. See [database recovery](../operations/storage-upgrades.md). |
 | `DECKLAB_HANDOFF` | `<base>/collector-handoff.json`; short-lived same-host connection handoff |
-| `DECKLAB_BY_PATH` | Linux `/dev/serial/by-path`; Windows `Windows COM` display value, discovery uses pySerial |
-| `DECKLAB_NATIVE_COM_GUARDED_WRITE` | Windows hardware backend only. Set to `1` to enable cancellable writes from the authenticated Web serial terminal when the worker that opened the COM port supports them. Unset by default. Use the original terminal to review an unconfirmed result before sending again. |
+| `DECKLAB_BY_PATH` | Linux `/dev/serial/by-path`. Native Windows discovery uses SetupAPI. The settings page shows `Windows COM`. |
+| `DECKLAB_NATIVE_COM_GUARDED_WRITE` | In 1.19.185, `1` selected guarded writes for the Windows Web serial terminal. The native Windows collector uses guarded writes on its open COM handle directly. Check an unconfirmed result in the original terminal before sending again. |
 | `DECKLAB_NATIVE_ADB_COMMAND` | The collector uses the native worker for durable commands and file steps when both the worker and the selected ADB shell v2 transport support them. Set to `0` to select the ADB client. Set to `1` to require a compatible worker for durable commands. File steps and legacy shells can use the ADB client. The collector records the engine in the durable command receipt. |
-| `DECKLAB_RESCUE_BIN` | Linux source `/usr/local/sbin/decklab-rescue.sh`; Ubuntu `/usr/libexec/decklab/rescue.sh`; no Windows USB helper |
-| `DECKLAB_AUTH_TOKEN` | Empty: open access. Nonempty: primary Basic/Bearer credential; browser Basic username is `decklab` |
+| `DECKLAB_RESCUE_BIN` | Ubuntu defaults to `/usr/libexec/decklab/rescue.sh`. The older source default is `/usr/local/sbin/decklab-rescue.sh`. A custom executable requires an absolute path authorized in the service launch environment and matching privilege rules. The executable and parent directories must be root-owned, without symlinks or group/other write permission. Windows has no Linux recovery helper. |
+| `DECKLAB_AUTH_TOKEN` | Primary Web credential. Installed stations without a configured administrator password require first-run setup on the local machine. Browser sign-in and API authentication remain required after setup. |
 | `DECKLAB_TEST_PLATFORM_URL` | Optional HTTPS origin of the team test catalogue |
 | `DECKLAB_TEST_PLATFORM_TOKEN_FILE` | Path to the catalogue service credential readable by the collector |
 | `DECKLAB_TEST_PLATFORM_BOARDS_FILE` | Path to the hardware serial to test workstation mapping required for execution. See [mapping format](../modules/platform-integration.md#团队用例与测试工位) |
@@ -135,9 +137,9 @@ process for a single request. The search term stays out of the command line.
 | `DECKLAB_TITANX_CASE_IMAGES` | Space-separated local Linux Docker image names allowed for optional container cases. Set in the Edge process environment. See [Docker case setup](../modules/titanx-workbench.md#按用例选择-docker-环境) |
 | `DECKLAB_HTTPS_BIND` | Optional IP address for a dedicated, authenticated native HTTPS listener. Set the ordinary HTTP bind address to loopback and configure a Web owner credential. When unset, HTTPS uses the existing HTTP bind address and access policy. |
 | `DECKLAB_HTTPS_LISTEN_ADDRESSES` | Comma-separated local IPs for native HTTPS while HTTP listens on all interfaces. Leave blank to use the HTTP bind address. Use separately from `DECKLAB_HTTPS_BIND`. |
-| `DECKLAB_MCP_ENABLED` | Enabled by default; Debian 1.7.1+ and Windows packages include the server runtime. `0` disables the integrated `/mcp` endpoint |
-| `DECKLAB_MCP_PYTHON` | Advanced/source setting: absolute Python executable containing the MCP SDK. An explicit value overrides the Debian bundled worker; normally leave unset. Windows frozen packages use their own MCP entry point. No client installation is required |
-| `DECKLAB_MCP_ALLOWED_HOSTS` | Optional comma-separated public `hostname:port` authorities for MCP behind a proxy; local hostnames, loopback and local LAN addresses are discovered automatically. A port wildcard such as `decklab.example:*` is allowed; a wildcard hostname is not |
+| `DECKLAB_MCP_ENABLED` | Enabled by default. `0` disables `/mcp` while the Web API remains available. |
+| `DECKLAB_MCP_PYTHON` | Python source host or 1.19.185 Linux package only. Selects an absolute interpreter path with the MCP SDK. Native installations use the built-in Go service. |
+| `DECKLAB_MCP_ALLOWED_HOSTS` | Optional comma-separated public `hostname:port` authorities for MCP behind a proxy. Local hostnames, loopback and local LAN addresses are discovered automatically. A port wildcard such as `decklab.example.test:*` is allowed. Use an exact hostname |
 | `DECKLAB_FLEET_CENTER_URL` | Resource center origin to prefill on an unenrolled workstation. HTTPS, or HTTP on loopback. A local deployment override replaces the packaged URL and CA together. Existing registrations keep their saved origin. |
 | `DECKLAB_FLEET_CENTER_CA` | Optional path to a PEM certificate bundle for the exact HTTPS origin in `DECKLAB_FLEET_CENTER_URL`. This adds trust only to that center connection. |
 | `DECKLAB_PUBLIC_ORIGIN` | Optional external HTTPS origin of this Web station, e.g. `https://station.example.test:9443`. Sharing uses its exact host and port. No path, credentials or query. |
@@ -148,22 +150,23 @@ process for a single request. The search term stays out of the command line.
 | `DECKLAB_SSH_LIMIT` | 8; per-device SSH session limit, 1–128 |
 | `DECKLAB_SSH_IDLE` | 1800; idle SSH expiry, 60–86400 seconds |
 
-Set host/auth variables before starting the entry point. Restart control to apply
-Linux listener/auth/MCP changes; restart collector for collector configuration.
-Windows uses one host process and requires restart. Authenticated-loopback mode
-trusts the direct peer address, so do not route untrusted proxy traffic through
-that bypass. See [installation](../operations/install-linux.md) and [Windows launchers](../operations/install-windows.md).
+Set launch variables before starting the service. Saved Web settings take
+precedence for editable fields. On Ubuntu, restart the active Web unit for
+listener or MCP changes and the collector or backend for hardware changes.
+On Windows, restart DeckLab after changing the launch environment. The
+default native launcher manages separate Web, backend and agent processes.
+The older Python host's `tailscale-owner.json` setting belongs to the
+1.19.185 access model. Check current sign-in and grants when migrating.
+Loopback access alone does not grant administrator rights. See
+[installation](../operations/install-linux.md) and
+[Windows launchers](../operations/install-windows.md).
 
-In open access mode, private Web routes such as the device assistant are local by default. A Linux station using Tailscale can opt in by creating `tailscale-owner.json` in `DECKLAB_BASE`, with the station's exact Tailscale `address` and the approved numeric Tailscale `user_id`, for example `{"address":"<TAILSCALE_IP>","user_id":42}`. Open the numeric station address in the browser. DeckLab queries the local Tailscale daemon for the connecting address and checks the user and request origin. LAN requests, other users and tagged nodes cannot gain this access. The file must be writable only by station administrators and readable by the DeckLab Web service. Removing it revokes this access without a restart. Model settings and board credentials stay on the station.
-
-The Debian MCP worker is installed under `/usr/lib/decklab/mcp-runtime/` and
-does not depend on the system Python SDK. Without an explicit Python override,
-control selects this worker when present, then falls back to the source entry
-point using its own Python interpreter. A present but invalid bundled executable
-is an installation error. `DECKLAB_STATIC` changes frontend assets only.
-Worker diagnostics are written to `<DECKLAB_BASE>/mcp-worker.log` with mode 0600;
-one 64 KiB file and one 64 KiB `.1` backup are retained. See the
-[MCP guide](../modules/mcp.md) for startup errors, source setup and override migration.
+In the native package the desktop worker is independent of MCP. Ubuntu uses
+`/usr/lib/decklab/desktop-worker/decklab-mcp-worker`. Windows uses
+`_internal/desktop-worker/decklab-mcp-worker.exe` under the installation
+directory. The Ubuntu `mcp-runtime/` directory and separate `mcp-worker.log`
+belong to older installations such as 1.19.185. For native service logs and
+source setup, see the [MCP guide](../modules/mcp.md#启动故障与日志).
 
 ### Serial and board defaults
 
@@ -359,6 +362,10 @@ Labels and tty device names are not selectors. Linux keys are names under
 `/dev/serial/by-path`; Windows uses USB location/interface keys and falls back
 to COM names when topology is unavailable.
 
+The following example starts the Python collector from a source checkout.
+Use it only on an idle development host. For the Ubuntu package, set the
+profile path in the service environment and restart the existing collector.
+
 ```sh
 export DECKLAB_PROFILES="$PWD/examples/profiles.json"
 export DECKLAB_CONSOLE_PASSWORD='your-board-password'
@@ -448,19 +455,18 @@ power commands, cancellation and exclusive UART handoff.
 
 ## Configuration review boundaries
 
-Runtime environment names are covered by these groups. Host settings are
-read by the relevant entrypoint; board, maintenance, staging and helper settings
-belong to the collector. Windows launchers can select listener/authentication
-values before starting the host.
+The native settings and storage packages are under
+`native/mcp-gateway/internal/`. Python source compatibility checks exercise
+the corresponding modules in `decklab_core/`.
 
-| Group | Names | Implementation / verification |
-| --- | ---: | --- |
-| Paths, listener, authentication | 11 | `config.py`, control/collector/Windows entrypoints and packaged launchers; config, sharing and package tests |
-| Serial framing, credentials, profiles | 13 | `profiles.py`, `transport.py`, `console_protocol.py`; profile/protocol tests, including startup snapshots and credential overrides |
-| Retention and disk warnings | 3 | `maintenance.py`; maintenance tests; see [log operations](../operations/log-operations.md) |
-| Transfer quotas and expiry | 6 | `transfer_artifacts.py`; artifact tests; see [transfer staging](../modules/file-transfer.md) |
-| Hardware helper file | 1 | `hardware.py`; helper/handoff tests; see [hardware extensions](../modules/hardware-control.md) |
-| Flash discovery and fixed binding | 2 | `flash_discovery.py`, `flash_runner.py`; executor, task, maintenance and HTTP integration tests |
+| Group | Implementation and verification |
+| --- | --- |
+| Paths, listeners and authentication | `stationsettings`, `stationweb`, `stationaccess` and `stationwindows`. Check startup, sharing and access scope. |
+| Serial framing, credentials and profiles | `stationcore`, `stationuart` and `stationadb`. Check startup snapshots and credential overrides. |
+| Retention and disk warnings | `stationcore` and `stationlog`. See [log operations](../operations/log-operations.md). |
+| Transfer quotas and expiry | `stationartifact` and `stationtransfer`. See [transfer staging](../modules/file-transfer.md). |
+| Board controllers | `stationboard` and `stationdriver`. See [hardware extensions](../modules/hardware-control.md). |
+| Flash discovery and bindings | `stationusb`, `stationflash` and `stationtask`. Check device identity, reservations and task receipts. |
 
 The configuration inventory checker verifies name coverage only. Platform
 behavior requires its adapter tests and installation checks; Linux fixtures and

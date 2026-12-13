@@ -1,14 +1,29 @@
 # Database upgrades
 
-DeckLab versions both SQLite databases with `PRAGMA user_version` and identifies
-their purpose with `PRAGMA application_id`. The registry currently uses schema
-version 16 by default; the agent-grant database uses version 3. These versions are independent
-of the application release number.
+DeckLab 1.19.185 and the native station use the same SQLite application IDs
+and schema versions. The registry uses version 16 or 17, depending on
+terminal auditing. The grant database uses version 6. These numbers are
+stored in `PRAGMA user_version` and are independent of the package version.
+`PRAGMA application_id` distinguishes the two databases.
+
+## Moving from 1.19.185
+
+Keep the existing data directory and configuration when upgrading the package.
+The Go collector or standalone backend opens `registry.sqlite3`. Both it
+and the Web service open `agent-grants.sqlite3` in their own data directory.
+On split nodes, preserve each host's files separately. Never point the old
+and new collectors at the same devices or run them together.
+
+Before switching versions, finish active tasks, stop the services and make
+a private copy of the complete data directory. A same-schema upgrade does
+not trigger a migration backup. To return to 1.19.185, stop the native
+services and reinstall the matching previous package from the same channel.
+There is no need to export a schema-16 copy for 1.19.185. Check the selected
+role, board identities, grants and command history after either change.
 
 ## Automatic upgrade
 
-When the collector opens `registry.sqlite3`, or the control service opens
-`agent-grants.sqlite3`, it checks the schema before using the data. Existing
+On opening a database, DeckLab checks its identity and schema. Recognized
 unversioned DeckLab databases are adopted. Older registries gain missing session
 completion fields, command history and identity-conflict tables; existing rows,
 labels, serials and grant hashes remain intact. Registry schema 3 adds durable
@@ -28,15 +43,18 @@ plans and recovery resources; schema 9 adds attachment labels; schema 10 adds
 USB download targets. Schema 11 adds persistent board input ownership, fencing
 generations and token hashes. Grant schema 3 adds durable revocation generations,
 backend acknowledgements and actor fences. Existing input ownership becomes
-recovery on collector restart; it is never silently reassigned.
+recovery on collector restart and is never silently reassigned. Registry schemas
+12 and 13 add board tests and commands, 14 adds log aliases, 15 adds board
+usage history and 16 adds fleet claims. Grant schemas 4, 5 and 6 add
+collaboration, roles and administrator sessions respectively.
 
 A packaged full or station collector initializes a fresh registry at
 schema 17 with per-board auditing. Initialization records the choice in the
 registry itself, so restarts use the same default. Retained registries and
-archives keep their current audit mode when installing a new package.
-For existing schema-16 data, turning on per-board auditing explicitly
-upgrades the registry to schema 17. Setting the audit option to `0` writes
-new audits to the main registry and keeps older board audits readable. Each audit
+archives do not qualify as fresh installations. A registry upgraded from
+16 to 17 for per-board audit writes keeps schema 17 even if later writes
+go to the main registry. Preserve any explicit audit setting and check
+the destination of new writes after switching versions. Each audit
 uses its own SQLite database under `terminal-input-audits/` in the data
 directory. An existing audit keeps its file through a verified serial
 correction. Earlier registry audit and command history remain available.
@@ -81,17 +99,12 @@ schema or another application is rejected without a downgrade attempt.
 The registry records physical-port intervals in `port_intervals` (`port`,
 `alias`, `serial`, `connection_id`, `from_ts`, `to_ts`, `source`) with partial
 unique indexes for open intervals per port and per serial. This table is
-additive: it does not change `PRAGMA user_version`, is not appended to
-`REGISTRY_MIGRATIONS`, and is created idempotently at the current version.
-The Python owner creates it in `initialize()` after the migrations, and a
-Go-owned station creates the same statements at recovery. Either side may run
-first; the DDL is identical and uses `IF NOT EXISTS`.
+additive. The 1.19.185 Python initializer and the native Go database opener
+both create it with `IF NOT EXISTS` without changing `PRAGMA user_version`.
 
-Because the version does not change, installing an older DeckLab build and
-reopening the same registry does not trigger the newer-schema refusal. The
-older build ignores `port_intervals`; it does not record new intervals while it
-runs. Reinstalling the newer build keeps the existing table and rows and resumes
-recording. No extra backup is created for this additive change beyond the normal
+A release that supports the same registry schema but predates this feature
+can reopen the registry. It ignores `port_intervals` and records no new
+intervals. Reinstalling the newer build keeps the table and resumes recording. No extra backup is created for this additive change beyond the normal
 pre-upgrade snapshot for an actual version migration, and no downgrade step is
 required.
 
@@ -100,8 +113,8 @@ required.
 The Go registry keeps the station-wide USB enumeration lock in
 `station_usb_enumeration` (`task_id`, `mode`, `created`). `mode` is `shared` or
 `exclusive`. Like `port_intervals`, the table is additive. It does not change
-`PRAGMA user_version`. The Python owner creates it in `initialize()`. A Go-owned
-station creates the same statement at recovery.
+`PRAGMA user_version`. Both the 1.19.185 initializer and the native
+Go database opener create the table if it is missing.
 
 The lock is deliberately not stored in `flash_resource_holds`. DeckLab 1.19.184
 and earlier count every `flash_resource_holds` row of a task during recovery,
@@ -116,8 +129,11 @@ running. It also deletes `flash_resource_holds` rows whose resource starts with
 A failed migration normally leaves the original database usable by its previous
 application version. Keep the reported backup for diagnosis. To restore a snapshot:
 
-1. Stop every process using the affected database: both Linux services, or the
-   Windows host. Do not restore while the collector or control service is running.
+1. Stop every process using the data directory. On Linux, stop the active
+   Web unit (`decklab.service` or `decklab-web.service`), the agent runner
+   (`decklab-agent-runner.service`) and the local collector or standalone
+   backend (`decklab-collector.service` or `decklab-backend.service`).
+   On Windows, exit the station and wait for its child processes to stop.
 2. Preserve the current database and its `-wal`/`-shm` files together in a separate
    recovery directory before replacing anything.
 3. Copy the matching backup to the original database filename, without carrying
@@ -146,8 +162,9 @@ an older executable does not automatically downgrade or restore data.
 When rolling back an installation that enabled per-board terminal audits,
 stop the collector and run `decklab-admin --base <data-directory>
 export-legacy-registry --output <new-private-directory>`. On Windows, use
-`decklab-admin.cmd`. The default export creates a schema-16 copy with the
-committed terminal audits and merged command history.
+`decklab-admin.cmd` or `decklab.exe admin` with the same arguments. The
+default export creates a schema-16 copy with the committed terminal audits
+and merged command history.
 
 For DeckLab 1.19.50, add `--target-schema 13`. For DeckLab 1.19.109, add
 `--target-schema 15`. The exporter also accepts a schema-16 registry when
@@ -158,8 +175,9 @@ files. Follow the recovery steps above to install the copy for the older release
 
 ## Adding a migration
 
-Append a migration to the appropriate tuple in `decklab_core/schema.py`; never
-change an already released migration. Use `execute()` inside the supplied
-transaction, not `executescript()` or an explicit commit. Update the expected
-column contract, migration fixtures and this guide. Tests must cover preservation,
-failure rollback, backup contents and rejection of future versions.
+Append the revision in `native/mcp-gateway/internal/stationdb/schema.go`.
+Preserve the order of released migrations and the optional schema-17 audit
+route. Use the transaction in `database.go` and update the column contract.
+Keep the source tools in `decklab_core/schema.py` compatible where they
+read the same files. Test preservation, failed upgrades, snapshot contents,
+reopening with compatible older builds and rejection of future schemas.

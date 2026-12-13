@@ -4,7 +4,7 @@
 
 | 对象 | 检查与证据 |
 | --- | --- |
-| 源码 | 同一提交在主分支的 Python、浏览器、Windows 和跨节点回归通过 |
+| 源码 | 同一提交在主分支的 Go 工位、Python 兼容与工具、浏览器、Windows 和跨节点回归通过 |
 | Linux | 在 Ubuntu 22.04 和 24.04 验证全新安装、数据保留和断网后的 API 与 MCP |
 | Windows | 实际运行安装器，验证快捷方式、USB 驱动识别、文件清单和卸载后数据保留 |
 | 离线安装 | Windows 使用正式完整安装器，Ubuntu 使用同渠道完整 deb 和已配对的 APT 依赖介质。记录安装器摘要和断网方式，核对本机网页、MCP 初始化及图形用例执行器启动 |
@@ -28,7 +28,7 @@ Ubuntu 虚拟机验收可为 `tools/test_deb_vm.py` 加上 `--image-workspace`�
 
 ## Windows 跨版本 Web 预检
 
-在候选提交手动运行 GitHub Actions 的 `Windows packages`。填写上一同渠道正式版的 `web_base_version`、安装包 SHA-256 和安装档位。Web 服务代码也有变动时勾选 `web_include_runtime`。该任务会校验并临时安装原版安装包，用其中的资产校验器预检候选 Web 压缩包，并在 `decklab-windows-web-earlier-station` 中保存压缩包、兼容信息和 `predecessor-staging.json`。上一版须已支持独立 Web 更新。
+在候选提交手动运行 GitHub Actions 的 `Windows packages`。填写上一同渠道正式版的 `web_base_version`、安装包 SHA-256 和安装档位。1.19.185 及更早的基线只预检兼容的浏览器资源，保持 `web_include_runtime` 关闭。预检包含 Go Web 服务的组件时，基线须高于 1.19.185，且安装清单声明 `web_runtime` 为 `go-v1`。该任务会校验并临时安装原版安装包，用其中的资产校验器预检候选 Web 压缩包，并在 `decklab-windows-web-earlier-station` 中保存压缩包、兼容信息和 `predecessor-staging.json`。上一版须已支持独立 Web 更新。
 
 正式验收仍须用实际工位原账户在网页启动升级和回滚。核对新旧 Web 版本、采集与 Agent 进程、在途任务及日志连续性。内部版按对应渠道上一正式版及其实际安装包重复验收。
 
@@ -112,9 +112,13 @@ Buildroot 的启动验收以串口为准。联网后可另核对 OpenSSH 登录�
 
 ## 归档和发布门槛
 
-对最终 amd64 Debian 包执行 `tools/verify_release.py`。解包后核对 `onie_target.py`、`board_case_target.py`、`desktop_gnome_target.py` 和 `desktop_lxqt_target.py`。这四个文件在 `usr/lib/decklab/decklab_core/` 和 `usr/lib/decklab/mcp-runtime/_internal/decklab_core/` 都应存在，同名文件的内容须逐字节一致。冻结运行时中的副本同时与候选源码核对。任一文件缺失或内容不同，验收失败。
+用 `tools/verify_release.py` 核对最终 amd64 Debian 包。原生完整包应包含 Go 工位主程序、网页资源、MCP 工具目录、终端和桌面程序，不应残留旧 `mcp-runtime/`。用 `python3 tools/check_native_install.py <候选.deb>` 检查 Debian 包，对 Windows 使用同一命令检查安装目录。保留命令退出状态、清单和摘要。
 
-在 Linux 工位安装这一份候选 deb，从 DeckLab 网页选中已授权的 Debian 图形测试板，点「远程桌面」。确认由安装目录中的 `decklab-mcp-worker` 建立会话，浏览器收到能辨认的桌面画面。记录安装包摘要、板卡序列号、实际协议和首帧；结束后关闭测试会话。
+在 Ubuntu 22.04 上按[完整包构建指南](../development/complete-build.md#linux-amd64)演练同渠道 1.19.185 → 原生版 → 1.19.185，检查断网后的服务、授权、配置与原数据。原生阶段隐藏系统 Python 入口，验收脚本使用的解释器只负责驱动测试。Windows 使用干净账户核对安装后的 `decklab.exe`、Web、MCP 和独立助手。两平台均须另做实际硬件验收。
+
+复核 1.19.185 旧包时，用对应标签的工具核对 `onie_target.py`、`board_case_target.py`、`desktop_gnome_target.py` 和 `desktop_lxqt_target.py` 在应用目录和冻结运行库中的两份副本，与候选源码逐字节比对。原生包改为核对构建输入和实际板端行为。
+
+在 Linux 工位安装这一份候选 deb，从 DeckLab 网页选中已授权的 Debian 图形测试板，点「远程桌面」。确认由 `/usr/lib/decklab/desktop-worker/decklab-mcp-worker` 建立会话，浏览器收到能辨认的桌面画面。记录安装包摘要、板卡序列号、实际协议和首帧；结束后关闭测试会话。
 
 ```sh
 python3 tools/check_flash_release.py --version 1.19.0 \

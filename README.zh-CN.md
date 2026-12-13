@@ -9,10 +9,12 @@ DeckLab 是运行在 Windows 和 Ubuntu 上的开发板工作台。它统一管�
 ## 从一块板开始
 
 1. 在接有开发板的电脑上安装对应平台的完整包。从[最新版发布页](https://github.com/qianqiu-2020/decklab/releases/latest)顶部选择 Windows x64 或 Ubuntu amd64。Ubuntu 用 `sudo apt install ./decklab_<版本>_amd64.deb` 安装，命令中使用实际下载的文件名。
-2. 接上串口线，在控制机打开 `http://127.0.0.1:8898/`。设备进入列表后，点开它即可看启动输出。需要从其他电脑访问时，使用控制机提供的带访问权限的局域网链接。
+2. 接上串口线，Windows 用户先从开始菜单启动 DeckLab。在控制机打开 `http://127.0.0.1:8898/`，首次使用先设置管理员密码。设备进入列表后，点开它即可看启动输出。需要从其他电脑访问时，使用控制机提供的带访问权限的局域网链接。
 3. 需要刷机时，再接 USB 刷机线。在板卡页打开「刷机与启动」，按操作选择普通刷机、URL 极速刷机或内存启动。普通刷机先预览目标盘和实际写入范围，再确认。
 
-安装升级、端口和历史数据的处理见 [Linux 安装](docs/operations/install-linux.md) 或 [Windows 安装](docs/operations/install-windows.md)。串口、刷机 USB 和 ADB 如何识别同一板卡，见 [设备身份](docs/modules/device-identity.md)。
+原生构建的 Ubuntu 命令调用 `decklab-mcp-gateway`，Windows 使用 `decklab.exe`。工位运行时无需安装 Python、Node.js 或 MCP SDK。Ubuntu 用 `decklabctl`，Windows 用安装目录中的 `decklabctl.cmd`。已有 Python 的远端电脑仍可下载并使用 `decklabctl.py`。
+
+从 1.19.185 迁移时，保留原数据目录并升级工位安装包。只更新 Web 不会更换采集服务。端口和历史数据的处理见 [Linux 安装](docs/operations/install-linux.md) 或 [Windows 安装](docs/operations/install-windows.md)。串口、刷机 USB 和 ADB 如何识别同一板卡，见 [设备身份](docs/modules/device-identity.md)。
 
 ## 单工位的接口调用
 
@@ -23,23 +25,22 @@ flowchart LR
     Browser["网页设备助手"] -->|"逐步请求模型和工具"| Web["工位 Web · 校验凭据"]
     Page["用例库"] -->|"提交图形任务"| Web
     Client["Codex 等外部客户端"] -->|"Streamable HTTP /mcp"| Web
-    Web -->|"转发 /mcp"| Gateway["Go MCP 网关"]
-    Gateway -->|"工具适配器 · 原调用凭据"| Station["工位硬件后端"]
+    Web -->|"网页操作和 MCP 工具"| API["共用 API 和授权检查"]
+    API -->|"已授权的板卡操作"| Station["工位硬件后端"]
     Web -->|"助手步骤与图形任务"| Runner["AI 执行服务"]
     Runner -->|"模型 HTTPS · 密钥保存在工位"| Provider["模型服务"]
     Runner -->|"本轮授权内的工具"| Station
     Runner -->|"聊天、步骤和原图"| Archive["工位归档"]
 ```
 
-网页保持打开发起的对话会逐步推进。图形任务由工位推进，关掉网页后仍执行，并保留原图和操作回执。工位的对外 MCP 地址适用于外部 AI 客户端。[接口详情](docs/modules/architecture.md)
+浏览器逐步推进交互式对话。图形任务由工位推进，关掉网页后仍执行，并保留原图和操作回执。MCP 运行在 Web 服务内。每次工具调用都受调用者的授权范围限制，与网页共用板卡、连接和占用检查。[接口详情](docs/modules/architecture.md)
 
 ### 工位硬件后端怎样采集和执行
 
 ```mermaid
 flowchart TB
     API["Web API 或宿主 Agent 执行服务"] -->|"如 POST /api/task-start"| Station["工位硬件后端 · 管理连接与调派任务"]
-    Station -->|"进程管道 · 占用与任务状态"| Core["Go 工位核心 · station-registry-service"]
-    Core -->|"读写设备、占用、任务"| DB[("registry.sqlite3")]
+    Station -->|"板卡身份、占用和任务记录"| DB[("registry.sqlite3")]
     Station -->|"逐端口管理"| Capture["串口采集 · 每口一个读者"]
     Station -->|"按任务选择通路"| Exec["通路执行 · 终端会话、刷机进程、板控驱动"]
     Exec -->|"串口写入、ADB、Fastboot、SSH、RDP 或 VNC"| Board["开发板"]
@@ -50,7 +51,7 @@ flowchart TB
     Capture -->|"按会话送入"| Parser["共享 Go 终端解析 · 每会话独立队列"]
 ```
 
-例如运行一条 ADB 命令，硬件后端通过 `accept-board` 让 Go 工位核心检查板卡、占用和重复请求，并登记任务。硬件后端再经 ADB 下发命令，用输出和退出码更新原任务。其他板卡的串口继续采集。刷机有独立执行进程，同一串口的写入仍按占用和顺序协调。共享终端解析、日志磁盘和数据库是需要实测的共同资源。[完整任务时序与进程边界](docs/modules/architecture.md) · [板卡通路](docs/development/board-links.md)
+例如运行一条 ADB 命令，硬件后端核对板卡、连接、占用和请求编号，先登记任务，再通过 ADB 下发命令，用输出和退出码更新原任务。其他板卡的串口继续采集。刷机有独立执行进程，同一串口的写入仍按占用和顺序协调。共享终端解析、日志磁盘和数据库是需要实测的共同资源。[完整任务时序与进程边界](docs/modules/architecture.md) · [板卡通路](docs/development/board-links.md)
 
 ## 多工位如何调度
 
@@ -67,7 +68,7 @@ flowchart LR
 
 ## 发行文件
 
-每个平台提供一个正式的完整工位安装包，包含远程桌面和 AI 功能。板控扩展可在「系统配置 → 插件市场」按需安装。部署中心调度服务时使用独立的资源中心包。版本化安装包、固定下载入口、摘要与验收回执供自动化发布和更新使用。
+Windows 和 Ubuntu 各选一个完整工位包，包含远程桌面和 AI 功能。升级时沿用原渠道。板控扩展可在「系统配置 → 插件市场」按需安装。部署中心调度服务时使用独立的资源中心包。版本化安装包、固定下载入口、摘要与验收回执供自动化发布和更新使用。
 
 
 ## 按任务查文档
@@ -81,4 +82,6 @@ flowchart LR
 | 管理任务、用例和 AI 访问范围 | [后台任务](docs/modules/tasks.md)、[Agent 接入](docs/modules/agent-access.md)、[MCP](docs/modules/mcp.md) |
 | 构建安装包或维护接口 | [模块架构](docs/modules/architecture.md)、[完整包构建](docs/development/complete-build.md)、[发布流程](docs/operations/release.md) |
 
-没有开发板时可以运行 `python3 decklab_demo.py`，再打开 `http://127.0.0.1:8899/` 体验设备列表、日志和终端。[演示环境](docs/operations/demo.md)
+## 模拟体验
+
+原生安装后，在 Ubuntu 运行 `decklab-demo`，或在 Windows 安装目录运行 `.\decklab.exe demo`。打开 `http://127.0.0.1:8899/` 体验模拟板卡、日志和终端。演示使用临时数据，不占用真实串口。源码开发可运行 `python3 decklab_demo.py` 启动 Python 演示。[演示环境](docs/operations/demo.md)

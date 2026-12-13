@@ -15,7 +15,7 @@ DeckLab 在工位通过 Streamable HTTP 提供 Model Context Protocol（MCP，�
 设备任务提示用于选定本次操作的板卡。注册中心分配板卡时，由中心提供限制到该板卡的授权。
 
 同机客户端可用 `http://127.0.0.1:8898/mcp`，使用单板或全设备范围的 Agent 令牌。
-工位网关启动后工具目录固定。初始化保留 `tools` 和 `logging`，不声明 `tools.listChanged`。客户端收到 `subscriptions/listen` 的 `-32601` 时，直接继续 `tools/list`。不需要保持订阅或为此重连。
+工位 Web 启动后工具目录固定。初始化保留 `tools` 和 `logging`，不声明 `tools.listChanged`。客户端收到 `subscriptions/listen` 的 `-32601` 时，直接继续 `tools/list`。不需要保持订阅或为此重连。
 跨机器访问建议选用客户端信任的 HTTPS 地址，例如 `https://decklab.example.test/mcp`。
 跨机器的分享和 MCP 配置默认使用工位已启动的 HTTPS 入口。反向代理部署时，管理员在「系统配置 → 访问与共享 → 网页登录 → 工位对外地址」保存代理的 HTTPS 地址，网页会在所有分享入口使用该地址。本机 MCP 连接仍可选择本机 HTTP 地址。可信客户端需要主访问工具时，使用文中的「主访问工具」配置。
 Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访问这个地址。
@@ -190,32 +190,22 @@ OAuth 模式会使用 `Authorization`，不要在该模式下另填同名请求�
 
 ## 上位机运行机制与部署
 
-AI 客户端把请求发到工位的 `/mcp`。Web 检查本次请求的凭证，将 MCP 消息转给回环地址上的 Go 网关。网关使用官方 Go SDK 处理协议，再通过私有进程管道调用已注册的工具。工具带着调用者的身份访问现有设备 API，采集器负责读写板卡并保存执行记录。Web 负责启动和关闭网关。
+AI 客户端把 Streamable HTTP 请求发到工位的 `/mcp`。原生包在 Web 进程中使用官方 Go SDK 处理协议。Web 按调用方身份筛选工具目录，每次调用再通过同一进程中的 API 处理器核对凭据、设备和授权。采集器核对连接与占用，执行板卡操作并保存回执。网页和 MCP 可以按同一任务编号查询结果。
 
-原生网关的工具适配器在 Web 进程内核对凭据，直接向采集器读取设备目录和工位能力。网页和 MCP 共用设备授权过滤。工位其余操作沿用现有 Web API。
-
-从 1.19.111 起，Windows x64 和 Linux amd64 安装包都附带 `decklab-mcp-gateway` 可执行文件。Linux 安装位置为 `/usr/lib/decklab/decklab-mcp-gateway`。轻量工位和完整工位都能直接使用 MCP；建立 RDP 或 VNC 会话时才需要桌面组件。Linux 桌面组件目前仍使用 `/usr/lib/decklab/mcp-runtime/decklab-mcp-worker` 启动图形会话。
+Ubuntu 的 Web 服务使用 `/usr/lib/decklab/decklab-mcp-gateway`，Windows 使用 `decklab.exe`。两平台的完整包和轻装工位包都内置 MCP。建立 RDP 或 VNC 会话才需要桌面组件。Ubuntu 的桌面程序位于 `/usr/lib/decklab/desktop-worker/decklab-mcp-worker`，与 MCP 服务分开运行。
 
 ### 源码与高级 Python 覆盖
 
-只有源码部署或主动更换 SDK 环境时，才需要自行准备 Python 依赖。例如在源码目录执行：
+以下命令只用于开发机的 Python 源码入口，原生工位无需安装 Python 或 MCP SDK。
 
 ```sh
 python3 -m venv .venv-mcp
 .venv-mcp/bin/python -m pip install -r requirements-mcp.txt
 ```
 
-用该解释器启动源码 control，它会自动使用同一个 Python 启动 MCP；源码 collector/control
-的启动步骤见 [安装说明](../operations/install-linux.md)。如果要让现有 control 选择另一个解释器，可设置
-`DECKLAB_MCP_PYTHON` 为其绝对路径。包服务的配置位置是 `/etc/decklab/decklab.env`，例如：
+在源码目录用该解释器启动 Python 控制服务。1.19.185 的 Linux 安装包和 Python 源码入口可通过 `DECKLAB_MCP_PYTHON` 指定另一个解释器的绝对路径。维护这类旧包时，清除覆盖并重启 Web 可恢复随包网关，无需重启采集器。
 
-```text
-DECKLAB_MCP_PYTHON=/absolute/path/to/.venv-mcp/bin/python
-```
-
-然后执行 `sudo systemctl restart decklab` 重启控制面。无需重启 collector 或重复打开串口。
-Linux 显式配置的 `DECKLAB_MCP_PYTHON` 会启用 Python MCP 实现。删除旧覆盖并重启 Web 即可恢复内置 Go 网关。Windows 安装版始终使用随包网关。
-`DECKLAB_STATIC` 只改变页面资源位置，不改变 MCP 程序的位置。
+原生安装不使用该覆盖。升级时沿用现有的访问地址和有效授权。仅变更网页资源目录不会更换 MCP 实现。
 
 `DECKLAB_MCP_ENABLED=0` 可关闭服务器 MCP 入口；这不会关闭原有终端 API。
 代理应保留客户端请求的 `Host`（含非默认端口），将 Web、`/mcp` 和桌面 WebSocket 转发给同一工位。配置的工位对外地址会自动加入 Host 校验。额外别名可以通过 `DECKLAB_MCP_ALLOWED_HOSTS` 添加。浏览器发送的 `Origin` 仍须匹配。
@@ -224,23 +214,13 @@ Linux 显式配置的 `DECKLAB_MCP_PYTHON` 会启用 Python MCP 实现。删除�
 
 ### 启动故障与日志
 
-网页会区分程序路径、执行权限、依赖加载、启动信息和超时等故障，并给出退出码或诊断日志路径。
-完整诊断保存在 `DECKLAB_BASE/mcp-worker.log`；Debian 默认路径为
-`/data/decklab-data/mcp-worker.log`。日志权限为 0600，每份最多 64 KiB，保留一份 `.1`
-轮转；stdout/stderr 持续读取，避免子进程因输出填满管道而卡住。日志中的 Bearer 令牌、
-Agent 令牌和 URL 用户凭据会被脱敏，网页不会显示完整 traceback。
+先核对工位版本、`DECKLAB_MCP_ENABLED`、访问地址和授权范围。Ubuntu 单机用 `sudo journalctl -u decklab -n 80 --no-pager` 查看 Web 日志，分离部署的 Web 节点改查 `decklab-web`。程序或工具目录损坏时，用同渠道、对应架构的安装包修复。不要将令牌或未脱敏的诊断信息粘贴到公开记录中。
 
-```sh
-sudo journalctl -u decklab -n 80 --no-pager
-sudo tail -n 80 /data/decklab-data/mcp-worker.log
-```
-
-Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python 覆盖配置，再使用对应架构的
-完整安装包修复；正常安装不需要补装 SDK。源码环境则检查所选解释器及 `requirements-mcp.txt`。
+1.19.185 的独立网关故障可另查 `<DECKLAB_BASE>/mcp-worker.log` 和轮转文件 `.1`。维护 Python 源码入口时检查解释器及 `requirements-mcp.txt`。
 
 ## 工具与终端行为
 
-先调用 `get_workbench_access` 核对工位版本与网页权限，再通过本次会话的 `tools/list` 查询 MCP 工具。开放工位可直接分享网页地址，需要授权的工位按当前凭据决定是否能签发分享链接。设备支持的通路和操作结合 `list_devices` 及各工具的能力查询。用网页和 MCP 核对同一操作时，使用相同板卡及连接编号，并读取原任务和回执。
+先调用 `get_workbench_access` 核对工位版本与网页权限，再通过本次会话的 `tools/list` 查询 MCP 工具。工位按当前凭据决定是否能签发分享链接。设备支持的通路和操作结合 `list_devices` 及各工具的能力查询。用网页和 MCP 核对同一操作时，使用相同板卡及连接编号，并读取原任务和回执。
 
 工具目录按已验证的凭据返回。当前连接授权可读取和操作对应串口。板卡授权可查询对应板卡的资源、连接桌面和运行获准的图形用例。整站设备授权可枚举刷机 USB 和提交板间复制。系统配置等管理功能需要主访问凭据。临时诊断和临时图形检查使用单板授权，回放沿用发起检查的凭据。工具列出后，每次调用仍核对目标、状态和占用。
 
@@ -688,9 +668,7 @@ PYTHONPATH=.:tests python3 -m unittest -v test_mcp_flashing.MCPFlashTests.test_k
 备份下载、等待选区的预览与确认、EEPROM 未知结果不重放，以及清理失败保留恢复锁。
 设备输入输出由隔离模拟连接提供，不操作真实串口。BusyBox 命令兼容另以实际镜像中的
 shell 在 QEMU 交互终端验证，不等同于真实板卡启动或 SSH 登录验收。
-Debian 包另在原生 amd64、arm64 流水线构建，并在 Ubuntu 22.04 / 24.04 中覆盖安装、
-从旧版升级和公开 `/mcp` 入口调用；运行验收阶段断开容器网络，且系统 Python 不安装 MCP SDK。
-这项检查验证包的依赖完整性，不代表真实硬件测试。
+Ubuntu amd64 安装验收应覆盖新装、升级、回退和公开 `/mcp` 调用。容器准备好依赖后断网，原生阶段隐藏系统 Python 入口，核对工位按现有授权提供工具。实际硬件另行验收。
 
-协议与 SDK 参考：[MCP 官方 Python SDK](https://py.sdk.modelcontextprotocol.io/)、
+协议与 SDK 参考：[MCP 官方 Go SDK](https://github.com/modelcontextprotocol/go-sdk)、[MCP 官方 Python SDK](https://py.sdk.modelcontextprotocol.io/)、
 [标准传输](https://modelcontextprotocol.io/specification/latest/basic/transports)。

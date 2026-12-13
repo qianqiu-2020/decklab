@@ -2,11 +2,17 @@
 
 推荐在持有板卡串口和 USB 的 Linux 控制机安装完整 DeckLab，其他电脑直接用浏览器打开控制机的访问链接。此方式已能共享终端、SSH、日志、镜像商店、任务、MCP 和刷机，不需要另装 Web 节点或进行节点配对。Windows 也支持完整单机使用。
 
-Linux 安装后运行 `sudo decklab-access` 查看访问地址。Windows 使用局域网启动入口；有密码入口打印授权链接。访问凭证使用现有分享机制，详见 [安装](../operations/install-linux.md) 和 [Windows](../operations/install-windows.md)。
+Linux 安装后运行 `sudo decklab-access` 查看访问地址。Windows 从安装目录运行 `Start-decklab.cmd`，首次使用时先在本机设置管理员密码。访问凭证使用现有分享机制，详见 [安装](../operations/install-linux.md) 和 [Windows](../operations/install-windows.md)。
 
 同事和外部 Agent 可以通过[组织域名和 HTTPS](../operations/station-https.md)访问独立工位。本机 HTTP 入口继续可用。
 
 控制机空间小时优先配置外部数据盘、日志保留和镜像清理。单独搬走 Web 不会搬走后端串口处理、刷机任务及镜像缓存；分离主要适用于统一入口、网络隔离等明确需求。下面的 Web/硬件后端分离模式作为高级部署继续兼容，已有安装升级保留角色。
+
+## 从 1.19.185 升级
+
+使用原渠道、同一安装方式的工位包升级，保留数据目录、节点配置、证书和授权库。先等硬件任务结束，再切换服务。两台主机分别升级，先确认后端可用，再从 Web 检查设备列表与原任务。回退前参见[数据库升级与恢复](../operations/storage-upgrades.md)。
+
+原生包通过 Go 主程序运行各角色。工位运行时无需安装 Python 或 MCP SDK。独立 Web 组件只能更新兼容的网页和 Web 服务。升级主包才能将 1.19.185 的采集器迁移到原生版。
 
 ## 配置多机模式
 
@@ -14,13 +20,9 @@ Linux 安装后运行 `sudo decklab-access` 查看访问地址。Windows 使用�
 
 先为后端准备包含实际主机名或 IP 的 TLS 证书和私钥。可使用组织 CA 签发的 PEM 证书；Web 配置其 CA 文件。自签名证书也须包含后端地址的 subjectAltName，Web 显式信任该证书。仓库的 `tests/fixtures/backend-tls` 是公开测试证书与私钥，不能用于部署。
 
-生成至少 32 字符的随机节点密钥，例如在任一主机运行：
+两端使用同一个随机节点密钥，与网页登录密码分开保管。节点密钥须为 32 至 4096 个不含空格的可打印 ASCII 字符。可用 `openssl rand -hex 48` 在可信终端生成，勿将实际值写进共享文档。
 
-```sh
-python -c "import secrets; print(secrets.token_urlsafe(48))"
-```
-
-后端环境变量（路径按本机实际位置修改）：
+在后端设置以下环境变量，路径按后端本机修改。
 
 ```text
 DECKLAB_BASE=/data/decklab-backend
@@ -33,14 +35,14 @@ DECKLAB_BACKEND_KEY=/etc/decklab/backend-key.pem
 
 后端不设置 `DECKLAB_BACKEND_URL`。USB、串口和复位配置路径均指向后端本机；原有板卡配置中的 `node: local` 指硬件后端，而非浏览器或 Web 主机。
 
-Web 环境变量：
+在 Web 节点设置以下环境变量。后端 URL 只填写 HTTPS 协议、主机和端口。
 
 ```text
 DECKLAB_BASE=/data/decklab-web
 DECKLAB_BIND=0.0.0.0
 DECKLAB_PORT=8898
 DECKLAB_AUTH_TOKEN=<网页主访问密码>
-DECKLAB_BACKEND_URL=https://backend.example.lan:8899
+DECKLAB_BACKEND_URL=https://backend.example.test:8899
 DECKLAB_BACKEND_TOKEN=<同一个随机节点密钥>
 DECKLAB_BACKEND_CA=/etc/decklab/backend-ca.pem
 ```
@@ -49,12 +51,15 @@ Web 和后端使用各自的数据目录，不共享 SQLite、日志目录或 Un
 
 ### Ubuntu / Debian 安装包
 
-在每台主机编辑 `/etc/decklab/decklab.env`，再选择该主机角色。先停止默认的本机双服务组合，再启动新角色；切换前保留数据目录，等待正在执行的硬件任务结束。
+每台主机编辑自己的 `/etc/decklab/decklab.env`。示例使用独立目录，需预先保证 `decklab` 服务账户可写数据目录、可读本机需要的证书和密钥。迁移已有后端时沿用原数据目录。若已在网页保存配置，先核对生效值。
+
+默认单机由 `decklab.service` 提供 Web、API 和 MCP，通过本机套接字访问 `decklab-collector.service`。Web 还会启动 `decklab-agent-runner.service` 处理助手和图形用例。以下命令用于从默认单机切换角色。
 
 后端主机：
 
 ```sh
 sudo systemctl disable --now decklab.service decklab-collector.service
+sudo systemctl stop decklab-agent-runner.service
 sudo systemctl enable --now decklab-backend.service
 ```
 
@@ -62,21 +67,15 @@ Web 主机：
 
 ```sh
 sudo systemctl disable --now decklab.service decklab-collector.service
+sudo systemctl stop decklab-agent-runner.service
 sudo systemctl enable --now decklab-web.service
 ```
 
-相关服务互斥，同一个数据目录另有采集器进程锁。只有后端角色打开串口。升级会保留已选择的角色；Web 包升级不要求重启另一台主机的后端。
-
-源码对应入口：
-
-```sh
-python3 -m decklab_core.backend_server
-python3 -m decklab_core.control_server --require-backend --no-browser
-```
+两种角色互斥。后端服务通过 `decklab-backend` 启动 `station-backend`，负责串口和 USB。Web 服务通过 `decklab-web --require-backend` 启动 `station-web`，只连接配置的 HTTPS 后端。两者都使用 `/usr/lib/decklab/decklab-mcp-gateway`。单独重启 Web 无需重启另一台机器的硬件后端。不要同时手工启动第二个采集器。
 
 ### Windows 上位机
 
-在 PowerShell 中设置上述 Web 环境变量，再使用 `Start-decklab-Web.cmd`，或运行：
+在安装目录打开 PowerShell，用 `$env:变量名` 设置上述 Web 配置。确认已设置 `DECKLAB_BACKEND_URL` 后，运行 `Start-decklab-Web.cmd`，也可直接调用 Go 主程序并关闭自动打开浏览器的功能。
 
 ```powershell
 .\decklab.exe web --no-browser
@@ -84,9 +83,9 @@ python3 -m decklab_core.control_server --require-backend --no-browser
 
 CA、数据目录等路径使用该 Windows 主机的绝对路径，例如 `C:\DeckLab\backend-ca.pem`。
 Web 角色不加载本机 COM 采集器或刷机执行器，板卡驱动、执行器与 RAM 加载器安装在 Linux 控制机。
-两端均不需要另装 MCP SDK，AI 客户端连接 Web 提供的 MCP 地址。
+AI 客户端连接 Web 提供的 MCP 地址。
 
-Windows 单机使用普通 `Start-decklab.cmd` 或局域网启动入口，完整包内置刷机组件，并提供 USB 驱动安装入口。
+Windows 单机启动前清除已保存和环境中的远程后端 URL，再用 `Start-decklab.cmd` 启动本地工位。完整包内置刷机组件，并提供 USB 驱动安装入口。
 现有 `Start-decklab-Backend.cmd` / `decklab.exe backend` 入口保留为兼容与调试能力；
 多机产品部署与验收按 Linux 控制机执行，不要求 Windows 硬件复位验收。
 
@@ -116,4 +115,4 @@ Web `/healthz` 的 `backend_transport: https` 说明选择了远程链路；后�
 Windows 单机测试中经 Linux BMC 使板子进入下载模式或恢复上电，是外部测试条件与收尾操作，
 不计作 Windows 复位能力验收。Windows 通用执行器的进程管理软件回归继续保留。
 
-`python tools/test_split_nodes.py` 启动独立 Web/后端进程和真实 HTTPS 链路，后端显式使用模拟板卡，绝不发现或打开真实串口/USB。`--exe PATH` 对 Windows 包执行同一流程。单元回归还覆盖镜像上传、复位、SSE、授权撤销及 Web 重建后原刷机任务不重复执行。源码与模拟测试不能替代 Windows 原生打包、USB 驱动或实体板刷写验收。
+开发机可在源码目录运行 `python tools/test_split_nodes.py`，使用 Python 源码入口和模拟板卡检查 HTTPS 链路。用 `--exe` 指向 Windows 安装目录的 `decklab.exe` 时，测试脚本改为启动安装目录中的 Web 和后端角色。模拟流程不覆盖原生安装升级、USB 驱动或实体板刷写。

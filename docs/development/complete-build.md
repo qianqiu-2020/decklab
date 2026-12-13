@@ -1,19 +1,19 @@
 # 完整包构建
 
-Ubuntu 和 Windows 构建机需安装 Node.js 22 与 npm。打包入口按 `frontend/package-lock.json` 安装构建依赖，从 TypeScript 自动生成浏览器资源，并将结果放入成品。调度中心容器在独立的 Node.js 构建阶段生成网页。
+本页适用于从 1.19.185 迁移到原生工位的构建。重建旧包请使用对应标签的源码、依赖锁和构建说明。
 
-正式发布每个平台使用一个完整安装包。轻装工位和独立桌面包可用于构建调试。完整包内的网页助手和图形用例使用既有进程和依赖。外置板控驱动独立构建，由工位的插件市场按需安装。
+构建机使用 Python 运行打包和验收工具，使用 Node.js 22 与 npm 按 `frontend/package-lock.json` 生成浏览器资源。安装后的采集、Web、MCP、终端和远程桌面使用 Go 程序，无需 Python、Node.js 或另装 MCP SDK。Web 仍提供 `decklabctl.py`，供另有 Python 的远端客户端选用。
 
-完整安装包含 DeckLab、刷机执行器、K1/K3 临时加载器、远程桌面运行库、MCP 服务及第三方声明。Windows 安装器另含 USB 驱动和 Python 运行时。正式的 Ubuntu 和 Windows 包自带 Go 终端解析器。Ubuntu 需要 22.04 或更高版本的系统依赖。
+每个平台优先使用完整包，包含刷机执行器、K1/K3 临时加载器、桌面组件和第三方声明。Windows 另含 USB 驱动。Ubuntu 需要 22.04 或更高版本的系统依赖。轻装工位和独立桌面包可用于调试，外置板控驱动按需安装。
 
 内部工位包可通过 Linux 构建参数 `--fleet-center-url https://fleet.example.test:8900`，或 Windows 参数 `-FleetCenterURL https://fleet.example.test:8900` 预填资源中心。使用组织 CA 时，同时指定 `--fleet-center-ca <PEM 文件>` 或 `-FleetCenterCA <PEM 文件>`。两个平台均只允许内部发行渠道携带这份配置。没有已确定的中心地址时省略这些参数。社区包和内部包的管理员都可在部署时设置自己的中心。详见[工位注册](../modules/fleet.md#预填工位的中心地址)。
 
 ## 准备两平台的依赖
 
 使用工作流固定的公开组件归档及 SHA-256。脚本校对归档内容和目标 CPU 架构，再套用当前提交中审查过的刷机材料。
-构建机需要与 `native/mcp-gateway/go.mod` 兼容的 Go 工具链。构建器从当前源码生成对应平台的 HTTP MCP 网关，并收集实际链接模块与 Go 的许可文件。
+构建器从 `native/mcp-gateway` 生成工位主程序，并收集实际链接的模块与 Go 许可文件。
 Go 模块要求 Go 1.26.12。Windows 上，Go 1.25.0 至 1.26.8 编出的程序（包括这些版本的 `go.exe` 本身）会改动从父进程继承来的标准输出管道。之后父进程往同一根管道写一大块数据时，可能永远阻塞。经 SSH 运行的 PowerShell 构建就会因此停住，详见 [golang/go#80979](https://github.com/golang/go/issues/80979)。所以 Windows 构建机不要使用更早的工具链。
-Linux 使用 Ubuntu 22.04 容器冻结 RDP/VNC 桌面运行库。构建时校验程序内嵌模块、四份板端脚本、VNC 帧和 RDP 协商。Windows 在 x64 Windows 上使用 Python 3.12 和 Inno Setup 6。
+Linux 桌面组件在 Ubuntu 22.04 amd64（glibc 2.35）上构建。Windows 使用 x64 Windows、Python 3.12 和 Inno Setup 6。两平台从 FreeRDP SDK 构建 Go 桌面进程时，需为 cgo 准备目标平台的 C 编译器。
 
 完整版打包入口使用 Rust 1.94.1 编译 PraisonAI 图形用例执行器。编译主机需运行 `rustup toolchain install 1.94.1 --profile minimal`。Ubuntu 构建机使用 `libssl-dev`，Windows 构建机使用 Visual Studio 的 C++ 构建工具。Cargo 按 `native/visual-runner/Cargo.lock` 取依赖，构建产物和依赖许可证随安装包交付。Ubuntu 的 `--visual-runner` 和 Windows 的 `-VisualRunner` 可复用已审核的同平台目录。打包器会重新核对二进制、当前源码、依赖锁文件和许可证的摘要。
 
@@ -21,24 +21,24 @@ Linux 使用 Ubuntu 22.04 容器冻结 RDP/VNC 桌面运行库。构建时校验
 
 把组件放在 `build/install-components/<平台>/`，本地 Debian 包和 Windows 安装器都输出到 `dist/`。运行目录与构建目录独立。
 
-完整包和轻装工位包都内置带 Go 工位注册库的网关。构建清单记录 `registry-slice.mod` 和 `registry-slice.sum` 的摘要，验收核对可执行文件内的注册库标签、链接的模块和随包许可证。为 Windows 安装器交叉编译此网关时，使用 `python3 tools/build_native_gateway.py --station-registry --platform windows-amd64 --output build/registry-test/decklab-mcp-gateway.exe`，再用 `-NativeGateway` 指向同一程序。需要离线构建时，先在 `native/mcp-gateway` 下运行 `go mod download -modfile=registry-slice.mod` 准备 Go 模块缓存，再使用同一份清单打包。
+完整包和轻装工位包都内置 Go 工位注册库。构建清单记录 `registry-slice.mod` 和 `registry-slice.sum` 的摘要。需要离线构建时，先在 `native/mcp-gateway` 下运行 `go mod download -modfile=registry-slice.mod` 准备模块缓存。Windows 可通过 `-NativeGateway` 复用 `python tools/build_native_gateway.py --station-registry --platform windows-amd64 --output build/registry-test/decklab.exe` 构建的程序，保留相邻的 `third-party/mcp-gateway` 清单和许可证。
 
 ## 从打包运行到升级验收
 
 两个平台在对应的构建机上执行 `tools/build_local_release.py`。使用干净的同一源码提交和同渠道旧包。先准备本平台的构建输入，再把构建参数放在 `--` 之后。正式压缩使用 `--release-compression`。
 
-Ubuntu 验收使用 Ubuntu amd64 云镜像和已经核实的 SHA-256。用 `--linux-upgrade-from` 指定旧包，虚拟机会保留旧包配置，验证升级和 Web 重启后的两个 HTTPS 入口。
+Ubuntu 验收使用 Ubuntu amd64 云镜像和已经核实的 SHA-256。用 `--linux-upgrade-from` 指定旧包，检查升级后的配置和 Web 重启后的两个 HTTPS 入口。`DESKTOP_WORKER` 指向[已构建的桌面程序目录](#独立验证-go-桌面组件)。
 
 ```sh
 python3 tools/build_local_release.py --edition community --profile complete \
   --terminal-worker "$LINUX_TERMINAL_WORKER" --accept-install --release-compression \
   --linux-vm-image "$UBUNTU_IMAGE" --linux-vm-sha256 "$UBUNTU_IMAGE_SHA256" \
   --linux-upgrade-from "$PREVIOUS_DEB" -- \
-  --runtime "$DESKTOP_RUNTIME" --components-manifest "$FLASH_COMPONENTS"
+  --runtime "$DESKTOP_WORKER" --components-manifest "$FLASH_COMPONENTS"
 ```
 
 Windows 在干净的验收账户下用 `--windows-upgrade-from` 指定保留了版本号文件名的旧安装器。开始构建前，脚本会核对验收账户和旧安装器路径。验证脚本会启动旧版，检查升级前后的同端口双 HTTPS 入口，再验证仅由启动参数指定 HTTP 绑定时重启后的两个入口。
-在冻结 Windows 运行环境前，构建脚本会校验 `build/platform-tools/` 里的 ADB 和 Fastboot 归档，缺少时尝试下载。离线构建可预先放入与 `tools/stage_platform_tools.py` 中版本和 SHA-256 一致的原始归档。
+构建脚本校验 `build/platform-tools/` 里的 ADB 和 Fastboot 归档，缺少时尝试下载。离线构建可预先放入与 `tools/stage_platform_tools.py` 中版本和 SHA-256 一致的原始归档。
 
 ```powershell
 python tools/build_local_release.py --edition community --profile complete `
@@ -65,7 +65,7 @@ Linux 正式包的构建机需安装 `dpkg`、GNU `binutils`（提供 `ar`）和
 
 #### 独立验证 Go 桌面组件
 
-在 Ubuntu 22.04 amd64 的干净构建目录中，使用已经审查过的 FreeRDP SDK。输入目录直接包含包装库和 SDK 清单。以下命令保留原发行输入，单独生成测试目录。
+在 Ubuntu 22.04 amd64 上准备经过审查的 FreeRDP SDK。`FREERDP_SDK` 指向包含包装库和 SDK 清单的目录。输出路径必须尚不存在。
 
 ```sh
 go -C native/desktop-worker test -race ./...
@@ -73,9 +73,9 @@ python3 tools/build_desktop_worker.py --platform linux-amd64 \
   --sdk "$FREERDP_SDK" --output build/desktop-go
 ```
 
-用 `tools/build_deb.py --runtime build/desktop-go` 代入完整包或分包构建的运行库参数。清单版本 3 核对 Go 构建信息、原生桥接、源码、许可和 SDK，不包含 Python 解释器。版本 2 仍按原规则核验。两者都要核对主包中的目标机脚本。Windows x64 测试目录需要 Windows SDK，交叉编译时传入 `--platform windows-amd64 --cc x86_64-w64-mingw32-gcc`。
+Linux 的 `--runtime` 需要上述输出目录，其中 `runtime-manifest.json` 采用版本 3，记录目标平台、程序、源码、许可和 SDK 摘要。1.19.185 的冻结运行库不适用。交叉构建 Windows 组件时使用对应的 Windows SDK 与 `--platform windows-amd64 --cc x86_64-w64-mingw32-gcc`。
 
-这一步只替换独立桌面进程。原生进程用 FreeRDP 处理 RDP，包括旧配置里的 `rdp+ntlm-password`。发布前需实测现有登录方式、证书、输入和断线恢复。交叉编译无法验证 Windows 安装及运行行为。
+Go 桌面进程通过 FreeRDP 处理 RDP，包括旧配置里的 `rdp+ntlm-password`。交付前需在目标平台验证登录方式、证书、输入和断线恢复。
 
 ### 独立 Hermes 离线镜像
 
@@ -165,14 +165,25 @@ python3 tools/verify_release.py dist --version "$VERSION" \
 
 ## Linux amd64
 
-在构建机校对组件并[编译 Go 终端解析器](#原生-go-终端解析器)后，使用以下命令生成桌面运行库与 Debian 包。
+先校对组件并[编译 Go 终端解析器](#原生-go-终端解析器)。以下命令从 SDK 构建桌面进程并打包。已按上文生成 `build/desktop-go` 时，直接执行第二条命令。
 
 ```sh
-python3 tools/build_linux_mcp.py --arch amd64 \
-  --desktop-runtime build/install-components/linux-amd64/desktop-runtime
-python3 tools/build_deb.py --runtime build/linux-mcp/amd64/runtime \
+python3 tools/build_desktop_worker.py --platform linux-amd64 \
+  --sdk build/install-components/linux-amd64/desktop-runtime --output build/desktop-go
+python3 tools/build_deb.py --runtime build/desktop-go \
   --terminal-worker build/terminal-worker-linux --output dist
 ```
+
+安装后，`/usr/bin/decklab-*` 和 `decklabctl` 调用 `/usr/lib/decklab/decklab-mcp-gateway` 的不同子命令。终端与桌面程序分别位于同一安装目录下的 `terminal-worker/` 和 `desktop-worker/`。
+
+在一次性 Ubuntu 22.04 容器中演练升级、降级和重装，可执行以下命令。旧包与新包须同名、同渠道，且新包版本更高。
+
+```sh
+python3 tools/test_deb_container.py --package "$CANDIDATE_DEB" \
+  --upgrade-from "$DEB_1_19_185" --expect-registry-owner go
+```
+
+脚本先安装依赖，断网后执行 1.19.185 → 原生版 → 1.19.185。原生阶段隐藏系统 Python 入口，检查实际服务、数据保留和命令行。模拟设备验收不覆盖 systemd 激活或真实硬件。
 
 私有工位包可通过 `--visual-cases <目录文件>` 和 `--visual-fixtures <素材目录>` 附带图形用例和媒体样例。素材目录使用发版自测脚本 `gui --prepare-fixtures` 生成的四个 `release-*` 文件。用例目录的 `media_test_user` 指明板上的专用账号。
 
@@ -180,40 +191,39 @@ python3 tools/build_deb.py --runtime build/linux-mcp/amd64/runtime \
 
 内部 Ubuntu 包可用 `--station-defaults <JSON>` 注入与 Windows `-StationDefaults` 相同的默认值。JSON 只接受 `DECKLAB_DEVICE_AGENT_URL` 和 `DECKLAB_IMAGE_INTERNAL_BROWSE` 两个无凭据 HTTPS 地址。图形助手和镜像商店均可使用随包默认值，已有用户设置及显式环境设置优先。
 
-独立交付 HTML、样式和浏览器脚本时，用已核对摘要的目标工位包作为兼容基线。将它解包到构建临时目录，将其中的 `usr/lib/decklab` 传给构建器。
+### 独立构建 Web 组件
+
+用目标工位包作为兼容基线。Linux 的 `INSTALLATION` 指向解包后的 `usr/lib/decklab`。Windows 改用 `--platform windows`，指向含 `installation.json` 的安装根目录。组件版本不得低于工位版本。
 
 ```sh
-python3 tools/build_web_assets.py --installation /path/to/unpacked/usr/lib/decklab --version 1.19.117
+python3 tools/build_web_assets.py --platform linux \
+  --installation "$INSTALLATION" --version "$WEB_VERSION"
 ```
 
-构建器在 `dist/` 生成带版本的 ZIP 并输出 SHA-256。需要同时更新 HTTP 服务代码时，指定 `--include-runtime`，并选择已经安装 `decklab-web` 启动入口的工位包作为兼容基线。组件须保持与目标工位的资源路径、采集器 API 和 Agent 通信协议兼容。交付前验证安装和回滚期间的采集连接、在途任务及日志，并记录 ZIP 摘要。[Linux 独立更新网页资源与服务](../operations/install-linux.md#独立更新网页资源与服务)
+默认产物包括浏览器资源、Go Web 服务及许可文件。构建器在 `dist/` 写入 ZIP 和配套 JSON，并输出 SHA-256。仅更新兼容的 HTML、样式和脚本时加 `--static-only`。包含服务的组件要求基线版本高于 1.19.185，且安装清单声明 `web_runtime` 为 `go-v1`。旧工位需先升级主包，才能切换到 Go Web 服务。
 
-验证跨版 Web 组件时，用旧工位包的启动器和运行依赖加载新组件，再读回已结束图形用例的状态、回放和原图。图形归档沿用原执行服务的记录格式和读取接口，进行中的用例仍由工位原执行服务确认状态。
-
+交付前验证组件安装与回滚期间的采集连接、在途任务、日志和图形用例回放。[Linux 独立更新网页资源与服务](../operations/install-linux.md#独立更新网页资源与服务)
 
 ## Windows x64
 
-本地快速出包复用依赖环境和冻结运行时。每次重新加入 DeckLab 的 Python 模块、网页和文档，并检查清单及打包后主程序的启动。给构建脚本加 `-ValidateRuntime` 可同时检查 MCP、远程桌面与命令行入口。
+Windows 安装根目录的 `decklab.exe` 是 Go 主程序。单机用 `Start-decklab.cmd` 启动，分离部署用 `Start-decklab-Web.cmd` 或 `Start-decklab-Backend.cmd`。命令行和离线管理分别使用 `decklabctl.cmd` 与 `decklab-admin.cmd`。浏览器资源、终端和完整包的桌面进程放在 `_internal` 下。
 
-Windows 工位使用 Pillow 生成 PNG 桌面截图。构建冻结运行时时排除 AVIF 插件，打包前检查冻结目录。
-
-Windows 构建入口先检查 Python、Node.js、npm、Go 和 Inno Setup 6。把已安装的命令加入
-`PATH`；Inno Setup 如果不在标准位置，可以传 `-Compiler` 指定 `ISCC.exe`。
-复用 Go 工具链与编译缓存、依赖目录和冻结运行时缓存时，保留同一构建机的用户缓存。
+将 Python、Node.js、npm、Go 和 Inno Setup 6 加入构建机的 `PATH`。Inno Setup 不在标准位置时用 `-Compiler` 指定 `ISCC.exe`。以下示例用 `-DesktopRuntime` 指定 Windows FreeRDP SDK，也可改用 `-DesktopWorker` 指定已核对的 Windows Go 桌面组件目录。两项只能选一项。
 
 ```powershell
-.\Build-decklab.cmd
-# 正式出包使用已准备清单和原生终端解析器
-.\tools\build_windows.ps1 -FlashComponents C:\inputs\manifest.json -TerminalWorker build\terminal-worker-windows
+.\tools\build_windows.ps1 -FlashComponents $FlashComponents `
+  -TerminalWorker build\terminal-worker-windows -DesktopRuntime $DesktopRuntime
 ```
 
 在干净的 Windows 验收账户中，可一次构建并验证完整包和轻量工位包。
 
 ```powershell
-python tools/build_local_release.py --edition community --profile both --terminal-worker build/terminal-worker-windows --release-compression --verify-windows-installer -- -FlashComponents C:\inputs\manifest.json
+python tools/build_local_release.py --edition community --profile both `
+  --terminal-worker build\terminal-worker-windows --release-compression `
+  --verify-windows-installer -- -FlashComponents $FlashComponents -DesktopRuntime $DesktopRuntime
 ```
 
-统一脚本在每次运行的临时目录生成 Windows 程序目录、冻结中间文件和安装核对所需的清单。安装器仍直接保存到 `dist/`。每种安装方式完成安装、逐文件核对和卸载后，脚本将回执保存到 `build/windows-install-verification/<版本>/<渠道>/`。临时目录在成功或失败后清理，长期复用的依赖和冻结运行时缓存保留在 `build/`。最终输出列出回执路径和 SHA-256。正式发布核对时，将回执与对应的安装器一起交给发布校验器。本地调试包可省略 `--verify-windows-installer`。
+脚本在临时目录组装程序与安装清单，安装器直接保存到 `dist/`。完成安装、逐文件核对和卸载后，回执保存在 `build/windows-install-verification/<版本>/<渠道>/`，随安装器交给发布校验器。调试包可省略 `--verify-windows-installer`。
 
 私有工位安装包可以通过 `-VisualCases <文件路径>` 和 `-VisualFixtures <素材目录>` 附带上述用例目录及媒体样例。新安装可以直接在设备页的「用例库 → 图形用例」读取该目录。
 
@@ -229,7 +239,7 @@ Windows 完整安装提供勾选安装 USB 驱动和稍后安装入口。优先�
 
 正式版及软件 CI 都下载经过审核、固定 SHA-256 的 [1.14.0 组件输入](https://github.com/qianqiu-2020/decklab/releases/tag/components-1.14.0)。构建器校验基础归档后，使用当前标签中 `packaging/flash-components` 提供的执行器、K1/K3 加载器、许可文件及远程桌面桥接库。基础归档继续提供驱动和远程桌面依赖库。自定义摘要的完整归档使用其自带材料。ZIP 根目录包含 `manifest.json`、刷机材料和 `desktop-runtime/`；图形 SDK 另有逐文件清单。默认公开 URL 和摘要固定在工作流，不需要设置 secrets。组织可用同名 Actions variables 或 secrets 覆盖 `COMPONENTS_LINUX_AMD64_URL` / `COMPONENTS_LINUX_AMD64_SHA256`、`COMPONENTS_WINDOWS_AMD64_URL` / `COMPONENTS_WINDOWS_AMD64_SHA256`。下载必须 HTTPS，缺失或摘要不符立即停止，不回退精简包，也不从可变的 latest 地址构建。
 
-在 Linux 构建机下载公开输入时，将工作流里的固定 URL 与 SHA-256 分别设为 `DECKLAB_COMPONENTS_URL` 和 `DECKLAB_COMPONENTS_SHA256`，运行 `python3 tools/fetch_install_components.py --platform linux-amd64`。然后执行 `python3 tools/build_linux_mcp.py --arch amd64 --desktop-runtime build/install-components/linux-amd64/desktop-runtime --output build/linux-mcp/amd64/runtime`，再按上文组装。Windows 同理使用 `--platform windows-amd64`，构建时传 `-DesktopRuntime .\build\install-components\windows-amd64\desktop-runtime`。
+下载公开输入时，将工作流里的固定 URL 与 SHA-256 分别设为 `DECKLAB_COMPONENTS_URL` 和 `DECKLAB_COMPONENTS_SHA256`，运行 `python3 tools/fetch_install_components.py --platform linux-amd64`。Windows 使用 `--platform windows-amd64`。归档内的 `desktop-runtime/` 是构建桌面程序所需的 SDK。
 
 Windows 可单独更新经过审核的桌面 SDK。公开构建用 `WINDOWS_DESKTOP_SDK_URL`、`WINDOWS_DESKTOP_SDK_SHA256` 和 `WINDOWS_DESKTOP_SDK_MANIFEST_SHA256` 引用同一份带版本的公开 HTTPS 附件。三项一并配置。ZIP 根目录须包含 `runtime-manifest.json`，工作流核对归档、运行时清单和每个文件的摘要，再把同一目录用于完整安装器与工位的桌面组件。随后从安装目录读取两种安装方式实际使用的 SDK 清单摘要，与审核输入核对。USB 驱动和刷机材料继续使用基础组件设置。
 
@@ -239,7 +249,7 @@ Windows 可单独更新经过审核的桌面 SDK。公开构建用 `WINDOWS_DESK
 
 公开执行器的自定义 Fastboot 代码见 [Fastboot 补丁](../../packaging/flash-components/fastboot-sequence.patch)。在与原组件二进制可重复构建的同版执行器源码上运行 `git apply --unidiff-zero <补丁路径>`。用 Go 1.25.0、`CGO_ENABLED=0` 和 `go build -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w" ./cmd/decklab-flash` 依次构建 `linux/amd64` 和 `windows/amd64`。
 
-使用空的构建输出目录重新生成冻结运行时，再打包。Windows 可通过不带 `-LocalFast` 的脚本调用重新准备 Python 环境并运行完整验证。Linux 复用 Docker 的工具链层，桌面运行库每次重新生成。首次联网取依赖的耗时取决于各依赖源。
+干净构建时，使用新的输出目录重建工位程序与桌面组件。Windows 默认检查 MCP、远程桌面与命令行入口。`-LocalFast` 跳过部分回归，搭配 `-ValidateRuntime` 可保留上述入口检查。
 
 goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公开 goflash 可执行文件、FSBL、RAM U-Boot 和 USB 驱动。K1 RAM U-Boot 对应源码的索取方式见安装包中的 `flash-loaders/k1/SOURCE-OFFER.txt`。
 
@@ -249,7 +259,7 @@ goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公
 
 ## 原生 Go 终端解析器
 
-Go 和 Node.js 解析器通过相同的本机终端协议与采集器通信。串口、SSH、ADB 和网页会话沿用原来的入口。正式构建在两平台为各自的完整包和工位包使用同一份 Go 解析器和源文件清单。内外两渠道应复用同一份已核对的对应平台目录。
+串口、SSH、ADB 和网页会话沿用原来的入口。两平台的完整包和工位包都需要对应平台的 Go 终端解析器。两个渠道可复用同一份已核对的目录。
 
 在构建机准备带有固定提交的 xterm-go Git 仓库。正式构建使用 `native/mcp-gateway/go.mod` 指定的 Go 工具链。构建器从固定 Git 对象读取源码并应用仓库内的补丁。[xterm-go 源仓库](https://github.com/gitpod-io/xterm-go)
 
@@ -260,12 +270,6 @@ python3 tools/build_terminal_worker.py --platform linux-amd64 \
   --xterm-go /tmp/xterm-go --output build/terminal-worker-linux
 ```
 
-将输出目录复制到目标控制机。Linux 的文件名是 `decklab-terminal-worker`，Windows 使用 `--platform windows-amd64`，文件名带 `.exe`。目录里的 `source.json` 记录工具链、源码版本、可执行文件和许可证摘要。
+Linux 的文件名为 `decklab-terminal-worker`。Windows 构建时改用 `--platform windows-amd64 --output build/terminal-worker-windows`，程序名带 `.exe`。`source.json` 记录工具链、源码版本、可执行文件和许可证摘要。将整个输出目录传给 Linux 的 `--terminal-worker` 或 Windows 的 `-TerminalWorker`。升级时由安装包更新解析器。
 
-构建 Ubuntu 包时，将整个构建目录传给 `tools/build_deb.py --terminal-worker build/terminal-worker-linux`。安装后自动使用该解析器，包的依赖清单省去 Node.js。切换解析器会更新采集器构建指纹，按正常工位升级加载。
-
-构建 Windows 安装包时使用 `--platform windows-amd64 --output build/terminal-worker-windows`，再将对应目录传给 `tools/build_windows.ps1 -TerminalWorker <目录>`。安装器包含 Go 可执行文件和许可证，并在升级时根据原安装清单更新终端运行时。开发和旧版兼容验证需要 Node.js 包时，可以省略相应的构建参数。
-
-也可在启动采集进程前，通过 `DECKLAB_TERMINAL_GO_WORKER` 指定已核对的绝对路径。Linux 安装版在 `/etc/decklab/decklab.env` 配置，Windows 由启动器继承该变量。清空变量并重启采集进程后，恢复该安装包携带的解析器。
-
-开发自测覆盖屏幕和原始字节游标、串口固件网格、Vim 控制回复、带像素坐标的鼠标模式接续及内部探测。带颜色的曲线下划线和 OSC 8 超链接在两种解析器的整屏快照中都会丢失扩展属性。采用新默认前还需验证真实浏览器输入事件、安装后的重连与终端接管，并按[工位性能文档](workstation-performance.md)测量长期并发与端到端延迟。
+交付前检查屏幕与原始字节游标、Vim 控制回复、鼠标模式恢复、浏览器重连和终端接管。按[工位性能文档](workstation-performance.md)测量长期并发与端到端延迟。
