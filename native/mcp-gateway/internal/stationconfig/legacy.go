@@ -1,6 +1,8 @@
 package stationconfig
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode/utf16"
@@ -23,4 +25,14 @@ func ASCIIJSON(doc any) string {
 		}
 	}
 	return out.String()
+}
+
+// CompactASCII preserves the JSON layout used by durable flash plans and
+// request IDs. Wiring and EEPROM used the spaced variant and retain it.
+func CompactASCII(doc any) string {
+	var buffer bytes.Buffer
+	if json.Compact(&buffer, []byte(ASCIIJSON(doc))) != nil {
+		return ""
+	}
+	return buffer.String()
 }

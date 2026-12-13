@@ -4,6 +4,7 @@ package stationcore
 
 import (
 	"context"
+	"decklab/mcp-gateway/internal/stationartifact"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -50,7 +51,7 @@ func (s *Station) startStorage(r request) (int, object, error) {
 	if m["inventory_only"] == true && m["read_system"] != true || m["include_versions"] == true && m["inventory_only"] != true {
 		return 400, nil, problem(400, "disk inventory requires a system storage read")
 	}
-	q := stationtask.FlashPrepare{Action: "match", Actor: r.actor, RequestID: text(m, "request_id"), InputDigest: fingerprint(stationconfig.ASCIIJSON(identity)), IncludeVersions: m["include_versions"] == true, Maintainer: r.flashMaintainer}
+	q := stationtask.FlashPrepare{Action: "match", Actor: r.actor, RequestID: text(m, "request_id"), InputDigest: fingerprint(stationconfig.CompactASCII(identity)), IncludeVersions: m["include_versions"] == true, Maintainer: r.flashMaintainer}
 	if m["inventory_only"] != true {
 		return 409, nil, problem(409, "storage snapshot unavailable")
 	}
@@ -91,7 +92,7 @@ func (s *Station) newDiskAttempt(r request, q stationtask.FlashPrepare) (*diskAt
 		return nil, e
 	}
 	p, d := child(doc, "profile"), child(doc, "device")
-	if s.config.Flash == nil || doc["supported"] != true || d["usb_address"] == nil || !stationflash.ValidProfile(p) || p["id"] != "auto-spacemit-gpt-v1" {
+	if s.config.Flash == nil || doc["supported"] != true || d["usb_address"] == nil || !stationflash.ValidProfile(p) || p["id"] != "auto-spacemit-gpt-v1" && q.Action != "preview-match" && q.Action != "execute-match" {
 		return nil, problem(409, "USB operation requires a supported SpacemiT target")
 	}
 	selected, e := stationtask.ObserveUSB(doc)
@@ -243,4 +244,12 @@ func (a *diskAttempt) readInventory(j *job) (object, error) {
 	}
 	out["boot_priority_editable"] = out["boot_priority_editable"] == true && a.profile["ram_loader_protocol"] == stationflash.K3RAM
 	return out, a.check(j)
+}
+
+func (a *diskAttempt) owner() stationartifact.Owner {
+	o := stationartifact.Owner{Actor: a.q.Actor}
+	if o.Actor != "web" {
+		o.Serial = &a.q.Serial
+	}
+	return o
 }

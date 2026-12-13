@@ -46,6 +46,10 @@ func ValidateLoader(ctx context.Context, base, workspace string, original, prepa
 	if !identical(a, b) || len(steps) != 4 {
 		return staleLoader
 	}
+	return verifyStages(ctx, workspace, steps, bundle)
+}
+
+func verifyStages(ctx context.Context, workspace string, steps []any, bundle Document) error {
 	root, e := os.OpenRoot(workspace)
 	if e != nil {
 		return staleLoader

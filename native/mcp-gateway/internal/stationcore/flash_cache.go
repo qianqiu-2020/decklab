@@ -19,6 +19,7 @@ const flashCacheLimit int64 = 64 << 30
 type flashCache struct {
 	mu       sync.Mutex
 	reserved int64
+	images   map[string]chan struct{}
 }
 
 func (s *Station) flashRoot() string { return filepath.Join(s.config.Base, "flashing") }
@@ -56,30 +57,10 @@ func (s *Station) reserveWorkspace(ctx context.Context, limit, minBytes int64) (
 	if !ok {
 		return "", 0, nil, denied
 	}
-	remain := flashCacheLimit - cache.reserved
-	e := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if d.Type().IsRegular() {
-			i, e := d.Info()
-			if e != nil {
-				if errors.Is(e, fs.ErrNotExist) {
-					return nil
-				}
-				return e
-			}
-			remain -= i.Size()
-		}
-		return nil
-	})
+	budget, e := s.cacheBudget(ctx, limit, int64(free))
 	if e != nil {
-		return "", 0, nil, denied
+		return "", 0, nil, e
 	}
-	budget := min(limit, remain, int64(free)-(256<<20)-cache.reserved)
 	if budget < minBytes {
 		return "", 0, nil, problem(503, "insufficient free space or cache quota")
 	}
@@ -93,4 +74,103 @@ func (s *Station) reserveWorkspace(ctx context.Context, limit, minBytes int64) (
 }
 func flashBinding(id, gen, serial string, device, profile object) object {
 	return object{"version": 1, "board_serial": serial, "profile": profile, "device": device, "endpoint": "auto-" + id, "target_id": id, "target_generation": gen, "max_expanded_bytes": int64(32 << 30), "max_cache_bytes": flashCacheLimit}
+}
+
+// The raw file cache, directory imports and per-operation work areas share
+// one quota. Callers hold flashCache.mu through the subsequent reservation.
+func (s *Station) cacheBudget(ctx context.Context, limit, free int64) (int64, error) {
+	left := flashCacheLimit - s.flashCache.reserved
+	for _, name := range []string{"cache", "images", "workdirs"} {
+		e := filepath.WalkDir(filepath.Join(s.flashRoot(), name), func(path string, d fs.DirEntry, e error) error {
+			if errors.Is(e, fs.ErrNotExist) {
+				return nil
+			}
+			if e != nil {
+				return e
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if d.Type().IsRegular() {
+				info, err := d.Info()
+				if errors.Is(err, fs.ErrNotExist) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				left -= info.Size()
+			}
+			return nil
+		})
+		if e != nil {
+			return 0, problem(503, "flashing workspace is unavailable")
+		}
+	}
+	return max(int64(0), min(limit, left, free-(256<<20)-s.flashCache.reserved)), nil
+}
+
+func (c *flashCache) imageLock(ctx context.Context, sha string) (func(), error) {
+	for {
+		c.mu.Lock()
+		if c.images == nil {
+			c.images = map[string]chan struct{}{}
+		}
+		ch := c.images[sha]
+		if ch == nil {
+			ch = make(chan struct{})
+			c.images[sha] = ch
+			c.mu.Unlock()
+			return sync.OnceFunc(func() {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				delete(c.images, sha)
+				close(ch)
+			}), nil
+		}
+		c.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ch:
+		}
+	}
+}
+
+func (s *Station) imageBudget(ctx context.Context, workspace string, size int64) (int64, func(), error) {
+	c := &s.flashCache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var used int64
+	e := filepath.WalkDir(workspace, func(path string, d fs.DirEntry, e error) error {
+		if e != nil {
+			return e
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if d.Type().IsRegular() {
+			info, e := d.Info()
+			if e != nil {
+				return e
+			}
+			used += info.Size()
+		}
+		return nil
+	})
+	_, free, ok := disk(workspace)
+	if e != nil || !ok {
+		return 0, nil, problem(503, "image workspace is unavailable")
+	}
+	avail, e := s.cacheBudget(ctx, flashCacheLimit, int64(free))
+	if e != nil {
+		return 0, nil, e
+	}
+	reserve := min(avail, (32<<30)+size)
+	budget := min(flashCacheLimit, used+reserve)
+	if budget < size {
+		return 0, nil, problem(503, "insufficient free space or cache quota")
+	}
+	c.reserved += reserve
+	return budget, sync.OnceFunc(func() { c.mu.Lock(); defer c.mu.Unlock(); c.reserved -= reserve }), nil
 }

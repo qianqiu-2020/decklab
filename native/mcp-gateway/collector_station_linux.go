@@ -93,6 +93,7 @@ func runStationCollector(args []string) (err error) {
 			}
 			o.Loaders = filepath.Join(root, "flash-loaders", "manifest.json")
 		}
+		o.FlashProgram = *flash
 		o.Flash = stationflash.Executor(*flash, filepath.Join(o.Base, "flashing"))
 		o.FlashFlags = stationflash.Features(*flash)
 	}

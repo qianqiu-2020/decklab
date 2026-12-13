@@ -25,6 +25,12 @@ func (r request) flashDigest() string {
 	return fingerprint(stationconfig.ASCIIJSON(m))
 }
 
+func (r request) priorityDigest() string {
+	m := maps.Clone(r.data)
+	delete(m, "execution_lease")
+	return fingerprint(stationconfig.CompactASCII(m))
+}
+
 func (s *Station) acceptedFlash(r request, id string) (int, object, error) {
 	doc, e := s.readJob(r, id)
 	if e != nil {

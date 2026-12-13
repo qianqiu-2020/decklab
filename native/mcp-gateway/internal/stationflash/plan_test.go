@@ -1,0 +1,116 @@
+package stationflash
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCompatibleBindingDigest(t *testing.T) {
+	b := Document{"version": 1, "board_serial": "BOARD-1", "profile": Document{"id": "auto-live-layout-v1", "note": "镜像"}, "device": Document{"usb_address": 1}, "endpoint": "auto-one", "target_id": "one", "target_generation": "two", "max_expanded_bytes": int64(32 << 30), "max_cache_bytes": int64(64 << 30)}
+	const want = "6fca28db44c2729e6f4fc5cb3245e326b92fc0d9b4f3d44ba6a6b3756d049379"
+	if got := BindingDigest(b, []string{"/example/flash"}); got != want {
+		t.Fatal(got)
+	}
+	b["target_generation"] = "three"
+	if BindingDigest(b, []string{"/example/flash"}) == want {
+		t.Fatal("digest lost generation")
+	}
+}
+func TestIntentLimits(t *testing.T) {
+	id, other := strings.Repeat("1", 24), strings.Repeat("2", 24)
+	base := Document{"artifact_id": id}
+	sel := Document{"storage": "active", "partition": "os", "artifact_id": other}
+	for i, patch := range []Document{
+		{"loader_source": nil}, {"reset_after": 1}, {"mode": "invalid"}, {"verify": "optional"}, {"selections": nil},
+		{"selections": []any{sel}}, {"mode": "partitions", "selections": []any{sel, sel}}, {"mode": "partitions", "selections": []any{nil}},
+		{"target_storage": "scsi:4"}, {"firmware_table": "partition_flash.json"}, {"firmware_artifact_id": id},
+		{"firmware_table": "partition_nor.json", "firmware_artifact_id": other}, {"firmware_table": "../partition_nor.json"},
+		{"mode": "partitions", "target_storage": "active"}, {"mode": "partitions", "firmware_artifact_id": other},
+	} {
+		input := maps.Clone(base)
+		maps.Copy(input, patch)
+		if _, e := Intent(input); e == nil {
+			t.Errorf("invalid request %d", i)
+		}
+	}
+	in, e := Intent(Document{"mode": "partitions", "artifact_id": id, "selections": []any{sel, Document{"storage": "active", "partition": "env"}}})
+	if e != nil || strings.Join(SourceIDs(in), "") != id+other {
+		t.Fatal("source set", e)
+	}
+}
+func TestBundleScopeAndPresentation(t *testing.T) {
+	sys := "/example/path"
+	image := Document{"name": "os", "path": sys}
+	fw := Document{"plan": Document{"ready": true, "artifact": image, "layout_digest": "a", "writes": []any{Document{"path": sys, "storage": "active"}}},
+		"workspace": sys, "execution_profile": Document{"storages": []any{Document{"layout_source": "spacemit-nor"}}}}
+	system := Document{"plan": Document{"ready": true, "artifact": image, "layout_digest": "b", "writes": []any{Document{"storage": "mmc:0"}}, "catalogue": []any{Document{"format": "gpt", "selected": true}}},
+		"workspace": sys, "inspection": Document{"storages": []any{Document{"physical_device": "mmc:0"}}}}
+	bundle, e := Bundle(Document{}, image, fw, system)
+	if e != nil {
+		t.Fatal(e)
+	}
+	record, e := PlanRecord("web", Document{}, strings.Repeat("0", 64), Document{"mode": "full"}, bundle, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	out := Preview(record, "id", "digest")
+	raw, _ := json.Marshal(out)
+	if strings.Contains(string(raw), sys) || out["steps"] != nil {
+		t.Fatal("host path visible")
+	}
+	writes := out["writes"].([]any)
+	if len(writes) != 2 || writes[0].(Document)["storage"] != "NOR" || writes[1].(Document)["component"] != "OS" {
+		t.Fatal("combined range labels")
+	}
+	delete(system, "inspection")
+	if _, e = Bundle(Document{}, image, fw, system); e == nil {
+		t.Fatal("system layout not verified")
+	}
+}
+func TestImageCatalogueAndMemberChecks(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "images", strings.Repeat("c", 64))
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	q := Document{"mode": "full", "profile": Document{"id": "auto-spacemit-gpt-v1"}}
+	prep := Document{"ec": Document{"name": "ec.bin"}, "catalogue": []any{
+		Document{"format": "gpt", "name": "partition_universal.json", "selected": true},
+		Document{"format": "mtd", "name": "partition_nor.json", "selected": true, "partitions": []any{Document{"payload": "factory/bootinfo_spinor.bin"}}},
+	}}
+	SetCatalogue(q, prep, Document{}, "")
+	if q["ec"] != nil || q["package_scope"] != "system" {
+		t.Fatal("implicit firmware")
+	}
+	SetCatalogue(q, prep, Document{}, "partition_nor.json")
+	if q["ec"] == nil || q["package_scope"] != "partition_nor.json" {
+		t.Fatal("missing explicit firmware")
+	}
+	data := []byte("test")
+	f := filepath.Join(dir, "bootinfo.bin")
+	if e := os.WriteFile(f, data, 0600); e != nil {
+		t.Fatal(e)
+	}
+	w := Document{"path": f, "partition": "bootinfo", "sha256": checksum(data), "size": len(data)}
+	inspect := func() error {
+		_, e := PayloadMetadata(context.Background(), base, []string{dir}, Document{"plan": Document{"writes": []any{w}}})
+		return e
+	}
+	if e := inspect(); e != nil {
+		t.Fatal(e)
+	}
+	w["path"] = filepath.Join(base, "foreign")
+	if inspect() == nil {
+		t.Fatal("foreign payload accepted")
+	}
+	w["path"] = f
+	w["sha256"] = strings.Repeat("0", 64)
+	if inspect() == nil {
+		t.Fatal("changed payload accepted")
+	}
+}

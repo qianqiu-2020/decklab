@@ -17,7 +17,7 @@ import (
 
 func FlashTool(name string) bool {
 	switch name {
-	case "boot_ram", "set_boot_priority", "inspect_flash_disks", "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
+	case "preview_flash", "boot_ram", "set_boot_priority", "inspect_flash_disks", "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
 		return true
 	}
 	return false
@@ -160,6 +160,26 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 	wait := 0
 	operation := "eeprom-read"
 	switch name {
+	case "preview_flash":
+		operation = "flash-preview"
+		fields["verify"], fields["target_storage"], fields["selections"] = "required", "", []any{}
+		maps.Copy(fields, pick(args, "artifact_id", "binding_revision", "mode", "verify", "target_storage"))
+		if args["selections"] != nil {
+			fields["selections"] = args["selections"]
+		}
+		for _, k := range []string{"firmware_artifact_id", "firmware_table", "loader_source"} {
+			if v := str(args, k); v != "" {
+				fields[k] = v
+			}
+		}
+		for _, k := range []string{"skip_ec", "reset_after"} {
+			if args[k] == true {
+				fields[k] = true
+			}
+		}
+		if _, e := stationflash.Intent(fields); e != nil {
+			return nil, e
+		}
 	case "boot_ram":
 		operation = "ram-boot"
 		fields["kind"], fields["artifact_id"], fields["binding_revision"] = operation, args["artifact_id"], args["binding_revision"]
@@ -251,7 +271,7 @@ func (s *Session) submitUSB(ctx context.Context, scope flashScope, op string, in
 			return false
 		}
 		f, targets := obj(r.task, "flash"), list(r.task, "flash_targets")
-		if f["operation"] != op || len(targets) != 1 {
+		if op != "flash-preview" && f["operation"] != op || len(targets) != 1 {
 			return false
 		}
 		target, _ := targets[0].(Object)
@@ -259,6 +279,8 @@ func (s *Session) submitUSB(ctx context.Context, scope flashScope, op string, in
 			return false
 		}
 		switch op {
+		case "flash-preview":
+			return r.task["kind"] == "flash-preview" && (f["operation"] == nil || f["operation"] == "")
 		case "ram-boot":
 			return r.task["kind"] == "ram-boot" && f["artifact_id"] == input["artifact_id"] && f["binding_revision"] == input["binding_revision"]
 		case "boot-priority":
@@ -273,6 +295,9 @@ func (s *Session) submitUSB(ctx context.Context, scope flashScope, op string, in
 		return true
 	}
 	path := "/api/flash-target"
+	if op == "flash-preview" {
+		path = "/api/flash-plan"
+	}
 	if op == "boot-priority" {
 		path = "/api/flash-selection"
 	}

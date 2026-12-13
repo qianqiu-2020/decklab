@@ -1,0 +1,269 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationtask"
+)
+
+func (r request) flashIntentDigest(kind string) string {
+	fields := maps.Clone(r.data)
+	for _, k := range []string{"request_id", "client_id", "key", "actor", "execution_lease"} {
+		delete(fields, k)
+	}
+	return fingerprint(stationconfig.CompactASCII(object{"kind": kind, "input": fields}))
+}
+func (s *Station) startPreview(r request) (int, object, error) {
+	if r.share != "" || r.connection != "" || !r.owner && (r.actor == "web" || !r.flashMaintainer) {
+		return 403, nil, problem(403, "预览普通刷机需要目标板卡的维护者授权或工位主访问身份。")
+	}
+	d := r.data
+	if !r.only("artifact_id", "target_id", "target_generation", "mode", "binding_revision", "selections", "verify", "target_storage", "firmware_table", "firmware_artifact_id", "loader_source", "reset_after", "skip_ec") || d["connection_id"] != nil || d["kind"] != nil || !requestPattern.MatchString(text(d, "request_id")) {
+		return 400, nil, problem(400, "invalid flash preview request")
+	}
+	if text(d, "target_id") == "" {
+		return 409, nil, problem(409, "普通刷机预览需要当前 USB 目标编号与连接代次。")
+	}
+	q := stationtask.FlashPrepare{Action: "preview-match", Actor: r.actor, RequestID: text(d, "request_id"), InputDigest: r.flashIntentDigest("flash-preview"), Maintainer: r.flashMaintainer, BindingRevision: 1}
+	existing, e := s.registry.Prepare(r.ctx, q)
+	if e != nil {
+		return 0, nil, e
+	}
+	if existing.TaskID != nil {
+		return s.acceptedFlash(r, *existing.TaskID)
+	}
+	a, e := s.newDiskAttempt(r, q)
+	if e != nil {
+		return 0, nil, e
+	}
+	if r.actor != "web" {
+		a.q.ClientID = ""
+	}
+	in, e := stationflash.Intent(d)
+	if e != nil {
+		return 400, nil, problem(400, e.Error())
+	}
+	if in["mode"] == "partitions" && len(in["selections"].([]any)) == 0 {
+		return 409, nil, problem(409, "select at least one target partition")
+	}
+	a.prefix = "preview-"
+	return a.launch(s, r, func(j *job) error {
+		end, e := a.preview(j, in)
+		return a.finish(j, end, e)
+	})
+}
+func (a *diskAttempt) preview(j *job, intent object) (stationtask.FlashPrepare, error) {
+	end := a.record("finish")
+	sources, e := a.previewSources(j, intent)
+	defer sources.close()
+	if e != nil {
+		return end, e
+	}
+	p := imagePlan{a: a, j: j, sources: sources}
+	result, e := p.plan(intent)
+	if e != nil {
+		return end, e
+	}
+	if len(child(a.profile, "bootrom_identity")) > 0 {
+		if !p.issued || result["requires_prepare"] != true || child(result, "plan")["ready"] != false || child(result, "execution_profile") == nil {
+			return end, problem(409, "image did not provide a checked RAM loader")
+		}
+		if e = p.phase("preparing-loader"); e != nil {
+			return end, e
+		}
+		if e = a.check(j); e != nil {
+			return end, e
+		}
+		a.profile = child(result, "execution_profile")
+		if e = a.prepareLoader(j); e != nil {
+			return end, e
+		}
+		if e = a.publishLoader(j, ""); e != nil {
+			return end, e
+		}
+		// A changed USB generation gets a new inspection against the live
+		// profile, never a patched BootROM plan.
+		end = a.record("finish")
+		intent = maps.Clone(intent)
+		delete(intent, "loader_source")
+		result, e = p.plan(intent)
+		if e != nil {
+			return end, e
+		}
+		result["execution_device"] = a.device
+	}
+	plan := child(result, "plan")
+	writes, _ := plan["writes"].([]any)
+	if !p.issued || len(writes) == 0 || result["requires_prepare"] == true || plan["ready"] == false {
+		return end, problem(409, "selected loader did not provide a ready write preview")
+	}
+	if e = a.check(j); e != nil {
+		return end, e
+	}
+	binding := a.binding()
+	record, e := stationflash.PlanRecord(a.q.Actor, binding, stationflash.BindingDigest(binding, []string{j.s.config.FlashProgram}), intent, result, nil)
+	if e != nil {
+		return end, e
+	}
+	end.PlanDocument = stationconfig.CompactASCII(record)
+	if len(end.PlanDocument) > 1<<20 {
+		return a.record("finish"), problem(413, "flash metadata too large")
+	}
+	end.PlanID = randomID()
+	preview := stationflash.Preview(record, end.PlanID, fingerprint(end.PlanDocument))
+	inspection := child(record, "inspection")
+	if inspection == nil {
+		inspection = object{}
+	}
+	end.Result, e = flashDocument(object{"ok": true, "plan": preview, "inspection": stationflash.Public(inspection), "requires_prepare": false, "pending_checks": preview["pending_checks"]}, 256<<10)
+	if e != nil {
+		return a.record("finish"), e
+	}
+	return end, nil
+}
+
+type imagePlan struct {
+	a       *diskAttempt
+	j       *job
+	sources imageSources
+	issued  bool
+}
+
+func (p *imagePlan) phase(phase string) error {
+	return p.a.events(p.j)(object{"event": "phase", "phase": phase})
+}
+func (p *imagePlan) plan(intent object) (object, error) {
+	id := text(intent, "artifact_id")
+	firmware, table := text(intent, "firmware_artifact_id"), text(intent, "firmware_table")
+	if firmware == "" && table == "" {
+		return p.component(intent, id, "")
+	}
+	if firmware == "" {
+		firmware = id
+	}
+	first := maps.Clone(intent)
+	delete(first, "target_storage")
+	fw, e := p.component(first, firmware, table)
+	if e != nil {
+		return nil, e
+	}
+	scope := ""
+	if table != "" {
+		scope = "system"
+	}
+	system, e := p.component(intent, id, scope)
+	if e != nil {
+		return nil, e
+	}
+	return stationflash.Bundle(p.a.profile, p.sources.artifacts[id], fw, system)
+}
+
+func (p *imagePlan) component(intent object, id, scope string) (object, error) {
+	a, j := p.a, p.j
+	check := func() error { return a.check(j) }
+	if e := check(); e != nil {
+		return nil, e
+	}
+	b := a.binding()
+	source, prep := p.sources.artifacts[id], p.sources.catalog[id]
+	workspace := j.s.imageDir(text(source, "sha256"))
+	base := j.s.flashRoot()
+	dirs := []string{}
+	selections := []any{}
+	for _, raw := range intent["selections"].([]any) {
+		entry := raw.(object)
+		src := p.sources.artifacts[text(entry, "artifact_id")]
+		dir := j.s.imageDir(text(src, "sha256"))
+		if dir != workspace && !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+		selections = append(selections, object{"storage": entry["storage"], "partition": entry["partition"], "artifact": src})
+	}
+	b["artifact"], b["selections"], b["workspace"] = source, selections, workspace
+	b["mode"], b["verify"] = intent["mode"], intent["verify"]
+	if target := text(intent, "target_storage"); target != "" {
+		b["target_storage"] = target
+	}
+	stationflash.SetCatalogue(b, prep, intent, scope)
+	var bundle object
+	loader := text(intent, "loader_source")
+	if len(child(a.profile, "bootrom_identity")) > 0 {
+		catalogue, _ := prep["catalogue"].([]any)
+		archive := len(catalogue) > 0 || slices.ContainsFunc([]string{".tar.gz", ".tgz", ".tar", ".zip", ".directory"}, func(s string) bool { return strings.HasSuffix(strings.ToLower(text(source, "name")), s) })
+		if loader == "image" && !archive {
+			return nil, problem(409, "此镜像不含刷机加载器，请选择内置加载器")
+		}
+		family := text(a.profile, "chip_family")
+		if loader == "builtin" || loader == "" && (j.s.loaderAvailable(family, "flash", false) || !archive && intent["mode"] == "partitions") {
+			mat, e := stationflash.LoadMaterials(j.s.config.Loaders)
+			if e != nil {
+				return nil, e
+			}
+			train := j.s.training.Find(base, a.device, mat.FSBLDigest())
+			bundle, e = mat.Stage(j.ctx, base, workspace, family, "flash", false, train)
+			if e != nil {
+				return nil, e
+			}
+			b["boot_materials"] = bundle
+		}
+	} else if loader != "" {
+		return nil, problem(409, "设备已运行刷机环境；如需更换加载器，请重新进入 BootROM 下载模式")
+	}
+	image, e := j.flashCall("image-plan", b, time.Hour, check, a.events(j))
+	if e != nil {
+		return nil, e
+	}
+	initial := child(image, "plan")
+	if initial == nil {
+		return nil, problem(502, "flashing executor returned an invalid image plan")
+	}
+	candidates := image["payload_candidates"]
+	if candidates == nil {
+		candidates = []any{}
+	}
+	if _, ok := candidates.([]any); !ok {
+		return nil, problem(502, "invalid image plan candidates")
+	}
+	b["plan"], b["payload_candidates"] = initial, candidates
+	prepared := child(image, "execution_profile")
+	if image["execution_profile"] != nil {
+		if e = stationflash.CheckExecutionProfile(j.ctx, base, workspace, a.profile, prepared, bundle); e != nil {
+			return nil, e
+		}
+		b["profile"] = prepared
+	}
+	if !p.issued {
+		if e = a.issue(j); e != nil {
+			return nil, e
+		}
+		p.issued = true
+	}
+	if e = p.phase("checking-layout"); e != nil {
+		return nil, e
+	}
+	result, e := j.flashCall("check-plan", b, time.Hour, check, a.events(j))
+	if e != nil {
+		return nil, e
+	}
+	if e = stationflash.CheckScope(intent, child(result, "plan")); e != nil {
+		return nil, e
+	}
+	result["workspace"], result["source_workspaces"] = workspace, dirs
+	delete(result, "execution_device")
+	delete(result, "execution_profile")
+	if prepared != nil {
+		result["execution_profile"] = prepared
+	}
+	if e = p.phase("reading-payload-metadata"); e != nil {
+		return nil, e
+	}
+	result["payload_metadata"], e = stationflash.PayloadMetadata(j.ctx, base, append([]string{workspace}, dirs...), result)
+	return result, e
+}

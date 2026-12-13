@@ -22,7 +22,7 @@ func (s *Station) startPriority(r request) (int, object, error) {
 			return 409, nil, problem(409, "请选择当前 USB 连接对应的存储读取任务")
 		}
 	}
-	q := stationtask.FlashPrepare{Action: "priority-match", Actor: r.actor, RequestID: text(m, "request_id"), InputDigest: r.flashDigest(), Maintainer: r.flashMaintainer, Expected: text(m, "expected"), Value: text(m, "value"), ParentTaskID: text(m, "id"), TargetID: text(m, "target_id"), Generation: text(m, "target_generation")}
+	q := stationtask.FlashPrepare{Action: "priority-match", Actor: r.actor, RequestID: text(m, "request_id"), InputDigest: r.priorityDigest(), Maintainer: r.flashMaintainer, Expected: text(m, "expected"), Value: text(m, "value"), ParentTaskID: text(m, "id"), TargetID: text(m, "target_id"), Generation: text(m, "target_generation")}
 	respond := func(code int, body object, e error) (int, object, error) {
 		if e == nil {
 			t, ok := body["task"].(*stationtask.TaskReceipt)

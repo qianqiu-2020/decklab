@@ -106,7 +106,20 @@ func (r *LocalRegistry) Prepare(ctx context.Context, q FlashPrepare) (PrepareRep
 	if !ok {
 		op = q.Action
 	}
-	write := op != "match" && q.Action != "check" && op != "events"
+	write := op != "match" && op != "check" && op != "events"
+	if strings.HasPrefix(q.Action, "preview-") {
+		return useLocal(ctx, r, write, func(c context.Context, db *sql.Conn) (PrepareReply, error) {
+			d, e := flashPreviewJournal(c, db, flashPreviewRequest{
+				WorkerCapacity: q.WorkerCapacity, Action: op, TaskID: q.TaskID, Actor: q.Actor, Maintainer: q.Maintainer,
+				ClientID: q.ClientID, RequestID: q.RequestID, InputDigest: q.InputDigest, Serial: q.Serial, TargetID: q.TargetID,
+				Generation: q.Generation, BindingRevision: q.BindingRevision, Selector: q.Selector, Observation: q.Observation, Proof: q.Proof,
+				Event: q.Event, Details: q.Details, Result: q.Result, PlanID: q.PlanID, PlanDocument: q.PlanDocument,
+				Workspace: q.Workspace, Error: q.Error, Cleanup: q.Cleanup, Cancelled: q.Cancelled,
+				Attempt: q.Attempt, Stopped: q.Stopped, WorkerActive: q.WorkerActive, Reason: q.Reason, Claims: q.Claims,
+			})
+			return PrepareReply{TaskID: d.TaskID, Replayed: d.Replayed, Changed: d.Changed, Claims: d.Claims, Generation: d.Generation}, e
+		})
+	}
 	return useLocal(ctx, r, write, func(c context.Context, db *sql.Conn) (PrepareReply, error) { return flashPrepareJournal(c, db, q) })
 }
 

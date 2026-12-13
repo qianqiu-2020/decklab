@@ -46,6 +46,7 @@ func (s Settings) request() stationuart.CaptureRequest {
 type Options struct {
 	Loaders                  string
 	Flash                    stationflash.Execute
+	FlashProgram             string
 	FlashFlags               stationflash.Capabilities
 	Artifacts                stationartifact.Policy
 	ADBTerminal              func(context.Context, stationadb.Device, int, int) (stationadb.Terminal, error)

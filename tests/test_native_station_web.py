@@ -583,6 +583,26 @@ q = json.loads(Path(sys.argv[3]).read_text())
 if sys.argv[1] == 'nor-read-profile':
     print(json.dumps(dict(event='result', result=q['profile'])))
     sys.exit()
+if sys.argv[1] == 'prepare-image':
+    import hashlib
+    file = q['artifact']
+    assert hashlib.sha256(Path(file['path']).read_bytes()).hexdigest() == file['sha256']
+    report = Path(q['workspace']) / ('prepared-' + file['sha256'] + '.json')
+    report.write_text(json.dumps(dict(artifact_sha256=file['sha256'], files=[file])))
+    print(json.dumps(dict(event='result',result=dict(receipt_path=str(report)))))
+    sys.exit()
+if sys.argv[1] == 'image-plan':
+    assert q['mode'] == 'full' and q['verify'] == 'required'
+    print(json.dumps(dict(event='result',result=dict(plan=dict(mode='full',artifact=q['artifact'],verify=q['verify'])))))
+    sys.exit()
+if sys.argv[1] == 'check-plan':
+    with (root / 'previews').open('a') as record:
+        record.write('1')
+    plan = q['plan']
+    plan.update(ready=True, layout_digest='b'*64, write_layout=False,
+                writes=[dict(kind='disk', storage='nvme:0', size=6, path=q['artifact']['path'],sha256=q['artifact']['sha256'])])
+    print(json.dumps(dict(event='result', result=dict(plan=plan, requires_prepare=False))))
+    sys.exit()
 if sys.argv[1] == 'boot-priority':
     assert q['boot_priority'] == {'expected':'SSD', 'value':'MMC'}
     with (root / 'changes').open('a') as record:
@@ -684,6 +704,23 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             self.assertEqual((result['state'], result['outcome']), ('completed','verified'))
             self.assertEqual(rpc('set_boot_priority', **priority)['task']['id'], result['id'])
             self.assertEqual((base / 'changes').read_text(), '1')
+            image = rpc('create_flash_artifact',target=target,name='fixture.img',size=6)['artifact']['id']
+            request('/api/artifact-append',dict(id=image,offset=0,data_b64='YWJjZGVm'))
+            rpc('seal_artifact',artifact_id=image)
+            preview = dict(target=target,request_id=secrets.token_hex(12),artifact_id=image,
+                           mode='full',binding_revision=caps['binding_revision'])
+            planned = rpc('preview_flash',**preview)['task']
+            for _ in range(80):
+                receipt = request('/api/task?id=' + planned['id'])['task']
+                if receipt['state'] in ('completed','failed','cancelled'):
+                    break
+                time.sleep(.05)
+            self.assertEqual(receipt['state'],'completed',receipt.get('error'))
+            plan = receipt['result']['plan']
+            self.assertEqual(plan['target_generation'],target['target_generation'])
+            self.assertNotIn('path',plan['writes'][0])
+            self.assertEqual(rpc('preview_flash',**preview)['task']['id'],planned['id'])
+            self.assertEqual((base / 'previews').read_text(),'1')
             self.assertEqual([x[1]['entity_id'] for x in presses], [entity, download])
 
     def test_download_single_dispatch_and_shared_history(self):

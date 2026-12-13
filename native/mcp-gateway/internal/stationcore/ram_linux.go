@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationram"
@@ -61,7 +60,7 @@ func (s *Station) startRAM(r request) (int, object, error) {
 	for _, k := range []string{"target_id", "target_generation", "serial", "binding_revision", "artifact_id"} {
 		identity[k] = m[k]
 	}
-	q := stationtask.FlashPrepare{Action: "ram-match", Actor: r.actor, ArtifactID: text(m, "artifact_id"), BindingRevision: 1, RequestID: text(m, "request_id"), InputDigest: fingerprint(stationconfig.ASCIIJSON(identity))}
+	q := stationtask.FlashPrepare{Action: "ram-match", Actor: r.actor, ArtifactID: text(m, "artifact_id"), BindingRevision: 1, RequestID: text(m, "request_id"), InputDigest: fingerprint(stationconfig.CompactASCII(identity))}
 	prev, e := s.registry.Prepare(r.ctx, q)
 	if e != nil {
 		return 0, nil, e
@@ -86,14 +85,6 @@ func (s *Station) startRAM(r request) (int, object, error) {
 		return a.finish(j, end, e)
 	})
 }
-func (a *diskAttempt) owner() stationartifact.Owner {
-	o := stationartifact.Owner{Actor: a.q.Actor}
-	if o.Actor != "web" {
-		o.Serial = &a.q.Serial
-	}
-	return o
-}
-
 func (a *diskAttempt) prepareRAM(j *job, k1 bool) error {
 	if len(child(a.profile, "bootrom_identity")) == 0 {
 		return nil

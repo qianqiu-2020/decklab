@@ -1,0 +1,219 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationartifact"
+	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationtask"
+)
+
+var imageLabel = regexp.MustCompile(`(?i)^Debian-[0-9]+-[a-z0-9]+-(K[13])(?:-v[a-z0-9.]+)?(?:-[0-9]{8,14})?\.(?:tar\.gz|tgz|zip)$`)
+
+func checkPackageFamily(chip, name string, prepared object) error {
+	if chip != "k1" && chip != "k3" {
+		return nil
+	}
+	if families, ok := prepared["chip_families"].([]any); ok && len(families) > 0 {
+		for _, f := range families {
+			if f == chip {
+				return nil
+			}
+		}
+	} else if parts := imageLabel.FindStringSubmatch(name); len(parts) == 0 || strings.EqualFold(parts[1], chip) {
+		return nil
+	}
+	return problem(409, "镜像与当前 "+strings.ToUpper(chip)+" 设备不匹配，请重新选择镜像。")
+}
+func (s *Station) imageDir(digest string) string {
+	return filepath.Join(s.flashRoot(), "images", digest)
+}
+func (s *Station) imageArtifact(record *stationartifact.Record) object {
+	return object{"id": record.ID, "name": record.Name, "size": record.Size, "sha256": record.SHA256, "path": filepath.Join(s.config.Base, "transfers", record.ID+".bin")}
+}
+func (s *Station) openPreparation(digest string) (string, string, error) {
+	bad := problem(409, "image preparation directory changed")
+	if !stationtask.ValidDigest(digest) {
+		return "", "", bad
+	}
+	dir := s.imageDir(digest)
+	if e := os.MkdirAll(filepath.Dir(dir), 0700); e != nil {
+		return "", "", bad
+	}
+	if real, e := filepath.EvalSymlinks(filepath.Dir(dir)); e != nil || real != filepath.Dir(dir) {
+		return "", "", bad
+	}
+	root, e := os.OpenRoot(filepath.Dir(dir))
+	if e != nil {
+		return "", "", bad
+	}
+	defer root.Close()
+	seal := "prepared-" + digest + ".json"
+	if info, e := root.Lstat(digest); e == nil {
+		if !info.IsDir() {
+			return "", "", bad
+		}
+		info, e := root.Lstat(filepath.Join(digest, seal))
+		if errors.Is(e, fs.ErrNotExist) {
+			if e = root.RemoveAll(digest); e != nil {
+				return "", "", bad
+			}
+		} else if e != nil || !info.Mode().IsRegular() {
+			return "", "", bad
+		}
+	} else if !errors.Is(e, fs.ErrNotExist) {
+		return "", "", bad
+	}
+	if e = root.Mkdir(digest, 0700); e != nil && !errors.Is(e, fs.ErrExist) {
+		return "", "", bad
+	}
+	if !stationflash.OwnedWorkspace(s.flashRoot(), dir) {
+		return "", "", bad
+	}
+	return dir, seal, nil
+}
+
+// Prepare and reuse only the digest-addressed directory. The executor checks
+// source and member seals even when it returns a cached receipt.
+func (j *job) prepareImage(row *stationartifact.Record, check func() error, event stationflash.EventSink) (object, error) {
+	s := j.s
+	if row.Direction != "upload" || !stationtask.ValidDigest(row.SHA256) {
+		return nil, problem(409, "a sealed image artifact is required")
+	}
+	var result object
+	_, err := j.flashWork(time.Hour, check, false, func(ctx context.Context) (object, error) {
+		unlock, e := s.flashCache.imageLock(ctx, row.SHA256)
+		if e != nil {
+			return nil, e
+		}
+		defer unlock()
+		if e = ctx.Err(); e != nil {
+			return nil, e
+		}
+		dir, seal, e := s.openPreparation(row.SHA256)
+		if e != nil {
+			return nil, e
+		}
+		budget, release, e := s.imageBudget(ctx, dir, row.Size)
+		if e != nil {
+			return nil, e
+		}
+		defer release()
+		artifact := s.imageArtifact(row)
+		req := object{"version": 1, "artifact": artifact, "workspace": dir, "max_expanded_bytes": int64(32 << 30), "max_cache_bytes": budget}
+		op := "prepare-image"
+		origin := strings.TrimSuffix(text(artifact, "path"), ".bin") + ".directory.json"
+		if _, e := os.Lstat(origin); !errors.Is(e, fs.ErrNotExist) || strings.HasSuffix(row.Name, ".directory") {
+			return nil, problem(409, "目录来源记录需要重新核验，请重新选择控制机目录")
+		}
+		value, e := s.config.Flash(ctx, op, req, event)
+		if e != nil {
+			if confirmedCleanup(e) {
+				if _, e := os.Lstat(filepath.Join(dir, seal)); errors.Is(e, fs.ErrNotExist) && stationflash.OwnedWorkspace(s.flashRoot(), dir) {
+					if r, e := os.OpenRoot(filepath.Dir(dir)); e == nil {
+						r.RemoveAll(row.SHA256)
+						r.Close()
+					}
+				}
+			}
+			return nil, e
+		}
+		if path := value["receipt_path"]; path != nil && path != "" {
+			if path != filepath.Join(dir, seal) {
+				return nil, problem(502, "image receipt outside preparation directory")
+			}
+			reused := value["reused"] == true
+			value, e = stationflash.ReadReceipt(dir, seal, 16<<20)
+			if e != nil {
+				return nil, e
+			}
+			value["reused"] = reused
+		}
+		files, _ := value["files"].([]any)
+		if value["artifact_sha256"] != row.SHA256 || len(files) == 0 {
+			return nil, problem(502, "invalid image preparation receipt")
+		}
+		now := time.Now()
+		os.Chtimes(dir, now, now)
+		result = value
+		return result, nil
+	})
+	return result, err
+}
+
+type imageSources struct {
+	catalog   map[string]object
+	artifacts map[string]object
+	dirs      []string
+	readers   []*stationartifact.Reader
+}
+
+func (i *imageSources) close() {
+	for _, f := range i.readers {
+		f.Close()
+	}
+}
+func (a *diskAttempt) previewSources(j *job, in object) (imageSources, error) {
+	m := imageSources{catalog: map[string]object{}, artifacts: map[string]object{}}
+	ids := stationflash.SourceIDs(in)
+	rows := map[string]*stationartifact.Record{}
+	for _, id := range ids {
+		if e := a.check(j); e != nil {
+			return m, e
+		}
+		if _, e := j.s.artifacts.Claim(j.ctx, id, a.owner(), a.q.TaskID); e != nil {
+			return m, e
+		}
+		row, reader, e := j.s.artifacts.Read(j.ctx, id, a.owner(), a.q.TaskID)
+		if e != nil {
+			return m, e
+		}
+		m.readers = append(m.readers, reader)
+		if row.State != "claimed" || !stationtask.ValidDigest(row.SHA256) {
+			return m, problem(409, "flash image must be sealed")
+		}
+		rows[id], m.artifacts[id] = row, j.s.imageArtifact(row)
+	}
+	source := rows[text(in, "artifact_id")]
+	a.workspace = j.s.imageDir(source.SHA256)
+	for _, id := range ids {
+		if dir := j.s.imageDir(rows[id].SHA256); dir != a.workspace {
+			m.dirs = append(m.dirs, dir)
+		}
+	}
+	slices.Sort(m.dirs)
+	m.dirs = slices.Compact(m.dirs)
+	if m.dirs == nil {
+		m.dirs = []string{}
+	}
+	q := a.record("details")
+	var e error
+	q.Details, e = flashDocument(object{"workspace": a.workspace, "source_workspaces": m.dirs, "preview_intent": in, "preview_source": stationflash.Public(m.artifacts[source.ID])}, 65536)
+	if e != nil {
+		return m, e
+	}
+	if e = a.persist(j, q); e != nil {
+		return m, e
+	}
+	for _, id := range ids {
+		prep, e := j.prepareImage(rows[id], func() error { return a.check(j) }, a.events(j))
+		if e != nil {
+			return m, e
+		}
+		if e = checkPackageFamily(text(a.profile, "chip_family"), rows[id].Name, prep); e != nil {
+			return m, e
+		}
+		m.catalog[id] = prep
+	}
+	return m, nil
+}
