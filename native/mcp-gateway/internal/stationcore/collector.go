@@ -51,6 +51,7 @@ type Options struct {
 	DesktopWorker              string
 	DesktopWorkerResolver      func() string
 	FetchImage                 stationimage.Exchange
+	BundleRoot                 string // Installed backend assets, independent of loader and Web overrides.
 	Loaders                    string
 	Flash                      stationflash.Execute
 	FlashProgram               string

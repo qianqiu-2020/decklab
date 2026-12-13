@@ -37,10 +37,13 @@ func configureCollector(o *stationcore.Options, socket, flash *string) error {
 		if !filepath.IsAbs(*flash) {
 			return errors.New("invalid flash executor path")
 		}
+		if o.BundleRoot == "" {
+			o.BundleRoot = "/usr/lib/decklab"
+		}
 		if o.Loaders == "" {
 			root := os.Getenv("DECKLAB_STATIC")
 			if root == "" {
-				root = "/usr/lib/decklab"
+				root = o.BundleRoot
 			}
 			o.Loaders = filepath.Join(root, "flash-loaders", "manifest.json")
 		}

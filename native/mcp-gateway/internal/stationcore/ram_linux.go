@@ -18,8 +18,8 @@ import (
 )
 
 func (s *Station) ramRoot() string {
-	if s.config.Loaders != "" {
-		return filepath.Dir(filepath.Dir(s.config.Loaders))
+	if s.config.BundleRoot != "" {
+		return s.config.BundleRoot
 	}
 	return "/usr/lib/decklab"
 }

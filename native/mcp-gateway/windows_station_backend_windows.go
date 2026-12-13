@@ -21,6 +21,7 @@ type windowsInstallation struct{ stationwindows.Installation }
 
 func (app windowsInstallation) collector() (stationcore.Options, error) {
 	o := stationcore.Options{Base: app.Base, Version: app.Version,
+		BundleRoot:            app.Internal,
 		TerminalWorker:        filepath.Join(app.Internal, "terminal-worker", "decklab-terminal-worker.exe"),
 		DesktopWorkerResolver: func() string { return stationupdate.DesktopWorker(app.Root, app.Version) },
 		Loaders:               os.Getenv("DECKLAB_FLASH_LOADERS")}

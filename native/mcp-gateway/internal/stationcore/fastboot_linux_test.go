@@ -65,7 +65,11 @@ func TestFastbootWorkspace(t *testing.T) {
 func TestFastbootExample(t *testing.T) {
 	f := apiStation(t, false)
 	dir := t.TempDir()
-	f.s.config.Loaders = filepath.Join(dir, "flash-loaders", "manifest.json")
+	f.s.config.BundleRoot = dir
+	f.s.config.Loaders = loaderFixture(t)
+	if f.s.ramRoot() != dir {
+		t.Fatal("loader override redirected bundled RAM boot tools")
+	}
 	path := filepath.Join(dir, "release-edition.txt")
 	payload := []byte("sample")
 	b, _ := json.Marshal(object{"version": 1, "examples": []any{object{"id": "memory", "name": "RAM", "description": "Test only", "script": "stage demo.bin\ncontinue", "files": object{"demo.bin": object{"base64": base64.StdEncoding.EncodeToString(payload), "sha256": fmt.Sprintf("%x", sha256.Sum256(payload))}}}}})

@@ -51,11 +51,7 @@ func (s *Station) fastboot(r request) (int, object, error) {
 		return s.startSequence(r, owner)
 	}
 	if op == "sequence-list" || m["example_id"] != nil {
-		dir := ""
-		if s.config.Loaders != "" {
-			dir = filepath.Dir(filepath.Dir(s.config.Loaders))
-		}
-		examples, e := stationflash.Examples(dir)
+		examples, e := stationflash.Examples(s.config.BundleRoot)
 		if e != nil {
 			return 0, nil, flashError(e)
 		}
