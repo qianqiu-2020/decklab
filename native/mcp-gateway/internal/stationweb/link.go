@@ -98,11 +98,6 @@ func (l *Link) send(ctx context.Context, method, path string, q url.Values, h ht
 		r.Header.Set("Content-Type", "application/json")
 	}
 	if l.token != "" {
-		for _, suffix := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin"} {
-			if v := r.Header.Get("X-DeckLab-" + suffix); v != "" {
-				r.Header.Set("X-Seriald-"+suffix, v)
-			}
-		}
 		r.Header.Set("Authorization", "Bearer "+l.token)
 	}
 	resp, e := l.transport.RoundTrip(r)

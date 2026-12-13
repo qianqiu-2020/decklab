@@ -6,13 +6,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	"decklab/mcp-gateway/internal/stationboard"
 )
 
 func TestBoardPluginPolicy(t *testing.T) {
@@ -46,54 +41,41 @@ func TestBoardPluginPolicy(t *testing.T) {
 	bad.Header.Set("Content-Type", "text/plain")
 	call(t, s, bad, 400)
 	call(t, s, owner(strings.Repeat(" ", 512)+body), 413)
-	if calls != 3 { // list, probe, install
+	if calls != 2 { // one list, one install
 		t.Fatal("private plugin policy failed")
 	}
 }
 
-func TestBoardPluginCompatibility(t *testing.T) {
+func TestBoardPluginCollectorReplies(t *testing.T) {
 	const path = "/api/plugins/board-control"
 	const body = `{"id":"modbus-driver"}`
-	missing := object{"error": "not found", "code": "not-found"}
 	for _, tc := range []struct {
-		name              string
-		reply             object
-		status, get, post int
+		name             string
+		status, expected int
+		reply            object
 	}{
-		{"missing", missing, 404, 200, 409},
-		{"business", object{"code": "not-found", "error": "plugin not found"}, 404, 404, 404},
-		{"with-details", object{"error": "not found", "code": "not-found", "plugin": "modbus-driver"}, 404, 404, 404},
-		{"denied", object{"error": "denied"}, 401, 503, 503},
-		{"unsupported", object{"available": false, "plugins": []object{}}, 200, 200, 409},
-		{"invalid", object{}, 200, 503, 503},
+		{"missing", 404, 404, object{"error": "not found", "code": "not-found"}},
+		{"not-installed", 404, 404, object{"error": "plugin not found", "code": "not-found"}},
+		{"unavailable", 409, 409, object{"error": "unsupported", "code": "conflict"}},
+		{"denied", 401, 503, object{"error": "denied"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			gets := 0
+			methods := []string{}
 			s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != "GET" {
-					t.Fatal("unexpected backend write")
-				}
-				gets++
+				methods = append(methods, r.Method)
 				reply(w, tc.status, tc.reply)
-			}, nil)
-			s.cfg.Backend.token = strings.Repeat("x", 36)
-			for _, v := range []struct {
-				body string
-				want int
-			}{{"", tc.get}, {body, tc.post}} {
-				m := output(t, call(t, s, bearer(request(path, v.body), s.admin()), v.want))
-				if v.want == 200 && (m["available"] != false || str(m, "unavailable_reason") == "") {
-					t.Fatal("missing unavailable reason")
-				}
-				if tc.name == "denied" && (m["code"] != "backend-unavailable" || !strings.Contains(str(m, "error"), "认证失败")) {
-					t.Fatal("missing backend auth diagnosis")
-				}
-				if v.want == 404 && m["error"] != tc.reply["error"] {
-					t.Fatal("lost business response")
+			}, func(c *Config) { c.Agent.Base = t.TempDir(); c.PackageVersion = "1.2.3" })
+			if tc.status == 401 {
+				s.cfg.Backend.token = strings.Repeat("x", 36)
+			}
+			for _, data := range []string{"", body} {
+				result := output(t, call(t, s, bearer(request(path, data), s.admin()), tc.expected))
+				if tc.status != 401 && result["error"] != tc.reply["error"] {
+					t.Fatal("lost collector error")
 				}
 			}
-			if gets != 2 {
-				t.Fatal(gets)
+			if strings.Join(methods, ",") != "GET,POST" {
+				t.Fatalf("unexpected plugin calls: %v", methods)
 			}
 		})
 	}
@@ -104,59 +86,14 @@ func TestBoardPluginLostInstallReceipt(t *testing.T) {
 	s := fixture(t, nil, nil)
 	s.cfg.Backend.transport = backendFn(func(r *http.Request) (*http.Response, error) {
 		calls++
-		if calls == 1 && r.Method == "GET" {
-			w := httptest.NewRecorder()
-			reply(w, 200, object{"available": true, "plugins": []object{}})
-			return w.Result(), nil
-		}
-		if calls != 2 || r.Method != "POST" {
-			t.Fatal("retried ambiguous installation")
+		if calls != 1 || r.Method != "POST" {
+			t.Fatal("extra request during plugin installation")
 		}
 		return nil, io.ErrUnexpectedEOF
 	})
 	call(t, s, bearer(request("/api/plugins/board-control", `{"id":"modbus-driver"}`), s.admin()), 503)
-	if calls != 2 {
+	if calls != 1 {
 		t.Fatal(calls)
-	}
-}
-
-func TestBoardPluginLegacyLocal(t *testing.T) {
-	const path = "/api/plugins/board-control"
-	base := t.TempDir()
-	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" {
-			t.Fatal("unexpected install")
-		}
-		reply(w, 404, object{"error": "not found", "code": "not-found"})
-	}, func(c *Config) { c.Agent.Base = base; c.PackageVersion = "1.2.3" })
-	stop := s.plugins.serve(t.Context())
-	defer stop()
-	list := output(t, call(t, s, bearer(request(path, ""), s.admin()), 200))
-	if !stationboard.Supported() {
-		if list["available"] != false || str(list, "unavailable_reason") == "" {
-			t.Fatal(list)
-		}
-		return
-	}
-	if list["available"] != true || len(list["plugins"].([]any)) != 2 {
-		t.Fatal(list)
-	}
-	for _, data := range []string{`{"id":"unknown"}`, `{"id":"modbus-driver","path":"/other"}`} {
-		call(t, s, bearer(request(path, data), s.admin()), 400)
-	}
-	// A known local installation lets Queue return without fetching a release.
-	dir := filepath.Join(base, "board-drivers", "modbus-driver", "1.2.3")
-	if e := os.MkdirAll(dir, 0700); e != nil {
-		t.Fatal(e)
-	}
-	for _, name := range []string{"manifest.json", "receipt.json"} {
-		if e := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0600); e != nil {
-			t.Fatal(e)
-		}
-	}
-	got := output(t, call(t, s, bearer(request(path, `{"id":"modbus-driver"}`), s.admin()), 202))
-	if got["state"] != "installed" {
-		t.Fatal(got)
 	}
 }
 

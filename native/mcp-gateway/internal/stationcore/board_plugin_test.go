@@ -1,0 +1,55 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"decklab/mcp-gateway/internal/stationboard"
+)
+
+func TestBoardPluginCollectorOwnership(t *testing.T) {
+	base := t.TempDir()
+	s := &Station{ctx: t.Context(), config: Options{Base: base, Version: "1.2.3"}}
+	for _, data := range []object{nil, {"id": "modbus-driver"}} {
+		if status, _, _ := s.boardPlugins(request{data: data}); status != 403 {
+			t.Fatal("non-owner reached the plugin market", status)
+		}
+	}
+	check := func(data object, expected int) object {
+		t.Helper()
+		status, result, err := s.boardPlugins(request{owner: true, data: data})
+		if status != expected || err != nil {
+			t.Fatal(status, err)
+		}
+		return result
+	}
+	list := check(nil, 200)
+	if !stationboard.Supported() {
+		if list["available"] != false || text(list, "unavailable_reason") == "" {
+			t.Fatal("missing reason")
+		}
+		check(object{"id": "modbus-driver"}, 409)
+		return
+	}
+	if list["available"] != true || len(list["plugins"].([]object)) != 2 {
+		t.Fatal("missing plugin catalog")
+	}
+	check(object{"id": "unknown"}, 400)
+	check(object{"id": "modbus-driver", "path": "/other"}, 400)
+	// The installed plugin is returned synchronously without contacting a release site.
+	dir := filepath.Join(base, "board-drivers", "modbus-driver", s.config.Version)
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	for _, name := range []string{"manifest.json", "receipt.json"} {
+		if e := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if result := check(object{"id": "modbus-driver"}, 202); result["state"] != "installed" {
+		t.Fatal("collector did not recognize installed driver")
+	}
+}

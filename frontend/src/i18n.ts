@@ -2486,7 +2486,7 @@
     '板卡配置': 'Board profiles', '设备分配': 'Device assignments', '按板卡': 'By board', '按串口': 'By serial port',
     '主机地址': 'Host address', '配置请求失败': 'Settings request failed', '设备偏好请求失败': 'Device preferences request failed',
     '无法读取插件目录': 'Could not load the plugin catalog', '无法安装插件': 'Could not install the plugin',
-    '当前工位版本尚未提供板控插件在线安装，请升级工位安装包。': 'This version does not support online installation of board control plugins. Upgrade DeckLab on the workstation.',
+    '板控插件在线安装仅支持 Linux 和 Windows 的 x86-64 工位。': 'Online board control plugin installation requires an x86-64 Linux or Windows workstation.',
     '设备偏好校验通过：': 'Device preferences are valid: ', '无变化': 'No changes',
     '；保存后即时生效，不执行探测或硬件命令。': '. Saving applies these settings without probing or sending hardware commands.',
     '设备偏好已变化，请重新预览': 'Device preferences changed. Preview them again.',

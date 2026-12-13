@@ -5,11 +5,10 @@ import (
 	"sync"
 )
 
-// Request is shared with the Web process for upgrades from a local collector
-// that predates this endpoint. Only Queue chooses a release and installer.
+// The collector owns the catalog and the lifetime of every installation.
 func (m *Market) Request(ctx context.Context, workers *sync.WaitGroup, base, version string, data object) (int, object) {
 	if !Supported() {
-		const reason = "此平台不支持板控插件在线安装，请在连接控制器的 Linux 或 Windows x86-64 后端安装插件。"
+		const reason = "板控插件在线安装仅支持 Linux 和 Windows 的 x86-64 工位。"
 		if data == nil {
 			return 200, object{"available": false, "plugins": []object{}, "unavailable_reason": reason}
 		}

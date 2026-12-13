@@ -84,11 +84,6 @@ func (s *Server) desktopStream(w http.ResponseWriter, r *http.Request, c *invoca
 	h.Set("Origin", r.Header.Get("Origin"))
 	h.Set("X-DeckLab-Desktop-Origin", r.Header.Get("Origin"))
 	if link.token != "" {
-		for _, suffix := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin"} {
-			if v := h.Get("X-DeckLab-" + suffix); v != "" {
-				h.Set("X-Seriald-"+suffix, v)
-			}
-		}
 		h.Set("Authorization", "Bearer "+link.token)
 	}
 	if !s.current(r, c.principal) {

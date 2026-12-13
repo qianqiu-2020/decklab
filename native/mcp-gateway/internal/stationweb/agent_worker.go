@@ -175,7 +175,7 @@ func ServeAgent(ctx context.Context, o AgentOptions, cfg Config, ready func()) e
 	defer ln.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// A Web upgrade can close the caller socket while a turn is underway.
+	// A Web restart can close the caller socket while a turn is underway.
 	// Its original worker must still record the result. Worker shutdown and
 	// the turn's own deadline remain authoritative.
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

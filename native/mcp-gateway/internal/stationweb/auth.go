@@ -52,7 +52,6 @@ type Config struct {
 
 type Server struct {
 	agentRequests sync.RWMutex
-	plugins       legacyBoardMarket
 	visual        stationvisual.Service
 	https         *webTLS
 	cfg           Config
@@ -98,8 +97,6 @@ func New(cfg Config) (*Server, error) {
 }
 
 func (s *Server) Reconcile(ctx context.Context) {
-	stop := s.plugins.serve(ctx)
-	defer stop()
 	s.cfg.Store.Reconcile(ctx, s.cfg.Backend.Stop, s.wake)
 }
 

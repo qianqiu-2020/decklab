@@ -131,81 +131,6 @@ func (c *invocation) directory(m object) (object, error) {
 	return result, nil
 }
 
-// Existing processes can outlive a Web update. Paginate over visible tasks
-// when the collector has not applied the scope before LIMIT and OFFSET.
-func (s *Server) legacyTasks(r *http.Request, c *invocation, m object) (object, error) {
-	if c.name == "task" {
-		task, ok := m["task"].(object)
-		if !ok {
-			return nil, unavailable
-		}
-		if stationaccess.IdentificationBatch(task) {
-			return nil, nil
-		}
-		return object{"task": task}, nil
-	}
-	first, e := bodyRows(m, "tasks")
-	if e != nil {
-		return nil, e
-	}
-	if len(first) == 0 {
-		return object{"tasks": []any{}}, nil
-	}
-	number := func(k string, d int) int {
-		for _, v := range c.q[k] {
-			if v != "" {
-				n, e := strconv.Atoi(v)
-				if e != nil {
-					return -1
-				}
-				return n
-			}
-		}
-		return d
-	}
-	limit, skip := number("limit", 20), number("offset", 0)
-	if limit < 1 || limit > 100 || skip < 0 {
-		return nil, unavailable
-	}
-	selected := []any{}
-	start, original := 0, skip
-	for len(selected) < limit {
-		rows := first
-		if start != original {
-			if !s.current(r, c.principal) {
-				return nil, stationaccess.ErrDenied
-			}
-			c.q.Set("offset", strconv.Itoa(start))
-			page, status, e := s.cfg.Backend.query(r.Context(), "/api/tasks", c.q, c.headers)
-			if status != 200 || e != nil {
-				return nil, unavailable
-			}
-			rows, e = bodyRows(page, "tasks")
-			if e != nil {
-				return nil, e
-			}
-		}
-		for _, row := range rows {
-			if stationaccess.IdentificationBatch(row.(object)) {
-				continue
-			}
-			if skip > 0 {
-				skip--
-				continue
-			}
-			selected = append(selected, row)
-			if len(selected) == limit {
-				break
-			}
-		}
-		if len(rows) < limit {
-			break
-		}
-		start += len(rows)
-	}
-	return object{"tasks": selected}, nil
-}
-
 func (s *Server) proxy(w http.ResponseWriter, r *http.Request, c *invocation, raw []byte) {
 	ctx, cancel := c.deadline(r)
 	defer cancel()
@@ -260,31 +185,25 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, c *invocation, ra
 		return
 	}
 	if resp.StatusCode == 200 {
-		transform := c.flashList || c.name == "devices" && c.grant != nil && c.grant.Scope != "all"
-		legacy := c.task && !c.owner && resp.Header.Get("X-DeckLab-Task-Scope") != "2"
-		if legacy && c.name == "flash-events" && c.actor == "" && hidden(c.q.Get("id")) {
+		// Only the collector can filter tasks before pagination. Never expose a
+		// successful shared read without confirmation that it applied the scope.
+		if !c.owner && one(c.name, "tasks", "task") && resp.Header.Get("X-DeckLab-Task-Scope") != "2" {
+			backendError(w)
 			return
 		}
-		if transform || legacy && one(c.name, "tasks", "task") {
-			limit := int64(32 << 20)
-			if transform {
-				limit = 4 << 20
-			}
-			payload, e := readObject(resp.Body, limit)
-			if e == nil {
-				if transform {
-					payload, e = c.directory(payload)
-				} else {
-					payload, e = s.legacyTasks(r, c, payload)
-				}
+		if !c.owner && c.name == "flash-events" && c.actor == "" && hidden(c.q.Get("id")) {
+			return
+		}
+		if c.flashList || c.name == "devices" && c.grant != nil && c.grant.Scope != "all" {
+			payload, err := readObject(resp.Body, 4<<20)
+			if err == nil {
+				payload, err = c.directory(payload)
 			}
 			switch {
-			case !current() || errors.Is(e, stationaccess.ErrDenied):
+			case !current():
 				s.unauthorized(w, r)
-			case e != nil:
+			case err != nil:
 				backendError(w)
-			case payload == nil:
-				failure(w, 404, "task not found", "")
 			default:
 				reply(w, 200, payload)
 			}

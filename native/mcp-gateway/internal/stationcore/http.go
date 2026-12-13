@@ -99,16 +99,11 @@ func intField(m object, key string, def, min, max int64) (int64, error) {
 func parseRequest(r *http.Request) (request, error) {
 	path := r.URL.Path
 	bad := problem(400, "invalid collector request")
-	// Only the authenticated backend or private socket can assert an identity.
-	// Accept the old node protocol without resolving ambiguous identities.
-	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin"} {
-		current, legacy := "X-DeckLab-"+key, "X-Seriald-"+key
-		n, l := r.Header.Values(current), r.Header.Values(legacy)
-		if len(n) > 1 || len(l) > 1 || len(n) == 1 && len(l) == 1 && n[0] != l[0] {
+	// The local Web service supplies exactly one identity. Reject ambiguous
+	// headers rather than falling back to a default principal.
+	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin", "Owner"} {
+		if len(r.Header.Values("X-DeckLab-"+key)) > 1 || len(r.Header.Values("X-Seriald-"+key)) != 0 {
 			return request{}, bad
-		}
-		if len(n) == 0 && len(l) == 1 {
-			r.Header.Set(current, l[0])
 		}
 	}
 	q, e := url.ParseQuery(r.URL.RawQuery)

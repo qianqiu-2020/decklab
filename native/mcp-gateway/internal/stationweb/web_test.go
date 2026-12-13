@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -235,26 +234,33 @@ func TestDirectoryScopesAndConnectionRead(t *testing.T) {
 	}
 }
 
-func TestLegacyAndCurrentTaskReaders(t *testing.T) {
-	var current bool
+func TestSharedTaskReadersRequireCollectorScope(t *testing.T) {
+	var scoped bool
 	var count int
 	id := strings.Repeat("a", 24)
-	items := []object{{"id": "A"}, {"kind": "hardware-enter-download", "result": object{"operation": "identify-batch"}}, {"id": "B"}, {"kind": "flash-inspect", "request_id": "identify-usb-x-slot1", "flash": object{"parent_task_id": "x"}}, {"id": "C"}, {"id": "D"}}
 	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-DeckLab-Owner") != "0" {
 			t.Error("owner")
 		}
+		if scoped {
+			w.Header().Set("X-DeckLab-Task-Scope", "2")
+		}
 		switch r.URL.Path {
 		case "/api/tasks":
 			count++
-			rows := items
-			if current {
-				w.Header().Set("X-DeckLab-Task-Scope", "2")
-				rows = []object{items[0], items[2], items[4], items[5]}
+			if r.URL.Query().Get("limit") != "2" || r.URL.Query().Get("offset") != "1" {
+				t.Error("pagination was rewritten")
 			}
-			n, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-			reply(w, 200, object{"tasks": rows[min(len(rows), n):min(len(rows), n+2)]})
+			rows := []object{{"id": "B"}, {"id": "C"}}
+			if !scoped {
+				rows[0] = object{"kind": "hardware-enter-download", "result": object{"operation": "identify-batch"}}
+			}
+			reply(w, 200, object{"tasks": rows})
 		case "/api/task":
+			if scoped {
+				reply(w, 404, object{"error": "task not found"})
+				return
+			}
 			reply(w, 200, object{"task": object{"id": id, "kind": "hardware-enter-download", "flash": object{"identify_batch": object{}}}})
 		default:
 			t.Error("unexpected action")
@@ -269,13 +275,22 @@ func TestLegacyAndCurrentTaskReaders(t *testing.T) {
 		r.AddCookie(&http.Cookie{Name: "decklab_share", Value: value})
 		return r
 	}
-	for _, current = range []bool{false, true} {
-		count = 0
-		result := output(t, call(t, s, asMember("/api/tasks?offset=1&limit=2", ""), 200))
-		got, _ := json.Marshal(result["tasks"])
-		if string(got) != `[{"id":"B"},{"id":"C"}]` || current && count != 1 || !current && count < 3 {
-			t.Fatalf("unexpected pagination %s reads=%d", got, count)
+	const page = "/api/tasks?offset=1&limit=2"
+	for _, path := range []string{page, "/api/task?id=" + id} {
+		response := call(t, s, asMember(path, ""), 503)
+		if strings.Contains(response.Body.String(), "identify") {
+			t.Fatal("unscoped task data returned")
 		}
+	}
+	if count != 1 {
+		t.Fatal("retried unscoped pagination")
+	}
+	call(t, s, asMember("/api/task-cancel", `{"id":"`+id+`"}`), 404)
+	scoped = true
+	result := output(t, call(t, s, asMember(page, ""), 200))
+	got, _ := json.Marshal(result["tasks"])
+	if string(got) != `[{"id":"B"},{"id":"C"}]` || count != 2 {
+		t.Fatalf("unexpected pagination %s reads=%d", got, count)
 	}
 	call(t, s, asMember("/api/task?id="+id, ""), 404)
 	call(t, s, asMember("/api/task-cancel", `{"id":"`+id+`"}`), 404)
@@ -330,7 +345,7 @@ func TestLoopbackHTTPSAndRefusal(t *testing.T) {
 	var sent atomic.Int32
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sent.Add(1)
-		if r.Header.Get("Authorization") != "Bearer "+secret || r.Header.Get("Cookie") != "" || r.Header.Get("X-Seriald-Actor") != r.Header.Get("X-DeckLab-Actor") {
+		if r.Header.Get("Authorization") != "Bearer "+secret || r.Header.Get("Cookie") != "" || r.Header.Get("X-Seriald-Actor") != "" || r.Header.Get("X-DeckLab-Actor") != "web" {
 			t.Error("invalid backend headers")
 		}
 		if r.URL.Path == "/api/tasks" {

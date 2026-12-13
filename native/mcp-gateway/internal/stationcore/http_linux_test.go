@@ -300,3 +300,21 @@ func TestCoreTerminalReadAndEvents(t *testing.T) {
 	}
 	f.call(t, "session"+arg, nil, 404)
 }
+
+func TestCollectorIdentityHeaders(t *testing.T) {
+	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin", "Owner"} {
+		for _, other := range []string{"X-DeckLab-", "X-Seriald-"} {
+			r := httptest.NewRequest("GET", "/api/devices", nil)
+			r.Header.Set("X-DeckLab-"+key, "1")
+			r.Header.Add(other+key, "1")
+			if _, err := parseRequest(r); err == nil {
+				t.Fatalf("unexpected duplicate %s header", key)
+			}
+		}
+		r := httptest.NewRequest("GET", "/api/devices", nil)
+		r.Header.Set("X-Seriald-"+key, "1")
+		if _, err := parseRequest(r); err == nil {
+			t.Fatalf("unexpected legacy %s header", key)
+		}
+	}
+}

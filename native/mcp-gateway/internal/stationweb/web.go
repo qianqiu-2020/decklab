@@ -290,10 +290,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure(w, issue.status, issue.message, issue.code)
 		return
 	}
-	if c.name == "plugins/board-control" {
-		s.boardPlugin(w, r, c, body)
-		return
-	}
 	if c.name == "desktop/stream" && !c.post {
 		s.desktopStream(w, r, c)
 		return
