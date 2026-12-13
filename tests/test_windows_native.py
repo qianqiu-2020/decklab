@@ -1,6 +1,7 @@
 """Exercise native Windows packaging on synthetic trees. Never execute an input binary."""
 import json
 from pathlib import Path
+import re
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -10,6 +11,68 @@ from zipfile import ZipFile
 from tools import bundle_manifest, stage_windows_native as native, windows_desktop_component as desktop
 from tools import test_desktop_security
 from tools.check_native_install import inventory
+
+
+class WindowsInstallerDefaults(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        source = (native.ROOT / 'packaging/decklab-windows.iss').read_text(encoding='utf-8-sig').casefold()
+        cls.sections = dict(re.findall(r'(?ms)^\s*\[(\w+)\](.*?)(?=^\s*\[|\Z)', source))
+
+    def test_per_user_install_and_existing_directories(self):
+        setup = dict(re.findall(r'(?m)^\s*(\w+)\s*=\s*(.*?)\s*$', self.sections['setup']))
+        self.assertEqual(setup['privilegesrequired'], 'lowest')
+        self.assertEqual(setup['usepreviousappdir'], 'yes')
+        callback = re.fullmatch(r'\{code:(\w+)\}', setup['defaultdirname'])
+        self.assertIsNotNone(callback)
+        routines = re.split(r'(?m)^\s*(?:function|procedure)\s+', self.sections['code'])
+        directory = next(body for body in routines if re.match(callback[1] + r'\b', body))
+        self.assertIn(r'{localappdata}\programs\decklab', directory)
+        self.assertIn('{src}', directory)
+        for name in ('decklab', 'seriald'):
+            self.assertIn(name + '-installed', directory)
+            self.assertIn(name + '.exe', directory)
+
+    def test_default_drive_is_a_writable_non_c_fixed_disk(self):
+        code = self.sections['code']
+        self.assertRegex(code, r"if\s+letter\s*=\s*ord\('c'\)\s+then\s+continue")
+        self.assertRegex(code, r"getdrivetype\(drive\)\s*<>\s*3\s+then\s+continue")
+        self.assertRegex(code, r"getspaceondisk64\(drive,\s*free,\s*total\).*free\s*<=\s*bestfree")
+        self.assertRegex(code, r"(?s)if not createdir\(dir\) then exit;.*?deletefile\(probe\).*?finally\s+if not removedir\(dir\)")
+
+    def test_optional_driver_and_container_actions(self):
+        def flags(section, pattern):
+            for line in self.sections[section].splitlines():
+                if re.search(pattern, line):
+                    match = re.search(r'\bflags\s*:\s*([^;]+)', line)
+                    self.assertIsNotNone(match, line)
+                    yield set(match[1].split())
+
+        driver, = flags('tasks', r'\bname\s*:\s*"?usbdriver\b')
+        self.assertTrue({'unchecked', 'checkedonce'} <= driver)
+        self.assertRegex(self.sections['code'], r"(?s)wizardistaskselected\s*\(\s*'usbdriver'\s*\)"
+                         r"[^;]*\bthen\b.*?\{app\}\\install-decklab-usb-driver\.ps1")
+        containers = list(flags('run', r'\{cm:installcontainerruntime\}'))
+        self.assertEqual(len(containers), 2)
+        for action in containers:
+            self.assertTrue({'postinstall', 'unchecked', 'skipifsilent', 'runasoriginaluser'} <= action)
+        helper = (native.ROOT / 'tools/windows-launchers/Install-decklab-USB-Driver.ps1').read_text(encoding='utf-8-sig')
+        self.assertLess(helper.index('if ($DetectOnly)'), helper.index(".Verb = 'runas'"))
+        self.assertIn('exit 1223', helper)
+        self.assertIn('driverresult <> 1223', self.sections['code'])
+
+    def test_automatic_upgrade_deselects_usb_driver(self):
+        for path in ('native/mcp-gateway/internal/stationupdate/platform_windows.go',
+                     'tools/test_windows_installer.ps1'):
+            with self.subTest(path=path):
+                source = (native.ROOT / path).read_text(encoding='utf-8-sig').casefold()
+                # Only check switches passed together. The separate baseline install also skips the driver.
+                groups = re.findall(r'''(?:["']/[^"']+["']\s*,?\s*)+''', source)
+                upgrades = [args for args in groups if '/decklabupdate=1' in args]
+                self.assertTrue(upgrades)
+                for args in upgrades:
+                    self.assertIn('/mergetasks=!usbdriver', args)
+                    self.assertNotIn('usbdriver', args.replace('!usbdriver', ''))
 
 
 class WindowsNativeTest(unittest.TestCase):

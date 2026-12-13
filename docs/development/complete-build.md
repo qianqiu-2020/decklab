@@ -227,11 +227,13 @@ python tools/build_local_release.py --edition community --profile both `
 
 私有工位安装包可以通过 `-VisualCases <文件路径>` 和 `-VisualFixtures <素材目录>` 附带上述用例目录及媒体样例。新安装可以直接在设备页的「用例库 → 图形用例」读取该目录。
 
-私有 Windows 安装包可用 `-StationDefaults <JSON>` 填入 `DECKLAB_DEVICE_AGENT_URL` 和 `DECKLAB_IMAGE_INTERNAL_BROWSE` 的 HTTPS 默认地址。已有用户设置优先。带此配置的安装器会优先推荐空闲空间最多的非系统、非 C 盘固定磁盘，升级沿用原安装目录。
+私有 Windows 安装包可用 `-StationDefaults <JSON>` 填入 `DECKLAB_DEVICE_AGENT_URL` 和 `DECKLAB_IMAGE_INTERNAL_BROWSE` 的 HTTPS 默认地址。已有用户设置优先。
+
+两种 Windows 安装包都按当前用户安装。新装优先选择 C 盘以外可用空间最大的固定盘，要求当前账户能创建并写入新的 `decklab-installed` 目录。没有合适的盘时使用 `%LOCALAPPDATA%\Programs\DeckLab`。注册过的安装升级时沿用原目录，旧便携安装也可以在原位置升级。
 
 `-StationDockerInstaller <UNC 批处理路径>` 在安装向导的完成页提供「运行公司容器组件安装程序」。接入能访问该共享的网络后勾选此项并点击完成。使用组织脚本迁移到 Rancher Desktop 时，更新构建所用的私有脚本。未指定组织脚本时，若检测到可用的 WinGet 且 Rancher Desktop 尚未安装，完成页会提供 Rancher Desktop 安装选项。两种选项默认均不勾选。[Windows 容器引擎配置](../operations/install-windows.md#联网安装容器引擎)
 
-Windows 完整安装提供勾选安装 USB 驱动和稍后安装入口。优先复用已安装的相同驱动；否则请求管理员确认，由已受信任的目录签名或官方签名的安装器安装。DeckLab 脚本不自行向系统根证书库导入证书。
+Windows 完整安装默认不安装 USB 驱动，自动升级也跳过该项。组织可独立部署驱动。若用户选择安装，先检测兼容驱动，缺少时仅由驱动安装程序申请管理员确认。取消后主程序仍可使用。安装过程验证驱动目录签名或厂商安装程序的签名，DeckLab 脚本不会向系统根证书库导入证书。
 
 组织工位包可用 `-TitanXTools <目录>` 加入 Edge。该目录的 `manifest.json` 按文件名列出已审查文件的 SHA-256。板端用例需要 `edge.exe`。PC Shell 用例还需成对提供同版本兼容的 `case-cli.exe` 与 `shell.tar.bz2`。后者使用经审查的 Git for Windows x64 二进制归档，包含 `usr/bin/sh.exe` 和同目录的 Unix 工具及运行库。打包时运行库随 Edge 安装，Edge 为工位命令单独设置工具路径。
 

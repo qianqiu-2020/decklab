@@ -89,7 +89,7 @@ Name: "chinesesimplified"; MessagesFile: "inno-languages\ChineseSimplified.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut / 创建桌面快捷方式"; Flags: unchecked
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")
-Name: "usbdriver"; Description: "Install USB flashing driver / 安装 USB 刷机驱动（可能需要管理员确认）"; Check: UsbDriverNeeded
+Name: "usbdriver"; Description: "Install USB flashing driver (optional, may require administrator approval) / 安装 USB 刷机驱动（可选，可能需要管理员确认）"; Check: UsbDriverNeeded; Flags: unchecked checkedonce
 #endif
 
 [Files]
@@ -183,6 +183,8 @@ english.UnknownUpdateLauncher=Setup could not identify how to restart the curren
 chinesesimplified.UnknownUpdateLauncher=无法识别当前 DeckLab 的启动方式。请通过开始菜单的 DeckLab 快捷方式启动后再更新。
 english.StationStillRunning=DeckLab could not confirm that the workstation and its workers stopped. Check running tasks and board ownership before retrying.
 chinesesimplified.StationStillRunning=安装器未确认工位和后台程序都已停止。请检查在途任务和板卡占用后再试。
+english.UsbDriverSkipped=DeckLab is installed. Before flashing, use the Start menu to install the USB driver or ask your administrator to provide it.
+chinesesimplified.UsbDriverSkipped=DeckLab 已安装。刷机前可从开始菜单安装 USB 驱动，或联系管理员统一安装。
 #ifdef StationDockerInstaller
 english.InstallContainerRuntime=Run the company container runtime installer (optional)
 chinesesimplified.InstallContainerRuntime=运行公司容器组件安装程序（设备助手 · 可选）
@@ -308,7 +310,16 @@ begin
       end;
       PreviousPort := Code mod 65536;
       Log('Will resume the installed DeckLab host on port ' + IntToStr(PreviousPort));
-    end;
+    end
+    else if Code <> 0 then
+      Result := ExpandConstant('{cm:UnknownUpdateLauncher}');
+  end
+  else
+    Result := ExpandConstant('{cm:UnknownUpdateLauncher}');
+  if Result <> '' then
+  begin
+    Log(Result);
+    Exit;
   end;
   if IsAutomaticUpdate and (PreviousMode = 0) then
   begin
@@ -521,32 +532,59 @@ begin
 end;
 #endif
 
-#ifdef PrivateStation
 function GetDriveType(RootPath: String): LongWord;
   external 'GetDriveTypeW@kernel32.dll stdcall';
+
+function CreateProbeFile(Dir, Prefix: String; Unique: LongWord; Buffer: String): LongWord;
+  external 'GetTempFileNameW@kernel32.dll stdcall';
+
+{ A disk may be writable even if the current user cannot create files at
+  its root. Check the actual application directory with the current token. }
+function CanInstallIn(Dir: String): Boolean;
+var
+  Probe: String;
+begin
+  Result := False;
+  { Never test inside a pre-existing directory or adopt another user's data. }
+  if DirExists(Dir) or FileExists(Dir) then Exit;
+  if not CreateDir(Dir) then Exit;
+  try
+    SetLength(Probe, 260);
+    if CreateProbeFile(Dir, 'dlb', 0, Probe) <> 0 then
+    begin
+      if Pos(#0, Probe) > 0 then SetLength(Probe, Pos(#0, Probe) - 1);
+      Result := DeleteFile(Probe);
+    end;
+  finally
+    if not RemoveDir(Dir) then
+    begin
+      Log('Could not remove installation probe directory: ' + Dir);
+      Result := False;
+    end;
+  end;
+end;
 
 function PreferredDataDrive: String;
 var
   Letter: Integer;
-  Drive, SystemDrive: String;
+  Drive: String;
   Free, Total, BestFree: Int64;
 begin
   Result := '';
   BestFree := 0;
-  SystemDrive := ExtractFileDrive(ExpandConstant('{win}'));
-  for Letter := Ord('D') to Ord('Z') do
+  for Letter := Ord('A') to Ord('Z') do
   begin
-    Drive := Chr(Letter) + ':';
-    if CompareText(Drive, SystemDrive) = 0 then Continue;
-    Drive := AddBackslash(Drive);
-    if (GetDriveType(Drive) = 3) and GetSpaceOnDisk64(Drive, Free, Total) and (Free > BestFree) then
+    if Letter = Ord('C') then Continue;
+    Drive := Chr(Letter) + ':\';
+    if GetDriveType(Drive) <> 3 then Continue;
+    if not GetSpaceOnDisk64(Drive, Free, Total) or (Free <= BestFree) then Continue;
+    if CanInstallIn(Drive + 'decklab-installed') then
     begin
       BestFree := Free;
       Result := Drive;
     end;
   end;
 end;
-#endif
 
 #ifdef StationDockerInstaller
 function DockerInstallerCommand(Param: String): String;
@@ -575,10 +613,7 @@ end;
 
 function DefaultInstallDir(Param: String): String;
 var
-  SourceDir, ParentDir: String;
-#ifdef PrivateStation
-  DataDrive: String;
-#endif
+  SourceDir, ParentDir, DataDrive: String;
 begin
   SourceDir := ExpandConstant('{src}');
   ParentDir := ExtractFileDir(SourceDir);
@@ -586,17 +621,17 @@ begin
   if (CompareText(ExtractFileName(SourceDir), 'dist') = 0) and
      FileExists(AddBackslash(ParentDir) + 'decklab_windows.py') then
     SourceDir := ParentDir;
+  { Registered upgrades use UsePreviousAppDir. Also find older portable
+    installations and their retained data before choosing a fresh location. }
   Result := AddBackslash(SourceDir) + 'decklab-installed';
-  if not DirExists(Result) and FileExists(AddBackslash(SourceDir) + 'seriald-installed\seriald.exe') then
-    Result := AddBackslash(SourceDir) + 'seriald-installed';
-#ifdef PrivateStation
-  if not FileExists(AddBackslash(Result) + 'decklab.exe') and
-     not FileExists(AddBackslash(Result) + 'seriald.exe') then
-  begin
-    DataDrive := PreferredDataDrive();
-    if DataDrive <> '' then Result := DataDrive + 'decklab-installed';
-  end;
-#endif
+  if FileExists(AddBackslash(Result) + 'decklab.exe') or
+     FileExists(AddBackslash(Result) + 'seriald.exe') or
+     DirExists(AddBackslash(Result) + 'data') then Exit;
+  Result := AddBackslash(SourceDir) + 'seriald-installed';
+  if FileExists(AddBackslash(Result) + 'seriald.exe') then Exit;
+  DataDrive := PreferredDataDrive();
+  if DataDrive <> '' then Result := DataDrive + 'decklab-installed'
+  else Result := ExpandConstant('{localappdata}\Programs\DeckLab');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -630,8 +665,10 @@ begin
         ExpandConstant('{app}'), SW_SHOW, ewWaitUntilTerminated, DriverResult) or (DriverResult <> 0) then
       begin
         Log('USB driver installation did not complete: ' + IntToStr(DriverResult));
-        if WizardSilent then RaiseException('USB driver installation did not complete. Run Install-decklab-USB-Driver.cmd.');
-        MsgBox('USB driver installation did not complete. Run Install-decklab-USB-Driver.cmd from the Start menu before flashing.', mbError, MB_OK);
+        if WizardSilent and (DriverResult <> 1223) then
+          RaiseException('USB driver installation did not complete. Run Install-decklab-USB-Driver.cmd.');
+        if not WizardSilent then
+          MsgBox(ExpandConstant('{cm:UsbDriverSkipped}'), mbInformation, MB_OK);
       end;
     end;
 #endif

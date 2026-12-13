@@ -49,8 +49,26 @@ $admin = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Securit
 if (-not $admin) {
     if ($Elevated) { throw 'Administrator approval is required to install the USB driver.' }
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $MyInvocation.MyCommand.Path + '"'), '-Elevated')
-    $process = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -Verb RunAs -Wait -PassThru
-    exit $process.ExitCode
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'powershell.exe'), ($arguments -join ' '))
+    $start.UseShellExecute = $true
+    $start.Verb = 'runas'
+    try {
+        $process = [Diagnostics.Process]::Start($start)
+    } catch {
+        $errorDetail = $_.Exception.GetBaseException()
+        if ($errorDetail -is [ComponentModel.Win32Exception] -and $errorDetail.NativeErrorCode -eq 1223) {
+            Write-Host 'USB driver installation was cancelled. You can install the driver separately.'
+            exit 1223
+        }
+        throw
+    }
+    try {
+        $process.WaitForExit()
+        $result = $process.ExitCode
+    } finally {
+        $process.Dispose()
+    }
+    exit $result
 }
 $catalog = Join-Path $directory 'WinUSB\spacemit_amd64.cat'
 if ((Get-AuthenticodeSignature -LiteralPath $catalog).Status -ne 'Valid') {
