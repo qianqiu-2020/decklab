@@ -91,6 +91,44 @@ func TestAgentModelGuards(t *testing.T) {
 		t.Fatal("remote model proxy accepted")
 	}
 }
+func TestAgentUnreadableSavedModelDoesNotChangeProvider(t *testing.T) {
+	cleanModel(t)
+	base := t.TempDir()
+	root := t.TempDir()
+	t.Setenv("DECKLAB_DEVICE_AGENT_URL", "https://fallback.example.test")
+	t.Setenv("DECKLAB_DEVICE_AGENT_KEY", NewID())
+	if _, e := ModelConfig(base, root); e != nil {
+		t.Fatal("missing file must allow explicit environment", e)
+	}
+	path := filepath.Join(base, "device-agent.json")
+	if e := os.Mkdir(path, 0700); e != nil {
+		t.Fatal(e)
+	}
+	reject := func() {
+		t.Helper()
+		if ModelStatus(base, root)["configured"] != false {
+			t.Fatal("fallback model advertised despite saved configuration")
+		}
+		if _, e := ModelConfig(base, root); !statusIs(e, 503) {
+			t.Fatal("fallback model activated despite saved configuration")
+		}
+	}
+	reject()
+	if e := os.Remove(path); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(path, []byte("{"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	reject()
+	if _, e := SaveModel(base, root, Object{"url": "https://models.example.test", "key": NewID()}); e != nil {
+		t.Fatal(e)
+	}
+	if m, e := ModelConfig(base, root); e != nil || !sameOrigin(m.endpoint, "https://models.example.test") {
+		t.Fatal("reconfigured provider unavailable", e)
+	}
+}
+
 func TestAgentModelStreamAndFailure(t *testing.T) {
 	var text string
 	stream := `data: {"choices":[{"delta":{"content":"a","tool_calls":[{"index":0,"id":"call_","function":{"name":"capture","arguments":"{"}}]}}]}

@@ -132,7 +132,7 @@ archive scanner. It is not a persistent station setting.
 | `DECKLAB_AGENT_TOKENS_FILE` | Optional JSON actor/token map; requires primary authentication; Linux and Windows |
 | `DECKLAB_DEVICE_AGENT_MODEL` | Optional model override for the device assistant, defaults to `deepseek-flash` |
 | `DECKLAB_DEVICE_AGENT_URL` | Fallback HTTPS Chat Completions base address or full endpoint. Web settings take precedence |
-| `DECKLAB_DEVICE_AGENT_KEY` | Fallback model credential. The Web service holds the active key and sends it only to the configured model endpoint |
+| `DECKLAB_DEVICE_AGENT_KEY` | Fallback model credential used only when there is no saved `device-agent.json`. If that file is invalid or unreadable, the assistant stays disabled until the owner repairs or replaces the configuration. Keep it private to the service account (mode 0600 on Linux). |
 | `DECKLAB_DEVICE_AGENT_HTTPS_PROXY` | Optional loopback HTTP CONNECT proxy for model requests, for example `http://127.0.0.1:3128`. DeckLab validates the model endpoint's HTTPS certificate through the tunnel |
 | `DECKLAB_TITANX_CASE_IMAGES` | Space-separated local Linux Docker image names allowed for optional container cases. Set in the Edge process environment. See [Docker case setup](../modules/titanx-workbench.md#按用例选择-docker-环境) |
 | `DECKLAB_HTTPS_BIND` | Optional IP address for a dedicated, authenticated native HTTPS listener. Set the ordinary HTTP bind address to loopback and configure a Web owner credential. When unset, HTTPS uses the existing HTTP bind address and access policy. |

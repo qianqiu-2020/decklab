@@ -108,8 +108,13 @@ func settings(base, root string) *Model {
 	m.endpoint = endpoint(first(u, defaultURL))
 	if m.endpoint == "" {
 		m.endpoint = endpoint(defaultURL)
-	} else if key := os.Getenv("DECKLAB_DEVICE_AGENT_KEY"); validKey(key) {
-		m.key = key
+	} else if os.IsNotExist(e) {
+		// An unreadable saved model is not an invitation to send terminal
+		// output or screenshots to the environment's fallback provider.
+		key := os.Getenv("DECKLAB_DEVICE_AGENT_KEY")
+		if validKey(key) {
+			m.key = key
+		}
 	}
 	return m
 }
