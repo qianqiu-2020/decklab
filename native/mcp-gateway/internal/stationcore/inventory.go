@@ -185,7 +185,26 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 		presence = s.usbFlashPresence(ctx)
 	}
 	for _, v := range rows {
-		r := s.snapshot(v, restricted)
+		var inputOwner any
+		if !degraded && v.b != nil {
+			if o, e := s.readOwner(ctx, v); e == nil {
+				inputOwner = o
+			} else {
+				degraded = true
+			}
+		}
+		ssh := object{}
+		if !degraded && !restricted && (v.live() || owner && v.b != nil) {
+			if settings, err := s.sshMetadata(ctx, v); err == nil {
+				ssh = settings
+			} else {
+				degraded = true
+			}
+		}
+		r := s.snapshotWithSSH(v, owner, restricted, ssh)
+		if v.b != nil {
+			r["input_owner"] = inputOwner
+		}
 		if !restricted {
 			s.applyUSB(v, r, presence[v.serial()])
 		}
@@ -206,20 +225,6 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 				r["links"] = links
 			}
 			s.managementLinks(v, r)
-		}
-		if !degraded && v.b != nil {
-			if o, e := s.readOwner(ctx, v); e == nil {
-				r["input_owner"] = o
-			} else {
-				degraded = true
-			}
-		}
-		if !degraded && !restricted && (v.live() || owner && v.b != nil) {
-			if settings, err := s.sshMetadata(ctx, v); err == nil {
-				r["ssh_settings"] = settings
-			} else {
-				degraded = true
-			}
 		}
 		if owner && !restricted && v.a != nil && v.b == nil && v.live() {
 			if hint := s.candidate(v, rows, history); hint != nil {
@@ -256,6 +261,16 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 	return object{"devices": devices, "registry_degraded": degraded, "by_path": s.config.Directory, "storage": s.storage(), "usb_serial_warnings": warnings, "server_time": epoch()}
 }
 func (s *Station) snapshot(v view, restricted bool) object {
+	return s.snapshotWithSSH(v, false, restricted, object{})
+}
+
+// A port can go offline while the directory waits for login metadata.
+// Project availability and metadata visibility from the same observation.
+func (s *Station) snapshotWithSSH(v view, owner, restricted bool, ssh object) object {
+	live := v.live()
+	if restricted || !live && !owner {
+		ssh = object{}
+	}
 	a, b := v.a, v.b
 	state, serial, key, conn := "offline", v.serial(), v.key(), v.connection()
 	info := object{}
@@ -271,7 +286,7 @@ func (s *Station) snapshot(v view, restricted bool) object {
 	lastLine, log, logError := "", "", ""
 	var input any
 	if a != nil {
-		if v.live() {
+		if live {
 			state = "online"
 			path, dev = a.port.Key, a.port.Device
 		}
@@ -299,16 +314,17 @@ func (s *Station) snapshot(v view, restricted bool) object {
 	if location == "" {
 		location = lastPath
 	}
-	evidence := stationuart.LinkEvidence{SerialOnly: restricted, UartAlive: v.live(), UartKnown: location != "", UartLocation: location}
+	evidence := stationuart.LinkEvidence{SerialOnly: restricted, UartAlive: live, UartKnown: location != "", UartLocation: location}
 	if !restricted && v.b != nil {
 		evidence.SshAddress = sshAddress(info) != ""
-		evidence.SshService = info["sshd"] == "active"
+		evidence.SshService = info["sshd"] == "active" || info["sshd"] == "running"
+		evidence.SshSaved = ssh["saved"] == true
 		if port := s.adbPort(v.serial()); port != "" {
 			evidence.AdbState, evidence.AdbLocation = "registered", port
 		} else if v.b.rememberedADB() != "" {
 			evidence.AdbState, evidence.AdbLocation = "last_verified", v.b.rememberedADB()
 		}
-		if v.live() {
+		if live {
 			for _, h := range a.shells.all() {
 				if h.v.serial() != v.serial() || !h.alive() {
 					continue
@@ -352,9 +368,9 @@ func (s *Station) snapshot(v view, restricted bool) object {
 		}
 	}
 	return object{
-		"operation": op, "input_owner": input, "profile": p.name, "probe_mode": p.probe, "ssh_settings": object{}, "serial_settings": settings, "settings_pending": a != nil && p.line != settings,
+		"operation": op, "input_owner": input, "profile": p.name, "probe_mode": p.probe, "ssh_settings": ssh, "serial_settings": settings, "settings_pending": a != nil && p.line != settings,
 		"key": key, "serial": serial, "connection_id": conn, "dev": dev, "by_path": path, "last_dev": lastDev, "last_path": lastPath, "last_seen": seen,
-		"state": state, "controller": controller, "label": label, "attachment_label": attachmentLabel, "hostname": text(info, "hostname"), "alive": v.live(),
+		"state": state, "controller": controller, "label": label, "attachment_label": attachmentLabel, "hostname": text(info, "hostname"), "alive": live,
 		"bytes": count, "last_rx": rx, "last_health_check": health, "capture_started": started, "serial_health": a.serialHealth(), "capture_events": v.captureEvents(),
 		"capture_paused": a.capturePaused(), "last_line": lastLine, "recent_output": recent, "system_usage": s.usageSnapshot(v, restricted), "log": log, "log_error": logError,
 		"probes": probes, "fail_count": failCount, "rescue_note": rescueNote, "busy": op != nil, "identity_error": note, "reported_serial": reported, "needs_provisioning": !a.controllerReady() && (serial == "" || info["needs_provisioning"] == true), "info": info,
