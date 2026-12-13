@@ -53,6 +53,26 @@ class FlashReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not match the release installers'):
             check_report(self.path, self.version, dict(self.packages, linux='0' * 64))
 
+    def test_paths_require_explicit_scope_and_three_complete_receipts(self):
+        self.report['profile'] = 'paths'
+        extra = self.report['cases']['debian/url']
+        self.report['cases'] = {k: self.report['cases'][k]
+                                for k in ('debian/normal', 'bianbu/url', 'buildroot/ram')}
+        with self.assertRaisesRegex(ValueError, 'unexpected flashing regression profile'):
+            self.check()
+        check_report(self.path, self.version, self.packages, 'paths')
+        self.report['cases']['debian/url'] = extra
+        self.path.write_text(json.dumps(self.report))
+        with self.assertRaisesRegex(ValueError, 'unexpected paths'):
+            check_report(self.path, self.version, self.packages, 'paths')
+        del self.report['cases']['debian/url']
+        for case, row in self.report['cases'].items():
+            row['status'] = 'started'
+            self.path.write_text(json.dumps(self.report))
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, 'case has not passed'):
+                check_report(self.path, self.version, self.packages, 'paths')
+            row['status'] = 'passed'
+
     def test_not_run_or_duplicate_task_blocks_release(self):
         row = self.report['cases']['buildroot/ram']
         row['status'] = 'blocked'

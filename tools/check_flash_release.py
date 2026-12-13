@@ -10,6 +10,7 @@ import re
 DISTRIBUTIONS = ('debian', 'bianbu', 'buildroot')
 MODES = ('normal', 'url', 'ram')
 CASES = tuple(f'{distribution}/{mode}' for distribution in DISTRIBUTIONS for mode in MODES)
+PROFILES = {'full': CASES, 'paths': ('debian/normal', 'bianbu/url', 'buildroot/ram')}
 EVIDENCE = ('task', 'protocol', 'console', 'readback')
 SHA256 = re.compile('[0-9a-f]{64}')
 
@@ -32,7 +33,7 @@ def evidence_path(root, name):
     return path
 
 
-def check_report(path, version, packages):
+def check_report(path, version, packages, profile='full'):
     if path is None:
         raise ValueError('physical flashing regression report is required')
     path = path.resolve()
@@ -41,9 +42,15 @@ def check_report(path, version, packages):
         raise ValueError('flashing report does not match the release installers')
     if not report['reviewed_by'].strip():
         raise ValueError('flashing evidence must be reviewed')
+    # The reviewer chooses the scope. A report cannot opt itself into a
+    # smaller set of checks, and a partial run cannot stand in for a full one.
+    if profile not in PROFILES or report.get('profile', 'full') != profile:
+        raise ValueError('unexpected flashing regression profile')
+    if profile != 'full' and set(report['cases']) != set(PROFILES[profile]):
+        raise ValueError('unexpected paths in the representative flashing report')
 
     task_ids = set()
-    for case_id in CASES:
+    for case_id in PROFILES[profile]:
         try:
             distribution, mode = case_id.split('/')
             image = report['images'][distribution]
@@ -99,6 +106,8 @@ def main():
     parser.add_argument('--version', required=True)
     parser.add_argument('--linux', type=Path, required=True)
     parser.add_argument('--windows', type=Path, required=True)
+    parser.add_argument('--profile', choices=PROFILES, default='full',
+                        help='full checks all nine combinations, paths checks one complete run per operation')
     args = parser.parse_args()
     try:
         packages = {platform: file_sha256(path) for platform, path in (
@@ -107,13 +116,15 @@ def main():
             report = {'schema': 1, 'version': args.version, 'packages_sha256': packages, 'reviewed_by': '',
                       'images': {name: {'name': '', 'sha256': ''} for name in DISTRIBUTIONS},
                       'cases': {case: dict.fromkeys(('status', 'board_serial', 'image_sha256', *EVIDENCE), '')
-                                for case in CASES}}
+                                for case in PROFILES[args.profile]}}
+            if args.profile != 'full':
+                report['profile'] = args.profile
             print(json.dumps(report, indent=2))
             return
-        check_report(args.report, args.version, packages)
+        check_report(args.report, args.version, packages, args.profile)
     except (KeyError, TypeError, AttributeError, ValueError, OSError) as error:
         parser.exit(1, f'Flashing regression failed: {error}\n')
-    print(f'Flashing regression verified: {args.version}, {len(CASES)} cases')
+    print(f'Flashing regression verified: {args.version}, {args.profile}, {len(PROFILES[args.profile])} cases')
 
 
 if __name__ == '__main__':
