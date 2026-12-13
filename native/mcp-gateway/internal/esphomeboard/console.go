@@ -82,6 +82,21 @@ func Supports(action string, slot int) bool {
 	return command != ""
 }
 
+// SerialCommand returns the legacy line and controller acknowledgement budget.
+// A caller with an existing reader only needs the grammar, not another link.
+func SerialCommand(action string, slot int) (string, time.Duration) {
+	line, limit := commandFor(action, slot)
+	if line == "" {
+		return "", 0
+	}
+	return line, limit - ackLimit + time.Second
+}
+func StatusLine(line string) bool { return statusLine.MatchString(line) }
+func Acknowledges(line, command string) bool {
+	receipt := "ok: " + command
+	return line == receipt || strings.HasPrefix(command, "power ") && line == receipt+".0s"
+}
+
 func commandFor(action string, slot int) (string, time.Duration) {
 	if slot < 0 || slot > 3 {
 		return "", 0
@@ -171,9 +186,8 @@ func dispatch(c console, reader *bufio.Reader, command string) (Outcome, error) 
 	if err := c.command(command); err != nil {
 		return Unknown, err
 	}
-	receipt := "ok: " + command
 	if err := awaitLine(reader, func(line string) bool {
-		return line == receipt || (strings.HasPrefix(command, "power ") && line == receipt+".0s")
+		return Acknowledges(line, command)
 	}); err != nil {
 		return Written, err
 	}

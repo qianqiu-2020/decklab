@@ -37,6 +37,17 @@ func (v view) connection() string {
 	if v.a != nil {
 		return v.a.id
 	}
+	if v.b != nil {
+		for {
+			if id := v.b.offline.Load(); id != nil {
+				return *id
+			}
+			next := randomID()
+			if v.b.offline.CompareAndSwap(nil, &next) {
+				return next
+			}
+		}
+	}
 	return ""
 }
 func (v view) live() bool { return v.a != nil && !v.a.stopping.Load() }
@@ -142,6 +153,23 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 	degraded := s.degrading()
 	for _, v := range rows {
 		r := s.snapshot(v, restricted)
+		if v.b != nil && !restricted {
+			actor := "agent"
+			if owner {
+				actor = "web"
+			}
+			if routes := s.boardControls(v.serial(), actor); len(routes) > 0 {
+				links := r["links"].(stationuart.BoardLinks)
+				ev := stationuart.LinkEvidence{ControlRoutes: map[string][]string{}}
+				for _, route := range routes {
+					ev.ControlActions = append(ev.ControlActions, route.action)
+					ev.ControlProviders = append(ev.ControlProviders, route.provider)
+					ev.ControlRoutes[route.action] = route.providers()
+				}
+				links.Control = stationuart.Links(ev).Control
+				r["links"] = links
+			}
+		}
 		if !degraded && v.b != nil {
 			if o, e := s.readOwner(ctx, v); e == nil {
 				r["input_owner"] = o

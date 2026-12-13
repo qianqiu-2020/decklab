@@ -257,6 +257,13 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 200, object{"restarting": false}, nil
 		case "devices":
 			return 200, s.inventory(r.ctx, r.owner, r.connection != ""), nil
+		case "hardware":
+			v, e := r.target(s)
+			if e != nil {
+				return 404, nil, e
+			}
+			d, e := s.hardware(r, v)
+			return 200, d, e
 		case "capabilities":
 			return 200, s.capabilities(), nil
 		case "artifact":

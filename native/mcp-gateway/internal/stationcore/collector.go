@@ -93,6 +93,7 @@ type Station struct {
 }
 
 type board struct {
+	offline atomic.Pointer[string]
 	renamed atomic.Pointer[string]
 	record  stationtask.BoardRecord
 	info    object
@@ -497,6 +498,7 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 		var failure *stationtask.QueueFailure
 		if e == nil {
 			a.board = b
+			b.offline.Store(nil)
 			a.log.directory = b.archive
 			if off, ok := a.screen.Restore(v.Screen); ok {
 				a.stream.head = off

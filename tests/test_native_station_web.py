@@ -499,6 +499,89 @@ class NativeWebTests(unittest.TestCase):
             self.assertEqual(rejection.exception.code, 404)
             rejection.exception.close()
 
+    def test_native_board_control_on_reviewed_wiring(self):
+        import time
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from decklab_core import handoff
+        from decklab_core.storage import Store
+        from decklab_core.tasks import TaskStore
+
+        serial, key = 'BOARD-ACTION', 'fixture-uart'
+        entity = 'button.fixture_board_0_reset'
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        presses = []
+        secret = secrets.token_hex(16)
+
+        class Controller(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.headers.get('Authorization') != 'Bearer ' + secret or self.path != '/api/states/' + entity:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(dict(entity_id=entity, state='idle')).encode())
+
+            def do_POST(self):
+                presses.append((self.path, json.loads(self.rfile.read(int(self.headers['Content-Length'])))))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'[]')
+
+        srv = HTTPServer(('127.0.0.1', 0), Controller)
+        self.addCleanup(srv.server_close)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 4)
+        self.addCleanup(srv.shutdown)
+        origin = 'http://127.0.0.1:%d' % srv.server_port
+        slot = dict(serial=serial, name='控制器 🚀', area='台架', allow_agent=False, entities={'reset': entity})
+        doc = dict(home_assistant={origin:dict(slots={'station/0':slot}, secret_token=secret)})
+
+        @contextmanager
+        def collector(root):
+            directory = root / 'ports'
+            directory.mkdir()
+            device = os.ttyname(slave)
+            info = os.stat(device)
+            (directory / key).symlink_to(device)
+            path = root / 'web-settings.json'
+            settings = json.loads(path.read_text())
+            settings['documents']['hardware'] = doc
+            path.write_text(json.dumps(settings))
+            store = Store(root / 'registry.sqlite3')
+            try:
+                store.bind(dict(serial=serial, hostname='demo', serial_source='device-tree',
+                                identity_status='confirmed'), key, device, label='fixture-action',
+                           connection_id=secrets.token_hex(12))
+                TaskStore(store).request_key()
+            finally:
+                store.close()
+            handoff.write(root / 'collector-handoff.json', [dict(by_path=key, dev=device, serial=serial,
+                          identity=[info.st_dev, info.st_ino, info.st_rdev])])
+            with native_process(self, root, directory):
+                yield
+
+        with standalone(collector) as (request, rpc):
+            device, = request('/api/devices')['devices']
+            wiring = request('/api/hardware?serial=' + serial)['wiring']
+            self.assertEqual(wiring, HardwareBook(doc).wiring(serial))
+            payload = dict(kind='hardware-reset', connection_id=device['connection_id'],
+                           request_id=secrets.token_hex(12), device=serial, wiring_revision=wiring['revision'])
+            issued = rpc('start_task', **payload)['task']
+            for _ in range(80):
+                task = request('/api/task?id=' + issued['id'])['task']
+                if task['state'] in ('completed','failed','cancelled'):
+                    break
+                time.sleep(.05)
+            self.assertEqual((task['state'], task['outcome']), ('completed','acknowledged'))
+            self.assertEqual(rpc('start_task', **payload)['task']['id'], issued['id'])
+            self.assertEqual(presses, [('/api/services/button/press', dict(entity_id=entity))])
+
     def test_download_single_dispatch_and_shared_history(self):
         from test_native_flash_calibration import NativeFlashCalibrationTests, SERIAL
 

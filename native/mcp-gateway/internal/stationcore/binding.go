@@ -269,6 +269,7 @@ func (s *Station) bindArchive(ctx context.Context, v view, old *board, q station
 	s.mu.Lock()
 	s.boards[q.Serial] = b
 	a.board = b
+	b.offline.Store(nil)
 	a.probeEdited.Store(true)
 	a.lastIdentity.Store(nil)
 	a.metadata.Store(nil)

@@ -24,6 +24,7 @@ type jobPool struct {
 // One job outlives the HTTP request that created it. Its only durable state
 // is the original task journal. Cancellation never submits another command.
 type job struct {
+	boardControl   *hardwareRoute
 	transfer       *stationtask.TransferAdmission
 	automatic      bool
 	temporaryLease bool
@@ -110,7 +111,7 @@ func (s *Station) cancelOperation(r request) (object, error) {
 	return object{"ok": true}, e
 }
 func taskKinds() []string {
-	return []string{"serial-command", "adb-command", "ssh-command", "identify", "ssh-connect", "adb-connect", "ssh-enable", "file-upload", "file-download", "file-copy"}
+	return []string{"serial-command", "adb-command", "ssh-command", "identify", "ssh-connect", "adb-connect", "ssh-enable", "file-upload", "file-download", "file-copy", "hardware-reset", "hardware-enter-download", "hardware-power-on", "hardware-power-off", "hardware-wake"}
 }
 
 var (
@@ -135,6 +136,9 @@ func (s *Station) submit(r request) (object, error) {
 	id, kind := text(r.data, "request_id"), text(r.data, "kind")
 	if r.share != "" && (kind != "adb-connect" || r.actor != "web") {
 		return nil, problem(403, "invalid shared terminal")
+	}
+	if hardwareKind(kind) {
+		return s.submitHardware(r)
 	}
 	if kind == "file-upload" || kind == "file-download" || kind == "file-copy" {
 		return s.submitTransfer(r)
@@ -391,6 +395,7 @@ func (j *job) execute() {
 }
 func (j *job) configure(q *stationtask.Transition) {
 	q.TaskID = j.id
+	q.Control = j.boardControl != nil
 	if isTerminalJob(j.kind) {
 		q.TerminalOpen = true
 		q.Error = ""
@@ -439,6 +444,12 @@ func (j *job) stage(phase string) error {
 		j.stages = j.stages[len(j.stages)-16:]
 	}
 	total, done := 0, 0
+	if j.boardControl != nil {
+		total = 1
+		if phase == "board-control-finished" {
+			done = 1
+		}
+	}
 	if j.kind == "identify" {
 		total = 1
 		if phase == "probe-finished" {

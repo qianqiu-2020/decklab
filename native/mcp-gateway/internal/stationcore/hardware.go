@@ -1,0 +1,307 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"maps"
+	"runtime"
+	"slices"
+	"strings"
+
+	"decklab/mcp-gateway/internal/esphomeboard"
+	"decklab/mcp-gateway/internal/homeassistant"
+	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationtask"
+)
+
+const haProvider = "home-assistant"
+
+var hardwareActions = []string{"reset", "enter-download", "wake", "power-on", "power-off"}
+
+func hardwareKind(kind string) bool {
+	return strings.HasPrefix(kind, "hardware-") && slices.Contains(hardwareActions, kind[9:])
+}
+
+type hardwareRoute struct {
+	provider, action, serial, identity, key, name string
+	slot                                          int
+	network                                       homeassistant.Target
+	wiring                                        *object
+}
+
+func (h hardwareRoute) providers() []string {
+	if h.provider == espProvider && h.network.Origin != "" {
+		return []string{espProvider, haProvider}
+	}
+	return []string{h.provider}
+}
+func (s *Station) boardControls(serial, actor string) []hardwareRoute {
+	doc := s.wiring.Load()
+	if doc == nil || serial == "" {
+		return nil
+	}
+	esp := serialBinding(*doc, serial)
+	slot, serialOK := boundedInt(esp["slot"], 0, 3)
+	network := child(*doc, "home_assistant")
+	origin, key, binding := activeSlot(network, serial)
+	var routes []hardwareRoute
+	for _, action := range hardwareActions {
+		h := hardwareRoute{action: action, serial: serial, wiring: doc}
+		if serialOK && esphomeboard.Supports(action, slot) {
+			if actor != "web" && esp["allow_agent"] != true {
+				continue
+			}
+			h.provider, h.slot, h.identity, h.key = espProvider, slot, text(esp, "controller_identity"), text(esp, "controller_key")
+		}
+		if binding != nil && (actor == "web" || binding["allow_agent"] == true) {
+			entity := text(child(binding, "entities"), action)
+			if entity != "" || h.provider == espProvider && slot == 0 && strings.HasSuffix(key, "/0") && action != "reset" && action != "enter-download" {
+				h.network = homeassistant.Target{Origin: origin, Token: haToken(child(network, origin), controllerPart(key)), Key: key, Action: action, Entity: entity}
+				if h.provider == "" {
+					h.provider, h.name, h.slot = haProvider, text(binding, "name"), int(key[len(key)-1]-'0')
+				}
+			}
+		}
+		if h.provider != "" {
+			routes = append(routes, h)
+		}
+	}
+	return routes
+}
+func (s *Station) boardWiring(doc *object, serial string) object {
+	if doc == nil || serial == "" {
+		return nil
+	}
+	provider := serialBinding(*doc, serial)
+	network := child(*doc, "home_assistant")
+	url, key, b := activeSlot(network, serial)
+	if provider != nil {
+		var spec any = provider
+		if b != nil {
+			spec = []any{provider, []any{url, key, b}}
+		}
+		return object{"name": "USB 串口控制器", "number": provider["slot"], "revision": fingerprint(stationconfig.ASCIIJSON(spec))}
+	}
+	if b == nil {
+		if src, ok := savedRefs(network)[serial]; ok {
+			url, key = src.origin, src.key
+			b = child(network, url, "slots", key)
+		}
+	}
+	if b == nil {
+		return nil
+	}
+	return object{"name": b["name"], "number": int(key[len(key)-1] - '0'), "revision": fingerprint(stationconfig.ASCIIJSON([]any{url, key, b}))}
+}
+func (s *Station) hardware(r request, v view) (object, error) {
+	actions, providers, routes := []string{}, object{}, object{}
+	doc := s.wiring.Load()
+	for _, h := range s.boardControls(v.serial(), r.actor) {
+		actions = append(actions, h.action)
+		providers[h.action] = h.provider
+		routes[h.action] = h.providers()
+	}
+	if s.wiring.Load() != doc {
+		return nil, staleWiring()
+	}
+	adapter := "linux-process-group"
+	if runtime.GOOS == "windows" {
+		adapter = "windows-job-object"
+	}
+	out := object{"actions": actions, "supported": true, "adapter": adapter, "providers": providers, "routes": routes, "wiring": s.boardWiring(doc, v.serial())}
+	if doc != nil && r.actor == "web" && v.live() {
+		network := child(*doc, "home_assistant")
+		handoff := false
+		for u := range network {
+			slots := child(network, u, "slots")
+			for k := range slots {
+				if child(slots, k)["suspended_on"] == v.a.port.Key {
+					handoff = true
+				}
+			}
+		}
+		out["slot_handoff"] = handoff
+	}
+	if !s.current(v) {
+		return nil, staleWiring()
+	}
+	return out, nil
+}
+
+func (s *Station) route(serial, actor, action string) (*hardwareRoute, error) {
+	for _, h := range s.boardControls(serial, actor) {
+		if h.action == action {
+			return &h, nil
+		}
+	}
+	if actor != "web" {
+		for _, h := range s.boardControls(serial, "web") {
+			if h.action == action {
+				return nil, problem(403, "this hardware action is not enabled for agents")
+			}
+		}
+	}
+	return nil, problem(404, "hardware action is not configured for this board")
+}
+
+func (s *Station) submitHardware(r request) (object, error) {
+	m := r.data
+	kind, id := text(m, "kind"), text(m, "request_id")
+	if !r.only("wiring_revision", "resolve_flash_target") {
+		return nil, problem(400, "hardware task accepts only a configured action and target")
+	}
+	if value, ok := m["resolve_flash_target"]; ok && value != false {
+		if value != true || kind != "hardware-enter-download" {
+			return nil, problem(400, "刷机目标检测仅适用于进入下载模式")
+		}
+		return nil, problem(503, "刷机目标检测不可用，未发送控制命令")
+	}
+	if _, ok := m["request_id"]; !ok {
+		id = randomID()
+		m["request_id"] = id
+	}
+	if !requestPattern.MatchString(id) {
+		return nil, problem(400, "invalid request ID")
+	}
+	digest, e := s.registry.Digest(r.ctx, r.operationInput())
+	if e != nil {
+		return nil, e
+	}
+	match := stationtask.Prior{Actor: r.actor, RequestID: id, InputDigest: digest}
+	if kind == "hardware-enter-download" {
+		match.Kind = kind
+	}
+	prior, e := s.registry.Match(r.ctx, match)
+	if e != nil {
+		return nil, e
+	}
+	if prior != nil {
+		return s.readJob(r, *prior)
+	}
+	v, e := r.target(s)
+	if e != nil {
+		return nil, e
+	}
+	if v.b == nil || m["connection_id"] != v.connection() || m["serial"] != nil && m["serial"] != v.serial() || !s.current(v) {
+		return nil, staleWiring()
+	}
+	h, e := s.route(v.serial(), r.actor, strings.TrimPrefix(kind, "hardware-"))
+	if e != nil {
+		return nil, e
+	}
+	if revision, ok := m["wiring_revision"]; ok && revision != text(s.boardWiring(h.wiring, v.serial()), "revision") {
+		return nil, staleWiring()
+	}
+	if v.a != nil {
+		if v.a.transfer.Load() != nil {
+			return nil, problem(423, "file transfer in progress")
+		}
+		if o := v.a.input.owner(); o != nil && !r.owns(o) {
+			return nil, problem(423, "serial input already owned")
+		}
+	}
+	j := &job{r: r, s: s, kind: kind, boardControl: h, target: v, run: (*job).runHardware}
+	a := &j.admission
+	a.Serial, a.ConnectionID, a.Actor, a.ClientID, a.RequestID, a.Kind, a.InputDigest = v.serial(), v.connection(), r.actor, r.client, id, kind, digest
+	a.Offline = !v.live()
+	a.Proof, e = r.proof()
+	if e != nil {
+		return nil, e
+	}
+	id, e = j.launch()
+	if e != nil {
+		if blocker := stationtask.BlockingTask(e); blocker != "" {
+			if _, err := s.readJob(r, blocker); err == nil {
+				return object{"blocking_task_id": blocker}, e
+			}
+		}
+		return nil, e
+	}
+	return s.readJob(r, id)
+}
+func (h hardwareRoute) receipt() object {
+	out := object{"provider": h.provider, "observation": "not-checked"}
+	if h.provider == espProvider {
+		out["controller"] = h.identity
+		out["slot"] = h.slot
+	}
+	if h.provider == haProvider {
+		out["controller"] = h.name
+		out["slot"] = h.slot
+	}
+	return out
+}
+func (j *job) runHardware() error {
+	h, v := j.boardControl, j.target
+	check := func() error {
+		if e := j.ctx.Err(); e != nil {
+			return e
+		}
+		if j.s.wiring.Load() != h.wiring || !j.s.current(v) || v.connection() != j.admission.ConnectionID {
+			return staleWiring()
+		}
+		if v.a != nil {
+			if v.a.transfer.Load() != nil {
+				return problem(423, "file transfer in progress")
+			}
+			if o := v.a.input.owner(); o != nil && !j.r.owns(o) {
+				return problem(423, "serial input already owned")
+			}
+		}
+		return j.s.grants.CheckActor(j.ctx, j.r.actor, j.r.generation)
+	}
+	state := object{"control": h.receipt()}
+	if e := j.change("update", state, ""); e != nil {
+		return e
+	}
+	if e := j.stage("checking-board-control-target"); e != nil {
+		return e
+	}
+	if e := check(); e != nil {
+		return e
+	}
+	if e := j.stage("preparing-board-controller"); e != nil {
+		return e
+	}
+	event := func(name string) error {
+		receipt := child(state, "control")
+		switch name {
+		case "serial", "home-assistant":
+			receipt["transport"] = name
+		case "issue":
+			if e := check(); e != nil {
+				return e
+			}
+			if e := j.change("issue", nil, ""); e != nil {
+				return e
+			}
+			return j.stage("sending-board-control")
+		case "written":
+			receipt["serial_written"] = true
+			state["control_result"] = name
+		case "acknowledged":
+			receipt["acknowledged"] = true
+			state["control_result"] = name
+			if e := j.change("update", state, name); e != nil {
+				return e
+			}
+			return j.stage("board-controller-acknowledged")
+		case "unknown":
+			return j.change("update", nil, name)
+		}
+		return j.change("update", state, "")
+	}
+	result, e := h.dispatch(j.ctx, j.s, check, event)
+	if e != nil {
+		return e
+	}
+	if e = check(); e != nil {
+		return e
+	}
+	if e = j.stage("board-control-finished"); e != nil {
+		return e
+	}
+	maps.Copy(state, result)
+	state["ok"], state["action"] = true, h.action
+	return j.change("complete", state, "")
+}
