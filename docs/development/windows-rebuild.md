@@ -1,76 +1,121 @@
 # Rebuilding the Windows application
 
-The application source and build scripts are available in the DeckLab repository.
-Windows distributions retain library licenses, a dependency/version inventory,
-file hashes and Paramiko's corresponding source archive. These sources and
-scripts allow a recipient to replace that library and rebuild the application.
-This guide describes the build mechanism; it is not a legal clearance statement.
+DeckLab 1.19.186 builds the workstation host as `decklab.exe` from
+`native/mcp-gateway/`. The host uses Go SSH and Gorilla WebSocket.
+The terminal worker runs separately. The desktop worker implements VNC
+in Go and calls FreeRDP for RDP. Python runs packaging tools and Node.js
+builds browser assets. The installed host requires neither runtime.
 
 ## Requirements and checkout
 
-Use Windows x64, Python 3.12, Git and Inno Setup 6.5 or later. Node.js runs the
-frontend regression checks. Work in a source checkout, separate from the running
-installation and its `data/` directory:
+Use Windows x64, PowerShell 5.1, Git, Python 3.12 with the `py` launcher,
+Node.js, npm, Go 1.26.12 and Inno Setup 6. Pass `-Compiler` with the path
+to `ISCC.exe` if automatic discovery fails. The desktop build needs a
+Windows x64 C compiler for cgo. The release workflow uses MinGW-w64 GCC
+with the `x86_64-w64-mingw32` target. The visual runner needs Rust 1.94.1
+through rustup and the Visual Studio C++ build tools.
+
+Work in a fresh checkout outside the running installation and its `data/`
+directory. For a released installer, select its matching source tag before
+preparing components.
 
 ```powershell
 git clone https://github.com/qianqiu-2020/decklab.git
 cd decklab
 ```
 
-For a released package, check out its corresponding source tag before building.
-The replacement-source option was added after the initial 1.5.0 draft; that older
-tag does not contain it. The default branch contains the current build mechanism.
+## Build a complete installer
 
-## Replace Paramiko and build
+Use the reviewed Windows component archive URL and SHA-256 from the matching
+release workflow. Set `DECKLAB_COMPONENTS_URL` and `DECKLAB_COMPONENTS_SHA256`
+in the build environment as described in the [complete build guide](complete-build.md).
+The terminal builder reads the pinned Git object from the xterm-go clone
+and applies the patch from the DeckLab checkout. Use a new worker output
+directory.
+
+```powershell
+py -3.12 tools/fetch_install_components.py --platform windows-amd64
+git clone https://github.com/gitpod-io/xterm-go.git build/xterm-go-input
+py -3.12 tools/build_terminal_worker.py --platform windows-amd64 `
+  --xterm-go build/xterm-go-input --output build/terminal-worker-windows
+$components = "build/install-components/windows-amd64"
+.\tools\build_windows.ps1 -FlashComponents "$components/manifest.json" `
+  -TerminalWorker build/terminal-worker-windows -DesktopRuntime "$components/desktop-runtime"
+```
+
+`-DesktopRuntime` takes a verified FreeRDP SDK directory. To reuse a built
+Go desktop worker, replace that option with `-DesktopWorker` and supply
+the directory containing `decklab-mcp-worker.exe` and its schema 3
+`runtime-manifest.json`. The frozen 1.19.185 component cannot serve as this input.
+`-WithoutDesktop` builds a lightweight installer and still needs the desktop
+input to create the standalone component ZIP.
+
+`-VisualRunner` accepts a verified Windows visual runner directory.
+`-NativeGateway` takes the path to a Windows executable built with
+`tools/build_native_gateway.py --station-registry`. Keep its adjacent
+`third-party/mcp-gateway/` directory intact.
+
+## Outputs and verification
+
+The default staging directory is `dist/decklab/`. Before compiling Setup,
+the installer builder checks `bundle-manifest.json`, the executable digest,
+the host and worker records and the [third-party inventory](../../THIRD_PARTY.md).
+The Setup EXE and its SHA-256 file go into `dist/`. Run acceptance checks
+in a separate test installation without access to production serial ports.
+
+## Verify in-place upgrades
+
+Run `tools/test_windows_retirement.ps1` on Windows for the installer transaction
+checks. In a clean test account install the previous release, record the port
+and save sample settings and logs. Upgrade with the new Setup EXE.
+
+Setup checks the incoming manifest against its compiled digest and verifies
+ownership and hashes before moving obsolete files into a recovery journal.
+It discards the backup only after acceptance. If preflight fails, inspect
+the reported file and compare both manifests before making changes. Preserve
+local files and the journal. Review `packaging/windows-retirement-scope.json`
+and `packaging/windows-upgrade-transaction.ps1` for the applicable rules.
+
+Set `$InstallDir` to the test installation root and verify its files.
+
+```powershell
+py -3.12 tools/bundle_manifest.py $InstallDir --verify --installed
+```
+
+This check excludes runtime data and the uninstaller. Check the port,
+saved settings and logs separately.
+
+## Historical Paramiko replacement for 1.19.185
+
+Use a separate checkout of `v1.19.185` for these steps. Its Windows builder
+supports `-ParamikoSource` and freezes the Python application with PyInstaller.
+The 1.5.0 draft predates that option. The Go host in 1.19.186 has no Paramiko
+dependency or replacement switch.
 
 Extract `third-party/sources/paramiko-source.tar.gz` from the installed package
 into a separate working directory. Modify its Python source and retain/add the
 appropriate license and change notices. From that extracted source directory,
-produce a new source distribution:
+produce a new source distribution.
 
 ```powershell
 py -3.12 -m pip install build
 py -3.12 -m build --sdist
 ```
 
-Back in the DeckLab checkout, supply that `.tar.gz` archive explicitly:
+Prepare the other inputs required by the 1.19.185 build guide in that
+checkout. Supply the replacement archive to its Windows build script.
 
 ```powershell
-.\Build-decklab.cmd -ParamikoSource "D:\modified-paramiko\dist\paramiko-4.0.0.tar.gz"
+.\tools\build_windows.ps1 -ParamikoSource "D:\modified-paramiko\dist\paramiko-4.0.0.tar.gz"
 ```
 
-The builder creates a fresh isolated interpreter, installs normal dependencies,
-then installs this source archive with `--force-reinstall --no-deps` before tests
-and freezing. The exact supplied archive and its hash are included in the new
-bundle; it is marked as a local replacement rather than unmodified upstream
-source. A changed version is recorded from installed distribution metadata.
+The builder installs the supplied archive with `--force-reinstall --no-deps`
+before freezing. The exact supplied archive and its hash are included in the new
+bundle. The builder identifies modified sources by their hash. The build
+records the version from installed distribution metadata.
 Retain the API expected by the SSH adapter or adjust the application source.
 New dependency requirements need a corresponding requirements update.
 
-## Outputs and verification
-
-`dist/` contains the Setup EXE and its checksum. The installer
-checks the complete file manifest and license/source hashes before compilation.
-Run the new host from a separate test installation; do not connect another
-collector to ports owned by a running production instance. A successful test
-build does not automatically upgrade or restart the production application.
-
-The normal build requires reviewed frozen native-provider hashes. Changing
-cryptography, bcrypt or CFFI requires updating their attribution catalog too;
-Paramiko replacement alone does not change those native providers.
-
-## Verify in-place upgrades
-
-Compare an installation of the exact previous release with the incoming bundle
-manifest. If obsolete runtime files remain, review their installed paths and
-hashes before adding them under the old manifest's SHA-256 in
-`packaging/windows-retirement-scope.json`. Setup checks the incoming manifest
-against the hash compiled into the installer and keeps paths it will install.
-The retirement transaction moves verified files into its recovery journal
-until Setup accepts the new manifest. If an obsolete file was modified locally,
-preflight stops before moving the original files.
-
-Run `tools/test_windows_retirement.ps1` on Windows for the transaction checks.
-Then install the previous release and upgrade it using the new Setup EXE.
-Check the installed bundle with `tools/bundle_manifest.py --verify --installed`
-and compare saved settings and logs before and after the upgrade.
+For this frozen build, changes to cryptography, bcrypt or CFFI require
+reviewing the [native provider catalog](windows-native-notices.md).
+Replacing Paramiko alone leaves those providers unchanged.
