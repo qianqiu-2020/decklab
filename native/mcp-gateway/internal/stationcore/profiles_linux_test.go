@@ -4,6 +4,7 @@ package stationcore
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,15 +12,18 @@ import (
 
 func TestLoginDisabledStillReads(t *testing.T) {
 	for _, raw := range []string{`{"mode":"manual","command":""}`, `{"mode":"invalid"}`} {
-		f := apiStation(t, false)
-		db, err := sql.Open("sqlite", filepath.Join(f.s.config.Base, "registry.sqlite3"))
+		// Seed the saved profile while the collector is stopped. Once it starts,
+		// the capture journal and other workers share its single registry writer.
+		opts, v := prepareAPIStation(t, false, 0)
+		db, err := sql.Open("sqlite", filepath.Join(opts.Base, "registry.sqlite3"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { db.Close() })
-		if _, e := db.ExecContext(t.Context(), "insert into probe_settings(port,document) values(?,?)", f.a.port.Key, raw); e != nil {
-			t.Fatal(e)
+		_, err = db.ExecContext(t.Context(), "insert into probe_settings(port,document) values(?,?)", v.port.Key, raw)
+		if err := errors.Join(err, db.Close()); err != nil {
+			t.Fatal(err)
 		}
+		f := openAPIStation(t, opts, v)
 		f.v.feed(t, "log in manual mode\r\n")
 		awaitBytes(t, f.a, "log in manual mode\r\n")
 		row := f.call(t, "task-start", f.serialArgs(t), 202)["task"].(object)
