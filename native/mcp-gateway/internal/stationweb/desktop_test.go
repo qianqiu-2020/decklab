@@ -42,7 +42,7 @@ func TestDesktopNativeWebTunnel(t *testing.T) {
 		ws.ReadMessage()
 	}))
 	defer collector.Close()
-	link, e := Remote(collector.URL, nodeToken, "")
+	link, e := loopbackHTTPS(collector.URL, nodeToken, "")
 	if e != nil {
 		t.Fatal(e)
 	}

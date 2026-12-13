@@ -44,7 +44,7 @@ func ConfigureAgent(cfg *Config, o AgentOptions) error {
 		if err != nil || !net.ParseIP(u.Hostname()).IsLoopback() || u.Port() == "" {
 			return invalidAgent
 		}
-		o.link, e = Remote(o.URL, o.Token, o.CA)
+		o.link, e = loopbackHTTPS(o.URL, o.Token, o.CA)
 		if e == nil && o.RootCAs != nil {
 			o.link.transport.(*http.Transport).TLSClientConfig.RootCAs = o.RootCAs.Clone()
 		}
@@ -333,7 +333,7 @@ func (s *Server) agentRoute(w http.ResponseWriter, r *http.Request, p principal)
 				failure(w, 409, "此用例入口暂不支持中心租约。请通过中心提交用例任务。", "maintenance-lease-route-unavailable")
 				return true
 			}
-			if receipt := agentObject(s.cfg.Updates.Receipt(false)["update_install_status"]); receipt["state"] == "installing" && !one(str(receipt, "component"), "web", "web-rollback") {
+			if receipt := agentObject(s.cfg.Updates.Receipt(false)["update_install_status"]); receipt["state"] == "installing" {
 				failure(w, 423, "DeckLab 正在安装更新", "")
 				return true
 			}

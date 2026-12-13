@@ -8,8 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"decklab/mcp-gateway/internal/stationconfig"
 )
 
 func TestSettingsCollectorIdleAndDiagnostics(t *testing.T) {
@@ -39,12 +37,8 @@ func TestSettingsCollectorIdleAndDiagnostics(t *testing.T) {
 	if bytes.Contains(raw, []byte(f.a.serial())) || bytes.Contains(raw, []byte(f.a.port.Device)) || bytes.Contains(raw, []byte(f.s.config.Base)) || len(report["boards"].([]any)) != 1 {
 		t.Fatal("diagnostics exposed private metadata")
 	}
-	settings := send("backend-settings", "", 200)
-	if settings["node_role"] != "backend" || stationconfig.ObjectAt(settings, "configuration", "environment")["AUTH_TOKEN"] != nil {
-		t.Fatal("backend scope")
-	}
-	send("backend-settings", `{"action":"export","action":"save"}`, 400)
-	send("backend-settings", `{"action":"save","revision":"`+svc.Revision()+`","configuration":{"version":1,"environment":{"PORT":"9900"}}}`, 400)
+	send("backend-settings", "", 404)
+	send("backend-settings", `{"action":"save"}`, 404)
 	send("settings-activate", `{"revision":"stale"}`, 409)
 	activate := `{"revision":"` + svc.Revision() + `"}`
 	if !svc.BeginWrite() {

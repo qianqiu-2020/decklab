@@ -16,15 +16,14 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from decklab_core import __version__
-from decklab_core.fleet_defaults import write_packaged_center
-from decklab_core.legacy_components import stage_legacy_components
-from decklab_core.station_defaults import write_packaged_defaults
-from decklab_core.updates import write_packaged_update_channel
+from tools.release_inputs import __version__
+from tools.release_inputs.fleet_defaults import write_packaged_center
+from tools.release_inputs.legacy_components import stage_legacy_components
+from tools.release_inputs.station_defaults import write_packaged_defaults
+from tools.release_inputs.updates import write_packaged_update_channel
 from tools.package_docs import publish as publish_docs
 from tools.package_flash_loaders import publish as publish_flash_loaders
-from tools.build_linux_mcp import DESKTOP_RUNTIME, MACHINES
-from tools.build_desktop_worker import verify as verify_desktop_worker
+from tools.build_desktop_worker import DESKTOP_RUNTIME, MACHINES, verify as verify_desktop_worker
 from tools.native_station_assets import copy_assets, SCRIPTS
 from tools.check_native_install import inventory as installation_inventory
 from tools import native_catalog
@@ -75,12 +74,11 @@ def agent_build_id(root=ROOT, *, visual_runner=None):
 
 
 def collector_build_id(root=ROOT, *, terminal_worker_manifest=None, fresh_board_audit=False, gateway_inventory=None):
-    """A Web-only asset upgrade must not replace the process holding the serial ports."""
+    """Keep the collector running across package upgrades when its inputs are unchanged."""
     sources = [root / 'packaging/decklab-collector.service']
     sources.extend(root / name for name in (*SCRIPTS, 'static/root-ssh-policy.sh') if (root / name).is_file())
     gateway = root / 'native/mcp-gateway'
-    sources.extend(gateway / name for name in ('main.go', 'collector_config.go', 'collector_station_linux.go',
-                                                'backend_credentials.go', 'backend_station_linux.go')
+    sources.extend(gateway / name for name in ('main.go', 'collector_config.go', 'collector_station_linux.go')
                    if (gateway / name).is_file())
     if gateway_inventory is None:
         # Also support source-only diagnostics and older extracted packages.
@@ -241,13 +239,12 @@ fi
     for command, args in {
         'decklabctl': 'station-cli', 'decklab-admin': 'station-admin',
         'decklab-collector': 'station-collector ' + runtime,
-        'decklab-backend': 'station-backend ' + runtime,
         'decklab-control': web, 'decklab-web': web,
         'decklab-access': 'station-access', 'decklab-update': 'update',
-        'decklab-web-update': 'update-web', 'decklab-demo': 'demo',
+        'decklab-demo': 'demo',
     }.items():
         script = prefix + (agent if command == 'decklab-control' else '')
-        if flash and command in ('decklab-collector', 'decklab-backend'):
+        if flash and command == 'decklab-collector':
             # An empty current setting masks the legacy setting and selects the bundled executable.
             script += 'export DECKLAB_FLASH_EXECUTOR="${DECKLAB_FLASH_EXECUTOR-${SERIALD_FLASH_EXECUTOR-}}"\n'
         write('usr/bin/' + command, script + f'exec {exe} {args} "$@"\n', 0o755)
@@ -343,7 +340,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         write_packaged_center(update_dir, fleet_center_url, fleet_center_ca)
         write_packaged_defaults(update_dir, station_defaults)
         if fastboot_examples is not None:
-            from decklab_core.fastboot_examples import stage_examples
+            from tools.release_inputs.fastboot_examples import stage_examples
             stage_examples(update_dir, fastboot_examples)
         stage_legacy_components(update_dir, edition, legacy_components)
         titanx_as_addon = bool(titanx_tools and separate_desktop)
@@ -386,13 +383,13 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         write('usr/lib/decklab/.collector-build-id', build_id + '\n')
         write('usr/lib/decklab/.agent-build-id', runner_id + '\n')
         if visual_cases is not None:
-            from decklab_core.visual_suites import load_catalogue
+            from tools.release_inputs.visual_suites import load_catalogue
             put(Path(visual_cases).resolve(), 'usr/lib/decklab/visual-cases.json')
             if not load_catalogue(update_dir / 'visual-cases.json', component_root=update_dir)['cases']:
                 raise ValueError('invalid graphical case catalogue')
             put(Path(visual_cases).resolve(), 'etc/decklab/visual-cases.json')
         if visual_fixtures is not None:
-            from decklab_core.visual_fixtures import stage_samples
+            from tools.release_inputs.visual_fixtures import stage_samples
             stage_samples(visual_fixtures, stage / 'usr/lib/decklab/visual-fixtures')
         bundled_tools = bundle_platform_tools and architecture == 'amd64'
         if bundled_tools:
@@ -406,8 +403,6 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         put('packaging/decklab.service', 'lib/systemd/system/decklab.service')
         put('packaging/decklab-agent-runner.service', 'lib/systemd/system/decklab-agent-runner.service')
         put('packaging/decklab-collector.service', 'lib/systemd/system/decklab-collector.service')
-        put('packaging/decklab-web.service', 'lib/systemd/system/decklab-web.service')
-        put('packaging/decklab-backend.service', 'lib/systemd/system/decklab-backend.service')
         for unit in ('decklab-usb-throughput.socket', 'decklab-usb-throughput@.service'):
             put('packaging/' + unit, 'lib/systemd/system/' + unit)
         for unit in ('decklab-update.socket', 'decklab-update@.service'):

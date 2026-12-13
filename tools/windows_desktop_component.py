@@ -9,7 +9,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from decklab_core.version import __version__
+from tools.release_inputs.version import __version__
 from tools import build_desktop_worker
 from tools.check_native_install import inventory as python_inventory
 
@@ -41,59 +41,6 @@ def verify(directory, edition, version=__version__):
         raise ValueError('Windows desktop component files, platform, edition or version do not match')
     build_desktop_worker.verify(directory / WORKER, PLATFORM)
     return data
-
-
-def pack_rdp_sources(libraries):
-    """Keep package initializers on disk and group their importable children in one file."""
-    # Only used by archival compatibility tests for previous installers.
-    from decklab_core.desktop_component import RDP_SOURCE_PACKAGES, RDP_SOURCES
-    sources = []
-    # The upstream layout index spells this module both KBDNE and kbdne.
-    # Keep the filesystem's case handling for that entry on Windows.
-    dutch_layout = libraries / 'aardwolf/keyboard/layouts/layout_KBDNE.py'
-    for name in RDP_SOURCE_PACKAGES:
-        package = libraries.joinpath(*name.split('.'))
-        initializer = package / '__init__.py'
-        # These reviewed subpackages have empty initializers. An upstream change
-        # could import children before the worker adds the archive to __path__.
-        if not initializer.is_file() or initializer.read_bytes().strip():
-            return
-        for path in sorted(package.rglob('*')):
-            if path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
-                raise ValueError(f'Redirected RDP package path: {path}')
-            # Native modules, data and namespace packages can need real paths.
-            # Preserve the original loose layout when the wheel gains any.
-            if path.is_dir():
-                if not (path / '__init__.py').is_file():
-                    return
-            elif path not in (initializer, dutch_layout):
-                if path.suffix != '.py' or not path.is_file():
-                    return
-                sources.append(path)
-
-    if not sources:
-        return
-    archive = libraries / RDP_SOURCES
-    # Compress large layouts inside the installed archive. Leave small modules
-    # stored so the solid installer can share their common text across files.
-    with zipfile.ZipFile(archive, 'x') as writer:
-        for path in sources:
-            data = path.read_bytes()
-            entry = zipfile.ZipInfo(path.relative_to(libraries).as_posix())
-            if len(data) >= 11 * 1024:
-                entry.compress_type = zipfile.ZIP_DEFLATED
-            writer.writestr(entry, data, compresslevel=9)
-    with zipfile.ZipFile(archive) as reader:
-        for path in sources:
-            if reader.read(path.relative_to(libraries).as_posix()) != path.read_bytes():
-                raise ValueError(f'Archived RDP source differs: {path}')
-    for path in sources:
-        path.unlink()
-    for package in RDP_SOURCE_PACKAGES:
-        root = libraries.joinpath(*package.split('.'))
-        for directory in sorted(root.rglob('*'), reverse=True):
-            if directory.is_dir():
-                directory.rmdir()
 
 
 def split(bundle, output, edition):

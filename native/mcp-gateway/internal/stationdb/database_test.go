@@ -3,11 +3,11 @@
 package stationdb
 
 import (
-	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -207,83 +207,101 @@ func TestBackupFailureCannotAdoptOrSkipForeignKeyCheck(t *testing.T) {
 	}
 }
 
-// Exercise real historical migrations, then let the previous reader open each
-// upgraded file and compare all tables and indexes. The interpreter here is
-// only a test oracle and is never started by the station.
-func TestCrossVersionSchemas(t *testing.T) {
-	python, err := exec.LookPath("python3")
+// Use the normalized sqlite_master digests captured from v1.19.185 to
+// independently check every input schema as well as the upgraded database.
+// This covers the unversioned case, both audit policies and old grants without
+// importing or executing any code from an old release.
+func checkSchema(t *testing.T, db *sql.DB, want string) {
+	t.Helper()
+	rows, err := db.Query("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type,name")
 	if err != nil {
-		t.Skip("Python reference unavailable")
+		t.Fatal(err)
 	}
-	root := t.TempDir()
-	reference := func(script string) {
-		t.Helper()
-		cmd := exec.CommandContext(context.Background(), python, "-IB", "-c", `
-import sys,sqlite3
-from pathlib import Path
-sys.path.insert(0, str(Path.cwd()))
-from decklab_core.schema import _SCHEMAS,initialize
-root=Path(sys.argv[1])
-def entries():
- for prefix,name in [('boards','registry'),('access','grants'),('audit','registry-terminal-audit')]:
-  app,migrations,_=_SCHEMAS[name]
-  for v in range(len(migrations)+1):
-   yield root/(prefix+str(v)),name,v,app,migrations
-`+script, root)
-		cmd.Dir = filepath.Join("..", "..", "..", "..")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatal(err, string(out))
+	defer rows.Close()
+	h := sha256.New()
+	for rows.Next() {
+		var kind, name, ddl string
+		if err = rows.Scan(&kind, &name, &ddl); err != nil {
+			t.Fatal(err)
 		}
+		fmt.Fprintln(h, kind, name, strings.Join(strings.Fields(strings.ToLower(ddl)), " "))
 	}
-	reference(`
-for path,name,v,app,steps in entries():
- db=sqlite3.connect(path)
- for migrate in steps[:max(1,v)]: migrate(db)
- if v: db.execute('pragma application_id='+str(app))
- db.execute('pragma user_version='+str(v))
- if name=='grants':
-  db.execute("insert into grants(id,actor,token_hash,scope,serial,created) values('g','a','digest','device','first',1)")
- else:
-  db.execute("insert into boards values('first','one','{}',1,2,'port','dev')")
- db.commit()
- db.close()
-`)
+	if err = rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprintf("%x", h.Sum(nil)); got != want {
+		t.Fatalf("schema digest %s, expected %s", got, want)
+	}
+}
+
+func TestCrossVersionSchemas(t *testing.T) {
+	var fixtures map[string]struct {
+		Application int
+		Active      string
+		Revisions   []string
+	}
+	data, err := os.ReadFile(filepath.Join("testdata", "schema-v185.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(data, &fixtures); err != nil {
+		t.Fatal(err)
+	}
 	for group, n := range map[string]int{"boards": 16, "access": 6, "audit": 17} {
+		l, hist := &registry, fixtures["audit"].Revisions
+		seed := "INSERT INTO boards VALUES('first','one','{}',1,2,'port','dev')"
+		verify := "SELECT count(*) FROM boards WHERE label='one'"
+		if group == "access" {
+			l, hist = &grants, fixtures[group].Revisions
+			seed = "INSERT INTO grants(id,actor,token_hash,scope,serial,created) VALUES('g','a','digest','device','first',1)"
+			verify = "SELECT count(*) FROM grants WHERE token_hash='digest'"
+		}
 		for version := 0; version <= n; version++ {
-			p := filepath.Join(root, fmt.Sprintf("%s%d", group, version))
-			var d *Database
-			var err error
-			if group == "access" {
-				d, err = OpenGrants(t.Context(), p)
-			} else {
-				audit := group == "audit"
-				d, err = OpenRegistry(t.Context(), p, AuditPolicy{Override: &audit})
-			}
-			if err != nil {
-				t.Fatal(p, err)
-			}
-			if d.Version != n || (version < n) != (d.Backup != "") {
-				t.Fatal(p, d)
-			}
-			if err = d.Close(); err != nil {
-				t.Fatal(err)
-			}
+			t.Run(fmt.Sprintf("%s%d", group, version), func(t *testing.T) {
+				p := filepath.Join(t.TempDir(), "station.sqlite3")
+				old := rawTest(t, p)
+				for _, step := range l.revisions[:max(version, 1)] {
+					execTest(t, old, step...)
+				}
+				checkSchema(t, old, hist[max(version, 1)-1])
+				if version > 0 {
+					execTest(t, old, fmt.Sprintf("PRAGMA application_id=%d", fixtures[group].Application))
+				}
+				execTest(t, old, fmt.Sprintf("PRAGMA user_version=%d", version), seed)
+				if err := old.Close(); err != nil {
+					t.Fatal(err)
+				}
+				for pass := range 2 {
+					var d *Database
+					var err error
+					if group == "access" {
+						d, err = OpenGrants(t.Context(), p)
+					} else {
+						audit := group == "audit"
+						d, err = OpenRegistry(t.Context(), p, AuditPolicy{Override: &audit})
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if d.Version != n || (pass == 0 && version < n) != (d.Backup != "") {
+						t.Fatal(d)
+					}
+					if err = d.Close(); err != nil {
+						t.Fatal(err)
+					}
+					db := rawTest(t, p)
+					checkSchema(t, db, fixtures[group].Active)
+					for q, want := range map[string]int{"PRAGMA user_version": n, "PRAGMA application_id": fixtures[group].Application, verify: 1} {
+						var v int
+						if err = db.QueryRow(q).Scan(&v); err != nil || v != want {
+							t.Fatal(q, err, v)
+						}
+					}
+					if err = db.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
 		}
 	}
-	reference(`
-def schema(db):
- return sorted((kind,name,' '.join(sql.lower().split())) for kind,name,sql in db.execute("select type,name,sql from sqlite_master where sql not null"))
-for path,name,v,app,steps in entries():
- old=sqlite3.connect(path)
- fresh=sqlite3.connect(':memory:')
- initialize(fresh,':memory:',name)
- assert old.execute('pragma user_version').fetchone()[0]==len(steps)
- assert old.execute('pragma application_id').fetchone()[0]==app
- assert schema(old)==schema(fresh), (path,set(schema(old)) ^ set(schema(fresh)))
- assert initialize(old,str(path),name) is None
- if name=='grants': assert old.execute("select token_hash from grants").fetchone()[0]=='digest'
- else: assert old.execute("select label from boards").fetchone()[0]=='one'
- old.close()
- fresh.close()
-`)
 }

@@ -18,13 +18,6 @@ import (
 
 func (s *Server) prepareSettings(ctx context.Context, plan *stationsettings.Plan) error {
 	env, old := plan.Environment, plan.Active
-	remote := old["BACKEND_URL"] != ""
-	if remote {
-		plan.Phase("checking-backend-config")
-		if _, e := Remote(env["BACKEND_URL"], env["BACKEND_TOKEN"], env["BACKEND_CA"]); e != nil {
-			return &stationsettings.Failure{Status: 400, Message: "远程 Web 节点必须配置有效后端 HTTPS 地址"}
-		}
-	}
 	if env["PORT"] != old["PORT"] || env["BIND"] != old["BIND"] {
 		plan.Phase("checking-web-listener")
 		port := env["PORT"]
@@ -43,7 +36,7 @@ func (s *Server) prepareSettings(ctx context.Context, plan *stationsettings.Plan
 			return &stationsettings.Failure{Status: 400, Message: "无法加载 HTTPS 证书或私钥"}
 		}
 	}
-	if remote || plan.Collector || old["STATIC"] != env["STATIC"] {
+	if plan.Collector || old["STATIC"] != env["STATIC"] {
 		plan.Phase("checking-service-paths")
 		if f, e := os.Stat(filepath.Join(env["STATIC"], "index.html")); e != nil || !f.Mode().IsRegular() {
 			return &stationsettings.Failure{Status: 400, Message: "页面资源目录缺少 index.html"}

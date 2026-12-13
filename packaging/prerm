@@ -22,12 +22,7 @@ if [ "$1" = upgrade ] && [ -n "${2:-}" ] && [ -d /run/systemd/system ] &&
     exit 1
   fi
   web_unit=none
-  for unit in decklab.service decklab-web.service; do
-    if unit_active "$unit"; then
-      [ "$web_unit" = none ] || exit 1
-      web_unit=$unit
-    fi
-  done
+  if unit_active decklab.service; then web_unit=decklab.service; fi
   # A successful downgrade installs an older postinst. Keep one bounded
   # receipt in /run, keyed to this dpkg PID and its start time, for aborts.
   case "${DPKG_MAINTSCRIPT_PACKAGE:-}" in decklab|decklab-station) ;; *) exit 1;; esac
@@ -55,9 +50,7 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     deb-systemd-invoke stop decklab-titanx-boards.path decklab-titanx.path decklab-titanx.service || true
   fi
   deb-systemd-invoke stop decklab.service || true
-  deb-systemd-invoke stop decklab-web.service || true
   deb-systemd-invoke stop decklab-agent-runner.service || true
-  deb-systemd-invoke stop decklab-backend.service || true
   deb-systemd-invoke stop decklab-collector.service || true
   deb-systemd-invoke stop decklab-usb-throughput.socket || true
   deb-systemd-invoke stop decklab-update.socket || true

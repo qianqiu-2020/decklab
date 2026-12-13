@@ -16,7 +16,7 @@ from urllib.parse import urlencode, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from decklab_core import updates
+from tools.release_inputs import updates
 from tools.check_published_editions import CHECKSUM_MANIFEST, read_candidate, read_public_tag
 from tools.release_notes import extract
 from tools.check_native_install import check_release

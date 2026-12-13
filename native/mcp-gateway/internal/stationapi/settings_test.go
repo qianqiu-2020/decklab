@@ -17,8 +17,8 @@ func TestSettingsOwnerTools(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/settings":
-			if r.URL.Query().Get("target") != "backend" {
-				t.Error("lost node scope")
+			if r.URL.RawQuery != "" {
+				t.Error("unexpected settings target")
 			}
 			if r.Method == "POST" {
 				var body Object
@@ -40,9 +40,17 @@ func TestSettingsOwnerTools(t *testing.T) {
 		}
 	})
 	api := InProcess(handler)
+	for _, target := range []any{"web", "backend", "", nil} {
+		args := Object{"target": target, "revision": "current", "configuration": Object{"version": 1}}
+		for _, name := range []string{"get_station_settings", "save_station_settings"} {
+			if _, err := api.Session("Bearer fixture", "web", "").Action(t.Context(), Attachment{}, name, args); err == nil || calls != 0 {
+				t.Fatal("forwarded targeted settings request")
+			}
+		}
+	}
 	for _, name := range []string{"get_station_settings", "preview_station_settings", "save_station_settings", "activate_station_settings", "export_station_settings", "get_station_diagnostics"} {
 		before := calls
-		args := Object{"target": "backend", "revision": "current", "configuration": Object{"large": strings.Repeat("v", 70000)}, "include_preferences": true, "include_secrets": true}
+		args := Object{"revision": "current", "configuration": Object{"large": strings.Repeat("v", 70000)}, "include_preferences": true, "include_secrets": true}
 		if !IsAction(name) {
 			t.Fatal(name)
 		}

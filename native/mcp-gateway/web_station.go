@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,8 +32,11 @@ import (
 )
 
 func init() {
+	if runtime.GOOS == "windows" {
+		return
+	} // Only the local supervisor starts Web and Agent children.
 	stationUpdateCommand = func(args []string) error {
-		return stationweb.RunUpdate(args, "/usr/lib/decklab", os.Getenv("DECKLAB_BASE"), nil)
+		return stationweb.RunUpdate(args, "/usr/lib/decklab", os.Getenv("DECKLAB_BASE"))
 	}
 	stationWebCommand = runStationWeb
 	stationTitanXCommand = stationweb.TitanXCommand
@@ -49,8 +53,7 @@ func nativeTool(name string) bool {
 	return false
 }
 
-// The standalone listener never offers tools that require a pipe worker.
-// The installed hybrid listener keeps its full catalogue during migration.
+// Only expose tools implemented by this version of the station.
 func nativeCatalog(file string) (catalog, error) {
 	var c catalog
 	invalid := errors.New("invalid station MCP catalogue")
@@ -90,7 +93,6 @@ func nativeCatalog(file string) (catalog, error) {
 		}
 	}
 	c.Tools = tools
-	c.StationQueries = true
 	return c, nil
 }
 
@@ -99,7 +101,7 @@ func nativeWeb(cfg stationweb.Config, c catalog) (*stationweb.Server, error) {
 	if len(c.Tools) > 0 {
 		cfg.MCP = func(w http.ResponseWriter, r *http.Request, caller stationweb.Caller) {
 			// The public origin was checked by the same authenticated Web handler.
-			// The SDK sees a private authority, as with the pipe gateway.
+			// The SDK sees a private authority, for local dispatch.
 			r.Host = "127.0.0.1"
 			handler.ServeHTTP(w, r)
 		}
@@ -109,7 +111,7 @@ func nativeWeb(cfg stationweb.Config, c catalog) (*stationweb.Server, error) {
 		return s, e
 	}
 	c.api = stationapi.InProcess(s)
-	handler, e = serveCatalog(nil, c, "")
+	handler, e = serveCatalog(c)
 	if e != nil {
 		return nil, e
 	}
@@ -152,15 +154,14 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 	port := flags.Int("port", 8898, "listener port")
 	cert := flags.String("tls-cert", "", "HTTPS certificate")
 	key := flags.String("tls-key", "", "HTTPS private key")
-	require := flags.Bool("require-backend", false, "require HTTPS backend")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *port < 0 || *port > 65535 || *root == "" || *base == "" || (*cert == "") != (*key == "") || net.ParseIP(stationBindAddress(*bind)) == nil {
 		return errors.New("invalid station-web options")
 	}
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	cfg, e := stationweb.ReadConfig(*base, *root, *require)
+	cfg, e := stationweb.ReadConfig(*base, *root)
 	if e != nil {
-		return errors.New("unable to load station settings")
+		return e
 	}
 	if configure != nil {
 		if e = configure(&cfg); e != nil {
@@ -206,9 +207,7 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 			return e
 		}
 		stationweb.ConfigureUpdates(&cfg, filepath.Dir(executable), *base)
-		if e = cfg.Updates.EnsureWebRuntime(); e != nil {
-			return e
-		}
+
 	}
 	*root = cfg.StaticRoot
 	var c catalog

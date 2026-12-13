@@ -8,9 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -602,23 +599,11 @@ func TestUSBEnumerationUARTIdentificationWithResetSlotSharesTheLock(t *testing.T
 	}
 }
 
-// The lock table is additive at the current schema version. The Python schema
-// owner and the Go recovery create the same statement, so either may run first.
-func TestUSBEnumerationTableMatchesThePythonSchemaAndIsIdempotent(t *testing.T) {
-	source, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "decklab_core", "schema.py"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	match := regexp.MustCompile(`(?s)STATION_USB_ENUMERATION_STATEMENT = \((.*?)\n\)`).FindSubmatch(source)
-	if match == nil {
-		t.Fatal("STATION_USB_ENUMERATION_STATEMENT is missing from schema.py")
-	}
-	var python strings.Builder
-	for _, part := range regexp.MustCompile(`"([^"]*)"`).FindAllSubmatch(match[1], -1) {
-		python.Write(part[1])
-	}
-	if python.String() != stationUSBEnumerationSchema {
-		t.Fatalf("Python and Go DDL differ:\n%s\n%s", python.String(), stationUSBEnumerationSchema)
+// An upgrade can encounter the lock table before any schema-version change.
+func TestUSBEnumerationTableMatchesLegacySchemaAndIsIdempotent(t *testing.T) {
+	const original = `CREATE TABLE IF NOT EXISTS station_usb_enumeration(task_id TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK (mode IN ('shared','exclusive')), created REAL NOT NULL)`
+	if stationUSBEnumerationSchema != original {
+		t.Fatal("incompatible USB enumeration schema")
 	}
 	conn, _ := desktopFixture(t)
 	for range 2 {

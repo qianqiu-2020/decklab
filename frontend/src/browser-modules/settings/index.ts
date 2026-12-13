@@ -5,12 +5,11 @@ import {FleetSharing} from './fleet-sharing';
 import {HostPage} from './host-form';
 import {DriverPlugins} from './driver-plugins';
 import {DevicePreferencesEditor} from './device-preferences';
-import {createSettingsClient, SettingsRequestError, type Field, type NodeTarget, type PreferencesSnapshot, type SettingsSnapshot} from './client';
+import {createSettingsClient, SettingsRequestError, type PreferencesSnapshot, type SettingsSnapshot} from './client';
 import * as packFiles from './transfer';
 import type {BrowserPreferences, JSONObject, SettingsPack} from './transfer';
 
 interface View extends DraftState {
-  target: NodeTarget;
   actions: SettingsActions;
   api: ReturnType<typeof createSettingsClient>;
   dialog: HTMLDialogElement;
@@ -29,13 +28,12 @@ interface View extends DraftState {
   error: boolean;
   busy: boolean;
 }
-type Input<T extends HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement> = import('preact').TargetedEvent<T>;
 type UIAction = () => void | Promise<void>;
 export interface SettingsActions {
   openWiring: UIAction;
   openWiringGuide?: UIAction;
   openTitanX?: UIAction;
-  showActivation?: (target: NodeTarget) => void;
+  showActivation?: () => void;
 }
 const global = window;
 const UI = global.DeckLabUI, document = global.document;
@@ -43,7 +41,6 @@ const {h, render, Fragment, createRef} = global.preact;
 let session: View | null = null;
 let generation = 0;
 let opening = false;
-let remoteBackend = false;
 
 function hostDraft(view: View) {
   return fieldChanges(view).length || documentChanges(view).length || loginChanged(view)
@@ -98,7 +95,7 @@ function whileReady(view: View, action: UIAction) {
 async function previewSettings(view: View) {
   const config = configuration(view);
   message(view, '正在校验配置…');
-  const result = await view.api.preview(view.target, view.snapshot.revision, config);
+  const result = await view.api.preview(view.snapshot.revision, config);
   const changes = descriptions(result.changes);
   if (view.pendingBrowser && view.includeBrowser) changes.push('本浏览器的语言与排序');
   message(view, '将保存：' + (changes.join('、') || '没有变化') + '。');
@@ -110,7 +107,7 @@ async function saveSettings(view: View) {
   let warning = '';
   const changedHost = Object.keys(config.environment).length || Object.keys(config.documents).length;
   if (changedHost) {
-    const result = await view.api.save(view.target, view.snapshot.revision, config);
+    const result = await view.api.save(view.snapshot.revision, config);
     if (view !== session) return;
     view.snapshot.revision = result.revision;
     // Preserve the successful revision if fetching the updated snapshot fails.
@@ -130,7 +127,7 @@ async function saveSettings(view: View) {
   view.pendingBrowser = null;
   if (changedHost) {
     try {
-      const fresh = await view.api.read(view.target);
+      const fresh = await view.api.read();
       if (view !== session) return;
       view.snapshot = fresh;
     } catch (_) { warning += ' 无法重新读取配置，请关闭后重新打开。'; }
@@ -142,11 +139,10 @@ async function saveSettings(view: View) {
 }
 
 async function activateSettings(view: View) {
-  await view.api.activate(view.target, view.snapshot.revision);
+  await view.api.activate(view.snapshot.revision);
   if (view !== session) return;
   view.snapshot.activation = {state:'applying'};
-  message(view, view.target === 'backend' ? '后端正在重启。请稍后重新连接设备。'
-    : '已请求重启。请稍后刷新，端口或密码修改后需使用新地址与凭证。');
+  message(view, '已请求重启。请稍后刷新，端口或密码修改后需使用新地址与凭证。');
 }
 
 async function previewPreferences(view: View) {
@@ -175,7 +171,7 @@ async function savePreferences(view: View) {
 async function download(view: View, includeSecrets: boolean) {
   const includeBrowser = view.includeBrowser, includePreferences = view.includePreferences;
   const {api} = view;
-  const result = await api.exportConfiguration(view.target, includeSecrets);
+  const result = await api.exportConfiguration(includeSecrets);
   if (view !== session) return;
   const pack: SettingsPack = {format:'decklab-settings', version:1, configuration:result.configuration};
   if (includeBrowser) pack.browser = browserPreferences();
@@ -200,7 +196,7 @@ async function importFile(view: View, file: File) {
   }
   const proposed = pack.browser == null ? null : packFiles.validateBrowser(pack.browser);
   const {api} = view;
-  const reviewed = await api.preview(view.target, snapshot.revision, config);
+  const reviewed = await api.preview(snapshot.revision, config);
   if (view !== session) return;
   let preferenceError = '';
   if (pack.preferences != null) {
@@ -257,7 +253,7 @@ function PreferencesPage({view}: {view: View}) {
       view.devicePreferences ? h(DevicePreferencesEditor, {snapshot:view.devicePreferences,
         configuration:JSON.parse(view.preferenceDraft) as JSONObject, onChange:value => {
           view.preferenceDraft = documentText(value); view.preferencePreview = ''; view.preferenceStatus = ''; draw(view);
-        }}) : h('p', null, '此节点无法编辑设备偏好。'),
+        }}) : h('p', null, '此工位无法编辑设备偏好。'),
       h('div', {className:'settings-actions'},
         h('button', {type:'button', disabled:!available, onClick:() => whileReady(view, () => previewPreferences(view))}, '预览设备偏好'),
         h('button', {type:'button', disabled:!available || !view.preferencePreview,
@@ -269,17 +265,9 @@ function PreferencesPage({view}: {view: View}) {
 }
 
 function SettingsHeader({view}: {view: View}) {
-  const scope = view.target === 'backend' ? '板卡后端' : remoteBackend ? 'Web 节点' : '当前控制机';
   return h('header', {className:'settings-header'},
-    h('div', null, h('h2', {id:'settings-title'}, '系统配置'), h('small', null, scope + ' · 对所有使用者生效')),
+    h('div', null, h('h2', {id:'settings-title'}, '系统配置'), h('small', null, '当前控制机 · 对所有使用者生效')),
     h('div', {className:'settings-actions'},
-      remoteBackend ? h('select', {id:'settings-node-target', 'aria-label':'配置所属节点', value:view.target, disabled:view.busy,
-        onChange:(event: Input<HTMLSelectElement>) => {
-          const node = event.currentTarget;
-          const next = node.value === 'backend' ? 'backend' : 'web';
-          node.value = view.target;
-          if (next !== view.target && mayLeave(view)) void openSettings(next, view.actions);
-        }}, h('option', {value:'web'}, 'Web 节点'), h('option', {value:'backend'}, '板卡后端')) : null,
       h('button', {type:'button', onClick:() => { if (mayLeave(view)) view.dialog.close(); }}, '关闭')));
 }
 
@@ -296,13 +284,13 @@ function SettingsLayout({view}: {view: View}) {
       const content = group ? h(HostPage, {view, group, onChange:() => changed(view),
             onOpenWiring:() => run(view, view.actions.openWiring),
             onOpenWiringGuide:openWiringGuide ? () => run(view, openWiringGuide) : undefined,
-            onCopyPassword:view.target === 'web' && view.snapshot.local_password_copy_available ? () => whileReady(view, async () => {
+            onCopyPassword:view.snapshot.local_password_copy_available ? () => whileReady(view, async () => {
               const {password} = await view.api.accessPassword();
               if (view !== session) return;
               const copied = UI.copyText(password, true, view.dialog);
               message(view, copied ? '已复制访问密码，登录用户名为 decklab。' : '复制失败，可以设置新的主访问密码。', !copied);
             }) : undefined,
-            onOpenTitanX:!remoteBackend && openTitanX ? () => run(view, openTitanX) : undefined}) : id === 'devices' ? h(PreferencesPage, {view})
+            onOpenTitanX:openTitanX ? () => run(view, openTitanX) : undefined}) : id === 'devices' ? h(PreferencesPage, {view})
         : id === 'transfer' ? h(packFiles.TransferPage, {
           includeBrowser:view.includeBrowser, includePreferences:view.includePreferences,
           preferencesAvailable:!!view.devicePreferences,
@@ -330,7 +318,7 @@ function SettingsFooter({view}: {view: View}) {
     h('p', {className:'settings-status', role:'status', 'data-error':String(view.error)}, view.status),
     h('div', {className:'settings-actions'},
       view.actions.showActivation ? h('button', {id:'settings-activation-details', type:'button',
-        onClick:() => view.actions.showActivation?.(view.target)}, '应用详情') : null,
+        onClick:() => view.actions.showActivation?.()}, '应用详情') : null,
       h('button', {type:'button', disabled:busy || !dirty,
         onClick:() => whileReady(view, () => previewSettings(view))}, '查看改动'),
       h('button', {type:'button', className:'pri', disabled:busy || !dirty,
@@ -350,12 +338,16 @@ function dispose(view: View) {
   view.dialog.remove();
 }
 
-function createView(target: NodeTarget, api: View['api'], snapshot: SettingsSnapshot,
+function createView(api: View['api'], snapshot: SettingsSnapshot,
   devicePreferences: PreferencesSnapshot | null, actions: SettingsActions): View {
   const dialog = document.createElement('dialog');
   dialog.className = 'settings-dialog';
   dialog.setAttribute('aria-labelledby', 'settings-title');
+  // Ignore fields absent from this form so a hidden legacy option cannot
+  // become a pending change when the user edits an unrelated setting.
+  const editable = new Set(groups.flatMap(([, , sections]) => sections.flatMap(([, names]) => names)));
   const available = new Map(snapshot.fields.filter(field => {
+    if (!editable.has(field.name)) return false;
     if (snapshot.k3_usb_speed_supported === true) return true;
     if (field.name === 'FLASH_K3_USB_SPEED') return snapshot.configuration.environment.FLASH_K3_USB_SPEED === 'usb2';
     if (field.name === 'FLASH_USB2_PORTS') return !!snapshot.configuration.environment.FLASH_USB2_PORTS;
@@ -365,15 +357,15 @@ function createView(target: NodeTarget, api: View['api'], snapshot: SettingsSnap
   for (const group of groups) {
     const [id, title] = group;
     if (id === 'advanced') titles.push(['devices', '设备偏好']);
-    if (groupParts(group, available, snapshot).length) {
+    if (groupParts(group, available).length) {
       visibleGroups.push(group);
       titles.push([id, title]);
     }
   }
-  if (target === 'web') titles.push(['fleet','资源共享'], ['plugins','插件市场']);
+  titles.push(['fleet','资源共享'], ['plugins','插件市场']);
   titles.push(['transfer','导入与导出']);
   const error = ['failed', 'unknown', 'interrupted'].includes(snapshot.activation?.state || '');
-  const view: View = {dialog, target, actions, api, snapshot, fields:available, nextLoginId:0, titles,
+  const view: View = {dialog, actions, api, snapshot, fields:available, nextLoginId:0, titles,
     groups:visibleGroups, page:titles[0][0], draft:{fields:new Map(), documents:{}, login:null},
     fleet:createRef<FleetSharing>(), fleetVisited:false,
     devicePreferences, preferenceDraft:documentText(devicePreferences?.configuration), preferencePreview:'',
@@ -392,7 +384,7 @@ function createView(target: NodeTarget, api: View['api'], snapshot: SettingsSnap
   return view;
 }
 
-async function openSettings(target: NodeTarget, actions: SettingsActions) {
+async function openSettings(actions: SettingsActions) {
   if (opening || session?.busy) return;
   const previous = session;
   const epoch = ++generation;
@@ -400,10 +392,9 @@ async function openSettings(target: NodeTarget, actions: SettingsActions) {
   if (previous) { previous.busy = true; message(previous, '正在读取配置…'); }
   try {
     const api = createSettingsClient(UI.fetch.bind(UI), window.fetch.bind(window));
-    const [snapshot, devicePreferences] = await Promise.all([api.read(target), api.devicePreferences().catch(() => null)]);
+    const [snapshot, devicePreferences] = await Promise.all([api.read(), api.devicePreferences().catch(() => null)]);
     if (epoch !== generation) return;
-    if (target === 'web') remoteBackend = snapshot.remote_backend === true;
-    const view = createView(target, api, snapshot, devicePreferences, actions);
+    const view = createView(api, snapshot, devicePreferences, actions);
     session = view;
     if (previous) dispose(previous);
     document.body.appendChild(view.dialog);
@@ -423,4 +414,4 @@ async function openSettings(target: NodeTarget, actions: SettingsActions) {
   }
 }
 
-export const openWorkbenchSettings = (actions: SettingsActions) => openSettings('web', actions);
+export const openWorkbenchSettings = (actions: SettingsActions) => openSettings(actions);

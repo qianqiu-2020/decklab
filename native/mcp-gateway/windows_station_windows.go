@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -22,7 +21,6 @@ import (
 	"decklab/mcp-gateway/internal/stationcore"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationsettings"
-	"decklab/mcp-gateway/internal/stationupdate"
 	"decklab/mcp-gateway/internal/stationweb"
 	"decklab/mcp-gateway/internal/stationwindows"
 )
@@ -34,16 +32,16 @@ func windowsStation(args []string, output io.Writer) (bool, error) {
 	if e != nil {
 		return true, e
 	}
+	if strings.EqualFold(filepath.Base(exe), "decklab-web.exe") {
+		return true, errors.New("start the station from decklab.exe")
+	}
 	if len(args) > 0 && args[0] == "station-child" {
 		return true, windowsChild(exe, args[1:], output)
-	}
-	if strings.EqualFold(filepath.Base(exe), "decklab-web.exe") {
-		return true, errors.New("Web runtime requires a station supervisor")
 	}
 	command := ""
 	if len(args) > 0 {
 		switch args[0] {
-		case "station", "web", "backend", "station-stop", "station-reload-web", "update", "update-web", "ctl", "--legacy-single-process":
+		case "station", "station-stop", "update", "ctl", "--legacy-single-process":
 			command, args = args[0], args[1:]
 		default:
 			name, _, _ := strings.Cut(args[0], "=")
@@ -74,11 +72,8 @@ func windowsStation(args []string, output io.Writer) (bool, error) {
 		}
 		return true, nil
 	}
-	if command == "station-reload-web" {
-		return true, errors.New("use update-web to select a verified Web component")
-	}
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") && command != "update" && command != "update-web" {
-		fmt.Fprintln(output, "DeckLab [station|web|backend] [--bind IP] [--port PORT] [--no-browser]\nDeckLab station-stop | update-web | update | ctl | admin | demo")
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") && command != "update" {
+		fmt.Fprintln(output, "DeckLab [station] [--bind IP] [--port PORT] [--no-browser]\nDeckLab station-stop | update | ctl | admin | demo")
 		return true, nil
 	}
 	for {
@@ -100,23 +95,20 @@ func (app windowsInstallation) launch(ctx context.Context, command string, args 
 	active := settings.Environment()
 	base := active["BASE"]
 	switch command {
-	case "update", "update-web":
-		return false, stationweb.RunUpdate(append([]string{command}, args...), app.Root, base, func(ctx context.Context) (map[string]any, error) { return stationwindows.Reload(ctx, base) })
+	case "update":
+		return false, stationweb.RunUpdate(append([]string{command}, args...), app.Root, base)
 	case "station-stop":
 		if len(args) != 0 {
 			return false, errors.New("station-stop takes no arguments")
 		}
+		if !filepath.IsAbs(base) {
+			return false, errors.New("invalid station data directory")
+		}
 		return false, stationwindows.Stop(ctx, base)
-	case "backend":
-		return false, serveConfigured(func(restart func()) error {
-			return app.backend(ctx, args, nil, restart, func() { fmt.Fprintln(output, "DeckLab backend ready") })
-		})
 	}
 	marker := filepath.Join(base, ".windows-legacy-launch")
 	if command == "" {
-		if active["BACKEND_URL"] != "" {
-			command = "web"
-		} else if info, e := os.Lstat(marker); e == nil && info.Mode().IsRegular() {
+		if info, e := os.Lstat(marker); e == nil && info.Mode().IsRegular() {
 			command = "--legacy-single-process"
 		} else {
 			command = "station"
@@ -139,10 +131,6 @@ func (app windowsInstallation) launch(ctx context.Context, command string, args 
 		}
 	}
 	switch command {
-	case "web":
-		return false, serveConfigured(func(restart func()) error {
-			return app.web(ctx, options, nil, nil, restart, func(r stationwindows.Ready) error { started(r); return nil })
-		})
 	case "--legacy-single-process":
 		var again atomic.Bool
 		err := app.combined(ctx, options, base, marker, func() { again.Store(true) }, started)
@@ -157,34 +145,16 @@ func (app windowsInstallation) launch(ctx context.Context, command string, args 
 	if e != nil {
 		return false, e
 	}
-	identity, _ := stationupdate.Compatibility(app.Root, "windows")
 	titan := stationweb.NewTitanXWorker(app.Root, base, app.Version, link)
 	var relocate bool
-	config := stationwindows.Supervisor{Base: base, Compatibility: identity, Tick: titan.Tick, Close: titan.Close,
+	config := stationwindows.Supervisor{Base: base, Tick: titan.Tick, Close: titan.Close,
 		Relocate: func() bool {
 			current := stationsettings.New(app.Base, "web")
 			relocate = current.Err() == nil && !strings.EqualFold(filepath.Clean(current.Environment()["BASE"]), filepath.Clean(base))
 			return relocate
 		},
 		Started: func(r stationwindows.Ready) { _ = os.Remove(marker); started(r) },
-		CanReload: func() bool {
-			current, e := stationupdate.Compatibility(app.Root, "windows")
-			return e == nil && identity != nil && maps.Equal(current, identity)
-		},
-		Start: func(ctx context.Context, role string) (stationwindows.Child, error) {
-			if role != "web" {
-				return b.Start(ctx, role)
-			}
-			current := stationsettings.New(app.Base, "web")
-			if current.Err() != nil {
-				return nil, current.Err()
-			}
-			runtime, e := stationweb.SelectedWebRuntime(app.Root, current.Environment()["STATIC"], base, app.Version)
-			if e != nil {
-				return nil, e
-			}
-			return b.StartWeb(ctx, runtime)
-		},
+		Start:   b.Start,
 	}
 	err := b.Supervise(ctx, config)
 	return relocate, err
@@ -210,13 +180,6 @@ func windowsChild(exe string, args []string, out io.Writer) error {
 	if e != nil {
 		return e
 	}
-	selected := strings.EqualFold(filepath.Base(exe), "decklab-web.exe")
-	if selected {
-		if role != "web" || !filepath.IsAbs(b.Installation) {
-			return invalid
-		}
-		exe = filepath.Join(b.Installation, "decklab.exe")
-	}
 	p, e := stationwindows.Locate(exe)
 	if e != nil || !strings.EqualFold(p.Root, b.Installation) {
 		return invalid
@@ -241,7 +204,7 @@ func windowsChild(exe string, args []string, out io.Writer) error {
 	}
 	switch role {
 	case "backend":
-		e = app.backend(ctx, nil, &b, again, ready)
+		e = app.backend(ctx, b, again, ready)
 	case "agent":
 		e = app.agent(ctx, b, ready)
 	case "web":
@@ -259,7 +222,7 @@ func windowsChild(exe string, args []string, out io.Writer) error {
 func (app windowsInstallation) web(ctx context.Context, opts stationwindows.Options, b *stationwindows.Bootstrap, local *stationweb.Link, restart func(), ready func(stationwindows.Ready) error) error {
 	args := []string{"--base", app.Base, "--static", app.Static, "--catalog", filepath.Join(app.Internal, "mcp-catalog.json"), "--bind", opts.Bind, "--port", strconv.Itoa(opts.Port)}
 	if b == nil && local == nil {
-		args = append(args, "--require-backend")
+		return errors.New("local collector required")
 	}
 	configure := func(cfg *stationweb.Config) error {
 		env := cfg.Settings.Environment()
@@ -272,25 +235,10 @@ func (app windowsInstallation) web(ctx context.Context, opts stationwindows.Opti
 				return e
 			}
 		} else if local != nil {
-			if env["BACKEND_URL"] != "" {
-				return errors.New("local collector cannot use remote Web settings")
-			}
 			cfg.Backend = local
 			cfg.Settings.Combined = true
 		}
-		if b != nil {
-			stationweb.ConfigureUpdates(cfg, app.Root, env["BASE"])
-			if e := cfg.Updates.EnsureWebRuntime(); e != nil {
-				return e
-			}
-			exe, e := os.Executable()
-			if e != nil || strings.EqualFold(filepath.Base(exe), "decklab-web.exe") != (cfg.Updates.WebRuntime() != nil) {
-				return errors.New("Web runtime changed during startup")
-			}
-		} else {
-			cfg.Updates = stationupdate.New(app.Root, env["BASE"], app.Version, nil)
-			cfg.Updates.Language = cfg.Language
-		}
+		stationweb.ConfigureUpdates(cfg, app.Root, env["BASE"])
 		page, e := os.Stat(filepath.Join(cfg.StaticRoot, "index.html"))
 		if e != nil || !page.Mode().IsRegular() || page.Size() == 0 || page.Size() > 2<<20 {
 			return errors.New("invalid installed Web assets")
@@ -299,7 +247,7 @@ func (app windowsInstallation) web(ctx context.Context, opts stationwindows.Opti
 	}
 	return serveStationWebWith(ctx, args, restart, configure, func(cfg stationweb.Config) error {
 		err := ready(stationwindows.Ready{PID: os.Getpid(), Bind: cfg.Settings.Environment()["BIND"], Port: cfg.LocalPort,
-			Root: cfg.StaticRoot, Component: cfg.Updates.WebComponent(), Runtime: cfg.Updates.WebRuntime()})
+			Root: cfg.StaticRoot})
 		if err == nil {
 			cfg.Updates.FinishSetup()
 		}

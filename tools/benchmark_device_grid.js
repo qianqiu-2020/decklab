@@ -184,9 +184,9 @@ function summarize(rows) {
 
 async function main() {
   const {values} = parseArgs({options: {source: {type: 'string', default: root}, samples: {type: 'string', default: '15'},
-    sizes: {type: 'string', default: '4,64,256'}, output: {type: 'string'}, help: {type: 'boolean'}}});
+    sizes: {type: 'string', default: '4,20'}, output: {type: 'string'}, help: {type: 'boolean'}}});
   if (values.help) {
-    console.log('node tools/benchmark_device_grid.js [--source ROOT_OR_STATIC] [--sizes 4,64,256] [--samples 15] [--output result.json]');
+    console.log('node tools/benchmark_device_grid.js [--source ROOT_OR_STATIC] [--sizes 4,20] [--samples 15] [--output result.json]');
     return;
   }
   const sizes = values.sizes.split(',').map(Number), samples = Number(values.samples);

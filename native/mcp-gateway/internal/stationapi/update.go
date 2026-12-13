@@ -32,9 +32,7 @@ func (s *Session) update(ctx context.Context, name string, args Object) (Object,
 	if has(result, "local_install") || name == "check_station_update" {
 		result["local_install"] = false
 	}
-	if web := obj(result, "web_component"); web != nil {
-		web["can_install"] = false
-	}
+	delete(result, "web_component")
 	delete(obj(result, "update_install_failure"), "error")
 	return result, nil
 }

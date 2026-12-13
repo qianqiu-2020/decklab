@@ -132,12 +132,12 @@ func TestUpdateAgentRunnerAcrossMigration(t *testing.T) {
 
 func TestUpdateSocketProtocolAndInterruption(t *testing.T) {
 	token := strings.Repeat("a", 64)
-	for _, line := range []string{"1.2.3", "desktop 1.2.3", "titanx 1.2.3", "web 1.2.3", "web-rollback 1.2.3 " + token} {
+	for _, line := range []string{"1.2.3", "desktop 1.2.3", "titanx 1.2.3"} {
 		if r, e := parse(line); e != nil || r.line() != line {
 			t.Errorf("valid command %q", line)
 		}
 	}
-	for _, line := range []string{"", "latest", "web  1.2.3", "desktop 2.0.1 --force", "web-rollback 1.2.3", "web-rollback 1.2.3 " + strings.ToUpper(token), "web 1.2.3\n", "agent 1.0.0", "0.2.0;echo"} {
+	for _, line := range []string{"", "latest", "web 1.2.3", "web-rollback 1.2.3 " + token, "desktop 2.0.1 --force", "web-rollback 1.2.3", "web-rollback 1.2.3 " + strings.ToUpper(token), "web 1.2.3\n", "agent 1.0.0", "0.2.0;echo"} {
 		if _, e := parse(line); e == nil {
 			t.Errorf("accepted %q", line)
 		}
@@ -168,7 +168,18 @@ func TestUpdateSocketProtocolAndInterruption(t *testing.T) {
 	if child(s.Receipt(false), "update_install_failure")["error"] != nil || child(s.Receipt(true), "update_install_failure")["component"] != "desktop" {
 		t.Fatal("receipt privacy or component")
 	}
-	req := request{kind: "web", version: "1.2.4"}
+	for _, kind := range []string{"web", "web-rollback"} {
+		if e = s.Request(t.Context(), kind, "1.2.4"); e != errInput {
+			t.Fatal("retired request", e)
+		}
+		if e = s.record(request{kind: kind, version: "1.2.4"}, "installing", nil); e != nil {
+			t.Fatal(e)
+		}
+		if s.interrupted() != nil || len(s.Receipt(true)) != 0 || readObject(s.statusPath, 4096)["state"] != "installing" {
+			t.Fatal("retired receipt must be ignored and left intact")
+		}
+	}
+	req := request{version: "1.2.4"}
 	if s.record(req, "installing", nil) != nil || s.interrupted() != nil {
 		t.Fatal("failed to record interruption")
 	}
@@ -261,9 +272,9 @@ func TestUpdateAptMigration(t *testing.T) {
 		}
 	}
 }
-func TestUpdateLinuxPeerProof(t *testing.T) {
-	if procAddr(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 80}, false) != "0100007F:0050" {
-		t.Fatal("wrong /proc socket format")
+func TestUpdateCLIRejectsInvalidInput(t *testing.T) {
+	if err := Run([]string{"update-web", "--help"}, "", ""); err != errInput {
+		t.Fatal("accepted retired command", err)
 	}
 	for _, name := range []string{"bad", "1.0", "1.2.3; echo", "v1.2.3"} {
 		if e := (&Service{}).cli(t.Context(), []string{name}, io.Discard); e == nil {

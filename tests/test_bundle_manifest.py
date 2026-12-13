@@ -35,19 +35,19 @@ class BundleManifestTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1] / 'vendor'
         with tempfile.TemporaryDirectory() as directory:
             root = self.fixture(directory)
-            for tree in ('novnc', 'python', 'preact'):
+            for tree in ('novnc', 'ace', 'preact'):
                 shutil.copytree(source / tree, root / '_internal/vendor' / tree)
             manifest = create(root)
             self.assertEqual(verify(root), manifest)
-            for tree in ('novnc', 'python', 'preact'):
+            for tree in ('novnc', 'ace', 'preact'):
                 for path in (source / tree).rglob('*'):
                     if path.is_file():
                         name = '_internal/vendor/' + path.relative_to(source).as_posix()
                         self.assertEqual(manifest['files'][name]['kind'], 'resource')
                         self.assertEqual(manifest['files'][name]['sha256'], hashlib.sha256(path.read_bytes()).hexdigest())
-            wheel = root / '_internal/vendor/python/wsproto-1.3.2-py3-none-any.whl'
-            data = wheel.read_bytes()
-            wheel.write_bytes(b'X' + data[1:])
+            asset = root / '_internal/vendor/ace/source.json'
+            data = asset.read_bytes()
+            asset.write_bytes(b'X' + data[1:])
             with self.assertRaisesRegex(ValueError, 'content changed'):
                 verify(root)
 

@@ -108,7 +108,7 @@ func TestDemoNativeWeb(t *testing.T) {
 	for _, action := range []string{"save", "activate", "export", "titanx-status"} {
 		request("api/settings", strings.Replace(draft, "preview", action, 1), "", "", 409)
 	}
-	for _, field := range []string{"BACKEND_CA", "HARDWARE", "PROFILES", "DESKTOP", "FLASH", "AGENT_TOKENS_FILE"} {
+	for _, field := range []string{"HARDWARE", "PROFILES", "DESKTOP", "FLASH", "AGENT_TOKENS_FILE"} {
 		request("api/settings", strings.Replace(draft, "LOG_RETENTION_DAYS", field, 1), "", "", 409)
 	}
 	if request("api/settings", "", "", "", 200)["revision"] != revision {

@@ -3,50 +3,58 @@
 This checks name coverage, not parameter semantics, defaults or platform behavior.
 Those still require review and contract tests.
 """
-import ast
 from pathlib import Path
 import re
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ENVIRONMENT = re.compile(r'\bDECKLAB_[A-Z_]+\b')
+ENVIRONMENT = re.compile(r'\bDECKLAB_[A-Z0-9_]+\b')
 GUIDES = ('reference/environment', 'operations/install-linux', 'operations/install-windows',
           'operations/log-operations', 'modules/file-transfer', 'modules/hardware-control',
           'modules/flashing', 'modules/agent-access')
 
 
+STRING = r'"([a-z][a-z0-9_/-]*)"'
+ABSOLUTE_ROUTE = re.compile(r'["\x60](/api/[a-zA-Z0-9_/-]+|/healthz)[?"\x60]')
+CASES = re.compile(r'\bcase\s+((?:"[a-z][a-z0-9_/-]*"\s*,?\s*)+):')
+
+
 def inventory(root):
-    root = Path(root)
+    """Scan the native dispatchers without starting a station or importing its runtime.
+
+    Some handlers receive a full request, others receive a path stripped of
+    /api/ or /api/desktop/. Center calls use a separate /api/fleet/ prefix.
+    Count Home Assistant endpoints used by its client, excluding test servers.
+    """
+    gateway = Path(root) / 'native/mcp-gateway'
     environment, routes = set(), {'/healthz'}
-    sources = list((root / 'decklab_core').glob('*.py'))
-    sources += [root / 'decklab.py', root / 'decklab_windows.py']
-    for source in sources:
-        tree = ast.parse(source.read_text(encoding='utf-8'), filename=str(source))
-        prefixes = {}
-        if source.name == 'actions.py':
-            for branch in ast.walk(tree):
-                test = branch.test if isinstance(branch, ast.If) else None
-                if (isinstance(test, ast.Call) and isinstance(test.func, ast.Attribute)
-                        and isinstance(test.func.value, ast.Name) and test.func.value.id == 'action'
-                        and test.func.attr == 'startswith' and test.args
-                        and isinstance(test.args[0], ast.Constant)
-                        and isinstance(test.args[0].value, str)):
-                    for statement in branch.body:
-                        for child in ast.walk(statement):
-                            prefixes[id(child)] = '/api/' + test.args[0].value
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                environment.update(name for name in ENVIRONMENT.findall(node.value) if name != 'DECKLAB_')
-                if node.value.startswith('/api/') and not node.value.endswith(('/', '-')):
-                    routes.add(node.value)
-            # Device actions are dispatched after stripping the /api/ prefix.
-            if source.name == 'actions.py' and isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == 'action':
-                for comparison in node.comparators:
-                    names = comparison.elts if isinstance(comparison, (ast.Tuple, ast.List)) else [comparison]
-                    for name in names:
-                        if isinstance(name, ast.Constant) and isinstance(name.value, str):
-                            routes.add(prefixes.get(id(node), '/api/') + name.value)
+    for source in gateway.rglob('*.go'):
+        if source.name.endswith('_test.go') or {'vendor', 'testdata'} & set(source.parts):
+            continue
+        code = source.read_text(encoding='utf-8')
+        code = re.sub(r'(?m)^\s*//.*$', '', code)
+        file = source.relative_to(gateway).as_posix()
+        environment.update(name for name in ENVIRONMENT.findall(code) if not name.endswith('_'))
+        if file == 'internal/stationsettings/fields.go':
+            fields = code.partition('var fields =')[2].partition('\n}')[0]
+            environment.update('DECKLAB_' + key for key in re.findall(r'\{"([A-Z0-9_]+)",', fields))
+        routes.update(s for s in ABSOLUTE_ROUTE.findall(code) if not s.endswith(('/', '-')))
+        if file == 'internal/stationcore/http.go':
+            for group in CASES.findall(code):
+                routes.update('/api/' + s for s in re.findall(STRING, group))
+            routes.update('/api/' + s for s in re.findall(r'r\.path\s*[!=]=\s*' + STRING, code))
+        elif file == 'internal/stationcore/visual.go':
+            routes.update('/api/desktop/' + s for s in re.findall(r'"(reserved-[a-z-]+)"', code))
+        elif file in ('internal/stationweb/update.go', 'internal/stationweb/sharing.go'):
+            routes.update('/api/' + s for s in re.findall(r'\bpath\s*==\s*' + STRING, code))
+            for group in re.findall(r'\bone\(n,([^)]*)\)', code):
+                routes.update('/api/' + s for s in re.findall(STRING, group))
+        elif file.startswith('internal/stationfleet/'):
+            routes.update('/api/fleet/' + s for s in re.findall(r'\.center\([^,]+,[^,]+,\s*' + STRING + r'\s*,', code))
+    if not gateway.is_dir():
+        raise ValueError('Missing native workstation sources')
     return environment, routes
+
 
 
 def check(root=ROOT):

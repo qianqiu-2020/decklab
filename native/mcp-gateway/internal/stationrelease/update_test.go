@@ -28,6 +28,13 @@ func TestUpdateLatestPinned(t *testing.T) {
 			item["sha256"] = sha
 			data = object{"schema": 1, "version": version, "edition": "internal", "packages": object{"linux": item}, "notes": " notes "}
 		}
+		// Earlier releases also advertised a standalone Web archive.
+		legacy := "decklab-web-assets_" + version + "_amd64.zip"
+		if c.Internal() {
+			data["components"] = object{"linux-web-assets": object{"name": legacy, "size": len(content), "sha256": sha}}
+		} else {
+			data["assets"] = []object{item, {"name": legacy, "size": len(content), "digest": "sha256:" + sha, "state": "uploaded", "browser_download_url": strings.TrimSuffix(asset, name) + legacy}}
+		}
 		c.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 			var b []byte
 			switch r.URL.String() {
@@ -43,6 +50,9 @@ func TestUpdateLatestPinned(t *testing.T) {
 		release, e := c.Latest(t.Context())
 		if e != nil || release.Version != version || release.Notes != "notes" || c.version != "1.0.0" {
 			t.Fatal(e)
+		}
+		if _, err := release.Package("linux-web-assets", legacy); err == nil {
+			t.Fatal("offered retired component")
 		}
 		pkg, e := release.Package("linux", name)
 		if e != nil || pkg.Metadata()["url"] != asset || pkg.SHA256 != sha {

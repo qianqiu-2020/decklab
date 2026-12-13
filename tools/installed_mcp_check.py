@@ -1,7 +1,7 @@
 """Exercise installed, bundled MCP through its public URL without an SDK client.
 
-Only use with the hardware-free installation fixtures: list_devices must return
-an empty list. The target's system Python must not contain the optional SDK.
+Use only with isolated installation fixtures or the simulated demo. Linux
+package checks also require a target system without the optional MCP SDK.
 """
 import argparse
 import importlib.util
@@ -15,13 +15,15 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 MAX_RESPONSE = 8 * 1024 * 1024
 PROTOCOL_VERSION = '2025-06-18'
+DISCOVERY_VERSION = '2026-07-28'
 
 
-def check(url='http://127.0.0.1:18898', owner_token=None, demo=False):
-    """Prove bundled SDK availability and public, revocable-grant tool access."""
-    if importlib.util.find_spec('mcp') is not None:
+def check(url='http://127.0.0.1:18898', owner_token=None, demo=False, *,
+          protocol_version=PROTOCOL_VERSION, require_no_sdk=True):
+    """Verify the bundled MCP endpoint and a revocable tool grant."""
+    if require_no_sdk and importlib.util.find_spec('mcp') is not None:
         raise AssertionError('installation fixture system Python unexpectedly contains the MCP SDK')
-    if os.environ.get('DECKLAB_MCP_PYTHON'):
+    if require_no_sdk and os.environ.get('DECKLAB_MCP_PYTHON'):
         raise AssertionError('installation fixture must not select an external MCP Python')
     parts = urlsplit(url)
     if (parts.scheme not in ('http', 'https') or not parts.hostname
@@ -32,12 +34,23 @@ def check(url='http://127.0.0.1:18898', owner_token=None, demo=False):
     # A package check must exercise this listener, independent of proxy settings.
     opener = build_opener(ProxyHandler({}))
 
+    client = {'name': 'decklab-installed-package-check', 'version': '1'}
+
     def request(path, body=None, token=None, extra_headers=None, *, timeout=15):
         headers = {'Accept': 'application/json, text/event-stream'}
         if token:
             headers['Authorization'] = 'Bearer ' + token
         if extra_headers:
             headers.update(extra_headers)
+        if path == '/mcp' and body is not None and protocol_version == DISCOVERY_VERSION:
+            params = dict(body.get('params', {}))
+            params['_meta'] = {'io.modelcontextprotocol/protocolVersion': protocol_version,
+                               'io.modelcontextprotocol/clientInfo': client,
+                               'io.modelcontextprotocol/clientCapabilities': {}}
+            body = dict(body, params=params)
+            headers.update({'Mcp-Method': body['method'], 'MCP-Protocol-Version': protocol_version})
+            if body['method'] == 'tools/call':
+                headers['Mcp-Name'] = params['name']
         data = None
         if body is not None:
             data = json.dumps(body).encode('utf-8')
@@ -102,18 +115,21 @@ def check(url='http://127.0.0.1:18898', owner_token=None, demo=False):
         return value['result']
 
     try:
-        initialized = rpc(1, 'initialize', {
-            'protocolVersion': PROTOCOL_VERSION,
-            'capabilities': {},
-            'clientInfo': {'name': 'decklab-installed-package-check', 'version': '1'},
-        })
-        negotiated = initialized.get('protocolVersion')
-        if not isinstance(negotiated, str) or not negotiated:
-            raise AssertionError('installed MCP did not negotiate a protocol version')
-        headers['MCP-Protocol-Version'] = negotiated
-        status, _, _ = request('/mcp', {'jsonrpc': '2.0', 'method': 'notifications/initialized'}, token, headers)
-        if status not in (200, 202, 204):
-            raise AssertionError('installed MCP rejected initialization notification')
+        if protocol_version == DISCOVERY_VERSION:
+            initialized = rpc(1, 'server/discover')
+        else:
+            initialized = rpc(1, 'initialize', {
+                'protocolVersion': protocol_version, 'capabilities': {}, 'clientInfo': client,
+            })
+            negotiated = initialized.get('protocolVersion')
+            if not isinstance(negotiated, str) or not negotiated:
+                raise AssertionError('installed MCP did not negotiate a protocol version')
+            if protocol_version != PROTOCOL_VERSION and negotiated != protocol_version:
+                raise AssertionError('installed MCP did not negotiate the requested protocol version')
+            headers['MCP-Protocol-Version'] = negotiated
+            status, _, _ = request('/mcp', {'jsonrpc': '2.0', 'method': 'notifications/initialized'}, token, headers)
+            if status not in (200, 202, 204):
+                raise AssertionError('installed MCP rejected initialization notification')
         caps = initialized.get('capabilities', {})
         if caps.get('tools') != {} or caps.get('logging') != {}:
             raise AssertionError('expected fixed tools and logging capabilities')
@@ -125,7 +141,7 @@ def check(url='http://127.0.0.1:18898', owner_token=None, demo=False):
             raise AssertionError('installed MCP did not promptly reject subscriptions/listen')
         tools = rpc(2, 'tools/list')
         names = {row['name'] for row in tools.get('tools', [])}
-        if not {'list_devices', 'read_terminal'}.issubset(names):
+        if not {'list_devices', 'read_terminal', 'send_input', 'get_task'}.issubset(names):
             raise AssertionError('installed MCP did not expose the DeckLab terminal tools')
         listed = rpc(3, 'tools/call', {'name': 'list_devices', 'arguments': {}})
         if listed.get('isError'):
@@ -138,22 +154,23 @@ def check(url='http://127.0.0.1:18898', owner_token=None, demo=False):
         elif devices != []:
             raise AssertionError('installation fixture must return an empty hardware-free device list')
         status, result, _ = request('/api/agent-revoke', {'id': grant_id}, token=owner_token)
-        if status != 200 or result.get('ok') is not True:
+        if status != 200 or result.get('ok') is not True or result.get('id') != grant_id:
             raise AssertionError('installation fixture could not revoke its agent grant')
         revoked = True
-        status, _, _ = request('/mcp', denied_body, token, headers)
-        if status != 401:
-            raise AssertionError('public MCP accepted a revoked agent grant')
+        for body in (denied_body, None):
+            status, _, _ = request('/mcp', body, token, headers)
+            if status != 401:
+                raise AssertionError('public MCP accepted a revoked agent grant')
     finally:
         if not revoked:
             request('/api/agent-revoke', {'id': grant_id}, token=owner_token)
-    print('PASS: bundled MCP, public initialization/tools, read-only call and grant revocation without a system SDK', flush=True)
+    print(f'PASS: MCP {protocol_version}, tools, read-only call and grant revocation', flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--url', default='http://127.0.0.1:18898')
-    parser.add_argument('--demo', action='store_true', help='expect the simulated board from decklab_demo.py')
+    parser.add_argument('--demo', action='store_true', help='expect the simulated board from python3 tools/demo_station.py or the installed native demo')
     parser.add_argument('--owner-token-env', help='environment variable containing the owner credential')
     args = parser.parse_args()
     token = os.environ.get(args.owner_token_env) if args.owner_token_env else None

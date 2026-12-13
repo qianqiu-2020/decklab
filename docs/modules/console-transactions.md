@@ -50,7 +50,9 @@ the remaining application-services/long-operations workstreams.
 
 ## Optional input reservation
 
-Input is shared by default. An agent can reserve serial input for its actor:
+Input is shared by default. An agent can reserve serial input for its actor
+with `decklabctl` on Linux or `.\decklabctl.cmd` in the Windows installation
+directory.
 
 ```sh
 decklabctl --actor claude-code/diagnosis --device riscv-118 input-claim

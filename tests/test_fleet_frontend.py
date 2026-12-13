@@ -10,8 +10,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from decklab_core.fleet_node import center_post
-from decklab_core.version import __version__
+from tools.release_inputs.version import __version__
 from tools.test_fleet_station import build_center_fixture, center, center_command, request
 
 
@@ -87,8 +86,15 @@ class FleetFrontendTests(unittest.TestCase):
             self.enroll(name, token, project=project, pool='personal')
         old_headers = dict(self.headers, Authorization='Bearer ' + old)
         self.assertEqual(self.request('POST', route, heartbeat, old_headers)[0], 200)
-        self.assertEqual(center_post(self.origin, route, current, heartbeat), {'commands': []})
-        center_post(self.origin, route, foreign, heartbeat)
+
+        def sync_version(token):
+            headers = {**self.headers, 'Authorization': 'Bearer ' + token, 'X-DeckLab-Station-Version': __version__}
+            status, _, data = self.request('POST', route, heartbeat, headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(data), {'commands': []})
+
+        sync_version(current)
+        sync_version(foreign)
 
         def visible():
             status, _, data = self.request('GET', '/api/fleet/nodes', headers=self.headers)
@@ -101,7 +107,7 @@ class FleetFrontendTests(unittest.TestCase):
         malformed = dict(current_headers, **{'X-DeckLab-Station-Version': 'invalid-version'})
         self.assertEqual(self.request('POST', route, heartbeat, malformed)[0], 200)
         self.assertEqual(visible(), {'Legacy': None, 'Current': None})
-        center_post(self.origin, route, current, heartbeat)
+        sync_version(current)
         self.assertEqual(visible(), {'Legacy': None, 'Current': __version__})
         self.assertEqual(self.request('POST', route, heartbeat, current_headers)[0], 200)
         self.assertEqual(visible(), {'Legacy': None, 'Current': None})

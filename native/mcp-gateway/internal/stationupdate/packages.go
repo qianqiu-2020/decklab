@@ -1,14 +1,10 @@
 package stationupdate
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationrelease"
@@ -25,12 +21,6 @@ type packages struct {
 
 func filename(platform, kind, version string) string {
 	if platform == "linux" {
-		switch kind {
-		case "web-assets":
-			return "decklab-web-assets_" + version + "_amd64.zip"
-		case "web-assets-metadata":
-			return "decklab-web-assets_" + version + "_amd64.json"
-		}
 		prefix := "decklab"
 		if kind != "" {
 			prefix += "-" + kind
@@ -43,10 +33,6 @@ func filename(platform, kind, version string) string {
 		return prefix + "windows-x64-setup.exe"
 	case "station":
 		return prefix + "station-windows-x64-setup.exe"
-	case "web-assets":
-		return prefix + "web-windows-amd64.zip"
-	case "web-assets-metadata":
-		return prefix + "web-windows-amd64.json"
 	}
 	return prefix + kind + "-windows-amd64.zip"
 }
@@ -123,7 +109,7 @@ func (s *Service) Desktop(ctx context.Context, onlyStatus, local bool) (object, 
 	return m, nil
 }
 
-func (s *Service) Check(ctx context.Context, local, web bool) (object, error) {
+func (s *Service) Check(ctx context.Context, local bool) (object, error) {
 	current := s.Version
 	latest := s.checkOnly
 	if latest != nil {
@@ -147,42 +133,7 @@ func (s *Service) Check(ctx context.Context, local, web bool) (object, error) {
 		return m, nil
 	}
 	m["package"] = s.upgrade(r).metadata()
-	if web {
-		if p, runtime, e := s.webRelease(ctx, r); e == nil && (!runtime || s.WebRuntimeSupported()) {
-			m["web_component"] = object{"version": r.Version, "size": p.Size, "can_install": true}
-		}
-	}
 	return m, nil
-}
-func (s *Service) webRelease(ctx context.Context, r *stationrelease.Release) (artifact, bool, error) {
-	if s.assets == nil {
-		return artifact{}, false, errVersion
-	}
-	current := s.Version
-	if s.active != nil {
-		current = s.active.version
-	}
-	pkg := s.resolve(r, "web-assets")
-	descriptor := s.resolve(r, "web-assets-metadata")
-	if !newer(r.Version, current) || pkg.Name == "" || pkg.Size > maxRuntimeBytes || descriptor.Name == "" || descriptor.Size > 4096 {
-		return artifact{}, false, errVersion
-	}
-	var buf bytes.Buffer
-	if e := r.Download(ctx, descriptor, &buf); e != nil {
-		return artifact{}, false, e
-	}
-	expected := s.assets.binding()
-	expected["version"], expected["sha256"], expected["size"], expected["runtime"] = r.Version, pkg.SHA256, json.Number(strconv.FormatInt(pkg.Size, 10)), false
-	data := decode(buf.Bytes())
-	runtime, ok := data["runtime"].(bool)
-	if !ok || !runtime && pkg.Size > maxWebBytes {
-		return artifact{}, false, errVersion
-	}
-	expected["runtime"] = runtime
-	if !maps.Equal(data, expected) {
-		return artifact{}, false, errVersion
-	}
-	return pkg, runtime, nil
 }
 func (p packages) download(ctx context.Context, dir string, item artifact) (string, error) {
 	if item.Name == "" || filepath.Base(item.Name) != item.Name || strings.ContainsAny(item.Name, "\\/:") {

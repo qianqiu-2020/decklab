@@ -36,44 +36,44 @@ do not occupy a worker. Cancelling an already terminal task returns its existing
 record without changing its outcome. `cancel_requested=true` is a request flag,
 not evidence that execution stopped; inspect `state`.
 
-The packaged station's Go task component decides whether a request can enter the
-queue and allocates its task ID. The collector holds the current worker lock
-through the decision and saves the task, idempotency key and resource holds in
-the existing registry. An exact retry returns its existing task even when all
-workers are occupied. If the decision component is unavailable, new submissions
-fail before they reach an executor. The original task records stay accessible.
+The collector checks queue capacity and allocates the task ID. It saves
+the task, idempotency key and resource holds in the existing registry.
+An exact retry returns its existing task even when all workers are occupied.
 
 USB inspection, flash preparation and execution, memory boot and TitanX runs
-use the same Go worker-capacity decision. The collector holds its worker lock
+share the same worker limit. The collector holds its worker lock
 through admission and startup. A capacity refusal creates no task or hold.
 
-Before sending a command or other board action, the packaged station's Go task
-component checks the durable task state and cancellation flag. The collector
+Before sending a command or other board action, the collector
+checks the durable task state and cancellation flag. The collector
 saves the dispatch marker and any available pending receipt together.
 Cancellation recorded before that write prevents dispatch. If a board command
 loses its exit reply after dispatch, its outcome remains unknown and the board
 stays reserved for recovery. The original request ID can retrieve the task
 without running the action again.
 
-When the operator confirms that a command or flasher has stopped, the Go
-component checks the original task revision or flash attempt and its recovery
+When the operator confirms that a command or flasher has stopped, the collector
+checks the original task revision or flash attempt and its recovery
 holds. The collector records the confirmation and releases holds in one
 registry transaction. Flash recovery also returns its claimed uploads to the
 reusable state in that transaction, after their readers have closed. An
 interrupted confirmation can be retried against the original task without
 executing it again.
 
-The Go component also arbitrates exclusive board operations and task
+The collector also arbitrates exclusive board operations and task
 admission against existing resource holds and collector activity. Flash task
 registration rechecks the same USB generation in the registry transaction.
 An independent file transfer can still coexist with terminal input. It
 blocks an exclusive connection or power change until it finishes.
 
+The examples use the Linux command `decklabctl`. On Windows, run
+`.\decklabctl.cmd` from the installation directory with the same arguments.
+
 ```sh
-python3 decklabctl.py --device riscv-118 task-start identify
-python3 decklabctl.py --device riscv-118 tasks
-python3 decklabctl.py --device riscv-118 task <task-id>
-python3 decklabctl.py --device riscv-118 task-cancel <task-id>
+decklabctl --device riscv-118 task-start identify
+decklabctl --device riscv-118 tasks
+decklabctl --device riscv-118 task <task-id>
+decklabctl --device riscv-118 task-cancel <task-id>
 ```
 
 Full-platform callers can list/query without selecting a board. Single-board
@@ -89,7 +89,7 @@ including leases acquired after an earlier interaction. A cancelled SSH-connect
 task closes a newly created session; an existing reused session remains available.
 Final results contain selected operation metadata, not raw probe dumps.
 
-With the Go registry, the Web owner submits `ssh-enable` through
+The Web owner submits `ssh-enable` through
 `POST /api/task-start` with the identified board, current serial connection,
 and board execution lease. The task runs the existing fixed SSH setup command
 and records the service status and the serial output offsets. If the original
@@ -115,19 +115,16 @@ unconflicted offline reconnects continue without this extra step.
 
 ## Storage and execution
 
-`TaskStore` was introduced in registry schema 3; schema 4 adds transfer artifact metadata; schema 5 adds proven connection identity. It persists a random task ID, operation kind,
+Registry schema 3 introduced task records; schema 4 adds transfer artifact metadata; schema 5 adds proven connection identity. It persists a random task ID, operation kind,
 actor and human client ID, historical serial/connection targets, state, timestamps,
 progress, cancellation request and final result/error. Original request payloads
 and executable callbacks remain in memory. Results are bounded to 64 KiB and
 reject credential fields, including nested password/token values; operation
 adapters must return result metadata rather than raw request or file contents.
 
-The packaged collector asks the Go station worker for task start, completion,
-failure and restart decisions. It applies them to the same SQLite journal under
-the store lock. The decision request carries the task kind, state and physical
-outcome, with the flags needed to assess cleanup. If that worker is unavailable,
-the packaged collector keeps uncertain cleanup holds and records the original task
-as unissued or unknown according to whether its adapter may have acted.
+The collector persists task transitions in SQLite. When cleanup cannot
+be confirmed, it keeps recovery holds. Check the original task's physical
+outcome before deciding whether a new attempt is safe.
 
 States are `queued`, `running`, `completed`, `failed`, `cancelled` and
 `interrupted`. Only queued/running rows accept progress or final-state updates.
@@ -163,14 +160,11 @@ old tasks. Each target of a multi-board task must independently be inside the
 grant; resolving one endpoint never grants access to the other. Unsubmitted
 upload staging has no proven generation and is not silently reassigned.
 
-One `TaskManager` owns execution in a collector, with four active workers by
-default. Capacity exhaustion refuses a new task before creating its record.
-Runners receive `TaskContext`, report progress and check cooperative cancellation.
-Transport adapters register cancellation hooks to wake waits; hooks must be
-nonblocking. They run outside coordinator locks, including a hook registered
-just after cancellation. Closing refuses new work, requests cancellation and
-joins workers within a total deadline. A false close result means a worker is
-still alive: its store must remain open until execution exits.
+The collector's [job pool](https://github.com/qianqiu-2020/decklab/blob/main/native/mcp-gateway/internal/stationcore/jobs.go)
+owns task execution. Capacity exhaustion refuses a new task before creating
+its record. Jobs report progress and check for cancellation. During shutdown
+the collector refuses new work, cancels active jobs and waits for them to
+exit before closing the registry.
 
 Cancellation is a request, not rollback. If an operation finishes despite a
 concurrent request, the task remains completed with `cancel_requested=true`.
@@ -221,14 +215,15 @@ UTF-8 bytes) and the current board connection ID. Optional `timeout` is the
 number of seconds to wait for the ADB receipt (1–3600, default 60). Access
 requires owner, all-device, or matching identified-board authorization.
 
-With the Go registry, a direct Agent must hold a board execution lease.
-The standalone CLI command does not acquire one. For scripted access keep
-one `decklabctl.Client` instance, select the board, call `claim_board`, and
-submit `adb-command` once with `submit_task`. Use `task_by_request` with the
-original ID to confirm completion and the exit status before calling
-`release_board`. If the outcome is unknown, keep the original request ID
-and check its receipt. The [MCP guide](mcp.md) describes the equivalent
-tools. Resource center sessions use the lease managed by the center.
+A direct Agent must hold a board execution lease. The standalone CLI command
+does not acquire one. For [HTTP integration](platform-integration.md), claim
+the verified board through `POST /api/input-claim` with `scope: "board"`.
+Keep the returned `execution_lease` private and include it in the single
+`POST /api/task-start` for `adb-command`. Query `GET /api/task?request_id=…`
+with the original credential and request ID to verify completion and exit
+status before releasing the lease. Keep the lease if execution is uncertain.
+The [MCP guide](mcp.md) describes the equivalent tools. Resource center
+sessions use the lease managed by the center.
 
 The private task record stores the command, start time, the first 4 KiB of each
 output stream and the confirmed remote exit code. Keep credentials out of
@@ -259,11 +254,11 @@ to systemd. The service result comes from the board, such as its serial output.
 ## Collector-owned board copy
 
 ```sh
-python3 decklabctl.py --device deb1 file-copy --remote /root/log.txt \
+decklabctl --device deb1 file-copy --remote /root/log.txt \
   --to-device milkv2 --to-path /tmp/log.txt --source-channel adb --destination-channel ssh \
   --overwrite --background
-python3 decklabctl.py task <returned-task-id>
-python3 decklabctl.py task-cancel <returned-task-id>
+decklabctl task <returned-task-id>
+decklabctl task-cancel <returned-task-id>
 ```
 
 For `kind=file-copy`, `/api/task-start` additionally takes `path`, `to_key`,
@@ -362,9 +357,9 @@ still `completed`. Tasks themselves have no automatic history expiry.
 ## Background CLI file transfers
 
 ```sh
-python3 decklabctl.py --device deb1 file-put --local image.bin --remote /tmp/image.bin --background
-python3 decklabctl.py --device deb1 file-get --remote /tmp/image.bin --background
-python3 decklabctl.py --device deb1 task <returned-task-id>
+decklabctl --device deb1 file-put --local image.bin --remote /tmp/image.bin --background
+decklabctl --device deb1 file-get --remote /tmp/image.bin --background
+decklabctl --device deb1 task <returned-task-id>
 ```
 
 Background downloads do not accept `--local`: the collector stores the verified
@@ -378,7 +373,7 @@ history before retrying. Once submitted, closing the CLI does not cancel work.
 ## Retrieve a completed task file
 
 ```sh
-python3 decklabctl.py --device deb1 file-fetch <task-id> --local ./image.bin
+decklabctl --device deb1 file-fetch <task-id> --local ./image.bin
 ```
 
 `file-fetch` requires a completed `file-download` task. Full-platform callers

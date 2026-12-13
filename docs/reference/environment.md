@@ -17,8 +17,8 @@ HTTP 默认端口为 8898，HTTPS 默认端口为 8443。两者使用同一监�
 Open **系统配置 / System settings** using the primary Web credential. Choose
 **Access & sharing**, **Serial & login**, **Flashing & wiring**, or **Logs & files**
 for routine changes. **Device preferences** contains bulk labels and port probes.
-Service paths and node-to-node connection options are under **Advanced**. For
-split deployments choose the Web node or hardware backend in the header.
+**Advanced** contains service paths. The Web service and collector run on
+the same workstation and share one settings document.
 The settings and import forms never execute hardware commands, identify a board,
 or change a board's password.
 
@@ -29,7 +29,7 @@ or change a board's password.
    the scope before saving. Validation and revision checks apply to every save.
    A field edit saves only the modified values, allowing other fields to continue
    using launch defaults or external configuration files.
-3. Choose **重启并应用**. The page distinguishes saved and active revisions.
+3. For fields that require a restart, choose **重启并应用**. The page distinguishes saved and active revisions.
    Control-only changes preserve the collector. Collector changes close SSH
    sessions and briefly interrupt terminals; the existing process re-executes
    only after closing its serial readers. Active tasks, flash/recovery holds,
@@ -82,9 +82,9 @@ order. They remain in the current browser's local storage; other browsers keep
 their own preferences. No passwords/tokens are stored there. Device pages also retain their individual label, probe and verified SSH forms.
 
 
-Configuration is read when the relevant control or collector process starts. Linux packages use
+Most configuration is read when the Web service or collector starts. Linux packages use
 `/etc/decklab/decklab.env`; Windows launchers inherit environment variables.
-`DECKLAB_BASE` selects runtime storage (the checkout root for source runs).
+`DECKLAB_BASE` selects runtime storage.
 `DECKLAB_STATIC` selects application assets. Keep development and installed
 collectors on separate ports/data directories; never open the same serial port
 from two collectors.
@@ -104,30 +104,35 @@ See [database upgrades](../operations/storage-upgrades.md) for the recovery set.
 ### Host paths, listening and authentication
 
 The native Web process handles `/mcp` and the HTTP API together. Clients
-supply their own credentials. In 1.19.185 the Web launcher generated
-`DECKLAB_MCP_GATEWAY_KEY` for a separate gateway. It is an internal value
-and should never be set by a client.
+supply their own credentials. Local access requires sign-in on installed
+stations. `DECKLAB_TRUST_LOOPBACK` is a compatibility field (default `0`).
+Setting it to `1` does not bypass authentication.
+
+The installer uses two temporary variables. On Ubuntu,
+`DECKLAB_SETUP_DESKTOP_USER` identifies the desktop session in which to
+open the local setup page. On Windows, `DECKLAB_SETUP_RECEIPT` carries the
+receipt digest used to verify a downloaded installer before removing it
+after an update. Leave both unset in the service environment.
 
 `DECKLAB_ARCHIVE_QUERY` carries a single search term for the standalone
 archive scanner. It is not a persistent station setting.
 
 | Variable | Default / behavior |
 | --- | --- |
-| `DECKLAB_BASE` | Source Linux checkout root; Windows entry point uses adjacent `data/`; installed Ubuntu uses `/data/decklab-data` |
+| `DECKLAB_BASE` | Windows entry point uses adjacent `data/`; installed Ubuntu uses `/data/decklab-data` |
 | `DECKLAB_STATIC` | Browser assets. Ubuntu uses `/usr/lib/decklab` and Windows uses `_internal` under the installation directory. Normally leave unchanged. |
 | `DECKLAB_TERMINAL_GO_WORKER` | Empty uses the installed package’s default parser. Set an absolute path to a reviewed Go terminal worker before starting the collector to override it. See [terminal worker build and verification](../development/complete-build.md#原生-go-终端解析器). |
 | `DECKLAB_PORT` | 8898; launch arguments apply until overridden by saved Web settings |
-| `DECKLAB_BIND` | Source/control default `127.0.0.1`; Ubuntu package and Windows LAN launchers select `0.0.0.0` |
-| `DECKLAB_SOCKET` | Linux source `<base>/decklab.sock`; Ubuntu `/run/decklab/collector.sock`; ignored by Windows loopback collector |
-| `DECKLAB_REGISTRY_OWNER` | Source and 1.19.185 compatibility setting (`go` or `python`). The native collector owns the registry directly. To roll back, stop the station and reinstall the compatible previous package. See [database recovery](../operations/storage-upgrades.md). |
+| `DECKLAB_BIND` | Web default `127.0.0.1`; Ubuntu and Windows LAN installations select `0.0.0.0` |
+| `DECKLAB_SOCKET` | Linux default `<base>/decklab.sock`; Ubuntu `/run/decklab/collector.sock`; ignored by Windows loopback collector |
 | `DECKLAB_HANDOFF` | `<base>/collector-handoff.json`; short-lived same-host connection handoff |
 | `DECKLAB_BY_PATH` | Linux `/dev/serial/by-path`. Native Windows discovery uses SetupAPI. The settings page shows `Windows COM`. |
-| `DECKLAB_NATIVE_COM_GUARDED_WRITE` | In 1.19.185, `1` selected guarded writes for the Windows Web serial terminal. The native Windows collector uses guarded writes on its open COM handle directly. Check an unconfirmed result in the original terminal before sending again. |
 | `DECKLAB_NATIVE_ADB_COMMAND` | The collector uses the native worker for durable commands and file steps when both the worker and the selected ADB shell v2 transport support them. Set to `0` to select the ADB client. Set to `1` to require a compatible worker for durable commands. File steps and legacy shells can use the ADB client. The collector records the engine in the durable command receipt. |
 | `DECKLAB_RESCUE_BIN` | Ubuntu defaults to `/usr/libexec/decklab/rescue.sh`. The older source default is `/usr/local/sbin/decklab-rescue.sh`. A custom executable requires an absolute path authorized in the service launch environment and matching privilege rules. The executable and parent directories must be root-owned, without symlinks or group/other write permission. Windows has no Linux recovery helper. |
 | `DECKLAB_AUTH_TOKEN` | Primary Web credential. Installed stations without a configured administrator password require first-run setup on the local machine. Browser sign-in and API authentication remain required after setup. |
-| `DECKLAB_TEST_PLATFORM_URL` | Optional HTTPS origin of the team test catalogue |
-| `DECKLAB_TEST_PLATFORM_TOKEN_FILE` | Path to the catalogue service credential readable by the collector |
+| `DECKLAB_TEAM_CATALOGUE_URL` / `DECKLAB_TEAM_CATALOGUE_TOKEN` | Settings fields for the team catalogue HTTPS origin and secret. Save both in Web settings to apply them live. Saving both empty disables the catalogue. For launch-only configuration use the file-based pair below. |
+| `DECKLAB_TEST_PLATFORM_URL` | Team catalogue origin when neither catalogue field has been saved. Set together with the token file. |
+| `DECKLAB_TEST_PLATFORM_TOKEN_FILE` | Private catalogue credential file readable by the collector. Without the launch pair or saved fields, the collector checks the local TitanX configuration. |
 | `DECKLAB_TEST_PLATFORM_BOARDS_FILE` | Path to the hardware serial to test workstation mapping required for execution. See [mapping format](../modules/platform-integration.md#团队用例与测试工位) |
 | `DECKLAB_AGENT_TOKENS_FILE` | Optional JSON actor/token map; requires primary authentication; Linux and Windows |
 | `DECKLAB_DEVICE_AGENT_MODEL` | Optional model override for the device assistant, defaults to `deepseek-flash` |
@@ -138,7 +143,6 @@ archive scanner. It is not a persistent station setting.
 | `DECKLAB_HTTPS_BIND` | Optional IP address for a dedicated, authenticated native HTTPS listener. Set the ordinary HTTP bind address to loopback and configure a Web owner credential. When unset, HTTPS uses the existing HTTP bind address and access policy. |
 | `DECKLAB_HTTPS_LISTEN_ADDRESSES` | Comma-separated local IPs for native HTTPS while HTTP listens on all interfaces. Leave blank to use the HTTP bind address. Use separately from `DECKLAB_HTTPS_BIND`. |
 | `DECKLAB_MCP_ENABLED` | Enabled by default. `0` disables `/mcp` while the Web API remains available. |
-| `DECKLAB_MCP_PYTHON` | Python source host or 1.19.185 Linux package only. Selects an absolute interpreter path with the MCP SDK. Native installations use the built-in Go service. |
 | `DECKLAB_MCP_ALLOWED_HOSTS` | Optional comma-separated public `hostname:port` authorities for MCP behind a proxy. Local hostnames, loopback and local LAN addresses are discovered automatically. A port wildcard such as `decklab.example.test:*` is allowed. Use an exact hostname |
 | `DECKLAB_FLEET_CENTER_URL` | Resource center origin to prefill on an unenrolled workstation. HTTPS, or HTTP on loopback. A local deployment override replaces the packaged URL and CA together. Existing registrations keep their saved origin. |
 | `DECKLAB_FLEET_CENTER_CA` | Optional path to a PEM certificate bundle for the exact HTTPS origin in `DECKLAB_FLEET_CENTER_URL`. This adds trust only to that center connection. |
@@ -151,17 +155,16 @@ archive scanner. It is not a persistent station setting.
 | `DECKLAB_SSH_IDLE` | 1800; idle SSH expiry, 60–86400 seconds |
 
 Set launch variables before starting the service. Saved Web settings take
-precedence for editable fields. On Ubuntu, restart the active Web unit for
-listener or MCP changes and the collector or backend for hardware changes.
+precedence for editable fields. On Ubuntu, restart `decklab.service` for
+listener or MCP changes and `decklab-collector.service` for hardware changes.
 On Windows, restart DeckLab after changing the launch environment. The
-default native launcher manages separate Web, backend and agent processes.
-The older Python host's `tailscale-owner.json` setting belongs to the
-1.19.185 access model. Check current sign-in and grants when migrating.
-Loopback access alone does not grant administrator rights. See
+launcher manages separate Web, collector and agent processes. See
 [installation](../operations/install-linux.md) and
 [Windows launchers](../operations/install-windows.md).
 
-In the native package the desktop worker is independent of MCP. Ubuntu uses
+The desktop worker runs independently of MCP. `DECKLAB_DESKTOP_WORKER`
+selects its executable when no explicit path was supplied. Use a trusted
+absolute path or leave it unset to use the installed worker. Ubuntu uses
 `/usr/lib/decklab/desktop-worker/decklab-mcp-worker`. Windows uses
 `_internal/desktop-worker/decklab-mcp-worker.exe` under the installation
 directory. The Ubuntu `mcp-runtime/` directory and separate `mcp-worker.log`
@@ -178,18 +181,18 @@ source setup, see the [MCP guide](../modules/mcp.md#启动故障与日志).
 | `DECKLAB_STOP_BITS` | 1 | 1, 2 |
 | `DECKLAB_FLOW_CONTROL` | none | none, rtscts, xonxoff |
 | `DECKLAB_NEWLINE` | auto | auto, cr, lf, crlf; generated shell command endings |
-| `DECKLAB_SSH_USER` / `DECKLAB_SSH_PASSWORD` | root / bianbu | SSH credentials |
+| `DECKLAB_SSH_USER` / `DECKLAB_SSH_PASSWORD` | root / development default | SSH credentials |
 | `DECKLAB_CONSOLE_USER` / `DECKLAB_CONSOLE_PASSWORD` | SSH credentials | Separate serial login credentials |
 | `DECKLAB_PROBE` | linux | linux, custom or manual |
 | `DECKLAB_PROBE_COMMAND` | empty | POSIX script when `DECKLAB_PROBE=custom`; at most 16 KiB |
 | `DECKLAB_AUTO_CONFIGURE_SSH` | 1 for linux; 0 otherwise | Legacy serial root-provisioning permission; 0, 1, false, true. Normal SSH opens never change board credentials or policy |
 | `DECKLAB_PROFILES` | unset | UTF-8 JSON profile file path; at most 64 KiB |
 
-The development defaults remain root/bianbu. A normal SSH connection first uses
+A normal SSH connection first uses
 the account and password saved on the server for that board's serial. Saved
 credentials are attempted once; authentication rejection opens credential entry
 instead of replacing them with a default password. Without saved credentials,
-the service tries the profile password, then `bianbu`, then `debian`, without
+the service tries the profile password, then the built-in development defaults, without
 repeating duplicate values. Only an explicit authentication rejection advances
 that list; network failures and timeouts stop the attempt. Requests with an
 explicit `ssh_user` or `ssh_password` use only those overridden credentials.
@@ -347,7 +350,7 @@ isolated pseudo-terminal, including a 140-column, 42-row size change. This is
 protocol regression coverage, not acceptance of a physical Buildroot board.
 
 Built-in defaults follow the SpacemiT K3/Bianbu development workflow: 115200,
-8N1, no flow control, console/SSH `root` with password `bianbu`, Linux probes
+8N1, no flow control, console/SSH `root` with a development password, Linux probes
 and the legacy root-provisioning permission enabled. Normal SSH opens still do
 not modify credentials or sshd policy. Profiles are generic settings, not
 automatic board-model detection or proof of support on other boards. The
@@ -362,22 +365,21 @@ Labels and tty device names are not selectors. Linux keys are names under
 `/dev/serial/by-path`; Windows uses USB location/interface keys and falls back
 to COM names when topology is unavailable.
 
-The following example starts the Python collector from a source checkout.
-Use it only on an idle development host. For the Ubuntu package, set the
-profile path in the service environment and restart the existing collector.
+For the Ubuntu package, set the profile path in `/etc/decklab/decklab.env`
+and restart the existing collector when idle. For example, after installing
+a private copy of the profile file:
 
-```sh
-export DECKLAB_PROFILES="$PWD/examples/profiles.json"
-export DECKLAB_CONSOLE_PASSWORD='your-board-password'
-python3 decklab.py 8898 127.0.0.1
+```ini
+DECKLAB_PROFILES=/etc/decklab/profiles.json
+DECKLAB_CONSOLE_PASSWORD=<board-password>
 ```
 
 Windows PowerShell, before running an installed launcher:
 
 ```powershell
 $env:DECKLAB_PROFILES = 'D:\DeckLab\profiles.json'
-$env:DECKLAB_CONSOLE_PASSWORD = 'your-board-password'
-.\Start-decklab.cmd
+$env:DECKLAB_CONSOLE_PASSWORD = '<board-password>'
+.\decklab.exe
 ```
 
 Profiles can contain credentials; keep password files out of Git. The example
@@ -456,8 +458,7 @@ power commands, cancellation and exclusive UART handoff.
 ## Configuration review boundaries
 
 The native settings and storage packages are under
-`native/mcp-gateway/internal/`. Python source compatibility checks exercise
-the corresponding modules in `decklab_core/`.
+`native/mcp-gateway/internal/`.
 
 | Group | Implementation and verification |
 | --- | --- |
@@ -472,20 +473,15 @@ The configuration inventory checker verifies name coverage only. Platform
 behavior requires its adapter tests and installation checks; Linux fixtures and
 PowerShell parsing do not establish native Windows installation or COM behavior.
 
-## Distributed node settings
+## Flash loaders and desktop sessions
 
-See [Web/backend deployment](../modules/distributed-nodes.md). `DECKLAB_BACKEND_URL` selects the
-backend HTTPS origin on a Web node; `DECKLAB_BACKEND_TOKEN` is a separate node
-credential; `DECKLAB_BACKEND_CA` supplies the trusted PEM CA. Backend-only fields
-are `DECKLAB_BACKEND_BIND`, `DECKLAB_BACKEND_PORT`, `DECKLAB_BACKEND_CERT` and
-`DECKLAB_BACKEND_KEY`. Select the matching service/Windows launcher explicitly.
-`DECKLAB_FLASH_LOADERS` optionally names a backend-local manifest for prebuilt
+`DECKLAB_FLASH_LOADERS` optionally names a local manifest for prebuilt
 RAM-only FSBL/U-Boot files; the package default is `flash-loaders/manifest.json`.
-The backend verifies the chip family and SHA-256 before staging either file.
+The collector verifies the chip family and SHA-256 before staging either file.
 
 Set `DECKLAB_FLASH_K3_USB_SPEED` to `auto` (default, request USB 3.0) or
 `usb2` (skip the request) for K3 loading from BootROM. The saved Web setting
-takes precedence and applies to subsequent loader preparation on the backend.
+takes precedence and applies to subsequent loader preparation on the collector.
 `DECKLAB_FLASH_USB2_PORTS` lists dot-separated USB paths, separated by commas,
 that use USB 2.0 even when the station prefers USB 3.0.
 

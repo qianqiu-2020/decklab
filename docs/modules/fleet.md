@@ -8,7 +8,7 @@ Kubernetes 集群中部署中心。工位主动连接中心，项目通过中心
 Go 中心在 `native/fleet-center/`。它使用 Go HTTP 服务、MCP Go SDK 和现有 SQLite
 数据库，保留注册、工位同步、调度与操作回执的协议。Go 以 SQLite 的 WAL 模式存储数据，
 备份运行中的中心时使用 SQLite 的备份接口，备份会包含尚未合并的事务。
-原生工位通过 `native/mcp-gateway/internal/stationfleet/` 同步资源和分配，板卡操作仍经过工位的占用和任务接口。维护 1.19.185 的 Python 工位时参见该标签下的 `decklab_core/fleet_node.py`。旧 Python 中心源码也可从相应标签获取。
+原生工位通过 `native/mcp-gateway/internal/stationfleet/` 同步资源和分配，板卡操作仍经过工位的占用和任务接口。中心和工位分别交付。工位的网页、采集和 Agent 在同一台主机随包更新。
 
 工位主动向中心发出 `GET /api/fleet/work`，请求最多等待 20 秒。中心保存新分配或命令后立即唤醒工位，
 工位通过原 `/api/fleet/sync` 获取操作并提交回执。连接断开后仍以数据库里的命令编号和状态为准。
@@ -215,15 +215,14 @@ ConfigMap 和 SQLite 持久卷声明。中心使用单副本及 `Recreate` 更�
 构建工具链可用 `--build-arg GO_IMAGE=...` 固定为审核过的镜像摘要。
 
 ```sh
-center_image=registry.example.test/decklab/center:1.19.116
+VERSION=$(python3 -c 'from tools.release_inputs.version import __version__; print(__version__)')
+center_image=registry.example.test/decklab/center:$VERSION
 docker build -f packaging/kubernetes/fleet-center/Dockerfile -t "$center_image" .
 docker run --rm "$center_image" --version
 docker push "$center_image"
 ```
 
-从旧 Python 中心切换时，先在生产数据库的备份副本上测试两个版本依次打开。更新镜像时去掉
-旧 Deployment 中指定 Python 命令和挂载代码的覆盖配置，保留数据卷、TLS 及工位签发配置。
-回退时使用部署时保留的原镜像摘要、命令和代码 ConfigMap，并先在数据库备份副本上确认可读取。
+升级前用数据库备份副本验证新旧中心都能读取，记录原镜像摘要和部署配置。升级时保留数据卷、TLS 及工位签发配置。回退前核对当前数据与旧镜像的兼容性。
 
 请用部署版本对应的镜像名替换示例。下面的 Kustomize 覆盖可以放在仓库根下的
 `fleet-site/`，按实际地址和存储类调整。没有动态供给时，由集群管理员准备访问模式和
@@ -238,7 +237,7 @@ resources:
 images:
   - name: decklab-center
     newName: registry.example.test/decklab/center
-    newTag: 1.19.116
+    newTag: "<已核对的版本号>"
 patches:
   - target:
       kind: ConfigMap
@@ -289,7 +288,7 @@ SQLite 数据库，以保留升级期间写入的记录。若旧版无法读取�
 运行时只需 Linux amd64。升级前停止原中心并备份 SQLite 数据库。现有用户服务沿用原数据库路径，保留节点、租约和回执。
 
 ```sh
-center_package=./decklab-center-1.19.171-linux-amd64.tar.gz
+center_package="./decklab-center-${VERSION:?请先指定已核对的发行版本}-linux-amd64.tar.gz"
 install -d -m 700 "$HOME/.local/share/decklab-fleet" "$HOME/.local/lib/decklab-center"
 install -d "$HOME/.config/systemd/user"
 tar -xzf "$center_package" -C "$HOME/.local/lib/decklab-center"
@@ -305,11 +304,9 @@ curl --fail http://127.0.0.1:8900/healthz
 将反向代理指向该回环服务，并按实际域名在服务的 `ExecStart` 中添加
 `--public-origin https://fleet.example.test`。需要签发单板维护权限时，中心须使用 `--cert` 和 `--key` 提供原生 HTTPS，并加载维护票据签名密钥。工位升级与中心升级可以分别进行。
 
-恢复历史部署时使用历史发布中的 `.pyz` 和原用户服务。切回前先在数据库副本上核对兼容性。
-
 ## 预填工位的中心地址
 
-工位管理员可以预填「系统配置 → 资源共享」中的中心地址。Linux 在 `/etc/decklab/decklab.env` 写入以下设置。标准 Ubuntu 工位重启 `decklab.service`，独立部署 Web 的节点重启 `decklab-web.service`。Windows 为运行 DeckLab 的用户或服务设置同名环境变量，CA 路径换成本机绝对路径，重新启动 DeckLab。
+工位管理员可以预填「系统配置 → 资源共享」中的中心地址。Linux 在 `/etc/decklab/decklab.env` 写入以下设置。Ubuntu 工位重启 `decklab.service`。Windows 为运行 DeckLab 的用户或服务设置同名环境变量，CA 路径换成本机绝对路径，重新启动 DeckLab。
 
 ```ini
 DECKLAB_FLEET_CENTER_URL=https://fleet.example.test:8900
@@ -325,7 +322,7 @@ DECKLAB_FLEET_CENTER_CA=/etc/decklab/fleet-ca.pem
 1. 中心管理员在同一数据库上运行 `decklab-center --db "$db" invite team --pool personal`。
    每个工位使用各自的注册码。机房节点使用 `--pool rack`，符合条件时调度器优先选用机房资源。
 2. 工位主人打开「系统配置 → 资源共享」，输入中心地址、工位名称和一次性注册码。
-   在注册成功后的清单中勾选板卡，或者为专用机房选择「共享全部设备」。暂停接收新申请后，
+   先由工位主人在现场核对并确认板卡身份，再在注册成功后的清单中勾选板卡，或者为专用机房选择「共享全部设备」。中心分配不能发起板卡识别。暂停接收新申请后，
    原分配继续执行。已核实的设备身份、当前连接和可执行的操作由本站上报。
    工位主人也可以连接工位的 HTTPS MCP，调用 `enroll_fleet_station` 注册，并用
    `configure_fleet_sharing` 保存共享板卡和暂停状态。先用 `get_fleet_station` 读取当前
@@ -335,8 +332,8 @@ DECKLAB_FLEET_CENTER_CA=/etc/decklab/fleet-ca.pem
    将凭据保存在 CI 的密钥配置或 MCP 客户端凭据栏。远程 Agent 连接
    `https://fleet.example.test/mcp`，通过 `list_resources` 读取实际板型和能力。
 4. 通过 `request_allocation` 提交稳定的请求编号、所需能力和租期，例如
-   `{"request_id":"pipeline-42-attempt-1","capabilities":["identify","serial"],"ttl":300}`。
-   当 `get_allocation` 返回 `active` 后，用该分配运行用例或打开终端。CI 可以用
+   `{"request_id":"pipeline-42-attempt-1","capabilities":["serial","serial-command"],"ttl":300}`。
+   当 `get_allocation` 返回 `active` 后，用该分配打开串口终端，或通过 `start_task` 提交 `serial-command` 任务。CI 可以用
    `get_operation` 取回原命令的回执，并按工位原任务编号继续查看结果。结束时调用
    `release_allocation`，核对分配进入 `released`。排队中的申请也可以取消。
 
@@ -383,9 +380,7 @@ CI 读取任务状态或终端输出时，采集器短暂不可用只会结束�
 回执中的原节点编号后才清除本地登记。中心未部署此接口或暂时无法确认时，本地登记继续保留。
 工位 MCP 的 `unenroll_fleet_station` 使用相同的结清和确认流程，参数为观察到的 `revision`。
 
-`python3 tools/test_fleet_station.py` 从当前源码构建临时 Go 中心，使用模拟工位检查共享选择、
-并发占用、终端读取以及中心重启后的原任务回查。已有 Go 中心安装目录和随附网页资源时，
-可用 `--center-binary` 指定该可执行文件。测试全程使用模拟串口和 USB。
+在开发机运行 `python3 tools/test_fleet_station.py`，用临时 Go 中心和模拟工位检查注册、领用、终端读取、中心重启后查回原任务和释放。可用 `--center-binary` 指定已核对的中心程序。运行 `node tools/demo_smoke.js --fleet-only` 检查浏览器操作。两项测试都使用专用回环夹具，普通演示不能注册。
 
 ## 从 CI 验证实板用例
 

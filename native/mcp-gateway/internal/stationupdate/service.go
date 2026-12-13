@@ -1,5 +1,5 @@
-// Package stationupdate implements the installed channel's release checks,
-// local installer protocol and verified Web asset selection.
+// Package stationupdate implements the installed channel's release checks
+// and local installer protocol.
 package stationupdate
 
 import (
@@ -52,15 +52,12 @@ type Service struct {
 	checkOnly                               func(context.Context) (*stationrelease.Release, error)
 	setupErr                                error
 	thin                                    bool
-	assets                                  *slots
-	active                                  *slot
 	statusPath                              string
 	socket                                  string
 	collector                               string
 	temporary                               string
 	gate                                    sync.Mutex
 	run                                     command
-	reload                                  func(context.Context) (object, error)
 }
 
 func get(m object, key string) string   { v, _ := m[key].(string); return v }
@@ -181,16 +178,7 @@ func installationRecord(root string) object {
 	return readObject(filepath.Join(root, "installation.json"), 1<<20)
 }
 
-func (s *Service) selectWeb(a *slots) {
-	s.assets = a
-	selection, err := a.selection()
-	if err == nil {
-		// Incompatible slots left by a full upgrade are never launched.
-		s.active, _ = a.load(get(selection, "active"), true)
-	}
-}
-
-func New(root, base, version string, required map[string]bool) *Service {
+func New(root, base, version string) *Service {
 	platform := runtime.GOOS
 	s := &Service{Root: root, Base: base, Platform: platform, Version: version, setupErr: errInstallation, statusPath: receiptPath, socket: installerSocket, collector: collectorSocket, temporary: "/var/tmp", run: execute}
 	if platform == "windows" {
@@ -216,7 +204,7 @@ func New(root, base, version string, required map[string]bool) *Service {
 		s.Version = installed
 	}
 	// A local Debian build can compare its source version with the release
-	// channel. Never give installers or slot selection a release identity.
+	// channel. Never give installers a release identity.
 	if platform == "linux" && strings.Contains(installed, "+local") {
 		baseVersion := localSuffix.ReplaceAllString(installed, "")
 		if installed == s.Version && stationrelease.ValidVersion(baseVersion) {
@@ -230,11 +218,6 @@ func New(root, base, version string, required map[string]bool) *Service {
 		return s
 	}
 	s.channel, s.setupErr = stationrelease.Open(configDir(root, platform), s.Version)
-	if s.setupErr == nil && installed == s.Version && required != nil {
-		if slots, e := newSlots(root, platform, required); e == nil {
-			s.selectWeb(slots)
-		}
-	}
 	return s
 }
 
@@ -256,26 +239,7 @@ func (s *Service) Installed(kind string) bool {
 func (s *Service) Needed(kind string) bool {
 	return s != nil && s.setupErr == nil && s.thin && (kind == "desktop" || kind == "titanx" && s.channel.Internal()) && !s.Installed(kind)
 }
-func (s *Service) Available() bool    { return s != nil && s.setupErr == nil && s.available() }
-func (s *Service) WebSupported() bool { return s != nil && s.assets != nil }
-func (s *Service) WebComponent() any {
-	if s != nil && s.active != nil {
-		return s.active.component()
-	}
-	return nil
-}
-func (s *Service) WebVersion() any {
-	if s != nil && s.active != nil {
-		return s.active.version
-	}
-	return nil
-}
-func (s *Service) StaticRoot() string {
-	if s != nil && s.active != nil {
-		return s.active.path
-	}
-	return ""
-}
+func (s *Service) Available() bool { return s != nil && s.setupErr == nil && s.available() }
 func (s *Service) Receipt(includeError bool) object {
 	data := object{}
 	if s == nil {
@@ -287,7 +251,7 @@ func (s *Service) Receipt(includeError bool) object {
 	}
 	kind := get(m, "component")
 	switch kind {
-	case "", "desktop", "titanx", "web", "web-rollback":
+	case "", "desktop", "titanx":
 	default:
 		return data
 	}

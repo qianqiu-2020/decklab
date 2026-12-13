@@ -59,7 +59,7 @@ def executor_metadata(path, platform):
 
 def verify_internal_flash_executor(path, platform, config_root):
     """Check the reviewed helper on its native build host without opening USB."""
-    from decklab_core.legacy_components import read_legacy_components
+    from tools.release_inputs.legacy_components import read_legacy_components
 
     metadata = executor_metadata(path, platform)
     try:

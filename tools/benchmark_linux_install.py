@@ -3,13 +3,14 @@ import argparse
 from contextlib import ExitStack, contextmanager
 import hashlib
 import ipaddress
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import shlex
+import socket
 import socketserver
 import subprocess
 import sys
@@ -20,14 +21,23 @@ import uuid
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS.parent))
-from decklab_core.backend_link import BackendLink
-from decklab_core.control_server import UnixHTTPConnection
 from tools.benchmark_browser_client import browser_result, navigate_when_ready, prepared_browser
 from tools.benchmark_archive_reader import CheckFailed, check_at_endpoint
 from tools.benchmark_download import QuietHandler, file_digest, get_installer, installer_source, serving
 from tools.compare_first_install import summarize
 
 INSTALL_PROFILES = {'decklab': 'complete', 'decklab-station': 'station'}
+
+
+class UnixHTTPConnection(HTTPConnection):
+    def __init__(self, path, timeout=10):
+        super().__init__('localhost', timeout=timeout)
+        self.path = str(path)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
 
 
 class PinnedArchive:
@@ -307,17 +317,17 @@ def measure(image, input_url, digest, source, plan, bps, package, network='none'
                 docker('rm', '-f', name)
 
 
-def check_package_edition(package, expected):
+def check_package_edition(package, expected, *, candidate=False):
     """Apply the installer's channel checks to a package without running it."""
     import tarfile
 
     edition = subprocess.check_output(['dpkg-deb', '-f', str(package), 'DeckLab-Edition'], text=True).strip()
     if edition and edition != expected:
         raise ValueError('package edition differs from the selected channel')
-    # Legacy preinst uses the package-owned file list when the control field
-    # is absent. Inspect only these entries and the optional consistency marker.
+    # A baseline predating DeckLab-Edition still needs its legacy ownership evidence.
     channel = 'usr/lib/decklab/update-channel.json'
-    cli = 'usr/lib/decklab/decklabctl.py'
+    legacy_cli = 'usr/lib/decklab/decklabctl.py'
+    retired = {legacy_cli, 'usr/lib/decklab/serialctl.py', 'usr/lib/decklab/client-downloads.json'}
     marker = 'usr/lib/decklab/release-edition.txt'
     files = set()
     recorded = None
@@ -325,7 +335,7 @@ def check_package_edition(package, expected):
         with payload.stdout, tarfile.open(fileobj=payload.stdout, mode='r|') as archive:
             for entry in archive:
                 name = entry.name.removeprefix('./')
-                if name not in (channel, cli, marker):
+                if name not in retired and name not in (channel, marker):
                     continue
                 if name in files or not entry.isfile():
                     raise ValueError('invalid package edition evidence')
@@ -339,10 +349,12 @@ def check_package_edition(package, expected):
                 pass
         if payload.wait():
             raise ValueError('failed to read package edition evidence')
+    if candidate and files & retired:
+        raise ValueError('candidate contains a retired Python client resource')
     if not edition:
         if channel in files:
             edition = 'internal'
-        elif cli in files:
+        elif legacy_cli in files:
             edition = 'community'
     if edition != expected or recorded is not None and recorded != edition.encode():
         raise ValueError('package edition differs from the selected channel')
@@ -365,11 +377,7 @@ def main():
     parser.add_argument('--line-sha256', help='expected SHA-256 of the selected nonempty UTF-8 line')
     parser.add_argument('--chromium', action='store_true',
                         help='also measure first visible archive line in a fresh browser; requires --line-sha256')
-    endpoint = parser.add_mutually_exclusive_group(required=True)
-    endpoint.add_argument('--backend-url', help='authorized collector HTTPS origin')
-    endpoint.add_argument('--socket', type=Path, help='authorized local collector socket')
-    parser.add_argument('--token-file', type=Path, help='backend bearer token file; only used with HTTPS')
-    parser.add_argument('--ca', type=Path, help='collector CA certificate for HTTPS')
+    parser.add_argument('--socket', type=Path, required=True, help='authorized local collector socket')
     parser.add_argument('--output', required=True, type=Path, help='new JSON samples file')
     args = parser.parse_args()
     packages = [args.baseline.resolve(), args.candidate.resolve()]
@@ -382,17 +390,12 @@ def main():
     if (not args.archive or args.archive in ('.', '..') or Path(args.archive).name != args.archive
             or not args.key.strip() or not args.serial.strip()):
         parser.error('choose one board key, serial and archive filename')
-    if bool(args.backend_url) != bool(args.token_file) or (args.socket and args.ca):
-        parser.error('--backend-url requires --token-file; --ca belongs to HTTPS only')
     if packages[0].name == packages[1].name:
         parser.error('choose distinct filenames for the baseline and candidate')
     try:
-        if args.backend_url:
-            link = BackendLink(args.backend_url, args.token_file.read_text().strip(), args.ca)
-            connect = link.connection
-        else:
-            def connect():
-                return UnixHTTPConnection(str(args.socket), timeout=10)
+        def connect():
+            return UnixHTTPConnection(args.socket)
+
         source = PinnedArchive(connect, args.key, args.serial, args.archive, args.offset, args.line_sha256,
                                browser=args.chromium)
         image = docker('image', 'inspect', '--format', '{{.Id}}', args.image)
@@ -402,7 +405,7 @@ def main():
             if package not in INSTALL_PROFILES:
                 raise ValueError('use a full DeckLab package or a light DeckLab station package')
             package_names[p] = package
-            check_package_edition(p, args.edition)
+            check_package_edition(p, args.edition, candidate=p == packages[1])
             plan = apt_plan(image, p)
             deps = planned_deps(plan)
             if args.dependency_state == 'prepared' and deps:

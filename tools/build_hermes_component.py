@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from decklab_core.hermes_component import docker_command, engine_image_id, image_archive_identity, image_inputs
+from tools.release_inputs.hermes_component import docker_command, engine_image_id, image_archive_identity, image_inputs
 from tools.install_components import digest
 
 

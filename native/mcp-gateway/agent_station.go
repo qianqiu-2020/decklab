@@ -1,4 +1,4 @@
-//go:build decklab_registry_slice
+//go:build decklab_registry_slice && !windows
 
 package main
 
@@ -34,9 +34,9 @@ func runStationAgent(args []string) error {
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *base == "" || *root == "" || *socket == "" {
 		return errors.New("invalid station-agent options")
 	}
-	cfg, err := stationweb.ReadConfig(*base, *root, false)
+	cfg, err := stationweb.ReadConfig(*base, *root)
 	if err != nil {
-		return errors.New("unable to load station agent settings")
+		return err
 	}
 	if cfg.Settings.Saved("BASE") {
 		*base = cfg.Settings.Environment()["BASE"]

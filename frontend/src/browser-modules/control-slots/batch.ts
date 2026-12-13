@@ -7,10 +7,7 @@ import {bindingLabel, conflictingControllerEvidence, controllerConflict, diagnos
 
 const {h} = window.preact;
 
-/* Archived and live shapes of a batch identification. They mirror
-   native/mcp-gateway/internal/stationtask/identify_batch.go and the receipts
-   in decklab_core/native_batch_identify.py. Only the fields the panel shows
-   are typed; a server may add fields without breaking the page. */
+// Fields displayed from archived and live batch identification receipts.
 export interface BatchUSB {endpoint?: string; target_id?: string; target_generation?: string; linked?: boolean}
 export interface BatchSlotBinding {state?: string; reason?: string; revision?: string}
 export interface BatchRestore {
@@ -479,11 +476,10 @@ class Panel implements BatchController {
       this.state.busy = false;
       this.state.endedAt = Date.now();
       if (this.present()) {
-        /* A Web-only update can load this panel against a collector that
-           predates the batch route; its fallback answers 404 not found. */
+        // Older stations without this route return a generic 404.
         const {status, result} = error as TaskFailure;
         this.state.error = status === 404
-          ? '当前工位不支持批量识别，请升级工位后端。' : failureText(error);
+          ? '当前工位不支持批量识别，请更新 DeckLab。' : failureText(error);
         // A refused submission has no waiting slots. A timeout can still
         // represent a running task, so leave its plan intact.
         if (status && status >= 400 && status < 500 && status !== 408) {

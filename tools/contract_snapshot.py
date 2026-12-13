@@ -12,9 +12,7 @@ scope that could not see it before needs --allow-breaking and a recorded
 decision (see the non-regression gate in docs/development/workstation-performance.md).
 """
 import argparse
-import ast
 import hashlib
-import inspect
 import json
 from pathlib import Path
 import sys
@@ -25,18 +23,15 @@ SNAPSHOT = ROOT / 'tests' / 'contracts' / 'station-contract.json'
 
 
 def tool_catalog():
-    from decklab_core.native_mcp import ToolRegistry
-    from decklab_mcp import Adapter, Settings
-    registry = ToolRegistry(Adapter(Settings('http://127.0.0.1:8898')))
-    catalog = registry.catalog()
-    for tool in catalog['tools']:
-        if '\n' in tool['description']:
-            # Python 3.13 removes common indentation from compiled docstrings.
-            # Keep the reviewed source bytes, including continuation indentation.
-            # Parse nested tools in a block so dedenting cannot alter the literal.
-            source = inspect.getsource(registry.functions[tool['name']])
-            node = ast.parse('if True:\n' + source).body[0].body[0]
-            tool['description'] = ast.get_docstring(node, clean=False).strip()
+    """Read the reviewed tool definitions shared by every station build."""
+    path = ROOT / 'native' / 'mcp-gateway' / 'mcp-catalog.json'
+    catalog = json.loads(path.read_text(encoding='utf-8'))
+    names = [tool['name'] for tool in catalog['tools']]
+    if not names or len(names) != len(set(names)):
+        raise ValueError('Missing or duplicate MCP tool names')
+    for group in [catalog['ownerTools'], *catalog['toolExclusions'].values()]:
+        if len(group) != len(set(group)) or set(group).difference(names):
+            raise ValueError('Unknown or duplicate restricted MCP tool')
     return catalog
 
 

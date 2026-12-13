@@ -11,14 +11,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from decklab_core.hermes_component import image_inputs
-from decklab_core.version import __version__
+from tools.release_inputs.hermes_component import image_inputs
+from tools.release_inputs.version import __version__
 from tools import build_desktop_worker, build_native_gateway, build_terminal_worker, build_visual_runner
 from tools import bundle_manifest, native_catalog, windows_desktop_component
 from tools.build_third_party_notices import verify_installed_markdown
 from tools.check_native_install import inventory
 from tools.frontend_assets import prepare_frontend
-from tools.native_station_assets import BROWSER, SCRIPTS, copy_assets, client_download
+from tools.native_station_assets import BROWSER, SCRIPTS, copy_assets, reject_legacy_clients
 
 PLATFORM = 'windows-amd64'
 HOST = 'decklab.exe'
@@ -128,8 +128,8 @@ def verify(bundle):
     for obsolete in ('decklab-mcp-gateway.exe', '_internal/runtime', '_internal/vendor/python', 'desktop-component'):
         if os.path.lexists(bundle / obsolete):
             raise ValueError('Unexpected Windows installation file: ' + obsolete)
-    if (internal / 'client-downloads.json').read_bytes() != client_download(ROOT):
-        raise ValueError('Installed command-line client download differs from checkout')
+    reject_legacy_clients(bundle)
+    reject_legacy_clients(internal)
     if (internal / 'mcp-catalog.json').read_bytes() != native_catalog.content():
         raise ValueError('Installed MCP catalogue differs from checkout')
     if json.loads((bundle / INDEX).read_text(encoding='utf-8')) != notice_index(bundle):

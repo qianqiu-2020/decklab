@@ -154,22 +154,35 @@ func TestSettingsExternalDocumentsAndLiveChanges(t *testing.T) {
 func TestSettingsScopeAndStartup(t *testing.T) {
 	d := t.TempDir()
 	s := stationcore.NewSettings(d, "web")
-	for _, role := range []string{"web", "backend"} {
-		p := policy{Role: role}
-		state := api(t, s, p, nil, 200)
-		env := stationconfig.ObjectAt(state, "configuration", "environment")
-		if (env["AUTH_TOKEN"] != nil) != (role == "web") || (env["BAUD"] != nil) != (role == "backend") || state["node_role"] != role {
-			t.Fatal("wrong scope")
-		}
-		wrong := patch(doc{"AUTH_TOKEN": "fixture-secret"}, nil)
-		if role == "web" {
-			wrong = patch(nil, doc{"profiles": doc{}})
-		}
-		api(t, s, p, edit(s.Revision(), wrong), 400)
+	state := api(t, s, policy{}, nil, 200)
+	env := stationconfig.ObjectAt(state, "configuration", "environment")
+	if env["AUTH_TOKEN"] == nil || env["BAUD"] == nil || state["node_role"] != nil || state["remote_backend"] != nil {
+		t.Fatal("not a single local configuration")
 	}
 	api(t, s, policy{}, edit(s.Revision(), patch(doc{"BAUD": "9600", "SSH_USER": "guest"}, doc{"profiles": doc{"default": "custom", "profiles": doc{"custom": doc{"serial": doc{"baud": 57600}}}}})), 200)
 	opts := stationcore.Options{Base: d}
 	if e := opts.LoadSettings(); e != nil || opts.Profiles == nil || opts.Settings.Environment()["CONSOLE_USER"] != "guest" {
 		t.Fatal("collector startup ignored settings")
+	}
+}
+
+func TestUnknownSettingsAreRejected(t *testing.T) {
+	d := t.TempDir()
+	path := stationconfig.Path(d)
+	incoming := patch(doc{"UNKNOWN_FIELD": "unused"}, doc{})
+	svc := stationcore.NewSettings(d, "web")
+	for _, action := range []string{"preview", "save"} {
+		body := edit(svc.Revision(), incoming)
+		body["action"] = action
+		api(t, svc, policy{}, body, 400)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("invalid settings were saved")
+	}
+	if err := os.WriteFile(path, stationconfig.Canonical(incoming), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if stationcore.NewSettings(d, "web").Err() == nil {
+		t.Fatal("startup accepted unknown settings")
 	}
 }

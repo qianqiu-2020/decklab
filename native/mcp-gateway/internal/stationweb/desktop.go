@@ -16,7 +16,7 @@ import (
 var desktopSlots = make(chan struct{}, 4)
 
 // Terminate two independent WebSocket connections so both authentication
-// domains stay separate. The backend URL and its TLS roots come exclusively
+// domains stay separate. The local transport and its TLS roots come exclusively
 // from the fixed collector Link, never from a browser header or query.
 func (s *Server) desktopStream(w http.ResponseWriter, r *http.Request, c *invocation) {
 	if !s.sameOrigin(r) || !s.hostAllowed(r) {

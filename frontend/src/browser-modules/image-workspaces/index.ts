@@ -54,7 +54,6 @@ function create(options: WorkspaceOptions) {
   const $ = options.byId;
   const client = createClient(options.fetch);
   const dialog = $('image-workspace-dialog') as HTMLDialogElement;
-  // The same asset also runs with markup from an installed Web component.
   dialog.textContent = '';
   let artifact: ImageArtifact | null = null;
   let choose: ((item: ImageArtifact) => void) | null = null;

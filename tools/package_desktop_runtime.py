@@ -1,7 +1,7 @@
 """Validate and copy a reviewed native desktop SDK without loading its libraries."""
 import argparse
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import sys
@@ -9,7 +9,6 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools.build_linux_mcp import relative_path
 from tools.install_components import digest, executor_metadata, regular, tree_inventory
 
 MANIFEST = 'runtime-manifest.json'
@@ -19,6 +18,14 @@ RESOURCE_PATH = '_internal/desktop-runtime/freerdp'
 SOURCES = ('native/freerdp/CMakeLists.txt', 'native/freerdp/decklab_rdp.c',
            'native/freerdp/decklab_rdp.h')
 FIELDS = {'schema', 'platform', 'abi', 'wrapper', 'source_files', 'sources', 'notices', 'files'}
+
+
+def relative_path(value):
+    path = PurePosixPath(value)
+    if (not value or value == '.' or path.is_absolute() or '..' in path.parts or '\\' in value
+            or ':' in value or path.as_posix() != value):
+        raise ValueError('invalid runtime path: ' + value)
+    return path
 
 
 def read_json(path):

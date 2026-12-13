@@ -86,7 +86,6 @@ func (s *Store) Confirm(ctx context.Context, g Grant, r StopReceipt) (bool, erro
 }
 
 // Block persists a monotonic fence before any attempt to stop active work.
-// Both split and local deployments use the same request generation.
 func (s *Store) Block(ctx context.Context, actor string, generation int64) (int64, error) {
 	if !actorPattern.MatchString(actor) || generation < 1 {
 		return 0, errors.New("invalid agent revocation")

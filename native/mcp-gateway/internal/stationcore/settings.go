@@ -4,9 +4,7 @@ package stationcore
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -85,7 +83,7 @@ func (o *Options) LoadSettings() error {
 }
 
 func (s *Station) serveSettings(w http.ResponseWriter, raw *http.Request, r request) bool {
-	if r.path != "backend-settings" && r.path != "settings-activate" && r.path != "settings-health" {
+	if r.path != "settings-activate" && r.path != "settings-health" {
 		return false
 	}
 	svc := s.config.Settings
@@ -115,57 +113,20 @@ func (s *Station) serveSettings(w http.ResponseWriter, raw *http.Request, r requ
 	}
 	if r.data != nil {
 		media, _, _ := strings.Cut(raw.Header.Get("Content-Type"), ";")
-		if !strings.EqualFold(strings.TrimSpace(media), "application/json") || len(raw.TransferEncoding) != 0 || raw.ContentLength <= 0 || r.path == "settings-activate" && raw.ContentLength > 4096 {
+		if !strings.EqualFold(strings.TrimSpace(media), "application/json") || len(raw.TransferEncoding) != 0 || raw.ContentLength <= 0 || raw.ContentLength > 4096 {
 			respond(w, 400, nil, problem(400, "配置请求格式无效"))
 			return true
 		}
 	}
-	p := stationsettings.Policy{Role: "backend", Private: true, Prepare: s.prepareSettings}
-	if r.path == "settings-activate" {
-		r.data = object{"action": "activate", "revision": r.data["revision"]}
-	} else {
-		p.Prepare = func(ctx context.Context, plan *stationsettings.Plan) error {
-			plan.Phase("checking-backend-config")
-			if err := backendPreflight(ctx, plan); err != nil {
-				return err
-			}
-			return s.prepareSettings(ctx, plan)
-		}
-	}
+	p := stationsettings.Policy{Private: true, Prepare: s.prepareSettings}
+	r.data = object{"action": "activate", "revision": r.data["revision"]}
 	status, data, after := svc.Request(r.ctx, r.data, p)
-	if r.data == nil && status == 200 {
-		data["k3_usb_speed_supported"] = s.flashFeatures(r.ctx)["k3_usb_speed"]
-	}
 	respond(w, status, data, nil)
 	if after != nil {
 		_ = http.NewResponseController(w).Flush()
 		after()
 	}
 	return true
-}
-
-func backendPreflight(ctx context.Context, plan *stationsettings.Plan) error {
-	env, old := plan.Environment, plan.Active
-	token := env["BACKEND_TOKEN"]
-	if env["BACKEND_URL"] != "" || len(token) < 32 || len(token) > 4096 || strings.ContainsFunc(token, func(r rune) bool { return r < 33 || r > 126 }) {
-		return &stationsettings.Failure{Status: 400, Message: "后端连接配置无效"}
-	}
-	if _, err := tls.LoadX509KeyPair(env["BACKEND_CERT"], env["BACKEND_KEY"]); err != nil {
-		return &stationsettings.Failure{Status: 400, Message: "后端证书或私钥无效"}
-	}
-	if env["BACKEND_BIND"] != old["BACKEND_BIND"] || env["BACKEND_PORT"] != old["BACKEND_PORT"] {
-		port := env["BACKEND_PORT"]
-		if port == old["BACKEND_PORT"] {
-			port = "0"
-		}
-		var lc net.ListenConfig
-		listener, e := lc.Listen(ctx, "tcp", net.JoinHostPort(env["BACKEND_BIND"], port))
-		if e != nil {
-			return &stationsettings.Failure{Status: 409, Message: "新监听地址不可用，当前服务保留"}
-		}
-		listener.Close()
-	}
-	return nil
 }
 
 func (s *Station) prepareSettings(ctx context.Context, plan *stationsettings.Plan) error {

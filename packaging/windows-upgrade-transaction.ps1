@@ -146,9 +146,12 @@ function Test-NativeRetirement([string]$Name) {
     if (!$NativeStation -or $Name -cnotmatch '^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)*$' -or
         $Name -match '(?:^|/)[.]{1,2}(?:/|$)') { return $false }
     if ($Name -cmatch '^examples/(?:decklabctl|home_assistant_control|modbus_control_driver|platform_executor|check_station_https|render_station_ingress|ingress_controller_probe)[.]py$') { return $true }
-    if ($Name -cin @('decklab-mcp-gateway.exe', '_internal/base_library.zip',
+    if ($Name -cin @('Start-decklab-Web.cmd', 'Start-decklab-Backend.cmd', '_internal/static/web-update.js',
+                    '_internal/decklab_core/ramboot-root.sh', '_internal/decklab_core/ramboot-buildroot-init.sh',
+                    'decklab-mcp-gateway.exe', '_internal/base_library.zip',
                     '_internal/decklab-app-sources.zip', '_internal/pycryptodomex-sources.zip',
-                    '_internal/decklabctl.py', '_internal/pyproject.toml', '_internal/requirements-mcp.txt',
+                    '_internal/client-downloads.json', '_internal/decklabctl.py',
+                    '_internal/pyproject.toml', '_internal/requirements-mcp.txt',
                     'third-party/Python-LICENSE.txt', 'third-party/README.txt',
                     'third-party/native-source.zip', 'third-party/native-source-index.html',
                     'desktop-component/component-manifest.json')) { return $true }

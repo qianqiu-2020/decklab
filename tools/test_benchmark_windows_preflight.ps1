@@ -55,7 +55,7 @@ function Assert-Rejection($Message, $ExpectedName='EXAMPLE-VM', $ExpectedModel) 
 
 Reset-Fixture
 $global:decklabBenchmarkVmFixture.paths['D:\DeckLab'] = $true
-$global:decklabBenchmarkVmFixture.paths['D:\DeckLab\decklab_windows.py'] = $true
+$global:decklabBenchmarkVmFixture.paths['D:\DeckLab\native\mcp-gateway\windows_station_windows.go'] = $true
 $global:decklabBenchmarkVmFixture.paths['D:\DeckLab\packaging\decklab-windows.iss'] = $true
 $result = & $scriptUnderTest -ExpectedVM 'example-vm' -ExpectedModel $global:decklabBenchmarkVmFixture.computer.Model | ConvertFrom-Json
 if ($result.name -ne 'EXAMPLE-VM' -or $result.manufacturer -ne 'QEMU' -or $result.model -ne $global:decklabBenchmarkVmFixture.computer.Model) {
@@ -67,8 +67,12 @@ $global:decklabBenchmarkVmFixture.computer.Manufacturer = 'Microsoft Corporation
 Assert-Rejection 'Unsupported VM identity'
 $global:decklabBenchmarkVmFixture.computer.Model = 'Virtual Machine'
 & $scriptUnderTest -ExpectedVM 'EXAMPLE-VM' | Out-Null
-$global:decklabBenchmarkVmFixture.paths['D:\DeckLab\data'] = $true
-Assert-Rejection 'directory'
+foreach ($item in 'decklab.exe', 'seriald.exe', 'data') {
+    $path = "D:\DeckLab\$item"
+    $global:decklabBenchmarkVmFixture.paths[$path] = $true
+    Assert-Rejection 'directory'
+    $global:decklabBenchmarkVmFixture.paths.Remove($path)
+}
 Reset-Fixture
 foreach ($path in 'C:\DeckLab-installed', 'D:\seriald-installed', 'D:\DeckLab', 'D:\seriald.exe') {
     $global:decklabBenchmarkVmFixture.paths[$path] = $true

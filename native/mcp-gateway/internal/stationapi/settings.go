@@ -3,7 +3,6 @@ package stationapi
 import (
 	"context"
 	"errors"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -19,12 +18,11 @@ func settingsTool(name string) bool {
 // Use the owner's original authorization for each request. Settings are not
 // board commands and do not accept an injected actor or lease.
 func (s *Session) settings(ctx context.Context, name string, args Object) (Object, error) {
+	if has(args, "target") {
+		return nil, errors.New("Invalid settings target")
+	}
 	if name == "get_station_diagnostics" {
 		return s.stationDiagnostics(ctx)
-	}
-	target := textOr(args, "target", "web")
-	if target != "web" && target != "backend" {
-		return nil, errors.New("Invalid settings target")
 	}
 	var body Object
 	switch name {
@@ -43,7 +41,7 @@ func (s *Session) settings(ctx context.Context, name string, args Object) (Objec
 			body["configuration"] = args["configuration"]
 		}
 	}
-	doc, _, e := s.exchange(ctx, "/api/settings", url.Values{"target": {target}}, body)
+	doc, _, e := s.exchange(ctx, "/api/settings", nil, body)
 	if e != nil {
 		return nil, e
 	}

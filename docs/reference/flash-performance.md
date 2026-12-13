@@ -4,7 +4,9 @@
 
 ## MCP 从 URL 写系统盘
 
-用 `probe_flash_target` 核对目标芯片和板号，用 `flash_capabilities` 查看 `stream_flash_supported`。调用 `stream_flash` 时传入本次 USB 目标及其 generation、OS 包 URL、系统盘和唯一的 request_id。K1 使用 `active`（板上 Fastboot 选定的系统盘），K3 可指定 `nvme:0` 等目标盘。用 `get_task` 跟踪原任务；返回包摘要校验结果，刷后启动需另外观察串口。普通刷机沿用 `preview_flash`、`start_flash` 和准备后的确认步骤。
+用 `probe_flash_target` 核对目标芯片和板号，用 `flash_capabilities` 查看 `stream_flash_supported`。本文只讨论 `media=system`。提交前核对本次 USB 目标及其 generation、OS 包 URL、系统盘和唯一的 `request_id`。K1 使用 `active`（板上 Fastboot 选定的系统盘），K3 可指定 `nvme:0` 等目标盘。
+
+支持直接写入时用 `stream_flash`。若 `flash_capabilities` 返回 `stream_prepare_only=true`，先用 `prepare_stream_flash` 准备，核对后再用 `confirm_prepared_stream_flash` 确认。响应丢失时用 `get_task` 查询原任务，勿重复提交。刷后启动需另看串口。普通刷机沿用 `preview_flash`、`start_flash` 和准备后的确认步骤。
 
 K1 通过原版 U-Boot 的 Fastboot 分区命令接收带绝对偏移的 sparse 分块。控制机边下载边解压，零块使用 FILL 覆写。系统包的分区表必须先于大载荷到达。两种芯片都只向选定的系统盘写入 OS 包。
 
@@ -24,7 +26,7 @@ K1 通过原版 U-Boot 的 Fastboot 分区命令接收带绝对偏移的 sparse 
 
 ## 1.17.39 历史耗时模型
 
-以下写入方式、公式和推算记录曾使用 zstd 并行解压与后台写盘的实验。
+以下写入方式、公式和推算记录了当时使用 zstd 并行解压与后台写盘的实验。时间和速率只适用于所列条件。当前执行器可用选项见[实测生成刷写配置](#实测生成刷写配置)。
 
 ## 写入方式
 
@@ -185,7 +187,7 @@ B/W + 首段 + 收尾                      ≈ 2–3 s
 
 普通刷机和 URL 极速刷机以打开写入会话时读到的 USB 链路为准。USB 3.0 及以上发送原始数据，覆盖历史配置中的压缩方式。USB 2.0 可沿用测速结果。
 
-需要专项测速时，调用 `POST /api/flash-calibrate`。设备在 BootROM 时会先装入临时环境，K3 曾实测约 10 秒，其中装入临时环境用时 4.3 秒。发送参数见 [API](http-api.md)。
+确认 `calibrate_supported` 后，主访问用户可调用 `POST /api/flash-calibrate`。设备在 BootROM 时会先装入临时环境，K3 曾实测约 10 秒，其中装入临时环境用时 4.3 秒。发送参数见 [API](http-api.md)。
 
 **测什么**（执行器 `calibrate` 操作）：
 
@@ -195,13 +197,12 @@ B/W + 首段 + 收尾                      ≈ 2–3 s
 | `U` | 下载 64 MiB 样本 |
 | `I`（gzip） | 下载压缩后的样本，计时 `unzip`，并核对展开长度 |
 | `r`、`H` | 控制机按各级别压缩样本，记录压缩比和压缩速度。样本是执行器自身二进制，与根文件系统一样以机器码为主 |
-| 后台写盘 | 加载器是否支持 `bgblk`，且系统盘是 NVMe |
 | `W` | 设置 `measure_write=true` 后，在系统盘中部读出 128 MiB，原样写回并计时，再读一次比对 |
 | `T_L` | 若从 BootROM 开始，记录装入临时环境的耗时 |
 
-板上存储的内容不受影响：载荷只进内存，写盘测速写回的是刚读出的同样字节。
+默认只测 USB 和内存。`measure_write=true` 会实际写盘，即使写回的是原数据，断电或中断也可能损坏数据。仅在已获授权并备份的测试盘上启用。结果不明时先核对原任务和恢复状态。
 
-**怎么选**：对每个编码和级别计算每 GB 非零数据的耗时，取最小者：
+**历史选型方法**。当时的实验加载器在支持 `bgblk` 的 NVMe 上可以后台写盘。按各编码和级别计算每 GB 非零数据的耗时，取最小者。
 
 ```
 板上：  k = 1/(r·U) + 1/I            原样发送 k = 1/U
@@ -226,13 +227,13 @@ K3 云机位的历史数据包括曾评估过的 zstd（8 线程控制机）：
 **存放与使用**：
 - 配置按「芯片 + USB 口」保存在控制机刷机工作目录的 `tuning.json`，记录板子编号、测量时间、各项实测值和选择结果。
 - 之后经同一 USB 口的普通刷写和极速刷写都带上这套配置；某个 USB 口没有自己的配置时，沿用同型号芯片最近一次实测。
-- 配置只决定初始速率、编码、级别、段大小和是否后台写盘。刷写中执行器仍按实测速率调整，每段仍按真实压缩大小决定是否压缩，写入内容不变。
+- 当前只使用兼容的速率、原样或 gzip 编码、压缩级别和段大小，旧后台写盘选项不再生效。刷写中执行器仍按实测速率调整，每段仍按真实压缩大小决定是否压缩，写入内容不变。
 - 换线、换 hub、换控制机或换板后可以重新测速，或通过 API 的 `action=forget` 清除该 USB 口的配置。
 - `flash_configuration` 记录采用的测速配置。结果中的 `codec` 字段记录实际传输方式。
 
-目前只支持 K3。K1 仍走原厂 U-Boot，没有 `unzstd`/`bgblk` 等加载器命令，暂不能实测。
+工位的专项测速只接受已识别的 K3 USB 目标。K1 仍走原厂 U-Boot。
 
-## 新条件下的测量方法
+## 历史模型的测量方法
 
 1. 极速刷写结果中的 `device_timing` 直接给出 `codec`、`usb_mbps`、`inflate_mbps`、`download_s`、`inflate_s`、`write_wait_s`、`zero_write_wait_s`、`host_wait_s` 和 `background_writes`。
 2. 代入 `1/r + U/I < 1` 判断是否压缩；按有无重叠选择 `T_dev` 公式估算总时间。

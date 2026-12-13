@@ -1,8 +1,8 @@
 # 完整包构建
 
-本页适用于从 1.19.185 迁移到原生工位的构建。重建旧包请使用对应标签的源码、依赖锁和构建说明。
+从干净的 `main` 提交构建。版本取自 `tools/release_inputs/version.py`。重建旧包请使用对应标签的源码、依赖锁和构建说明。
 
-构建机使用 Python 运行打包和验收工具，使用 Node.js 22 与 npm 按 `frontend/package-lock.json` 生成浏览器资源。安装后的采集、Web、MCP、终端和远程桌面使用 Go 程序，无需 Python、Node.js 或另装 MCP SDK。Web 仍提供 `decklabctl.py`，供另有 Python 的远端客户端选用。
+构建机用 Python 运行打包和验收工具，用 Node.js 22 和 npm 按 `frontend/package-lock.json` 生成浏览器资源。安装后的工位无需 Python、Node.js 或外装 MCP SDK。网页、采集、MCP 和 Agent 在同一台主机随整包更新，命令行使用随包提供的原生客户端。资源中心按[发布指南](../operations/release.md)单独构建。
 
 每个平台优先使用完整包，包含刷机执行器、K1/K3 临时加载器、桌面组件和第三方声明。Windows 另含 USB 驱动。Ubuntu 需要 22.04 或更高版本的系统依赖。轻装工位和独立桌面包可用于调试，外置板控驱动按需安装。
 
@@ -17,7 +17,15 @@ Linux 桌面组件在 Ubuntu 22.04 amd64（glibc 2.35）上构建。Windows 使�
 
 完整版打包入口使用 Rust 1.94.1 编译 PraisonAI 图形用例执行器。编译主机需运行 `rustup toolchain install 1.94.1 --profile minimal`。Ubuntu 构建机使用 `libssl-dev`，Windows 构建机使用 Visual Studio 的 C++ 构建工具。Cargo 按 `native/visual-runner/Cargo.lock` 取依赖，构建产物和依赖许可证随安装包交付。Ubuntu 的 `--visual-runner` 和 Windows 的 `-VisualRunner` 可复用已审核的同平台目录。打包器会重新核对二进制、当前源码、依赖锁文件和许可证的摘要。
 
-单独开发图形用例时，可运行 `python3 tools/build_visual_runner.py --platform linux-amd64 --output build/visual-runner-local`。将 `DECKLAB_TEST_VISUAL_RUNNER` 指向输出中的可执行文件，再运行 `PYTHONPATH=tests python3 -m unittest test_device_agent.LightweightAgentTests test_visual_suites`，即可用模拟桌面和模型验证执行及回放。
+在 Linux 上单独验证图形用例时，第一项测试用模拟模型检查 Rust 执行器如何调用工具，第二项在 Go 工位中核对操作、截图和回放。
+
+```sh
+python3 tools/build_visual_runner.py --platform linux-amd64 --output build/visual-runner-local
+export DECKLAB_TEST_VISUAL_RUNNER="$PWD/build/visual-runner-local/decklab-visual-runner"
+PYTHONPATH=tests python3 -m unittest test_device_agent.LightweightAgentTests
+go -C native/mcp-gateway test -tags decklab_registry_slice -modfile=registry-slice.mod \
+  -run '^TestVisualNativeRust$' ./internal/stationweb
+```
 
 把组件放在 `build/install-components/<平台>/`，本地 Debian 包和 Windows 安装器都输出到 `dist/`。运行目录与构建目录独立。
 
@@ -25,7 +33,7 @@ Linux 桌面组件在 Ubuntu 22.04 amd64（glibc 2.35）上构建。Windows 使�
 
 ## 从打包运行到升级验收
 
-两个平台在对应的构建机上执行 `tools/build_local_release.py`。使用干净的同一源码提交和同渠道旧包。先准备本平台的构建输入，再把构建参数放在 `--` 之后。正式压缩使用 `--release-compression`。
+两个平台在对应的构建机上执行 `tools/build_local_release.py`。使用干净的同一源码提交和同渠道旧包。先准备本平台的构建输入，再把构建参数放在 `--` 之后。正式压缩使用 `--release-compression`。1.19.187 升级验收使用同渠道的 1.19.185 完整包，事先对照正式发布摘要。内部版改用 `--edition internal`，在 `--` 后指定 Linux 的 `--nexus-update-base` 或 Windows 的 `-NexusUpdateBase`，按需附加组织配置。
 
 Ubuntu 验收使用 Ubuntu amd64 云镜像和已经核实的 SHA-256。用 `--linux-upgrade-from` 指定旧包，检查升级后的配置和 Web 重启后的两个 HTTPS 入口。`DESKTOP_WORKER` 指向[已构建的桌面程序目录](#独立验证-go-桌面组件)。
 
@@ -55,7 +63,7 @@ python tools/build_local_release.py --edition community --profile complete `
 - `decklab-desktop` 提供 RDP/VNC worker 及其运行库，依赖同版本、同发行渠道的工位包。可先安装工位包，稍后再执行 `sudo apt install ./decklab-desktop_<版本>_<架构>.deb`。
 - 验收分包时，执行 `python3 tools/verify_release.py <工位.deb> --linux-package --desktop-component <桌面.deb> --version <版本> --edition <community或internal>`。再执行 `python3 tools/test_deb_container.py --package <工位.deb> --desktop-component <桌面.deb>`，它会在容器里断网验证 MCP、刷机资源、桌面组件安装和 VNC 截图。
 
-完整包和分组件安装适用于不同的部署方式，分别选择其中一种。安装前核对软件包名、版本及架构。
+两种安装方式都在一台主机运行。安装前核对软件包名、版本及架构。
 
 Ubuntu amd64 成品在 Ubuntu 22.04 构建机安装 `gcc-11`、`musl-tools` 和 `libdeflate-dev`。构建器按 `packaging/visual-static-linux-amd64.json` 核对静态库、头文件、版权文件和来源版本，把密集 PNG 的解压器静态链接到工位已有的 Go 可执行文件。ARM64、RISC-V、Windows 以及单独构建的网关使用 Go 标准 PNG 解码器。
 
@@ -73,38 +81,13 @@ python3 tools/build_desktop_worker.py --platform linux-amd64 \
   --sdk "$FREERDP_SDK" --output build/desktop-go
 ```
 
-Linux 的 `--runtime` 需要上述输出目录，其中 `runtime-manifest.json` 采用版本 3，记录目标平台、程序、源码、许可和 SDK 摘要。1.19.185 的冻结运行库不适用。交叉构建 Windows 组件时使用对应的 Windows SDK 与 `--platform windows-amd64 --cc x86_64-w64-mingw32-gcc`。
+Linux 的 `--runtime` 需要上述输出目录，其中 `runtime-manifest.json` 采用版本 3，记录目标平台、程序、源码、许可和 SDK 摘要。交叉构建 Windows 组件时使用对应的 Windows SDK 与 `--platform windows-amd64 --cc x86_64-w64-mingw32-gcc`。
 
 Go 桌面进程通过 FreeRDP 处理 RDP，包括旧配置里的 `rdp+ntlm-password`。交付前需在目标平台验证登录方式、证书、输入和断线恢复。
-
-### 独立 Hermes 离线镜像
-
-维护历史离线包时，先在对应历史版本的工作树准备 Hermes 镜像。下列命令从选定 Docker 引擎导出与随包 worker 匹配的 Linux amd64 镜像。第一条命令输出镜像标签、编号、大小和 SHA-256。第二条命令无需 Docker，用同版本工作树核对成品和发布摘要。
-
-```sh
-python3 tools/build_hermes_component.py dist/decklab-1.19.117-hermes-linux-amd64.tar.gz
-python3 tools/verify_release.py dist/decklab-1.19.117-hermes-linux-amd64.tar.gz \
-  --version 1.19.117 --hermes-image --sha256 <发布摘要>
-```
-
-Windows 和 Ubuntu 工位可以共用这份可选归档。发布包含此组件时，记录归档及其摘要，并在断网工位验证本地导入和 worker 启动。[工位导入步骤](../modules/agent-access.md#从离线镜像启用设备助手)
 
 ### Windows x64 离线安装介质
 
 对当前完整安装器，离线介质使用同渠道正式安装文件和 SHA-256。验收在断网的 Windows x64 上用干净账户运行安装器，确认网页可打开、MCP 可初始化，且安装目录中的图形用例执行器能启动。[Windows 离线安装](../operations/install-windows.md#windows-x64-完整离线安装)
-
-#### 重建历史 Hermes 介质
-
-为仍使用 Hermes 的历史版本重建离线介质时，使用对应版本的工作树。在一个本地目录中准备同版、同渠道的完整 Windows 安装器和 `windows-install-verification.json`，以及已审核的独立 Hermes 镜像。联网准备机从原厂或获准的组织渠道取得 Rancher Desktop x64 MSI 和 WSL x64 MSI，分别保存为 `rancher-desktop-x64.msi`、`wsl-x64.msi`。对照原厂发布摘要，并在可信的 Windows 上验证签名和时间戳。需要准备 Docker Desktop 介质时，使用 `docker-desktop-x64.exe` 并将下例的 `--rancher-sha256` 换成 `--docker-sha256`。
-
-```sh
-python3 tools/windows_offline.py "$OFFLINE_DIRECTORY" --version "$VERSION" --edition "$EDITION" \
-  --rancher-sha256 "$RANCHER_SHA256" --wsl-sha256 "$WSL_SHA256" --hermes-sha256 "$HERMES_SHA256"
-python3 tools/verify_release.py "$OFFLINE_DIRECTORY" --version "$VERSION" --edition "$EDITION" \
-  --windows-offline --rancher-sha256 "$RANCHER_SHA256" --wsl-sha256 "$WSL_SHA256" --sha256 "$HERMES_SHA256"
-```
-
-生成的 `decklab-<版本>-windows-amd64-offline.json` 和同名 `.ps1` 绑定完整包、已安装文件回执、Hermes 镜像和两个厂商安装文件。构建时从完整包回执核对冻结的 Hermes 导入器、构建脚本和 worker，并将 `decklab.exe` 摘要写入清单及启动器。导入 Hermes 前，启动器再次核对实际运行的 `decklab.exe`。执行厂商安装文件前，脚本复核已审核的摘要、Windows 信任的 Authenticode 签名及发布者身份。完整介质的第三方附件可在本地准备，与公开附件分开交付。[断网工位安装步骤](../operations/install-windows.md#windows-x64-完整离线安装)
 
 ### Ubuntu 22.04 离线安装介质
 
@@ -129,19 +112,6 @@ python3 tools/verify_release.py dist --version "$VERSION" --edition "$EDITION" -
 - `signed-index-receipt.json` 是索引数组。每项包含 `suite`、`inrelease_input`，以及以相对索引路径为键的 `packages`。每个索引值的 `filename` 指向 `indices/` 中的文件。
 - `apt-package-receipt.json` 是软件包数组。每项包含 `package`、`version`、`architecture`、`filename`、`signed_index`、`url`、`sha256` 和 `bytes`。`filename` 指向 `packages/` 的本地文件，`signed_index` 指向采用的本地 `Packages` 文件。构建归档仅保留签名中的软件包相对路径。
 - `upstream-package-versions.txt` 每行记录一项 `包名=版本`，与前述软件包数组一致。
-
-#### 重建历史分包介质
-
-历史分包还需要在 `indices/` 保存 Docker 软件源的签名索引和 `docker-keyring.gpg`，在依赖材料中包含 Docker Engine。将同渠道、同版本的工位包、桌面包和独立 Hermes 镜像放在 `dist/` 根目录。内部渠道可加 `--with-titanx`，使用目录内同版本的 TitanX 包，并在封存依赖时包含该包的依赖。用与发行版本对应的源码运行构建和校验命令。其中 `APT_STAGING` 指向上述封存的 APT 材料，`EDITION` 取 `community` 或 `internal`，`HERMES_SHA256` 取已审核的 Hermes 归档摘要。
-
-```sh
-python3 tools/ubuntu_offline.py dist --version "$VERSION" \
-  --edition "$EDITION" --apt-staging "$APT_STAGING" --hermes-sha256 "$HERMES_SHA256"
-python3 tools/verify_release.py dist --version "$VERSION" \
-  --edition "$EDITION" --ubuntu-offline
-```
-
-构建产生同版本的 `decklab-<版本>-ubuntu-jammy-amd64-offline.json`、`decklab-<版本>-ubuntu-jammy-amd64-apt.tar.gz` 和 `decklab-<版本>-ubuntu-jammy-amd64-install.sh`。清单引用同目录的应用包与 Hermes 镜像。两个渠道需要完全相同的上游依赖时，将已核对的同版 APT 归档放入另一个渠道的工作目录，再省略 `--apt-staging`。Hermes 归档可与 Windows 离线介质共用。发布前在断网的 Jammy amd64 环境从这组实际附件安装，并核对工位、桌面和 Docker Engine 版本。随验收留存逐包版本、摘要和安装日志。[离线安装流程](../operations/install-linux.md#ubuntu-2204-离线安装)
 
 ## 组件清单
 
@@ -191,22 +161,9 @@ python3 tools/test_deb_container.py --package "$CANDIDATE_DEB" \
 
 内部 Ubuntu 包可用 `--station-defaults <JSON>` 注入与 Windows `-StationDefaults` 相同的默认值。JSON 只接受 `DECKLAB_DEVICE_AGENT_URL` 和 `DECKLAB_IMAGE_INTERNAL_BROWSE` 两个无凭据 HTTPS 地址。图形助手和镜像商店均可使用随包默认值，已有用户设置及显式环境设置优先。
 
-### 独立构建 Web 组件
-
-用目标工位包作为兼容基线。Linux 的 `INSTALLATION` 指向解包后的 `usr/lib/decklab`。Windows 改用 `--platform windows`，指向含 `installation.json` 的安装根目录。组件版本不得低于工位版本。
-
-```sh
-python3 tools/build_web_assets.py --platform linux \
-  --installation "$INSTALLATION" --version "$WEB_VERSION"
-```
-
-默认产物包括浏览器资源、Go Web 服务及许可文件。构建器在 `dist/` 写入 ZIP 和配套 JSON，并输出 SHA-256。仅更新兼容的 HTML、样式和脚本时加 `--static-only`。包含服务的组件要求基线版本高于 1.19.185，且安装清单声明 `web_runtime` 为 `go-v1`。旧工位需先升级主包，才能切换到 Go Web 服务。
-
-交付前验证组件安装与回滚期间的采集连接、在途任务、日志和图形用例回放。[Linux 独立更新网页资源与服务](../operations/install-linux.md#独立更新网页资源与服务)
-
 ## Windows x64
 
-Windows 安装根目录的 `decklab.exe` 是 Go 主程序。单机用 `Start-decklab.cmd` 启动，分离部署用 `Start-decklab-Web.cmd` 或 `Start-decklab-Backend.cmd`。命令行和离线管理分别使用 `decklabctl.cmd` 与 `decklab-admin.cmd`。浏览器资源、终端和完整包的桌面进程放在 `_internal` 下。
+Windows 安装根目录的 `decklab.exe` 是 Go 主程序。用 `Start-decklab.cmd` 启动工位。命令行和离线管理分别使用 `decklabctl.cmd` 与 `decklab-admin.cmd`。浏览器资源、终端和完整包的桌面进程放在 `_internal` 下。
 
 将 Python、Node.js、npm、Go 和 Inno Setup 6 加入构建机的 `PATH`。Inno Setup 不在标准位置时用 `-Compiler` 指定 `ISCC.exe`。以下示例用 `-DesktopRuntime` 指定 Windows FreeRDP SDK，也可改用 `-DesktopWorker` 指定已核对的 Windows Go 桌面组件目录。两项只能选一项。
 
@@ -220,10 +177,10 @@ Windows 安装根目录的 `decklab.exe` 是 Go 主程序。单机用 `Start-dec
 ```powershell
 python tools/build_local_release.py --edition community --profile both `
   --terminal-worker build\terminal-worker-windows --release-compression `
-  --verify-windows-installer -- -FlashComponents $FlashComponents -DesktopRuntime $DesktopRuntime
+  --accept-install --windows-upgrade-from $PreviousSetup -- -FlashComponents $FlashComponents -DesktopRuntime $DesktopRuntime
 ```
 
-脚本在临时目录组装程序与安装清单，安装器直接保存到 `dist/`。完成安装、逐文件核对和卸载后，回执保存在 `build/windows-install-verification/<版本>/<渠道>/`，随安装器交给发布校验器。调试包可省略 `--verify-windows-installer`。
+脚本在临时目录组装程序与安装清单，安装器直接保存到 `dist/`。完成安装、逐文件核对和卸载后，回执保存在 `build/windows-install-verification/<版本>/<渠道>/`，随安装器交给发布校验器。只做调试构建时可省略 `--accept-install` 和 `--windows-upgrade-from`。
 
 私有工位安装包可以通过 `-VisualCases <文件路径>` 和 `-VisualFixtures <素材目录>` 附带上述用例目录及媒体样例。新安装可以直接在设备页的「用例库 → 图形用例」读取该目录。
 

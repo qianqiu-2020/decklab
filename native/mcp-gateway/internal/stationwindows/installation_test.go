@@ -40,7 +40,7 @@ func TestWindowsInstallation(t *testing.T) {
 }
 
 func TestWindowsLaunchOptions(t *testing.T) {
-	env := map[string]string{"BIND": "127.0.0.1", "PORT": "8898", "BACKEND_BIND": "127.0.0.1", "BACKEND_PORT": "8899"}
+	env := map[string]string{"BIND": "127.0.0.1", "PORT": "8898"}
 	saved := func(k string) bool { return k == "BIND" }
 	o, e := Parse("station", []string{"--bind", "0.0.0.0", "--port", "0", "--no-browser"}, env, saved)
 	if e != nil || o.Bind != "127.0.0.1" || !o.NoBrowser {
@@ -55,51 +55,17 @@ func TestWindowsLaunchOptions(t *testing.T) {
 			t.Fatal(args)
 		}
 	}
-	if _, e = Parse("web", nil, env, saved); e == nil {
-		t.Fatal("missing backend")
-	}
-	env["BACKEND_URL"] = "https://example.test"
-	for _, role := range []string{"station", "backend"} {
-		if _, e = Parse(role, nil, env, saved); e == nil {
-			t.Fatal("opened hardware with a remote backend")
+	for _, role := range []string{"backend", "web"} {
+		if _, err := Parse(role, nil, env, saved); err == nil {
+			t.Fatal("accepted separate role", role)
 		}
 	}
-	if _, e = Parse("web", nil, env, saved); e != nil {
-		t.Fatal(e)
-	}
-}
-
-func TestWindowsSplitNodeFlags(t *testing.T) {
-	env := map[string]string{"BIND": "127.0.0.1", "PORT": "8898", "BACKEND_BIND": "127.0.0.1", "BACKEND_PORT": "8899"}
 	unsaved := func(string) bool { return false }
-	o, err := Parse("backend", []string{"--demo"}, env, unsaved)
-	if err != nil || !o.Demo || o.Port != 8899 {
-		t.Fatal(o, err)
-	}
-	for _, args := range [][]string{{"--demo=false"}, {"--demo", "--demo=false"}, {"--require-backend"}} {
-		if _, err := Parse("backend", args, env, unsaved); err == nil {
-			t.Fatal(args)
-		}
-	}
 	for _, role := range []string{"station", "--legacy-single-process"} {
 		for _, flag := range []string{"--demo", "--require-backend"} {
 			if _, err := Parse(role, []string{flag}, env, unsaved); err == nil {
 				t.Fatal(role, flag)
 			}
-		}
-	}
-	flags := []string{"--no-browser", "--require-backend"}
-	if _, err := Parse("web", flags, env, unsaved); err == nil {
-		t.Fatal("missing backend")
-	}
-	env["BACKEND_URL"] = "https://example.test"
-	o, err = Parse("web", flags, env, unsaved)
-	if err != nil || o.Demo || !o.NoBrowser || o.Port != 8898 {
-		t.Fatal(o, err)
-	}
-	for _, flag := range []string{"--demo", "--require-backend=false"} {
-		if _, err := Parse("web", []string{flag}, env, unsaved); err == nil {
-			t.Fatal(flag)
 		}
 	}
 }

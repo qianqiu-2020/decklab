@@ -23,22 +23,22 @@ MCP 也提供 USB 发现、EEPROM 身份、NOR 备份和系统盘信息、镜像
 
 ## 使用命令行
 
-Linux 安装包的 `decklabctl` 使用 Go 工位客户端。已有脚本可继续使用原命令和 JSON 回执。
-源码环境也可以运行 `python3 <源码目录>/decklabctl.py`。这个单文件客户端可从工位的
-`/decklabctl.py` 获取，只需 Python 3 标准库。两者都用 `DECKLAB_URL` 指向工位的服务根地址，通过 HTTP API 操作设备。
+Linux 使用 `decklabctl`，Windows 在安装目录运行 `.\decklabctl.cmd`，两者都是原生 Go 客户端。
+命令通过工位的 [HTTP API](../reference/http-api.md) 访问正在运行的服务。旧单文件客户端和
+`/decklabctl.py`、`/serialctl.py` 两个下载地址均已退役。旧脚本请改用随包命令或直接调用 HTTP API。[工位设置工具](mcp.md#工位设置工具)
+
+默认连接本机 `http://127.0.0.1:8898`。访问其他工位时，用 `DECKLAB_URL` 或 `--url` 指定客户端信任的
+工位 HTTPS 根地址，不加 `/mcp`。通过客户端的密钥管理功能注入 `DECKLAB_TOKEN`，不要把令牌写进命令历史。
+把全局选项放在子命令前。先读取能力和设备清单，核对授权范围、标签、序列号和当前连接。
 
 ```sh
-export DECKLAB_URL=http://127.0.0.1:8898
-export DECKLAB_TOKEN=服务端配置的访问令牌   # 服务未启用认证时省略
+export DECKLAB_URL=https://station.example.test
 decklabctl health
 decklabctl devices
 decklabctl capabilities
 decklabctl --actor claude-code/diagnosis --device riscv-118 read
 decklabctl --actor claude-code/diagnosis --device riscv-118 exec --command 'uname -a'
 ```
-
-默认 URL 是本机 `http://127.0.0.1:8898`。现有开发主机可显式设置
-`DECKLAB_URL=http://上位机局域网地址:8898`。全局选项置于子命令之前。
 
 `capabilities` 不探测开发板，返回 API 版本与支持的功能。串口文件传输仍需板端 Linux shell；
 显式 `ssh-enable` 会通过串口安装或启动 SSH 服务，需要用户对该板端变更的授权；

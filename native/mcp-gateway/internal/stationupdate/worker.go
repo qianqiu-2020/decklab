@@ -19,7 +19,7 @@ import (
 	"decklab/mcp-gateway/internal/stationrelease"
 )
 
-type request struct{ kind, version, token string }
+type request struct{ kind, version string }
 
 func parse(line string) (request, error) {
 	var r request
@@ -30,13 +30,8 @@ func parse(line string) (request, error) {
 	case 2:
 		r.kind, r.version = parts[0], parts[1]
 		switch r.kind {
-		case "desktop", "titanx", "web":
+		case "desktop", "titanx":
 		default:
-			return request{}, errInput
-		}
-	case 3:
-		r.kind, r.version, r.token = parts[0], parts[1], parts[2]
-		if r.kind != "web-rollback" || !digestPattern.MatchString(r.token) {
 			return request{}, errInput
 		}
 	default:
@@ -52,13 +47,10 @@ func (r request) line() string {
 	if r.kind != "" {
 		text = r.kind + " " + text
 	}
-	if r.token != "" {
-		text += " " + r.token
-	}
 	return text
 }
-func (s *Service) Request(ctx context.Context, kind, version, token string) error {
-	req := request{kind, version, token}
+func (s *Service) Request(ctx context.Context, kind, version string) error {
+	req := request{kind, version}
 	if parsed, e := parse(req.line()); e != nil || parsed != req {
 		return errInput
 	}
@@ -69,20 +61,8 @@ func (s *Service) Request(ctx context.Context, kind, version, token string) erro
 	if m["state"] == "downloading" || m["state"] == "installing" {
 		return errBusy
 	}
-	switch kind {
-	case "desktop", "titanx":
-		if version != s.Version || !s.Needed(kind) {
-			return errComponent
-		}
-	case "web-rollback":
-		offer := s.Rollback()
-		if offer["version"] != version || offer["token"] != token {
-			return errVersion
-		}
-	case "web":
-		if !s.WebSupported() {
-			return errVersion
-		}
+	if kind != "" && (version != s.Version || !s.Needed(kind)) {
+		return errComponent
 	}
 	return s.submit(ctx, req)
 }
@@ -129,22 +109,12 @@ func (s *Service) serve(ctx context.Context, c net.Conn) error {
 	})
 }
 func (s *Service) install(ctx context.Context, req request, ack func()) error {
-	state := "downloading"
-	if req.kind == "web-rollback" {
-		state = "installing"
-	}
-	if e := s.record(req, state, nil); e != nil {
+	if e := s.record(req, "downloading", nil); e != nil {
 		return e
 	}
 	ack()
 	mark := func() error { return s.record(req, "installing", nil) }
-	var e error
-	if req.kind == "web" || req.kind == "web-rollback" {
-		_, e = s.activateWeb(ctx, req, "", "", mark)
-	} else {
-		e = s.installPackages(ctx, req, mark, true)
-	}
-	if e != nil {
+	if e := s.installPackages(ctx, req, mark, true); e != nil {
 		return errors.Join(e, s.record(req, "failed", e))
 	}
 	return s.record(req, "installed", nil)

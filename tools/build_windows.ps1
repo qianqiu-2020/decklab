@@ -119,7 +119,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Public API/configuration documentation inventory failed.' }
     if (-not $LocalFast) { & (Join-Path $PSScriptRoot 'test_windows_regressions.ps1') -Python $python -PackagingOnly }
     Write-Phase 'Source checks passed'
-    $version = (& $python -c 'from decklab_core.version import __version__; print(__version__)').Trim()
+    $version = (& $python -c 'from tools.release_inputs.version import __version__; print(__version__)').Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the bundle version.' }
     $edition = if ($NexusUpdateBase) { 'internal' } else { 'community' }
     $profile = if ($CoreOnly) { 'core' } elseif ($WithoutDesktop) { 'station' } else { 'complete' }
@@ -139,10 +139,10 @@ try {
     if ($NexusUpdateBase) {
         $updateArguments = @((Split-Path -Parent $updateChannel), $NexusUpdateBase)
         if ($NexusUpdateCA) { $updateArguments += (Resolve-Path -LiteralPath $NexusUpdateCA).ProviderPath }
-        & $python -c 'import sys; from decklab_core.updates import write_packaged_update_channel; write_packaged_update_channel(*sys.argv[1:])' @updateArguments
+        & $python -c 'import sys; from tools.release_inputs.updates import write_packaged_update_channel; write_packaged_update_channel(*sys.argv[1:])' @updateArguments
         if ($LASTEXITCODE -ne 0) { throw 'Invalid private Nexus update configuration.' }
     } else {
-        & $python -c 'import sys; from decklab_core.updates import write_packaged_update_channel; write_packaged_update_channel(sys.argv[1])' (Split-Path -Parent $updateChannel)
+        & $python -c 'import sys; from tools.release_inputs.updates import write_packaged_update_channel; write_packaged_update_channel(sys.argv[1])' (Split-Path -Parent $updateChannel)
         if ($LASTEXITCODE -ne 0) { throw 'Could not set the community update channel.' }
     }
     $fleetArguments = @((Split-Path -Parent $updateChannel))
@@ -151,19 +151,19 @@ try {
         if (!$FleetCenterURL) { throw 'FleetCenterCA requires FleetCenterURL.' }
         $fleetArguments += (Resolve-Path -LiteralPath $FleetCenterCA).ProviderPath
     }
-    & $python -c 'import sys; from decklab_core.fleet_defaults import write_packaged_center; write_packaged_center(*sys.argv[1:])' @fleetArguments
+    & $python -c 'import sys; from tools.release_inputs.fleet_defaults import write_packaged_center; write_packaged_center(*sys.argv[1:])' @fleetArguments
     if ($LASTEXITCODE -ne 0) { throw 'Invalid resource center defaults.' }
     $legacyArguments = @((Split-Path -Parent $updateChannel), $edition)
     if ($LegacyComponents) { $legacyArguments += (Resolve-Path -LiteralPath $LegacyComponents).Path }
-    & $python -c 'import sys; from decklab_core.legacy_components import stage_legacy_components; stage_legacy_components(*sys.argv[1:])' @legacyArguments
+    & $python -c 'import sys; from tools.release_inputs.legacy_components import stage_legacy_components; stage_legacy_components(*sys.argv[1:])' @legacyArguments
     if ($LASTEXITCODE -ne 0) { throw 'Invalid legacy component configuration.' }
     $defaultsArguments = @((Split-Path -Parent $updateChannel))
     if ($StationDefaults) { $defaultsArguments += $StationDefaults }
-    & $python -c 'import sys; from decklab_core.station_defaults import write_packaged_defaults; write_packaged_defaults(*sys.argv[1:])' @defaultsArguments
+    & $python -c 'import sys; from tools.release_inputs.station_defaults import write_packaged_defaults; write_packaged_defaults(*sys.argv[1:])' @defaultsArguments
     if ($LASTEXITCODE -ne 0) { throw 'Invalid private station defaults.' }
     $exampleArguments = @((Split-Path -Parent $updateChannel))
     if ($FastbootExamples) { $exampleArguments += (Resolve-Path -LiteralPath $FastbootExamples).Path }
-    & $python -c 'import sys; from decklab_core.fastboot_examples import stage_examples; stage_examples(*sys.argv[1:])' @exampleArguments
+    & $python -c 'import sys; from tools.release_inputs.fastboot_examples import stage_examples; stage_examples(*sys.argv[1:])' @exampleArguments
     if ($LASTEXITCODE -ne 0) { throw 'Invalid bundled Fastboot examples.' }
     $dockerInstallerTarget = Join-Path $bundle '_internal\station-docker-installer.txt'
     if ($StationDockerInstaller) {
@@ -174,12 +174,12 @@ try {
     if ($VisualCases) {
         $catalogue = Join-Path $bundle '_internal\visual-cases.json'
         Copy-Item -LiteralPath $VisualCases -Destination $catalogue
-        & $python -c 'import sys; from pathlib import Path; from decklab_core.visual_suites import load_catalogue; assert load_catalogue(Path(sys.argv[1]), component_root=Path(sys.argv[1]).parent).get(''cases'')' $catalogue
+        & $python -c 'import sys; from pathlib import Path; from tools.release_inputs.visual_suites import load_catalogue; assert load_catalogue(Path(sys.argv[1]), component_root=Path(sys.argv[1]).parent).get(''cases'')' $catalogue
         if ($LASTEXITCODE -ne 0) { throw 'The registered graphical case catalogue is invalid.' }
     }
     if ($VisualFixtures) {
         $fixtures = Join-Path $bundle '_internal\visual-fixtures'
-        & $python -c 'import sys; from decklab_core.visual_fixtures import stage_samples; stage_samples(*sys.argv[1:])' $VisualFixtures $fixtures
+        & $python -c 'import sys; from tools.release_inputs.visual_fixtures import stage_samples; stage_samples(*sys.argv[1:])' $VisualFixtures $fixtures
         if ($LASTEXITCODE -ne 0) { throw 'The graphical case samples are invalid.' }
     }
 
@@ -211,7 +211,7 @@ try {
     $launchers = Join-Path $root 'tools\windows-launchers'
     foreach ($name in @('Start-decklab.cmd', 'Start-decklab-LAN.cmd', 'Start-decklab-LAN.ps1',
                        'Get-decklab-LANFirewall.ps1', 'Start-decklab-LAN-Open.cmd', 'Start-decklab-LAN-Open.ps1',
-                       'decklabctl.cmd', 'decklab-admin.cmd', 'Start-decklab-Web.cmd', 'Start-decklab-Backend.cmd')) {
+                       'decklabctl.cmd', 'decklab-admin.cmd')) {
         Copy-Item -LiteralPath (Join-Path $launchers $name) -Destination $bundle
     }
     $lanProfile = Join-Path $bundle 'lan-firewall.json'
@@ -238,8 +238,6 @@ try {
 
     & (Join-Path $bundle 'decklab.exe') --help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Packaged host launcher failed.' }
-    & (Join-Path $bundle 'decklab.exe') update-web --help | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Packaged Web update launcher failed.' }
     if (-not $LocalFast -or $ValidateRuntime) {
         & (Join-Path $bundle 'decklab.exe') ctl --help | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Packaged CLI launcher failed.' }

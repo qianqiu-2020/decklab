@@ -16,6 +16,9 @@ from tools.install_components import executor_metadata, tree_inventory
 from tools.package_desktop_runtime import MANIFEST, RESOURCE_PATH, WRAPPERS, publish, validate
 
 SOURCE = ROOT / 'native/desktop-worker'
+DESKTOP_RUNTIME = Path(RESOURCE_PATH)
+MACHINES = {'amd64': ('x86_64', 62), 'arm64': ('aarch64', 183),
+            'riscv64': ('riscv64', 243)}
 NOTICES = {
     'LICENSE': '911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad',
     'PATENTS': '96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc',

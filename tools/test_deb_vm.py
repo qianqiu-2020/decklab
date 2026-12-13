@@ -22,12 +22,10 @@ CHECK = r'''
 import grp, importlib.util, os, pathlib, pwd, stat, subprocess, time
 import installed_native_check as native
 from contextlib import contextmanager
-from hashlib import sha256
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from http.cookiejar import CookieJar
 from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
-from zipfile import ZipFile
 import json
 
 # Measure the service actions requested by DeckLab's package scripts. Keep
@@ -49,8 +47,7 @@ def check_browser_session(browser):
         assert access['admin_signed_in'] is True and access['admin_browser_session'] is True
 
 def first_login():
-    # Persist the administrator password where both the Web service and
-    # component updater will find it, including after a service restart.
+    # Verify the administrator login survives service restarts.
     origin = 'http://127.0.0.1:8898'
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
@@ -124,47 +121,6 @@ def credentials(phase):
         args.append('--native')
     subprocess.run(['sudo', '-u', 'decklab', 'python3', '/tmp/installed_ssh_credentials_check.py', *args],
                    check=True, timeout=20)
-
-def check_web_component(expected_config):
-    archive = pathlib.Path('/tmp/decklab-web-fixture.zip')
-    if not archive.is_file():
-        return
-    metadata = json.loads(pathlib.Path('/tmp/decklab-web-fixture.json').read_text())
-
-    def page(route):
-        with station_request('http://127.0.0.1:8898' + route, timeout=5) as response:
-            return response.read()
-
-    def role(unit):
-        return command('systemctl', 'show', '-p', 'MainPID', '-p', 'InvocationID', unit)
-
-    def snapshot():
-        return (json.loads(page('/healthz')), sha256(page('/index.html')).hexdigest(),
-                tuple(role(unit) for unit in ('decklab-collector.service', 'decklab-agent-runner.service')))
-
-    original, original_index, roles = snapshot()
-    assert original['web_assets'] is None and original['web_runtime'] is None
-    assert original['web_runtime_supported']
-    with ZipFile(archive) as bundle:
-        candidate_index = sha256(bundle.read('index.html')).hexdigest()
-
-    command('decklab-web-update', '--archive', str(archive), '--sha256', metadata['sha256'])
-    active, served_index, active_roles = snapshot()
-    assert active['web_assets'] == {'version': metadata['version'], 'sha256': metadata['sha256']}
-    assert bool(active['web_runtime']) == metadata['runtime']
-    assert active['pid'] != original['pid'] and served_index == candidate_index
-    assert active_roles == roles and ready() == first
-    check_mcp()
-
-    command('decklab-web-update', '--rollback')
-    restored, served_index, restored_roles = snapshot()
-    assert restored['web_assets'] == original['web_assets']
-    assert restored['web_runtime'] == original['web_runtime']
-    assert restored['pid'] != active['pid'] and served_index == original_index
-    assert restored_roles == roles and ready() == first
-    check_mcp()
-    assert config.read_bytes() == expected_config and marker.read_text() == 'preserve runtime across service upgrades'
-    print('PASS: installed updater switched and rolled back Web runtime without restarting the collector or Agent', flush=True)
 
 def check_image_workspace(url, certificate):
     import tempfile
@@ -266,7 +222,6 @@ for family in ('-4', '-6'):
         subprocess.run(['ip', family, 'route', 'del', 'default'], check=True)
     assert not command('ip', family, 'route', 'show', 'default').strip()
 assert importlib.util.find_spec('mcp') is None
-assert not os.environ.get('DECKLAB_MCP_PYTHON')
 browser = first_login()
 first = ready()
 fingerprint = pathlib.Path('/usr/lib/decklab/.collector-build-id')
@@ -342,8 +297,9 @@ with https_acceptance(config) as (check_https, image_https):
     for unit in ('decklab.service', 'decklab-collector.service'):
         assert command('systemctl', 'is-active', unit).strip() == 'active'
     subprocess.run(['decklabctl', 'devices'], env=dict(os.environ, DECKLAB_TOKEN=owner_password), check=True)
+    assert ready() == first
+    check_https()
     credentials('seed')
-    check_web_component(config.read_bytes())
     check_browser_session(browser)
     unchanged = install('/tmp/decklab.deb')
     assert 'collector kept running (collector code unchanged)' in unchanged
@@ -450,19 +406,15 @@ def main():
     parser.add_argument('--package', type=Path, help='test this already-built package instead of building')
     parser.add_argument('--upgrade-from', type=Path, help='previously released package to install first')
     parser.add_argument('--wrong-edition', type=Path, help='alternate-channel package to reject before and after that upgrade')
-    parser.add_argument('--web-archive', type=Path, help='Web component bound to the package under test')
-    parser.add_argument('--web-metadata', type=Path, help='reviewed metadata for --web-archive')
     parser.add_argument('--image-workspace', action='store_true', help='exercise local image import via installed HTTPS MCP and Web')
     parser.add_argument('--https-coexistence', action='store_true',
                         help='verify native HTTPS and a second TLS proxy across upgrade, reinstall and Web restart')
     args = parser.parse_args()
     if not args.package and not args.terminal_worker:
         parser.error('building from source requires --terminal-worker')
-    if bool(args.web_archive) != bool(args.web_metadata):
-        parser.error('--web-archive and --web-metadata must be provided together')
     if args.wrong_edition and not args.upgrade_from:
         parser.error('--wrong-edition requires --upgrade-from')
-    for package_path in (args.package, args.upgrade_from, args.wrong_edition, args.web_archive, args.web_metadata):
+    for package_path in (args.package, args.upgrade_from, args.wrong_edition):
         if package_path is not None and not package_path.is_file():
             parser.error('package must be an existing regular file: ' + str(package_path))
     image = args.image.resolve()
@@ -547,9 +499,6 @@ def main():
                     files.append((flag, flag.name))
                 if args.wrong_edition:
                     files.append((args.wrong_edition.resolve(), 'decklab-other-edition.deb'))
-                if args.web_archive:
-                    files.extend(((args.web_archive.resolve(), 'decklab-web-fixture.zip'),
-                                  (args.web_metadata.resolve(), 'decklab-web-fixture.json')))
                 for source, destination in files:
                     subprocess.run(scp + [str(source), 'decklab@127.0.0.1:/tmp/' + destination], check=True)
                 subprocess.run(ssh + ['sudo env DEBIAN_FRONTEND=noninteractive python3 /tmp/check.py'], check=True, timeout=600)

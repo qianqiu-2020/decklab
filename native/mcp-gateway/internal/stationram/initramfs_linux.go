@@ -161,7 +161,7 @@ func newc(w io.Writer, inode int, name string, mode int, n int64, src io.Reader)
 }
 func (b *builder) appendRoot(w io.Writer, original, module []byte, packed *os.File, buildroot bool) error {
 	script := func(index int, name, asset string, mode int) error {
-		data, e := os.ReadFile(filepath.Join(b.assets, "decklab_core", asset))
+		data, e := os.ReadFile(filepath.Join(b.assets, "ramboot", asset))
 		if e != nil || len(data) == 0 || len(data) > 1<<20 {
 			return errors.New("missing RAM root script")
 		}

@@ -125,8 +125,8 @@ export function create(options: DiagnosticsOptions) {
     return value != null && Number.isFinite(value) ? options.formatBytes(value) : '';
   }
 
-  async function activation(target: string): Promise<Report> {
-    const snapshot = await request<Activation>('/api/settings' + (target === 'backend' ? '?target=backend' : ''));
+  async function activation(): Promise<Report> {
+    const snapshot = await request<Activation>('/api/settings');
     const attempt = snapshot.activation || {};
     const sections: Section[] = [], section = addTo(sections);
     section('配置修订', [['已保存的配置修订', snapshot.revision], ['当前生效的配置修订', snapshot.active_revision],
@@ -393,7 +393,7 @@ export function create(options: DiagnosticsOptions) {
   draw();
   return {
     system: () => open('运行状态', null, () => stationReport(request, window.location.origin, options.formatBytes)),
-    activation: (target: string) => open('配置应用详情', null, () => activation(target)),
+    activation: () => open('配置应用详情', null, activation),
     device: (ctx: DeviceContext | null) => { if (ctx) open('设备诊断', ctx, () => device(ctx)); },
     task: (ctx: DeviceContext | null, id: string) => open('任务详情', ctx, () => task(ctx, id)),
     selectionChanged: () => { if (active?.context && dialog.open) close(); },

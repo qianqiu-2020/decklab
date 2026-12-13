@@ -11,19 +11,15 @@ import (
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationcli"
-
 	"decklab/mcp-gateway/internal/stationentry"
 )
 
 // Platform-only installation commands do not change the collector's inputs.
 var stationWebCommand, stationCollectorCommand, stationAgentCommand, stationTitanXCommand func([]string) error
-var stationBackendCommand, stationAdminCommand, stationUpdateCommand, stationDemoCommand func([]string) error
+var stationAdminCommand, stationUpdateCommand, stationDemoCommand func([]string) error
 var platformCommand func([]string, io.Writer) (bool, error)
 
 func run() error {
-	if len(os.Args) > 1 && os.Args[1] == "station-backend" && stationBackendCommand != nil {
-		return stationBackendCommand(os.Args[2:])
-	}
 	if len(os.Args) > 1 && os.Args[1] == "demo" && stationDemoCommand != nil {
 		return stationDemoCommand(os.Args[2:])
 	}
@@ -49,7 +45,7 @@ func run() error {
 	}
 	if len(os.Args) > 1 && stationUpdateCommand != nil {
 		switch os.Args[1] {
-		case "update", "update-web", "update-worker", "update-interrupted":
+		case "update", "update-worker", "update-interrupted":
 			return stationUpdateCommand(os.Args[1:])
 		}
 	}

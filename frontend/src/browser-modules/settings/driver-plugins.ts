@@ -81,7 +81,7 @@ export class DriverPlugins extends Component<Props, State> {
           onClick:() => void this.refresh()}, '刷新状态')),
       error && h('div', {role:'alert'}, h('p', null, error), action),
       loading ? h('p', null, '正在读取插件目录…') :
-        !available && !error ? h('p', null, unavailable_reason || '请在连接控制器的板卡后端安装插件。') : null,
+        !available && !error ? h('p', null, unavailable_reason || '请在连接控制器的工位安装插件。') : null,
       available && plugins.map(plugin => {
         const submitted = plugin.state === 'available' && submissionError?.id === plugin.id ? submissionError.message : '';
         const installing = starting === plugin.id || plugin.state === 'installing';

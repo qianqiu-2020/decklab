@@ -1,9 +1,7 @@
-// Package stationsettings implements the station settings API for both the
-// Web service and its optional remote hardware backend.
+// Package stationsettings implements settings shared by the local Web service and collector.
 package stationsettings
 
 import (
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,13 +15,11 @@ type Object = map[string]any
 
 // Keep field ordering stable for existing settings pages and previews.
 var fields = []struct{ name, fallback string }{
-	{"BACKEND_URL", ""}, {"BACKEND_TOKEN", ""}, {"BACKEND_CA", ""},
-	{"BACKEND_BIND", "127.0.0.1"}, {"BACKEND_PORT", "8899"}, {"BACKEND_CERT", ""}, {"BACKEND_KEY", ""},
 	{"BASE", ""}, {"STATIC", ""}, {"SOCKET", ""}, {"HANDOFF", ""}, {"BY_PATH", "/dev/serial/by-path"},
 	{"RESCUE_BIN", "/usr/local/sbin/decklab-rescue.sh"}, {"PORT", "8898"}, {"HTTPS_PORT", "8443"},
 	{"HTTPS_CERT_MODE", "auto"}, {"HTTPS_CERT", ""}, {"HTTPS_KEY", ""}, {"HTTPS_LISTEN_ADDRESSES", ""},
 	{"BIND", "127.0.0.1"}, {"PUBLIC_ORIGIN", ""}, {"AUTH_TOKEN", ""}, {"AGENT_TOKENS_FILE", ""},
-	{"TRUST_LOOPBACK", "0"}, {"MCP_ENABLED", "1"}, {"MCP_PYTHON", ""}, {"MCP_ALLOWED_HOSTS", ""},
+	{"TRUST_LOOPBACK", "0"}, {"MCP_ENABLED", "1"}, {"MCP_ALLOWED_HOSTS", ""},
 	{"BAUD", "115200"}, {"DATA_BITS", "8"}, {"PARITY", "N"}, {"STOP_BITS", "1"}, {"FLOW_CONTROL", "none"}, {"NEWLINE", "auto"},
 	{"SSH_USER", "root"}, {"SSH_PASSWORD", "bianbu"}, {"CONSOLE_USER", ""}, {"CONSOLE_PASSWORD", ""},
 	{"PROBE", "linux"}, {"PROBE_COMMAND", ""}, {"AUTO_CONFIGURE_SSH", "1"},
@@ -56,9 +52,9 @@ func set(keys string) map[string]bool {
 
 var (
 	live    = set("TEAM_CATALOGUE_URL TEAM_CATALOGUE_TOKEN FLASH_K3_USB_SPEED FLASH_USB2_PORTS")
-	secret  = set("TEAM_CATALOGUE_TOKEN BACKEND_TOKEN AUTH_TOKEN SSH_PASSWORD CONSOLE_PASSWORD")
-	paths   = set("BACKEND_CA BACKEND_CERT BACKEND_KEY BASE STATIC SOCKET HANDOFF BY_PATH RESCUE_BIN AGENT_TOKENS_FILE MCP_PYTHON PROFILES HARDWARE FLASH DESKTOP FLASH_EXECUTOR FLASH_LOADERS HTTPS_CERT HTTPS_KEY")
-	control = set("BACKEND_URL BACKEND_TOKEN BACKEND_CA PORT HTTPS_PORT BIND PUBLIC_ORIGIN AUTH_TOKEN AGENT_TOKENS_FILE TRUST_LOOPBACK HTTPS_CERT_MODE HTTPS_CERT HTTPS_KEY HTTPS_LISTEN_ADDRESSES MCP_ENABLED MCP_PYTHON MCP_ALLOWED_HOSTS STATIC UI_LANGUAGE SHARE_SECONDS")
+	secret  = set("TEAM_CATALOGUE_TOKEN AUTH_TOKEN SSH_PASSWORD CONSOLE_PASSWORD")
+	paths   = set("BASE STATIC SOCKET HANDOFF BY_PATH RESCUE_BIN AGENT_TOKENS_FILE PROFILES HARDWARE FLASH DESKTOP FLASH_EXECUTOR FLASH_LOADERS HTTPS_CERT HTTPS_KEY")
+	control = set("PORT HTTPS_PORT BIND PUBLIC_ORIGIN AUTH_TOKEN AGENT_TOKENS_FILE TRUST_LOOPBACK HTTPS_CERT_MODE HTTPS_CERT HTTPS_KEY HTTPS_LISTEN_ADDRESSES MCP_ENABLED MCP_ALLOWED_HOSTS STATIC UI_LANGUAGE SHARE_SECONDS")
 	docs    = []string{"agent_tokens", "desktop", "flash", "hardware", "profiles"}
 )
 
@@ -77,12 +73,17 @@ func startup(base string) map[string]string {
 }
 
 func (s *Service) effective(snapshot *stationconfig.Snapshot) map[string]string {
-	env := maps.Clone(s.defaults)
-	for k, v := range stationconfig.ObjectAt(snapshot.Saved, "environment") {
-		env[k], _ = v.(string)
-	}
+	// Resolve only the fields this version supports. A saved setting cannot
+	// extend the list of fields accepted by the settings API.
+	env := make(map[string]string, len(fields))
+	saved := stationconfig.ObjectAt(snapshot.Saved, "environment")
 	for _, f := range fields {
-		if _, ok := env[f.name]; ok {
+		if value, ok := saved[f.name].(string); ok {
+			env[f.name] = value
+			continue
+		}
+		if value, ok := s.defaults[f.name]; ok {
+			env[f.name] = value
 			continue
 		}
 		switch f.name {
@@ -106,18 +107,7 @@ func (s *Service) effective(snapshot *stationconfig.Snapshot) map[string]string 
 	}
 	return env
 }
-func scopeAllows(role, key string) bool {
-	switch role {
-	case "web":
-		return control[key] || key == "BASE"
-	case "backend":
-		return !control[key] || key == "BACKEND_TOKEN"
-	}
-	return role == ""
-}
-func documentAllowed(role, key string) bool {
-	return slices.Contains(docs, key) && (role == "" || (role == "web") == (key == "agent_tokens"))
-}
+func documentAllowed(key string) bool { return slices.Contains(docs, key) }
 func metadata(name string) Object {
 	restart := "collector"
 	switch {

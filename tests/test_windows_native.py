@@ -79,6 +79,24 @@ class WindowsInstallerDefaults(unittest.TestCase):
         self.assertIn('exit 1223', helper)
         self.assertIn('driverresult <> 1223', self.sections['code'])
 
+    def test_upgrade_rechecks_target_and_keeps_stopped_station_launch_directory(self):
+        code = self.sections['code']
+        prepare = code.split('function preparetoinstall(', 1)[1].split('procedure curpagechanged(', 1)[0]
+        # Back from Preparing may change {app}. Reject that change before touching a new directory.
+        self.assertRegex(prepare, r"(?s)dir := removebackslashunlessroot\(expandconstant\('\{app\}'\)\);.*?"
+                                  r"if previoussplit and \(dir <> previousdir\) then\s+begin[^;]*stoppedstationdirectory"
+                                  r".*?\bexit;.*?createprivatedirectory\(dir\).*?prepareexistinginstall\(dir\)")
+        inspect = code.split('function prepareexistinginstall(', 1)[1].split('function retirementrequired(', 1)[0]
+        self.assertNotRegex(inspect, r"if\s+previousmode\s*<>\s*0\s+then\s+exit")
+        self.assertRegex(inspect, r"(?s)inspectstation\(dir, ' -stopsplitstation', code\).*?"
+                                  r"previousdir := dir;.*?previousmode := code div 65536")
+        # Cancelling after editing the directory never runs an executable or script from the new target.
+        launch = code.split('function hostprogram(', 1)[1].split('procedure deinitializesetup', 1)[0]
+        self.assertNotIn('{app}', launch)
+        self.assertIn("addbackslash(previousdir) + 'decklab.exe'", launch)
+        self.assertRegex(launch, r'(?s)-file ".*?addbackslash\(previousdir\)\s*\+\s*launcher')
+        self.assertIn("execasoriginaluser(hostprogram(''), hostarguments(''), previousdir,", code)
+
     def test_automatic_upgrade_deselects_usb_driver(self):
         for path in ('native/mcp-gateway/internal/stationupdate/platform_windows.go',
                      'tools/test_windows_installer.ps1'):
@@ -118,6 +136,8 @@ class WindowsNativeTest(unittest.TestCase):
         native.copy_assets(self.bundle, target)
         self.assertEqual(inventory(target)['findings'], {})
         self.assertFalse((target / 'vendor/python').exists())
+        for name in ('client-downloads.json', 'decklabctl.py', 'serialctl.py'):
+            self.assertFalse((target / name).exists())
         for name in native.BROWSER + native.SCRIPTS:
             self.assertTrue((target / name).exists())
 
@@ -237,7 +257,6 @@ class WindowsNativeTest(unittest.TestCase):
     def test_receipt_excludes_python_and_binds_notices(self):
         self.put('installation.json', b'{"profile":"station","titanx_component":true}')
         self.put('_internal/mcp-catalog.json', b'catalog')
-        self.put('_internal/client-downloads.json', native.client_download(native.ROOT))
         notice = self.put('third-party/mcp-gateway/Go/LICENSE')
         native.finalize(self.bundle)
         metadata = json.loads((self.bundle / 'installation.json').read_bytes())
@@ -249,6 +268,11 @@ class WindowsNativeTest(unittest.TestCase):
               patch.object(native, 'verify_installed_markdown'), patch.object(native, 'gateway'),
               patch.object(native, 'terminal_receipt'), patch.object(native.build_visual_runner, 'verify')):
             self.assertEqual(native.verify(self.bundle)['python_inventory']['findings'], {})
+            for name in ('_internal/client-downloads.json', '_internal/decklabctl.py', 'serialctl.py'):
+                retired = self.put(name)
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Retired Python client'):
+                    native.verify(self.bundle)
+                retired.unlink()
             notice.write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError, 'notices'):
                 native.verify(self.bundle)

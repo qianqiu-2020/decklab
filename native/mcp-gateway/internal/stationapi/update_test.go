@@ -37,7 +37,7 @@ func TestUpdateMCPReadOnly(t *testing.T) {
 			t.Fatal("non-owner update access")
 		}
 		result, e := client.Session("Bearer fixture", "web", "").Action(t.Context(), Attachment{}, name, args)
-		if e != nil || calls != i+1 || result["local_install"] == true || obj(result, "web_component")["can_install"] == true || obj(result, "update_install_failure")["error"] != nil {
+		if e != nil || calls != i+1 || result["local_install"] == true || has(result, "web_component") || obj(result, "update_install_failure")["error"] != nil {
 			t.Fatal(name, result, e)
 		}
 	}

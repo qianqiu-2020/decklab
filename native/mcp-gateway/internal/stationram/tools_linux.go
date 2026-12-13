@@ -43,7 +43,7 @@ func Available(assets string) string {
 		return "控制机缺少内存启动工具 " + strings.Join(missing, ", ")
 	}
 	for _, name := range []string{"ramboot-root.sh", "ramboot-buildroot-init.sh"} {
-		if s, e := os.Lstat(filepath.Join(assets, "decklab_core", name)); e != nil || !s.Mode().IsRegular() || s.Size() == 0 || s.Size() > 1<<20 {
+		if s, e := os.Lstat(filepath.Join(assets, "ramboot", name)); e != nil || !s.Mode().IsRegular() || s.Size() == 0 || s.Size() > 1<<20 {
 			return "控制机缺少内存启动脚本"
 		}
 	}

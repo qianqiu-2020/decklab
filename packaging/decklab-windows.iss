@@ -32,15 +32,8 @@
 #else
   #define RetainsTitanX "False"
 #endif
-#if !FileExists(BundleDir + "\_internal\PIL\_avif.cp312-win_amd64.pyd")
-  #define RetirePillowAvif
-#endif
-#if FileExists(BundleDir + "\_internal\terminal-worker\decklab-terminal-worker.exe")
-  #define NativeTerminalWorker
-#endif
-
-#if FileExists(BundleDir + "\_internal\mcp-catalog.json")
-  #define NativeStation
+#if !FileExists(BundleDir + "\_internal\mcp-catalog.json") || !FileExists(BundleDir + "\_internal\terminal-worker\decklab-terminal-worker.exe")
+  #error "Build the native DeckLab station and terminal worker before compiling Setup"
 #endif
 
 #ifndef RetirementTransactionSource
@@ -106,30 +99,8 @@ Source: "{#BundleDir}\Install-decklab-USB-Driver.ps1"; Flags: dontcopy
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Excludes: "data\*,\bundle-manifest.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
-#ifndef NativeStation
-Type: filesandordirs; Name: "{app}\desktop-component"
-#endif
 #ifdef BundledTitanX
 Type: files; Name: "{app}\titanx\component-manifest.json"
-#endif
-#ifndef NativeStation
-; Remove files from the pre-component runtime on in-place upgrades.
-Type: filesandordirs; Name: "{app}\_internal\skills\decklab-board"
-Type: filesandordirs; Name: "{app}\_internal\desktop-runtime"
-Type: filesandordirs; Name: "{app}\_internal\aardwolf"
-Type: filesandordirs; Name: "{app}\_internal\vncdotool"
-Type: filesandordirs; Name: "{app}\_internal\twisted"
-Type: filesandordirs; Name: "{app}\_internal\asysocks"
-Type: filesandordirs; Name: "{app}\_internal\asyauth"
-Type: filesandordirs; Name: "{app}\_internal\minikerberos"
-Type: filesandordirs; Name: "{app}\_internal\unicrypto"
-Type: filesandordirs; Name: "{app}\_internal\pydantic_core"
-Type: filesandordirs; Name: "{app}\_internal\rpds"
-Type: filesandordirs; Name: "{app}\_internal\mcp"
-Type: filesandordirs; Name: "{app}\_internal\mcp_types"
-Type: filesandordirs; Name: "{app}\_internal\uvicorn"
-Type: files; Name: "{app}\_internal\requirements-mcp.txt"
-Type: files; Name: "{app}\_internal\pyproject.toml"
 #endif
 ; Register the previous host with Restart Manager and remove renamed launchers.
 Type: files; Name: "{app}\seriald.exe"
@@ -183,6 +154,8 @@ english.CloseOtherSession=DeckLab is running from this directory in another Wind
 chinesesimplified.CloseOtherSession=另一个 Windows 登录会话正在从此目录运行 DeckLab。请关闭那个 DeckLab 窗口，再运行安装器。
 english.UnknownUpdateLauncher=Setup could not identify how to restart the current DeckLab. Open DeckLab from its Start menu shortcut and retry.
 chinesesimplified.UnknownUpdateLauncher=无法识别当前 DeckLab 的启动方式。请通过开始菜单的 DeckLab 快捷方式启动后再更新。
+english.StoppedStationDirectory=Setup already stopped DeckLab. Keep the original installation folder or cancel Setup to restart the previous workstation.
+chinesesimplified.StoppedStationDirectory=安装器已停止原工位。请保留原安装目录，或取消安装以重新启动原工位。
 english.StationStillRunning=DeckLab could not confirm that the workstation and its workers stopped. Check running tasks and board ownership before retrying.
 chinesesimplified.StationStillRunning=安装器未确认工位和后台程序都已停止。请检查在途任务和板卡占用后再试。
 english.UsbDriverSkipped=DeckLab is installed. Before flashing, use the Start menu to install the USB driver or ask your administrator to provide it.
@@ -207,7 +180,7 @@ Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoP
 [Code]
 var
   PreviousMode, PreviousPort, RetirementExitCode: Integer;
-  RetirementRoot: String;
+  RetirementRoot, PreviousDir: String;
   RetirementToolsReady, NativeInstallStarted, NativeInstallDone, RetirementAccepted, PreviousSplit: Boolean;
   PreserveTitanX: Boolean;
   SuggestedFreshDir, CreatedFreshDir: String;
@@ -247,7 +220,16 @@ begin
 end;
 #endif
 
-function PrepareExistingInstall(var NeedsRestart: Boolean): String;
+function InspectStation(Dir, Options: String; var Code: Integer): Boolean;
+begin
+  Result := Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{tmp}\windows-upgrade-mode.ps1') + '" -InstallDir "' +
+    RemoveBackslashUnlessRoot(Dir) + '"' + Options,
+    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+function PrepareExistingInstall(Dir: String): String;
 var
   Code: Integer;
   Edition, OldDir: String;
@@ -255,7 +237,7 @@ begin
   Result := '';
   Edition := GetPreviousData('ReleaseEdition', '');
   if ((Edition <> '') and (Edition <> '{#ReleaseEdition}')) or
-      not EditionMatches(ExpandConstant('{app}')) then
+      not EditionMatches(Dir) then
   begin
     Result := ExpandConstant('{cm:EditionMismatch}');
     Exit;
@@ -263,32 +245,46 @@ begin
   if RegQueryStringValue(HKA,
     'Software\Microsoft\Windows\CurrentVersion\Uninstall\{51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA}_is1',
     'InstallLocation', OldDir) and (OldDir <> '') and
-    (CompareText(RemoveBackslashUnlessRoot(OldDir), ExpandConstant('{app}')) <> 0) then
+    (CompareText(RemoveBackslashUnlessRoot(OldDir), Dir) <> 0) then
     if not EditionMatches(OldDir) then
     begin
       Result := ExpandConstant('{cm:EditionMismatch}');
       Exit;
     end;
 #ifndef BundledTitanX
-  PreserveTitanX := HasTitanX(ExpandConstant('{app}'));
+  PreserveTitanX := HasTitanX(Dir);
   if (HasTitanX(OldDir) and
-      (CompareText(RemoveBackslashUnlessRoot(OldDir), RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) <> 0)) or
+      (CompareText(RemoveBackslashUnlessRoot(OldDir), Dir) <> 0)) or
       (PreserveTitanX and (not {#RetainsTitanX} or ('{#ReleaseEdition}' <> 'internal') or
-      not FileExists(AddBackslash(ExpandConstant('{app}')) + 'bundle-manifest.json'))) then
+      not FileExists(AddBackslash(Dir) + 'bundle-manifest.json'))) then
   begin
     Result := ExpandConstant('{cm:TitanXMissing}');
     Exit;
   end;
 #endif
-  if PreviousMode <> 0 then Exit;
-  if not IsAutomaticUpdate and not (FileExists(ExpandConstant('{app}\decklab.exe')) or
-      FileExists(ExpandConstant('{app}\seriald.exe'))) then Exit;
+  { A stopped station may no longer have a process from which to
+    recover the original arguments. }
+  if not PreviousSplit then PreviousMode := 0;
   ExtractTemporaryFile('windows-upgrade-mode.ps1');
   ExtractTemporaryFile('windows-process-launch.cs');
-  if Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
-    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
-    ExpandConstant('{tmp}\windows-upgrade-mode.ps1') + '" -InstallDir "' + ExpandConstant('{app}') + '" -StopSplitStation',
-    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then
+  { Avoid starting a second collector when the registered installation
+    is running from a different directory. }
+  if (OldDir <> '') and DirExists(OldDir) and
+      (CompareText(RemoveBackslashUnlessRoot(OldDir), Dir) <> 0) then
+  begin
+    if not InspectStation(OldDir, '', Code) then
+      Result := ExpandConstant('{cm:UnknownUpdateLauncher}')
+    else if Code <> 0 then
+      Result := ExpandConstant('{cm:StationStillRunning}');
+    if Result <> '' then
+    begin
+      Log(Result);
+      Exit;
+    end;
+  end;
+  if not IsAutomaticUpdate and not (FileExists(AddBackslash(Dir) + 'decklab.exe') or
+      FileExists(AddBackslash(Dir) + 'seriald.exe')) then Exit;
+  if InspectStation(Dir, ' -StopSplitStation', Code) then
   begin
     if Code = 4 then
     begin
@@ -304,6 +300,7 @@ begin
     end;
     if (Code div 65536 >= 1) and (Code div 65536 <= 8) and (Code mod 65536 > 0) then
     begin
+      PreviousDir := Dir;
       PreviousMode := Code div 65536;
       PreviousSplit := PreviousMode > 4;
       if PreviousSplit then
@@ -366,15 +363,7 @@ begin
       ExpandConstant('{tmp}\windows-retirement-scope.json') + '" -ExpectedManifestSHA256 {#RetirementManifest}' +
       ' -IncomingManifest "' + ExpandConstant('{tmp}\bundle-manifest.json') + '"' +
       TitanXArgument +
-#ifdef RetirePillowAvif
-      ' -RetirePillowAvif' +
-#endif
-#ifdef NativeStation
-      ' -NativeStation' +
-#endif
-#ifdef NativeTerminalWorker
-      ' -NativeTerminalWorker' +
-#endif
+      ' -RetirePillowAvif -NativeStation -NativeTerminalWorker' +
       ' -FailureNote "' + Note + '"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
     begin
       Result := 'DeckLab could not finish ' + Phase + ' for the previous package files.';
@@ -449,6 +438,12 @@ begin
   end;
   ReleaseEmptyDirectory;
   Dir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  if PreviousSplit and (Dir <> PreviousDir) then
+  begin
+    Result := ExpandConstant('{cm:StoppedStationDirectory}');
+    Log(Result);
+    Exit;
+  end;
   if (SuggestedFreshDir <> '') and (CompareText(Dir, SuggestedFreshDir) = 0) then
   begin
     { Do not adopt a directory that appeared after drive selection. }
@@ -459,7 +454,7 @@ begin
     end;
     CreatedFreshDir := Dir;
   end;
-  Result := PrepareExistingInstall(NeedsRestart);
+  Result := PrepareExistingInstall(Dir);
   if Result <> '' then begin
     ReleaseEmptyDirectory;
     Exit;
@@ -534,7 +529,7 @@ function HostProgram(Param: String): String;
 begin
   if (PreviousMode = 2) or (PreviousMode = 3) then
     Result := ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe')
-  else Result := ExpandConstant('{app}\decklab.exe');
+  else Result := AddBackslash(PreviousDir) + 'decklab.exe';
 end;
 
 function HostArguments(Param: String): String;
@@ -545,7 +540,7 @@ begin
   begin
     if PreviousMode = 2 then Launcher := 'Start-decklab-LAN.ps1'
     else Launcher := 'Start-decklab-LAN-Open.ps1';
-    Result := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\') +
+    Result := '-NoProfile -ExecutionPolicy Bypass -File "' + AddBackslash(PreviousDir) +
       Launcher + '" -Port ' + IntToStr(PreviousPort);
   end else begin
     Result := '--bind 127.0.0.1 --port ' + IntToStr(PreviousPort);
@@ -564,7 +559,7 @@ begin
   Error := UndoRetirement;
   if Error <> '' then Log(Error)
   else if PreviousSplit and not NativeInstallStarted then
-    if not ExecAsOriginalUser(HostProgram(''), HostArguments(''), ExpandConstant('{app}'),
+    if not ExecAsOriginalUser(HostProgram(''), HostArguments(''), PreviousDir,
       SW_SHOW, ewNoWait, Code) then Log('Failed to resume the prior station after cancelling setup: ' + IntToStr(Code));
 end;
 

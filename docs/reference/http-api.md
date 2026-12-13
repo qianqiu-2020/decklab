@@ -8,7 +8,7 @@ Send `{"csr": "..."}` with those names in the certificate signing request to rec
 Use the public control URL, normally `http://127.0.0.1:8898`. Do not expose the
 collector directly. Linux uses its private Unix socket; Windows uses the host's
 private loopback collector. Both expose the following operations through control.
-The standalone `decklabctl.py` is the reference client; run its `--help` for CLI
+Use the installed `decklabctl` (`decklabctl.cmd` on Windows) with `--help` for CLI
 options. API version and optional features come from `GET /api/capabilities`.
 
 ## Workstation sharing and the optional resource center
@@ -87,10 +87,8 @@ corresponding `nor_workspace_supported` / `storage_inventory_supported` flags.
 Linux collectors that support a durable USB serial reconnect expose
 `features.serial_reconnect_task`. Submit `request_id` to `/api/rescue` and
 use the original ID with `/api/task` to resolve an uncertain response.
-A Go station backend whose owner advertises the USB-only controlled download
-exposes `features.usb_only_download`. The Web entry hides itself when the
-field is absent, because an older owner rejects the request field after the
-collector would already have admitted it.
+Check `features.usb_only_download` before submitting a USB-only controlled
+download. The Web entry is hidden when this field is absent.
 
 The response retains `api_version: 1` and adds
 `contract: {name: "decklab-execution", revision: 1, compatibility: ...}`.
@@ -139,6 +137,14 @@ rollback or of an external operation having stopped.
 
 ## Owner configuration API
 
+The Web service and collector share one workstation configuration. Omit
+`target` on HTTP requests. A `target` query parameter or top-level request
+field returns HTTP 400. The owner-only
+MCP tools `get_station_settings`, `export_station_settings`,
+`preview_station_settings`, `save_station_settings` and
+`activate_station_settings` take no `target` argument. Use the revision
+returned by this workstation.
+
 `GET /api/settings` returns `configuration` (version 1, unprefixed host keys in
 `environment`, optional `profiles`, `hardware`, `flash`, `desktop`, `agent_tokens` objects
 in `documents`), `revision`, `active_revision`, field metadata, restart
@@ -159,7 +165,7 @@ body of at most 2 MiB. Supported actions:
   validate the complete result. Imports are patches; omitted keys retain existing
   values and `{"$redacted":true}` preserves a same-field secret. Both return
   changed field names; only save persists. Stale revisions return 409. Saving
-  does not activate settings.
+  applies live fields immediately. Other changes require activation.
 - `export`: `{action:"export", include_secrets:false}`. Explicit `true` includes
   private host configuration values for an owner-requested backup. Registry
   identity/history and verified per-device SSH credentials are not included.
@@ -229,9 +235,7 @@ grant, a share link, or a named collaborator returns 403 with the same message
 (`接口历史查询未授权`), which does not distinguish a missing serial or port from
 a forbidden one. The collector answers this route only when the Web service
 forwards `X-DeckLab-Owner`: `1` for primary access, `0` for a grant. A request
-without the header, such as one forwarded by an older Web service during a
-split upgrade, gets the same 403. The Python registry owner returns 409
-(`接口历史需要 Go 工位后端`). History starts when a Go owner first records an
+without the header gets the same 403. History starts when the station first records an
 interval and is not recorded while an older DeckLab build runs after a rollback;
 the additive table stays in the registry and recording resumes after upgrading
 again.
@@ -324,17 +328,12 @@ begun: a truncated download or dropped SSE connection requires client recovery.
 | Method and route | Parameters / behavior |
 | --- | --- |
 | GET `/healthz` | Control-process health, not proof of board health |
-| GET `/api/components/desktop` | The primary Web operator can resolve the missing desktop component for the installed station version and release channel. The response gives the name, URL, SHA-256 and size. Use `?status=1` to check installation locally without contacting the repository. In a split deployment, use the collector workstation. |
+| GET `/api/components/desktop` | The primary Web operator can resolve the missing desktop component for the installed station version and release channel. The response gives the name, URL, SHA-256 and size. Use `?status=1` to check installation locally without contacting the repository. |
 | POST `/api/components/desktop/install` | Same-origin loopback and primary credential. Accepts only `{ "version": "…" }`. Linux installs the matching Debian add-on. Windows installs the matching desktop ZIP or opens the verified full installer when needed. |
-| GET `/api/update-check` | Primary Web credential. Returns the current and latest versions, release notes, exact installer metadata, and whether this browser can open the installer locally. |
-| GET `/api/update-status` | Primary Web credential. Reads the installed package and active Web versions, local Web-update readiness, the retained rollback version, and recorded progress or failure codes. `local_web_actions` covers package installation, Web update and rollback, desktop installation and TitanX installation. Component flags can be `null` when the installed profile cannot be read. Offers still depend on the release channel and exact version. The status itself uses local data and omits the rollback selection token. |
+| GET `/api/update-check` | Primary Web credential. Returns the current and latest versions, release notes, installer metadata and `local_install`. Recognized local builds compare their base version only, omit `package` and return `local_install: false`. |
+| GET `/api/update-status` | Primary Web credential. Reports `version`, `package_version` and recorded progress or failures from local data. `local_web_actions` has `install_package`, `install_desktop` and `install_titanx`. These flags indicate local availability. Each request still checks origin, channel and version. |
 | POST `/api/components/titanx/install` | Primary credential and same-origin loopback. Accepts only `{ "version": "…" }` for the current internal station. Installs the hash-verified matching optional component and retains the station configuration. |
-| POST `/api/update-install` | Requires primary Web access and a same-origin page on the host's loopback interface. Takes `{ "version": "…" }` for the full update. Packaged Ubuntu can also submit `{ "version": "…", "component": "web" }` for the compatible component offered by `/api/update-check`. An interactive Windows host returns `installer-opened`. An Ubuntu station with the local update service returns `install-started`. Local `/api/access` reports update progress and failure receipts, including `component` for a component update. `web_component_version` reports the version actually loaded in the Web service. |
-
-| GET `/api/update-web-rollback` | Primary Web access on the host's loopback interface. Returns the version and selection token for the preceding compatible Web component or packaged Web. Returns an empty object when no rollback is available. |
-| POST `/api/update-web-rollback` | Same-origin loopback and primary Web access. Accepts only `{ "token": "…" }` from the current offer. The updater rechecks the selection and restarts only the Web process. Follow the returned version and `component: "web-rollback"` in `/api/access`. |
-
-The Linux whole-package updater holds a short-lived installation lease over the private collector socket via `GET /api/local-update-lease`. Only a local root process can acquire it.
+| POST `/api/update-install` | Primary Web credential, direct loopback and same origin. Accepts only `{ "version": "…" }` for a full package, including Web assets. Success returns `state: "install-started"`. Check progress on local `/api/access` and verify the installed version after restart. |
 | GET `/api/health` | Collector uptime, version, device counts, disk and logging status; unavailable to single-board grants |
 | GET `/api/capabilities` | Protocol version/features; no board commands |
 | GET `/api/devices` | Online, pending and historical device snapshots; grants filter by serial or live connection. Each returned row carries `port_alias` and `port_addressable`, derived from its `by_path` or offline `last_path`; aliases are present only on rows the caller can already see. If the alias file is unreadable or damaged, rows get `port_alias: ""` and the list still returns 200. |
@@ -346,10 +345,14 @@ The Linux whole-package updater holds a short-lived installation lease over the 
 | GET `/api/session-events` | Same session and attachment selection. SSE resumes from `Last-Event-ID` or `off`. Keep the original `connection_id` to prevent a resumed read from switching to a new attachment. Serial output continues if the registry cannot report the input owner. A missing `input_owner` means the owner is unknown. Only an explicit `null` reports free input. Active terminal streams have a separate limit from short requests. At the stream limit, the server returns HTTP 503 with `terminal-stream-limit`. The Web client polls the same session and retries the stream. |
 | GET `/api/operation` | Active console lease and optional input owner |
 | POST `/api/control-slots` | Owner-only workstation wiring. `list` returns known boards and saved slots, `discover` reads Home Assistant registries over its upstream `/api/websocket`, `saved` opens offline bindings, and `save` applies the reviewed batch atomically with its revision and scan ID. `retry-slot-save` rewrites one already identified slot after its automatic save failed. |
-| POST `/api/identify-batch` | Owner-only. Resets the listed Home Assistant slots of one controller one at a time, identifies each board and saves each bound slot. Takes `scan`, `slots`, `revision`, `request_id` and optional `allow_agent` and `restore_os`; returns `{task}`. Poll `/api/task`, cancel with `/api/task-cancel`. Requires the Go station backend; see below. |
+| POST `/api/identify-batch` | Owner-only. Resets the listed Home Assistant slots of one controller one at a time, identifies each board and saves each bound slot. Takes `scan`, `slots`, `revision`, `request_id` and optional `allow_agent` and `restore_os`; returns `{task}`. Poll `/api/task`, cancel with `/api/task-cancel`. See below. |
 | POST `/api/usb-download-resolve` | Owner-only. Given a bound board serial, reports how one-click download is available. A live serial console answers `{available: true, mode: "console"}` and starts nothing; a board with only USB answers `{task}` and runs the Go USB-only controlled download. Missing a verified flashing port, a slot controller or the Go capability answers 409 with a Chinese reason before any controller command. |
 | GET `/api/hardware` | Configured actions and provider names allowed for the caller; never executes tools |
 | GET `/api/diagnostics` | Sanitized platform diagnostic summary. `management` lists verification states for configured management targets, including unregistered targets; unavailable to single-board grants. |
+
+The Linux whole-package updater holds a short-lived installation lease over
+the private collector socket via `GET /api/local-update-lease`. Only a local
+root process can acquire it.
 
 `GET /api/session` also supports `window=page` or `window=tail` with `max_bytes`
 between 1 and 65536. Polling returns immediately by default. With the original
@@ -374,8 +377,7 @@ back to their OS after the batch and defaults to `false`. The response is
 `{task}`. The same
 `request_id` with the same input returns the original task. Only primary
 access may call it: Agent grants, share links and collaborators get 403.
-Without the Go station backend the route returns 409. Read progress and the
-per-slot receipts in `result.slots` through `/api/task`; cancel with
+Read progress and the per-slot receipts in `result.slots` through `/api/task`; cancel with
 `/api/task-cancel`. A slot receipt over 2 KiB, a diagnosis over 4 KiB or a
 result over 48 KiB is refused with 413 and never stored truncated. See
 [batch slot identification](../modules/hardware-control.md#批量识别槽位).
@@ -459,10 +461,13 @@ The action does not bind an identity or reset a board. It returns `{ok, state,
 reason, revision}` with the same meanings as the automatic save. Only the
 primary access identity may call it.
 The registry lists controller and entity metadata visible to the credentials used
-for discovery. Slot rows report `timed_power` when the slot has both a power
-button and its duration control. For this Home Assistant fallback, the station
-sets the duration through the upstream `/api/services/number/set_value` service,
-reads it back, then sends one upstream `/api/services/button/press` request.
+for discovery. The collector calls Home Assistant directly. Button entities
+use `POST /api/services/button/press` and switch entities use
+`POST /api/services/switch/turn_on`. Slots with a power button and duration
+control advertise `timed_power`. The collector first sets the duration with
+`POST /api/services/number/set_value`, verifies it by reading it back and then
+sends a single button press. These are Home Assistant services, outside the
+workstation API.
 
 For a board without a registered identity, `identify-serial-slot` accepts the
 current wiring `revision`, the board's `key` and `connection_id`, the
@@ -500,7 +505,7 @@ bytes, so use the returned `off`, never compute the next cursor from that length
 Apply metadata even at unchanged offsets. `terminal_writable` tells an SSH
 viewer whether its actor/client can input. Screen reads check quiet state at
 least once a second. Raw CLI reads without `screen=1` retain byte/gap semantics.
-Only the backend responds to live terminal protocol queries; viewers must
+Only the collector responds to live terminal protocol queries; viewers must
 suppress automatic replies, including DSR, DA and terminal-mode queries.
 
 `off=0` returns an immediate buffered snapshot. A cursor at the current end can
@@ -763,7 +768,7 @@ the same web actor still needs explicit takeover. Resize/close/takeover select a
 
 Default SSH opens use the server-saved account and password for that board when
 available, with one authentication attempt. Without saved credentials, they try
-the profile password, `bianbu`, then `debian`, deduplicated. Only authentication
+the profile password, then the built-in development defaults, skipping duplicates. Only authentication
 denial advances that list; network failures and timeouts stop. An explicit
 `ssh_user` or `ssh_password` override attempts only that credential pair.
 Authentication failure returns HTTP 502 with `code=ssh-authentication-failed`
@@ -869,7 +874,7 @@ not the flash target. Other connection-bound operations keep their existing guar
 Fast flash reports compressed archive bytes in `progress.stream.read` and confirmed
 partition bytes in `progress.stream.write`. The write sample includes
 `bytes_per_second` once a rate can be measured.
-| POST `/api/flash-calibrate` | Human-only measurement for a detected K3 target with `target_id`, `target_generation`, `request_id` and optional `system_storage`. The default measures USB and RAM. Set `measure_write: true` to read up to 128 MiB, write the same bytes back and compare a second read. Returns a durable `flash` task with `operation: calibrate`. Its `flash.configuration` holds the measured rates and the tuning used by later flashes of this USB port. An unconfirmed write retains the selected USB and board reservations until human recovery. `action: forget` removes this port's configuration and returns the one now in effect. `GET /api/flash-capabilities` reports `calibrate_supported` and `flash_configuration` |
+| POST `/api/flash-calibrate` | Web owner only. Measurement for a detected K3 target with `target_id`, `target_generation`, `request_id` and optional `system_storage`. The default measures USB and RAM. Set `measure_write: true` to read up to 128 MiB, write the same bytes back and compare a second read. Returns a durable `flash` task with `operation: calibrate`. Its `flash.configuration` holds the measured rates and the tuning used by later flashes of this USB port. An unconfirmed write retains the selected USB and board reservations until human recovery. `action: forget` removes this port's configuration and returns the one now in effect. `GET /api/flash-capabilities` reports `calibrate_supported` and `flash_configuration` |
 | POST `/api/flash-target` | Select `target_id` and expected `target_generation`; reads supported device identity/layout information and rejects a changed or ambiguous target. A board-scoped agent needs an already identified target for its board and the matching execution lease if the board is occupied |
 | GET `/api/flash-capabilities` | `key`, expected `serial`; configured execution location, supported modes and ready artifacts. With `resolve_target=1`, refresh USB presence and return `automatic_target` for the uniquely identified download target of this board. No reset, USB identity probe or storage write |
 | POST `/api/image-prepare` | Prepare a controller-cached image without a connected board. An owner can select a cached image. Single-board maintainers can prepare artifacts owned by their current grant. The `image-prepare` task reports extraction, payload checks and filesystem metadata. |
@@ -919,7 +924,7 @@ remain in the readback file without an invented expected value.
 
 The same task stops in `awaiting-selection` before any storage write. Uploads and
 URL imports may include its `task_id` plus the **original** target generation, even
-when the task loaded a new RAM USB generation. The backend checks the waiting task
+when the task loaded a new RAM USB generation. The collector checks the waiting task
 and lease before accepting host-side imports. Preview with `/api/flash-selection`,
 then confirm its fixed `plan_id` in the original task. Cancelling preparation keeps
 the completed backup. `flash.request_id` comes from the durable request table and
@@ -1355,7 +1360,7 @@ and command examples; do not call the collector's internal revocation endpoint.
 
 | Control route | Payload / response |
 | --- | --- |
-| GET `/api/access` | `version` (application), `package_version` (installation package or `null`), `share_enabled`, `agent_share_enabled`, `board_recovery_authorized`, `open_access`, `loopback_open`, `lan_hosts`, `public_origin` (configured HTTPS address or empty), `local_origin` (station loopback listener), `share_host_allowed` (the presented Host is recognized), `default_language` (`en`, `zh-CN` or empty), `mcp_enabled`, `mcp_url`, `mcp_error`. For an Agent grant, `grant_scope` is `all`, `device` or `connection` and `grant_expires` is its Unix expiry in seconds when set. Both are `null` for browser and owner access. |
+| GET `/api/access` | `version` (application), `package_version` (installation package or `null`), `share_enabled`, `agent_share_enabled`, `board_recovery_authorized`, `open_access`, `loopback_open` (false), `lan_hosts`, `public_origin` (configured HTTPS address or empty), `local_origin` (station loopback listener), `share_host_allowed` (the presented Host is recognized), `default_language` (`en`, `zh-CN` or empty), `mcp_enabled`, `mcp_url`, `mcp_error`. For an Agent grant, `grant_scope` is `all`, `device` or `connection` and `grant_expires` is its Unix expiry in seconds when set. Both are `null` for browser and owner access. |
 | GET / POST `/setup` | First-run password form and submission. Setup must use the station's direct loopback listener. |
 | GET / POST `/login` | Administrator sign-in from the station or over the network. The form submits `password` and starts a browser session. |
 | POST `/logout` | Ends the current administrator browser session. |
@@ -1375,7 +1380,7 @@ accept a lifetime: it creates non-expiring revocable grants. Revocation rejects
 new authenticated operations immediately; `sessions_closed=false` means collector
 cleanup could not be confirmed, rather than that the grant remains valid.
 Pending notifications survive control restart and retry the original actor and
-generation after reconnection. The backend persists the actor fence before
+generation after reconnection. The collector persists the actor fence before
 cancelling work. Confirmation waits for admitted synchronous requests, workers,
 sessions and recovery resources; it never proves an interrupted write was undone.
 
@@ -1434,10 +1439,8 @@ hardware-identity validation, duplicate checks and human archive-association
 rules; missing metadata never fabricates a serial. Arbitrary non-POSIX consoles
 can use manual mode and the raw terminal instead.
 
-The reference CLI is available for download at `/decklabctl.py`. AI clients
-connect to the Streamable HTTP endpoint at `/mcp` using a Bearer token.
 `/healthz` and API routes require the selected access mode's
-credential. Browser share links last 24 hours; agent grants default to no expiry
+credential. Browser share links default to 24 hours. Agent grants default to no expiry
 and remain revocable. Query parameters are URL-encoded; POST JSON uses actual
 booleans, not strings such as `"true"`.
 
@@ -1448,29 +1451,21 @@ booleans, not strings such as `"true"`.
 actor or JSON-RPC fields. Board clients use a revocable Agent Bearer grant.
 Trusted owner clients can use the configured primary Bearer token on the
 built-in HTTPS listener. Browser cookies and anonymous access are excluded.
-The SDK runs on a private loopback endpoint managed by control.
+The Web process serves MCP directly and uses the same collector as HTTP.
 `mcp_enabled` reports current server availability; when unavailable, terminal
 and log API access continue. Clients only configure the public URL and token.
 See [MCP deployment and client configuration](../modules/mcp.md).
 
 ## Source review coverage
 
-The 54 public route names have been reviewed in these groups. This is a source
-and local-contract review, distinct from hosted release or native platform tests.
+The workstation dispatchers live under `native/mcp-gateway/internal/`.
+Review `stationweb` for public access policy, `stationcore` for collector
+operations and `stationtask` for [task receipts](../modules/tasks.md).
+The documentation inventory includes private and outgoing requests.
+It checks names only. Payloads, permissions, cancellation and native platform
+behavior need their own contract and installation tests.
 
-| Group | Routes | Contract sources / regression fixtures |
-| --- | ---: | --- |
-| Discovery, health, streams | 11 | `web.py`, `queries.py`, `control_server.py`; HTTP, SSE, session-contract and collector-isolation tests |
-| Archives and history | 7 | `queries.py`, `log_archive.py`, `boot_compare.py`; query, archive, boot comparison and HTTP tests |
-| Device input and sessions | 16 | `actions.py`, `transactions.py`, `device.py`; action, protocol, ownership, registry and HTTP tests |
-| Tasks and artifacts | 10 | `task_actions.py`, `tasks.py`, `artifact_actions.py`, `transfer_artifacts.py`; task, file-task and artifact tests; detailed payloads in [tasks](../modules/tasks.md) |
-| Low-level serial transfers | 5 | `actions.py`, `file_transfer.py`; transfer and transaction tests |
-| Control access and sharing | 5 | `control_server.py`, `agent_grants.py`; HTTP, grants and sharing tests |
-
-The route-name inventory check catches missing names; it does not prove payload,
-authorization, cancellation or platform semantics. Those require source review
-and the relevant contract tests above. Installer and real COM behavior remain
-native Windows acceptance requirements.
+## Automatic flash targets
 
 Automatic flash-target responses can include a bounded, printable `diagnostic`
 string alongside their stable `reason` code, including `target-unavailable` or
@@ -1491,12 +1486,7 @@ Pairing never
 changes the target's flashing `serial`; see
 [hardware identity](../modules/device-identity.md#usb-刷机线配对串口).
 
-## Split Web/backend and image imports
-
-`GET/POST /api/settings?target=backend` manages hardware-node settings using the
-primary Web credential; `/api/settings` manages the Web node. The private
-`GET/POST /api/backend-settings` exists only on the authenticated TLS backend
-and is not exposed directly by Web. See [deployment](../modules/distributed-nodes.md).
+## Image imports
 
 `GET /api/image-catalog?source=public|internal&path=k3/version/` browses direct
 children of the configured public archive or administrator-provided organization catalog. Empty `path` lists
@@ -1633,5 +1623,4 @@ state, the current phase during installation, and the manifest path after
 installation on the hardware-owning workstation. Both require
 the main Web credential.
 
-The Web node forwards these requests to the collector over its private
-connection. A split deployment uses the existing authenticated HTTPS link.
+The Web service forwards these requests over its private connection to the local collector.

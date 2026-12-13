@@ -6,6 +6,20 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 工位在接板子的电脑上统一安装和升级。浏览器、命令行与 MCP 仍支持远程访问，资源中心仍可独立部署。
+- 工位设置只管理当前机器。五个 MCP 设置工具移除 `target` 参数，调用方式见[工位设置工具](docs/modules/mcp.md#工位设置工具)。
+
+### Fixed
+
+- 资源中心不再把仅限工位主访问的身份识别列为可分配任务。旧分配仍能按原编号查询结果和释放占用。
+
+### Removed
+
+- 取消单独更新和回退 Web 的入口，移除 `/api/update-web-rollback` 和 `/api/backend-settings`。升级和回退使用原渠道的整包。
+- 退役 Python 工位实现及 `/decklabctl.py`、`/serialctl.py` 下载。使用随包的 Go 命令行、[HTTP API](docs/reference/http-api.md) 或 [MCP](docs/modules/mcp.md)。
+
 ## [1.19.187] - 2026-12-13
 
 ### Changed

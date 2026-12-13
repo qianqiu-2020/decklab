@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -119,6 +120,20 @@ func serveDemo(parent context.Context, root string, port int, mcpEnabled bool, o
 	fmt.Fprintf(output, "DeckLab DEMO: http://127.0.0.1:%d/ (simulated boards; temporary data)\n", cfg.LocalPort)
 	if e = server.Serve(listener); ctx.Err() == nil {
 		return e
+	}
+	return nil
+}
+
+// Do not inherit station documents or credentials in the simulated process.
+func clearDemoEnvironment() error {
+	for _, pair := range os.Environ() {
+		key, _, _ := strings.Cut(pair, "=")
+		name := strings.ToUpper(key)
+		if strings.HasPrefix(name, "DECKLAB_") || strings.HasPrefix(name, "SERIALD_") {
+			if e := os.Unsetenv(key); e != nil {
+				return e
+			}
+		}
 	}
 	return nil
 }

@@ -1,0 +1,2058 @@
+{
+  "health": {
+    "result": {
+      "ok": true
+    },
+    "calls": [
+      [
+        "GET",
+        "health",
+        {}
+      ]
+    ]
+  },
+  "devices": {
+    "result": {
+      "ok": true,
+      "devices": [
+        {
+          "key": "usb-1",
+          "serial": "SN1",
+          "connection_id": "connection-1",
+          "port_alias": "lab1",
+          "alive": true,
+          "by_path": "stable-1"
+        },
+        {
+          "key": "usb-2",
+          "serial": "SN2",
+          "connection_id": "connection-2",
+          "port_alias": "lab2",
+          "alive": true,
+          "by_path": "stable-2"
+        }
+      ]
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ]
+    ]
+  },
+  "capabilities": {
+    "result": {
+      "ok": true,
+      "api_version": 1,
+      "version": "test",
+      "contract": {
+        "name": "decklab-execution",
+        "revision": 1,
+        "compatibility": {
+          "unknown_response_fields": "ignore",
+          "missing_capabilities": "unsupported",
+          "unknown_outcomes": "unknown",
+          "breaking_changes": "api-version"
+        }
+      },
+      "scope": {
+        "discovery": "protocol",
+        "authorization": "not-a-grant",
+        "availability": "per-target",
+        "execution": "single-collector",
+        "execution_location": "collector-host",
+        "hardware_location": "configured-local-or-remote-endpoints",
+        "cross_platform_exclusive": false,
+        "remote_executor_nodes": false,
+        "fleet_scheduling": false,
+        "high_availability": false
+      },
+      "execution_lease": {
+        "supported": true,
+        "scope": "collector",
+        "resource": "board",
+        "optional": true,
+        "claim_endpoint": "/api/input-claim",
+        "claim_scope": "board",
+        "renew_endpoint": "/api/input-renew",
+        "release_endpoint": "/api/input-release",
+        "query_endpoint": "/api/input-owner",
+        "ttl_seconds": {
+          "min": 30,
+          "max": 3600
+        },
+        "proof_fields": [
+          "id",
+          "generation",
+          "token"
+        ],
+        "generation_type": "integer",
+        "cross_platform_exclusive": false,
+        "expiry": "recovery",
+        "restart": "recovery",
+        "claim_replay_supported": false,
+        "proof_storage": "hash-only",
+        "recovery": {
+          "endpoint": "/api/input-release",
+          "human_owner_only": false,
+          "authorized": [
+            "station-owner",
+            "board-maintainer"
+          ],
+          "center_allocations": "center-only",
+          "requires_expected_generation": true,
+          "requires_stop_confirmation": true
+        }
+      },
+      "features": {
+        "serial": true,
+        "ssh": true,
+        "sse_offsets": true,
+        "shared_terminal": true,
+        "bounded_terminal_output": true,
+        "bounded_terminal_wait": true,
+        "boot_archives": true,
+        "boot_compare": true,
+        "custom_probe_commands": true,
+        "unidentified_terminal_access": true,
+        "operation_status": true,
+        "operation_cancel": true,
+        "durable_tasks": true,
+        "desktop": true,
+        "flashing": true,
+        "nor_workspace": true,
+        "image_catalog": true,
+        "managed_artifacts": true,
+        "durable_controller_image_import": true,
+        "controller_archive_import_mode": true,
+        "durable_controller_image_download": true,
+        "image_workspace_edit_lookup": true
+      },
+      "tasks": {
+        "kinds": [
+          "identify",
+          "ssh-enable",
+          "ssh-connect",
+          "adb-connect",
+          "file-copy",
+          "file-upload",
+          "file-download",
+          "flash",
+          "nor-backup",
+          "board-test",
+          "adb-command",
+          "ssh-command",
+          "serial-command",
+          "hardware-reset"
+        ],
+        "produced_kinds": [
+          "identify",
+          "ssh-enable",
+          "ssh-connect",
+          "adb-connect",
+          "file-copy",
+          "file-upload",
+          "file-download",
+          "flash",
+          "board-test",
+          "adb-command",
+          "ssh-command",
+          "serial-command",
+          "hardware-reset",
+          "flash-inspect",
+          "flash-preview",
+          "desktop-input",
+          "image-download",
+          "image-prepare",
+          "ram-boot"
+        ],
+        "restart": "interrupt",
+        "automatic_replay": false,
+        "file_transfer": [
+          "copy",
+          "upload",
+          "download"
+        ],
+        "submission": {
+          "/api/task-start": [
+            "identify",
+            "ssh-enable",
+            "ssh-connect",
+            "adb-connect",
+            "file-copy",
+            "file-upload",
+            "file-download",
+            "flash",
+            "nor-backup",
+            "board-test",
+            "adb-command",
+            "ssh-command",
+            "serial-command",
+            "hardware-reset"
+          ],
+          "/api/desktop/input": [
+            "desktop-input"
+          ],
+          "/api/image-download": [
+            "image-download"
+          ],
+          "/api/image-prepare": [
+            "image-prepare"
+          ],
+          "/api/image-workspace": [
+            "image-prepare"
+          ],
+          "/api/flash-plan": [
+            "flash-preview"
+          ]
+        },
+        "kind_aliases": {
+          "nor-backup": "flash"
+        },
+        "reserved_command_max_seconds": 604800,
+        "adb_command_stdin": {
+          "parameter": "stdin_artifact",
+          "max_bytes": 1048576
+        },
+        "ssh_command_stdin": {
+          "parameter": "stdin_artifact",
+          "max_bytes": 1048576
+        },
+        "serial_command_stdin": {
+          "parameter": "stdin_artifact",
+          "max_bytes": 1048576
+        },
+        "adb_command_titanx": {
+          "parameter": "titanx"
+        },
+        "ssh_command_titanx": {
+          "parameter": "titanx"
+        },
+        "serial_command_titanx": {
+          "parameter": "titanx"
+        },
+        "request_dedup": {
+          "supported": true,
+          "parameter": "request_id",
+          "scope": [
+            "actor",
+            "request_id"
+          ],
+          "persistent": true,
+          "kinds": [
+            "identify",
+            "ssh-enable",
+            "ssh-connect",
+            "adb-connect",
+            "file-copy",
+            "file-upload",
+            "file-download",
+            "flash",
+            "nor-backup",
+            "board-test",
+            "adb-command",
+            "ssh-command",
+            "serial-command",
+            "hardware-reset",
+            "desktop-input",
+            "image-download",
+            "image-prepare",
+            "flash-preview"
+          ],
+          "required_kinds": [
+            "flash",
+            "nor-backup",
+            "desktop-input",
+            "image-download",
+            "board-test",
+            "adb-command",
+            "ssh-command",
+            "serial-command"
+          ],
+          "format": "[A-Za-z0-9_-]{8,100}",
+          "same_input": "return-existing-task",
+          "changed_input_http_status": 409
+        },
+        "request_lookup": {
+          "supported": true,
+          "endpoint": "/api/task",
+          "parameter": "request_id",
+          "scope": "actor"
+        },
+        "outcome": {
+          "field": "outcome",
+          "values": [
+            "not-issued",
+            "issued",
+            "acknowledged",
+            "observed",
+            "verified",
+            "unknown"
+          ],
+          "independent_of_state": true,
+          "completed_is_verified": false,
+          "unknown_requires_observation": true
+        },
+        "cancel": {
+          "endpoint": "/api/task-cancel",
+          "cooperative": true,
+          "request_is_stop_confirmation": false,
+          "rollback": false
+        },
+        "cleanup_recovery": {
+          "endpoint": "/api/task-recovery",
+          "human_owner_only": false,
+          "authorized": [
+            "station-owner",
+            "board-maintainer"
+          ],
+          "center_allocations": "center-only",
+          "requires_expected_updated": true,
+          "preserves_original_outcome": true
+        }
+      },
+      "authorization": {
+        "grants": [
+          "all",
+          "device",
+          "connection"
+        ],
+        "revocation": {
+          "endpoint": "/api/agent-revoke",
+          "durable": true,
+          "generation_field": "revocation_generation",
+          "confirmation_field": "sessions_closed",
+          "pending_field": "revocation_pending",
+          "network_partition_is_stop_confirmation": false
+        }
+      },
+      "artifacts": {
+        "chunk_size": 1048576,
+        "append_body_limit": 2097152,
+        "download": "stream",
+        "integrity": "sha256",
+        "actions": [
+          "create",
+          "append",
+          "seal",
+          "delete",
+          "download"
+        ]
+      },
+      "file_transfer": {
+        "transport": "serial",
+        "requires_linux_shell": true,
+        "integrity": "sha256",
+        "channels": [
+          "serial",
+          "adb",
+          "ssh"
+        ],
+        "default_channel": "serial",
+        "channel_parameter": "channel",
+        "copy_channel_parameters": [
+          "source_channel",
+          "destination_channel"
+        ],
+        "automatic_fallback": false
+      },
+      "ssh_provisioning": "profile-controlled",
+      "input_ownership": "optional-client",
+      "hardware": {
+        "actions": [
+          "reset"
+        ],
+        "configuration": "explicit-serial",
+        "host_adapter": "simulated",
+        "default": "disabled",
+        "availability_endpoint": "/api/hardware",
+        "adb_discovery_scan": true
+      },
+      "desktop": {
+        "availability_endpoint": "/api/desktop/sessions",
+        "discovery_endpoint": "/api/desktop/discover",
+        "discovery_scope": "known-board-ips-and-fixed-ports",
+        "configuration_endpoint": "/api/desktop/configure",
+        "configuration_owner_only": true,
+        "configuration_storage": "existing-web-settings-desktop-document",
+        "automatic_connection": {
+          "endpoint": "/api/desktop/quick-open",
+          "owner_only": false,
+          "device_maintainer": true,
+          "availability_field": "setup.quick_connect",
+          "login_stage_endpoint": "/api/desktop/login-stage"
+        },
+        "spectator": {
+          "endpoint": "/api/desktop/preview",
+          "owner_only": true,
+          "requires_current_connection": true
+        },
+        "providers": [
+          "helper",
+          "vnc",
+          "rdp"
+        ],
+        "capture": "png",
+        "input_actions": [
+          "click",
+          "drag",
+          "scroll",
+          "key",
+          "text"
+        ],
+        "requires_identified_board": true,
+        "requires_configuration": true,
+        "fresh_frame_required": true,
+        "continuous_browser_stream": true,
+        "stream_endpoint": "/api/desktop/stream",
+        "stream_subprotocol": "decklab-desktop-v1",
+        "view_stream_subprotocol": "decklab-desktop-view-v1",
+        "stream_providers": [
+          "vnc",
+          "rdp"
+        ],
+        "server_credentials_only": true,
+        "stream_input": [
+          "pointer",
+          "key",
+          "wheel",
+          "text",
+          "clipboard",
+          "clipboard-read",
+          "release_all"
+        ],
+        "clipboard": {
+          "endpoint": "/api/desktop/clipboard",
+          "owner_only": true,
+          "requires_current_connection": true,
+          "requires_fresh_frame": true,
+          "actions": [
+            "read",
+            "write"
+          ],
+          "write_task_kind": "desktop-input"
+        },
+        "cross_platform_exclusive": false
+      },
+      "flashing": {
+        "configuration": "automatic-usb-or-explicit-board-binding",
+        "discovery": "local-usb",
+        "requires_executor": true,
+        "automatic_actor": "web",
+        "reset": "manual",
+        "task_target": "board-or-usb-target",
+        "download_target_resolution_field": "resolve_flash_target",
+        "agent_preview_requires_board_lease": true,
+        "reset_after": "explicit-preview-option",
+        "availability_endpoint": "/api/flash-capabilities",
+        "discovery_endpoint": "/api/flash-discover",
+        "probe_endpoint": "/api/flash-target",
+        "plan_endpoint": "/api/flash-plan",
+        "selection_endpoint": "/api/flash-selection",
+        "events_endpoint": "/api/flash-events",
+        "recovery_endpoint": "/api/flash-recovery",
+        "modes": [
+          "full",
+          "partitions"
+        ],
+        "verification": [
+          "required",
+          "if-supported",
+          "none"
+        ],
+        "readback": "per-target",
+        "nor_backup": {
+          "submit_kind": "nor-backup",
+          "task_kind": "flash",
+          "availability_field": "nor_workspace_supported",
+          "requires_supported_k3_usb_target": true
+        },
+        "storage_inventory": {
+          "availability_field": "storage_inventory_supported"
+        }
+      },
+      "images": {
+        "catalog_endpoint": "/api/image-catalog",
+        "library_endpoint": "/api/image-library",
+        "import_endpoint": "/api/image-download",
+        "import_task_kind": "image-download",
+        "prepare_endpoint": "/api/image-prepare",
+        "prepare_task_kind": "image-prepare",
+        "preparation_requires_device": false,
+        "workspace_endpoint": "/api/image-workspace",
+        "workspace_owner_only": true,
+        "directory_location": "control-host",
+        "editable_revisions": true,
+        "companion_firmware_field": "firmware_artifact_id"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "capabilities",
+        {}
+      ]
+    ]
+  },
+  "diagnostics": {
+    "result": {
+      "ok": true
+    },
+    "calls": [
+      [
+        "GET",
+        "diagnostics",
+        {}
+      ]
+    ]
+  },
+  "hardware": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "hardware",
+        {
+          "key": "usb-1",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "flash-capabilities": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "flash-capabilities",
+        {
+          "key": "usb-1",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  },
+  "flash-upload": {
+    "result": {
+      "ok": true,
+      "artifact": {
+        "id": "222222222222222222222222",
+        "size": 1056000,
+        "sha256": "19dd7c6cee067a6c2d62a94697e939d155976d06a2e3196353ad7e837a09c92b",
+        "received": 1056000
+      },
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "artifact-create",
+        {
+          "name": "sample",
+          "size": 1056000,
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ],
+      [
+        "POST",
+        "artifact-append",
+        {
+          "id": "222222222222222222222222",
+          "offset": 0,
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1",
+          "sha256": "5c004cb165f06a5dc09c9b3ba7cdddbdc093c4ea30a6c683e52507ef81da79fe"
+        }
+      ],
+      [
+        "POST",
+        "artifact-append",
+        {
+          "id": "222222222222222222222222",
+          "offset": 1048576,
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1",
+          "sha256": "8dbe70e21280e50f5ee6c1c26cdc4d709e19e6953f5033d1435f46c35c58d95e"
+        }
+      ],
+      [
+        "POST",
+        "artifact-seal",
+        {
+          "id": "222222222222222222222222",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "flash-plan": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "flash-plan",
+        {
+          "mode": "partitions",
+          "verify": "if-supported",
+          "selections": [
+            {
+              "storage": "disk",
+              "partition": "boot",
+              "artifact_id": "222222222222222222222222"
+            },
+            {
+              "storage": "disk",
+              "partition": "rootfs",
+              "artifact_id": "222222222222222222222222"
+            }
+          ],
+          "artifact_id": "222222222222222222222222",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  },
+  "flash-start": {
+    "result": {
+      "ok": true,
+      "task": {
+        "id": "111111111111111111111111",
+        "kind": "flash",
+        "request_id": "original_0001",
+        "state": "completed",
+        "result": {
+          "size": 1056000,
+          "sha256": "19dd7c6cee067a6c2d62a94697e939d155976d06a2e3196353ad7e837a09c92b",
+          "artifact_id": "222222222222222222222222",
+          "channel": "ssh"
+        }
+      },
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "task-start",
+        {
+          "request_id": "original_0001",
+          "kind": "flash",
+          "plan_id": "plan",
+          "binding_revision": 4,
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  },
+  "flash-events": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "flash-events",
+        {
+          "id": "111111111111111111111111",
+          "after": "9007199254741025",
+          "key": "usb-1",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  },
+  "flash-selection": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "flash-selection",
+        {
+          "id": "111111111111111111111111",
+          "layout_digest": "19dd7c6cee067a6c2d62a94697e939d155976d06a2e3196353ad7e837a09c92b",
+          "preview": true,
+          "selections": [
+            {
+              "storage": "disk",
+              "partition": "boot",
+              "artifact_id": "222222222222222222222222"
+            }
+          ],
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  },
+  "flash-continue": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "flash-selection",
+        {
+          "request_id": "original_0001",
+          "id": "111111111111111111111111",
+          "layout_digest": "19dd7c6cee067a6c2d62a94697e939d155976d06a2e3196353ad7e837a09c92b",
+          "plan_id": "plan",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  },
+  "flash-recovery": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "flash-recovery",
+        {
+          "id": "111111111111111111111111",
+          "attempt_id": "original_0001",
+          "reason": "simulated",
+          "confirm_stopped": true,
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  },
+  "tasks": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "tasks",
+        {
+          "limit": "20",
+          "offset": "0",
+          "target_serial": "SN1",
+          "key": "usb-1"
+        }
+      ]
+    ]
+  },
+  "task": {
+    "result": {
+      "ok": true,
+      "task": {
+        "id": "111111111111111111111111",
+        "kind": "file-download",
+        "request_id": "original_0001",
+        "state": "completed",
+        "result": {
+          "size": 1056000,
+          "sha256": "19dd7c6cee067a6c2d62a94697e939d155976d06a2e3196353ad7e837a09c92b",
+          "artifact_id": "222222222222222222222222",
+          "channel": "ssh"
+        }
+      },
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "task",
+        {
+          "id": "111111111111111111111111",
+          "key": "usb-1"
+        }
+      ]
+    ]
+  },
+  "task-request": {
+    "result": {
+      "ok": true,
+      "task": {
+        "id": "111111111111111111111111",
+        "kind": "file-download",
+        "request_id": "original_0001",
+        "state": "completed",
+        "result": {
+          "size": 1056000,
+          "sha256": "19dd7c6cee067a6c2d62a94697e939d155976d06a2e3196353ad7e837a09c92b",
+          "artifact_id": "222222222222222222222222",
+          "channel": "ssh"
+        }
+      },
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "task",
+        {
+          "request_id": "original_0001",
+          "lookup_actor": "agent",
+          "key": "usb-1"
+        }
+      ]
+    ]
+  },
+  "task-cancel": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "task-cancel",
+        {
+          "id": "111111111111111111111111",
+          "key": "usb-1",
+          "actor": "agent"
+        }
+      ]
+    ]
+  },
+  "file-fetch": {
+    "result": {
+      "ok": true,
+      "task_id": "111111111111111111111111",
+      "local": "<temp>/saved",
+      "size": 1056000,
+      "sha256": "19dd7c6cee067a6c2d62a94697e939d155976d06a2e3196353ad7e837a09c92b",
+      "channel": "ssh",
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "task",
+        {
+          "id": "111111111111111111111111",
+          "key": "usb-1"
+        }
+      ],
+      [
+        "GET",
+        "artifact-download",
+        {
+          "id": "222222222222222222222222",
+          "key": "usb-1",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  },
+  "task-start": {
+    "result": {
+      "ok": true,
+      "task": {
+        "id": "111111111111111111111111",
+        "kind": "hardware-reset",
+        "request_id": "original_0001",
+        "state": "completed",
+        "result": {
+          "size": 1056000,
+          "sha256": "19dd7c6cee067a6c2d62a94697e939d155976d06a2e3196353ad7e837a09c92b",
+          "artifact_id": "222222222222222222222222",
+          "channel": "ssh"
+        }
+      },
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "capabilities",
+        {}
+      ],
+      [
+        "POST",
+        "task-start",
+        {
+          "kind": "hardware-reset",
+          "request_id": "original_0001",
+          "connection_id": "connection-1",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  },
+  "adb-command": {
+    "result": {
+      "ok": true,
+      "task": {
+        "id": "111111111111111111111111",
+        "kind": "adb-command",
+        "request_id": "original_0001",
+        "state": "completed",
+        "result": {
+          "size": 1056000,
+          "sha256": "19dd7c6cee067a6c2d62a94697e939d155976d06a2e3196353ad7e837a09c92b",
+          "artifact_id": "222222222222222222222222",
+          "channel": "ssh"
+        }
+      },
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "capabilities",
+        {}
+      ],
+      [
+        "POST",
+        "task-start",
+        {
+          "kind": "adb-command",
+          "request_id": "original_0001",
+          "connection_id": "connection-1",
+          "command": "true",
+          "timeout": 3,
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  },
+  "operation": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "operation",
+        {
+          "key": "usb-1",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "operation-cancel": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "operation-cancel",
+        {
+          "id": "cancel-id",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "input-claim": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "input-claim",
+        {
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "input-release": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "input-release",
+        {
+          "id": "release-id",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "read": {
+    "result": {
+      "ok": true,
+      "key": "usb-1",
+      "sid": "serial",
+      "off": 9007199254741036,
+      "alive": true,
+      "data_b64": "cmxk",
+      "gap": false,
+      "data": "rld",
+      "truncated_bytes": 8,
+      "start_off": 9007199254741033,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "session",
+        {
+          "key": "usb-1",
+          "sid": "serial",
+          "off": "9007199254741025",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "send": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "session-send",
+        {
+          "sid": "serial",
+          "data": "你好\r",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "exec": {
+    "result": {
+      "ok": true,
+      "key": "usb-1",
+      "completed": true,
+      "exit_code": 0,
+      "output": "hello",
+      "sent": true,
+      "session_closed": true,
+      "sid": "ssh12",
+      "session_persistent": false,
+      "may_still_be_running": false,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "ssh-connect",
+        {
+          "title": "printf '%s' hello",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ],
+      [
+        "GET",
+        "session",
+        {
+          "key": "usb-1",
+          "sid": "ssh12",
+          "off": "0",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ],
+      [
+        "POST",
+        "session-send",
+        {
+          "key": "usb-1",
+          "sid": "ssh12",
+          "data": "printf '\\n%s%s\\n' '__SD_AGENT_B_' nonce__; sh -c 'printf '\"'\"'%s'\"'\"' hello' </dev/null; printf '\\n%s%s:%s\\n' '__SD_AGENT_E_' nonce__ \"$?\"\r",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ],
+      [
+        "GET",
+        "session",
+        {
+          "key": "usb-1",
+          "sid": "ssh12",
+          "off": "7",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ],
+      [
+        "POST",
+        "session-result",
+        {
+          "sid": "ssh12",
+          "completed": true,
+          "exit_code": 0,
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ],
+      [
+        "POST",
+        "session-close",
+        {
+          "sid": "ssh12",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "identify": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "identify",
+        {
+          "init_boot_marker": true,
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "sessions": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "sessions",
+        {
+          "key": "usb-1",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "adb-open": {
+    "result": {
+      "size": 1056000,
+      "sha256": "19dd7c6cee067a6c2d62a94697e939d155976d06a2e3196353ad7e837a09c92b",
+      "artifact_id": "222222222222222222222222",
+      "channel": "ssh",
+      "task_id": "111111111111111111111111",
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "capabilities",
+        {}
+      ],
+      [
+        "POST",
+        "task-start",
+        {
+          "kind": "adb-connect",
+          "request_id": "<generated>",
+          "connection_id": "connection-1",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  },
+  "adb-close": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "session-close",
+        {
+          "sid": "adbab",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "ssh-open": {
+    "result": {
+      "ok": true,
+      "sid": "ssh12",
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "ssh-connect",
+        {
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "ssh-close": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "session-close",
+        {
+          "sid": "ssh12",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "logs": {
+    "result": {
+      "ok": true,
+      "boots": [
+        {
+          "id": "first"
+        }
+      ],
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "logs",
+        {
+          "key": "usb-1",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "boot-log": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "logs",
+        {
+          "key": "usb-1",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ],
+      [
+        "GET",
+        "boot-log",
+        {
+          "id": "first",
+          "key": "usb-1",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "boot-search": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "boot-search",
+        {
+          "q": "words",
+          "offset": "2",
+          "key": "usb-1",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "boot-compare": {
+    "result": {
+      "ok": true,
+      "resolved_devices": [
+        {
+          "selector": "Port:LAB1",
+          "port_alias": "lab1",
+          "key": "usb-1",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        },
+        {
+          "selector": "port:lab2",
+          "port_alias": "lab2",
+          "key": "usb-2",
+          "serial": "SN2",
+          "connection_id": "connection-2"
+        }
+      ]
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "boot-compare",
+        {
+          "left_key": "usb-2",
+          "left_serial": "SN2",
+          "left_id": "old",
+          "right_key": "usb-1",
+          "right_serial": "SN1",
+          "right_id": "new"
+        }
+      ]
+    ]
+  },
+  "activity": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "activity",
+        {
+          "key": "usb-1",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "log": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "log",
+        {
+          "file": "test",
+          "off": "9007199254741025",
+          "key": "usb-1",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "rename": {
+    "result": {
+      "ok": true,
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "POST",
+        "label",
+        {
+          "label": "other",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ]
+    ]
+  },
+  "file-put": {
+    "result": {
+      "ok": true,
+      "task": {
+        "id": "111111111111111111111111",
+        "kind": "file-upload",
+        "request_id": "original_0001",
+        "state": "completed",
+        "result": {
+          "size": 1056000,
+          "sha256": "19dd7c6cee067a6c2d62a94697e939d155976d06a2e3196353ad7e837a09c92b",
+          "artifact_id": "222222222222222222222222",
+          "channel": "ssh"
+        }
+      },
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "capabilities",
+        {}
+      ],
+      [
+        "POST",
+        "artifact-create",
+        {
+          "name": "sample",
+          "size": 1056000,
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ],
+      [
+        "POST",
+        "artifact-append",
+        {
+          "id": "222222222222222222222222",
+          "offset": 0,
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1",
+          "sha256": "5c004cb165f06a5dc09c9b3ba7cdddbdc093c4ea30a6c683e52507ef81da79fe"
+        }
+      ],
+      [
+        "POST",
+        "artifact-append",
+        {
+          "id": "222222222222222222222222",
+          "offset": 1048576,
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1",
+          "sha256": "8dbe70e21280e50f5ee6c1c26cdc4d709e19e6953f5033d1435f46c35c58d95e"
+        }
+      ],
+      [
+        "POST",
+        "artifact-seal",
+        {
+          "id": "222222222222222222222222",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        }
+      ],
+      [
+        "POST",
+        "task-start",
+        {
+          "kind": "file-upload",
+          "artifact_id": "222222222222222222222222",
+          "path": "/sample",
+          "overwrite": false,
+          "connection_id": "connection-1",
+          "channel": "ssh",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  },
+  "file-get": {
+    "result": {
+      "ok": true,
+      "task_id": "111111111111111111111111",
+      "local": "<temp>/saved",
+      "size": 1056000,
+      "sha256": "19dd7c6cee067a6c2d62a94697e939d155976d06a2e3196353ad7e837a09c92b",
+      "channel": "ssh",
+      "resolved_device": {
+        "selector": "Port:LAB1",
+        "port_alias": "lab1",
+        "key": "usb-1",
+        "serial": "SN1",
+        "connection_id": "connection-1"
+      }
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "capabilities",
+        {}
+      ],
+      [
+        "POST",
+        "task-start",
+        {
+          "kind": "file-download",
+          "path": "/sample",
+          "connection_id": "connection-1",
+          "channel": "adb",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1"
+        }
+      ],
+      [
+        "GET",
+        "task",
+        {
+          "id": "111111111111111111111111",
+          "key": "usb-1"
+        }
+      ],
+      [
+        "GET",
+        "artifact-download",
+        {
+          "id": "222222222222222222222222",
+          "key": "usb-1",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  },
+  "file-copy": {
+    "result": {
+      "size": 1056000,
+      "sha256": "19dd7c6cee067a6c2d62a94697e939d155976d06a2e3196353ad7e837a09c92b",
+      "artifact_id": "222222222222222222222222",
+      "channel": "ssh",
+      "task_id": "111111111111111111111111",
+      "resolved_devices": [
+        {
+          "selector": "Port:LAB1",
+          "port_alias": "lab1",
+          "key": "usb-1",
+          "serial": "SN1",
+          "connection_id": "connection-1"
+        },
+        {
+          "selector": "port:lab2",
+          "port_alias": "lab2",
+          "key": "usb-2",
+          "serial": "SN2",
+          "connection_id": "connection-2"
+        }
+      ]
+    },
+    "calls": [
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "devices",
+        {}
+      ],
+      [
+        "GET",
+        "capabilities",
+        {}
+      ],
+      [
+        "POST",
+        "task-start",
+        {
+          "kind": "file-copy",
+          "connection_id": "connection-1",
+          "to_key": "usb-2",
+          "to_serial": "SN2",
+          "to_connection_id": "connection-2",
+          "path": "/sample",
+          "to_path": "/copy",
+          "overwrite": true,
+          "source_channel": "serial",
+          "destination_channel": "ssh",
+          "key": "usb-1",
+          "actor": "agent",
+          "serial": "SN1"
+        }
+      ]
+    ]
+  }
+}

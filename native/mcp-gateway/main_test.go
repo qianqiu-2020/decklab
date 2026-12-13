@@ -9,59 +9,34 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationapi"
 )
 
 func TestPrivateDispatch(t *testing.T) {
-	key := strings.Repeat("k", 32)
+	const key = "Bearer client"
 	var dispatched atomic.Int32
-	requests, outgoing := io.Pipe()
-	incoming, replies := io.Pipe()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer replies.Close()
-		decoder, encoder := json.NewDecoder(requests), json.NewEncoder(replies)
-		for {
-			var request pipeToolRequest
-			if err := decoder.Decode(&request); err != nil {
-				return
-			}
-			var result string
-			switch request.Operation {
-			case "catalog":
-				result = `{"ownerTools":["admin"],"tools":[{"name":"read","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},{"name":"admin","inputSchema":{"type":"object"}}]}`
-			case "call":
-				if request.Authorization != "Bearer client" || request.Owner {
-					t.Error("unexpected caller credential")
-				}
-				dispatched.Add(1)
-				result = `{"structuredContent":{"offset":9223372036854775807},"content":[{"type":"text","text":"ok"}]}`
-			default:
-				t.Errorf("unexpected tool operation %q", request.Operation)
-				return
-			}
-			if err := encoder.Encode(pipeToolReply{ID: request.ID, Result: json.RawMessage(result)}); err != nil {
-				return
-			}
+	var c catalog
+	if err := json.Unmarshal([]byte(`{"ownerTools":["admin"],"tools":[{"name":"get_capabilities","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},{"name":"admin","inputSchema":{"type":"object"}}]}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	c.api = stationapi.InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != key || r.URL.Path != "/api/capabilities" {
+			t.Error("unexpected caller credential or route")
 		}
-	}()
-	t.Cleanup(func() {
-		outgoing.Close()
-		incoming.Close()
-		<-done
-	})
-	b := newPipeBridge(incoming, outgoing)
-	handler, err := service(b, key)
+		dispatched.Add(1)
+		io.WriteString(w, `{"offset":9223372036854775807}`)
+	}))
+	handler, err := serveCatalog(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	post := func(message, gatewayKey string) *httptest.ResponseRecorder {
+	post := func(message, auth string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/mcp", strings.NewReader(message))
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Mcp-Protocol-Version", "2025-11-25")
-		req.Header.Set("Authorization", "Bearer client")
-		req.Header.Set("X-DeckLab-Gateway-Key", gatewayKey)
+		req.Header.Set("Authorization", auth)
 		reply := httptest.NewRecorder()
 		handler.ServeHTTP(reply, req)
 		return reply
@@ -93,7 +68,6 @@ func TestPrivateDispatch(t *testing.T) {
 			req.Header.Set("Mcp-Protocol-Version", version)
 			req.Header.Set("Mcp-Method", method)
 			req.Header.Set("Authorization", "Bearer client")
-			req.Header.Set("X-DeckLab-Gateway-Key", key)
 			resp, err := client.Do(req)
 			if err != nil {
 				t.Fatal(method, err)
@@ -120,7 +94,7 @@ func TestPrivateDispatch(t *testing.T) {
 	if resp := post(strings.Repeat(" ", 65537), key); resp.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized request: %d", resp.Code)
 	}
-	read := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read","arguments":{"limit":1}}}`
+	read := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_capabilities","arguments":{"limit":1}}}`
 	if resp := post(read, ""); resp.Code != http.StatusUnauthorized {
 		t.Fatalf("private listener accepted unauthenticated caller: %d", resp.Code)
 	}
@@ -128,7 +102,7 @@ func TestPrivateDispatch(t *testing.T) {
 	if resp := post(invalid, key); !strings.Contains(resp.Body.String(), `"isError":true`) {
 		t.Fatalf("bad input accepted: %s", resp.Body)
 	}
-	if resp := post(strings.Replace(read, `"name":"read"`, `"name":"admin"`, 1), key); !strings.Contains(resp.Body.String(), `"error"`) {
+	if resp := post(strings.Replace(read, `"name":"get_capabilities"`, `"name":"admin"`, 1), key); !strings.Contains(resp.Body.String(), `"error"`) {
 		t.Fatalf("scoped credential called owner tool: %s", resp.Body)
 	}
 	if dispatched.Load() != 0 {

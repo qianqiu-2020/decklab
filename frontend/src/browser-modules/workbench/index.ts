@@ -1,4 +1,4 @@
-import {webUpdate as webUpdateModule} from '../web-update';
+import {packageUpdate as packageUpdateModule} from '../package-update';
 import {mountSharing} from '../sharing';
 import {mountDeviceAgent} from '../device-agent';
 import {desktop as desktopModule} from '../desktop';
@@ -88,7 +88,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const wiringEntry = mountWiringEntry(window, $('wiring-entry'), () => { void openWiringGuide('wiring'); });
   const access = stationAccess(fetch, result => {
     sharing.updateAccess(result);
-    webUpdate.observeAccess(result);
+    packageUpdate.observeAccess(result);
     const recovery = result.board_recovery_authorized === true;
     maintainerRecoveryAuthorized = result.maintainer_recovery_authorized === true;
     wiringEntry.authorize(recovery);
@@ -123,7 +123,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       void openWiringGuide(setup === 'wiring' ? 'wiring' : 'access', setup === 'workstation');
     }
   });
-  const webUpdate = webUpdateModule.create(access.refresh, id => diagnostics.task(null, id));
+  const packageUpdate = packageUpdateModule.create(access.refresh, id => diagnostics.task(null, id));
   const sessionList: SessionList = sessionModules.createSessionList({
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },

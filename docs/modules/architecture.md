@@ -4,19 +4,36 @@ DeckLab 把浏览器上的操作交给连接开发板的控制机。浏览器发
 
 ## 进程和通信
 
-[单工位接口图](../../README.zh-CN.md#单工位的接口调用)展示浏览器和外部客户端使用的入口。原生构建在每个平台用同一个 Go 主程序启动不同角色。角色可以独立运行，Web 重启时，采集进程仍可继续读串口和执行已受理的任务。
+工位的网页、HTTP API、MCP 和采集服务随同一个安装包交付，运行在接板子的电脑上。浏览器和客户端可以远程访问。多台工位需要统一分配板卡时，由[资源中心](fleet.md)登记和调度，每台工位仍独立管理本地设备。
+
+```mermaid
+flowchart LR
+    Browser["浏览器"] -->|HTTP| Web
+    CLI["Go 命令行或集成程序"] -->|HTTP| Web
+    Client["外部 Agent"] -->|"/mcp"| MCP
+    subgraph Station["接板子的电脑"]
+        MCP["MCP 工具"] --> Web["工位 API 和权限检查"]
+        Web -->|本机请求| Collector["采集与任务服务"]
+        Web -->|助手步骤和图形用例| Runner["Agent 执行服务"]
+        Runner -->|本轮授权| Collector
+        Collector --> Records["任务、占用和日志"]
+    end
+    Collector -->|串口、USB 或网络| Board["开发板"]
+    Web <-->|工位主动连接| Center["可选资源中心"]
+```
+
+同一个 Go 主程序可以启动不同进程。单独重启 Web 时，采集器能继续记录串口输出和处理已受理的任务。升级时使用完整安装包，采集器有变化就需要安排重启窗口。
 
 | 部署方式 | 启动入口与通信 |
 | --- | --- |
 | Ubuntu 单机 | `/usr/bin` 下的命令调用 `/usr/lib/decklab/decklab-mcp-gateway`。默认由 `decklab.service` 运行 Web，`decklab-collector.service` 采集和执行任务，`decklab-agent-runner.service` 执行助手步骤和图形用例。服务之间使用本机套接字。 |
 | Windows 单机 | `Start-decklab.cmd` 启动安装目录中的 `decklab.exe`。默认由主程序管理 Web、硬件后端和 Agent 子进程，通过受认证的回环连接通信。 |
-| Web 与控制机分开 | Web 通过指定的 HTTPS 地址、受信任的证书和节点密钥访问硬件后端。只有后端连接板卡。详见[分离部署](distributed-nodes.md)。 |
 
 硬件后端先取得工位锁，再打开 `registry.sqlite3`，在进程内核对板卡身份、管理占用和恢复任务。升级沿用现有数据目录。1.19.185 的 Python 服务与独立注册库进程属于旧版路径。回退要停用当前服务并安装对应版本，不能靠切换 `DECKLAB_REGISTRY_OWNER` 更换原生服务。[数据库升级和备份](../operations/storage-upgrades.md)
 
 终端解析器、远程桌面进程和刷机执行器按各自协议工作。模型驱动的图形用例由 Agent 执行服务调度，随包的 PraisonAI Rust 执行器使用本次用例的临时授权访问模型和桌面工具。聊天、步骤和回放截图保存在数据目录的 `device-agent-chats.sqlite3`，图形运行记录与产物保存在 `visual-runs/<run_id>/`。Web 按授权读取历史，正在执行的状态由执行服务确认。
 
-原生工位使用随包网页和工具目录，无需安装 Python、Node.js 或 MCP SDK。构建和源码验证仍使用 Python 与 Node.js。可下载的 `decklabctl.py` 由远端客户端运行。部分桌面配置脚本通过 ADB 在目标板上运行，需要板端提供 Python 3。
+工位直接使用随包网页和 MCP 工具目录，安装后无需另装 Python、Node.js 或 MCP SDK。Ubuntu 使用 `decklabctl`，Windows 使用 `decklabctl.cmd`。构建和源码验证需要 Python 与 Node.js。部分桌面配置脚本通过 ADB 在目标板上运行，需要板端提供 Python 3。
 
 图形登录用例的专用账号由网页或主访问 MCP 存入工位。保存时核对原板连接及账号配置版本。工具和网页只返回账号名、口令保存状态与运行权限。用例执行时，工位按原流程把口令交给板端登录输入通路。 [图形登录工具](mcp.md#主访问工具)
 
@@ -32,9 +49,9 @@ DeckLab 把浏览器上的操作交给连接开发板的控制机。浏览器发
 
 三种入口通过同一套板卡权限、占用记录和参数校验执行动作。工位用模型设置访问兼容 Chat Completions 的服务，工具返回的设备内容作为模型数据处理。格式有误的动作记录为未下发。
 
-网页和 MCP共用桌面输入的任务提交和回执查询。收到提交回执后按任务编号查询。提交响应丢失时按原请求编号查询，核对任务类型和编号。设备助手只在获得本轮桌面授权、拥有当前截图且允许该动作时提交输入。远程 MCP 使用原调用凭据和已有板卡占用。
+网页和 MCP 共用桌面输入的任务提交和回执查询。收到提交回执后按任务编号查询。提交响应丢失时按原请求编号查询，核对任务类型和编号。设备助手只在获得本轮桌面授权、拥有当前截图且允许该动作时提交输入。远程 MCP 使用原调用凭据和已有板卡占用。
 
-网页设备助手与远程 MCP 通过同一套终端接口 查询会话、接管和交还输入。调用入口各自核对权限并固定当前板卡连接，采集器根据同一份占用记录决定操作。接管应答丢失时，共用模块只读回原会话。设备助手在本轮结束时按确认过的占用编号或会话版本交还输入。网页的实时步骤和归档回放共用 Preact 执行记录组件，显示回读确认的结果。
+网页设备助手与远程 MCP 通过同一套终端接口查询会话、接管和交还输入。调用入口各自核对权限并固定当前板卡连接，采集器根据同一份占用记录决定操作。接管应答丢失时，共用模块只读回原会话。设备助手在本轮结束时按确认过的占用编号或会话版本交还输入。网页的实时步骤和归档回放共用 Preact 执行记录组件，显示回读确认的结果。
 
 在已打开的 ADB 或 SSH 终端执行命令时，内置助手与外部 MCP 的 `execute_terminal_command` 共用命令回执解析。两者沿用原会话的输入接口和输出记录，回执包含原会话编号、输出字节范围和可核对的退出码。网页在助手的相关步骤中提供「查看共享终端」，点击后按原连接核对会话，进入同一个终端页签。工位继续按原控制权区分旁观和输入。 [终端工具](mcp.md#工具与终端行为)
 
@@ -90,7 +107,7 @@ sequenceDiagram
 
 ## 模块职责
 
-下表中以 `station` 开头的包位于 `native/mcp-gateway/internal/`。原 `decklab_core/` 模块用于旧版兼容、源码开发和构建工具。
+下表中以 `station` 开头的包位于 `native/mcp-gateway/internal/`。工具定义保存在 `native/mcp-gateway/mcp-catalog.json`，由 `tools/contract_snapshot.py` 核对。构建时使用的版本、渠道和用例校验位于 `tools/release_inputs/`。
 
 | 模块 | 所属文件与职责 |
 | --- | --- |
@@ -196,7 +213,7 @@ K3 从 BootROM 进入 URL 极速刷机时，两个入口都能先加载 RAM 环�
 
 工位接线由 `frontend/src/browser-modules/control-slots/` 提供。Preact 显示串口与 Home Assistant 槽位，控制器保留当前接线草稿、扫描编号和配置版本。网页与工位 MCP 都可发现新控制器、核对槽位并保存接线。Home Assistant 令牌随经确认的接线提交，只保存在工位。 [工位接线](hardware-control.md)
 
-工作台创建一份接线控制器，系统配置和板卡电源入口都使用它。接线保存成功后由工作台刷新板控状态和刷机接线提示。打开系统配置时，工作台同时传入接线和应用详情入口。切换 Web 节点与采集节点时沿用这组入口。
+工作台创建一份接线控制器，系统配置和板卡电源入口都使用它。接线保存成功后由工作台刷新板控状态和刷机接线提示。打开系统配置时，工作台同时传入接线和应用详情入口。
 
 调度中心网页位于 `frontend/src/browser-modules/fleet-dashboard/`。Preact 视图接收项目和分配状态，控制器把操作提交给中心，旁观模块独立管理原终端会话和已确认的读取位置。中心网页的 HTTP API 与 Streamable HTTP MCP 使用同一套项目权限和操作记录。从 MCP 打开的终端可在网页按原操作回执旁观、关闭，并释放同一笔分配。 [中心调度](fleet.md)
 
@@ -214,7 +231,7 @@ K3 从 BootROM 进入 URL 极速刷机时，两个入口都能先加载 RAM 环�
 
 电源与启动位于 `frontend/src/browser-modules/board-control/`。工作台导入板控模块，并传入打开工位接线的回调。控制器固定选中的连接和接线版本，提交任务后用回执显示实际通路。网页和远程 MCP 在应答丢失后按原请求编号查询，并核对任务类型、板卡序列号和连接编号。主访问 MCP 可用 `hardware_actions` 查当前动作与通路，再用 `start_task` 和 `get_task` 提交与回读。
 
-工位更新模块位于 `frontend/src/browser-modules/web-update/`。`index.ts` 管理发布渠道查询、回执轮询和本机回滚，`model.ts` 校验发布数据并判断回执归属，`view.ts` 用 Preact 渲染弹窗和刷新提示。网页和远程 MCP 从控制服务读取同一份更新回执，回执时间可区分同一版本的不同安装尝试。远程主访问可以独立于发布渠道查看当前版本、进度及可回滚版本。工位配置和升级查询工具集中在 `stationapi/settings.go` 和 `stationapi/update.go`。 [工位 MCP 工具](mcp.md#主访问工具)
+工位更新模块位于 `frontend/src/browser-modules/package-update/`。网页检查原发布渠道，先显示版本与变更说明，再由用户在本机确认安装。网页、工位服务和 MCP 工具目录随整包切换。远程主访问可通过 `check_station_update` 查询渠道，通过 `get_station_update_status` 查看版本、安装进度和结果。需要回退时，按照原渠道的[安装与备份说明](../operations/storage-upgrades.md)操作。
 
 可选桌面组件的下载信息和安装进度由 `frontend/src/browser-modules/desktop/component.ts` 管理。远程 MCP 可以从同一接口获取同版组件的下载地址和 SHA-256，并查看工位更新回执。安装从采集器所在工位发起。
 

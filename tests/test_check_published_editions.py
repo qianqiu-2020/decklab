@@ -9,7 +9,7 @@ from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from decklab_core import updates
+from tools.release_inputs import updates
 from tools.check_published_editions import audit_channel, main, read_candidate, read_release, summarize
 from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 
@@ -292,6 +292,40 @@ class PublishedEditionTests(unittest.TestCase):
         data['components'] = {OFFLINE_ASSETS['hermes']: data['components'][OFFLINE_ASSETS['hermes']]}
         self.assertEqual(read_release('internal', lambda _: self.response(data), self.base)['status'], 'published')
 
+    def test_complete_installer_kit_reads_three_files_and_matches_each_candidate(self):
+        private = self.metadata()
+        names = offline_names(self.version)
+        private['components'] = {OFFLINE_ASSETS[key]: {'name': names[key], 'size': 150, 'sha256': 'b' * 64}
+                                 for key in ('apt', 'manifest', 'installer')}
+        expected = {**private['packages'], **private['components']}
+        public = {'tag_name': 'v' + self.version, 'draft': False, 'prerelease': False, 'assets': [
+            {**item, 'state': 'uploaded', 'digest': 'sha256:' + item['sha256'],
+             'browser_download_url': f'{updates.PROJECT}/releases/download/v{self.version}/' + item['name']}
+            for item in expected.values()]}
+
+        def audit():
+            return {'community': audit_channel('latest', 'tag', lambda _: self.response(public),
+                                               None, self.version, expected),
+                    'internal': audit_channel('latest', 'tag', lambda _: self.response(private),
+                                              self.base, self.version, expected)}
+
+        channels = audit()
+        self.assertEqual(summarize(channels, self.version)['result'], 'both_current')
+        for channel in channels.values():
+            self.assertEqual(channel['requested']['assets'], expected)
+        # Per-edition installers can differ, but each must match its approved candidate.
+        installer = OFFLINE_ASSETS['installer']
+        private['components'][installer] = {**expected[installer], 'sha256': 'c' * 64}
+        channels = audit()
+        self.assertEqual(channels['internal']['candidate_asset_differences'], [installer])
+        self.assertEqual(summarize(channels, self.version)['result'], 'artifact_mismatch')
+        private['components'][installer] = expected[installer]
+        hermes = OFFLINE_ASSETS['hermes']
+        private['components'][hermes] = {'name': names['hermes'], 'size': 150, 'sha256': 'd' * 64}
+        self.assertEqual(summarize(audit(), self.version)['shared_ubuntu_offline_differences'], [hermes])
+        public['assets'].pop()
+        self.assertEqual(audit()['community']['requested']['status'], 'invalid_metadata')
+
     def test_ubuntu_offline_candidate_requires_both_complete_sets(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'report.json'
@@ -306,6 +340,15 @@ class PublishedEditionTests(unittest.TestCase):
                                             'public_commit': self.commit, 'assets': assets}))
                 return read_candidate(path, self.version)['assets']
 
+            self.assertEqual(read_candidates(), assets)
+            hermes = OFFLINE_ASSETS['hermes']
+            assets['internal'][hermes] = {'sha256': 'd' * 64}
+            with self.assertRaisesRegex(ValueError, 'complete Ubuntu offline kits'):
+                read_candidates()
+            del assets['internal'][hermes]
+            with self.assertRaisesRegex(ValueError, 'complete Ubuntu offline kits'):
+                read_candidates()
+            del assets['community'][hermes]
             self.assertEqual(read_candidates(), assets)
             del assets['internal'][OFFLINE_ASSETS['installer']]
             with self.assertRaisesRegex(ValueError, 'complete Ubuntu offline kits'):
@@ -324,7 +367,7 @@ class PublishedEditionTests(unittest.TestCase):
     def test_recognized_attachment_absent_from_candidate_fails_formal_readback(self):
         data = self.metadata()
         assets = data['packages']
-        roles = ['linux-web-assets', 'linux-web-assets-metadata']
+        roles = ['linux-desktop', 'windows-desktop']
         data['components'] = {role: {'name': updates.component_name(role, self.version),
                                      'size': 512, 'sha256': 'b' * 64} for role in roles}
         community = audit_channel('latest', 'release', lambda _: self.response(self.public_release_with_aliases(assets)),
@@ -378,10 +421,9 @@ class PublishedEditionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'requested version'):
                 read_candidate(path, '2.0.0')
 
-    def test_complete_candidates_can_include_web_pairs_without_split_installers(self):
+    def test_complete_candidates_require_a_full_set_of_optional_profiles(self):
         report = {'schema': 1, 'version': self.version, 'application_matches': True, 'public_commit': self.commit}
-        assets = {role: {} for role in ('linux', 'windows', 'center', 'linux-web-assets', 'linux-web-assets-metadata',
-                                        'windows-web-assets', 'windows-web-assets-metadata')}
+        assets = {role: {} for role in ('linux', 'windows', 'center')}
         report['assets'] = {'community': assets, 'internal': assets.copy()}
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'report.json'

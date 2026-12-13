@@ -59,7 +59,7 @@ def timestamp():
 
 def source_at(ref):
     commit = output('git', 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}', cwd=ROOT)
-    content = output('git', 'show', commit + ':decklab_core/version.py', cwd=ROOT)
+    content = output('git', 'show', commit + ':tools/release_inputs/version.py', cwd=ROOT)
     version = re.search(r"^__version__ = '(" + VERSION + r")'$", content, re.MULTILINE)
     if not version:
         raise ValueError('The selected commit has no release version')

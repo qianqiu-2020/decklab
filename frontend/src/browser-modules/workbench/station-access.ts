@@ -1,4 +1,4 @@
-import type {Access as UpdateAccess} from '../web-update/model';
+import type {Access as UpdateAccess} from '../package-update/model';
 import type {Access as SharingAccess} from '../sharing/model';
 
 export interface StationAccess extends UpdateAccess, SharingAccess {

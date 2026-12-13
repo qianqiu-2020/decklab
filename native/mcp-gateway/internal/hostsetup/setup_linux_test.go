@@ -262,3 +262,13 @@ func TestAccess(t *testing.T) {
 		})
 	}
 }
+
+func TestMigrationUsesLauncherBasePrecedence(t *testing.T) {
+	const current = "DECKLAB_BASE=\"/new data\"\n"
+	const legacy = "SERIALD_BASE=\"/old data\"\n"
+	for _, raw := range []string{current + legacy, legacy + current, "\uFEFF" + current + legacy, "DECKLAB_BASE=/unused\n" + current + legacy} {
+		if configuredBase(raw, "/default") != "/new data" || convertedConfig(raw, false) != current {
+			t.Fatal("migration and launcher selected different data directories")
+		}
+	}
+}

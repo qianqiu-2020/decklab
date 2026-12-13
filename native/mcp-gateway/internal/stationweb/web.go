@@ -114,7 +114,7 @@ func (s *Server) access(r *http.Request, p principal) object {
 		origins = []string{}
 	}
 	payload := object{
-		"version": s.cfg.Version, "package_version": s.cfg.PackageVersion, "web_component_version": nil,
+		"version": s.cfg.Version, "package_version": s.cfg.PackageVersion,
 		"grant_scope": nil, "grant_role": nil, "grant_actor": nil, "grant_expires": nil, "fleet_allocation_id": nil,
 		"share_enabled": admin, "collaboration_enabled": admin, "board_recovery_authorized": p.owner,
 		"maintainer_recovery_authorized": p.recovery(), "usb_topology_enabled": p.owner,
@@ -189,10 +189,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if (get || method == "HEAD") && one(path, "/decklabctl.py", "/serialctl.py") && s.cfg.StaticRoot != "" {
-		s.serveClient(w, r)
-		return
-	}
 	if path == "/fleet-maintenance" && (get || method == "POST") {
 		s.fleetExchange(w, r)
 		return
@@ -224,7 +220,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if s.cfg.Backend.token != "" {
 				mode = "https"
 			}
-			reply(w, 200, object{"ok": true, "role": "control", "pid": os.Getpid(), "version": s.cfg.Version, "web_assets_supported": s.cfg.Updates != nil && s.cfg.Updates.WebSupported(), "web_assets": s.cfg.Updates.WebComponent(), "web_runtime_supported": s.cfg.Updates.WebRuntimeSupported(), "web_runtime": s.cfg.Updates.WebRuntime(), "backend_transport": mode, "collector_socket": nil, "listeners": object{"http_port": s.cfg.LocalPort, "https": s.httpsStatus()}})
+			reply(w, 200, object{"ok": true, "role": "control", "pid": os.Getpid(), "version": s.cfg.Version, "backend_transport": mode, "collector_socket": nil, "listeners": object{"http_port": s.cfg.LocalPort, "https": s.httpsStatus()}})
 		} else if (get || method == "HEAD") && s.cfg.StaticRoot != "" {
 			s.assets.serve(w, r, s.cfg.StaticRoot)
 		} else {

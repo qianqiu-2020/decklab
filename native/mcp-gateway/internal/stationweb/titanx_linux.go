@@ -35,9 +35,10 @@ func TitanXCommand(args []string) error {
 	if base == "" {
 		return invalid
 	}
-	env := stationsettings.New(base, "web").Environment()
+	settings := stationsettings.New(base, "web")
+	env := settings.Environment()
 	base = env["BASE"]
-	if base == "" || env["BACKEND_URL"] != "" {
+	if base == "" {
 		return invalid
 	}
 	link, e := Unix(env["SOCKET"])

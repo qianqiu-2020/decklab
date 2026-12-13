@@ -42,7 +42,6 @@ function create(options: Options) {
   const {byId: $, fetch, age: ago} = options;
   const translate = window.DeckLabI18n?.translate ?? ((value: string) => value);
   const warningPanel = $('serial-warning') as HTMLDetailsElement | null;
-  // A web-only update can run inside an older page with pre-rendered warning children.
   if (warningPanel) warningPanel.textContent = '';
   let selKey: string | null = null;
   let lastDevices: Board[] = [], lastInfoIdentity = '', registryDegraded = false;

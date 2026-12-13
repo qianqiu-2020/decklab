@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationflash"
@@ -20,12 +19,10 @@ import (
 const Restart = 75
 
 type Ready struct {
-	PID       int
-	Bind      string
-	Port      int
-	Root      string
-	Component any
-	Runtime   any
+	PID  int
+	Bind string
+	Port int
+	Root string
 }
 
 type Child interface {
@@ -80,21 +77,6 @@ func (b Bootstrap) Start(ctx context.Context, role string) (Child, error) {
 	return b.start(ctx, role, exec.Command(exe, "station-child", role))
 }
 
-// StartWeb is called only with a selected and verified update component.
-// A command-line argument or reload record may never nominate a binary.
-func (b Bootstrap) StartWeb(ctx context.Context, exe string) (Child, error) {
-	if exe == "" {
-		return b.Start(ctx, "web")
-	}
-	if !filepath.IsAbs(exe) || filepath.Base(exe) != "decklab-web.exe" || filepath.Base(filepath.Dir(exe)) != "web-runtime" {
-		return nil, errors.New("invalid Web runtime path")
-	}
-	info, e := os.Lstat(exe)
-	if e != nil || !info.Mode().IsRegular() {
-		return nil, errors.New("missing Web runtime")
-	}
-	return b.start(ctx, "web", exec.Command(exe, "station-child", "web"))
-}
 func (b Bootstrap) start(ctx context.Context, role string, cmd *exec.Cmd) (Child, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

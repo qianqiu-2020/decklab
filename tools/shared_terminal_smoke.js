@@ -7,19 +7,20 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {spawn} = require('node:child_process');
+const {startStationFixture} = require('./browser_station_fixture');
 const {createHash} = require('node:crypto');
 const {launchBrowser, stopBrowser} = require('./browser_launch');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-shared-browser-'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-let fixture, chrome, geometryFile, diagnostics = '', sockets = [];
+const root = path.resolve(__dirname, '..');
+let fixture, chrome, geometryFile, worker, sockets = [];
 const imeChecks = [];
 async function wait(check, label) {
   for (let n = 0; n < 120; n++) { if (await check()) return; await delay(50); }
-  throw new Error('Timed out: ' + label + '\n' + diagnostics.slice(-3000));
+  throw new Error('Timed out: ' + label);
 }
 async function tab(port, url, width, height) {
-  const target = await (await fetch('http://127.0.0.1:' + port + '/json/new?' + encodeURIComponent(url), {method:'PUT'})).json();
+  const target = await (await fetch('http://127.0.0.1:' + port + '/json/new?about:blank', {method:'PUT'})).json();
   const socket = new WebSocket(target.webSocketDebuggerUrl); sockets.push(socket);
   await new Promise((resolve, reject) => {socket.onopen = resolve; socket.onerror = reject;});
   let sequence = 0; const calls = new Map();
@@ -30,6 +31,11 @@ async function tab(port, url, width, height) {
     if(r.exceptionDetails)throw new Error(JSON.stringify(r.exceptionDetails));return r.result.value;
   };
   await rpc('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+  const cookie = await rpc('Network.setCookie', {url, name:'decklab_admin', value:fixture.ready.session,
+    path:'/', httpOnly:true, sameSite:'Strict'});
+  assert.ok(cookie.success, 'browser accepted the temporary session');
+  const navigation = await rpc('Page.navigate', {url});
+  assert.ok(!navigation.errorText, navigation.errorText);
   await wait(()=>evaluate('typeof Terminal === "function" && document.querySelectorAll(".dev").length===1'),'fixture UI ready');
   await evaluate(`
     window.fixtureTerminalHost = document.querySelector('#d-term');
@@ -155,11 +161,7 @@ async function runImeFixture(port, url) {
     await wait(()=>owner.evaluate(idlePrompt), channel+' returns to a shell after IME');
     if (channel === 'serial') await owner.evaluate('document.querySelector("#b-input-owner").click()');
   }
-  const worker = JSON.parse(fs.readFileSync(path.join(path.dirname(geometryFile), 'terminal-worker.json'), 'utf8'));
-  const candidate = process.env.DECKLAB_TEST_TERMINAL_WORKER;
-  const configured = process.env.DECKLAB_TERMINAL_GO_WORKER;
-  assert.equal(worker.mode, configured ? 'configured' : candidate ? 'candidate' : 'stock');
-  if (configured || candidate) assert.equal(worker.executable, fs.realpathSync(configured || candidate));
+  assert.deepEqual(workerIdentity(), worker, 'the same native parser served both sessions');
   const output = process.env.DECKLAB_TEST_TERMINAL_RECEIPT;
   if (output) {
     const digest = createHash('sha256');
@@ -207,10 +209,36 @@ async function checkVimPaste(t, name, method) {
   assert.equal(fs.readFileSync(file,'utf8'),pasteSample.replace(/\r\n/g,'\n')+'\n',name+' bytes');
 }
 const screen = `(() => {const b=testTerm.buffer.active;return {cols:testTerm.cols,rows:testTerm.rows,x:b.cursorX,y:b.cursorY,type:b.type,lines:Array.from({length:testTerm.rows},(_,i)=>b.getLine(b.baseY+i)?.translateToString()||'')};})()`;
+// Inspect only children of this fixture. The selected executable must
+// correspond to the process that actually parsed both terminal streams.
+function workerIdentity() {
+  const tasks = '/proc/' + fixture.child.pid + '/task';
+  const children = new Set();
+  for (const tid of fs.readdirSync(tasks)) {
+    try {
+      for (const pid of fs.readFileSync(path.join(tasks, tid, 'children'), 'utf8').trim().split(/\s+/)) {
+        if (pid) children.add(Number(pid));
+      }
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  const configured = process.env.DECKLAB_TERMINAL_GO_WORKER;
+  const expected = fs.realpathSync(configured || process.env.DECKLAB_TEST_TERMINAL_WORKER);
+  const matches = [...children].filter(pid => fs.readlinkSync('/proc/' + pid + '/exe') === expected);
+  assert.equal(matches.length, 1, 'expected one live native terminal worker');
+  return {pid:matches[0], executable:expected, mode:configured ? 'configured' : 'candidate'};
+}
+
 (async () => {
-  fixture=spawn(process.env.PYTHON||'python3',[path.join(__dirname,'shared_terminal_fixture.py')],{stdio:['ignore','pipe','pipe']});
-  fixture.stderr.on('data',data=>diagnostics=(diagnostics+data).slice(-8000));
-  const url=await new Promise((resolve,reject)=>{let output='';fixture.stdout.on('data',data=>{output+=data;const line=output.split('\n')[0];try{const info=JSON.parse(line);geometryFile=info.geometry_file;resolve(info.url);}catch{}});fixture.once('exit',code=>reject(new Error('fixture exited '+code+'\n'+diagnostics)));});
+  assert.equal(process.platform, 'linux', 'the shared PTY fixture requires Linux');
+  const workers = ['DECKLAB_TEST_TERMINAL_WORKER', 'DECKLAB_TERMINAL_GO_WORKER'].filter(key => process.env[key]);
+  assert.equal(workers.length, 1, 'set DECKLAB_TERMINAL_GO_WORKER or DECKLAB_TEST_TERMINAL_WORKER to one native worker');
+  fixture = await startStationFixture('stationcore', 'TestSharedTerminalBrowser', {
+    DECKLAB_SHARED_TERMINAL_BROWSER:'1', DECKLAB_SHARED_TERMINAL_ROOT:root,
+    [workers[0]]:fs.realpathSync(process.env[workers[0]])
+  });
+  const {url, geometry_file} = fixture.ready;
+  geometryFile = geometry_file;
+  worker = workerIdentity();
   const launched=await launchBrowser(profile);chrome=launched.chrome;
   if (process.argv[2] === '--ime') {
     await runImeFixture(launched.port, url);
@@ -358,6 +386,10 @@ const screen = `(() => {const b=testTerm.buffer.active;return {cols:testTerm.col
   console.log('Shared terminal smoke passed: stable host and keyed session surfaces, real Vim over serial/SSH PTYs, exact native, toolbar and right-click paste bytes, stable paste geometry, read-only rejoin, live edits, takeover, resize and quiet tab restoration.');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{
   for(const socket of sockets)socket.close();
-  await stopBrowser(chrome);if(fixture){fixture.kill('SIGTERM');await delay(700);}
-  await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+  try {
+    await stopBrowser(chrome);
+  } finally {
+    try { if (fixture) await fixture.close(); }
+    finally { await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+  }
 });

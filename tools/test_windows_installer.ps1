@@ -1,15 +1,14 @@
 #Requires -Version 5.1
 # Run on a clean Windows builder. Protocol checks use an isolated demo and loopback desktop peers.
-param([switch]$Station, [switch]$BuildWebComponent, [string]$ReceiptPath, [string]$PreviousSetup,
+param([switch]$Station, [string]$ReceiptPath, [string]$PreviousSetup,
     [string]$BundleDirectory, [switch]$PreflightOnly, [string]$BuildPython)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
-if ($BuildWebComponent -and -not $Station) { throw 'Build the Web component from the installed station profile.' }
 if ($PreviousSetup -and $Station) { throw 'PreviousSetup needs a complete Windows installer.' }
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA}_is1'
 if (Test-Path $key) { throw 'Use a clean test account; an existing decklab installation is registered.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$versionSource = Get-Content -LiteralPath (Join-Path $root 'decklab_core\version.py') -Raw
+$versionSource = Get-Content -LiteralPath (Join-Path $root 'tools\release_inputs\version.py') -Raw
 if ($versionSource -notmatch "__version__\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'") { throw 'Version missing.' }
 $version = $Matches[1]
 $previousVersion = $version
@@ -30,8 +29,9 @@ $python = if ($BuildPython) { (Resolve-Path -LiteralPath $BuildPython).Path }
           else { (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source }
 if (-not $python -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'A build interpreter is required for installer acceptance.' }
 if (!$Station) {
-    & $python -B -c 'from cryptography import x509'
-    if ($LASTEXITCODE -ne 0) { throw 'Select a build interpreter with cryptography for the isolated HTTPS proxy.' }
+    if (-not (Get-Command openssl.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+        throw 'The independent HTTPS proxy requires OpenSSL on the test host.'
+    }
 }
 if ($PreflightOnly) { return }
 & (Join-Path $PSScriptRoot 'test_windows_retirement.ps1')
@@ -199,7 +199,7 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
         if (!$hostProcess.HasExited) { throw 'The previous DeckLab host is still running.' }
         if ($after.run_id -eq $before.run_id) { throw 'The installer did not start a new station run.' }
         if (!(Select-String -LiteralPath $log -Pattern 'Previous DeckLab station and its workers stopped\.' -Quiet)) {
-            throw 'The installer did not confirm the split station stopped before replacing files.'
+            throw 'The installer did not confirm the local station stopped before replacing files.'
         }
         if (Select-String -LiteralPath $log -Pattern 'RestartManager found an application using one of our files: decklab-mcp-gateway\.exe\s*$' -Quiet) {
             throw 'Restart Manager registered a gateway worker instead of letting the DeckLab host close it.'
@@ -207,7 +207,7 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
         if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'logs and configuration must survive') {
             throw 'Automatic upgrade changed the runtime data.'
         }
-        Write-Host "Automatic upgrade restarted the split station on port $port with --no-browser and retained runtime data."
+        Write-Host "Automatic upgrade restarted the local station on port $port with --no-browser and retained runtime data."
 
         # Match an existing LAN launcher with explicit HTTPS addresses and no
         # saved HTTP bind. Both HTTPS routes must survive a cold restart.
@@ -294,22 +294,23 @@ try {
     Get-ChildItem -LiteralPath $bundle | Where-Object { $_.Name -ne 'data' } | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $target -Recurse
     }
-    $retiredTerminalFiles = @()
+    $retiredFiles = @()
     if (Test-Path -LiteralPath (Join-Path $bundle '_internal/terminal-worker/decklab-terminal-worker.exe')) {
-        # Exercise the package-owned paths from a prior Node install without
-        # fetching or starting its runtime in the Go package verification.
+        # Simulate files owned by an earlier installation without running its tools.
         $oldManifest = Join-Path $target 'bundle-manifest.json'
         $old = Get-Content -LiteralPath $oldManifest -Raw | ConvertFrom-Json
         foreach ($name in @($old.files.PSObject.Properties.Name)) {
             if ($name.StartsWith('_internal/terminal-worker/')) { $old.files.PSObject.Properties.Remove($name) }
         }
         Remove-Item -LiteralPath (Join-Path $target '_internal/terminal-worker') -Recurse
-        $retiredTerminalFiles = @('_internal/runtime/node.exe', '_internal/runtime/LICENSE', '_internal/runtime/source.json',
-                                  '_internal/decklab_core/terminal_worker.js', '_internal/decklab_core/terminal_snapshot.js')
-        foreach ($name in $retiredTerminalFiles) {
+        $retiredFiles = @('_internal/runtime/node.exe', '_internal/runtime/LICENSE', '_internal/runtime/source.json',
+                          '_internal/decklab_core/terminal_worker.js', '_internal/decklab_core/terminal_snapshot.js',
+                          '_internal/client-downloads.json', '_internal/decklabctl.py',
+                          '_internal/decklab_core/ramboot-root.sh', '_internal/decklab_core/ramboot-buildroot-init.sh')
+        foreach ($name in $retiredFiles) {
             $path = Join-Path $target $name
             [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
-            Set-Content -LiteralPath $path -Value 'previous Node terminal file for installer verification' -Encoding ASCII
+            Set-Content -LiteralPath $path -Value 'previous package file for installer verification' -Encoding ASCII
             $old.files | Add-Member -NotePropertyName $name -NotePropertyValue @{
                 size=(Get-Item -LiteralPath $path).Length; sha256=(Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
             }
@@ -325,8 +326,8 @@ try {
     $tasks = if ($driverAvailable) { 'desktopicon,usbdriver' } else { 'desktopicon' }
     Run-Setup -Options @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=english', "/TASKS=$tasks", "/DIR=`"$target`"", "/LOG=`"$installLog`"")
     if (Test-Path -LiteralPath $retiredHost) { throw 'Legacy host executable remained after the rename upgrade.' }
-    foreach ($name in $retiredTerminalFiles) {
-        if (Test-Path -LiteralPath (Join-Path $target $name)) { throw ('Previous Node terminal file was not retired: ' + $name) }
+    foreach ($name in $retiredFiles) {
+        if (Test-Path -LiteralPath (Join-Path $target $name)) { throw ('Previous package file was not retired: ' + $name) }
     }
     $installResult = Get-Content -LiteralPath $installLog -Raw
     if ($driverAvailable -and $installResult -notmatch 'Compatible USB flashing driver detected; skipping driver task\.') {
@@ -418,11 +419,6 @@ try {
         throw "Installed distribution content verification failed ($($verifier.ExitCode)). $detail"
     }
     Remove-Item -LiteralPath $verifyErrors -ErrorAction SilentlyContinue
-    if ($BuildWebComponent) {
-        $archive = Join-Path $root "dist\decklab-$version-web-windows-amd64.zip"
-        & $python (Join-Path $root 'tools\build_web_assets.py') --platform windows --installation $target --version $version --output $archive --include-runtime
-        if ($LASTEXITCODE -ne 0) { throw 'Packaged Windows Web component build failed.' }
-    }
     if (!$Station) {
         $previousHash = $null
         if ($PreviousSetup) {

@@ -52,9 +52,14 @@ func (c *Channel) Latest(ctx context.Context) (*Release, error) {
 }
 
 func (r *Release) Package(key, name string) (Package, error) {
-	group := "components"
-	if key == "linux" || key == "windows" {
+	var group string
+	switch key {
+	case "linux", "windows":
 		group = "packages"
+	case "linux-station", "windows-station", "linux-desktop", "windows-desktop", "linux-titanx", "windows-titanx":
+		group = "components"
+	default:
+		return Package{}, errManifest
 	}
 	return r.asset(r.data, group, key, name, 512<<20)
 }

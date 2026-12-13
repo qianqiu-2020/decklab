@@ -12,7 +12,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.bundle_manifest import NAME, verify
 from tools.check_native_install import inventory
-from tools.native_station_assets import resource_digests
+from tools.native_station_assets import SCRIPTS, resource_digests
 from tools import build_desktop_worker, stage_windows_native
 from tools.verify_release import inspect_complete_install, inspect_edition, verify_frontend_components
 from tools.verify_release import browser_source_files, source_digest
@@ -21,8 +21,8 @@ from tools.installed_desktop_check import check_pixel_executable
 from tools.install_components import verify_internal_flash_executor
 from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST, RESOURCE_PATH
 from tools.windows_desktop_component import verify as verify_desktop_component
-from decklab_core.titanx_component import DIRECTORY as TITANX_ADDON, installed as installed_titanx
-from decklab_core.version import __version__
+from tools.release_inputs.titanx_component import DIRECTORY as TITANX_ADDON, installed as installed_titanx
+from tools.release_inputs.version import __version__
 
 
 def inspect(installation, installer, staging, station_desktop=None, station_titanx=None):
@@ -36,13 +36,13 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
     source_root = Path(__file__).resolve().parents[1]
     receipts = stage_windows_native.verify(installation)
     verify_frontend_components(installation / '_internal')
-    for relative in ('decklab_core/ramboot-root.sh', 'decklab_core/ramboot-buildroot-init.sh'):
+    for relative in SCRIPTS:
         source = source_root / relative
-        if source.read_bytes() != (installation / '_internal' / relative).read_bytes():
+        if source.read_bytes().replace(b'\r\n', b'\n') != (installation / '_internal' / relative).read_bytes():
             raise ValueError('Installed source differs from release checkout: ' + relative)
     layout = inspect_complete_install(installation, 'windows-amd64', profile)
     if layout.get('process_model') != 'split':
-        raise ValueError('Fresh Windows installations must start the split station by default')
+        raise ValueError('Fresh Windows installations must start the local station by default')
     flash_executor = None
     if edition == 'internal':
         flash_executor = verify_internal_flash_executor(

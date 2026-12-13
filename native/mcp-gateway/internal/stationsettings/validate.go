@@ -1,9 +1,7 @@
 package stationsettings
 
 import (
-	"crypto/x509"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -24,7 +22,7 @@ var (
 	boardUSB  = regexp.MustCompile(`^[1-9][0-9]*-[1-9][0-9]*(\.[1-9][0-9]*)*$`)
 	boardUART = regexp.MustCompile(`^/dev/ttyS[0-9]{1,3}$`)
 	limits    = map[string][2]int{
-		"BACKEND_PORT": {1, 65535}, "PORT": {1, 65535}, "HTTPS_PORT": {0, 65535}, "LOG_RETENTION_DAYS": {0, 36500},
+		"PORT": {1, 65535}, "HTTPS_PORT": {0, 65535}, "LOG_RETENTION_DAYS": {0, 36500},
 		"DISK_MIN_FREE_MB": {0, 1048576}, "DISK_MIN_FREE_PERCENT": {0, 100}, "SCROLLBACK": {4096, 16 << 20},
 		"SSH_LIMIT": {1, 128}, "SSH_IDLE": {60, 86400}, "SHARE_SECONDS": {60, 30 * 86400},
 	}
@@ -95,22 +93,7 @@ func checkListeners(env map[string]string) error {
 	if mode == "provided" && (!cert || !key) || mode == "auto" && cert != key {
 		return invalid("请同时填写 HTTPS 证书和私钥文件路径")
 	}
-	if raw := env["BACKEND_URL"]; raw != "" {
-		token := env["BACKEND_TOKEN"]
-		if _, e := hostnetwork.HTTPSOrigin(raw); e != nil || !backendToken(token) {
-			return invalid("后端 HTTPS 连接配置无效")
-		}
-		if path := env["BACKEND_CA"]; path != "" {
-			data, e := os.ReadFile(path)
-			if e != nil || !x509.NewCertPool().AppendCertsFromPEM(data) {
-				return invalid("后端 HTTPS 证书配置无效")
-			}
-		}
-	}
 	return nil
-}
-func backendToken(token string) bool {
-	return len(token) >= 32 && len(token) <= 4096 && !strings.ContainsFunc(token, func(r rune) bool { return r < 33 || r > 126 })
 }
 
 // AgentTokens is shared by the settings validator and authentication setup.

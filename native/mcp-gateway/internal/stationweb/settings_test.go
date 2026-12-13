@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,7 +22,7 @@ import (
 func TestSettingsFirstRunAndOwnerBoundary(t *testing.T) {
 	d := t.TempDir()
 	t.Setenv("DECKLAB_AUTH_TOKEN", "")
-	cfg, e := ReadConfig(d, d, false)
+	cfg, e := ReadConfig(d, d)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -35,7 +34,7 @@ func TestSettingsFirstRunAndOwnerBoundary(t *testing.T) {
 	if cfg.SavePassword("fixture-second-example") == nil {
 		t.Fatal("overwrote first administrator")
 	}
-	loaded, e := ReadConfig(d, d, false)
+	loaded, e := ReadConfig(d, d)
 	if e != nil || loaded.Password != password || loaded.Settings.Revision() != cfg.Settings.Revision() {
 		t.Fatal("invalid startup after setup")
 	}
@@ -57,7 +56,7 @@ func TestSettingsFirstRunAndOwnerBoundary(t *testing.T) {
 	for _, path := range []string{"backend-settings", "settings-health", "settings-activate"} {
 		call(t, s, bearer(request("/api/"+path, ""), password), 404)
 	}
-	call(t, s, bearer(request("/api/settings?target=backend", ""), password), 409)
+	call(t, s, bearer(request("/api/settings?target=backend", ""), password), 400)
 	call(t, s, post(`{"action":"export","action":"save"}`), 400)
 	bad := post(`{"action":"export"}`)
 	bad.Header.Set("Content-Type", "text/plain")
@@ -86,22 +85,18 @@ func TestSettingsFirstRunAndOwnerBoundary(t *testing.T) {
 	call(t, s, post(`{"action":"save","revision":"`+current["revision"].(string)+`","configuration":{"version":1,"environment":{"AUTH_TOKEN":""}}}`), 409)
 }
 
-func TestSettingsSplitTarget(t *testing.T) {
-	d := t.TempDir()
-	svc := stationcore.NewSettings(d, "web")
-	svc.OverrideDefaults(map[string]string{"BACKEND_URL": "https://example.test", "BACKEND_TOKEN": strings.Repeat("x", 36)})
-	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/backend-settings" || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("x", 36) || r.Header.Get("Cookie") != "" || r.Header.Get("X-DeckLab-Owner") != "1" {
-			t.Error("backend authentication boundary")
+func TestSettingsRejectExplicitTarget(t *testing.T) {
+	svc := stationcore.NewSettings(t.TempDir(), "web")
+	s := fixture(t, func(w http.ResponseWriter, r *http.Request) { t.Error("forwarded targeted settings request") }, func(c *Config) { c.Settings = svc })
+	change := `{"action":"save","revision":"` + svc.Revision() + `","configuration":{"version":1,"environment":{"PORT":"9387"}}}`
+	for _, query := range []string{"target=web", "target=backend", "target=", "target&target=web"} {
+		for _, body := range []string{"", change} {
+			call(t, s, bearer(request("/api/settings?"+query, body), s.admin()), 400)
 		}
-		reply(w, 200, object{"node_role": "backend"})
-	}, func(c *Config) { c.Settings = svc; c.Backend.token = strings.Repeat("x", 36) })
-	get := func(target string) object {
-		return output(t, call(t, s, bearer(request("/api/settings?target="+target, ""), "test password only"), 200))
 	}
-	web := get("web")
-	if web["remote_backend"] != true || web["node_role"] != "web" || stationconfig.ObjectAt(web, "configuration", "environment")["BAUD"] != nil || get("backend")["node_role"] != "backend" {
-		t.Fatal("wrong node")
+	call(t, s, bearer(request("/api/settings", `{"target":null,`+change[1:]), s.admin()), 400)
+	if _, err := os.Stat(svc.Path()); !os.IsNotExist(err) {
+		t.Fatal("targeted request wrote local settings")
 	}
 }
 
@@ -174,7 +169,7 @@ func TestSettingsCombinedCollectorRoundTrip(t *testing.T) {
 		t.Fatal(e)
 	}
 	t.Setenv("DECKLAB_AUTH_TOKEN", "fixture-admin-example")
-	cfg, e := ReadConfig(d, d, false)
+	cfg, e := ReadConfig(d, d)
 	if e != nil {
 		t.Fatal(e)
 	}

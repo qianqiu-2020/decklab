@@ -53,7 +53,7 @@ module.exports = async function titanxSetup({evaluate, rpc, until}) {
         return reply({ok:true,state:'installer-opened'});
       }
       if (url.pathname !== '/api/settings') return original(input, options);
-      if (!options || options.method !== 'POST') return reply({revision:'fixture',active_revision:'fixture',document_names:[],
+      if (!options || options.method !== 'POST') return reply({revision:'fixture',active_revision:'fixture',
         fields:Object.keys(environment).map(name => ({name,secret:name.endsWith('_TOKEN')})), configuration:{environment,documents:{}}});
       const {client_id,...body} = JSON.parse(options.body);
       fixture.requests.push(body);

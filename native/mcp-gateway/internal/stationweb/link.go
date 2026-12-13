@@ -50,20 +50,21 @@ func Unix(path string) (*Link, error) {
 	return &Link{origin: "http://localhost", transport: t}, nil
 }
 
-func Remote(origin, token, ca string) (*Link, error) {
+func loopbackHTTPS(origin, token, ca string) (*Link, error) {
 	u, e := hostnetwork.HTTPSOrigin(origin)
-	if e != nil || u == "" {
-		return nil, errors.New("backend URL must be an HTTPS origin without credentials or a path")
+	addr, parseErr := url.Parse(u)
+	if e != nil || parseErr != nil || addr.Port() == "" || !net.ParseIP(addr.Hostname()).IsLoopback() {
+		return nil, errors.New("local HTTPS link requires a loopback IP and port")
 	}
 	if len(token) < 32 || len(token) > 4096 || strings.IndexFunc(token, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
-		return nil, errors.New("backend token must contain 32 to 4096 printable ASCII characters")
+		return nil, errors.New("local service token must contain 32 to 4096 printable ASCII characters")
 	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if ca != "" {
 		pem, e := os.ReadFile(ca)
 		cfg.RootCAs = x509.NewCertPool()
 		if e != nil || !cfg.RootCAs.AppendCertsFromPEM(pem) {
-			return nil, errors.New("backend CA certificate cannot be loaded")
+			return nil, errors.New("local service CA certificate cannot be loaded")
 		}
 	}
 	t := transport()
@@ -72,9 +73,9 @@ func Remote(origin, token, ca string) (*Link, error) {
 }
 
 var unavailable = errors.New("collector unavailable")
-var backendAuthError = errors.New("后端节点认证失败，请检查节点间访问密钥")
+var backendAuthError = errors.New("本机服务认证失败，请重启工位服务")
 
-// Only derived headers from the caller's access decision may cross the node
+// Only derived headers from the caller's access decision may cross the process
 // boundary. Never forward a browser cookie, public bearer or proxy credentials.
 // RoundTrip does not follow a redirect. The body cannot be replayed.
 func (l *Link) send(ctx context.Context, method, path string, q url.Values, h http.Header, body []byte) (*http.Response, error) {

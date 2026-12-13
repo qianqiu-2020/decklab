@@ -4,24 +4,6 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      web_base_version:
-        description: Published Ubuntu station version to target with a Web resource component
-        type: string
-        required: false
-      web_base_sha256:
-        description: Reviewed SHA-256 of the target station installer
-        type: string
-        required: false
-      web_base_profile:
-        description: Installed profile of the published predecessor
-        type: choice
-        options: [station, complete]
-        default: station
-      web_include_runtime:
-        description: Include Web service code with the browser assets
-        type: boolean
-        default: false
 permissions:
   contents: read
 jobs:
@@ -96,25 +78,21 @@ jobs:
       - name: Exercise the complete native station with its terminal worker
         env:
           DECKLAB_TEST_TERMINAL_WORKER: ${{ github.workspace }}/build/terminal-worker-linux/decklab-terminal-worker
+          LC_ALL: C
         run: go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod ./...
       - name: Check independently installed board control drivers
         env:
           CGO_ENABLED: '0'
         run: |
-          driver_dir=$(mktemp -d)
-          trap 'rm -rf "$driver_dir"' EXIT
           go -C native/mcp-gateway test ./cmd/modbus-driver ./cmd/esphome-board-driver
           python tools/build_modbus_driver.py --output dist
           python tools/build_modbus_driver.py --driver esphome-board-driver --output dist
-          tar -xzf dist/decklab-modbus-driver-*-linux-amd64.tar.gz -C "$driver_dir"
-          tar -xzf dist/decklab-esphome-board-driver-*-linux-amd64.tar.gz -C "$driver_dir"
-          DECKLAB_TEST_MODBUS_DRIVER="$driver_dir/decklab-modbus-driver" \
-            DECKLAB_TEST_ESPHOME_BOARD_DRIVER="$driver_dir/decklab-esphome-board-driver" \
-            python -m unittest discover -s tests -p test_external_control.py
       - name: Verify Ubuntu archive DNS on the temporary runner
         run: python tools/ci_ubuntu_network.py --repair --hosts ${{ matrix.archive_hosts }}
-      - name: Install static PNG build dependencies
-        run: sudo apt-get install -y gcc-11 musl-tools libdeflate-dev
+      - name: Install PNG build tools and native flash preparation dependencies
+        run: |
+          sudo apt-get install -y gcc-11 musl-tools libdeflate-dev openssl libusb-1.0-0 udev \
+            e2fsprogs device-tree-compiler cpio initramfs-tools-core zstd xz-utils bzip2 lz4
       - name: Prepare the graphical case runner toolchain
         run: |
           rustup toolchain install 1.94.1 --profile minimal
@@ -129,108 +107,34 @@ jobs:
       - name: Build the matching Debian architecture package
         run: |
           python tools/build_deb.py --runtime 'build/desktop-worker/linux-${{ matrix.arch }}' --terminal-worker build/terminal-worker-linux --output dist
-          python tools/verify_release.py dist/decklab_*_amd64.deb --linux-package --version "$(python -c 'from decklab_core import __version__; print(__version__)')" --require-go-terminal --require-visual-runner
-      - name: Verify native archive search, registry, flash calibration and MCP replay from the package
+          python tools/verify_release.py dist/decklab_*_amd64.deb --linux-package --version "$(python -c 'from tools.release_inputs.version import __version__; print(__version__)')" --require-go-terminal --require-visual-runner
+      - name: Exercise the packaged CLI, local station, archives and graphical case runner
         run: |
-          # Test fixtures scan serial ports and generate temporary TLS certificates.
-          python -m pip install 'pyserial>=3.5,<4' 'cryptography==50.0.2'
           package_root=$(mktemp -d)
           trap 'rm -rf "$package_root"' EXIT
           dpkg-deb -x dist/decklab_*_amd64.deb "$package_root"
-          DECKLAB_TEST_NATIVE_GATEWAY="$package_root/usr/lib/decklab/decklab-mcp-gateway" PYTHONPATH=tests \
-            python -m unittest test_native_cli test_native_station_web test_native_archive_search test_native_registry_owner test_native_flash_calibration \
-            test_native_mcp.InstalledGatewayTests.test_replay_image_preserves_mime_type_through_go_transport
-          DECKLAB_TEST_VISUAL_RUNNER="$package_root/usr/lib/decklab/decklab-visual-runner" PYTHONPATH=tests \
-            python -m unittest test_device_agent.LightweightAgentTests \
-            test_visual_suites.VisualSuiteTests.test_background_case_uses_praison_and_persists_original_screenshot
+          export DECKLAB_TEST_NATIVE_GATEWAY="$package_root/usr/lib/decklab/decklab-mcp-gateway"
+          export DECKLAB_TEST_VISUAL_RUNNER="$package_root/usr/lib/decklab/decklab-visual-runner"
+          export DECKLAB_TEST_FLASH_EXECUTOR="$package_root/usr/libexec/decklab/decklab-flash"
+          export DECKLAB_TEST_RAM_MANIFEST="$package_root/usr/lib/decklab/flash-loaders/manifest.json"
+          export DECKLAB_TEST_TERMINAL_WORKER="$package_root/usr/lib/decklab/terminal-worker/decklab-terminal-worker"
+          test -x "$DECKLAB_TEST_NATIVE_GATEWAY"
+          test -x "$DECKLAB_TEST_VISUAL_RUNNER"
+          test -x "$DECKLAB_TEST_FLASH_EXECUTOR"
+          test -s "$DECKLAB_TEST_RAM_MANIFEST"
+          test -x "$DECKLAB_TEST_TERMINAL_WORKER"
+          PYTHONPATH=tests python -m unittest test_native_cli test_native_station_web test_native_archive_search test_device_agent.LightweightAgentTests
+          go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod -run '^TestVisualNativeRust$' ./internal/stationweb
       - name: Build and verify a separate desktop component
         run: |
           python tools/build_deb.py --separate-desktop --runtime 'build/desktop-worker/linux-${{ matrix.arch }}' --terminal-worker build/terminal-worker-linux --output dist
-          python tools/verify_release.py dist/decklab-station_*_amd64.deb --linux-package --version "$(python -c 'from decklab_core import __version__; print(__version__)')" --desktop-component dist/decklab-desktop_*_amd64.deb --require-go-terminal --require-visual-runner
+          python tools/verify_release.py dist/decklab-station_*_amd64.deb --linux-package --version "$(python -c 'from tools.release_inputs.version import __version__; print(__version__)')" --desktop-component dist/decklab-desktop_*_amd64.deb --require-go-terminal --require-visual-runner
           python tools/test_deb_container.py --image ubuntu:22.04 --package dist/decklab-station_*_amd64.deb --desktop-component dist/decklab-desktop_*_amd64.deb --expect-registry-owner go
       - name: Check fresh installs on Ubuntu 22.04 and 24.04
         run: |
           for ubuntu in 22.04 24.04; do
             python tools/test_deb_container.py --image "ubuntu:$ubuntu" --package dist/decklab_*_amd64.deb --expect-registry-owner go
           done
-      - name: Build the independent Web component for the packaged station
-        run: |
-          set -euo pipefail
-          version=$(python3 -c 'from decklab_core import __version__; print(__version__)')
-          base_dir=$(mktemp -d)
-          trap 'rm -rf "$base_dir"' EXIT
-          dpkg-deb --extract "dist/decklab-station_${version}_amd64.deb" "$base_dir"
-          test -x "$base_dir/usr/bin/decklab-web-update"
-          test -x "$base_dir/usr/bin/decklab-web"
-          python3 tools/build_web_assets.py --installation "$base_dir/usr/lib/decklab" --version "$version" --include-runtime
-      - name: Build an optional Ubuntu Web component for an earlier station
-        if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_base_profile == 'complete' || inputs.web_include_runtime)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WEB_BASE_VERSION: ${{ inputs.web_base_version }}
-          WEB_BASE_SHA256: ${{ inputs.web_base_sha256 }}
-          WEB_BASE_PROFILE: ${{ inputs.web_base_profile }}
-          WEB_INCLUDE_RUNTIME: ${{ inputs.web_include_runtime }}
-        run: |
-          set -euo pipefail
-          [[ "$WEB_BASE_VERSION" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ && "$WEB_BASE_SHA256" =~ ^[a-f0-9]{64}$ ]]
-          base_dir=$(mktemp -d)
-          trap 'rm -rf "$base_dir"' EXIT
-          case "$WEB_BASE_PROFILE" in
-            station) installer="decklab-station_${WEB_BASE_VERSION}_amd64.deb" ;;
-            complete) installer="decklab_${WEB_BASE_VERSION}_amd64.deb" ;;
-            *) exit 1 ;;
-          esac
-          test "$(gh release view "v$WEB_BASE_VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
-            --jq '(.isDraft == false and .isPrerelease == false)')" = true
-          gh release download "v$WEB_BASE_VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$installer" --dir "$base_dir"
-          sha256sum --check <<< "$WEB_BASE_SHA256  $base_dir/$installer"
-          dpkg-deb --extract "$base_dir/$installer" "$base_dir/unpacked"
-          test -x "$base_dir/unpacked/usr/bin/decklab-web-update"
-          version=$(python3 -c 'from decklab_core import __version__; print(__version__)')
-          args=(--static-only)
-          if [[ "$WEB_INCLUDE_RUNTIME" == true ]]; then
-            test -x "$base_dir/unpacked/usr/bin/decklab-web"
-            args=(--include-runtime)
-          fi
-          output="build/web-earlier-station"
-          component="$output/decklab-web-assets_${version}_amd64.zip"
-          python3 tools/build_web_assets.py --installation "$base_dir/unpacked/usr/lib/decklab" --version "$version" \
-            --output "$component" "${args[@]}"
-          python3 tools/verify_release.py "$component" --version "$version" --web-component linux \
-            --base-installation "$base_dir/unpacked/usr/lib/decklab" --public-source-commit "$GITHUB_SHA" \
-            --base-installer "$base_dir/$installer" --base-installer-sha256 "$WEB_BASE_SHA256" \
-            --base-profile "$WEB_BASE_PROFILE" \
-            | jq -e --arg version "$WEB_BASE_VERSION" 'select(.base.station_version == $version)' > "$output/predecessor-release.json"
-          archive="$PWD/$component"
-          cd "$base_dir/unpacked/usr/lib/decklab"
-          if jq -e '.web_runtime == "go-v1"' installation.json >/dev/null; then
-            ./decklab-mcp-gateway update-web --verify-archive "$archive" \
-              --sha256 "$(sha256sum "$archive" | cut -d' ' -f1)" --installation "$PWD"
-            exit 0
-          fi
-          PYTHONPATH=. python3 -B - "$archive" "$version" "$base_dir/web-check" <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import sys
-
-          from decklab_core.control_server import ControlHandler
-          from decklab_core.web_assets import WebAssets
-
-          archive, version, scratch = sys.argv[1:]
-          archive = Path(archive)
-          binding = json.loads(archive.with_suffix('.json').read_text())
-          required = {'index.html'} | {route[1:] for route in ControlHandler.allowed_static}
-          WebAssets(Path.cwd(), scratch, os.getuid()).stage(archive, binding['sha256'], required, version)
-          PY
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_base_profile == 'complete' || inputs.web_include_runtime)
-        with:
-          name: decklab-ubuntu-web-earlier-station
-          path: build/web-earlier-station/
-          compression-level: 0
-          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: decklab-linux-${{ matrix.arch }}
@@ -240,8 +144,6 @@ jobs:
             dist/decklab-modbus-driver-*-windows-amd64.zip
             dist/decklab-esphome-board-driver-*-linux-amd64.tar.gz
             dist/decklab-esphome-board-driver-*-windows-amd64.zip
-            dist/decklab-web-assets_*.zip
-            dist/decklab-web-assets_*.json
           compression-level: 0
   test:
     runs-on: ubuntu-latest
@@ -249,7 +151,6 @@ jobs:
       fail-fast: false
       matrix:
         python: ['3.10', '3.12', '3.13']
-        shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -258,53 +159,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: python -m pip install 'pyserial>=3.5,<4' 'paramiko>=3.4,<5'
-      - name: Install optional MCP adapter dependencies
-        run: python -m pip install -r requirements-mcp.txt
-      - name: Build browser and terminal assets before backend tests
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/mcp-gateway/go.mod
+          cache-dependency-path: |
+            native/mcp-gateway/registry-slice.sum
+            native/fleet-center/go.sum
+      - name: Build TypeScript browser assets
         run: python tools/frontend_assets.py
-      - name: Install BusyBox for the ash terminal resize regression
-        if: matrix.python == '3.12'
-        run: |
-          if ! command -v busybox >/dev/null; then
-            python tools/ci_ubuntu_network.py --repair
-            sudo apt-get update -qq
-            sudo apt-get install -y busybox
-          fi
-          busybox ash -c ':'
-          busybox stty --help
-      - name: Check UART archives with a non-UTF-8 locale
-        if: matrix.shard == 0
-        env:
-          LC_ALL: C
-          PYTHONUTF8: '0'
-          PYTHONCOERCECLOCALE: '0'
-          PYTHONPATH: tests
-        run: python -m unittest test_console_visibility test_serial_health
-      - name: Backend regression shard
-        env:
-          PYTHONPATH: tests
-          TEST_SHARD: ${{ matrix.shard }}
-        run: |
-          mapfile -t modules < <(python -c 'from pathlib import Path; import os; print("\n".join([p.stem for p in sorted(Path("tests").glob("test_*.py"))][int(os.environ["TEST_SHARD"])::3]))')
-          terminal=()
-          protocol=()
-          remaining=()
-          for module in "${modules[@]}"; do
-            case "$module" in
-              test_console_visibility|test_sse|test_terminal_backend|test_terminal_geometry|test_terminal_state) terminal+=("$module") ;;
-              test_desktop_proxy|test_desktop_stream_wire|test_ha_native|test_home_assistant_control|test_station_https|test_websocket_io)
-                protocol+=("$module") ;;
-              *) remaining+=("$module") ;;
-            esac
-          done
-          if (( ${#terminal[@]} )); then python -m unittest "${terminal[@]}"; fi
-          # These tests load the pinned vendor wheels in a process separate
-          # from MCP adapter tests, which can import site-packages h11 first.
-          if (( ${#protocol[@]} )); then python -m unittest "${protocol[@]}"; fi
-          python -m unittest "${remaining[@]}"
+      - name: Check packaging, SDK and client tools
+        run: python -m unittest discover -s tests
   browser:
     runs-on: ubuntu-latest
+    env:
+      DECKLAB_TEST_TERMINAL_WORKER: ${{ github.workspace }}/build/terminal-worker-linux/decklab-terminal-worker
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -313,15 +181,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: python -m pip install 'pyserial>=3.5,<4' 'paramiko>=3.4,<5'
-      - run: python -m pip install -r requirements-mcp.txt
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/mcp-gateway/go.mod
+          cache-dependency-path: |
+            native/mcp-gateway/registry-slice.sum
+            native/fleet-center/go.sum
+      - name: Check out the pinned terminal dependency
+        uses: actions/checkout@v4
+        with:
+          repository: gitpod-io/xterm-go
+          ref: dae5128cb6b377a559b07d4a2d9eb1321f05e390
+          path: build/xterm-go-input
+          persist-credentials: false
+      - name: Compile the native terminal worker
+        run: python tools/build_terminal_worker.py --platform 'linux-amd64' --xterm-go build/xterm-go-input --output build/terminal-worker-linux
       - run: python tools/check_public_docs.py
       - name: Build TypeScript browser assets
         run: python tools/frontend_assets.py
       - run: node tests/frontend.test.js && node tests/image-store.test.js
       - run: node tests/share.test.js && node tests/flashing.test.js && node tests/desktop.test.js
       - run: node tests/browser-process.test.js
-      - run: python -m compileall -q decklab_core decklabctl.py decklab_mcp.py decklab.py decklab_demo.py
+      - run: python -m compileall -q tools tests
       - run: bash -n rescue.sh
       - run: git diff --check
       - name: Real browser with hardware-free fixtures
@@ -336,10 +217,12 @@ jobs:
         run: node tools/demo_smoke.js --board-round-evidence-only
       - name: Observe active board tests while reviewing historical runs
         run: node tools/demo_smoke.js --local-case-launch-only
+      - name: Preview archived logs and edit aliases with owner permissions
+        run: node tools/browser_smoke.js --archive-preview-only
       - name: File transfer input, scoped receipts and cancellation
         run: node tools/browser_smoke.js --file-transfer-only
-      - name: Verify independent Web component update
-        run: node tests/web-component-update-browser.test.js
+      - name: Verify package update in Chromium
+        run: node tests/package-update-browser.test.js
       - name: Image-store categories in desktop and mobile browsers without hardware
         run: node tests/image-store-browser.test.js
       - name: Native mouse dragging previews device positions without hardware
@@ -348,6 +231,8 @@ jobs:
         run: node tools/settings_smoke.js
       - name: Workstation registration, exclusive lease and task recovery after a center restart
         run: python tools/test_fleet_station.py
+      - name: Register the simulated station in Chromium
+        run: node tools/demo_smoke.js --fleet-only
       - name: Go center scheduling, certificates and API
         working-directory: native/fleet-center
         run: GOTOOLCHAIN=go1.26.12 go test ./...
@@ -365,6 +250,10 @@ jobs:
         run: node tools/demo_smoke.js --visual-history-only
       - name: Real browser against the simulated host
         run: node tools/demo_smoke.js
+      - name: Compare two boots with an observer grant and check terminal permissions
+        run: node tools/demo_smoke.js --station-only
+      - name: Share scoped access from the simulated station
+        run: node tools/demo_smoke.js --share-only
       - name: Replay images, original input markers and adjacent-frame caching
         run: node tools/demo_smoke.js --agent-replay-only
       - name: Shared SSH and serial screens with real Vim on local PTYs
@@ -375,6 +264,7 @@ jobs:
             sudo apt-get install -y vim
           fi
           node tools/shared_terminal_smoke.js
+          node tools/shared_terminal_smoke.js --ime
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -390,5 +280,5 @@ jobs:
             dist/flash-image-input-browser/
             dist/flash-fast-source-browser/
             dist/flash-progress-browser/
-            dist/settings-ui/*.png
+            build/settings-ui/*.png
           if-no-files-found: ignore

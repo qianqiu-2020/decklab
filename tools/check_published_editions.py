@@ -12,17 +12,15 @@ import sys
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from decklab_core import updates
-from decklab_core.hermes_component import MAX_ARCHIVE as MAX_HERMES_ARCHIVE
+from tools.release_inputs import updates
+from tools.release_inputs.hermes_component import MAX_ARCHIVE as MAX_HERMES_ARCHIVE
 from tools.build_go_fleet_center import archive_name as center_archive_name
 from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 
 COMPONENTS = ('linux-station', 'linux-desktop', 'windows-station', 'windows-desktop')
 PRIVATE_COMPONENTS = ('linux-titanx', 'windows-titanx')
-OPTIONAL_COMPONENTS = (*updates.MODBUS_COMPONENTS, *updates.ESPHOME_BOARD_COMPONENTS,
-                       *(platform + '-' + kind for platform in ('linux', 'windows')
-                         for kind in ('web-assets', 'web-assets-metadata')))
-UBUNTU_OFFLINE_ROLES = tuple(OFFLINE_ASSETS[key] for key in ('apt', 'manifest', 'installer'))
+OPTIONAL_COMPONENTS = (*updates.MODBUS_COMPONENTS, *updates.ESPHOME_BOARD_COMPONENTS)
+UBUNTU_KIT_KEYS = ('apt', 'manifest', 'installer')
 SHARED_UBUNTU_ROLES = (OFFLINE_ASSETS['apt'], OFFLINE_ASSETS['hermes'])
 GIT_OBJECT_ID = re.compile(r'[0-9a-f]{40}')
 CHECKSUM_MANIFEST = 'SHA256SUMS.txt'
@@ -31,23 +29,25 @@ MAX_CHECKSUM_MANIFEST = 128 * 1024
 CHECKSUM_LINE = re.compile(r'([0-9a-f]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._-]*)')
 
 
+def ubuntu_offline_keys(roles):
+    # Complete installers use the three kit files. Older kits also ship Hermes,
+    # which can still appear as a standalone attachment on historical releases.
+    keys = UBUNTU_KIT_KEYS if any(OFFLINE_ASSETS[key] in roles for key in UBUNTU_KIT_KEYS) else ()
+    return keys + ('hermes',) if OFFLINE_ASSETS['hermes'] in roles else keys
+
+
 def read_ubuntu_offline_assets(data, version, base):
     names = offline_names(version)
     if base:
         components = data.get('components', {})
         if not isinstance(components, dict):
             return {}
-        selected = tuple(OFFLINE_ASSETS) if any(role in components for role in UBUNTU_OFFLINE_ROLES) else ('hermes',)
-        if selected == ('hermes',) and OFFLINE_ASSETS['hermes'] not in components:
-            return {}
+        selected = ubuntu_offline_keys(components)
         entries = {OFFLINE_ASSETS[key]: components[OFFLINE_ASSETS[key]] for key in selected}
     else:
         files = data['assets']
-        ubuntu_names = {names[key] for key in ('apt', 'manifest', 'installer')}
         present = {item.get('name') for item in files}
-        selected = tuple(OFFLINE_ASSETS) if present & ubuntu_names else ('hermes',)
-        if selected == ('hermes',) and names['hermes'] not in present:
-            return {}
+        selected = ubuntu_offline_keys({role for key, role in OFFLINE_ASSETS.items() if names[key] in present})
         entries = {}
         for key in selected:
             name = names[key]
@@ -297,9 +297,11 @@ def shared_driver_differences(assets, roles):
 
 def shared_ubuntu_offline_differences(assets):
     community, internal = assets['community'], assets['internal']
-    if not (community.keys() | internal.keys()).intersection(UBUNTU_OFFLINE_ROLES):
+    keys = ubuntu_offline_keys(community.keys() | internal.keys())
+    if keys == ('hermes',):
         return []
-    return [role for role in OFFLINE_ASSETS.values() if role not in community or role not in internal
+    roles = (OFFLINE_ASSETS[key] for key in keys)
+    return [role for role in roles if role not in community or role not in internal
             or (role in SHARED_UBUNTU_ROLES and community[role] != internal[role])]
 
 

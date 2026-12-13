@@ -1,6 +1,5 @@
 """Assets shared by installed Linux and Windows stations."""
 import hashlib
-import json
 import shutil
 
 from tools import bundle_manifest
@@ -8,11 +7,19 @@ from tools import bundle_manifest
 
 BROWSER = ('index.html', 'static', 'vendor/ace', 'vendor/addon-fit.js', 'vendor/markdown-it',
            'vendor/novnc', 'vendor/preact', 'vendor/terminal', 'vendor/xterm.css', 'vendor/xterm.js')
-SCRIPTS = ('decklab_core/ramboot-root.sh', 'decklab_core/ramboot-buildroot-init.sh')
-STATION_RESOURCES = (*SCRIPTS, 'client-downloads.json', 'mcp-catalog.json')
+SCRIPTS = ('ramboot/ramboot-root.sh', 'ramboot/ramboot-buildroot-init.sh')
+STATION_RESOURCES = (*SCRIPTS, 'mcp-catalog.json')
+
+
+def reject_legacy_clients(root):
+    for name in ('client-downloads.json', 'decklabctl.py', 'serialctl.py'):
+        path = root / name
+        if path.exists() or path.is_symlink():
+            raise ValueError('Retired Python client resource: ' + name)
 
 
 def resource_digests(root):
+    reject_legacy_clients(root)
     files = {}
     for name in STATION_RESOURCES:
         path = root / name
@@ -39,17 +46,3 @@ def copy_assets(source, internal):
             shutil.copyfile(path, target)
         else:
             raise ValueError('Missing station asset: ' + name)
-    (internal / 'client-downloads.json').write_bytes(client_download(source))
-
-
-def client_download(root):
-    """Preserve the HTTP download used by remote clients. Never run it on the station."""
-    path = root / 'decklabctl.py'
-    if not path.is_file() or path.is_symlink():
-        raise ValueError('Missing command-line client source')
-    return client_source(path.read_text(encoding='utf-8'))
-
-
-def client_source(source):
-    return json.dumps({'decklabctl.py': source},
-                      ensure_ascii=False, separators=(',', ':')).encode('utf-8')

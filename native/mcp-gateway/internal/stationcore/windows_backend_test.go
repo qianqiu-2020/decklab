@@ -32,7 +32,8 @@ func TestWindowsBackend(t *testing.T) {
 		local, extra, secure bool
 		status               int
 	}{
-		{"devices", token, false, false, true, 204},
+		{"devices", token, false, false, true, 401},
+		{"devices", token, true, false, true, 204},
 		{"devices", token, true, true, true, 401},
 		{"devices", token, true, false, false, 401},
 		{"devices", lease, true, false, true, 401},

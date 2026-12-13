@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from decklab_core.titanx_component import MANIFEST, archive_name, inspect_archive, package_header, validate_files
+from tools.release_inputs.titanx_component import MANIFEST, archive_name, inspect_archive, package_header, validate_files
 from tools.install_components import digest
 from tools.stage_titanx_tools import stage
 

@@ -150,13 +150,8 @@ export function relation(view: DraftState) {
   }
 }
 
-export function documentAvailable(snapshot: SettingsSnapshot, name: string) {
-  return !snapshot.document_names || snapshot.document_names.includes(name);
-}
-
-export function groupParts(group: SettingGroup, fields: Map<string, Field>, snapshot: SettingsSnapshot) {
-  return group[2].filter(([, names, , documents]) => names.some(name => fields.has(name))
-    || documents?.some(name => documentAvailable(snapshot, name)));
+export function groupParts(group: SettingGroup, fields: Map<string, Field>) {
+  return group[2].filter(([, names, , documents]) => names.some(name => fields.has(name)) || documents?.length);
 }
 
 export function fill(view: DraftState, config: Configuration) {
@@ -170,14 +165,14 @@ export function fill(view: DraftState, config: Configuration) {
   }
   const documents: Draft['documents'] = {};
   for (const group of view.groups) {
-    for (const [, , , names] of groupParts(group, view.fields, view.snapshot)) {
+    for (const [, , , names] of groupParts(group, view.fields)) {
       for (const name of names || []) {
-        if (documentAvailable(view.snapshot, name)) documents[name] = documentText(config.documents[name]);
+        documents[name] = documentText(config.documents[name]);
       }
     }
   }
-  const login = view.groups.some(group => groupParts(group, view.fields, view.snapshot)
-    .some(([name]) => name === '登录默认值')) && documentAvailable(view.snapshot, 'profiles')
+  const login = view.groups.some(group => groupParts(group, view.fields)
+    .some(([name]) => name === '登录默认值'))
     ? Object.entries(loginDefaults(config.documents)).map(([os, entry]) => loginRow(++view.nextLoginId, os, entry)) : null;
   view.draft = {fields, documents, login};
   relation(view);

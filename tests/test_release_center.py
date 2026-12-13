@@ -5,12 +5,25 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools.release_center import Center, OCI_REVISION, published_image
+from tools.release_center import Center, OCI_REVISION, published_image, source_at
+from tools.release_inputs.version import __version__
 
 
 PREVIOUS_IMAGE = 'registry.example.test/center@sha256:' + '1' * 64
 NEW_IMAGE = 'registry.example.test/center@sha256:' + '2' * 64
 SOURCE = 'a' * 40
+
+
+class CenterSourceTests(unittest.TestCase):
+    def test_image_and_release_use_the_same_committed_version(self):
+        root = Path(__file__).resolve().parents[1]
+        version = 'tools/release_inputs/version.py'
+        recipe = root / 'packaging/kubernetes/fleet-center/Dockerfile'
+        self.assertIn('COPY ' + version + ' /source/version.py', recipe.read_text().splitlines())
+        self.assertIn('!' + version, recipe.with_suffix('.dockerignore').read_text().splitlines())
+        with patch('tools.release_center.output', side_effect=[SOURCE, (root / version).read_text()]) as git:
+            self.assertEqual(source_at('HEAD'), (SOURCE, __version__))
+        self.assertEqual(git.call_args.args, ('git', 'show', SOURCE + ':' + version))
 
 
 class LocalCenter(Center):

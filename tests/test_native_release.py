@@ -17,38 +17,39 @@ from tools.check_release_editions import compare, public_windows_rows
 from tools.native_station_assets import STATION_RESOURCES
 
 
-class NativeStationRelease(unittest.TestCase):
-    def windows_report(self):
-        platform = 'windows-amd64'
-        name = desktop.binary_name(platform)
-        files = {key: {'size': 1, 'sha256': 'f' * 64} for key in (
-            name, sdk.RESOURCE_PATH + '/' + sdk.MANIFEST, sdk.RESOURCE_PATH + '/' + sdk.WRAPPERS[platform])}
-        for label, digest in desktop.NOTICES.items():
-            files['third-party/Go-' + label] = {'size': 10, 'sha256': digest}
-        return {
-            'schema': 1, 'version': '1.19.186', 'sha256': 'a' * 64, 'edition': 'community',
-            'platform': platform, 'web_runtime': 'go-v1', 'web_host_sha256': 'c' * 64,
-            'profile': 'complete', 'process_model': 'split', 'bundle_files': 20,
-            'python_inventory': {'schema': 1, 'files': 21, 'findings': {}},
-            'native_gateway_station_registry': True, 'native_gateway_sources_sha256': 'b' * 64,
-            'hermes_image': verify.image_inputs(verify.ROOT)[0],
-            'station_resources': verify.native_resources(),
-            'desktop_worker': {
-                'schema': 3, 'platform': platform, 'architecture': 'amd64', 'executable': name,
-                'role': 'desktop-worker', 'go_version': 'go1.25.0', 'source_files': desktop.sources(),
-                'files': files,
-            },
-            verify.WINDOWS_DESKTOP_SDK: 'f' * 64,
-            'terminal_engine': 'go', 'terminal_worker': {
-                'directory': '_internal/terminal-worker', 'manifest_sha256': 'd' * 64,
-                'xterm_go_revision': terminal.XTERM_GO_REVISION,
-                'files': {n: 'e' * 64 for n in terminal.NOTICES | {terminal.worker_name(platform)}},
-            },
-            **verify.markdown_receipt(verify.VENDOR),
-        }
+def windows_report():
+    platform = 'windows-amd64'
+    name = desktop.binary_name(platform)
+    files = {key: {'size': 1, 'sha256': 'f' * 64} for key in (
+        name, sdk.RESOURCE_PATH + '/' + sdk.MANIFEST, sdk.RESOURCE_PATH + '/' + sdk.WRAPPERS[platform])}
+    for label, digest in desktop.NOTICES.items():
+        files['third-party/Go-' + label] = {'size': 10, 'sha256': digest}
+    return {
+        'schema': 1, 'version': '1.19.186', 'sha256': 'a' * 64, 'edition': 'community',
+        'platform': platform, 'web_runtime': 'go-v1', 'web_host_sha256': 'c' * 64,
+        'profile': 'complete', 'process_model': 'split', 'bundle_files': 20,
+        'python_inventory': {'schema': 1, 'files': 21, 'findings': {}},
+        'native_gateway_station_registry': True, 'native_gateway_sources_sha256': 'b' * 64,
+        'hermes_image': verify.image_inputs(verify.ROOT)[0],
+        'station_resources': verify.native_resources(),
+        'desktop_worker': {
+            'schema': 3, 'platform': platform, 'architecture': 'amd64', 'executable': name,
+            'role': 'desktop-worker', 'go_version': 'go1.25.0', 'source_files': desktop.sources(),
+            'files': files,
+        },
+        verify.WINDOWS_DESKTOP_SDK: 'f' * 64,
+        'terminal_engine': 'go', 'terminal_worker': {
+            'directory': '_internal/terminal-worker', 'manifest_sha256': 'd' * 64,
+            'xterm_go_revision': terminal.XTERM_GO_REVISION,
+            'files': {n: 'e' * 64 for n in terminal.NOTICES | {terminal.worker_name(platform)}},
+        },
+        **verify.markdown_receipt(verify.VENDOR),
+    }
 
+
+class NativeStationRelease(unittest.TestCase):
     def test_native_windows_requires_all_station_resources_and_a_complete_scan(self):
-        report = self.windows_report()
+        report = windows_report()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'report.json'
 
@@ -59,6 +60,7 @@ class NativeStationRelease(unittest.TestCase):
             self.assertEqual(read(), report)
             inventory = report['python_inventory']
             changed = [
+                {'station_resources': {**report['station_resources'], 'client-downloads.json': '0' * 64}},
                 {'python_inventory': None},
                 {'python_inventory': dict(inventory, files=19)},
                 {'python_inventory': dict(inventory, findings={'files': ['python.exe']})},
@@ -79,7 +81,7 @@ class NativeStationRelease(unittest.TestCase):
                     read(**changes)
 
     def test_native_release_cli_reports_verified_package_without_python_notice_count(self):
-        report = self.windows_report()
+        report = windows_report()
         version = report['version']
         setup = b'MZ test installer'
         report['sha256'] = hashlib.sha256(setup).hexdigest()
@@ -102,14 +104,15 @@ class NativeStationRelease(unittest.TestCase):
             self.assertIn(f'Verified native Go release {version} with 20 bundle files', output.getvalue())
             self.assertNotIn('distribution notice sets', output.getvalue())
 
-    def test_legacy_release_still_requires_python_distribution_notices(self):
-        report = self.windows_report()
+    def test_legacy_receipt_cannot_bypass_native_checks(self):
+        report = windows_report()
         report.pop('web_runtime')
+        report['distribution_notice_sets'] = 1
         report['version'] = '1.19.185'
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'report.json'
             path.write_text(json.dumps(report), encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'installed-file verification'):
+            with self.assertRaisesRegex(ValueError, 'native station inputs'):
                 verify.check_windows_receipt(path, report['version'], report['sha256'], 'community')
 
     def test_compare_native_editions_binds_individual_files_and_gateway(self):
@@ -117,7 +120,7 @@ class NativeStationRelease(unittest.TestCase):
         browser = {'index.html': 'a' * 64, 'static/app.js': 'b' * 64}
         reference = {**station, **browser}
         gateway = 'e' * 64
-        windows = public_windows_rows(None, None, reference)
+        windows = public_windows_rows(reference)
         self.assertEqual(windows, station)
         editions = {}
         for edition in ('internal', 'community'):
@@ -130,7 +133,7 @@ class NativeStationRelease(unittest.TestCase):
             }
 
         def result():
-            return compare('1.19.186', editions, 'c' * 40, reference, None, gateway, windows)
+            return compare('1.19.186', editions, 'c' * 40, reference, gateway)
 
         self.assertTrue(result()['application_matches'])
         edition = editions['internal']

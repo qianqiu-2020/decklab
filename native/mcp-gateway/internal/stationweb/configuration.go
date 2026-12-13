@@ -59,7 +59,7 @@ func initialize(path, password string) error {
 
 // ReadConfig uses the installed settings file and the existing service
 // environment. Command-line arguments never contain credentials.
-func ReadConfig(base, static string, requireBackend bool) (Config, error) {
+func ReadConfig(base, static string) (Config, error) {
 	if base == "" || static == "" {
 		return Config{}, invalidConfig
 	}
@@ -87,13 +87,7 @@ func ReadConfig(base, static string, requireBackend bool) (Config, error) {
 	if e != nil {
 		return Config{}, invalidConfig
 	}
-	if remote := env["BACKEND_URL"]; remote != "" {
-		cfg.Backend, e = Remote(remote, env["BACKEND_TOKEN"], env["BACKEND_CA"])
-	} else if requireBackend {
-		return Config{}, invalidConfig
-	} else {
-		cfg.Backend, e = Unix(env["SOCKET"])
-	}
+	cfg.Backend, e = Unix(env["SOCKET"])
 	if e != nil {
 		return Config{}, e
 	}

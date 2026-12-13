@@ -21,7 +21,7 @@ func TestWindowsBusyReceipt(t *testing.T) {
 			base := t.TempDir()
 			path := filepath.Join(base, receipt)
 			b := Bootstrap{RunID: random(16)}
-			j, err := b.Begin(base, 42, nil)
+			j, err := b.Begin(base, 42)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +85,7 @@ func TestWindowsReceiptRetryScope(t *testing.T) {
 	}
 }
 
-func TestReloadReceiptSharing(t *testing.T) {
+func TestStopReceiptSharing(t *testing.T) {
 	for _, mode := range []string{"released", "persistent", "cancelled"} {
 		t.Run(mode, func(t *testing.T) {
 			base, run := t.TempDir(), random(16)
@@ -115,11 +115,11 @@ func TestReloadReceiptSharing(t *testing.T) {
 				if mode == "cancelled" {
 					time.AfterFunc(20*time.Millisecond, cancel)
 				}
-				_, err := Reload(ctx, base)
+				err := Stop(ctx, base)
 				if err == nil || ctx.Err() == context.DeadlineExceeded || (mode == "cancelled" && !errors.Is(err, context.Canceled)) {
 					t.Fatal("expected bounded refusal without a receipt", err)
 				}
-				if _, err := os.Lstat(filepath.Join(base, reload)); !os.IsNotExist(err) {
+				if _, err := os.Lstat(filepath.Join(base, shutdown)); !os.IsNotExist(err) {
 					t.Fatal("unexpected request for an unreadable station")
 				}
 				return
@@ -127,7 +127,7 @@ func TestReloadReceiptSharing(t *testing.T) {
 
 			done := make(chan error, 1)
 			go func() {
-				_, err := Reload(ctx, base)
+				err := Stop(ctx, base)
 				done <- err
 			}()
 			time.Sleep(75 * time.Millisecond)
@@ -138,17 +138,17 @@ func TestReloadReceiptSharing(t *testing.T) {
 				case err := <-done:
 					t.Fatal("did not wait for the receipt", err)
 				case <-time.After(10 * time.Millisecond):
-					id, _ = read(base, reload)["id"].(string)
+					id, _ = read(base, shutdown)["id"].(string)
 				}
 			}
 			// An in-flight request must survive another temporary read denial.
 			release = hold()
 			time.Sleep(220 * time.Millisecond)
 			release()
-			if err := write(base, receipt, record{"run_id": run, "state": "running", "reload_id": id, "reload_result": "applied"}); err != nil {
+			if err := write(base, receipt, record{"run_id": run, "state": "stopped", "shutdown_id": id, "shutdown_result": "accepted"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := <-done; err != nil || read(base, reload)["id"] != id || read(base, reload)["run_id"] != run {
+			if err := <-done; err != nil || read(base, shutdown)["id"] != id || read(base, shutdown)["run_id"] != run {
 				t.Fatal("lost or replaced the original request", err)
 			}
 		})

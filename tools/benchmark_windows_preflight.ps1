@@ -77,7 +77,7 @@ foreach ($task in (Get-ScheduledTask -ErrorAction Stop)) {
     }
 }
 
-# Inno can install beside the downloaded setup, or at the root of a data drive.
+# Check current installation defaults and common locations from earlier versions.
 $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:LOCALAPPDATA, $env:APPDATA)
 if ($env:LOCALAPPDATA) { $roots += Join-Path $env:LOCALAPPDATA 'Programs' }
 if ($env:USERPROFILE) {
@@ -102,7 +102,7 @@ foreach ($root in ($roots | Where-Object { $_ } | Sort-Object -Unique)) {
         if (-not (Test-Path -LiteralPath $directory)) { continue }
         # A source tree alone is a valid place to keep developer tools on the VM.
         if ($leaf -in 'DeckLab', 'seriald' -and
-            (Test-Path -LiteralPath (Join-Path $directory 'decklab_windows.py') -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $directory 'native\mcp-gateway\windows_station_windows.go') -PathType Leaf) -and
             (Test-Path -LiteralPath (Join-Path $directory 'packaging\decklab-windows.iss') -PathType Leaf) -and
             -not (Test-Path -LiteralPath (Join-Path $directory 'decklab.exe')) -and
             -not (Test-Path -LiteralPath (Join-Path $directory 'seriald.exe')) -and

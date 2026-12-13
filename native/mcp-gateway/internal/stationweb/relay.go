@@ -19,9 +19,9 @@ import (
 
 func bodyLimit(n string) int64 {
 	switch n {
-	case "settings", "backend-settings", "image-workspace", "artifact-append":
+	case "settings", "image-workspace", "artifact-append":
 		return 2 << 20
-	case "update-install", "update-web-rollback", "components/desktop/install", "components/titanx/install":
+	case "update-install", "components/desktop/install", "components/titanx/install":
 		return 128
 	case "plugins/board-control":
 		return 512

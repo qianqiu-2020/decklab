@@ -1,9 +1,8 @@
-"""Reverse proxy acceptance using two real TLS connections and synthetic devices."""
-from contextlib import ExitStack, closing, contextmanager
-import http.client
-from http.server import BaseHTTPRequestHandler
+"""Exercise the public HTTPS probe against synthetic loopback endpoints only."""
+from contextlib import closing, contextmanager
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import os
 from pathlib import Path
 import shutil
 import socket
@@ -13,87 +12,134 @@ import sys
 import tempfile
 import threading
 import time
-from types import SimpleNamespace
 import unittest
-from unittest import mock
+from urllib.parse import urlencode
 
-from decklab_core.agent_grants import AgentGrantStore
-from decklab_core.control_server import ControlHandler
-from decklab_core.httpd import BoundedThreadingTCPServer, WebTCPServer
-from decklab_core.web_tls import https_listener, local_certificate
-from decklab_core.websocket_io import WSConnection, _protocol_modules
 from tools.check_station_https import CheckError, StationProbe
 
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / 'packaging/nginx/station-https.conf.example'
 NGINX = shutil.which('nginx')
+OPENSSL = shutil.which('openssl')
 OWNER = 'fixture-owner'
+DEVICE = 'fixture-read'
 SERIAL = 'EXAMPLE-001'
 KEY = 'fixture-board'
-SUBPROTOCOL = 'decklab-desktop-v1'
+NODE = 'station-node.example.test'
+EVENTS = '/api/session-events?' + urlencode(dict(key=KEY, serial=SERIAL, sid='serial', off=0))
 
 
-class Fixtures(BaseHTTPRequestHandler):
+def certificate(base, name, alt_name='IP:127.0.0.1'):
+    cert, key = base / (name + '.pem'), base / (name + '.key')
+    subprocess.run([OPENSSL, 'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                    '-days', '2', '-subj', '/CN=fixture', '-addext', 'subjectAltName=' + alt_name,
+                    '-keyout', str(key), '-out', str(cert)], check=True, capture_output=True, timeout=15)
+    return cert, key
+
+
+class Endpoint(BaseHTTPRequestHandler):
+    """Canned probe replies. Unknown paths and non-empty denial probes fail closed."""
+
     def log_message(self, *_):
         pass
 
+    def reply(self, status, payload, content_type='application/json', **headers):
+        body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
-        if self.path.startswith('/api/session-events?'):
+        server = self.server
+        server.requests.append((self.path, self.headers, None))
+        auth = self.headers.get('Authorization')
+        if server.fleet:
+            if self.path == '/healthz':
+                return self.reply(200, {'service': 'decklab-fleet'})
+            return self.reply(401, {'error': 'bearer-required'},
+                              **{'WWW-Authenticate': 'Bearer realm="DeckLab Fleet"'})
+        if self.path == '/api/access':
+            if not auth:
+                return self.reply(server.challenge_status, {'code': 'unauthorized'},
+                                  **{'WWW-Authenticate': 'Basic realm="decklab"'})
+            if auth == 'Bearer ' + OWNER:
+                return self.reply(200, {'public_origin': server.origin, 'share_host_allowed': True,
+                                        'open_access': False, 'mcp_enabled': True, 'mcp_url': '/mcp',
+                                        'version': '1.2.3'})
+        if self.path == EVENTS and auth == 'Bearer ' + OWNER:
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
             self.wfile.write(b'data: {"key":"fixture-board","sid":"serial","off":42}\n\n')
             self.wfile.flush()
-            self.server.stream_done.wait(15)
-        elif self.path.startswith('/api/desktop/stream?'):
-            ws = WSConnection.accept(self, origins={self.headers['X-DeckLab-Desktop-Origin']},
-                                     subprotocol=SUBPROTOCOL)
-            try:
-                ws.send('fixture-display')
-                ws.send(ws.recv(timeout=4))
-            finally:
-                ws.close()
-        else:
-            self.send_error(404)
+            server.stream_done.wait(15)
+            return
+        self.send_error(400)
 
     def do_POST(self):
+        server = self.server
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        if request['method'] == 'notifications/initialized':
-            self.send_response(202)
-            self.send_header('Content-Length', '0')
-            self.end_headers()
-            return
-        if request['method'] == 'initialize':
-            result = {'protocolVersion': '2025-11-25', 'capabilities': {}}
+        server.requests.append((self.path, self.headers, request))
+        auth = self.headers.get('Authorization')
+        if self.path == '/api/update-install' and auth == 'Bearer ' + OWNER and request == {}:
+            if server.relay:
+                return self.reply(403, b'403: Forbidden', 'text/plain')
+            return self.reply(server.install_status, {'code': 'forbidden'})
+        if self.path != '/mcp':
+            return self.send_error(400)
+        if auth is None and request['method'] == 'tools/list':
+            return self.reply(401, {'code': 'unauthorized'})
+        if auth != 'Bearer ' + DEVICE:
+            return self.send_error(400)
+        method = request['method']
+        if method == 'initialize':
+            return self.reply(200, {'jsonrpc': '2.0', 'id': request['id'],
+                                    'result': {'protocolVersion': '2025-11-25'}},
+                              **{'Mcp-Session-Id': 'fixture-session'})
+        if (self.headers.get('Mcp-Session-Id') != 'fixture-session'
+                or self.headers.get('MCP-Protocol-Version') != '2025-11-25'):
+            return self.send_error(400)
+        params = request['params']
+        if method == 'notifications/initialized':
+            return self.reply(202, b'')
+        if method == 'tools/list' and params == {}:
+            result = {'tools': [{'name': name} for name in server.first_tools], 'nextCursor': 'last-page'}
+        elif method == 'tools/list' and params == {'cursor': 'last-page'}:
+            result = {'tools': [{'name': name} for name in ('read_boot', 'read_archive_log')]}
+        elif method == 'tools/call' and params == {'name': 'send_input', 'arguments': {}} and server.relay:
+            return self.reply(server.input_status, b'403: Forbidden', 'text/plain')
+        elif method == 'tools/call' and params == {'name': 'list_devices', 'arguments': {}}:
+            result = {'structuredContent': {'devices': server.devices}}
         else:
-            result = {'structuredContent': {'devices': [{'key': KEY, 'serial': SERIAL, 'alive': True}]}}
-        body = json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}).encode()
-        self.send_response(200)
-        self.send_header('Content-Type', 'application/json')
-        self.send_header('Content-Length', str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-
-class QuietControl(ControlHandler):
-    def log_message(self, *_):
-        pass
+            return self.send_error(400)
+        self.reply(200, {'jsonrpc': '2.0', 'id': request['id'], 'result': result})
 
 
 @contextmanager
-def listening(handler, certificate=None):
-    with BoundedThreadingTCPServer(('127.0.0.1', 0), handler) as server:
-        if certificate:
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.load_cert_chain(certificate)
-            server.socket = context.wrap_socket(server.socket, server_side=True)
-            server.https_port = server.server_address[1]
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+def listening(cert):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*cert)
+    with ThreadingHTTPServer(('127.0.0.1', 0), Endpoint) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.origin = f'https://127.0.0.1:{server.server_port}'
+        server.requests = []
+        server.fleet = server.relay = False
+        server.challenge_status = 401
+        server.install_status = server.input_status = 403
+        server.first_tools = ['list_devices', 'read_terminal', 'list_logs']
+        server.devices = [{'key': KEY, 'serial': SERIAL, 'alive': True}]
+        server.stream_done = threading.Event()
+        worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         worker.start()
         try:
             yield server
         finally:
+            server.stream_done.set()
             server.shutdown()
             worker.join(3)
 
@@ -102,14 +148,19 @@ def listening(handler, certificate=None):
 def proxy(base, port, station_port, entry_cert, upstream_ca, upstream_name='station-node.example.test'):
     config = base / 'nginx.conf'
     content = TEMPLATE.read_text().replace('listen 443 ', f'listen 127.0.0.1:{port} ')
-    content = content.replace('station.example.test', 'localhost')
+    content = content.replace('station.example.test', '127.0.0.1')
     content = content.replace('192.0.2.21:8443', f'127.0.0.1:{station_port}')
     content = content.replace('station-node.example.test', upstream_name)
-    content = content.replace('/etc/nginx/tls/station-chain.pem', str(entry_cert))
-    content = content.replace('/etc/nginx/tls/station-key.pem', str(entry_cert))
+    content = content.replace('/etc/nginx/tls/station-chain.pem', str(entry_cert[0]))
+    content = content.replace('/etc/nginx/tls/station-key.pem', str(entry_cert[1]))
     content = content.replace('/etc/nginx/tls/station-upstream-ca.pem', str(upstream_ca))
+    if (f'listen 127.0.0.1:{port} ' not in content
+            or f'proxy_pass https://127.0.0.1:{station_port};' not in content):
+        raise AssertionError('expected loopback proxy template')
     config.write_text('pid nginx.pid; daemon off; master_process off; error_log stderr;\n'
-                      'events {}\nhttp { access_log off;\n' + content + '\n}\n')
+                      'events {}\nhttp { access_log off; client_body_temp_path body; '
+                      'proxy_temp_path proxy; fastcgi_temp_path fastcgi; '
+                      'uwsgi_temp_path uwsgi; scgi_temp_path scgi;\n' + content + '\n}\n')
     command = [NGINX, '-p', str(base) + '/', '-c', str(config)]
     subprocess.run(command + ['-t'], check=True, capture_output=True)
     with (base / 'nginx-errors.log').open('w+b') as logs:
@@ -136,343 +187,137 @@ def proxy(base, port, station_port, entry_cert, upstream_ca, upstream_name='stat
                     process.wait(5)
 
 
+@unittest.skipUnless(OPENSSL, 'OpenSSL is required for temporary HTTPS certificates')
 class StationUpstreamTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='decklab-https-')
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+        self.entry = certificate(self.base, 'entry')
+        self.trust = self.entry[0]
+
+    def cli(self, origin, *options, status=0):
+        result = subprocess.run([sys.executable, str(ROOT / 'tools/check_station_https.py'),
+                                 origin, *options], capture_output=True, text=True, timeout=10)
+        for token in (OWNER, DEVICE):
+            self.assertNotIn(token, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, status, result.stderr)
+        return result.stderr if status else json.loads(result.stdout)
+
     def test_external_relay_accepts_broker_denial_and_follows_read_only_mcp_catalog(self):
-        requests = []
+        owner, device = self.base / 'owner.txt', self.base / 'device.txt'
+        owner.write_text(OWNER)
+        device.write_text(DEVICE)
+        with listening(self.entry) as server:
+            server.relay = True
+            preflight = self.cli(server.origin, '--ca-file', self.trust, '--check-origin')
+            self.assertTrue(preflight['station_authentication_required'])
+            self.assertEqual([(path, headers.get('Authorization'), body)
+                              for path, headers, body in server.requests], [('/api/access', None, None)])
+            receipt = self.cli(server.origin, '--ca-file', self.trust, '--owner-token-file', owner,
+                               '--device-token-file', device, '--serial', SERIAL, '--read-only-relay')
+            for key in ('relay_mcp_read_only', 'relay_mcp_input_denied', 'scoped_board',
+                        'remote_install_denied', 'terminal_event'):
+                self.assertIs(receipt[key], True)
+            self.assertEqual([body for path, _, body in server.requests if path == '/api/update-install'], [{}])
+            params = [body.get('params') for path, _, body in server.requests if path == '/mcp']
+            self.assertIn({'cursor': 'last-page'}, params)
+            self.assertEqual([p for p in params if p and 'name' in p],
+                             [{'name': 'send_input', 'arguments': {}}, {'name': 'list_devices', 'arguments': {}}])
+            self.assertFalse(server.stream_done.is_set())
 
-        class Relay(Fixtures):
-            first_tools = ['list_devices', 'read_terminal', 'list_logs']
-
-            def reply(self, status, payload=None, headers=None):
-                body = payload if isinstance(payload, bytes) else json.dumps(payload).encode('utf-8')
-                self.send_response(status)
-                self.send_header('Content-Type', 'text/plain' if isinstance(payload, bytes) else 'application/json')
-                self.send_header('Content-Length', str(len(body)))
-                for name, value in (headers or {}).items():
-                    self.send_header(name, value)
-                self.end_headers()
-                self.wfile.write(body)
-
-            def do_GET(self):
-                if self.path != '/api/access':
-                    return super().do_GET()
-                if self.headers.get('Authorization') != 'Bearer ' + OWNER:
-                    return self.reply(401, {'code': 'unauthorized'}, {'WWW-Authenticate': 'Basic realm="decklab"'})
-                self.reply(200, {'public_origin': origin, 'share_host_allowed': True, 'open_access': False,
-                                 'mcp_enabled': True, 'mcp_url': '/mcp', 'version': '1.2.3'})
-
-            def do_POST(self):
-                request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-                requests.append((self.path, request))
-                if self.path == '/api/update-install':
-                    return self.reply(403, b'403: Forbidden')
-                if self.headers.get('Authorization') != 'Bearer fixture-read':
-                    return self.reply(401, {'code': 'unauthorized'})
-                params = request.get('params', {})
-                if request['method'] == 'notifications/initialized':
-                    return self.reply(202, b'')
-                if request['method'] == 'initialize':
-                    result = {'protocolVersion': '2025-11-25'}
-                elif request['method'] == 'tools/list':
-                    if 'cursor' in params:
-                        result = {'tools': [{'name': name} for name in ('read_boot', 'read_archive_log')]}
-                    else:
-                        result = {'tools': [{'name': name} for name in self.first_tools], 'nextCursor': 'last-page'}
-                elif params.get('name') == 'send_input':
-                    return self.reply(403, b'403: Forbidden')
-                else:
-                    result = {'structuredContent': {'devices': [{'key': KEY, 'serial': SERIAL, 'alive': True}]}}
-                self.reply(200, {'jsonrpc': '2.0', 'id': request['id'], 'result': result})
-
-        with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
-            cert, ca = local_certificate(base / 'entry', ['localhost'])
-            trust = base / 'ca.pem'
-            trust.write_text(ssl.DER_cert_to_PEM_cert(ca))
-            owner_file, device_file = base / 'owner.txt', base / 'device.txt'
-            owner_file.write_text(OWNER)
-            device_file.write_text('fixture-read')
-            with listening(Relay, cert) as endpoint:
-                endpoint.stream_done = threading.Event()
-                endpoint.stream_done.set()
-                origin = f'https://localhost:{endpoint.server_address[1]}'
-                preflight = subprocess.run([sys.executable, str(ROOT / 'tools/check_station_https.py'), origin,
-                    '--ca-file', str(trust), '--check-origin'], check=True, capture_output=True, text=True, timeout=8)
-                self.assertTrue(json.loads(preflight.stdout)['station_authentication_required'])
-                self.assertEqual(requests, [])
-                result = subprocess.run([sys.executable, str(ROOT / 'tools/check_station_https.py'), origin,
-                    '--ca-file', str(trust), '--owner-token-file', str(owner_file), '--device-token-file',
-                    str(device_file), '--serial', SERIAL, '--read-only-relay'], check=True, capture_output=True,
-                    text=True, timeout=8)
-                receipt = json.loads(result.stdout)
-                self.assertTrue(receipt['relay_mcp_read_only'] and receipt['relay_mcp_input_denied'])
-                self.assertTrue(receipt['remote_install_denied'] and receipt['terminal_event'])
-                self.assertIn(('/api/update-install', {}), requests)
-                self.assertTrue(any(req.get('params') == {'cursor': 'last-page'} for _, req in requests))
-                self.assertEqual([req['params']['arguments'] for _, req in requests
-                                  if req.get('params', {}).get('name') == 'send_input'], [{}])
-                probe = StationProbe(origin, trust)
-                with self.assertRaises(ValueError):
-                    probe.access(OWNER)
-                with mock.patch.object(Relay, 'first_tools', ['list_devices', 'send_input']), \
-                        self.assertRaisesRegex(CheckError, 'outside the read-only catalog'):
-                    probe.scoped_board('fixture-read', SERIAL, read_only_relay=True)
+            probe = StationProbe(server.origin, self.trust)
+            with self.assertRaises(ValueError):
+                probe.access(OWNER)  # A plain broker denial is insufficient for a direct station.
+            server.input_status = 200
+            with self.assertRaisesRegex(CheckError, 'did not reject'):
+                probe.scoped_board(DEVICE, SERIAL, read_only_relay=True)
+            server.input_status = 403
+            server.first_tools.append('send_input')
+            with self.assertRaisesRegex(CheckError, 'outside the read-only catalog'):
+                probe.scoped_board(DEVICE, SERIAL, read_only_relay=True)
 
     def test_external_fleet_origin_receives_no_owner_credential(self):
-        requests = []
-
-        class Fleet(BaseHTTPRequestHandler):
-            def log_message(self, *_):
-                pass
-
-            def do_GET(self):
-                requests.append((self.path, self.headers.get('Authorization'),
-                                 self.headers.get('X-Forwarded-Proto')))
-                if self.path == '/healthz':
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'application/json')
-                    self.end_headers()
-                    self.wfile.write(b'{"service":"decklab-fleet","api_version":1}')
-                    return
-                self.send_response(401)
-                self.send_header('WWW-Authenticate', 'Bearer realm="DeckLab Fleet"')
-                self.end_headers()
-                self.wfile.write(b'{"error":"bearer-required"}')
-
-        with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
-            cert, ca = local_certificate(base / 'entry', ['localhost'])
-            trust = base / 'ca.pem'
-            trust.write_text(ssl.DER_cert_to_PEM_cert(ca))
-            with listening(Fleet, cert) as endpoint:
-                origin = f'https://localhost:{endpoint.server_address[1]}'
-                with self.assertRaisesRegex(CheckError, 'scheduling center'):
-                    StationProbe(origin, trust).access(OWNER)
-                preflight = subprocess.run([sys.executable, str(ROOT / 'tools/check_station_https.py'), origin,
-                    '--ca-file', str(trust), '--check-origin'], capture_output=True, text=True, timeout=8)
-                self.assertEqual(preflight.returncode, 1)
-                self.assertIn('scheduling center', preflight.stderr)
-            self.assertEqual(requests, [('/api/access', None, None), ('/healthz', None, None)] * 2)
+        with listening(self.entry) as server:
+            server.fleet = True
+            with self.assertRaisesRegex(CheckError, 'scheduling center'):
+                StationProbe(server.origin, self.trust).access(OWNER)
+            self.assertIn('scheduling center', self.cli(server.origin, '--ca-file', self.trust,
+                                                        '--check-origin', status=1))
+            self.assertEqual([(path, headers.get('Authorization'), headers.get('X-Forwarded-Proto'))
+                              for path, headers, _ in server.requests],
+                             [('/api/access', None, None), ('/healthz', None, None)] * 2)
 
     def test_uses_gateway_certificate_name_and_public_host_without_credentials(self):
-        requests = []
-
-        class Control(QuietControl):
-            auth_token = OWNER
-            trust_loopback = True
-
-            def _require_auth(self):
-                requests.append((self.headers.get('Host'), self.headers.get('X-Forwarded-Proto'),
-                                 self.headers.get('Authorization')))
-                return super()._require_auth()
-
-        name = 'station-node.example.test'
         origin = 'https://station.example.test:9443'
-        with tempfile.TemporaryDirectory() as folder:
-            base = Path(folder)
-            station_cert, station_ca = local_certificate(base / 'station', [name])
-            _, other_ca = local_certificate(base / 'other', [name])
-            trusted, untrusted = base / 'trusted.pem', base / 'untrusted.pem'
-            trusted.write_text(ssl.DER_cert_to_PEM_cert(station_ca))
-            untrusted.write_text(ssl.DER_cert_to_PEM_cert(other_ca))
-            with listening(Control, station_cert) as server:
-                address, port = server.server_address
-                result = subprocess.run([sys.executable, str(ROOT / 'tools/check_station_https.py'), origin,
-                    '--upstream-ip', address, '--upstream-port', str(port), '--upstream-name', name,
-                    '--ca-file', str(trusted)], check=True, capture_output=True, text=True, timeout=8)
-                receipt = json.loads(result.stdout)
-                self.assertEqual(requests, [('station.example.test:9443', 'https', None)])
-                self.assertEqual(receipt['upstream_http_status'], 401)
-                self.assertRegex(receipt['leaf_sha256'], r'^[a-f0-9]{64}$')
-                for ca, tls_name in ((untrusted, name), (trusted, 'other.example.test')):
-                    with self.subTest(ca=ca, tls_name=tls_name), self.assertRaises(ssl.SSLCertVerificationError):
-                        StationProbe(origin, ca, upstream=server.server_address,
-                                     upstream_name=tls_name).upstream_access()
-                with mock.patch.object(Control, 'auth_token', ''), self.assertRaisesRegex(CheckError, 'HTTP 200'):
-                    StationProbe(origin, trusted, upstream=server.server_address,
-                                 upstream_name=name).upstream_access()
+        node = certificate(self.base, 'node', 'DNS:' + NODE)
+        with listening(node) as server:
+            address, port = server.server_address
+            options = ['--upstream-ip', address, '--upstream-port', str(port), '--upstream-name', NODE,
+                       '--ca-file', node[0]]
+            receipt = self.cli(origin, *options)
+            self.assertEqual(receipt['upstream_http_status'], 401)
+            der = ssl.PEM_cert_to_DER_cert(node[0].read_text())
+            self.assertEqual(receipt['leaf_sha256'], hashlib.sha256(der).hexdigest())
+            self.assertEqual([(path, headers.get('Host'), headers.get('X-Forwarded-Proto'),
+                               headers.get('Authorization')) for path, headers, _ in server.requests],
+                             [('/api/access', 'station.example.test:9443', 'https', None)])
+            self.assertIn('takes no credentials', self.cli(origin, *options, '--owner-token-file',
+                                                          self.base / 'absent', status=2))
+            for ca, name in ((self.trust, NODE), (node[0], 'other.example.test')):
+                with self.subTest(name=name), self.assertRaises(ssl.SSLCertVerificationError):
+                    StationProbe(origin, ca, upstream=server.server_address, upstream_name=name).upstream_access()
+            self.assertEqual(len(server.requests), 1)
+            server.challenge_status = 200
+            with self.assertRaisesRegex(CheckError, 'HTTP 200'):
+                StationProbe(origin, node[0], upstream=server.server_address, upstream_name=NODE).upstream_access()
 
+    def test_station_requires_install_denial_and_exact_device_scope(self):
+        with listening(self.entry) as server:
+            probe = StationProbe(server.origin, self.trust)
+            self.assertEqual(probe.access(OWNER), '1.2.3')
+            self.assertEqual(probe.scoped_board(DEVICE, SERIAL), (KEY, '2025-11-25'))
+            probe.terminal(OWNER, KEY, SERIAL)
+            server.install_status = 400
+            with self.assertRaisesRegex(CheckError, 'expected 403'):
+                probe.access(OWNER)
+            with self.assertRaisesRegex(CheckError, 'expected online board'):
+                probe.scoped_board(DEVICE, 'OTHER')
+            server.devices.append({'key': 'other', 'serial': 'OTHER', 'alive': True})
+            with self.assertRaisesRegex(CheckError, 'exactly one board'):
+                probe.scoped_board(DEVICE, SERIAL)
 
-class DedicatedListenerTests(unittest.TestCase):
-    def test_private_http_and_authenticated_https_share_grants(self):
-        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
-            fixtures = stack.enter_context(listening(Fixtures))
-            grants = AgentGrantStore(str(Path(folder) / 'grants.sqlite3'))
-            stack.callback(grants.close)
-            token, grant = grants.issue('device', SERIAL)
-
-            class Control(QuietControl):
-                auth_token, grant_store = OWNER, grants
-
-            station = stack.enter_context(WebTCPServer(('127.0.0.1', 0), Control))
-            station.open_update_installer = mock.Mock()
-            station.mcp_host = SimpleNamespace(target=fixtures.server_address,
-                snapshot=lambda: {'mcp_enabled': True, 'mcp_url': '/mcp'})
-            with socket.socket() as reservation:
-                reservation.bind(('127.0.0.2', 0))
-                port = reservation.getsockname()[1]
-            origin = f'https://127.0.0.2:{port}'
-            stack.enter_context(mock.patch.dict(os.environ, DECKLAB_HTTPS_BIND='127.0.0.2', DECKLAB_HTTPS_PORT=str(port),
-                DECKLAB_HTTPS_CERT='', DECKLAB_HTTPS_KEY='', DECKLAB_TRUST_LOOPBACK='1'))
-            stack.enter_context(https_listener(station, folder))
-            worker = threading.Thread(target=station.serve_forever)
-            worker.start()
-            stack.callback(worker.join)
-            stack.callback(station.shutdown)
-            local_port = station.server_address[1]
-
-            def local_access(headers=None):
-                connection = http.client.HTTPConnection('127.0.0.1', local_port, timeout=3)
-                try:
-                    connection.request('GET', '/api/access', headers=headers or {})
-                    response = connection.getresponse()
-                    return response.status, json.load(response)
-                finally:
-                    connection.close()
-
-            self.assertEqual(local_access()[0], 401)
-            self.assertEqual(local_access({'Authorization': 'Bearer ' + OWNER})[0], 200)
-            self.assertEqual(local_access({'Forwarded': 'proto=https'})[0], 401)
-            ca = Path(folder) / 'public-ca.pem'
-            ca.write_text(ssl.DER_cert_to_PEM_cert(station.https_ca))
-            probe = StationProbe(origin, ca)
-            with self.assertRaises(ssl.SSLCertVerificationError):
-                with StationProbe(origin).request('/api/access'):
-                    pass
-            for headers in ({}, {'X-Forwarded-For': '127.0.0.1', 'X-Forwarded-Proto': 'https'}):
-                with probe.request('/api/access', extra_headers=headers) as response:
-                    self.assertEqual(response.status, 401)
-            with probe.request('/api/access', OWNER) as response:
-                access = json.load(response)
-                self.assertFalse(access['loopback_open'])
-                self.assertFalse(access['open_access'])
-                self.assertEqual(access['local_origin'], f'http://127.0.0.1:{local_port}')
-            for headers in ({'Host': 'unassigned.example.test'}, {'Origin': 'https://unassigned.example.test'}):
-                with probe.request('/api/access', OWNER, extra_headers=headers) as response:
-                    self.assertEqual(response.status, 403)
-            with probe.request('/api/update-install', OWNER, {}, {'Host': f'localhost:{port}',
-                    'Origin': f'https://localhost:{port}'}) as response:
-                self.assertEqual(response.status, 403)
-            station.open_update_installer.assert_not_called()
-            external = 'https://station.example.test'
-            with mock.patch('decklab_core.control_server.PUBLIC_ORIGIN', external):
-                with probe.request('/api/access', OWNER, extra_headers={'Host': 'station.example.test', 'Origin': external}) as response:
-                    access = json.load(response)
-                    self.assertEqual(access['public_origin'], external)
-                    self.assertTrue(access['share_host_allowed'])
-            self.assertEqual(probe.scoped_board(token, SERIAL), (KEY, '2025-11-25'))
-            self.assertEqual(local_access({'Authorization': 'Bearer ' + token})[0], 200)
-            grants.revoke(grant['id'])
-            self.assertEqual(local_access({'Authorization': 'Bearer ' + token})[0], 401)
-            with probe.request('/mcp', token, {'jsonrpc':'2.0', 'id':1, 'method':'tools/list'}) as response:
-                self.assertEqual(response.status, 401)
-
-    def test_dedicated_listener_requires_loopback_http_and_an_owner(self):
-        for web_bind, owner in (('127.0.0.1', ''), ('0.0.0.0', OWNER)):
-            with self.subTest(web_bind=web_bind), tempfile.TemporaryDirectory() as folder:
-                class Control(QuietControl):
-                    auth_token = owner
-
-                # Only create a real private HTTP socket in this test.
-                with WebTCPServer(('127.0.0.1', 0), Control) as station:
-                    station.server_address = (web_bind, station.server_address[1])
-                    with mock.patch.dict(os.environ, DECKLAB_HTTPS_BIND='127.0.0.2', DECKLAB_HTTPS_PORT='8444'), \
-                            mock.patch('decklab_core.web_tls.WebTLSListener') as tls:
-                        with https_listener(station, folder):
-                            self.assertEqual(station.https_status['state'], 'failed')
-                            self.assertEqual(station.https_status['phase'], 'configuration')
-                        tls.assert_not_called()
-                        self.assertIs(station.RequestHandlerClass, Control)
-
-
-@unittest.skipUnless(NGINX, 'Nginx is required for the reverse proxy integration test')
-class StationProxyTests(unittest.TestCase):
-    def test_two_hop_tls_terminal_mcp_websocket_and_install_boundary(self):
-        with tempfile.TemporaryDirectory(prefix='decklab-https-') as name, ExitStack() as stack:
-            base = Path(name)
-            entry_cert, entry_ca = local_certificate(base / 'entry', ['localhost'])
-            station_cert, station_ca = local_certificate(base / 'station', ['127.0.0.1', 'station-node.example.test'])
-            client_ca, upstream_ca = base / 'client-ca.pem', base / 'upstream-ca.pem'
-            client_ca.write_text(ssl.DER_cert_to_PEM_cert(entry_ca))
-            upstream_ca.write_text(ssl.DER_cert_to_PEM_cert(station_ca))
-            fixtures = stack.enter_context(listening(Fixtures))
-            fixtures.stream_done = threading.Event()
-            stack.callback(fixtures.stream_done.set)
-            grants = AgentGrantStore(':memory:')
-            stack.callback(grants.close)
-            device_token, _ = grants.issue('device', SERIAL)
-
-            class Control(QuietControl):
-                auth_token, agent_tokens, grant_store = OWNER, {}, grants
-                collector_socket = fixtures.server_address
-                trust_loopback = True
-
-            station = stack.enter_context(listening(Control, station_cert))
-            station_port = station.server_address[1]
-            station.open_update_installer = mock.Mock()
-            station.mcp_host = SimpleNamespace(target=fixtures.server_address,
-                snapshot=lambda: {'mcp_enabled': True, 'mcp_url': '/mcp'})
+    @unittest.skipUnless(NGINX, 'Nginx is required for the reverse proxy integration test')
+    def test_two_hop_tls_terminal_mcp_and_install_boundary(self):
+        node = certificate(self.base, 'node', 'DNS:' + NODE)
+        with listening(node) as station:
             with socket.socket() as reservation:
                 reservation.bind(('127.0.0.1', 0))
                 port = reservation.getsockname()[1]
-            origin = f'https://localhost:{port}'
-            stack.enter_context(mock.patch('decklab_core.control_server.PUBLIC_ORIGIN', origin))
-            with proxy(base, port, station_port, entry_cert, upstream_ca):
+            station.origin = f'https://127.0.0.1:{port}'
+            probe = StationProbe(station.origin, self.trust)
+            with proxy(self.base, port, station.server_port, self.entry, node[0]):
                 with self.assertRaises(ssl.SSLCertVerificationError):
-                    StationProbe(origin).access(OWNER)
-                probe = StationProbe(origin, client_ca)
-                self.assertTrue(probe.access(OWNER))
-                self.assertEqual(probe.scoped_board(device_token, SERIAL), (KEY, '2025-11-25'))
+                    StationProbe(station.origin).access(OWNER)
+                self.assertFalse(station.requests)
+                self.assertEqual(probe.access(OWNER), '1.2.3')
+                self.assertEqual(probe.scoped_board(DEVICE, SERIAL), (KEY, '2025-11-25'))
                 probe.terminal(OWNER, KEY, SERIAL)
-                self.assertFalse(fixtures.stream_done.is_set())
-                self.check_websocket(probe, port)
-                with probe.request('/api/share-link', OWNER, {}) as response:
-                    self.assertEqual(response.status, 200)
-                    share_path = json.load(response)['path']
-                with probe.request(share_path) as response:
-                    self.assertEqual(response.status, 303)
-                    self.assertEqual(response.getheader('Location'), '/')
-                    cookie = response.getheader('Set-Cookie')
-                    self.assertTrue(cookie.startswith('decklab_tls_share='))
-                    self.assertIn('; Secure', cookie)
-                with probe.request('/api/access', extra_headers={'Cookie': cookie.split(';', 1)[0]}) as response:
-                    self.assertEqual(response.status, 200)
-                with probe.request('/mcp', OWNER, {'jsonrpc': '2.0', 'method': 'initialize', 'id': 1}) as response:
-                    self.assertEqual(response.status, 200, 'owner MCP requires TLS at the station')
-                with probe.request('/api/access', OWNER, extra_headers={'Host': 'other.example.test'}) as response:
+                self.assertFalse(station.stream_done.is_set())
+                probe.credential_challenge({'Forwarded': 'for=192.0.2.5', 'X-Forwarded-Proto': 'http',
+                                            'X-Forwarded-For': '192.0.2.5'})
+                for _, headers, _ in station.requests:
+                    self.assertEqual(headers.get('Host'), f'127.0.0.1:{port}')
+                    self.assertEqual(headers.get('X-Forwarded-Proto'), 'https')
+                    self.assertEqual(headers.get('X-Forwarded-For'), '127.0.0.1')
+                    self.assertIsNone(headers.get('Forwarded'))
+                count = len(station.requests)
+                with probe.request('/api/access', extra_headers={'Host': 'other.example.test'}) as response:
                     self.assertEqual(response.status, 421)
+                self.assertEqual(len(station.requests), count)
 
-            direct = StationProbe(f'https://127.0.0.1:{station_port}', upstream_ca)
-            with direct.request('/api/update-install', OWNER, {}) as response:
-                self.assertEqual(response.status, 400, 'direct loopback owner must reach version validation')
-            station.open_update_installer.assert_not_called()
-
-            for ca, hostname in ((client_ca, 'station-node.example.test'), (upstream_ca, 'wrong.example.test')):
-                with self.subTest(ca=ca.name, upstream_name=hostname), proxy(
-                        base, port, station_port, entry_cert, ca, hostname):
-                    with probe.request('/api/access', OWNER) as response:
-                        self.assertEqual(response.status, 502, 'gateway must reject an untrusted or wrong-name upstream')
-
-    def check_websocket(self, probe, port):
-        module, events = _protocol_modules()
-        peer = module.WSConnection(module.ConnectionType.CLIENT)
-        request = events.Request(host=f'localhost:{port}', subprotocols=[SUBPROTOCOL],
-            target=f'/api/desktop/stream?key={KEY}&serial={SERIAL}&sid=fixture&client_id=observer',
-            extra_headers=[(b'authorization', f'Bearer {OWNER}'.encode()), (b'origin', probe.origin.encode())])
-        with socket.create_connection(('127.0.0.1', port), 4) as stream, \
-                probe.context.wrap_socket(stream, server_hostname='localhost') as secured:
-            def next_event(kind):
-                event = next((event for event in peer.events() if isinstance(event, kind)), None)
-                while event is None:
-                    data = secured.recv(4096)
-                    self.assertTrue(data, f'expected {kind.__name__} before websocket close')
-                    peer.receive_data(data)
-                    event = next((event for event in peer.events() if isinstance(event, kind)), None)
-                return event
-
-            secured.sendall(peer.send(request))
-            self.assertEqual(next_event(events.AcceptConnection).subprotocol, SUBPROTOCOL)
-            self.assertEqual(next_event(events.TextMessage).data, 'fixture-display')
-            secured.sendall(peer.send(events.TextMessage(data='fixture-input')))
-            self.assertEqual(next_event(events.TextMessage).data, 'fixture-input')
-            secured.sendall(peer.send(events.CloseConnection(code=1000)))
+            for ca, name in ((self.trust, NODE), (node[0], 'wrong.example.test')):
+                with self.subTest(name=name), proxy(self.base, port, station.server_port, self.entry, ca, name):
+                    with probe.request('/api/access') as response:
+                        self.assertEqual(response.status, 502)
+                    self.assertEqual(len(station.requests), count)

@@ -11,7 +11,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from decklab_core.updates import version_key
+from tools.release_inputs.updates import version_key
 
 VENDOR = ROOT / 'vendor' / 'markdown-it'
 REQUIRED_NOTICES = {

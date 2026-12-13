@@ -112,7 +112,7 @@ func (s *Service) activate(ctx context.Context, next *stationconfig.Snapshot, p 
 	}
 	plan := &Plan{Revision: next.Revision, Environment: s.effective(next), Active: s.effective(s.active), Phase: s.phase}
 	mode := s.node
-	if s.node == "web" && p.Role == "" {
+	if s.node == "web" {
 		for _, name := range s.changes(s.active, next) {
 			if !control[name] && name != "document:agent_tokens" && !live[name] {
 				plan.Collector = true

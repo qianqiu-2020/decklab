@@ -6,7 +6,7 @@ export const groups: SettingGroup[] = [
     ['团队用例（TitanX）', ['TEAM_CATALOGUE_URL', 'TEAM_CATALOGUE_TOKEN']],
     ['AI 接入（MCP）', ['MCP_ENABLED']],
     ['HTTPS 证书', ['HTTPS_CERT_MODE', 'HTTPS_PORT', 'HTTPS_LISTEN_ADDRESSES', 'HTTPS_CERT', 'HTTPS_KEY'], true],
-    ['高级访问设置', ['TRUST_LOOPBACK', 'MCP_PYTHON', 'MCP_ALLOWED_HOSTS', 'AGENT_TOKENS_FILE'], true, ['agent_tokens']]
+    ['高级访问设置', ['TRUST_LOOPBACK', 'MCP_ALLOWED_HOSTS', 'AGENT_TOKENS_FILE'], true, ['agent_tokens']]
   ]],
   ['serial', '串口与登录', [
     ['串口连接', ['BAUD', 'DATA_BITS', 'PARITY', 'STOP_BITS', 'FLOW_CONTROL', 'NEWLINE']],
@@ -23,7 +23,6 @@ export const groups: SettingGroup[] = [
     ['传输与会话限额', ['TRANSFER_MAX_FILES', 'TRANSFER_MAX_FILE_BYTES', 'TRANSFER_MAX_TOTAL_BYTES', 'TRANSFER_MIN_FREE_BYTES', 'TRANSFER_IDLE_SECONDS', 'TRANSFER_RETENTION_SECONDS', 'SCROLLBACK', 'SSH_LIMIT', 'SSH_IDLE'], true]
   ]],
   ['advanced', '高级', [
-    ['节点间连接', ['BACKEND_URL', 'BACKEND_TOKEN', 'BACKEND_CA', 'BACKEND_BIND', 'BACKEND_PORT', 'BACKEND_CERT', 'BACKEND_KEY'], true],
     ['服务路径', ['BASE', 'STATIC', 'SOCKET', 'HANDOFF', 'BY_PATH'], true],
     ['板卡配置与图形接入', ['PROFILES', 'DESKTOP'], true, ['profiles', 'desktop']]
   ]]
@@ -33,8 +32,6 @@ export const labels: Record<string, string> = {
   IMAGE_INTERNAL_BROWSE: '组织 Nexus 地址', IMAGE_INTERNAL_DOWNLOAD: '自定义下载地址（可选）',
   TEAM_CATALOGUE_URL: '平台 HTTPS 地址', TEAM_CATALOGUE_TOKEN: '平台访问令牌',
   DESKTOP: '图形接入配置文件',
-  BACKEND_URL: '后端 HTTPS 地址', BACKEND_TOKEN: '节点间访问密钥', BACKEND_CA: '后端 CA 证书文件',
-  BACKEND_BIND: '后端监听地址', BACKEND_PORT: '后端监听端口', BACKEND_CERT: '后端 TLS 证书文件', BACKEND_KEY: '后端 TLS 私钥文件',
   FLASH_K3_USB_SPEED: 'K3 下载模式 USB 速度',
   FLASH_USB2_PORTS: 'K3 使用 USB 2.0 的刷机端口（填写 USB 路径，多个用逗号分隔）',
   FLASH_LOADERS: '预备刷机环境清单',
@@ -42,7 +39,7 @@ export const labels: Record<string, string> = {
   PORT: '监听端口', HTTPS_PORT: '内置 HTTPS 端口', BIND: '监听地址', AUTH_TOKEN: '主访问密码', TRUST_LOOPBACK: '信任本机访问（Windows）',
   HTTPS_CERT_MODE: '证书来源', HTTPS_CERT: '证书链文件', HTTPS_KEY: '私钥文件',
   HTTPS_LISTEN_ADDRESSES: 'HTTPS 监听地址',
-  MCP_ENABLED: '启用服务端 MCP', MCP_PYTHON: 'MCP Python（留空使用内置运行时）', MCP_ALLOWED_HOSTS: 'MCP 代理域名（逗号分隔）',
+  MCP_ENABLED: '启用服务端 MCP', MCP_ALLOWED_HOSTS: 'MCP 代理域名（逗号分隔）',
   BAUD: '波特率', DATA_BITS: '数据位', PARITY: '校验位', STOP_BITS: '停止位', FLOW_CONTROL: '流控', NEWLINE: '换行方式',
   PROBE: '默认探测模式', PROBE_COMMAND: '自定义探测命令', AUTO_CONFIGURE_SSH: '允许从串口设置 root SSH',
   SSH_USER: 'SSH 用户', SSH_PASSWORD: 'SSH 密码', CONSOLE_USER: '串口用户', CONSOLE_PASSWORD: '串口密码',
@@ -66,7 +63,7 @@ export const headers: Record<string, string> = {access: '控制其他人如何�
   serial: '作为新接入串口的默认值。单块板的识别和 SSH 请在设备页设置。',
   flash: '配置镜像来源和开发板的复位、下载模式接线。',
   storage: '管理串口日志保留时间，以及镜像、传输文件和任务附件共用的控制机缓存额度。',
-  advanced: '多机部署、服务路径及批量配置。修改数据目录不会迁移已有数据。'};
+  advanced: '配置服务路径和板卡接入。修改数据目录不会迁移已有数据。'};
 
 export const logins = [
   ['console_user', 'console_password', '串口用户', '串口密码'],

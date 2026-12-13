@@ -6,10 +6,8 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 
 	"decklab/mcp-gateway/internal/stationcore"
 	"decklab/mcp-gateway/internal/stationupdate"
@@ -34,57 +32,24 @@ func (app windowsInstallation) collector() (stationcore.Options, error) {
 	if e := configureCollector(&o, &socket, nil); e != nil {
 		return o, e
 	}
-	if o.Settings.Environment()["BACKEND_URL"] != "" {
-		return o, errors.New("remote Web settings cannot open local COM ports")
-	}
 	return o, nil
 }
 
-// A local child takes its endpoint exclusively from the supervisor, never
-// from saved BACKEND_BIND or command-line overrides. Only the explicit
-// standalone backend role accepts a configured external address.
-func (app windowsInstallation) backend(ctx context.Context, args []string, boot *stationwindows.Bootstrap, restart, ready func()) (err error) {
+// Only the supervisor supplies the loopback address and temporary credentials.
+func (app windowsInstallation) backend(ctx context.Context, boot stationwindows.Bootstrap, restart, ready func()) (err error) {
 	o, e := app.collector()
 	if e != nil {
 		return e
 	}
-	var token, lease, address string
-	var demo bool
-	var config *tls.Config
-	if boot != nil {
-		address = boot.Backend.Address()
-		token = boot.Backend.Token
-		lease = boot.Lease
-		config, e = boot.Backend.TLS()
-		if e != nil {
-			return e
-		}
-	} else {
-		env := o.Settings.Environment()
-		options, e := stationwindows.Parse("backend", args, env, o.Settings.Saved)
-		if e != nil {
-			return e
-		}
-		demo = options.Demo
-		address = net.JoinHostPort(options.Bind, strconv.Itoa(options.Port))
-		o.Settings.OverrideDefaults(map[string]string{"BACKEND_BIND": options.Bind, "BACKEND_PORT": strconv.Itoa(options.Port)})
-		token = env["BACKEND_TOKEN"]
-		config, e = backendTLS(env)
-		if e != nil {
-			return e
-		}
+	config, e := boot.Backend.TLS()
+	if e != nil {
+		return e
 	}
-	listener, e := tls.Listen("tcp", address, config)
+	listener, e := tls.Listen("tcp", boot.Backend.Address(), config)
 	if e != nil {
 		return e
 	}
 	defer listener.Close()
-	if demo {
-		return serveBackendDemo(ctx, listener, o.TerminalWorker, o.Version, token, ready)
-	}
-	if boot == nil {
-		o.Settings.OverrideDefaults(map[string]string{"BACKEND_PORT": strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)})
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	o.Settings.Restart = func() {
@@ -102,7 +67,7 @@ func (app windowsInstallation) backend(ctx context.Context, args []string, boot 
 	}
 	defer func() { err = errors.Join(err, s.Close()) }()
 	defer context.AfterFunc(ctx, s.ReleaseWindows)()
-	return s.ServeHTTPWith(ctx, listener, stationcore.AuthenticatedBackend(s, token, lease), ready)
+	return s.ServeHTTPWith(ctx, listener, stationcore.AuthenticatedBackend(s, boot.Backend.Token, boot.Lease), ready)
 }
 
 func windowsBackendLink(b stationwindows.Bootstrap) (*stationweb.Link, error) {
@@ -116,9 +81,6 @@ func windowsBackendLink(b stationwindows.Bootstrap) (*stationweb.Link, error) {
 func (app windowsInstallation) agentConfig(cfg *stationweb.Config, b stationwindows.Bootstrap) (stationweb.AgentOptions, error) {
 	var o stationweb.AgentOptions
 	env := cfg.Settings.Environment()
-	if env["BACKEND_URL"] != "" {
-		return o, errors.New("remote backend cannot join a local Windows station")
-	}
 	cfg.Version, cfg.PackageVersion = app.Version, app.Version
 	link, e := windowsBackendLink(b)
 	if e != nil {
@@ -132,7 +94,7 @@ func (app windowsInstallation) agentConfig(cfg *stationweb.Config, b stationwind
 }
 
 func (app windowsInstallation) agent(ctx context.Context, b stationwindows.Bootstrap, ready func()) error {
-	cfg, e := stationweb.ReadConfig(app.Base, app.Static, false)
+	cfg, e := stationweb.ReadConfig(app.Base, app.Static)
 	if e != nil {
 		return e
 	}

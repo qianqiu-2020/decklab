@@ -12,7 +12,7 @@ case "$1" in
       case "$started" in ''|*[!0-9]*) exit 1;; esac
       IFS=' ' read -r parent ticks version web_unit < "$receipt" || exit 0
       [ "$parent" = "$PPID" ] && [ "$ticks" = "$started" ] && [ "$version" = "${2:-}" ] || exit 0
-      case "$web_unit" in decklab.service|decklab-web.service|none) ;; *) exit 0;; esac
+      case "$web_unit" in decklab.service|none) ;; *) exit 0;; esac
       for unit in decklab-agent-runner.service "$web_unit"; do
         [ "$unit" != none ] || continue
         state=$(systemctl show --property=ActiveState --value "$unit")
@@ -163,61 +163,38 @@ case "$1" in
           echo 'decklab: Agent runner restarted (Agent code changed)'
         fi
       }
-      # Adopt the old node role when apt removed its unit files.
-      if ! systemctl is-enabled --quiet decklab.service &&
-         ! systemctl is-enabled --quiet decklab-web.service &&
-         ! systemctl is-enabled --quiet decklab-backend.service; then
-        for role in web backend; do
-          if [ -L "/etc/systemd/system/multi-user.target.wants/seriald-$role.service" ]; then
-            deb-systemd-helper enable "decklab-$role.service" >/dev/null
-            break
-          fi
-        done
-      fi
-      if ! systemctl is-enabled --quiet decklab-web.service; then
-        deb-systemd-helper enable decklab-usb-throughput.socket >/dev/null
-        service_action start decklab-usb-throughput.socket || true
-      fi
-      if systemctl is-enabled --quiet decklab-web.service; then
-        refresh_agent decklab-web.service
-        service_action restart decklab-web.service
-      elif systemctl is-enabled --quiet decklab-backend.service; then
-        if systemctl is-active --quiet decklab-backend.service && [ ! -e "$restart_marker" ]; then
-          echo "decklab: hardware backend kept running (code unchanged)"
+      # Start local services only. The Web service requires the local collector.
+      deb-systemd-helper enable decklab-usb-throughput.socket >/dev/null
+      service_action start decklab-usb-throughput.socket || true
+      deb-systemd-helper enable decklab-collector.service >/dev/null
+      deb-systemd-helper enable decklab.service >/dev/null
+      if systemctl is-active --quiet decklab-collector.service; then
+        if [ -e "$restart_marker" ]; then
+          service_action restart decklab-collector.service
+          $deferred || echo "decklab: collector restarted (collector code changed)"
         else
-          service_action restart decklab-backend.service
+          echo "decklab: collector kept running (collector code unchanged)"
         fi
       else
-        deb-systemd-helper enable decklab-collector.service >/dev/null
-        deb-systemd-helper enable decklab.service >/dev/null
-        if systemctl is-active --quiet decklab-collector.service; then
-          if [ -e "$restart_marker" ]; then
-            service_action restart decklab-collector.service
-            $deferred || echo "decklab: collector restarted (collector code changed)"
-          else
-            echo "decklab: collector kept running (collector code unchanged)"
-          fi
-        else
-          # A pre-split package can still hold the serial ports in decklab.service.
-          if [ -n "${2:-}" ] && systemctl is-active --quiet decklab.service; then
-            service_action stop decklab.service
-          fi
-          service_action start decklab-collector.service
-          $deferred || echo "decklab: collector started (was not running)"
+        # A pre-split package can still hold the serial ports in decklab.service.
+        if [ -n "${2:-}" ] && systemctl is-active --quiet decklab.service; then
+          service_action stop decklab.service
         fi
-        if $titanx && [ -e /lib/systemd/system/decklab-titanx.path ]; then
-          deb-systemd-helper enable decklab-titanx.path decklab-titanx-boards.path >/dev/null
-        fi
-        deb-systemd-helper enable decklab-update.socket >/dev/null
-        service_action start decklab-update.socket
-        refresh_agent decklab.service
-        service_action restart decklab.service
-        if $titanx && [ -e /lib/systemd/system/decklab-titanx.path ]; then
-          # Restart the config watchers. Edge owns active jobs and picks up the
-          # installed binary when it next starts.
-          service_action restart decklab-titanx.path
-          service_action restart decklab-titanx-boards.path
-        fi
+        service_action start decklab-collector.service
+        $deferred || echo "decklab: collector started (was not running)"
+      fi
+      if $titanx && [ -e /lib/systemd/system/decklab-titanx.path ]; then
+        deb-systemd-helper enable decklab-titanx.path decklab-titanx-boards.path >/dev/null
+      fi
+      deb-systemd-helper enable decklab-update.socket >/dev/null
+      service_action start decklab-update.socket
+      refresh_agent decklab.service
+      service_action restart decklab.service
+      if $titanx && [ -e /lib/systemd/system/decklab-titanx.path ]; then
+        # Restart the config watchers. Edge owns active jobs and picks up the
+        # installed binary when it next starts.
+        service_action restart decklab-titanx.path
+        service_action restart decklab-titanx-boards.path
       fi
       if $deferred; then exit 0; fi
       rm -f "$restart_marker"

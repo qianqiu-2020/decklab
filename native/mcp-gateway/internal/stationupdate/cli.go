@@ -17,20 +17,14 @@ import (
 
 // Run is called before starting a station. Privileged socket workers never
 // derive installation paths, commands or package locations from the request.
-func Run(args []string, installation, base string, required map[string]bool, reload func(context.Context) (object, error)) error {
+func Run(args []string, installation, base string) error {
 	if len(args) == 0 {
 		return errInput
 	}
 	role := args[0]
-	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
-		switch role {
-		case "update":
-			fmt.Println("update [VERSION | --install-titanx | (--desktop-archive | --titanx-archive | --hermes-image) FILE --sha256 DIGEST]")
-			return nil
-		case "update-web":
-			fmt.Println("update-web (--status | --rollback | --version VERSION | --archive ZIP --sha256 DIGEST | --verify-archive ZIP --sha256 DIGEST --installation ROOT)")
-			return nil
-		}
+	if role == "update" && len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
+		fmt.Println("update [VERSION | --install-titanx | (--desktop-archive | --titanx-archive | --hermes-image) FILE --sha256 DIGEST]")
+		return nil
 	}
 	worker := role == "update-worker" || role == "update-interrupted"
 	if worker {
@@ -38,9 +32,10 @@ func Run(args []string, installation, base string, required map[string]bool, rel
 			return errInput
 		}
 		installation = linuxRoot
+	} else if role != "update" {
+		return errInput
 	}
-	s := New(installation, base, "", required)
-	s.reload = reload
+	s := New(installation, base, "")
 	ctx := context.Background()
 	if role == "update-interrupted" {
 		return s.interrupted()
@@ -66,19 +61,13 @@ func Run(args []string, installation, base string, required map[string]bool, rel
 		return s.serve(ctx, c)
 	case "update":
 		return s.cli(ctx, args[1:], os.Stdout)
-	case "update-web":
-		return s.webCLI(ctx, args[1:], os.Stdout)
 	default:
 		return errInput
 	}
 }
-func options(name string) *flag.FlagSet {
-	f := flag.NewFlagSet(name, flag.ContinueOnError)
-	f.SetOutput(io.Discard)
-	return f
-}
 func (s *Service) cli(ctx context.Context, args []string, out io.Writer) error {
-	flags := options("update")
+	flags := flag.NewFlagSet("update", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
 	desktop := flags.String("desktop-archive", "", "")
 	titanx := flags.String("titanx-archive", "", "")
 	hermes := flags.String("hermes-image", "", "")
@@ -88,7 +77,7 @@ func (s *Service) cli(ctx context.Context, args []string, out io.Writer) error {
 		return errInput
 	}
 	if flags.NFlag() == 0 && flags.NArg() == 0 {
-		result, e := s.Check(ctx, false, false)
+		result, e := s.Check(ctx, false)
 		if e != nil {
 			return e
 		}
@@ -133,63 +122,4 @@ func (s *Service) cli(ctx context.Context, args []string, out io.Writer) error {
 		return errInput
 	}
 	return s.installPackages(ctx, r, func() error { return nil }, false)
-}
-func (s *Service) webCLI(ctx context.Context, args []string, out io.Writer) error {
-	flags := options("update-web")
-	status := flags.Bool("status", false, "")
-	rollback := flags.Bool("rollback", false, "")
-	version := flags.String("version", "", "")
-	archive := flags.String("archive", "", "")
-	sha := flags.String("sha256", "", "")
-	target := flags.String("rollback-version", "", "")
-	token := flags.String("rollback-token", "", "")
-	if flags.Parse(args) != nil || flags.NArg() != 0 {
-		return errInput
-	}
-	if !s.WebSupported() {
-		return errInstallation
-	}
-	if *status && flags.NFlag() == 1 {
-		m, e := s.assets.selection()
-		if e != nil {
-			return e
-		}
-		return json.NewEncoder(out).Encode(m)
-	}
-	if s.Platform == "linux" && !privileged() {
-		return errUnavailable
-	}
-	req := request{kind: "web", version: *version}
-	switch {
-	case *rollback:
-		if flags.NFlag() != 1 && (flags.NFlag() != 3 || !stationrelease.ValidVersion(*target) || !digestPattern.MatchString(*token)) {
-			return errInput
-		}
-		req = request{kind: "web-rollback", version: *target, token: *token}
-	case *archive != "":
-		if !digestPattern.MatchString(*sha) || flags.NFlag() != 2 {
-			return errInput
-		}
-	case flags.NFlag() != 1 || !stationrelease.ValidVersion(*version):
-		return errInput
-	}
-	if s.Platform == "windows" && req.version != "" {
-		if e := s.install(ctx, req, func() {}); e != nil {
-			return e
-		}
-		state, e := s.assets.selection()
-		if e != nil {
-			return e
-		}
-		return json.NewEncoder(out).Encode(object{"active": state["active"], "web_version": req.version})
-	}
-	chosen, e := s.activateWeb(ctx, req, *archive, *sha, func() error { return nil })
-	if e != nil {
-		return e
-	}
-	result := object{"active": chosen.key()}
-	if chosen != nil {
-		result["web_version"] = chosen.version
-	}
-	return json.NewEncoder(out).Encode(result)
 }

@@ -16,7 +16,6 @@ import (
 
 const (
 	receipt  = stationowner.ProcessReceipt
-	reload   = "station-web-reload.json"
 	shutdown = "station-shutdown.json"
 )
 
@@ -58,9 +57,9 @@ type Journal struct {
 	current   record
 }
 
-func (b Bootstrap) Begin(base string, pid int, compatibility any) (*Journal, error) {
+func (b Bootstrap) Begin(base string, pid int) (*Journal, error) {
 	j := &Journal{base, b.RunID, record{"run_id": b.RunID, "supervisor_pid": pid, "state": "starting", "bind": b.Bind,
-		"web_port": b.Port, "backend_port": b.Backend.Port, "agent_port": b.Agent.Port, "web_compatibility": compatibility}}
+		"web_port": b.Port, "backend_port": b.Backend.Port, "agent_port": b.Agent.Port}}
 	return j, j.Publish(nil)
 }
 func (j *Journal) Publish(fields record) error {
@@ -68,70 +67,51 @@ func (j *Journal) Publish(fields record) error {
 	return write(j.base, receipt, j.current)
 }
 
-// A stale file must never shut down a newly started worker. In particular
-// the reload message may select only verified assets, never a file path.
-func (j *Journal) pending(file, field string) string {
-	m := read(j.base, file)
+// A stale file must never shut down a newly started worker.
+func (j *Journal) Shutdown() string {
+	m := read(j.base, shutdown)
 	id, _ := m["id"].(string)
-	if m["run_id"] != j.run || !validID(id) || j.current[field] == id {
-		return ""
-	}
-	if file == reload && (m["selection"] != true || len(m) != 3) {
+	if m["run_id"] != j.run || !validID(id) || j.current["shutdown_id"] == id {
 		return ""
 	}
 	return id
 }
-func (j *Journal) Shutdown() string { return j.pending(shutdown, "shutdown_id") }
-func (j *Journal) Reload() string   { return j.pending(reload, "reload_id") }
+
 func Stop(ctx context.Context, base string) error {
-	_, e := request(ctx, base, shutdown)
-	return e
-}
-func Reload(ctx context.Context, base string) (map[string]any, error) {
-	return request(ctx, base, reload)
-}
-func request(ctx context.Context, base, file string) (record, error) {
-	op, timeout := "shutdown", 40*time.Second
-	if file == reload {
-		op, timeout = "reload", 45*time.Second
-	}
-	lock, e := stationowner.Acquire(filepath.Join(base, ".station-"+op))
+	lock, e := stationowner.Acquire(filepath.Join(base, ".station-shutdown"))
 	if e != nil {
-		return nil, e
+		return e
 	}
 	defer lock.Close()
 	current := parseRecord(stationowner.ReadProcessReceipt(ctx, base))
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
-	if current["state"] == "stopped" && file == shutdown {
-		return current, nil
+	if current["state"] == "stopped" {
+		return nil
 	}
 	run, _ := current["run_id"].(string)
 	pid, _ := current["backend_pid"].(json.Number)
 	n, _ := pid.Int64()
 	if !validID(run) || n <= 0 || (current["state"] != "running" && current["state"] != "web-exited") {
-		return nil, errors.New("no ready split station")
+		return errors.New("no ready local station")
 	}
 	id := random(16)
 	m := record{"id": id, "run_id": run}
-	if file == reload {
-		m["selection"] = true
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
-	if e = writeRecord(ctx, base, file, m); e != nil {
-		return nil, e
+	if e = writeRecord(ctx, base, shutdown, m); e != nil {
+		return e
 	}
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, errors.New("station request has not been confirmed; inspect station-processes.json")
+			return errors.New("station request has not been confirmed; inspect station-processes.json")
 		case <-tick.C:
 		}
 		current = read(base, receipt)
@@ -139,28 +119,19 @@ func request(ctx context.Context, base, file string) (record, error) {
 			continue
 		}
 		if current["run_id"] != run {
-			return nil, errors.New("station was replaced during request")
+			return errors.New("station was replaced during request")
 		}
-		if file == reload && current["state"] == "stopped" {
-			return nil, errors.New("station stopped during Web reload")
-		}
-		if current[op+"_id"] != id {
+		if current["shutdown_id"] != id {
 			continue
 		}
-		if file == reload {
-			if current["reload_result"] == "applied" {
-				return current, nil
-			}
-			return nil, errors.New("staged Web did not start; inspect station-processes.json")
-		}
 		if current["shutdown_result"] == "denied" {
-			return nil, errors.New("采集器拒绝停止，请检查任务及设备占用状态")
+			return errors.New("采集器拒绝停止，请检查任务及设备占用状态")
 		}
 		if current["state"] == "stop-failed" {
-			return nil, errStopFailed
+			return errStopFailed
 		}
 		if current["state"] == "stopped" && current["shutdown_result"] == "accepted" {
-			return current, nil
+			return nil
 		}
 	}
 }

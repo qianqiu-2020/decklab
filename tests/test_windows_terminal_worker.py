@@ -1,14 +1,13 @@
-"""Verify the optional Windows terminal layout and switching from a cached build."""
+"""Verify the packaged Go terminal, source binding and installer receipt."""
 import hashlib
 import json
 from pathlib import Path
 import struct
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from tools import build_terminal_worker as native
-from tools import windows_frozen_inputs as stage
+from tools import stage_windows_native as stage
 
 
 def digest(data):
@@ -34,17 +33,7 @@ class WindowsTerminalWorkerTests(unittest.TestCase):
         for file in native.NOTICES:
             (self.worker / file).write_bytes(file.encode())
         self.prepare_worker()
-        for file in ('node.exe', 'LICENSE', 'source.json'):
-            path = self.root / 'build/terminal-runtime' / file
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(file.encode())
-        for name in stage.NODE_SCRIPTS:
-            path = self.root / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(name.encode())
-        root = patch.object(stage, 'ROOT', self.root)
-        root.start()
-        self.addCleanup(root.stop)
+        self.destination = self.internal / 'terminal-worker'
 
     def prepare_worker(self):
         self.executable.write_bytes(self.binary)
@@ -52,47 +41,43 @@ class WindowsTerminalWorkerTests(unittest.TestCase):
         (self.worker / 'source.json').write_text(json.dumps({
             'worker': self.executable.name, 'platform': 'windows-amd64', 'go_version': 'go1.26.0',
             'xterm_go_revision': native.XTERM_GO_REVISION, 'sha256': files,
-            'source': {name: digest(data) for name, data in native.source_inputs().items()},
+            'source': native.terminal_source_digests(),
         }), encoding='utf-8')
 
-    def test_cached_build_can_switch_layout_and_refresh_same_source_worker(self):
-        stage.stage_terminal(self.internal)
-        self.assertIsNone(stage.terminal_worker_receipt(self.bundle))
-        self.assertTrue(all((self.internal / name).is_file() for name in stage.NODE_FILES))
-        stage.stage_terminal(self.internal, self.worker)
-        self.assertTrue(all(not (self.internal / name).exists() for name in stage.NODE_FILES))
-        first = stage.terminal_worker_receipt(self.bundle)
-        self.assertEqual(first['files'][self.executable.name], digest(self.binary))
-        self.binary.extend(b'updated worker')
-        self.prepare_worker()
-        stage.stage_terminal(self.internal, self.worker)
-        second = stage.terminal_worker_receipt(self.bundle)
-        self.assertNotEqual(first['manifest_sha256'], second['manifest_sha256'])
-        self.assertEqual(second['files'][self.executable.name], digest(self.binary))
-        stage.stage_terminal(self.internal)
-        self.assertIsNone(stage.terminal_worker_receipt(self.bundle))
-        self.assertTrue(all((self.internal / name).is_file() for name in stage.NODE_FILES))
+    def test_installed_receipt_binds_the_original_manifest_and_current_sources(self):
+        manifest = native.stage_worker(self.worker, self.destination, stage.PLATFORM)
+        receipt = stage.terminal_receipt(self.internal)
+        raw = (self.worker / 'source.json').read_bytes()
+        self.assertEqual(receipt['manifest_json'].encode(), raw)
+        self.assertEqual(receipt['manifest_sha256'], digest(raw))
+        self.assertEqual(receipt['files'][self.executable.name], digest(self.binary))
+        sources = native.terminal_source_digests()
+        self.assertEqual(native.check_windows_worker_source(receipt, sources), manifest)
+        with self.assertRaisesRegex(ValueError, 'manifest differs'):
+            native.check_windows_worker_source(dict(receipt, manifest_json=raw.decode() + ' '), sources)
+        with self.assertRaisesRegex(ValueError, 'provenance'):
+            native.check_windows_worker_source(receipt, {**sources, 'go.mod': '0' * 64})
 
-    def test_bad_worker_is_rejected_before_removing_previous_node(self):
-        stage.stage_terminal(self.internal)
+    def test_invalid_worker_or_existing_destination_prevents_staging(self):
         self.executable.write_bytes(b'corrupt')
         with self.assertRaisesRegex(ValueError, 'differ from their inventory'):
-            stage.stage_terminal(self.internal, self.worker)
-        self.assertTrue(all((self.internal / name).is_file() for name in stage.NODE_FILES))
-        self.assertIsNone(stage.terminal_worker_receipt(self.bundle))
+            native.stage_worker(self.worker, self.destination, stage.PLATFORM)
+        self.assertFalse(self.destination.exists())
+        self.prepare_worker()
+        native.stage_worker(self.worker, self.destination, stage.PLATFORM)
+        self.binary.extend(b'new build')
+        self.prepare_worker()
+        with self.assertRaises(FileExistsError):
+            native.stage_worker(self.worker, self.destination, stage.PLATFORM)
+        self.assertNotEqual((self.destination / self.executable.name).read_bytes(), self.binary)
 
-    def test_packaged_notices_and_node_leftovers_are_verified(self):
-        stage.stage_terminal(self.internal, self.worker)
-        (self.internal / 'runtime').mkdir()
-        legacy = self.internal / 'runtime/node.exe'
-        legacy.touch()
-        with self.assertRaisesRegex(ValueError, 'still contains Node'):
-            stage.terminal_worker_receipt(self.bundle)
-        legacy.unlink()
-        (self.internal / stage.NATIVE_TERMINAL / 'Go-LICENSE').write_bytes(b'modified')
+    def test_modified_notice_and_unexpected_executable_are_rejected(self):
+        native.stage_worker(self.worker, self.destination, stage.PLATFORM)
+        extra = self.destination / 'node.exe'
+        extra.touch()
+        with self.assertRaisesRegex(ValueError, 'unexpected'):
+            stage.terminal_receipt(self.internal)
+        extra.unlink()
+        (self.destination / 'Go-LICENSE').write_bytes(b'modified')
         with self.assertRaisesRegex(ValueError, 'differ from their inventory'):
-            stage.terminal_worker_receipt(self.bundle)
-
-
-if __name__ == '__main__':
-    unittest.main()
+            stage.terminal_receipt(self.internal)

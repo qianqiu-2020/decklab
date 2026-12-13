@@ -1,6 +1,6 @@
 # Rebuilding the Windows application
 
-DeckLab 1.19.187 builds the workstation host as `decklab.exe` from
+DeckLab builds the workstation host as `decklab.exe` from
 `native/mcp-gateway/`. The host uses Go SSH and Gorilla WebSocket.
 The terminal worker runs separately. The desktop worker implements VNC
 in Go and calls FreeRDP for RDP. Python runs packaging tools and Node.js
@@ -20,7 +20,7 @@ directory. For a released installer, select its matching source tag before
 preparing components.
 
 ```powershell
-git clone https://github.com/qianqiu-2020/decklab.git
+git clone -c core.autocrlf=false https://github.com/qianqiu-2020/decklab.git
 cd decklab
 ```
 
@@ -35,7 +35,7 @@ directory.
 
 ```powershell
 py -3.12 tools/fetch_install_components.py --platform windows-amd64
-git clone https://github.com/gitpod-io/xterm-go.git build/xterm-go-input
+git clone -c core.autocrlf=false https://github.com/gitpod-io/xterm-go.git build/xterm-go-input
 py -3.12 tools/build_terminal_worker.py --platform windows-amd64 `
   --xterm-go build/xterm-go-input --output build/terminal-worker-windows
 $components = "build/install-components/windows-amd64"
@@ -46,7 +46,7 @@ $components = "build/install-components/windows-amd64"
 `-DesktopRuntime` takes a verified FreeRDP SDK directory. To reuse a built
 Go desktop worker, replace that option with `-DesktopWorker` and supply
 the directory containing `decklab-mcp-worker.exe` and its schema 3
-`runtime-manifest.json`. The frozen 1.19.185 component cannot serve as this input.
+`runtime-manifest.json`. The desktop component from 1.19.185 is incompatible.
 `-WithoutDesktop` builds a lightweight installer and still needs the desktop
 input to create the standalone component ZIP.
 
@@ -85,37 +85,28 @@ py -3.12 tools/bundle_manifest.py $InstallDir --verify --installed
 This check excludes runtime data and the uninstaller. Check the port,
 saved settings and logs separately.
 
-## Historical Paramiko replacement for 1.19.185
+## Test the upgrade from 1.19.185
 
-Use a separate checkout of `v1.19.185` for these steps. Its Windows builder
-supports `-ParamikoSource` and freezes the Python application with PyInstaller.
-The 1.5.0 draft predates that option. The Go host in 1.19.187 has no Paramiko
-dependency or replacement switch.
-
-Extract `third-party/sources/paramiko-source.tar.gz` from the installed package
-into a separate working directory. Modify its Python source and retain/add the
-appropriate license and change notices. From that extracted source directory,
-produce a new source distribution.
+Use a disposable Windows VM with an empty test account, no physical devices
+and a clean snapshot. Add OpenSSL to the acceptance host's PATH for the
+local HTTPS checks. Verify the earlier complete installer against its
+published SHA-256 before running it. Point `$PreviousSetup` at the verified
+`decklab-1.19.185-windows-x64-setup.exe` file.
 
 ```powershell
-py -3.12 -m pip install build
-py -3.12 -m build --sdist
+.\tools\test_windows_installer.ps1 -PreflightOnly -PreviousSetup $PreviousSetup
+.\tools\test_windows_installer.ps1 -PreviousSetup $PreviousSetup
 ```
 
-Prepare the other inputs required by the 1.19.185 build guide in that
-checkout. Supply the replacement archive to its Windows build script.
+The script installs the previous version itself. Review the recorded version,
+installer digest and HTTPS checks in `dist/windows-install-verification.json`.
+Restore the VM snapshot before a separate downgrade test. Test the lightweight
+installer separately with `-Station` in a clean VM.
 
-```powershell
-.\tools\build_windows.ps1 -ParamikoSource "D:\modified-paramiko\dist\paramiko-4.0.0.tar.gz"
-```
+## Rebuilding a historical installation
 
-The builder installs the supplied archive with `--force-reinstall --no-deps`
-before freezing. The exact supplied archive and its hash are included in the new
-bundle. The builder identifies modified sources by their hash. The build
-records the version from installed distribution metadata.
-Retain the API expected by the SSH adapter or adjust the application source.
-New dependency requirements need a corresponding requirements update.
-
-For this frozen build, changes to cryptography, bcrypt or CFFI require
-reviewing the [native provider catalog](windows-native-notices.md).
-Replacing Paramiko alone leaves those providers unchanged.
+For a 1.19.185 build, use a separate checkout of the matching tag and its
+[Windows build and Paramiko replacement instructions](https://github.com/qianqiu-2020/decklab/blob/v1.19.185/docs/development/windows-rebuild.md).
+Keep the original corresponding sources and licenses with the distribution.
+The [native dependency review](windows-native-notices.md) lists the evidence
+for current packages and links the historical provider catalog.

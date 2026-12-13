@@ -14,7 +14,7 @@
 工位按屏幕顺序给有当前连接、能按路径寻址的接口编号，从 `0` 开始。同一个口只计一次，历史行和空接口不占号。
 编号前，确认框会逐条列出准备一并移除的历史别名及路径。当前仍有接线的口即使被筛掉也不会按历史口移除。
 取消后原样保留。确认时若有换线、别名已更新，或编号与未选接口的别名冲突，整批都不会写入。刷新后重新核对。
-老采集器不支持核对连接和别名版本时，新网页只展示别名。
+无法核对当前连接和别名版本时，网页只展示别名。
 MCP 授权和分享链接只能看到授权板卡所在接口的别名，空接口和范围外接口不返回；「按接口」按这些别名排序。
 MCP 和 decklabctl 用 `port:<别名>` 选择接口：前缀和别名都不区分大小写，解析发生在调用当时，取那一刻接在该接口上的板卡，
 因此替换接口上的板子后会解析到新板。空接口、范围外接口和接有范围外板卡的接口统一返回“接口上当前没有板卡”，
@@ -50,16 +50,14 @@ API 的 `serial` 是当前身份编号；`reported_serial` 保留固件原值，
 `eeprom-onie`、`uboot-injected`、`usb-link`、`device-tree`、`soc-sysfs` 或 `boot-marker`，`identity_status` 区分 `confirmed` 与
 `provisional`。网页详情展示来源和状态。重复保护作用于所有身份来源。
 
-随包 Go 工位组件根据已核实的探测字段和采集器查到的档案、冲突状态选择规范身份。采集器继续在原设备数据库中提交
-绑定，复用已有序列号、档案和日志。组件通信失败时，本轮识别停止并保留原记录。源码开发环境缺少 Go 程序时使用同一套选择规则。
+采集器根据已核实的探测字段、已有档案和冲突状态选择规范身份，在原设备数据库中提交绑定，复用已有序列号、档案和日志。
 
-串口重新枚举时，Go 根据当轮发现结果判定哪些原连接要退出，以及哪些读线程可续用。采集器等待旧读线程退出、核对端口，
+串口重新枚举时，采集器根据当轮发现结果判定哪些原连接要退出，以及哪些读线程可续用。采集器等待旧读线程退出、核对端口，
 再建立新连接。采集器重启时，接线一致且交接记录仍在同一次开机的 120 秒有效期内，才可能沿用原来的身份和会话。
 交接过期后，主访问用户可能看到这个口上一次接过的板卡。这个提示只用于查找历史，不能证明当前板号，
 也不会恢复终端写入或把任务发给候选板。请先识别板卡，再核对序列号和本次连接编号。明确点击「换板」后，新连接进入待识别。
-启用 Go 注册库的工位会保留旧串口和刷机任务的历史记录，同时撤销旧连接的执行权限及当前 USB、ADB 和控制槽位配对。
+工位会保留旧串口和刷机任务的历史记录，同时撤销旧连接的执行权限及当前 USB、ADB 和控制槽位配对。
 采集服务重启后，仍未识别的接线继续显示为待识别。
-Go 决策不可用时，采集器保留原有记录，等待下轮核对再建立连接。
 
 注册库响应慢时，网页仍可查看串口输出和已有任务。请等提示消失，重读接线和设备清单后再操作。
 如果发送后失去响应，用原请求编号查任务。尚未确认结果时不要再次复位或刷机。读取超时可在服务恢复后重查，
@@ -184,11 +182,11 @@ decklabctl --actor operator --device unprovisioned-实际摘要 identify --init-
 decklabctl --device 返回的device_key rename --label milkv
 ```
 
-源码环境用 `python3 decklabctl.py`。命令通过现有串口服务访问板子；在可写的 `/boot/decklab-id`
+Linux 使用 `decklabctl`，Windows 在安装目录使用 `.\decklabctl.cmd`。命令通过现有串口服务访问板子；在可写的 `/boot/decklab-id`
 生成 `boot-<UUIDv4>`，同步到磁盘后重新识别。不会自动挂载、重新挂载或创建 `/boot`。
 已有有效文件直接复用，损坏文件、符号链接、只读分区或写入失败均报错，不覆盖、不自动换号。
 普通网页“识别设备”及不带该参数的 CLI 命令只读标记。API 对应 `init_boot_marker: true`，
-成功操作写入历史。已有硬件身份的在线设备不需要初始化标记。使用 Go 注册库时，显式初始化需要
+成功操作写入历史。已有硬件身份的在线设备不需要初始化标记。显式初始化需要
 主访问身份和原串口连接编号。若原标记已登记但文件缺失，操作会提示核对当前板卡。
 
 这是系统文件身份，不是出厂硬件序列号。API 使用 `serial` 字段，日志目录是
@@ -199,7 +197,7 @@ decklabctl --device 返回的device_key rename --label milkv
 
 保留文件才能延续身份；重装丢失后不能凭相同 USB 插口找回。制作通用镜像或克隆到其他板子前
 移除标记，在目标板重新初始化。检测到重复标记会保留冲突并拒绝合并；两块克隆设备从未同时出现时，
-仅靠该文件无法证明它们是不同硬件。使用 Go 注册库时，初始化应答丢失后用 `GET /api/task?request_id=原请求编号` 查原任务。
+仅靠该文件无法证明它们是不同硬件。初始化应答丢失后用 `GET /api/task?request_id=原请求编号` 查原任务。
 如果结果未知，核对原操作已停止并解除任务占用后，先用普通「识别设备」读取标记。
 
 ## SpacemiT K1 / Milk-V Jupiter
@@ -246,14 +244,14 @@ EEPROM 原始 ONIE 表中的 `0x23` 为 `a1b2c3d4e5f60101`，CRC 有效，DT ser
 默认只读预览，带 `--apply` 才修改注册表：
 
 ```sh
-sudo systemctl stop decklab
+sudo systemctl stop decklab.service decklab-agent-runner.service decklab-collector.service
 sudo decklab-admin --base /data/decklab-data resolve-conflict --serial VERIFIED_SERIAL --reason '已核实其他板已改为独立编号，原档案属于保留编号的板子'
 sudo decklab-admin --base /data/decklab-data resolve-conflict --serial VERIFIED_SERIAL --reason '已核实其他板已改为独立编号，原档案属于保留编号的板子' --apply
 sudo systemctl start decklab
 ```
 
 `VERIFIED_SERIAL` 换成已核实的原编号。启动后在对应待识别串口重新识别。
-源码环境使用 `python3 -m decklab_core.admin`；源码服务停止/启动使用当前部署的服务名。
+本机 Web、Agent 和采集器各自运行。停止 Web 后采集器仍可能持有注册库。使用自定义服务名时请一并停止这些进程，确认没有其他进程占用数据目录。
 Windows 安装版使用 `decklab-admin.cmd` 或 `decklab.exe admin`，步骤见 [Windows 指南](../operations/install-windows.md#核实后解除旧序列号冲突)。
 
 命令要求已有档案及非空核实原因；只删除指定编号的冲突标记，不更改板载编号、身份来源、
@@ -266,7 +264,7 @@ Windows 安装版使用 `decklab-admin.cmd` 或 `decklab.exe admin`，步骤见 
 确认旧档案的所有日志都属于同一块板后，停服务并备份，再使用管理命令（默认预览）：
 
 ```sh
-sudo systemctl stop decklab
+sudo systemctl stop decklab.service decklab-agent-runner.service decklab-collector.service
 sudo decklab-admin --base /data/decklab-data correct-serial --old OLD_SERIAL --new VERIFIED_SOC_SERIAL
 sudo decklab-admin --base /data/decklab-data correct-serial --old OLD_SERIAL --new VERIFIED_SOC_SERIAL --apply
 sudo chown -R decklab:decklab /data/decklab-data
@@ -276,12 +274,12 @@ sudo systemctl start decklab
 更正保留标签、会话和事件，将日志迁入新编号目录；数据库更新成功后删除旧日志和旧目录。
 已有目标身份或不同内容的同名日志会阻止更正。旧编号的冲突记录继续保留。
 不要将已经混入多块板记录的旧档案整体更正为某一块板。
-源码环境使用 `python3 -m decklab_core.admin`；当前源码服务由 `systemctl --user … decklab-source` 管理。
+使用自行构建的原生程序时，把 `decklab-admin` 换成 `decklab-mcp-gateway station-admin`，并指定实际数据目录。
 
 候选编号经生产记录或多板对比确认后，如果编号本身不变，使用：
 
 ```sh
-sudo systemctl stop decklab
+sudo systemctl stop decklab.service decklab-agent-runner.service decklab-collector.service
 sudo decklab-admin --base /data/decklab-data confirm-serial --serial VERIFIED_SERIAL
 sudo decklab-admin --base /data/decklab-data confirm-serial --serial VERIFIED_SERIAL --apply
 sudo chown -R decklab:decklab /data/decklab-data

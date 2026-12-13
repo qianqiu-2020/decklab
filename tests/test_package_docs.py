@@ -8,7 +8,6 @@ import sys
 import tempfile
 import unittest
 from urllib.parse import unquote, urlsplit
-import zipfile
 
 from tools.package_docs import LINK, publish, render
 
@@ -53,32 +52,14 @@ class PackageDocsTests(unittest.TestCase):
                 pending.append(relative)
         self.assertEqual(visited, {name for name in source['files'] if name.endswith('.js')})
 
-    def test_websocket_wheels_match_runtime_pins_and_unmodified_license_notices(self):
-        from decklab_core.websocket_io import _WHEELS
-        directory = Path(__file__).resolve().parents[1] / 'vendor/python'
-        source = json.loads((directory / 'websocket-sources.json').read_text())
-        self.assertEqual({(row['name'], row['version'], row['filename'], row['sha256']) for row in source['packages']},
-                         set(_WHEELS))
-        for row in source['packages']:
-            path = directory / row['filename']
-            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), row['sha256'])
-            self.assertEqual(urlsplit(row['source']).hostname, 'files.pythonhosted.org')
-            with zipfile.ZipFile(path) as archive:
-                notice = next(name for name in archive.namelist() if name.endswith(('/LICENSE', '/LICENSE.txt')))
-                self.assertEqual(archive.read(notice), (directory / row['license_file']).read_bytes())
-                wheel = next(name for name in archive.namelist() if name.endswith('.dist-info/WHEEL'))
-                self.assertIn(b'Root-Is-Purelib: true', archive.read(wheel))
-                self.assertIn(b'Tag: py3-none-any', archive.read(wheel))
-
     def test_published_third_party_explains_the_vendored_dependency_boundary(self):
         for platform in ('linux', 'windows'):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 publish(root, platform)
                 text = (root / 'THIRD_PARTY.md').read_text()
-                for detail in ('noVNC 1.7.0', 'wsproto 1.3.2', 'h11 0.16.0', 'MPL-2.0',
-                               'vendor/novnc/source.json', 'vendor/python/websocket-sources.json',
-                               'ZIP importer', 'separate\nfrom the MCP native-dependency inventory'):
+                for detail in ('noVNC 1.7.0', 'MPL-2.0', 'vendor/novnc/source.json', 'Gorilla WebSocket',
+                               'xterm-go', 'third-party/mcp-gateway/inventory.json'):
                     self.assertIn(detail, text)
 
     def test_all_published_relative_links_and_images_resolve_in_both_layouts(self):
@@ -87,6 +68,7 @@ class PackageDocsTests(unittest.TestCase):
                 root = Path(directory) / 'bundle'
                 outputs = publish(root, platform)
                 self.assertFalse(any(root.rglob('*.py')))
+                self.assertFalse((root / 'examples/decklabctl.py.md').exists())
                 for example in root.glob('examples/*.py.md'):
                     src = example.read_text(encoding='utf-8').split('~~~~python\n', 1)[1].removesuffix('~~~~\n')
                     original = Path(__file__).resolve().parents[1]
@@ -114,11 +96,11 @@ class PackageDocsTests(unittest.TestCase):
                 self.assertGreater(count, 25)
                 if platform == 'linux':
                     self.assertTrue((root / 'reference/http-api.md').is_file())
-                    self.assertIn('(operations/install-linux.md#upgrade-an-existing-installation)', (root / 'README.md').read_text(encoding='utf-8'))
+                    self.assertIn('(operations/install-linux.md)', (root / 'README.md').read_text(encoding='utf-8'))
                     self.assertIn('(../examples/hardware.json)', (root / 'modules/hardware-control.md').read_text(encoding='utf-8'))
                 else:
                     self.assertTrue((root / 'docs/reference/http-api.md').is_file())
-                    self.assertIn('(docs/index.md)', (root / 'README.md').read_text(encoding='utf-8'))
+                    self.assertIn('(docs/index.md)', (root / 'README-project.md').read_text(encoding='utf-8'))
                     self.assertIn('(README-project.md)', (root / 'README.zh-CN.md').read_text(encoding='utf-8'))
 
     def test_link_render_preserves_fragments_queries_and_external_links(self):

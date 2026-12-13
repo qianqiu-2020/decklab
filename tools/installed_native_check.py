@@ -17,11 +17,11 @@ GATEWAY = ROOT / 'decklab-mcp-gateway'
 TERMINAL = ROOT / 'terminal-worker/decklab-terminal-worker'
 DESKTOP = ROOT / 'desktop-worker/decklab-mcp-worker'
 LAUNCHERS = {
-    'decklab-collector': 'station-collector', 'decklab-backend': 'station-backend',
+    'decklab-collector': 'station-collector',
     'decklab-web': 'station-web', 'decklab-control': 'station-web',
     'decklab-admin': 'station-admin', 'decklabctl': 'station-cli',
     'decklab-access': 'station-access', 'decklab-update': 'update',
-    'decklab-web-update': 'update-web', 'decklab-demo': 'demo',
+    'decklab-demo': 'demo',
 }
 
 
@@ -83,6 +83,8 @@ def installed_layout(version):
     metadata = json.loads((ROOT / 'installation.json').read_bytes())
     assert metadata['web_runtime'] == 'go-v1' and metadata['terminal_engine'] == 'go'
     assert metadata['version'] == version
+    for name in ('decklab-web-update', 'decklab-backend'):
+        assert not (Path('/usr/bin') / name).exists(), name
     for name, command in LAUNCHERS.items():
         path = Path('/usr/bin') / name
         script = path.read_text()
@@ -162,49 +164,6 @@ def terminal_probe(executable):
             if worker.poll() is None:
                 worker.kill()
     print('PASS: installed canonical terminal parser, replies and restored snapshot', flush=True)
-
-
-def backend_demo(base, account, environment, start, stop):
-    import secrets
-    import ssl
-    import tempfile
-    import time
-    from urllib.error import HTTPError
-    from urllib.request import Request, urlopen
-
-    with tempfile.TemporaryDirectory(dir=base) as directory:
-        os.chown(directory, account.pw_uid, account.pw_gid)
-        cert = str(Path(directory) / 'demo.crt')
-        key = str(Path(directory) / 'demo.key')
-        subprocess.run(['runuser', '-u', 'decklab', '--', 'openssl', 'req', '-x509', '-newkey', 'rsa:2048',
-                        '-nodes', '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
-                        '-keyout', key, '-out', cert], check=True, stderr=subprocess.DEVNULL)
-        token = secrets.token_hex(32)
-        env = dict(environment, DECKLAB_BASE=directory, DECKLAB_BACKEND_CERT=cert,
-                   DECKLAB_BACKEND_KEY=key, DECKLAB_BACKEND_TOKEN=token)
-        process = start('/usr/bin/decklab-backend', '--demo', '--bind', '127.0.0.1', '--port', '18899', env=env)
-        try:
-            tls = ssl.create_default_context(cafile=cert)
-            url = 'https://127.0.0.1:18899/api/devices'
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline and process.poll() is None:
-                try:
-                    with urlopen(Request(url, headers={'Authorization': 'Bearer ' + token}),
-                                 timeout=2, context=tls) as response:
-                        assert len(json.load(response)['devices']) == 3
-                    break
-                except OSError:
-                    time.sleep(.1)
-            else:
-                raise AssertionError('standalone simulated backend did not start')
-            try:
-                urlopen(url, context=tls, timeout=2)
-            except HTTPError as error:
-                assert error.code == 401
-            else:
-                raise AssertionError('backend accepted an unauthenticated request')
-        finally:
-            stop(process, clean=True)
 
 
 if __name__ == '__main__':

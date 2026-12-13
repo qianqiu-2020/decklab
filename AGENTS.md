@@ -6,16 +6,17 @@ The native workstation lives in `native/mcp-gateway/`. The Go entry point dispat
 
 The remote desktop worker, graphical case runner and optional resource center live in `native/desktop-worker/`, `native/visual-runner/` and `native/fleet-center/`. Browser sources live in `frontend/src/`, mount points in `index.html` and styles and images in `static/`. Builds generate browser JavaScript from locked dependencies.
 
-`decklab.py`, `decklab_windows.py` and `decklab_core/` support source workflows and compatibility with earlier versions. Python also runs development, packaging and verification tools under `tools/`. Keep the installed workstation independent of a Python runtime. Packaging files live in `packaging/`. Start with the [documentation index](docs/index.md) and the [architecture guide](docs/modules/architecture.md).
+Web, collector and Agent processes run on the same host and ship together. Remote clients use the workbench URL or an independently deployed resource center. Keep Python out of the workstation runtime. Use `tools/` for development, packaging and verification, `tools/release_inputs/` for validated build inputs, `ramboot/` for the Linux RAM boot scripts and `packaging/` for installer files. The [documentation index](docs/index.md) and [architecture guide](docs/modules/architecture.md) describe the supported entry points.
 
 ## Build, Test, and Development Commands
 
-Run `npm --prefix frontend ci` to install the locked frontend dependencies and `python3 tools/dev.py` for the source development loop. Use `python3 decklab_demo.py` for the source demo. For a packaged native demo, run `decklab-demo` on Ubuntu or `.\decklab.exe demo` from the Windows installation directory. Use the real collector only on an idle development host. Run the checks related to your changes before packaging.
+Run `npm --prefix frontend ci` to install the locked frontend dependencies and `python3 tools/dev.py` for the source development loop. Use `python3 tools/demo_station.py --port 0` for an isolated Go fixture with simulated boards. For a packaged native demo, run `decklab-demo` on Ubuntu or `.\decklab.exe demo` from the Windows installation directory. Use the real collector only on an idle development host. Run the checks related to your changes before packaging.
 
-- `python3 -m unittest discover -s tests` runs Python, compatibility and tooling tests.
+- `python3 -m unittest discover -s tests` runs packaging, compatibility and integration tests. The packaged-station checks use the `DECKLAB_TEST_*` paths set in `.github/workflows/ci.yml`.
 - `node tests/frontend.test.js` runs frontend tests.
 - `npm --prefix frontend run check` checks TypeScript. `node tests/share.test.js` and `node tools/demo_smoke.js --share-only` cover browser sharing and MCP access configuration.
-- Run `go test ./...` from the affected Go module. In `native/mcp-gateway/`, also run `go test -tags decklab_registry_slice -modfile=registry-slice.mod ./...` to exercise the native workstation build.
+- Run `go test -p=1 ./...` from the affected Go module. In `native/mcp-gateway/`, also run `go test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod ./...` to exercise the native workstation build.
+- Update `native/mcp-gateway/mcp-catalog.json` together with the Go handlers and access tests. `python3 tools/contract_snapshot.py` checks the tool and route inventory. Review every difference before refreshing `tests/contracts/station-contract.json`.
 - `python3 tools/check_public_docs.py` checks public configuration and routes against their references.
 - `node tools/demo_smoke.js` exercises the Web UI, API and simulated devices in Chromium.
 - `bash -n rescue.sh` checks shell syntax without performing recovery.
@@ -41,11 +42,11 @@ artifact is still needed by an active test, release, or rollback.
 
 ## Coding Style & Naming Conventions
 
-Use four-space indentation in Python, `snake_case` functions and variables, `PascalCase` classes, and uppercase constants. Follow existing two-space indentation and `camelCase` functions in JavaScript. Preserve nearby formatting and explanatory comments; no formatter or linter is configured. Avoid editing bundled `vendor/` files for application changes.
+Run `gofmt` on the Go files you change. Use four-space indentation in Python, `snake_case` functions and variables, `PascalCase` classes, and uppercase constants. Follow existing two-space indentation and `camelCase` functions in JavaScript. Preserve nearby formatting and explanatory comments. Avoid editing bundled `vendor/` files for application changes.
 
 ## Testing Guidelines
 
-Python tests use `unittest` and `unittest.mock`, with files named `tests/test_*.py` and methods named `test_*`. Add focused regression coverage for changed behavior, especially reconnects, concurrency, protocol framing, and stale frontend callbacks. Use mocks and temporary directories; tests must not write to real boards or perform USB recovery. No coverage percentage is configured. Run both suites for API/UI changes.
+Python tests use `unittest` and `unittest.mock`, with files named `tests/test_*.py` and methods named `test_*`. Add focused regression coverage for changed behavior, especially reconnects, concurrency, protocol framing, and stale frontend callbacks. Use mocks and temporary directories. Tests must not write to real boards or perform USB recovery. No coverage percentage is configured. Run both suites for API/UI changes.
 
 ## Agent Observability
 
@@ -71,6 +72,6 @@ Keep exactly one reader per port; writes use separate write-only descriptors. Co
 
 ## Workstation Access for Agents
 
-Use the existing workstation MCP endpoint or CLI through the running Web service. Installed clients use `decklabctl` on Ubuntu and `decklabctl.cmd` on Windows. A remote machine with Python can use `python3 decklabctl.py` from the workstation download or source tree. See the [agent access guide](docs/modules/agent-access.md) and [MCP tool reference](docs/modules/mcp.md). Select the workstation through `DECKLAB_URL` or `--url`. Start with `list_devices` or `devices` to verify the target's label, serial number, and current connection. Use `read` to inspect serial output and `exec` for an independently established SSH session. Coordinate before writing to a shared terminal. Match the result to the original task and verify its completion, exit code, and SSH session closure before retrying an uncertain command.
+Use the existing workstation MCP endpoint or CLI through the running Web service. Installed clients use `decklabctl` on Ubuntu and `decklabctl.cmd` on Windows. Other clients can call the [HTTP API](docs/reference/http-api.md) directly. See the [agent access guide](docs/modules/agent-access.md) and [MCP tool reference](docs/modules/mcp.md). Select the workstation through `DECKLAB_URL` or `--url`. Start with `list_devices` or `devices` to verify the target's label, serial number, and current connection. Use `read` to inspect serial output and `exec` for an independently established SSH session. Coordinate before writing to a shared terminal. Match the result to the original task and verify its completion, exit code, and SSH session closure before retrying an uncertain command.
 
 In the browser, keep the copied device instructions and the visible preview consistent. The device name guides the Agent's choice, and the server uses the token to enforce the granted scope. Workstation grants, collaborator delegation, and center allocation grants have separate authorization rules described in the [center guide](docs/modules/fleet.md).

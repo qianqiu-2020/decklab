@@ -271,8 +271,18 @@ func (c *command) claim() (object, error) {
 		return nil, err
 	}
 	code := "not-issued"
+	project := projectUnsafe.ReplaceAllString(truncate(str(c.args, "project"), 32), "_")
+	actor := "fleet/" + project + "/" + c.aid
 	if prior {
 		code = "lease-recovery"
+		// Both station generations store sorted, unique capabilities. Only
+		// observe the original claim, never replace its grants during recovery.
+		var saved []string
+		if actor != c.actor || json.Unmarshal([]byte(c.caps), &saved) != nil || saved == nil || !slices.Equal(saved, allowed) {
+			return nil, issue(409, "操作与原分配的项目或授权不符", code)
+		}
+	} else if slices.Contains(allowed, "identify") {
+		return nil, issue(409, "板卡身份需要在工位确认", code)
 	}
 	rows, err := c.node.devices(c.ctx)
 	if err != nil {
@@ -291,7 +301,7 @@ func (c *command) claim() (object, error) {
 	}
 	if _, has := row["links"]; has {
 		for _, capability := range allowed {
-			if !caps[capability] {
+			if !caps[capability] && !(prior && capability == "identify") {
 				return nil, issue(409, "工位设备能力已变更", code)
 			}
 		}
@@ -300,8 +310,7 @@ func (c *command) claim() (object, error) {
 	observe := prior
 	if !prior {
 		permissions, _ := json.Marshal(allowed)
-		project := projectUnsafe.ReplaceAllString(truncate(str(c.args, "project"), 32), "_")
-		a := allocation{id: c.aid, serial: c.serial, binding: c.binding, resource: c.resource, key: str(row, "key"), actor: "fleet/" + project + "/" + c.aid, lease: newID(), token: token(32), state: "claiming", caps: string(permissions)}
+		a := allocation{id: c.aid, serial: c.serial, binding: c.binding, resource: c.resource, key: str(row, "key"), actor: actor, lease: newID(), token: token(32), state: "claiming", caps: string(permissions)}
 		_, err = c.db.ExecContext(c.ctx, `INSERT INTO allocations(id,resource,key,serial,binding,actor,token,lease_id,state,capabilities)
   VALUES(?,?,?,?,?,?,?,?,?,?)`, a.id, a.resource, a.key, a.serial, a.binding, a.actor, a.token, a.lease, a.state, a.caps)
 		if err != nil {

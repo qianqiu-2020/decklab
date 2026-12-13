@@ -86,7 +86,7 @@ func titanXInstalled(w stationcases.Workbench, version string) bool {
 	dir, e := os.Lstat(w.GUI)
 	return e == nil && dir.IsDir() && stationtitanx.LinuxWorker("/") != ""
 }
-func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body object, remote bool) bool {
+func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body object) bool {
 	action := str(body, "action")
 	if !one(action, "titanx-status", "titanx-labs", "titanx-initialize", "titanx-add-board", "titanx-maintain") {
 		return false
@@ -97,8 +97,8 @@ func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body obj
 	}
 	base := s.cfg.Settings.Environment()["BASE"]
 	station := titanXStation(base, s.cfg.Backend)
-	if remote || base == "" || !titanXInstalled(station.Workbench, s.cfg.Version) {
-		if action == "titanx-status" && !remote {
+	if base == "" || !titanXInstalled(station.Workbench, s.cfg.Version) {
+		if action == "titanx-status" {
 			if status := s.titanxInstallStatus(r); status != nil {
 				reply(w, 200, object{"component": status})
 				return true

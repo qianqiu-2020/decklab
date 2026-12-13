@@ -3,7 +3,6 @@ import {time, addTo, translate, known, sideError, type Report, type Section} fro
 
 interface WebHealth {
   version?: string;
-  backend_transport?: string;
   listeners?: {http_port?: number; https?: {state?: string; port?: number; certificate?: string; phase?: string;
     certificate_status?: string; certificate_expires?: number}};
 }
@@ -49,7 +48,6 @@ export async function load(
   const sections: Section[] = [], section = addTo(sections);
   const size = (value?: number) => value != null && Number.isFinite(value) ? formatBytes(value) : '';
   section('网页服务', [['当前版本', web.version], ['访问地址', origin],
-    ['硬件连接', known({local:'本机采集器', https:'远程硬件后端'}, web.backend_transport)],
     ['HTTP 监听端口', listeners.http_port],
     ['内置 HTTPS', known({disabled:'未启用', active:'监听中', failed:'启动失败'}, https.state)],
     ['HTTPS 端口', https.port || null],

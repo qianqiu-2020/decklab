@@ -3,57 +3,48 @@
 package stationaccess
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
-// The Python release is the compatibility oracle, never a service dependency.
-func reference(t *testing.T, folder, script string) {
-	t.Helper()
-	python, e := exec.LookPath("python3")
-	if e != nil {
-		t.Skip("no reference runtime")
-	}
-	cmd := exec.CommandContext(t.Context(), python, "-IB", "-c", `
-import sys,json,os
-from pathlib import Path
-os.umask(0o077)
-sys.path.insert(0,str(Path.cwd()))
-root=Path(sys.argv[1])
-from decklab_core.agent_grants import AgentGrantStore
-from decklab_core import collaboration as c
-`+script, folder)
-	cmd.Dir = "../../../.."
-	if e = cmd.Run(); e != nil {
-		t.Fatalf("reference checks: %v", e)
-	}
-}
-
+// v1.19.185 stored SHA256 token digests and an administrator password
+// proof. Seed those records independently of the current token issuer.
 func TestGrantFileRoundTrip(t *testing.T) {
-	folder := t.TempDir()
-	reference(t, folder, `
-store=AgentGrantStore(root/'file.db')
-session,member=store.invite_collaborator("Member","operator",True,600)
-token,grant=store.issue("device","sample",issuer=member["id"])
-password=os.urandom(24).hex()
-(root/'keys').write_text(json.dumps([session,token,password,store.open_admin_session(password)]))
-store.close()
-`)
-	raw, e := os.ReadFile(filepath.Join(folder, "keys"))
-	var keys [4]string
-	if e != nil || json.Unmarshal(raw, &keys) != nil {
-		t.Fatal("missing reference")
-	}
+	file := filepath.Join(t.TempDir(), "file.db")
+	s := openFixture(t, file)
 	ctx := t.Context()
-	s := openFixture(t, filepath.Join(folder, "file.db"))
-	m, e := s.Member(ctx, keys[0])
-	if e != nil || m.Name != "Member" || !m.Delegate || !s.Admin(ctx, keys[3], keys[2]) {
+	dummy := strings.Repeat("a", 43)
+	member, agent, admin := "member-"+dummy, "decklab-ag-"+dummy, dummy
+	password := "example password"
+	digest := func(value string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(value))) }
+	proof := func(value string) string {
+		h := hmac.New(sha256.New, []byte(password))
+		h.Write([]byte(value))
+		return fmt.Sprintf("%x", h.Sum(nil))
+	}
+	expires := time.Now().Add(time.Hour).Unix()
+	seed := func(q string, args ...any) {
+		if _, e := s.db.ExecContext(ctx, q, args...); e != nil {
+			t.Fatal(e)
+		}
+	}
+	seed("INSERT INTO collaborators VALUES('0000000000000001', ?, 'Member', 'operator', 1, 1, ?, NULL)", digest(member), expires)
+	seed("INSERT INTO grants(id,actor,token_hash,scope,serial,created,issuer,role) VALUES('g','shared-agent/g',?,'device','sample',1,'0000000000000001','operator')", digest(agent))
+	seed("INSERT INTO administrator_sessions VALUES(?,?,?)", digest(admin), proof(admin), expires)
+	s.Close()
+	s = openFixture(t, file)
+	m, e := s.Member(ctx, member)
+	if e != nil || m.Name != "Member" || !m.Delegate || !s.Admin(ctx, admin, password) {
 		t.Fatal("member/admin mismatch", e)
 	}
-	grant, e := s.Lookup(ctx, keys[1], "mcp", nil)
+	grant, e := s.Lookup(ctx, agent, "mcp", nil)
 	if e != nil || grant.Issuer != m.ID || grant.Serial != "sample" || grant.Role != "operator" {
 		t.Fatal(e)
 	}
@@ -61,75 +52,72 @@ store.close()
 	if changed, e := s.Change(ctx, m, false); e != nil || !changed {
 		t.Fatal("change", e)
 	}
-	token, _, e := s.Issue(ctx, GrantRequest{Scope: "all", Issuer: m.ID})
+	token, g, e := s.Issue(ctx, GrantRequest{Scope: "all", Issuer: m.ID})
 	if e != nil {
 		t.Fatal(e)
 	}
-	session, e := s.OpenAdmin(ctx, keys[2])
+	session, e := s.OpenAdmin(ctx, password)
 	if e != nil {
-		t.Fatal(e)
-	}
-	raw, _ = json.Marshal([]string{session, token})
-	if e = os.WriteFile(filepath.Join(folder, "returned"), raw, 0600); e != nil {
 		t.Fatal(e)
 	}
 	s.Close()
-	reference(t, folder, `
-store=AgentGrantStore(root/'file.db')
-session,token,password,old=json.loads((root/'keys').read_bytes())
-admin,new=json.loads((root/'returned').read_bytes())
-assert store.collaborator(session)["role"]=="observer"
-assert not store.lookup(token)
-assert store.lookup(new)["role"]=="observer"
-assert store.admin_session(old,password) and store.admin_session(admin,password)
-assert store.revoke(store.lookup(new)["id"])
-store.close()
-`)
-	s = openFixture(t, filepath.Join(folder, "file.db"))
+	s = openFixture(t, file)
+	for _, check := range []struct {
+		query string
+		args  []any
+	}{
+		{"SELECT count(*) FROM collaborators WHERE token_hash=? AND role='observer'", []any{digest(member)}},
+		{"SELECT count(*) FROM grants WHERE token_hash=? AND revoked IS NOT NULL", []any{digest(agent)}},
+		{"SELECT count(*) FROM grants WHERE token_hash=? AND role='observer' AND revoked IS NULL", []any{digest(token)}},
+		{"SELECT count(*) FROM administrator_sessions WHERE token_hash=? AND password_proof=?", []any{digest(session), proof(session)}},
+	} {
+		var count int
+		if e = s.db.QueryRowContext(ctx, check.query, check.args...).Scan(&count); e != nil || count != 1 {
+			t.Fatal(check.query, e, count)
+		}
+	}
+	if !s.Admin(ctx, session, password) || !s.Admin(ctx, admin, password) {
+		t.Fatal("lost admin session")
+	}
+	if _, e = s.Revoke(ctx, g.ID, false, nil); e != nil {
+		t.Fatal(e)
+	}
+	s.Close()
+	s = openFixture(t, file)
 	pending, e := s.Pending(ctx)
 	if e != nil || len(pending) != 2 {
 		t.Fatalf("lost notification: %v, %d", e, len(pending))
 	}
 }
 
+// Each v1.19.185 admission vector encodes twelve results, in the nested
+// role, delegation and caller order below. Keep API and MCP decisions distinct.
 func TestAdmissionCompatibility(t *testing.T) {
-	folder := t.TempDir()
-	reference(t, folder, `
-paths=set().union(*(v for k,v in vars(c).items() if k.isupper() and isinstance(v,frozenset) and not k.endswith("TOOLS")))
-paths.update("task-start agent-share agent-grants agent-revoke team-test-cases board-test-cases adb-connect ssh-connect session-result unknown".split())
-cases=[(method,n,None) for n in sorted(paths) for method in ("GET","POST")]
-for k in list(c.MAINTAIN_TASKS|c.OPERATE_TASKS)+["board-test","serial-command","ssh-command","adb-command","other",None,{}]:
- for extra in ({},{"source":"unknown"},{"retry":False},{"recover_from":"task"},{"association":"usb"},{"init_boot_marker":True}):
-  cases.append(("POST","task-start",dict(extra,kind=k)))
-for action in list(c.FASTBOOT_SEQUENCE_ACTIONS|c.BOARD_IMAGE_WORKSPACE_ACTIONS)+[None,{},1,"eeprom-read","other"]:
- for n in ("flash-target","image-workspace"):
-  cases.append(("POST",n,{"action":action}))
-rows=[]
-for role in c.ROLES:
- for delegate in (True,False):
-  member=dict(role=role,delegate=delegate)
-  for agent in (True,False):
-   for method,n,p in cases:
-    result=c.allows(member,method,"/api/"+n,p,agent=agent)
-    rows.append(dict(member=member,agent=agent,method=method,path="/api/"+n,p=p,ok=result))
-(root/'cases').write_text(json.dumps(rows))
-`)
 	var cases []struct {
-		Member       Member
-		Agent, OK    bool
-		Method, Path string
-		P            map[string]any
+		Method, Path, OK string
+		P                map[string]any
 	}
-	raw, e := os.ReadFile(filepath.Join(folder, "cases"))
-	if e != nil || json.Unmarshal(raw, &cases) != nil || len(cases) < 2400 {
+	raw, e := os.ReadFile(filepath.Join("testdata", "permissions-v185.json"))
+	if e != nil || json.Unmarshal(raw, &cases) != nil || len(cases) != 394 {
 		t.Fatal("missing cases")
 	}
 	for _, tc := range cases {
-		if tc.Member.Allows(tc.Method, tc.Path, tc.P, tc.Agent) != tc.OK {
-			t.Fatalf("permission mismatch: %+v", tc)
+		index := 0
+		if len(tc.OK) != 12 {
+			t.Fatal("missing decisions", tc.Path)
+		}
+		for _, role := range []string{"observer", "operator", "maintainer"} {
+			for _, delegate := range []bool{true, false} {
+				m := Member{Role: role, Delegate: delegate}
+				for _, agent := range []bool{true, false} {
+					if m.Allows(tc.Method, tc.Path, tc.P, agent) != (tc.OK[index] == '1') {
+						t.Fatalf("permission mismatch: %+v, role=%s delegate=%v agent=%v", tc, role, delegate, agent)
+					}
+					index++
+				}
+			}
 		}
 	}
-	t.Logf("compared %d access decisions", len(cases))
 }
 
 func TestBatchFiltering(t *testing.T) {

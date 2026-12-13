@@ -70,7 +70,7 @@ export function TransferPage({includeBrowser, includePreferences, preferencesAva
   return h(Fragment, null,
     h('h3', null, '导入与导出'),
     h('section', {className:'settings-group'},
-      h('h4', null, '导入'), h('p', null, '载入后可检查改动，再保存到当前节点。'),
+      h('h4', null, '导入'), h('p', null, '载入后可检查改动，再保存到当前工位。'),
       h('input', {id:'settings-import-file', ref:input, type:'file', accept:'.json,application/json', hidden:true,
         onChange:event => {
           const file = event.currentTarget.files?.[0];

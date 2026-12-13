@@ -16,15 +16,13 @@ import (
 )
 
 type Supervisor struct {
-	Base          string
-	Compatibility any
-	Start         func(context.Context, string) (Child, error)
-	Lease         func(context.Context) (io.Closer, error)
-	CanReload     func() bool
-	Relocate      func() bool
-	Started       func(Ready)
-	Tick          func(string) string
-	Close         func()
+	Base     string
+	Start    func(context.Context, string) (Child, error)
+	Lease    func(context.Context) (io.Closer, error)
+	Relocate func() bool
+	Started  func(Ready)
+	Tick     func(string) string
+	Close    func()
 }
 
 func (r Ready) Origin() string {
@@ -57,7 +55,7 @@ func (b Bootstrap) Supervise(ctx context.Context, config Supervisor) (err error)
 	if config.Lease == nil {
 		config.Lease = b.AcquireLease
 	}
-	j, e := b.Begin(config.Base, os.Getpid(), config.Compatibility)
+	j, e := b.Begin(config.Base, os.Getpid())
 	if e != nil {
 		return e
 	}
@@ -103,7 +101,7 @@ func (b Bootstrap) Supervise(ctx context.Context, config Supervisor) (err error)
 			fields["web_pid"] = nil
 		} else {
 			r := web.Ready()
-			maps := record{"state": "running", "web_pid": r.PID, "bind": r.Bind, "web_port": r.Port, "web_root": r.Root, "web_component": r.Component, "web_runtime": r.Runtime}
+			maps := record{"state": "running", "web_pid": r.PID, "bind": r.Bind, "web_port": r.Port, "web_root": r.Root}
 			for k, v := range maps {
 				fields[k] = v
 			}
@@ -171,21 +169,7 @@ func (b Bootstrap) Supervise(ctx context.Context, config Supervisor) (err error)
 				return e
 			}
 		}
-		if id := j.Reload(); id != "" {
-			result := "failed"
-			if config.CanReload != nil && config.CanReload() {
-				if web != nil {
-					_ = web.Close()
-					web = nil
-				}
-				if web, e = config.Start(ctx, "web"); e == nil {
-					result = "applied"
-				}
-			}
-			if e = publishWeb(record{"reload_id": id, "reload_result": result}); e != nil {
-				return e
-			}
-		} else if web != nil {
+		if web != nil {
 			if code, done := web.Exit(); done {
 				_ = web.Close()
 				web = nil

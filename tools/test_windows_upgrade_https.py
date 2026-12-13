@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 import ssl
-import sys
+import subprocess
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 
@@ -15,8 +15,7 @@ PROXY = '127.0.0.2'
 
 
 def health(address, port, authority, authorization):
-    # issuer.pem includes the key used by the local fixture. Only the
-    # certificate is used to verify the server.
+    # The station issuer can include a key. Read only its certificate.
     certificate, mark, _ = authority.read_text(encoding='ascii').partition('-----END CERTIFICATE-----')
     if not mark:
         raise ValueError('missing test root certificate')
@@ -28,9 +27,6 @@ def health(address, port, authority, authorization):
 
 
 def serve(directory, station_ca):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from decklab_core.web_tls import local_certificate
-
     class Proxy(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path != '/healthz':
@@ -51,9 +47,14 @@ def serve(directory, station_ca):
         def log_message(self, *_):
             pass
 
-    certificate, _ = local_certificate(directory, {PROXY})
+    certificate, key = directory / 'issuer.pem', directory / 'proxy.key'
+    options = directory / 'proxy.cnf'
+    options.write_text('[req]\ndistinguished_name=dn\n[dn]\n', encoding='ascii')
+    subprocess.run(['openssl', 'req', '-config', options, '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
+                    '-subj', '/CN=DeckLab test proxy', '-addext', 'subjectAltName=IP:' + PROXY,
+                    '-keyout', key, '-out', certificate], check=True, timeout=10)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(certificate)
+    context.load_cert_chain(certificate, key)
     with HTTPServer((PROXY, 0), Proxy) as server:
         server.socket = context.wrap_socket(server.socket, server_side=True)
         ready = directory / 'listening.tmp'

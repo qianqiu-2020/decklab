@@ -1,4 +1,6 @@
+from html import unescape
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -14,21 +16,22 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@unittest.skipUnless(os.name == 'posix' and shutil.which('node') and
+@unittest.skipUnless(os.name == 'posix' and shutil.which('node') and shutil.which('go') and
                      (ROOT / 'frontend/node_modules/typescript').is_dir(),
                      'requires the installed Node development dependencies on POSIX')
 class DevelopmentFrontendTests(unittest.TestCase):
     def test_cold_start_waits_for_valid_sources_and_reloads_after_saves(self):
         with tempfile.TemporaryDirectory(prefix='decklab-dev-test-') as directory:
             checkout = Path(directory)
-            for name in ('frontend', 'static', 'tools', 'decklab_core', 'vendor'):
+            for name in ('frontend', 'static', 'tools', 'ramboot', 'vendor'):
                 patterns = ['__pycache__', '.build*', 'node_modules']
                 if name == 'static':
                     patterns.append('*.js')
                 shutil.copytree(ROOT / name, checkout / name, ignore=shutil.ignore_patterns(*patterns))
             (checkout / 'frontend/node_modules').symlink_to(ROOT / 'frontend/node_modules', target_is_directory=True)
-            for name in ('index.html', 'decklab_demo.py', 'decklab_mcp.py', 'decklabctl.py'):
-                shutil.copy2(ROOT / name, checkout / name)
+            shutil.copy2(ROOT / 'index.html', checkout / 'index.html')
+            for path in ('native/mcp-gateway', 'tests/contracts'):
+                shutil.copytree(ROOT / path, checkout / path)
 
             source = checkout / 'frontend/src/browser-modules/workbench/index.ts'
             valid_source = source.read_text(encoding='utf-8')
@@ -56,7 +59,10 @@ class DevelopmentFrontendTests(unittest.TestCase):
                     time.sleep(.1)
                 self.fail(log.read_text(encoding='utf-8', errors='replace'))
 
-            revision = '/__decklab_dev__/revision'
+            def revision():
+                page = read('/index.html').decode()
+                return json.loads(unescape(re.search(r'data-revision="([^"]+)"', page)[1]))
+
             with log.open('wb') as output:
                 process = subprocess.Popen([sys.executable, 'tools/dev.py', '--port', str(port)], cwd=checkout,
                                            stdout=output, stderr=subprocess.STDOUT,
@@ -66,22 +72,22 @@ class DevelopmentFrontendTests(unittest.TestCase):
                     time.sleep(.5)
                     self.assertFalse(list(scratch.glob('decklab-dev-*/revision.json')))
                     with self.assertRaises(OSError):
-                        read(revision)
+                        revision()
                     source.write_text(valid_source, encoding='utf-8')
-                    before = json.loads(wait_for(lambda: read(revision)))
+                    before = wait_for(revision, timeout=180)
                     self.assertGreater(len(read('/static/app.js')), 1000)
                     marker = b'decklab-dev-test-save'
                     source.write_text(valid_source + f'\nconsole.info({marker.decode()!r});\n', encoding='utf-8')
-                    wait_for(lambda: json.loads(read(revision))['reload'] > before['reload'])
+                    wait_for(lambda: revision()['reload'] > before['reload'])
                     wait_for(lambda: marker in read('/static/app.js'))
-                    after = json.loads(read(revision))
+                    after = revision()
                     self.assertGreater(after['reload'], before['reload'])
                     self.assertEqual(after['backend'], before['backend'])
                     stylesheet = checkout / 'static/app.css'
                     with stylesheet.open('a', encoding='utf-8') as css:
                         css.write('\n/* decklab-dev-test-style */\n')
-                    wait_for(lambda: json.loads(read(revision))['styles'].get('/static/app.css'))
-                    styled = json.loads(read(revision))
+                    wait_for(lambda: revision()['styles'].get('/static/app.css'))
+                    styled = revision()
                     self.assertEqual(styled['reload'], after['reload'])
                     self.assertIn(b'decklab-dev-test-style', read('/static/app.css'))
                 finally:

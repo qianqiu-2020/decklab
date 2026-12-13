@@ -87,7 +87,7 @@ func demoSettingsPreview(body object) bool {
 	config, _ := body["configuration"].(object)
 	env, _ := config["environment"].(object)
 	// The settings validator resolves these files even for a dry run.
-	for _, key := range []string{"BACKEND_CA", "HARDWARE", "PROFILES", "DESKTOP", "FLASH", "AGENT_TOKENS_FILE"} {
+	for _, key := range []string{"HARDWARE", "PROFILES", "DESKTOP", "FLASH", "AGENT_TOKENS_FILE"} {
 		if value, ok := env[key]; ok && value != "" {
 			return false
 		}

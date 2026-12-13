@@ -29,7 +29,6 @@ type Service struct {
 }
 
 type Policy struct {
-	Role                  string // empty for local Web + collector
 	RequireLogin, Private bool
 	Prepare               func(context.Context, *Plan) error
 }
@@ -166,7 +165,7 @@ func (s *Service) request(ctx context.Context, body Object, p Policy) (Object, f
 		if body != nil {
 			return nil, nil, &Failure{Status: 409, Message: "演示环境配置只读"}
 		}
-		result := s.snapshot(s.active, s.node, false)
+		result := s.snapshot(s.active, false)
 		result["active_revision"], result["restart_available"], result["activation"] = s.active.Revision, false, nil
 		return result, nil, nil
 	}
@@ -189,16 +188,13 @@ func (s *Service) request(ctx context.Context, body Object, p Policy) (Object, f
 		return nil, nil, e
 	}
 	if body == nil {
-		result := s.snapshot(now, p.Role, false)
+		result := s.snapshot(now, false)
 		active := s.active.Revision
 		if restartRevision(s.active) == result["restart_revision"] {
 			active = now.Revision
 		}
 		result["active_revision"], result["activation"] = active, stationconfig.Clone(s.receipt)
 		result["restart_available"] = s.Restart != nil
-		if p.Role == "web" {
-			result["remote_backend"] = true
-		}
 		return result, nil, nil
 	}
 	switch action {
@@ -207,7 +203,7 @@ func (s *Service) request(ctx context.Context, body Object, p Policy) (Object, f
 		if !ok && has(body, "include_secrets") {
 			return nil, nil, invalid("include_secrets 必须为布尔值")
 		}
-		return s.snapshot(now, p.Role, secrets), nil, nil
+		return s.snapshot(now, secrets), nil, nil
 	case "activate":
 		if str(body, "revision") != now.Revision {
 			return nil, nil, conflict()

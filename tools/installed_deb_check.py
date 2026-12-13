@@ -24,7 +24,6 @@ def main():
     if not __debug__ or not Path('/.dockerenv').is_file() or Path(__file__) != Path('/tmp/check.py'):
         raise RuntimeError('run this fixture only through test_deb_container.py')
     assert importlib.util.find_spec('mcp') is None, 'Target system Python must have no MCP SDK'
-    assert not os.environ.get('DECKLAB_MCP_PYTHON'), 'No external MCP Python is permitted'
     try:
         socket.create_connection(('1.1.1.1', 443), timeout=1).close()
     except OSError:
@@ -62,7 +61,7 @@ def main():
                        DECKLAB_SOCKET='/run/decklab/collector.sock', DECKLAB_BY_PATH=str(empty),
                        DECKLAB_AUTH_TOKEN='', DECKLAB_BIND='127.0.0.1', DECKLAB_PORT='18898',
                        HOME=account.pw_dir, PATH='/usr/sbin:/usr/bin:/sbin:/bin')
-    for name in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'DECKLAB_MCP_PYTHON', 'DECKLAB_REGISTRY_OWNER'):
+    for name in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'DECKLAB_REGISTRY_OWNER'):
         environment.pop(name, None)
     workers = []
     station_url = 'http://127.0.0.1:18898'
@@ -234,7 +233,6 @@ def main():
                            env=environment, check=True, timeout=timeout)
 
         as_service('installed_native_check.py')
-        native.backend_demo(base, account, environment, start, stop)
         try:
             collector = start('/usr/bin/decklab-collector')
             agent_socket = str(socket_dir / 'agent.sock')
@@ -286,10 +284,14 @@ def main():
             credentials('check', driver)
             check_mcp(driver)
             as_service('installed_desktop_check.py', '--native-pixels', str(native.GATEWAY))
-            with station_request('/decklabctl.py') as response:
-                source = response.read()
-                assert b'DECKLAB_URL' in source and b'python' in source
-                compile(source, 'decklabctl.py', 'exec')
+            for name in ('decklabctl.py', 'serialctl.py', 'client-downloads.json'):
+                assert not os.path.lexists(native.ROOT / name), name
+                try:
+                    with station_request('/' + name):
+                        raise AssertionError('retired client still served: ' + name)
+                except HTTPError as error:
+                    with error:
+                        assert error.code == 404, error.code
             if metadata['profile'] in ('complete', 'station'):
                 native.flash_materials(metadata, environment)
                 access_config = Path('/tmp/access-fixture.env')

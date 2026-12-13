@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Run the source development server with simulated boards and live reload."""
-
+"""Watch Go and browser sources against the workstation's simulated boards."""
 import argparse
+from html import escape
+import json
 from pathlib import Path
 import shutil
 import signal
@@ -10,153 +11,113 @@ import sys
 import tempfile
 import time
 
-
 ROOT = Path(__file__).resolve().parents[1]
 if __package__ is None:
     sys.path.insert(0, str(ROOT))
 
-POLL_INTERVAL = 0.2
-SAVE_DEBOUNCE = 0.15
+from tools import demo_station, native_catalog
+from tools.dev_go import build_gateway, gateway_sources
 
 
-def source_state(paths):
+def source_state():
     sources = {}
-    for path in paths:
+    for path in (*gateway_sources(), ROOT / 'native/mcp-gateway/mcp-catalog.json'):
         try:
             info = path.stat()
         except FileNotFoundError:
-            continue  # Editors can replace a path between enumeration and stat.
+            continue
         sources[path] = (info.st_mtime_ns, info.st_size)
     return sources
 
 
-def python_sources():
-    for name in ('decklab_demo.py', 'decklab_mcp.py', 'decklabctl.py'):
-        yield ROOT / name
-    yield from (ROOT / 'decklab_core').rglob('*.py')
-
-
-def stop_process(process):
-    if process.poll() is not None:
+def write(path, data):
+    if path.is_file() and path.read_bytes() == data:
         return
-    process.terminate()
-    try:
-        process.wait(timeout=4)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.with_suffix(path.suffix + '.tmp')
+    pending.write_bytes(data)
+    pending.replace(path)
 
 
-def serve(node, port, scratch, native_gateway, *, native_registry=False):
-    # Use a new bytecode prefix. Same-size saves within one second must not reuse
-    # an existing __pycache__ file when the development process starts again.
-    demo = [sys.executable, '-B', '-X', f'pycache_prefix={scratch / "pycache"}',
-            str(ROOT / 'decklab_demo.py'), '--port', str(port), '--dev-assets', str(scratch)]
-    gateway = None
-    gateway_state = {}
-    if native_gateway:
-        from tools.dev_go import build_gateway, gateway_sources
-        next_gateway_dir = scratch / 'gateway-next'
-        gateway_state = source_state(gateway_sources())
-        print('Building the native Go gateway with the local Go cache.', flush=True)
-        gateway = build_gateway(scratch / 'gateway')
+def publish(scratch, root, generation):
+    # Write the index last. Its ETag signals that all assets for the revision
+    # are ready. Only the temporary tree gets the development script.
+    for folder in (ROOT / 'static', scratch / 'static'):
+        for source in folder.rglob('*'):
+            if source.is_file() and not source.is_symlink() and not source.name.endswith('.tmp'):
+                if source.suffix == '.js' and folder.parent == ROOT:
+                    continue
+                write(root / 'static' / source.relative_to(folder), source.read_bytes())
+    state = json.loads((scratch / 'revision.json').read_text(encoding='utf-8'))
+    state['backend'] = str(generation)
+    client = (scratch / 'reload-client.js').read_text(encoding='utf-8')
+    revision = escape(json.dumps(state, separators=(',', ':')), quote=True)
+    script = f'<script data-revision="{revision}">{client}</script>'
+    page = (ROOT / 'index.html').read_text(encoding='utf-8')
+    write(root / 'index.html', page.replace('</head>', script + '</head>', 1).encode())
 
-    def start_backend():
-        args = demo + (['--native-gateway', str(gateway)] if gateway else [])
-        if native_registry:
-            args.append('--native-registry')
-        return subprocess.Popen(args, cwd=ROOT)
 
-    frontend = subprocess.Popen([node, str(ROOT / 'frontend' / 'dev.mjs'), str(scratch)], cwd=ROOT)
+def serve(node, port, scratch):
+    bundle = scratch / 'station'
+    root = demo_station.assets(bundle)
+    frontend = subprocess.Popen([node, str(ROOT / 'frontend/dev.mjs'), str(scratch)], cwd=ROOT)
     backend = None
     try:
-        while not (scratch / 'revision.json').is_file():
+        revision = scratch / 'revision.json'
+        while not revision.is_file():
             if frontend.poll() is not None:
                 return frontend.returncode
-            time.sleep(POLL_INTERVAL)
-        observed = source_state(python_sources())
-        restart_at = None
-        python_changed = False
-        gateway_changed = False
-        restarted = False
-        exit_reported = False
-        backend = start_backend()
-        while True:
-            if frontend.poll() is not None:
-                return frontend.returncode
-            current = source_state(python_sources())
-            now = time.monotonic()
+            time.sleep(.15)
+        observed = source_state()
+        binary = demo_station.stage(bundle, development=True)
+        generation = 0
+        seen = None
+        while frontend.poll() is None:
+            current = source_state()
             if current != observed:
                 observed = current
-                restart_at = now + SAVE_DEBOUNCE
-                python_changed = True
-            if native_gateway:
-                current_gateway = source_state(gateway_sources())
-                if current_gateway != gateway_state:
-                    gateway_state = current_gateway
-                    restart_at = now + SAVE_DEBOUNCE
-                    gateway_changed = True
-            if restart_at is not None and now >= restart_at:
-                next_gateway = None
-                if gateway_changed:
-                    try:
-                        next_gateway = build_gateway(next_gateway_dir)
-                    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
-                        shutil.rmtree(next_gateway_dir, ignore_errors=True)
-                        print(f'Go rebuild failed: {error}. The previous gateway remains available.',
-                              file=sys.stderr, flush=True)
-                if python_changed or next_gateway is not None:
-                    print('Restarting the simulated backend.', flush=True)
-                    stop_process(backend)
-                    if next_gateway is not None:
-                        next_gateway_dir = gateway.parent
-                        gateway = next_gateway
-                        shutil.rmtree(next_gateway_dir, ignore_errors=True)
-                    backend = start_backend()
-                    restarted = True
-                    exit_reported = False
-                gateway_changed = False
-                python_changed = False
-                restart_at = None
+                try:
+                    data = native_catalog.content()
+                    candidate = build_gateway(scratch / 'next')
+                except (ValueError, OSError, subprocess.CalledProcessError) as error:
+                    print(f'Keeping the last working build: {error}', file=sys.stderr)
+                    continue
+                demo_station.stop(backend)
+                candidate.replace(binary)
+                write(root / 'mcp-catalog.json', data)
+                backend = None
+                generation += 1
+            changed = revision.stat().st_mtime_ns
+            if not backend or changed != seen:
+                publish(scratch, root, generation)
+                seen = changed
+            if backend is None:
+                backend = demo_station.start(binary, port)
             if backend.poll() is not None:
-                if not restarted and restart_at is None:
-                    return backend.returncode
-                if not exit_reported:
-                    print('The simulated backend exited. Save a Python file to retry.', file=sys.stderr, flush=True)
-                    exit_reported = True
-            time.sleep(POLL_INTERVAL)
+                return backend.returncode
+            time.sleep(.2)
+        return frontend.returncode
     finally:
-        if backend is not None:
-            stop_process(backend)
-        stop_process(frontend)
+        demo_station.stop(backend)
+        demo_station.stop(frontend)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--port', type=int, default=8899, help='local browser port (default: 8899)')
-    parser.add_argument('--native-gateway', action='store_true', help='build and watch the native Go MCP gateway')
-    parser.add_argument('--native-registry', action='store_true',
-                        help='build and watch Go and let it own the temporary board registry')
+    parser.add_argument('--port', type=int, default=8899)
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
-        parser.error('--port must be between 1 and 65535')
+        parser.error('port must be between 1 and 65535')
     node = shutil.which('node')
-    if not node:
-        parser.error('Node.js is required for the frontend watcher')
-    if not (ROOT / 'frontend' / 'node_modules' / 'typescript').is_dir():
-        parser.error('install frontend dependencies with npm --prefix frontend ci')
-
-    def interrupt(_signum, _frame):
-        raise KeyboardInterrupt
-
-    signal.signal(signal.SIGTERM, interrupt)
+    if not node or not (ROOT / 'frontend/node_modules/typescript').is_dir():
+        parser.error('install Node.js and run npm --prefix frontend ci')
+    signal.signal(signal.SIGTERM, demo_station.interrupt)
     try:
         with tempfile.TemporaryDirectory(prefix='decklab-dev-') as directory:
-            return serve(node, args.port, Path(directory), args.native_gateway or args.native_registry,
-                         native_registry=args.native_registry)
+            return serve(node, args.port, Path(directory))
     except KeyboardInterrupt:
         return 0
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f'Development server: {error}', file=sys.stderr)
         return 1
 

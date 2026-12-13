@@ -142,7 +142,7 @@ func (s *Station) demoBoard(ctx context.Context, index int, dev *stationdemo.Boa
 func (s *Station) serveDemo(w http.ResponseWriter, r request) bool {
 	if r.data == nil {
 		switch r.path {
-		case "backend-settings", "health", "capabilities", "devices", "hardware", "diagnostics", "session-events", "sessions", "session", "serial", "input-owner", "operation", "commands", "activity", "logs", "log", "boot-log", "boot-search", "boot-compare", "tasks", "task", "port-history", "artifact", "artifact-download", "board-test-cases", "device-preferences", "probe-settings", "port-aliases", "image-library":
+		case "health", "capabilities", "devices", "hardware", "diagnostics", "session-events", "sessions", "session", "serial", "input-owner", "operation", "commands", "activity", "logs", "log", "boot-log", "boot-search", "boot-compare", "tasks", "task", "port-history", "artifact", "artifact-download", "board-test-cases", "device-preferences", "probe-settings", "port-aliases", "image-library":
 			return false
 		case "usb-topology", "usb-throughput":
 			if r.owner {

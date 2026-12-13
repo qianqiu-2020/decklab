@@ -19,7 +19,10 @@ if (-not $BuildPython) { $BuildPython = (Get-Command python.exe -CommandType App
 if ($LASTEXITCODE -ne 0) { throw 'Complete bundle changed or its manifest is missing. Rebuild with Build-decklab.cmd.' }
 & $BuildPython (Join-Path $PSScriptRoot 'stage_windows_native.py') verify $bundle
 if ($LASTEXITCODE -ne 0) { throw 'Windows host, worker or notice inventory validation failed.' }
-$versionSource = Get-Content -LiteralPath (Join-Path $root 'decklab_core\version.py') -Raw
+foreach ($obsolete in 'Start-decklab-Web.cmd','Start-decklab-Backend.cmd') {
+    if (Test-Path -LiteralPath (Join-Path $bundle $obsolete)) { throw 'Obsolete node launcher. Rebuild the bundle.' }
+}
+$versionSource = Get-Content -LiteralPath (Join-Path $root 'tools\release_inputs\version.py') -Raw
 if ($versionSource -notmatch "__version__\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'") { throw 'Package version was not found.' }
 $version = $Matches[1]
 $bundleVersion = Join-Path $bundle 'package-version.txt'

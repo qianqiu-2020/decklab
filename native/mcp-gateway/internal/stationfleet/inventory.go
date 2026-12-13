@@ -121,7 +121,7 @@ func features(row object) (map[string]bool, bool) {
 		online = online || caps["serial"] || caps["adb"] || caps["flash"]
 	}
 	if caps["serial"] {
-		caps["board-test"], caps["identify"], caps["task-serial-log"] = true, true, true
+		caps["board-test"], caps["task-serial-log"] = true, true
 	}
 	for _, channel := range []string{"serial", "ssh", "adb"} {
 		if caps[channel] {

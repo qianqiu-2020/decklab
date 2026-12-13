@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from decklab_core.version import __version__
+from tools.release_inputs.version import __version__
 from tools import verify_release, windows_offline
 
 

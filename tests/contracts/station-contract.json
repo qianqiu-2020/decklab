@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "6fed7538d56854aa524e4dc9a07305661a3078c00ef95fc1ec672551ffd3fa65",
+ "catalog_sha256": "3ce44f6c86e7db8063c9077717c43435e7ed252936bc6fe61a4285c60e5f1314",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -15,7 +15,6 @@
   "/api/artifact-delete",
   "/api/artifact-download",
   "/api/artifact-seal",
-  "/api/backend-settings",
   "/api/board-agent",
   "/api/board-test-cases",
   "/api/board-usage-history",
@@ -108,7 +107,9 @@
   "/api/rescue",
   "/api/send",
   "/api/serial",
+  "/api/services/button/press",
   "/api/services/number/set_value",
+  "/api/services/switch/turn_on",
   "/api/session",
   "/api/session-close",
   "/api/session-events",
@@ -134,7 +135,6 @@
   "/api/update-check",
   "/api/update-install",
   "/api/update-status",
-  "/api/update-web-rollback",
   "/api/usb-download-resolve",
   "/api/usb-throughput",
   "/api/usb-topology",
@@ -163,15 +163,6 @@
       "revision": {
        "type": "string",
        "title": "Revision"
-      },
-      "target": {
-       "type": "string",
-       "enum": [
-        "web",
-        "backend"
-       ],
-       "title": "Target",
-       "default": "web"
       }
      },
      "additionalProperties": false,
@@ -3074,15 +3065,6 @@
     "inputSchema": {
      "type": "object",
      "properties": {
-      "target": {
-       "type": "string",
-       "enum": [
-        "web",
-        "backend"
-       ],
-       "title": "Target",
-       "default": "web"
-      },
       "include_preferences": {
        "type": "boolean",
        "title": "Include Preferences",
@@ -3815,17 +3797,7 @@
     },
     "inputSchema": {
      "type": "object",
-     "properties": {
-      "target": {
-       "type": "string",
-       "enum": [
-        "web",
-        "backend"
-       ],
-       "title": "Target",
-       "default": "web"
-      }
-     },
+     "properties": {},
      "additionalProperties": false,
      "title": "get_station_settingsArguments"
     },
@@ -6001,15 +5973,6 @@
        "type": "object",
        "additionalProperties": true,
        "title": "Configuration"
-      },
-      "target": {
-       "type": "string",
-       "enum": [
-        "web",
-        "backend"
-       ],
-       "title": "Target",
-       "default": "web"
       }
      },
      "additionalProperties": false,
@@ -7999,15 +7962,6 @@
        "type": "object",
        "additionalProperties": true,
        "title": "Configuration"
-      },
-      "target": {
-       "type": "string",
-       "enum": [
-        "web",
-        "backend"
-       ],
-       "title": "Target",
-       "default": "web"
       }
      },
      "additionalProperties": false,

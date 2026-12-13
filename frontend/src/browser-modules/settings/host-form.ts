@@ -2,7 +2,7 @@ import type {ComponentChildren, TargetedEvent} from 'preact';
 import {docs, fieldHelp, headers, labels, labelsByChoice, logins, placeholders,
   type SettingGroup, type SettingPart} from './catalog';
 import type {Field} from './client';
-import {documentAvailable, documentText, groupParts, loginRow, settingChoice, sizeFields, type DraftState, type LoginRow} from './draft';
+import {documentText, groupParts, loginRow, settingChoice, sizeFields, type DraftState, type LoginRow} from './draft';
 import {DocumentEditor} from './document-editor';
 
 const {h, Fragment} = window.preact;
@@ -40,7 +40,7 @@ function FieldControl({view, field, onChange}: DraftProps & {field: Field}) {
     control = h('textarea', {...common, rows:4});
   } else {
     control = h('input', {...common, type:field.secret ? 'password' : 'text', readOnly:clearPorts,
-      inputMode:['PORT', 'BACKEND_PORT', 'BAUD', 'LOG_RETENTION_DAYS'].includes(name) ? 'numeric' : undefined});
+      inputMode:['PORT', 'BAUD', 'LOG_RETENTION_DAYS'].includes(name) ? 'numeric' : undefined});
   }
   const help = name === 'FLASH_K3_USB_SPEED'
     ? (forceUSB ? '下次从 BootROM 加载临时刷机环境时生效。连接不稳定时可选仅 USB 2.0。'
@@ -125,7 +125,7 @@ function GroupPart({view, group, part, onChange, onOpenTitanX, onCopyPassword}: 
     const field = view.fields.get(name);
     return field ? [field] : [];
   });
-  const documents = (docsToShow || []).filter(name => documentAvailable(view.snapshot, name));
+  const documents = docsToShow || [];
   const controls = h('div', {className:'settings-grid'}, fields.map(field => h(FieldControl, {key:field.name, view, field, onChange})));
   return h(collapsed ? 'details' : 'section', {className:'settings-group'},
     h(collapsed ? 'summary' : 'h4', null, title),
@@ -133,7 +133,6 @@ function GroupPart({view, group, part, onChange, onOpenTitanX, onCopyPassword}: 
       ? h('button', {type:'button', onClick:onOpenTitanX}, 'TitanX 工位接入') : null,
     fields.some(field => sizeFields.has(field.name)) ? h('p', null, '容量可直接填写为 512 MiB 或 1.5 GiB。') : null,
     title === '组织镜像' ? h('p', null, '浏览地址用于列出镜像，下载地址用于获取文件。两个地址都使用 HTTPS，并以 / 结尾。') : null,
-    title === '节点间连接' ? h('p', null, '仅在 Web 与板卡后端分开部署时填写。') : null,
     title === '登录默认值' ? h(LoginDefaults, {view, controls, onChange}) : controls,
     fields.some(field => field.name === 'AUTH_TOKEN') && onCopyPassword ?
       h('button', {type:'button', onClick:onCopyPassword}, '复制当前访问密码') : null,
@@ -157,6 +156,6 @@ export function HostPage({view, group, onChange, onOpenTitanX, onOpenWiring, onO
       h('div', null, h('strong', null, '工位接线'), h('small', null, '将控制器槽位绑定到开发板，用于复位和进入下载模式。')),
       h('button', {type:'button', onClick:onOpenWiring}, '管理接线'),
       onOpenWiringGuide ? h('button', {type:'button', onClick:onOpenWiringGuide}, '初始化向导') : null) : null,
-    groupParts(group, view.fields, view.snapshot).map(part => h(GroupPart, {
+    groupParts(group, view.fields).map(part => h(GroupPart, {
       key:part[0], view, group:id, part, onChange, onOpenTitanX, onCopyPassword})));
 }

@@ -14,8 +14,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from decklab_core.version import __version__
-from decklab_core.updates import component_name
+from tools.release_inputs.version import __version__
+from tools.release_inputs.updates import component_name
 from tools.build_native_gateway import SOURCE, verify_binary
 
 

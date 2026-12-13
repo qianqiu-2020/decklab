@@ -1,7 +1,7 @@
 # 平台通过 HTTP 接入 DeckLab
 
-测试平台、开发工作台或机柜服务可以复用 [`decklabctl.py`](../../decklabctl.py) 的 `Client`，只需
-Python 标准库。平台通过 HTTP 调用控制入口，不依赖 MCP，也不直接连接 collector。
+测试平台、开发工作台或机柜服务通过工位的 HTTP API 提交任务、查询回执。
+工位的 Web 服务负责认证和转发，同机采集器持有串口并执行任务。平台只需连接 Web 入口。
 原平台继续管理设备业务 ID、任务、用例、重试策略和最终验收；DeckLab 保存执行与原始证据。
 这份接口支持单 collector 的执行占用，`cross_platform_exclusive=false`；
 BMC、其他工作台等旁路写入口仍须遵守原平台的分配和维护约定。
@@ -9,34 +9,23 @@ BMC、其他工作台等旁路写入口仍须遵守原平台的分配和维护�
 ## 协商和设备映射
 
 先 `GET /api/capabilities`，检查 `api_version=1`、
-`contract={name:"decklab-execution",revision:1}` 及所需能力。`Client.negotiate(kind)`
-核对持久请求去重、按原请求查询、物理结果字段，以及该 kind 是否支持去重。
-能力缺失时返回 `unsupported-contract`，不会尝试提交操作。增加的响应字段可忽略；
+`contract.name="decklab-execution"` 和 `contract.revision=1`。按 `tasks.submission` 选择提交入口。
+核对 `tasks.request_dedup` 声明持久去重，`kinds` 包含当前动作，再确认
+`tasks.request_lookup` 支持按原请求查询，`tasks.outcome` 提供独立的物理结果。
+能力缺失时停止提交。可参考[原生客户端的校验和回查逻辑](https://github.com/qianqiu-2020/decklab/blob/main/native/mcp-gateway/internal/stationapi/endpoint.go)。增加的响应字段可忽略；
 不认识的物理结果按 `unknown` 处理。全局能力不证明某块板支持该动作，仍需查询
 `/api/hardware` 或 `/api/flash-capabilities`。
 
 平台保存原业务设备 ID 到已核实 `serial`、`connection_id` 的映射，示例见
 [`platform-device.json`](../../examples/platform-device.json)。不要把 IP、COM/tty、标签或首个在线口
-当作永久板号。`Client.select_mapping()` 只接受唯一的精确序列号和当前连接代次；
-连接变化返回 `stale-mapping`，不自动换到其他设备。建立映射时先由平台核实
-`info.identity_status`、物理板和接线；候选软件编号不能未经核实就升级为平台永久身份。
-
-```python
-from decklabctl import Client
-
-client = Client(control_url, timeout=10, token=platform_token)
-client.negotiate("hardware-reset")
-client.select_mapping({
-    "platform_device_id": "test-room/slot-7",
-    "serial": verified_serial,
-    "connection_id": verified_connection_id,
-})
-```
+当作永久板号。调用 `GET /api/devices`，核对 `info.identity_status`、实物和接线。
+仅在序列号与连接代次都精确匹配且目标唯一时使用该行的 `key`。
+连接变化时停止操作，重新核实映射。候选软件编号不能未经核实就升级为平台永久身份。
 
 地址和令牌来自平台配置，令牌放 `Authorization: Bearer …`，不放 URL 或日志。
 平台执行者应使用独立的 Agent 授权；服务端固定其 actor。`actor` 自报名称不能代替认证。
 原请求查询必须使用原凭据和原 actor 范围，不能用新账号猜测其他执行者的请求。
-主访问身份通过 `lookup_actor` 查询其先前 POST 保存的 actor，客户端自动填写；
+主访问身份通过 `lookup_actor` 查询其先前 POST 保存的 actor，原生 CLI 自动填写；
 Agent 授权始终由服务端固定 actor，不接受此参数扩大范围。
 
 ## 先占用，再执行
@@ -44,14 +33,20 @@ Agent 授权始终由服务端固定 actor，不接受此参数扩大范围。
 板级占用复用 `POST /api/input-claim`，字段为 `scope:"board"`、`ttl:30..3600`，
 以及正常的 `key/serial/connection_id`。响应包括公开 `input_owner` 和一次返回的私密
 `execution_lease={id,generation,token}`。`generation` 是正整数。
-`Client.claim_board()` 将证明只存在当前 Python 对象内，返回值已去掉证明；
-后续写请求自动携带证明。不要把 `client.execution_lease` 直接序列化到业务日志。
+例如，平台对当前已核实的连接提交以下 JSON。把三个设备字段替换为同一次查询的结果。
 
-```python
-public_claim = client.claim_board(ttl=300)
-public_claim = client.renew_board(ttl=300)  # 长操作期间在到期前续期
-ownership = client.input_owner()          # 只读，不返回 token
+```json
+{
+  "scope": "board",
+  "ttl": 300,
+  "key": "example-board-key",
+  "serial": "BOARD-EXAMPLE",
+  "connection_id": "replace-with-current-verified-connection-id"
+}
 ```
+
+平台只在当前执行进程内保管证明。后续写请求把完整的 `execution_lease` 放在 JSON 顶层，
+不要记录 token、带证明的原始请求或占用回执。使用资源中心分配时，由中心管理占用、续期和释放。
 
 公开查询为 `GET /api/input-owner?key=…`，保留 `input_owner`、
 `execution_scope:"collector"`、`cross_platform_exclusive:false`。
@@ -59,14 +54,13 @@ ownership = client.input_owner()          # 只读，不返回 token
 释放走 `POST /api/input-release`，携带 `scope:"board"` 与同一证明。
 这些后续租约请求按板号和证明校验，不携带已过时的 UART 连接代次。
 活动任务尚未结束时不能释放；到期、撤销或进程重启留下的占用进入 `recovery`，不会自动放开。
-只有独立确认原执行已停止后，才调用
-`client.release_board(process_stopped_confirmed=True, reason="停止核查记录")`。
-证明已丢失时由主访问身份按公开占用代次执行人工恢复，不能从只读查询恢复 token。
+只有独立确认原执行已停止后，才可携带 `process_stopped_confirmed: true` 和非空 `reason`
+执行恢复释放。证明已丢失时，由工位管理员或有权维护该板的用户按公开占用代次
+`expected_generation` 人工恢复。只读查询无法找回 token。
 
-**claim 不支持 `request_id` 去重。** claim 回执丢失会返回
-`code=lease-unconfirmed,outcome=unknown`。先查 `input_owner`，保留现场并由主访问身份恢复；
-不能自动再次 claim。续期或释放回执丢失也不自动重发；客户端保留原证明供后续核查。
-一个长期运行的平台 executor 可在内存中持有证明并续期；示例不建立第二个租约数据库。
+**申请占用不支持 `request_id` 去重。** 如未收到占用回执，先查 `input_owner`，
+保留现场并联系有权恢复的人员，不能自动再次申请。续期或释放回执丢失时也要保留原证明，
+先核查当前状态。长任务在到期前续期。
 
 ## 一个业务尝试对应一个稳定请求 ID
 
@@ -75,29 +69,21 @@ ownership = client.input_owner()          # 只读，不返回 token
 同 actor、同 ID、同规范输入返回原任务；同 ID 改输入返回 HTTP 409。
 请求 ID 不是设备租约，也不能扩大令牌权限。
 
-```python
-from decklabctl import SubmissionUnconfirmed, TaskReceipt
-
-# saved_request_id 已先写入原平台任务；这里不创建第二套业务任务。
-try:
-    result = client.submit_task("hardware-reset", request_id=saved_request_id)
-except SubmissionUnconfirmed as error:
-    # error.request_id / error.outcome == "unknown"，不释放占用、不再POST。
-    result = client.task_by_request(saved_request_id)  # 恢复连通后只查询原操作
-receipt = TaskReceipt.from_response(result, saved_request_id)
-```
-
-`submit_task()` 先协商，再只 POST 一次。传输错误、HTTP 408 或 5xx 后只执行
-`GET /api/task?request_id=…`，不重发提交。查询仍失败或未找到时抛出
-`SubmissionUnconfirmed` 并保留原 ID；404 只说明当前范围未查到，不证明板端没有执行。
+对 `/api/task-start` 支持的动作，平台先保存请求 ID，再只发送一次 POST。
+例如识别任务使用 `kind: "identify"`，同时提交 `request_id`、已核实的
+`key`、`serial`、`connection_id` 及当前板级占用的 `execution_lease`。
+如果连接中断、请求超时或收到 HTTP 5xx，只执行 `GET /api/task?request_id=…` 回查原操作。
+设备级授权应同时传入目标 `key`。查询失败或尚未找到时保留原 ID 和占用。
+404 只说明当前权限范围内未查到，不能据此判定板端没有执行。
 任务 ID 已知时也可 `GET /api/task?id=…`。查询、取消和重新提交是不同动作。
-`Client.submit_task` 未传 ID 时为本次调用生成一次 ID；平台集成应显式传入事先保存的 ID。
 
-CLI 在调用方 Linux／Windows 电脑运行：
+下面的原生 CLI 示例适用于有权执行识别且没有其他占用的板卡。示例中的首次提交会实际操作板卡。
+如果平台已经申请了占用，应继续用持有证明的进程执行。Windows 请在安装目录把
+`decklabctl` 替换为 `.\decklabctl.cmd`。
 
 ```sh
 decklabctl --device BOARD_SERIAL task-start identify --request-id platform-attempt-001
-decklabctl task-request platform-attempt-001
+decklabctl --device BOARD_SERIAL task-request platform-attempt-001
 ```
 
 文件暂存、刷机预览和执行继续使用已有 API。提交整包／分区刷写前先生成固定预览，
@@ -118,7 +104,7 @@ decklabctl task-request platform-attempt-001
 | `verified` | 执行器给出了其能力范围内的验证证据；仍不是整个测试计划通过 |
 | `unknown` | 最终物理结果未知；观察原操作，保留恢复占用 |
 
-`TaskReceipt` 将结果解析为 `TaskOutcome` 枚举；未知枚举值按 `UNKNOWN` 处理。
+调用方遇到未识别的 `outcome` 应按 `unknown` 处理。
 读取原始 `task.result`、刷写 write/verify/boot 分项和事件／日志，不只读取 `state`。
 任务 `completed` 不自动变成 `verified`；取消请求成功也不证明原进程已经停止。
 调用 `POST /api/task-cancel` 后继续查询原任务；不在 HTTP 超时的异常清理里自动复位或释放。
@@ -128,7 +114,7 @@ decklabctl task-request platform-attempt-001
 不确定时保留原会话与输出游标，不能把任意 shell 命令当作可重试 RPC。edge 接入这类操作时
 须沿用自身命令 ID 与输出关联，不能在传输层自动重发。
 
-主访问身份可显式调用 `Client.revoke_grant(id)`，复用 `POST /api/agent-revoke`。
+主访问身份可通过 `POST /api/agent-revoke` 撤销指定授权。
 返回的 `ok:true` 表示本地已持久撤销并阻止新请求；
 `sessions_closed:false,revocation_pending:true` 表示后端停止未确认，继续保留占用。
 只有匹配 `revocation_generation` 的后端确认才得到 `sessions_closed:true`。
@@ -138,36 +124,23 @@ decklabctl task-request platform-attempt-001
 
 ## 示例和隔离合同测试
 
-[`platform_executor.py`](../../examples/platform_executor.py) 复用 Python 客户端：
-
-```sh
-# 在调用方电脑执行。inspect/query均只读；先填写经过核实的映射。
-python3 examples/platform_executor.py --mapping examples/platform-device.json inspect
-python3 examples/platform_executor.py query --request-id platform-attempt-001
-
-# 仅在原平台已授权该设备动作时执行；run 会申请占用并实际提交。
-python3 examples/platform_executor.py --mapping examples/platform-device.json run \
-  --kind hardware-reset --request-id platform-attempt-001
-```
-
-示例只在明确终态且物理结果不是 issued/unknown 时尝试释放；等待超时或网络异常不释放。
-它只展示一次尝试，不替代原平台 executor 的常驻续期、故障观察和测试断言。
 [`edge_task_lookup.go`](../../examples/edge_task_lookup.go) 使用 Go 标准 `net/http`，只做能力协商和
 原请求 GET 回查，便于 edge 在丢回执后恢复观测，不引入新 SDK、MQTT 或调度器。
 edge 的 `execute_node`、PC 用例和主机准备仍留在原 edge 宿主；首批委托板端命令、
 串口、刷机和电源，不能把整个 CommandRunner 无差别转到另一台主机。
 
-在开发者 Linux 电脑或隔离 CI 运行：
+在开发者 Linux 电脑或隔离 CI 中，从源码根目录执行以下命令，先编译只读示例，再运行原生合同测试。
 
 ```sh
-python3 -m unittest discover -s tests -p 'test_integration_client.py'
-python3 -m unittest discover -s tests -p 'test_cli.py'
 go test examples/edge_task_lookup.go
+cd native/mcp-gateway
+go test ./internal/stationapi ./internal/stationcli
+go test -modfile=registry-slice.mod -tags=decklab_registry_slice ./internal/stationcore ./internal/stationweb \
+    -run 'Test(CoreExecutionLease|TaskGrantLookup|MemberBoundsAndDurableGrantRevocation)'
 ```
 
-客户端合同测试通过内存 HTTP 桥调用真实 Handler 与临时 SQLite，只替换设备执行适配器；
-不监听端口、不启动串口扫描、不接触板卡。覆盖丢提交回执、按原 ID 回查、输入冲突、
-连接代次变化、占用证明、未知结果和撤销待确认回执。它不等于 具体平台正式接入或真板验收。
+这些测试使用模拟接口、临时数据库和隔离的终端夹具，覆盖单次提交、按原 ID 回查、
+执行占用、设备授权和撤销。平台正式接入时仍需核对实际接线、授权和原始执行证据。
 
 ## 团队用例与测试工位
 

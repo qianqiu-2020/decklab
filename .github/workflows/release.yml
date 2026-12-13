@@ -63,48 +63,6 @@ jobs:
             test -f "$file" && test ! -L "$file"
             mv -- "$file" packages/
           done
-      - name: Stage approved Web updates for the current published installers
-        if: vars.DECKLAB_UBUNTU_WEB_RUN_ID != '' || vars.DECKLAB_WINDOWS_WEB_RUN_ID != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          LINUX_WEB_RUN_ID: ${{ vars.DECKLAB_UBUNTU_WEB_RUN_ID }}
-          WINDOWS_WEB_RUN_ID: ${{ vars.DECKLAB_WINDOWS_WEB_RUN_ID }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$LINUX_WEB_RUN_ID" =~ ^[0-9]+$ || ! "$WINDOWS_WEB_RUN_ID" =~ ^[0-9]+$ ]]; then
-            echo "Select verified Web update runs for both Ubuntu and Windows."
-            exit 1
-          fi
-          version=${GITHUB_REF_NAME#v}
-          staging=$(mktemp -d)
-          trap 'rm -rf -- "$staging"' EXIT
-          mkdir packages/.web-predecessors
-          for platform in linux windows; do
-            if [[ "$platform" == linux ]]; then
-              run_id=$LINUX_WEB_RUN_ID
-              workflow=ci.yml
-              artifact=decklab-ubuntu-web-earlier-station
-              stem="decklab-web-assets_${version}_amd64"
-            else
-              run_id=$WINDOWS_WEB_RUN_ID
-              workflow=windows-installer.yml
-              artifact=decklab-windows-web-earlier-station
-              stem="decklab-${version}-web-windows-amd64"
-            fi
-            workflow_id=$(gh api "repos/$GH_REPO/actions/workflows/$workflow" --jq .id)
-            gh api "repos/$GH_REPO/actions/runs/$run_id" \
-              | jq -e --argjson workflow "$workflow_id" --arg sha "$GITHUB_SHA" \
-                '.workflow_id == $workflow and .head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch" and .conclusion == "success"' > /dev/null
-            input="$staging/$platform"
-            gh run download "$run_id" --name "$artifact" --dir "$input"
-            for file in "$stem.zip" "$stem.json" predecessor-release.json; do
-              test -f "$input/$file" && test ! -L "$input/$file"
-            done
-            jq -e --arg platform "$platform" '.platform == $platform' "$input/predecessor-release.json" > /dev/null
-            mv -- "$input/$stem.zip" "$input/$stem.json" packages/
-            mv -- "$input/predecessor-release.json" "packages/.web-predecessors/$platform.json"
-          done
       - name: Extract checked-out release notes
         run: python3 tools/release_notes.py release-notes.md
       - name: Build the standalone resource center from the tagged sources
@@ -124,19 +82,9 @@ jobs:
           assets=("$linux" "$windows" windows-install-verification.json "decklab-center-${version}-linux-amd64.tar.gz"
                   "decklab-modbus-driver-${version}-linux-amd64.tar.gz" "decklab-modbus-driver-${version}-windows-amd64.zip"
                   "decklab-esphome-board-driver-${version}-linux-amd64.tar.gz" "decklab-esphome-board-driver-${version}-windows-amd64.zip")
-          web_args=()
-          predecessor_args=()
           if [[ -d packages/.offline ]]; then
             prefix="decklab-$version-ubuntu-jammy-amd64"
             assets+=("$prefix-offline.json" "$prefix-install.sh" "$prefix-apt.tar.gz")
-          fi
-          if [[ -d packages/.web-predecessors ]]; then
-            assets+=("decklab-web-assets_${version}_amd64.zip" "decklab-web-assets_${version}_amd64.json"
-                     "decklab-${version}-web-windows-amd64.zip" "decklab-${version}-web-windows-amd64.json")
-            predecessor_args=(--public-source-commit "$GITHUB_SHA"
-                              --web-predecessor ../packages/.web-predecessors/linux.json
-                              --web-predecessor ../packages/.web-predecessors/windows.json)
-            web_args=(--require-web-components "${predecessor_args[@]}")
           fi
           for asset in "${assets[@]}"; do
             cp "packages/$asset" publish/
@@ -144,10 +92,7 @@ jobs:
           cd publish
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           python3 ../tools/verify_release.py . --version "$version" --require-center \
-            --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-visual-runner "${web_args[@]}"
-          if (( ${#web_args[@]} )); then
-            python3 ../tools/check_web_predecessors.py --version "$version" "${predecessor_args[@]}"
-          fi
+            --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-visual-runner
           downloads="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME"
           {
             printf '## Install DeckLab\n\n[Windows x64](%s/%s) · [Ubuntu amd64](%s/%s)\n\n' \

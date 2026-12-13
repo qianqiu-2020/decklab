@@ -74,12 +74,12 @@ func (d flashProbeDetails) currentTarget() flashSequenceTarget {
 // sequenceIdentityProven mirrors controlled download: an enumeration on the
 // port chain the task already holds is the board's by that exclusive hold,
 // because neither ROM nor SPL answers a serial. Another port chain only
-// recognizes the board serial itself, matching Python's _verified: the EEPROM
+// recognizes the board serial itself from the EEPROM
 // or reported serial from the probe, or the USB iSerialNumber the host read.
 // A BootROM or a console echo cannot stand in for the serial there, because
 // neither tells which board is on the new path. Another board's serial is a
 // mismatch either way. The probe's EEPROM and reported serials are compared
-// exactly, as Python's _evidence does before _verified runs; only the host's
+// exactly. Only the host's
 // descriptor serial is compared without case, because hosts may report it in
 // either case. Go must never accept a target the collector would refuse.
 func sequenceIdentityProven(observed flashPreviewTarget, serial string, samePort bool) bool {
@@ -94,9 +94,7 @@ func sequenceIdentityProven(observed flashPreviewTarget, serial string, samePort
 }
 
 // sequenceBoardSerial drops the defaults firmware reports instead of a board
-// serial, such as K1 SPL's 0123456789ABCDEF; it mirrors placeholder_serial in
-// decklab_core/flash_discovery.py.
-// tests/test_placeholder_serials.py keeps the two tables equal.
+// serial, such as K1 SPL's 0123456789ABCDEF.
 func sequenceBoardSerial(value string) string {
 	compact := strings.NewReplacer("-", "", ":", "").Replace(strings.ToLower(strings.TrimSpace(value)))
 	switch compact {

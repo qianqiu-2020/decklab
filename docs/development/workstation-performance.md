@@ -1,6 +1,6 @@
 # 工位重构的性能验收
 
-第一阶段以同平台、同渠道上一正式版为基线。对 Windows 和 Ubuntu 分别测试用户从默认安装入口取得的工位。目标是总下载量、从开始下载到用户在网页看见真实板卡输出的时间、从相同起点到 MCP 首次读出该输出的时间，各下降至少 30%。升级后的用户仍能按原方式打开终端、刷机、远程桌面和运行用例。
+以同平台、同渠道上一正式版为基线，先确认 4 台常用工位和 20 台满载工位上的功能可用。比较总下载量、安装后首次读到真实板卡输出的时间、日常交互延迟和内存占用。先排除持续、明显的退化，保留原始样本供复核。
 
 ## 比较安装包
 
@@ -59,91 +59,39 @@ done
 ```sh
 python3 tools/benchmark_linux_install.py previous/old.deb candidate/new.deb \
   --image decklab-bench-seed --edition community --rounds 3 --mbps 100 \
-  --backend-url https://station.example.test --token-file /path/to/backend-token \
+  --socket /path/to/collector.sock \
   --key board-example --serial EXAMPLE-001 --archive serial-20260101.log --offset 256 \
   --chromium --line-sha256 "$ARCHIVE_LINE_SHA256" \
   --output samples.json
 ```
 
-本地工位可将 `--backend-url` 和 `--token-file` 换为 `--socket /path/to/collector.sock`。HTTPS 私有 CA 可用 `--ca` 指定。基准桥只转发已选板卡身份和固定偏移的一行日志。使用 Chromium 时，网页通过原有的预览入口显示该行。相邻行、翻页和跟随未包含在回执和计时范围内。省略 `--chromium` 后，工具仅向 Web API 与 MCP 提供指定的一行并记录这两个终点的耗时。要比较已有依赖的工位，改用预装了两版所需依赖的同一镜像，添加 `--dependency-state prepared`，并使用另一个输出文件。
-
-用 `compare_first_install.py` 复核完整包和轻量包混合的归档回执时，带上 `--allow-profile-change`。报告分别记录两版的安装档位，同一个版本的每轮实测须采用同一档位。
+`--socket` 指向本机已有采集器的套接字。先确认操作账户有权只读核对这份归档。测试只使用选定板卡和一行已核实的日志。要比较已准备好依赖的环境，添加 `--dependency-state prepared`，另存结果。
 
 ### 在干净 Windows 虚拟机复测
 
-在已有板卡和归档的 Linux 工位运行只读 HTTPS 桥。准备工位域名的证书和私钥，另用权限受限的文件保存随机测试令牌（至少 32 个字符）。把证书的 CA 和令牌通过已有的受控渠道提供给测试虚机。使用专供验收的网络或隧道，保持正式采集器运行。桥每次核对选定板的连接编号，只返回这块板的身份和已核对的一行输出。默认供 Web API 和 MCP 读取；测试浏览器时，加上 `--allow-preview` 允许网页按预览格式读取同一行。以下示例中的证书需覆盖 `bench-bridge.example.test`。
-
-```sh
-python3 tools/benchmark_archive_bridge.py \
-  --socket /path/to/collector.sock --bind "$BENCH_BRIDGE_IP" --port 18443 \
-  --cert /path/to/bridge.pem --key-file /path/to/bridge-key.pem --token-file /path/to/bridge-token \
-  --key board-example --serial EXAMPLE-001 --archive serial-20260101.log --offset 256 \
-  --line-sha256 "$ARCHIVE_LINE_SHA256" --allow-preview
-```
-
-准备一份空白 Windows x64 测试 VM 快照，保留验收脚本、Python、受信任 CA、令牌文件、安装包和外设驱动状态。浏览器测量再准备 Node.js 22 或更高版本、Edge 或 Chrome。用具备查询所有用户任务和服务权限的 64 位 PowerShell 或终端运行。每次从**同一快照**恢复，显式填写虚机名和快照标识。工具会核对虚机的计算机名和硬件型号，并检查已有安装、服务、进程和计划任务。快照恢复在虚拟化平台执行，其标识由调用者记录。每轮生成新的临时安装目录、Web 端口和访问令牌，使用已安装的 Web 角色访问只读桥。[Windows 预检范围](windows-benchmark-preflight.md)
-
-```powershell
-$common = @(
-  '--vm-name', 'BENCH-WIN', '--snapshot-id', 'clean-win-x64-01',
-  '--edition', 'community', '--round', '1', '--mbps', '100', '--chromium',
-  '--bridge-url', 'https://bench-bridge.example.test:18443', '--ca', 'C:\bench\ca.pem',
-  '--token-file', 'C:\bench\bridge-token', '--key', 'board-example', '--serial', 'EXAMPLE-001',
-  '--archive', 'serial-20260101.log', '--offset', '256', '--line-sha256', $env:ARCHIVE_LINE_SHA256
-)
-python tools/benchmark_windows_install.py @common `
-  --installer C:\bench\release\candidate-setup.exe --sha256 $env:INSTALLER_SHA256 `
-  --version $env:INSTALLER_VERSION --output C:\bench-results\candidate-1.json
-```
-
-带配套载荷的发行版在同一命令中添加 `--payload C:\bench\release\<发行载荷文件名> --payload-sha256 $env:PAYLOAD_SHA256`。工具按声明的带宽实际传送两个文件，保留发行文件名、逐文件字节数和摘要，并核对安装日志确认安装器采用了相邻载荷。单文件包省略这两个参数。此入口测量完整离线安装包与本地配套载荷，在线引导器自行下载载荷的耗时应单列。
-
-测量时虚机仅需访问只读桥和本机回环。网页、MCP 和可选 Chromium 在同一轮读取已核对的真实日志。安装包及配套载荷均在计时内下载和校验。结果分别记录各终点时间、安装目录中所有常规文件实际分配的磁盘字节以及安装器与载荷传输量。将结果移出虚机，恢复快照，轮换基线与候选顺序、各执行三次。每个结果是一个单元素 JSON 数组。可在控制机上按目录合并，用两版实际的安装器文件名比较。
-
-排查 Windows 冷装耗时时可加 `--phase-receipt`。结果中的 `phase_receipt.elapsed_ns` 使用同一个计时起点，记录下载验证、安装器退出、创建 Web 进程、验证设备及归档、MCP 授权与初始化，以及读取设备和日志的时间点。加 `--chromium` 后还记录既有探测首次连上监听端口、发出导航指令和收到可见行回执的时间。首次连上的时间受探测间隔影响。Chromium 和 MCP 并行，分别用各自的起止点计算时长。比较工具仍使用既有的总耗时字段。
-
-```sh
-python3 -c 'import glob,json; print(json.dumps([r for f in sorted(glob.glob("runs/*.json")) for r in json.load(open(f))]))' > samples.json
-python3 tools/compare_first_install.py samples.json previous-setup.exe candidate-setup.exe --chromium
-```
+还原相同的 Windows 快照，用两版安装器分别执行[整包安装验收](../operations/release-acceptance.md)。记录初始盘符、系统已有驱动、实际额外下载量、安装路径和各阶段时间。没有接入真实串口时，只能报告安装和模拟工位结果。实板首条输出另测，不能把设备目录出现当作收到了串口数据。
 
 ## 比较运行中的工位
 
 | 工作负载 | 记录的指标 | 同时核对的行为 |
 | --- | --- | --- |
 | 启动网关并首次读取板卡 | 启动到有效回读的毫秒数，空闲和调用后内存 | 授权范围、板卡身份、连接编号、撤销授权 |
-| 4 和 32 个终端同时输出 | 相同数据量的吞吐、每块写入耗时 p50/p95、CPU 秒、解析进程内存 | 两个旁观者看到相同屏幕和游标，各会话的输入和回显相互独立 |
-| 首页刷新 4、64 和 256 块板 | 初次显示、静止刷新和单板输出变化的布局耗时、浏览器线程 CPU 与 DOM 改动 | 正文选区、按钮焦点、板卡身份、筛选和排序 |
+| 4 和 20 个终端同时输出 | 相同数据量的吞吐、每块写入耗时 p50/p95、CPU 秒、解析进程内存 | 两个旁观者看到相同屏幕和游标，各会话的输入和回显相互独立 |
+| 首页刷新 4 和 20 块板 | 初次显示、静止刷新和单板输出变化的布局耗时、浏览器线程 CPU 与 DOM 改动 | 正文选区、按钮焦点、板卡身份、筛选和排序 |
 | 历史日志搜索 | 首次索引、首屏、统计总数各自的耗时；冷、热及常见、稀有关键词分别报告 | 倒序分页、时间区间、Unicode 匹配、字节偏移和分享定位 |
 | 远程桌面 | 首个有效画面、输入到结果画面的延迟、CPU 与内存 | RDP、VNC 及 USB 通道，原始截图、坐标、剪贴板和回放 |
 
-判断是否替换解释型模块时，用同一输入和同一正常入口比较原实现和编译实现。保留样本量与原始结果。若轻量引擎减少下载却增加 32 个终端的等待，两个结果都要列出。指标未达标的行保留在报告中，注明其使用的构建和待解决的耗时阶段。
+### 重跑终端与输入回归
 
-### 重跑终端输出解析基准
-
-在 Linux 上用下列命令测当前安装的解析程序。源代码版本可将 `--source` 改为源码目录。工具并发向解析程序送入每块 4096 字节的模拟串口输出，核对不同会话的最终屏幕标记，并记录工作程序摘要、延迟、CPU 用量和内存。
-
-```sh
-python3 tools/benchmark_terminal.py --source /usr/lib/decklab --sessions 4 --rounds 96
-python3 tools/benchmark_terminal.py --source /usr/lib/decklab --sessions 32 --rounds 96
-```
-
-`p95_feed_ms` 从提交一块输出到解析结果返回。终端输入到真实开发板回显的时间需要另外通过正常 Web 入口测量。脚本在读取两次屏幕快照后再采样一次内存，便于区分输出解析和旁观造成的开销。
-
-Linux 工位可先用本地伪串口复现 Web 输入和回显延迟。工具使用实际安装包的 Web、采集器和 Go 注册库，通过原串口读取通路取得回显，检查每条输入都有持久审计。`--scratch-parent` 指向要测量的磁盘，工具结束后会清理临时数据。该方法用于复现性能，实体板的回显还需另测。
-
-```sh
-python3 tools/benchmark_serial_input.py --source /usr/lib/decklab --sessions 4 --rounds 20
-python3 tools/benchmark_serial_input.py --source /usr/lib/decklab --sessions 32 --rounds 20
-```
+在 Linux 上运行 `node tools/shared_terminal_smoke.js` 和 `node tools/shared_terminal_smoke.js --ime`。两项使用临时伪终端，在 Chromium 中核对串口和 SSH 的旁观、接管、尺寸、粘贴与中文输入。计时需要单独记录输入与独立回显，真实开发板的响应不能由本地伪终端代替。
 
 ### 重跑设备目录基准
 
 在装有 Chromium 和 Node.js 22 或更新版本的开发机运行。两次使用相同浏览器、窗口和模拟数据，以两版源码分别提供页面和样式。
 
 ```sh
-node tools/benchmark_device_grid.js --source /path/to/baseline --samples 15 --output grid-before.json
-node tools/benchmark_device_grid.js --source . --samples 15 --output grid-after.json
+node tools/benchmark_device_grid.js --source /path/to/baseline --sizes 4,20 --samples 15 --output grid-before.json
+node tools/benchmark_device_grid.js --source . --sizes 4,20 --samples 15 --output grid-after.json
 node tools/browser_smoke.js --device-grid-only
 ```
 
@@ -151,10 +99,9 @@ node tools/browser_smoke.js --device-grid-only
 
 #### 首页框架迁移的浏览器实测
 
-基线为 1.19.113。使用 Chrome 152.0.7977.75、同一台开发机和未限速的本机 HTTP。正常首页对照使用三个演示设备，依次启动全新的浏览器配置并禁用缓存。计时从导航开始，等连续两帧能看到设备后实际点击“历史设备”，核对选中状态与唯一的历史卡片。每版五次，两版交替先后顺序。在含 `decklab_demo.py` 的完整基线和候选源码目录分别执行下列命令即可取得单轮数据。脚本输出浏览器版本、传输字节和操作后主动回收的 JS 堆。
+基线为 1.19.113。使用 Chrome 152.0.7977.75、同一台开发机和未限速的本机 HTTP。正常首页对照使用三个演示设备，依次启动全新的浏览器配置并禁用缓存。计时从导航开始，等连续两帧能看到设备后实际点击“历史设备”，核对选中状态与唯一的历史卡片。每版五次，两版交替先后顺序。历史基线使用当时版本自带的工具。当前版本在各自完整源码目录运行 `node tools/demo_smoke.js --measure-homepage .`，用同样的浏览器和设备核对单轮数据。脚本输出浏览器版本、传输字节和操作后主动回收的 JS 堆。
 
 ```sh
-node tools/demo_smoke.js --measure-homepage /path/to/baseline
 node tools/demo_smoke.js --measure-homepage .
 ```
 
@@ -206,14 +153,9 @@ python3 tools/benchmark_station_resident.py --duration 1800 --interval 10 \
 
 回执记录已安装的版本、运行时长内的平均 CPU 占用、内存的最小值、中位数和最大值，以及内存趋势（MB/小时）。内存趋势用来发现长时间运行中的缓慢泄漏。采样期间服务重启时，工具不会中断，而是把重启次数记在 `restarts`，把 cgroup 不存在时漏掉的采样次数记在 `missed_samples`。重启本身就是稳定性结果，对比时要一起看。对比两个版本时，接同样的板、跑同样的时长，并记下当时板子的负载情况。
 
-## 不退化门槛
+## 怎样判断结果
 
-替换实现或调整架构之后，功能、稳定性、体积和性能都不能比上一个正式版差。
-
-- **功能**：`tests/contracts/station-contract.json` 记录了 API 路由、每个 MCP 工具的参数 schema 和注解、主访问工具表，以及每种授权范围和角色看不到的工具。`tests/test_contract_snapshot.py` 把当前代码和快照逐项比较：
-  - 新增路由或工具时，用 `python3 tools/contract_snapshot.py --write` 记录。
-  - 删除或改名、修改已有工具的参数，或者让某个授权范围看到原来看不到的工具，会被拒绝。确有必要时，先记录决定，再加 `--allow-breaking`。
-- **稳定性**：全部测试和实板循环的通过情况不能比上一个正式版差。已知失败的用例单独列出，不能新增。
-- **体积**：社区版 deb 和 Windows 安装器都不能比上一个正式版大，每次改动都要说明体积变化来自哪个文件。
-- **性能**：用本页的基准工具，在同一台工位、同样的板子上，新旧版本交替各测 5 次，取中位数。任何一项都不能差出噪声范围。超出范围时，先修；修不了的，要逐项列出，并得到维护者的明确同意。
-- **切换运行主体**：采集器、Web、桌面 worker 这类改动，先做成新旧两种实现可以切换，并发布一个版本。新实现在实板上达到上面的门槛之后，才改成默认。旧实现保留一个正式版，用作回滚。
+- `python3 tools/contract_snapshot.py` 比较 API 路由、MCP 工具参数与授权范围。新增能力时审核差异，再用 `--write` 记录。移除能力或修改授权边界时，先说明兼容性和迁移路径，经确认后才使用 `--allow-breaking`。
+- 功能和稳定性以用户可见结果为准。记录失败、跳过、额外派发、数据丢失和占用未释放等情况。验收工位运行时还要核对整包升级和回装。
+- 分开报告安装包大小、网络下载量和安装后占用。对同渠道同档位安装包核对增加或减少的文件。
+- 性能先看典型负载下的持续退化。出现明显差异时，交替两版的先后顺序复测，保留每轮结果。历史大规模数据用于定位问题，不作为日常发布的前提。

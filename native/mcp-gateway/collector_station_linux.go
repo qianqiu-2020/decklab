@@ -70,18 +70,11 @@ func listenCollector(path string) (*net.UnixListener, func(), error) {
 }
 
 func runStationCollector(args []string) error {
-	return serveConfigured(func(restart func()) error { return serveCollector(args, restart, false) })
+	return serveConfigured(func(restart func()) error { return serveCollector(args, restart) })
 }
-func serveCollector(args []string, restart func(), backend bool) (err error) {
+func serveCollector(args []string, restart func()) (err error) {
 	name := "station-collector"
-	if backend {
-		name = "station-backend"
-	}
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
-	var remote backendOptions
-	if backend {
-		remote.register(flags)
-	}
 	flags.SetOutput(io.Discard)
 	var o stationcore.Options
 	overrides := make(map[string]string)
@@ -112,9 +105,6 @@ func serveCollector(args []string, restart func(), backend bool) (err error) {
 			restart()
 			stop()
 		}
-	}
-	if backend {
-		return remote.serve(ctx, o)
 	}
 	s, e := stationcore.Open(ctx, o)
 	if e != nil {

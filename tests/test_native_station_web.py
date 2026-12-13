@@ -1,42 +1,67 @@
 """HTTPS client through the standalone Web and MCP entry to a simulated station."""
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import secrets
+import sqlite3
 import ssl
 import subprocess
-from urllib.error import HTTPError
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from unittest import mock
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from decklab_core import web
-from decklab_core.hardware import HardwareBook
-from decklab_core.web_tls import local_certificate
-from tools.demo_native_web import web_process
+from tools.contract_snapshot import tool_catalog
 
+ROOT = Path(__file__).resolve().parents[1]
 BINARY = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY')
+
+
+@contextmanager
+def web_process(gateway, base, *, tls=()):
+    root = Path(base)
+    catalog = root / 'catalog.json'
+    catalog.write_text(json.dumps(tool_catalog(), ensure_ascii=False), encoding='utf-8')
+    argv = [gateway, 'station-web', '--port', '0', '--base', root, '--static', ROOT,
+            '--catalog', catalog, *tls]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
+    with subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
+        try:
+            event = json.loads(proc.stdout.readline(4096))
+            yield proc, event
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(6)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
 
 
 @contextmanager
 def standalone(fixture):
     with tempfile.TemporaryDirectory(prefix='native-web-') as directory:
         root = Path(directory)
-        cert, issuer = local_certificate(root / 'tls', ['127.0.0.1'])
-        trust = ssl.create_default_context(cadata=issuer)
+        cert, key = root / 'cert.pem', root / 'key.pem'
+        subprocess.run(['openssl', 'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                        '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
+                        '-keyout', key, '-out', cert], check=True, capture_output=True)
+        trust = ssl.create_default_context(cafile=str(cert))
         password = secrets.token_urlsafe(32)
         settings = {'version': 1, 'environment': {'AUTH_TOKEN':password}, 'documents': {}}
         with (root / 'web-settings.json').open('x') as out:
             os.fchmod(out.fileno(), 0o600)
             json.dump(settings, out)
-        with (fixture(root) if callable(fixture) else legacy(root, fixture)):
-            with web_process(BINARY, root, tls=('--tls-cert', cert, '--tls-key', cert)) as (process, ready):
+        with fixture(root):
+            with web_process(BINARY, root, tls=('--tls-cert', cert, '--tls-key', key)) as (process, ready):
                 url = 'https://127.0.0.1:%d' % ready['port']
 
                 def request(path, payload=None, token=password):
@@ -61,23 +86,50 @@ def standalone(fixture):
                     raise AssertionError('Web process stopped unexpectedly')
 
 
-@contextmanager
-def legacy(root, fixture):
-    from decklab_core.httpd import BoundedThreadingUnixServer
-    with BoundedThreadingUnixServer(str(root / 'decklab.sock'), web.Handler) as listener:
-        listener.manager = fixture.manager
-        worker = threading.Thread(target=listener.serve_forever, daemon=True)
-        worker.start()
-        try:
-            yield
-        finally:
-            listener.shutdown()
-            worker.join(5)
+def seed_board(root, serial, key, device, label):
+    # The native collector upgrades the original unversioned registry on open.
+    path = root / 'registry.sqlite3'
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('CREATE TABLE boards (serial TEXT PRIMARY KEY, label TEXT NOT NULL UNIQUE, '
+                   'info TEXT NOT NULL, first_seen REAL NOT NULL, last_seen REAL NOT NULL, '
+                   'last_path TEXT NOT NULL, last_dev TEXT NOT NULL)')
+        info = dict(serial=serial, hostname='demo', serial_source='device-tree', identity_status='confirmed')
+        db.execute('INSERT INTO boards VALUES (?, ?, ?, 1, 1, ?, ?)',
+                   (serial, label, json.dumps(info), key, device))
+    path.chmod(0o600)
+
+
+def seed_terminal(root, serial, key, slave, label):
+    directory = root / 'ports'
+    directory.mkdir()
+    device = os.ttyname(slave)
+    info = os.stat(device)
+    (directory / key).symlink_to(device)
+    seed_board(root, serial, key, device, label)
+    entry = dict(by_path=key, dev=device, serial=serial, identity=[info.st_dev, info.st_ino, info.st_rdev])
+    hint = dict(version=1, created=time.time(), monotonic=time.monotonic(), connections=[entry],
+                boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+    with (root / 'collector-handoff.json').open('x') as out:
+        os.fchmod(out.fileno(), 0o600)
+        json.dump(hint, out)
+    return directory
+
+
+def registry(root):
+    path = root / 'registry.sqlite3'
+    return closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True))
 
 
 @contextmanager
 def native_process(test, root, directory, *extra):
     env = {k:v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
+    # Do not invoke a system adb from a developer's PATH during discovery.
+    helpers = root / 'fixture-tools'
+    helpers.mkdir()
+    adb = helpers / 'adb'
+    adb.write_text('#!/bin/sh\n[ "$*" = "devices -l" ] || exit 1\necho "List of devices attached"\n')
+    adb.chmod(0o700)
+    env['PATH'] = str(helpers) + os.pathsep + env.get('PATH', os.defpath)
     with subprocess.Popen([BINARY, 'station-collector', '--base', root, '--by-path', directory, *extra],
                           env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as collector:
         try:
@@ -97,71 +149,9 @@ def native_process(test, root, directory, *extra):
 
 @unittest.skipUnless(BINARY and sys.platform == 'linux', 'requires native gateway and Unix sockets')
 class NativeWebTests(unittest.TestCase):
-    def test_tls_backend_and_legacy_headers(self):
-        @contextmanager
-        def backend(root):
-            backend = root / 'backend'
-            backend.mkdir()
-            cert, issuer = local_certificate(backend / 'tls', ['127.0.0.1'])
-            trust = ssl.create_default_context(cadata=issuer)
-            ca = root / 'backend-ca.crt'
-            ca.write_text(ssl.DER_cert_to_PEM_cert(issuer))
-            token = secrets.token_urlsafe(32)
-            data = {'version':1,'environment':{'BACKEND_TOKEN':token, 'BACKEND_CERT':str(cert),
-                                                'BACKEND_KEY':str(cert)}, 'documents':{}}
-            with (backend / 'web-settings.json').open('x') as out:
-                os.fchmod(out.fileno(), 0o600)
-                json.dump(data, out)
-            env = {k:v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
-            env.update(SERIALD_BASE=str(backend), SERIALD_BACKEND_BIND='127.0.0.1', TMPDIR=str(backend))
-            with subprocess.Popen([BINARY, 'station-backend', '--port', '0', '--demo'], env=env,
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
-                try:
-                    event = json.loads(proc.stdout.readline(1024))
-                    self.assertTrue(event['ready'])
-                    address = 'https://127.0.0.1:%d' % event['port']
-                    h = {'Authorization':'Bearer ' + token, 'X-Seriald-Actor':'web'}
-                    def check(path, headers):
-                        with urlopen(Request(address + '/api/' + path, headers=headers),
-                                     context=trust, timeout=5) as response:
-                            return json.load(response)
-                    self.assertEqual(check('health', h)['pid'], proc.pid)
-                    self.assertEqual(len(check('devices', h)['devices']), 3)
-                    for path, headers, status in [('devices', {}, 401), ('local-update-lease', h, 401),
-                                                  ('devices', {**h, 'X-DeckLab-Actor':'agent'}, 400)]:
-                        with self.assertRaises(HTTPError) as exc:
-                            check(path, headers)
-                        self.assertEqual(exc.exception.code, status)
-                    target = root / 'web-settings.json'
-                    web_settings = json.loads(target.read_text())
-                    web_settings['environment'].update(BACKEND_URL=address, BACKEND_CA=str(ca), BACKEND_TOKEN=token)
-                    target.write_text(json.dumps(web_settings))
-                    yield
-                finally:
-                    proc.terminate()
-                    try:
-                        proc.wait(8)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
-            self.assertEqual(proc.returncode, 0)
-            self.assertFalse(any(backend.glob('decklab-backend-demo-*')))
-            self.assertFalse((backend / 'decklab.sock').exists())
-            self.assertEqual(json.loads((backend / 'web-settings.json').read_text()), data)
-
-        with standalone(backend) as (get, rpc):
-            self.assertEqual(len(get('/api/devices')['devices']), 3)
-            self.assertEqual(len(rpc('list_devices', compact=True)['devices']), 3)
-
     def test_private_collector_and_web_share_the_same_terminal_and_lease(self):
-        from decklab_core import handoff
-        from decklab_core.storage import Store
-        import select
         import re
-        import time
-        import sqlite3
-        from contextlib import closing
-        from decklab_core.tasks import TaskStore
+        import select
 
         document = dict(kind='serial-command', command="printf '测试 🔎' > /dev/null && echo done",
                         timeout=3, titanx=None)
@@ -169,43 +159,33 @@ class NativeWebTests(unittest.TestCase):
 
         @contextmanager
         def collector(root):
-            directory = root / 'ports'
-            directory.mkdir()
-            key = 'fixture-uart'
-            device = os.ttyname(slave)
-            ident = os.stat(device)
-            (directory / key).symlink_to(device)
-            store = Store(root / 'registry.sqlite3')
-            try:
-                store.bind(dict(serial=serial, hostname='demo', serial_source='device-tree',
-                                identity_status='confirmed'), key, device, label='fixture-a',
-                           connection_id=secrets.token_hex(12))
-                TaskStore(store).request_key()
-            finally:
-                store.close()
-            path = root / 'collector-handoff.json'
-            handoff.write(path, [dict(by_path=key, dev=device, serial=serial,
-                                     identity=[ident.st_dev, ident.st_ino, ident.st_rdev])])
+            directory = seed_terminal(root, serial, 'fixture-uart', slave, 'fixture-a')
             with native_process(self, root, directory):
                 yield
-            store = Store(root / 'registry.sqlite3')
-            try:
-                digest = TaskStore(store).request_digest(document)
-                with closing(sqlite3.connect(store.path)) as db:
-                    persisted, = db.execute('SELECT input_digest FROM flash_requests WHERE request_id=?',
-                                            (request_id,)).fetchone()
-                self.assertTrue(secrets.compare_digest(digest, persisted))
-            finally:
-                store.close()
-            hint = handoff.consume(path)
-            self.assertTrue(hint.eligible())
-            self.assertEqual([entry['serial'] for entry in hint.connections], [serial])
+            raw = json.dumps(document, sort_keys=True, separators=(',', ':')).encode()
+            digest = hmac.new((root / '.task-request-hmac.key').read_bytes(), raw, hashlib.sha256).hexdigest()
+            with registry(root) as db:
+                persisted, = db.execute('SELECT input_digest FROM flash_requests WHERE request_id=?',
+                                        (request_id,)).fetchone()
+            self.assertTrue(secrets.compare_digest(digest, persisted))
+            hint = json.loads((root / 'collector-handoff.json').read_text())
+            self.assertEqual(hint['version'], 1)
+            self.assertEqual(hint['boot_id'], Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+            self.assertTrue(0 <= time.monotonic() - hint['monotonic'] <= 120)
+            self.assertTrue(0 <= time.time() - hint['created'] <= 120)
+            self.assertEqual([entry['serial'] for entry in hint['connections']], [serial])
 
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         serial = 'BOARD-PTY'
         with standalone(collector) as (request, rpc):
+            for route in ('/decklabctl.py', '/serialctl.py', '/client-downloads.json'):
+                with self.subTest(route=route):
+                    with self.assertRaises(HTTPError) as removed:
+                        request(route)
+                    with removed.exception as response:
+                        self.assertEqual(response.code, 404)
             listing = request('/api/devices')
             self.assertFalse(listing['registry_degraded'])
             row, = listing['devices']
@@ -259,12 +239,7 @@ class NativeWebTests(unittest.TestCase):
 
     def test_mcp_and_web_transfer_on_one_collector(self):
         import base64
-        import hashlib
         import select
-        import time
-        from decklab_core import handoff
-        from decklab_core.storage import Store
-        from decklab_core.tasks import TaskStore
 
         serial, key = 'BOARD-COPY', 'fixture-transfer'
         master, slave = os.openpty()
@@ -273,20 +248,7 @@ class NativeWebTests(unittest.TestCase):
 
         @contextmanager
         def collector(root):
-            directory = root / 'ports'
-            directory.mkdir()
-            device = os.ttyname(slave)
-            ident = os.stat(device)
-            (directory / key).symlink_to(device)
-            store = Store(root / 'registry.sqlite3')
-            try:
-                store.bind(dict(serial=serial, serial_source='device-tree', identity_status='confirmed'),
-                           key, device, label='fixture-file', connection_id=secrets.token_hex(12))
-                TaskStore(store).request_key()
-            finally:
-                store.close()
-            handoff.write(root / 'collector-handoff.json', [dict(by_path=key, dev=device, serial=serial,
-                                     identity=[ident.st_dev, ident.st_ino, ident.st_rdev])])
+            directory = seed_terminal(root, serial, key, slave, 'fixture-file')
             with native_process(self, root, directory):
                 yield
 
@@ -351,11 +313,6 @@ class NativeWebTests(unittest.TestCase):
 
     def test_native_settings_switch_and_legacy_readback(self):
         import select
-        from decklab_core import handoff
-        from decklab_core.device_preferences import _snapshot
-        from decklab_core.port_aliases import PortAliases
-        from decklab_core.storage import Store
-        from decklab_core.tasks import TaskStore
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
@@ -363,31 +320,15 @@ class NativeWebTests(unittest.TestCase):
 
         @contextmanager
         def collector(root):
-            directory = root / 'ports'
-            directory.mkdir()
-            device = os.ttyname(slave)
-            info = os.stat(device)
-            (directory / key).symlink_to(device)
-            store = Store(root / 'registry.sqlite3')
-            try:
-                store.bind(dict(serial=serial, hostname='demo', serial_source='device-tree',
-                                identity_status='confirmed'), key, device, label='fixture-a',
-                           connection_id=secrets.token_hex(12))
-                TaskStore(store).request_key()
-            finally:
-                store.close()
-            handoff.write(root / 'collector-handoff.json', [dict(by_path=key, dev=device, serial=serial,
-                          identity=[info.st_dev, info.st_ino, info.st_rdev])])
+            directory = seed_terminal(root, serial, key, slave, 'fixture-a')
             with native_process(self, root, directory):
                 yield
-            self.assertEqual(PortAliases(root).snapshot()['ports'], {key:'调试 0'})
-            store = Store(root / 'registry.sqlite3')
-            try:
-                self.assertEqual(store.get_probe_settings(key)['mode'], 'manual')
-                row = store.db.execute('SELECT label FROM boards WHERE serial=?', (serial,)).fetchone()
+            self.assertEqual(json.loads((root / 'port-aliases.json').read_text())['ports'], {key:'调试 0'})
+            with registry(root) as db:
+                probe, = db.execute('SELECT document FROM probe_settings WHERE port=?', (key,)).fetchone()
+                self.assertEqual(json.loads(probe)['mode'], 'manual')
+                row = db.execute('SELECT label FROM boards WHERE serial=?', (serial,)).fetchone()
                 self.assertEqual(row[0], 'label-after')
-            finally:
-                store.close()
 
         with standalone(collector) as (request, rpc):
             row, = request('/api/devices')['devices']
@@ -434,7 +375,8 @@ class NativeWebTests(unittest.TestCase):
             self.assertEqual(rpc('get_probe_settings', device=serial, connection_id=connection)['mode'], 'manual')
             before = request('/api/device-preferences')
             self.assertEqual(rpc('get_device_preferences'), before)
-            revision = _snapshot(before['configuration'], before['connections'], [])['revision']
+            snapshot = [before['configuration'], before['connections'], []]
+            revision = hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
             self.assertEqual(before['revision'], revision)
             patch = dict(version=1, boards={serial:dict(label='label-after')},
                          ports={key:dict(probe=dict(mode='manual'))})
@@ -458,23 +400,17 @@ class NativeWebTests(unittest.TestCase):
             self.assertTrue(any(dev.get('serial') == serial and dev.get('state') == 'offline' for dev in rows))
 
     def test_archives_match_legacy_byte_ranges_and_search(self):
-        from types import SimpleNamespace
-        from decklab_core.command_archive import CommandArchive
-        from decklab_core.device import Device
-        from decklab_core.log_archive import boot_epochs
-        from decklab_core.queries import ArchiveQueries
-        from decklab_core.storage import Store
-
         self.maxDiff = None
         serial = 'BOARD-LOG'
         day1, day2 = 'serial-20260101.log', 'serial-20260102.log'
-        reference = SimpleNamespace()
+        archive = None
 
         @contextmanager
         def collector(root):
             directory = root / 'ports'
             directory.mkdir()
             base = root / 'logs'
+            nonlocal archive
             archive = base / serial
             archive.mkdir(parents=True)
             (archive / day1).write_text('2026-01-01 23:59:57  sys: 0xaa\n'
@@ -491,59 +427,67 @@ class NativeWebTests(unittest.TestCase):
             (archive / ('a'*12 + '-ssh-20260102.log')).write_text(
                 '2026-01-02 00:01:05  # uptime\n2026-01-02 00:01:06  Linux version 9\n')
             (archive / 'other.log').symlink_to(archive / day1)
-            store = Store(root / 'registry.sqlite3')
-            try:
-                store.bind(dict(serial=serial, serial_source='device-tree', identity_status='confirmed'),
-                           'demo', '/dev/fixture', label='archive-board', connection_id=secrets.token_hex(12))
-            finally:
-                store.close()
-            dev = SimpleNamespace(serial=serial, key='archive-board', label='archive-board',
-                                  present=False, logpath='', stable_dir=lambda:str(archive),
-                                  command_archive=CommandArchive())
-            dev.log_files = lambda: Device.log_files(dev)
-            dev.boot_epochs = lambda files=None: boot_epochs(str(archive), files or dev.log_files())
-            reference.dev = dev
-            reference.archive = archive
-            manager = SimpleNamespace(store=SimpleNamespace(log_aliases=lambda serial:{},
-                                                             commands=lambda serial, limit:[]),
-                                      resolve=lambda key:dev)
-            reference.query = ArchiveQueries(manager, log_root=str(base))
+            seed_board(root, serial, 'demo', '/dev/fixture', 'archive-board')
             with native_process(self, root, directory):
                 yield
 
         with standalone(collector) as (request, rpc):
             def check(action, **query):
-                if action == 'boot-compare':
-                    result = reference.query.compare(query)
-                else:
+                if action != 'boot-compare':
                     query.update(serial=serial)
-                    result = reference.query.execute(action, query, reference.dev)
-                self.assertEqual(result.status, 200)
-                actual = request('/api/' + action + '?' + urlencode(query))
-                for key in ('ok', 'key'):
-                    if key not in result.payload:
-                        actual.pop(key, None)
-                self.assertEqual(actual, result.payload, (action, query))
-                return actual
+                return request('/api/' + action + '?' + urlencode(query))
 
+            raw1, raw2 = [(archive / name).read_bytes() for name in (day1, day2)]
+            split = raw2.index(b'2026-01-02 00:01:00')
+            boot = raw1 + raw2[:split]
             listing = check('logs')
-            first, second = [b['id'] for b in reversed(listing['boots'])]
-            check('boot-log', id=first)
-            check('boot-log', id=first, view='preview', complete='auto')
-            check('boot-log', id=first, view='preview', seek='150')
-            check('boot-log', id=first, view='preview', tail='1')
-            check('log', file=day2, view='preview', off='32')
-            check('log', file=day2, view='lines', off='122')
-            check('log', file=day2, full='1')
-            check('commands', view='history')
-            check('commands', view='frequent')
+            early, late = reversed(listing['boots'])
+            first, second = early['id'], late['id']
+            self.assertTrue(early['cross_day'])
+            for row, name, off, data in ((early, day1, 0, boot), (late, day2, split, raw2[split:])):
+                ident = 'boot-' + hashlib.sha256(f'{name}:{off}'.encode()).hexdigest()[:16]
+                self.assertEqual((row['id'], row['start_file'], row['start_off'], row['size']),
+                                 (ident, name, off, len(data)))
+                self.assertEqual(check('boot-log', id=ident)['data'].encode(), data)
+
+            preview = check('boot-log', id=first, view='preview', complete='auto')
+            self.assertTrue(preview['complete'])
+            self.assertEqual(preview['range'], dict(start=0, end=len(boot), size=len(boot)))
+            offset = 0
+            lines = boot.splitlines(keepends=True)
+            self.assertEqual(len(preview['lines']), len(lines))
+            for row, content in zip(preview['lines'], lines):
+                self.assertEqual(row['archive_off'], offset)
+                self.assertEqual(row['text'], content.decode().rstrip().replace('\x1b[32m', '').replace('\x1b[0m', ''))
+                offset += len(content)
+            seek = check('boot-log', id=first, view='preview', seek='150')
+            self.assertEqual(seek['range']['start'], boot.rfind(b'\n', 0, 150) + 1)
+            tail = check('boot-log', id=first, view='preview', tail='1')
+            self.assertEqual((tail['file'], tail['range']['end'], tail['current']), (day2, len(boot), False))
+            self.assertEqual(check('log', file=day2, view='preview', off='32')['range']['start'], 32)
+            self.assertEqual(check('log', file=day2, view='lines', off='122')['focus'],
+                             raw2.rfind(b'\n', 0, 122) + 1)
+            self.assertEqual(check('log', file=day2, full='1')['data'].encode(), raw2)
+            history = check('commands', view='history')['commands']
+            self.assertEqual([(r['command'], r['repeat_count']) for r in history],
+                             [('uptime', 1), ('dmesg', 1), ('uname -a', 2)])
+            frequent = check('commands', view='frequent')['commands']
+            self.assertEqual({r['command']:r['use_count'] for r in frequent},
+                             {'uptime':1, 'dmesg':1, 'uname -a':2})
             page = check('boot-search', q='启动', limit='1')
-            check('boot-search', q='启动', limit='1', offset='1', anchor_file=page['anchor']['file'],
-                  anchor_off=str(page['anchor']['file_off']))
-            check('boot-search', q='LINUX', since='2026-01-02T00:00:05', count='1')
-            check('boot-compare', left_key='archive-board', left_serial=serial, left_id=first,
-                  right_key='archive-board', right_serial=serial, right_id=second)
-            with (reference.archive / day2).open('a') as out:
+            self.assertTrue(page['more'])
+            self.assertEqual([hit['id'] for hit in page['results']], [second])
+            older = check('boot-search', q='启动', limit='1', offset='1', anchor_file=page['anchor']['file'],
+                          anchor_off=str(page['anchor']['file_off']))
+            self.assertFalse(older['more'])
+            self.assertEqual([hit['id'] for hit in older['results']], [first])
+            bounded = check('boot-search', q='LINUX', since='2026-01-02T00:00:05', count='1')
+            self.assertEqual(bounded['total'], 1)
+            comparison = check('boot-compare', left_key='archive-board', left_serial=serial, left_id=first,
+                               right_key='archive-board', right_serial=serial, right_id=second)
+            self.assertEqual([comparison[side]['boot']['id'] for side in ('left', 'right')], [first, second])
+            self.assertFalse(comparison['truncated'])
+            with (archive / day2).open('a') as out:
                 out.write('2026-01-02 00:02:00  Linux version 6.7')
                 out.flush()
                 self.assertEqual(len(check('logs')['boots']), 2)
@@ -558,10 +502,6 @@ class NativeWebTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('DECKLAB_TEST_FLASH_EXECUTOR'), 'requires host-only preparation helper')
     def test_image_workspaces_share_original_ids_and_tables(self):
-        from decklab_core.image_workspaces import members
-        from decklab_core.storage import Store
-        from decklab_core.tasks import TaskStore
-        import hashlib
         src = None
         default, alternative = 'partition_universal.json', 'partition_alternate.json'
 
@@ -578,11 +518,6 @@ class NativeWebTests(unittest.TestCase):
             for name, offset in [(default, '1M'), (alternative, '2M')]:
                 (src / name).write_text(json.dumps(dict(format='gpt', partitions=[
                     dict(name='rootfs', offset=offset, size='-', image='rootfs.ext4')])))
-            store = Store(root / 'registry.sqlite3')
-            try:
-                TaskStore(store).request_key()
-            finally:
-                store.close()
             wrapper = root / 'offline'
             executor = os.environ['DECKLAB_TEST_FLASH_EXECUTOR']
             wrapper.write_text("#!/usr/bin/python3\nimport os, sys\n"
@@ -614,7 +549,8 @@ class NativeWebTests(unittest.TestCase):
                               path=str(src), request_id=rid))['task']['id'], task['id'])
             file = imported['artifact']['id']
             listing = rpc('list_image_workspace', artifact_id=file)
-            _, old = members(src)
+            old = [dict(name=p.name, size=p.stat().st_size, modified_ns=p.stat().st_mtime_ns)
+                   for p in sorted(src.iterdir())]
             self.assertEqual(listing['revision'], hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest())
             args = dict(artifact_id=file, revision=listing['revision'])
             original = (src / default).read_text()
@@ -639,20 +575,18 @@ class NativeWebTests(unittest.TestCase):
             self.assertEqual(request('/api/image-workspace', dict(id=file, lookup_only=True,
                                      **same))['task']['id'], edited['id'])
 
-    def test_native_board_control_on_reviewed_wiring(self):
-        import time
+    @contextmanager
+    def wired_station(self, *, usb_only=False):
         from http.server import BaseHTTPRequestHandler, HTTPServer
-        from decklab_core import handoff
-        from decklab_core.storage import Store
-        from decklab_core.tasks import TaskStore
 
         serial, key = 'BOARD-ACTION', 'fixture-uart'
         entity = 'button.fixture_board_0_reset'
         download = 'button.fixture_board_0_fastboot_mode'
         base = None
-        master, slave = os.openpty()
-        self.addCleanup(os.close, master)
-        self.addCleanup(os.close, slave)
+        if not usb_only:
+            master, slave = os.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
         presses = []
         secret = secrets.token_hex(16)
 
@@ -688,11 +622,13 @@ class NativeWebTests(unittest.TestCase):
 
         @contextmanager
         def collector(root):
-            directory = root / 'ports'
-            directory.mkdir()
-            device = os.ttyname(slave)
-            info = os.stat(device)
-            (directory / key).symlink_to(device)
+            if usb_only:
+                directory = root / 'ports'
+                directory.mkdir()
+                seed_board(root, serial, key, '/dev/fixture', 'fixture-action')
+                (root / 'usb-only').touch()
+            else:
+                directory = seed_terminal(root, serial, key, slave, 'fixture-action')
             path = root / 'web-settings.json'
             settings = json.loads(path.read_text())
             settings['documents']['hardware'] = doc
@@ -700,16 +636,6 @@ class NativeWebTests(unittest.TestCase):
             # paths even when the user kept the packaged defaults.
             settings['environment'].update(FLASH_EXECUTOR='', FLASH_LOADERS='')
             path.write_text(json.dumps(settings))
-            store = Store(root / 'registry.sqlite3')
-            try:
-                store.bind(dict(serial=serial, hostname='demo', serial_source='device-tree',
-                                identity_status='confirmed'), key, device, label='fixture-action',
-                           connection_id=secrets.token_hex(12))
-                TaskStore(store).request_key()
-            finally:
-                store.close()
-            handoff.write(root / 'collector-handoff.json', [dict(by_path=key, dev=device, serial=serial,
-                          identity=[info.st_dev, info.st_ino, info.st_rdev])])
             nonlocal base
             base = root
             executor = root / 'fake-usb'
@@ -804,15 +730,18 @@ if sys.argv[1] == 'storage-inventory':
     sys.exit()
 assert sys.argv[1] == 'discover'
 devices = []
-if (root / 'pressed').exists():
-    dev = dict(device=dict(port_path=[1,2,3], vendor_id=0x361c, product_id=0x1001, usb_address=11),
+usb_only = (root / 'usb-only').exists()
+pressed = (root / 'pressed').exists()
+if usb_only or pressed:
+    dev = dict(device=dict(port_path=[1,2,3], vendor_id=0x361c, product_id=0x1001, usb_address=11 if pressed else 10),
                mode='loader', usb_link_speed=3)
     if q.get('probe'):
-        (root / 'echo').write_text(q['link_token'])
+        if not usb_only:
+            (root / 'echo').write_text(q['link_token'])
         sn = 'BOARD-ACTION'
         dev.update(identity={'serialno':sn,'eeprom-serial':sn,'version-bootloader':'U-Boot 2025'},
                    serial=sn, serial_source='eeprom', strong_serial=True, supported=True,
-                   link_sent=not (root / 'inventories').exists(),
+                   link_sent=not usb_only and not (root / 'inventories').exists(),
                    inspection=dict(storages=[dict(verify=True)]),
                    profile=dict(id='auto-spacemit-gpt-v1', chip_family='k3', ram_loader_protocol='spacemit-ram-v1', storages=[
                        dict(id='active', layout_source='spacemit-gpt', size_getvar='__decklab_gpt_capacity')]))
@@ -831,6 +760,9 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             stopped = threading.Event()
             reader = threading.Thread(target=console, daemon=True)
             with native_process(self, root, directory, '--bundled-flash-executor', executor):
+                if usb_only:
+                    yield
+                    return
                 reader.start()
                 try:
                     yield
@@ -841,7 +773,12 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
         with standalone(collector) as (request, rpc):
             device, = request('/api/devices')['devices']
             wiring = request('/api/hardware?serial=' + serial)['wiring']
-            self.assertEqual(wiring, HardwareBook(doc).wiring(serial))
+            binding = json.dumps([origin, 'station/0', slot], sort_keys=True).encode()
+            self.assertEqual(wiring, dict(name=slot['name'], number=0, revision=hashlib.sha256(binding).hexdigest()))
+            yield request, rpc, serial, device, wiring, presses, entity, download, base
+
+    def test_native_board_control_on_reviewed_wiring(self):
+        with self.wired_station() as (request, rpc, serial, device, wiring, presses, entity, download, base):
             payload = dict(kind='hardware-reset', connection_id=device['connection_id'],
                            request_id=secrets.token_hex(12), device=serial, wiring_revision=wiring['revision'])
             issued = rpc('start_task', **payload)['task']
@@ -991,29 +928,15 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             self.assertEqual([x[1]['entity_id'] for x in presses], [entity, download])
 
     def test_download_single_dispatch_and_shared_history(self):
-        from test_native_flash_calibration import NativeFlashCalibrationTests, SERIAL
-
-        entity = 'button.board_2_fastboot_mode'
-        slot = dict(serial=SERIAL, name='Fixture', area='', allow_agent=False, entities={'enter-download': entity})
-        network = {'https://controller.example.test': {'secret_token':'dummy', 'slots':{'fixture/2':slot}}}
-        presses = []
-
-        def controller(url, token, path, data):
-            if path == '/api/states/' + entity:
-                return {'entity_id':entity, 'state':'idle'}
-            self.assertEqual((path, data), ('/api/services/button/press', {'entity_id':entity}))
-            presses.append(path)
-            fixture.executor.candidates[0]['device']['usb_address'] += 1
-            return []
-
-        with NativeFlashCalibrationTests().station() as fixture, standalone(fixture) as (request, rpc), \
-                mock.patch('decklab_core.ha_slots.inventory', return_value={'fixture/2':slot}), \
-                mock.patch('decklab_core.ha_slots.home_assistant_session', side_effect=lambda *_: nullcontext()), \
-                mock.patch('decklab_core.ha_slots.request', side_effect=controller):
-            fixture.manager.hardware = HardwareBook({'home_assistant':network, 'boards':{}})
-            arguments = dict(serial=SERIAL, request_id='native-web-download-1')
+        with self.wired_station(usb_only=True) as (request, rpc, serial, _, _, presses, _, download, _):
+            # Establish the physical port via the native probe before the controller re-enumerates it.
+            row, = rpc('list_flash_targets')['targets']
+            target = dict(target_id=row['id'], target_generation=row['generation'])
+            self.assertEqual(rpc('probe_flash_target', target=target)['target']['serial'], serial)
+            arguments = dict(serial=serial, request_id='native-web-download-1')
             result = rpc('enter_bound_board_download', **arguments)
-            self.assertTrue(result['ok'] and result['entered'])
+            self.assertTrue(result['ok'] and result['entered'], result)
+            self.assertEqual(rpc('enter_bound_board_download', **arguments)['task_id'], result['task_id'])
             task = request('/api/task?' + urlencode({**arguments, 'lookup_actor':'web'}))['task']
             self.assertEqual(task['id'], result['task_id'])
             self.assertRegex(task['client_id'], r'^mcpc-[0-9a-f]{16}$')
@@ -1023,14 +946,13 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             self.assertEqual(rpc('get_task', request_id=arguments['request_id'])['task'], task)
             self.assertEqual(rpc('get_task', task_id=task['id'])['task'], task)
             self.assertEqual([r['id'] for r in rpc('list_tasks')['tasks']].count(task['id']), 1)
-            self.assertEqual(presses, ['/api/services/button/press'])
+            self.assertEqual(presses, [('/api/services/button/press', dict(entity_id=download))])
 
     @unittest.skipUnless(os.environ.get('DECKLAB_TEST_RAM_MANIFEST'), 'requires installed RAM preparation tools')
     def test_native_ram_upload_and_handoff(self):
         import base64
         import gzip
         import io
-        import time
         import zipfile
 
         @contextmanager
@@ -1137,8 +1059,6 @@ print(json.dumps(dict(event='result',result=result)))
                     self.assertEqual(task['result']['ram_boot']['disabled_device_tree_nodes'], ['/mmc'])
 
     def test_native_usb_scope_and_replay(self):
-        import hashlib
-        import time
 
         @contextmanager
         def collector(root):
@@ -1243,10 +1163,19 @@ print(json.dumps(dict(event='result', result=result)))
             self.assertEqual(rpc('list_fastboot_sequences')['presets'], [])
 
     def test_exact_scope_projection(self):
-        from test_connection_access import protected_connection
-        from tools.contract_snapshot import tool_catalog
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        serial = 'BOARD-SCOPE'
+
+        def collector(root):
+            ports = seed_terminal(root, serial, 'fixture-scope', slave, 'scope-board')
+            return native_process(self, root, ports)
+
         contract = tool_catalog()
-        with protected_connection() as fixture, standalone(fixture) as (request, _):
+        with standalone(collector) as (request, _):
+            row, = request('/api/devices')['devices']
+            self.assertEqual(row['serial'], serial)
             payload = {'jsonrpc':'2.0', 'id':1, 'method':'tools/list', 'params':{}}
             tools = {t['name'] for t in request('/mcp', payload)['result']['tools']}
             self.assertTrue({'list_devices','list_tasks','enter_bound_board_download'} <= tools)
@@ -1257,8 +1186,8 @@ print(json.dumps(dict(event='result', result=result)))
             for scope in ('all','device','connection'):
                 for role in ('observer','operator','maintainer'):
                     with self.subTest(scope=scope, role=role):
-                        options = {'scope':scope, 'role':role, 'serial':'demo', 'key':fixture.device.key,
-                                   'connection_id':fixture.device.connection_id}
+                        options = {'scope':scope, 'role':role, 'serial':serial, 'key':row['key'],
+                                   'connection_id':row['connection_id']}
                         grant = request('/api/agent-share', options)
                         try:
                             scoped = request('/mcp', payload, grant['token'])['result']['tools']

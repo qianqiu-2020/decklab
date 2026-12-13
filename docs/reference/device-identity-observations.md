@@ -5,7 +5,7 @@
 当前支持范围以 [README 的版型列表](../../README.zh-CN.md#支持版型与默认配置) 为准。
 `DT` 表示根设备树的 `serial-number`；“未暴露”只说明当前内核没有可读接口，不代表硬件不存在。
 
-最后更新：2026-09-20
+实测记录截至 2026-09-20。表内状态对应当时的硬件与固件。
 
 | 版型（示例标签） | 内核 | DT `serial-number` | EEPROM / Linux 接口 | SoC / eFuse | 身份选择 | 结论与待办 | 实测日期 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -27,8 +27,7 @@
 ## 新增实测记录
 
 每次新增版型或内核组合时记录：完整 `uname -r`、设备树 model/compatible、DT serial、EEPROM
-型号与容量、NVMEM/cell 路径、SoC/eFuse 值、decklab 最终来源、实测日期及下一步。decklab 管理的板子通过
-`decklabctl --actor <操作者> --device <标签> exec --command '…'` 检查，避免直接打开其串口设备。
+型号与容量、NVMEM/cell 路径、SoC/eFuse 值、decklab 最终来源、实测日期及下一步。已接入工位的板子，先用安装包中的 `decklabctl devices` 核对标签、板号和连接，再通过 `decklabctl --actor <操作者> --device <标签> exec --command '…'` 在已授权的 SSH 会话中只读检查。不要另开串口读进程。
 
 ```markdown
 | <版型/标签> | <Vendor/Upstream + uname -r> | <值/无/占位> | <芯片、容量、路径、状态> | <值、路径、状态> | <值、serial_source> | <结论/待办> | YYYY-MM-DD |
@@ -37,11 +36,11 @@
 如同一版型仅升级小版本且所有身份接口和数值不变，可在原行追加版本范围；暴露路径、Bootloader 注入方式或
 编号选择发生变化时必须新增一行。原始证据和选择算法见[硬件身份说明](../modules/device-identity.md)。
 
-## 对应档案目录
+## 实测时的档案目录
 
-| 现场标签 | 当前状态 | 当前/规划目录 | 正式确认后的动作 |
+| 示例标签 | 记录时状态 | 当时的目录或规划 | 正式确认后的动作 |
 | --- | --- | --- | --- |
 | `milkv2` | SoC/eFuse 候选身份 | `logs/_provisional/soc-sysfs/0061020304050607/` | EEPROM 写入同值后自动迁到 `logs/0061020304050607/`。 |
 | `milkv` | EEPROM 正式身份 | `logs/SAMPLE-K1-000001/` | Upstream 走 `eeprom-onie`；Vendor 6.6.63 走 `uboot-injected`，候选档案自动迁移。 |
 | `deb1` | EEPROM 正式身份 | `logs/a1b2c3d4e5f60101/` | 无需迁移。 |
-| SSH `musepi2` | 尚未接入；DT 值待生产侧确认 | 接入后先用 `logs/_provisional/device-tree/a1b2c3d4e503/` | 确认 EEPROM 来源且编号不变后，用 `confirm-serial` 迁到 `logs/a1b2c3d4e503/`。 |
+| SSH `musepi2` | 尚未接入；DT 值待生产侧确认 | 接入后核对 `serial_source` | 有效 DT 编号可直接作为正式身份。先核对注册表和实际档案，避免重复迁移。 |

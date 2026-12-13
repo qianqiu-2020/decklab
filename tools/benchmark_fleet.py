@@ -26,11 +26,11 @@ def require(condition, message):
 
 
 @contextmanager
-def running_center(command, directory):
+def running_center(command, directory, env):
     with socket.create_server(('127.0.0.1', 0)) as listener:
         port = listener.getsockname()[1]
     process = subprocess.Popen([*command, 'serve', '--bind', '127.0.0.1', '--port', str(port)],
-                               cwd=directory, stdout=subprocess.DEVNULL)
+                               cwd=directory, env=env, stdout=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 15
         while process.poll() is None and time.monotonic() < deadline:
@@ -270,6 +270,9 @@ def main():
             for block in iter(lambda: source.read(1024 * 1024), b''):
                 checksum.update(block)
             digest = checksum.hexdigest()
+        # Only the historical benchmark uses a previously archived center.
+        # Neither runtime may inherit live station, DNS or signing settings.
+        env = {'HOME': folder, 'TMPDIR': folder, 'PATH': os.defpath}
         if artifact.suffix == '.pyz':
             package = Path(folder) / 'center.pyz'
             package.write_bytes(artifact.read_bytes())
@@ -287,11 +290,11 @@ def main():
         command.extend(('--db', str(db)))
 
         def provision(*args):
-            return subprocess.check_output([*command, *args], cwd=folder, text=True, timeout=15).strip()
+            return subprocess.check_output([*command, *args], cwd=folder, env=env, text=True, timeout=15).strip()
 
         token = provision('project-token', 'benchmark')
         invites = [provision('invite', 'benchmark', '--pool', 'rack') for _ in range(config.stations)]
-        with running_center(command, folder) as (pid, port):
+        with running_center(command, folder, env) as (pid, port):
             report = measure(config, LocalCenter(port, token), pid, invites)
         report.update(source=artifact.name, sha256=digest,
                       network='loopback HTTP, synthetic stations, fresh SQLite', sqlite_bytes=db.stat().st_size)

@@ -15,7 +15,7 @@ func LocalHTTPS(port int, token string, roots *x509.CertPool) (*Link, error) {
 	if roots == nil || port < 1 || port > 65535 {
 		return nil, errors.New("invalid Windows station endpoint")
 	}
-	l, e := Remote("https://127.0.0.1:"+strconv.Itoa(port), token, "")
+	l, e := loopbackHTTPS("https://127.0.0.1:"+strconv.Itoa(port), token, "")
 	if e != nil {
 		return nil, e
 	}

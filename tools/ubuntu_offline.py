@@ -12,9 +12,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from decklab_core.hermes_component import image_inputs
-from decklab_core.updates import component_name, package_name, version_key
-from decklab_core.version import __version__
+from tools.release_inputs.hermes_component import image_inputs
+from tools.release_inputs.updates import component_name, package_name, version_key
+from tools.release_inputs.version import __version__
 from tools.ubuntu_offline_apt import PLATFORM as TARGET, SOURCES
 
 SCHEMA = 1

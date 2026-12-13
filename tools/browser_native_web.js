@@ -1,14 +1,8 @@
 'use strict';
-// A fresh demo station has no password. Keep the fixture credentials inside
-// this browser context and return only counts and non-sensitive decisions.
+// The isolated loopback demo has no admin session and disables /setup.
+// Keep generated grants in this browser and report only non-sensitive facts.
 const assert = require('node:assert/strict');
 module.exports = async function nativeWeb({evaluate, until, rpc, errors}) {
-  await until(() => evaluate("!!document.querySelector('form[action^=\"/setup\"]')"), 'first login');
-  await evaluate(`(() => {
-    const password = crypto.randomUUID();
-    for (const field of document.querySelectorAll('input[type=password]')) field.value = password;
-    document.querySelector('form button').click();
-  })()`);
   await until(async () => {
     try { return await evaluate('document.querySelectorAll("#grid .dev").length === 3'); }
     catch { return false; }
@@ -18,16 +12,19 @@ module.exports = async function nativeWeb({evaluate, until, rpc, errors}) {
       method: 'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
     });
     const access = await (await fetch('/api/access')).json();
+    const setup = await fetch('/setup', {redirect:'manual'});
+    const isolatedDemo = access.open_access === true && access.admin_browser_session === false
+      && access.board_recovery_authorized === false && setup.status === 409;
     const directory = await (await fetch('/api/devices')).json();
     const first = directory.devices.find(row => row.key === 'demo-k3');
     const grantResponse = await post('agent-share', {scope:'device',serial:first.serial,role:'maintainer'});
     if (!grantResponse.ok) return {stage:'grant',status:grantResponse.status};
     const {token, grant} = await grantResponse.json();
-    const rpc = async (method, params) => {
+    const rpc = async (method, params, credential = token) => {
       const resp = await fetch('/mcp', {
         method:'POST', credentials:'omit',
         headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream',
-          'MCP-Protocol-Version':'2025-11-25',Authorization:'Bearer '+token},
+          'MCP-Protocol-Version':'2025-11-25',Authorization:'Bearer '+credential},
         body:JSON.stringify({jsonrpc:'2.0',id:2,method,params})
       });
       const payload = await resp.json();
@@ -74,12 +71,35 @@ module.exports = async function nativeWeb({evaluate, until, rpc, errors}) {
         released.result?.structuredContent?.input_owner === null && (await owner()) === null,
         !/execution_lease|"token"/.test(JSON.stringify([claimed,renewed,released]))
       ];
+      // Exercise the README's read-only workflow with a separate device grant.
+      const observer = await post('agent-share', {scope:'device',serial:first.serial,role:'observer'});
+      if (!observer.ok) return {stage:'observer',status:observer.status};
+      const reader = await observer.json();
+      let history;
+      try {
+        const read = async (name, args) => (await rpc('tools/call',
+          {name,arguments:args}, reader.token)).result?.structuredContent;
+        const tools = (await rpc('tools/list',{},reader.token)).result?.tools.map(t=>t.name) || [];
+        const device = first.key;
+        const [newest, prior] = (await read('list_logs',{device}))?.boots || [];
+        const boot = await read('read_boot',{device,boot_id:newest?.id});
+        const diff = await read('compare_boots',{baseline_device:device, baseline_boot:prior?.id,
+          target_device:device, target_boot:newest?.id});
+        history = {
+          readOnly:tools.includes('read_boot') && !tools.includes('execute_terminal_command'),
+          splitFiles:!!boot?.data?.includes('U-Boot') && boot.data.includes('Linux version 6.18'),
+          changed:!!diff?.rows?.some(row=>row.left?.includes('6.17') && row.right?.includes('6.18')),
+          clue:!!diff?.clues?.some(clue=>clue.text.includes('mmc0: timeout'))
+        };
+      } finally {
+        if (!(await post('agent-revoke',{id:reader.grant.id})).ok) throw new Error('observer revocation failed');
+      }
       const revoked = await post('agent-revoke',{id:grant.id});
       const after = await rpc('tools/list',{});
       return {
-        admin:access.admin_browser_session===true, initialized:!!init.result?.capabilities?.tools,
+        isolatedDemo, initialized:!!init.result?.capabilities?.tools,
         gateway:access.mcp_enabled, listen:listen.error?.code, tools:list.result?.tools?.length||0,
-        lease, terminal, onlyBoard:visible.length===1 && visible[0].serial===first.serial,
+        history, lease, terminal, onlyBoard:visible.length===1 && visible[0].serial===first.serial,
         ownerHidden:!!denied.error, tasks:Array.isArray(tasks.result?.structuredContent?.tasks),
         confirmed:(await revoked.json()).sessions_closed, after:after.status
       };
@@ -90,7 +110,8 @@ module.exports = async function nativeWeb({evaluate, until, rpc, errors}) {
   })()`);
   console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product,...report}));
   assert.ok(report.tools > 0);
-  assert.deepEqual({...report,tools:0},{admin:true,initialized:true,gateway:true,listen:-32601,tools:0,
+  assert.deepEqual({...report,tools:0},{isolatedDemo:true,initialized:true,gateway:true,listen:-32601,tools:0,
+    history:{readOnly:true,splitFiles:true,changed:true,clue:true},
     lease:[true,true,true,true,true],terminal:[true,true,true,true,true,true],onlyBoard:true,ownerHidden:true,tasks:true,confirmed:true,after:401});
   assert.deepEqual(errors, []);
 };

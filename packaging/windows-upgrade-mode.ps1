@@ -1,4 +1,4 @@
-# Inspect the running launcher before replacing package files. For split stations
+# Inspect the running launcher before replacing package files. For local multi-process stations
 # the installer requests a coordinated stop. A mode of 5–8 records that stop.
 param([Parameter(Mandatory=$true)][string]$InstallDir, [switch]$StopSplitStation)
 $ErrorActionPreference = 'Stop'
@@ -32,7 +32,10 @@ function Read-Launch($Process) {
 }
 
 function Stop-Station($Launch) {
-    $base = if ($env:DECKLAB_BASE) { $env:DECKLAB_BASE } else { Join-Path $InstallDir 'data' }
+    # Match the native host. An explicitly empty current value selects local data.
+    $base = [Environment]::GetEnvironmentVariable('DECKLAB_BASE')
+    if ($null -eq $base) { $base = [Environment]::GetEnvironmentVariable('SERIALD_BASE') }
+    if ([string]::IsNullOrEmpty($base)) { $base = Join-Path $InstallDir 'data' }
     $settings = Join-Path $base 'web-settings.json'
     if (Test-Path -LiteralPath $settings) {
         $saved = Get-Content -LiteralPath $settings -Encoding UTF8 -Raw | ConvertFrom-Json

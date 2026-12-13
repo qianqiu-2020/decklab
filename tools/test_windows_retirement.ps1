@@ -132,7 +132,8 @@ try {
     Write-Output 'TitanX preflight refused a changed worker and retained the verified original across repeated upgrades.'
 
     # Use a separate synthetic full inventory and a side-loaded desktop component.
-    $oldNames = @('_internal/python312.dll', '_internal/base_library.zip', '_internal/decklabctl.py',
+    $client = '_internal/client-downloads.json'
+    $oldNames = @($client, '_internal/python312.dll', '_internal/base_library.zip', '_internal/decklabctl.py',
         '_internal/decklab-app-sources.zip', '_internal/vendor/python/websocket.whl',
         '_internal/Cryptodome/Cipher/_AES.pyd', 'decklab-mcp-gateway.exe', 'examples/decklabctl.py')
     $old = @{$retain=$files[$retain]}
@@ -169,7 +170,13 @@ try {
     Run-Phase Prepare $false -NativeStation
     Assert-File $addon 'customized'
     [IO.File]::WriteAllText($addonPath, $addon)
+    $clientPath = Join-Path $app $client
+    [IO.File]::WriteAllText($clientPath, 'customized')
+    Run-Phase Prepare $false -NativeStation
+    Assert-File $client 'customized'
+    [IO.File]::WriteAllText($clientPath, $client)
     Run-Phase Prepare -NativeStation
+    if (Test-Path -LiteralPath $clientPath) { throw 'Old client resource not staged' }
     Run-Phase Rollback -NativeStation
     foreach ($name in ($oldNames + $addon)) { Assert-File $name $name }
     Run-Phase Prepare -NativeStation

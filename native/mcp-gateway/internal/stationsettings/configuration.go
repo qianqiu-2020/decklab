@@ -81,27 +81,19 @@ func restartRevision(snapshot *stationconfig.Snapshot) string {
 	return snapshot.RevisionWithout(live)
 }
 
-func (s *Service) snapshot(snapshot *stationconfig.Snapshot, role string, secrets bool) Object {
+func (s *Service) snapshot(snapshot *stationconfig.Snapshot, secrets bool) Object {
 	environment := s.effective(snapshot)
 	env, documents := Object{}, Object{}
 	definitions := []Object{}
 	for _, field := range fields {
 		k := field.name
-		if !scopeAllows(role, k) {
-			continue
-		}
 		definitions = append(definitions, metadata(k))
 		env[k] = environment[k]
 		if !secrets && secret[k] && environment[k] != "" {
 			env[k] = hidden()
 		}
 	}
-	names := []string{}
 	for _, k := range docs {
-		if !documentAllowed(role, k) {
-			continue
-		}
-		names = append(names, k)
 		raw, ok := snapshot.Documents[k]
 		if !ok {
 			continue
@@ -121,9 +113,6 @@ func (s *Service) snapshot(snapshot *stationconfig.Snapshot, role string, secret
 	result := Object{"revision": snapshot.Revision, "restart_revision": restartRevision(snapshot),
 		"configuration": Object{"version": json.Number("1"), "environment": env, "documents": documents},
 		"fields":        definitions, "apply": "restart-required"}
-	if role != "" {
-		result["node_role"], result["document_names"] = role, names
-	}
 	return result
 }
 
@@ -152,8 +141,8 @@ func (s *Service) patch(before *stationconfig.Snapshot, incoming Object, policy 
 	proposed := stationconfig.Clone(before.Saved)
 	for name, value := range rawEnv {
 		prior, known := current[name]
-		if !known || !scopeAllows(policy.Role, name) {
-			return nil, invalid("配置包含不属于当前节点的字段")
+		if !known {
+			return nil, invalid("配置包含未知字段")
 		}
 		restored, e := restore(value, prior)
 		if e != nil {
@@ -162,8 +151,8 @@ func (s *Service) patch(before *stationconfig.Snapshot, incoming Object, policy 
 		child(proposed, "environment")[name] = restored
 	}
 	for name, value := range child(incoming, "documents") {
-		if !documentAllowed(policy.Role, name) {
-			return nil, invalid("配置包含不属于当前节点的文档")
+		if !documentAllowed(name) {
+			return nil, invalid("配置包含未知文档")
 		}
 		restored, e := restore(value, before.Documents[name])
 		if e != nil {

@@ -4,11 +4,11 @@
 
 | 对象 | 检查与证据 |
 | --- | --- |
-| 源码 | 同一提交在主分支的 Go 工位、Python 兼容与工具、浏览器、Windows 和跨节点回归通过 |
+| 源码 | 同一提交通过 Go 工位、资源中心、浏览器、打包工具及两平台安装回归 |
 | Linux | 在 Ubuntu 22.04 和 24.04 验证全新安装、数据保留和断网后的 API 与 MCP |
 | Windows | 实际运行安装器，验证快捷方式、USB 驱动识别、文件清单和卸载后数据保留 |
 | 离线安装 | Windows 使用正式完整安装器，Ubuntu 使用同渠道完整 deb 和已配对的 APT 依赖介质。记录安装器摘要和断网方式，核对本机网页、MCP 初始化及图形用例执行器启动 |
-| 升级 | 从 1.19.148 起，每个渠道用自身上一受支持的正式版验证升级、数据保留与错渠道拦截。基线版验收全新安装 |
+| 升级 | 各渠道从自身上一受支持的正式版验证升级、数据保留与错渠道拦截。1.19.187 使用同渠道 1.19.185 完整包作基线 |
 | 交付内容 | 检查版本化文件、SHA-256、已安装文件回执及第三方声明 |
 | 图形用例执行器 | Windows 安装验收从安装目录运行测试用例。Ubuntu 解包后运行同一组测试。双渠道校验核对随包执行器记录的 Rust 源码和依赖锁文件摘要，摘要须与审核过的公开提交一致 |
 | 本地计时 | 同一次记录列出平台、两种构建模式的开始及结束时间、缓存范围和实际输出 |
@@ -16,7 +16,7 @@
 
 涉及工位核心重写或安装器提速时，比较同平台、同渠道两个版本各自默认提供的正式安装包。当前 Ubuntu 和 Windows 的默认入口均提供完整安装包。记录首装总下载量，以及从开始下载到网页和 MCP 各自首次读到实板同一条输出的时间。报告同时记录依赖是否预装、安装后占用及并发测试时的 CPU 和内存。轻量调试包的实测结果单独列出。[工位性能验收](../development/workstation-performance.md)
 
-安装包和接口的独立验收使用模拟设备。需要刷机回归时使用专用实板工位。模拟回归见[开发流程](../../CONTRIBUTING.md)。
+安装和接口验收使用模拟设备，刷机回归使用获准的专用实板工位。按[开发流程](../../CONTRIBUTING.md)准备依赖，在隔离环境执行 `python3 tools/test_fleet_station.py` 和 `node tools/demo_smoke.js --fleet-only`，验证真实中心与模拟工位之间的注册、领用、终端操作和释放。普通演示须拒绝注册。
 
 Ubuntu 虚拟机验收可为 `tools/test_deb_vm.py` 加上 `--image-workspace`。用候选包和经过摘要核对的云镜像运行。断网后，已安装的网页及 HTTPS MCP 应能共用主访问授权和镜像导入任务，普通分享令牌看不到控制机目录工具。验收记录保留候选包与云镜像摘要。
 
@@ -26,57 +26,11 @@ Ubuntu 虚拟机验收可为 `tools/test_deb_vm.py` 加上 `--image-workspace`�
 
 从前版网页发起同渠道升级，核对原端口恢复、配置和历史记录保留，并验证错渠道安装器拒绝替换原安装。验收回执记录实际渠道和执行方式。
 
-## Windows 跨版本 Web 预检
+## 工位整包升级和回装
 
-在候选提交手动运行 GitHub Actions 的 `Windows packages`。填写上一同渠道正式版的 `web_base_version`、安装包 SHA-256 和安装档位。1.19.185 及更早的基线只预检兼容的浏览器资源，保持 `web_include_runtime` 关闭。预检包含 Go Web 服务的组件时，基线须高于 1.19.185，且安装清单声明 `web_runtime` 为 `go-v1`。该任务会校验并临时安装原版安装包，用其中的资产校验器预检候选 Web 压缩包，并在 `decklab-windows-web-earlier-station` 中保存压缩包、兼容信息和 `predecessor-staging.json`。上一版须已支持独立 Web 更新。
-
-正式验收仍须用实际工位原账户在网页启动升级和回滚。核对新旧 Web 版本、采集与 Agent 进程、在途任务及日志连续性。内部版按对应渠道上一正式版及其实际安装包重复验收。
-
-在已分离运行的 Windows 实体工位，可用源码仓库内的 `tools/windows_web_continuity.py` 采集升级前、启用后、回滚后及任务完成四份回执。先准备一项通过已核实 COM 口运行的串口任务，让它连续输出含启动编号和序号的见证行。检查仅从本机读取状态、原任务及日志，按同一连接核对 Web 进程、原采集器、Agent、租约和日志游标。使用发布的组件元数据复核四份回执。
-
-## Ubuntu 独立 Web 更新验收
-
-用 `tools/verify_release.py` 核对已审核的 Web 组件后，在实际运行工位的 Ubuntu 主机上读取基线。此检查核对安装包指纹、渠道、独立进程和实际提供的网页首页。
-
-```sh
-python3 -B tools/ubuntu_web_continuity.py baseline --web-metadata "$META"
-```
-
-在沿用已核实序列号和 tty 的板卡上，先取得执行租约，再通过[串口命令任务](../reference/http-api.md#durable-serial-command-receipt)运行以下见证。示例任务超时可设为 240 秒，租约和见证时长应覆盖更新及回滚窗口。每次验收设置独有的标记。
-
-```sh
-boot=$(cat /proc/sys/kernel/random/boot_id) || exit 1
-sequence=1
-while [ "$sequence" -le 60 ]; do
-    printf 'decklab-web-verify-3cd81b %s %s\n' "$sequence" "$boot"
-    sequence=$((sequence + 1))
-    sleep 3
-done
-```
-
-将 `META` 指向审核过的组件兼容 JSON，`TASK` 填原任务编号，`SERIAL` 和 `TTY` 使用设备接口当前报告的值。等待至少一条见证同时写入实时输出和归档后采样。需要主访问凭证时为采样命令加 `--prompt-token`。
-
-```sh
-capture() {
-    phase=$1
-    shift
-    python3 -B tools/ubuntu_web_continuity.py capture "$phase" \
-        --web-metadata "$META" --task "$TASK" --serial "$SERIAL" --tty "$TTY" \
-        --marker decklab-web-verify-3cd81b "$@" > "$phase.json"
-}
-
-capture before
-# 在同一任务仍运行时，通过本机网页启用该组件。等待至少一条新见证写入。
-capture active --previous before.json
-# 通过本机网页回滚。等待至少一条新见证写入。
-capture rollback --previous active.json
-# 等待原任务成功结束、原租约释放、最后一条见证归档。
-capture completed --previous rollback.json
-python3 -B tools/ubuntu_web_continuity.py verify --web-metadata "$META" --witness-count 60 \
-    before.json active.json rollback.json completed.json
-```
-
-采样保留实际 Web 组件摘要、首页摘要、systemd 进程编号与调用标识，并从原任务的偏移量检查全部见证。归档暂时落后时，可以重新读取该阶段。只有使用相应正式渠道的实际网页完成启用与回滚，才能计入正式渠道验收。[本机更新和离线校验](install-linux.md#独立更新网页资源与服务)
+1. 先核对旧包与候选包的渠道、版本和 SHA-256。确认当前任务已结束，保存配置、历史和原任务编号。
+2. 在隔离环境中安装候选整包，确认本机采集、网页、MCP 和 Agent 使用同一版本。版本差异只允许出现在安装切换期间。核对原端口、HTTPS、访问授权、设备身份和历史记录。用原任务编号查回结果，检查串口只有一个读者。
+3. 演练回退时使用同渠道原完整包，检查旧版能否读取保留的数据。记录实际执行的平台、版本、入口和结果。正式渠道升级、离线安装、旧包回装分别记录。
 
 ## 刷机实板回归
 
@@ -122,14 +76,12 @@ URL 极速刷机要记录压缩包读取和板端确认写入的进度。至少�
 
 在 Ubuntu 22.04 上按[完整包构建指南](../development/complete-build.md#linux-amd64)演练同渠道 1.19.185 → 原生版 → 1.19.185，检查断网后的服务、授权、配置与原数据。原生阶段隐藏系统 Python 入口，验收脚本使用的解释器只负责驱动测试。Windows 使用干净账户核对安装后的 `decklab.exe`、Web、MCP 和独立助手。两平台均须另做实际硬件验收。
 
-复核 1.19.185 旧包时，用对应标签的工具核对 `onie_target.py`、`board_case_target.py`、`desktop_gnome_target.py` 和 `desktop_lxqt_target.py` 在应用目录和冻结运行库中的两份副本，与候选源码逐字节比对。原生包改为核对构建输入和实际板端行为。
-
 在 Linux 工位安装这一份候选 deb，从 DeckLab 网页选中已授权的 Debian 图形测试板，点「远程桌面」。确认由 `/usr/lib/decklab/desktop-worker/decklab-mcp-worker` 建立会话，浏览器收到能辨认的桌面画面。记录安装包摘要、板卡序列号、实际协议和首帧；结束后关闭测试会话。
 
 ```sh
-python3 tools/check_flash_release.py --version 1.19.0 \
+python3 tools/check_flash_release.py --version "$VERSION" \
   --linux /path/to/candidate.deb --windows /path/to/candidate.exe > flash-regression.json
-python3 tools/check_flash_release.py flash-regression.json --version 1.19.0 \
+python3 tools/check_flash_release.py flash-regression.json --version "$VERSION" \
   --linux /path/to/candidate.deb --windows /path/to/candidate.exe
 ```
 

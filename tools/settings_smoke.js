@@ -4,41 +4,33 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const net = require('node:net');
-const {spawn} = require('node:child_process');
+const {startStationFixture} = require('./browser_station_fixture');
 const {launchBrowser, stopBrowser} = require('./browser_launch');
 const root = path.resolve(__dirname, '..');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-settings-ui-'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-let control, collector, chrome, ws;
+let station, chrome, ws;
 (async () => {
-  const reservation = net.createServer();
-  await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
-  const port = reservation.address().port;
-  await new Promise(resolve => reservation.close(resolve));
-  fs.mkdirSync(path.join(temporary,'empty-ports'));
-  const seed = require('node:child_process').spawnSync('python3',['-c',"from decklab_core.storage import Store; import sys; s=Store(sys.argv[1]); s.bind({'serial':'FIXTURE-A','hostname':'fixture-a'},'fixture-physical-port','/fake/tty'); s.rename_attachment('fixture-port','fixture-left'); s.set_probe_settings('fixture-port',{'mode':'manual','command':''}); s.close()",path.join(temporary,'registry.sqlite3')],{cwd:root});
-  assert.equal(seed.status,0,seed.stderr.toString());
-  const hostEnvironment = {...process.env, DECKLAB_BASE:temporary, DECKLAB_MCP_ENABLED:'0', DECKLAB_AUTH_TOKEN:'', DECKLAB_BY_PATH:path.join(temporary,'empty-ports')};
-  collector = spawn('python3',['-m','decklab_core.collector_server'],{cwd:root,env:hostEnvironment,stdio:['ignore','ignore','ignore']});
-  control = spawn('python3', ['-m', 'decklab_core.control_server', String(port)], {cwd:root,
-    env:hostEnvironment, stdio:['ignore','ignore','pipe']});
-  let diagnostics = ''; control.stderr.on('data', chunk => {diagnostics = (diagnostics + chunk).slice(-4096);});
-  const address = 'http://127.0.0.1:' + port;
-  for (let n = 0; n < 100; n++) {
-    if (control.exitCode != null) throw new Error(diagnostics);
-    try {if ((await fetch(address + '/healthz')).ok) break;} catch (_) {}
-    await delay(50);
-  }
+  station = await startStationFixture('stationweb', 'TestSettingsBrowser', {DECKLAB_SETTINGS_BROWSER:'1'});
+  const {address, base} = station.ready;
+  assert.match(address, /^http:\/\/127\.0\.0\.1:\d+$/);
+  const readSaved = () => JSON.parse(fs.readFileSync(path.join(base, 'web-settings.json')));
   const launched = await launchBrowser(path.join(temporary, 'chrome'));
   chrome = launched.chrome;
   const tab = await (await fetch('http://127.0.0.1:' + launched.port + '/json/new?' + encodeURIComponent(address), {method:'PUT'})).json();
   ws = new WebSocket(tab.webSocketDebuggerUrl);
   await new Promise((resolve,reject) => {ws.onopen = resolve; ws.onerror = reject;});
+  const settingsRequests = [];
   let sequence = 0; const pending = new Map(), errors = [];
   ws.onmessage = event => {
     const message = JSON.parse(event.data);
     if (message.id) {const call = pending.get(message.id); pending.delete(message.id); message.error ? call.reject(message.error) : call.resolve(message.result);}
+    else if (message.method === 'Network.requestWillBeSent') {
+      const request = message.params.request;
+      if (request.method === 'POST' && new URL(request.url).pathname === '/api/settings') {
+        settingsRequests.push({url:request.url, body:JSON.parse(request.postData)});
+      }
+    }
     else if (message.method === 'Runtime.consoleAPICalled') console.log('page:',message.params.args.map(a=>a.value).join(' '));
     else if (message.method === 'Page.javascriptDialogOpening') console.log('dialog:',message.params.message);
     else if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text);
@@ -115,18 +107,26 @@ let control, collector, chrome, ws;
   assert.equal(await evaluate('document.querySelector("#setting-ssh-password").value'), '');
   await enter('#setting-ssh-password', 'temporary');
   await enter('#setting-ssh-password', '');
+  await rpc('Network.enable', {maxPostDataSize:65536});
   await enter('#setting-baud', '9600');
   await wait('document.querySelector(".settings-save-state").textContent === "有未保存的配置"');
+  await clickAction('查看改动');
+  await wait('document.querySelector(".settings-dialog .settings-status").textContent.includes("将保存：波特率")');
   await clickAction('保存配置');
   await wait('document.querySelector(".settings-save-state").textContent === "已保存，待重启"');
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(temporary, 'web-settings.json'))),
+  await rpc('Network.disable');
+  assert.deepEqual(settingsRequests, ['preview', 'save'].map(action => ({
+    url:address + '/api/settings', body:{action, revision:settingsSchema.revision,
+      configuration:{version:1, environment:{BAUD:'9600'}, documents:{}}},
+  })));
+  assert.deepEqual(readSaved(),
     {version:1,environment:{BAUD:'9600'},documents:{}}, 'a single edit must not pin other defaults');
   const share = await (await fetch(address + '/api/settings', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'export',include_secrets:false})})).json();
   assert.deepEqual(share.configuration.environment.SSH_PASSWORD,{$redacted:true});
   await click('#settings-tab-transfer');
   await evaluate(`(() => {const pack={format:'decklab-settings',version:1,configuration:{version:1,environment:{BAUD:'19200',TRANSFER_MAX_TOTAL_BYTES:'9007199254740993'}},browser:{language:'zh-CN',deviceOrder:{version:1,ids:['board:fixture-a','board:fixture-b']}},preferences:{version:1,boards:{'FIXTURE-A':{label:'fixture-imported'}},ports:{'fixture-port':{label:'fixture-imported-left'}}}};const file=new File([JSON.stringify(pack)],'preferences.json',{type:'application/json'});const transfer=new DataTransfer();transfer.items.add(file);const input=document.querySelector('.settings-dialog input[type=file]');input.files=transfer.files;input.dispatchEvent(new Event('change'));})()`);
   await wait('document.querySelector(".settings-dialog .settings-status").textContent.includes("已载入配置，尚未保存")');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(temporary, 'web-settings.json'))).environment.BAUD,'9600','import must not save automatically');
+  assert.equal(readSaved().environment.BAUD,'9600','import must not save automatically');
   assert.equal((await (await fetch(address+'/api/device-preferences')).json()).configuration.boards['FIXTURE-A'].label,'fixture-a','import must not apply registry preferences automatically');
   assert.equal(await sizeValue('#setting-transfer-max-total-bytes'), '9007199254740993 B');
   await enter(sizeInput, '1.5 GiB');
@@ -135,8 +135,8 @@ let control, collector, chrome, ws;
   await clickAction('保存配置');
   await wait('document.querySelector(".settings-dialog .settings-status").textContent.includes("配置已保存")');
   assert.equal(await evaluate('JSON.parse(localStorage.getItem("decklab.device-order.v1")).ids[0]'),'board:fixture-a');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(temporary, 'web-settings.json'))).environment.BAUD,'19200');
-  const savedSizes = JSON.parse(fs.readFileSync(path.join(temporary, 'web-settings.json'))).environment;
+  assert.equal(readSaved().environment.BAUD,'19200');
+  const savedSizes = readSaved().environment;
   assert.equal(savedSizes.TRANSFER_MAX_FILE_BYTES, '1610612736');
   assert.equal(savedSizes.TRANSFER_MAX_TOTAL_BYTES, '9007199254740993');
   assert.equal(await sizeValue(sizeInput), '1.5 GiB');
@@ -184,7 +184,7 @@ let control, collector, chrome, ws;
   await evaluate('DeckLabI18n.setLocale("en")');
   await wait('document.querySelector("#settings-tab-access").textContent === "Access & sharing"');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
-  const output = path.join(root,'dist/settings-ui'); fs.mkdirSync(output,{recursive:true});
+  const output = process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'build','settings-ui'); fs.mkdirSync(output,{recursive:true});
   for (const [name,width,height] of [['desktop',1360,1000],['mobile',390,844]]) {
     await rpc('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<600});
     const dimensions = await evaluate(`(() => {const dialog=document.querySelector('.settings-dialog');return {width:dialog.getBoundingClientRect().width,scroll:dialog.scrollWidth,client:dialog.clientWidth}})()`);
@@ -207,58 +207,29 @@ let control, collector, chrome, ws;
 
   await click('.settings-header button');
   await wait('!document.querySelector(".settings-dialog")');
-  await evaluate(`(() => {
-    const original = window.fetch.bind(window);
-    const seen = window.fixtureSettingsRequests = [];
-    let baud = '115200', revision = 'backend-v1';
-    window.fetch = async (url, init) => {
-      if (url === '/api/settings' && !init) {
-        const reply = await original(url, init);
-        return Response.json({...await reply.json(), remote_backend:true});
-      }
-      if (url !== '/api/settings?target=backend') return original(url, init);
-      if (init?.body) {
-        const body = JSON.parse(init.body);
-        seen.push({url, body});
-        if (body.action === 'preview') return Response.json({changes:['BAUD']});
-        baud = body.configuration.environment.BAUD;
-        revision = 'backend-v2';
-        return Response.json({revision});
-      }
-      return Response.json({configuration:{version:1, environment:{BAUD:baud}, documents:{}},
-        fields:[{name:'BAUD'}], document_names:[], revision, active_revision:'backend-v1'});
-    };
-  })()`);
   await click('#b-settings');
-  await wait('document.querySelector(".settings-header select")?.value === "web"');
+  await wait('!!document.querySelector(".settings-dialog[open]")');
+  assert.equal(await evaluate(`!!document.querySelector('.settings-header select, [data-field^="BACKEND_"], [data-field="MCP_PYTHON"]')`), false);
+  assert.equal(await evaluate('!!document.querySelector("#settings-tab-fleet") && !!document.querySelector("#settings-tab-plugins")'), true);
+  assert.equal(await sizeValue('#setting-baud'), '19200');
   await enter('#setting-public-origin', 'https://unsaved.example.test');
-  await evaluate(`(() => {const node=document.querySelector('.settings-header select');const confirm=window.confirm;
-    try {window.confirm=()=>false;node.value='backend';node.dispatchEvent(new Event('change'));}
+  await evaluate(`(() => {const confirm=window.confirm;
+    try {window.confirm=()=>false; document.querySelector('.settings-header button').click();}
     finally {window.confirm=confirm;} })()`);
-  assert.equal(await evaluate('document.querySelector(".settings-header select")?.value'), 'web');
+  assert.equal(await evaluate('!!document.querySelector(".settings-dialog[open]")'), true);
   assert.equal(await sizeValue('#setting-public-origin'), 'https://unsaved.example.test');
-  await enter('#setting-public-origin', '');
-  await evaluate(`(() => {const node=document.querySelector('.settings-header select');
-    node.value='backend';node.dispatchEvent(new Event('change'));})()`);
-  await wait('document.querySelector(".settings-header select")?.value === "backend"');
-  assert.equal(await sizeValue('#setting-baud'), '115200');
-  assert.equal(await evaluate('!!document.querySelector("#settings-tab-fleet")'), false);
-  assert.equal(await evaluate('!!document.querySelector("#setting-public-origin")'), false);
-  await enter('#setting-baud', '57600');
-  await clickAction('查看改动');
-  await wait('document.querySelector(".settings-dialog .settings-status").textContent.includes("将保存：波特率")');
-  await clickAction('保存配置');
-  await wait('document.querySelector(".settings-dialog .settings-status").textContent.includes("配置已保存")');
-  assert.deepEqual(await evaluate('fixtureSettingsRequests'), ['preview', 'save'].map(action => ({
-    url:'/api/settings?target=backend', body:{action, revision:'backend-v1',
-      configuration:{version:1, environment:{BAUD:'57600'}, documents:{}}},
-  })));
+  await enter('#setting-public-origin', applied.configuration.environment.PUBLIC_ORIGIN);
+  await click('.settings-header button');
+  await wait('!document.querySelector(".settings-dialog")');
   assert.equal((await (await fetch(address + '/api/settings')).json()).configuration.environment.BAUD, '19200');
   assert.deepEqual(errors,[]);
-  console.log('Settings browser checks passed: HTTPS validation, node scope, per-OS login masking, preview/save/import, personal order, desktop/mobile. The collector scans an empty directory and the remote node replies are fixtures.');
-})().catch(error => {console.error(error);process.exitCode=1;}).finally(async () => {
-  if (ws) ws.close();
-  await stopBrowser(chrome);
-  for (const child of [control,collector]) {if (child && child.exitCode == null) {child.kill('SIGTERM');await Promise.race([new Promise(resolve=>child.once('exit',resolve)),delay(2000)]);if(child.exitCode==null)child.kill('SIGKILL');}}
-  await fs.promises.rm(temporary,{recursive:true,force:true,maxRetries:10,retryDelay:100});
-});
+  console.log('Settings browser checks passed: HTTPS validation, local preview/save/restart, per-OS login masking, import, personal order, desktop/mobile. Only an offline registry fixture was used.');
+})().finally(async () => {
+  try {
+    if (ws) ws.close();
+    await stopBrowser(chrome);
+  } finally {
+    try { if (station) await station.close(); }
+    finally { await fs.promises.rm(temporary,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+  }
+}).catch(error => {console.error(error);process.exitCode=1;});

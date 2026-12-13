@@ -1,8 +1,6 @@
-"""Compare both clients on a private HTTP fixture. Never touch a real board."""
+"""Check the native CLI against v1.19.187 requests and receipts on a private HTTP fixture."""
 import base64
-import contextlib
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -13,12 +11,8 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qsl, urlsplit
-from unittest import mock
 
-import decklabctl
-from decklab_core.api_contract import execution_capabilities
-
-
+CONTRACT = Path(__file__).parent / 'contracts/cli-v187.json'
 GATEWAY = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY')
 REQUEST = 'original_0001'
 TASK = '1' * 24
@@ -53,12 +47,12 @@ class Handler(BaseHTTPRequestHandler):
             chunk = base64.b64decode(args.pop('data_b64'), validate=True)
             args['sha256'] = hashlib.sha256(chunk).hexdigest()
             station.received += len(chunk)
-        station.calls.append((self.command, route, args))
+        station.calls.append([self.command, route, args])
         result = {'ok': True}
         if route == 'devices':
             result['devices'] = BOARDS
         elif route == 'capabilities':
-            result.update(execution_capabilities('test', ['reset'], 'simulated'))
+            result.update(station.capabilities)
         elif route == 'logs':
             result['boots'] = [{'id': 'first'}]
         elif route.startswith('artifact-') and route != 'artifact-download':
@@ -133,7 +127,9 @@ class ClientParity(unittest.TestCase):
                           '--overwrite', '--source-channel', 'serial', '--destination-channel', 'ssh']
         }
         base = ['--url', 'http://127.0.0.1:%d' % server.server_port, '--device', 'Port:LAB1']
-        command_set = decklabctl.parser()._subparsers._group_actions[0].choices
+        # This is the last standalone client's wire contract. Only normalize ephemeral paths and nonces.
+        command_set = json.loads(CONTRACT.read_text(encoding='utf-8').replace('<temp>', json.dumps(str(root))[1:-1]))
+        server.capabilities = command_set['capabilities']['result']
         env = {k: v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
         env['NO_PROXY'] = env['no_proxy'] = '127.0.0.1'
         help_text = subprocess.check_output([GATEWAY, 'station-cli', '--help'], text=True, env=env)
@@ -141,24 +137,12 @@ class ClientParity(unittest.TestCase):
         for command in command_set:
             with self.subTest(command=command):
                 request = base + [command] + args.get(command, [])
-                pairs = []
-                for native in (False, True):
-                    server.received, server.calls, server.nonce = 0, [], ''
-                    server.kind, server.request_id = 'file-download', ''
-                    if native:
-                        out = subprocess.run([GATEWAY, 'station-cli', *request], env=env, capture_output=True,
-                                             timeout=10, text=True)
-                        code, data = out.returncode, out.stdout
-                    else:
-                        capture = io.StringIO()
-                        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(capture):
-                            code = decklabctl.main(request)
-                        data = capture.getvalue()
-                    self.assertEqual(code, 0, command + ': ' + data[:360])
-                    pairs.append((json.loads(data), server.calls))
-                    if command in ('file-fetch', 'file-get'):
-                        self.assertEqual(dest.read_bytes(), FILE)
-                        dest.unlink()
-                self.assertEqual(*pairs)
-                if command == 'exec':
-                    self.assertEqual(pairs[1][0]['output'], 'hello')
+                server.received, server.calls, server.nonce = 0, [], ''
+                server.kind, server.request_id = 'file-download', ''
+                out = subprocess.run([GATEWAY, 'station-cli', *request], env=env, capture_output=True,
+                                     timeout=10, text=True, encoding='utf-8')
+                self.assertEqual(out.returncode, 0, command + ': ' + out.stdout[:360])
+                self.assertEqual(dict(result=json.loads(out.stdout), calls=server.calls), command_set[command])
+                if command in ('file-fetch', 'file-get'):
+                    self.assertEqual(dest.read_bytes(), FILE)
+                    dest.unlink()

@@ -115,7 +115,7 @@ function harness(options = {}) {
     }
   }
   const get = id => {
-    if (id === 'b-settings' || id === 'settings-activation-details' || id === 'settings-node-target') {
+    if (id === 'b-settings' || id === 'settings-activation-details') {
       const field = findId(id === 'b-settings' ? elements.get('workbench-actions') : document.body, id);
       if (field) return field;
     }
@@ -396,7 +396,7 @@ function harness(options = {}) {
   };
   const timer = delay => [...timers.entries()].find(([, t]) => t.delay === delay);
   const fire = id => { const t = timers.get(id); timers.delete(id); assert.ok(t); t.fn(); };
-  return { get, check, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
+  return { get, findId, check, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
     clientId: sandbox.DeckLabUI.clientId, clientFetch:sandbox.DeckLabUI.fetch,
     showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
     wiring: sandbox.DeckLabControlSlots, diagnosis: sandbox.DeckLabWiringDiagnosis,
@@ -750,7 +750,7 @@ test('closing a pending update check cannot restore an obsolete installation off
   assert.equal(h.requests.some(r => r.url === '/api/update-install'), false);
 });
 
-test('a local package installation ignores same-version receipts from a desktop or TitanX add-on', async () => {
+test('a local package installation ignores same-version receipts from other components', async () => {
   const h = harness();
   h.take('/api/access').resolve({version:'1.19.7'});
   h.get('decklab-version').click();
@@ -760,7 +760,7 @@ test('a local package installation ignores same-version receipts from a desktop 
   h.get('update-open-installer').click();
   h.take('/api/update-install').resolve({state:'install-started'}); await drain();
   const poll = h.intervals.find(item => item.delay === 20000).fn;
-  for (const component of ['desktop', 'titanx']) {
+  for (const component of ['desktop', 'titanx', 'web', 'web-rollback']) {
     poll();
     h.take('/api/access').resolve({version:'1.20.0',update_install_failure:{version:'1.20.0',component,error:'附件安装失败'},
       update_install_status:{version:'1.20.0',component,state:'installed'}});
@@ -847,78 +847,72 @@ test('local Ubuntu update starts the system installer and reports a busy station
   assert.equal(h.get('update-open-installer').disabled, false);
 });
 
-test('Ubuntu web-only update waits for its component activation and prompts reload without changing the package', async () => {
-  let reloads = 0;
-  const h = harness({reload: () => { reloads++; }});
-  const poll = () => h.fire(h.timer(1000)[0]);
-  const baseline = {version:'1.19.116', package_version:'1.19.116', web_component_version:null};
-  h.take('/api/access').resolve(baseline);
-  h.get('decklab-version').click();
-  h.take('/api/update-check').resolve({current:'1.19.116',latest:'1.20.0',available:false,platform:'linux',
-    web_component:{version:'1.20.0',size:120000,can_install:true}});
-  await drain();
-  assert.equal(h.get('update-install').hidden, true);
-  assert.equal(h.get('update-web').hidden, false);
-  assert.match(h.get('update-web-summary').textContent, /v1\.20\.0 · /);
-  h.get('update-open-web').click();
-  const start = h.take('/api/update-install');
-  assert.deepEqual(start.body, {version:'1.20.0', component:'web'});
-  assert.equal(h.get('update-check').disabled, true);
-  assert.equal(h.get('update-open-installer').disabled, true);
-  start.resolve({ok:true,state:'install-started',component:'web'});
-  await drain();
-  assert.match(h.get('update-install-status').textContent, /正在下载并校验网页组件/);
-  poll();
-  h.take('/api/access').resolve({...baseline, update_install_failure:{version:'1.20.0',error:'整包更新失败'}});
-  await drain();
-  assert.equal(h.get('update-open-web').disabled, true, 'an old package receipt cannot finish web installation');
-  poll();
-  h.take('/api/access').resolve({...baseline, update_install_status:{version:'1.20.0',component:'web',state:'installing'}});
-  await drain();
-  assert.match(h.get('update-install-status').textContent, /正在安装网页组件/);
-  poll();
-  h.take('/api/access').resolve({...baseline, update_install_status:{version:'1.20.0',component:'web',state:'installed'}});
-  await drain();
-  assert.equal(h.get('update-open-web').disabled, true, 'a receipt alone cannot claim active web assets');
-  assert.equal(h.get('web-refresh-notice').hidden, true);
-  poll();
-  h.take('/api/access').resolve({...baseline, web_component_version:'1.20.0',
-    update_install_status:{version:'1.20.0',component:'web',state:'installed'}});
-  await drain();
-  assert.equal(h.get('update-open-web').hidden, true);
-  assert.equal(h.get('update-open-installer').disabled, false);
-  assert.equal(h.get('decklab-version').textContent, 'v1.19.116');
-  assert.match(h.get('update-install-status').textContent, /网页已更新/);
-  assert.equal(h.get('web-refresh-label').textContent, 'DeckLab 网页已更新');
-  assert.equal(h.get('web-refresh-version').textContent, 'v1.20.0');
-  assert.equal(h.timer(1000), undefined, 'a settled update stops the short receipt poll');
-  h.get('web-refresh-page').click();
-  assert.equal(reloads, 1);
+test('legacy web metadata never offers an update, polls an installer or prompts a reload', async () => {
+  for (const platform of ['linux', 'windows']) {
+    const h = harness();
+    const baseline = {version:'1.19.116', package_version:'1.19.116', admin_signed_in:true};
+    const offer = {current:baseline.version, latest:'1.20.0', available:false, platform,
+      web_component:{version:'1.20.0', size:120000, can_install:true}, web_update_status:'split-unavailable'};
+    h.take('/api/access').resolve({...baseline, web_component_version:'1.19.117',
+      update_install_status:{version:'1.20.0', component:'web', state:'downloading'}});
+    await drain();
+    h.take('/api/update-check').resolve(offer);
+    await drain();
+    assert.equal(h.get('decklab-version').classList.contains('has-update'), false);
+    h.get('decklab-version').click();
+    h.take('/api/update-check').resolve(offer);
+    await drain();
+    assert.match(h.get('update-status').textContent, /暂无更新/);
+    assert.equal(h.get('update-install').hidden, true);
+    for (const id of ['update-web', 'update-open-web', 'update-web-status', 'update-rollback']) {
+      assert.equal(h.findId(h.get('update-dialog'), id), undefined);
+    }
+    h.get('update-open-installer').click();
+    h.intervals.find(item => item.delay === 20000).fn();
+    h.take('/api/access').resolve({...baseline, web_component_version:'1.20.0',
+      update_install_status:{version:'1.19.117', component:'web-rollback', state:'installing'}});
+    await drain();
+    assert.equal(h.get('web-refresh-notice').hidden, true);
+    assert.equal(h.get('decklab-version').textContent, 'v1.19.116');
+    assert.equal(h.get('update-check').disabled, false);
+    assert.equal(h.requests.some(r => r.url.startsWith('/api/update-') && r.url !== '/api/update-check'), false);
+  }
 });
 
-test('web-only updates use separate failure receipts and do not hide the package option', async () => {
-  const h = harness();
-  h.take('/api/access').resolve({version:'1.19.116',web_component_version:null});
+test('an interrupted package request follows its original receipt despite legacy web offers', async () => {
+  let reloads = 0;
+  const h = harness({reload: () => { reloads++; }});
+  const baseline = {version:'1.19.116', package_version:'1.19.116'};
+  h.take('/api/access').resolve(baseline);
   h.get('decklab-version').click();
-  h.take('/api/update-check').resolve({current:'1.19.116',latest:'1.20.0',available:true,platform:'linux',local_install:true,
-    package:{url:'https://updates.example.test/decklab.deb'}, web_component:{version:'1.20.0',size:120000,can_install:true}});
+  h.take('/api/update-check').resolve({current:baseline.version, latest:'1.20.0', available:true, platform:'linux',
+    local_install:true, package:{url:'https://updates.example.test/decklab.deb'},
+    web_component:{version:'1.20.0', size:120000, can_install:true}});
   await drain();
-  assert.equal(h.get('update-install').hidden, false);
-  h.get('update-open-web').click();
-  h.take('/api/update-install').resolve({ok:true,state:'install-started',component:'web'});
+  assert.equal(h.findId(h.get('update-dialog'), 'update-open-web'), undefined);
+  h.get('update-open-installer').click();
+  const start = h.take('/api/update-install');
+  assert.deepEqual(start.body, {version:'1.20.0'});
+  start.reject(new Error('connection closed'));
   await drain();
-  h.intervals.find(item => item.delay === 20000).fn();
-  h.take('/api/access').resolve({version:'1.19.116',update_install_failure:{version:'1.20.0',component:'web',error:'网页签名校验失败'}});
-  await drain();
-  assert.equal(h.get('update-open-web').disabled, false);
-  assert.equal(h.get('update-open-installer').hidden, false);
-  assert.equal(h.get('update-install-status').textContent, '网页签名校验失败');
+  assert.match(h.get('update-install-status').textContent, /暂未确认/);
   h.get('update-check').click();
-  h.take('/api/update-check').resolve({current:'1.19.116',latest:'1.20.0',available:false,platform:'linux',
-    web_component:{version:'1.20.0',size:120000,can_install:false}});
+  h.take('/api/access').resolve({...baseline, web_component_version:'1.20.0',
+    update_install_status:{version:'1.20.0', component:'web', state:'installed'}});
   await drain();
-  assert.equal(h.get('update-web').hidden, true);
-  assert.equal(h.get('update-open-web').hidden, true);
+  assert.equal(h.get('update-open-installer').disabled, true);
+  assert.equal(h.get('web-refresh-notice').hidden, true);
+  h.get('update-check').click();
+  h.take('/api/access').resolve({version:'1.20.0', package_version:'1.20.0',
+    update_install_status:{version:'1.20.0', state:'installed'}});
+  await drain();
+  assert.equal(h.requests.filter(r => r.url === '/api/update-install').length, 1);
+  assert.equal(h.get('update-open-installer').hidden, true);
+  assert.equal(h.get('web-refresh-label').textContent, 'DeckLab 服务端已更新');
+  assert.equal(h.get('web-refresh-version').textContent, 'v1.20.0');
+  assert.equal(h.timer(1000), undefined);
+  h.get('web-refresh-page').click();
+  assert.equal(reloads, 1);
 });
 
 test('low log-disk space is visible without disabling terminal access', async () => {
@@ -5688,24 +5682,22 @@ test('runtime diagnostics are on demand and separate the web and collector statu
   assert.equal(h.get('diagnostics-refresh').disabled, false);
 });
 
-test('settings activation diagnostics read the requested node without showing configuration values', async () => {
+test('workstation settings and activation diagnostics use the same local endpoint', async () => {
   const h = harness();
   assert.equal(h.requests.some(r => r.url.startsWith('/api/settings')), false);
   const config = {environment:{}, documents:{}};
   h.get('b-settings').click();
-  h.take('/api/settings').resolve({remote_backend:true, fields:[], configuration:config});
+  h.take('/api/settings').resolve({fields:[{name:'BAUD'}], configuration:config});
   h.take('/api/device-preferences').resolve({}, 403);
   await drain();
-  const node = h.get('settings-node-target');
-  node.value = 'backend';
-  node.emit('change');
-  h.take('/api/settings', r => r.url === '/api/settings?target=backend').resolve({fields:[], configuration:config});
-  h.take('/api/device-preferences').resolve({}, 403);
-  await drain();
+  assert.equal(h.findId(h.document.body, 'settings-node-target'), undefined);
+  assert.doesNotMatch(h.document.body.textContent, /节点间连接|后端 HTTPS|MCP Python/);
+  assert.ok(h.findId(h.document.body, 'settings-tab-fleet'));
+  assert.ok(h.findId(h.document.body, 'settings-tab-plugins'));
   h.get('settings-activation-details').click();
-  h.take('/api/settings', r => r.url === '/api/settings?target=backend').resolve({
+  h.take('/api/settings', r => r.url === '/api/settings').resolve({
     revision:'saved', active_revision:'active', configuration:{environment:{STATIC:'/fixture/private'}},
-    activation:{state:'unknown', mode:'backend', revision:'saved', phase:'waiting-collector-revision',
+    activation:{state:'unknown', mode:'web-and-collector', revision:'saved', phase:'waiting-collector-revision',
       http_status:504, steps:[{phase:'requesting-collector-restart', at_ms:1700000000000}]},
   });
   await drain();
@@ -8013,10 +8005,10 @@ test('batch repair preserves completed receipts and requires a matching controll
 });
 
 test('batch repair pairs the reviewed binding and original AI choice with the collector', async () => {
-  const serial = 'SN-a0', requests = [];
+  const serial = 'SN-a0';
   for (const [prior, bound, allow] of [['', serial, true], [serial, '', false], ['', '', false], [serial, serial, true]]) {
     const panel = await openBatchPanel(null, prior);
-    const {h, byId, origin, controllers, slot} = panel;
+    const {h, byId, dialog, origin, controllers, slot} = panel;
     const toggle = value => {
       const box = byId('wiring-batch-allow-agent');
       box.checked = value;
@@ -8046,22 +8038,26 @@ test('batch repair pairs the reviewed binding and original AI choice with the co
     const retry = submit();
     assert.deepEqual(retry.body, {action:'retry-slot-save', origin, key:'A/0', serial,
       expected_serial:bound, allow_agent:allow});
-    requests.push(retry.body);
     retry.resolve({state:'identity-bound-slot-unsaved', reason:'wiring-changed'});
     await drain();
     assert.equal(repair().disabled, true);
+    assert.match(dialog.textContent, /接线或槽位清单已变化/);
     list().resolve({...inventory, revision:'changed', bindings:bound ? [] : [{origin, ...slot(0, serial)}]});
     await drain();
     assert.equal(repair().disabled, true);
     byId('wiring-batch-scan').click();
     await scan(bound ? '' : serial);
-    assert.equal(submit().body.expected_serial, bound ? '' : serial);
+    const reviewed = submit();
+    assert.deepEqual(reviewed.body, {action:'retry-slot-save', origin, key:'A/0', serial,
+      expected_serial:bound ? '' : serial, allow_agent:allow});
+    reviewed.resolve({ok:true, state:'saved', revision:'r'.repeat(64)});
+    await drain();
+    assert.match(dialog.textContent, /槽位接线已保存/);
+    assert.equal(repair(), undefined);
+    assert.equal(h.requests.filter(r => r.body?.action === 'retry-slot-save').length, 2);
+    list().resolve({...inventory, revision:'r'.repeat(64), bindings:[{origin, ...slot(0, serial)}]});
+    await drain();
   }
-  // Replay the exact browser payloads against temporary settings, including changes after discovery.
-  const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-  require('node:child_process').execFileSync(python, ['-c',
-    "import sys,json; sys.path.insert(0,'tests'); from test_control_slots import check_batch_retries; check_batch_retries(json.load(sys.stdin))"],
-    {cwd:path.join(__dirname, '..'), input:JSON.stringify(requests)});
 });
 
 test('late batch repair success and failure cannot alter another task or release its pending repair', async () => {
@@ -8426,13 +8422,13 @@ test('a delayed resume cannot turn a rejected batch into its blocker', async () 
   assert.ok(!dialog.textContent.includes(task.id));
 });
 
-test('batch panel explains a station backend without the batch route', async () => {
+test('batch panel explains a station without the batch route', async () => {
   const {h, dialog, byId, tick} = await openBatchPanel();
   tick(0);
   byId('wiring-batch-start').click();
   h.take('/api/identify-batch').resolve({error:'not found'}, 404);
   await drain();
-  assert.match(dialog.textContent, /当前工位不支持批量识别，请升级工位后端/);
+  assert.match(dialog.textContent, /当前工位不支持批量识别，请更新 DeckLab/);
   assert.doesNotMatch(dialog.textContent, /not found/);
   assert.equal(byId('wiring-batch-start').disabled, false, 'the same selection can be retried after an upgrade');
 });

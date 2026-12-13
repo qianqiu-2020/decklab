@@ -58,7 +58,7 @@ TitanX 按节点、槽位和物理序列号登记由 DeckLab 接管的板卡。E
 
 ### 怎样从原组件交接到 DeckLab
 
-1. **选一块工位试点。** 双方先记下 TitanX 工位、硬件序列号、串口线、刷机 USB 和电源控制槽位，以及仍会直接访问它们的服务、后台探测和用例步骤。DeckLab 安装在持有串口和 USB 的上位机，按实际接线配置设备。已有控制器可在适配和回读验证通过后继续使用。 [部署方式](distributed-nodes.md) · [控制器配置](hardware-control.md)
+1. **选一块工位试点。** 双方先记下 TitanX 工位、硬件序列号、串口线、刷机 USB 和电源控制槽位，以及仍会直接访问它们的服务、后台探测和用例步骤。DeckLab 安装在持有串口和 USB 的上位机，按实际接线配置设备。已有控制器可在适配和回读验证通过后继续使用。 [工位架构](architecture.md) · [控制器配置](hardware-control.md)
 2. **在空闲窗口切换控制权。** 让该板在途任务结束，暂停后续派发和其他入口针对该板的探测、自动恢复或刷机。确认原串口进程已实际释放端口，再由 DeckLab 开始采集。接管后同一串口只由 DeckLab 采集，输入经 DeckLab 会话发送。复位、上下电和刷机 USB 在同一时刻也只交给一个执行方。 [终端协调](console-transactions.md)
 3. **核对现有用例怎么访问板。** TitanX edge 保留调度所需的工位和用例运行能力。仍直接打开串口、调用刷机 USB 或驱动控制器的步骤，需改走 DeckLab 已有接口，或在迁移期间显式交接控制权。两边确认一方已释放，另一方再接入。同一板的设备管理切换完成后，TitanX 的原板卡管理入口和后台操作应停止直接操作该板。 [平台调用和占用](platform-integration.md)
 4. **实测并记录切换结果。** 用开发者的访问身份打开设备链接，核对序列号和日志，再在空闲窗口内验证一个获授权的板级动作，读回板上结果。用同一工位跑一轮约定的现有用例，核对任务结果和控制权归还。若需要回退，先确认 DeckLab 的原任务已结束并释放设备，再恢复 TitanX 原组件的访问。
@@ -116,7 +116,7 @@ TitanX 内部调用可沿用设备服务的 `POST /device/flash`。请求包含 
 ## 接入现有团队用例
 
 1. **TitanX 侧**提供 HTTPS 站点和服务身份的访问令牌。该身份需要能读团队目录、查工位、创建和启动计划、按需取消，以及读回任务结果。准备一个已完成自动化的可执行用例，让对应工位在线、空闲且未被其他人领取。
-2. **DeckLab 侧**在「系统配置 → 访问与共享 → 团队用例（TitanX）」保存平台 HTTPS 地址和令牌。地址填写站点根地址，例如 `https://platform.example.test`。自动部署可用 `DECKLAB_TEST_PLATFORM_URL` 和 `DECKLAB_TEST_PLATFORM_TOKEN_FILE`，令牌文件仅给采集服务读取。网页保存的地址与令牌优先；更换站点时重新填写令牌。分离部署时在采集节点配置。 [环境变量参考](../reference/environment.md)
+2. **DeckLab 侧**在「系统配置 → 访问与共享 → 团队用例（TitanX）」保存平台 HTTPS 地址和令牌。地址填写站点根地址，例如 `https://platform.example.test`。自动部署可用 `DECKLAB_TEST_PLATFORM_URL` 和 `DECKLAB_TEST_PLATFORM_TOKEN_FILE`，令牌文件仅给采集服务读取。网页保存的地址与令牌优先；更换站点时重新填写令牌。 [环境变量参考](../reference/environment.md)
 3. **DeckLab 操作者**以主访问身份打开设备页「用例库 → TitanX 团队用例」，查看用例前提、步骤和预期结果，选择 `1–100` 轮，再点「在当前板上执行」。未登记工位的设备可以浏览目录。Agent 可以用 MCP 的 `list_team_test_cases`、`get_team_test_case` 和 `run_team_test_case` 查找并执行用例。网页接口可用 `GET /api/team-test-cases` 读用例，在同一主访问身份下调用 `POST /api/task-start`，示例如下。 [目录和任务 API](../reference/http-api.md)
 
 ```json
@@ -207,9 +207,10 @@ Go 工位会在向 TitanX 创建计划及请求启动前保存原任务。提交
 | Agent 图形用例 | Agent 从上位机连到目标板，截取操作前画面，点击一个已约定的控件并观察到预期变化。TitanX 可回看前后 PNG 和对应任务回执，最后确认会话关闭。用例涉及拖动或文字输入时，分别增加对应画面或应用结果。 |
 | 异常处理 | 在隔离环境覆盖工位与接线不符、旧截图和输入回执丢失。结果应能定位到原设备和原请求，且不会重复执行或错用其他板。 |
 
-可先运行隔离合同测试核对现有派发和桌面回执。桌面 MCP 图片测试需要安装 `requirements-mcp.txt` 中的依赖。真实工位通过以上联调后，再登记 TitanX 侧的接入结果。
+在 Linux 源码目录可先用原生隔离测试核对用例派发、设备绑定和桌面回执。真实工位通过以上联调后，再登记 TitanX 侧的接入结果。
 
 ```sh
-python3 -m unittest discover -s tests -p test_team_cases.py
-python3 -m unittest discover -s tests -p test_desktop.py
+cd native/mcp-gateway
+go test -modfile=registry-slice.mod -tags=decklab_registry_slice ./internal/stationcases ./internal/stationtitanx ./internal/stationdesktop
+go test -modfile=registry-slice.mod -tags=decklab_registry_slice ./internal/stationcore ./internal/stationweb -run 'Test(Case|Desktop|TitanX)'
 ```

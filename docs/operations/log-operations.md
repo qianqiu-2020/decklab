@@ -7,6 +7,12 @@ count and timestamps, log status, the most recent serial health check, and any
 input owner. The details are loaded on demand from the current records. Opening
 or refreshing the dialog does not send commands to the board.
 
+Closing a browser tab leaves capture running. On Linux, restarting only
+`decklab.service` leaves the serial reader in `decklab-collector.service`
+running. A collector restart interrupts capture. Allow for this when
+[upgrading Linux](install-linux.md) or [restarting a Windows station](install-windows.md).
+Check the daily archive after reconnecting. Keep a single reader on each port.
+
 The serial continuity timeline shows capture start, interruption, pause,
 collector shutdown, and archive write failure or recovery. A browser replay
 gap belongs to the current browser view and indicates that it recovered the
@@ -94,10 +100,12 @@ Retention removes files only: board identity, labels, command/session history an
 database backups remain. Enable it only when removing old log files is desired;
 deleted archives are not recoverable through the application.
 
-Ubuntu: add the settings to `/etc/decklab/decklab.env`, then restart the collector.
-Windows: set the environment values before starting the installed launcher, for
-example `$env:DECKLAB_LOG_RETENTION_DAYS = '30'`. Configuration changes require
-a collector/host restart. Editing control/UI alone does not reload them.
+For startup defaults on Ubuntu, edit `/etc/decklab/decklab.env`. After
+active tasks finish, restart the collector and Web service together with
+`sudo systemctl restart decklab-collector decklab`. On Windows, set the
+environment in PowerShell before starting `.\decklab.exe` from that session.
+For example, use `$env:DECKLAB_LOG_RETENTION_DAYS = '30'`. Settings already
+saved through the Web interface take precedence over startup defaults.
 
 ## Disk status
 
@@ -114,13 +122,17 @@ existing DeckLab access to open the exact line in the archive.
 
 ## Share a diagnostic summary
 
+Use the installed Go client on an authorized workstation. Set `DECKLAB_URL`
+to the station address and supply an authorized `DECKLAB_TOKEN` through the
+environment. On Windows, run `.\decklabctl.cmd` from the installation directory.
+
 ```sh
 decklabctl diagnostics > decklab-diagnostics.json
 ```
 
 `GET /api/diagnostics` returns the same JSON. It uses an explicit field allowlist:
-application/Python/platform versions, uptime, disk summary, retention statistics
-and board/session logging status. Board identifiers are hashed; no raw serials,
+application and Go versions, platform, uptime, disk summary, retention statistics,
+management status and board/session logging status. Board identifiers are hashed; no raw serials,
 labels, USB/tty paths, hostnames, IP addresses, SSH titles, commands, raw error
 messages, log contents, tokens or passwords are included. This summary is useful
 for an issue report; detailed local health/log inspection remains separate.

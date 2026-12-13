@@ -1,21 +1,16 @@
 package stationupdate
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"syscall"
 	"time"
 	"unsafe"
 
-	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationtitanx"
 	"golang.org/x/sys/windows"
 )
@@ -28,24 +23,9 @@ func trusted(path string, dir bool, _ int) error {
 	}
 	data, ok := fi.Sys().(*syscall.Win32FileAttributeData)
 	if !ok || data.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0 || dir != fi.IsDir() || !dir && !fi.Mode().IsRegular() {
-		return errSlot
+		return errInstallation
 	}
 	return nil
-}
-func assetDirectory(root string) (string, error) {
-	local := os.Getenv("LOCALAPPDATA")
-	if privileged() || !filepath.IsAbs(local) || trusted(local, true, 0) != nil {
-		return "", errSlot
-	}
-	parent := filepath.Join(local, "DeckLab")
-	if e := trusted(parent, true, 0); e != nil && !os.IsNotExist(e) {
-		return "", errSlot
-	}
-	absolute, e := filepath.EvalSymlinks(root)
-	if e != nil {
-		return "", errSlot
-	}
-	return filepath.Join(parent, "web-"+digest([]byte(strings.ToLower(absolute)))), nil
 }
 func writable(path string) bool {
 	f, e := os.CreateTemp(path, ".write-test-")
@@ -66,90 +46,11 @@ func interactive() bool {
 	ok, _, _ := dll.NewProc("GetUserObjectInformationW").Call(station, 1, uintptr(unsafe.Pointer(&flags[0])), unsafe.Sizeof(flags), uintptr(unsafe.Pointer(&n)))
 	return ok != 0 && flags[2]&1 != 0
 }
-func (s *Service) available() bool      { return interactive() || s.WebStatus() == "ready" }
-func (s *Service) PackageAllowed() bool { return s != nil && s.setupErr == nil && interactive() }
-
-// Validate the same snapshot whose process IDs will be checked after reload.
-func (s *Service) station(ctx context.Context) object {
-	if !s.WebSupported() {
-		return nil
-	}
-	b, err := stationowner.ReadProcessReceipt(ctx, s.Base)
-	if err != nil {
-		return nil
-	}
-	observed := decode(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")))
-	if observed["state"] != "running" && observed["state"] != "web-exited" || !maps.Equal(child(observed, "web_compatibility"), s.assets.identity) || observed["agent_pid"] == nil || observed["backend_pid"] == nil {
-		return nil
-	}
-	return observed
-}
-func (s *Service) WebStatus() string {
-	if privileged() {
-		return "administrator-token"
-	}
-	if s.station(context.Background()) == nil {
-		return "split-unavailable"
-	}
-	return "ready"
-}
-func (s *Service) restart(ctx context.Context) (reload, error) {
-	if privileged() || s == nil || s.reload == nil {
-		return nil, errReady
-	}
-	before := s.station(ctx)
-	if before == nil || before["web_runtime"] != s.WebRuntime() || !reflect.DeepEqual(before["web_component"], s.WebComponent()) {
-		return nil, errReady
-	}
-	return func(target *slot) error {
-		identity, e := Compatibility(s.Root, s.Platform)
-		if e != nil || !maps.Equal(identity, s.assets.identity) {
-			return errVersion
-		}
-		observed, e := s.reload(ctx)
-		if e != nil || observed["web_pid"] == nil || observed["web_runtime"] != target.runtimeHash() || !reflect.DeepEqual(observed["web_component"], target.component()) {
-			return errReady
-		}
-		if !sameStationWorkers(before, observed) {
-			return errReady
-		}
-		return nil
-	}, nil
-}
-
-func sameStationWorkers(before, observed object) bool {
-	if run := get(before, "run_id"); run != "" && get(observed, "run_id") != run {
-		return false
-	}
-	for _, k := range []string{"agent_pid", "backend_pid"} {
-		if fmt.Sprint(observed[k]) != fmt.Sprint(before[k]) {
-			return false
-		}
-	}
-	return true
-}
+func (s *Service) available() bool { return interactive() }
 
 func (s *Service) submit(ctx context.Context, r request) error {
 	if !s.gate.TryLock() {
 		return errBusy
-	}
-	if r.kind == "web" || r.kind == "web-rollback" {
-		if s.WebStatus() != "ready" {
-			s.gate.Unlock()
-			return errReady
-		}
-		args := []string{"update-web", "--version", r.version}
-		if r.kind == "web-rollback" {
-			args = []string{"update-web", "--rollback", "--rollback-version", r.version, "--rollback-token", r.token}
-		}
-		worker := exec.Command(filepath.Join(s.Root, "decklab.exe"), args...)
-		worker.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_BREAKAWAY_FROM_JOB}
-		if e := worker.Start(); e != nil {
-			s.gate.Unlock()
-			return errUnavailable
-		}
-		go func() { defer s.gate.Unlock(); _ = worker.Wait() }()
-		return nil
 	}
 	if !interactive() {
 		s.gate.Unlock()
@@ -246,5 +147,4 @@ func (s *Service) FinishSetup() {
 		}
 	}()
 }
-func quietInput() error          { return errUnavailable }
-func launchRuntime(string) error { return errReady }
+func quietInput() error { return errUnavailable }

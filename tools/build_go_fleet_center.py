@@ -11,7 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from decklab_core.version import __version__
+from tools.release_inputs.version import __version__
 from tools.frontend_assets import prepare_frontend
 
 SOURCE = ROOT / 'native/fleet-center'

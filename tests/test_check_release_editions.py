@@ -8,8 +8,9 @@ import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from decklab_core.updates import ESPHOME_BOARD_COMPONENTS, MODBUS_COMPONENTS, component_name
+from tools.release_inputs.updates import ESPHOME_BOARD_COMPONENTS, MODBUS_COMPONENTS, component_name
 from tools.build_modbus_driver import ESPHOME
+from tools.native_station_assets import BROWSER, SCRIPTS, STATION_RESOURCES
 from tools.build_native_gateway import gateway_source_inputs
 from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, check_windows_worker_source, worker_name
 from tools.check_release_editions import (XTERM_GO_LICENSE, checkout_crlf_hash, community_windows_checkout,
@@ -24,21 +25,28 @@ from tools.windows_offline import offline_names as windows_offline_names
 
 
 class ReleaseEditionTests(unittest.TestCase):
+    def reference(self):
+        return {'index.html': '0' * 64, 'static/app.js': '1' * 64,
+                **dict.fromkeys(STATION_RESOURCES, '3' * 64)}
+
     def candidates(self):
+        reference = self.reference()
+        station = public_windows_rows(reference)
         candidates = {}
         for edition in ('community', 'internal'):
-            linux = {}
-            windows = {}
+            linux, windows, rows, native = {}, {}, {}, {}
             for profile in ('station', 'complete'):
-                linux[profile] = {'index.html': '0' * 64, 'static/app.js': '1' * 64}
-                windows[profile] = {'python': 'a' * 64,
-                                    'browser': browser_source_digest(linux[profile])}
-            candidates[edition] = {'linux': linux, 'windows': windows, 'assets': {}}
+                linux[profile] = dict(reference)
+                native[profile] = 'a' * 64
+                rows[profile] = {'station': dict(station), 'browser': browser_source_files(reference)}
+                windows[profile] = {'station': source_digest(station), 'native-gateway': native[profile],
+                                    'browser': browser_source_digest(reference)}
+            candidates[edition] = {'linux': linux, 'windows': windows, 'assets': {}, 'native': native,
+                                   'windows_rows': rows}
         return candidates
 
-    def report(self, editions, public_native=None):
-        reference = {'index.html': '0' * 64, 'static/app.js': '1' * 64}
-        return compare('1.2.3', editions, 'c' * 40, reference, 'a' * 64, public_native)
+    def report(self, editions, public_native='a' * 64):
+        return compare('1.2.3', editions, 'c' * 40, self.reference(), public_native)
 
     def test_all_four_profiles_share_sources(self):
         self.assertTrue(self.report(self.candidates())['application_matches'])
@@ -50,7 +58,7 @@ class ReleaseEditionTests(unittest.TestCase):
             candidate['windows'].pop('station')
         report = self.report(candidates)
         self.assertTrue(report['application_matches'])
-        self.assertEqual(set(report['source_digests']['python']),
+        self.assertEqual(set(report['source_digests']['station']),
                          {'public-commit', 'windows-community-complete', 'windows-internal-complete'})
 
     def worker(self, platform, sources):
@@ -106,7 +114,7 @@ class ReleaseEditionTests(unittest.TestCase):
                 for profile in ('complete', 'station'):
                     result['terminal_workers'][platform][profile] = self.worker(platform + '-amd64', sources)
                     result['assets'][platform + ('-station' if profile == 'station' else '')] = {'sha256': 'a' * 64}
-        reference = dict(editions['community']['linux']['complete'], **{'decklab_core/terminal_worker.js': 'f' * 64})
+        reference = self.reference()
         def verify():
             return compare('1.2.3', editions, 'c' * 40, reference, 'a' * 64, terminal_sources=sources)
         result = verify()
@@ -306,18 +314,18 @@ class ReleaseEditionTests(unittest.TestCase):
     def test_missing_or_different_file_and_stale_receipt_distinguished(self):
         editions = self.candidates()
         editions['internal']['linux']['station']['static/new.js'] = '9' * 64
-        editions['community']['windows']['complete']['python'] = '7' * 64
+        editions['community']['windows']['complete']['station'] = '7' * 64
         report = self.report(editions)
         self.assertFalse(report['application_matches'])
         self.assertEqual(report['linux_application']['different_paths'], ['static/new.js'])
-        self.assertCountEqual(report['missing_or_different_digests'], ['python', 'browser'])
+        self.assertCountEqual(report['missing_or_different_digests'], ['station', 'browser'])
 
     def test_missing_evidence_on_all_four_windows_profiles_is_not_a_match(self):
         editions = self.candidates()
         for candidate in editions.values():
             for profile in candidate['windows'].values():
-                profile['python'] = None
-        self.assertEqual(self.report(editions)['missing_or_different_digests'], ['python'])
+                profile['station'] = None
+        self.assertEqual(self.report(editions)['missing_or_different_digests'], ['station'])
 
     def test_public_native_gateway_requires_proof_for_both_platforms_and_editions(self):
         digest = 'f' * 64
@@ -367,9 +375,8 @@ class ReleaseEditionTests(unittest.TestCase):
             self.assertIsNone(public_native_gateway(root, 'HEAD'))
 
     def test_exact_installed_source_rows_reject_a_missing_windows_file_even_when_aggregates_match(self):
-        reference = {'index.html': '0' * 64, 'static/app.js': '1' * 64,
-                     'decklab.py': '2' * 64, 'decklab_core/common.py': '3' * 64}
-        windows = {'decklab_windows.py': '4' * 64, 'decklab_core/common.py': '3' * 64}
+        reference = self.reference()
+        windows = public_windows_rows(reference)
         candidates = self.candidates()
         installer = '5' * 64
         for candidate in candidates.values():
@@ -378,18 +385,18 @@ class ReleaseEditionTests(unittest.TestCase):
             candidate['windows_rows'] = {}
             for profile in ('complete', 'station'):
                 candidate['linux'][profile] = dict(reference)
-                candidate['windows_rows'][profile] = {'python': dict(windows), 'browser': browser_source_files(reference)}
-        report = compare('1.2.3', candidates, 'c' * 40, reference, 'a' * 64, windows_rows=windows)
+                candidate['windows_rows'][profile] = {'station': dict(windows), 'browser': browser_source_files(reference)}
+        report = compare('1.2.3', candidates, 'c' * 40, reference, 'a' * 64)
         self.assertTrue(report['application_matches'])
         proof = report['installed_source_rows']
         self.assertEqual(proof['observed']['windows-community-station']['installer_sha256'], installer)
-        self.assertEqual(proof['observed']['linux-internal-station']['python']['decklab_core/common.py'], '3' * 64)
-        del candidates['community']['windows_rows']['station']['python']['decklab_core/common.py']
-        report = compare('1.2.3', candidates, 'c' * 40, reference, 'a' * 64, windows_rows=windows)
+        self.assertEqual(proof['observed']['linux-internal-station']['station']['mcp-catalog.json'], '3' * 64)
+        del candidates['community']['windows_rows']['station']['station']['mcp-catalog.json']
+        report = compare('1.2.3', candidates, 'c' * 40, reference, 'a' * 64)
         self.assertFalse(report['application_matches'])
         self.assertEqual(report['missing_or_different_digests'], [])
         self.assertEqual(report['installed_source_rows']['different_paths'],
-                         {'windows-community-station': {'python': ['decklab_core/common.py']}})
+                         {'windows-community-station': {'station': ['mcp-catalog.json']}})
 
     def test_community_windows_checkout_compares_only_named_text_against_reviewed_git_bytes(self):
         source = {'index.html': b'<main>Case \xc3\xa9</main>\n',
@@ -397,12 +404,11 @@ class ReleaseEditionTests(unittest.TestCase):
                   'static/picture.png': b'\x89PNG\0\n',
                   'vendor/xterm.js': b'// reviewed legacy asset\n',
                   'vendor/preact/core.js': b'// preserved upstream asset\n',
-                  'decklab_core/common.py': b'# common\nanswer = 1\n',
-                  'decklab_windows.py': b'# Windows\n'}
+                  **dict.fromkeys(STATION_RESOURCES, b'normalized input\n')}
         raw = {name: hashlib.sha256(data).hexdigest() for name, data in source.items()}
-        reference = {name: digest for name, digest in raw.items() if name != 'decklab_windows.py'}
-        windows = {name: digest for name, digest in raw.items() if name.endswith('.py')}
-        converted_paths = set(raw) - {'static/picture.png', 'vendor/preact/core.js'}
+        reference = dict(raw)
+        windows = public_windows_rows(reference)
+        converted_paths = {'index.html', 'static/app.js', 'vendor/xterm.js'}
         with TemporaryDirectory() as folder:
             root = Path(folder)
             git = ['git', '-C', folder, '-c', 'core.autocrlf=false']
@@ -432,23 +438,24 @@ class ReleaseEditionTests(unittest.TestCase):
             for profile in ('complete', 'station'):
                 candidate['linux'][profile] = dict(reference)
                 observed = (checkout['rows'] if edition == 'community' else
-                            {'python': windows, 'browser': browser_source_files(reference)})
+                            {'station': windows, 'browser': browser_source_files(reference)})
                 candidate.setdefault('windows_rows', {})[profile] = {
                     kind: dict(rows) for kind, rows in observed.items()}
                 candidate['windows'][profile] = {kind: source_digest(rows) for kind, rows in observed.items()}
+                candidate['windows'][profile]['native-gateway'] = 'a' * 64
 
         def run(allow_checkout=True):
-            return compare('1.2.3', candidates, commit, reference, source_digest(windows), windows_rows=windows,
+            return compare('1.2.3', candidates, commit, reference, 'a' * 64,
                            community_checkout=checkout if allow_checkout else None)
 
         self.assertTrue(run()['application_matches'])
         self.assertFalse(run(False)['application_matches'])
         for edition, kind, path, altered in (
-            ('community', 'python', 'decklab_core/common.py', b'# common\r\nanswer  = 1\r\n'),
+            ('community', 'station', 'mcp-catalog.json', b'# common\r\nanswer  = 1\r\n'),
             ('community', 'browser', 'static/app.js', source['static/app.js']),
             ('community', 'browser', 'static/picture.png', b'\x89PNG\0\r\n'),
             ('community', 'browser', 'vendor/preact/core.js', b'// preserved upstream asset\r\n'),
-            ('internal', 'python', 'decklab_windows.py', b'# Windows\r\n'),
+            ('internal', 'station', SCRIPTS[0], b'# Windows\r\n'),
         ):
             with self.subTest(edition=edition, path=path):
                 rows = candidates[edition]['windows_rows']['complete'][kind]
@@ -457,8 +464,8 @@ class ReleaseEditionTests(unittest.TestCase):
                 # Leave the aggregate unchanged to also test the underlying installed rows.
                 self.assertFalse(run()['application_matches'])
                 rows[path] = old
-        candidates['community']['windows']['station']['python'] = source_digest(windows)
-        self.assertEqual(run()['missing_or_different_digests'], ['python'])
+        candidates['community']['windows']['station']['station'] = 'b' * 64
+        self.assertEqual(run()['missing_or_different_digests'], ['station'])
 
     def test_checkout_text_transform_rejects_non_utf8_nul_and_mixed_newlines(self):
         for payload in (b'\xff\n', b'\0\n', b'line\r\nmixed\n'):
@@ -500,27 +507,6 @@ class ReleaseEditionTests(unittest.TestCase):
         candidates['internal']['terminal_workers']['windows']['complete']['go_version'] = 'go1.0.0'
         self.assertEqual(terminal_rows(candidates, sources, checkout)['different_payloads'], ['windows'])
 
-    def test_windows_source_rows_read_committed_entry_and_activate_only_for_new_archives(self):
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            entry = root / 'decklab_windows.py'
-            entry.write_bytes(b'print("fixture")\n')
-            git = ['git', '-C', str(root)]
-            subprocess.run([*git, 'init', '--quiet'], check=True)
-            commit = [*git, '-c', 'user.name=Tester', '-c', 'user.email=operator@example.test', 'commit', '-qm']
-            subprocess.run([*git, 'add', '.'], check=True)
-            subprocess.run([*commit, 'legacy fixture'], check=True)
-            self.assertIsNone(public_windows_rows(root, 'HEAD', {}))
-            recipe = root / 'tools/windows_app_sources.py'
-            recipe.parent.mkdir()
-            recipe.write_text('INSTALLED_SOURCE_ROWS_SCHEMA = 1\n')
-            subprocess.run([*git, 'add', '.'], check=True)
-            subprocess.run([*commit, 'rows fixture'], check=True)
-            expected = hashlib.sha256(entry.read_bytes()).hexdigest()
-            entry.write_text('working copy changes')
-            self.assertEqual(public_windows_rows(root, 'HEAD', {'decklab_core/common.py': '3' * 64}),
-                             {'decklab_windows.py': expected, 'decklab_core/common.py': '3' * 64})
-
     def test_cross_edition_agreement_does_not_hide_a_difference_from_the_public_commit(self):
         editions = self.candidates()
         for candidate in editions.values():
@@ -528,35 +514,51 @@ class ReleaseEditionTests(unittest.TestCase):
                 profile['index.html'] = '2' * 64
         self.assertEqual(self.report(editions)['linux_application']['different_paths'], ['index.html'])
 
+    def public_tree(self, root, generated=False):
+        files = [*SCRIPTS, 'static/app.css', 'frontend/src/app.ts']
+        if not generated:
+            files.append('static/app.js')
+        for name in BROWSER:
+            if name != 'static':
+                files.append(name if Path(name).suffix else name + '/LICENSE')
+        for name in files:
+            path = root / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text(name, encoding='utf-8')
+        for name, data in (
+            ('native/mcp-gateway/mcp-catalog.json', {}),
+            ('tests/contracts/station-contract.json', {'catalog_sha256': hashlib.sha256(b'{}').hexdigest()}),
+        ):
+            path = root / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text(json.dumps(data), encoding='utf-8')
+
     def test_public_source_uses_committed_objects_and_rejects_subdirectories(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ('decklab_demo.py', 'decklab_mcp.py', 'decklabctl.py', 'decklab_windows.py', 'decklab.py',
-                         'index.html', 'decklab_core/app.py', 'static/app.js', 'vendor/browser.js'):
-                path = root / name
-                path.parent.mkdir(exist_ok=True, parents=True)
-                path.write_text(name)
+            self.public_tree(root)
             git = ['git', '-C', str(root)]
             subprocess.run([*git, 'init', '--quiet'], check=True)
             subprocess.run([*git, 'add', '.'], check=True)
             subprocess.run([*git, '-c', 'user.name=Tester', '-c', 'user.email=operator@example.test',
                             'commit', '-qm', 'source fixture'], check=True)
-            commit, sources, digest = public_sources(root, 'HEAD')
-            (root / 'decklab.py').write_text('uncommitted changes')
-            self.assertNotIn('decklab_windows.py', sources)
-            self.assertEqual(public_sources(root, commit), (commit, sources, digest))
+            commit, sources = public_sources(root, 'HEAD')
+            (root / SCRIPTS[0]).write_text('uncommitted changes')
+            self.assertEqual(set(public_windows_rows(sources)), set(STATION_RESOURCES))
+            self.assertEqual(public_sources(root, commit), (commit, sources))
+            (root / 'native/mcp-gateway/mcp-catalog.json').write_text('{"new": true}')
+            subprocess.run([*git, 'add', 'native/mcp-gateway/mcp-catalog.json'], check=True)
+            subprocess.run([*git, '-c', 'user.name=Tester', '-c', 'user.email=operator@example.test',
+                            'commit', '-qm', 'changed catalog'], check=True)
+            with self.assertRaisesRegex(ValueError, 'catalog differs'):
+                public_sources(root, 'HEAD')
             with self.assertRaisesRegex(ValueError, 'root of its own checkout'):
                 public_sources(root / 'static', commit)
 
     def test_public_source_builds_untracked_browser_bundles_from_the_reviewed_commit(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ('decklab_demo.py', 'decklab_mcp.py', 'decklabctl.py', 'decklab_windows.py', 'decklab.py',
-                         'index.html', 'decklab_core/app.py', 'frontend/src/app.ts', 'static/app.css',
-                         'vendor/browser.js'):
-                path = root / name
-                path.parent.mkdir(exist_ok=True, parents=True)
-                path.write_text(name)
+            self.public_tree(root, generated=True)
             git = ['git', '-C', str(root)]
             subprocess.run([*git, 'init', '--quiet'], check=True)
             subprocess.run([*git, 'add', '.'], check=True)
@@ -571,25 +573,30 @@ class ReleaseEditionTests(unittest.TestCase):
                 (archive / 'static/app.js').write_bytes(source)
 
             with patch('tools.check_release_editions.prepare_frontend', side_effect=build_archived_frontend):
-                commit, reference, _ = public_sources(root, 'HEAD')
+                commit, reference = public_sources(root, 'HEAD')
             self.assertEqual(reference['static/app.js'], hashlib.sha256(b'frontend/src/app.ts').hexdigest())
-            windows = community_windows_checkout(root, commit, reference, {})
+            windows = community_windows_checkout(root, commit, reference, public_windows_rows(reference))
             self.assertEqual(windows['rows']['browser']['static/app.js'], reference['static/app.js'])
             self.assertNotIn('static/app.js', windows['changes'])
 
     def test_shipped_sources_include_frontend_and_backend_but_not_station_config(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ('index.html', 'static/file.js', 'vendor/browser/LICENSE', 'decklab_core/files.py',
-                         'decklab.py', 'station-defaults.json', 'visual-fixtures/sample.txt'):
+            for name in ('index.html', 'static/file.js', 'vendor/browser/LICENSE', 'ramboot/test.sh',
+                         'mcp-catalog.json', 'station-defaults.json', 'visual-fixtures/sample.txt'):
                 path = root / name
                 path.parent.mkdir(exist_ok=True, parents=True)
                 path.write_text(name)
             sources = shipped_station_sources(root)
-            self.assertEqual(set(sources), {'decklab.py', 'decklab_core/files.py', 'index.html',
+            self.assertEqual(set(sources), {'mcp-catalog.json', 'ramboot/test.sh', 'index.html',
                                             'static/file.js', 'vendor/browser/LICENSE'})
+            retired = root / 'client-downloads.json'
+            retired.write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'Retired Python client'):
+                shipped_station_sources(root)
+            retired.unlink()
             browser = browser_source_digest(sources)
-            sources['decklab_core/files.py'] = 'a' * 64
+            sources['ramboot/test.sh'] = 'a' * 64
             self.assertEqual(browser_source_digest(sources), browser)
             sources['vendor/browser/LICENSE'] = 'b' * 64
             self.assertNotEqual(browser_source_digest(sources), browser)

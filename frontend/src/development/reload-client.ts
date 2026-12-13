@@ -33,13 +33,19 @@
     }))).then(results => results.every(Boolean));
   }
 
+  let etag = '';
   async function check() {
     try {
-      const response = await fetch('/__decklab_dev__/revision', {
-        cache:'no-store', signal:AbortSignal.timeout(1000),
+      // The normal station already serves a conditional GET for the index.
+      const response = await fetch('/index.html', {
+        cache:'no-store', signal:AbortSignal.timeout(2000),
+        headers:etag ? {'If-None-Match':etag} : {},
       });
       if (!response.ok) return;
-      const current: Revision = await response.json();
+      const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+      const state = page.querySelector('script[data-revision]')?.getAttribute('data-revision');
+      if (!state) return;
+      const current: Revision = JSON.parse(state);
       if (current.backend !== seen.backend || current.watcher !== seen.watcher || current.reload !== seen.reload) {
         location.reload();
         return;
@@ -51,14 +57,16 @@
           location.reload();
           return;
         }
-        if (await applied) seen.styles[path] = revision;
+        if (!await applied) return;
+        seen.styles[path] = revision;
       }
+      etag = response.headers.get('ETag') || '';
     } catch (_) {
       // The old page remains usable during a temporary backend restart.
     } finally {
-      setTimeout(check, 180);
+      setTimeout(check, 400);
     }
   }
 
-  setTimeout(check, 180);
+  setTimeout(check, 400);
 })();

@@ -26,7 +26,7 @@ func localBuild(t *testing.T, version, running, edition string) *Service {
 			t.Fatal(err)
 		}
 	}
-	return New(root, root, running, map[string]bool{"index.html": true})
+	return New(root, root, running)
 }
 
 func TestLocalBuildCheckOnly(t *testing.T) {
@@ -34,13 +34,13 @@ func TestLocalBuildCheckOnly(t *testing.T) {
 		version := "1.2.3+local.g" + hash
 		s := localBuild(t, version, "", "community")
 		if s.Version != version || s.checkOnly == nil || s.channel != nil || s.setupErr == nil ||
-			s.PackageAllowed() || s.WebSupported() || s.Needed("desktop") || s.Needed("titanx") {
+			s.Available() || s.Needed("desktop") || s.Needed("titanx") {
 			t.Fatal("local build must retain its exact identity and only permit release checks")
 		}
 		s.checkOnly = func(context.Context) (*stationrelease.Release, error) {
 			return &stationrelease.Release{Version: "1.2.4", Notes: "sample"}, nil
 		}
-		m, err := s.Check(t.Context(), true, true)
+		m, err := s.Check(t.Context(), true)
 		if _, offered := m["package"]; offered || err != nil || m["current"] != "1.2.3" || m["available"] != true || m["notes"] != "sample" ||
 			m["local_install"] != false || m["web_component"] != nil || s.Version != version {
 			t.Fatalf("unexpected read-only check: %v %v", m, err)
@@ -49,8 +49,8 @@ func TestLocalBuildCheckOnly(t *testing.T) {
 		if err := s.cli(t.Context(), nil, &out); err != nil || !strings.Contains(out.String(), `"current":"1.2.3"`) {
 			t.Fatalf("status command: %v %s", err, out.String())
 		}
-		for _, kind := range []string{"", "web", "desktop", "titanx"} {
-			if err := s.Request(t.Context(), kind, "1.2.4", ""); err != errUnavailable {
+		for _, kind := range []string{"", "desktop", "titanx"} {
+			if err := s.Request(t.Context(), kind, "1.2.4"); err != errUnavailable {
 				t.Fatalf("allowed %q install: %v", kind, err)
 			}
 		}

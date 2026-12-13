@@ -11,7 +11,8 @@ import (
 func TestTitanXSettingsBoundaries(t *testing.T) {
 	d := t.TempDir()
 	svc := stationsettings.New(d, "web")
-	svc.OverrideDefaults(map[string]string{"BACKEND_URL": "https://example.test"})
+	// Never consult an optional TitanX installation on the test host.
+	svc.OverrideDefaults(map[string]string{"BASE": ""})
 	s := fixture(t, nil, func(c *Config) {
 		c.Settings = svc
 		c.Password = "fixture-owner"
@@ -20,9 +21,8 @@ func TestTitanXSettingsBoundaries(t *testing.T) {
 	for _, action := range []string{"titanx-status", "titanx-labs", "titanx-initialize", "titanx-maintain", "titanx-add-board"} {
 		body := `{"action":"` + action + `"}`
 		call(t, s, bearer(request("/api/settings", body), "fixture-worker"), 403)
-		for _, target := range []string{"", "?target=backend"} {
-			call(t, s, bearer(request("/api/settings"+target, body), s.admin()), 409)
-		}
+		call(t, s, bearer(request("/api/settings?target=backend", body), s.admin()), 400)
+		call(t, s, bearer(request("/api/settings", body), s.admin()), 409)
 	}
 }
 func TestTitanXCollectorLink(t *testing.T) {

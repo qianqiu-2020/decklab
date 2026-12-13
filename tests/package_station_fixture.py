@@ -10,7 +10,6 @@ import time
 import unittest
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener
-from zipfile import ZipFile
 
 CODE = Path('/usr/lib/decklab')
 STATE = Path('/state')
@@ -28,7 +27,6 @@ class IsolatedStation(unittest.TestCase):
         self.assertIsNone(shutil.which('node'))
         os.umask(0o022)
         self.check_welcome()
-        self.check_web_archive()
 
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
@@ -118,23 +116,16 @@ class IsolatedStation(unittest.TestCase):
             with urlopen(url + '/healthz') as response:
                 web_health = json.load(response)
                 self.assertEqual(web_health['version'], VERSION)
-                self.assertTrue(web_health['web_assets_supported'])
-                # This private namespace maps the test user to UID 0. Independent
-                # service executables are deliberately disabled for that UID.
-                self.assertFalse(web_health['web_runtime_supported'])
-                self.assertIsNone(web_health['web_runtime'])
+                self.assertFalse(web_health.get('web_assets_supported'))
+                self.assertFalse(web_health.get('web_runtime_supported'))
             with urlopen(url + '/api/access') as response:
                 web_access = json.load(response)
                 self.assertTrue(web_access['mcp_enabled'])
                 self.assertEqual(web_access['package_version'], VERSION)
             self.assertEqual([(d['key'], d['serial'], d['state']) for d in devices],
                              [('test-board', 'TEST-SERIAL', 'offline')])
-            client = json.loads((CODE / 'client-downloads.json').read_bytes())['decklabctl.py'].encode()
-            self.assertIn(b'class Client', client)
-            with urlopen(url + '/decklabctl.py') as response:
-                self.assertEqual(response.read(), client)
-                self.assertIn('attachment', response.headers['Content-Disposition'])
-            for route in ('/skills/decklab-board/SKILL.md', '/decklab_mcp.py', '/requirements-mcp.txt', '/pyproject.toml'):
+            for route in ('/decklabctl.py', '/serialctl.py', '/client-downloads.json',
+                          '/skills/decklab-board/SKILL.md', '/decklab_mcp.py', '/requirements-mcp.txt', '/pyproject.toml'):
                 with self.assertRaises(HTTPError) as removed:
                     urlopen(url + route)
                 self.assertEqual(removed.exception.code, 404)
@@ -203,9 +194,8 @@ class IsolatedStation(unittest.TestCase):
             self.assertEqual(second_health['pid'], first_health['pid'])
             self.assertEqual(second_health['started'], first_health['started'])
 
-            def restart_web(active, previous):
+            def restart_web():
                 nonlocal control
-                (ASSETS / 'selection.json').write_text(json.dumps({'active': active, 'previous': previous}))
                 stop(control)
                 control.stdout.close()
                 control = start_control()
@@ -220,11 +210,15 @@ class IsolatedStation(unittest.TestCase):
                         time.sleep(.05)
                 else:
                     self.fail('isolated Web service did not restart')
-                self.assertEqual(health['web_assets'], {'version': '1.90.2', 'sha256': active} if active else None)
+                self.assertEqual(health['version'], VERSION)
+                self.assertIsNone(health.get('web_assets'))
                 with urlopen(url + '/index.html') as response:
-                    self.assertEqual(b'<!-- fixture web component -->' in response.read(), bool(active))
-                with urlopen(url + '/serialctl.py') as response:
-                    self.assertEqual(response.read(), client)
+                    self.assertEqual(response.read(), (CODE / 'index.html').read_bytes())
+                for route in ('/decklabctl.py', '/serialctl.py', '/client-downloads.json'):
+                    with self.assertRaises(HTTPError) as removed:
+                        urlopen(url + route)
+                    self.assertEqual(removed.exception.code, 404)
+                    removed.exception.close()
                 with urlopen(url + '/api/health') as response:
                     self.assertEqual(json.load(response)['pid'], collector_pid)
                 self.assertIsNone(runner.poll())
@@ -237,13 +231,19 @@ class IsolatedStation(unittest.TestCase):
                                      'MCP-Protocol-Version': '2025-11-25'})
                 with urlopen(call, timeout=8) as response:
                     access = json.load(response)['result']['structuredContent']
-                self.assertEqual(access['web_component_version'], '1.90.2' if active else None)
+                self.assertIsNone(access.get('web_component_version'))
                 self.assertEqual(access['package_version'], VERSION)
                 self.assertEqual(access['grant_scope'], 'device')
 
-            digest = self.prepare_static_slot()
-            restart_web(digest, None)
-            restart_web(None, digest)
+            # A previous selection belongs to the old package. Preserve it for rollback.
+            digest = self.previous_slot()
+            old = ASSETS / 'slots' / digest
+            selection = ASSETS / 'selection.json'
+            state = json.dumps({'active': digest, 'previous': None})
+            selection.write_text(state)
+            restart_web()
+            self.assertEqual(selection.read_text(), state)
+            self.assertEqual((old / 'index.html').read_bytes(), b'previous static page')
         finally:
             stop(control)
             stop(runner)
@@ -253,6 +253,33 @@ class IsolatedStation(unittest.TestCase):
             if runner and runner.stdout:
                 runner.stdout.close()
             collector.stdout.close()
+
+    def previous_slot(self):
+        # Match the native 1.19.187 slot format, including its full static file list.
+        files = '''index.html static/app.js static/i18n.js static/ui-common.js static/flashing.js
+            static/board-tests.js static/serial-progress.js static/root-ssh-policy.sh static/app.css
+            static/decklab.svg static/decklab.png static/icons.svg static/icons-LICENSE.txt
+            static/wiring/com260-header.png static/wiring/pico-overview.png static/wiring/pico-uart.png
+            static/wiring/muse-pi-pro.jpg static/wiring/controller-slots.png
+            vendor/markdown-it/markdown-it.min.js vendor/preact/preact.umd.js vendor/xterm.js vendor/xterm.css
+            vendor/addon-fit.js vendor/ace/ace.js vendor/ace/mode-json.js vendor/ace/mode-yaml.js
+            vendor/ace/theme-github.js vendor/ace/theme-tomorrow_night.js vendor/novnc/source.json'''.split()
+        files.extend('vendor/novnc/' + name for name in json.loads((CODE / 'vendor/novnc/source.json').read_bytes())['files'])
+        digest = hashlib.sha256(b'previous static page').hexdigest()
+        target = ASSETS / 'slots' / digest
+        hashes = {}
+        for name in files:
+            data = b'previous static page' if name == 'index.html' else (CODE / name).read_bytes()
+            path = target / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes(data)
+            hashes[name] = hashlib.sha256(data).hexdigest()
+        manifest = dict(schema=1, component='linux-web-assets', station_version=VERSION, version='1.90.2',
+                        archive_sha256=digest, files=hashes, edition=(CODE / 'release-edition.txt').read_text().strip(),
+                        collector_build_id=(CODE / '.collector-build-id').read_text().strip(),
+                        agent_build_id=(CODE / '.agent-build-id').read_text().strip())
+        (target / 'web-assets-manifest.json').write_text(json.dumps(manifest))
+        return digest
 
     def check_welcome(self):
         config = Path('/etc/decklab/decklab.env')
@@ -268,35 +295,6 @@ class IsolatedStation(unittest.TestCase):
             self.assertNotIn('http://', addresses)
         finally:
             config.write_bytes(original)
-
-    def check_web_archive(self):
-        for runtime in (True, False):
-            archive = STATE / ('service.zip' if runtime else 'browser.zip')
-            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-            command = ['decklab-web-update', '--verify-archive', archive, '--sha256', digest,
-                       '--installation', CODE]
-            result = json.loads(subprocess.check_output(command, text=True))
-            self.assertEqual(result['sha256'], digest)
-            self.assertEqual(result['base']['station_version'], VERSION)
-            self.assertEqual(result['version'], '1.90.2')
-            self.assertIs(result['runtime'], runtime)
-            self.assertGreater(result['required_browser_files'], 10)
-            command[4] = '0' * 64
-            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
-
-    def prepare_static_slot(self):
-        """Simulate the installed state after the verified static archive is selected."""
-        archive = STATE / 'browser.zip'
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        target = ASSETS / 'slots' / digest
-        target.mkdir(parents=True)
-        with ZipFile(archive) as bundle:
-            bundle.extractall(target)
-        manifest = target / 'web-assets-manifest.json'
-        content = json.loads(manifest.read_bytes())
-        content['archive_sha256'] = digest
-        manifest.write_text(json.dumps(content))
-        return digest
 
 
 if __name__ == '__main__':

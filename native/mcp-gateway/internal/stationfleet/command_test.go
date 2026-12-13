@@ -198,6 +198,67 @@ func TestFleetCommandRecovery(t *testing.T) {
 	}
 }
 
+func TestFleetIdentificationRequiresStationOwner(t *testing.T) {
+	for _, mode := range []string{"links", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			f := simulated(t)
+			if mode == "legacy" {
+				delete(f.row, "links")
+				f.row["alive"] = true
+			} else {
+				obj(obj(f.row["links"])["uart"])["capabilities"] = []any{"serial", "identify"}
+			}
+			caps, online := features(f.row)
+			if !online || caps["identify"] || !caps["serial"] || !caps["serial-command"] || !caps["board-test"] || !caps["task-serial-log"] {
+				t.Fatalf("unexpected serial capabilities: %v", caps)
+			}
+			stale := f.claim()
+			obj(stale["args"])["capabilities"] = []any{"serial", "identify"}
+			if f.send(stale, "failed")["code"] != "not-issued" || f.calls["input-claim"] != 0 {
+				t.Fatal("stale capabilities reached the collector")
+			}
+		})
+	}
+}
+
+func TestFleetLegacyIdentificationRecovery(t *testing.T) {
+	f := simulated(t)
+	claim := func(names ...string) object {
+		return f.command("claim", object{"ttl": 120, "capabilities": names, "project": "example!"})
+	}
+	f.send(claim("serial"), "ok")
+	// Model a pre-upgrade lease whose original claim receipt was lost.
+	_, err := f.n.db.Exec(`UPDATE allocations SET capabilities='["identify", "serial"]',state='claiming',generation=0 WHERE id=?`, f.aid)
+	checked(t, err)
+	otherProject := claim("identify", "serial")
+	obj(otherProject["args"])["project"] = "different"
+	for _, altered := range []object{claim("serial"), claim("identify", "serial", "ssh"), otherProject} {
+		if f.send(altered, "unknown")["code"] != "lease-recovery" {
+			t.Fatal("changed project or grant recovered the allocation")
+		}
+	}
+	f.send(claim("serial", "identify"), "ok")
+	if f.calls["input-claim"] != 1 {
+		t.Fatal("lease recovery issued a second claim")
+	}
+	start := f.command("task-start", object{"kind": "identify"})
+	f.send(start, "failed")
+	if f.calls["task-start"] != 0 {
+		t.Fatal("old grant started a new identification")
+	}
+	// Simulate a matching historical command with no saved mailbox reply.
+	f.lose(start)
+	id := newID()[:24]
+	f.task = object{"actor": f.owner["actor"], "id": id, "kind": "identify", "request_id": start["command_id"], "state": "completed"}
+	if f.send(start, "ok")["task_id"] != id || f.calls["task-start"] != 0 || f.calls["task"] != 1 {
+		t.Fatal("historical command did not resolve by read-only lookup")
+	}
+	if f.send(f.command("task-get", object{"task_id": id}), "ok")["kind"] != "identify" {
+		t.Fatal("original identification receipt unavailable")
+	}
+	f.send(f.command("release", object{}), "ok")
+}
+
 func TestFleetTasksLogsAndRelease(t *testing.T) {
 	f := simulated(t)
 	f.send(f.claim(), "ok")

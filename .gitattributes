@@ -1,6 +1,7 @@
 # Windows and Linux release receipts verify these checked-out source bytes.
-/decklab*.py text eol=lf
-/decklab_core/**/*.py text eol=lf
+/tools/release_inputs/*.py text eol=lf
+/ramboot/*.sh text eol=lf
+/native/mcp-gateway/mcp-catalog.json text eol=lf
 # The Hermes image tag includes both of these exact byte streams.
 /packaging/device-agent.Dockerfile text eol=lf
 /tools/device_agent_worker.py text eol=lf
@@ -18,7 +19,6 @@
 packaging/third-party/** -text
 # Preserve upstream license whitespace too; integrity is checked by pinned hashes.
 packaging/third-party/native-source-notices/** -whitespace
-packaging/third-party/linux-mcp-native-notices/** -whitespace
 vendor/terminal/** -text
 # noVNC source and notices are verified against their upstream byte hashes.
 vendor/novnc/** -text -whitespace

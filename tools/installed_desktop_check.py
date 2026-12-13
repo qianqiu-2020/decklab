@@ -2,11 +2,9 @@
 import argparse
 import base64
 import json
-import json
 import socket
 import struct
 import subprocess
-import sys
 import threading
 import zlib
 from pathlib import Path
@@ -51,18 +49,6 @@ def check_pixel_executable(executable):
             result.check_returncode()
             assert json.loads(result.stdout) == expected, args
     return len(checks)
-
-
-def check_pixel_assertions(code):
-    sys.path.insert(0, str(code.resolve()))
-    from decklab_core import visual_frames
-    assert visual_frames.bundled_gateway() is not None, 'installed pixel checks need the packaged executable'
-
-    dark, bright = gray_fixture(0), gray_fixture(255)
-    assert visual_frames.nonblack(dark) == 0 and visual_frames.nonblack(bright) == 1
-    assert visual_frames.prompt_changed(dark, bright, 0.25)
-    assert not visual_frames.prompt_changed(bright, bright, 0.25)
-    print('PASS: installed native login and desktop pixel assertions')
 
 
 def serve(listener):
@@ -143,19 +129,10 @@ def check(code, native_worker=None):
         thread = threading.Thread(target=peer, daemon=True)
         thread.start()
         config = {'provider': 'vnc', 'secret_url': 'vnc+plain://127.0.0.1:%d' % listener.getsockname()[1]}
-        if native_worker:
-            assert native_worker == code.resolve() / 'desktop-worker/decklab-mcp-worker'
-            payload = native_screenshot(native_worker, config)
-        else:
-            sys.path.insert(0, str(code.resolve()))
-            from decklab_core.desktop_providers import DesktopWorker
-            worker = DesktopWorker(config)
-            try:
-                expected = code.resolve() / 'mcp-runtime/decklab-mcp-worker'
-                assert Path(worker.process.args[0]) == expected, worker.process.args
-                payload = base64.b64decode(worker.screenshot()['png_base64'], validate=True)
-            finally:
-                worker.close()
+        expected = code.resolve() / 'desktop-worker/decklab-mcp-worker'
+        if native_worker is not None and native_worker.resolve() != expected:
+            raise ValueError('Expected the installed native desktop worker')
+        payload = native_screenshot(expected, config)
         thread.join(5)
         assert not thread.is_alive() and not problems, problems
     assert payload.startswith(b'\x89PNG\r\n\x1a\n')
@@ -180,11 +157,9 @@ if __name__ == '__main__':
     options = parser.parse_args()
     if options.native_worker and (options.native_pixels or options.pixels_only):
         parser.error('--native-worker checks VNC separately from pixel assertions')
-    if options.native_pixels:
-        count = check_pixel_executable(options.native_pixels.resolve())
-        print(f'PASS: {count} installed screenshot assertions and frame bounds')
-        raise SystemExit(0)
     if not options.native_worker:
-        check_pixel_assertions(options.code_root)
-    if not options.pixels_only:
+        gateway = options.native_pixels or options.code_root / 'decklab-mcp-gateway'
+        count = check_pixel_executable(gateway.resolve())
+        print(f'PASS: {count} installed screenshot assertions and frame bounds')
+    if not options.native_pixels and not options.pixels_only:
         check(options.code_root, options.native_worker)

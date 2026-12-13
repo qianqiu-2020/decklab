@@ -29,7 +29,7 @@ type assetCache struct {
 
 func (a *assetCache) init(root string) {
 	a.allowed = map[string]bool{
-		"/": true, "/index.html": true, "/decklabctl.py": true,
+		"/": true, "/index.html": true,
 		"/static/app.js":                         true,
 		"/static/i18n.js":                        true,
 		"/static/ui-common.js":                   true,
@@ -211,37 +211,4 @@ func (a *assetCache) serve(w http.ResponseWriter, r *http.Request, root string) 
 	} else {
 		io.Copy(w, f)
 	}
-}
-
-// serveClient publishes the standalone client for users of earlier versions.
-// This is a download resource only. The local CLI lives in the Go executable.
-// A frontend-only upgrade must keep serving the original station's client.
-func (s *Server) serveClient(w http.ResponseWriter, r *http.Request) {
-	if u := s.cfg.Updates; u != nil && u.Root != "" {
-		root := installationStatic(u.Root)
-		f, e := os.OpenInRoot(root, "client-downloads.json")
-		if e == nil {
-			defer f.Close()
-			raw, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
-			var sources map[string]string
-			if err != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &sources) != nil || sources["decklabctl.py"] == "" {
-				http.NotFound(w, r)
-				return
-			}
-			body := sources["decklabctl.py"]
-			w.Header().Set("Content-Type", "text/x-python; charset=utf-8")
-			w.Header().Set("Content-Disposition", `attachment; filename="decklabctl.py"`)
-			info, err := f.Stat()
-			if err != nil {
-				http.NotFound(w, r)
-				return
-			}
-			http.ServeContent(w, r, "decklabctl.py", info.ModTime(), strings.NewReader(body))
-			return
-		}
-	}
-	// A development checkout or a Web-only upgrade on a legacy installation.
-	request := r.Clone(r.Context())
-	request.URL.Path = "/decklabctl.py"
-	s.assets.serve(w, request, s.cfg.StaticRoot)
 }

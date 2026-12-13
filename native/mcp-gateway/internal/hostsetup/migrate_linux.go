@@ -41,30 +41,52 @@ func lines(raw string) []string {
 	}
 	return strings.Split(strings.TrimSuffix(strings.ReplaceAll(raw, "\r\n", "\n"), "\n"), "\n")
 }
-func configuredBase(raw, base string) string {
-	for _, line := range lines(raw) {
-		if m := assignment.FindStringSubmatch(line); m != nil && m[2] == "BASE" {
-			base = literal(m[3])
+
+// The service wrappers prefer DECKLAB_BASE even when a legacy assignment
+// follows it. Choose the last assignment for that name, just like systemd.
+func baseIndex(config []string) int {
+	legacy := -1
+	for i := len(config) - 1; i >= 0; i-- {
+		line := strings.TrimLeft(config[i], " \t")
+		if strings.HasPrefix(line, "DECKLAB_BASE=") {
+			return i
 		}
+		if legacy < 0 && strings.HasPrefix(line, "SERIALD_BASE=") {
+			legacy = i
+		}
+	}
+	return legacy
+}
+
+func configuredBase(raw, base string) string {
+	config := lines(strings.TrimPrefix(raw, "\uFEFF"))
+	if i := baseIndex(config); i >= 0 {
+		_, value, _ := strings.Cut(config[i], "=")
+		base = literal(value)
 	}
 	return filepath.Clean(base)
 }
+
 func convertedConfig(raw string, adopt bool) string {
-	base := false
-	result := lines(raw)
-	for i, line := range result {
+	config := lines(strings.TrimPrefix(raw, "\uFEFF"))
+	base := baseIndex(config)
+	result := make([]string, 0, len(config)+1)
+	for i, line := range config {
 		m := assignment.FindStringSubmatch(line)
 		if m == nil {
+			result = append(result, line)
 			continue
 		}
 		name, value := m[2], m[3]
-		base = base || name == "BASE"
+		if name == "BASE" && i != base {
+			continue
+		}
 		if pair, ok := paths[name]; ok && literal(value) == pair[0] && (adopt || name != "BASE") {
 			value = pair[1]
 		}
-		result[i] = m[1] + "DECKLAB_" + name + "=" + value
+		result = append(result, m[1]+"DECKLAB_"+name+"="+value)
 	}
-	if !base {
+	if base < 0 {
 		path := previousData
 		if adopt {
 			path = dataRoot

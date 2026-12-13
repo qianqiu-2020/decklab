@@ -83,8 +83,7 @@ review to determine which components it shipped.
 | pySerial | Windows executable dependency | BSD-3-Clause. https://github.com/pyserial/pyserial |
 | Paramiko | Windows executable dependency | LGPL-2.1. https://github.com/paramiko/paramiko |
 | Node.js | System package on Ubuntu. `_internal/runtime/` in Windows bundles | Windows Node 22.23.3 archive pinned by SHA-256. Original LICENSE includes upstream dependency notices. Source and executable/license digests are in `runtime/source.json`. https://nodejs.org/ |
-| wsproto 1.3.2 | `vendor/python/wsproto-1.3.2-py3-none-any.whl` | MIT. The official wheel is unchanged. Original notice is retained in the wheel and copied to `vendor/python/wsproto-LICENSE`. https://github.com/python-hyper/wsproto |
-| h11 0.16.0 | `vendor/python/h11-0.16.0-py3-none-any.whl` | MIT. The official wheel is unchanged. Original notice is retained in the wheel and copied to `vendor/python/h11-LICENSE`. https://github.com/python-hyper/h11 |
+| wsproto 1.3.2 and h11 0.16.0 | [Archived wheels and notices](https://github.com/qianqiu-2020/decklab/tree/v1.19.185/vendor/python) | Both MIT. The tagged `websocket-sources.json` records their upstream links and checksums. |
 
 The frozen Windows build recorded installed Python distributions and copied
 licenses in `third-party/inventory.json`. It included build tools as well as
@@ -100,24 +99,8 @@ and select the adjacent `native-source.zip`. The historical
 [rebuild instructions](docs/development/windows-rebuild.md) cover replacing
 Paramiko using its corresponding source archive.
 
-For legacy Node builds, `tools/prepare_terminal_runtime.py` verified the
-Windows Node archive. `tools/prepare_terminal_assets.py` used esbuild 0.25.11
-and integrity-pinned npm packages to target Ubuntu 22.04's Node 12.
-The asset records retain upstream and transformed hashes and compiler options.
-
-Earlier WebSocket handlers loaded the following wheels through Python's
-ZIP importer. The loader verified both wheel hashes before import.
-
-| Official PyPI wheel | SHA-256 |
-| --- | --- |
-| https://pypi.org/project/wsproto/1.3.2/#files | `61eea322cdf56e8cc904bd3ad7573359a242ba65688716b0710a5eb12beab584` |
-| https://pypi.org/project/h11/0.16.0/#files | `63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86` |
-
-`vendor/python/websocket-sources.json` records download URLs, versions and
-license locations. These vendored application resources were separate
-from the MCP native-dependency inventory and from the packaging interpreter's
-installed-distribution inventory. Their historical locations were
-`/usr/lib/decklab/vendor/python/` on Linux and `_internal/vendor/python/` on Windows.
+For historical Node builds, the [terminal runtime preparation script](https://github.com/qianqiu-2020/decklab/blob/v1.19.185/tools/prepare_terminal_runtime.py) verified the Windows archive.
+The headless xterm assets retain the upstream and transformed hashes and compiler options.
 
 ## ADB and Fastboot
 

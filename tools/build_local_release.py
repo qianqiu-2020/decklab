@@ -255,7 +255,7 @@ def main():
         parser.error('Build on the matching Ubuntu or Windows build host.')
 
     sys.path.insert(0, str(ROOT))
-    from decklab_core.version import __version__
+    from tools.release_inputs.version import __version__
     commit = checkout()
     started = time.monotonic()
     if windows:

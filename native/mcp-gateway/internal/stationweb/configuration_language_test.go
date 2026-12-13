@@ -12,7 +12,6 @@ import (
 
 func TestInstallationLanguageAccess(t *testing.T) {
 	t.Setenv("DECKLAB_UI_LANGUAGE", "auto")
-	t.Setenv("DECKLAB_BACKEND_URL", "")
 	base := t.TempDir()
 	write := func(dir, value string) {
 		t.Helper()
@@ -22,7 +21,7 @@ func TestInstallationLanguageAccess(t *testing.T) {
 	}
 	check := func(want string) {
 		t.Helper()
-		cfg, err := ReadConfig(base, base, false)
+		cfg, err := ReadConfig(base, base)
 		if err != nil {
 			t.Fatal(err)
 		}

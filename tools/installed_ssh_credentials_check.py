@@ -2,7 +2,8 @@
 
 Run as the service account inside a disposable package-test container or VM.
 The native package supplies its own isolated demo with simulated transports.
-Earlier packages use their installed Store and Device with mocked transports.
+Only the 1.19.185 upgrade and rollback fixture loads that installation's own
+Store and Device, with all transports mocked. No source runtime is needed.
 Neither mode ever opens a real serial port or an SSH network connection.
 """
 import argparse
@@ -83,13 +84,25 @@ def purged(database):
     print('PASS: package purge retains the private credential fixture', flush=True)
 
 
-def installed(database, code_root, seed):
-    sys.path.insert(0, str(code_root))
-    from decklab_core import device as device_module
-    from decklab_core.profiles import ProfileBook
-    from decklab_core.storage import Store
+def previous_install(database, code_root, seed):
+    # Only execute this older package's code when checking its side of the
+    # 1.19.185 -> native -> 1.19.185 migration, never an ambient import.
+    from importlib import import_module, util
 
-    assert Path(device_module.__file__).resolve().is_relative_to(code_root), 'wrong code root imported'
+    package = code_root / 'decklab_core'
+    entry = package / '__init__.py'
+    if (package.is_symlink() or entry.is_symlink() or not entry.is_file()
+            or any(name == package.name or name.startswith(package.name + '.') for name in sys.modules)):
+        raise ValueError('Expected an isolated previous installation')
+    spec = util.spec_from_file_location(package.name, entry, submodule_search_locations=[str(package)])
+    previous = util.module_from_spec(spec)
+    sys.modules[package.name] = previous
+    spec.loader.exec_module(previous)
+    if previous.__version__ != '1.19.185':
+        raise ValueError('Only the 1.19.185 migration fixture uses the previous credential store')
+    device_module = import_module('.device', package.name)
+    ProfileBook = import_module('.profiles', package.name).ProfileBook
+    Store = import_module('.storage', package.name).Store
     profiles = ProfileBook({'profiles': {'fixture': {
         'ssh_user': DEFAULT_USER, 'ssh_password': DEFAULT_PASSWORD,
         'console_user': 'fixture-console', 'console_password': 'synthetic-console-only',
@@ -147,9 +160,9 @@ def installed(database, code_root, seed):
             assert PASSWORD not in json.dumps(store.boards()), 'public board data disclosed the password'
             device.close_session(session.sid)
             if seed:
-                from decklab_core.schema import _backup
+                backup = import_module('.schema', package.name)._backup
                 version = store.db.execute('PRAGMA user_version').fetchone()[0]
-                _backup(str(database), version, version + 1)
+                backup(str(database), version, version + 1)
             private_files(database)
             snapshots(database)
 
@@ -194,7 +207,7 @@ def native(database, gateway, seed):
     else:
         purged(database)
     with tempfile.TemporaryDirectory() as folder:
-        env = dict(os.environ, TMPDIR=folder, DECKLAB_MCP_ENABLED='0')
+        env = {'PATH': os.defpath, 'TMPDIR': folder, 'HOME': folder, 'DECKLAB_MCP_ENABLED': '0'}
         with subprocess.Popen([str(gateway), 'demo', '--port', '0'], env=env,
                               stdout=subprocess.PIPE) as demo:
             try:
@@ -299,10 +312,15 @@ def main():
         parser.error('use a separate ssh-credentials-fixture.sqlite3, never a live collector database')
     if args.phase == 'purged':
         purged(database)
-    elif args.native:
-        native(database, args.code_root.resolve() / 'decklab-mcp-gateway', args.phase == 'seed')
+        return
+    root = args.code_root.resolve()
+    info = json.loads((root / 'installation.json').read_bytes())
+    if info.get('web_runtime') == 'go-v1':
+        native(database, root / 'decklab-mcp-gateway', args.phase == 'seed')
+    elif not args.native and info.get('version') == '1.19.185':
+        previous_install(database, root, args.phase == 'seed')
     else:
-        installed(database, args.code_root.resolve(), args.phase == 'seed')
+        parser.error('expected the native station or the 1.19.185 migration fixture')
 
 
 if __name__ == '__main__':

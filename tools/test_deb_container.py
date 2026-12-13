@@ -57,8 +57,8 @@ def main():
     parser.add_argument('--terminal-worker', type=Path, help='prepared native terminal worker for a fresh build')
     parser.add_argument('--package', type=Path, help='test this already-built package instead of building')
     parser.add_argument('--desktop-component', type=Path, help='install matching addon on a station package offline')
-    parser.add_argument('--upgrade-from', type=Path, help='published prior package to install first (thin or bundled MCP)')
-    parser.add_argument('--expect-registry-owner', choices=('go', 'python'),
+    parser.add_argument('--upgrade-from', type=Path, help='published prior package to install first')
+    parser.add_argument('--expect-registry-owner', choices=('go',),
                         help='require this registry owner in the package and running collector without an override')
     args = parser.parse_args()
     for path in (args.package, args.upgrade_from, args.desktop_component):

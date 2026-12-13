@@ -89,16 +89,17 @@ func TestWindowsSupervisor(t *testing.T) {
 	if e := write(base, shutdown, record{"run_id": random(16), "id": random(16)}); e != nil {
 		t.Fatal(e)
 	}
-	if e := write(base, reload, record{"run_id": b.RunID, "id": random(16), "selection": true, "web_root": "untrusted"}); e != nil {
+	// Even a matching legacy request must never replace the packaged Web process.
+	if e := write(base, "station-web-reload.json", record{"run_id": b.RunID, "id": random(16), "selection": true}); e != nil {
 		t.Fatal(e)
 	}
 	var mu sync.Mutex
 	var closed []string
 	var count int
-	var first *stubChild
+	var first, firstWeb *stubChild
 	var held atomic.Bool
 	ready := make(chan struct{})
-	config := Supervisor{Base: base, CanReload: func() bool { return true }, Started: func(Ready) { close(ready) },
+	config := Supervisor{Base: base, Started: func(Ready) { close(ready) },
 		Lease: func(context.Context) (io.Closer, error) {
 			if !held.Swap(true) {
 				return nil, errors.New("busy")
@@ -114,6 +115,8 @@ func TestWindowsSupervisor(t *testing.T) {
 			}}
 			if count == 1 {
 				first = p
+			} else if count == 3 {
+				firstWeb = p
 			}
 			return p, nil
 		},
@@ -136,9 +139,17 @@ func TestWindowsSupervisor(t *testing.T) {
 	if e := Stop(ctx, base); e == nil || !held.Load() {
 		t.Fatal("missing denial")
 	}
-	m, e := Reload(ctx, base)
-	if e != nil || m["web_pid"] != json.Number("4") || m["backend_pid"] != json.Number("1") {
-		t.Fatal(e, m)
+	// A settings restart replaces only the local Web process.
+	firstWeb.exit.Store(Restart)
+	for read(base, receipt)["web_pid"] != json.Number("4") {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	if m := read(base, receipt); m["backend_pid"] != json.Number("1") || m["agent_pid"] != json.Number("2") || m["reload_id"] != nil {
+		t.Fatal("settings restart replaced another worker", m)
 	}
 	first.exit.Store(Restart)
 	for read(base, receipt)["backend_pid"] != json.Number("5") {
@@ -167,17 +178,12 @@ func TestWindowsSupervisor(t *testing.T) {
 func TestWindowsChildBoundaries(t *testing.T) {
 	base := t.TempDir()
 	b := fixture(t)
-	j, e := b.Begin(base, 42, nil)
+	j, e := b.Begin(base, 42)
 	if e != nil {
 		t.Fatal(e)
 	}
 	if b.ConfirmParent(base, 43) || !b.ConfirmParent(base, 42) {
 		t.Fatal("parent identity")
-	}
-	for _, v := range []string{"relative", "decklab-web.exe", filepath.Join(base, "other", "decklab-web.exe"), filepath.Join(base, "web-runtime", "hardware.exe")} {
-		if _, e := b.StartWeb(t.Context(), v); e == nil {
-			t.Fatal("accepted unverified runtime")
-		}
 	}
 	if e = j.Publish(record{"state": "stopping"}); e != nil {
 		t.Fatal(e)

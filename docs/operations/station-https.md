@@ -4,7 +4,7 @@
 
 ## 本机 HTTP 与对外 HTTPS 分开监听
 
-单机安装可让同一个 Web 进程把 HTTP 绑定在回环地址，把 HTTPS 绑定在工位的一个网卡地址。两个入口共用同一份板卡、日志、设置、分享令牌及撤销记录，MCP 继续访问同一个采集器。已有安装保持原监听方式，管理员可以选择切换。
+工位上的网页和采集器在同一台机器上运行。对外网关仅转发请求。可让同一个 Web 进程把 HTTP 绑定在回环地址，把 HTTPS 绑定在工位的一个网卡地址。两个入口共用同一份板卡、日志、设置、分享令牌及撤销记录，MCP 继续访问同一个采集器。已有安装保持原监听方式，管理员可以选择切换。
 
 先检查现有用户是否通过局域网 IP 直接访问 HTTP。切换后这些用户需要改用通过验收的 HTTPS 地址。先在网页配置主访问凭证，再设置以下启动环境。把示例地址换成本工位分配到的接口 IP。
 
@@ -15,7 +15,7 @@ DECKLAB_HTTPS_BIND=192.0.2.21
 DECKLAB_HTTPS_PORT=8444
 ```
 
-如果网页曾保存过 HTTP 绑定地址或端口，请同步修改网页设置，已保存的值优先。Linux 单机应用变更时重启 Web 服务 `decklab.service`。本机和远程入口使用同一个管理员密码，各个浏览器入口会分别建立登录会话。两种入口持有的同一单板授权会同时撤销。
+如果网页曾保存过 HTTP 绑定地址或端口，请同步修改网页设置，已保存的值优先。在 Linux 上应用监听配置时，运行 `sudo systemctl restart decklab`。已运行的采集器可继续写入日志。本机和远程入口使用同一个管理员密码，各个浏览器入口会分别建立登录会话。两种入口持有的同一单板授权会同时撤销。
 
 可以先用工位 IP 检查 8444，再分配外部域名。设置工位对外 HTTPS 地址后，网页使用此地址生成分享和 MCP 链接。核对该接口确实监听、取得可信工位 CA 并检查证书 SAN 包含选用的 IP 或名称。用该 CA 校验上游证书，请求 `/api/access` 时匿名应返回 401，主访问凭证应返回 200。再从入口控制器所在网络复查 TCP、TLS 和 401。通过后绑定获批的工位域名、网关证书、上游 CA 和访问规则，设置工位对外地址，按下文在远端电脑和实体手机验收。已有 HTTPS 端口占用、HTTP 绑定在外网地址或未配置主凭证时，专用监听启动失败，原因记录在 Web 服务日志。
 
@@ -39,7 +39,7 @@ DECKLAB_HTTPS_PORT=8444
 
 已有 ingress-nginx 的组织可以用[工位路由模板](../../packaging/kubernetes/station-https/ingress-nginx.yaml.example)连到集群之外的工位。每台工位使用自己的域名、Service、EndpointSlice 和上游 CA 引用。入口证书可沿用组织网关已有的同域证书。已有通配 DNS 时，按组织流程分配新的主机名即可，Ingress 仍须配置该主机名和证书。清单中的域名、地址、端口、命名空间、IngressClass 和 Secret 名称都要替换为实际值。[无 selector 的 Kubernetes Service](https://kubernetes.io/docs/concepts/services-networking/service/#services-without-selectors) · [Ingress 上游证书校验](https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/annotations/#backend-certificate-authentication)
 
-使用[工位路由生成工具](../../tools/render_station_ingress.py)可以从同一组参数生成审批材料。先确认
+以下 Python 工具供管理机从源码目录运行，工位服务无需安装它们。使用[工位路由生成工具](../../tools/render_station_ingress.py)可以从同一组参数生成审批材料。先确认
 工位域名归属和入口证书的 Secret。在能连到工位的网关网络运行以下命令。
 
 ```sh

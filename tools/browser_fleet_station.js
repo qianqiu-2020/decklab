@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const {execFileSync, spawn} = require('node:child_process');
 const {createHash} = require('node:crypto');
 const path = require('node:path');
+const {createInterface} = require('node:readline');
 
 async function checkTerminalObserver({origin, token, revokeCredential, api, mcp, rpc, evaluate, click, wait, until}) {
   const fill = (selector, value) => evaluate(`(() => {
@@ -204,23 +205,12 @@ async function checkTerminalObserver({origin, token, revokeCredential, api, mcp,
 }
 
 // Register through the workstation Web UI and verify which boards the real center receives.
-module.exports = async function checkFleetStation({address, profile, evaluate, rpc, until}) {
-  const python = process.env.PYTHON || 'python3';
+module.exports = async function checkFleetStation({address, fixture, evaluate, rpc, until}) {
   const cwd = path.resolve(__dirname, '..');
-  const {binary, database, port, invite, token, browser} = JSON.parse(execFileSync(python,
-    ['tools/test_fleet_station.py', '--prepare-browser', profile], {cwd, encoding:'utf8', stdio:['ignore', 'pipe', 'inherit']}));
+  const {binary, database, port, invite, token, browser} = fixture;
+  assert.equal(address, fixture.address);
   const origin = 'http://127.0.0.1:' + port;
-  const center = spawn(binary, ['--db', database, 'serve', '--port', String(port)], {
-    cwd, stdio:['ignore', 'ignore', 'inherit'],
-  });
-  let startError;
-  center.on('error', error => { startError = error; });
-  try {
-    await until(async () => {
-      if (startError) throw startError;
-      if (center.exitCode !== null) throw new Error('Go center exited with code ' + center.exitCode);
-      try { return (await fetch(origin + '/healthz')).ok; } catch { return false; }
-    }, 'start temporary Go resource scheduler');
+  async function run() {
     const pane = '#settings-panel-fleet';
     const wait = (condition, label) => until(() => evaluate(condition), label);
     const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
@@ -261,10 +251,19 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     await evaluate(`Array.from(document.querySelectorAll('#settings-panel-flash button'))
       .find(button => button.textContent === '初始化向导').click()`);
     await wait('document.querySelector(".wiring-guide-nav")?.textContent.includes("工位访问")', 'open workstation setup');
+    await wait('!!document.querySelector(".wiring-guide-nav button:nth-child(2):enabled")', 'finish loading the guide');
     await click('.wiring-guide-nav button:nth-child(2)');
-    // The demo has no wiring settings, so the guide keeps the control wiring view.
-    await wait('document.querySelector(".wiring-diagram #wiring-diagram-slot")?.options.length === 3 && !!document.querySelector("#wiring-guide-uart")',
-      'show the wiring modes and the board serial selector');
+    await wait('document.querySelector("#wiring-diagram-slot")?.options.length === 3', 'show the three wiring modes');
+    // A station without a configured controller can default to serial only.
+    // The reset diagram must also be selectable before a controller is bound.
+    assert.deepEqual(await evaluate(`(() => {
+      const select = document.querySelector('#wiring-diagram-slot');
+      select.value = '1-3';
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+      return Array.from(select.options, option => option.value);
+    })()`), ['serial', '0', '1-3']);
+    await wait('document.querySelector("#wiring-diagram-slot").value === "1-3" && !!document.querySelector("#wiring-guide-uart")',
+      'show the board serial selector for the reset wiring');
     await click('.wiring-dialog .agent-share-head button');
     await click('#settings-tab-fleet');
     await wait('document.querySelector("#settings-panel-fleet input[type=password]") !== null', 'show station registration');
@@ -306,7 +305,9 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     await wait('!document.querySelector(".settings-dialog")', 'close saved settings before visiting the center');
     const revokeCredential = () => {
       const id = createHash('sha256').update(browser).digest('hex').slice(0, 24);
-      execFileSync(binary, ['--db', database, 'revoke-token', 'demo', id], {cwd, timeout:12000});
+      execFileSync(binary, ['--db', database, 'revoke-token', 'demo', id], {
+        cwd, timeout:12000, env:{HOME:path.dirname(database), SystemRoot:process.env.SystemRoot},
+      });
     };
     await checkTerminalObserver({origin, token:browser, revokeCredential, api, mcp, rpc, evaluate, click, wait, until});
     await rpc('Page.navigate', {url:address});
@@ -455,11 +456,38 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     console.log('ok - workstation Web reflects new sharing revisions and preserves a conflicting draft until refresh');
     console.log('ok - workstation Web unenrollment clears sharing only after center confirmation');
     console.log('ok - workstation Web saves per-board roles in one list and defaults new shares to maintainer');
-  } finally {
-    if (center.pid && center.exitCode === null && center.signalCode === null) {
-      const stopped = new Promise(resolve => center.once('exit', resolve));
-      center.kill('SIGTERM');
-      await stopped;
-    }
+  }
+  await Promise.race([run(), fixture.exited.then(() => { throw new Error('Fleet fixture exited during the browser check'); })]);
+};
+
+// The driver owns both test binaries, their temporary directories and the
+// center database. Its first line contains disposable grants; never log it.
+module.exports.start = async function start() {
+  const child = spawn(process.env.PYTHON || 'python3', ['tools/test_fleet_station.py', '--browser-fixture'], {
+    cwd:path.resolve(__dirname, '..'), windowsHide:true, stdio:['pipe', 'pipe', 'inherit'],
+  });
+  const exited = new Promise(resolve => child.once('close', resolve));
+  child.stdin.on('error', () => {}); // Check the driver's exit status on close.
+  let closing;
+  const close = () => closing ||= (async () => {
+    child.stdin.end();
+    const status = await exited;
+    if (status !== 0) throw new Error('Fleet browser fixture failed');
+  })();
+  try {
+    const lines = createInterface({input:child.stdout});
+    const ready = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      lines.once('line', line => {
+        try { resolve(JSON.parse(line)); }
+        catch { reject(new Error('Fleet fixture did not supply the paired endpoints')); }
+      });
+      lines.once('close', () => reject(new Error('Fleet fixture stopped before startup')));
+    });
+    assert.match(ready.address, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+    return {...ready, close, exited};
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
   }
 };

@@ -5688,8 +5688,7 @@ test('only the latest history click may reopen a built-in flash review', async (
   assert.equal(h.requests.some(entry => entry.payload),false);
 });
 
-/* Bound-board entry: reply shapes below are copied from
-   decklab_core/web.py, the ControlSlots list reply and the Go USB-only task. */
+// Bound-board entries use the control slot inventory and USB-only task receipts.
 function boundPanel(h) { return h.get('fl-bound-boards'); }
 function boundRows(h) {
   const wrapper = boundPanel(h).children[0];

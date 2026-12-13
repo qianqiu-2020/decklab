@@ -3,6 +3,7 @@
 package stationcore
 
 import (
+	"decklab/mcp-gateway/internal/stationsettings"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -111,24 +112,29 @@ func TestDemoNativeSSHHandoff(t *testing.T) {
 	read("second", false)
 }
 
-func TestDemoTemporaryBackendSettings(t *testing.T) {
+func TestDemoTemporarySettings(t *testing.T) {
 	// Even an unreadable external document must not enter a demo snapshot.
 	t.Setenv("DECKLAB_HARDWARE", filepath.Join(t.TempDir(), "no-such-configuration"))
 	t.Setenv("DECKLAB_SSH_USER", "fixture-operator")
-	t.Setenv("DECKLAB_BACKEND_TOKEN", "fixture-credential")
+	t.Setenv("DECKLAB_TEAM_CATALOGUE_TOKEN", "fixture-credential")
 	t.Setenv("DECKLAB_TEAM_CATALOGUE_URL", "https://example.test/fixture-team")
 	f := demoTestStation(t)
-	result := f.call(t, "backend-settings", nil, 200)
+	resultCode, result, _ := f.s.config.Settings.Request(t.Context(), nil, stationsettings.Policy{})
+	if resultCode != 200 {
+		t.Fatal(resultCode)
+	}
 	body, e := json.Marshal(result)
 	if e != nil || strings.Contains(string(body), "fixture-") || strings.Contains(string(body), "no-such-configuration") {
 		t.Fatal("demo imported a station field")
 	}
 	env := child(result, "configuration", "environment")
-	if result["node_role"] != "backend" || result["restart_available"] != false || env["BASE"] != f.s.config.Base || env["SSH_PASSWORD"] != "" {
+	if result["restart_available"] != false || env["BASE"] != f.s.config.Base || env["SSH_PASSWORD"] != "" {
 		t.Fatal("wrong demo settings")
 	}
 	for _, action := range []string{"save", "activate", "export"} {
-		f.call(t, "backend-settings", object{"action": action}, 409)
+		if code, _, _ := f.s.config.Settings.Request(t.Context(), object{"action": action}, stationsettings.Policy{}); code != 409 {
+			t.Fatal(code)
+		}
 	}
 	if _, err := os.Stat(f.s.settingsPath()); !os.IsNotExist(err) {
 		t.Fatal("demo saved configuration")

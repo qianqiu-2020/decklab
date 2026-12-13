@@ -23,7 +23,7 @@ func workbench(doc Object) Object {
 	if has(doc, "open_access") || has(doc, "share_enabled") {
 		actions["web_sharing"] = doc["open_access"] == true || doc["share_enabled"] == true
 	}
-	return Object{"version": doc["version"], "package_version": textOr(doc, "package_version", str(doc, "version")), "web_component_version": doc["web_component_version"], "grant_scope": doc["grant_scope"], "grant_expires": doc["grant_expires"], "fleet_allocation_id": doc["fleet_allocation_id"], "workbench_actions": actions}
+	return Object{"version": doc["version"], "package_version": textOr(doc, "package_version", str(doc, "version")), "grant_scope": doc["grant_scope"], "grant_expires": doc["grant_expires"], "fleet_allocation_id": doc["fleet_allocation_id"], "workbench_actions": actions}
 }
 
 func pick(m Object, keys ...string) Object {

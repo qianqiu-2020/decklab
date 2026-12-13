@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-// AuthenticatedBackend must be served over TLS. The split station passes a separate
-// shutdown credential to its supervisor. A remote backend never accepts it.
+// AuthenticatedBackend accepts only the supervisor's loopback TLS connection.
+// The shutdown lease has a separate, single-purpose credential.
 func AuthenticatedBackend(handler http.Handler, token, lease string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		values := r.Header.Values("Authorization")
@@ -20,10 +20,11 @@ func AuthenticatedBackend(handler http.Handler, token, lease string) http.Handle
 				strings.IndexFunc(expected, func(c rune) bool { return c < 33 || c > 126 }) < 0 &&
 				subtle.ConstantTimeCompare([]byte(values[0]), []byte("Bearer "+expected)) == 1
 		}
-		valid := authorized(token)
+		host, _, e := net.SplitHostPort(r.RemoteAddr)
+		local := e == nil && host == "127.0.0.1"
+		valid := local && authorized(token)
 		if r.URL.Path == "/api/local-update-lease" {
-			host, _, e := net.SplitHostPort(r.RemoteAddr)
-			valid = e == nil && host == "127.0.0.1" && r.Method == http.MethodGet && token != lease && authorized(lease)
+			valid = local && r.Method == http.MethodGet && token != lease && authorized(lease)
 			if valid {
 				r = r.WithContext(context.WithValue(r.Context(), updatePeerKey{}, true))
 			}

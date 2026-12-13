@@ -19,6 +19,10 @@ if (Test-Path -LiteralPath $inventory) {
     $internal = '_internal/update-channel.json' -in $files
     if (Test-Path -LiteralPath $channel) { $internal = $true }
     if ($internal -ne ($Edition -eq 'internal')) { exit 1 }
+} elseif ((Test-Path -LiteralPath (Join-Path $resources 'base_library.zip')) -or
+          (Get-ChildItem -LiteralPath $resources -Filter 'python*.dll' -File -ErrorAction SilentlyContinue)) {
+    # Without the old manifest the retirement transaction cannot prove ownership.
+    exit 1
 } elseif (Test-Path -LiteralPath $channel) {
     if ($Edition -ne 'internal') { exit 1 }
 } elseif (!(Test-Path -LiteralPath $marker)) {

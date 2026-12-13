@@ -12,7 +12,7 @@ WORKDIR /source
 COPY native/fleet-center/go.mod native/fleet-center/go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod GOTOOLCHAIN=go1.26.12 go mod download
 COPY native/fleet-center/ ./
-COPY decklab_core/version.py /source/version.py
+COPY tools/release_inputs/version.py /source/version.py
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     version="$(sed -n "s/^__version__ = '\([^']*\)'.*$/\1/p" /source/version.py)" \
     && test -n "$version" \

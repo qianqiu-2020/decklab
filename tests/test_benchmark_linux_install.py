@@ -203,10 +203,12 @@ class PackageEditionTest(unittest.TestCase):
         self.resources = self.root / 'usr/lib/decklab'
         self.resources.mkdir(parents=True)
 
-    def build(self, field='', marker=None, *, cli=False, channel=False):
+    def build(self, field='', marker=None, *, cli=False, channel=False, resource=None):
         import subprocess
         for path in self.resources.iterdir():
             path.unlink()
+        if resource:
+            (self.resources / resource).touch()
         if cli:
             (self.resources / 'decklabctl.py').touch()
         if channel:
@@ -234,6 +236,16 @@ class PackageEditionTest(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, 'edition'):
                             check_package_edition(package, expected)
+
+    def test_only_baseline_can_ship_retired_clients(self):
+        from tools.benchmark_linux_install import check_package_edition
+        check_package_edition(self.build('community'), 'community', candidate=True)
+        for name in ('client-downloads.json', 'decklabctl.py', 'serialctl.py'):
+            with self.subTest(resource=name):
+                package = self.build('community', resource=name)
+                check_package_edition(package, 'community')
+                with self.assertRaisesRegex(ValueError, 'retired Python client'):
+                    check_package_edition(package, 'community', candidate=True)
 
     def test_declared_edition_and_optional_marker_must_agree(self):
         from tools.benchmark_linux_install import check_package_edition

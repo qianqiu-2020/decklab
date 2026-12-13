@@ -16,7 +16,6 @@ var (
 	// The center never controls selectors, actor, request IDs or lease fields.
 	taskFields = map[string][]string{
 		"board-test":     {"case", "case_revision", "rounds", "seconds"},
-		"identify":       {},
 		"serial-command": {"command", "timeout"}, "ssh-command": {"command", "timeout"}, "adb-command": {"command", "timeout"},
 		"hardware-reset": {}, "hardware-power-on": {}, "hardware-power-off": {}, "hardware-wake": {}, "hardware-enter-download": {},
 		"flash-preview":  {"artifact_id", "mode", "selections", "verify", "target_storage", "reset_after", "skip_ec", "firmware_artifact_id", "firmware_table", "loader_source", "binding_revision"},
@@ -140,7 +139,9 @@ func (c *command) startTask() (object, error) {
 	}
 	fields, ok := taskFields[kind]
 	invalid := issue(400, "此任务种类或参数不支持中心分配")
-	if !ok || params == nil {
+	// A pre-upgrade command may have reached the collector before the
+	// receipt was saved. Replay only looks up the original request ID.
+	if (!ok && !(c.replay && kind == "identify")) || params == nil {
 		return nil, invalid
 	}
 	for k := range params {

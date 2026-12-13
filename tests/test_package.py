@@ -1,9 +1,11 @@
 """Extract the deb and run it against an empty fake serial directory, never install it."""
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -11,8 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from decklab_core.storage import Store
-from decklab_core import __version__
+from tools.release_inputs import __version__
 from tools.build_deb import ROOT, agent_build_id, build, collector_build_id, flash_executor_metadata, flash_notice_files
 from tools import build_desktop_worker as worker, build_terminal_worker as terminal
 from tools import package_desktop_runtime as desktop_sdk
@@ -22,7 +23,7 @@ from tools.build_deb import stage_desktop_runtime, stage_launchers
 from tools.build_native_gateway import build as build_native_gateway
 from tools.build_native_gateway import verify_gateway
 from tools.verify_release import verify_frontend_components
-from test_linux_mcp_runtime import prepare_native_worker_fixture
+from test_native_desktop_worker import prepare_native_worker_fixture
 from test_native_gateway import package_gateway_fixture
 
 
@@ -49,27 +50,28 @@ class LauncherTests(unittest.TestCase):
         for complete, flash in ((False, False), (True, True), (False, True)):
             scripts = {}
             stage_launchers(lambda path, body, mode: scripts.update({path: body}), __version__, complete, flash)
-            for role in ('collector', 'backend'):
-                command = 'decklab-' + role
-                script = scripts['usr/bin/' + command]
-                # Capture the shell-expanded argv without starting a collector or executing the supplied path.
-                gateway = 'exec /usr/lib/decklab/decklab-mcp-gateway '
-                self.assertEqual(script.count(gateway), 1)
-                probe = script.replace(gateway, r"""printf '%s\000' "$DECKLAB_FLASH_EXECUTOR" """)
-                for env, executor in cases:
-                    with self.subTest(command=command, complete=complete, flash=flash, env=env):
-                        result = subprocess.check_output(['/bin/sh', '-c', probe, command, 'extra argument'], env=env)
-                        override = env.get('DECKLAB_FLASH_EXECUTOR', '')
-                        if flash:
-                            override = '' if executor == default else executor
-                        expected = [override, 'station-' + role, '--terminal-worker',
-                                    '/usr/lib/decklab/terminal-worker/decklab-terminal-worker',
-                                    '--version', __version__]
-                        if complete:
-                            expected.append('--per-board-audit')
-                        if flash:
-                            expected.extend(['--bundled-flash-executor', default])
-                        self.assertEqual(result.decode().split('\0'), expected + ['extra argument', ''])
+            self.assertNotIn('usr/bin/decklab-backend', scripts)
+            self.assertNotIn('usr/bin/decklab-web-update', scripts)
+            command = 'decklab-collector'
+            script = scripts['usr/bin/' + command]
+            # Capture the shell-expanded argv without starting a collector or executing the supplied path.
+            gateway = 'exec /usr/lib/decklab/decklab-mcp-gateway '
+            self.assertEqual(script.count(gateway), 1)
+            probe = script.replace(gateway, r"""printf '%s\000' "$DECKLAB_FLASH_EXECUTOR" """)
+            for env, executor in cases:
+                with self.subTest(command=command, complete=complete, flash=flash, env=env):
+                    result = subprocess.check_output(['/bin/sh', '-c', probe, command, 'extra argument'], env=env)
+                    override = env.get('DECKLAB_FLASH_EXECUTOR', '')
+                    if flash:
+                        override = '' if executor == default else executor
+                    expected = [override, 'station-collector', '--terminal-worker',
+                                '/usr/lib/decklab/terminal-worker/decklab-terminal-worker',
+                                '--version', __version__]
+                    if complete:
+                        expected.append('--per-board-audit')
+                    if flash:
+                        expected.extend(['--bundled-flash-executor', default])
+                    self.assertEqual(result.decode().split('\0'), expected + ['extra argument', ''])
 
 
 @unittest.skipUnless(shutil.which('dpkg-deb'), 'requires dpkg-deb')
@@ -329,9 +331,8 @@ class PackageTests(unittest.TestCase):
                 for name in expected:
                     self.assertEqual((installed / name).read_bytes(), (original / name).read_bytes(), str(name))
             self.assertFalse((code / 'vendor/python').exists())
-            self.assertFalse((code / 'decklabctl.py').exists())
-            self.assertEqual(json.loads((code / 'client-downloads.json').read_bytes()),
-                             {'decklabctl.py': (ROOT / 'decklabctl.py').read_text(encoding='utf-8')})
+            for name in ('decklabctl.py', 'serialctl.py', 'client-downloads.json'):
+                self.assertFalse(os.path.lexists(code / name), name)
             self.assertEqual(inventory(extracted)['findings'], {})
 
     def test_optional_flash_executor_is_packaged_with_dependency_digest_and_inert_example(self):
@@ -400,7 +401,7 @@ class PackageTests(unittest.TestCase):
 
     def test_package_upgrade_removes_only_legacy_bytecode(self):
         script = (ROOT / 'packaging/postinst').read_text()
-        cleanup = script[script.index('    retire_bytecode()'):script.index('    /usr/lib/decklab/decklab-mcp-gateway station-migrate')]
+        cleanup = script[script.index('    retire_bytecode()'):script.index('    if ! getent passwd decklab')]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / 'station'
             outsider = Path(temporary) / 'other'
@@ -452,8 +453,8 @@ class PackageTests(unittest.TestCase):
             root = Path(temporary)
             gateway = root / 'native/mcp-gateway'
             collector = [root / 'packaging/decklab-collector.service', root / 'static/root-ssh-policy.sh',
-                         root / 'decklab_core/ramboot-root.sh', gateway / 'collector_station_linux.go',
-                         gateway / 'collector_config.go', gateway / 'backend_station_linux.go', gateway / 'go.sum']
+                         root / 'ramboot/ramboot-root.sh', gateway / 'collector_station_linux.go',
+                         gateway / 'collector_config.go', gateway / 'go.sum']
             for package in ('stationentry', 'stationowner', 'stationdriver', 'stationflash', 'stationadb',
                             'stationcore', 'stationpath', 'stationtask', 'stationterm', 'redfish', 'spacemitbmc',
                             'modbusrtu'):
@@ -504,7 +505,7 @@ class PackageTests(unittest.TestCase):
 
     def test_agent_upgrade_checks_idle_again_after_stopping_web(self):
         postinst = (ROOT / 'packaging/postinst').read_text()
-        refresh = postinst[postinst.index('      refresh_agent() {'):postinst.index('      # Adopt the old node')]
+        refresh = postinst[postinst.index('      refresh_agent() {'):postinst.index('      # Start local services')]
         script = '''
 set -e
 agent_marker=$1
@@ -539,7 +540,7 @@ service_action() {
     @unittest.skipUnless(shutil.which('dpkg'), 'requires Debian version comparisons')
     def test_installer_checks_native_runner_pid_and_background_work(self):
         postinst = (ROOT / 'packaging/postinst').read_text()
-        refresh = postinst[postinst.index('      refresh_agent() {'):postinst.index('      # Adopt the old node')]
+        refresh = postinst[postinst.index('      refresh_agent() {'):postinst.index('      # Start local services')]
         prerm = ((ROOT / 'packaging/prerm').read_text().replace('[ -d /run/systemd/system ]', 'true')
                  .replace('/run/decklab-downgrade-', './downgrade-'))
         gateway = '/usr/lib/decklab/decklab-mcp-gateway'
@@ -554,9 +555,9 @@ systemctl() {
     case "$1" in
       show)
         if [ "$2" = --property=ActiveState ]; then
-            if [ "$4" = decklab-web.service ] || [ -e "$4" ]; then echo inactive; else echo active; fi
+            if [ -e "$4" ]; then echo inactive; else echo active; fi
         elif [ -e decklab.service ] && [ "$AFTER" = replaced ]; then echo 844; else echo 843; fi;;
-      is-active) [ "$3" != decklab-web.service ] && [ ! -e "$3" ];;
+      is-active) [ ! -e "$3" ];;
       *) exit 2;;
     esac
 }
@@ -626,8 +627,8 @@ invoke() {
                               .replace('/usr/sbin/policy-rc.d', './policy-rc.d')
                               .replace('0:600:1', f'{os.getuid()}:600:1'))
 
-        for web in ('decklab.service', 'decklab-web.service', None):
-            with self.subTest(web=web), tempfile.TemporaryDirectory() as tmp:
+        for web, code in (('decklab.service', 104), ('decklab.service', 0), (None, 0)):
+            with self.subTest(web=web, code=code), tempfile.TemporaryDirectory() as tmp:
                 started = ['decklab-agent-runner.service'] + ([web] if web else [])
                 for unit in started:
                     (Path(tmp) / unit).touch()
@@ -659,7 +660,6 @@ invoke() {
                         run('postinst', 'abort-upgrade')
                     self.assertEqual(receipt.read_text(), original)
                     self.assertTrue(all(not (Path(tmp) / unit).exists() for unit in started))
-                    code = 104 if web == 'decklab.service' else 0
                     policy.write_text('#!/bin/sh\n[ "$2" = start ] || exit 101\nexit %d\n' % code)
                 self.assertEqual(run('postinst', 'abort-upgrade'), ['start ' + u for u in started])
                 self.assertTrue(all((Path(tmp) / unit).exists() for unit in started))
@@ -787,9 +787,9 @@ invoke() {
             self.assertTrue((extracted / 'usr/share/doc/decklab/examples/profiles.json').is_file())
             for command, subcommand in {'decklab-demo': 'demo', 'decklabctl': 'station-cli',
                                         'decklab-admin': 'station-admin', 'decklab-collector': 'station-collector',
-                                        'decklab-backend': 'station-backend', 'decklab-web': 'station-web',
+                                        'decklab-web': 'station-web',
                                         'decklab-control': 'station-agent', 'decklab-access': 'station-access',
-                                        'decklab-web-update': 'update-web', 'decklab-update': 'update'}.items():
+                                        'decklab-update': 'update'}.items():
                 launcher = extracted / 'usr/bin' / command
                 self.assertTrue(os.access(launcher, os.X_OK), command)
                 self.assertIn('exec /usr/lib/decklab/decklab-mcp-gateway ' + subcommand + ' ', launcher.read_text())
@@ -798,53 +798,25 @@ invoke() {
             self.assertIn('DECKLAB_BASE=/data/decklab-data', package_env)
             self.assertIn('DECKLAB_BIND=0.0.0.0', package_env)
             collector_unit = (extracted / 'lib/systemd/system/decklab-collector.service').read_text()
-            backend_unit = (extracted / 'lib/systemd/system/decklab-backend.service').read_text()
+            for name in ('decklab-web.service', 'decklab-backend.service'):
+                self.assertFalse((extracted / 'lib/systemd/system' / name).exists())
+            self.assertNotIn('DECKLAB_BACKEND_', package_env)
             control_unit = (extracted / 'lib/systemd/system/decklab.service').read_text()
             agent_unit = (extracted / 'lib/systemd/system/decklab-agent-runner.service').read_text()
             self.assertIn('RuntimeDirectory=decklab', collector_unit)
-            for hardware_unit in (collector_unit, backend_unit):
-                self.assertIn('KillMode=mixed', hardware_unit)
-                self.assertIn('TimeoutStopSec=20', hardware_unit)
+            self.assertIn('KillMode=mixed', collector_unit)
+            self.assertIn('TimeoutStopSec=20', collector_unit)
             self.assertNotIn('RuntimeDirectory=decklab', control_unit)
             self.assertIn('UMask=0007', collector_unit)
             self.assertIn('UMask=0007', control_unit)
             self.assertIn('Wants=decklab-agent-runner.service', control_unit)
             self.assertIn('ExecStart=/usr/bin/decklab-web ', control_unit)
-            self.assertIn('ExecStart=/usr/bin/decklab-web ', (extracted / 'lib/systemd/system/decklab-web.service').read_text())
+            self.assertIn('Requires=decklab-collector.service', control_unit)
             self.assertIn('ExecStart=/usr/bin/decklab-control ', agent_unit)
             self.assertIn('--agent-socket /run/decklab-agent-runner/control.sock', control_unit)
             self.assertIn('--serve-agent /run/decklab-agent-runner/control.sock', agent_unit)
             self.assertIn('RuntimeDirectoryMode=0700', agent_unit)
             self.assertNotIn('PartOf=decklab.service', agent_unit)
-
-    def test_legacy_185_web_reader_can_restore_the_packaged_runtime(self):
-        from decklab_core.web_assets import WEB_MCP_MODULES, WebAssets
-        from legacy_web_fixture import build as build_legacy
-        from tools.build_web_assets import build as build_web
-
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            installation = root / 'station'
-            installation.mkdir()
-            (installation / 'installation.json').write_text(json.dumps(
-                {'version': '1.19.185', 'profile': 'station', 'web_runtime_mcp': True}))
-            (installation / 'release-edition.txt').write_text('community\n')
-            for role in ('agent', 'collector'):
-                (installation / f'.{role}-build-id').write_text(hashlib.sha256(role.encode()).hexdigest())
-            assets = WebAssets(installation, root / 'legacy', owner=os.getuid())
-            archive = root / 'previous.zip'
-            required = {'index.html'}
-            with self.assertRaisesRegex(ValueError, 'installed predecessor'):
-                build_web(ROOT, installation, '1.90.2', archive, required, include_runtime=True)
-            digest = build_legacy(ROOT, installation, '1.19.185', archive, required, include_runtime=True)
-            staged = assets.stage(archive, digest, required)
-            self.assertTrue(WEB_MCP_MODULES <= staged.runtime_files)
-            calls = []
-            assets.change(digest, calls.append, required)
-            self.assertEqual(calls[-1].digest, digest)
-            assets.rollback(calls.append, required)
-            self.assertIsNone(calls[-1])
-            self.assertEqual(assets.selection(), {'active': None, 'previous': digest})
 
     def isolated_station(self):
         """Never expose host serial devices, USB sysfs, services or network to the collector."""
@@ -874,9 +846,6 @@ invoke() {
 
     @unittest.skipUnless(shutil.which('go'), 'requires a real native station gateway')
     def test_extracted_package_runs_and_preserves_offline_registry(self):
-        from decklab_core.control_server import ControlHandler
-        from tools.build_web_assets import build as build_web
-
         isolation, tester = self.isolated_station()
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -900,26 +869,19 @@ invoke() {
             self.assertEqual(inventory(extracted)['findings'], {})
             state = root / 'state'
             state.mkdir()
-            store = Store(str(state / 'registry.sqlite3'))
-            try:
-                store.bind({'serial': 'TEST-SERIAL', 'hostname': 'test-board', 'ips': []}, 'usb-old', '/dev/old')
-            finally:
-                store.close()
+            # Seed the original unversioned registry and let the installed collector migrate it.
+            database = state / 'registry.sqlite3'
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute('CREATE TABLE boards (serial TEXT PRIMARY KEY, label TEXT NOT NULL UNIQUE, '
+                           'info TEXT NOT NULL, first_seen REAL NOT NULL, last_seen REAL NOT NULL, '
+                           'last_path TEXT NOT NULL, last_dev TEXT NOT NULL)')
+                info = json.dumps({'serial': 'TEST-SERIAL', 'hostname': 'test-board', 'ips': []})
+                db.execute('INSERT INTO boards VALUES (?, ?, ?, 1, 1, ?, ?)',
+                           ('TEST-SERIAL', 'test-board', info, 'usb-old', '/dev/old'))
+            database.chmod(0o600)
             (state / 'visual-cases.json').write_bytes(catalogue.read_bytes())
             assets = root / 'assets'
             assets.mkdir(mode=0o755)
-            required = {'index.html'} | {path[1:] for path in ControlHandler.allowed_static}
-            # Give the static component a visible marker. A health-only response
-            # cannot prove that the service switched or rolled back the page.
-            browser = root / 'browser'
-            for name in required:
-                destination = browser / name
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(code / name, destination)
-            with (browser / 'index.html').open('ab') as index:
-                index.write(b'<!-- fixture web component -->')
-            build_web(browser, code, '1.90.2', state / 'browser.zip', required, include_runtime=False)
-            build_web(ROOT, code, '1.90.2', state / 'service.zip', required, include_runtime=True)
             script = Path(__file__).with_name('package_station_fixture.py')
             mounts = ['--ro-bind', code, '/usr/lib/decklab', '--ro-bind', extracted / 'usr/bin', '/usr/bin',
                       '--bind', extracted / 'etc/decklab', '/etc/decklab', '--bind', state, '/state',
@@ -927,8 +889,7 @@ invoke() {
             result = subprocess.run(isolation + mounts + tester + ['/tester/run.py'], input=b'',
                                     capture_output=True, timeout=70)
             self.assertEqual(result.returncode, 0, (result.stderr + result.stdout).decode(errors='replace'))
-            restored = Store(str(state / 'registry.sqlite3'))
-            try:
-                self.assertEqual(restored.get('TEST-SERIAL')['label'], 'test-board')
-            finally:
-                restored.close()
+            with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
+                self.assertEqual(db.execute('SELECT label FROM boards WHERE serial=?', ('TEST-SERIAL',)).fetchone(),
+                                 ('test-board',))
+                self.assertGreater(db.execute('PRAGMA user_version').fetchone()[0], 0)

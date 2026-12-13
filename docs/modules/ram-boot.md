@@ -4,14 +4,11 @@ In DeckLab, open **内存启动**, enter USB download mode on the K1 MUSE Pi Pro
 or K3 Pico-ITX, and detect its USB target. Select the original OS archive
 from the local upload, image cache or repository, then choose **从镜像内存启动**.
 MCP clients can use `boot_ram` as described in [the MCP guide](mcp.md#k1--k3-刷机回归).
-The Linux control node needs a compatible DeckLab flash executor and the
-matching RAM boot loader. The bundled community executor requires a compatible dedicated K3 RAM loader.
-An executor that advertises `ram_boot_k3_stock` also supports the stock K3
-firmware path. For that path DeckLab combines the
-vendor U-Boot and OpenSBI into one FIT and stages that file after the original
-FSBL. The vendor U-Boot runs with its original version string.
+The Linux workstation needs a compatible DeckLab flash executor and the
+matching RAM boot loader. A K3 target already running a loader must
+report `spacemit-ram-v1`.
 The board owner can follow or cancel the operation in the task panel.
-On a Go-owned station, bind the K1 or K3 USB download target to a verified
+Bind the K1 or K3 USB download target to a verified
 board, for example by **进入下载模式并识别**. The K1 MUSE Pi Pro starts in
 BootROM and uses its pinned RAM boot loader on the same physical USB port.
 The loader proves the EEPROM identity and the supported DRAM layout before
@@ -29,21 +26,34 @@ uses the board's normal boot settings.
 
 ## Offline preparation
 
-The standalone command also accepts the original image and the exact board
-model and memory capacity when working without an attached board.
+On an installed Linux workstation, use the original OS archive, the exact
+board model and the usable memory capacity. No attached board is required.
+
+```sh
+/usr/lib/decklab/decklab-mcp-gateway prepare-ramboot \
+    --board-model 'SpacemiT K3 Pico-ITX' --ram-bytes 32000000000 \
+    --output ./ramboot-output system.tar.gz
+```
+
+The output directory must be new. It contains `Image`, `board.dtb`,
+`initrd.img` and `ramboot.json`. The receipt records boot arguments, input
+and output SHA-256 digests and a memory estimate. Use `--expected-sha256`
+before the archive name to verify a known input digest.
+
+The native command uses the `ramboot/` scripts next to the executable and
+requires `debugfs`, `lsinitramfs`, `fdtget`, `fdtput`, `gzip`, `lz4`,
+`lz4cat`, `xz` and `zstd`. It reads the archive without mounting storage.
+
+From a source checkout, the [development wrapper](https://github.com/qianqiu-2020/decklab/blob/main/tools/prepare_ramboot.py)
+builds a temporary Go executable using the project's build toolchain. Pass
+`--gateway` with a packaged executable to use that installation and its
+adjacent assets instead.
 
 ```sh
 python3 tools/prepare_ramboot.py system.tar.gz \
     --board-model 'SpacemiT K3 Pico-ITX' --ram-bytes 32000000000 \
     --output ./ramboot-output
 ```
-
-The output is a RISC-V kernel, matching device tree, initramfs and a JSON
-receipt with boot arguments, input and output SHA-256 digests, and a memory
-estimate. The output path must be new. Preparation runs on the control host
-without a board or a storage mount. It uses Python 3.10+, `debugfs`,
-`lsinitramfs`, `fdtget`, `fdtput`, `gzip` and the decompressors required by the
-archive's initramfs and overlay module (for example, `lz4` or `zstd`).
 
 The tool accepts a tar or ZIP partition archive containing `rootfs.ext4` and
 an optional `bootfs.ext4` for Debian and Bianbu. K3 Pico-ITX also accepts
@@ -62,7 +72,7 @@ stops if it sees an unexpected block or MTD device. It mounts a read-only
 loopback ext4 image stored in tmpfs, with a writable tmpfs overlay. Its
 temporary root drops persistent mount entries and disables GPT auto-mount
 and hibernation resume. The offline preparation command produces files for
-diagnosis on the control node. DeckLab checks its load addresses against the
+diagnosis on the workstation. DeckLab checks its load addresses against the
 DRAM boundaries reported by the temporary loader.
 
 From the serial console, check the distribution and root mount, the ext4

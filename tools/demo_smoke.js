@@ -20,19 +20,25 @@ function optionPath(name) {
 const gateway = optionPath('--native-gateway');
 // --installed-demo <gateway> serves the UI and MCP from its own package.
 const installedDemo = optionPath('--installed-demo');
-const screenshotDirectory = optionPath('--screenshots-dir') || path.join(root, 'dist');
-const nativeWeb = process.argv.includes('--native-web');
-if (installedDemo && (gateway || nativeWeb || process.argv.includes('--fleet-only'))) {
+const screenshotDirectory = optionPath('--screenshots-dir') || path.join(root, 'build', 'browser-smoke');
+const fleetOnly = process.argv.includes('--fleet-only');
+if (process.argv.includes('--archive-preview-only')) {
+  throw new Error('Archive alias editing needs the owner fixture: node tools/browser_smoke.js --archive-preview-only');
+}
+if (installedDemo && (gateway || fleetOnly)) {
   throw new Error('--installed-demo requires a standalone, unregistered demo');
 }
-if (nativeWeb && !gateway) throw new Error('--native-web needs --native-gateway');
-const demoArguments = nativeWeb ? ['tools/demo_native_web.py'] : ['decklab_demo.py', '--port', '0'];
+const demoArguments = ['tools/demo_station.py', '--port', '0'];
 if (gateway) demoArguments.push('--native-gateway', gateway);
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-demo-browser-'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-let demo, chrome, ws;
+let demo, chrome, ws, fixture;
 const errors = [];
 const expectedAudit = [];
+function expectGrantRevocation(listen) {
+  if (listen) expectedAudit.push('listen-rejected method=subscriptions/listen caller=grant status=200');
+  expectedAudit.push('rejected method=other caller=unknown status=401');
+}
 let installedStderr = '';
 function assertInstalledDemoAudit(stderr, expected) {
   // Only the two deliberate MCP rejections may write diagnostics. Avoid
@@ -53,22 +59,30 @@ async function until(check, description) {
   throw new Error('Timed out: ' + description);
 }
 (async () => {
-  if (installedDemo) {
-    const env = {HOME:profile, TEMP:profile, TMP:profile, TMPDIR:profile, USERPROFILE:profile};
-    for (const name of ['PATH', 'SystemRoot', 'LANG', 'LC_ALL']) {
-      if (process.env[name]) env[name] = process.env[name];
-    }
-    demo = spawn(installedDemo, ['demo', '--port', '0'], {cwd:profile, env, windowsHide:true});
+  let address;
+  if (fleetOnly) {
+    fixture = await require('./browser_fleet_station').start();
+    address = fixture.address;
   } else {
-    demo = spawn(process.env.PYTHON || 'python3', demoArguments, {cwd: root});
+    if (installedDemo) {
+      const env = {HOME:profile, TEMP:profile, TMP:profile, TMPDIR:profile, USERPROFILE:profile};
+      for (const name of ['PATH', 'SystemRoot', 'LANG', 'LC_ALL']) {
+        if (process.env[name]) env[name] = process.env[name];
+      }
+      demo = spawn(installedDemo, ['demo', '--port', '0'], {cwd:profile, env, windowsHide:true});
+    } else {
+      demo = spawn(process.env.PYTHON || 'python3', demoArguments, {cwd: root});
+    }
+    let output = '';
+    demo.stdout.on('data', chunk => { output += chunk; });
+    demo.stderr.setEncoding('utf8').on('data', chunk => { installedStderr += chunk; });
+    demo.on('error', error => errors.push(error.message));
+    for (let n = 0; !/http:\/\/127\.0\.0\.1:\d+\//.test(output); n++) {
+      if (demo.exitCode !== null || n > 1800) throw new Error('Demo failed to start. Check the native build and frontend inputs.');
+      await delay(100);
+    }
+    address = output.match(/http:\/\/127\.0\.0\.1:\d+\//)[0];
   }
-  let output = '';
-  demo.stdout.on('data', chunk => { output += chunk; });
-  if (installedDemo) demo.stderr.setEncoding('utf8').on('data', chunk => { installedStderr += chunk; });
-  else demo.stderr.on('data', chunk => errors.push(String(chunk)));
-  demo.on('error', error => errors.push(error.message));
-  await until(() => /http:\/\/127.0.0.1:\d+\//.test(output), 'demo launch');
-  const address = output.match(/http:\/\/127.0.0.1:\d+\//)[0];
   const launched = await launchBrowser(profile);
   chrome = launched.chrome;
   const port = launched.port;
@@ -116,7 +130,8 @@ async function until(check, description) {
   await rpc('Runtime.enable');
   await rpc('Page.enable');
   await rpc('Emulation.setDeviceMetricsOverride', {width: 1440, height: 960, deviceScaleFactor: 1, mobile: false});
-  if (nativeWeb) {
+  if (process.argv.includes('--station-only')) {
+    expectGrantRevocation(true);
     await require('./browser_native_web')({evaluate, until, rpc, errors});
     return;
   }
@@ -210,14 +225,6 @@ async function until(check, description) {
     const {devices} = await (await fetch(address + 'api/devices')).json();
     const {key, serial, connection_id:connection} = devices.find(device => device.key === 'demo-k3');
     const result = await require('./browser_board_round_evidence')({evaluate, rpc, until, boardKey:key, serial, connection});
-    assert.deepEqual(errors, []);
-    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
-    return;
-  }
-  if (process.argv.includes('--archive-preview-only')) {
-    const {devices} = await (await fetch(address + 'api/devices')).json();
-    const {key, serial} = devices.find(device => device.key === 'demo-k3');
-    const result = await require('./browser_archive_preview')({evaluate, rpc, until, boardKey:key, serial});
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;
@@ -366,13 +373,13 @@ async function until(check, description) {
     assert.deepEqual(errors, []);
     return;
   }
-  if (installedDemo) {
-    const fleet = await fetch(address + 'api/fleet-node');
-    assert.equal(fleet.status, 409, 'an installed demo cannot enroll with a center');
-  } else if (!process.argv.includes('--usb-topology-only')) {
-    await require('./browser_fleet_station')({address, profile, evaluate, rpc, until});
+  if (fleetOnly) {
+    await require('./browser_fleet_station')({address, fixture, evaluate, rpc, until});
+    assert.deepEqual(errors, []);
+    return;
   }
-  if (process.argv.includes('--fleet-only')) { assert.deepEqual(errors, []); return; }
+  const fleet = await fetch(address + 'api/fleet-node');
+  assert.equal(fleet.status, 409, 'the normal demo cannot enroll with a center');
   await until(() => evaluate('!document.querySelector("#b-usb-topology").hidden'), 'USB topology entry');
   await evaluate('document.querySelector("#b-usb-topology").click()');
   await until(() => evaluate('document.querySelector("#usb-topology-status").textContent.includes("演示环境")'), 'demo USB topology status');
@@ -404,7 +411,7 @@ async function until(check, description) {
         SSH_USER:'root', CONSOLE_USER:'root', SSH_PASSWORD:{$redacted:true}, CONSOLE_PASSWORD:{$redacted:true}};
       const fields = Object.keys(environment).map(name => ({name, secret:name.endsWith('_PASSWORD'),
         choices:{PROBE:['linux','custom','manual'],AUTO_CONFIGURE_SSH:['0','1','false','true'],LOG_RETENTION_KEEP_MARKED:['0','1']}[name]}));
-      return Promise.resolve(Response.json({revision:'fixture', active_revision:'fixture', document_names:[],
+      return Promise.resolve(Response.json({revision:'fixture', active_revision:'fixture',
         configuration:{environment, documents:{}}, fields}));
     };`);
   for (const [legacy, value] of [['true', '1'], ['false', '0']]) {
@@ -633,9 +640,8 @@ async function until(check, description) {
     await evaluate('document.querySelector("#agent-share-grants button").click()');
     await until(() => evaluate('document.querySelector("#agent-share-text").hidden && !document.querySelector("#agent-share-create").disabled'), 'revoked grant cleared');
     assert.equal(await evaluate('checkRevokedGrant()'), 401, 'revoked HTTP MCP grants cannot list tools');
-    if (installedDemo) {
-      if (process.argv.includes('--require-mcp')) expectedAudit.push('listen-rejected method=subscriptions/listen caller=grant status=200');
-      expectedAudit.push('rejected method=other caller=unknown status=401');
+    if (demo) {
+      expectGrantRevocation(process.argv.includes('--require-mcp'));
     }
     await evaluate('delete window.checkRevokedGrant');
     console.log('ok - Chromium Streamable HTTP MCP: initialize, list scoped tools, list one granted board and revoke');
@@ -1498,6 +1504,7 @@ async function until(check, description) {
 })().catch(error => {console.error(error); process.exitCode = 1;}).finally(async () => {
   if (ws) ws.close();
   await stopBrowser(chrome);
+  if (fixture) await fixture.close();
   for (const child of [demo]) {
     if (child && child.exitCode === null) {
       child.kill('SIGTERM');
@@ -1506,7 +1513,7 @@ async function until(check, description) {
     }
   }
   await fs.promises.rm(profile, {recursive: true, force: true, maxRetries: 10, retryDelay: 100});
-  if (installedDemo && !process.exitCode) {
+  if (demo && !process.exitCode) {
     await until(() => demo.stderr.readableEnded, 'installed demo diagnostics drained');
     assertInstalledDemoAudit(installedStderr, expectedAudit);
     if (expectedAudit.length) console.log('ok - installed demo MCP audit records match the deliberate rejections');

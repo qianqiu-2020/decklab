@@ -9,14 +9,14 @@ import shutil
 import subprocess
 import time
 import unittest
-from unittest.mock import patch
 from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.request import Request, urlopen
 import zipfile
 
-from tools.verify_release import check_windows_receipt, checksums, inspect_edition, inspect_linux_packages, inspect_release, inspect_linux_runtime, ROOT
+from tools.verify_release import check_windows_receipt, checksums, inspect_edition, inspect_linux_packages, inspect_release, ROOT
 from tools.build_third_party_notices import markdown_receipt, VENDOR
-from tools.build_linux_mcp import SOURCES, TARGET_SCRIPTS
+from test_native_release import windows_report
 from tools.verify_release import (check_linux_go_payload, check_windows_sdk, frontend_component_files, main,
                                   verify_frontend_components)
 
@@ -24,7 +24,7 @@ from tools.verify_release import (check_linux_go_payload, check_windows_sdk, fro
 class ReleaseVerificationTests(unittest.TestCase):
     def test_local_debian_revision_selects_only_package_feature_checks(self):
         from tools.verify_release import debian_feature_version
-        from decklab_core.updates import UpdateError, version_key
+        from tools.release_inputs.updates import UpdateError, version_key
         version = '1.19.185+local.g12345678'
         self.assertEqual(debian_feature_version(version), (1, 19, 185))
         self.assertEqual(debian_feature_version('1.19.113'), (1, 19, 113))
@@ -57,7 +57,7 @@ class ReleaseVerificationTests(unittest.TestCase):
             download.assert_not_called()
 
     def test_pinned_release_center_is_go_and_serves_its_bundled_web(self):
-        from decklab_core.version import __version__
+        from tools.release_inputs.version import __version__
         from tools.build_go_fleet_center import archive_name, build
         from tools.check_release_editions import build_public_center
 
@@ -112,26 +112,16 @@ class ReleaseVerificationTests(unittest.TestCase):
 
     def test_local_windows_build_retains_only_verified_installer_receipt(self):
         from tools import build_local_release
-        from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, worker_name
         from tools.build_visual_runner import source_digests
 
         installer = self.root / 'candidate.exe'
         installer.write_bytes(b'exact installer')
         digest = hashlib.sha256(installer.read_bytes()).hexdigest()
-        version = '1.19.149'
-        receipt = {
-            'schema': 1, 'version': version, 'edition': 'internal', 'sha256': digest,
-            'bundle_files': 42, 'distribution_notice_sets': 3, 'profile': 'station',
-            'platform': 'windows-amd64', 'installer_bytes': installer.stat().st_size,
-            'native_gateway_station_registry': True, 'native_gateway_sources_sha256': 'a' * 64,
-            'terminal_engine': 'go',
-            'visual_runner': {'engine': 'praisonai-rust', 'sha256': 'd' * 64, 'simulated_case_passed': True,
-                              'bytes': 3000000, 'sources': source_digests()},
-            'terminal_worker': {'directory': '_internal/terminal-worker', 'xterm_go_revision': XTERM_GO_REVISION,
-                                'manifest_sha256': 'b' * 64,
-                                'files': dict.fromkeys(NOTICES | {worker_name('windows-amd64')}, 'c' * 64)},
-            **markdown_receipt(VENDOR),
-        }
+        receipt = windows_report()
+        version = receipt['version']
+        receipt.update(edition='internal', sha256=digest, profile='station', installer_bytes=installer.stat().st_size,
+                       visual_runner={'engine': 'praisonai-rust', 'sha256': 'd' * 64, 'simulated_case_passed': True,
+                                      'bytes': 3000000, 'sources': source_digests()})
 
         def installed(*command):
             self.assertIn('-Station', command)
@@ -303,6 +293,11 @@ class ReleaseVerificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             checksums(self.root, manifest.name, ['fixture.deb'])
 
+    def write_checksums(self, manifest, names):
+        (self.root / manifest).write_text(''.join(
+            hashlib.sha256((self.root / name).read_bytes()).hexdigest() + '  ' + name + '\n'
+            for name in names))
+
     def fixture(self):
         self.deb = 'decklab_1.19.0_amd64.deb'
         self.setup = 'decklab-1.19.0-windows-x64-setup.exe'
@@ -313,11 +308,8 @@ class ReleaseVerificationTests(unittest.TestCase):
         (self.root / self.setup).write_bytes(b'MZ fixture installer')
         digest = hashlib.sha256((self.root / self.setup).read_bytes()).hexdigest()
         (self.root / (self.setup + '.sha256')).write_text(digest)
-        (self.root / self.receipt).write_text(json.dumps({
-            'schema': 1, 'version': '1.19.0', 'sha256': digest, 'edition': 'community',
-            'bundle_files': 26, 'distribution_notice_sets': 4,
-            'native_gateway_station_registry': True, 'native_gateway_sources_sha256': '0' * 64,
-        }))
+        receipt = dict(windows_report(), version='1.19.0', sha256=digest)
+        (self.root / self.receipt).write_text(json.dumps(receipt))
         for alias, canonical in self.aliases.items():
             (self.root / alias).write_bytes((self.root / canonical).read_bytes())
         self.artifacts = [self.deb, self.setup, self.receipt, *self.aliases]
@@ -333,227 +325,6 @@ class ReleaseVerificationTests(unittest.TestCase):
         (self.root / self.setup).write_bytes(b'MZ changed installer')
         with self.assertRaisesRegex(ValueError, 'release checksum mismatch'):
             inspect_release(self.root, '1.19.0')
-
-    def test_independent_web_archive_must_match_the_installed_station(self):
-        from decklab_core.control_server import ControlHandler
-        from decklab_core.web_assets import WEB_MODULES, compatibility
-        from legacy_web_fixture import build
-        from tools.verify_release import inspect_web_assets
-
-        version = '1.19.117'
-        base = self.root / 'station'
-        base.mkdir()
-        for name, value in {'installation.json': json.dumps({'version': version}),
-                            'release-edition.txt': 'community', '.collector-build-id': '1' * 64,
-                            '.agent-build-id': '2' * 64}.items():
-            (base / name).write_text(value, encoding='ascii')
-        archive = self.root / 'web.zip'
-        metadata = archive.with_suffix('.json')
-        required = {'index.html'} | {route[1:] for route in ControlHandler.allowed_static}
-        station = compatibility(base)
-        build(ROOT, base, version, archive, required, include_runtime=True, metadata_output=metadata)
-        self.assertEqual(inspect_web_assets(archive, version, 'community', station=station)['name'], archive.name)
-        with self.assertRaisesRegex(ValueError, 'MCP tools do not match'):
-            inspect_web_assets(archive, version, 'community', station=station, expected_mcp_runtime=True)
-        approved = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
-                    for name in required | WEB_MODULES}
-        with patch('tools.verify_release.ROOT', self.root):
-            # The dual-edition gate uses the supplied Git commit's hashes even
-            # when its own checkout no longer contains these bytes.
-            inspect_web_assets(archive, version, 'community', station=station, source_digests=approved)
-            changed = dict(approved, **{'index.html': 'b' * 64})
-            missing = dict(approved)
-            missing.pop('index.html')
-            for invalid in (changed, missing):
-                with self.assertRaisesRegex(ValueError, 'reviewed source: index.html'):
-                    inspect_web_assets(archive, version, 'community', station=station, source_digests=invalid)
-        for changed in (dict(station, collector_build_id='3' * 64), dict(station, station_version='1.19.116')):
-            with self.subTest(base=changed), self.assertRaisesRegex(ValueError, '不兼容'):
-                inspect_web_assets(archive, version, 'community', station=changed)
-        metadata.unlink()
-        with self.assertRaisesRegex(ValueError, 'compatibility metadata'):
-            inspect_web_assets(archive, version, 'community', station=station)
-        build(ROOT, base, version, archive, required, metadata_output=metadata)
-        with self.assertRaisesRegex(ValueError, 'Web service code'):
-            inspect_web_assets(archive, version, 'community', station=station)
-        (base / 'installation.json').write_text(json.dumps({'version': version, 'web_runtime_mcp': True}),
-                                                encoding='ascii')
-        build(ROOT, base, version, archive, required, include_runtime=True, metadata_output=metadata)
-        self.assertEqual(inspect_web_assets(archive, version, 'community', station=station,
-                                            expected_mcp_runtime=True)['name'], archive.name)
-        with self.assertRaisesRegex(ValueError, 'MCP tools do not match'):
-            inspect_web_assets(archive, version, 'community', station=station, expected_mcp_runtime=False)
-
-    def test_online_web_offer_checks_the_earlier_station_and_channel(self):
-        from decklab_core.control_server import ControlHandler
-        from decklab_core.updates import component_name
-        from legacy_web_fixture import build
-        from tools.verify_release import inspect_web_update
-
-        base = self.root / 'station'
-        base.mkdir()
-        (base / '_internal').mkdir()
-        (base / 'installation.json').write_text('{"version":"1.19.119"}', encoding='ascii')
-        (base / 'package-version.txt').write_text('1.19.119', encoding='ascii')
-        for name in ('release-edition.txt', '_internal/release-edition.txt'):
-            (base / name).write_text('internal', encoding='ascii')
-        (base / '.collector-build-id').write_text('1' * 64, encoding='ascii')
-        (base / '.agent-build-id').write_text('2' * 64, encoding='ascii')
-        (base / 'decklab.exe').write_bytes(b'verified station host')
-        (self.root / 'index.html').write_text('browser', encoding='ascii')
-        version = '1.19.120'
-        for platform in ('linux', 'windows'):
-            with self.subTest(platform=platform), patch.object(ControlHandler, 'allowed_static', ()):
-                archive = self.root / component_name(platform + '-web-assets', version)
-                metadata = archive.with_suffix('.json')
-                build(self.root, base, version, archive, {'index.html'}, metadata_output=metadata, platform=platform)
-                source = {'index.html': hashlib.sha256(b'browser').hexdigest()}
-                result = inspect_web_update(archive, version, 'internal', platform, base, source_digests=source)
-                self.assertEqual(result['base']['station_version'], '1.19.119')
-                self.assertEqual(result['metadata']['name'], metadata.name)
-                with self.assertRaisesRegex(ValueError, 'different release channel'):
-                    inspect_web_update(archive, version, 'community', platform, base, source_digests=source)
-                with self.assertRaisesRegex(ValueError, 'newer than its base'):
-                    inspect_web_update(archive, '1.19.119', 'internal', platform, base, source_digests=source)
-                metadata.unlink()
-                with self.assertRaisesRegex(ValueError, 'compatibility metadata'):
-                    inspect_web_update(archive, version, 'internal', platform, base, source_digests=source)
-
-    def test_release_can_use_only_the_explicitly_verified_earlier_web_pair(self):
-        from decklab_core.control_server import ControlHandler
-        from decklab_core.updates import component_name
-        from legacy_web_fixture import build
-        from tools.verify_release import (inspect_components, inspect_web_update, make_web_predecessor_receipt,
-                                          read_web_predecessors, web_predecessor_installer_name)
-
-        base, candidate = self.root / 'station', self.root / 'candidate'
-        (base / '_internal').mkdir(parents=True)
-        candidate.mkdir()
-        previous, version, commit = '1.19.119', '1.19.120', '1' * 40
-        (base / 'installation.json').write_text(json.dumps({'version': previous, 'profile': 'complete'}), encoding='ascii')
-        (base / 'package-version.txt').write_text(previous, encoding='ascii')
-        for name in ('release-edition.txt', '_internal/release-edition.txt'):
-            (base / name).write_text('community', encoding='ascii')
-        (base / '.collector-build-id').write_text('a' * 64, encoding='ascii')
-        (base / '.agent-build-id').write_text('b' * 64, encoding='ascii')
-        (base / 'decklab.exe').write_bytes(b'MZ installed predecessor host')
-        (self.root / 'index.html').write_bytes(b'reviewed browser')
-        approved = {'index.html': hashlib.sha256(b'reviewed browser').hexdigest()}
-        for platform in ('linux', 'windows'):
-            with self.subTest(platform=platform), patch.object(ControlHandler, 'allowed_static', ()):
-                installer = self.root / web_predecessor_installer_name(platform, 'complete', previous)
-                installer.write_bytes(b'MZ approved predecessor installer')
-                digest = hashlib.sha256(installer.read_bytes()).hexdigest()
-                archive = candidate / component_name(platform + '-web-assets', version)
-                metadata = archive.with_suffix('.json')
-                build(self.root, base, version, archive, {'index.html'}, platform=platform, metadata_output=metadata)
-                proof = inspect_web_update(archive, version, 'community', platform, base, source_digests=approved)
-                with self.assertRaisesRegex(ValueError, 'profile'):
-                    make_web_predecessor_receipt(proof, platform, 'community', 'station', base, installer, digest, commit)
-                with self.assertRaisesRegex(ValueError, 'SHA-256'):
-                    make_web_predecessor_receipt(proof, platform, 'community', 'complete', base, installer, '0' * 64, commit)
-                receipt = make_web_predecessor_receipt(proof, platform, 'community', 'complete', base, installer, digest, commit)
-                receipt_path = self.root / (platform + '-predecessor.json')
-                receipt_path.write_text(json.dumps(receipt), encoding='ascii')
-                loaded = read_web_predecessors([receipt_path], version, 'community', commit)
-                self.assertEqual(loaded, {platform: receipt})
-                for expected_version, edition, ref in ((previous, 'community', commit),
-                                                       (version, 'internal', commit),
-                                                       (version, 'community', '2' * 40)):
-                    with self.assertRaises(ValueError):
-                        read_web_predecessors([receipt_path], expected_version, edition, ref)
-                with self.assertRaisesRegex(ValueError, 'Duplicate'):
-                    read_web_predecessors([receipt_path, receipt_path], version, 'community', commit)
-
-                station = candidate / component_name(platform + '-station', version)
-                station.write_bytes(b'MZ new station installer')
-                desktop = candidate / component_name(platform + '-desktop', version)
-                with zipfile.ZipFile(desktop, 'w') as addon:
-                    addon.writestr('component-manifest.json', json.dumps({'schema': 1, 'component': 'desktop',
-                        'platform': 'windows-amd64', 'version': version, 'edition': 'community'}))
-                new_host = {'web_host_sha256': 'c' * 64, 'profile': 'station', 'platform': 'windows-amd64',
-                            'desktop_sha256': hashlib.sha256(desktop.read_bytes()).hexdigest()}
-
-                def inspect_new_linux(*_, web_compatibility=None, **_kwargs):
-                    if web_compatibility is not None:
-                        web_compatibility.update(station_version=version, edition='community',
-                                                 collector_build_id='c' * 64, agent_build_id='d' * 64)
-
-                with patch('tools.verify_release.inspect_linux_packages', side_effect=inspect_new_linux), \
-                        patch('tools.verify_release.check_windows_receipt', return_value=new_host):
-                    inputs = {platform + '_dir': candidate, 'require_web_components': True, 'web_source_digests': approved}
-                    result = inspect_components(version, 'community', **inputs, web_predecessors=loaded)
-                    self.assertEqual(result[platform + '-web-assets'], receipt['archive'])
-                    self.assertEqual(result[platform + '-web-assets-metadata'], receipt['metadata'])
-                    with self.assertRaises(ValueError):
-                        inspect_components(version, 'community', **inputs)
-                    metadata.write_text(metadata.read_text() + '\n')
-                    with self.assertRaisesRegex(ValueError, 'verified predecessor receipt'):
-                        inspect_components(version, 'community', **inputs, web_predecessors=loaded)
-
-    def test_complete_release_accepts_predecessor_web_pairs_without_split_installers(self):
-        from decklab_core.control_server import ControlHandler
-        from decklab_core.updates import component_name
-        from legacy_web_fixture import build
-        from tools.check_release_editions import inspect_candidate
-        from tools.verify_release import (inspect_web_update, make_web_predecessor_receipt, release_file,
-                                          web_predecessor_installer_name)
-
-        self.fixture()
-        previous, version = '1.18.0', '1.19.0'
-        base = self.root / 'earlier'
-        (base / '_internal').mkdir(parents=True)
-        for name, content in {
-            'installation.json': json.dumps({'version': previous, 'profile': 'complete'}),
-            'package-version.txt': previous,
-            'release-edition.txt': 'community',
-            '_internal/release-edition.txt': 'community',
-            '.collector-build-id': 'a' * 64,
-            '.agent-build-id': 'b' * 64,
-            'decklab.exe': 'MZ installed predecessor host',
-        }.items():
-            (base / name).write_text(content, encoding='ascii')
-        (self.root / 'index.html').write_bytes(b'reviewed browser')
-        approved = {'index.html': hashlib.sha256(b'reviewed browser').hexdigest()}
-        receipts, web_files = {}, []
-        center = self.root / f'decklab-center-{version}-linux-amd64.tar.gz'
-        center.write_bytes(b'center')
-        windows = self.root / self.receipt
-        windows.write_text(json.dumps(dict(json.loads(windows.read_text()), profile='complete', platform='windows-amd64')))
-        with (patch.object(ControlHandler, 'allowed_static', ()),
-              patch('tools.verify_release.inspect_linux_packages'),
-              patch('tools.check_release_editions.inspect_linux_packages')):
-            for platform in ('linux', 'windows'):
-                archive = self.root / component_name(platform + '-web-assets', version)
-                metadata = archive.with_suffix('.json')
-                build(self.root, base, version, archive, {'index.html'}, platform=platform, metadata_output=metadata)
-                proof = inspect_web_update(archive, version, 'community', platform, base, source_digests=approved)
-                installer = base / web_predecessor_installer_name(platform, 'complete', previous)
-                installer.write_bytes(b'MZ approved predecessor installer')
-                receipts[platform] = make_web_predecessor_receipt(
-                    proof, platform, 'community', 'complete', base, installer, release_file(installer)['sha256'], '1' * 40)
-                web_files.extend((archive.name, metadata.name))
-
-            self.write_checksums('SHA256SUMS.txt', [*self.artifacts, center.name, *web_files])
-            options = {'require_web_components': True, 'web_predecessors': receipts, 'web_source_digests': approved}
-            with patch('tools.verify_release.inspect_center'), patch('tools.verify_release.inspect_components') as split:
-                inspect_release(self.root, version, **options)
-                split.assert_called_once()
-                self.assertNotIn('linux_dir', split.call_args.kwargs)
-                self.assertNotIn('windows_dir', split.call_args.kwargs)
-            paired = inspect_candidate(self.root, version, 'community', release_file(center), **options)
-            self.assertEqual(set(paired['linux']), {'complete'})
-            self.assertEqual(set(paired['windows']), {'complete'})
-            self.assertEqual({item['name'] for kind, item in paired['assets'].items() if '-web-' in kind}, set(web_files))
-            with self.assertRaisesRegex(ValueError, 'verified predecessor receipt: windows'):
-                inspect_release(self.root, version, **dict(options, web_predecessors={'linux': receipts['linux']}))
-            self.write_checksums('SHA256SUMS.txt', [*self.artifacts, center.name, *web_files[:-1]])
-            with self.assertRaisesRegex(ValueError, 'release checksum file set mismatch'):
-                inspect_release(self.root, version, **options)
-            metadata.write_bytes(metadata.read_bytes() + b'\n')
-            self.write_checksums('SHA256SUMS.txt', [*self.artifacts, center.name, *web_files])
-            with self.assertRaisesRegex(ValueError, 'differs from its verified predecessor receipt'):
-                inspect_release(self.root, version, **options)
 
     def test_aliases_must_match_and_installer_receipt_is_bound_to_exact_file(self):
         self.fixture()
@@ -593,22 +364,6 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.write_checksums('SHA256SUMS.txt', artifacts)
         with patch('tools.verify_release.inspect_components'), patch('tools.verify_release.inspect_linux_packages'):
             inspect_release(self.root, '1.19.0', require_components=True)
-
-        web_assets = ['decklab-web-assets_1.19.0_amd64.zip', 'decklab-web-assets_1.19.0_amd64.json',
-                      'decklab-1.19.0-web-windows-amd64.zip', 'decklab-1.19.0-web-windows-amd64.json']
-        for name in web_assets:
-            (self.root / name).write_bytes(b'web fixture')
-        with patch('tools.verify_release.inspect_components') as components, patch('tools.verify_release.inspect_linux_packages'):
-            for missing in web_assets:
-                with self.subTest(missing=missing):
-                    self.write_checksums('SHA256SUMS.txt', [*artifacts, *(name for name in web_assets if name != missing)])
-                    with self.assertRaisesRegex(ValueError, 'checksum file set mismatch'):
-                        inspect_release(self.root, '1.19.0', require_web_components=True)
-            self.write_checksums('SHA256SUMS.txt', [*artifacts, *web_assets])
-            inspect_release(self.root, '1.19.0', require_web_components=True)
-            self.assertTrue(components.call_args.kwargs['require_web_components'])
-        for name in web_assets:
-            (self.root / name).unlink()
 
         for alias, full in zip(station_aliases, (self.deb, self.setup)):
             with self.subTest(alias=alias):
@@ -661,14 +416,13 @@ class ReleaseVerificationTests(unittest.TestCase):
 
     def test_markdown_hashes_required_on_new_windows_receipts(self):
         path = self.root / 'report.json'
-        old = {'schema': 1, 'version': '1.19.110', 'sha256': 'a' * 64, 'edition': 'community',
-               'bundle_files': 3, 'distribution_notice_sets': 1}
-        path.write_text(json.dumps(old))
-        check_windows_receipt(path, old['version'], old['sha256'], 'community')
-        for hashes in ({}, dict(markdown_receipt(VENDOR), markdown_notices_sha256='0' * 64)):
-            path.write_text(json.dumps(dict(old, version='1.19.111', **hashes)))
+        report = windows_report()
+        fields = markdown_receipt(VENDOR)
+        for hashes in ({}, dict(fields, markdown_notices_sha256='0' * 64)):
+            body = {key: value for key, value in report.items() if key not in fields}
+            path.write_text(json.dumps({**body, **hashes}))
             with self.assertRaisesRegex(ValueError, 'Markdown browser bundle and notices'):
-                check_windows_receipt(path, '1.19.111', old['sha256'], 'community')
+                check_windows_receipt(path, report['version'], report['sha256'], 'community')
 
     def test_current_windows_release_requires_the_packaged_registry_receipt(self):
         self.fixture()
@@ -678,9 +432,8 @@ class ReleaseVerificationTests(unittest.TestCase):
                                                station_registry=True), report)
         del report['native_gateway_station_registry']
         path.write_text(json.dumps(report))
-        check_windows_receipt(path, report['version'], report['sha256'], 'community')
-        with self.assertRaisesRegex(ValueError, 'lacks the Go station registry build'):
-            check_windows_receipt(path, report['version'], report['sha256'], 'community', station_registry=True)
+        with self.assertRaisesRegex(ValueError, 'native station inputs'):
+            check_windows_receipt(path, report['version'], report['sha256'], 'community')
 
     def test_windows_visual_runner_receipt_must_match_reviewed_sources(self):
         self.fixture()
@@ -708,10 +461,13 @@ class ReleaseVerificationTests(unittest.TestCase):
         checksum = hashlib.sha256(content).hexdigest()
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, 'w') as writer:
-            writer.writestr('_internal/desktop-runtime/freerdp/runtime-manifest.json', content)
+            from tools.windows_desktop_component import WORKER
+            from tools.package_desktop_runtime import MANIFEST, RESOURCE_PATH
+            writer.writestr(f'{WORKER}/{RESOURCE_PATH}/{MANIFEST}', content)
         with zipfile.ZipFile(stream) as archive:
             check_windows_sdk(archive, checksum, checksum)
-            check_windows_sdk(archive, None, None)
+            with self.assertRaisesRegex(ValueError, 'differs from the installed receipt'):
+                check_windows_sdk(archive, None, None)
             with self.assertRaisesRegex(ValueError, 'different desktop SDK inputs'):
                 check_windows_sdk(archive, checksum, '0' * 64)
             with self.assertRaisesRegex(ValueError, 'differs from the installed receipt'):
@@ -724,9 +480,7 @@ class ReleaseVerificationTests(unittest.TestCase):
         worker = {'directory': '_internal/terminal-worker', 'manifest_sha256': 'b' * 64,
                   'xterm_go_revision': XTERM_GO_REVISION,
                   'files': {name: 'c' * 64 for name in NOTICES | {worker_name('windows-amd64')}}}
-        report = {'schema': 1, 'version': '1.19.117', 'sha256': 'a' * 64, 'edition': 'community',
-                  'bundle_files': 3, 'distribution_notice_sets': 1, 'terminal_engine': 'go',
-                  'terminal_worker': worker, **markdown_receipt(VENDOR)}
+        report = dict(windows_report(), version='1.19.117', terminal_worker=worker)
         path.write_text(json.dumps(report))
         self.assertEqual(check_windows_receipt(path, '1.19.117', 'a' * 64, 'community'), report)
         del worker['files'][worker_name('windows-amd64')]
@@ -737,14 +491,13 @@ class ReleaseVerificationTests(unittest.TestCase):
     def test_strict_windows_terminal_rejects_historical_node_and_requires_bound_source(self):
         from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, terminal_source_digests, worker_name
         path = self.root / 'windows-install-verification.json'
-        report = {'schema': 1, 'version': '1.19.117', 'sha256': 'a' * 64, 'edition': 'community',
-                  'bundle_files': 3, 'distribution_notice_sets': 1, **markdown_receipt(VENDOR)}
+        report = dict(windows_report(), terminal_engine='node')
         path.write_text(json.dumps(report))
         args = (path, report['version'], report['sha256'], report['edition'])
-        self.assertEqual(check_windows_receipt(*args), report)
         sources = terminal_source_digests()
-        with self.assertRaisesRegex(ValueError, 'requires an installed Go'):
-            check_windows_receipt(*args, terminal_sources=sources)
+        for expected in (None, sources):
+            with self.assertRaisesRegex(ValueError, 'native station inputs'):
+                check_windows_receipt(*args, terminal_sources=expected)
         executable = worker_name('windows-amd64')
         manifest = {'worker': executable, 'platform': 'windows-amd64', 'xterm_go_revision': XTERM_GO_REVISION,
                     'go_version': 'go1.25.13', 'source': sources, 'sha256': {name: 'b'*64 for name in NOTICES | {executable}}}
@@ -769,7 +522,7 @@ class ReleaseVerificationTests(unittest.TestCase):
         browser.write_text('browser and vendor assets are retained')
         with patch('tools.verify_release.subprocess.check_output', return_value='libc6, some-package'):
             check_linux_go_payload(self.root, ('station.deb',))
-            for rel in ('usr/lib/decklab/decklab_core/terminal_worker.js', 'usr/lib/decklab/decklab_core/terminal_snapshot.js',
+            for rel in ('usr/lib/decklab/terminal_worker.js', 'usr/lib/decklab/terminal_snapshot.js',
                         'usr/lib/decklab/runtime/node', 'usr/bin/nodejs', 'usr/lib/libnode.so.108'):
                 with self.subTest(rel=rel):
                     artifact = self.root / rel
@@ -790,7 +543,8 @@ class ReleaseVerificationTests(unittest.TestCase):
             with self.subTest(profile=profile), patch('tools.verify_release.inspect_debian_metadata'), \
                     patch('tools.verify_release.subprocess.run'), \
                     patch('tools.verify_release.inspect_complete_install', return_value={'profile': profile}), \
-                    self.assertRaisesRegex(ValueError, 'requires an installed Go'):
+                    patch('tools.verify_release.inspect_edition', return_value='community'), \
+                    self.assertRaisesRegex(ValueError, 'native station resources'):
                 inspect_linux_packages(self.root / 'package.deb', '1.19.117', 'community', addon,
                                        terminal_sources={'main.go': 'f'*64})
 
@@ -801,12 +555,12 @@ class ReleaseVerificationTests(unittest.TestCase):
         manifest = self.root / 'windows-source.json'
         with patch('tools.verify_release.terminal_source_digests', return_value=sources), patch('builtins.print'):
             with patch('sys.argv', [*common, '--windows-terminal-manifest', str(manifest),
-                                    '--require-esphome-board-driver', '--require-web-components']), \
+                                    '--require-esphome-board-driver']), \
                     patch('tools.verify_release.inspect_release', return_value={'version': '1.19.117',
-                          'bundle_files': 1, 'distribution_notice_sets': 1}) as release:
+                          'bundle_files': 1, 'web_runtime': 'go-v1'}) as release:
                 main()
                 self.assertEqual(release.call_args.kwargs, dict(require_esphome_board_driver=True,
-                                                             require_web_components=True, terminal_sources=sources,
+                                                             terminal_sources=sources,
                                                              windows_terminal_manifest=manifest,
                                                              require_visual_runner=True))
             for extra in ([], ['--desktop-component', str(self.root / 'desktop.deb')]):
@@ -816,187 +570,52 @@ class ReleaseVerificationTests(unittest.TestCase):
                     self.assertEqual(package.call_args.kwargs['terminal_sources'], sources)
                     self.assertTrue(package.call_args.kwargs['require_visual_runner'])
 
-    def linux_runtime(self, architecture='amd64'):
-        runtime = self.root / ('runtime-' + architecture)
-        runtime.mkdir()
-        header = bytearray(64)
-        header[:6] = b'\x7fELF\x02\x01'
-        header[18:20] = {'amd64': 62, 'arm64': 183}[architecture].to_bytes(2, 'little')
-        executable = runtime / 'decklab-mcp-worker'
-        executable.write_bytes(header)
-        executable.chmod(0o755)
-        notices = runtime / 'third-party/inventory.json'
-        notices.parent.mkdir()
-        library = runtime / '_internal/native-fixture.so'
-        library.parent.mkdir()
-        target = library.parent / 'decklab_core'
-        target.mkdir()
-        for name in TARGET_SCRIPTS:
-            shutil.copy(ROOT / 'decklab_core' / name, target / name)
-        library.write_bytes(header)
-        entries = []
-        for name in ('pillow-license.txt', 'vncdotool-license.txt', 'aardwolf-license.txt', 'native-license.txt'):
-            data = ('fixture ' + name).encode()
-            (notices.parent / name).write_bytes(data)
-            entries.append({'file': name, 'sha256': hashlib.sha256(data).hexdigest()})
-        notices.write_text(json.dumps({'schema': 1, 'notices': [entries[-1]],
-            'distributions': [{'name': name, 'version': '1', 'licenses': [entry]}
-                              for name, entry in zip(('pillow', 'vncdotool', 'aardwolf'), entries)],
-            'native_providers': [{'binary': '_internal/native-fixture.so', 'kind': 'dpkg',
-                'size': len(header), 'sha256': hashlib.sha256(header).hexdigest(),
-                'notice': entries[-1]['file']}]}))
-        manifest = {'schema': 2, 'role': 'desktop-worker', 'architecture': architecture, 'executable': executable.name,
-                    'python_version': '3.12.16', 'notices': 'third-party/inventory.json',
-                    'requirements_sha256': hashlib.sha256((ROOT / 'packaging/linux-mcp-requirements.lock').read_bytes()).hexdigest(),
-                    'source_files': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
-                                     for name in SOURCES},
-                    'build_platform': {'os': 'ubuntu', 'version': '22.04', 'glibc': '2.35',
-                                       'machine': {'amd64': 'x86_64', 'arm64': 'aarch64'}[architecture]}, 'files': {}}
-        for path in runtime.rglob('*'):
-            if path.is_file():
-                manifest['files'][path.relative_to(runtime).as_posix()] = {
-                    'size': path.stat().st_size, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
-        (runtime / 'runtime-manifest.json').write_text(json.dumps(manifest))
-        return runtime
+    def test_release_checks_installer_receipt_and_native_debian_payload(self):
+        from tools.contract_snapshot import catalog_bytes, tool_catalog
+        from tools.native_station_assets import SCRIPTS
+        from tools.verify_release import image_inputs
 
-    def write_checksums(self, manifest, names):
-        (self.root / manifest).write_text(''.join(
-            hashlib.sha256((self.root / name).read_bytes()).hexdigest() + '  ' + name + '\n'
-            for name in names))
-
-    def test_native_debian_runtime_checks_file_set_hash_baseline_and_elf_architecture(self):
-        runtime = self.linux_runtime()
-        inspect_linux_runtime(runtime, 'amd64')
-        with self.assertRaisesRegex(ValueError, 'metadata mismatch'):
-            inspect_linux_runtime(runtime, 'arm64')
-        executable = runtime / 'decklab-mcp-worker'
-        saved = executable.read_bytes()
-        executable.write_bytes(saved + b'modified')
-        with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
-            inspect_linux_runtime(runtime, 'amd64')
-        executable.write_bytes(saved)
-        extra = runtime / 'unexpected'
-        extra.write_text('not listed')
-        with self.assertRaisesRegex(ValueError, 'file set mismatch'):
-            inspect_linux_runtime(runtime, 'amd64')
-        extra.unlink()
-        manifest_path = runtime / 'runtime-manifest.json'
-        manifest = json.loads(manifest_path.read_text())
-        manifest['build_platform']['version'] = '24.04'
-        manifest_path.write_text(json.dumps(manifest))
-        with self.assertRaisesRegex(ValueError, '22.04 build baseline'):
-            inspect_linux_runtime(runtime, 'amd64')
-        manifest['build_platform']['version'] = '22.04'
-        manifest['architecture'] = 'arm64'
-        manifest['build_platform']['machine'] = 'aarch64'
-        manifest_path.write_text(json.dumps(manifest))
-        with self.assertRaisesRegex(ValueError, 'executable architecture mismatch'):
-            inspect_linux_runtime(runtime, 'arm64')
-
-    def test_release_checks_installer_receipt_and_debian_runtime(self):
         self.fixture()
-        runtime = self.linux_runtime()
+        install = {'profile': 'complete', 'version': '1.19.0', 'registry_owner_default': 'go',
+                   'terminal_engine': 'go', 'web_runtime_mcp': True, 'web_runtime': 'go-v1',
+                   'hermes_image': image_inputs(ROOT)[0]}
+        obsolete = None
+
         def dpkg(command, **kwargs):
-            if command[1] == '--field':
-                return SimpleNamespace(stdout='Package: decklab\nVersion: 1.19.0\nArchitecture: amd64\nDeckLab-Edition: community\n')
-            self.assertEqual(command[1], '--extract')
-            code = Path(command[3]) / 'usr/lib/decklab'
-            shutil.copytree(runtime, code / 'mcp-runtime')
-            from test_native_gateway import package_gateway_fixture
-            package_gateway_fixture('linux-amd64', code / 'decklab-mcp-gateway',
-                                    Path(command[3]) / 'usr/share/doc/decklab/mcp-gateway')
-            (code / 'release-edition.txt').write_text('community\n')
-            (code / 'decklab_core').mkdir()
-            for name in TARGET_SCRIPTS:
-                shutil.copyfile(ROOT / 'decklab_core' / name, code / 'decklab_core' / name)
-            for name in SOURCES:
-                if name.startswith('decklab_core/'):
-                    shutil.copyfile(ROOT / name, code / name)
-            return SimpleNamespace(returncode=0)
-        with patch('tools.verify_release.subprocess.run', side_effect=dpkg), \
-             patch('tools.verify_release.inspect_complete_install', return_value={'profile': 'complete'}), \
-             patch('tools.verify_release.inspect_desktop_runtime'), \
-             patch('tools.verify_release.inspect_platform_tools') as platform_tools:
-            with self.assertRaisesRegex(ValueError, 'Native gateway build mode differs from inventory'):
-                inspect_release(self.root, '1.19.0')
-            platform_tools.reset_mock()
-            with patch('tools.verify_release.verify_gateway', return_value={}):
-                result = inspect_release(self.root, '1.19.0')
-        platform_tools.assert_called_once()
-        self.assertEqual(result['debian_architectures'], ['amd64'])
-        self.assertEqual(result['bundle_files'], 26)
-        with patch('tools.verify_release.inspect_complete_install', return_value={'profile': 'complete'}), \
-             patch('tools.verify_release.inspect_desktop_runtime'), \
-             patch('tools.verify_release.verify_gateway', return_value={}), \
-             patch('tools.verify_release.inspect_platform_tools'):
-            for name in TARGET_SCRIPTS:
-                for relative in ('decklab_core', 'mcp-runtime/_internal/decklab_core'):
-                    for change in ('missing', 'stale'):
-                        def broken_package(command, **kwargs):
-                            result = dpkg(command, **kwargs)
-                            if command[1] == '--extract':
-                                code = Path(command[3]) / 'usr/lib/decklab'
-                                script = code / relative / name
-                                if change == 'missing':
-                                    script.unlink()
-                                else:
-                                    script.write_bytes(b'# old script\n')
-                                if relative.startswith('mcp-runtime/'):
-                                    manifest_path = code / 'mcp-runtime/runtime-manifest.json'
-                                    manifest = json.loads(manifest_path.read_text())
-                                    key = script.relative_to(manifest_path.parent).as_posix()
-                                    if change == 'missing':
-                                        del manifest['files'][key]
-                                    else:
-                                        data = script.read_bytes()
-                                        manifest['files'][key] = {
-                                            'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
-                                    manifest_path.write_text(json.dumps(manifest))
-                            return result
+            dest = Path(command[3])
+            if command[1] == '--control':
+                (dest / 'control').write_text('Depends: libc6\n')
+            else:
+                self.assertEqual(command[1], '--extract')
+                code = dest / 'usr/lib/decklab'
+                code.mkdir(parents=True)
+                (code / 'release-edition.txt').write_text('community\n')
+                (code / 'mcp-catalog.json').write_bytes(catalog_bytes(tool_catalog()))
+                for name in SCRIPTS:
+                    (code / name).parent.mkdir(exist_ok=True, parents=True)
+                    (code / name).write_bytes((ROOT / name).read_bytes().replace(b'\r\n', b'\n'))
+                if obsolete:
+                    (code / obsolete).write_bytes(b'obsolete')
 
-                        with self.subTest(name=name, location=relative, change=change), \
-                             patch('tools.verify_release.subprocess.run', side_effect=broken_package), \
-                             self.assertRaisesRegex(ValueError, name):
-                            inspect_release(self.root, '1.19.0')
-
-    def test_desktop_package_rejects_reintroduced_python_mcp_dependency(self):
-        runtime = self.linux_runtime()
-        notices = runtime / 'third-party/inventory.json'
-        inventory = json.loads(notices.read_text())
-        inventory['distributions'][0]['name'] = 'mcp'
-        notices.write_text(json.dumps(inventory))
-        manifest_path = runtime / 'runtime-manifest.json'
-        manifest = json.loads(manifest_path.read_text())
-        manifest['files']['third-party/inventory.json'] = {
-            'sha256': hashlib.sha256(notices.read_bytes()).hexdigest(), 'size': notices.stat().st_size}
-        manifest_path.write_text(json.dumps(manifest))
-        with self.assertRaisesRegex(ValueError, 'license inventory'):
-            inspect_linux_runtime(runtime, 'amd64')
-
-    def test_native_debian_notices_and_library_provenance_are_independently_checked(self):
-        runtime = self.linux_runtime()
-        manifest_path = runtime / 'runtime-manifest.json'
-        manifest = json.loads(manifest_path.read_text())
-        notices = runtime / 'third-party/inventory.json'
-        inventory = json.loads(notices.read_text())
-        inventory['native_providers'][0]['sha256'] = '0' * 64
-        notices.write_text(json.dumps(inventory))
-        manifest['files']['third-party/inventory.json'] = {
-            'sha256': hashlib.sha256(notices.read_bytes()).hexdigest(), 'size': notices.stat().st_size}
-        manifest_path.write_text(json.dumps(manifest))
-        with self.assertRaisesRegex(ValueError, 'native provider checksum mismatch'):
-            inspect_linux_runtime(runtime, 'amd64')
-
-    def test_native_debian_rejects_wrong_architecture_in_a_shared_library(self):
-        runtime = self.linux_runtime()
-        library = runtime / '_internal/native-fixture.so'
-        data = bytearray(library.read_bytes())
-        data[18:20] = (183).to_bytes(2, 'little')
-        library.write_bytes(data)
-        manifest_path = runtime / 'runtime-manifest.json'
-        manifest = json.loads(manifest_path.read_text())
-        manifest['files']['_internal/native-fixture.so'] = {
-            'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
-        manifest_path.write_text(json.dumps(manifest))
-        with self.assertRaisesRegex(ValueError, 'native library architecture mismatch'):
-            inspect_linux_runtime(runtime, 'amd64')
+        with (patch('tools.verify_release.inspect_debian_metadata'),
+              patch('tools.verify_release.subprocess.run', side_effect=dpkg),
+              patch('tools.verify_release.inspect_complete_install', return_value=install),
+              patch('tools.verify_release.verify_installed_markdown'),
+              patch('tools.verify_release.verify_frontend_components'),
+              patch('tools.verify_release.check_linux_go_payload'),
+              patch('tools.verify_release.verify_worker') as terminal,
+              patch('tools.verify_release.verify_gateway', return_value={}) as gateway,
+              patch('tools.verify_release.verify_desktop_worker') as desktop,
+              patch('tools.verify_release.inspect_platform_tools') as usb):
+            result = inspect_release(self.root, '1.19.0')
+            self.assertEqual(result['debian_architectures'], ['amd64'])
+            self.assertTrue(gateway.call_args.kwargs['station_registry'])
+            self.assertEqual(desktop.call_args.args[0].name, 'desktop-worker')
+            terminal.assert_called_once()
+            usb.assert_called_once()
+            for obsolete in ('decklabctl.py', 'serialctl.py', 'client-downloads.json'):
+                with self.subTest(name=obsolete), self.assertRaisesRegex(ValueError, 'Retired Python client'):
+                    inspect_release(self.root, '1.19.0')
+            for obsolete in ('mcp-runtime', 'obsolete.py'):
+                with self.subTest(name=obsolete), self.assertRaisesRegex(ValueError, 'native station|Python dependency'):
+                    inspect_release(self.root, '1.19.0')

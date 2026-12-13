@@ -7,8 +7,9 @@
 frontend/node_modules/
 frontend/.build-state.json
 frontend/.build.lock
-!decklab_core/
-!decklab_core/version.py
+!tools/
+!tools/release_inputs/
+!tools/release_inputs/version.py
 !native/
 !native/fleet-center/
 !native/fleet-center/**

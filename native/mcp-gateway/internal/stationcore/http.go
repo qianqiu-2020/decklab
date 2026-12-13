@@ -135,7 +135,7 @@ func parseRequest(r *http.Request) (request, error) {
 		if e != nil || len(body) > 2<<20 {
 			return req, bad
 		}
-		if req.path == "backend-settings" || req.path == "settings-activate" {
+		if req.path == "settings-activate" {
 			if _, err := strictjson.Decode(body); err != nil {
 				return req, bad
 			}

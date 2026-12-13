@@ -103,41 +103,19 @@ type Options struct {
 	Bind      string
 	Port      int
 	NoBrowser bool
-	Demo      bool
 }
 
 func Parse(role string, args []string, active map[string]string, saved func(string) bool) (Options, error) {
 	var o Options
 	fs := flag.NewFlagSet(role, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	prefix := ""
-	if role == "backend" {
-		prefix = "BACKEND_"
+	if role != "station" && role != "--legacy-single-process" {
+		return o, errors.New("invalid local station role")
 	}
-	host, port := prefix+"BIND", prefix+"PORT"
+	const host, port = "BIND", "PORT"
 	fs.StringVar(&o.Bind, "bind", active[host], "")
 	value := fs.String("port", active[port], "")
-	if role == "backend" {
-		fs.BoolFunc("demo", "", func(value string) error {
-			if value != "true" {
-				return errors.New("expected --demo")
-			}
-			o.Demo = true
-			return nil
-		})
-	} else {
-		fs.BoolVar(&o.NoBrowser, "no-browser", false, "")
-	}
-	if role == "web" {
-		// The standalone Web role always requires an authenticated remote
-		// backend. Accept the historical explicit flag without relaxing this.
-		fs.BoolFunc("require-backend", "", func(value string) error {
-			if value != "true" {
-				return errors.New("expected --require-backend")
-			}
-			return nil
-		})
-	}
+	fs.BoolVar(&o.NoBrowser, "no-browser", false, "")
 	if e := fs.Parse(args); e != nil {
 		return o, e
 	}
@@ -151,9 +129,6 @@ func Parse(role string, args []string, active map[string]string, saved func(stri
 	o.Port, e = strconv.Atoi(*value)
 	if fs.NArg() != 0 || e != nil || o.Port < 0 || o.Port > 65535 || net.ParseIP(o.Bind) == nil {
 		return o, errors.New("invalid station address or port")
-	}
-	if role == "web" && active["BACKEND_URL"] == "" || role != "web" && active["BACKEND_URL"] != "" {
-		return o, errors.New("select the Web role only with a configured remote backend")
 	}
 	return o, nil
 }

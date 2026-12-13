@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationaccess"
+	"decklab/mcp-gateway/internal/stationupdate"
 )
 
 type backendFn func(*http.Request) (*http.Response, error)
@@ -319,8 +320,13 @@ func TestReadBoundaryAndMCP(t *testing.T) {
 	call(t, s, r, 403)
 }
 
-func TestHTTPSNodeAndRefusal(t *testing.T) {
+func TestLoopbackHTTPSAndRefusal(t *testing.T) {
 	secret := strings.Repeat("q", 40)
+	for _, host := range []string{"https://example.test:443", "https://192.0.2.1:8899", "http://127.0.0.1:8899", "https://127.0.0.1"} {
+		if _, err := loopbackHTTPS(host, secret, ""); err == nil {
+			t.Fatal("accepted invalid local origin", host)
+		}
+	}
 	var sent atomic.Int32
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sent.Add(1)
@@ -339,7 +345,7 @@ func TestHTTPSNodeAndRefusal(t *testing.T) {
 	if e := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw}), 0600); e != nil {
 		t.Fatal(e)
 	}
-	link, e := Remote(upstream.URL, secret, cert)
+	link, e := loopbackHTTPS(upstream.URL, secret, cert)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -387,4 +393,47 @@ func TestAssetsContentHashAndNegotiation(t *testing.T) {
 	r.Header.Set("Accept-Encoding", "*;q=0")
 	call(t, s, r, 406)
 	call(t, s, bearer(request("/"+url.PathEscape("access"), ""), s.admin()), 404)
+}
+
+func TestRetiredClientDownloads(t *testing.T) {
+	for _, packaged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("packaged=%t", packaged), func(t *testing.T) {
+			paths := []string{"decklabctl.py", "serialctl.py", "client-downloads.json"}
+			s := fixture(t, nil, func(cfg *Config) {
+				for _, name := range paths[:2] {
+					if err := os.WriteFile(filepath.Join(cfg.StaticRoot, name), []byte("legacy-client-source"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if packaged {
+					cfg.Updates = &stationupdate.Service{Root: cfg.StaticRoot}
+					for _, root := range []string{cfg.StaticRoot, filepath.Join(cfg.StaticRoot, "_internal")} {
+						if err := os.MkdirAll(root, 0700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(root, "client-downloads.json"), []byte(`{"decklabctl.py":"legacy-client-bundle"}`), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			})
+			for _, name := range paths {
+				for _, method := range []string{"GET", "HEAD"} {
+					for _, owner := range []bool{false, true} {
+						req := request("/"+name, "")
+						req.Method = method
+						want := http.StatusUnauthorized
+						if owner {
+							bearer(req, s.admin())
+							want = http.StatusNotFound
+						}
+						reply := call(t, s, req, want)
+						if reply.Header().Get("Content-Disposition") != "" || strings.Contains(reply.Body.String(), "legacy-client-") {
+							t.Fatalf("served retired client via %s /%s", method, name)
+						}
+					}
+				}
+			}
+		})
+	}
 }
