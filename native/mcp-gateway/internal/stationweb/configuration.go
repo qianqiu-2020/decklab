@@ -4,15 +4,44 @@ package stationweb
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationsettings"
 )
 
 var invalidConfig = errors.New("invalid Web settings")
+
+// The installer leaves a language hint in the active data directory. An
+// empty hint lets the browser choose when the host setting is automatic.
+func defaultLanguage(base, preferred string) string {
+	if one(preferred, "en", "zh-CN") {
+		return preferred
+	}
+	path := filepath.Join(base, "ui-language.txt")
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	const limit, bom = 32, "\uFEFF"
+	raw, err := io.ReadAll(io.LimitReader(f, int64(limit+len(bom)+1)))
+	value := strings.TrimPrefix(string(raw), bom)
+	if err != nil || len(value) > limit {
+		return ""
+	}
+	if value = strings.TrimSpace(value); one(value, "en", "zh-CN") {
+		return value
+	}
+	return ""
+}
 
 func initialize(path, password string) error {
 	tx, e := stationconfig.Begin(path, "")
@@ -40,7 +69,8 @@ func ReadConfig(base, static string, requireBackend bool) (Config, error) {
 	}
 	settings.OverrideDefaults(map[string]string{"STATIC": static})
 	env := settings.Environment()
-	cfg := Config{RequireLogin: true, Settings: settings, StaticRoot: env["STATIC"], Language: env["UI_LANGUAGE"], Password: env["AUTH_TOKEN"], PublicOrigin: env["PUBLIC_ORIGIN"]}
+	cfg := Config{RequireLogin: true, Settings: settings, StaticRoot: env["STATIC"],
+		Language: defaultLanguage(env["BASE"], env["UI_LANGUAGE"]), Password: env["AUTH_TOKEN"], PublicOrigin: env["PUBLIC_ORIGIN"]}
 	cfg.SavePassword = func(value string) error {
 		if e := initialize(stationconfig.Path(base), value); e != nil {
 			return e
