@@ -21,6 +21,15 @@ import (
 	"decklab/mcp-gateway/internal/stationadb"
 )
 
+func TestLegacyRDPFields(t *testing.T) {
+	c := Object{"provider": "rdp", "secret_url": "rdp+ntlm-password://LAB\\operator:demo@example.test:3390?autologon_confirm=0"}
+	fields := Fields(c)
+	if fields["host"] != "example.test" || fields["port"] != 3390 || fields["username"] != "LAB\\operator" ||
+		fields["certificate_policy"] != "system" || fields["password_saved"] != true || has(fields, "secret_url") || has(fields, "password") {
+		t.Fatal("legacy RDP endpoint not restored safely")
+	}
+}
+
 func TestDesktopNativeCertificateAndHosts(t *testing.T) {
 	hosts := Hosts(Object{"ips": []string{"lo 127.0.0.1", "docker0 192.0.2.1", "eth0 192.0.2.2/24", "eth0 192.0.2.2", "veth1 192.0.2.3", "eth1 fe80::1", "eth2 2001:db8::1/64"}})
 	if !slices.Equal(hosts, []string{"192.0.2.2", "2001:db8::1"}) {

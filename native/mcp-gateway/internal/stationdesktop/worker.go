@@ -11,7 +11,6 @@ import (
 	"io"
 	"maps"
 	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -120,7 +119,7 @@ func Open(ctx context.Context, path string, config Object) (*Worker, Object, err
 		if detail == nil {
 			detail = Object{"stage": "connect", "code": "desktop-connection-failed", "provider": config["provider"]}
 		}
-		if u, e := url.Parse(str(config, "secret_url")); e == nil && u.Hostname() != "" {
+		if u, e := connectionURL(config); e == nil && u.Hostname() != "" {
 			port := u.Port()
 			if port == "" {
 				port = "5900"

@@ -45,7 +45,12 @@ func parseRDP(c config) (options, error) {
 	// Existing configurations may use a literal domain separator.
 	u, err := url.Parse(strings.ReplaceAll(c.URL, "\\", "%5C"))
 	if err != nil || u.Scheme != "rdp+ntlm-password" || u.Hostname() == "" || u.Path != "" && u.Path != "/" ||
-		u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || u.User == nil {
+		u.Fragment != "" || u.ForceQuery || u.User == nil {
+		return o, errConfig
+	}
+	// Older xrdp profiles used this switch for aardwolf's extra login
+	// confirmation. FreeRDP handles logon itself. Keep its TLS checks intact.
+	if u.RawQuery != "" && (c.Engine == "freerdp" || u.RawQuery != "autologon_confirm=0") {
 		return o, errConfig
 	}
 	o.host, o.user = u.Hostname(), u.User.Username()

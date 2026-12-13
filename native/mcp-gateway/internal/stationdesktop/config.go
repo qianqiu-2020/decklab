@@ -136,6 +136,16 @@ func Validate(doc Object) error {
 	return nil
 }
 
+// Older credentials can contain a literal Windows domain separator. Use
+// the desktop worker's interpretation for the saved form and diagnostics.
+func connectionURL(c Object) (*url.URL, error) {
+	raw := str(c, "secret_url")
+	if c["provider"] == "rdp" {
+		raw = strings.ReplaceAll(raw, "\\", "%5C")
+	}
+	return url.Parse(raw)
+}
+
 func credentials(c Object) (Object, string) {
 	p := str(c, "provider")
 	if p != "rdp" && p != "vnc" {
@@ -146,7 +156,7 @@ func credentials(c Object) (Object, string) {
 		fields["transport"] = "usb"
 		return fields, ""
 	}
-	u, e := url.Parse(str(c, "secret_url"))
+	u, e := connectionURL(c)
 	if e != nil || u.Hostname() == "" {
 		return Object{}, ""
 	}
