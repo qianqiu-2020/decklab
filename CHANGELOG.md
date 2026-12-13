@@ -6,6 +6,20 @@
 
 ## [Unreleased]
 
+## [1.19.186] - 2026-12-13
+
+### Changed
+
+- Ubuntu 和 Windows 工位改用 Go 运行采集器、网页服务、MCP、Agent 和管理命令。安装包不携带 Python 运行时，工位启动和日常使用无需系统 Python。开发和构建仍可使用 Python 工具。
+- 网页和 MCP 共用工位的任务、设备授权及执行回执。独立更新 Go 网页服务前，旧版工位需先升级完整安装包。仅更新浏览器资源时仍需核对目标版本。
+- 串口读错后，工位核对原设备实例和连接记录再恢复采集。重开的串口使用新连接编号，旧终端需要重新取得输入权。
+
+### Fixed
+
+- 修复网页启动 ADB 或 SSH 终端后可能无法直接输入的问题。后台任务沿用提交时核对的网页标签页标识。
+- 保留完整中文接口别名。超出历史注释长度的别名不再阻止板卡识别。
+- 升级和回装时先核对 Agent 是否空闲。因安装渠道不符而拒绝回装后，恢复本次安装停下的服务。
+
 ## [1.19.185] - 2026-12-13
 
 ### Added
@@ -1067,7 +1081,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.185...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.186...HEAD
+[1.19.186]: https://github.com/qianqiu-2020/decklab/compare/v1.19.185...v1.19.186
 [1.19.185]: https://github.com/qianqiu-2020/decklab/compare/v1.19.184...v1.19.185
 [1.19.184]: https://github.com/qianqiu-2020/decklab/compare/v1.19.183...v1.19.184
 [1.19.183]: https://github.com/qianqiu-2020/decklab/compare/v1.19.182...v1.19.183
