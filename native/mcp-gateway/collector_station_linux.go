@@ -27,6 +27,9 @@ func listenCollector(path string) (*net.UnixListener, func(), error) {
 	if !filepath.IsAbs(path) {
 		return nil, nil, errors.New("an absolute collector socket path is required")
 	}
+	if e := os.MkdirAll(filepath.Dir(path), 0770); e != nil {
+		return nil, nil, e
+	}
 	remove := func(fi os.FileInfo) {
 		if current, e := os.Lstat(path); e == nil && os.SameFile(fi, current) {
 			_ = os.Remove(path)

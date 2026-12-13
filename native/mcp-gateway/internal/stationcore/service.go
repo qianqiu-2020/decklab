@@ -20,7 +20,7 @@ func (s *Station) ServeHTTPWith(ctx context.Context, l net.Listener, handler htt
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	server := &http.Server{Handler: handler, ConnContext: updatePeer, BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 65536}
-	if err := s.Scan(ctx); err != nil && s.registry.Lost() {
+	if err := s.Scan(ctx); err != nil && (s.registry.Lost() || errors.Is(err, errHandoff)) {
 		return err
 	}
 	result := make(chan error, 1)

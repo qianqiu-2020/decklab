@@ -104,6 +104,7 @@ type Station struct {
 	registry       *stationtask.LocalRegistry
 	logs           *os.Root
 	prior          handoff
+	scanStarted    bool // guarded by scan
 	ctx            context.Context
 	stop           context.CancelFunc
 	workers        sync.WaitGroup
@@ -394,9 +395,6 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 		}
 		s.boards[v.Serial] = record
 	}
-	if err = s.prior.consume(opts.Handoff); err != nil {
-		return nil, err
-	}
 	s.journal.wake = make(chan struct{}, 1)
 	s.journal.done = s.ctx.Done()
 	s.workers.Go(s.runCaptureJournal)
@@ -433,6 +431,9 @@ func (s *Station) Run(ctx context.Context) error {
 			s.serialWarnings.Store(&rows)
 		}
 		err := s.Scan(ctx)
+		if errors.Is(err, errHandoff) {
+			return err
+		}
 		if s.registry.Lost() {
 			return stationtask.ErrRegistryLost
 		}
@@ -448,6 +449,8 @@ func (s *Station) Run(ctx context.Context) error {
 		}
 	}
 }
+
+var errHandoff = errors.New("cannot consume collector handoff")
 
 func (s *Station) Scan(ctx context.Context) error {
 	if s.config.simulated {
@@ -483,6 +486,18 @@ func (s *Station) Scan(ctx context.Context) error {
 	plan, e := stationuart.Reconcile(prev, found, stopped)
 	if e != nil {
 		return e
+	}
+	// A failed listener or discovery must leave the previous collector's
+	// original evidence available for rollback. Consume it exactly once
+	// under the owner lock before opening any readers.
+	if !s.scanStarted {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.prior.consume(s.config.Handoff); err != nil {
+			return errors.Join(errHandoff, err)
+		}
+		s.scanStarted = true
 	}
 	// Retire every old handle first, including when the same adapter acquires
 	// another path. Never let a late reader follow a reassigned device node.
@@ -640,6 +655,7 @@ func (s *Station) close(publish bool) error {
 		s.desktops.close("")
 		s.scan.Lock()
 		defer s.scan.Unlock()
+		publish = publish && s.scanStarted
 		var records []priorConnection
 		if publish && runtime.GOOS == "windows" {
 			ports, err := stationuart.Discover(s.config.Directory, nil)
