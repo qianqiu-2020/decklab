@@ -144,6 +144,12 @@ func (r *LocalRegistry) Digest(ctx context.Context, doc map[string]any) (string,
 	})
 }
 
+type CommandOrigin = serialCaseContext
+type CommandOptions = remoteBoardAdmission
+type CommandSource = remoteBoardInput
+
+func (c *serialCaseContext) Valid() bool { return c.valid() }
+
 type OperationRecovery = manualRecoveryRequest
 
 func (r *LocalRegistry) Recover(ctx context.Context, q OperationRecovery) (bool, error) {

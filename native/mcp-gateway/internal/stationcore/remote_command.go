@@ -19,6 +19,7 @@ import (
 )
 
 type remoteCommand struct {
+	input                 *commandInput
 	authFailed            bool
 	command               string
 	timeout               time.Duration
@@ -64,7 +65,7 @@ func (j *job) remoteCommand() (object, error) {
 	r, v := j.r, j.target
 	command := text(r.data, "command")
 	timeout, e := intField(r.data, "timeout", 60, 1, 604800)
-	allowed := []string{"command", "timeout"}
+	allowed := []string{"command", "timeout", "stdin_artifact", "titanx"}
 	if j.kind == "ssh-command" {
 		allowed = append(allowed, "ssh_login")
 	}
@@ -91,6 +92,10 @@ func (j *job) remoteCommand() (object, error) {
 			delete(j.r.data, "ssh_login")
 		}
 	}
+	c.input, e = j.commandInput(doc, true)
+	if e != nil {
+		return nil, e
+	}
 	j.prepare = c.prepare
 	j.run = c.run
 	return doc, nil
@@ -108,6 +113,9 @@ func (j *job) requireExecution() error {
 func (c *remoteCommand) prepare(j *job) error {
 	if e := j.requireExecution(); e != nil {
 		return e
+	}
+	if c.input.file != nil && c.input.file.State != "ready" {
+		return problem(409, "命令输入文件未就绪")
 	}
 	c.registered = j.s.adbPort(j.target.serial())
 	d, e := j.s.findADB(j.r.ctx, j.target, false, nil)
@@ -224,10 +232,11 @@ printf '\036` + marker + `:%s\n' "$?"
 `
 }
 
-func (c *remoteCommand) run(j *job) error {
+func (c *remoteCommand) run(j *job) (err error) {
 	v := j.target
 	proof := j.admission.Proof
 	receipt := object{"command": c.command, "usb_port": c.device.Port, "state": "checking", "stdout": "", "stderr": "", "exit_code": nil, "reservation_id": proof.ID}
+	c.input.annotate(receipt, true)
 	result := object{c.transport + "_receipt": receipt}
 	if e := j.change("update", result, ""); e != nil {
 		return e
@@ -244,6 +253,26 @@ func (c *remoteCommand) run(j *job) error {
 		return e
 	}
 	defer channel.Close()
+	var input io.Reader
+	claimed := false
+	if item := c.input.file; item != nil {
+		if _, e = j.s.artifacts.Claim(j.ctx, item.ID, c.input.owner, j.id); e != nil {
+			return e
+		}
+		claimed = true
+		defer func() {
+			if claimed {
+				if end := c.input.finish(j, false); end != nil {
+					err = end
+				}
+			}
+		}()
+		data, e := c.input.read(j, receipt)
+		if e != nil {
+			return e
+		}
+		input = bytes.NewReader(data)
+	}
 	receipt["serial_window"] = object{"connection_id": v.connection(), "start_off": v.a.stream.cursor()}
 	receipt["started_at"], receipt["transport_id"], receipt["transport_engine"] = epoch(), c.device.Transport, channel.Engine()
 	receipt["identity_channel"] = "adb"
@@ -273,7 +302,16 @@ func (c *remoteCommand) run(j *job) error {
 	if e = j.s.grants.CheckActor(j.ctx, j.r.actor, j.r.generation); e != nil {
 		return reject(e)
 	}
-	return c.dispatch(j, channel, nil, receipt, result, reject)
+	if e = c.dispatch(j, channel, input, receipt, result, reject); e != nil {
+		return e
+	}
+	if claimed {
+		claimed = false
+		if e = c.input.finish(j, receipt["exit_code"] == 0); e != nil {
+			return e
+		}
+	}
+	return j.change("complete", result, "")
 }
 
 func (c *remoteCommand) dispatch(j *job, channel stationadb.Channel, input io.Reader, receipt, result object, reject func(error) error) error {
@@ -296,7 +334,7 @@ func (c *remoteCommand) dispatch(j *job, channel stationadb.Channel, input io.Re
 		if err := j.change("update", result, "observed"); err != nil {
 			return err
 		}
-		return j.change("complete", result, "")
+		return nil
 	}
 	state := "unconfirmed"
 	switch {

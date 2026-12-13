@@ -15,8 +15,11 @@ import (
 )
 
 func (f *apiFixture) stageFile(t *testing.T, content []byte) object {
+	return f.stageNamed(t, "test.dat", content)
+}
+func (f *apiFixture) stageNamed(t *testing.T, name string, content []byte) object {
 	t.Helper()
-	init := object{"serial": "BOARD-1", "connection_id": f.a.id, "name": "test.dat", "size": len(content)}
+	init := object{"serial": "BOARD-1", "connection_id": f.a.id, "name": name, "size": len(content)}
 	info := f.call(t, "artifact-create", init, 200)["artifact"].(object)
 	id := text(info, "id")
 	if id == "" || info["state"] != "receiving" {
