@@ -87,3 +87,12 @@ func (r *LocalRegistry) FlashSelection(ctx context.Context, row FlashRow) (bool,
 		return safe, e
 	})
 }
+
+func (r *LocalRegistry) CheckDownloadBoard(ctx context.Context, sn string) error {
+	_, e := useLocal(ctx, r, false, func(ctx context.Context, db *sql.Conn) (struct{}, error) {
+		return boardTransaction(ctx, db, func(tx *sql.Tx) (struct{}, error) {
+			return struct{}{}, validateUSBOnlyBoard(ctx, tx, sn)
+		})
+	})
+	return e
+}

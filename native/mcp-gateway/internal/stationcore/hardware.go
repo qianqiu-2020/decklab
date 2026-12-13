@@ -154,7 +154,9 @@ func (s *Station) submitHardware(r request) (object, error) {
 		if value != true || kind != "hardware-enter-download" {
 			return nil, problem(400, "刷机目标检测仅适用于进入下载模式")
 		}
-		return nil, problem(503, "刷机目标检测不可用，未发送控制命令")
+		if r.connection != "" {
+			return nil, problem(403, "刷机目标查询需要已登记板卡范围的授权")
+		}
 	}
 	if _, ok := m["request_id"]; !ok {
 		id = randomID()
@@ -204,6 +206,13 @@ func (s *Station) submitHardware(r request) (object, error) {
 	a := &j.admission
 	a.Serial, a.ConnectionID, a.Actor, a.ClientID, a.RequestID, a.Kind, a.InputDigest = v.serial(), v.connection(), r.actor, r.client, id, kind, digest
 	a.Offline = !v.live()
+	if m["resolve_flash_target"] == true {
+		if !v.live() || s.config.Flash == nil {
+			return nil, problem(409, "进入下载模式需要当前已识别的物理串口和 USB 探测器")
+		}
+		a.ResolveDownload, a.DownloadMaintainer = true, r.actor != "web" && r.flashMaintainer
+		j.download = &controlledDownload{}
+	}
 	a.Proof, e = r.proof()
 	if e != nil {
 		return nil, e
@@ -237,7 +246,7 @@ func (j *job) runHardware() error {
 		if e := j.ctx.Err(); e != nil {
 			return e
 		}
-		if j.s.wiring.Load() != h.wiring || !j.s.current(v) || v.connection() != j.admission.ConnectionID {
+		if j.s.wiring.Load() != h.wiring || !j.s.current(v) || !j.admission.DownloadUSBOnly && v.connection() != j.admission.ConnectionID {
 			return staleWiring()
 		}
 		if v.a != nil {
@@ -260,6 +269,16 @@ func (j *job) runHardware() error {
 	if e := check(); e != nil {
 		return e
 	}
+	if j.download != nil {
+		if e := j.download.prepare(j, check); e != nil {
+			if !confirmedCleanup(e) {
+				if err := j.change("retain", nil, ""); err != nil {
+					return err
+				}
+			}
+			return e
+		}
+	}
 	if e := j.stage("preparing-board-controller"); e != nil {
 		return e
 	}
@@ -271,6 +290,14 @@ func (j *job) runHardware() error {
 		case "issue":
 			if e := check(); e != nil {
 				return e
+			}
+			if j.download != nil {
+				if e := j.download.recheck(j); e != nil {
+					return e
+				}
+				if e := check(); e != nil {
+					return e
+				}
 			}
 			if e := j.change("issue", nil, ""); e != nil {
 				return e
@@ -294,6 +321,11 @@ func (j *job) runHardware() error {
 	result, e := h.dispatch(j.ctx, j.s, check, event)
 	if e != nil {
 		return e
+	}
+	if j.download != nil {
+		if e = j.download.verify(j, check); e != nil {
+			return e
+		}
 	}
 	if e = check(); e != nil {
 		return e

@@ -29,6 +29,7 @@ type job struct {
 	accept         func(*job, stationtask.WorkerCapacity) (stationtask.Accepted, error)
 	settled        chan error
 	boardControl   *hardwareRoute
+	download       *controlledDownload
 	transfer       *stationtask.TransferAdmission
 	automatic      bool
 	temporaryLease bool
@@ -459,7 +460,7 @@ func (j *job) stage(phase string) error {
 	total, done := 0, 0
 	if j.boardControl != nil {
 		total = 1
-		if phase == "board-control-finished" {
+		if phase == "board-control-finished" || phase == "board-usb-identity-verified" {
 			done = 1
 		}
 	}

@@ -1,0 +1,154 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+
+	"decklab/mcp-gateway/internal/stationadb"
+	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationusb"
+)
+
+func TestResolvedBoardDownload(t *testing.T) {
+	for _, scenario := range []string{"echo", "wrong", "swapped", "adb", "moved", "retry-enumeration", "duplicate", "usb-only", "unverified"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := apiStation(t, false)
+			control, _ := f.resetFixture(t, "serial")
+			const board = "BOARD-1"
+			args := object{"serial": board, "client_id": "tab-one", "request_id": randomID()}
+			endpoint := "task-start"
+			only := scenario == "usb-only" || scenario == "unverified"
+			var issued, changed atomic.Bool
+			var probes atomic.Int32
+			c := (&simulatedCommand{}).client()
+			if scenario != "adb" && scenario != "moved" {
+				c.Listing = func(context.Context) (string, error) { return "", nil }
+			} else {
+				c.Listing = func(context.Context) (string, error) { return "board device usb:1-2.3 transport_id:7\n", nil }
+				c.Generation = func(string) stationusb.Instance {
+					id := stationusb.Instance{Node: 17, Address: 2}
+					if changed.Load() {
+						id.Node++
+					}
+					return id
+				}
+			}
+			f.s.config.ADB = (*stationadb.Client)(c)
+			f.s.config.Flash = func(ctx context.Context, op string, q object, _ stationflash.EventSink) (object, error) {
+				if op != "discover" {
+					t.Errorf("unexpected %s", op)
+				}
+				if !issued.Load() {
+					if scenario == "moved" {
+						changed.Store(true)
+					}
+					if scenario == "usb-only" {
+						if q["probe"] == true {
+							return singleUSB(testUSB(23, board)), nil
+						}
+						return singleUSB(testUSB(23, "")), nil
+					}
+					return object{"devices": []any{}}, nil
+				}
+				address := 42
+				if scenario == "swapped" && probes.Load() > 0 || scenario == "retry-enumeration" && probes.Load() > 0 {
+					address = 43
+				}
+				if q["probe"] == false {
+					if scenario == "duplicate" {
+						extra := testUSB(44, "")
+						child(extra, "device")["port_path"] = []int{2, 3}
+						return object{"devices": []any{testUSB(42, ""), extra}}, nil
+					}
+					return singleUSB(testUSB(address, "")), nil
+				}
+				if probes.Add(1) == 1 && scenario == "retry-enumeration" {
+					return object{"devices": []any{}}, nil
+				}
+				if scenario == "wrong" {
+					return singleUSB(testUSB(address, "OTHER-BOARD")), nil
+				}
+				device := testUSB(address, board)
+				if !only && scenario != "adb" {
+					f.v.feed(t, "decklab-link-"+text(q, "link_token")+"\n")
+					device["link_sent"] = true
+				}
+				return singleUSB(device), nil
+			}
+			if only {
+				endpoint = "usb-download-resolve"
+				if mode := f.call(t, endpoint, args, 200)["mode"]; mode != "console" {
+					t.Fatal(mode)
+				}
+				if scenario == "usb-only" {
+					target := f.discoverOne(t)
+					f.call(t, "flash-target", usbParams(target), 200)
+				}
+				if e := os.Remove(filepath.Join(f.s.config.Directory, f.v.port.Key)); e != nil {
+					t.Fatal(e)
+				}
+				if e := f.s.Scan(t.Context()); e != nil {
+					t.Fatal(e)
+				}
+				if scenario == "unverified" {
+					if code := f.call(t, endpoint, args, 409)["code"]; code != "usb-download-no-known-port" {
+						t.Fatalf("wrong rejection: %v", code)
+					}
+					control.expect(t, "")
+					return
+				}
+			} else {
+				args["connection_id"], args["kind"], args["resolve_flash_target"] = f.a.id, "hardware-enter-download", true
+			}
+			job := child(f.call(t, endpoint, args, 202), "task")
+			id := text(job, "id")
+			if id == "" {
+				t.Fatal("missing task")
+			}
+			if scenario != "moved" {
+				if got := control.readWire(t, id, "status\n"); got != "status\n" {
+					t.Fatal(got)
+				}
+				control.v.feed(t, "b0=0 b1=0 b2=0 b3=0\r\n")
+				if got := control.readWire(t, id, "fastboot 0\n"); got != "fastboot 0\n" {
+					t.Fatal(got)
+				}
+				issued.Store(true)
+				control.v.feed(t, "ok: fastboot 0\r\n")
+			}
+			receipt := f.waitJob(t, id)
+			ok := scenario == "echo" || scenario == "adb" || scenario == "retry-enumeration" || only
+			target := child(receipt, "result", "flash_target")
+			if ok {
+				if receipt["state"] != "completed" || receipt["outcome"] != "observed" || target["serial"] != board ||
+					text(target, "target_id") == "" || text(target, "target_generation") == "" || child(receipt, "result", "serial_evidence")["verified"] != true {
+					t.Fatalf("missing target: %v outcome %v, %v, %v", receipt["state"], receipt["outcome"], receipt["error"], receipt["result"])
+				}
+			} else if receipt["state"] != "failed" || target != nil {
+				t.Fatalf("unexpected completion %v", receipt)
+			}
+			if scenario == "moved" && receipt["outcome"] != "not-issued" {
+				t.Fatal("stale adb sent command")
+			}
+			n := int32(1)
+			switch scenario {
+			case "moved", "duplicate":
+				n = 0
+			case "retry-enumeration":
+				n = 2
+			}
+			if probes.Load() != n {
+				t.Errorf("probes %d != %d", probes.Load(), n)
+			}
+			if replay := child(f.call(t, endpoint, args, 202), "task"); replay["id"] != id {
+				t.Fatal("duplicate dispatch")
+			}
+			control.expect(t, "")
+		})
+	}
+}

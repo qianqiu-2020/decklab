@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationcore"
- "decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationflash"
 )
 
 func init() { stationCollectorCommand = runStationCollector }
@@ -71,7 +71,7 @@ func runStationCollector(args []string) (err error) {
 	flags := flag.NewFlagSet("station-collector", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var o stationcore.Options
- flash:=flags.String("flash-executor",os.Getenv("DECKLAB_FLASH_EXECUTOR"),"absolute path to the bundled flashing executor")
+	flash := flags.String("flash-executor", os.Getenv("DECKLAB_FLASH_EXECUTOR"), "absolute path to the bundled flashing executor")
 	flags.StringVar(&o.Base, "base", os.Getenv("DECKLAB_BASE"), "station data directory")
 	flags.StringVar(&o.Directory, "by-path", "", "serial port link directory")
 	flags.StringVar(&o.TerminalWorker, "terminal-worker", "", "terminal worker executable")
@@ -81,12 +81,14 @@ func runStationCollector(args []string) (err error) {
 	if flags.Parse(args) != nil || flags.NArg() != 0 || !filepath.IsAbs(o.Base) || !filepath.IsAbs(o.Directory) {
 		return errors.New("invalid station-collector options")
 	}
-	if *flash!=""{
-        if !filepath.IsAbs(*flash){return errors.New("invalid flash executor path")}
-        o.Flash=stationflash.Executor(*flash,filepath.Join(o.Base,"flash"))
-        o.FlashFlags=stationflash.Features(*flash)
-    }
-    if *socket == "" {
+	if *flash != "" {
+		if !filepath.IsAbs(*flash) {
+			return errors.New("invalid flash executor path")
+		}
+		o.Flash = stationflash.Executor(*flash, filepath.Join(o.Base, "flash"))
+		o.FlashFlags = stationflash.Features(*flash)
+	}
+	if *socket == "" {
 		*socket = filepath.Join(o.Base, "decklab.sock")
 	}
 	if err = o.LoadEnvironment(); err != nil {

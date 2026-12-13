@@ -303,6 +303,8 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 0, nil, stationtask.ErrRegistryLost
 		}
 		switch r.path {
+		case "usb-download-resolve":
+			return s.usbOnly(r)
 		case "flash-target":
 			return s.handleFlashTarget(r)
 		case "artifact-create", "artifact-append", "artifact-seal", "artifact-delete":
@@ -491,6 +493,7 @@ func (s *Station) tasks(r request) (object, error) {
 func (s *Station) capabilities() object {
 	return object{
 		"api_version": 1, "version": s.config.Version,
+		"flashing":        s.flashContract(),
 		"contract":        object{"name": "decklab-execution", "revision": 1},
 		"features":        object{"terminal_stream": true},
 		"input_ownership": "optional-client", "ssh_provisioning": "profile-controlled",

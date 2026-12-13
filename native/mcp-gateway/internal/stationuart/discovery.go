@@ -219,3 +219,9 @@ func Run(input io.Reader, output io.Writer) error {
 	}
 	return requests.Err()
 }
+
+// DownloadPorts preserves the physical path and accepts only reciprocal
+// companion-port links reported by the host.
+func DownloadPorts(port string) ([][]int, error) {
+	return linuxDownloadPorts("/sys/bus/usb/devices", port)
+}
