@@ -33,6 +33,48 @@ OWNER = 'windows-web-update-fixture'
 
 
 class WindowsWebUpdateTests(unittest.TestCase):
+    def test_reload_retries_only_the_windows_receipt_open(self):
+        from decklab_core import windows_station as station
+
+        base = Path('fixture')
+        start = BytesIO(b'{"state":"running","run_id":"test","backend_pid":1}')
+        done = BytesIO(b'{"state":"running","run_id":"test","reload_id":"once","reload_result":"applied"}')
+        with patch.object(station, 'os', SimpleNamespace(name='nt')), \
+                patch.object(station, 'time') as clock, \
+                patch.object(station.secrets, 'token_hex', return_value='once'), \
+                patch.object(station, '_write_record') as write, \
+                patch.object(Path, 'open', autospec=True, side_effect=[start, PermissionError(), done]) as opened:
+            clock.monotonic.return_value = 1
+            self.assertEqual(station._reload(base)['reload_result'], 'applied')
+        write.assert_called_once_with(base / station.RELOAD, {'id': 'once', 'run_id': 'test', 'selection': True})
+        self.assertEqual(opened.call_args_list, [call(base / RECEIPT, 'rb')] * 3)
+        clock.sleep.assert_called_once_with(.05)
+
+    def test_receipt_open_preserves_permission_failures_and_deadline(self):
+        from decklab_core import windows_station as station
+
+        for platform, deadline, attempts in [('nt', 45, 5), ('nt', .01, 1), ('nt', None, 1), ('posix', 45, 1)]:
+            with self.subTest(platform=platform, deadline=deadline), \
+                    patch.object(station, 'os', SimpleNamespace(name=platform)), \
+                    patch.object(station, 'time') as clock:
+                clock.monotonic.return_value = 0
+                path = Mock()
+                path.open.side_effect = PermissionError()
+                with self.assertRaises(PermissionError):
+                    station._read_record(path, open_deadline=deadline)
+                self.assertEqual(path.open.call_args_list, [call('rb')] * attempts)
+                self.assertEqual(clock.sleep.call_args_list, [call(.05)] * (attempts - 1))
+
+        with patch.object(station, 'os', SimpleNamespace(name='nt')):
+            path = Mock()
+            source = BytesIO()
+            source.read = Mock(side_effect=PermissionError())
+            path.open.return_value = source
+            with self.assertRaises(PermissionError):
+                station._read_record(path, open_deadline=float('inf'))
+            path.open.assert_called_once_with('rb')
+            self.assertTrue(source.closed)
+
     def test_shutdown_uses_the_current_collector_lease_through_child_cleanup(self):
         from decklab_core import windows_station
         from decklab_core.web_settings import SettingsError

@@ -236,8 +236,21 @@ def _write_record(path, record):
             time.sleep(.05)
 
 
-def _read_record(path, *, maximum=8192):
-    with path.open('rb') as source:
+def _read_record(path, *, maximum=8192, open_deadline=None):
+    # A Windows receipt replacement can briefly deny opening the old file.
+    for attempt in range(5):
+        try:
+            source = path.open('rb')
+            break
+        except PermissionError:
+            if os.name != 'nt' or open_deadline is None or attempt == 4:
+                raise
+            if time.monotonic() + .05 >= open_deadline:
+                raise
+            time.sleep(.05)
+            if time.monotonic() >= open_deadline:
+                raise
+    with source:
         raw = source.read(maximum + 1)
     if len(raw) > maximum:
         raise ValueError('invalid station record')
@@ -734,7 +747,7 @@ def _reload(base, root=None):
     _write_record(base / RELOAD, {'id': reload_id, 'run_id': station['run_id'], **request})
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
-        current = _read_record(base / RECEIPT)
+        current = _read_record(base / RECEIPT, open_deadline=deadline)
         if current.get('run_id') != station['run_id'] or current.get('state') == 'stopped':
             raise RuntimeError('station stopped during Web reload')
         if current.get('reload_id') == reload_id:
