@@ -230,7 +230,7 @@ export DECKLAB_STATIC="${DECKLAB_STATIC-${SERIALD_STATIC-/usr/lib/decklab}}"
     if complete:
         runtime += ' --per-board-audit'
     if flash:
-        runtime += ' --flash-executor "${DECKLAB_FLASH_EXECUTOR-${SERIALD_FLASH_EXECUTOR-/usr/libexec/decklab/decklab-flash}}"'
+        runtime += ' --bundled-flash-executor /usr/libexec/decklab/decklab-flash'
     web = 'station-web --catalog /usr/lib/decklab/mcp-catalog.json'
     agent = f"""if [ "${{1:-}}" = --serve-agent ]; then
   shift
@@ -246,6 +246,9 @@ fi
         'decklab-web-update': 'update-web', 'decklab-demo': 'demo',
     }.items():
         script = prefix + (agent if command == 'decklab-control' else '')
+        if flash and command in ('decklab-collector', 'decklab-backend'):
+            # An empty current setting masks the legacy setting and selects the bundled executable.
+            script += 'export DECKLAB_FLASH_EXECUTOR="${DECKLAB_FLASH_EXECUTOR-${SERIALD_FLASH_EXECUTOR-}}"\n'
         write('usr/bin/' + command, script + f'exec {exe} {args} "$@"\n', 0o755)
 
 

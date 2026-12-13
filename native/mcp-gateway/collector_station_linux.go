@@ -84,8 +84,10 @@ func serveCollector(args []string, restart func(), backend bool) (err error) {
 	}
 	flags.SetOutput(io.Discard)
 	var o stationcore.Options
-	flags.StringVar(&o.Loaders, "flash-loaders", os.Getenv("DECKLAB_FLASH_LOADERS"), "installed RAM loader manifest")
-	flash := flags.String("flash-executor", os.Getenv("DECKLAB_FLASH_EXECUTOR"), "absolute path to the bundled flashing executor")
+	overrides := make(map[string]string)
+	flags.Func("flash-loaders", "RAM loader manifest", func(v string) error { overrides["FLASH_LOADERS"] = v; return nil })
+	flags.Func("flash-executor", "absolute path to the flashing executor", func(v string) error { overrides["FLASH_EXECUTOR"] = v; return nil })
+	flags.StringVar(&o.FlashProgram, "bundled-flash-executor", "", "flashing executor included with this installation")
 	flags.StringVar(&o.Base, "base", os.Getenv("DECKLAB_BASE"), "station data directory")
 	flags.StringVar(&o.Directory, "by-path", "", "serial port link directory")
 	flags.StringVar(&o.TerminalWorker, "terminal-worker", "", "terminal worker executable")
@@ -95,7 +97,7 @@ func serveCollector(args []string, restart func(), backend bool) (err error) {
 	if flags.Parse(args) != nil || flags.NArg() != 0 || !filepath.IsAbs(o.Base) {
 		return errors.New("invalid " + name + " options")
 	}
-	if err = configureCollector(&o, socket, flash); err != nil {
+	if err = configureCollector(&o, socket, overrides); err != nil {
 		return err
 	}
 	if *socket == "" {

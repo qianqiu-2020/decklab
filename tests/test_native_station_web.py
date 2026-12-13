@@ -696,6 +696,9 @@ class NativeWebTests(unittest.TestCase):
             path = root / 'web-settings.json'
             settings = json.loads(path.read_text())
             settings['documents']['hardware'] = doc
+            # A Web configuration saved by an earlier station includes both
+            # paths even when the user kept the packaged defaults.
+            settings['environment'].update(FLASH_EXECUTOR='', FLASH_LOADERS='')
             path.write_text(json.dumps(settings))
             store = Store(root / 'registry.sqlite3')
             try:
@@ -827,7 +830,7 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
 
             stopped = threading.Event()
             reader = threading.Thread(target=console, daemon=True)
-            with native_process(self, root, directory, '--flash-executor', executor):
+            with native_process(self, root, directory, '--bundled-flash-executor', executor):
                 reader.start()
                 try:
                     yield

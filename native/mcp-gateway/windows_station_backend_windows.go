@@ -24,19 +24,14 @@ func (app windowsInstallation) collector() (stationcore.Options, error) {
 		BundleRoot:            app.Internal,
 		TerminalWorker:        filepath.Join(app.Internal, "terminal-worker", "decklab-terminal-worker.exe"),
 		DesktopWorkerResolver: func() string { return stationupdate.DesktopWorker(app.Root, app.Version) },
-		Loaders:               os.Getenv("DECKLAB_FLASH_LOADERS")}
+		Loaders:               filepath.Join(app.Internal, "flash-loaders", "manifest.json")}
 	o.AuditPolicy.FreshDefault = app.PerBoardAudit()
-	socket, flash := os.Getenv("DECKLAB_SOCKET"), os.Getenv("DECKLAB_FLASH_EXECUTOR")
-	if flash == "" {
-		bundled := filepath.Join(app.Internal, "decklab-flash.exe")
-		if info, e := os.Lstat(bundled); e == nil && info.Mode().IsRegular() {
-			flash = bundled
-		}
+	socket := os.Getenv("DECKLAB_SOCKET")
+	bundled := filepath.Join(app.Internal, "decklab-flash.exe")
+	if info, e := os.Lstat(bundled); e == nil && info.Mode().IsRegular() {
+		o.FlashProgram = bundled
 	}
-	if o.Loaders == "" {
-		o.Loaders = filepath.Join(app.Internal, "flash-loaders", "manifest.json")
-	}
-	if e := configureCollector(&o, &socket, &flash); e != nil {
+	if e := configureCollector(&o, &socket, nil); e != nil {
 		return o, e
 	}
 	if o.Settings.Environment()["BACKEND_URL"] != "" {

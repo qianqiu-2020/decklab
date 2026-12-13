@@ -18,7 +18,7 @@ from tools import build_desktop_worker as worker, build_terminal_worker as termi
 from tools import package_desktop_runtime as desktop_sdk
 from tools.check_native_install import inventory
 from tools.contract_snapshot import tool_catalog
-from tools.build_deb import stage_desktop_runtime
+from tools.build_deb import stage_desktop_runtime, stage_launchers
 from tools.build_native_gateway import build as build_native_gateway
 from tools.build_native_gateway import verify_gateway
 from tools.verify_release import verify_frontend_components
@@ -28,6 +28,48 @@ from test_native_gateway import package_gateway_fixture
 
 def gateway_inventory(extracted):
     return json.loads((extracted / 'usr/share/doc/decklab/mcp-gateway/inventory.json').read_text())
+
+
+@unittest.skipUnless(Path('/bin/sh').is_file(), 'requires a POSIX shell')
+class LauncherTests(unittest.TestCase):
+    def test_flash_executor_arguments(self):
+        default = '/usr/libexec/decklab/decklab-flash'
+        legacy = '/opt/old executor'
+        current = '/opt/new executor'
+        cases = [
+            ({}, default),
+            ({'SERIALD_FLASH_EXECUTOR': ''}, default),
+            ({'DECKLAB_FLASH_EXECUTOR': ''}, default),
+            ({'DECKLAB_FLASH_EXECUTOR': '', 'SERIALD_FLASH_EXECUTOR': legacy}, default),
+            ({'SERIALD_FLASH_EXECUTOR': legacy}, legacy),
+            ({'DECKLAB_FLASH_EXECUTOR': current, 'SERIALD_FLASH_EXECUTOR': legacy}, current),
+            ({'DECKLAB_FLASH_EXECUTOR': 'invalid *', 'SERIALD_FLASH_EXECUTOR': legacy}, 'invalid *'),
+            ({'SERIALD_FLASH_EXECUTOR': 'invalid *'}, 'invalid *'),
+        ]
+        for complete, flash in ((False, False), (True, True), (False, True)):
+            scripts = {}
+            stage_launchers(lambda path, body, mode: scripts.update({path: body}), __version__, complete, flash)
+            for role in ('collector', 'backend'):
+                command = 'decklab-' + role
+                script = scripts['usr/bin/' + command]
+                # Capture the shell-expanded argv without starting a collector or executing the supplied path.
+                gateway = 'exec /usr/lib/decklab/decklab-mcp-gateway '
+                self.assertEqual(script.count(gateway), 1)
+                probe = script.replace(gateway, r"""printf '%s\000' "$DECKLAB_FLASH_EXECUTOR" """)
+                for env, executor in cases:
+                    with self.subTest(command=command, complete=complete, flash=flash, env=env):
+                        result = subprocess.check_output(['/bin/sh', '-c', probe, command, 'extra argument'], env=env)
+                        override = env.get('DECKLAB_FLASH_EXECUTOR', '')
+                        if flash:
+                            override = '' if executor == default else executor
+                        expected = [override, 'station-' + role, '--terminal-worker',
+                                    '/usr/lib/decklab/terminal-worker/decklab-terminal-worker',
+                                    '--version', __version__]
+                        if complete:
+                            expected.append('--per-board-audit')
+                        if flash:
+                            expected.extend(['--bundled-flash-executor', default])
+                        self.assertEqual(result.decode().split('\0'), expected + ['extra argument', ''])
 
 
 @unittest.skipUnless(shutil.which('dpkg-deb'), 'requires dpkg-deb')

@@ -11,15 +11,16 @@ import (
 	"decklab/mcp-gateway/internal/stationflash"
 )
 
-func configureCollector(o *stationcore.Options, socket, flash *string) error {
+func configureCollector(o *stationcore.Options, socket *string, overrides map[string]string) error {
 	o.Settings = stationcore.NewSettings(o.Base, "backend")
-	defaults := map[string]string{"BY_PATH": o.Directory, "SOCKET": *socket, "FLASH_EXECUTOR": *flash, "FLASH_LOADERS": o.Loaders}
+	defaults := map[string]string{"BY_PATH": o.Directory, "SOCKET": *socket}
 	for k, v := range defaults {
 		if v == "" {
 			delete(defaults, k)
 		}
 	}
 	o.Settings.OverrideDefaults(defaults)
+	o.Settings.OverrideDefaults(overrides)
 	if err := o.LoadSettings(); err != nil {
 		return err
 	}
@@ -27,14 +28,21 @@ func configureCollector(o *stationcore.Options, socket, flash *string) error {
 	if o.Settings.Saved("SOCKET") {
 		*socket = env["SOCKET"]
 	}
-	if o.Settings.Saved("FLASH_EXECUTOR") {
-		*flash = env["FLASH_EXECUTOR"]
+	// Older Web settings persist empty paths for the packaged defaults.
+	// Clearing an override must not revive an old environment variable.
+	flashPath := func(key, bundled string) string {
+		if path := env[key]; path != "" {
+			return path
+		}
+		if path, explicit := overrides[key]; explicit {
+			return path
+		}
+		return bundled
 	}
-	if o.Settings.Saved("FLASH_LOADERS") {
-		o.Loaders = env["FLASH_LOADERS"]
-	}
-	if *flash != "" {
-		if !filepath.IsAbs(*flash) {
+	o.FlashProgram = flashPath("FLASH_EXECUTOR", o.FlashProgram)
+	o.Loaders = flashPath("FLASH_LOADERS", o.Loaders)
+	if o.FlashProgram != "" {
+		if !filepath.IsAbs(o.FlashProgram) {
 			return errors.New("invalid flash executor path")
 		}
 		if o.BundleRoot == "" {
@@ -47,9 +55,8 @@ func configureCollector(o *stationcore.Options, socket, flash *string) error {
 			}
 			o.Loaders = filepath.Join(root, "flash-loaders", "manifest.json")
 		}
-		o.FlashProgram = *flash
-		o.Flash = stationflash.Executor(*flash, filepath.Join(o.Base, "flashing"))
-		o.FlashFlags = stationflash.Features(*flash, o.BundleRoot)
+		o.Flash = stationflash.Executor(o.FlashProgram, filepath.Join(o.Base, "flashing"))
+		o.FlashFlags = stationflash.Features(o.FlashProgram, o.BundleRoot)
 	}
 	return nil
 }
