@@ -1,0 +1,370 @@
+package stationapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationflash"
+)
+
+func FlashTool(name string) bool {
+	switch name {
+	case "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
+		return true
+	}
+	return false
+}
+
+type flashScope struct {
+	Attachment
+	ID, Generation string
+}
+
+func (v flashScope) fields() Object {
+	if v.ID != "" {
+		return Object{"target_id": v.ID, "target_generation": v.Generation}
+	}
+	if v.Key != "" {
+		return Object{"key": v.Key, "serial": v.Serial}
+	}
+	return Object{}
+}
+func (s *Session) flashScope(ctx context.Context, t Object, check, board bool) (flashScope, error) {
+	v := flashScope{ID: str(t, "target_id"), Generation: str(t, "target_generation")}
+	device, serial := str(t, "device"), str(t, "serial")
+	invalid := errors.New("Choose a registered device OR a USB target_id with target_generation")
+	mismatch := failure("usb-target-serial-mismatch", "USB target does not match the selected board serial")
+	if device != "" {
+		if !board || v.ID != "" || v.Generation != "" {
+			return v, invalid
+		}
+		a, e := s.Select(ctx, device)
+		if e != nil {
+			return v, e
+		}
+		if a.Serial == "" || serial != "" && serial != a.Serial {
+			return v, mismatch
+		}
+		v.Attachment = a
+		return v, nil
+	}
+	if !receiptID.MatchString(v.ID) || !receiptID.MatchString(v.Generation) {
+		return v, invalid
+	}
+	if check && (serial != "" || s.hasCachedLease()) {
+		status, e := s.Get(ctx, Attachment{}, "/api/flash-capabilities", v.fields())
+		if e != nil {
+			return v, e
+		}
+		v.Serial = str(status, "board_serial")
+		if serial != "" && v.Serial != serial {
+			return v, mismatch
+		}
+	}
+	return v, nil
+}
+func (s *Session) usbWrite(v flashScope, args Object) (*Session, func(), error) {
+	key := v.ID
+	if key == "" {
+		key = v.Serial
+	}
+	release, e := s.server.writes.try(s.operationKey(key))
+	if e != nil {
+		return nil, nil, e
+	}
+	w, e := s.authorized(v.Attachment, args, true)
+	if e != nil {
+		release()
+		return nil, nil, e
+	}
+	return w, release, nil
+}
+
+func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, error) {
+	started := time.Now()
+	switch name {
+	case "list_flash_targets":
+		return s.Get(ctx, Attachment{}, "/api/flash-discover", nil)
+	case "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence":
+		return s.sequenceLibrary(ctx, name, args)
+	case "save_board_eeprom":
+		if s.actor != "web" {
+			return nil, errOwner
+		}
+	}
+	if !FlashTool(name) {
+		return nil, errors.New("unknown USB action")
+	}
+	var v flashScope
+	var e error
+	if name != "get_flash_events" || args["target"] != nil {
+		v, e = s.flashScope(ctx, obj(args, "target"), name != "get_flash_events" && name != "flash_capabilities", name == "flash_capabilities" || name == "get_flash_events")
+		if e != nil {
+			return nil, e
+		}
+	}
+	fields := v.fields()
+	switch name {
+	case "flash_capabilities":
+		response, e := s.Get(ctx, Attachment{}, "/api/flash-capabilities", fields)
+		if e == nil {
+			if serial := str(obj(args, "target"), "serial"); serial != "" && serial != str(response, "board_serial") {
+				return nil, failure("usb-target-serial-mismatch", "USB target serial changed")
+			}
+		}
+		return response, e
+	case "get_flash_events":
+		return s.getFlashEvents(ctx, v, args)
+	case "probe_flash_target":
+		w, release, e := s.usbWrite(v, args)
+		if e != nil {
+			return nil, e
+		}
+		defer release()
+		return w.usbPost(ctx, fields)
+	}
+	id := str(args, "request_id")
+	if !requestID.MatchString(id) {
+		return nil, errors.New(invalidRequest)
+	}
+	fields["request_id"] = id
+	wait := 0
+	operation := "eeprom-read"
+	switch name {
+	case "run_fastboot_sequence":
+		operation = "fastboot-sequence"
+		fields["action"], fields["id"], fields["revision"] = "sequence-run", args["preset_id"], args["revision"]
+		if wait, e = integer(args, "wait_seconds", 0, 0, 60); e != nil {
+			return nil, e
+		}
+	case "read_board_eeprom":
+		fields["action"] = operation
+	case "save_board_eeprom":
+		operation = "eeprom-save"
+		fields["action"] = operation
+		maps.Copy(fields, pick(args, "read_id", "field", "value"))
+	default:
+		return nil, errors.New("unknown USB operation")
+	}
+	w, release, e := s.usbWrite(v, args)
+	if e != nil {
+		return nil, e
+	}
+	if name == "save_board_eeprom" {
+		w = s
+	}
+	result, e := w.submitUSB(ctx, v, operation, fields)
+	release()
+	if e != nil || wait == 0 {
+		return result, e
+	}
+	return s.waitSequence(ctx, v, result, wait, started)
+}
+func (s *Session) usbPost(ctx context.Context, data Object) (Object, error) {
+	out, _, f := s.command(ctx, "/api/flash-target", data)
+	if f != nil {
+		return nil, f
+	}
+	return out, nil
+}
+func (s *Session) sequenceLibrary(ctx context.Context, name string, args Object) (Object, error) {
+	data := Object{"action": "sequence-list"}
+	id, rev := str(args, "preset_id"), str(args, "revision")
+	switch name {
+	case "save_fastboot_sequence":
+		data["action"] = "sequence-save"
+		if ex := str(args, "example_id"); ex != "" {
+			if id != "" || rev != "" || str(args, "script") != "" || str(args, "name") != "" || args["files"] != nil {
+				return nil, errors.New("Copy an example before editing the saved sequence")
+			}
+			data["example_id"] = ex
+			if sn := str(args, "serial"); sn != "" {
+				data["serial"] = sn
+			}
+		} else {
+			if (id == "") != (rev == "") {
+				return nil, errors.New("Provide both preset_id and revision to update a saved sequence")
+			}
+			data["name"], data["script"] = str(args, "name"), str(args, "script")
+			if id != "" {
+				data["id"], data["revision"] = id, rev
+			}
+			if args["files"] != nil {
+				data["files"] = args["files"]
+			}
+		}
+	case "delete_fastboot_sequence":
+		data["action"], data["id"], data["revision"] = "sequence-delete", id, rev
+	}
+	return s.usbPost(ctx, data)
+}
+func (s *Session) submitUSB(ctx context.Context, scope flashScope, op string, input Object) (Object, error) {
+	id := str(input, "request_id")
+	matches := func(reply Object) bool {
+		r, e := readReceipt(reply, id)
+		if e != nil || !receiptID.MatchString(r.id) {
+			return false
+		}
+		f, targets := obj(r.task, "flash"), list(r.task, "flash_targets")
+		if f["operation"] != op || len(targets) != 1 {
+			return false
+		}
+		target, _ := targets[0].(Object)
+		if target["target_id"] != scope.ID || target["generation"] != scope.Generation {
+			return false
+		}
+		switch op {
+		case "fastboot-sequence":
+			return str(input, "revision") != "" && obj(f, "fastboot_sequence")["revision"] == input["revision"]
+		case "eeprom-save":
+			want, got := str(input, "value"), str(f, "after")
+			return f["field"] == input["field"] && f["read_id"] == input["read_id"] && want != "" && (got == want || input["field"] == "mac" && strings.EqualFold(got, want))
+		}
+		return true
+	}
+	response, _, f := s.command(ctx, "/api/flash-target", input)
+	if f == nil && matches(response) {
+		return response, nil
+	}
+	if f != nil && (f.Rejected || !f.Attempted) {
+		return nil, f
+	}
+	// An accepted command can outlive the HTTP reply. This is the only
+	// recovery path and it is read-only, pinned to the same request and USB.
+	result, read := s.read(ctx, "/api/task", url.Values{"request_id": {id}, "target_id": {scope.ID}})
+	if read != nil || !matches(result) {
+		return nil, fmt.Errorf("USB submission unconfirmed; query the original request_id %s before doing anything else", id)
+	}
+	return result, nil
+}
+func (s *Session) getFlashEvents(ctx context.Context, v flashScope, args Object) (Object, error) {
+	id := str(args, "task_id")
+	if !receiptID.MatchString(id) {
+		return nil, errReceipt
+	}
+	after, e := integer(args, "after", 0, 0, int(^uint(0)>>1))
+	if e != nil {
+		return nil, e
+	}
+	wait, e := integer(args, "wait_seconds", 0, 0, 60)
+	if e != nil {
+		return nil, e
+	}
+	until := time.Now().Add(time.Duration(min(wait, 45)) * time.Second)
+	q := v.fields()
+	q["id"], q["after"] = id, after
+	for {
+		out, e := s.Get(ctx, Attachment{}, "/api/flash-events", q)
+		if e != nil {
+			return nil, e
+		}
+		f := obj(out, "details")
+		if script := str(obj(f, "fastboot_sequence"), "script"); script != "" && !has(f, "storage_writes") {
+			f["storage_writes"] = stationflash.SequenceStorageWrites(script)
+		}
+		if len(list(out, "events")) != 0 || wait == 0 || !time.Now().Before(until) {
+			return out, nil
+		}
+		state, e := s.Get(ctx, Attachment{}, "/api/task", Object{"id": id})
+		if e != nil {
+			return nil, e
+		}
+		if !active(obj(state, "task")) || !waitTick(ctx) {
+			return out, nil
+		}
+	}
+}
+func (s *Session) waitSequence(ctx context.Context, v flashScope, submitted Object, seconds int, start time.Time) (Object, error) {
+	end := start.Add(45 * time.Second)
+	until := start.Add(time.Duration(min(seconds, 40)) * time.Second)
+	item := obj(submitted, "task")
+	id, req := str(item, "id"), str(item, "request_id")
+	after := 0
+	gap, pending := false, true
+	events := map[int]Object{}
+	collect := func() error {
+		out, e := s.getFlashEvents(ctx, v, Object{"task_id": id, "after": json.Number(strconv.Itoa(after))})
+		if e != nil {
+			return e
+		}
+		next, e := integer(out, "next_after", after, after, int(^uint(0)>>1))
+		if e != nil {
+			return e
+		}
+		gap = gap || out["truncated_before"] == true
+		for _, raw := range list(out, "events") {
+			event, _ := raw.(Object)
+			if event["event"] != "sequence-step" {
+				continue
+			}
+			if n, e := integer(event, "step", 0, 1, 100); e == nil && n > 0 {
+				events[n] = event
+			}
+		}
+		pending = next > after && len(list(out, "events")) > 0
+		after = next
+		return nil
+	}
+	for {
+		if e := collect(); e != nil {
+			return nil, e
+		}
+		out, e := s.Get(ctx, Attachment{}, "/api/task", Object{"id": id})
+		if e != nil {
+			return nil, e
+		}
+		r, e := readReceipt(out, req)
+		if e != nil || r.id != id {
+			return nil, errReceipt
+		}
+		item = r.task
+		if !active(item) || !time.Now().Before(until) || !waitTick(ctx) {
+			break
+		}
+	}
+	pending = true
+	for i := 0; i < 20 && pending && time.Now().Before(end); i++ {
+		if e := collect(); e != nil {
+			return nil, e
+		}
+	}
+	f := obj(item, "flash")
+	summary := pick(item, "state", "outcome", "error")
+	summary["task_id"], summary["ok"], summary["events_truncated"] = id, item["state"] == "completed", gap
+	maps.Copy(summary, pick(f, "storage_writes", "serial_evidence", "failure", "write_result", "steps_completed", "last_step", "steps_truncated", "script_truncated"))
+	maps.Copy(summary, pick(obj(item, "result"), "flash_target", "steps_completed"))
+	if str(summary, "storage_writes") == "" {
+		summary["storage_writes"] = "unknown"
+		if sc := str(obj(f, "fastboot_sequence"), "script"); sc != "" {
+			summary["storage_writes"] = stationflash.SequenceStorageWrites(sc)
+		}
+	}
+	if pending {
+		summary["events_pending"] = true
+	}
+	steps := []Object{}
+	var last Object
+	for _, n := range slices.Sorted(maps.Keys(events)) {
+		last = events[n]
+		step := pick(last, "step", "command", "expected", "reply", "error")
+		step["operation"], step["state"] = last["step_kind"], last["status"]
+		if has(last, "step_elapsed_ms") {
+			step["elapsed_ms"] = last["step_elapsed_ms"]
+		}
+		steps = append(steps, step)
+	}
+	summary["steps"] = steps
+	if active(item) && last["step_kind"] == "wait-usb" && last["status"] == "running" {
+		expected := obj(last, "expected")
+		summary["waiting"] = Object{"step": last["step"], "stages": expected["stages"], "timeout_s": expected["seconds"], "note": "DeckLab holds the board until USB re-enumeration or timeout. Inspect the serial log or use cancel_task to stop."}
+	}
+	return summary, nil
+}

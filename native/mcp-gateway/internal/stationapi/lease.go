@@ -239,6 +239,19 @@ func (s *Session) Lease(ctx context.Context, a Attachment, action string, args O
 
 // Write returns a private session copy, so no proof can cross calls or
 // credentials. The caller holds the operation until its last observation.
+func (s *Session) hasCachedLease() bool {
+	w := &s.server.writes
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.prune()
+	sample := s.operationKey("")
+	for k := range w.leases {
+		if k.caller == sample.caller {
+			return true
+		}
+	}
+	return false
+}
 func (s *Session) Write(a Attachment, args Object) (*Session, func(), error) {
 	if e := a.Current(args); e != nil {
 		return nil, nil, e

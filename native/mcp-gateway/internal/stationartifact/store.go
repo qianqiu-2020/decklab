@@ -65,6 +65,7 @@ type Owner struct {
 	Serial *string
 }
 type Store struct {
+	library  sync.Mutex
 	root     *os.Root
 	base     string
 	registry Registry

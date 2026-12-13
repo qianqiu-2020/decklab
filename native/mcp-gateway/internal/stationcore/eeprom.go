@@ -37,6 +37,10 @@ func (s *Station) startEEPROM(r request) (int, object, error) {
 		switch k {
 		case "actor", "client_id", "request_id", "action", "target_id", "target_generation":
 			continue
+		case "execution_lease":
+			if !save {
+				continue
+			}
 		case "read_id", "field", "value":
 			if save {
 				continue
@@ -81,6 +85,15 @@ func (s *Station) startEEPROM(r request) (int, object, error) {
 		return 0, nil, e
 	}
 	_, given := m[scope]
+	if !given && r.owner && m["execution_lease"] != nil {
+		if serialOf(row) == "" {
+			return 409, nil, problem(409, "active board lease requires a confirmed target")
+		}
+		q.Serial = serialOf(row)
+		if q.Proof, e = r.proof(); e != nil {
+			return 0, nil, e
+		}
+	}
 	if given || !r.owner {
 		q.Serial = text(m, scope)
 		if !stationtask.ValidFlashSerial(q.Serial) {

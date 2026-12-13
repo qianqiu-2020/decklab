@@ -35,7 +35,7 @@ func (s *Station) flashCapabilities(r request) (object, error) {
 	if e != nil {
 		return nil, e
 	}
-	if r.q.Has("serial") && r.q.Get("serial") != serialOf(row) || !r.owner && (serialOf(row) == "" || !r.q.Has("serial")) {
+	if r.q.Has("serial") && r.q.Get("serial") != serialOf(row) || !r.owner && (serialOf(row) == "" || !r.allFlash && !r.q.Has("serial")) {
 		return nil, problem(403, "USB flash target board identity changed")
 	}
 	doc, e := usbDoc(row)

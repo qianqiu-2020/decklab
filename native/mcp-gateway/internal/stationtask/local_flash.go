@@ -106,3 +106,9 @@ func (r *LocalRegistry) EEPROM(ctx context.Context, q FlashPrepare) (PrepareRepl
 func ValidEEPROMChange(field, value string) bool { return validFlashEEPROMChange(field, value) }
 func ValidFlashSerial(serial string) bool        { return flashSerialPattern.MatchString(serial) }
 func ValidDigest(digest string) bool             { return desktopDigest.MatchString(digest) }
+
+type FlashSequence = flashSequence
+type SequenceSource = flashSequenceSource
+
+func ValidReceiptID(id string) bool  { return taskReceiptID.MatchString(id) }
+func SequenceSerial(s string) string { return sequenceBoardSerial(s) }

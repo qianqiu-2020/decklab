@@ -297,6 +297,12 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 	}
 	c.task = c.window != "" || one(n, "tasks", "task", "task-cancel", "task-recovery", "flash-recovery", "flash-events")
 	flash := one(n, "flash-target", "flash-capabilities", "flash-discover", "image-library")
+	// Only the authenticated grant can extend access to identified USB
+	// targets outside an injected device scope. The original request headers
+	// never enter the collector socket.
+	if flash && (g != nil && g.Scope == "all" && g.Role == "maintainer" || c.member != nil && c.member.Role == "maintainer") {
+		h.Set("X-DeckLab-Flash-All", "1")
+	}
 	if c.task || flash || one(n, "devices", "task-start", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "control-slots", "hardware") {
 		bit := "0"
 		if c.owner {

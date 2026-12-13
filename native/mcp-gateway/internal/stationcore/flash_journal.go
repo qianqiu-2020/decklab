@@ -17,9 +17,9 @@ import (
 // Preserve the pre-cutover request fingerprint, including a browser tab
 // supplied as a header rather than a field.
 func (r request) flashDigest() string {
-	m := r.data
+	m := maps.Clone(r.data)
+	delete(m, "execution_lease")
 	if r.client != "" {
-		m = maps.Clone(m)
 		m["client_id"] = r.client
 	}
 	return fingerprint(stationconfig.ASCIIJSON(m))

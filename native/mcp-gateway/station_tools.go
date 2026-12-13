@@ -152,6 +152,17 @@ func stationTool(ctx context.Context, b *pipeBridge, server *stationapi.Server, 
 		}
 		return stationResult(a.WithSelection(result))
 	}
+	if b == nil && stationapi.FlashTool(name) {
+		args, e := stationapi.Decode(raw)
+		if e != nil {
+			return toolError("Invalid tool arguments")
+		}
+		result, e := session.Flash(ctx, name, args)
+		if e != nil {
+			return toolError(e.Error())
+		}
+		return stationResult(result)
+	}
 	if b == nil && stationapi.IsAction(name) {
 		args, e := stationapi.Decode(raw)
 		if e != nil {

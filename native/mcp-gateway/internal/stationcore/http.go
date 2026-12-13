@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationaccess"
+	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationlease"
 	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/strictjson"
 )
 
 // Only the authenticated Web service and local administration tools have
@@ -30,6 +32,7 @@ type request struct {
 	path, actor, client, connection               string
 	generation                                    int64
 	owner, scoped, maintainLabel, flashMaintainer bool
+	allFlash                                      bool
 	q                                             url.Values
 	data                                          object
 	ctx                                           context.Context
@@ -159,6 +162,7 @@ func parseRequest(r *http.Request) (request, error) {
 	}
 	req.flashMaintainer = r.Header.Get("X-DeckLab-Flash-Maintainer") == "1"
 	req.maintainLabel = r.Header.Get("X-DeckLab-Device-Maintainer") == "1"
+	req.allFlash = req.flashMaintainer && !req.maintainLabel && req.connection == "" && r.Header.Get("X-DeckLab-Flash-All") == "1"
 	req.scoped = r.Header.Get("X-DeckLab-Owner") == "0"
 	req.owner = req.member == nil && req.share == "" && req.actor == "web" && req.connection == "" && r.Header.Get("X-DeckLab-Grant-Generation") == "" && r.Header.Get("X-DeckLab-Owner") == "1"
 	if e = req.readPrincipal(r.Header.Get("X-DeckLab-Recovery-Maintainer")); e != nil {
@@ -275,7 +279,7 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 200, s.capabilities(), nil
 		case "artifact":
 			return s.handleArtifact(r)
-		case "tasks", "task":
+		case "tasks", "task", "flash-events":
 			data, e := s.tasks(r)
 			return 200, data, e
 		case "port-history":
@@ -439,7 +443,17 @@ func (s *Station) tasks(r request) (object, error) {
 	if r.connection != "" {
 		q.ConnectionID = &r.connection
 	}
-	if r.path == "task" {
+	if r.path == "flash-events" {
+		after, e := number(p("after"), 0, 0, 1<<63-1)
+		if e != nil {
+			return nil, problem(400, "invalid flash event cursor")
+		}
+		q.TaskID = optional(p("id"))
+		q.FlashEventsAfter = &after
+		if q.TaskID == nil {
+			return nil, problem(404, "flash task not found")
+		}
+	} else if r.path == "task" {
 		q.TaskID = optional(p("id"))
 		q.RequestID = optional(p("request_id"))
 		if (q.TaskID == nil) == (q.RequestID == nil) {
@@ -468,7 +482,7 @@ func (s *Station) tasks(r request) (object, error) {
 	if e != nil {
 		return nil, e
 	}
-	if result.Status == 404 && q.TaskID != nil && r.principal != nil && r.actor != "web" && (r.principal.serial == "" || r.principal.serial == p("serial")) {
+	if q.FlashEventsAfter == nil && result.Status == 404 && q.TaskID != nil && r.principal != nil && r.actor != "web" && (r.principal.serial == "" || r.principal.serial == p("serial")) {
 		q.Actor = "web"
 		q.HideBatches = true
 		other, err := s.registry.Receipt(r.ctx, q)
@@ -481,6 +495,17 @@ func (s *Station) tasks(r request) (object, error) {
 	}
 	if result.Status != 200 {
 		return nil, problem(result.Status, result.Detail)
+	}
+	if q.FlashEventsAfter != nil {
+		page := result.FlashEvents
+		if page == nil || result.Task == nil {
+			return nil, problem(404, "flash task not found")
+		}
+		raw, e := strictjson.Decode(result.Task.Flash)
+		if e != nil {
+			return nil, problem(503, "invalid flash task details")
+		}
+		return object{"events": page.Events, "next_cursor": page.Next, "has_more": page.More, "gap": page.Gap, "details": stationflash.Public(raw), "next_after": page.Next, "truncated_before": page.Gap}, nil
 	}
 	if q.TaskID != nil || q.RequestID != nil {
 		return object{"task": result.Task}, nil

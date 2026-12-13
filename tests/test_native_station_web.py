@@ -75,9 +75,9 @@ def legacy(root, fixture):
 
 
 @contextmanager
-def native_process(test, root, directory):
+def native_process(test, root, directory, *extra):
     env = {k:v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
-    with subprocess.Popen([BINARY, 'station-collector', '--base', root, '--by-path', directory],
+    with subprocess.Popen([BINARY, 'station-collector', '--base', root, '--by-path', directory, *extra],
                           env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as collector:
         try:
             test.assertTrue(json.loads(collector.stdout.readline(1024))['ready'])
@@ -616,6 +616,99 @@ class NativeWebTests(unittest.TestCase):
             self.assertEqual(rpc('get_task', task_id=task['id'])['task'], task)
             self.assertEqual([r['id'] for r in rpc('list_tasks')['tasks']].count(task['id']), 1)
             self.assertEqual(presses, ['/api/services/button/press'])
+
+    def test_native_usb_scope_and_replay(self):
+        import hashlib
+        import time
+
+        @contextmanager
+        def collector(root):
+            directory = root / 'no-serial'
+            directory.mkdir()
+            executor = root / 'executor'
+            executor.write_text('#!' + sys.executable + '\n' + """
+import json
+from pathlib import Path
+import sys
+op = sys.argv[1]
+if op == '--capabilities':
+    print(json.dumps(dict(custom_fastboot_sequence=True, eeprom_identity=True)))
+    sys.exit()
+assert sys.argv[2] == '--request'
+q = json.loads(Path(sys.argv[3]).read_text())
+sn = 'SAMPLE-01'
+if op == 'discover':
+    dev = dict(device=dict(port_path=[1,2,3], vendor_id=0x361c, product_id=0x1001, usb_address=11),
+               mode='loader', usb_link_speed=3)
+    if q.get('probe'):
+        dev.update(identity={'serialno':sn,'eeprom-serial':sn,'version-bootloader':'U-Boot 2025'},
+                   serial=sn, serial_source='eeprom', strong_serial=True, supported=True,
+                   inspection=dict(storages=[dict(verify=True)]),
+                   profile=dict(id='auto-spacemit-gpt-v1', chip_family='k3', storages=[
+                       dict(id='active', layout_source='spacemit-gpt', size_getvar='__decklab_gpt_capacity')]))
+    result = dict(devices=[dev])
+elif op == 'fastboot-sequence':
+    assert q['steps'] == [{'command':'getvar:version'}]
+    with Path(__file__).with_name('seq-count').open('a') as out:
+        out.write('x')
+    print(json.dumps(dict(event='sequence-step', result=dict(state='completed', operation='command',
+                       command='getvar:version', reply='1', step=1, elapsed_ms=5))))
+    result = dict(steps_completed=1)
+elif op == 'eeprom-identity':
+    assert 'field' not in q
+    result = dict(ok=True, serial=sn, mac='02:00:00:00:00:13', digest='a'*64)
+else:
+    sys.exit(1)
+print(json.dumps(dict(event='result', result=result)))
+""")
+            executor.chmod(0o700)
+            with native_process(self, root, directory, '--flash-executor', executor):
+                yield
+                self.assertEqual((root / 'seq-count').read_text(), 'x')
+
+        with standalone(collector) as (request, rpc):
+            row, = rpc('list_flash_targets')['targets']
+            target = dict(target_id=row['id'], target_generation=row['generation'])
+            grant = request('/api/agent-share', dict(scope='all', role='maintainer'))
+            try:
+                query = '/api/flash-capabilities?' + urlencode(target)
+                with self.assertRaises(HTTPError) as error:
+                    request(query, token=grant['token'])
+                self.assertEqual(error.exception.code, 403)
+                self.assertEqual(rpc('probe_flash_target', target=target)['target']['serial'], 'SAMPLE-01')
+                caps = request(query, token=grant['token'])
+                self.assertEqual(caps['board_serial'], 'SAMPLE-01')
+                self.assertFalse(caps['eeprom_identity_write_supported'])
+                with self.assertRaises(HTTPError) as error:
+                    request(query + '&serial=OTHER', token=grant['token'])
+                self.assertEqual(error.exception.code, 403)
+            finally:
+                request('/api/agent-revoke', {'id':grant['grant']['id']})
+            self.assertEqual(rpc('flash_capabilities', target=target)['board_serial'], 'SAMPLE-01')
+            preset = rpc('save_fastboot_sequence', name='检查版本', script='getvar version')['preset']
+            raw = {k:v for k,v in preset.items() if k != 'revision'}
+            sha = hashlib.sha256(json.dumps(raw, sort_keys=True, ensure_ascii=False,
+                                            separators=(',',':')).encode()).hexdigest()
+            self.assertEqual(preset['revision'], sha)
+            self.assertEqual(request('/api/flash-target', {'action':'sequence-list'})['presets'], [preset])
+            args = dict(target=target, preset_id=preset['id'], revision=sha,
+                        request_id=secrets.token_hex(12), wait_seconds=4)
+            run = rpc('run_fastboot_sequence', **args)
+            self.assertTrue(run['ok'], run)
+            self.assertEqual(run['steps'][0]['reply'], '1')
+            self.assertEqual(rpc('run_fastboot_sequence', **args)['task_id'], run['task_id'])
+            events = rpc('get_flash_events', task_id=run['task_id'], target=target)
+            self.assertEqual(request('/api/flash-events?id='+run['task_id'])['events'], events['events'])
+            read = rpc('read_board_eeprom', target=target, request_id=secrets.token_hex(12))['task']
+            for _ in range(50):
+                item = request('/api/task?id=' + read['id'])['task']
+                if item['state'] not in ('queued', 'running'):
+                    break
+                time.sleep(.05)
+            self.assertEqual(item['state'], 'completed', item.get('error'))
+            self.assertEqual(rpc('get_task', task_id=read['id'])['task'], item)
+            rpc('delete_fastboot_sequence', preset_id=preset['id'], revision=sha)
+            self.assertEqual(rpc('list_fastboot_sequences')['presets'], [])
 
     def test_exact_scope_projection(self):
         from test_connection_access import protected_connection

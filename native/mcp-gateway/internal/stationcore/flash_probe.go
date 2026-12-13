@@ -41,14 +41,17 @@ func (s *Station) submittedFlash(r request) (flashRow, error) {
 	if v, ok := r.data["serial"]; ok && v != nil && v != serial {
 		return flashRow{}, problem(409, "USB flash target board identity changed")
 	}
-	if !r.owner && (serial == "" || r.data["serial"] != serial) {
+	if !r.owner && (serial == "" || !r.allFlash && r.data["serial"] != serial) {
 		return flashRow{}, problem(403, "unidentified USB targets require the web owner")
 	}
 	return row, nil
 }
 
 func (s *Station) handleFlashTarget(r request) (int, object, error) {
-	if op := text(r.data, "action"); op == "eeprom-read" || op == "eeprom-save" {
+	switch text(r.data, "action") {
+	case "sequence-list", "sequence-save", "sequence-delete", "sequence-run":
+		return s.fastboot(r)
+	case "eeprom-read", "eeprom-save":
 		return s.startEEPROM(r)
 	}
 	for key := range r.data {
