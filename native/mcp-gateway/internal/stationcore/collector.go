@@ -42,6 +42,10 @@ func (s Settings) request() stationuart.CaptureRequest {
 }
 
 type Options struct {
+	ADBTerminal              func(context.Context, stationadb.Device, int, int) (stationadb.Terminal, error)
+	SSHTerminal              func(context.Context, stationadb.SSHOptions, int, int, func() error) (stationadb.Terminal, error)
+	TerminalIdle             time.Duration
+	TerminalLimit            int
 	ADB                      *stationadb.Client
 	OpenSSH                  func(context.Context, stationadb.SSHOptions, string) (stationadb.Channel, error)
 	Version                  string
@@ -106,6 +110,7 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 }
 
 type attachment struct {
+	shells               shellSet
 	verifiedADB          atomic.Pointer[stationadb.Device]
 	updatedLabel         atomic.Pointer[string]
 	watch                *autoProbe
@@ -234,6 +239,18 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	lock, e := stationowner.Acquire(opts.Base)
 	if e != nil {
 		return nil, e
+	}
+	if opts.ADBTerminal == nil {
+		opts.ADBTerminal = stationadb.OpenADBTerminal
+	}
+	if opts.SSHTerminal == nil {
+		opts.SSHTerminal = stationadb.OpenSSHTerminal
+	}
+	if opts.TerminalLimit <= 0 {
+		opts.TerminalLimit = 8
+	}
+	if opts.TerminalIdle == 0 {
+		opts.TerminalIdle = 30 * time.Minute
 	}
 	if opts.OpenSSH == nil {
 		opts.OpenSSH = stationadb.PrepareSSH

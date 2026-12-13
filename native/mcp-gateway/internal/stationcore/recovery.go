@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/stationtask"
@@ -159,4 +160,28 @@ func (s *Station) recoverJob(r request) (object, error) {
 	}
 	data["task"] = after.Task
 	return data, nil
+}
+
+var attributionID = regexp.MustCompile("^[0-9a-f]{16}$")
+
+func (r *request) attribution(raw, creator string) error {
+	bad := problem(400, "invalid terminal attribution")
+	if creator != "" {
+		if !attributionID.MatchString(creator) || raw != "" {
+			return bad
+		}
+		r.share = creator
+	}
+	if raw == "" {
+		return nil
+	}
+	decoded, e := strictjson.Decode([]byte(raw))
+	m, ok := decoded.(object)
+	label := text(m, "name")
+	name := strings.TrimSpace(label)
+	if e != nil || !ok || len(m) != 2 || !attributionID.MatchString(text(m, "id")) || name == "" || utf8.RuneCountInString(name) > 64 || strings.ContainsFunc(label, func(r rune) bool { return unicode.Is(unicode.C, r) }) {
+		return bad
+	}
+	r.member = object{"id": m["id"], "name": name}
+	return nil
 }

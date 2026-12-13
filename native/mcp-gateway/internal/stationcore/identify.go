@@ -240,10 +240,18 @@ func (s *Station) legacyIdentify(r request) (int, object, error) {
 		}
 	}
 	r.data["kind"] = "identify"
+	return s.submitAndWait(r, 34*time.Second)
+}
+
+// Both the synchronous API and MCP use the original submitted task. A lost
+// reply can only cause a lookup by its ID, never another terminal or command.
+func (s *Station) submitAndWait(r request, timeout time.Duration) (int, object, error) {
+	kind := text(r.data, "kind")
+	marker := r.data["init_boot_marker"] == true
 	data, e := s.submit(r)
 	ref := object{"request_id": r.data["request_id"]}
 	unknown := func() (int, object, error) {
-		code := "identify-outcome-unknown"
+		code := kind + "-outcome-unknown"
 		if marker {
 			code = "boot-marker-outcome-unknown"
 		}
@@ -266,7 +274,7 @@ func (s *Station) legacyIdentify(r request) (int, object, error) {
 		return unknown()
 	}
 	ref["task_id"] = id
-	ctx, cancel := context.WithTimeout(r.ctx, 34*time.Second)
+	ctx, cancel := context.WithTimeout(r.ctx, timeout)
 	defer cancel()
 	r.ctx = ctx
 	tick := time.NewTicker(100 * time.Millisecond)
@@ -286,7 +294,7 @@ func (s *Station) legacyIdentify(r request) (int, object, error) {
 			return unknown()
 		}
 	}
-	if string(row.Outcome) == `"issued"` || string(row.Outcome) == `"unknown"` {
+	if kind == "identify" && (string(row.Outcome) == `"issued"` || string(row.Outcome) == `"unknown"`) {
 		return unknown()
 	}
 	var payload object
@@ -298,12 +306,15 @@ func (s *Station) legacyIdentify(r request) (int, object, error) {
 	}
 	if row.State == "completed" {
 		maps.Copy(ref, payload)
+		if kind == "ssh-connect" {
+			ref["persistent"] = r.actor != "web"
+		}
 		return 200, ref, nil
 	}
 	if refusal, ok := payload["boot_marker_refusal"].(object); ok {
 		return 502, ref, problem(502, "/boot 标记初始化失败: "+text(refusal, "reason"))
 	}
-	for _, key := range []string{"code", "identity_confirmation"} {
+	for _, key := range []string{"code", "identity_confirmation", "ssh_user"} {
 		if val, ok := payload[key]; ok {
 			ref[key] = val
 		}

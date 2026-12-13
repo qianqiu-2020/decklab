@@ -1,0 +1,213 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationlease"
+	"decklab/mcp-gateway/internal/stationtask"
+)
+
+func (s *Station) shellControl(r request, v view) (object, error) {
+	sid := text(r.data, "sid")
+	if sid == "" || sid == "serial" {
+		return nil, problem(400, "invalid terminal session")
+	}
+	if r.share != "" {
+		h := v.shell(sid)
+		if h == nil || h.kind != "adb" || h.share != r.share || r.actor != "web" {
+			return nil, problem(403, "分享访客只能操作自己创建的 ADB 终端")
+		}
+	}
+	if r.path != "session-close" {
+		if s.degrading() {
+			return nil, stationtask.ErrRegistryLost
+		}
+		proof, e := r.proof()
+		if e != nil {
+			return nil, e
+		}
+		if _, e = s.registry.Lease(r.ctx, stationtask.LeaseRequest{Action: "check", Actor: r.actor, ClientID: r.client, Serial: v.serial(), Proof: proof}); e != nil {
+			return nil, e
+		}
+	}
+	if r.path == "session-result" {
+		completed, ok := r.data["completed"].(bool)
+		value, e := intField(r.data, "exit_code", -1, 0, 255)
+		if !ok || completed && (e != nil || value < 0) || !completed && r.data["exit_code"] != nil {
+			return nil, problem(400, "invalid terminal session result")
+		}
+		q := stationtask.TerminalRequest{Action: "result", SID: sid, Serial: v.serial(), Actor: r.actor, Completed: &completed}
+		if completed {
+			code := int(value)
+			q.ExitCode = &code
+		}
+		_, e = s.registry.Terminal(r.ctx, q)
+		return object{}, e
+	}
+	h := v.shell(sid)
+	if h == nil || !h.alive() {
+		return nil, problem(404, "no such session")
+	}
+	h.control.Lock()
+	m, e := h.apply(r)
+	h.control.Unlock()
+	if r.path != "session-close" || e != nil {
+		return m, e
+	}
+	select {
+	case <-h.done:
+		if h.closeErr != nil {
+			return object{"code": "registry-unavailable"}, problem(503, "终端已关闭，历史记录未收到确认。请按原会话查询。")
+		}
+		return object{}, nil
+	case <-r.ctx.Done():
+		return nil, r.ctx.Err()
+	}
+}
+func (h *shell) authorize(r request) error {
+	if !h.alive() || !h.current() || !h.v.live() {
+		return problem(409, "terminal connection changed")
+	}
+	if e := h.s.grants.CheckActor(r.ctx, h.actor, h.generation); e != nil {
+		return e
+	}
+	return h.s.grants.CheckActor(r.ctx, r.actor, r.generation)
+}
+func (h *shell) apply(r request) (object, error) {
+	if e := h.authorize(r); e != nil {
+		return nil, e
+	}
+	control := stationlease.Controller{Actor: r.actor, Client: r.client}
+	q := stationlease.ControlRequest{Action: "control", Target: control, Current: h.controller, ReturnTo: h.previous, Revision: h.revision}
+	handoff := r.path == "session-takeover" || r.path == "session-release"
+	if handoff {
+		if value, ok := r.data["control_revision"]; ok && value != nil {
+			n, e := intField(r.data, "control_revision", 0, 0, 1<<63-1)
+			if e != nil {
+				return nil, e
+			}
+			q.Expected = &n
+		}
+		if r.path == "session-release" {
+			if q.Expected == nil {
+				return nil, problem(400, "需要当前终端控制版本")
+			}
+			q.Action = "release"
+		} else {
+			q.Takeover = true
+		}
+	} else if r.actor != h.actor && (h.controller == nil || h.controller.Actor != r.actor) {
+		return h.conflict(403)
+	}
+	decision, e := stationlease.DecideControl(q)
+	if e != nil || decision == "denied" {
+		if r.path == "session-resize" {
+			return object{"skipped": true, "cols": h.cols, "rows": h.rows, "terminal_state": h.describe(h.parser.Metadata())}, nil
+		}
+		return h.conflict(409)
+	}
+	if handoff {
+		if _, e = h.s.registry.Terminal(r.ctx, stationtask.TerminalRequest{Action: "event", Serial: h.v.serial(), Event: r.path, Detail: h.sid, Actor: r.actor}); e != nil {
+			return nil, e
+		}
+		if e = h.authorize(r); e != nil {
+			return nil, e
+		}
+	}
+	if decision != "keep" {
+		switch decision {
+		case "release":
+			h.controller, h.previous = h.previous, nil
+		case "remember-current":
+			h.previous = h.controller
+			h.controller = &control
+		case "clear-return":
+			h.controller, h.previous = &control, nil
+		case "change":
+			h.controller = &control
+		default:
+			return h.conflict(409)
+		}
+		h.revision++
+	}
+	if handoff {
+		return object{"sid": h.sid, "terminal_state": h.describe(h.parser.Metadata()), "terminal_writable": h.controller != nil && *h.controller == control}, nil
+	}
+	switch r.path {
+	case "session-close":
+		h.stop()
+		return object{}, nil
+	case "session-resize":
+		cols, ec := intField(r.data, "cols", 0, 20, 500)
+		rows, er := intField(r.data, "rows", 0, 5, 200)
+		if ec != nil || er != nil || cols < 20 || rows < 5 {
+			return nil, problem(400, "invalid terminal dimensions")
+		}
+		h.output.Lock()
+		if h.closed {
+			h.output.Unlock()
+			return h.conflict(409)
+		}
+		h.touched = time.Now()
+		if h.wire.Resize(int(rows), int(cols)) != nil {
+			h.output.Unlock()
+			h.stop()
+			return nil, problem(502, "terminal resize unconfirmed")
+		}
+		h.cols, h.rows = int(cols), int(rows)
+		h.parser.Resize(h.cols, h.rows, false)
+		h.output.Unlock()
+		return object{"cols": h.cols, "rows": h.rows}, nil
+	case "session-send":
+		data := text(r.data, "data")
+		if data == "" || len(data) > 1<<20 {
+			return nil, problem(400, "invalid terminal input")
+		}
+		audit, e := h.s.prepareInput(r.ctx, h.v.serial(), r.actor, h.sid)
+		if e != nil {
+			return nil, e
+		}
+		if e = h.authorize(r); e != nil {
+			return nil, e
+		}
+		h.output.Lock()
+		h.touched = time.Now()
+		h.output.Unlock()
+		tail := h.stream.read(r.ctx, 0, "tail", 2048, 0)
+		if h.wire.Send([]byte(data)) != nil {
+			h.stop()
+			return object{"outcome": "unknown"}, problem(502, "terminal input unconfirmed; inspect the original terminal")
+		}
+		if audit != nil {
+			if e = audit(h.commands.lines(r.actor, r.client, string(tail.Data), data)); e != nil {
+				return object{"code": "input-audit-unconfirmed", "outcome": "unknown"}, problem(503, "终端可能已收到输入，审计未确认。请查看原会话输出。")
+			}
+		}
+		return object{"written": len(data), "error": ""}, nil
+	}
+	return nil, problem(404, "unknown terminal action")
+}
+
+// The parser is a passive observer. It has no proof for a held board.
+func (h *shell) feedbackAllowed() bool {
+	if h.s.degrading() || !h.alive() || !h.v.live() || !h.current() {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(h.s.ctx, 500*time.Millisecond)
+	defer cancel()
+	if h.s.grants.CheckActor(ctx, h.actor, h.generation) != nil {
+		return false
+	}
+	if v, e := h.s.ownership(ctx, h.v, false); e != nil || v != nil {
+		return false
+	}
+	_, e := h.s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "serial-access", Actor: "service", Serial: h.v.serial(), ConnectionID: h.v.connection(), UARTPath: h.v.a.port.Key})
+	return e == nil
+}
+func remoteSID(sid string) bool {
+	return strings.HasPrefix(sid, "ssh") || strings.HasPrefix(sid, "adb")
+}

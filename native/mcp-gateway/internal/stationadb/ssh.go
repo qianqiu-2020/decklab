@@ -67,6 +67,10 @@ func sshLoginDenied(err error) bool {
 		strings.HasSuffix(denial.Error(), "], no supported methods remain")
 }
 
+func interactiveConfig(req sshRequest) *ssh.ClientConfig {
+	return &ssh.ClientConfig{User: req.User, Auth: sshPasswordMethods(req.Password),
+		HostKeyCallback: ssh.InsecureIgnoreHostKey()}
+}
 func serveSSH(input io.Reader, local net.Conn, req sshRequest) error {
 	address := net.JoinHostPort(req.Address, strconv.Itoa(req.Port))
 	remote, err := net.DialTimeout("tcp", address, setupTimeout)
@@ -80,8 +84,7 @@ func serveSSH(input io.Reader, local net.Conn, req sshRequest) error {
 	// Interactive shells already accept replacement keys after reflashing.
 	// Keep the authenticated connection through PTY setup. Identity-checked
 	// command and file transfers keep their separate pinned host-key path.
-	config := &ssh.ClientConfig{User: req.User, Auth: sshPasswordMethods(req.Password),
-		HostKeyCallback: ssh.InsecureIgnoreHostKey()}
+	config := interactiveConfig(req)
 	if err := local.SetReadDeadline(time.Now().Add(3 * setupTimeout)); err != nil {
 		return err
 	}

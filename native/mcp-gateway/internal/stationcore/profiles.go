@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -294,4 +295,40 @@ func (b *Profiles) login(p profile, family string) profile {
 		p.console.password = "debian"
 	}
 	return p
+}
+
+// LoadEnvironment only runs during process setup. Never print raw values in a
+// configuration error, since nearby entries can contain board credentials.
+func (o *Options) LoadEnvironment() error {
+	return o.loadEnvironment(os.LookupEnv)
+}
+func (o *Options) loadEnvironment(lookup func(string) (string, bool)) error {
+	var idle int
+	for _, v := range []struct {
+		name     string
+		dest     *int
+		min, max int
+	}{
+		{"DECKLAB_SCROLLBACK", &o.Scrollback, 4096, 16 << 20},
+		{"DECKLAB_SSH_LIMIT", &o.TerminalLimit, 1, 128},
+		{"DECKLAB_SSH_IDLE", &idle, 60, 86400},
+	} {
+		raw, ok := lookup(v.name)
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseUint(raw, 10, 32)
+		if err != nil || n < uint64(v.min) || n > uint64(v.max) {
+			return errors.New("invalid setting: " + v.name)
+		}
+		*v.dest = int(n)
+	}
+	if idle != 0 {
+		o.TerminalIdle = time.Duration(idle) * time.Second
+	}
+	p, err := loadProfiles(lookup)
+	if err == nil {
+		o.Profiles = p
+	}
+	return err
 }

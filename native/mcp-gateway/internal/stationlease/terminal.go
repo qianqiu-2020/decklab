@@ -66,3 +66,8 @@ func EvaluateTerminalControl(payload json.RawMessage) ([]byte, error) {
 	}
 	return json.Marshal(decision{Code: code})
 }
+
+type Controller = terminalController
+type ControlRequest = terminalControlRequest
+
+func DecideControl(q ControlRequest) (string, error) { return terminalControl(q) }

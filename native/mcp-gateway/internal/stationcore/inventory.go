@@ -229,7 +229,30 @@ func (s *Station) snapshot(v view, restricted bool) object {
 	if location == "" {
 		location = lastPath
 	}
-	links := stationuart.Links(stationuart.LinkEvidence{SerialOnly: restricted, UartAlive: v.live(), UartKnown: location != "", UartLocation: location})
+	evidence := stationuart.LinkEvidence{SerialOnly: restricted, UartAlive: v.live(), UartKnown: location != "", UartLocation: location}
+	if !restricted && v.b != nil {
+		evidence.SshAddress = sshAddress(info) != ""
+		evidence.SshService = info["sshd"] == "active"
+		if port := s.adbPort(v.serial()); port != "" {
+			evidence.AdbState, evidence.AdbLocation = "registered", port
+		} else if v.b.adbPath != "" {
+			evidence.AdbState, evidence.AdbLocation = "last_verified", v.b.adbPath
+		}
+		if v.live() {
+			for _, h := range a.shells.all() {
+				if h.v.serial() != v.serial() || !h.alive() {
+					continue
+				}
+				if h.kind == "ssh" {
+					evidence.SshActive = true
+				}
+				if h.kind == "adb" {
+					evidence.AdbState, evidence.AdbLocation = "verified", h.address
+				}
+			}
+		}
+	}
+	links := stationuart.Links(evidence)
 	p := s.localProfile(serial, location)
 	if a != nil && a.profile.Load() != nil {
 		p = *a.profile.Load()

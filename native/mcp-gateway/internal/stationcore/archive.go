@@ -53,6 +53,7 @@ type archiveStatus struct {
 	File   string
 }
 type serialLog struct {
+	prefix        string
 	root          *os.Root
 	mu            sync.Mutex
 	directory     string
@@ -65,7 +66,11 @@ type serialLog struct {
 }
 
 func (l *serialLog) open(now time.Time) error {
-	path := filepath.Join(l.directory, "serial-"+now.Format("20060102")+".log")
+	prefix := l.prefix
+	if prefix == "" {
+		prefix = "serial"
+	}
+	path := filepath.Join(l.directory, prefix+"-"+now.Format("20060102")+".log")
 	if l.file != nil && l.name == path {
 		return nil
 	}

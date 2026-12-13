@@ -228,3 +228,6 @@ func (s *Screen) Close() json.RawMessage {
 	b, _ := json.Marshal(snapshot)
 	return b
 }
+
+// Metadata does not fetch screen contents from the parser process.
+func (s *Screen) Metadata() Object { s.mu.Lock(); defer s.mu.Unlock(); return s.metadata() }

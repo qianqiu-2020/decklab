@@ -108,10 +108,11 @@ func (s *Station) cancelOperation(r request) (object, error) {
 	return object{"ok": true}, e
 }
 func taskKinds() []string {
-	return []string{"serial-command", "adb-command", "ssh-command", "identify"}
+	return []string{"serial-command", "adb-command", "ssh-command", "identify", "ssh-connect", "adb-connect"}
 }
 
 var (
+	taskID         = regexp.MustCompile(`^[a-f0-9]{24}$`)
 	requestPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,100}$`)
 	clientPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{0,80}$`)
 )
@@ -130,7 +131,24 @@ func (r request) only(allowed ...string) bool {
 }
 func (s *Station) submit(r request) (object, error) {
 	id, kind := text(r.data, "request_id"), text(r.data, "kind")
+	if r.share != "" && (kind != "adb-connect" || r.actor != "web") {
+		return nil, problem(403, "invalid shared terminal")
+	}
 	var digest string
+	if isTerminalJob(kind) {
+		if _, ok := r.data["request_id"]; !ok {
+			id = randomID()
+			r.data["request_id"] = id
+		}
+		if original, ok := r.data["recover_from"]; ok {
+			src, _ := original.(string)
+			if !r.owner || kind != "adb-connect" || !taskID.MatchString(src) {
+				return nil, problem(403, "无效的 ADB 恢复请求")
+			}
+			id = "adb-recovery-" + src
+			r.data["request_id"] = id
+		}
+	}
 	if kind == "identify" {
 		if !r.owner || r.actor != "web" {
 			return nil, problem(403, "identification requires primary access")
@@ -151,9 +169,10 @@ func (s *Station) submit(r request) (object, error) {
 	}
 	// A previously pending attachment may have acquired its final label.
 	// Resolve its immutable request before looking up the mutable directory.
-	if kind == "identify" {
+	if kind == "identify" || isTerminalJob(kind) {
 		var err error
-		digest, err = s.registry.Digest(r.ctx, taskDocument(r.data))
+		doc := r.operationInput()
+		digest, err = s.registry.Digest(r.ctx, doc)
 		if err != nil {
 			return nil, err
 		}
@@ -184,6 +203,8 @@ func (s *Station) submit(r request) (object, error) {
 		doc, e = j.remoteCommand()
 	case "identify":
 		e = j.identify()
+	case "ssh-connect", "adb-connect":
+		e = j.terminalJob()
 	default:
 		return nil, problem(400, "invalid task kind")
 	}
@@ -327,6 +348,10 @@ func (j *job) execute() {
 }
 func (j *job) configure(q *stationtask.Transition) {
 	q.TaskID = j.id
+	if isTerminalJob(j.kind) {
+		q.TerminalOpen = true
+		q.Error = ""
+	}
 	if j.kind == "identify" {
 		q.Identify = true
 		q.Error = ""
@@ -356,6 +381,9 @@ func (j *job) change(event string, result object, outcome string) error {
 	return nil
 }
 func (j *job) stage(phase string) error {
+	if isTerminalJob(j.kind) {
+		return j.terminalStage(phase, "")
+	}
 	if j.automatic {
 		return j.checkAuto()
 	}
@@ -385,4 +413,15 @@ func (j *job) progress(progress object) error {
 		return problem(409, "task activity interrupted")
 	}
 	return nil
+}
+
+func (r request) operationInput() object {
+	doc := taskDocument(r.data)
+	if r.member != nil {
+		doc["collaborator_id"] = r.member["id"]
+	}
+	if r.share != "" {
+		doc["share_creator"] = r.share
+	}
+	return doc
 }

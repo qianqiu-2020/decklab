@@ -13,6 +13,7 @@ import (
 )
 
 type terminalRead struct {
+	shell                *shell
 	off, revision        int64
 	mode                 string
 	limit                int
@@ -22,7 +23,7 @@ type terminalRead struct {
 
 func (r request) terminalRead(last string) (terminalRead, error) {
 	q := r.q.Get
-	if sid := q("sid"); r.path != "serial" && sid != "" && sid != "serial" {
+	if sid := q("sid"); r.path != "serial" && sid != "" && sid != "serial" && !remoteSID(sid) {
 		return terminalRead{}, problem(404, "no such session")
 	}
 	if last == "" {
@@ -64,6 +65,9 @@ func (r request) terminalRead(last string) (terminalRead, error) {
 // Ownership is independent of the serial byte stream. A failed status query
 // must never be interpreted as a confirmed release.
 func (s *Station) terminalPage(ctx context.Context, v view, t terminalRead) object {
+	if t.shell != nil {
+		return t.shell.page(ctx, t)
+	}
 	var p page
 	dev := ""
 	if v.a != nil {
@@ -122,11 +126,30 @@ func (s *Station) readTerminal(r request, v view) (object, error) {
 		if v.a != nil {
 			dev = v.a.port.Device
 		}
-		return object{"sessions": []object{{"sid": "serial", "kind": "serial", "dev": dev, "alive": v.live()}}, "label": v.key()}, nil
+		items := []object{{"sid": "serial", "kind": "serial", "dev": dev, "alive": v.live()}}
+		if v.a != nil && v.b != nil {
+			for _, h := range v.a.shells.all() {
+				if h.v.serial() == v.serial() && h.alive() {
+					items = append(items, h.snapshot())
+				}
+			}
+		}
+		return object{"sessions": items, "label": v.key()}, nil
 	}
 	t, e := r.terminalRead("")
 	if e != nil {
 		return nil, e
+	}
+	if r.path != "serial" && remoteSID(r.q.Get("sid")) {
+		t.shell = v.shell(r.q.Get("sid"))
+		if t.shell == nil {
+			return nil, problem(404, "no such session")
+		}
+	}
+	// Legacy session reads return the first snapshot immediately. SSE readers
+	// wait after that snapshot even when the terminal hasn't printed a byte.
+	if t.shell != nil && t.off == 0 && t.mode == "" {
+		t.wait = 0
 	}
 	return s.terminalPage(r.ctx, v, t), nil
 }
@@ -139,6 +162,12 @@ func (s *Station) events(w http.ResponseWriter, raw *http.Request, r request) er
 	t, e := r.terminalRead(raw.Header.Get("Last-Event-ID"))
 	if e != nil {
 		return e
+	}
+	if remoteSID(r.q.Get("sid")) {
+		t.shell = v.shell(r.q.Get("sid"))
+		if t.shell == nil {
+			return problem(404, "no such session")
+		}
 	}
 	select {
 	case s.streams <- struct{}{}:
@@ -164,7 +193,7 @@ func (s *Station) events(w http.ResponseWriter, raw *http.Request, r request) er
 		t.wait = time.Second
 		end, _ := m["off"].(int64)
 		metadata, _ := json.Marshal([]any{m["input_owner"], m["registry_degraded"], m["terminal_state"]})
-		if end == t.off && v.live() && bytes.Equal(previous, metadata) {
+		if end == t.off && m["alive"] == true && bytes.Equal(previous, metadata) {
 			if time.Since(last) < 10*time.Second {
 				continue
 			}
@@ -187,7 +216,7 @@ func (s *Station) events(w http.ResponseWriter, raw *http.Request, r request) er
 				}
 			}
 		}
-		if rc.Flush() != nil || !v.live() {
+		if rc.Flush() != nil || !v.live() || m["alive"] != true {
 			return nil
 		}
 		last = time.Now()

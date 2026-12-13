@@ -22,6 +22,8 @@ import (
 // access to this private listener. It never accepts actor headers from the
 // public network.
 type request struct {
+	member                          object
+	share                           string
 	principal                       *principal
 	path, actor, client, connection string
 	generation                      int64
@@ -135,8 +137,17 @@ func parseRequest(r *http.Request) (request, error) {
 	if req.actor == "" {
 		req.actor = "web"
 	}
-	if req.client == "" {
-		req.client = r.Header.Get("X-DeckLab-Client-Id")
+	if tabs := r.Header.Values("X-DeckLab-Client-Id"); len(tabs) != 0 {
+		if len(tabs) != 1 || tabs[0] == "" || !clientPattern.MatchString(tabs[0]) {
+			return req, bad
+		}
+		req.client = tabs[0]
+	}
+	if !clientPattern.MatchString(req.client) {
+		return req, bad
+	}
+	if e = req.attribution(r.Header.Get("X-DeckLab-Collaborator"), r.Header.Get("X-DeckLab-ADB-Share-Creator")); e != nil {
+		return req, e
 	}
 	if len(req.actor) > 80 || len(req.client) > 80 {
 		return req, bad
@@ -146,7 +157,7 @@ func parseRequest(r *http.Request) (request, error) {
 	}
 	req.maintainLabel = r.Header.Get("X-DeckLab-Device-Maintainer") == "1"
 	req.scoped = r.Header.Get("X-DeckLab-Owner") == "0"
-	req.owner = req.actor == "web" && req.connection == "" && r.Header.Get("X-DeckLab-Grant-Generation") == "" && r.Header.Get("X-DeckLab-Owner") == "1"
+	req.owner = req.member == nil && req.share == "" && req.actor == "web" && req.connection == "" && r.Header.Get("X-DeckLab-Grant-Generation") == "" && r.Header.Get("X-DeckLab-Owner") == "1"
 	if e = req.readPrincipal(r.Header.Get("X-DeckLab-Recovery-Maintainer")); e != nil {
 		return req, e
 	}
@@ -266,6 +277,16 @@ func (s *Station) handle(r request) (int, object, error) {
 		switch r.path {
 		case "identify":
 			return s.legacyIdentify(r)
+		case "ssh-connect", "adb-connect":
+			if r.data["kind"] != nil {
+				return 400, nil, problem(400, "invalid terminal request")
+			}
+			v, e := r.target(s)
+			if e != nil {
+				return 404, nil, e
+			}
+			r.data["kind"], r.data["serial"], r.data["connection_id"] = r.path, v.serial(), v.connection()
+			return s.submitAndWait(r, time.Minute)
 		case "task-start":
 			data, e := s.submit(r)
 			return 202, data, e
@@ -291,10 +312,14 @@ func (s *Station) handle(r request) (int, object, error) {
 			}
 			data, e := s.logAlias(r, v)
 			return 200, data, e
-		case "input-claim", "input-release", "input-renew", "session-send", "send", "session-resize":
+		case "input-claim", "input-release", "input-renew", "session-send", "send", "session-resize", "session-close", "session-release", "session-result", "session-takeover":
 			v, e := r.target(s)
 			if e != nil {
 				return 0, nil, e
+			}
+			if r.path == "session-close" || r.path == "session-takeover" || r.path == "session-release" || r.path == "session-result" || (r.path == "session-resize" || r.path == "session-send") && remoteSID(text(r.data, "sid")) {
+				data, e := s.shellControl(r, v)
+				return 200, data, e
 			}
 			data, e := s.control(r, v)
 			if data != nil {
@@ -348,6 +373,11 @@ func (s *Station) revoke(r request) (object, error) {
 	for _, v := range rows {
 		if v.a != nil {
 			v.a.input.drop(r.actor)
+			for _, h := range v.a.shells.all() {
+				if !h.revoke(r.ctx, r.actor) {
+					stopped = false
+				}
+			}
 		}
 	}
 	return object{"actor": r.actor, "revocation_generation": n, "sessions_closed": stopped && s.grants.Idle(r.actor)}, nil
