@@ -79,8 +79,13 @@ func (a *slotAttempt) linkedDevice(j *job, device object, selector string, allow
 		return nil, problem(409, "未收到此 USB 设备的唯一串口回显，请核对接线")
 	}
 	v := a.echo
-	if a.plan.selected.a != nil && a.plan.selected.a != v.a || v.a.controllerReady() || !s.current(v) || !v.live() ||
-		!verify && v.b != nil || verify && v.serial() != a.plan.admission.PriorSerial {
+	eligible := v.b == nil
+	if a.batch != nil {
+		eligible = (eligible || v.serial() == a.plan.admission.PriorSerial) && !a.batch.consoles[v.connection()]
+	} else if verify {
+		eligible = v.serial() == a.plan.admission.PriorSerial
+	}
+	if a.plan.selected.a != nil && a.plan.selected.a != v.a || v.a.controllerReady() || !s.current(v) || !v.live() || !eligible {
 		evidence["status"] = "other"
 		return nil, problem(409, "回显来自其他串口，未绑定")
 	}

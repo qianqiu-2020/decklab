@@ -18,7 +18,7 @@ import (
 
 func slotSetup(t *testing.T, mode string) (*apiFixture, object, *atomic.Int32) {
 	t.Helper()
-	verify := mode == "verify" || mode == "wrong" || mode == "wired"
+	verify := mode == "verify" || mode == "wrong" || mode == "wired" || mode == "rotate"
 	var f *apiFixture
 	if verify {
 		f = apiStation(t, false)
@@ -116,7 +116,7 @@ func slotSetup(t *testing.T, mode string) (*apiFixture, object, *atomic.Int32) {
 			if mode == "pair" || mode == "pair-any" || m["field"] != nil || m["value"] != nil {
 				t.Error("unexpected identity operation")
 			}
-			if mode == "wrong" {
+			if mode == "wrong" || mode == "rotate" {
 				return fakeContents("BOARD-2"), nil
 			}
 			if mode == "placeholder" {

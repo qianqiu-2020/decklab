@@ -175,23 +175,48 @@ func (s *Station) prepareSwitch(r request) (object, error) {
 	s.boards[v.serial()] = b
 	delete(s.prior.byPath, q.Path)
 	s.mu.Unlock()
+	next, e := s.replaceAttachment(a, q.Pending, nil, result.Switched)
+	if e != nil {
+		return object{"code": "board-switch-disconnected", "old_serial": v.serial()}, e
+	}
+	return object{"device_key": next.key(), "serial": "", "old_serial": v.serial(), "connection_id": next.id}, nil
+}
+
+// Caller holds the scan and UART write locks. readGeneration retains the
+// descriptor, forwarding a read already in progress to the new attachment.
+func (s *Station) replaceAttachment(a *attachment, id string, assigned *board, switched float64) (*attachment, error) {
 	a.dispatch.Lock()
 	defer a.dispatch.Unlock()
 	if a.stopping.Load() || !stationuart.Attached(s.config.Directory, a.port) {
 		a.halt()
-		return object{"code": "board-switch-disconnected", "old_serial": v.serial()}, problem(409, "换板已登记，串口已断开")
+		return nil, problem(409, "换板已登记，串口已断开")
 	}
-	local := s.localProfile("", a.port.Key)
-	next := &attachment{echo: &s.echo, port: a.port, id: q.Pending, temporary: a.temporary, label: a.attachmentName(), settings: a.settings, device: a.device, stream: newWindow(s.config.Scrollback), started: epoch(), stop: make(chan struct{}), done: make(chan struct{}), newline: local.ending, armedUntil: autoDeadline(result.Switched, time.Now())}
+	serial := ""
+	if assigned != nil {
+		serial = assigned.record.Serial
+	}
+	local := s.localProfile(serial, a.port.Key)
+	next := &attachment{echo: &s.echo, port: a.port, id: id, temporary: a.temporary, label: a.attachmentName(), settings: a.settings, device: a.device, stream: newWindow(s.config.Scrollback), started: epoch(), stop: make(chan struct{}), done: make(chan struct{}), newline: local.ending, board: assigned}
 	next.log.root = s.logs
-	next.log.directory = filepath.Join("_unprovisioned", next.temporary, next.id)
+	if assigned != nil {
+		next.log.directory = assigned.archive
+		next.probeEdited.Store(true)
+	} else {
+		next.armedUntil = autoDeadline(switched, time.Now())
+		next.log.directory = filepath.Join("_unprovisioned", next.temporary, next.id)
+	}
 	next.screen = s.terminal.Screen("serial", 80, 24, s.config.Scrollback)
 	next.profile.Store(&local)
-	s.armProbe(next)
+	if assigned == nil {
+		s.armProbe(next)
+	}
 	a.successor = next
 	a.halt()
 	s.mu.Lock()
-	s.ports[q.Path] = next
+	if assigned != nil {
+		s.boards[serial] = assigned
+	}
+	s.ports[a.port.Key] = next
 	s.mu.Unlock()
-	return object{"device_key": next.key(), "serial": "", "old_serial": v.serial(), "connection_id": next.id}, nil
+	return next, nil
 }

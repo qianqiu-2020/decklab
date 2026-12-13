@@ -12,6 +12,7 @@ import (
 )
 
 type slotAttempt struct {
+	batch                  *identificationBatch
 	plan                   *slotPlan
 	pair                   bool
 	receipt, evidence      object
