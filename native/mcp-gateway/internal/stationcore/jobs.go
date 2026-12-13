@@ -24,6 +24,7 @@ type jobPool struct {
 // One job outlives the HTTP request that created it. Its only durable state
 // is the original task journal. Cancellation never submits another command.
 type job struct {
+	transfer       *stationtask.TransferAdmission
 	automatic      bool
 	temporaryLease bool
 	prepare        func(*job) error
@@ -109,7 +110,7 @@ func (s *Station) cancelOperation(r request) (object, error) {
 	return object{"ok": true}, e
 }
 func taskKinds() []string {
-	return []string{"serial-command", "adb-command", "ssh-command", "identify", "ssh-connect", "adb-connect", "ssh-enable"}
+	return []string{"serial-command", "adb-command", "ssh-command", "identify", "ssh-connect", "adb-connect", "ssh-enable", "file-upload", "file-download", "file-copy"}
 }
 
 var (
@@ -134,6 +135,9 @@ func (s *Station) submit(r request) (object, error) {
 	id, kind := text(r.data, "request_id"), text(r.data, "kind")
 	if r.share != "" && (kind != "adb-connect" || r.actor != "web") {
 		return nil, problem(403, "invalid shared terminal")
+	}
+	if kind == "file-upload" || kind == "file-download" || kind == "file-copy" {
+		return s.submitTransfer(r)
 	}
 	var digest string
 	if isTerminalJob(kind) || kind == "ssh-enable" {
@@ -288,7 +292,14 @@ func (j *job) launch() (string, error) {
 			return "", e
 		}
 	}
-	result, e := j.s.registry.Admit(j.r.ctx, j.admission)
+	var result stationtask.Accepted
+	var e error
+	if j.transfer != nil {
+		j.transfer.Active, j.transfer.Limit = j.admission.Active, j.admission.Limit
+		result, e = j.s.registry.AdmitTransfer(j.r.ctx, *j.transfer)
+	} else {
+		result, e = j.s.registry.Admit(j.r.ctx, j.admission)
+	}
 	if e != nil || result.Replayed {
 		j.releaseTemporaryLease()
 		return result.TaskID, e
@@ -364,8 +375,16 @@ func (j *job) execute() {
 	if q.Cancelled {
 		q.Error = "task cancelled"
 	}
-	j.configure(&q)
-	if _, e := j.s.registry.Change(durable, q); e != nil {
+	var e error
+	if j.transfer != nil {
+		var failure stationtask.TransferTransition
+		failure.Event, failure.TaskID, failure.Entered, failure.Cancelled, failure.Error = "fail", j.id, true, q.Cancelled, q.Error
+		_, e = j.s.registry.ChangeTransfer(durable, failure)
+	} else {
+		j.configure(&q)
+		_, e = j.s.registry.Change(durable, q)
+	}
+	if e != nil {
 		// Do not release the held resources or dispatch past a missing final record.
 		j.s.registry.Fence()
 	}
