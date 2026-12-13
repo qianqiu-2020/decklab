@@ -15,11 +15,12 @@ import tempfile
 import time
 import uuid
 
-from build_deb import build, collector_build_id, __version__
+from build_deb import build, __version__
 
 
 CHECK = r'''
 import grp, importlib.util, os, pathlib, pwd, stat, subprocess, time
+import installed_native_check as native
 from contextlib import contextmanager
 from hashlib import sha256
 from urllib.request import Request, urlopen
@@ -77,11 +78,14 @@ def agent_ready():
         assert str(group.gr_gid) in groups, 'Agent runner did not receive the requested Docker group'
     print('PASS: installed Agent service and socket, with the Docker group when requested', flush=True)
 def credentials(phase):
-    subprocess.run(['sudo', '-u', 'decklab', 'python3', '/tmp/installed_ssh_credentials_check.py',
-                    '--phase', phase, '--database', str(base / 'ssh-credentials-fixture.sqlite3')],
+    args = ['--phase', phase, '--database', str(base / 'ssh-credentials-fixture.sqlite3')]
+    installation = native.ROOT / 'installation.json'
+    if installation.is_file() and json.loads(installation.read_bytes()).get('web_runtime') == 'go-v1':
+        args.append('--native')
+    subprocess.run(['sudo', '-u', 'decklab', 'python3', '/tmp/installed_ssh_credentials_check.py', *args],
                    check=True, timeout=20)
 
-def check_web_component():
+def check_web_component(expected_config):
     archive = pathlib.Path('/tmp/decklab-web-fixture.zip')
     if not archive.is_file():
         return
@@ -117,7 +121,7 @@ def check_web_component():
     assert restored['web_runtime'] == original['web_runtime']
     assert restored['pid'] != active['pid'] and served_index == original_index
     assert restored_roles == roles and ready() == first
-    assert config.read_bytes() == saved and marker.read_text() == 'preserve runtime across service upgrades'
+    assert config.read_bytes() == expected_config and marker.read_text() == 'preserve runtime across service upgrades'
     print('PASS: installed updater switched and rolled back Web runtime without restarting the collector or Agent', flush=True)
 
 def check_image_workspace(url, certificate):
@@ -138,20 +142,20 @@ def https_acceptance(config):
         return
     import http.client
     import ssl
-    import sys
     import tempfile
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    sys.path.insert(0, '/usr/lib/decklab')
-    from decklab_core.web_tls import local_certificate
-
     original = config.read_bytes()
     with tempfile.TemporaryDirectory(prefix='decklab-https-proxy-') as directory:
-        proxy_cert, proxy_root = local_certificate(pathlib.Path(directory), {'127.0.0.3'})
+        # The reverse proxy has its own certificate and uses no station code.
+        proxy_cert, proxy_key = (pathlib.Path(directory) / name for name in ('proxy.crt', 'proxy.key'))
+        subprocess.run(['openssl', 'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
+                        '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.3',
+                        '-keyout', proxy_key, '-out', proxy_cert], check=True, capture_output=True)
         proxy_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        proxy_context.load_cert_chain(proxy_cert)
-        proxy_trust = ssl.create_default_context(cadata=proxy_root)
+        proxy_context.load_cert_chain(proxy_cert, proxy_key)
+        proxy_trust = ssl.create_default_context(cafile=proxy_cert)
 
         def station_ca():
             authority = (base / 'web-tls' / 'issuer.pem').read_text().split('-----END CERTIFICATE-----', 1)[0]
@@ -209,7 +213,7 @@ previous = pathlib.Path('/tmp/decklab-previous.deb').is_file()
 initial = '/tmp/decklab-previous.deb' if previous else '/tmp/decklab.deb'
 package_name = command('dpkg-deb', '-f', '/tmp/decklab.deb', 'Package').strip()
 # The VM harness uses ip to disconnect Internet routing after installing the test package.
-subprocess.run(['apt-get', 'install', '-y', initial, 'iproute2'], check=True)
+subprocess.run(['apt-get', 'install', '-y', initial, 'iproute2', 'openssl'], check=True)
 if previous:
     # Stage new dependencies while leaving the predecessor installed and running.
     subprocess.run(['apt-get', 'install', '-y', '--download-only', '/tmp/decklab.deb'], check=True)
@@ -232,20 +236,28 @@ config = pathlib.Path('/etc/decklab/decklab.env')
 saved = config.read_bytes() + b'\n# VM conffile preservation\n'
 config.write_bytes(saved)
 
+def reject_wrong_edition(first, check_https, expected_config):
+    wrong_edition = pathlib.Path('/tmp/decklab-other-edition.deb')
+    if wrong_edition.is_file():
+        original_version = installed_version()
+        original_id = fingerprint.read_bytes()
+        rejected = subprocess.run(['dpkg', '--force-confold', '-i', str(wrong_edition)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        assert rejected.returncode != 0 and 'DeckLab edition mismatch' in rejected.stdout, rejected.stdout
+        assert installed_version() == original_version and fingerprint.read_bytes() == original_id
+        assert config.read_bytes() == expected_config and marker.read_text() == 'preserve runtime across service upgrades'
+        assert ready() == first
+        check_https()
+        assert command('dpkg-query', '-W', '-f=${db:Status-Status}', package_name).strip() == 'installed'
+        assert not pathlib.Path('/run/decklab-downgrade-' + package_name).exists()
+        agent_ready()
+        print(f'PASS: rejected alternate edition while preserving version {original_version} and its services', flush=True)
+
 def upgrade_previous(first, check_https, expected_config):
     original_version = installed_version()
     new_version = command('dpkg-deb', '-f', '/tmp/decklab.deb', 'Version').strip()
     command('dpkg', '--compare-versions', original_version, 'lt', new_version)
-    wrong_edition = pathlib.Path('/tmp/decklab-other-edition.deb')
-    if wrong_edition.is_file():
-        rejected = subprocess.run(['dpkg', '--force-confold', '-i', str(wrong_edition)],
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        assert rejected.returncode != 0 and 'DeckLab edition mismatch' in rejected.stdout, rejected.stdout
-        assert installed_version() == original_version and fingerprint.read_bytes() == installed_id
-        assert config.read_bytes() == expected_config and marker.read_text() == 'preserve runtime across service upgrades'
-        assert ready() == first
-        check_https()
-        print('PASS: the alternate edition was rejected before changing the predecessor', flush=True)
+    reject_wrong_edition(first, check_https, expected_config)
     # Jammy APT needs its local file transport even with every remote dependency
     # already cached. The guest has no default routes at this point.
     upgrade = command('apt-get', 'install', '-y', '-o', 'Acquire::Retries=0',
@@ -272,6 +284,10 @@ def upgrade_previous(first, check_https, expected_config):
 with https_acceptance(config) as (check_https, image_https):
     if previous:
         first = upgrade_previous(first, check_https, config.read_bytes())
+        # This exercises the native prerm/postinst abort-upgrade pair too.
+        reject_wrong_edition(first, check_https, config.read_bytes())
+    native.assert_dependencies('/tmp/decklab.deb')
+    native.installed_layout(installed_version())
     agent_ready()
     check_mcp()
     if pathlib.Path('/tmp/installed_image_workspace_check.py').is_file():
@@ -283,7 +299,7 @@ with https_acceptance(config) as (check_https, image_https):
         assert command('systemctl', 'is-active', unit).strip() == 'active'
     subprocess.run(['decklabctl', 'devices'], env=dict(os.environ, DECKLAB_TOKEN=owner_password), check=True)
     credentials('seed')
-    check_web_component()
+    check_web_component(config.read_bytes())
     unchanged = install('/tmp/decklab.deb')
     assert 'collector kept running (collector code unchanged)' in unchanged
     assert ready() == first
@@ -308,6 +324,22 @@ assert 'collector kept running (collector code unchanged)' in reinstall
 assert ready() == second
 credentials('check')
 print('PASS: real systemd startup, unchanged/changed collector decisions and conffile/data preservation', flush=True)
+if previous and native.package_field(initial, 'Version') == '1.19.185':
+    # Exercise both service generations on the same guest, offline, without
+    # replacing the live database or starting a second collector.
+    for target in (initial, '/tmp/decklab.deb'):
+        install(target)
+        assert installed_version() == native.package_field(target, 'Version')
+        current = ready()
+        assert current != second and current == int(command(
+            'systemctl', 'show', '-p', 'MainPID', '--value', 'decklab-collector.service'))
+        second = current
+        agent_ready()
+        credentials('check')
+        check_mcp()
+        assert config.read_bytes() == saved and marker.read_text() == 'preserve runtime across service upgrades'
+    native.installed_layout(installed_version())
+    print('PASS: offline systemd downgrade to 1.19.185 and native re-upgrade retained state', flush=True)
 subprocess.run(['dpkg', '--purge', package_name], check=True)
 for unit in ('decklab.service', 'decklab-collector.service'):
     assert subprocess.run(['systemctl', 'is-active', '--quiet', unit]).returncode != 0
@@ -339,18 +371,12 @@ def changed_package(package, root):
     subprocess.run(['dpkg-deb', '-R', str(package), str(stage)], check=True)
     code = stage / 'usr/lib/decklab'
     original_id = (code / '.collector-build-id').read_text().strip()
-    with (code / 'decklab_core/device.py').open('a') as target:
-        target.write('\n# Isolated VM fixture: exercise a collector-code upgrade.\n')
-    policy = code / 'packaging'
-    existing_policy = policy.is_dir()
-    policy.mkdir(exist_ok=True)
-    unit_for_hash = policy / 'decklab-collector.service'
-    with unit_for_hash.open('xb') as stream:
-        stream.write((stage / 'lib/systemd/system/decklab-collector.service').read_bytes())
-    new_id = collector_build_id(code)
-    unit_for_hash.unlink()
-    if not existing_policy:
-        policy.rmdir()
+    # Source and dependency inputs are deliberately absent from the installer.
+    # Test the service lifecycle with a distinct fingerprint. Package tests
+    # separately check which source changes must change that fingerprint.
+    if len(original_id) != 64 or not all(c in '0123456789abcdef' for c in original_id):
+        raise ValueError('missing build fingerprint in the package under test')
+    new_id = hashlib.sha256(('vm-collector-change:' + original_id).encode('ascii')).hexdigest()
     (code / '.collector-build-id').write_text(new_id + '\n')
     preinst = stage / 'DEBIAN/preinst'
     preinst_text = preinst.read_text()
@@ -373,16 +399,19 @@ def main():
     parser.add_argument('--image', type=Path, required=True)
     parser.add_argument('--sha256', required=True, help='expected hash from the cloud image provider')
     parser.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
-    parser.add_argument('--runtime', type=Path, help='prepared native MCP runtime directory')
+    parser.add_argument('--runtime', type=Path, help='prepared native desktop worker directory')
+    parser.add_argument('--terminal-worker', type=Path, help='prepared terminal worker directory for a source build')
     parser.add_argument('--package', type=Path, help='test this already-built package instead of building')
     parser.add_argument('--upgrade-from', type=Path, help='previously released package to install first')
-    parser.add_argument('--wrong-edition', type=Path, help='alternate-channel package to reject before that upgrade')
+    parser.add_argument('--wrong-edition', type=Path, help='alternate-channel package to reject before and after that upgrade')
     parser.add_argument('--web-archive', type=Path, help='Web component bound to the package under test')
     parser.add_argument('--web-metadata', type=Path, help='reviewed metadata for --web-archive')
     parser.add_argument('--image-workspace', action='store_true', help='exercise local image import via installed HTTPS MCP and Web')
     parser.add_argument('--https-coexistence', action='store_true',
                         help='verify native HTTPS and a second TLS proxy across upgrade, reinstall and Web restart')
     args = parser.parse_args()
+    if not args.package and not args.terminal_worker:
+        parser.error('building from source requires --terminal-worker')
     if bool(args.web_archive) != bool(args.web_metadata):
         parser.error('--web-archive and --web-metadata must be provided together')
     if args.wrong_edition and not args.upgrade_from:
@@ -406,10 +435,12 @@ def main():
         parser.error('unsupported backing image format')
     with tempfile.TemporaryDirectory(prefix='decklab-systemd-vm-') as directory:
         root = Path(directory)
-        package = args.package.resolve() if args.package else build(root, __version__, runtime=args.runtime)
+        package = (args.package.resolve() if args.package else
+                   build(root, __version__, runtime=args.runtime, terminal_worker=args.terminal_worker))
         changed = changed_package(package, root)
         key = root / 'key'
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True)
+        (root / 'user-data').touch(mode=0o600)
         (root / 'meta-data').write_text('instance-id: decklab-' + uuid.uuid4().hex + '\nlocal-hostname: decklab-check\n')
         (root / 'user-data').write_text('#cloud-config\nusers:\n  - name: decklab\n'
             '    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    ssh_authorized_keys:\n'
@@ -458,6 +489,7 @@ def main():
                        '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=' + str(root / 'known_hosts')]
                 files = [(package, 'decklab.deb'), (changed, 'decklab-changed.deb'), (check, 'check.py'),
                          (Path(__file__).with_name('installed_mcp_check.py'), 'installed_mcp_check.py'),
+                         (Path(__file__).with_name('installed_native_check.py'), 'installed_native_check.py'),
                          (Path(__file__).with_name('installed_ssh_credentials_check.py'),
                           'installed_ssh_credentials_check.py')]
                 if args.upgrade_from:

@@ -115,7 +115,12 @@ def main():
 
     def stop(process, clean=False):
         if process.poll() is None:
-            os.killpg(process.pid, signal.SIGTERM)
+            # Mirror the installed collector's KillMode=mixed. Let it close
+            # its registry first and escalate to the group on timeout.
+            if process.args[0] == '/usr/bin/decklab-collector':
+                process.terminate()
+            else:
+                os.killpg(process.pid, signal.SIGTERM)
             try:
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:

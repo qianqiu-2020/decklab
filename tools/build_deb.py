@@ -266,7 +266,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
     if runtime is None:
         architecture = {'x86_64': 'amd64', 'aarch64': 'arm64',
                         'riscv64': 'riscv64'}.get(platform.machine())
-        runtime = ROOT / 'build/linux-mcp' / (architecture or platform.machine()) / 'runtime'
+        runtime = ROOT / 'build/desktop-worker' / ('linux-' + (architecture or platform.machine()))
     runtime = Path(runtime)
     if not runtime.is_dir():
         raise ValueError('A prepared Go desktop worker is required. Run tools/build_desktop_worker.py '
