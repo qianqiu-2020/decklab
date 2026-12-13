@@ -1,0 +1,379 @@
+//go:build decklab_registry_slice
+
+package stationfleet
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"decklab/mcp-gateway/internal/hostnetwork"
+	"decklab/mcp-gateway/internal/stationowner"
+)
+
+type certificateRecord struct {
+	Identity [2]string `json:"identity"`
+	Names    []string  `json:"names"`
+	Expires  int64     `json:"expires"`
+	Root     []byte    `json:"root"`
+}
+
+// Certificate is immutable after publication. Look it up for each TLS
+// handshake so a renewal need not stop HTTP or interrupt active sessions.
+type Certificate struct {
+	certificateRecord
+	Origins []string
+	Pair    tls.Certificate
+}
+
+func (n *Node) Active() (*Certificate, string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.certificate != nil && n.certificate.Expires <= time.Now().Unix() {
+		return nil, "retrying"
+	}
+	return n.certificate, n.certificateStatus
+}
+func (n *Node) publish(c *Certificate, status string) {
+	n.mu.Lock()
+	changed := n.certificate != c
+	n.certificate, n.certificateStatus = c, status
+	n.mu.Unlock()
+	if changed {
+		n.notify(false)
+	}
+}
+
+func (n *Node) PublicOrigin() string {
+	if n.publicOrigin != "" {
+		return n.publicOrigin
+	}
+	c, _ := n.Active()
+	if c == nil {
+		return ""
+	}
+	for _, origin := range c.Origins {
+		u, _ := url.Parse(origin)
+		if _, e := netip.ParseAddr(u.Hostname()); e != nil {
+			return origin
+		}
+	}
+	return c.Origins[0]
+}
+
+type manager struct {
+	node      *Node
+	path      string
+	port      int
+	automatic bool
+}
+
+func (m manager) identity(ctx context.Context) (settings, [2]string, error) {
+	c, err := m.node.config(ctx)
+	if err != nil {
+		return c, [2]string{}, err
+	}
+	address, e := origin(c.Center)
+	if !c.Enrolled || e != nil || !strings.HasPrefix(address, "https://") || m.automatic && address != m.node.defaults.url {
+		return c, [2]string{}, nil
+	}
+	return c, [2]string{c.Center, c.ID}, nil
+}
+func (m manager) load(identity [2]string) *Certificate {
+	b, err := stationowner.ReadPrivate(m.path, 1<<20)
+	if err != nil {
+		return nil
+	}
+	line, material, ok := bytes.Cut(b, []byte("\n"))
+	var r certificateRecord
+	if !ok || len(line) > 32768 || json.Unmarshal(line, &r) != nil || r.Identity != identity {
+		return nil
+	}
+	c, _ := verifyCertificate(r, material, m.port)
+	return c
+}
+func (n *Node) Manage(ctx context.Context, port int, mode string) func() {
+	if mode != "center-issued" && (mode != "auto" || n.defaults.url == "") {
+		return func() {}
+	}
+	m := manager{node: n, path: filepath.Join(n.base, "web-tls", "center-server.pem"), port: port, automatic: mode == "auto"}
+	_, identity, err := m.identity(ctx)
+	var current *Certificate
+	if err == nil && identity[1] != "" {
+		current = m.load(identity)
+	}
+	n.publish(current, "checking")
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			m.refresh(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-n.refresh:
+			case <-time.After(time.Minute):
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
+func (m manager) refresh(ctx context.Context) {
+	cfg, identity, err := m.identity(ctx)
+	if err != nil {
+		m.node.publish(nil, "retrying")
+		return
+	}
+	if identity[1] == "" {
+		m.node.publish(nil, "not-enrolled")
+		return
+	}
+	active, _ := m.node.Active()
+	if active != nil && active.Identity != identity {
+		active = nil
+	}
+	result, err := m.renew(ctx, cfg, identity)
+	if err == nil {
+		m.node.publish(result, "active")
+		return
+	}
+	status := "retrying"
+	var e *Error
+	if errors.As(err, &e) {
+		switch e.Status {
+		case 401:
+			active, status = nil, "registration-refused"
+		case 403:
+			active, status = nil, "address-not-assigned"
+		case 404:
+			status = "issuer-unavailable"
+		case 409:
+			active, status = nil, "registration-changed"
+		}
+	}
+	m.node.publish(active, status)
+}
+func (m manager) renew(ctx context.Context, cfg settings, identity [2]string) (*Certificate, error) {
+	if err := os.MkdirAll(filepath.Dir(m.path), 0700); err != nil {
+		return nil, err
+	}
+	guard, err := lock(ctx, m.path)
+	if err != nil {
+		return nil, err
+	}
+	defer guard.Close()
+	current := m.load(identity)
+	check := func() error {
+		now, id, err := m.identity(ctx)
+		if err != nil {
+			return err
+		}
+		if id != identity || cfg.Name != now.Name {
+			return changed
+		}
+		return nil
+	}
+	request := func(body object) (object, error) {
+		if err := check(); err != nil {
+			return nil, err
+		}
+		return m.node.center(ctx, cfg.Center, "station-certificate", cfg.Token, body)
+	}
+	answer, err := request(object{})
+	if err != nil {
+		return nil, err
+	}
+	names := certificateNames(answer)
+	if _, err = origins(names, m.port); err != nil {
+		return nil, err
+	}
+	if current != nil && slices.Equal(current.Names, names) && current.Expires > time.Now().Unix()+86400 {
+		return current, check()
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	csr, err := signRequest(key, names)
+	if err != nil {
+		return nil, err
+	}
+	reply, err := request(object{"csr": csr})
+	if err != nil {
+		return nil, err
+	}
+	expires, ok := integer(reply["expires"])
+	if !ok || !slices.Equal(certificateNames(reply), names) {
+		return nil, invalidCertificate
+	}
+	root, rest := pem.Decode([]byte(str(reply, "root")))
+	if root == nil || root.Type != "CERTIFICATE" || len(bytes.TrimSpace(rest)) > 0 {
+		return nil, invalidCertificate
+	}
+	chain := bytes.TrimSpace([]byte(str(reply, "chain")))
+	if len(chain) == 0 {
+		return nil, invalidCertificate
+	}
+	for b := chain; len(b) > 0; {
+		cert, remaining := pem.Decode(b)
+		if !bytes.HasPrefix(b, []byte("-----BEGIN CERTIFICATE-----")) || cert == nil || cert.Type != "CERTIFICATE" || bytes.Count(b[:len(b)-len(remaining)], []byte("-----BEGIN")) != 1 {
+			return nil, invalidCertificate
+		}
+		b = bytes.TrimSpace(remaining)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	material := append(append(chain, '\n'), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})...)
+	record := certificateRecord{Identity: identity, Names: names, Root: root.Bytes, Expires: expires}
+	c, err := verifyCertificate(record, material, m.port)
+	if err != nil {
+		return nil, err
+	}
+	header, err := json.Marshal(record)
+	if err != nil {
+		return nil, err
+	}
+	// The first metadata line and PEM bundle are compatible with existing
+	// installations. Publish only after verifying the leaf and every SAN.
+	if err = stationowner.ReplacePrivate(m.path, append(append(header, '\n'), material...), check); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+var invalidCertificate = errors.New("invalid center-issued Web certificate")
+var sanOID = asn1.ObjectIdentifier{2, 5, 29, 17}
+
+func certificateNames(m object) []string {
+	list, _ := m["names"].([]any)
+	names := make([]string, len(list))
+	for i, v := range list {
+		names[i], _ = v.(string)
+	}
+	return names
+}
+func origins(names []string, port int) ([]string, error) {
+	if len(names) < 1 || len(names) > 8 {
+		return nil, invalidCertificate
+	}
+	var result []string
+	for _, name := range names {
+		origin, err := hostnetwork.HTTPSOrigin("https://" + hostnetwork.URLHost(name) + ":" + strconv.Itoa(port))
+		if err != nil || slices.Contains(result, origin) {
+			return nil, invalidCertificate
+		}
+		result = append(result, origin)
+	}
+	return result, nil
+}
+
+// The issuer compares the CSR in assignment order. x509's standard
+// DNSNames/IPAddresses fields group names by type, so encode it explicitly.
+func signRequest(key *ecdsa.PrivateKey, names []string) (string, error) {
+	values := []asn1.RawValue{}
+	for _, name := range names {
+		v := asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2, Bytes: []byte(name)}
+		if addr, err := netip.ParseAddr(name); err == nil {
+			v.Tag, v.Bytes = 7, addr.AsSlice()
+		}
+		values = append(values, v)
+	}
+	encoded, err := asn1.Marshal(values)
+	if err != nil {
+		return "", err
+	}
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{ExtraExtensions: []pkix.Extension{{Id: sanOID, Critical: true, Value: encoded}}}, key)
+	if err != nil {
+		return "", err
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr})), nil
+}
+func verifyCertificate(r certificateRecord, material []byte, port int) (*Certificate, error) {
+	addresses, err := origins(r.Names, port)
+	if err != nil || r.Expires <= time.Now().Unix() {
+		return nil, invalidCertificate
+	}
+	ca, err := x509.ParseCertificate(r.Root)
+	if err != nil || !ca.IsCA {
+		return nil, invalidCertificate
+	}
+	pair, err := tls.X509KeyPair(material, material)
+	if err != nil {
+		return nil, invalidCertificate
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil || leaf.IsCA || leaf.NotAfter.Unix() != r.Expires {
+		return nil, invalidCertificate
+	}
+	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
+	roots.AddCert(ca)
+	for _, der := range pair.Certificate[1:] {
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, invalidCertificate
+		}
+		intermediates.AddCert(cert)
+	}
+	// Reject additional SAN kinds, even ones ignored by crypto/x509.
+	names := []string{}
+	for _, ext := range leaf.Extensions {
+		if !ext.Id.Equal(sanOID) {
+			continue
+		}
+		var values []asn1.RawValue
+		rest, err := asn1.Unmarshal(ext.Value, &values)
+		if err != nil || len(rest) > 0 {
+			return nil, invalidCertificate
+		}
+		for _, v := range values {
+			if v.Class != asn1.ClassContextSpecific || v.IsCompound {
+				return nil, invalidCertificate
+			}
+			switch v.Tag {
+			case 2:
+				names = append(names, string(v.Bytes))
+			case 7:
+				ip, ok := netip.AddrFromSlice(v.Bytes)
+				if !ok {
+					return nil, invalidCertificate
+				}
+				names = append(names, ip.String())
+			default:
+				return nil, invalidCertificate
+			}
+		}
+	}
+	if len(names) != len(r.Names) {
+		return nil, invalidCertificate
+	}
+	for _, name := range r.Names {
+		if !slices.Contains(names, name) {
+			return nil, invalidCertificate
+		}
+		if _, err := leaf.Verify(x509.VerifyOptions{DNSName: name, Roots: roots, Intermediates: intermediates}); err != nil {
+			return nil, invalidCertificate
+		}
+	}
+	return &Certificate{certificateRecord: r, Origins: addresses, Pair: pair}, nil
+}

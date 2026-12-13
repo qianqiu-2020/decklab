@@ -34,7 +34,7 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 	if origins := r.Header.Values("Origin"); len(origins) > 0 {
 		u, e := url.Parse(origins[0])
 		if len(origins) != 1 || e != nil || u.User != nil || !strings.EqualFold(u.Host, r.Host) || !one(u.Scheme, "http", "https") || !one(u.Path, "", "/") || u.RawQuery != "" || u.Fragment != "" ||
-			u.Scheme != "https" && strings.EqualFold("https://"+u.Host, s.cfg.PublicOrigin) {
+			u.Scheme != "https" && strings.EqualFold("https://"+u.Host, s.publicOrigin()) {
 			failure(w, 403, "MCP Origin does not match the public service", "")
 			return
 		}
@@ -90,8 +90,8 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	req.Body = io.NopCloser(bytes.NewReader(b))
-	if s.cfg.PublicOrigin != "" {
-		req.Header.Set("X-DeckLab-MCP-Origin", s.cfg.PublicOrigin)
+	if origin := s.publicOrigin(); origin != "" {
+		req.Header.Set("X-DeckLab-MCP-Origin", origin)
 	}
 	caller := Caller{Owner: owner, Actor: p.actor}
 	if owner {

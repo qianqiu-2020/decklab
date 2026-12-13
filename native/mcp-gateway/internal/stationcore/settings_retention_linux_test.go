@@ -1,0 +1,162 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationconfig"
+)
+
+func datedFixture(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	path := filepath.Join(dir, name)
+	if e := os.WriteFile(path, []byte(content), 0600); e != nil {
+		t.Fatal(e)
+	}
+	then := time.Date(2003, 1, 5, 0, 0, 0, 0, time.Local)
+	if e := os.Chtimes(path, then, then); e != nil {
+		t.Fatal(e)
+	}
+	return path
+}
+
+func TestSettingsRetentionPreservesMarksWritersAndBoots(t *testing.T) {
+	t.Setenv("DECKLAB_LOG_RETENTION_DAYS", "0")
+	f := apiStation(t, false)
+	dir := filepath.Join(f.s.logs.Name(), f.a.board.archive)
+	old := datedFixture(t, dir, "serial-20030101.log", "2003-01-01 10:00:00  history\n")
+	start := datedFixture(t, dir, "serial-20030102.log", "2003-01-02 10:00:00  U-Boot 2003.01\n")
+	second := datedFixture(t, dir, "serial-20030103.log", "2003-01-03 10:00:00  continuation\n")
+	unmarked := datedFixture(t, dir, "serial-20030104.log", "2003-01-04 10:00:00  U-Boot 2003.01\n")
+	running := datedFixture(t, dir, "serial-20030105.log", "2003-01-05 10:00:00  U-Boot 2003.01\n")
+	open := datedFixture(t, dir, "ssh-one-20030102.log", "session")
+	h := &shell{kind: "ssh", sid: "fixture"}
+	var e error
+	h.log.file, e = os.OpenFile(open, os.O_APPEND|os.O_WRONLY, 0600)
+	if e != nil {
+		t.Fatal(e)
+	}
+	h.log.name = open
+	f.a.shells.add(h)
+	defer func() { f.a.shells.remove(h); h.log.file.Close() }()
+	r := request{ctx: t.Context()}
+	v := view{a: f.a, b: f.a.board}
+	l, e := f.s.logsFor(v, r)
+	if e != nil {
+		t.Fatal(e)
+	}
+	boots, _, e := l.snapshot(r, false)
+	l.close()
+	if e != nil || len(boots) != 3 {
+		t.Fatalf("boot count %d, %v", len(boots), e)
+	}
+	for kind, name := range map[string]string{"file": filepath.Base(old), "boot": boots[2].ID} {
+		r.data = object{"serial": v.serial(), "name": name, "kind": kind, "alias": "keep"}
+		if _, e = f.s.logAlias(r, v); e != nil {
+			t.Fatal(e)
+		}
+	}
+	result := f.s.pruneLogs(t.Context(), time.Now(), 7, true)
+	if result.removed != 1 || result.errors != 0 {
+		t.Fatalf("unexpected result %+v", result)
+	}
+	if _, e = os.Stat(unmarked); !os.IsNotExist(e) {
+		t.Fatal("unmarked boot left behind")
+	}
+	for _, path := range []string{old, start, second, running, open} {
+		if _, e = os.Stat(path); e != nil {
+			t.Fatal("protected file removed")
+		}
+	}
+	if report := f.s.pruneLogs(t.Context(), time.Now(), 7, false); report.removed != 3 || report.errors != 0 {
+		t.Fatalf("unexpected unprotected result %+v", report)
+	}
+	if _, e = os.Stat(running); e != nil {
+		t.Fatal("running boot removed")
+	}
+	if status := f.s.retentionStatus(); status["removed"] != 3 || status["last_run"].(float64) <= 0 {
+		t.Fatal("missing evidence")
+	}
+}
+
+func TestSettingsRetentionScheduleAndSafeEnumeration(t *testing.T) {
+	t.Setenv("DECKLAB_LOG_RETENTION_DAYS", "7")
+	t.Setenv("DECKLAB_DISK_MIN_FREE_PERCENT", "100")
+	s := newTestStation(t, Options{Base: t.TempDir(), Directory: t.TempDir()})
+	dir := s.logs.Name()
+	expired := datedFixture(t, dir, "adb-test-20030102.log", "OLD")
+	invalid := datedFixture(t, dir, "serial-20039901.log", "unknown")
+	unrelated := datedFixture(t, dir, "notes.log", "unknown")
+	target := datedFixture(t, t.TempDir(), "serial-20030101.log", "outside")
+	if os.Symlink(filepath.Dir(target), filepath.Join(dir, "other")) != nil || os.Symlink(target, filepath.Join(dir, "serial-20030102.log")) != nil {
+		t.Fatal("fixture symlink")
+	}
+	recent := datedFixture(t, dir, "serial-20030103.log", "recently updated")
+	if e := os.Chtimes(recent, time.Now(), time.Now()); e != nil {
+		t.Fatal(e)
+	}
+	if result := s.pruneLogs(t.Context(), time.Now(), 0, true); result.removed != 0 {
+		t.Fatal("disabled cleanup")
+	}
+	if e := s.Scan(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for s.retention.last.Load() == nil && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	report := s.retention.last.Load()
+	if report == nil || report.removed != 1 || report.bytes != 3 || report.errors != 0 {
+		t.Fatalf("cleanup result %+v", report)
+	}
+	if _, e := os.Stat(expired); !os.IsNotExist(e) {
+		t.Fatal("old adb file retained")
+	}
+	for _, name := range []string{invalid, unrelated, target, recent} {
+		if _, e := os.Stat(name); e != nil {
+			t.Fatal("removed non-candidate")
+		}
+	}
+	if s.storage()["warning"] != true {
+		t.Fatal("ignored configured disk threshold")
+	}
+}
+
+func TestSettingsRetentionRaceAndLiveSpeed(t *testing.T) {
+	s := newTestStation(t, Options{Base: t.TempDir(), Directory: t.TempDir()})
+	dir := s.logs.Name()
+	name := "serial-20030101.log"
+	path := datedFixture(t, dir, name, "old")
+	prior, e := os.Lstat(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	protection, e := s.protectArchive(t.Context(), ".", true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Rename(path, path+".retained"); e != nil {
+		t.Fatal(e)
+	}
+	datedFixture(t, dir, name, "new")
+	if removed, e := s.removeExpired(t.Context(), ".", name, prior, protection, time.Now()); e != nil || removed {
+		t.Fatal("replacement removed")
+	}
+	tx, e := stationconfig.Begin(s.settingsPath(), "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer tx.Close()
+	saved := stationconfig.Clone(tx.Saved)
+	child(saved, "environment")["FLASH_K3_USB_SPEED"] = "usb2"
+	if tx.Commit(saved, nil) != nil || !s.useUSB2(object{}) {
+		t.Fatal("speed not applied live")
+	}
+}

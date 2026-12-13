@@ -194,7 +194,7 @@ func (s *Session) Submit(ctx context.Context, a Attachment, kind, request string
 	if err != nil {
 		return nil, unconfirmed(request, str(obj(reply, "task"), "id"), err)
 	}
-	if !optional(r.task, "kind", kind) {
+	if !optional(r.task, "kind", kind) && !(kind == "board-test" && fields["source"] == "titanx" && r.task["kind"] == "team-plan") {
 		return nil, unconfirmed(request, r.id, errReceipt)
 	}
 	return reply, nil

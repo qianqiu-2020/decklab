@@ -17,11 +17,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationapi"
+	"decklab/mcp-gateway/internal/stationcore"
 	"decklab/mcp-gateway/internal/stationweb"
 	"decklab/mcp-gateway/internal/strictjson"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -30,11 +32,11 @@ import (
 func init() { stationWebCommand = runStationWeb }
 
 func nativeTool(name string) bool {
-	if boardQueries[name] != nil || stationapi.IsAction(name) || stationapi.FlashTool(name) {
+	if boardQueries[name] != nil || stationapi.IsAction(name) || stationapi.CaseTool(name) || stationapi.DesktopTool(name) || stationapi.FlashTool(name) {
 		return true
 	}
 	switch name {
-	case "list_devices", "get_capabilities", "compare_boots", "get_usb_diagnostics", "get_task", "list_tasks", "list_control_slots", "scan_home_assistant_slots", "enter_bound_board_download", "verify_control_slot":
+	case "list_devices", "get_capabilities", "compare_boots", "get_usb_diagnostics", "get_task", "list_tasks", "list_control_slots", "scan_home_assistant_slots", "enter_bound_board_download", "verify_control_slot", "identify_board_at_control_slot", "identify_boards_at_control_slots":
 		return true
 	}
 	return false
@@ -107,7 +109,21 @@ func nativeWeb(cfg stationweb.Config, c catalog) (*stationweb.Server, error) {
 	return s, nil
 }
 
+// Restart only once all listeners, readers and database handles of the
+// previous instance have closed. A signal shutdown must not reopen them.
+func serveConfigured(start func(func()) error) error {
+	for {
+		var restart atomic.Bool
+		err := start(func() { restart.Store(true) })
+		if err != nil || !restart.Load() {
+			return err
+		}
+	}
+}
 func runStationWeb(args []string) error {
+	return serveConfigured(func(restart func()) error { return serveStationWeb(args, restart) })
+}
+func serveStationWeb(args []string, restart func()) error {
 	flags := flag.NewFlagSet("station-web", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	base := flags.String("base", os.Getenv("DECKLAB_BASE"), "station data directory")
@@ -127,8 +143,41 @@ func runStationWeb(args []string) error {
 	if e != nil {
 		return errors.New("unable to load station settings")
 	}
+	cfg.Settings.ValidateProfiles = stationcore.ValidateProfiles
+	cfg.Settings.Restart = func() {
+		if ctx.Err() == nil {
+			restart()
+			stop()
+		}
+	}
+	defaults := map[string]string{}
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "port" {
+			defaults["PORT"] = strconv.Itoa(*port)
+		} else if f.Name == "bind" {
+			defaults["BIND"] = *bind
+		}
+	})
+	cfg.Settings.OverrideDefaults(defaults)
+	env := cfg.Settings.Environment()
+	if cfg.Settings.Saved("PORT") || defaults["PORT"] == "" && os.Getenv("DECKLAB_PORT") != "" {
+		if *port, e = strconv.Atoi(env["PORT"]); e != nil || *port < 1 || *port > 65535 {
+			return errors.New("invalid station-web port")
+		}
+	}
+	if cfg.Settings.Saved("BIND") || defaults["BIND"] == "" && os.Getenv("DECKLAB_BIND") != "" {
+		*bind = env["BIND"]
+		if net.ParseIP(*bind) == nil {
+			return errors.New("invalid station-web address")
+		}
+	}
+	if cfg.Settings.Saved("BASE") {
+		*base = env["BASE"]
+	}
+	installationRoot := *root
+	*root = cfg.StaticRoot
 	var c catalog
-	if *path != "" {
+	if *path != "" && env["MCP_ENABLED"] != "0" {
 		c, e = nativeCatalog(*path)
 		if e != nil {
 			return e
@@ -143,6 +192,7 @@ func runStationWeb(args []string) error {
 	}
 	defer listener.Close()
 	cfg.LocalPort = listener.Addr().(*net.TCPAddr).Port
+	cfg.Settings.OverrideDefaults(map[string]string{"PORT": strconv.Itoa(cfg.LocalPort)})
 	if *cert != "" {
 		pair, e := tls.LoadX509KeyPair(*cert, *key)
 		if e != nil {
@@ -157,9 +207,18 @@ func runStationWeb(args []string) error {
 	}
 	defer store.Close()
 	cfg.Store = store
+	cfg.Fleet, e = stationweb.OpenFleet(ctx, *base, installationRoot, cfg)
+	if e != nil {
+		return e
+	}
+	defer cfg.Fleet.Close()
 	h, e := nativeWeb(cfg, c)
 	if e != nil {
 		return e
+	}
+	if *cert == "" {
+		stopHTTPS := h.StartHTTPS(ctx, *base, *bind, env)
+		defer stopHTTPS()
 	}
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 65536, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
 	if e = json.NewEncoder(os.Stdout).Encode(map[string]any{"port": cfg.LocalPort, "tools": len(c.Tools), "https": *cert != ""}); e != nil {

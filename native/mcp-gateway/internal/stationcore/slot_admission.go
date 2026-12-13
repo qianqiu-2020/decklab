@@ -48,7 +48,7 @@ func (p *slotPlan) check(s *Station, r request) error {
 	if s.wiring.Load() != p.route.wiring {
 		return staleWiring()
 	}
-	cfg, e := stationconfig.Load(stationconfig.Path(s.config.Base))
+	cfg, e := stationconfig.Load(s.settingsPath())
 	if e != nil || cfg.Revision != p.revision {
 		return staleWiring()
 	}

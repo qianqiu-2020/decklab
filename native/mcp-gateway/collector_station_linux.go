@@ -67,7 +67,10 @@ func listenCollector(path string) (*net.UnixListener, func(), error) {
 	return l, cleanup, nil
 }
 
-func runStationCollector(args []string) (err error) {
+func runStationCollector(args []string) error {
+	return serveConfigured(func(restart func()) error { return serveCollector(args, restart) })
+}
+func serveCollector(args []string, restart func()) (err error) {
 	flags := flag.NewFlagSet("station-collector", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var o stationcore.Options
@@ -79,8 +82,29 @@ func runStationCollector(args []string) (err error) {
 	flags.StringVar(&o.Version, "version", "", "installed version")
 	flags.BoolVar(&o.AuditPolicy.FreshDefault, "per-board-audit", false, "per-board audits on first install")
 	socket := flags.String("socket", os.Getenv("DECKLAB_SOCKET"), "local Web service socket")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || !filepath.IsAbs(o.Base) || !filepath.IsAbs(o.Directory) {
+	if flags.Parse(args) != nil || flags.NArg() != 0 || !filepath.IsAbs(o.Base) {
 		return errors.New("invalid station-collector options")
+	}
+	o.Settings = stationcore.NewSettings(o.Base, "backend")
+	defaults := map[string]string{"BY_PATH": o.Directory, "SOCKET": *socket, "FLASH_EXECUTOR": *flash, "FLASH_LOADERS": o.Loaders}
+	for k, v := range defaults {
+		if v == "" {
+			delete(defaults, k)
+		}
+	}
+	o.Settings.OverrideDefaults(defaults)
+	if err = o.LoadSettings(); err != nil {
+		return err
+	}
+	env := o.Settings.Environment()
+	if o.Settings.Saved("SOCKET") {
+		*socket = env["SOCKET"]
+	}
+	if o.Settings.Saved("FLASH_EXECUTOR") {
+		*flash = env["FLASH_EXECUTOR"]
+	}
+	if o.Settings.Saved("FLASH_LOADERS") {
+		o.Loaders = env["FLASH_LOADERS"]
 	}
 	if *flash != "" {
 		if !filepath.IsAbs(*flash) {
@@ -100,13 +124,16 @@ func runStationCollector(args []string) (err error) {
 	if *socket == "" {
 		*socket = filepath.Join(o.Base, "decklab.sock")
 	}
-	if err = o.LoadEnvironment(); err != nil {
-		return err
-	}
 	// No listeners or workers have been started yet.
 	syscall.Umask(0007)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	o.Settings.Restart = func() {
+		if ctx.Err() == nil {
+			restart()
+			stop()
+		}
+	}
 	s, e := stationcore.Open(ctx, o)
 	if e != nil {
 		return e

@@ -152,6 +152,9 @@ func stationTool(ctx context.Context, b *pipeBridge, server *stationapi.Server, 
 		}
 		return stationResult(a.WithSelection(result))
 	}
+	if b == nil && stationapi.DesktopTool(name) {
+		return desktopResult(ctx, session, name, raw)
+	}
 	if b == nil && stationapi.FlashTool(name) {
 		args, e := stationapi.Decode(raw)
 		if e != nil {
@@ -163,7 +166,7 @@ func stationTool(ctx context.Context, b *pipeBridge, server *stationapi.Server, 
 		}
 		return stationResult(result)
 	}
-	if b == nil && stationapi.IsAction(name) {
+	if b == nil && (stationapi.IsAction(name) || stationapi.CaseTool(name)) {
 		args, e := stationapi.Decode(raw)
 		if e != nil {
 			return toolError("Invalid tool arguments")
@@ -172,7 +175,11 @@ func stationTool(ctx context.Context, b *pipeBridge, server *stationapi.Server, 
 		if e != nil {
 			return toolError(e.Error())
 		}
-		result, e := session.Action(ctx, a, name, args)
+		run := session.Action
+		if stationapi.CaseTool(name) {
+			run = session.Case
+		}
+		result, e := run(ctx, a, name, args)
 		if e != nil {
 			return toolError(e.Error())
 		}
@@ -254,6 +261,15 @@ func stationTool(ctx context.Context, b *pipeBridge, server *stationapi.Server, 
 		} else {
 			data, err = session.ListTasks(ctx, a, args)
 		}
+	case "identify_board_at_control_slot", "identify_boards_at_control_slots":
+		if b != nil {
+			return nil
+		}
+		args, e := stationapi.Decode(raw)
+		if e != nil {
+			return toolError("Invalid tool arguments")
+		}
+		data, err = session.IdentifySlots(ctx, args, name == "identify_boards_at_control_slots")
 	case "list_control_slots", "scan_home_assistant_slots":
 		args, e := stationapi.Decode(raw)
 		if e != nil {

@@ -1,0 +1,713 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationadb"
+	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationdesktop"
+)
+
+func desktopContract() object {
+	return object{
+		"availability_endpoint": "/api/desktop/sessions", "discovery_endpoint": "/api/desktop/discover", "discovery_scope": "known-board-ips-and-fixed-ports",
+		"configuration_endpoint": "/api/desktop/configure", "configuration_owner_only": true, "configuration_storage": "existing-web-settings-desktop-document",
+		"automatic_connection": object{"endpoint": "/api/desktop/quick-open", "owner_only": false, "device_maintainer": true, "availability_field": "setup.quick_connect", "login_stage_endpoint": "/api/desktop/login-stage"},
+		"spectator":            object{"endpoint": "/api/desktop/preview", "owner_only": true, "requires_current_connection": true},
+		"providers":            []string{"helper", "vnc", "rdp"}, "capture": "png", "input_actions": []string{"click", "drag", "scroll", "key", "text"},
+		"requires_identified_board": true, "requires_configuration": true, "fresh_frame_required": true, "continuous_browser_stream": true,
+		"stream_endpoint": "/api/desktop/stream", "stream_subprotocol": "decklab-desktop-v1", "view_stream_subprotocol": "decklab-desktop-view-v1",
+		"stream_providers": []string{"vnc", "rdp"}, "server_credentials_only": true, "stream_input": []string{"pointer", "key", "wheel", "text", "clipboard", "clipboard-read", "release_all"},
+		"clipboard":                object{"endpoint": "/api/desktop/clipboard", "owner_only": true, "requires_current_connection": true, "requires_fresh_frame": true, "actions": []string{"read", "write"}, "write_task_kind": "desktop-input"},
+		"cross_platform_exclusive": false,
+	}
+}
+
+// The pool lock serializes reservations and configuration changes, never
+// network I/O. Each board has exactly one entry, including while opening.
+type desktopPool struct {
+	mu        sync.Mutex
+	closing   bool
+	boards    map[string]*desktopSession
+	discovery stationdesktop.Discovery
+	active    atomic.Pointer[object]
+}
+type desktopSession struct {
+	s                                     *Station
+	id, serial, connection, actor, client string
+	member                                object
+	created                               float64
+	ctx                                   context.Context
+	cancel                                context.CancelFunc
+	mu                                    sync.Mutex
+	closed                                bool
+	config                                object
+	stage                                 string
+	worker                                *stationdesktop.Worker
+	streamDone                            chan struct{}
+	owner                                 object
+	attachment                            *attachment
+	frame                                 desktopFrame
+	preview                               string
+	previewAt                             time.Time
+}
+type desktopFrame struct {
+	id   string
+	mode stationdesktop.Mode
+	at   time.Time
+}
+
+func (p *desktopPool) get(serial string) *desktopSession {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.boards[serial]
+}
+func (p *desktopPool) close(actor string) {
+	p.mu.Lock()
+	if actor == "" {
+		p.closing = true
+	}
+	var sessions []*desktopSession
+	for _, d := range p.boards {
+		if actor == "" || d.actor == actor {
+			sessions = append(sessions, d)
+			d.cancel()
+		}
+	}
+	p.mu.Unlock()
+	for _, d := range sessions {
+		d.close()
+	}
+}
+func (d *desktopSession) release() {
+	if d.owner == nil {
+		return
+	}
+	a := d.attachment
+	r := request{actor: d.actor, client: d.client, path: "input-release", data: object{"id": d.owner["id"]}}
+	_, _ = a.input.handoff(r, a.id, func(actor string) bool { return d.s.grants.CheckActor(context.Background(), actor, 0) == nil })
+	d.owner, d.attachment = nil, nil
+}
+func (d *desktopSession) close() {
+	d.cancel()
+	d.mu.Lock()
+	if live := d.streamDone; live != nil {
+		d.mu.Unlock()
+		<-live
+		d.mu.Lock()
+	}
+	defer d.mu.Unlock()
+	if d.closed {
+		return
+	}
+	d.closed = true
+	if d.worker != nil {
+		d.worker.Close()
+		if d.transport() == "usb" {
+			d.log("desktop-adb", "USB 桌面通道已关闭")
+		}
+	}
+	d.release()
+	p := &d.s.desktops
+	p.mu.Lock()
+	if p.boards[d.serial] == d {
+		delete(p.boards, d.serial)
+	}
+	p.mu.Unlock()
+}
+func (d *desktopSession) log(action, detail string) {
+	_ = d.s.registry.DesktopActivity(context.Background(), d.serial, d.actor, action, detail)
+}
+func (d *desktopSession) controls(r request) bool {
+	return d.actor == r.actor && d.client == r.client && (r.actor != "web" || text(d.member, "id") == text(r.member, "id"))
+}
+func (d *desktopSession) transport() string {
+	if d.config["provider"] == "helper" {
+		return "helper"
+	}
+	if d.config["transport"] == "usb" {
+		return "usb"
+	}
+	return "network"
+}
+func (d *desktopSession) clipboard() object {
+	if d.worker == nil {
+		return nil
+	}
+	clip, _ := d.worker.Capabilities()["clipboard"].(object)
+	return clip
+}
+func (d *desktopSession) public(r request) object {
+	c := d.config
+	m := object{"id": d.id, "serial": d.serial, "connection_id": d.connection, "actor": d.actor, "display": c["display"], "display_kind": c["display_kind"], "created": d.created, "provider": c["provider"], "transport": d.transport(), "login_stage": d.stage, "scale": 1, "needs_observation": d.frame.id == ""}
+	if d.member != nil {
+		m["collaborator"] = d.member
+	}
+	if c["scale"] != nil {
+		m["scale"] = c["scale"]
+	}
+	if d.controls(r) {
+		m["client_id"] = d.client
+		if clip := d.clipboard(); clip != nil && (r.actor == "web" || r.maintainLabel) {
+			m["clipboard"] = object{"read": clip["read"] == true, "write": clip["discrete_write"] == true, "encoding": clip["encoding"]}
+		}
+	}
+	return m
+}
+func (s *Station) desktopTarget(r request) (view, error) {
+	if r.connection != "" || r.share != "" {
+		return view{}, problem(403, "desktop requires a registered board grant")
+	}
+	v, e := r.target(s)
+	if e != nil {
+		return view{}, e
+	}
+	if v.serial() == "" {
+		return view{}, problem(409, "图形操作需要已识别的板卡")
+	}
+	if conflict, e := s.registry.DesktopConflict(r.ctx, v.serial()); e != nil {
+		return view{}, e
+	} else if conflict {
+		return view{}, problem(409, "请先处理板卡身份冲突")
+	}
+	return v, nil
+}
+func (s *Station) desktopConfig(serial string) (object, string, error) {
+	snapshot, e := stationconfig.Load(s.settingsPath())
+	if e != nil {
+		return nil, "", e
+	}
+	// The general settings editor stages its changes for activation. Only
+	// desktop/configure makes one board's settings immediately effective.
+	active := s.desktops.active.Load()
+	if active == nil {
+		docs := snapshot.Documents
+		if s.config.Settings != nil {
+			docs = s.config.Settings.Documents()
+			if docs == nil {
+				return nil, "", problem(409, "桌面配置无效")
+			}
+		}
+		doc := stationconfig.ObjectAt(docs, "desktop")
+		if _, ok := docs["desktop"]; ok && stationdesktop.Validate(doc) != nil {
+			return nil, "", problem(409, "桌面配置无效")
+		}
+		boards := stationconfig.ObjectAt(doc, "boards")
+		if boards == nil {
+			boards = object{}
+		}
+		s.desktops.active.CompareAndSwap(nil, &boards)
+		active = s.desktops.active.Load()
+	}
+	return stationconfig.ObjectAt(*active, serial), snapshot.Revision, nil
+}
+func (s *Station) desktop(r request) (int, object, error) {
+	status, data, e := s.desktopRoute(r)
+	if e != nil {
+		if data == nil {
+			data = object{}
+		}
+		if data["code"] == nil {
+			data["code"] = "desktop-error"
+		}
+		switch {
+		case errors.Is(e, stationdesktop.ErrWorker):
+			e = problem(502, "远程桌面不可用，请检查服务端连接")
+		case errors.Is(e, stationdesktop.ErrReservation), errors.Is(e, stationdesktop.ErrActivity):
+			e = problem(423, e.Error())
+		case errors.Is(e, stationconfig.ErrRevision):
+			e = problem(409, "配置已改变，请重新加载")
+		}
+	}
+	return status, data, e
+}
+func (s *Station) desktopRoute(r request) (int, object, error) {
+	route := strings.TrimPrefix(r.path, "desktop/")
+	get := route == "sessions" || route == "frame" || route == "preview"
+	if get != (r.data == nil) {
+		return 405, nil, problem(405, "method not allowed")
+	}
+	v, e := s.desktopTarget(r)
+	if e != nil {
+		return 400, nil, e
+	}
+	sn := v.serial()
+	c, rev, e := s.desktopConfig(sn)
+	if e != nil {
+		return 503, nil, e
+	}
+	allowed := r.actor == "web" || c["allow_agent"] == true
+	switch route {
+	case "sessions":
+		data, e := s.desktopList(r, v, c, rev)
+		return 200, data, e
+	case "discover":
+		if !r.owner && (r.data["host"] != nil || r.data["provider"] != nil || r.data["port"] != nil) {
+			return 403, nil, problem(403, "只能检测该设备已识别的 IP 和固定端口")
+		}
+		data, e := s.desktops.discovery.Scan(r.ctx, sn, v.connection(), stationdesktop.Hosts(v.b.info), r.data)
+		if errors.Is(e, stationdesktop.ErrBusy) {
+			return 429, nil, problem(429, e.Error())
+		}
+		if e != nil {
+			return 400, nil, problem(400, e.Error())
+		}
+		if !s.current(v) {
+			return 409, nil, problem(409, "设备身份或地址已改变，请重新检测")
+		}
+		return 200, maps.Clone(data), nil
+	case "configure":
+		data, e := s.configureDesktop(r, v)
+		return 200, data, e
+	case "preview":
+		if r.actor != "web" && !r.maintainLabel {
+			return 403, nil, problem(403, "旁观桌面需要网页协作权限或单板维护授权")
+		}
+		if r.q.Get("serial") == "" || r.q.Get("connection_id") == "" || !v.live() {
+			return 409, nil, problem(409, "旁观桌面需要确认板号和当前连接")
+		}
+		data, e := s.previewDesktop(r, v)
+		return 200, data, e
+	}
+	if !allowed {
+		return 404, nil, problem(404, "此设备未配置可用的图形接入")
+	}
+	if route == "quick-open" || route == "login-stage" {
+		if r.actor != "web" && (!r.maintainLabel || text(r.data, "connection_id") == "") {
+			return 403, nil, problem(403, "自动连接需要单板维护授权和当前连接")
+		}
+	}
+	if route == "open" || route == "quick-open" {
+		data, e := s.openDesktop(r, v, c, route == "quick-open")
+		return 200, data, e
+	}
+	sid := r.q.Get("sid")
+	if !get {
+		sid = text(r.data, "sid")
+	}
+	d := s.desktops.get(sn)
+	if d == nil || sid != d.id || r.actor != "web" && d.actor != r.actor {
+		return 404, nil, problem(404, "desktop session not found")
+	}
+	if route == "close" {
+		takeover := !d.controls(r)
+		if takeover && (!r.owner || r.data["takeover"] != true) {
+			return 403, nil, problem(403, "其他页面或 Agent 的桌面连接需要人工明确断开")
+		}
+		d.close()
+		if takeover {
+			_ = s.registry.DesktopActivity(r.ctx, sn, r.actor, "desktop-disconnect-previous", sid)
+		}
+		return 200, object{"ok": true}, nil
+	}
+	if !d.controls(r) {
+		return 403, nil, problem(403, "此桌面属于其他操作者，请使用旁观桌面")
+	}
+	if d.connection != v.connection() {
+		return 409, nil, problem(409, "板卡接线已变化，请关闭原会话后重新打开桌面")
+	}
+	switch route {
+	case "frame":
+		data, e := d.capture(r, v)
+		return 200, data, e
+	case "login-stage":
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.closed || d.stage != "initial" && d.stage != "finishing" {
+			return 403, nil, problem(403, "仅首次设置的当前操作者可以查询登录状态")
+		}
+		_, stage, e := d.quickConfig(r, v, c, true, false)
+		return 200, object{"login_stage": stage}, e
+	case "input", "clipboard":
+		return d.input(r, v, route == "clipboard")
+	}
+	return 404, nil, problem(404, "unknown desktop route")
+}
+
+func (s *Station) desktopSetup(r request, v view, c object, rev string) (object, error) {
+	hosts := stationdesktop.Hosts(v.b.info)
+	m := object{"revision": rev, "connection": stationdesktop.Fields(c), "hosts": hosts, "os_family": "", "suggested_user": "", "protocols": []string{"vnc", "rdp"}, "quick_connect": v.live() && stationadb.Executable() != "" && stationdesktop.Eligible(c, hosts)}
+	if v.live() {
+		meta, e := s.sshMetadata(r.ctx, v)
+		if e != nil {
+			return nil, e
+		}
+		m["os_family"] = text(meta, "os_family")
+		if m["os_family"] == "" && meta["saved"] == true {
+			m["suggested_user"] = meta["user"]
+		}
+	}
+	return m, nil
+}
+
+func (s *Station) desktopList(r request, v view, c object, rev string) (object, error) {
+	data := object{"supported": false, "sessions": []object{}}
+	if r.actor == "web" {
+		setup, e := s.desktopSetup(r, v, c, rev)
+		if e != nil {
+			return nil, e
+		}
+		data["setup"] = setup
+	}
+	if d := s.desktops.get(v.serial()); d != nil && (r.actor == "web" || c["allow_agent"] == true && d.actor == r.actor) {
+		d.mu.Lock()
+		if !d.closed && d.worker != nil {
+			data["sessions"] = []object{d.public(r)}
+			if c == nil {
+				c = d.config
+			}
+		}
+		d.mu.Unlock()
+	}
+	if c == nil || r.actor != "web" && c["allow_agent"] != true {
+		data["reason"] = "此设备未配置可用的图形接入"
+		return data, nil
+	}
+	data["supported"], data["reservation"] = true, "local-only"
+	if c["reservation"] != nil {
+		data["reservation"] = "console-check-required"
+	}
+	for _, k := range []string{"provider", "display", "display_kind"} {
+		data[k] = c[k]
+	}
+	if r.actor != "web" && r.maintainLabel {
+		data["quick_connect"] = v.live() && stationadb.Executable() != "" && stationdesktop.Eligible(c, stationdesktop.Hosts(v.b.info))
+	}
+	return data, nil
+}
+
+func (s *Station) configureDesktop(r request, v view) (object, error) {
+	if !r.owner {
+		return nil, problem(403, "只有主操作者可以配置桌面连接")
+	}
+	rev := text(r.data, "revision")
+	if rev == "" {
+		return nil, stationconfig.ErrRevision
+	}
+	p := &s.desktops
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.boards[v.serial()] != nil {
+		return nil, problem(423, "请先断开该设备的现有桌面连接，再修改设置")
+	}
+	tx, e := stationconfig.Begin(s.settingsPath(), rev)
+	if e != nil {
+		return nil, e
+	}
+	defer tx.Close()
+	doc := stationconfig.Clone(stationconfig.ObjectAt(tx.Documents, "desktop"))
+	if doc == nil {
+		doc = object{}
+	}
+	boards := stationconfig.ObjectAt(doc, "boards")
+	if boards == nil {
+		boards = object{}
+		doc["boards"] = boards
+	}
+	active := maps.Clone(*p.active.Load())
+	old := stationconfig.ObjectAt(boards, v.serial())
+	previous := stationconfig.ObjectAt(active, v.serial())
+	if old == nil {
+		old = previous
+	}
+	c, e := p.discovery.Configure(v.serial(), v.connection(), stationdesktop.Hosts(v.b.info), old, r.data)
+	if e != nil {
+		status := 400
+		if errors.Is(e, stationdesktop.ErrChanged) {
+			status = 409
+		}
+		return nil, problem(status, e.Error())
+	}
+	if previous["reservation"] != nil {
+		c["reservation"] = previous["reservation"]
+	}
+	boards[v.serial()] = c
+	if stationdesktop.Validate(doc) != nil || len(stationconfig.Canonical(doc)) > 65536 {
+		return nil, problem(400, "桌面连接设置无效或过长")
+	}
+	saved := stationconfig.Clone(tx.Saved)
+	stationconfig.ObjectAt(saved, "documents")["desktop"] = doc
+	if e = tx.Commit(saved, func() error {
+		if !s.current(v) || s.ctx.Err() != nil {
+			return problem(409, "设备身份已改变，请重新加载")
+		}
+		return r.ctx.Err()
+	}); e != nil {
+		return nil, e
+	}
+	active[v.serial()] = c
+	p.active.Store(&active)
+	_, revision, e := s.desktopConfig(v.serial())
+	if e != nil {
+		return nil, e
+	}
+	setup, e := s.desktopSetup(r, v, c, revision)
+	return object{"state": "configured", "setup": setup}, e
+}
+
+func (d *desktopSession) quickConfig(r request, v view, saved object, stageOnly, system bool) (object, string, error) {
+	hosts := stationdesktop.Hosts(v.b.info)
+	if !system && !stationdesktop.Eligible(saved, hosts) {
+		return nil, "", nil
+	}
+	if !v.live() || d.s.config.ADB == nil {
+		return nil, "usb-unavailable", nil
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
+	defer cancel()
+	adb, e := d.s.findADB(ctx, v, false, nil)
+	if e != nil || adb.Serial != v.serial() || !stationadb.ValidBoot(adb.BootID) {
+		d.log("desktop-adb", "无法建立已核实的 USB ADB 连接")
+		return nil, "usb-unavailable", nil
+	}
+	channel, e := d.s.config.ADB.Prepare(ctx, adb)
+	if e != nil {
+		return nil, "usb-unavailable", nil
+	}
+	defer channel.Close()
+	if !d.s.current(v) || !d.s.config.ADB.Verify(adb) {
+		return nil, "", problem(409, "板卡接线已变化")
+	}
+	c, stage, e := stationdesktop.Login(ctx, channel, adb, stationadb.Executable(), hosts, saved, stageOnly, system)
+	if !d.s.current(v) || !d.s.config.ADB.Verify(adb) {
+		return nil, "", problem(409, "板卡接线已变化，结果已丢弃")
+	}
+	if e != nil {
+		d.log("desktop-adb", "读取桌面登录状态失败")
+		if ctx.Err() != nil {
+			return nil, "usb-unavailable", nil
+		}
+		return nil, "", nil
+	}
+	d.log("desktop-adb", "USB ADB · "+adb.Port+" · 登录阶段 "+stage)
+	return c, stage, nil
+}
+
+func (s *Station) openDesktop(r request, v view, saved object, quick bool) (object, error) {
+	system, ok := r.data["system_login"].(bool)
+	if _, set := r.data["system_login"]; set && (!ok || !quick) {
+		return nil, problem(400, "system_login 必须为布尔值且仅限快速连接")
+	}
+	usb := saved["transport"] == "usb"
+	quick = quick || usb || r.actor != "web" && saved["certificate_policy"] == "accept" && stationdesktop.Fields(saved)["port"] == 3389 && stationdesktop.Eligible(saved, stationdesktop.Hosts(v.b.info))
+	if !quick && saved == nil {
+		return nil, problem(404, "此设备未配置可用的图形接入")
+	}
+	if e := stationdesktop.CheckReservation(r.ctx, saved); e != nil {
+		return nil, e
+	}
+	p := &s.desktops
+	p.mu.Lock()
+	if p.closing || s.ctx.Err() != nil {
+		p.mu.Unlock()
+		return nil, problem(503, "collector is stopping")
+	}
+	if old := p.boards[v.serial()]; old != nil {
+		p.mu.Unlock()
+		old.mu.Lock()
+		defer old.mu.Unlock()
+		if !old.closed && old.worker != nil && old.controls(r) && (!system || old.stage == "login") {
+			if old.connection != v.connection() {
+				return nil, problem(409, "板卡接线已变化，请关闭原会话后重新打开桌面")
+			}
+			return object{"session": old.public(r)}, nil
+		}
+		return nil, problem(423, "该设备已有桌面会话，请协调原操作者关闭")
+	}
+	if len(p.boards) >= 32 {
+		p.mu.Unlock()
+		return nil, problem(429, "桌面会话数已达上限，请关闭不用的连接")
+	}
+	if p.boards == nil {
+		p.boards = map[string]*desktopSession{}
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	d := &desktopSession{s: s, id: "desktop-" + randomID(), serial: v.serial(), connection: v.connection(), actor: r.actor, client: r.client, member: r.member, created: epoch(), ctx: ctx, cancel: cancel, config: saved}
+	d.mu.Lock()
+	p.boards[d.serial] = d
+	p.mu.Unlock()
+	ready := false
+	defer func() {
+		d.mu.Unlock()
+		if !ready {
+			d.close()
+		}
+	}()
+	openCtx, stop := context.WithCancel(r.ctx)
+	defer stop()
+	detach := context.AfterFunc(d.ctx, stop)
+	defer detach()
+	r.ctx = openCtx
+	check := func() error {
+		if e := s.grants.CheckActor(r.ctx, r.actor, r.generation); e != nil {
+			return e
+		}
+		if !s.current(v) || d.ctx.Err() != nil {
+			return problem(409, "板卡接线已变化，请重新打开桌面")
+		}
+		current, _, e := s.desktopConfig(v.serial())
+		if e != nil {
+			return e
+		}
+		if stationconfig.Digest(current) != stationconfig.Digest(saved) {
+			return problem(409, "桌面连接设置已改变，请重新连接")
+		}
+		return nil
+	}
+	if e := check(); e != nil {
+		return nil, e
+	}
+	if quick {
+		if !v.live() {
+			return nil, problem(409, "自动连接需要在线板卡")
+		}
+		if e := s.serialAllowed(r.ctx, r, v, false); e != nil {
+			return nil, e
+		}
+		c, stage, e := d.quickConfig(r, v, saved, false, system)
+		if e != nil {
+			return nil, e
+		}
+		d.stage = stage
+		if c == nil {
+			d.log("desktop-connection", "自动连接未就绪 · "+stage)
+			if stage == "usb-unavailable" && (usb || system) {
+				return object{"code": "desktop-usb-unavailable", "login_stage": stage}, problem(409, "USB ADB 未就绪，无法核对板卡的桌面入口")
+			}
+			if system || usb {
+				return object{"login_stage": stage}, problem(409, "未找到经过 USB 核验的桌面入口")
+			}
+			if saved == nil || stage == "no-user" || stage == "initial" || stage == "finishing" || stage == "lxqt-unavailable" {
+				if r.actor != "web" {
+					return nil, problem(409, "请先在设备页确认桌面服务已就绪")
+				}
+				return object{"manual": true, "login_stage": stage}, nil
+			}
+		} else {
+			d.config = c
+		}
+	}
+	if e := check(); e != nil {
+		return nil, e
+	}
+	worker, details, e := stationdesktop.Open(r.ctx, s.config.DesktopWorker, d.config)
+	if e != nil {
+		if errors.Is(e, stationdesktop.ErrMissing) {
+			return object{"code": "desktop-component-missing"}, problem(409, "此工位尚未安装桌面组件")
+		}
+		if details == nil {
+			details = object{"stage": "connect", "code": "desktop-connection-failed", "provider": d.config["provider"]}
+		}
+		d.log("desktop-connection", text(d.config, "provider")+" · 连接失败 · "+text(details, "code"))
+		return object{"code": details["code"], "details": details, "login_stage": d.stage}, problem(502, "远程桌面连接失败")
+	}
+	d.worker = worker
+	if e = check(); e != nil {
+		return nil, e
+	}
+	d.log("desktop-connection", text(d.config, "provider")+" · "+d.transport()+" · 连接已建立 · "+d.stage)
+	if d.member != nil {
+		d.log("desktop-connection", text(d.member, "name")+" · "+d.id)
+	}
+	ready = true
+	go func() {
+		select {
+		case <-worker.Done():
+		case <-d.ctx.Done():
+		}
+		d.close()
+	}()
+	return object{"session": d.public(r)}, nil
+}
+
+func (d *desktopSession) check(r request, v view) error {
+	if d.closed || d.ctx.Err() != nil || d.worker == nil {
+		return problem(409, "desktop session closed")
+	}
+	if !d.s.current(v) || v.connection() != d.connection || v.serial() != d.serial {
+		return problem(409, "设备连接已变化，请重新截图")
+	}
+	if e := d.s.grants.CheckActor(r.ctx, r.actor, r.generation); e != nil {
+		return e
+	}
+	if conflict, e := d.s.registry.DesktopConflict(r.ctx, d.serial); e != nil {
+		return e
+	} else if conflict {
+		return problem(409, "请先处理板卡身份冲突")
+	}
+	return r.ctx.Err()
+}
+func (d *desktopSession) shot(ctx context.Context) (object, stationdesktop.Mode, error) {
+	result, e := d.worker.Call(ctx, object{"action": "screenshot"})
+	if e != nil {
+		return nil, stationdesktop.Mode{}, e
+	}
+	mode, e := stationdesktop.CheckPNG(result, false)
+	return result, mode, e
+}
+func (d *desktopSession) capture(r request, v view) (object, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if e := d.check(r, v); e != nil {
+		return nil, e
+	}
+	if e := stationdesktop.CheckReservation(r.ctx, d.config); e != nil {
+		return nil, e
+	}
+	result, mode, e := d.shot(r.ctx)
+	if e != nil {
+		return nil, e
+	}
+	if e = d.check(r, v); e != nil {
+		return nil, e
+	}
+	d.frame = desktopFrame{randomID(), mode, time.Now()}
+	if d.config["reservation"] == nil {
+		d.preview, d.previewAt = text(result, "png_base64"), d.frame.at
+	}
+	session := d.public(r)
+	frame := object{"id": d.frame.id, "display": session["display"], "display_kind": session["display_kind"], "width": mode.Width, "height": mode.Height, "scale": session["scale"], "captured_at": epoch(), "source_updated_at": result["source_updated_at"], "mime_type": "image/png"}
+	return object{"session": session, "frame": frame, "png_base64": result["png_base64"]}, nil
+}
+func (s *Station) previewDesktop(r request, v view) (object, error) {
+	d := s.desktops.get(v.serial())
+	if d == nil || d.connection != v.connection() {
+		return object{"state": "waiting"}, nil
+	}
+	if !d.mu.TryLock() {
+		return object{"state": "busy"}, nil
+	}
+	defer d.mu.Unlock()
+	if d.closed || d.worker == nil {
+		return object{"state": "waiting"}, nil
+	}
+	if e := d.check(r, v); e != nil {
+		return nil, e
+	}
+	pixels := d.preview
+	if pixels == "" || time.Since(d.previewAt) >= time.Second {
+		if e := stationdesktop.CheckReservation(r.ctx, d.config); e != nil {
+			return nil, e
+		}
+		result, _, e := d.shot(r.ctx)
+		if e != nil {
+			return nil, e
+		}
+		if e = d.check(r, v); e != nil {
+			return nil, e
+		}
+		pixels = text(result, "png_base64")
+		if d.config["reservation"] == nil {
+			d.preview, d.previewAt = pixels, time.Now()
+		}
+	}
+	return object{"state": "watching", "png_base64": pixels, "provider": d.config["provider"], "transport": d.transport()}, nil
+}

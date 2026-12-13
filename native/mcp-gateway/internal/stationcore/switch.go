@@ -29,7 +29,7 @@ func wiringDocument(config *stationconfig.Snapshot) object {
 	return stationconfig.ObjectAt(config.Documents, "hardware")
 }
 func (s *Station) initializeWiring() {
-	if cfg, e := stationconfig.Load(stationconfig.Path(s.config.Base)); e == nil {
+	if cfg, e := stationconfig.Load(s.settingsPath()); e == nil {
 		if doc := wiringDocument(cfg); doc != nil {
 			s.wiring.Store(&doc)
 		}
@@ -108,7 +108,7 @@ func (s *Station) prepareSwitch(r request) (object, error) {
 	if err = current(); err != nil {
 		return nil, err
 	}
-	tx, err := stationconfig.Begin(stationconfig.Path(s.config.Base), "")
+	tx, err := stationconfig.Begin(s.settingsPath(), "")
 	if errors.Is(err, stationowner.ErrBusy) {
 		return nil, busy
 	}

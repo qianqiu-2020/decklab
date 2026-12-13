@@ -21,9 +21,13 @@ import (
 
 	"decklab/mcp-gateway/internal/hostnetwork"
 	"decklab/mcp-gateway/internal/stationaccess"
+	"decklab/mcp-gateway/internal/stationfleet"
+	"decklab/mcp-gateway/internal/stationsettings"
 )
 
 type Config struct {
+	Fleet                               *stationfleet.Node
+	Settings                            *stationsettings.Service
 	Store                               *stationaccess.Store
 	Backend                             *Link
 	Version, PackageVersion, StaticRoot string
@@ -43,6 +47,7 @@ type Config struct {
 }
 
 type Server struct {
+	https      *webTLS
 	cfg        Config
 	passwordMu sync.RWMutex
 	password   string
@@ -62,6 +67,9 @@ func New(cfg Config) (*Server, error) {
 		return nil, e
 	}
 	cfg.PublicOrigin = u
+	if cfg.Fleet != nil {
+		cfg.Allowed, cfg.Lease = cfg.Fleet.Allowed, cfg.Fleet.Lease
+	}
 	if cfg.ShareSeconds == 0 {
 		cfg.ShareSeconds = 86400
 	}
@@ -102,7 +110,7 @@ func loopback(r *http.Request) bool {
 }
 
 func direct(r *http.Request) bool {
-	if !loopback(r) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+	if r.Context().Value(dedicatedTLS{}) == true || !loopback(r) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 		return false
 	}
 	for k := range r.Header {

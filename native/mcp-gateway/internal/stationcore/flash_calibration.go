@@ -10,7 +10,7 @@ import (
 )
 
 func (a *diskAttempt) usb2(s *Station) bool {
-	return a.profile["chip_family"] == "k3" && a.profile["id"] == "auto-spacemit-gpt-v1" && len(child(a.profile, "bootrom_identity")) > 0 && stationflash.UseUSB2(a.device, s.config.K3USBSpeed, s.config.USB2Ports)
+	return a.profile["chip_family"] == "k3" && a.profile["id"] == "auto-spacemit-gpt-v1" && len(child(a.profile, "bootrom_identity")) > 0 && s.useUSB2(a.device)
 }
 func (a *diskAttempt) tuning(s *Station) object {
 	if a.profile["chip_family"] != "k3" || a.profile["id"] != "auto-spacemit-gpt-v1" {

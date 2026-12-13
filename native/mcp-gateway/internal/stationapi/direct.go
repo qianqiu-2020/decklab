@@ -46,7 +46,7 @@ func (d direct) RoundTrip(r *http.Request) (out *http.Response, err error) {
 	if r.Body != nil {
 		defer r.Body.Close()
 	}
-	if d.h == nil || r.URL.Host != "localhost" || r.URL.Scheme != "http" || !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/session-events" {
+	if d.h == nil || r.URL.Host != "localhost" || r.URL.Scheme != "http" || !strings.HasPrefix(r.URL.Path, "/api/") && !(r.Method == "GET" && r.URL.Path == "/healthz") || r.URL.Path == "/api/session-events" {
 		return nil, errors.New("invalid embedded station route")
 	}
 	if e := r.Context().Err(); e != nil {

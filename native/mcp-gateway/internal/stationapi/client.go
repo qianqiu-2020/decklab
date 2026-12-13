@@ -133,7 +133,7 @@ func (s *Session) exchange(ctx context.Context, path string, query url.Values, d
 	unavailable := func(message string) (Object, int, *Failure) {
 		return nil, 0, &Failure{Rejected: true, Message: message}
 	}
-	if !strings.HasPrefix(path, "/api/") || strings.ContainsAny(path, "?#") || (!s.server.cli && s.authorization == "") {
+	if !strings.HasPrefix(path, "/api/") && !(data == nil && path == "/healthz") || strings.ContainsAny(path, "?#") || (!s.server.cli && s.authorization == "") {
 		return unavailable("Invalid station request")
 	}
 	method := http.MethodGet
@@ -141,7 +141,7 @@ func (s *Session) exchange(ctx context.Context, path string, query url.Values, d
 	if data != nil {
 		encoded, err := json.Marshal(data)
 		limit := 65536
-		if path == "/api/artifact-append" {
+		if path == "/api/artifact-append" || path == "/api/settings" {
 			limit = 2 << 20
 		}
 		if err != nil || len(encoded) > limit {

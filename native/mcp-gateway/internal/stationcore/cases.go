@@ -1,0 +1,347 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+
+	"decklab/mcp-gateway/internal/stationcases"
+	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/strictjson"
+)
+
+const (
+	rebootCase = "reboot-aging"
+	rtcCase    = "rtc-wake"
+)
+
+var caseAgent = regexp.MustCompile("^shared-agent/[0-9a-f]{16}$")
+var boardUART = regexp.MustCompile("^/dev/ttyS[0-9]{1,3}$")
+
+func builtins(definitions bool) []object {
+	rows := []object{
+		{"id": rebootCase, "name": "软件重启老化（NOR → UFS → Debian）", "kind": "builtin",
+			"description": "每轮软件重启一次，检查新启动编号和 NOR → UFS → Debian 启动路径。",
+			"steps":       []string{"执行前核对板卡序列号、启动编号、固件版本、EFI 启动项、ESP 和实际 UFS 根盘。", "在板上执行 systemctl --no-block reboot，通过串口观察 NOR 启动记录。", "重新连接后确认 Linux 启动编号改变、multi-user.target 已启动，且固件、EFI 启动项、ESP 与实际根盘仍匹配起始记录。"},
+			"mechanisms":  []string{"控制机按已登记的 USB 路径找到当前 ADB 连接，启动前核对板卡序列号和 Linux 启动编号。", "控制机最多观察 180 秒。通过条件包括新启动编号、从串口捕获的 NOR 启动标记，以及重连后读取的启动项与根盘。退出码 0 只说明重启命令已提交。"}},
+		{"id": rtcCase, "name": "深度挂起与 RTC 唤醒", "kind": "builtin",
+			"description": "每轮设置 35 秒 RTC 闹钟，进入深度挂起后通过串口核对唤醒。",
+			"steps":       []string{"检查 deep、pm_test、串口挂起策略和已有闹钟，记录当前 RTC 的唤醒证据计数和内核日志游标。", "用 rtcwake 在 rtc0 设置 35 秒闹钟，向串口写入布防标记，再执行 systemctl suspend。", "同一次启动内必须出现一次 deep 进入和一次退出，RTC 中断增加，systemd-suspend 成功，闹钟清除。"},
+			"mechanisms":  []string{"K1 读取专用 RTC 中断，K3 核对 RTC 设备自身的唤醒事件。板端用内核日志、计数变化、挂起服务状态和闹钟共同判定。", "控制机通过串口等待同一次启动的布防标记和结果，观察上限为 235 秒。证据不足的轮次记为无结果。"}},
+	}
+	if definitions {
+		rows[0]["script"] = "systemctl --no-block reboot"
+		rows[1]["script"] = "rtcwake -m no -s 35 -d rtc0\nsystemctl suspend"
+	}
+	return rows
+}
+func caseItem(item stationtask.BoardCase, definitions bool) object {
+	row := object{"id": item.ID, "kind": "shell", "name": item.Name, "timeout": item.Timeout, "revision": item.Revision}
+	if definitions {
+		row["commands"], row["script"] = item.Commands, item.Script
+	}
+	return row
+}
+func caseMutation(data object) (stationtask.LibraryRequest, error) {
+	var q stationtask.LibraryRequest
+	bad := problem(400, "无法识别用例字段")
+	deleting := data["action"] == "delete"
+	for k := range data {
+		if k == "id" || k == "revision" || k == "actor" || deleting && k == "action" || !deleting && slices.Contains([]string{"name", "script", "commands", "timeout"}, k) {
+			continue
+		}
+		return q, bad
+	}
+	if deleting || data["id"] != nil || data["revision"] != nil {
+		id := text(data, "id")
+		revision, e := intField(data, "revision", 0, 1, math.MaxInt64)
+		if e != nil || revision == 0 || id == "" {
+			return q, bad
+		}
+		q.ID, q.Revision = &id, &revision
+	}
+	if deleting {
+		q.Action = "delete"
+		return q, nil
+	}
+	name := text(data, "name")
+	if strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return q, bad
+	}
+	name = strings.TrimSpace(name)
+	timeout, e := intField(data, "timeout", 0, 1, 180)
+	if e != nil || timeout == 0 {
+		return q, bad
+	}
+	seconds := int(timeout)
+	_, hasScript := data["script"]
+	_, hasCommands := data["commands"]
+	if hasScript == hasCommands {
+		return q, bad
+	}
+	normalize := strings.NewReplacer("\r\n", "\n", "\r", "\n")
+	script := text(data, "script")
+	if len(script) > 8192 {
+		return q, bad
+	}
+	script = normalize.Replace(script)
+	commands := []map[string]*string{}
+	if hasCommands {
+		steps, ok := data["commands"].([]any)
+		if !ok || len(steps) < 1 || len(steps) > 16 {
+			return q, bad
+		}
+		for _, raw := range steps {
+			row, _ := raw.(object)
+			cmd := text(row, "command")
+			_, expected := row["expected"]
+			if cmd == "" || len(cmd) > 8192 || len(row) != 1 && !(expected && len(row) == 2) {
+				return q, bad
+			}
+			want, ok := row["expected"].(string)
+			if expected && !ok {
+				return q, bad
+			}
+			cmd = normalize.Replace(cmd)
+			commands = append(commands, map[string]*string{"command": &cmd, "expected": &want})
+		}
+	}
+	q.Action, q.Name, q.Timeout, q.Commands, q.Script = "save", &name, &seconds, &commands, &script
+	return q, nil
+}
+
+func caseError(err error) error {
+	var e *stationcases.Error
+	if errors.As(err, &e) {
+		return problem(e.Status, e.Message)
+	}
+	return err
+}
+func (s *Station) cases(r request) (int, object, error) {
+	if r.connection != "" || !r.owner && (!caseAgent.MatchString(r.actor) || r.path == "board-test-cases" && !r.maintainLabel) {
+		return 403, nil, problem(403, "用例库需要主访问身份或已登记板卡的授权")
+	}
+	if r.data != nil {
+		if !r.owner || r.path != "board-test-cases" {
+			return 403, nil, problem(403, "用例库仅限主访问身份")
+		}
+		if s.degrading() {
+			return 503, nil, stationtask.ErrRegistryLost
+		}
+		q, e := caseMutation(r.data)
+		if e != nil {
+			return 400, nil, e
+		}
+		reply, e := s.registry.CaseLibrary(r.ctx, q)
+		if e != nil {
+			return 0, nil, e
+		}
+		if reply.Deleted != nil {
+			return 200, object{"deleted": reply.Deleted}, nil
+		}
+		return 200, object{"case": caseItem(*reply.Case, true)}, nil
+	}
+	if r.q.Get("view") == "round" {
+		data, e := s.caseRound(r)
+		return 200, data, caseError(e)
+	}
+	if r.path == "team-test-cases" {
+		data, e := s.teamCatalogue(r)
+		return 200, data, caseError(e)
+	}
+	result := object{}
+	if !r.owner {
+		v, e := r.target(s)
+		if e != nil || v.serial() == "" || !v.live() || r.q.Get("connection_id") != v.connection() {
+			return 409, nil, problem(409, "请选择授权板卡的当前连接")
+		}
+		maps.Copy(result, s.caseAvailability(r.ctx, v))
+		if !s.current(v) {
+			return 409, nil, problem(409, "当前板卡连接已变化")
+		}
+	}
+	reply, e := s.registry.CaseLibrary(r.ctx, stationtask.LibraryRequest{Action: "list"})
+	if e != nil {
+		return 0, nil, e
+	}
+	rows := builtins(r.owner)
+	for _, item := range *reply.Cases {
+		rows = append(rows, caseItem(item, r.owner))
+	}
+	result["cases"] = rows
+	return 200, result, nil
+}
+
+type caseLink struct {
+	port, uart, revision string
+	cases                []string
+}
+
+func (s *Station) caseWiring(serial string) object {
+	if doc := s.wiring.Load(); doc != nil {
+		return stationconfig.ObjectAt(*doc, "board_tests", serial)
+	}
+	return nil
+}
+func (s *Station) caseLink(ctx context.Context, v view) (caseLink, error) {
+	var link caseLink
+	if !v.live() || v.serial() == "" {
+		return link, problem(409, "请先连接并识别当前板卡的串口")
+	}
+	if s.config.ADB == nil {
+		return link, problem(409, "控制机缺少 adb")
+	}
+	registered := s.caseWiring(v.serial())
+	link.revision = stationconfig.Digest(registered)
+	d, e := s.findADB(ctx, v, false, nil)
+	if e != nil {
+		return link, problem(409, e.Error())
+	}
+	if d.Serial != v.serial() || d.Port == "" || link.revision != stationconfig.Digest(s.caseWiring(v.serial())) {
+		return link, problem(409, "板卡用例接线已变化")
+	}
+	if d.UID != "0" {
+		return link, problem(409, "当前板卡的 USB 调试连接缺少 root 权限")
+	}
+	link.port = d.Port
+	if registered != nil {
+		link.uart = text(registered, "uart")
+		ids, _ := registered["cases"].([]any)
+		for _, id := range ids {
+			if id == rebootCase || id == rtcCase {
+				link.cases = append(link.cases, id.(string))
+			}
+		}
+	} else {
+		for _, name := range strings.Fields(d.Consoles) {
+			if boardUART.MatchString("/dev/" + name) {
+				if link.uart != "" {
+					return link, problem(409, "无法唯一确认板端串口控制台，请在硬件配置中登记接线")
+				}
+				link.uart = "/dev/" + name
+			}
+		}
+		if d.Model == "SpacemiT K3 CoM260 IFX" {
+			link.cases = append(link.cases, rebootCase)
+		}
+	}
+	if !boardUART.MatchString(link.uart) {
+		return link, problem(409, "无法唯一确认板端串口控制台，请在硬件配置中登记接线")
+	}
+	if !slices.Contains(link.cases, rtcCase) {
+		link.cases = append(link.cases, rtcCase)
+	}
+	return link, nil
+}
+func (s *Station) caseAvailability(ctx context.Context, v view) object {
+	link, e := s.caseLink(ctx, v)
+	if e != nil {
+		return object{"test_cases": []string{}, "test_cases_reason": e.Error()}
+	}
+	return object{"test_cases": link.cases, "test_case_connection": object{"usb_port": link.port, "uart": link.uart}}
+}
+
+func (s *Station) submitCase(r request) (object, error) {
+	m := r.data
+	id, serial, conn := text(m, "request_id"), text(m, "serial"), text(m, "connection_id")
+	if r.share != "" || r.connection != "" || r.member != nil {
+		return nil, problem(403, "板卡用例需要授权")
+	}
+	if !requestPattern.MatchString(id) || serial == "" || conn == "" {
+		return nil, problem(400, "请选择原板卡连接并指定请求编号")
+	}
+	j := &job{s: s, r: r, kind: "board-test"}
+	a := &j.admission
+	a.Actor, a.ClientID, a.Kind, a.Serial, a.ConnectionID, a.RequestID = r.actor, r.client, j.kind, serial, conn, id
+	var e error
+	a.Proof, e = r.proof()
+	if e != nil {
+		return nil, e
+	}
+	var prior *string
+	if m["source"] == "titanx" {
+		prior, e = j.teamCase()
+	} else {
+		prior, e = j.localCase()
+	}
+	if e != nil {
+		return nil, caseError(e)
+	}
+	if prior != nil {
+		return s.readJob(r, *prior)
+	}
+	v, e := r.target(s)
+	if e != nil || !v.live() {
+		return nil, problem(409, "当前板卡连接已变化")
+	}
+	j.target = v
+	if v.a.transfer.Load() != nil {
+		return nil, problem(423, "file transfer in progress")
+	}
+	if own := v.a.input.owner(); own != nil && !r.owns(own) {
+		return nil, problem(423, "serial input already owned")
+	}
+	if e = j.prepare(j); e != nil {
+		return nil, caseError(e)
+	}
+	if !s.current(v) {
+		return nil, problem(409, "当前板卡连接已变化")
+	}
+	key, e := j.launch()
+	if e != nil {
+		if other := stationtask.BlockingTask(e); other != "" {
+			if _, check := s.readJob(r, other); check == nil {
+				return object{"blocking_task_id": other}, e
+			}
+		}
+		return nil, e
+	}
+	return s.readJob(r, key)
+}
+func (j *job) localCase() (*string, error) {
+	r, a := j.r, &j.admission
+	m := r.data
+	maintainer := r.maintainLabel && caseAgent.MatchString(r.actor)
+	if !r.owner && !maintainer && !(strings.HasPrefix(r.actor, "fleet/") && a.Proof != nil) {
+		return nil, problem(403, "板卡用例需要主访问身份、单板维护授权或中心分配授权")
+	}
+	if !r.only("case", "case_revision", "rounds", "seconds") {
+		return nil, problem(400, "用例仅接受已保存的用例和轮数或时长")
+	}
+	id := text(m, "case")
+	attempt := stationtask.CaseAttempt{ID: id, Maintainer: maintainer, Builtin: id == rtcCase || id == rebootCase}
+	rounds, er := intField(m, "rounds", 0, 1, 10000)
+	seconds, es := intField(m, "seconds", 0, 1, 7*86400)
+	revision, ev := intField(m, "case_revision", 0, 1, math.MaxInt64)
+	attempt.Rounds, attempt.Seconds, attempt.Revision = int(rounds), int(seconds), revision
+	if er != nil || es != nil || ev != nil || !attempt.Valid() {
+		return nil, problem(400, "请重新选择用例版本并填写轮数或时长")
+	}
+	doc := object{"serial": a.Serial, "case": id, "rounds": m["rounds"], "seconds": m["seconds"]}
+	if !attempt.Builtin {
+		doc["case_revision"] = revision
+	}
+	var e error
+	a.InputDigest, e = j.s.registry.Digest(r.ctx, doc)
+	if e != nil {
+		return nil, e
+	}
+	a.CaseRun = &attempt
+	c := &localCase{attempt: attempt}
+	j.prepare, j.run = c.prepare, c.run
+	return j.s.registry.Match(r.ctx, stationtask.Prior{RequestID: a.RequestID, InputDigest: a.InputDigest, Actor: r.actor, Kind: j.kind})
+}
+func decodeCase(raw json.RawMessage) object {
+	v, _ := strictjson.Decode(raw)
+	m, _ := v.(object)
+	return m
+}

@@ -37,16 +37,22 @@ func pick(m Object, keys ...string) Object {
 }
 
 func managementTool(name string) bool {
+	if boardPluginTool(name) {
+		return true
+	}
 	switch name {
 	case "save_home_assistant_slots", "bind_serial_control_slot", "unbind_serial_control_slot", "number_serial_controller",
 		"get_workbench_access", "get_device_preferences", "change_device_preferences", "get_probe_settings", "set_probe_settings",
 		"list_agent_grants", "create_agent_grant", "revoke_agent_grant", "create_web_share_link", "set_log_alias", "confirm_task_recovery":
 		return true
 	}
-	return false
+	return settingsTool(name) || fleetTool(name)
 }
 
 func (s *Session) manage(ctx context.Context, a Attachment, name string, args Object) (Object, error) {
+	if boardPluginTool(name) {
+		return s.boardPlugins(ctx, name, args)
+	}
 	var none Attachment
 	switch name {
 	case "get_workbench_access":
@@ -65,6 +71,12 @@ func (s *Session) manage(ctx context.Context, a Attachment, name string, args Ob
 	}
 	if s.actor != "web" {
 		return nil, errors.New("forbidden: Station owner access required")
+	}
+	if fleetTool(name) {
+		return s.fleet(ctx, name, args)
+	}
+	if settingsTool(name) {
+		return s.settings(ctx, name, args)
 	}
 	switch name {
 	case "bind_serial_control_slot", "unbind_serial_control_slot", "number_serial_controller", "save_home_assistant_slots":

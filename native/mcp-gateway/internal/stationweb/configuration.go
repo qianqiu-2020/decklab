@@ -3,82 +3,29 @@
 package stationweb
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
-	"unicode/utf8"
+	"strconv"
 
 	"decklab/mcp-gateway/internal/stationconfig"
-	"decklab/mcp-gateway/internal/stationowner"
+	"decklab/mcp-gateway/internal/stationsettings"
 )
 
 var invalidConfig = errors.New("invalid Web settings")
 
-func privateObject(path string, max int64) (object, error) {
-	raw, err := stationowner.ReadPrivate(path, max)
-	if errors.Is(err, stationowner.ErrSettings) {
-		return nil, invalidConfig
-	}
-	if err != nil {
-		return nil, err
-	}
-	return decode(raw)
-}
-func saved(path string) (object, error) {
-	doc, err := stationconfig.Saved(path)
-	if errors.Is(err, stationconfig.ErrInvalid) || errors.Is(err, stationowner.ErrSettings) {
-		return nil, invalidConfig
-	}
-	return doc, err
-}
-func writeSettings(path string, data object) error {
-	b, err := json.Marshal(data)
-	if err != nil || len(b) > 2<<20 {
-		return invalidConfig
-	}
-	return stationowner.ReplacePrivate(path, b, nil)
-}
 func initialize(path, password string) error {
-	lock, e := stationowner.AcquireFile(path + ".lock")
+	tx, e := stationconfig.Begin(path, "")
 	if e != nil {
 		return e
 	}
-	defer lock.Close()
-	data, e := saved(path)
-	if e != nil {
-		return e
-	}
-	env := data["environment"].(object)
-	if str(env, "AUTH_TOKEN") != "" {
+	defer tx.Close()
+	if tx.Get("AUTH_TOKEN") != "" {
 		return invalidConfig
 	}
-	env["AUTH_TOKEN"] = password
-	return writeSettings(path, data)
-}
-
-var actorName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$`)
-
-func tokens(path, password string) (map[string]string, error) {
-	if path == "" {
-		return nil, nil
-	}
-	agents, err := privateObject(path, 65536)
-	if err != nil {
-		return nil, err
-	}
-	values := map[string]bool{password: true}
-	result := map[string]string{}
-	for actor, value := range agents {
-		v, _ := value.(string)
-		if password == "" || actor == "web" || !actorName.MatchString(actor) || utf8.RuneCountInString(v) < 32 || values[v] {
-			return nil, invalidConfig
-		}
-		values[v] = true
-		result[actor] = v
-	}
-	return result, nil
+	record := stationconfig.Clone(tx.Saved)
+	stationconfig.ObjectAt(record, "environment")["AUTH_TOKEN"] = password
+	return tx.Commit(record, nil)
 }
 
 // ReadConfig uses the installed settings file and the existing service
@@ -87,38 +34,40 @@ func ReadConfig(base, static string, requireBackend bool) (Config, error) {
 	if base == "" || static == "" {
 		return Config{}, invalidConfig
 	}
-	path := filepath.Join(base, "web-settings.json")
-	record, e := saved(path)
-	if e != nil {
-		return Config{}, e
+	settings := stationsettings.New(base, "web")
+	if settings.Err() != nil {
+		return Config{}, invalidConfig
 	}
-	env := record["environment"].(object)
-	get := func(k string) string {
-		if val, ok := env[k].(string); ok {
-			return val
+	settings.OverrideDefaults(map[string]string{"STATIC": static})
+	env := settings.Environment()
+	cfg := Config{RequireLogin: true, Settings: settings, StaticRoot: env["STATIC"], Language: env["UI_LANGUAGE"], Password: env["AUTH_TOKEN"], PublicOrigin: env["PUBLIC_ORIGIN"]}
+	cfg.SavePassword = func(value string) error {
+		if e := initialize(stationconfig.Path(base), value); e != nil {
+			return e
 		}
-		return os.Getenv("DECKLAB_" + k)
+		settings.RefreshPassword(value)
+		return nil
 	}
-	cfg := Config{RequireLogin: true, StaticRoot: static, Password: get("AUTH_TOKEN"), PublicOrigin: get("PUBLIC_ORIGIN"), SavePassword: func(value string) error { return initialize(path, value) }}
-	cfg.ServiceTokens, e = tokens(get("AGENT_TOKENS_FILE"), cfg.Password)
+	var e error
+	cfg.ShareSeconds, e = strconv.ParseInt(env["SHARE_SECONDS"], 10, 64)
+	if e != nil || cfg.ShareSeconds < 60 || cfg.ShareSeconds > 30*86400 {
+		return Config{}, invalidConfig
+	}
+	cfg.ServiceTokens, e = stationsettings.AgentTokens(stationconfig.ObjectAt(settings.Documents(), "agent_tokens"), cfg.Password)
 	if e != nil {
-		return Config{}, e
+		return Config{}, invalidConfig
 	}
-	if remote := get("BACKEND_URL"); remote != "" {
-		cfg.Backend, e = Remote(remote, get("BACKEND_TOKEN"), get("BACKEND_CA"))
+	if remote := env["BACKEND_URL"]; remote != "" {
+		cfg.Backend, e = Remote(remote, env["BACKEND_TOKEN"], env["BACKEND_CA"])
 	} else if requireBackend {
 		return Config{}, invalidConfig
 	} else {
-		path := get("SOCKET")
-		if path == "" {
-			path = filepath.Join(base, "decklab.sock")
-		}
-		cfg.Backend, e = Unix(path)
+		cfg.Backend, e = Unix(env["SOCKET"])
 	}
 	if e != nil {
 		return Config{}, e
 	}
-	if raw, e := os.ReadFile(filepath.Join(static, "installation.json")); e == nil {
+	if raw, e := os.ReadFile(filepath.Join(cfg.StaticRoot, "installation.json")); e == nil {
 		info, _ := decode(raw)
 		cfg.PackageVersion = str(info, "version")
 		cfg.Version = cfg.PackageVersion

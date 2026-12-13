@@ -1,0 +1,92 @@
+//go:build decklab_registry_slice
+
+package stationweb
+
+import (
+	"crypto/x509"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func TestDesktopNativeWebTunnel(t *testing.T) {
+	const protocol = "decklab-desktop-view-v1"
+	var accepted atomic.Int32
+	nodeToken := strings.Repeat("x", 36)
+	collector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+nodeToken || r.Header.Get("X-DeckLab-Actor") != "web" || r.Header.Get("X-DeckLab-Owner") != "1" || r.Header.Get("Cookie") != "" || r.Header.Get("Origin") != r.Header.Get("X-DeckLab-Desktop-Origin") || r.Header.Get("Origin") != "http://"+r.Host || r.URL.Query().Get("serial") != "board" {
+			t.Error("collector did not receive an independently authenticated desktop selector")
+			w.WriteHeader(403)
+			return
+		}
+		up := websocket.Upgrader{Subprotocols: []string{protocol}}
+		ws, e := up.Upgrade(w, r, nil)
+		if e != nil {
+			t.Error(e)
+			return
+		}
+		defer ws.Close()
+		ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+		var msg object
+		if ws.ReadJSON(&msg) != nil || msg["type"] != "heartbeat" {
+			t.Error("heartbeat not received")
+			return
+		}
+		accepted.Add(1)
+		ws.WriteJSON(object{"type": "heartbeat", "ok": true})
+		ws.ReadMessage()
+	}))
+	defer collector.Close()
+	link, e := Remote(collector.URL, nodeToken, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(collector.Certificate())
+	link.transport.(*http.Transport).TLSClientConfig.RootCAs = pool
+	server := fixture(t, nil, func(c *Config) { c.Backend = link })
+	web := httptest.NewServer(server)
+	defer web.Close()
+	addr := "ws" + strings.TrimPrefix(web.URL, "http") + "/api/desktop/stream?key=demo&serial=board&sid=active&client_id=tab"
+	dial := websocket.Dialer{Subprotocols: []string{"decklab-desktop-v1", protocol}, HandshakeTimeout: 3 * time.Second}
+	headers := http.Header{"Authorization": {"Bearer test password only"}, "Origin": {web.URL}, "Cookie": {"example=irrelevant"}, "X-Decklab-Actor": {"forged"}}
+	for _, bad := range []struct {
+		suffix, origin string
+		status         int
+	}{{"&token=synthetic", web.URL, 400}, {"&sid=duplicate", web.URL, 400}, {"", "https://example.test", 403}} {
+		h := headers.Clone()
+		h.Set("Origin", bad.origin)
+		ws, resp, err := dial.Dial(addr+bad.suffix, h)
+		if ws != nil {
+			ws.Close()
+		}
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil || resp == nil || resp.StatusCode != bad.status {
+			t.Fatalf("bad stream accepted or wrong status %v", err)
+		}
+	}
+	ws, resp, e := dial.Dial(addr, headers)
+	if e != nil {
+		if resp != nil {
+			resp.Body.Close()
+			t.Fatal(e, resp.StatusCode)
+		}
+		t.Fatal(e)
+	}
+	defer ws.Close()
+	ws.SetReadDeadline(time.Now().Add(4 * time.Second))
+	if ws.Subprotocol() != protocol || ws.WriteJSON(object{"type": "heartbeat"}) != nil {
+		t.Fatal("view protocol not negotiated")
+	}
+	var reply object
+	if e := ws.ReadJSON(&reply); e != nil || reply["ok"] != true || accepted.Load() != 1 {
+		t.Fatal("heartbeat not returned", e)
+	}
+}

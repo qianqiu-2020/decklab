@@ -148,13 +148,14 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 				return nil, problem(400, "claim is not replayable")
 			}
 			if r.data["fleet_claim"] != nil {
-				return nil, problem(403, "center allocation requires a trusted grant")
+				grant, ok := r.data["fleet_claim"].(*stationlease.Allocation)
+				if !ok || r.data["serial"] != v.serial() || r.data["connection_id"] != v.connection() {
+					return nil, problem(403, "center allocation requires a trusted grant")
+				}
+				q.FleetClaim = grant
 			}
-			if !v.live() || !stationuart.Attached(s.config.Directory, v.a.port) {
-				return nil, problem(409, "board connection changed")
-			}
-			if owner := v.a.input.owner(); owner != nil && !r.owns(owner) {
-				return nil, problem(423, "serial input already owned")
+			if e := s.checkClaimBinding(r, v, &q); e != nil {
+				return nil, e
 			}
 			q.Action, q.ConnectionID = "claim", v.connection()
 		}
@@ -183,7 +184,7 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 			q.LocalBusy = v.a != nil && v.a.input.owner() != nil
 		}
 	}
-	result, e := s.registry.Lease(r.ctx, q)
+	result, e := s.applyBoardLease(r, v, q)
 	if e != nil {
 		return nil, e
 	}

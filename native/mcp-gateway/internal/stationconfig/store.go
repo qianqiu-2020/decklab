@@ -185,20 +185,9 @@ func Load(path string) (*Snapshot, error) {
 			}
 			continue
 		}
-		s.Documents = maps.Clone(ObjectAt(s.Saved, "documents"))
-		for name, spec := range documents {
-			if _, ok := s.Documents[name]; ok {
-				continue
-			}
-			if p := s.Get(spec.env); p != "" {
-				value, e := external(p, spec.max)
-				if e != nil {
-					return nil, e
-				}
-				s.Documents[name], s.External[name] = value, value
-			}
+		if e = s.resolve(); e != nil {
+			return nil, e
 		}
-		s.Revision = Digest(Object{"saved": s.Saved, "external_documents": s.External})
 		return s, nil
 	}
 	return nil, ErrScope

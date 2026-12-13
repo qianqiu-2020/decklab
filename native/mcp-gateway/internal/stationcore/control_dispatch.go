@@ -23,6 +23,9 @@ func (h *hardwareRoute) dispatch(ctx context.Context, s *Station, check checkCon
 	if e := check(); e != nil {
 		return nil, e
 	}
+	if h.managed != nil {
+		return h.dispatchManaged(ctx, s, check, event)
+	}
 	if h.provider == espProvider {
 		fallback, e := h.sendConsole(ctx, s, check, event)
 		if !fallback || h.network.Origin == "" {

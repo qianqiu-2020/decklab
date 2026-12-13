@@ -1,0 +1,386 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationcases"
+	"decklab/mcp-gateway/internal/stationtask"
+)
+
+var caseChannels = []string{"adb-command", "ssh-command", "serial-command"}
+
+func (s *Station) teamCatalogue(r request) (object, error) {
+	q := r.q
+	view := q.Get("view")
+	if !r.owner && view != "cases" && view != "detail" {
+		return nil, problem(403, "Agent 可查询团队用例列表和详情")
+	}
+	p, e := stationcases.Configured(s.config.Base, s.settingsPath())
+	if e != nil {
+		return nil, e
+	}
+	if p == nil {
+		return object{"configured": false}, nil
+	}
+	scoped := !r.owner || view == "retry" || view == "detail" && q.Has("key") || view == "cases" && q.Has("key") && q.Has("connection_id")
+	if !scoped {
+		return p.Browse(r.ctx, q)
+	}
+	v, e := r.target(s)
+	if e != nil || !v.live() || q.Get("connection_id") != v.connection() {
+		return nil, problem(409, "当前板卡连接已变化")
+	}
+	if !r.owner || view != "cases" {
+		if v.serial() == "" {
+			return nil, problem(409, "请选择已登记板卡")
+		}
+		m, e := p.Mapping(r.ctx, s.config.Base, v.serial())
+		if e != nil {
+			return nil, e
+		}
+		if !r.owner && m == nil {
+			return nil, problem(403, "当前板卡尚未接入 TitanX 工位")
+		}
+		var out object
+		if view == "retry" {
+			ref := object{"plan_id": q.Get("plan_id"), "job_id": q.Get("job_id"), "record_id": q.Get("record_id")}
+			origin, e := p.Retry(r.ctx, v.serial(), ref)
+			if e != nil {
+				return nil, e
+			}
+			item, e := p.Detail(r.ctx, origin["case_id"].(int64))
+			if e != nil {
+				return nil, e
+			}
+			out = object{"configured": true, "case": item, "retry_of": origin}
+			for _, kind := range caseChannels {
+				rows, e := s.registry.Evidence(r.ctx, stationtask.TeamEvidence{Action: "receipts", Serial: v.serial(), JobID: q.Get("job_id"), CaseCode: text(item, "code"), Round: int(origin["round"].(int64)), Kind: kind})
+				if e != nil {
+					return nil, e
+				}
+				out[strings.TrimSuffix(kind, "-command")+"_receipts"] = rows.Receipts
+			}
+		} else {
+			out, e = p.Browse(r.ctx, q)
+			if e != nil {
+				return nil, e
+			}
+		}
+		if !s.current(v) {
+			return nil, problem(409, "当前板卡连接已变化")
+		}
+		out["mapped"] = m != nil
+		return out, nil
+	}
+	return p.Browse(r.ctx, q)
+}
+
+type teamCase struct {
+	platform          *stationcases.Platform
+	mapping           *stationcases.Mapping
+	plan              stationcases.Plan
+	ref, origin, item object
+	delegated         bool
+}
+
+func (j *job) teamCase() (*string, error) {
+	r, a := j.r, &j.admission
+	_, retry := r.data["retry"]
+	if !r.owner && (!caseAgent.MatchString(r.actor) || retry) {
+		return nil, problem(403, "运行团队用例需要主访问身份或已登记板卡的授权")
+	}
+	if !r.only("source", "case", "rounds", "retry") || a.Proof != nil {
+		return nil, problem(400, "未知团队用例参数或已持有板卡执行占用")
+	}
+	id, ei := intField(r.data, "case", 0, 1, 999999999999999999)
+	rounds, er := intField(r.data, "rounds", 1, 1, 100)
+	if ei != nil || id == 0 || er != nil {
+		return nil, problem(400, "请选择团队用例并填写 1 到 100 轮")
+	}
+	c := &teamCase{plan: stationcases.Plan{CaseID: id, Rounds: int(rounds)}}
+	doc := object{"source": "titanx", "serial": a.Serial, "generation": a.ConnectionID, "case": id, "rounds": rounds}
+	if retry {
+		c.ref = child(r.data, "retry")
+		if !stationcases.ValidReference(c.ref) {
+			return nil, problem(400, "复测链接缺少原计划、作业或失败记录")
+		}
+		doc["retry"] = c.ref
+	}
+	var e error
+	a.InputDigest, e = j.s.registry.Digest(r.ctx, doc)
+	if e != nil {
+		return nil, e
+	}
+	reply, e := j.s.registry.Team(r.ctx, stationtask.TeamRun{Action: "match", Actor: a.Actor, RequestID: a.RequestID, InputDigest: a.InputDigest})
+	j.prepare, j.accept, j.run = c.prepare, c.accept, c.run
+	return reply.TaskID, e
+}
+
+func (c *teamCase) check(ctx context.Context, j *job) (string, bool, error) {
+	if j.s.config.ADB == nil {
+		return "", false, problem(503, "控制机缺少 adb")
+	}
+	d, e := j.s.findADB(ctx, j.target, false, nil)
+	if e != nil || d.Serial != j.target.serial() || !j.s.config.ADB.Verify(d) {
+		return "", false, problem(409, "无法确认团队任务当前的板卡 USB 接线")
+	}
+	project, delegated, e := c.platform.Match(ctx, c.mapping, d.Serial, d.Port)
+	if e != nil {
+		return "", false, e
+	}
+	if !j.s.current(j.target) || !j.s.config.ADB.Verify(d) {
+		return "", false, problem(409, "当前板卡连接已变化")
+	}
+	return project, delegated, nil
+}
+func (c *teamCase) prepare(j *job) error {
+	ctx, serial := j.r.ctx, j.target.serial()
+	p, e := stationcases.Configured(j.s.config.Base, j.s.settingsPath())
+	if e != nil {
+		return e
+	}
+	c.platform = p
+	if p != nil {
+		c.mapping, e = p.Mapping(ctx, j.s.config.Base, serial)
+		if e != nil {
+			return e
+		}
+	}
+	if c.mapping == nil {
+		return problem(409, "本板尚未关联 TitanX 设备编号和节点槽位")
+	}
+	c.plan.Code = c.mapping.Code
+	if c.ref != nil {
+		origin, e := p.Retry(ctx, serial, c.ref)
+		if e != nil {
+			return e
+		}
+		if origin["case_id"] != c.plan.CaseID {
+			return problem(409, "所选用例与 TitanX 原失败用例不一致")
+		}
+		c.origin = origin
+		c.plan.Remark = fmt.Sprintf("DeckLab 复测 TitanX 计划 %s / 作业 %s / 第 %d 轮 / 失败记录 %s", origin["plan_id"], origin["job_id"], origin["round"], origin["record_id"])
+	}
+	c.item, e = p.Detail(ctx, c.plan.CaseID)
+	if e != nil {
+		return e
+	}
+	if c.item["runnable"] != true {
+		return problem(409, "此用例尚未完成自动化或评审状态不允许运行")
+	}
+	_, c.delegated, e = c.check(ctx, j)
+	return e
+}
+func (c *teamCase) accept(j *job, capacity stationtask.WorkerCapacity) (stationtask.Accepted, error) {
+	a := j.admission
+	q := stationtask.TeamRun{Action: "accept", Actor: a.Actor, TaskID: randomID(), ClientID: a.ClientID, Serial: a.Serial, ConnectionID: a.ConnectionID, RequestID: a.RequestID, InputDigest: a.InputDigest, CaseID: c.plan.CaseID, Rounds: c.plan.Rounds, PlatformDevice: c.plan.Code, PlatformOrigin: c.platform.Fingerprint(), Delegated: &c.delegated, Active: capacity.Active, Limit: capacity.Limit}
+	reply, e := j.s.registry.Team(j.r.ctx, q)
+	if e != nil {
+		return stationtask.Accepted{}, e
+	}
+	if reply.TaskID == nil {
+		return stationtask.Accepted{}, stationtask.ErrRegistryLost
+	}
+	return stationtask.Accepted{TaskID: *reply.TaskID, Replayed: reply.Replayed}, nil
+}
+
+func (j *job) team(q stationtask.TeamRun) error {
+	q.Actor, q.TaskID = j.r.actor, j.id
+	_, e := j.s.registry.Team(context.WithoutCancel(j.ctx), q)
+	return e
+}
+func (c *teamCase) run(j *job) error {
+	reply, e := j.s.registry.Team(context.WithoutCancel(j.ctx), stationtask.TeamRun{Action: "claim", Actor: j.r.actor, TaskID: j.id})
+	if e != nil {
+		j.s.registry.Fence()
+		return e
+	}
+	if reply.TaskID == nil {
+		return nil
+	}
+	result, e := c.execute(j)
+	finish := stationtask.TeamRun{Action: "finish"}
+	if e != nil {
+		finish.Error = "无法核对团队用例平台回执"
+		var f *stationtask.QueueFailure
+		if errors.As(caseError(e), &f) {
+			finish.Error = f.Detail
+		}
+		finish.Cancelled = errors.Is(e, context.Canceled)
+	}
+	if result != nil {
+		finish.Result, _ = json.Marshal(result)
+	}
+	if err := j.team(finish); err != nil {
+		j.s.registry.Fence()
+		return err
+	}
+	return e
+}
+
+func (c *teamCase) execute(j *job) (object, error) {
+	p, plan := c.platform, &c.plan
+	plan.Name = "DeckLab-" + j.id
+	result := object{"source": "titanx", "case_id": plan.CaseID, "case_code": c.item["code"], "script_url": c.item["script_url"], "case_name": c.item["name"], "platform_device": plan.Code, "platform_plan": plan.Name}
+	if c.origin != nil {
+		result["retry_of"] = c.origin
+	}
+	check := func() (string, error) {
+		if e := j.ctx.Err(); e != nil {
+			return "", e
+		}
+		project, delegated, e := c.check(j.ctx, j)
+		if e != nil {
+			return "", e
+		}
+		if delegated != c.delegated {
+			return "", problem(409, "TitanX 板卡托管方式已变化，请重新选择设备")
+		}
+		return project, j.ctx.Err()
+	}
+	progress := func(n int, phase string) error {
+		raw, _ := json.Marshal(object{"done": n, "total": plan.Rounds, "phase": phase})
+		return j.team(stationtask.TeamRun{Action: "progress", Progress: raw})
+	}
+	project, e := check()
+	if e != nil {
+		return nil, e
+	}
+	if e = progress(0, "creating-team-plan"); e != nil {
+		return nil, e
+	}
+	raw, _ := json.Marshal(result)
+	if len(raw) > 32768 {
+		return nil, problem(413, "团队用例定义过大")
+	}
+	if e = j.team(stationtask.TeamRun{Action: "creating", Result: raw}); e != nil {
+		return nil, e
+	}
+	plan.ID, e = p.Create(j.ctx, *plan, project)
+	if e != nil {
+		return nil, e
+	}
+	result["platform_task_id"] = plan.ID
+	if e = j.team(stationtask.TeamRun{Action: "created", PlatformID: plan.ID}); e != nil {
+		return nil, e
+	}
+	remote, _, e := p.Verify(j.ctx, *plan, false)
+	if e != nil {
+		return nil, e
+	}
+	if _, e = check(); e != nil {
+		return nil, e
+	}
+	if e = j.team(stationtask.TeamRun{Action: "issue", PlatformID: plan.ID}); e != nil {
+		return nil, e
+	}
+	// Once issued, a request cancellation must not prevent reading the original
+	// plan state. The station lifetime still bounds all follow-up requests.
+	if e = p.Start(j.s.ctx, plan.ID); e != nil {
+		return nil, e
+	}
+	if e = c.await(j); e != nil {
+		return nil, e
+	}
+	rounds, e := p.Records(j.s.ctx, *plan, remote)
+	if e != nil {
+		return nil, e
+	}
+	done := 0
+	for _, row := range rounds {
+		if row["status"] == "passed" {
+			done++
+		}
+	}
+	result["recent_rounds"], result["completed_rounds"] = rounds, done
+	if raw, _ := json.Marshal(result); len(raw) > 64<<10 {
+		return nil, problem(502, "平台轮次记录过大")
+	}
+	if done != plan.Rounds {
+		return result, problem(409, "团队测试包含失败、取消或未执行的轮次")
+	}
+	return result, progress(done, "team-test-completed")
+}
+
+func (c *teamCase) await(j *job) error {
+	ctx, stop := context.WithTimeout(j.s.ctx, 65*time.Minute)
+	defer stop()
+	tid := c.plan.ID
+	cancel := j.ctx.Done()
+	for ctx.Err() == nil {
+		if j.ctx.Err() != nil && cancel != nil {
+			if e := j.team(stationtask.TeamRun{Action: "cancel-sent", PlatformID: tid}); e != nil {
+				return e
+			}
+			cancel = nil
+			_ = c.platform.Cancel(ctx, tid)
+		}
+		status, e := c.platform.State(ctx, tid)
+		if e == nil && stationcases.Terminal(status) {
+			if e = j.team(stationtask.TeamRun{Action: "terminal", PlatformID: tid, PlatformStatus: &status}); e != nil {
+				return e
+			}
+			if status == 2 {
+				return nil
+			}
+			if cancel == nil {
+				return context.Canceled
+			}
+			return problem(409, "团队任务在平台端已取消或中断")
+		}
+		select {
+		case <-ctx.Done():
+		case <-cancel:
+		case <-time.After(3 * time.Second):
+		}
+	}
+	return problem(504, "未能确认团队任务结束，请查看原平台计划")
+}
+
+func (s *Station) recoverTeam(r request, task *stationtask.TaskReceipt) (object, error) {
+	delegated := r.principal != nil && (r.actor == "web" || r.actor != task.Actor)
+	if !r.owner && !delegated {
+		return nil, problem(403, "恢复团队任务需要主访问身份或维护授权")
+	}
+	var details stationtask.TeamDetails
+	if json.Unmarshal(task.Flash, &details) != nil || details.NativeTeam.PlatformID <= 0 {
+		return nil, problem(409, "原 TitanX 计划编号未确认，暂不能释放该任务")
+	}
+	saved := details.NativeTeam
+	p, e := stationcases.Configured(s.config.Base, s.settingsPath())
+	if e != nil || p == nil || p.Fingerprint() != saved.PlatformOrigin {
+		return nil, problem(409, "恢复需要连接原 TitanX 平台")
+	}
+	plan := stationcases.Plan{Name: "DeckLab-" + task.ID, ID: saved.PlatformID, CaseID: saved.CaseID, Rounds: saved.Rounds, Code: saved.PlatformDevice}
+	_, status, e := p.Verify(r.ctx, plan, true)
+	if e != nil {
+		return nil, caseError(e)
+	}
+	s.jobs.mu.Lock()
+	active := s.jobs.active[task.ID] != nil
+	s.jobs.mu.Unlock()
+	if active {
+		return nil, problem(409, "原团队任务正在本工位运行")
+	}
+	_, e = s.registry.Team(r.ctx, stationtask.TeamRun{Action: "recover", TaskID: task.ID, Actor: "web", AttemptID: text(r.data, "attempt_id"), Reason: strings.TrimSpace(text(r.data, "reason")), PlatformID: plan.ID, PlatformOrigin: p.Fingerprint(), PlatformStatus: &status, WorkerActive: &active})
+	if e != nil {
+		return nil, e
+	}
+	out := object{"ok": true}
+	if delegated {
+		s.noteRecovery(r, task.BoardTargets, "flash", task.ID, out)
+	}
+	reply, e := s.registry.Receipt(r.ctx, stationtask.ReceiptQuery{Actor: "web", TaskID: &task.ID})
+	if e != nil || reply.Task == nil {
+		return nil, problem(503, "恢复已记录，请重新读取原团队任务")
+	}
+	out["task"] = reply.Task
+	return out, nil
+}

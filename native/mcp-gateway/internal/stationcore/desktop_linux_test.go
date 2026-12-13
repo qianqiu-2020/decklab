@@ -1,0 +1,395 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func desktopFixture(t *testing.T) *apiFixture {
+	t.Helper()
+	for _, name := range []string{"HARDWARE", "FLASH", "PROFILES", "DESKTOP", "AGENT_TOKENS_FILE", "DESKTOP_WORKER"} {
+		t.Setenv("DECKLAB_"+name, "")
+	}
+	return apiStation(t, false)
+}
+
+func TestDesktopNativeConfigure(t *testing.T) {
+	f := desktopFixture(t)
+	list := func() object { return f.call(t, "desktop/sessions?serial="+f.a.serial(), nil, 200) }
+	first := list()
+	if first["supported"] != false {
+		t.Fatal("new board should have no binding")
+	}
+	config := object{"serial": f.a.serial(), "revision": first["setup"].(object)["revision"], "provider": "rdp", "transport": "network", "host": "example.test", "port": 3389, "username": "operator", "password": "synthetic-value", "allow_agent": false}
+	saved := f.call(t, "desktop/configure", config, 200)
+	raw, _ := json.Marshal(saved)
+	if bytes.Contains(raw, []byte("synthetic-value")) || bytes.Contains(raw, []byte("secret_url")) {
+		t.Fatal("private configuration escaped")
+	}
+	f.call(t, "desktop/configure", config, 409)
+	config["revision"] = saved["setup"].(object)["revision"]
+	config["reuse_password"] = true
+	delete(config, "password")
+	config["host"] = "other.example.test"
+	f.call(t, "desktop/configure", config, 409)
+	config["host"] = "example.test"
+	f.call(t, "desktop/configure", config, 200)
+	agent := f.call(t, "desktop/open", object{"actor": "test-agent", "serial": f.a.serial()}, 404)
+	if agent["details"] != nil {
+		t.Fatal("unauthorized request reached worker")
+	}
+}
+
+// A tiny synthetic RFB endpoint for the actual native worker binary. The
+// service only accepts a single loopback connection and sends a 4 x 3 image.
+func desktopRFB(t *testing.T) (int, <-chan []byte) {
+	t.Helper()
+	listener, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	events := make(chan []byte, 64)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c, e := listener.Accept()
+		if e != nil {
+			return
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(12 * time.Second))
+		in := bufio.NewReader(c)
+		exchange := func(data []byte, count int64) bool {
+			if _, e := c.Write(data); e != nil {
+				return false
+			}
+			_, e := io.CopyN(io.Discard, in, count)
+			return e == nil
+		}
+		header := make([]byte, 24)
+		header[1], header[3] = 4, 3
+		if !exchange([]byte("RFB 003.008\n"), 12) || !exchange([]byte{1, 1}, 1) || !exchange(make([]byte, 4), 1) || !exchange(header, 40) {
+			return
+		}
+		for {
+			kind, e := in.ReadByte()
+			if e != nil {
+				return
+			}
+			n := map[byte]int{3: 9, 4: 7, 5: 5, 6: 7}[kind]
+			if n == 0 {
+				return
+			}
+			msg := make([]byte, n+1)
+			msg[0] = kind
+			if _, e = io.ReadFull(in, msg[1:]); e != nil {
+				return
+			}
+			if kind == 3 {
+				if msg[1] == 1 {
+					continue
+				}
+				data := []byte{3, 0, 0, 0, 0, 0, 0, 2, 'A', 0xe9, 0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 3, 0, 0, 0, 0}
+				if _, e = c.Write(append(data, bytes.Repeat([]byte{56, 99, 255, 0}, 12)...)); e != nil {
+					return
+				}
+				continue
+			}
+			if kind == 6 {
+				size := binary.BigEndian.Uint32(msg[4:])
+				if size > 32768 {
+					return
+				}
+				body := make([]byte, size)
+				if _, e = io.ReadFull(in, body); e != nil {
+					return
+				}
+				msg = append(msg, body...)
+			}
+			select {
+			case events <- msg:
+			default:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		listener.Close()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("desktop worker connection retained")
+		}
+	})
+	return listener.Addr().(*net.TCPAddr).Port, events
+}
+func openSynthetic(t *testing.T) (*apiFixture, object, <-chan []byte) {
+	return openSyntheticFor(t, "web")
+}
+func openSyntheticFor(t *testing.T, actor string) (*apiFixture, object, <-chan []byte) {
+	t.Helper()
+	path := os.Getenv("DECKLAB_TEST_DESKTOP_WORKER")
+	if path == "" {
+		t.Skip("set DECKLAB_TEST_DESKTOP_WORKER to a locally built desktop-worker")
+	}
+	port, events := desktopRFB(t)
+	f := desktopFixture(t)
+	f.s.config.DesktopWorker = path
+	base := object{"serial": f.a.serial(), "client_id": "tabA", "actor": actor}
+	setup := f.call(t, "desktop/sessions?serial="+f.a.serial(), nil, 200)["setup"].(object)
+	config := object{"serial": f.a.serial(), "revision": setup["revision"], "provider": "vnc", "host": "127.0.0.1", "port": port, "allow_agent": true}
+	f.call(t, "desktop/configure", config, 200)
+	sess := f.call(t, "desktop/open", base, 200)["session"].(object)
+	if sess["connection_id"] != f.a.id || sess["provider"] != "vnc" || sess["transport"] != "network" {
+		t.Fatal("wrong desktop identity")
+	}
+	base["sid"] = sess["id"]
+	f.call(t, "desktop/configure", config, 423)
+	return f, base, events
+}
+
+func TestDesktopNativeLifecycle(t *testing.T) {
+	f, base, events := openSynthetic(t)
+	other := maps.Clone(base)
+	other["client_id"] = "tabB"
+	f.call(t, "desktop/open", other, 423)
+	f.call(t, "desktop/close", other, 403)
+	f.call(t, "desktop/frame?serial="+f.a.serial()+"&sid="+text(base, "sid")+"&client_id=tabB", nil, 403)
+	get := func() string {
+		frame := f.call(t, "desktop/frame?serial="+f.a.serial()+"&sid="+text(base, "sid")+"&client_id=tabA", nil, 200)["frame"].(object)
+		if frame["width"] != float64(4) || frame["height"] != float64(3) {
+			t.Fatal("wrong screenshot geometry")
+		}
+		return text(frame, "id")
+	}
+	send := func(data object) object {
+		accepted := f.call(t, "desktop/input", data, 202)
+		return f.waitJob(t, text(accepted["task"].(object), "id"))
+	}
+	cmd := maps.Clone(base)
+	cmd["action"], cmd["frame_id"], cmd["request_id"] = "click", get(), "desktop-first"
+	cmd["x"], cmd["y"], cmd["button"] = 2, 1, "right"
+	current := get()
+	if task := send(cmd); task["state"] != "failed" || task["outcome"] != "not-issued" {
+		t.Fatal(task["state"], task["outcome"])
+	}
+	cmd["frame_id"], cmd["request_id"] = current, "desktop-next"
+	preview := f.call(t, "desktop/preview?serial="+f.a.serial()+"&connection_id="+f.a.id, nil, 200)
+	if preview["state"] != "watching" || preview["frame"] != nil || preview["session"] != nil {
+		t.Fatal("spectator gained authority")
+	}
+	task := send(cmd)
+	if task["state"] != "completed" || task["outcome"] != "acknowledged" || task["result"].(object)["desktop_route"] != "vnc-network" {
+		t.Fatalf("incorrect desktop task: %v", task)
+	}
+	for _, mask := range []byte{0, 4, 0} {
+		select {
+		case msg := <-events:
+			if !bytes.Equal(msg, []byte{5, mask, 0, 2, 0, 1}) {
+				t.Fatal("wrong mouse input")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing mouse input")
+		}
+	}
+	current = get()
+	if send(cmd)["id"] != task["id"] {
+		t.Fatal("repeated command lost original receipt")
+	}
+	cmd["x"] = 1
+	f.call(t, "desktop/input", cmd, 409)
+	clip := maps.Clone(base)
+	clip["action"], clip["frame_id"], clip["connection_id"] = "read", current, f.a.id
+	if resp := f.call(t, "desktop/clipboard", clip, 200); resp["text"] != "Aé" {
+		t.Fatal("clipboard text missing")
+	}
+	clip["action"], clip["text"], clip["request_id"] = "write", "测试", "desktop-clip"
+	f.call(t, "desktop/clipboard", clip, 400)
+	clip["text"] = "private clipboard"
+	accepted := f.call(t, "desktop/clipboard", clip, 202)
+	receipt := f.waitJob(t, text(accepted["task"].(object), "id"))
+	raw, _ := json.Marshal(receipt)
+	if bytes.Contains(raw, []byte("private clipboard")) || receipt["result"].(object)["application_result"] != "clipboard-only" {
+		t.Fatal("unsafe clipboard receipt")
+	}
+	select {
+	case msg := <-events:
+		if msg[0] != 6 || string(msg[8:]) != "private clipboard" {
+			t.Fatal("unexpected replay or clipboard value")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing clipboard input")
+	}
+	if f.a.input.owner() == nil {
+		t.Fatal("input owner missing")
+	}
+	other["takeover"], other["connection_id"] = true, f.a.id
+	f.call(t, "desktop/close", other, 200)
+	if f.a.input.owner() != nil {
+		t.Fatal("input owner leaked")
+	}
+}
+
+func TestDesktopNativeStream(t *testing.T) {
+	f, base, events := openSynthetic(t)
+	addr := "ws" + strings.TrimPrefix(f.server.URL, "http") + "/api/desktop/stream?" + url.Values{"key": {f.a.key()}, "sid": {text(base, "sid")}, "client_id": {"tabA"}}.Encode()
+	for _, protocol := range []string{desktopControl, desktopView} {
+		dial := websocket.Dialer{Subprotocols: []string{protocol}}
+		ws, resp, e := dial.Dial(addr, http.Header{"Origin": {f.server.URL}, "X-Decklab-Desktop-Origin": {f.server.URL}, "X-Decklab-Owner": {"1"}})
+		if e != nil {
+			if resp != nil {
+				resp.Body.Close()
+				t.Fatal(e, resp.StatusCode)
+			}
+			t.Fatal(e)
+		}
+		defer ws.Close()
+		ws.SetReadDeadline(time.Now().Add(4 * time.Second))
+		read := func(kind string) object {
+			t.Helper()
+			for {
+				var result object
+				if e := ws.ReadJSON(&result); e != nil {
+					t.Fatal(e)
+				}
+				if kind != "frame" && result["type"] == "frame" && result["reset"] == false {
+					continue
+				}
+				if result["type"] != kind {
+					t.Fatalf("want %s got %v", kind, result["type"])
+				}
+				return result
+			}
+		}
+		if read("ready")["view_only"] != (protocol == desktopView) {
+			t.Fatal("wrong stream privilege")
+		}
+		frame := read("frame")
+		if frame["reset"] != true || frame["rect_width"] != float64(4) {
+			t.Fatal("incomplete initial frame")
+		}
+		ws.WriteJSON(object{"type": "observed", "frame_id": frame["frame_id"], "sequence": frame["sequence"]})
+		read("observed")
+		ws.WriteJSON(object{"type": "input", "seq": 1, "event": object{"type": "pointer", "buttons": 1, "x": 1, "y": 1}, "frame_id": frame["frame_id"]})
+		if protocol == desktopView {
+			read("error")
+		} else {
+			read("ack")
+			select {
+			case msg := <-events:
+				if msg[0] != 5 || msg[1] != 1 {
+					t.Fatal("live pointer not pressed")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("pointer missing")
+			}
+			ws.WriteJSON(object{"type": "release_all", "seq": 2})
+			if read("ack")["release_confirmed"] != true {
+				t.Fatal("release unconfirmed")
+			}
+			if read("frame")["frame_id"] == frame["frame_id"] {
+				t.Fatal("release did not fence stale observations")
+			}
+			select {
+			case msg := <-events:
+				if msg[0] != 5 || msg[1] != 0 {
+					t.Fatal("pointer not released")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("missing release")
+			}
+		}
+		ws.Close()
+		d := f.s.desktops.get(f.a.serial())
+		if d == nil {
+			t.Fatal("normal stream teardown closed the desktop")
+		}
+		d.mu.Lock()
+		done := d.streamDone
+		d.mu.Unlock()
+		if done != nil {
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("stream did not release")
+			}
+		}
+	}
+	select {
+	case <-events:
+		t.Fatal("view-only stream sent input")
+	default:
+	}
+	f.call(t, "desktop/close", base, 200)
+}
+
+func TestDesktopNativeRevocation(t *testing.T) {
+	f, base, _ := openSyntheticFor(t, "shared-agent/1234567890abcdef")
+	actor := text(base, "actor")
+	get := "desktop/frame?serial=" + f.a.serial() + "&sid=" + text(base, "sid")
+	req, e := http.NewRequest("GET", f.server.URL+"/api/"+get, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	req.Header.Set("X-DeckLab-Actor", actor)
+	resp, e := f.client.Do(req)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var reply object
+	e = json.NewDecoder(resp.Body).Decode(&reply)
+	resp.Body.Close()
+	if e != nil || resp.StatusCode != 200 {
+		t.Fatal("agent frame rejected", e)
+	}
+	cmd := maps.Clone(base)
+	cmd["frame_id"], cmd["action"], cmd["request_id"], cmd["keys"] = reply["frame"].(object)["id"], "key", "desktop-agent", []string{"a"}
+	task := f.call(t, "desktop/input", cmd, 202)["task"].(object)
+	done := f.waitJob(t, text(task, "id"))
+	if done["state"] != "completed" || f.a.input.owner() == nil {
+		t.Fatal("missing agent input receipt or owner", done["error"])
+	}
+	f.call(t, "agent-revoke", object{"actor": actor, "revocation_generation": 1}, 200)
+	if f.a.input.owner() != nil || f.s.desktops.get(f.a.serial()) != nil {
+		t.Fatal("revocation left an active desktop")
+	}
+	f.call(t, "desktop/open", base, 403)
+}
+
+func TestDesktopNativeLeaseAndStaleConnection(t *testing.T) {
+	f, base, events := openSynthetic(t)
+	data := object{"serial": f.a.serial(), "scope": "board", "connection_id": f.a.id, "client_id": "different"}
+	lease := f.call(t, "input-claim", data, 200)["execution_lease"]
+	cmd := maps.Clone(base)
+	frame := f.call(t, "desktop/frame?serial="+f.a.serial()+"&sid="+text(base, "sid")+"&client_id=tabA", nil, 200)["frame"].(object)
+	cmd["frame_id"], cmd["action"], cmd["request_id"], cmd["keys"] = frame["id"], "key", "desktop-blocked", []string{"a"}
+	row := f.call(t, "desktop/input", cmd, 202)["task"].(object)
+	if task := f.waitJob(t, text(row, "id")); task["outcome"] != "not-issued" || task["state"] != "failed" {
+		t.Fatal("lease did not prevent input")
+	}
+	data["execution_lease"] = lease
+	f.call(t, "input-release", data, 200)
+	cmd["connection_id"] = randomID()
+	f.call(t, "desktop/input", cmd, 404)
+	select {
+	case <-events:
+		t.Fatal("invalid lease or connection sent input")
+	default:
+	}
+	f.call(t, "desktop/close", base, 200)
+}

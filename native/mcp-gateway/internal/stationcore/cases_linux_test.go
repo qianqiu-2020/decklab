@@ -1,0 +1,224 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"decklab/mcp-gateway/internal/stationadb"
+)
+
+type caseChannel struct {
+	f              *apiFixture
+	mode           string
+	posts, lookups atomic.Int32
+}
+
+func (c *caseChannel) Engine() string { return "simulated" }
+func (c *caseChannel) Close() error   { return nil }
+
+var unitPattern = regexp.MustCompile(`--unit=decklab-case-([a-f0-9]{24})-([0-9]+)(?:-([0-9]+))?`)
+
+const testCaseMedia = `model=SpacemiT K3 CoM260 IFX
+firmware=sample
+distribution=debian
+multi_user=active
+root=01234567-0123-4567-8901-0123456789ab ext4 rw,relatime
+root_path=/devices/example.ufshc/host0
+disk_model=sample
+esp_partuuid=01234567-0123-4567-8901-0123456789ab
+entry=Linux/UFS(0)/HD(01234567-0123-4567-8901-0123456789ab)
+`
+
+func (c *caseChannel) Run(ctx context.Context, script string, in io.Reader, out, stderr io.Writer) (int, error) {
+	if strings.Contains(script, "efibootmgr -v") {
+		io.WriteString(out, testCaseMedia)
+		return 0, nil
+	}
+	m := unitPattern.FindStringSubmatch(script)
+	if m == nil || !strings.Contains(script, sampleBoot) {
+		return 125, nil
+	}
+	c.posts.Add(1)
+	tag := "DECKLAB-CASE " + m[1] + " " + m[2]
+	if m[3] != "" {
+		tag += " STEP " + m[3]
+	}
+	serial := "BOARD-1"
+	data := "\n" + tag + " ISSUED\r\n" + tag + " OUTPUT\r\nhello\n" + tag + " OUTPUT-END\r\n"
+	extra := ""
+	switch c.mode {
+	case "identity":
+		serial = "OTHER"
+	case "rtc":
+		data = "\n" + tag + " ARMED\r\n"
+		extra = `,"rtc_wake":{"counter_source":"RTC 专用中断","counter_before":1,"counter_after":3,"deep_entries":1,"deep_exits":1,"service_result":"success","service_exit_code":0,"alarm_cleared":true}`
+	case "rtc-incomplete":
+		data = "\n" + tag + " ARMED\r\n"
+	case "reboot":
+		c.f.a.stream.append([]byte("\n" + tag + " ISSUED\r\nnor m:0x1 d:0x2\n"))
+		return 0, nil
+	case "rejected":
+		io.WriteString(stderr, "Failed to start transient service unit: Permission denied.\n")
+		return 1, nil
+	}
+	data += fmt.Sprintf("%s RESULT {\"serial\":%q,\"boot_id\":%q,\"status\":\"passed\",\"reason\":\"ok\"%s}\r\n", tag, serial, sampleBoot, extra)
+	c.f.a.stream.append([]byte(data))
+	if c.mode == "dropped" {
+		return -1, io.ErrUnexpectedEOF
+	}
+	return 0, nil
+}
+func newCaseFixture(t *testing.T, mode string) *caseChannel {
+	f := apiStation(t, false)
+	c := &caseChannel{f: f, mode: mode}
+	client := new(simulatedCommand).client()
+	client.Identify = func(context.Context, string) (stationadb.Device, error) {
+		c.lookups.Add(1)
+		boot := sampleBoot
+		if mode == "reboot" && c.posts.Load() > 0 {
+			boot = "11234567-0123-4567-8901-0123456789ab"
+		}
+		return stationadb.Device{Serial: "BOARD-1", UID: "0", Model: "SpacemiT K3 CoM260 IFX", BootID: boot, Consoles: "ttyS0 hvc0"}, nil
+	}
+	client.Prepare = func(context.Context, stationadb.Device) (stationadb.Channel, error) { return c, nil }
+	f.s.config.ADB = client
+	return c
+}
+func TestCaseLibraryAndWiring(t *testing.T) {
+	c := newCaseFixture(t, "")
+	f := c.f
+	saved := object{"name": " Demo ", "timeout": 5, "commands": []object{{"command": "printf ok\r\n"}}}
+	item := child(f.call(t, "board-test-cases", saved, 200), "case")
+	if item["name"] != "Demo" || item["revision"] != float64(1) {
+		t.Fatal("case not normalized")
+	}
+	saved["id"], saved["revision"] = item["id"], item["revision"]
+	f.call(t, "board-test-cases", saved, 200)
+	f.call(t, "board-test-cases", saved, 409)
+	f.call(t, "board-test-cases", object{"name": "bad", "timeout": 5, "commands": []object{{"command": "x", "expected": "line\nbreak"}}}, 400)
+	f.call(t, "board-test-cases", object{"name": "bad", "timeout": 5, "commands": []object{{"command": "x", "extra": "ignored?"}}}, 400)
+	if rows := f.call(t, "board-test-cases", nil, 200)["cases"].([]any); len(rows) != 3 {
+		t.Fatal("case definitions missing")
+	}
+	f.call(t, "board-test-cases", object{"action": "delete", "id": item["id"], "revision": 2}, 200)
+	path := "hardware?serial=BOARD-1&connection_id=" + f.a.id
+	key := text(f.call(t, path+"&adb_discovery=start", nil, 200), "adb_scan")
+	for range 2 {
+		reply := f.call(t, path+"&adb_binding=1&adb_scan="+key, nil, 200)
+		if child(reply, "adb_binding")["boot_id"] != sampleBoot {
+			t.Fatal("stale binding")
+		}
+	}
+	if key == "" || c.lookups.Load() != 1 {
+		t.Fatal("scan was not shared")
+	}
+	f.call(t, path+"&adb_binding=1&adb_scan=expired", nil, 409)
+	if rows := f.call(t, path+"&test_cases=1", nil, 200)["test_cases"].([]any); len(rows) != 2 {
+		t.Fatal("availability")
+	}
+}
+func TestCaseExecution(t *testing.T) {
+	for _, mode := range []string{"ok", "mismatch", "identity", "rejected", "dropped", "rtc", "rtc-incomplete", "reboot"} {
+		t.Run(mode, func(t *testing.T) {
+			c := newCaseFixture(t, mode)
+			f := c.f
+			args := object{"kind": "board-test", "request_id": randomID(), "serial": "BOARD-1", "connection_id": f.a.id, "rounds": 1}
+			expect, count := "completed", int32(1)
+			switch mode {
+			case "rtc", "rtc-incomplete":
+				args["case"] = rtcCase
+			case "reboot":
+				args["case"] = rebootCase
+			default:
+				wanted := "hello"
+				if mode == "mismatch" {
+					wanted = "not present"
+				}
+				item := child(f.call(t, "board-test-cases", object{"name": "demo", "timeout": 30, "commands": []object{{"command": "echo hello", "expected": wanted}, {"command": "echo other"}}}, 200), "case")
+				args["case"], args["case_revision"] = item["id"], item["revision"]
+				if mode == "ok" || mode == "dropped" {
+					count = 2
+				}
+			}
+			if mode == "mismatch" || mode == "identity" || mode == "rejected" || mode == "rtc-incomplete" {
+				expect = "failed"
+			}
+			id := text(child(f.call(t, "task-start", args, 202), "task"), "id")
+			task := f.waitJob(t, id)
+			result := child(task, "result")
+			if task["state"] != expect || c.posts.Load() != count {
+				t.Fatalf("unexpected %v %v posts %d", task["state"], task["error"], c.posts.Load())
+			}
+			hold := mode == "identity" || mode == "rtc-incomplete"
+			if result["cleanup_confirmed"] == hold || hold && task["outcome"] != "unknown" {
+				t.Fatalf("invalid cleanup %v %v", result["cleanup_confirmed"], task["outcome"])
+			}
+			if text(result, "report_artifact_id") == "" {
+				t.Fatalf("missing report %v", result["report_artifact_error"])
+			}
+			evidence := f.call(t, "board-test-cases?view=round&serial=BOARD-1&task_id="+id+"&round=1", nil, 200)
+			if mode != "rejected" && child(evidence, "serial_artifact")["sha256"] == nil {
+				t.Fatal("missing serial artifact")
+			}
+			if text(child(f.call(t, "task-start", args, 202), "task"), "id") != id || c.posts.Load() != count {
+				t.Fatal("replayed command")
+			}
+			args["rounds"] = 3
+			f.call(t, "task-start", args, 409)
+		})
+	}
+}
+func TestCaseTargetShell(t *testing.T) {
+	d := stationadb.Device{Serial: "BOARD-1", BootID: sampleBoot}
+	for _, id := range []string{"shell", rebootCase, rtcCase} {
+		path := filepath.Join(t.TempDir(), "serial.log")
+		payload := casePayload(d, id, path, "sample", "marker", "printf '%s' 'line $1'", 2)
+		if strings.Contains(payload, "python") {
+			t.Fatal("unexpected runtime")
+		}
+		_, encoded, _ := strings.Cut(payload, "printf %s ")
+		encoded, _, _ = strings.Cut(encoded, " | base64")
+		source, e := base64.StdEncoding.DecodeString(encoded)
+		if e != nil {
+			t.Fatal(e)
+		}
+		// Syntax-only validation for power operations. Exercise only the saved
+		// fixture command, replacing the identity probe with a constant.
+		cmd := exec.Command("/bin/sh", "-n")
+		cmd.Stdin = strings.NewReader(string(source))
+		if output, e := cmd.CombinedOutput(); e != nil {
+			t.Fatal(e, string(output))
+		}
+		if id != "shell" {
+			continue
+		}
+		safe := strings.Replace(string(source), caseIdentity(d), "serial=BOARD-1\n", 1)
+		safe = strings.ReplaceAll(safe, "$(cat /proc/sys/kernel/random/boot_id)", sampleBoot)
+		cmd = exec.Command("/bin/sh")
+		cmd.Stdin = strings.NewReader(safe)
+		if e := cmd.Run(); e != nil {
+			t.Fatal(e)
+		}
+		raw, e := os.ReadFile(path)
+		if e != nil {
+			t.Fatal(e)
+		}
+		_, data, _ := strings.Cut(string(raw), "marker RESULT ")
+		var reply object
+		if json.Unmarshal([]byte(data), &reply) != nil || reply["status"] != "passed" || !strings.Contains(string(raw), "line $1") {
+			t.Fatal("invalid shell result")
+		}
+	}
+}

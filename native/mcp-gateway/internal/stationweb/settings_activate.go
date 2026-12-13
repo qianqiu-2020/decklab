@@ -1,0 +1,142 @@
+//go:build decklab_registry_slice
+
+package stationweb
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationsettings"
+)
+
+func (s *Server) prepareSettings(ctx context.Context, plan *stationsettings.Plan) error {
+	env, old := plan.Environment, plan.Active
+	remote := old["BACKEND_URL"] != ""
+	if remote {
+		plan.Phase("checking-backend-config")
+		if _, e := Remote(env["BACKEND_URL"], env["BACKEND_TOKEN"], env["BACKEND_CA"]); e != nil {
+			return &stationsettings.Failure{Status: 400, Message: "远程 Web 节点必须配置有效后端 HTTPS 地址"}
+		}
+	}
+	if env["PORT"] != old["PORT"] || env["BIND"] != old["BIND"] {
+		plan.Phase("checking-web-listener")
+		port := env["PORT"]
+		if port == old["PORT"] {
+			port = "0"
+		}
+		var lc net.ListenConfig
+		l, e := lc.Listen(ctx, "tcp", net.JoinHostPort(env["BIND"], port))
+		if e != nil {
+			return &stationsettings.Failure{Status: 409, Message: "新监听地址不可用，当前服务保留"}
+		}
+		l.Close()
+	}
+	if env["HTTPS_CERT_MODE"] == "provided" || env["HTTPS_CERT_MODE"] == "auto" && env["HTTPS_CERT"] != "" {
+		if _, e := tls.LoadX509KeyPair(env["HTTPS_CERT"], env["HTTPS_KEY"]); e != nil {
+			return &stationsettings.Failure{Status: 400, Message: "无法加载 HTTPS 证书或私钥"}
+		}
+	}
+	if remote || plan.Collector || old["STATIC"] != env["STATIC"] {
+		plan.Phase("checking-service-paths")
+		if f, e := os.Stat(filepath.Join(env["STATIC"], "index.html")); e != nil || !f.Mode().IsRegular() {
+			return &stationsettings.Failure{Status: 400, Message: "页面资源目录缺少 index.html"}
+		}
+		dirs := []string{env["BASE"]}
+		if plan.Collector {
+			dirs = append(dirs, filepath.Dir(env["SOCKET"]), filepath.Dir(env["HANDOFF"]))
+		}
+		for _, dir := range dirs {
+			if !writableSettingsDir(dir) {
+				return &stationsettings.Failure{Status: 400, Message: "新数据或通信目录不可写"}
+			}
+		}
+	}
+	if !plan.Collector {
+		return nil
+	}
+	current, next := s.cfg.Backend, s.cfg.Backend
+	if env["SOCKET"] != old["SOCKET"] {
+		if _, e := os.Lstat(env["SOCKET"]); !os.IsNotExist(e) {
+			return &stationsettings.Failure{Status: 409, Message: "新通信路径已被占用，当前服务保留"}
+		}
+		next, _ = Unix(env["SOCKET"])
+	}
+	plan.Phase("waiting-collector-ready")
+	if !waitSettings(ctx, current, "", 5*time.Second) {
+		return &stationsettings.Failure{Status: 503, Message: "采集器尚未就绪，请检查服务状态后重试"}
+	}
+	plan.Phase("requesting-collector-restart")
+	// The restart is submitted once. A lost reply is not safe to replay.
+	request, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	body, _ := json.Marshal(object{"revision": plan.Revision})
+	res, e := current.send(request, http.MethodPost, "/api/settings-activate", nil, ownerHeaders(), body)
+	uncertain := &stationsettings.Failure{Status: 503, Message: "采集器连接中断，可能已开始应用；请先检查状态", Unknown: true}
+	if e != nil {
+		return uncertain
+	}
+	defer res.Body.Close()
+	result, e := readObject(res.Body, 65536)
+	if e != nil {
+		return uncertain
+	}
+	if res.StatusCode >= 400 {
+		f := &stationsettings.Failure{Status: res.StatusCode, Message: "采集器拒绝应用配置"}
+		if res.StatusCode == 423 {
+			f.Message = "存在任务或设备占用，请先处理"
+			f.Blocker = str(result, "blocker")
+			if taskID.MatchString(str(result, "blocking_task_id")) {
+				f.TaskID = str(result, "blocking_task_id")
+			}
+		}
+		return f
+	}
+	if res.StatusCode != 202 || result["ok"] != true || result["state"] != "restarting" {
+		return uncertain
+	}
+	if !s.cfg.Settings.Combined {
+		plan.Wait = func() error {
+			if !waitSettings(context.Background(), next, plan.Revision, 30*time.Second) {
+				return &stationsettings.Failure{Status: 504, Message: "尚未核实采集器加载目标配置", Unknown: true}
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+func writableSettingsDir(dir string) bool {
+	if os.MkdirAll(dir, 0700) != nil {
+		return false
+	}
+	f, e := os.CreateTemp(dir, ".settings-check-")
+	if e != nil {
+		return false
+	}
+	closeErr := f.Close()
+	return os.Remove(f.Name()) == nil && closeErr == nil
+}
+
+func waitSettings(ctx context.Context, l *Link, revision string, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		health, code, e := l.query(ctx, "/api/settings-health", nil, ownerHeaders())
+		if e == nil && code == 200 && health["restarting"] == false && (revision == "" || health["revision"] == revision) {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+		}
+	}
+}

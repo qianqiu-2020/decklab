@@ -188,7 +188,7 @@ func validateWiring(doc object) error {
 			physical[k] = true
 		}
 	}
-	return nil
+	return validateManagedWiring(doc)
 }
 
 func readHA(ctx context.Context, origin, token string) (object, error) {

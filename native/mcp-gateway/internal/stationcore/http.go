@@ -122,6 +122,11 @@ func parseRequest(r *http.Request) (request, error) {
 		if e != nil || len(body) > 2<<20 {
 			return req, bad
 		}
+		if req.path == "backend-settings" || req.path == "settings-activate" {
+			if _, err := strictjson.Decode(body); err != nil {
+				return req, bad
+			}
+		}
 		decoder := json.NewDecoder(bytes.NewReader(body))
 		decoder.UseNumber()
 		if decoder.Decode(&req.data) != nil || req.data == nil || decoder.Decode(new(any)) != io.EOF {
@@ -168,6 +173,9 @@ func parseRequest(r *http.Request) (request, error) {
 	if e = req.readPrincipal(r.Header.Get("X-DeckLab-Recovery-Maintainer")); e != nil {
 		return req, e
 	}
+	if e = req.parseFleet(r.Header); e != nil {
+		return req, e
+	}
 	return req, nil
 }
 func (r request) metadataActor() string {
@@ -196,6 +204,16 @@ func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
 		respond(w, 400, nil, e)
 		return
 	}
+	if s.serveSettings(w, raw, r) {
+		return
+	}
+	if r.data != nil {
+		if !s.config.Settings.BeginWrite() {
+			respond(w, 423, nil, problem(423, "正在应用配置"))
+			return
+		}
+		defer s.config.Settings.EndWrite()
+	}
 	if r.path == "agent-revoke" && r.data != nil {
 		reply, e := s.revoke(r)
 		respond(w, 200, reply, e)
@@ -213,6 +231,10 @@ func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
 		return
 	}
 	defer finish()
+	if r.path == "desktop/stream" && r.data == nil {
+		s.desktopStream(w, raw, r)
+		return
+	}
 	if r.data == nil && r.path == "artifact-download" {
 		if e = s.downloadArtifact(w, raw, r); e != nil {
 			respond(w, 404, nil, e)
@@ -243,6 +265,15 @@ func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
 }
 
 func (s *Station) handle(r request) (int, object, error) {
+	if r.path == "board-test-cases" || r.path == "team-test-cases" {
+		return s.cases(r)
+	}
+	if r.path == "plugins/board-control" {
+		return s.boardPlugins(r)
+	}
+	if strings.HasPrefix(r.path, "desktop/") {
+		return s.desktop(r)
+	}
 	if r.path == "device-preferences" || r.path == "probe-settings" {
 		data, err := s.preferences(r)
 		return 200, data, err
@@ -267,8 +298,8 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 200, d, e
 		case "health":
 			return 200, s.health(), nil
-		case "settings-health":
-			return 200, object{"restarting": false}, nil
+		case "diagnostics":
+			return 200, s.settingsDiagnostics(), nil
 		case "devices":
 			return 200, s.inventory(r.ctx, r.owner, r.connection != ""), nil
 		case "hardware":
@@ -431,7 +462,7 @@ func (s *Station) health() object {
 		registry = "degraded"
 	}
 	store := s.storage()
-	return object{"role": "collector", "registry_owner": "go", "registry": object{"state": registry}, "version": s.config.Version, "started": float64(s.started.UnixNano()) / 1e9, "uptime": time.Since(s.started).Seconds(), "devices": len(rows), "online": online, "pending": pending, "offline": len(rows) - pending - online, "disk_total": store["total"], "disk_free": store["free"], "storage": store, "logging_ok": len(failures) == 0, "log_errors": failures}
+	return object{"role": "collector", "registry_owner": "go", "registry": object{"state": registry}, "version": s.config.Version, "started": float64(s.started.UnixNano()) / 1e9, "uptime": time.Since(s.started).Seconds(), "devices": len(rows), "online": online, "pending": pending, "offline": len(rows) - pending - online, "disk_total": store["total"], "disk_free": store["free"], "storage": store, "retention": s.retentionStatus(), "logging_ok": len(failures) == 0, "log_errors": failures}
 }
 
 func (s *Station) revoke(r request) (object, error) {
@@ -444,6 +475,7 @@ func (s *Station) revoke(r request) (object, error) {
 		return nil, e
 	}
 	s.jobs.abortActor(r.actor)
+	s.desktops.close(r.actor)
 	stopped, e := s.registry.StopActor(r.ctx, r.actor)
 	if e != nil {
 		return nil, e
@@ -553,10 +585,11 @@ func (s *Station) tasks(r request) (object, error) {
 func (s *Station) capabilities() object {
 	return object{
 		"api_version": 1, "version": s.config.Version,
+		"desktop":         desktopContract(),
 		"flashing":        s.flashContract(),
 		"images":          object{"catalog_endpoint": "/api/image-catalog", "library_endpoint": "/api/image-library", "import_endpoint": "/api/image-download", "import_task_kind": "image-download", "prepare_endpoint": "/api/image-prepare", "prepare_task_kind": "image-prepare", "preparation_requires_device": false, "workspace_endpoint": "/api/image-workspace", "workspace_owner_only": true, "directory_location": "control-host", "editable_revisions": true, "companion_firmware_field": "firmware_artifact_id"},
 		"contract":        object{"name": "decklab-execution", "revision": 1},
-		"features":        object{"terminal_stream": true, "image_catalog": true, "managed_artifacts": true, "durable_controller_image_import": true, "controller_archive_import_mode": true, "durable_controller_image_download": true, "image_workspace_edit_lookup": true},
+		"features":        object{"desktop": true, "terminal_stream": true, "image_catalog": true, "managed_artifacts": true, "durable_controller_image_import": true, "controller_archive_import_mode": true, "durable_controller_image_download": true, "image_workspace_edit_lookup": true},
 		"input_ownership": "optional-client", "ssh_provisioning": "profile-controlled",
 		"artifacts":       object{"chunk_size": 1 << 20, "append_body_limit": 2 << 20, "download": "stream", "integrity": "sha256", "actions": []string{"create", "append", "seal", "delete", "download"}},
 		"file_transfer":   object{"transport": "serial", "requires_linux_shell": true, "integrity": "sha256", "channels": []string{"serial", "adb", "ssh"}, "default_channel": "serial", "channel_parameter": "channel", "copy_channel_parameters": []string{"source_channel", "destination_channel"}, "automatic_fallback": false},

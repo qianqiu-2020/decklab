@@ -71,7 +71,7 @@ func (s *Server) hostAllowed(r *http.Request) bool {
 	if e != nil || r.Host == "" || strings.Contains(r.Host, "/") {
 		return false
 	}
-	if host == s.cfg.PublicOrigin || one(host, s.cfg.ManagedOrigins...) {
+	if host == s.cfg.PublicOrigin || one(host, s.managedOrigins()...) {
 		return true
 	}
 	addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
@@ -93,8 +93,7 @@ func (s *Server) hostAllowed(r *http.Request) bool {
 	if host, e := os.Hostname(); e == nil && strings.EqualFold(host, h) {
 		return true
 	}
-	addresses, _ := hostnetwork.Addresses()
-	return one(h, addresses...)
+	return one(h, lanHosts()...)
 }
 
 func (s *Server) access(r *http.Request, p principal) object {
@@ -102,11 +101,11 @@ func (s *Server) access(r *http.Request, p principal) object {
 	admin := p.owner && password
 	maint := p.maintainer() && p.fleet
 	quick := p.owner || maint || p.member != nil && p.member.Allows("POST", "/api/desktop/quick-open", nil, false)
-	lan, _ := hostnetwork.Addresses()
+	lan := lanHosts()
 	if lan == nil {
 		lan = []string{}
 	}
-	origins := s.cfg.ManagedOrigins
+	origins := s.managedOrigins()
 	if origins == nil {
 		origins = []string{}
 	}
@@ -116,18 +115,18 @@ func (s *Server) access(r *http.Request, p principal) object {
 		"share_enabled": admin, "collaboration_enabled": admin, "board_recovery_authorized": p.owner,
 		"maintainer_recovery_authorized": p.recovery(), "usb_topology_enabled": p.owner,
 		"desktop_preview_enabled": p.owner && (password || direct(r)) || maint || p.member != nil, "desktop_quick_connect_enabled": quick,
-		"collaborator": p.member, "settings_enabled": p.owner && s.cfg.SavePassword != nil,
+		"collaborator": p.member, "settings_enabled": p.owner && s.cfg.Settings != nil,
 		"agent_share_enabled": s.mayDelegate(p), "open_access": !password, "managed_auth": s.cfg.RequireLogin,
 		"loopback_open": false, "admin_signed_in": admin, "admin_browser_session": p.session,
 		"maintenance_browser_session": maint, "default_language": s.cfg.Language,
-		"public_origin": s.cfg.PublicOrigin, "managed_https_origins": origins, "share_https_port": nil, "dedicated_https": false,
+		"public_origin": s.publicOrigin(), "managed_https_origins": origins, "share_https_port": nil, "dedicated_https": s.https != nil && s.https.dedicated,
 		"local_origin": s.localOrigin(r), "share_host_allowed": s.hostAllowed(r), "lan_hosts": lan,
 		"mcp_enabled": s.cfg.MCP != nil, "mcp_url": "/mcp", "mcp_error": "",
 	}
 	if s.cfg.MCP == nil {
 		payload["mcp_error"] = "服务端 MCP 尚未启用"
 	}
-	if s.cfg.HTTPS["state"] == "active" {
+	if s.cfg.HTTPS["state"] == "active" && (s.https == nil || s.https.share) {
 		payload["share_https_port"] = s.cfg.HTTPS["port"]
 	}
 	if g := p.grant; g != nil {
@@ -157,6 +156,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure(w, 400, "bad path", "")
 		return
 	}
+	if get && one(path, "/", "/index.html", "/login") {
+		if destination := s.defaultHTTPS(r); destination != "" {
+			redirect(w, destination+path+setupQuery(r))
+			return
+		}
+	}
 	if path == "/mcp" {
 		s.mcp(w, r)
 		return
@@ -169,15 +174,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.accept(w, r, strings.TrimPrefix(path, "/share/"))
 		return
 	}
-	if get && path == "/DeckLab-Root-CA.cer" && s.cfg.CAPath != "" {
-		http.ServeFile(w, r, s.cfg.CAPath)
+	if get && path == "/DeckLab-Root-CA.cer" {
+		if !s.serveCA(w, r) {
+			failure(w, 404, "no local CA", "")
+		}
 		return
 	}
 	if get && path == "/decklabctl.py" && s.cfg.StaticRoot != "" {
 		s.assets.serve(w, r, s.cfg.StaticRoot)
 		return
 	}
+	if path == "/fleet-maintenance" && (get || method == "POST") {
+		s.fleetExchange(w, r)
+		return
+	}
 	p := s.resolve(r)
+	if path == "/api/fleet-node" && (get || method == "POST") {
+		s.fleetSettings(w, r, p)
+		return
+	}
 	if one(path, "/login", "/setup") && (get || method == "POST") || path == "/logout" && method == "POST" || path == "/manage" && get {
 		s.login(w, r, p)
 		return
@@ -200,7 +215,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if s.cfg.Backend.token != "" {
 				mode = "https"
 			}
-			reply(w, 200, object{"ok": true, "role": "control", "pid": os.Getpid(), "version": s.cfg.Version, "web_assets_supported": false, "web_assets": nil, "web_runtime_supported": false, "web_runtime": nil, "backend_transport": mode, "collector_socket": nil, "listeners": object{"http_port": s.cfg.LocalPort, "https": s.cfg.HTTPS}})
+			reply(w, 200, object{"ok": true, "role": "control", "pid": os.Getpid(), "version": s.cfg.Version, "web_assets_supported": false, "web_assets": nil, "web_runtime_supported": false, "web_runtime": nil, "backend_transport": mode, "collector_socket": nil, "listeners": object{"http_port": s.cfg.LocalPort, "https": s.httpsStatus()}})
 		} else if (get || method == "HEAD") && s.cfg.StaticRoot != "" {
 			s.assets.serve(w, r, s.cfg.StaticRoot)
 		} else {
@@ -251,6 +266,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if n == "settings" {
+		s.settings(w, r, p, payload)
+		return
+	}
 	if n == "collaborators" || get && n == "agent-grants" || !get && one(n, "agent-share", "agent-revoke", "share-link", "access-password") {
 		s.share(w, r, p, n, payload)
 		return
@@ -258,6 +277,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c, issue := s.plan(r, p, payload)
 	if issue != nil {
 		failure(w, issue.status, issue.message, issue.code)
+		return
+	}
+	if c.name == "desktop/stream" && !c.post {
+		s.desktopStream(w, r, c)
 		return
 	}
 	s.proxy(w, r, c, body)

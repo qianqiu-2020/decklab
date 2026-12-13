@@ -167,7 +167,7 @@ func (s *Station) slots(r request) (object, error) {
 	if _, ok := r.data["action"]; !ok {
 		action = "list"
 	}
-	cfg, e := stationconfig.Load(stationconfig.Path(s.config.Base))
+	cfg, e := stationconfig.Load(s.settingsPath())
 	if e != nil {
 		return nil, problem(503, "无法读取工位接线")
 	}
@@ -216,7 +216,7 @@ func (s *Station) editSlots(r request, rev string, fn func(*stationconfig.Transa
 	if s.degrading() {
 		return nil, stationtask.ErrRegistryLost
 	}
-	tx, e := stationconfig.Begin(stationconfig.Path(s.config.Base), rev)
+	tx, e := stationconfig.Begin(s.settingsPath(), rev)
 	if errors.Is(e, stationconfig.ErrRevision) {
 		return nil, staleWiring()
 	}
@@ -265,7 +265,7 @@ func (s *Station) commitWiring(r request, tx *stationconfig.Transaction, edited 
 	if e != nil {
 		return nil, e
 	}
-	now, e := stationconfig.Load(stationconfig.Path(s.config.Base))
+	now, e := stationconfig.Load(s.settingsPath())
 	if e != nil {
 		return nil, problem(503, "接线已写入，请重新读取配置")
 	}

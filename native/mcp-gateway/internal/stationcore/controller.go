@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/esphomeboard"
-	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/stationuart"
@@ -49,7 +48,7 @@ func boundedInt(v any, min, max int) (int, bool) {
 type controllerNumbers map[string]int
 
 func (s *Station) numbersFile() string {
-	return stationconfig.Path(s.config.Base) + ".serial-controller-numbers"
+	return s.settingsPath() + ".serial-controller-numbers"
 }
 func (s *Station) loadNumbers() (controllerNumbers, error) {
 	b, e := stationowner.ReadPrivate(s.numbersFile(), 2<<20)

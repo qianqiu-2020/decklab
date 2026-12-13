@@ -120,7 +120,7 @@ func (s *Station) cancelOperation(r request) (object, error) {
 	return object{"ok": true}, e
 }
 func taskKinds() []string {
-	return []string{"serial-command", "adb-command", "ssh-command", "identify", "ssh-connect", "adb-connect", "ssh-enable", "file-upload", "file-download", "file-copy", "hardware-reset", "hardware-enter-download", "hardware-power-on", "hardware-power-off", "hardware-wake", "image-prepare", "image-download", "flash-preview", "flash", "ram-boot", "nor-backup"}
+	return []string{"serial-command", "adb-command", "ssh-command", "identify", "ssh-connect", "adb-connect", "ssh-enable", "file-upload", "file-download", "file-copy", "hardware-reset", "hardware-enter-download", "hardware-power-on", "hardware-power-off", "hardware-wake", "image-prepare", "image-download", "flash-preview", "flash", "ram-boot", "nor-backup", "desktop-input", "board-test"}
 }
 
 var (
@@ -143,6 +143,9 @@ func (r request) only(allowed ...string) bool {
 }
 func (s *Station) submit(r request) (object, error) {
 	id, kind := text(r.data, "request_id"), text(r.data, "kind")
+	if kind == "board-test" {
+		return s.submitCase(r)
+	}
 	if r.share != "" && (kind != "adb-connect" || r.actor != "web") {
 		return nil, problem(403, "invalid shared terminal")
 	}
@@ -413,6 +416,7 @@ func (j *job) execute() {
 	}
 }
 func (j *job) configure(q *stationtask.Transition) {
+	q.ShellCase = j.kind == "board-test"
 	q.TaskID = j.id
 	q.Control = j.boardControl != nil
 	if isTerminalJob(j.kind) {

@@ -1,0 +1,154 @@
+package stationdesktop
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"decklab/mcp-gateway/internal/stationadb"
+)
+
+func TestDesktopNativeCertificateAndHosts(t *testing.T) {
+	hosts := Hosts(Object{"ips": []string{"lo 127.0.0.1", "docker0 192.0.2.1", "eth0 192.0.2.2/24", "eth0 192.0.2.2", "veth1 192.0.2.3", "eth1 fe80::1", "eth2 2001:db8::1/64"}})
+	if !slices.Equal(hosts, []string{"192.0.2.2", "2001:db8::1"}) {
+		t.Fatal("invalid address selection")
+	}
+	fixture := httptest.NewTLSServer(nil)
+	defer fixture.Close()
+	listener, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer listener.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		peer, e := listener.Accept()
+		if e != nil {
+			return
+		}
+		defer peer.Close()
+		if _, e = io.CopyN(io.Discard, peer, 19); e != nil {
+			return
+		}
+		hello, _ := hex.DecodeString("030000130ed000000000000200080002000000")
+		peer.Write(hello)
+		conn := tls.Server(peer, fixture.TLS)
+		conn.Handshake()
+	}()
+	var discover Discovery
+	form := Object{"provider": "rdp", "host": "127.0.0.1", "port": listener.Addr().(*net.TCPAddr).Port}
+	result, e := discover.Scan(t.Context(), "board", "attachment", hosts, form)
+	if e != nil {
+		t.Fatal(e)
+	}
+	<-done
+	rows := result["candidates"].([]Object)
+	hash := sha256.Sum256(fixture.Certificate().Raw)
+	if len(rows) != 1 || rows[0]["certificate_sha256"] != hex.EncodeToString(hash[:]) || rows[0]["certificate_trusted"] != false {
+		t.Fatal("observed certificate was not returned as untrusted")
+	}
+	form["username"], form["candidate_id"], form["certificate_sha256"] = "operator", rows[0]["id"], rows[0]["certificate_sha256"]
+	if _, e = discover.Configure("board", "attachment", hosts, nil, form); !errors.Is(e, ErrChanged) {
+		t.Fatal("new pin accepted without confirmation")
+	}
+	form["trust_certificate"] = true
+	if _, e = discover.Configure("board", "changed", hosts, nil, form); !errors.Is(e, ErrChanged) {
+		t.Fatal("stale candidate reused")
+	}
+	c, e := discover.Configure("board", "attachment", hosts, nil, form)
+	if e != nil || Validate(Object{"boards": Object{"board": c}}) != nil || Fields(c)["certificate_policy"] != "pin" {
+		t.Fatal("confirmed pin rejected")
+	}
+}
+
+type desktopChannel struct {
+	reply  string
+	script string
+}
+
+func (c *desktopChannel) Engine() string { return "simulated" }
+func (c *desktopChannel) Close() error   { return nil }
+func (c *desktopChannel) Run(_ context.Context, script string, in io.Reader, out, stderr io.Writer) (int, error) {
+	b, _ := io.ReadAll(in)
+	c.script = script + "\n" + string(b)
+	_, e := io.WriteString(out, c.reply)
+	return 0, e
+}
+
+func TestDesktopNativeVerifiedLogin(t *testing.T) {
+	d := stationadb.Device{Serial: "BOARD", Transport: "17", BootID: "12345678-0000-0000-0000-000000000001"}
+	channel := new(desktopChannel)
+	pin := strings.Repeat("a", 64)
+	fixture := Object{"stage": "login", "username": "rdp", "password": "synthetic-value", "pin": pin, "port": 3389, "usb_handover_baseline": []any{}}
+	raw, _ := json.Marshal(fixture)
+	channel.reply = string(raw)
+	saved := Object{"provider": "rdp", "transport": "usb", "allow_agent": true}
+	c, stage, e := Login(t.Context(), channel, d, "adb", nil, saved, false, true)
+	if e != nil || stage != "login" || c["usb_rdp_endpoint"] != "17" || c["certificate_sha256"] != pin || c["allow_agent"] != true || c["certificate_policy"] != nil {
+		t.Fatal("incorrect verified GNOME binding")
+	}
+	argv := c["usb_rdp_handover_argv"].([]string)
+	if !strings.Contains(channel.script, "--usb-rdp") || !strings.Contains(channel.script, d.BootID) || !strings.Contains(argv[5], d.BootID) || strings.Contains(argv[5], "synthetic-value") {
+		t.Fatal("unsafe transport handover")
+	}
+	channel.reply = `{"stage":"initial"}`
+	c, stage, e = Login(t.Context(), channel, d, "adb", nil, saved, true, false)
+	if e != nil || stage != "initial" || c != nil || !strings.Contains(channel.script, "--stage-only") {
+		t.Fatal("incorrect stage-only query")
+	}
+	channel.reply = `{"stage":"lxqt-initial","headless":true}`
+	c, stage, e = Login(t.Context(), channel, d, "adb", nil, Object{"provider": "vnc", "transport": "usb"}, false, false)
+	if e != nil || stage != "lxqt-initial" || c["display_kind"] != "virtual" || c["usb_vnc_argv"].([]string)[2] != d.Transport {
+		t.Fatal("invalid WayVNC transport")
+	}
+}
+
+func TestDesktopNativeReservation(t *testing.T) {
+	var writes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, value, ok := r.BasicAuth()
+		if !ok || user != "operator" || value != "synthetic" {
+			w.WriteHeader(401)
+			return
+		}
+		lease := Object{"id": "lease", "task": "demo", "requester": "operator", "state": "reserved", "actions": []string{"desktop"}, "activity": "idle"}
+		if r.Method == "POST" {
+			writes.Add(1)
+			w.WriteHeader(503)
+			return
+		}
+		json.NewEncoder(w).Encode(Object{"data": []Object{{"id": "board", "lease": lease}}})
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "credentials")
+	data, _ := json.Marshal(Object{"origin": server.URL, "username": "operator", "password": "synthetic"})
+	if e := os.WriteFile(path, data, 0600); e != nil {
+		t.Fatal(e)
+	}
+	r := Object{"credential_file": path, "origin": server.URL, "device_id": "board", "lease_id": "lease", "task": "demo", "requester": "operator"}
+	c := Object{"reservation": r}
+	if e := CheckReservation(t.Context(), c, "idle"); e != nil {
+		t.Fatal(e)
+	}
+	if e := Activity(t.Context(), c, "running"); !errors.Is(e, ErrActivity) || writes.Load() != 1 {
+		t.Fatal("lost mutation replayed")
+	}
+	r["task"] = "other"
+	if e := CheckReservation(t.Context(), c); !errors.Is(e, ErrReservation) {
+		t.Fatal("stale lease accepted")
+	}
+}

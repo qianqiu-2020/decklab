@@ -26,6 +26,7 @@ import (
 	"decklab/mcp-gateway/internal/stationimage"
 	"decklab/mcp-gateway/internal/stationlog"
 	"decklab/mcp-gateway/internal/stationowner"
+	"decklab/mcp-gateway/internal/stationsettings"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationterm"
 	"decklab/mcp-gateway/internal/stationuart"
@@ -45,6 +46,8 @@ func (s Settings) request() stationuart.CaptureRequest {
 }
 
 type Options struct {
+	Settings                   *stationsettings.Service
+	DesktopWorker              string
 	FetchImage                 stationimage.Exchange
 	Loaders                    string
 	Flash                      stationflash.Execute
@@ -71,6 +74,10 @@ type Options struct {
 }
 
 type Station struct {
+	adbScans       adbWiringScans
+	retention      retentionState
+	management     boardManagement
+	desktops       desktopPool
 	catalog        stationimage.Catalog
 	imageAdmission sync.Mutex
 	usb            flashScan
@@ -132,6 +139,7 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 }
 
 type attachment struct {
+	pause                boardPause
 	echo                 *echoWatch
 	controller           *controllerProbe
 	shells               shellSet
@@ -190,6 +198,7 @@ func (a *attachment) serial() string {
 func (a *attachment) halt() {
 	if !a.stopping.Swap(true) {
 		close(a.stop)
+		a.pause.interrupt()
 	}
 }
 func (a *attachment) receive() {
@@ -205,14 +214,14 @@ func (a *attachment) readGeneration() *attachment {
 	defer func() {
 		a.halt()
 		a.write.Lock()
-		if a.successor == nil {
+		if a.successor == nil && a.device != nil {
 			a.device.Close()
 		}
 		a.write.Unlock()
 	}()
 	buf := make([]byte, 65536)
 	for {
-		n, healthy, err := a.device.Read(buf, a.stop)
+		n, healthy, err := a.readManaged(buf)
 		a.dispatch.Lock()
 		next := a.successor
 		recipient := a
@@ -262,6 +271,9 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	if !filepath.IsAbs(opts.Base) || opts.Directory == "" || runtime.GOOS != "windows" && !filepath.IsAbs(opts.Directory) {
 		return nil, errors.New("supply an absolute station base and serial directory")
 	}
+	if opts.Settings == nil {
+		opts.Settings = NewSettings(opts.Base, "backend")
+	}
 	if opts.Scrollback == 0 {
 		opts.Scrollback = 256 << 10
 	}
@@ -307,6 +319,9 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 		}
 	}(s)
 	s.initializeWiring()
+	if err = s.validateManagement(); err != nil {
+		return nil, err
+	}
 	if numbers, e := s.loadNumbers(); e == nil {
 		s.numbers.Store(&numbers)
 	}
@@ -376,6 +391,7 @@ func (s *Station) expireStagedFiles() {
 // Run is owned by one service listener. A failed discovery leaves already
 // open readers untouched, and a lost database owner ends the service.
 func (s *Station) Run(ctx context.Context) error {
+	s.startManagement(ctx)
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for {
@@ -420,8 +436,9 @@ func (s *Station) Scan(ctx context.Context) error {
 		return e
 	}
 	s.degraded.Store(false)
+	reserved := s.managedPorts()
 	found = slices.DeleteFunc(found, func(p stationuart.Port) bool {
-		return slices.Contains(*rescue.Paths, p.Key) || slices.Contains(s.config.Reserved, p.Device) || slices.Contains(s.config.Reserved, p.Key)
+		return reserved(p.Device) || slices.Contains(*rescue.Paths, p.Key) || slices.Contains(s.config.Reserved, p.Device) || slices.Contains(s.config.Reserved, p.Key)
 	})
 	plan, e := stationuart.Reconcile(prev, found, stopped)
 	if e != nil {
@@ -466,6 +483,9 @@ func (s *Station) Scan(ctx context.Context) error {
 		if e := s.attach(ctx, byKey[v.Key]); e != nil && first == nil {
 			first = e
 		}
+	}
+	if first == nil {
+		s.retention.once.Do(s.startRetention)
 	}
 	return first
 }
@@ -559,6 +579,7 @@ func (s *Station) close(publish bool) error {
 	s.once.Do(func() {
 		s.stop()
 		s.jobs.close()
+		s.desktops.close("")
 		s.scan.Lock()
 		defer s.scan.Unlock()
 		var records []priorConnection

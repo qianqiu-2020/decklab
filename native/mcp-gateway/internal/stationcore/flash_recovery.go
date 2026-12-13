@@ -143,6 +143,9 @@ func (s *Station) confirmFlash(r request, q stationtask.FlashPrepare, f object, 
 }
 
 func (s *Station) recoverBoardCase(r request, task *stationtask.TaskReceipt, f object, serial string) (object, error) {
+	if f["native_team"] != nil {
+		return s.recoverTeam(r, task)
+	}
 	if serial == "" || task.Kind != "board-test" || f["case_run"] == nil {
 		return nil, problem(409, "select the original board case attempt for recovery")
 	}

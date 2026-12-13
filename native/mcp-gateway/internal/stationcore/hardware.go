@@ -23,6 +23,7 @@ func hardwareKind(kind string) bool {
 }
 
 type hardwareRoute struct {
+	managed                                       *managedControl
 	provider, action, serial, identity, key, name string
 	slot                                          int
 	network                                       homeassistant.Target
@@ -47,6 +48,13 @@ func (s *Station) boardControls(serial, actor string) []hardwareRoute {
 	var routes []hardwareRoute
 	for _, action := range hardwareActions {
 		h := hardwareRoute{action: action, serial: serial, wiring: doc}
+		if m := s.managedRoute(doc, serial, action); m != nil {
+			if actor == "web" || m.allowAgent {
+				h.provider, h.managed = m.provider, m
+				routes = append(routes, h)
+			}
+			continue
+		}
 		if serialOK && esphomeboard.Supports(action, slot) {
 			if actor != "web" && esp["allow_agent"] != true {
 				continue
@@ -109,6 +117,7 @@ func (s *Station) hardware(r request, v view) (object, error) {
 		adapter = "windows-job-object"
 	}
 	out := object{"actions": actions, "supported": true, "adapter": adapter, "providers": providers, "routes": routes, "wiring": s.boardWiring(doc, v.serial())}
+	s.managementCapabilities(v.serial(), out)
 	if doc != nil && r.actor == "web" && v.live() {
 		network := child(*doc, "home_assistant")
 		handoff := false
@@ -125,7 +134,7 @@ func (s *Station) hardware(r request, v view) (object, error) {
 	if !s.current(v) {
 		return nil, staleWiring()
 	}
-	return out, nil
+	return s.caseHardware(r, v, out)
 }
 
 func (s *Station) route(serial, actor, action string) (*hardwareRoute, error) {
@@ -238,6 +247,7 @@ func (h hardwareRoute) receipt() object {
 		out["controller"] = h.name
 		out["slot"] = h.slot
 	}
+	h.managedReceipt(out)
 	return out
 }
 func (j *job) runHardware() error {
@@ -260,6 +270,7 @@ func (j *job) runHardware() error {
 		return j.s.grants.CheckActor(j.ctx, j.r.actor, j.r.generation)
 	}
 	state := object{"control": h.receipt()}
+	h.bindManagedJob(j, child(state, "control"))
 	if e := j.change("update", state, ""); e != nil {
 		return e
 	}

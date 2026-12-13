@@ -169,6 +169,7 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 				links.Control = stationuart.Links(ev).Control
 				r["links"] = links
 			}
+			s.managementLinks(v, r)
 		}
 		if !degraded && v.b != nil {
 			if o, e := s.readOwner(ctx, v); e == nil {
@@ -302,7 +303,7 @@ func (s *Station) snapshot(v view, restricted bool) object {
 		"key": key, "serial": serial, "connection_id": conn, "dev": dev, "by_path": path, "last_dev": lastDev, "last_path": lastPath, "last_seen": seen,
 		"state": state, "controller": controller, "label": label, "attachment_label": attachmentLabel, "hostname": text(info, "hostname"), "alive": v.live(),
 		"bytes": count, "last_rx": rx, "last_health_check": health, "capture_started": started, "serial_health": object{}, "capture_events": []any{},
-		"capture_paused": false, "last_line": lastLine, "recent_output": recent, "system_usage": object{}, "log": log, "log_error": logError,
+		"capture_paused": a.capturePaused(), "last_line": lastLine, "recent_output": recent, "system_usage": object{}, "log": log, "log_error": logError,
 		"probes": 0, "fail_count": 0, "rescue_note": "", "busy": op != nil, "identity_error": note, "reported_serial": reported, "needs_provisioning": !a.controllerReady() && (serial == "" || info["needs_provisioning"] == true), "info": info,
 		"links": links, "usb_wiring": object{}, "flash_mode_current": "", "flash_target": nil,
 	}

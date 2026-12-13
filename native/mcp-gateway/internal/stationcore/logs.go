@@ -366,6 +366,8 @@ func (s *Station) downloadLog(w http.ResponseWriter, r request) error {
 	return nil
 }
 func (s *Station) logAlias(r request, v view) (object, error) {
+	s.retention.aliases.Lock()
+	defer s.retention.aliases.Unlock()
 	if v.serial() == "" || v.serial() != text(r.data, "serial") || r.connection != "" {
 		return nil, problem(409, "choose an identified board")
 	}
@@ -389,6 +391,7 @@ func (s *Station) logAlias(r request, v view) (object, error) {
 	}
 	alias = strings.TrimSpace(alias)
 	_, e = s.registry.Identity(r.ctx, stationtask.IdentityRequest{Action: "set-log-alias", Serial: v.serial(), Actor: r.metadataActor(), ArchiveAlias: &stationtask.ArchiveAlias{Kind: kind, Name: name, Alias: alias}})
+	s.retention.changed.Add(1)
 	return object{"alias": alias}, e
 }
 

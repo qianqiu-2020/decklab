@@ -64,9 +64,12 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 	device := p.maintainer()
 	desktop := strings.HasPrefix(n, "desktop/")
 	private := p.owner && (s.admin() != "" || direct(r))
+	if n == "plugins/board-control" && !private {
+		return nil, forbidden
+	}
 	named := p.member != nil
 	metadata := one(n, "label", "log-alias")
-	config := one(n, "device-preferences", "control-slots", "port-aliases") || c.post && one(n, "identify-batch", "usb-download-resolve", "board-test-cases")
+	config := one(n, "plugins/board-control", "device-preferences", "control-slots", "port-aliases") || c.post && one(n, "identify-batch", "usb-download-resolve", "board-test-cases")
 	if !p.owner && (config || one(n, "usb-topology", "usb-throughput", "flash-calibrate", "desktop/configure") || metadata && !device || n == "board-test-cases" && !device || n == "team-test-cases" && (g == nil || g.Scope == "connection")) {
 		return nil, forbidden
 	}
@@ -258,6 +261,9 @@ func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *probl
 			return missingLease
 		}
 		lease, e := s.cfg.Lease(r.Context(), *g)
+		if issue := fleetLeaseProblem(e); issue != nil {
+			return issue
+		}
 		if e != nil || str(lease, "lease_id") == "" || str(lease, "token") == "" || str(lease, "binding") == "" || lease["generation"] == nil {
 			return missingLease
 		}
@@ -303,7 +309,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 	if flash && (g != nil && g.Scope == "all" && g.Role == "maintainer" || c.member != nil && c.member.Role == "maintainer") {
 		h.Set("X-DeckLab-Flash-All", "1")
 	}
-	if c.task || flash || one(n, "devices", "task-start", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "control-slots", "hardware") {
+	if c.task || flash || strings.HasPrefix(n, "desktop/") || one(n, "plugins/board-control", "board-test-cases", "team-test-cases", "devices", "task-start", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "control-slots", "hardware") {
 		bit := "0"
 		if c.owner {
 			bit = "1"
@@ -312,7 +318,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 	}
 	if c.actor != "" {
 		h.Set("X-DeckLab-Actor", c.actor)
-	} else if c.task || one(n, "devices", "artifact", "artifact-download", "hardware", "board-test-cases", "team-test-cases", "flash-capabilities", "image-catalog", "image-library", "port-history", "identify-batch", "usb-download-resolve") {
+	} else if c.task || strings.HasPrefix(n, "desktop/") || one(n, "devices", "artifact", "artifact-download", "hardware", "board-test-cases", "team-test-cases", "flash-capabilities", "image-catalog", "image-library", "port-history", "identify-batch", "usb-download-resolve") {
 		h.Set("X-DeckLab-Actor", "web")
 	}
 	if g != nil {
@@ -334,7 +340,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 	}
 	if m := c.member; m != nil {
 		permitted := flash && m.Role == "maintainer"
-		if c.post || permitted {
+		if c.post || permitted || strings.HasPrefix(n, "desktop/") {
 			h.Set("X-DeckLab-Collaborator", headerJSON(object{"id": m.ID, "name": m.Name}))
 		}
 		if permitted {
