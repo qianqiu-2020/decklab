@@ -218,3 +218,37 @@ func TestControllerNetworkInventory(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestSlotSavePermission(t *testing.T) {
+	f := apiStation(t, false)
+	origin := simulatedHA(t)
+	key := "boardctl/0"
+	scan := f.call(t, "control-slots", object{"action": "discover", "origin": origin, "controller": "boardctl", "token": "demo-secret"}, 200)
+	slot := object{"action": "retry-slot-save", "origin": origin, "key": key, "serial": "BOARD-1", "expected_serial": ""}
+	f.call(t, "control-slots", slot, 400)
+	slot["allow_agent"] = false
+	if m := f.call(t, "control-slots", slot, 200); m["reason"] != "token-not-saved" {
+		t.Fatal(m)
+	}
+	edit := object{"action": "save", "revision": scan["revision"], "scan": scan["scan"], "changes": object{key: object{"serial": "BOARD-1", "allow_agent": false}}}
+	saved := f.call(t, "control-slots", edit, 200)
+	slot["allow_agent"] = true
+	if m := f.call(t, "control-slots", slot, 200); m["reason"] != "wiring-changed" {
+		t.Fatal(m)
+	}
+	slot["expected_serial"] = "BOARD-1"
+	if m := f.call(t, "control-slots", slot, 200); m["state"] != "saved" || m["revision"] != saved["revision"] {
+		t.Fatal(m)
+	}
+	if _, _, v := activeSlot(child(*f.s.wiring.Load(), "home_assistant"), "BOARD-1"); v["allow_agent"] != false {
+		t.Fatal(v)
+	}
+	ref := slotRef{origin, key}
+	r := request{ctx: t.Context()}
+	if m := f.s.saveIdentified(r, slotSave{slotRef: ref, revision: text(scan, "revision"), serial: "BOARD-1"}); m["reason"] != "wiring-changed" {
+		t.Fatal(m)
+	}
+	if m := f.s.savePairing(r, object{"origin": origin, "key": key, "slot_digest": "older"}, "BOARD-1", ""); m["reason"] != "wiring-changed" {
+		t.Fatal(m)
+	}
+}

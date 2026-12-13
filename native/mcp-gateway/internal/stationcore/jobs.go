@@ -419,7 +419,8 @@ func (j *job) configure(q *stationtask.Transition) {
 		q.TerminalOpen = true
 		q.Error = ""
 	}
-	if j.kind == "identify" {
+	if j.kind == "identify" || q.Event == "slot-binding" {
+		q.TerminalOpen = false
 		q.Identify = true
 		q.Error = ""
 	}

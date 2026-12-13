@@ -123,7 +123,23 @@ func (j *job) blocked(e error) error {
 
 // Bind under the same writer order as hotplug. The console command has already
 // released its write lock, so an endpoint retired during probing can drain.
-func (j *job) bind(info object, ev stationuart.IdentityEvidence) (err error) {
+func (j *job) bind(info object, ev stationuart.IdentityEvidence) error {
+	var pairing object
+	if e := j.bindIdentity(info, ev, &pairing); e != nil {
+		return e
+	}
+	if pairing != nil && !j.automatic {
+		// The identity transaction has committed. Release the attachment and
+		// inventory locks before starting the independent settings transaction.
+		receipt := j.s.savePairing(j.r, pairing, text(info, "serial"), j.id)
+		if e := j.change("slot-binding", object{"slot_binding": receipt}, ""); e != nil && j.s.registry.Lost() {
+			return e
+		}
+	}
+	return nil
+}
+
+func (j *job) bindIdentity(info object, ev stationuart.IdentityEvidence, pairing *object) (err error) {
 	s, v := j.s, j.target
 	a := v.a
 	s.scan.Lock()
@@ -200,14 +216,19 @@ func (j *job) bind(info object, ev stationuart.IdentityEvidence) (err error) {
 		}
 		q.ConflictResolution = &stationtask.ConflictResolution{Serial: serial, Actor: j.r.actor, DetectedAt: o.conflicts[serial], Reason: j.admission.Association.Reason}
 	}
-	return j.blocked(s.bindArchive(j.ctx, v, old, q, id.Source, valid))
-}
-
-func (s *Station) bindArchive(ctx context.Context, v view, old *board, q stationtask.IdentityRequest, source string, valid func() bool) error {
-	return s.installBoard(ctx, v, old, q.Serial, source, valid, func() (*stationtask.BoardRecord, error) {
-		reply, e := s.registry.Bind(ctx, q, valid)
+	return j.blocked(s.installBoard(j.ctx, v, old, q.Serial, id.Source, valid, func() (*stationtask.BoardRecord, error) {
+		reply, e := s.registry.Bind(j.ctx, q, valid)
+		if e == nil && reply.Pairing != nil {
+			p := reply.Pairing
+			entities := object{}
+			if p.Entities != nil {
+				entities["reset"] = p.Entities.Reset
+				entities["enter-download"] = p.Entities.EnterDownload
+			}
+			*pairing = object{"slot_digest": p.SlotDigest, "origin": p.Origin, "key": p.SlotKey, "name": p.Name, "area": p.Area, "entities": entities}
+		}
 		return reply.Board, e
-	})
+	}))
 }
 
 func (s *Station) installBoard(ctx context.Context, v view, old *board, serial, source string, valid func() bool, commit func() (*stationtask.BoardRecord, error)) error {

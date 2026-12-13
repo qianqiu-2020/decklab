@@ -171,6 +171,9 @@ func (s *Station) slots(r request) (object, error) {
 	if e != nil {
 		return nil, problem(503, "无法读取工位接线")
 	}
+	if action == "retry-slot-save" {
+		return s.retrySlotSave(r, cfg)
+	}
 	scan := action == "discover" || action == "saved"
 	rev := text(r.data, "revision")
 	if action != "list" {
