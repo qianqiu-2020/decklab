@@ -7,6 +7,7 @@ import (
 	"decklab/mcp-gateway/internal/stationtask"
 	"fmt"
 	"maps"
+	"slices"
 )
 
 func (s *Station) flashCapabilities(r request) (object, error) {
@@ -94,7 +95,7 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	ready := doc["mode"] != "bootrom" && (p["bootrom_identity"] == nil || p["bootrom_identity"] == false)
 	// Use the same loader check as storage admission. An inventory-only
 	// reply forces even an explicit workspace request into metadata mode.
-	disk := diskAttempt{profile: p}
+	disk := diskAttempt{profile: p, device: usb}
 	readable := gpt && family && (rom || ready) && disk.canReadNOR(s)
 	inventory := k3 && readable
 	caps["storage_inventory_supported"], caps["storage_inventory_only"] = inventory, inventory
@@ -138,7 +139,9 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 		if r.actor != "web" && (a.Actor != r.actor || a.Serial != serial) {
 			continue
 		}
-		list = append(list, object{"id": a.ID, "name": a.Name, "size": a.Size, "sha256": a.SHA256})
+		item := object{"id": a.ID, "name": a.Name, "size": a.Size, "sha256": a.SHA256}
+		s.directoryInfo(&a, item)
+		list = append(list, item)
 	}
 	verify := len(stores) > 0
 	for _, v := range stores {
@@ -153,7 +156,14 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 		"verification": object{"required": verify}, "reset_after_supported": true, "skip_verification_supported": true, "image_preparation_supported": true})
 	if rom {
 		caps["bootrom_preview_supported"], caps["preparable"], caps["can_prepare_from_image"] = true, true, true
-		caps["loader_sources"] = []string{"image"}
+		sources := []string{"image"}
+		if s.loaderAvailable(text(p, "chip_family"), "flash", disk.usb2(s)) {
+			sources = []string{"builtin", "image"}
+		}
+		caps["loader_sources"] = sources
+		if readable && !slices.Contains(modes, any("partitions")) {
+			caps["modes"] = append(slices.Clone(modes), "partitions")
+		}
 	}
 	return caps, nil
 }

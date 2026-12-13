@@ -241,8 +241,19 @@ func (a *diskAttempt) runRAM(j *job) error {
 	if e != nil {
 		return e
 	}
+	return verifyRAMHandoff(verified, a.q.Serial, model, bytes)
+}
+
+func verifyRAMHandoff(verified object, serial, model string, ramBytes int64) error {
 	if verified["handoff"] != "acknowledged" {
 		return problem(502, "内存启动交接未确认")
+	}
+	// K1 repeats the read-only board identification in its final receipt.
+	if model == stationram.K1Model {
+		n, err := intField(verified, "ram_bytes", 0, ramBytes, ramBytes)
+		if err != nil || n != ramBytes || verified["serial"] != serial || verified["model"] != model {
+			return problem(409, "K1 内存启动交接的板卡身份或内存容量不符")
+		}
 	}
 	return nil
 }
