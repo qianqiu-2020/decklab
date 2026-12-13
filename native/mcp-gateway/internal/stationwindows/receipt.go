@@ -44,24 +44,9 @@ func writeRecord(ctx context.Context, base, name string, m record) error {
 	if e != nil {
 		return e
 	}
-	path := filepath.Join(base, name)
-	// A Windows reader can briefly prevent replacing the previous record.
-	// Retry only a failed rename, with the original bytes and request ID.
-	// Never retry publication after a successful or ambiguous submission.
-	for attempt := 0; ; attempt++ {
-		e = stationowner.ReplacePrivate(path, b, ctx.Err)
-		if e == nil || attempt == 4 || !recordBusy(path, e) {
-			return e
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(50 * time.Millisecond):
-		}
-		if name != receipt && read(base, receipt)["run_id"] != m["run_id"] {
-			return e
-		}
-	}
+	return stationowner.ReplaceRecord(ctx, filepath.Join(base, name), b, func() bool {
+		return name == receipt || read(base, receipt)["run_id"] == m["run_id"]
+	})
 }
 
 // Journal records process identity and progress, never bootstrap material.

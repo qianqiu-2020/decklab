@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -80,7 +81,9 @@ func TestVisualNativeCatalogueAndAccount(t *testing.T) {
 	if e != nil || public["password_saved"] != true {
 		t.Fatal("failed to save account", e)
 	}
-	if info, err := os.Stat(s.accountPath(serial)); err != nil || info.Mode().Perm()&0077 != 0 {
+	// Windows permissions come from the directory ACL, not Unix mode bits.
+	if info, err := os.Lstat(s.accountPath(serial)); err != nil || !info.Mode().IsRegular() ||
+		runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		t.Fatal("unsafe file mode")
 	}
 	_, e = s.Account(serial, true, change)

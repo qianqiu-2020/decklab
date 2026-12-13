@@ -1,6 +1,6 @@
 //go:build decklab_registry_slice
 
-package stationwindows
+package stationowner
 
 import (
 	"errors"
@@ -9,7 +9,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func recordBusy(path string, err error) bool {
+// RecordBusy identifies a failed rename that a reader could have blocked.
+func RecordBusy(path string, err error) bool {
 	var link *os.LinkError
 	if !errors.As(err, &link) || link.Op != "rename" || link.New != path {
 		return false

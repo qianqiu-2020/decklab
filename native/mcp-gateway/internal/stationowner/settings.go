@@ -39,6 +39,17 @@ func ReadPrivate(path string, max int64) ([]byte, error) {
 // ReplacePrivate writes in the same directory. The caller holds the file lock
 // and may check the state again immediately before the atomic rename.
 func ReplacePrivate(path string, b []byte, current func() error) error {
+	return stagePrivate(path, b, func(tmp string) error {
+		if current != nil {
+			if err := current(); err != nil {
+				return err
+			}
+		}
+		return os.Rename(tmp, path)
+	})
+}
+
+func stagePrivate(path string, b []byte, publish func(string) error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".settings-*")
 	if err != nil {
 		return err
@@ -54,10 +65,5 @@ func ReplacePrivate(path string, b []byte, current func() error) error {
 	if err != nil {
 		return err
 	}
-	if current != nil {
-		if err = current(); err != nil {
-			return err
-		}
-	}
-	return os.Rename(f.Name(), path)
+	return publish(f.Name())
 }

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"decklab/mcp-gateway/internal/stationowner"
 )
 
 func TestWindowsBusyReceipt(t *testing.T) {
@@ -46,7 +48,7 @@ func TestWindowsBusyReceipt(t *testing.T) {
 					t.Fatal("temporary lock prevented publication", err)
 				}
 			} else {
-				busy := recordBusy(path, err)
+				busy := stationowner.RecordBusy(path, err)
 				if e := windows.CloseHandle(h); e != nil {
 					t.Fatal(e)
 				}
@@ -70,14 +72,14 @@ func TestWindowsReceiptRetryScope(t *testing.T) {
 		&os.LinkError{Op: "rename", New: path, Err: windows.ERROR_ACCESS_DENIED},
 		&os.LinkError{Op: "rename", New: path, Err: windows.ERROR_DISK_FULL},
 	} {
-		if recordBusy(path, err) {
+		if stationowner.RecordBusy(path, err) {
 			t.Fatal("retry outside the failed record replacement", err)
 		}
 	}
 	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if !recordBusy(path, &os.LinkError{Op: "rename", New: path, Err: windows.ERROR_ACCESS_DENIED}) {
+	if !stationowner.RecordBusy(path, &os.LinkError{Op: "rename", New: path, Err: windows.ERROR_ACCESS_DENIED}) {
 		t.Fatal("missed a reader that released its handle before the access check")
 	}
 }

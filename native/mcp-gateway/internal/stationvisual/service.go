@@ -5,6 +5,7 @@
 package stationvisual
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -110,8 +111,8 @@ func readJSON(path string, max int64, dest any) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	f.Close()
 	if err != nil {
 		return err
 	}
@@ -128,5 +129,9 @@ func saveJSON(path string, v any) error {
 	if e = os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 		return e
 	}
-	return stationowner.ReplacePrivate(path, append(b, '\n'), nil)
+	b = append(b, '\n')
+	if filepath.Base(path) == "run.json" {
+		return stationowner.ReplaceRecord(context.Background(), path, b, nil)
+	}
+	return stationowner.ReplacePrivate(path, b, nil)
 }
