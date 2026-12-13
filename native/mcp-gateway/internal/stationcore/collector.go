@@ -138,9 +138,11 @@ type attachment struct {
 	stop                 chan struct{}
 	done                 chan struct{}
 	write                sync.Mutex
-	// Only the reader and a committed board switch access dispatch. One line
+	// The reader, private capture and board switch serialize on dispatch. One line
 	// descriptor is transferred between consecutive attachment generations.
 	dispatch     sync.Mutex
+	private      *internalCapture
+	transfer     atomic.Pointer[directTransfer]
 	successor    *attachment
 	armedUntil   time.Time
 	newline      string
@@ -214,7 +216,13 @@ func (a *attachment) readGeneration() *attachment {
 func (a *attachment) consume(data []byte) {
 	a.bytes.Add(int64(len(data)))
 	a.lastRX.Store(time.Now().UnixNano())
-	a.screen.Feed(data, a.stream.cursor()+int64(len(data)), true)
+	off := a.stream.cursor() + int64(len(data))
+	if p := a.private; p != nil {
+		p.receive(a, data, off)
+		a.stream.append(data)
+		return
+	}
+	a.screen.Feed(data, off, true)
 	a.banners.observe(data)
 	a.stream.append(data)
 	a.log.append(data)

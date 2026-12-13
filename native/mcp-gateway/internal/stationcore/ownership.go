@@ -126,7 +126,7 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 		return nil, e
 	}
 	q := stationtask.LeaseRequest{Actor: r.actor, ClientID: r.client, Serial: v.serial(), Proof: proof, Stopped: r.data["process_stopped_confirmed"] == true, Reason: text(r.data, "reason")}
-	if v.a != nil {
+	if v.a != nil && !(r.path == "input-renew" && v.a.transfer.Load() != nil) {
 		if !v.a.write.TryLock() {
 			return nil, problem(423, "serial input busy")
 		}

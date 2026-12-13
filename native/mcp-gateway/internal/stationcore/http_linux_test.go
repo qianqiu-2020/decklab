@@ -29,7 +29,11 @@ type apiFixture struct {
 
 func apiStation(t *testing.T, perBoard bool) *apiFixture {
 	t.Helper()
-	opts := Options{Base: t.TempDir(), Directory: t.TempDir(), TerminalWorker: os.Getenv("DECKLAB_TEST_TERMINAL_WORKER")}
+	return apiStationWithHistory(t, perBoard, 0)
+}
+func apiStationWithHistory(t *testing.T, perBoard bool, scrollback int) *apiFixture {
+	t.Helper()
+	opts := Options{Scrollback: scrollback, Base: t.TempDir(), Directory: t.TempDir(), TerminalWorker: os.Getenv("DECKLAB_TEST_TERMINAL_WORKER")}
 	opts.AuditPolicy.FreshDefault = perBoard
 	v := virtualPort(t, opts.Directory, "demo")
 	prepareStation(t, opts, v)

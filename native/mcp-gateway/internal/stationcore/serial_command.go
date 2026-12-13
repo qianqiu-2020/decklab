@@ -37,6 +37,7 @@ func (j *job) serialCommand() (object, error) {
 }
 
 type console struct {
+	capture  *window
 	ctx      context.Context
 	a        *attachment
 	guard    func(context.Context) error
@@ -77,8 +78,8 @@ func (c console) wait(start int64, timeout time.Duration, match func([]byte) boo
 		if c.a.stopping.Load() {
 			return nil, problem(409, "serial connection changed")
 		}
-		p := c.a.stream.read(ctx, off, "", 0, time.Second)
-		if p.Start != off || p.End-start > int64(len(c.a.stream.bytes)) {
+		p := c.raw().read(ctx, off, "", 0, time.Second)
+		if p.Start != off || p.End-start > int64(len(c.raw().bytes)) {
 			return nil, problem(502, "serial frame exceeded the capture window")
 		}
 		if len(p.Data) == 0 {
@@ -186,7 +187,12 @@ func (c console) run(command string, timeout time.Duration, transfer bool, befor
 	}
 	nonce := randomID()
 	command = stationshell.Frame(command, nonce, c.a.newline, transfer)
-	start := c.a.stream.cursor()
+	if transfer {
+		capture := c.a.captureFrame(nonce)
+		defer c.a.finishFrame(capture)
+		c.capture = capture.w
+	}
+	start := c.raw().cursor()
 	if before != nil {
 		if e := before(); e != nil {
 			return "", e

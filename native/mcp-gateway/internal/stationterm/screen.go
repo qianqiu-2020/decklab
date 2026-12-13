@@ -231,3 +231,17 @@ func (s *Screen) Close() json.RawMessage {
 
 // Metadata does not fetch screen contents from the parser process.
 func (s *Screen) Metadata() Object { s.mu.Lock(); defer s.mu.Unlock(); return s.metadata() }
+
+// Hold the visible screen during a private protocol exchange. The terminal
+// still advances its raw cursor. EndInternal forces a fresh presentation.
+func (s *Screen) BeginInternal() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.call("begin_internal", nil)["internal_output"] == true
+}
+func (s *Screen) EndInternal(output string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.call("end_internal", Object{"output": output, "restore_prompt": false})
+	delete(m, "log_prompt")
+}

@@ -246,6 +246,9 @@ func (s *Station) submit(r request) (object, error) {
 	if !v.live() || !s.current(v) || v.connection() != text(r.data, "connection_id") {
 		return nil, problem(409, "board connection changed")
 	}
+	if v.a.transfer.Load() != nil {
+		return nil, problem(423, "file transfer in progress")
+	}
 	if own := v.a.input.owner(); own != nil && !r.owns(own) {
 		return nil, problem(423, "serial input already owned")
 	}

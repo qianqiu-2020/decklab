@@ -305,6 +305,9 @@ func (s *Station) handle(r request) (int, object, error) {
 		case "task-start":
 			data, e := s.submit(r)
 			return 202, data, e
+		case "file-transfer/start", "file-transfer/chunk", "file-transfer/batch", "file-transfer/finish", "file-transfer/abort":
+			data, e := s.transferFile(r)
+			return 200, data, e
 		case "operation-cancel":
 			data, e := s.cancelOperation(r)
 			return 200, data, e
@@ -388,6 +391,10 @@ func (s *Station) revoke(r request) (object, error) {
 	for _, v := range rows {
 		if v.a != nil {
 			v.a.input.drop(r.actor)
+			if d := v.a.transfer.Load(); d != nil && d.actor == r.actor {
+				d.cancel()
+				stopped = false
+			}
 			for _, h := range v.a.shells.all() {
 				if !h.revoke(r.ctx, r.actor) {
 					stopped = false
