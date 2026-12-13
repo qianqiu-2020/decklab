@@ -22,6 +22,8 @@ const (
 
 type record = map[string]any
 
+var errStopFailed = errors.New("station child shutdown failed; inspect station-processes.json")
+
 func read(base, name string) record {
 	raw, e := stationowner.ReadPrivate(filepath.Join(base, name), 64<<10)
 	if e != nil {
@@ -35,11 +37,31 @@ func read(base, name string) record {
 	return m
 }
 func write(base, name string, m record) error {
+	return writeRecord(context.Background(), base, name, m)
+}
+func writeRecord(ctx context.Context, base, name string, m record) error {
 	b, e := json.Marshal(m)
 	if e != nil {
 		return e
 	}
-	return stationowner.ReplacePrivate(filepath.Join(base, name), b, nil)
+	path := filepath.Join(base, name)
+	// A Windows reader can briefly prevent replacing the previous record.
+	// Retry only a failed rename, with the original bytes and request ID.
+	// Never retry publication after a successful or ambiguous submission.
+	for attempt := 0; ; attempt++ {
+		e = stationowner.ReplacePrivate(path, b, ctx.Err)
+		if e == nil || attempt == 4 || !recordBusy(path, e) {
+			return e
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+		if name != receipt && read(base, receipt)["run_id"] != m["run_id"] {
+			return e
+		}
+	}
 }
 
 // Journal records process identity and progress, never bootstrap material.
@@ -111,7 +133,7 @@ func request(ctx context.Context, base, file string) (record, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if e = write(base, file, m); e != nil {
+	if e = writeRecord(ctx, base, file, m); e != nil {
 		return nil, e
 	}
 	tick := time.NewTicker(100 * time.Millisecond)
@@ -143,6 +165,9 @@ func request(ctx context.Context, base, file string) (record, error) {
 		}
 		if current["shutdown_result"] == "denied" {
 			return nil, errors.New("采集器拒绝停止，请检查任务及设备占用状态")
+		}
+		if current["state"] == "stop-failed" {
+			return nil, errStopFailed
 		}
 		if current["state"] == "stopped" && current["shutdown_result"] == "accepted" {
 			return current, nil

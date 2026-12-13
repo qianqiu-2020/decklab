@@ -59,9 +59,21 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
     $ownerHeaders = @{Authorization = "Bearer $ownerPassword"}
     $expectedBind = '127.0.0.1'
     function Stop-RunningHost([Diagnostics.Process]$Supervisor) {
-        $stop = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru -ArgumentList 'station-stop'
-        if (!$stop.WaitForExit(30000) -or $stop.ExitCode -ne 0 -or !$Supervisor.WaitForExit(30000)) {
-            throw 'The upgraded fixture station did not stop cleanly.'
+        $info = [Diagnostics.ProcessStartInfo]::new($hostExe, 'station-stop')
+        $info.WorkingDirectory = $target
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $stop = [Diagnostics.Process]::Start($info)
+        try {
+            if (!$stop.WaitForExit(55000)) { throw 'The station-stop command timed out.' }
+            if ($stop.ExitCode -ne 0) { throw "The station-stop command failed with exit code $($stop.ExitCode)." }
+            if (!$Supervisor.WaitForExit(30000)) { throw 'The supervisor remained active after station-stop.' }
+            $final = Get-Content -LiteralPath $stationReceipt -Raw | ConvertFrom-Json
+            if ($final.state -ne 'stopped' -or $final.supervisor_pid -ne $Supervisor.Id -or $final.shutdown_result -ne 'accepted') {
+                throw 'The stopped station did not confirm the expected supervisor shutdown.'
+            }
+        } finally {
+            $stop.Dispose()
         }
     }
     function Get-RunningHost([int]$PreviousPid, [string]$ExpectedVersion) {

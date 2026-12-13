@@ -44,8 +44,13 @@ function Stop-Station($Launch) {
         $receipt.run_id -notmatch '^[a-f0-9]{32}$' -or
         $receipt.state -notin @('running','web-exited')) { return $false }
 
-    $shutdown = Start-Process -FilePath (Join-Path $InstallDir 'decklab.exe') -ArgumentList 'station-stop' `
-        -WorkingDirectory $InstallDir -WindowStyle Hidden -PassThru
+    # Keep the process handle even when station-stop exits before the next
+    # PowerShell instruction. A missing exit code cannot confirm shutdown.
+    $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $InstallDir 'decklab.exe'), 'station-stop')
+    $info.WorkingDirectory = $InstallDir
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $shutdown = [Diagnostics.Process]::Start($info)
     try {
         if (!$shutdown.WaitForExit(55000) -or $shutdown.ExitCode -ne 0) { return $false }
     } finally { $shutdown.Dispose() }
