@@ -17,7 +17,7 @@ on:
         options: [station, complete]
         default: station
       web_include_runtime:
-        description: Include Web service code with the browser assets
+        description: Include Go Web service code (requires a native station newer than 1.19.185)
         type: boolean
         default: false
   push:
@@ -29,6 +29,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -39,6 +41,8 @@ jobs:
           node-version: '22'
       - run: python -m pip install -r requirements-windows.txt
       - run: .\tools\test_windows_regressions.ps1
+      - name: Check browser-only and native Web update compatibility
+        run: python -m unittest discover -s tests -p test_native_web_assets.py
   web_earlier_station:
     if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_base_profile == 'complete' || inputs.web_include_runtime)
     runs-on: windows-latest
@@ -56,6 +60,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/mcp-gateway/go.mod
+          cache-dependency-path: native/mcp-gateway/registry-slice.sum
       - run: python -m pip install -r requirements-windows.txt
       - name: Retrieve an approved installer from the earlier formal release
         shell: pwsh
@@ -65,12 +73,16 @@ jobs:
           WEB_BASE_VERSION: ${{ inputs.web_base_version }}
           WEB_BASE_SHA256: ${{ inputs.web_base_sha256 }}
           WEB_BASE_PROFILE: ${{ inputs.web_base_profile }}
+          WEB_INCLUDE_RUNTIME: ${{ inputs.web_include_runtime }}
         run: |
           $version = $env:WEB_BASE_VERSION
           if ($version -cnotmatch '\A[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\z' -or $env:WEB_BASE_SHA256 -cnotmatch '\A[a-f0-9]{64}\z') {
             throw 'An explicit base version and reviewed installer SHA-256 are required.'
           }
           if ($env:WEB_BASE_PROFILE -cnotin @('station', 'complete')) { throw 'Invalid predecessor profile.' }
+          if ($env:WEB_INCLUDE_RUNTIME -eq 'true' -and [version]$version -le [version]'1.19.185') {
+            throw 'This predecessor only supports browser updates from this release. Disable web_include_runtime.'
+          }
           $formal = gh release view "v$version" --json isDraft,isPrerelease --jq '(.isDraft == false and .isPrerelease == false)'
           if ($LASTEXITCODE -ne 0 -or $formal -cne 'true') { throw 'Predecessor must be a formal release.' }
           $name = if ($env:WEB_BASE_PROFILE -eq 'station') { "decklab-$version-station-windows-x64-setup.exe" } else { "decklab-$version-windows-x64-setup.exe" }
@@ -106,9 +118,8 @@ jobs:
             $version = python -c 'from decklab_core.version import __version__; print(__version__)'
             if ($LASTEXITCODE -ne 0) { throw 'Cannot read the candidate version.' }
             $archive = Join-Path $output "decklab-$version-web-windows-amd64.zip"
-            $runtime = @()
-            if ($env:WEB_INCLUDE_RUNTIME -eq 'true') { $runtime += '--include-runtime' }
-            python tools/build_web_assets.py --platform windows --installation $installation --version $version --output $archive @runtime
+            $mode = if ($env:WEB_INCLUDE_RUNTIME -eq 'true') { '--include-runtime' } else { '--static-only' }
+            python tools/build_web_assets.py --platform windows --installation $installation --version $version --output $archive $mode
             if ($LASTEXITCODE -ne 0) { throw 'Could not build the predecessor-bound Web archive.' }
             python tools/verify_release.py $archive --version $version --web-component windows --base-installation $installation --public-source-commit $env:GITHUB_SHA `
               --base-installer $installer --base-profile $env:WEB_BASE_PROFILE --base-installer-sha256 $env:WEB_BASE_SHA256 > (Join-Path $output 'predecessor-release.json')
@@ -129,7 +140,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: decklab-windows-web-earlier-station
-          path: ${{ runner.temp }}/decklab-web-earlier-station/
+          path: |
+            ${{ runner.temp }}/decklab-web-earlier-station/decklab-*-web-windows-amd64.zip
+            ${{ runner.temp }}/decklab-web-earlier-station/decklab-*-web-windows-amd64.json
+            ${{ runner.temp }}/decklab-web-earlier-station/predecessor-release.json
+            ${{ runner.temp }}/decklab-web-earlier-station/predecessor-staging.json
           compression-level: 0
           if-no-files-found: error
   build:
@@ -141,9 +156,13 @@ jobs:
       GIT_CONFIG_VALUE_0: 'false'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install build and acceptance tools
+        run: python -m pip install -r requirements-windows.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -153,8 +172,9 @@ jobs:
           cache-dependency-path: native/mcp-gateway/registry-slice.sum
       - name: Check the native gateway and the station registry slice on Windows
         run: |
-          go -C native/mcp-gateway test ./...
-          go -C native/mcp-gateway test -tags decklab_registry_slice '-modfile=registry-slice.mod' ./internal/stationtask/ ./cmd/...
+          go -C native/mcp-gateway test '-mod=readonly' ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Native gateway tests failed.' }
+          go -C native/mcp-gateway test '-mod=readonly' -tags decklab_registry_slice '-modfile=registry-slice.mod' ./internal/stationtask/ ./internal/stationwindows/ ./cmd/...
       - name: Check out the pinned terminal dependency
         uses: actions/checkout@v4
         with:
@@ -193,12 +213,24 @@ jobs:
           $manifest = (Get-FileHash (Join-Path $desktop 'runtime-manifest.json')).Hash.ToLowerInvariant()
           "DECKLAB_REVIEWED_DESKTOP_RUNTIME=$desktop" >> $env:GITHUB_ENV
           "DECKLAB_REVIEWED_DESKTOP_MANIFEST=$manifest" >> $env:GITHUB_ENV
-      - name: Build Windows installer
+      - name: Build the shared Go workstation, desktop worker and Rust visual runner with their notices
         shell: pwsh
-        # Exercise the replacement-source path with the reviewed upstream archive.
         run: |
-          $arguments = @('-ExecutionPolicy','Bypass','-File','.\tools\build_windows.ps1','-LocalFast','-ValidateRuntime','-DesktopRuntime',$env:DECKLAB_REVIEWED_DESKTOP_RUNTIME,'-ParamikoSource','.\packaging\third-party\paramiko-4.0.0\paramiko-4.0.0.tar.gz','-TerminalWorker','build/terminal-worker-windows')
-          & powershell @arguments
+          $target = gcc.exe -dumpmachine
+          if ($LASTEXITCODE -ne 0 -or $target -cne 'x86_64-w64-mingw32') { throw 'The desktop worker requires a Windows x64 MinGW compiler.' }
+          python tools/build_native_gateway.py --platform windows-amd64 --station-registry --output build/windows-host/decklab.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native workstation build failed.' }
+          python tools/build_desktop_worker.py --platform windows-amd64 --sdk $env:DECKLAB_REVIEWED_DESKTOP_RUNTIME --cc gcc.exe --output build/windows-desktop
+          if ($LASTEXITCODE -ne 0) { throw 'Native desktop worker build failed.' }
+          python tools/build_visual_runner.py --platform windows-amd64 --output build/windows-visual
+          if ($LASTEXITCODE -ne 0) { throw 'Visual runner build failed.' }
+      - name: Build the complete Windows installer
+        shell: pwsh
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -UseCurrentPython -ValidateRuntime `
+            -NativeGateway build/windows-host/decklab.exe -DesktopWorker build/windows-desktop `
+            -VisualRunner build/windows-visual -TerminalWorker build/terminal-worker-windows `
+            -FlashComponents build/install-components/windows-amd64/manifest.json
           if ($LASTEXITCODE -ne 0) { throw 'Windows package build failed.' }
       - name: Smoke test staged Windows host
         shell: pwsh
@@ -209,9 +241,11 @@ jobs:
           $fixturePassword = [guid]::NewGuid().ToString('N')
           $stationUrl = 'http://127.0.0.1:18898'
           $ownerHeaders = @{Authorization = "Bearer $fixturePassword"}
-          $process = Start-Process -FilePath (Resolve-Path dist/decklab/decklab.exe) -ArgumentList '--no-browser','--port','18898' -PassThru
+          $hostPath = (Resolve-Path dist/decklab/decklab.exe).Path
+          $process = Start-Process -FilePath $hostPath -ArgumentList '--no-browser','--bind','127.0.0.1','--port','18898' -PassThru
           try {
             $healthy = $false
+            $initialized = $false
             for ($i = 0; $i -lt 30; $i++) {
               Start-Sleep -Milliseconds 500
               try {
@@ -219,11 +253,13 @@ jobs:
                 $station = Get-Content -Raw dist/decklab/data/station-processes.json | ConvertFrom-Json
                 if ($response.ok -and $station.state -eq 'running') { $healthy = $true; break }
               } catch {
-                if ([int]$_.Exception.Response.StatusCode -eq 428) {
+                if ([int]$_.Exception.Response.StatusCode -eq 428 -and !$initialized) {
                   $station = Get-Content -Raw dist/decklab/data/station-processes.json | ConvertFrom-Json
                   if ($station.state -eq 'running') {
+                    if ($station.bind -ne '127.0.0.1') { throw 'First-run setup must be local.' }
                     $null = Invoke-WebRequest "$stationUrl/setup" -Method Post -TimeoutSec 5 -Headers @{Origin = $stationUrl} `
                       -ContentType 'application/x-www-form-urlencoded' -Body @{password = $fixturePassword; confirm = $fixturePassword}
+                    $initialized = $true
                   }
                 }
               }
@@ -231,12 +267,17 @@ jobs:
             }
             if ($healthy -and $response.version -ne (Get-Content -Raw dist/decklab/package-version.txt).Trim()) { throw 'Staged host version differs from the installer version.' }
             if (-not $healthy) { throw 'Staged station did not become ready' }
-            if ($station.bind -ne '0.0.0.0' -or $station.supervisor_pid -ne $process.Id -or
+            if (!$initialized -or $station.bind -ne '127.0.0.1' -or $station.supervisor_pid -ne $process.Id -or
                 $station.web_pid -ne $response.pid -or $station.backend_pid -le 0 -or $station.agent_pid -le 0) {
               throw 'Fresh complete package did not start separate Web, collector and Agent processes.'
             }
+            $roles = @($station.supervisor_pid, $station.web_pid, $station.backend_pid, $station.agent_pid)
+            if (($roles | Sort-Object -Unique).Count -ne 4) { throw 'Station roles share a process.' }
+            foreach ($roleId in $roles) {
+              if ((Get-Process -Id $roleId).Path -ne $hostPath) { throw 'A station role did not run the native host.' }
+            }
             $collector = Invoke-RestMethod "$stationUrl/api/health" -Headers $ownerHeaders -TimeoutSec 5
-            if ($collector.registry_owner -ne 'go') { throw 'Staged collector did not use the bundled Go registry.' }
+            if ($collector.registry_owner -ne 'go' -or $collector.pid -ne $station.backend_pid) { throw 'Staged collector did not use the bundled Go registry.' }
             $response = Invoke-RestMethod "$stationUrl/api/devices" -Headers $ownerHeaders -TimeoutSec 5
             if ($response.PSObject.Properties.Name -notcontains 'devices') { throw 'Collector API unavailable' }
             $access = Invoke-RestMethod "$stationUrl/api/access" -Headers $ownerHeaders -TimeoutSec 5
@@ -245,7 +286,7 @@ jobs:
               throw ('Packaged remote MCP worker unavailable: ' + $access.mcp_error)
             }
             $env:DECKLAB_MCP_TEST_OWNER = $fixturePassword
-            & .\build\windows-venv\Scripts\python.exe tools/test_windows_mcp.py --control-url $stationUrl
+            python tools/test_windows_mcp.py --control-url $stationUrl
             if ($LASTEXITCODE -ne 0) { throw 'Packaged same-origin remote MCP protocol failed.' }
             $script = Invoke-WebRequest "$stationUrl/static/i18n.js" -Headers $ownerHeaders -TimeoutSec 5
             if ($script.StatusCode -ne 200) { throw 'Packaged UI translations unavailable.' }
@@ -259,16 +300,39 @@ jobs:
           }
       - name: Packaged Web and backend roles over TLS with simulated boards
         shell: pwsh
-        run: .\build\windows-venv\Scripts\python.exe tools/test_split_nodes.py --exe dist/decklab/decklab.exe
+        run: python tools/test_split_nodes.py --exe dist/decklab/decklab.exe
       - name: Verify flash calibration and image content through the packaged Go gateway
         shell: pwsh
         run: |
-          $env:DECKLAB_TEST_NATIVE_GATEWAY = (Resolve-Path dist/decklab/decklab-mcp-gateway.exe).Path
+          $env:DECKLAB_TEST_NATIVE_GATEWAY = (Resolve-Path dist/decklab/decklab.exe).Path
           $env:PYTHONPATH = 'tests'
-          .\build\windows-venv\Scripts\python.exe -m unittest test_native_flash_calibration test_native_mcp.InstalledGatewayTests.test_replay_image_preserves_mime_type_through_go_transport
+          python -m unittest test_native_flash_calibration test_native_mcp.InstalledGatewayTests.test_replay_image_preserves_mime_type_through_go_transport
       - name: Verify install and upgrade preserve runtime data
         shell: pwsh
-        run: .\tools\test_windows_installer.ps1
+        run: |
+          $python = (Get-Command python.exe -CommandType Application).Source
+          $version = (Get-Content -Raw dist/decklab/package-version.txt).Trim()
+          if ($version -eq '1.19.186') {
+            $expected = 'eeaae5daad2c574ca6e2b1cfbe5666861ba1ecf90da3cce5a63d76c8fa8a4d9b'
+            $directory = Join-Path $env:RUNNER_TEMP ('decklab-upgrade-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $directory | Out-Null
+            try {
+              $previous = Join-Path $directory 'decklab-1.19.185-windows-x64-setup.exe'
+              Invoke-WebRequest -Uri 'https://github.com/qianqiu-2020/decklab/releases/download/v1.19.185/decklab-1.19.185-windows-x64-setup.exe' -OutFile $previous
+              if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+                throw 'The 1.19.185 community installer differs from the formal release receipt.'
+              }
+              .\tools\test_windows_installer.ps1 -BuildPython $python -PreviousSetup $previous
+              $upgrade = (Get-Content -Raw dist/windows-install-verification.json | ConvertFrom-Json).running_upgrade
+              if ($upgrade.previous_version -cne '1.19.185' -or $upgrade.previous_setup_sha256 -cne $expected) {
+                throw 'The upgrade receipt does not identify the approved 1.19.185 installer.'
+              }
+            } finally {
+              Remove-Item -LiteralPath $directory -Recurse -Force
+            }
+          } else {
+            .\tools\test_windows_installer.ps1 -BuildPython $python
+          }
       - name: Smoke test packaged simulated boards
         shell: pwsh
         run: |
@@ -291,28 +355,65 @@ jobs:
               throw 'Packaged terminal parser/screen snapshot is unavailable'
             }
           } finally {
-            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            if (!$process.HasExited) {
+              & taskkill.exe /PID $process.Id /T /F
+              if (!$process.WaitForExit(5000)) { throw 'Packaged demo did not stop.' }
+            }
           }
       - name: Build and verify a station installer with its separate desktop archive
         shell: pwsh
         run: |
           # The previous smoke tests created runtime data in the complete staging tree.
           Move-Item -LiteralPath dist/decklab -Destination (Join-Path $env:RUNNER_TEMP 'decklab-tested-complete')
-          & powershell -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -WithoutDesktop -LocalFast -ValidateRuntime -DesktopRuntime $env:DECKLAB_REVIEWED_DESKTOP_RUNTIME -ParamikoSource .\packaging\third-party\paramiko-4.0.0\paramiko-4.0.0.tar.gz -TerminalWorker build/terminal-worker-windows
+          & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -WithoutDesktop -UseCurrentPython -LocalFast -ValidateRuntime `
+            -NativeGateway build/windows-host/decklab.exe -DesktopWorker build/windows-desktop `
+            -VisualRunner build/windows-visual -TerminalWorker build/terminal-worker-windows `
+            -FlashComponents build/install-components/windows-amd64/manifest.json
           if ($LASTEXITCODE -ne 0) { throw 'Station installer build failed.' }
-          .\tools\test_windows_installer.ps1 -Station -BuildWebComponent
-      - name: Match both installed profiles to the SDK and native terminal inputs
-        shell: pwsh
+          .\tools\test_windows_installer.ps1 -Station -BuildWebComponent -BuildPython (Get-Command python.exe -CommandType Application).Source
+      - name: Check both installed profiles and the station Web bundle against the reviewed inputs
+        shell: python
         run: |
-          foreach ($receipt in ('windows-install-verification.json', 'windows-station-install-verification.json')) {
-            $installed = Get-Content -Raw (Join-Path dist $receipt) | ConvertFrom-Json
-            if ($installed.desktop_runtime_manifest_sha256 -ne $env:DECKLAB_REVIEWED_DESKTOP_MANIFEST) {
-              throw "Installed runtime differs from the reviewed SDK in $receipt."
-            }
-            if ($installed.terminal_engine -cne 'go' -or !$installed.terminal_worker) {
-              throw "Installed terminal worker is missing in $receipt."
-            }
-          }
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path.cwd()))
+          from decklab_core.version import __version__ as version
+          from decklab_core.web_assets import compatibility
+          from tools.check_native_install import upgraded_windows
+          from tools.check_release_editions import public_sources, public_terminal_sources
+          from tools.verify_release import check_windows_receipt, inspect_web_assets, release_file
+
+          commit, sources, _ = public_sources(Path.cwd(), os.environ['GITHUB_SHA'])
+          terminal = public_terminal_sources(Path.cwd(), commit)
+          dist = Path('dist')
+          host = release_file(Path('build/windows-host/decklab.exe'))['sha256']
+          worker = release_file(Path('build/terminal-worker-windows/source.json'))['sha256']
+          desktop = release_file(dist / f'decklab-{version}-desktop-windows-amd64.zip')['sha256']
+          for profile, suffix in [('complete', ''), ('station', '-station')]:
+              setup = dist / f'decklab-{version}{suffix}-windows-x64-setup.exe'
+              digest = release_file(setup)['sha256']
+              if setup.with_suffix('.exe.sha256').read_text('ascii').strip().lower() != digest:
+                  raise ValueError(f'Installer checksum mismatch for {profile}')
+              receipt = dist / f'windows{suffix}-install-verification.json'
+              installed = check_windows_receipt(receipt, version, digest, 'community',
+                                                terminal_sources=terminal, station_registry=True,
+                                                require_visual_runner=True)
+              if (installed['profile'] != profile or installed['web_host_sha256'] != host
+                      or installed['native_gateway_sources_sha256'] != sources.native_gateway
+                      or installed['terminal_worker']['manifest_sha256'] != worker
+                      or installed['desktop_runtime_manifest_sha256'] != os.environ['DECKLAB_REVIEWED_DESKTOP_MANIFEST']):
+                  raise ValueError(f'Installed {profile} differs from the reviewed build')
+              if profile == 'complete':
+                  upgraded_windows(installed, migrating=version == '1.19.186')
+              elif installed['desktop_sha256'] != desktop:
+                  raise ValueError('Installed desktop differs from the separate archive')
+
+          # Same-version installation evidence only. The earlier-station job verifies online updates.
+          inspect_web_assets(dist / f'decklab-{version}-web-windows-amd64.zip', version, 'community', 'windows',
+                             station=compatibility(dist / 'decklab', 'windows'), source_digests=sources,
+                             require_runtime=True)
       - uses: actions/upload-artifact@v4
         with:
           name: decklab-windows

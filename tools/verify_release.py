@@ -217,10 +217,12 @@ def native_resources():
 
 def check_native_windows(report):
     from tools.build_desktop_worker import FIELDS, NOTICES, binary_name, sources
-    from tools.check_native_install import _require_clean
+    from tools.check_native_install import _require_clean, upgraded_windows
     from tools.package_desktop_runtime import RESOURCE_PATH, WRAPPERS
 
     _require_clean(report.get('python_inventory'), report['bundle_files'], 'Windows')
+    if 'running_upgrade' in report:
+        upgraded_windows(report)
     platform = 'windows-amd64'
     name = binary_name(platform)
     worker = report.get('desktop_worker')

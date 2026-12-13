@@ -114,6 +114,22 @@ def _require_clean(result, minimum, platform):
         raise ValueError(f'{platform} requires a clean installed Python dependency scan')
 
 
+def upgraded_windows(report, *, migrating=False):
+    upgrade = report.get('running_upgrade')
+    if (not isinstance(upgrade, dict) or upgrade.get('version') != report['version']
+            or not all(upgrade.get(key) is True for key in (
+                'https_same_port_before_and_after', 'saved_tls_configuration_retained',
+                'verified_direct_and_proxy', 'https_restart_with_launch_bind'))):
+        raise ValueError('Missing Windows running upgrade verification')
+    if migrating and (upgrade.get('previous_version') != '1.19.185'
+                      or not re.fullmatch('[a-f0-9]{64}', str(upgrade.get('previous_setup_sha256')))
+                      or upgrade['previous_setup_sha256'] == report['sha256']):
+        raise ValueError('The first native release needs a Windows upgrade from 1.19.185')
+    result = upgrade.get('python_inventory')
+    _require_clean(result, report['bundle_files'], 'Windows upgrade')
+    return result
+
+
 def check_release(directory, assets, version, edition, receipt_name):
     windows = json.loads((directory / receipt_name).read_text(encoding='utf-8'))
     if (windows.get('version') != version or windows.get('edition') != edition
@@ -122,6 +138,8 @@ def check_release(directory, assets, version, edition, receipt_name):
         raise ValueError('Windows installation scan does not match this build')
     result = {'windows': windows.get('python_inventory')}
     _require_clean(result['windows'], windows['bundle_files'], 'Windows')
+    if version == '1.19.186' or 'running_upgrade' in windows:
+        result['windows_upgrade'] = upgraded_windows(windows, migrating=version == '1.19.186')
     linux = directory / assets['linux']['name']
     if linux.is_symlink() or sha256(linux.read_bytes()).hexdigest() != assets['linux']['sha256']:
         raise ValueError('Linux package changed before runtime check')

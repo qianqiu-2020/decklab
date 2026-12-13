@@ -55,6 +55,24 @@ class NativeInstallTests(unittest.TestCase):
             archive.writestr('inner.zip', inner.getvalue())
         self.assertEqual(gate.inventory(self.root)['findings'], {'python_module': 1})
 
+    def test_first_release_checks_the_actual_predecessor_and_the_upgrade_inventory(self):
+        clean = gate.inventory(self.root)
+        report = {'version': '1.19.186', 'bundle_files': clean['files'], 'sha256': 'b' * 64}
+        upgrade = dict(version=report['version'], https_same_port_before_and_after=True,
+                       saved_tls_configuration_retained=True, verified_direct_and_proxy=True,
+                       https_restart_with_launch_bind=True, previous_version='1.19.185',
+                       previous_setup_sha256='a' * 64, python_inventory=clean)
+        with self.assertRaises(ValueError):
+            gate.upgraded_windows(report, migrating=True)
+        for patch in ({'version': '1.19.185'}, {'previous_version': '1.19.186'},
+                      {'previous_setup_sha256': report['sha256']}, {'previous_setup_sha256': None},
+                      {'https_restart_with_launch_bind': False}, {'python_inventory': None},
+                      {'python_inventory': dict(clean, findings={'runtime': 1})},
+                      {'python_inventory': dict(clean, files=clean['files'] - 1)}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                gate.upgraded_windows(dict(report, running_upgrade=dict(upgrade, **patch)), migrating=True)
+        self.assertEqual(gate.upgraded_windows(dict(report, running_upgrade=upgrade), migrating=True), clean)
+
     def test_requires_both_matching_inspections(self):
         clean = gate.inventory(self.root)
         args = (self.root, {'windows': {'sha256': 'a' * 64},

@@ -84,7 +84,6 @@ jobs:
         run: |
           go -C native/desktop-worker test -race ./...
           go -C native/mcp-gateway test ./...
-          go -C native/mcp-gateway test -tags decklab_registry_slice -modfile=registry-slice.mod ./internal/stationtask/ ./internal/stationdb/ ./internal/stationaccess/ ./internal/stationweb/ ./cmd/...
       - name: Check out the pinned terminal dependency
         uses: actions/checkout@v4
         with:
@@ -94,6 +93,10 @@ jobs:
           persist-credentials: false
       - name: Compile the native terminal worker
         run: python tools/build_terminal_worker.py --platform 'linux-${{ matrix.arch }}' --xterm-go build/xterm-go-input --output build/terminal-worker-linux
+      - name: Exercise the complete native station with its terminal worker
+        env:
+          DECKLAB_TEST_TERMINAL_WORKER: ${{ github.workspace }}/build/terminal-worker-linux/decklab-terminal-worker
+        run: go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod ./...
       - name: Check independently installed board control drivers
         env:
           CGO_ENABLED: '0'
@@ -121,11 +124,11 @@ jobs:
           DECKLAB_COMPONENTS_URL: ${{ vars.COMPONENTS_LINUX_AMD64_URL || secrets.COMPONENTS_LINUX_AMD64_URL || 'https://github.com/qianqiu-2020/decklab/releases/download/components-1.14.0/decklab-components-1.14.0-linux-amd64.zip' }}
           DECKLAB_COMPONENTS_SHA256: ${{ vars.COMPONENTS_LINUX_AMD64_SHA256 || secrets.COMPONENTS_LINUX_AMD64_SHA256 || '804be4bc200ddefbc99a614e676ba829670100556d6da405bb3597cfb667127c' }}
         run: python tools/fetch_install_components.py --platform linux-amd64
-      - name: Freeze the optional desktop worker in the Ubuntu 22.04 build container
-        run: python tools/build_linux_mcp.py --arch '${{ matrix.arch }}' --desktop-runtime build/install-components/linux-amd64/desktop-runtime --output 'build/linux-mcp/${{ matrix.arch }}/runtime'
+      - name: Build the native desktop worker with the reviewed SDK
+        run: python tools/build_desktop_worker.py --platform 'linux-${{ matrix.arch }}' --sdk build/install-components/linux-amd64/desktop-runtime --output 'build/desktop-worker/linux-${{ matrix.arch }}'
       - name: Build the matching Debian architecture package
         run: |
-          python tools/build_deb.py --runtime 'build/linux-mcp/${{ matrix.arch }}/runtime' --terminal-worker build/terminal-worker-linux --output dist
+          python tools/build_deb.py --runtime 'build/desktop-worker/linux-${{ matrix.arch }}' --terminal-worker build/terminal-worker-linux --output dist
           python tools/verify_release.py dist/decklab_*_amd64.deb --linux-package --version "$(python -c 'from decklab_core import __version__; print(__version__)')" --require-go-terminal --require-visual-runner
       - name: Verify native archive search, registry, flash calibration and MCP replay from the package
         run: |
@@ -142,20 +145,14 @@ jobs:
             test_visual_suites.VisualSuiteTests.test_background_case_uses_praison_and_persists_original_screenshot
       - name: Build and verify a separate desktop component
         run: |
-          python tools/build_deb.py --separate-desktop --runtime 'build/linux-mcp/${{ matrix.arch }}/runtime' --terminal-worker build/terminal-worker-linux --output dist
+          python tools/build_deb.py --separate-desktop --runtime 'build/desktop-worker/linux-${{ matrix.arch }}' --terminal-worker build/terminal-worker-linux --output dist
           python tools/verify_release.py dist/decklab-station_*_amd64.deb --linux-package --version "$(python -c 'from decklab_core import __version__; print(__version__)')" --desktop-component dist/decklab-desktop_*_amd64.deb --require-go-terminal --require-visual-runner
           python tools/test_deb_container.py --image ubuntu:22.04 --package dist/decklab-station_*_amd64.deb --desktop-component dist/decklab-desktop_*_amd64.deb --expect-registry-owner go
-      - name: Check fresh installs on Ubuntu 22.04 and 24.04 in parallel
+      - name: Check fresh installs on Ubuntu 22.04 and 24.04
         run: |
-          pids=()
           for ubuntu in 22.04 24.04; do
-            python tools/test_deb_container.py --image "ubuntu:$ubuntu" --package dist/decklab_*_amd64.deb --expect-registry-owner go >"build/install-$ubuntu-fresh.log" 2>&1 &
-            pids+=("$!")
+            python tools/test_deb_container.py --image "ubuntu:$ubuntu" --package dist/decklab_*_amd64.deb --expect-registry-owner go
           done
-          result=0
-          for pid in "${pids[@]}"; do wait "$pid" || result=1; done
-          for log in build/install-*.log; do cat "$log"; done
-          exit "$result"
       - name: Build the independent Web component for the packaged station
         run: |
           set -euo pipefail
@@ -191,10 +188,10 @@ jobs:
           dpkg-deb --extract "$base_dir/$installer" "$base_dir/unpacked"
           test -x "$base_dir/unpacked/usr/bin/decklab-web-update"
           version=$(python3 -c 'from decklab_core import __version__; print(__version__)')
-          args=()
+          args=(--static-only)
           if [[ "$WEB_INCLUDE_RUNTIME" == true ]]; then
             test -x "$base_dir/unpacked/usr/bin/decklab-web"
-            args+=(--include-runtime)
+            args=(--include-runtime)
           fi
           output="build/web-earlier-station"
           component="$output/decklab-web-assets_${version}_amd64.zip"
@@ -207,6 +204,11 @@ jobs:
             | jq -e --arg version "$WEB_BASE_VERSION" 'select(.base.station_version == $version)' > "$output/predecessor-release.json"
           archive="$PWD/$component"
           cd "$base_dir/unpacked/usr/lib/decklab"
+          if jq -e '.web_runtime == "go-v1"' installation.json >/dev/null; then
+            ./decklab-mcp-gateway update-web --verify-archive "$archive" \
+              --sha256 "$(sha256sum "$archive" | cut -d' ' -f1)" --installation "$PWD"
+            exit 0
+          fi
           PYTHONPATH=. python3 -B - "$archive" "$version" "$base_dir/web-check" <<'PY'
           import json
           import os

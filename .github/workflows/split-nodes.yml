@@ -2,9 +2,9 @@ name: Split Web and hardware backend
 on:
   workflow_dispatch:
   push:
-    paths: ['decklab_core/**', 'decklab_windows.py', 'frontend/**', 'tests/**', 'tools/frontend_assets.py', 'tools/test_split_nodes.py', '.github/workflows/split-nodes.yml']
+    paths: ['decklab_core/**', 'decklab_windows.py', 'native/mcp-gateway/**', 'frontend/**', 'tests/**', 'tools/frontend_assets.py', 'tools/build_native_gateway.py', 'tools/test_split_nodes.py', 'tools/test_split_containers.py', '.github/workflows/split-nodes.yml']
   pull_request:
-    paths: ['decklab_core/**', 'decklab_windows.py', 'frontend/**', 'tests/**', 'tools/frontend_assets.py', 'tools/test_split_nodes.py', '.github/workflows/split-nodes.yml']
+    paths: ['decklab_core/**', 'decklab_windows.py', 'native/mcp-gateway/**', 'frontend/**', 'tests/**', 'tools/frontend_assets.py', 'tools/build_native_gateway.py', 'tools/test_split_nodes.py', 'tools/test_split_containers.py', '.github/workflows/split-nodes.yml']
 permissions:
   contents: read
 jobs:
@@ -16,12 +16,31 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/mcp-gateway/go.mod
+          cache-dependency-path: native/mcp-gateway/registry-slice.sum
+      - name: Check native backend TLS, Web routing and station role boundaries
+        working-directory: native/mcp-gateway
+        run: >-
+          go test '-mod=readonly' -tags decklab_registry_slice '-modfile=registry-slice.mod'
+          -run '^Test(HTTPSNodeAndRefusal|ReadBoundaryAndMCP|WindowsLocalLink|SettingsSplitTarget|MCPAllowedHosts|WindowsSplitNodeFlags)$'
+          ./internal/stationweb ./internal/stationwindows
+      # The Windows installer workflow runs the same test with the packaged decklab.exe.
+      - name: Native Linux Web and backend processes with simulated boards
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python tools/build_native_gateway.py --platform linux-amd64 --station-registry --output build/split/decklab
+          python tools/test_split_nodes.py --exe build/split/decklab
       - name: Dependencies for native Windows transports
         if: runner.os == 'Windows'
         run: python -m pip install -r requirements-windows.txt
