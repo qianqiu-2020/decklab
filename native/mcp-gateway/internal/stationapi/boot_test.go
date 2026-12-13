@@ -2,11 +2,114 @@ package stationapi
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
+
+func TestBootRequestExecutionLease(t *testing.T) {
+	caps, err := Decode([]byte(strings.Replace(durable, "adb-command", "hardware-enter-download", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps["flashing"] = Object{"download_target_resolution_field": "resolve_flash_target"}
+	explicit := Object{"id": taskID, "generation": json.Number("2"), "token": "explicit-fixture"}
+	cached := Object{"id": generation, "generation": json.Number("1"), "token": "cached-fixture"}
+	for _, tc := range []struct {
+		name        string
+		cache       bool
+		proof, want Object
+		reject      bool
+	}{
+		{"explicit", false, explicit, explicit, false},
+		{"explicit overrides cache", true, explicit, explicit, false},
+		{"rejected proof never retries with cache", true, explicit, explicit, true},
+		{"cached", true, nil, cached, false},
+		{"unclaimed", false, nil, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posts, reads atomic.Int32
+			board := Object{"key": "port", "connection_id": generation, "serial": serial}
+			target := Object{"serial": serial, "target_id": taskID, "target_generation": generation}
+			task := Object{"id": taskID, "request_id": request, "kind": "hardware-enter-download",
+				"state": "completed", "targets": []Object{board}, "flash": Object{"resolve_flash_target": true},
+				"result": Object{"flash_target": target}}
+			s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+				var out Object
+				switch r.URL.Path {
+				case "/api/devices":
+					out = Object{"devices": []Object{board}}
+				case "/api/task":
+					if r.Method != "GET" || r.URL.Query().Get("request_id") != request {
+						t.Error("wrong request lookup")
+					}
+					if reads.Add(1) == 1 {
+						w.WriteHeader(404)
+						return
+					}
+					out = Object{"task": task}
+				case "/api/hardware":
+					out = Object{"wiring": Object{"revision": strings.Repeat("a", 64)}}
+				case "/api/capabilities":
+					out = caps
+				case "/api/task-start":
+					posts.Add(1)
+					var data Object
+					dec := json.NewDecoder(r.Body)
+					dec.UseNumber()
+					if r.Method != "POST" || dec.Decode(&data) != nil || data["request_id"] != request ||
+						data["resolve_flash_target"] != true || has(data, "execution_lease") != (tc.want != nil) ||
+						!maps.Equal(obj(data, "execution_lease"), tc.want) {
+						t.Error("unexpected download admission or lease proof")
+					}
+					if tc.reject {
+						w.WriteHeader(423)
+						return
+					}
+					out = Object{"task": task}
+				case "/api/flash-discover", "/api/log":
+					out = Object{}
+				default:
+					t.Error("unexpected route", r.URL.Path)
+					w.WriteHeader(400)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(out)
+			})
+			if tc.cache {
+				key := s.operationKey(serial)
+				w := &s.server.writes
+				unlock, err := w.try(key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.save(key, heldLease{proof: cached, expires: w.clock() + 3600})
+				unlock()
+			}
+			args := Object{"device": serial, "request_id": request, "wait_seconds": json.Number("0")}
+			if tc.proof != nil {
+				args["execution_lease"] = tc.proof
+			}
+			result, err := s.Flash(t.Context(), "reboot_to_bootrom", args)
+			if posts.Load() != 1 || reads.Load() != 1 || (err != nil) != tc.reject {
+				t.Fatalf("unexpected submission: posts=%d reads=%d err=%v", posts.Load(), reads.Load(), err)
+			}
+			if tc.reject {
+				return
+			}
+			if result["ok"] != true || result["task_id"] != taskID || has(result, "execution_lease") {
+				t.Fatal("invalid public download receipt")
+			}
+			delete(args, "execution_lease")
+			replay, err := s.Flash(t.Context(), "reboot_to_bootrom", args)
+			if err != nil || replay["task_id"] != taskID || posts.Load() != 1 || reads.Load() != 2 {
+				t.Fatal("repeated request must only read the original task")
+			}
+		})
+	}
+}
 
 func TestStageRequiresOrderedBanners(t *testing.T) {
 	rom := "2026-01-01T10:13:17.090  \x00ROM: usb download handler"

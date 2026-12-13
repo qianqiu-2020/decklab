@@ -149,7 +149,8 @@ func (s *Session) bootTool(ctx context.Context, name string, args Object) (Objec
 			return nil, e
 		}
 		initial, e = s.Action(ctx, a, "start_task", Object{"request_id": request, "kind": "hardware-enter-download", "connection_id": a.Connection,
-			"wiring_revision": str(obj(info, "wiring"), "revision"), "resolve_flash_target": true})
+			"wiring_revision": str(obj(info, "wiring"), "revision"), "resolve_flash_target": true,
+			"execution_lease": args["execution_lease"]})
 		if e != nil {
 			return nil, e
 		}
