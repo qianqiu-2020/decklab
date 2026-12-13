@@ -317,7 +317,9 @@ def main():
                 command = (process / 'cmdline').read_bytes().split(b'\0')
                 assert command[:2] == [bytes(native.GATEWAY), role.encode()]
                 if role == 'station-collector' and metadata.get('flash_executor'):
-                    assert command[command.index(b'--flash-executor') + 1] == metadata['flash_executor'].encode()
+                    bundled = b'--bundled-flash-executor'
+                    assert command.count(bundled) == 1 and b'--flash-executor' not in command
+                    assert command[command.index(bundled) + 1] == metadata['flash_executor'].encode()
             worker_users = []
             for process in Path('/proc').glob('[0-9]*'):
                 try:

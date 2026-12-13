@@ -310,7 +310,7 @@ jobs:
       - name: Verify install and upgrade preserve runtime data
         shell: pwsh
         run: |
-          $python = (Get-Command python.exe -CommandType Application).Source
+          $python = Join-Path $env:pythonLocation 'python.exe'
           $version = (Get-Content -Raw dist/decklab/package-version.txt).Trim()
           if ($version -eq '1.19.186') {
             $expected = 'eeaae5daad2c574ca6e2b1cfbe5666861ba1ecf90da3cce5a63d76c8fa8a4d9b'
@@ -370,7 +370,7 @@ jobs:
             -VisualRunner build/windows-visual -TerminalWorker build/terminal-worker-windows `
             -FlashComponents build/install-components/windows-amd64/manifest.json
           if ($LASTEXITCODE -ne 0) { throw 'Station installer build failed.' }
-          .\tools\test_windows_installer.ps1 -Station -BuildWebComponent -BuildPython (Get-Command python.exe -CommandType Application).Source
+          .\tools\test_windows_installer.ps1 -Station -BuildWebComponent -BuildPython (Join-Path $env:pythonLocation 'python.exe')
       - name: Check both installed profiles and the station Web bundle against the reviewed inputs
         shell: python
         run: |
