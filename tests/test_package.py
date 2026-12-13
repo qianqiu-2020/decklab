@@ -558,6 +558,7 @@ systemctl() {
       show)
         if [ "$2" = --property=MainPID ]; then echo 843
         elif [ -e "$4" ]; then echo active; else echo inactive; fi;;
+      start) echo "$*"; : > "$2";;
       is-active) [ -e "$3" ];;
       *) exit 2;;
     esac
@@ -567,7 +568,8 @@ invoke() {
     echo "$*"
     case "$1" in
       stop) rm -f "$2";;
-      start) : > "$2";;
+      # A static or disabled unit is skipped without reporting an error.
+      start) :;;
       *) exit 2;;
     esac
 }
@@ -578,6 +580,7 @@ invoke() {
                               .replace('/run/decklab-downgrade-', './downgrade-')
                               .replace('/usr/lib/decklab/decklab-mcp-gateway', 'run_agent')
                               .replace('deb-systemd-invoke', 'invoke')
+                              .replace('/usr/sbin/policy-rc.d', './policy-rc.d')
                               .replace('0:600:1', f'{os.getuid()}:600:1'))
 
         for web in ('decklab.service', 'decklab-web.service', None):
@@ -605,7 +608,18 @@ invoke() {
                     receipt.write_text(' '.join(fields) + '\n')
                     self.assertEqual(run('postinst', 'abort-upgrade'), [])
                 receipt.write_text(original)
+                if web is not None:
+                    policy = Path(tmp) / 'policy-rc.d'
+                    policy.write_text('#!/bin/sh\nexit 101\n')
+                    policy.chmod(0o755)
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        run('postinst', 'abort-upgrade')
+                    self.assertEqual(receipt.read_text(), original)
+                    self.assertTrue(all(not (Path(tmp) / unit).exists() for unit in started))
+                    code = 104 if web == 'decklab.service' else 0
+                    policy.write_text('#!/bin/sh\n[ "$2" = start ] || exit 101\nexit %d\n' % code)
                 self.assertEqual(run('postinst', 'abort-upgrade'), ['start ' + u for u in started])
+                self.assertTrue(all((Path(tmp) / unit).exists() for unit in started))
                 self.assertFalse(receipt.exists())
                 self.assertEqual(run('postinst', 'abort-upgrade'), [])
 

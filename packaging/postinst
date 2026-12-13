@@ -17,7 +17,18 @@ case "$1" in
         [ "$unit" != none ] || continue
         state=$(systemctl show --property=ActiveState --value "$unit")
         case "$state" in active) continue;; inactive|failed) ;; *) exit 1;; esac
-        deb-systemd-invoke start "$unit"
+        # deb-systemd-invoke start skips static units (including Agent) and
+        # manually started disabled units. Restore only the recorded active
+        # services and respect the local start policy before each request.
+        if [ -x /usr/sbin/policy-rc.d ]; then
+          policy=0
+          /usr/sbin/policy-rc.d "$unit" start || policy=$?
+          case "$policy" in
+            0|104) ;;
+            *) echo "decklab: local policy refused to restore $unit" >&2; exit 1;;
+          esac
+        fi
+        systemctl start "$unit"
         systemctl is-active --quiet "$unit"
       done
       rm -f "$receipt"
