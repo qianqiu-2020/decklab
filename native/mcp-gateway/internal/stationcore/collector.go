@@ -44,27 +44,28 @@ func (s Settings) request() stationuart.CaptureRequest {
 }
 
 type Options struct {
-	Loaders                  string
-	Flash                    stationflash.Execute
-	FlashProgram             string
-	FlashFlags               stationflash.Capabilities
-	K3USBSpeed, USB2Ports    string
-	Artifacts                stationartifact.Policy
-	ADBTerminal              func(context.Context, stationadb.Device, int, int) (stationadb.Terminal, error)
-	SSHTerminal              func(context.Context, stationadb.SSHOptions, int, int, func() error) (stationadb.Terminal, error)
-	TerminalIdle             time.Duration
-	TerminalLimit            int
-	ADB                      *stationadb.Client
-	OpenSSH                  func(context.Context, stationadb.SSHOptions, string) (stationadb.Channel, error)
-	Version                  string
-	Base, Directory, Handoff string
-	Ports                    map[string]Settings
-	Profiles                 *Profiles
-	Default                  Settings
-	TerminalWorker           string
-	Reserved                 []string
-	Scrollback               int
-	AuditPolicy              stationdb.AuditPolicy
+	Loaders                    string
+	Flash                      stationflash.Execute
+	FlashProgram               string
+	FlashFlags                 stationflash.Capabilities
+	ImageBrowse, ImageDownload string
+	K3USBSpeed, USB2Ports      string
+	Artifacts                  stationartifact.Policy
+	ADBTerminal                func(context.Context, stationadb.Device, int, int) (stationadb.Terminal, error)
+	SSHTerminal                func(context.Context, stationadb.SSHOptions, int, int, func() error) (stationadb.Terminal, error)
+	TerminalIdle               time.Duration
+	TerminalLimit              int
+	ADB                        *stationadb.Client
+	OpenSSH                    func(context.Context, stationadb.SSHOptions, string) (stationadb.Channel, error)
+	Version                    string
+	Base, Directory, Handoff   string
+	Ports                      map[string]Settings
+	Profiles                   *Profiles
+	Default                    Settings
+	TerminalWorker             string
+	Reserved                   []string
+	Scrollback                 int
+	AuditPolicy                stationdb.AuditPolicy
 }
 
 type Station struct {

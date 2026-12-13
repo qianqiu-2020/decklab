@@ -99,6 +99,20 @@ func (r *LocalRegistry) CheckDownloadBoard(ctx context.Context, sn string) error
 }
 
 type FlashPrepare = flashPrepareRequest
+type StreamOptions = flashStreamOptions
+
+func StreamSource(url string) (string, bool)           { return validFlashStreamSource(url) }
+func (o flashStreamOptions) ValidFor(chip string) bool { return o.valid(chip) }
+func StreamResult(d map[string]any) map[string]any {
+	out := map[string]any{}
+	for k := range strings.FieldsSeq(flashStreamResultKeys) {
+		if v, ok := d[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 type PrepareReply = flashPrepareReply
 
 func (r *LocalRegistry) Prepare(ctx context.Context, q FlashPrepare) (PrepareReply, error) {
@@ -113,7 +127,7 @@ func (r *LocalRegistry) Prepare(ctx context.Context, q FlashPrepare) (PrepareRep
 				WorkerCapacity: q.WorkerCapacity, Action: op, TaskID: q.TaskID, Actor: q.Actor, Maintainer: q.Maintainer,
 				ClientID: q.ClientID, RequestID: q.RequestID, InputDigest: q.InputDigest, Serial: q.Serial, TargetID: q.TargetID,
 				Generation: q.Generation, BindingRevision: q.BindingRevision, Selector: q.Selector, Observation: q.Observation, Proof: q.Proof,
-				Event: q.Event, Details: q.Details, Result: q.Result, PlanID: q.PlanID, PlanDocument: q.PlanDocument,
+				StreamOptions: q.StreamOptions, Event: q.Event, Details: q.Details, Result: q.Result, PlanID: q.PlanID, PlanDocument: q.PlanDocument,
 				Workspace: q.Workspace, Error: q.Error, Cleanup: q.Cleanup, Cancelled: q.Cancelled,
 				Attempt: q.Attempt, Stopped: q.Stopped, WorkerActive: q.WorkerActive, Reason: q.Reason, Claims: q.Claims,
 			})

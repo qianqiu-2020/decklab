@@ -68,7 +68,7 @@ func (a *diskAttempt) makeLoader(j *job, mode string) error {
 	}
 	q := a.record("workspace")
 	q.Workspace = path
-	if a.storage {
+	if a.storage || a.q.StreamOptions != nil {
 		q = a.record("details")
 		q.Details, e = flashDocument(object{"workspace": path}, 4096)
 		if e != nil {

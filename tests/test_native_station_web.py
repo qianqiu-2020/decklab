@@ -580,6 +580,14 @@ if sys.argv[1] == '--capabilities':
     sys.exit()
 assert sys.argv[2] == '--request'
 q = json.loads(Path(sys.argv[3]).read_text())
+if sys.argv[1] == 'stream-flash':
+    assert q['source_url'] == 'https://images.example.test/k3/test.tar'
+    assert q['reset_after'] is False and q['system_storage'] == 'mmc:0'
+    with (root / 'streams').open('a') as f:
+        f.write('1')
+    result = dict(ok=True, write_result='completed', system_disk='mmc:0', verify_result='archive-sha256')
+    print(json.dumps(dict(event='result', result=result)))
+    sys.exit()
 if sys.argv[1] == 'snapshot-nor':
     import hashlib
     task = q['task_id']
@@ -807,6 +815,19 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             self.assertEqual(closed['result']['plan_digest'],selected['digest'])
             self.assertEqual(rpc('confirm_flash_selection', **confirm)['task']['id'],workspace)
             self.assertEqual((base / 'executions').read_text(),'111')
+            stream = dict(target=target, url='https://images.example.test/k3/test.tar', reset_after=False,
+                          request_id=secrets.token_hex(12), system_storage='mmc:0')
+            streaming = rpc('stream_flash', **stream)['task']
+            for _ in range(80):
+                status = request('/api/task?id=' + streaming['id'])['task']
+                if status['state'] in ('completed', 'cancelled', 'failed'):
+                    break
+                time.sleep(.05)
+            self.assertEqual(status['state'], 'completed', status.get('error'))
+            self.assertEqual(status['flash']['verify_result'], 'archive-sha256')
+            self.assertEqual(rpc('stream_flash', **stream)['task']['id'], streaming['id'])
+            self.assertEqual(rpc('get_task', task_id=streaming['id'])['task'], status)
+            self.assertEqual((base / 'streams').read_text(), '1')
             self.assertEqual([x[1]['entity_id'] for x in presses], [entity, download])
 
     def test_download_single_dispatch_and_shared_history(self):

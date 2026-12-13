@@ -17,7 +17,7 @@ import (
 
 func FlashTool(name string) bool {
 	switch name {
-	case "confirm_flash_recovery", "read_device_storage", "preview_flash_selection", "confirm_flash_selection", "start_flash", "skip_flash_verification", "preview_flash", "boot_ram", "set_boot_priority", "inspect_flash_disks", "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
+	case "stream_flash", "prepare_stream_flash", "confirm_prepared_stream_flash", "confirm_stream_flash_layout", "confirm_flash_recovery", "read_device_storage", "preview_flash_selection", "confirm_flash_selection", "start_flash", "skip_flash_verification", "preview_flash", "boot_ram", "set_boot_priority", "inspect_flash_disks", "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
 		return true
 	}
 	return false
@@ -171,6 +171,11 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 	wait := 0
 	operation := "eeprom-read"
 	switch name {
+	case "stream_flash", "prepare_stream_flash", "confirm_prepared_stream_flash", "confirm_stream_flash_layout":
+		operation, e = s.streamFields(ctx, v, args, fields, name)
+		if e != nil {
+			return nil, e
+		}
 	case "start_flash":
 		operation = "flash"
 		if !receiptID.MatchString(str(args, "plan_id")) {
@@ -308,6 +313,8 @@ func (s *Session) submitUSB(ctx context.Context, scope flashScope, op string, in
 			return r.task["kind"] == "flash" && f["plan_id"] == input["plan_id"] && f["binding_revision"] == input["binding_revision"]
 		case "flash-preview":
 			return r.task["kind"] == "flash-preview" && (f["operation"] == nil || f["operation"] == "")
+		case "stream", "stream-prepare":
+			return streamMatches(r.task, op, input)
 		case "ram-boot":
 			return r.task["kind"] == "ram-boot" && f["artifact_id"] == input["artifact_id"] && f["binding_revision"] == input["binding_revision"]
 		case "boot-priority":
@@ -322,6 +329,9 @@ func (s *Session) submitUSB(ctx context.Context, scope flashScope, op string, in
 		return true
 	}
 	path := "/api/flash-target"
+	if op == "stream" || op == "stream-prepare" {
+		path = "/api/flash-stream"
+	}
 	if op == "flash-preview" {
 		path = "/api/flash-plan"
 	}

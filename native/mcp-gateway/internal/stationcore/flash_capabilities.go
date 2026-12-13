@@ -5,6 +5,7 @@ package stationcore
 import (
 	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationtask"
+	"fmt"
 	"maps"
 )
 
@@ -101,7 +102,16 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	if !ready && !rom {
 		return caps, nil
 	}
-	if k3 && gpt {
+	streamPrep := rom && k3 && s.loaderAvailable("k3", "nor", false)
+	liveLoader := ready && doc["mode"] == "loader"
+	if gpt && family && (streamPrep || liveLoader) {
+		caps["stream_flash_supported"] = true
+		caps["stream_prepare_only"] = streamPrep
+		if k3 && liveLoader && fmt.Sprint(caps["usb_link_speed"]) == "3" {
+			caps["stream_prefer_usb3"] = s.loaderAvailable("k3", "nor", false) && !stationflash.UseUSB2(usb, s.config.K3USBSpeed, s.config.USB2Ports) && serial == text(child(doc, "identity"), "eeprom-serial")
+		}
+	}
+	if r.owner && r.actor == "web" && k3 && gpt && (liveLoader || streamPrep) {
 		caps["calibrate_supported"] = true
 		caps["flash_configuration"] = s.tuning.Find(s.flashRoot(), usb)
 	}

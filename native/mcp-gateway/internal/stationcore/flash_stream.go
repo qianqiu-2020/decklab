@@ -1,0 +1,270 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationimage"
+	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/strictjson"
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+)
+
+// A built-in partition table can only replace a failed preflight against this
+// USB generation. The registry also checks the archived offer at admission.
+func (s *Station) streamRetry(r request, original string) (object, error) {
+	d := r.data
+	for _, k := range []string{"url", "sha256", "system_storage", "media", "reset_after", "verify_archive", "memory_budget"} {
+		if _, has := d[k]; has {
+			return nil, problem(400, "built-in layout retry uses the original image and target disk")
+		}
+	}
+	reply, e := s.readJob(r, original)
+	if e != nil {
+		return nil, e
+	}
+	t := reply["task"].(*stationtask.TaskReceipt)
+	data, err := strictjson.Decode(t.Flash)
+	f, ok := data.(object)
+	if err != nil || !ok {
+		return nil, problem(409, "invalid stream receipt")
+	}
+	offer := child(f, "builtin_layout")
+	bad := problem(409, "原极速刷机任务无法使用内置分区表，请重新检查镜像和刷机设备")
+	if t.Actor != r.actor || t.State != "failed" || f["operation"] != "stream" || f["write_result"] != "not-started" || f["recovery_required"] == true || offer == nil || f["target_id"] != d["target_id"] || f["target_generation"] != d["target_generation"] {
+		return nil, bad
+	}
+	sha := text(d, "builtin_layout_sha256")
+	if sha == "" {
+		sha = text(offer, "recommended_sha256")
+	}
+	choices, _ := offer["choices"].([]any)
+	if sha == "" || !slices.ContainsFunc(choices, func(choice any) bool { c, _ := choice.(object); return c["archive_sha256"] == sha }) {
+		return nil, problem(409, "请选择与原镜像匹配的内置分区表")
+	}
+	m := maps.Clone(d)
+	m["url"], m["sha256"], m["system_storage"] = f["source_url"], sha, offer["system_disk"]
+	for _, key := range []string{"media", "reset_after", "verify_archive", "memory_budget"} {
+		if value, ok := f[key]; ok {
+			m[key] = value
+		}
+	}
+	return m, nil
+}
+
+type streamIntent struct {
+	opts             stationtask.StreamOptions
+	prepare          bool
+	prepared, digest string
+	zip              bool
+}
+
+func (s *Station) streamIntent(r request) (streamIntent, error) {
+	m := r.data
+	var out streamIntent
+	bad := problem(400, "invalid fast flashing request")
+	if !r.only("url", "sha256", "target_id", "target_generation", "system_storage", "media", "reset_after", "memory_budget", "verify_archive", "builtin_layout_from", "builtin_layout_sha256", "prepare_only", "prepared_stream_from", "binding_revision") || !requestPattern.MatchString(text(m, "request_id")) {
+		return out, bad
+	}
+	for _, k := range []string{"connection_id", "kind"} {
+		if _, set := m[k]; set {
+			return out, bad
+		}
+	}
+	for _, k := range []string{"prepare_only", "verify_archive", "reset_after"} {
+		if v, ok := m[k]; ok {
+			if _, b := v.(bool); !b {
+				return out, bad
+			}
+		}
+	}
+	for _, k := range []string{"prepared_stream_from", "builtin_layout_from"} {
+		if _, set := m[k]; set && !taskID.MatchString(text(m, k)) {
+			return out, bad
+		}
+	}
+	for _, k := range []string{"sha256", "system_storage", "builtin_layout_sha256"} {
+		if v, ok := m[k]; ok {
+			if _, b := v.(string); !b {
+				return out, bad
+			}
+		}
+	}
+	original := text(m, "builtin_layout_from")
+	out.prepare = m["prepare_only"] == true
+	out.prepared = text(m, "prepared_stream_from")
+	if out.prepare && out.prepared != "" || (out.prepare || out.prepared != "") && original != "" || original == "" && m["builtin_layout_sha256"] != nil {
+		return out, bad
+	}
+	if original != "" {
+		v, e := s.streamRetry(r, original)
+		if e != nil {
+			return out, e
+		}
+		m = v
+	}
+	source := text(m, "url")
+	archive, ok := stationtask.StreamSource(source)
+	if !ok {
+		return out, problem(400, "fast flashing requires a tar or ZIP system package")
+	}
+	out.zip = strings.HasSuffix(archive, ".zip")
+	if original != "" && out.zip {
+		return out, problem(409, "ZIP 极速刷机从包内读取分区表，请使用原镜像链接重新提交")
+	}
+	media := []string{"system"}
+	if input, ok := m["media"]; ok {
+		raw, _ := json.Marshal(input)
+		if json.Unmarshal(raw, &media) != nil || len(media) == 0 || len(media) > 2 {
+			return out, bad
+		}
+		if slices.Equal(media, []string{"nor", "system"}) {
+			slices.Reverse(media)
+		}
+		if !slices.Equal(media, []string{"nor"}) && !slices.Equal(media, []string{"system"}) && !slices.Equal(media, []string{"system", "nor"}) {
+			return out, bad
+		}
+	}
+	storage := text(m, "system_storage")
+	if storage == "" || media[0] != "system" {
+		storage = "auto"
+	}
+	limit := int64(1024 << 20)
+	if len(media) == 2 && !out.zip {
+		limit = 1280 << 20
+	}
+	budget, e := intField(m, "memory_budget", limit, 128<<20, 64<<30)
+	if e != nil {
+		return out, e
+	}
+	o := stationtask.StreamOptions{Source: source, Checksum: text(m, "sha256"), Storage: storage, Media: media, Reset: m["reset_after"] != false, Memory: budget, Verify: m["verify_archive"] == true, OriginalID: original}
+	if !o.ValidFor("k3") && !o.ValidFor("k1") {
+		return out, bad
+	}
+	// Preserve the exact legacy fingerprint, including omitted vs empty SHA.
+	identity := object{"operation": "stream", "target_id": m["target_id"], "target_generation": m["target_generation"], "url": source, "sha256": m["sha256"], "system_storage": storage, "reset_after": o.Reset, "memory_budget": budget}
+	if !slices.Equal(media, []string{"system"}) {
+		identity["media"] = media
+	}
+	if o.Verify {
+		identity["verify_archive"] = true
+	}
+	if original != "" {
+		identity["builtin_layout_from"] = original
+	}
+	if out.prepare || out.prepared != "" {
+		identity["serial"], identity["prepare_only"], identity["binding_revision"], identity["prepared_stream_from"] = m["serial"], out.prepare, m["binding_revision"], m["prepared_stream_from"]
+	}
+	out.digest = fingerprint(stationconfig.CompactASCII(identity))
+	out.opts = o
+	return out, nil
+}
+
+func (s *Station) startStream(r request) (int, object, error) {
+	if !r.canFlash() {
+		return 403, nil, problem(403, "URL flash requires a board maintainer grant")
+	}
+	in, e := s.streamIntent(r)
+	if e != nil {
+		return 0, nil, e
+	}
+	prefix := "stream-"
+	if in.prepare {
+		prefix = "preview-"
+	}
+	q := stationtask.FlashPrepare{Action: prefix + "match", Actor: r.actor, RequestID: text(r.data, "request_id"), InputDigest: in.digest, Maintainer: r.flashMaintainer, BindingRevision: 1}
+	old, e := s.registry.Prepare(r.ctx, q)
+	if e != nil {
+		return 0, nil, e
+	}
+	if old.TaskID != nil {
+		return s.acceptedFlash(r, *old.TaskID)
+	}
+	a, e := s.newDiskAttempt(r, q)
+	if e != nil {
+		return 0, nil, e
+	}
+	if r.actor != "web" {
+		a.q.ClientID = ""
+	}
+	a.prefix = prefix
+	chip := text(a.profile, "chip_family")
+	if a.profile["id"] != "auto-spacemit-gpt-v1" || chip != "k1" && chip != "k3" {
+		return 409, nil, problem(409, "fast flashing requires a detected K1/K3 USB target")
+	}
+	o := in.opts
+	if !o.ValidFor(chip) {
+		return 400, nil, problem(400, "invalid disk or layout for the selected chip")
+	}
+	if !s.flashFeatures(r.ctx)["stream_flash_v2"] && (in.zip || o.OriginalID != "" || o.Verify || !slices.Equal(o.Media, []string{"system"}) || chip == "k1" && o.Storage != "auto" && o.Storage != "active") {
+		return 409, nil, problem(409, "当前执行器的 URL 刷机不支持所选选项，请使用普通刷机")
+	}
+	if in.prepare {
+		if chip != "k3" || len(child(a.profile, "bootrom_identity")) == 0 || !a.canReadNOR(s) {
+			return 409, nil, problem(409, "当前 BootROM 无可用的 URL 刷机临时加载器")
+		}
+		a.q.StreamOptions = &in.opts
+		return a.launch(s, r, func(j *job) error {
+			err := a.prepareStream(j)
+			return a.finish(j, a.record("finish"), err)
+		})
+	}
+	if len(child(a.profile, "bootrom_identity")) != 0 {
+		return 409, nil, problem(409, "URL flash requires a verified local USB loader")
+	}
+	a.q.Details, e = flashDocument(struct {
+		stationtask.StreamOptions
+		Prepared string `json:"prepared_stream_from,omitempty"`
+	}{o, in.prepared}, 16<<10)
+	if e != nil {
+		return 0, nil, e
+	}
+	payload := object{"version": 1, "device": a.device, "chip_family": chip, "source_url": o.Source, "system_storage": o.Storage, "memory_budget": o.Memory, "reset_after": o.Reset}
+	if !slices.Equal(o.Media, []string{"system"}) {
+		payload["media"] = o.Media
+	}
+	if r.actor != "web" {
+		payload["restrict_source"] = true
+	} else {
+		sources, err := stationimage.Sources(s.config.ImageBrowse, s.config.ImageDownload)
+		if err != nil {
+			return 400, nil, problem(400, "invalid organization image source")
+		}
+		if sources["internal"].Contains(o.Source) {
+			payload["insecure_source"] = true
+		}
+	}
+	if o.Checksum != "" {
+		payload["archive_sha256"] = o.Checksum
+	}
+	if o.Verify {
+		payload["verify_archive"] = true
+	}
+	if o.OriginalID != "" {
+		payload["use_builtin_layout"] = true
+	}
+	return a.launch(s, r, func(j *job) error { return a.stream(j, payload) })
+}
+
+func (a *diskAttempt) prepareStream(j *job) error {
+	if e := a.issue(j); e != nil {
+		return e
+	}
+	if e := a.makeLoader(j, "nor"); e != nil {
+		return e
+	}
+	if e := a.events(j)(object{"event": "phase", "phase": "preparing-loader"}); e != nil {
+		return e
+	}
+	if e := a.check(j); e != nil {
+		return e
+	}
+	if e := a.prepareLoader(j); e != nil {
+		return e
+	}
+	return a.publishLoader(j, stationflash.K3RAM)
+}

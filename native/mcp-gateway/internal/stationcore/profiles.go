@@ -304,6 +304,8 @@ func (o *Options) LoadEnvironment() error {
 	return o.loadEnvironment(os.LookupEnv)
 }
 func (o *Options) loadEnvironment(lookup func(string) (string, bool)) error {
+	o.ImageBrowse, _ = lookup("DECKLAB_IMAGE_INTERNAL_BROWSE")
+	o.ImageDownload, _ = lookup("DECKLAB_IMAGE_INTERNAL_DOWNLOAD")
 	o.K3USBSpeed, _ = lookup("DECKLAB_FLASH_K3_USB_SPEED")
 	o.USB2Ports, _ = lookup("DECKLAB_FLASH_USB2_PORTS")
 	var idle int

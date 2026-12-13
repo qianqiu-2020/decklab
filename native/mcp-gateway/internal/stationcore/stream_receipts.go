@@ -1,0 +1,174 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationtask"
+)
+
+type streamProgress struct {
+	a                         *diskAttempt
+	j                         *job
+	writing                   bool
+	state                     object
+	phase, storage, partition string
+	start                     time.Time
+	done, total               int64
+}
+
+func (p *streamProgress) event(d object) error {
+	phase := text(d, "phase")
+	write := phase == "writing" || phase == "writing-nor" || phase == "writing-gpt"
+	p.writing = p.writing || write
+	if e := p.a.events(p.j)(d); e != nil {
+		return e
+	}
+	if d["event"] != "phase" && d["event"] != "progress" {
+		return nil
+	}
+	if phase == "" {
+		phase = "flash"
+	}
+	count := func(k string) (int64, bool) {
+		if _, ok := d[k]; !ok {
+			return 0, true
+		}
+		data, _ := json.Marshal(d[k])
+		var n int64
+		valid := json.Unmarshal(data, &n) == nil && n >= 0 && d[k] != nil
+		return n, valid
+	}
+	done, ok := count("done")
+	if !ok {
+		return nil
+	}
+	total, ok := count("total")
+	if !ok {
+		return nil
+	}
+	total = max(total, done)
+	progress := object{"phase": phase, "done": done, "total": total, "stream": p.state}
+	partition, storage := text(d, "partition"), text(d, "storage")
+	if (phase == "writing" || phase == "writing-nor") && partition != "" {
+		progress["partition"] = partition
+	}
+	if phase == "streaming-image" || write {
+		k := "read"
+		sample := object{"phase": phase, "done": done, "total": total}
+		if write {
+			k = "write"
+			if progress["partition"] != nil {
+				sample["partition"] = partition
+			}
+			if total > 0 {
+				now := time.Now()
+				if p.phase != phase || p.storage != storage || p.partition != partition || p.total != total || done < p.done {
+					p.phase, p.storage, p.partition, p.total, p.done, p.start = phase, storage, partition, total, done, now
+				}
+				if phase == "writing-nor" {
+					sample["step_started_ms"] = p.start.UnixMilli()
+				} else if elapsed := now.Sub(p.start); elapsed >= 250*time.Millisecond && done > p.done {
+					sample["bytes_per_second"] = max(1, int64(float64(done-p.done)/elapsed.Seconds()+0.5))
+				}
+			}
+		}
+		p.state[k] = sample
+	}
+	q := p.a.record("progress")
+	b, e := flashDocument(progress, 4096)
+	if e != nil {
+		return e
+	}
+	q.Progress = b
+	return p.a.persist(p.j, q)
+}
+
+func tuningReceipt(config object) object {
+	if config == nil {
+		return nil
+	}
+	return object{"port": config["port"], "scope": config["scope"], "board_serial": config["board_serial"], "measured_at": config["measured_at"], "tuning": config["tuning"]}
+}
+func (a *diskAttempt) stream(j *job, payload object) error {
+	p := streamProgress{a: a, j: j, state: object{}}
+	q := a.record("finish")
+	config := a.tuning(j.s)
+	if config != nil {
+		payload["tuning"] = config["tuning"]
+	}
+	var result object
+	e := a.issue(j)
+	if e == nil {
+		result, e = j.flashWork(4*time.Hour, func() error { return a.check(j) }, true, func(ctx context.Context) (object, error) {
+			return j.s.config.Flash(ctx, "stream-flash", payload, p.event)
+		})
+	}
+	if e == nil {
+		if result["ok"] != true || result["write_result"] != "completed" {
+			e = problem(502, "URL flash executor did not confirm all writes")
+		} else {
+			out := stationtask.StreamResult(result)
+			out["flash_configuration"] = tuningReceipt(config)
+			q.Result, e = flashDocument(stationflash.Public(out), 48<<10)
+			if e != nil {
+				delete(out, "device_timing")
+				delete(out, "digest_checked")
+				q.Result, e = flashDocument(stationflash.Public(out), 48<<10)
+			}
+		}
+	}
+	if e != nil {
+		q.Error = flashFailure(e)
+		q.Cancelled = errors.Is(e, context.Canceled) || q.Error == "task cancelled"
+		var failed *stationflash.Failure
+		if errors.As(e, &failed) && failed.Code != "" {
+			q.FailureCode = failed.Code
+			q.Error = "URL flash executor failed: " + failed.Code
+			out := stationtask.StreamResult(failed.Outcome)
+			delete(out, "ok")
+			delete(out, "write_result")
+			if !p.writing && confirmedCleanup(e) {
+				if failed.Code == "stream-layout-builtin-available" && payload["use_builtin_layout"] != true && text(failed.Outcome, "system_disk") != "" {
+					out["builtin_layout"] = object{"system_disk": failed.Outcome["system_disk"], "choices": failed.Outcome["builtin_layouts"], "recommended_sha256": failed.Outcome["recommended_layout"]}
+				} else if failed.Outcome["write_result"] == "not-started" {
+					out["write_result"] = "not-started"
+				}
+			}
+			if len(out) > 0 {
+				q.Result, _ = flashDocument(stationflash.Public(out), 48<<10)
+			}
+		}
+	}
+	if j.s.registry.Lost() {
+		return stationtask.ErrRegistryLost
+	}
+	q.Cleanup = confirmedCleanup(e)
+	ctx := context.WithoutCancel(j.ctx)
+	_, err := j.s.registry.Prepare(ctx, q)
+	var rejected *stationtask.QueueFailure
+	if errors.As(err, &rejected) && (rejected.Status == 400 || rejected.Status == 409 || rejected.Status == 413) && len(q.Result) > 0 {
+		// Only an explicitly rejected journal entry may be replaced. Never
+		// resubmit the stream or infer a preflight from an unusable result.
+		if e == nil {
+			e = err
+		}
+		q.Error = strings.TrimSpace(q.Error)
+		if q.Error == "" {
+			q.Error = "URL flash returned an invalid receipt"
+		}
+		q.FailureCode, q.Result = "", nil
+		_, err = j.s.registry.Prepare(ctx, q)
+	}
+	if err != nil {
+		j.s.registry.Fence()
+		return stationtask.ErrRegistryLost
+	}
+	return e
+}

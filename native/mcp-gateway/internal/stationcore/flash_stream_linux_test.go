@@ -1,0 +1,197 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"database/sql"
+	"decklab/mcp-gateway/internal/stationflash"
+	"encoding/json"
+	"maps"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+const streamLink = "https://images.example.test/k3/system.tar.gz"
+
+func TestStreamThroughCollector(t *testing.T) {
+	for _, tc := range []string{"system", "mixed", "layout", "lost", "invalid", "old", "wrong-disk", "no-write", "spoof-preflight"} {
+		t.Run(tc, func(t *testing.T) {
+			f := apiStation(t, false)
+			var calls atomic.Int32
+			sha := strings.Repeat("a", 64)
+			f.s.config.FlashFlags = func(context.Context) map[string]bool { return map[string]bool{"stream_flash_v2": tc != "old"} }
+			p := f.diskSetup(t, func(ctx context.Context, op string, q object, sink stationflash.EventSink) (object, error) {
+				n := calls.Add(1)
+				if op != "stream-flash" || q["source_url"] != streamLink || q["system_storage"] != "mmc:0" || q["reset_after"] != true {
+					t.Errorf("wrong request %s %+v", op, q)
+				}
+				if tc == "mixed" && (q["memory_budget"] != int64(1280<<20) || q["verify_archive"] != true || strings.Join(q["media"].([]string), ",") != "system,nor") {
+					t.Error("mixed media parameters")
+				}
+				if tc == "layout" {
+					if n == 1 {
+						return nil, &stationflash.Failure{Status: 502, Message: "missing layout", Code: "stream-layout-builtin-available", Outcome: object{"system_disk": "mmc:0", "recommended_layout": sha, "builtin_layouts": []any{object{"name": "layout.bin", "family": "debian", "archive_sha256": sha}}}}
+					}
+					if q["archive_sha256"] != sha || q["use_builtin_layout"] != true {
+						t.Error("lost confirmed layout")
+					}
+				}
+				if e := sink(object{"event": "progress", "phase": "streaming-image", "done": 23, "total": 345}); e != nil {
+					return nil, e
+				}
+				if tc == "no-write" {
+					return nil, &stationflash.Failure{Code: "bad-archive", Outcome: object{"write_result": "not-started"}}
+				}
+				if e := sink(object{"event": "progress", "phase": "writing", "partition": "boot", "done": 130, "total": 345}); e != nil {
+					return nil, e
+				}
+				switch tc {
+				case "lost":
+					return nil, &stationflash.Failure{Code: "disconnected", CleanupUnknown: true}
+				case "invalid":
+					return object{"ok": true}, nil
+				case "spoof-preflight":
+					return nil, &stationflash.Failure{Code: "bad-archive", Outcome: object{"write_result": "not-started"}}
+				}
+				disk := "mmc:0"
+				if tc == "wrong-disk" {
+					disk = "mmc:1"
+				}
+				return object{"ok": true, "system_disk": disk, "write_result": "completed", "verify_result": "archive-sha256", "internal": "discard"}, nil
+			})
+			for _, k := range []string{"kind", "binding_revision", "inventory_only", "read_system"} {
+				delete(p, k)
+			}
+			p["url"], p["system_storage"] = streamLink, "mmc:0"
+			if tc == "mixed" {
+				p["media"] = []string{"nor", "system"}
+				p["verify_archive"] = true
+			}
+			for k, v := range (object{"url": "file:///bad.tar", "system_storage": "wrong", "media": []string{"nor", "nor"}, "reset_after": 1, "sha256": "wrong", "memory_budget": 1}) {
+				bad := maps.Clone(p)
+				bad[k] = v
+				f.call(t, "flash-stream", bad, 400)
+			}
+			if tc == "old" {
+				for k, v := range (object{"media": []string{"nor"}, "verify_archive": true, "url": "https://images.example.test/k1/image.zip"}) {
+					bad := maps.Clone(p)
+					bad[k] = v
+					f.call(t, "flash-stream", bad, 409)
+				}
+			}
+			run := func(m object) string { return text(child(f.call(t, "flash-stream", m, 202), "task"), "id") }
+			id := run(p)
+			task := f.waitJob(t, id)
+			if run(p) != id || calls.Load() != 1 {
+				t.Fatal("stream replayed")
+			}
+			bad := maps.Clone(p)
+			bad["reset_after"] = false
+			f.call(t, "flash-stream", bad, 409)
+			if tc == "layout" {
+				retry := maps.Clone(p)
+				delete(retry, "url")
+				delete(retry, "system_storage")
+				retry["request_id"], retry["builtin_layout_from"], retry["builtin_layout_sha256"] = randomID(), id, strings.Repeat("b", 64)
+				f.call(t, "flash-stream", retry, 409)
+				retry["builtin_layout_sha256"] = sha
+				if child(task, "flash")["builtin_layout"] == nil {
+					t.Fatal(task)
+				}
+				next := run(retry)
+				task = f.waitJob(t, next)
+				if calls.Load() != 2 || run(retry) != next {
+					t.Fatal("retry count")
+				}
+			}
+			d := child(task, "flash")
+			switch tc {
+			case "no-write":
+				if d["write_result"] != "not-started" || task["state"] != "failed" {
+					t.Fatal(task)
+				}
+			case "lost", "wrong-disk", "invalid", "spoof-preflight":
+				if d["write_result"] != "partial-or-unknown" || task["state"] != "failed" || tc == "lost" && d["recovery_required"] != true {
+					t.Fatal(task)
+				}
+			default:
+				if task["state"] != "completed" || d["write_result"] != "completed" || child(task, "result")["internal"] != nil {
+					t.Fatal(task)
+				}
+				if stream := child(child(task, "progress"), "stream"); stream["read"] == nil || stream["write"] == nil {
+					t.Fatal(task["progress"])
+				}
+			}
+		})
+	}
+}
+
+func TestStreamPreparationRequiresConfirmation(t *testing.T) {
+	f := apiStation(t, false)
+	f.s.config.Loaders = loaderFixture(t)
+	var prepares, writes atomic.Int32
+	f.s.config.Flash = func(ctx context.Context, op string, q object, sink stationflash.EventSink) (object, error) {
+		switch op {
+		case "discover":
+			if prepares.Load() == 0 {
+				return singleUSB(bootUSB("k3")), nil
+			}
+			if q["probe"] != true {
+				return singleUSB(testUSB(43, "")), nil
+			}
+			d := testUSB(43, "BOARD-1")
+			child(d, "profile")["ram_loader_protocol"] = stationflash.K3RAM
+			return singleUSB(d), nil
+		case "nor-read-profile":
+			return preparedLoader(q), nil
+		case "prepare":
+			prepares.Add(1)
+			return object{"prepared": true, "final_checked": true, "write_result": "not-started", "final_device": child(testUSB(43, ""), "device"), "final_identity": object{"serialno": "BOARD-1", "eeprom-serial": "BOARD-1"}}, nil
+		case "stream-flash":
+			writes.Add(1)
+			if q["source_url"] != streamLink {
+				t.Error("wrong url")
+			}
+			return object{"ok": true, "system_disk": "mmc:0", "write_result": "completed", "verify_result": "verified"}, nil
+		}
+		t.Errorf("unexpected call %s", op)
+		return nil, context.Canceled
+	}
+	d := f.discoverOne(t)
+	db, e := sql.Open("sqlite", filepath.Join(f.s.config.Base, "registry.sqlite3"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	raw, _ := json.Marshal(bootUSB("k3"))
+	_, e = db.Exec("UPDATE flash_targets SET serial='BOARD-1',document=json_patch(document,?) WHERE id=?", string(raw), d["id"])
+	db.Close()
+	if e != nil {
+		t.Fatal(e)
+	}
+	p := usbParams(d)
+	maps.Copy(p, object{"serial": "BOARD-1", "prepare_only": true, "binding_revision": 1, "request_id": randomID(), "url": streamLink})
+	run := func(m object) string { return text(child(f.call(t, "flash-stream", m, 202), "task"), "id") }
+	id := run(p)
+	task := f.waitJob(t, id)
+	receipt := child(child(task, "result"), "stream_preparation")
+	if task["state"] != "completed" || receipt == nil || run(p) != id || prepares.Load() != 1 || writes.Load() != 0 {
+		t.Fatal(task)
+	}
+	delete(p, "prepare_only")
+	delete(p, "binding_revision")
+	p["request_id"], p["prepared_stream_from"], p["target_generation"] = randomID(), id, receipt["target_generation"]
+	for k, v := range (object{"url": "https://images.example.test/k3/other.tar", "reset_after": false, "target_generation": d["generation"], "prepared_stream_from": randomID()}) {
+		bad := maps.Clone(p)
+		bad[k] = v
+		f.call(t, "flash-stream", bad, 409)
+	}
+	next := run(p)
+	if row := f.waitJob(t, next); row["state"] != "completed" || prepares.Load() != 1 || writes.Load() != 1 || run(p) != next {
+		t.Fatal(row)
+	}
+	p["request_id"] = randomID()
+	f.call(t, "flash-stream", p, 409)
+}

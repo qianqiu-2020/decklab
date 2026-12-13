@@ -86,7 +86,7 @@ func (s *Station) newDiskAttempt(r request, q stationtask.FlashPrepare) (*diskAt
 	if q.Serial == "" {
 		return nil, problem(409, "USB storage inspection requires the previously verified board")
 	}
-	if q.Action != "calibrate-match" && r.data["binding_revision"] != json.Number("1") {
+	if q.Action != "calibrate-match" && q.Action != "stream-match" && r.data["binding_revision"] != json.Number("1") {
 		return nil, problem(409, "flash binding changed; refresh capabilities")
 	}
 	if q.Proof, e = r.proof(); e != nil {

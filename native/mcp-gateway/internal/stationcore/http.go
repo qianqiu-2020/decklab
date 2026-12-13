@@ -328,6 +328,8 @@ func (s *Station) handle(r request) (int, object, error) {
 				return s.submitAndWait(r, 270*time.Second)
 			}
 			return s.submitAndWait(r, time.Minute)
+		case "flash-stream":
+			return s.startStream(r)
 		case "flash-calibrate":
 			return s.startCalibration(r)
 		case "flash-plan":
