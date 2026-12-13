@@ -1,0 +1,124 @@
+//go:build decklab_registry_slice
+
+package stationweb
+
+import (
+	"bytes"
+	"crypto/tls"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestMCPDiagnosticsOverloadAndRecovery(t *testing.T) {
+	var output bytes.Buffer
+	var clock atomic.Int64
+	d := mcpDiagnostics{
+		now:    func() time.Time { return time.Unix(100, clock.Load()) },
+		logger: log.New(&output, "", 0),
+	}
+	entered := make(chan struct{}, 16)
+	release := make(chan struct{})
+	var count atomic.Int64
+	s := fixture(t, nil, func(c *Config) {
+		c.MCP = func(w http.ResponseWriter, r *http.Request, who Caller) {
+			if count.Add(1) <= 16 {
+				entered <- struct{}{}
+				<-release
+			}
+			w.WriteHeader(204)
+		}
+	})
+	if cap(s.mcpSlots) != 16 {
+		t.Fatal("changed MCP capacity")
+	}
+	post := func(body, header string, status int) {
+		r := bearer(request("/mcp", body), s.admin())
+		r.TLS = &tls.ConnectionState{}
+		r.Header.Set("Mcp-Method", header)
+		w := httptest.NewRecorder()
+		s.handleMCP(w, r, &d)
+		if w.Code != status {
+			t.Errorf("got status %d, want %d", w.Code, status)
+		}
+	}
+	var active sync.WaitGroup
+	unblock := sync.OnceFunc(func() { close(release); active.Wait() })
+	defer unblock()
+	for range 16 {
+		active.Go(func() { post("{}", "", 204) })
+	}
+	timeout := time.After(5 * time.Second)
+	for range 16 {
+		select {
+		case <-entered:
+		case <-timeout:
+			t.Fatal("did not fill MCP slots")
+		}
+	}
+	const body = `{"method":"tools/call","params":{"device":"private-board"}}`
+	var burst sync.WaitGroup
+	for range 64 {
+		burst.Go(func() { post(body, "tools/list\nprivate-header", 429) })
+	}
+	burst.Wait()
+	clock.Store(int64(10*time.Second - time.Nanosecond))
+	post(body, "tools/list", 429)
+	clock.Add(1)
+	post(body, "ping", 429)
+	unblock()
+	post(body, "tools/call", 204)
+	if len(s.mcpSlots) != 0 || count.Load() != 17 {
+		t.Fatal("overload either dispatched a rejected call or leaked a slot")
+	}
+	want := "MCP proxy busy method=other caller=owner status=429 seconds=0.000 skipped=0\n" +
+		"MCP proxy busy method=ping caller=owner status=429 seconds=0.000 skipped=64\n"
+	if output.String() != want {
+		t.Fatal("busy diagnostics leaked input, exceeded their limit or lost a suppression count")
+	}
+}
+
+func TestMCPDiagnosticsRejections(t *testing.T) {
+	var output bytes.Buffer
+	now := time.Unix(100, 0)
+	d := mcpDiagnostics{now: func() time.Time { return now }, logger: log.New(&output, "", 0)}
+	s := fixture(t, nil, func(c *Config) {
+		c.MCP = func(http.ResponseWriter, *http.Request, Caller) { t.Fatal("unexpected dispatch") }
+	})
+	grant := issue(t, s, "device", "maintainer")
+	post := func(token, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := bearer(request("/mcp", body), token)
+		r.Header.Set("Mcp-Method", "private-text")
+		w := httptest.NewRecorder()
+		s.handleMCP(w, r, &d)
+		if w.Code != status || len(s.mcpSlots) != 0 {
+			t.Fatalf("rejected request status %d or slot leak", w.Code)
+		}
+		return w
+	}
+	post("private-credential", "{}", 401)
+	post("private-credential", "{}", 401)
+	const listen = `{"method":"subscriptions/listen","id":"private-id"}`
+	if !strings.Contains(post(grant, listen, 200).Body.String(), "subscriptions-unsupported") {
+		t.Fatal("subscription response changed")
+	}
+	post(grant, listen, 200)
+	now = now.Add(10 * time.Second)
+	if post(grant, `{"method":"subscriptions/listen"}`, 202).Body.Len() != 0 {
+		t.Fatal("expected an empty notification response")
+	}
+	post(grant, strings.Repeat("x", 65537), 413)
+	want := "MCP proxy rejected method=other caller=unknown status=401 seconds=0.000 skipped=0\n" +
+		"MCP proxy listen-rejected method=subscriptions/listen caller=grant status=200 seconds=0.000 skipped=0\n" +
+		"MCP proxy listen-rejected method=subscriptions/listen caller=grant status=202 seconds=0.000 skipped=1\n" +
+		"MCP proxy rejected method=other caller=grant status=413 seconds=0.000 skipped=1\n"
+	if output.String() != want {
+		t.Fatal("unexpected fields or frequency in MCP diagnostics")
+	}
+}

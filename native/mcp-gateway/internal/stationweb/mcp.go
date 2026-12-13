@@ -6,70 +6,133 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
 type verifiedOrigin struct{}
 
+// Both listeners share one fixed set of windows. Neither a new credential
+// nor a different client-supplied method creates a new logging allowance.
+type mcpWindow struct {
+	next    time.Time
+	skipped uint64
+}
+
+type mcpDiagnostics struct {
+	mu                     sync.Mutex
+	busy, listen, rejected mcpWindow
+	now                    func() time.Time
+	logger                 *log.Logger
+}
+
+var mcpLog = mcpDiagnostics{now: time.Now, logger: log.Default()}
+
+func (d *mcpDiagnostics) note(status int, method string, owner, grant bool, started time.Time) {
+	event, window := "rejected", &d.rejected
+	switch status {
+	case 429:
+		event, window = "busy", &d.busy
+	case 200, 202:
+		event, window = "listen-rejected", &d.listen
+	}
+	d.mu.Lock()
+	now := d.now()
+	if now.Before(window.next) {
+		window.skipped++
+		d.mu.Unlock()
+		return
+	}
+	skipped := window.skipped
+	*window = mcpWindow{next: now.Add(10 * time.Second)}
+	d.mu.Unlock()
+
+	// Never log arbitrary headers, request IDs, tool names or arguments.
+	if !one(method, "initialize", "server/discover", "notifications/initialized", "subscriptions/listen", "ping", "tools/list", "tools/call") {
+		method = "other"
+	}
+	caller := "unknown"
+	if owner {
+		caller = "owner"
+	} else if grant {
+		caller = "grant"
+	}
+	d.logger.Printf("MCP proxy %s method=%s caller=%s status=%d seconds=%.3f skipped=%d",
+		event, method, caller, status, now.Sub(started).Seconds(), skipped)
+}
+
 func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
+	s.handleMCP(w, r, &mcpLog)
+}
+
+func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnostics) {
+	started := d.now()
 	p := s.resolve(r)
 	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	owner := p.owner && bearer && s.admin() != "" && r.TLS != nil
+	method := r.Header.Get("Mcp-Method")
+	reject := func(status int, message, code string) {
+		d.note(status, method, owner, p.grant != nil, started)
+		failure(w, status, message, code)
+	}
 	if !owner && (p.grant == nil || p.fleet || p.grant.Fleet != nil && !s.secure(r)) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
-		failure(w, 401, "a current agent grant or HTTPS owner Bearer is required", "unauthorized")
+		reject(401, "a current agent grant or HTTPS owner Bearer is required", "unauthorized")
 		return
 	}
 	if r.URL.RawQuery != "" || r.URL.Fragment != "" {
-		failure(w, 400, "MCP credentials belong in the Authorization header", "")
+		reject(400, "MCP credentials belong in the Authorization header", "")
 		return
 	}
 	if !s.mcpAliasAllowed(r.Host) && !s.hostAllowed(r) {
-		failure(w, 403, "MCP Host is not an allowed public service address", "")
+		reject(403, "MCP Host is not an allowed public service address", "")
 		return
 	}
 	if origins := r.Header.Values("Origin"); len(origins) > 0 {
 		u, e := url.Parse(origins[0])
 		if len(origins) != 1 || e != nil || u.User != nil || !strings.EqualFold(u.Host, r.Host) || !one(u.Scheme, "http", "https") || !one(u.Path, "", "/") || u.RawQuery != "" || u.Fragment != "" ||
 			u.Scheme != "https" && strings.EqualFold("https://"+u.Host, s.publicOrigin()) {
-			failure(w, 403, "MCP Origin does not match the public service", "")
+			reject(403, "MCP Origin does not match the public service", "")
 			return
 		}
 	}
 	if s.cfg.MCP == nil {
-		failure(w, 503, "服务端 MCP 尚未启用", "unavailable")
+		reject(503, "服务端 MCP 尚未启用", "unavailable")
 		return
 	}
 	if !one(r.Method, "GET", "POST", "DELETE") {
-		failure(w, 405, "method not allowed", "")
+		reject(405, "method not allowed", "")
 		return
 	}
 	select {
 	case s.mcpSlots <- struct{}{}:
 		defer func() { <-s.mcpSlots }()
 	default:
-		failure(w, 429, "MCP 并发槽位已满，请稍后重试。", "busy")
+		reject(429, "MCP 并发槽位已满，请稍后重试。", "busy")
 		return
 	}
 	if r.ContentLength > 65536 {
-		failure(w, 413, "MCP request body too large", "")
+		reject(413, "MCP request body too large", "")
 		return
 	}
 	b, e := readBody(r, 65536)
 	if e != nil {
-		failure(w, 400, "bad content length", "")
+		reject(400, "bad content length", "")
 		return
 	}
 	request, _ := decode(b)
-	method := str(request, "method")
+	method = str(request, "method")
 	if method == "subscriptions/listen" && r.Method == "POST" {
 		if !has(request, "id") {
+			d.note(202, method, owner, p.grant != nil, started)
 			w.WriteHeader(202)
 			return
 		}
+		d.note(200, method, owner, p.grant != nil, started)
 		reply(w, 200, object{"jsonrpc": "2.0", "id": request["id"], "error": object{"code": -32601, "data": object{"code": "subscriptions-unsupported"}, "message": "DeckLab 工位不提供服务端通知订阅，工具目录在网关启动后固定。请继续调用 tools/list。"}})
 		return
 	}
