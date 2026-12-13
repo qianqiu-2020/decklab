@@ -3,7 +3,6 @@
 package stationcore
 
 import (
-	"encoding/json"
 	"maps"
 	"time"
 
@@ -77,34 +76,12 @@ func (a *eepromAttempt) prepareReader(j *job, candidate object) error {
 // A physical port is necessary but insufficient. Require a fresh USB
 // enumeration, an unambiguous passive scan and the registry's loader proof.
 func (a *eepromAttempt) handoff(j *job, prepared object) error {
-	changed := problem(409, "准备后的 USB 连接已变化，请重新读取")
-	obs, e := stationtask.ObserveUSB(object{"device": prepared["final_device"], "mode": "loader"})
-	if e != nil || obs.Selector == a.q.Selector {
-		return changed
-	}
-	var final object
-	if json.Unmarshal([]byte(obs.Selector), &final) != nil || stationflash.PhysicalPort(final) != stationflash.PhysicalPort(a.device) {
-		return changed
-	}
-	list, e := j.s.usbDevices(j.ctx, nil, "")
+	selector, final, e := j.observedLoader(child(prepared, "final_device"))
 	if e != nil {
 		return e
 	}
-	matched := false
-	for _, c := range list {
-		v, e := stationtask.ObserveUSB(c)
-		if e != nil {
-			return changed
-		}
-		if stationflash.PhysicalPort(child(c, "device")) == stationflash.PhysicalPort(final) {
-			if matched || v.Selector != obs.Selector {
-				return changed
-			}
-			matched = true
-		}
-	}
-	if !matched {
-		return changed
+	if selector == a.q.Selector || stationflash.PhysicalPort(final) != stationflash.PhysicalPort(a.device) {
+		return problem(409, "准备后的 USB 连接已变化，请重新读取")
 	}
 	if e = a.check(j, true); e != nil {
 		return e
@@ -116,7 +93,7 @@ func (a *eepromAttempt) handoff(j *job, prepared object) error {
 		}
 	}
 	q := a.record("handoff")
-	q.Selector = obs.Selector
+	q.Selector = selector
 	if q.Result, e = flashDocument(m, 8192); e != nil {
 		return e
 	}
@@ -128,6 +105,6 @@ func (a *eepromAttempt) handoff(j *job, prepared object) error {
 		j.s.registry.Fence()
 		return stationtask.ErrRegistryLost
 	}
-	a.device, a.q.Generation, a.q.Selector = final, receipt.Generation, obs.Selector
+	a.device, a.q.Generation, a.q.Selector = final, receipt.Generation, selector
 	return a.check(j, false)
 }

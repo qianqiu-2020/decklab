@@ -91,7 +91,7 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	family := k3 || p["chip_family"] == "k1"
 	rom := doc["mode"] == "bootrom" && gpt && family && doc["preparable"] == true && len(child(p, "bootrom_identity")) > 0
 	ready := doc["mode"] != "bootrom" && (p["bootrom_identity"] == nil || p["bootrom_identity"] == false)
-	if k3 && gpt {
+	if k3 && gpt && (ready && p["ram_loader_protocol"] == stationflash.K3RAM || rom && s.loaderAvailable("k3", "nor", false)) {
 		caps["storage_inventory_supported"], caps["storage_inventory_only"] = true, true
 	}
 	if r.actor != "web" && !r.flashMaintainer {

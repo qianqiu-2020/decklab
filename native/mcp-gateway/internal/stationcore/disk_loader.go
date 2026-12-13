@@ -1,0 +1,147 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"bytes"
+	"encoding/json"
+	"maps"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationtask"
+)
+
+// A ready K3 loader needs no host files. Require the exact automatic
+// catalogue returned at discovery. Missing and null identity are equivalent.
+func sameLiveLoader(original, prepared object) bool {
+	if !stationflash.ValidProfile(prepared) || prepared["ram_loader_protocol"] != stationflash.K3RAM {
+		return false
+	}
+	a, b := maps.Clone(original), maps.Clone(prepared)
+	if a["identity"] == nil && b["identity"] == nil {
+		delete(a, "identity")
+		delete(b, "identity")
+	}
+	x, e := json.Marshal(a)
+	y, f := json.Marshal(b)
+	return e == nil && f == nil && bytes.Equal(x, y)
+}
+func (a *diskAttempt) makeLoader(j *job, mode string) error {
+	s := j.s
+	path, budget, release, e := s.reserveWorkspace(j.ctx, 800<<20, 32<<20)
+	if e != nil {
+		return e
+	}
+	defer release()
+	a.workspace = path
+	root := s.flashRoot()
+	req := a.binding()
+	req["mode"], req["workspace"], req["max_cache_bytes"] = "partitions", path, budget
+	op := "nor-read-profile"
+	if mode == "ram-boot" {
+		op = "ram-boot-profile"
+	}
+	var bundle object
+	if len(child(a.profile, "bootrom_identity")) > 0 {
+		mat, e := stationflash.LoadMaterials(s.config.Loaders)
+		if e != nil {
+			return e
+		}
+		train := s.training.Find(root, a.device, mat.FSBLDigest())
+		bundle, e = mat.Stage(j.ctx, root, path, text(a.profile, "chip_family"), mode, false, train)
+		if e != nil {
+			return e
+		}
+		req["boot_materials"] = bundle
+	}
+	prepared, e := j.flashCall(op, req, time.Minute, j.flashCheck, nil)
+	if e != nil {
+		return e
+	}
+	if bundle != nil {
+		if e = stationflash.ValidateLoader(j.ctx, root, path, a.profile, prepared, bundle); e != nil {
+			return e
+		}
+	} else if !sameLiveLoader(a.profile, prepared) {
+		return problem(409, "detected USB loader profile changed")
+	}
+	q := a.record("workspace")
+	q.Workspace = path
+	if e = a.persist(j, q); e != nil {
+		return e
+	}
+	a.profile = prepared
+	return nil
+}
+
+func (a *diskAttempt) prepareLoader(j *job) error {
+	base := a.binding()
+	base["task_id"], base["attempt_id"] = a.q.TaskID, a.q.TaskID
+	if a.profile["ram_loader_protocol"] == stationflash.K1NOR {
+		base["mode"] = "partitions"
+	}
+	prepared, e := j.flashCall("prepare", base, time.Hour, j.flashCheck, a.events(j))
+	if e != nil {
+		return e
+	}
+	identity := child(prepared, "final_identity")
+	if identity["serialno"] != a.q.Serial || identity["eeprom-serial"] != a.q.Serial {
+		return problem(409, "prepared loader did not confirm the original EEPROM board identity")
+	}
+	selector, final, e := j.observedLoader(child(prepared, "final_device"))
+	if e != nil {
+		return e
+	}
+	if stationflash.PhysicalPort(a.device) != stationflash.PhysicalPort(final) && text(final, "usb_serial") != "" && text(final, "usb_serial") != a.q.Serial {
+		return problem(409, "prepared USB loader identity changed")
+	}
+	if e = j.flashCheck(); e != nil {
+		return e
+	}
+	hand := a.record("handoff")
+	hand.Selector, hand.Serial = selector, a.q.Serial
+	reply, e := j.s.registry.Prepare(j.ctx, hand)
+	if e != nil {
+		return e
+	}
+	if !taskID.MatchString(reply.Generation) || reply.Generation == a.q.Generation {
+		j.s.registry.Fence()
+		return stationtask.ErrRegistryLost
+	}
+	a.device, a.q.Generation = final, reply.Generation
+	return nil
+}
+
+func (j *job) observedLoader(device object) (string, object, error) {
+	changed := problem(409, "准备后的 USB 连接已变化，请重新读取")
+	obs, e := stationtask.ObserveUSB(object{"device": device, "mode": "loader"})
+	if e != nil || device["usb_address"] == nil {
+		return "", nil, changed
+	}
+	var final object
+	if json.Unmarshal([]byte(obs.Selector), &final) != nil {
+		return "", nil, changed
+	}
+	list, e := j.s.usbDevices(j.ctx, nil, "")
+	if e != nil {
+		return "", nil, e
+	}
+	matched := false
+	for _, candidate := range list {
+		v, e := stationtask.ObserveUSB(candidate)
+		if e != nil {
+			return "", nil, changed
+		}
+		if stationflash.PhysicalPort(child(candidate, "device")) == stationflash.PhysicalPort(final) {
+			if matched || v.Selector != obs.Selector {
+				return "", nil, changed
+			}
+			matched = true
+		}
+	}
+	if !matched {
+		return "", nil, changed
+	}
+	return obs.Selector, final, nil
+}

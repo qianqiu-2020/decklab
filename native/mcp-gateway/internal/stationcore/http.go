@@ -328,7 +328,15 @@ func (s *Station) handle(r request) (int, object, error) {
 				return s.submitAndWait(r, 270*time.Second)
 			}
 			return s.submitAndWait(r, time.Minute)
+		case "flash-selection":
+			if r.data["action"] == "boot-priority" {
+				return s.startPriority(r)
+			}
+			return 400, nil, problem(400, "invalid flash selection")
 		case "task-start":
+			if text(r.data, "kind") == "nor-backup" {
+				return s.startStorage(r)
+			}
 			data, e := s.submit(r)
 			return 202, data, e
 		case "file-transfer/start", "file-transfer/chunk", "file-transfer/batch", "file-transfer/finish", "file-transfer/abort":

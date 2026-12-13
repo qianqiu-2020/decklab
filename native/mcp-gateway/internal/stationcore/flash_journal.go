@@ -86,6 +86,11 @@ func (j *job) flashCall(op string, payload object, limit time.Duration, check fu
 			if err != nil {
 				return nil, err
 			}
+			// Preserve the executor's verified readback even if cancellation
+			// won the race to the registry. The held task makes the final decision.
+			if op == "boot-priority" && result != nil {
+				return result, nil
+			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -98,6 +103,9 @@ func (j *job) flashCall(op string, payload object, limit time.Duration, check fu
 	}
 	cancel()
 	<-done
+	if op == "boot-priority" && err == nil && result != nil {
+		return result, nil
+	}
 	if !confirmedCleanup(err) {
 		return nil, err
 	}

@@ -1,0 +1,224 @@
+package stationflash
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/stationimage"
+)
+
+const (
+	metaPage  = 64 << 10
+	metaLimit = 32 << 20
+	maxDisk   = 16 << 40
+)
+
+var diskName = regexp.MustCompile(`^(nvme|scsi|mmc|usb):[0-3]$`)
+
+type ReadExtent func(Document) (Document, error)
+type extentReader struct {
+	id     string
+	size   int64
+	budget *int64
+	fetch  ReadExtent
+	cache  map[int64][]byte
+}
+
+func invalidStorage(detail string) error { return &Failure{Status: 502, Message: detail} }
+func count64(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case json.Number:
+		i, e := n.Int64()
+		if e == nil {
+			return i
+		}
+	}
+	return -1
+}
+
+// ReadAt pages only the selected disk. Validate every returned extent before
+// admitting its bytes into the cache. A changed or short response is terminal.
+func (d *extentReader) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || off > d.size-int64(len(p)) {
+		return 0, io.ErrUnexpectedEOF
+	}
+	n := 0
+	for n < len(p) {
+		base := off / metaPage * metaPage
+		b := d.cache[base]
+		if b == nil {
+			size := min(d.size-base, metaPage)
+			if *d.budget < size {
+				return n, stationimage.ErrBudget
+			}
+			*d.budget -= size
+			doc, e := d.fetch(Document{"storage_id": d.id, "storage_size": d.size, "offset": base, "size": size})
+			if e != nil {
+				return n, e
+			}
+			if doc["ok"] != true || doc["storage_id"] != d.id || count64(doc["offset"]) != base || count64(doc["size"]) != size || doc["storage_size"] != nil && count64(doc["storage_size"]) != d.size {
+				return n, invalidStorage("system metadata read identity changed")
+			}
+			encoded := str(doc, "data_b64")
+			if len(encoded) != base64.StdEncoding.EncodedLen(int(size)) || strings.ContainsAny(encoded, "\r\n") {
+				return n, invalidStorage("invalid system metadata bytes")
+			}
+			b, e = base64.StdEncoding.Strict().DecodeString(encoded)
+			if e != nil || int64(len(b)) != size {
+				return n, invalidStorage("short system metadata read")
+			}
+			d.cache[base] = b
+		}
+		k := copy(p[n:], b[off-base:])
+		n += k
+		off += int64(k)
+	}
+	return n, nil
+}
+
+type partition struct {
+	name        string
+	start, size int64
+}
+
+func layout(row Document) ([]partition, error) {
+	id, size, sector := str(row, "id"), count64(row["size"]), count64(row["sector_size"])
+	list, ok := row["partitions"].([]any)
+	if !diskName.MatchString(id) || !ok || len(list) > 128 {
+		return nil, invalidStorage("invalid system storage geometry")
+	}
+	if size == 0 && sector == 0 && row["state"] == "layout-unavailable" && row["capacity_verified"] == false && len(list) == 0 {
+		return nil, nil
+	}
+	if size < 512 || size > maxDisk || sector != 512 && sector != 4096 || size%sector != 0 {
+		return nil, invalidStorage("invalid system storage geometry")
+	}
+	parts := make([]partition, 0, len(list))
+	for _, raw := range list {
+		doc, _ := raw.(Document)
+		name, ok := doc["name"].(string)
+		start, n := count64(doc["offset"]), count64(doc["size"])
+		if !ok || utf8.RuneCountInString(name) > 160 || start < 0 || n <= 0 || start > size-n || start%sector != 0 || n%sector != 0 {
+			return nil, invalidStorage("invalid system storage partition")
+		}
+		parts = append(parts, partition{name, start, n})
+	}
+	slices.SortFunc(parts, func(a, b partition) int { return int(a.start - b.start) })
+	var end int64
+	for _, p := range parts {
+		if p.start < end {
+			return nil, invalidStorage("overlapping system storage partitions")
+		}
+		end = p.start + p.size
+	}
+	return parts, nil
+}
+func PriorityDisk(disks []Document, source string) string {
+	prefix := map[string]string{"eeprom:SSD": "nvme:", "eeprom:MMC": "mmc:", "eeprom:UFS": "scsi:", "eeprom:USB": "usb:"}[source]
+	if prefix == "" {
+		return ""
+	}
+	match := ""
+	for _, row := range disks {
+		if id := str(row, "id"); strings.HasPrefix(id, prefix) && count64(row["size"]) != 0 {
+			if match != "" {
+				return ""
+			}
+			match = id
+		}
+	}
+	return match
+}
+
+// Inventory validates all geometry before starting optional version reads.
+// No choice is inferred from disk order. Each partition and the whole request
+// have separate limits so metadata reads cannot turn into a disk copy.
+func Inventory(doc Document, fetch ReadExtent, progress EventSink) (Document, error) {
+	storages, ok := doc["storages"].([]any)
+	if doc["ok"] != true || !ok || len(storages) > 16 {
+		return nil, invalidStorage("invalid live system storage inventory")
+	}
+	layouts := make([][]partition, len(storages))
+	disks := make([]Document, 0, len(storages))
+	seen := map[string]int64{}
+	for i, raw := range storages {
+		row, _ := raw.(Document)
+		id, size := str(row, "id"), count64(row["size"])
+		if _, ok := seen[id]; ok {
+			return nil, invalidStorage("duplicate system storage identity")
+		}
+		entries, e := layout(row)
+		if e != nil {
+			return nil, e
+		}
+		seen[id] = size
+		layouts[i] = entries
+		msg := []rune(str(row, "error"))
+		state := str(row, "state")
+		if state == "" {
+			state = "ready"
+		}
+		disks = append(disks, Document{"id": id, "size": size, "sector_size": count64(row["sector_size"]), "capacity_verified": row["capacity_verified"] == true,
+			"state": state, "read_only": true, "error": string(msg[:min(len(msg), 500)])})
+	}
+	selected := str(doc, "default_storage")
+	if doc["default_storage"] != nil && doc["default_storage"] != selected || selected != "" && seen[selected] == 0 {
+		return nil, invalidStorage("default storage identity changed")
+	}
+	out := Document{"storages": disks, "default_storage": selected, "default_candidate": str(doc, "default_candidate"), "priority_source": str(doc, "priority_source"),
+		"read_only": true, "full_backup": false, "boot_priority_editable": doc["boot_priority_editable"] == true}
+	if ec := sub(doc, "ec"); ec != nil {
+		switch ec["state"] {
+		case "unavailable", "not-applicable":
+			out["ec"] = Document{"state": ec["state"]}
+		case "ready":
+			v := str(ec, "version")
+			if v == "" || utf8.RuneCountInString(v) > 64 || strings.IndexFunc(v, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 || ec["copy"] != "RO" && ec["copy"] != "RW" {
+				return nil, invalidStorage("invalid running EC version")
+			}
+			out["ec"] = Document{"state": "ready", "copy": ec["copy"], "version": v}
+		}
+	}
+	budget := int64(metaLimit)
+	for i, row := range disks {
+		src := extentReader{str(row, "id"), count64(row["size"]), &budget, fetch, nil}
+		entries := make([]Document, 0, len(layouts[i]))
+		for _, p := range layouts[i] {
+			part := Document{"name": p.name, "offset": p.start, "size": p.size}
+			if fetch != nil {
+				src.cache = map[int64][]byte{}
+				content, e := stationimage.Inspect(io.NewSectionReader(&src, p.start, p.size), p.size, true, 8<<20)
+				if e != nil {
+					if !errors.Is(e, stationimage.ErrBudget) {
+						return nil, e
+					}
+					content = Document{"version_state": "unknown", "error": e.Error(), "description": "已达到版本识别读取上限"}
+				}
+				part["content"] = content
+				if progress != nil {
+					if e = progress(Document{"event": "progress", "phase": "reading-system-metadata", "done": metaLimit - budget, "total": metaLimit}); e != nil {
+						return nil, e
+					}
+				}
+			}
+			entries = append(entries, part)
+		}
+		row["partitions"] = entries
+	}
+	out["metadata_bytes_read"] = metaLimit - budget
+	if b, e := json.Marshal(out); e != nil || len(b) > 48<<10 {
+		return nil, invalidStorage("system storage metadata exceeds display limit")
+	}
+	return out, nil
+}

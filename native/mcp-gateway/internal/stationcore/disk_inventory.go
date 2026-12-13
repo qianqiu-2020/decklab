@@ -1,0 +1,241 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationtask"
+)
+
+func (s *Station) loaderAvailable(family, mode string, usb2 bool) bool {
+	m, e := stationflash.LoadMaterials(s.config.Loaders)
+	return e == nil && m.Installed(family, mode, usb2)
+}
+
+// A disk operation stays attached to the accepted task across loader changes.
+// The USB device, profile and generation only change after an observed handoff.
+type diskAttempt struct {
+	q                 stationtask.FlashPrepare
+	profile, device   object
+	workspace, prefix string
+}
+
+func (s *Station) startStorage(r request) (int, object, error) {
+	m := r.data
+	if r.share != "" || r.connection != "" || !r.owner && (r.actor == "web" || !r.flashMaintainer) {
+		return 403, nil, problem(403, "USB storage inspection requires board maintainer access")
+	}
+	if !r.only("target_id", "target_generation", "inventory_only", "read_system", "temporary_snapshot", "binding_revision", "include_versions") || m["connection_id"] != nil || !requestPattern.MatchString(text(m, "request_id")) {
+		return 400, nil, problem(400, "invalid USB storage request")
+	}
+	identity := object{"operation": "nor-workspace", "serial": m["serial"], "binding_revision": m["binding_revision"], "target_id": m["target_id"], "target_generation": m["target_generation"]}
+	for _, k := range []string{"inventory_only", "read_system", "include_versions", "temporary_snapshot"} {
+		if raw, ok := m[k]; ok {
+			v, valid := raw.(bool)
+			if !valid {
+				return 400, nil, problem(400, k+" must be boolean")
+			}
+			if v {
+				identity[k] = true
+			}
+		}
+	}
+	if m["inventory_only"] == true && m["read_system"] != true || m["include_versions"] == true && m["inventory_only"] != true {
+		return 400, nil, problem(400, "disk inventory requires a system storage read")
+	}
+	q := stationtask.FlashPrepare{Action: "match", Actor: r.actor, RequestID: text(m, "request_id"), InputDigest: fingerprint(stationconfig.ASCIIJSON(identity)), IncludeVersions: m["include_versions"] == true, Maintainer: r.flashMaintainer}
+	if m["inventory_only"] != true {
+		return 409, nil, problem(409, "storage snapshot unavailable")
+	}
+	old, e := s.registry.Prepare(r.ctx, q)
+	if e != nil {
+		return 0, nil, e
+	}
+	if old.TaskID != nil {
+		return s.acceptedFlash(r, *old.TaskID)
+	}
+	a, e := s.newDiskAttempt(r, q)
+	if e != nil {
+		return 0, nil, e
+	}
+	if a.profile["chip_family"] != "k3" || !a.canReadNOR(s) {
+		return 409, nil, problem(409, "disk inventory requires a detected K3 USB target and its managed NOR loader")
+	}
+	return a.launch(s, r, a.inventory)
+}
+
+func (s *Station) newDiskAttempt(r request, q stationtask.FlashPrepare) (*diskAttempt, error) {
+	row, e := s.submittedFlash(r)
+	if e != nil {
+		return nil, e
+	}
+	q.Serial = serialOf(row)
+	if q.Serial == "" {
+		return nil, problem(409, "USB storage inspection requires the previously verified board")
+	}
+	if r.data["binding_revision"] != json.Number("1") {
+		return nil, problem(409, "flash binding changed; refresh capabilities")
+	}
+	if q.Proof, e = r.proof(); e != nil {
+		return nil, e
+	}
+	doc, e := usbDoc(row)
+	if e != nil {
+		return nil, e
+	}
+	p, d := child(doc, "profile"), child(doc, "device")
+	if s.config.Flash == nil || doc["supported"] != true || d["usb_address"] == nil || !stationflash.ValidProfile(p) || p["id"] != "auto-spacemit-gpt-v1" {
+		return nil, problem(409, "USB operation requires a supported SpacemiT target")
+	}
+	q.TaskID, q.ClientID, q.TargetID, q.Generation = randomID(), r.client, row.ID, row.Generation
+	return &diskAttempt{q: q, profile: p, device: d}, nil
+}
+func (a *diskAttempt) canReadNOR(s *Station) bool {
+	if len(child(a.profile, "bootrom_identity")) != 0 {
+		return s.loaderAvailable(text(a.profile, "chip_family"), "nor", false)
+	}
+	return a.profile["chip_family"] == "k3" && a.profile["ram_loader_protocol"] == stationflash.K3RAM
+}
+func (a *diskAttempt) launch(s *Station, r request, run func(*job) error) (int, object, error) {
+	j := &job{s: s, r: r, kind: text(r.data, "kind"), run: run}
+	j.accept = func(j *job, cap stationtask.WorkerCapacity) (stationtask.Accepted, error) {
+		if e := s.checkBoardInput(r, a.q.Serial); e != nil {
+			return stationtask.Accepted{}, e
+		}
+		q := a.q
+		q.WorkerCapacity = &cap
+		q.Action = a.prefix + "accept"
+		return flashAccepted(s.registry.Prepare(r.ctx, q))
+	}
+	return j.launchFlash(a.q.TaskID)
+}
+func (a *diskAttempt) record(action string) stationtask.FlashPrepare {
+	return stationtask.FlashPrepare{Action: a.prefix + action, TaskID: a.q.TaskID, Actor: a.q.Actor, Generation: a.q.Generation, Proof: a.q.Proof}
+}
+func (a *diskAttempt) persist(j *job, q stationtask.FlashPrepare) error {
+	_, e := j.s.registry.Prepare(j.ctx, q)
+	return e
+}
+func (a *diskAttempt) issue(j *job) error {
+	if e := j.flashCheck(); e != nil {
+		return e
+	}
+	if e := j.s.checkBoardInput(j.r, a.q.Serial); e != nil {
+		return e
+	}
+	return a.persist(j, a.record("issue"))
+}
+func (a *diskAttempt) check(j *job) error {
+	if e := j.flashCheck(); e != nil {
+		return e
+	}
+	return a.persist(j, a.record("check"))
+}
+func (a *diskAttempt) events(j *job) stationflash.EventSink {
+	return func(d object) error {
+		q := a.record("event")
+		raw, e := flashDocument(stationflash.Public(d), 8192)
+		if e != nil {
+			return e
+		}
+		q.Event = raw
+		return a.persist(j, q)
+	}
+}
+func (a *diskAttempt) binding() object {
+	return flashBinding(a.q.TargetID, a.q.Generation, a.q.Serial, a.device, a.profile)
+}
+
+func (a *diskAttempt) finish(j *job, end stationtask.FlashPrepare, err error) error {
+	db := j.s.registry
+	if db.Lost() {
+		return stationtask.ErrRegistryLost
+	}
+	end.Cleanup = confirmedCleanup(err)
+	if err != nil {
+		end.Error = flashFailure(err)
+		end.Cancelled = errors.Is(err, context.Canceled) || end.Error == "task cancelled"
+		if !end.Cleanup {
+			end.Workspace = a.workspace
+		}
+	}
+	ctx := context.WithoutCancel(j.ctx)
+	_, e := db.Prepare(ctx, end)
+	var bad *stationtask.QueueFailure
+	if err == nil && errors.As(e, &bad) && (bad.Status == 400 || bad.Status == 413) {
+		err = e
+		end.Inventory, end.Result, end.Error = nil, nil, "USB operation returned an invalid receipt"
+		_, e = db.Prepare(ctx, end)
+	}
+	if e != nil {
+		db.Fence()
+		return stationtask.ErrRegistryLost
+	}
+	if end.Cleanup && a.workspace != "" {
+		j.s.cleanupFlash(a.workspace)
+	}
+	return err
+}
+func (a *diskAttempt) inventory(j *job) error {
+	q := a.record("finish")
+	result, err := a.readInventory(j)
+	if err == nil {
+		q.Inventory, err = flashDocument(result, 65536)
+	}
+	return a.finish(j, q, err)
+}
+func (a *diskAttempt) readInventory(j *job) (object, error) {
+	if e := a.issue(j); e != nil {
+		return nil, e
+	}
+	if e := a.makeLoader(j, "nor"); e != nil {
+		return nil, e
+	}
+	if len(child(a.profile, "bootrom_identity")) != 0 {
+		if e := a.prepareLoader(j); e != nil {
+			return nil, e
+		}
+	}
+	if e := a.check(j); e != nil {
+		return nil, e
+	}
+	request := a.binding()
+	request["mode"] = "partitions"
+	event := a.events(j)
+	if e := event(object{"event": "progress", "phase": "reading-system-layout", "done": 0, "total": 0}); e != nil {
+		return nil, e
+	}
+	next := time.Now().Add(500 * time.Millisecond)
+	check := func() error {
+		if time.Now().Before(next) {
+			return j.flashCheck()
+		}
+		next = time.Now().Add(500 * time.Millisecond)
+		return a.check(j)
+	}
+	raw, e := j.flashCall("storage-inventory", request, time.Minute, check, event)
+	if e != nil {
+		return nil, e
+	}
+	var fetch stationflash.ReadExtent
+	if a.q.IncludeVersions {
+		fetch = func(q object) (object, error) {
+			m := maps.Clone(request)
+			m["storage_read"] = q
+			return j.flashCall("storage-metadata", m, time.Minute, check, nil)
+		}
+	}
+	out, e := stationflash.Inventory(raw, fetch, event)
+	if e != nil {
+		return nil, e
+	}
+	out["boot_priority_editable"] = out["boot_priority_editable"] == true && a.profile["ram_loader_protocol"] == stationflash.K3RAM
+	return out, a.check(j)
+}

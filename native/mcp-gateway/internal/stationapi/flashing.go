@@ -17,7 +17,7 @@ import (
 
 func FlashTool(name string) bool {
 	switch name {
-	case "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
+	case "set_boot_priority", "inspect_flash_disks", "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
 		return true
 	}
 	return false
@@ -160,6 +160,16 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 	wait := 0
 	operation := "eeprom-read"
 	switch name {
+	case "set_boot_priority":
+		operation = "boot-priority"
+		if !receiptID.MatchString(str(args, "task_id")) {
+			return nil, errors.New("Use the storage inventory task and its exact USB target and generation")
+		}
+		fields["action"], fields["id"], fields["expected"], fields["value"] = operation, args["task_id"], args["expected"], args["value"]
+	case "inspect_flash_disks":
+		operation = "storage-inventory"
+		fields["kind"], fields["read_system"], fields["inventory_only"] = "nor-backup", true, true
+		fields["binding_revision"], fields["include_versions"] = args["binding_revision"], args["include_versions"] == true
 	case "run_fastboot_sequence":
 		operation = "fastboot-sequence"
 		fields["action"], fields["id"], fields["revision"] = "sequence-run", args["preset_id"], args["revision"]
@@ -184,6 +194,9 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 	}
 	result, e := w.submitUSB(ctx, v, operation, fields)
 	release()
+	if e == nil && operation == "boot-priority" {
+		result["change"] = obj(obj(result, "task"), "flash")["boot_priority_change"]
+	}
 	if e != nil || wait == 0 {
 		return result, e
 	}
@@ -243,6 +256,9 @@ func (s *Session) submitUSB(ctx context.Context, scope flashScope, op string, in
 			return false
 		}
 		switch op {
+		case "boot-priority":
+			c := obj(f, "boot_priority_change")
+			return r.task["kind"] == "flash" && f["native_priority"] == "native-boot-priority-v1" && f["source_inventory_task_id"] == input["id"] && c["request_id"] == id && c["expected"] == input["expected"] && c["value"] == input["value"]
 		case "fastboot-sequence":
 			return str(input, "revision") != "" && obj(f, "fastboot_sequence")["revision"] == input["revision"]
 		case "eeprom-save":
@@ -251,7 +267,14 @@ func (s *Session) submitUSB(ctx context.Context, scope flashScope, op string, in
 		}
 		return true
 	}
-	response, _, f := s.command(ctx, "/api/flash-target", input)
+	path := "/api/flash-target"
+	if op == "boot-priority" {
+		path = "/api/flash-selection"
+	}
+	if input["kind"] != nil {
+		path = "/api/task-start"
+	}
+	response, _, f := s.command(ctx, path, input)
 	if f == nil && matches(response) {
 		return response, nil
 	}

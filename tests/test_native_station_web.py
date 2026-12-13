@@ -578,8 +578,27 @@ root = Path(__file__).parent
 if sys.argv[1] == '--capabilities':
     print('{}')
     sys.exit()
-assert sys.argv[1:3] == ['discover', '--request']
+assert sys.argv[2] == '--request'
 q = json.loads(Path(sys.argv[3]).read_text())
+if sys.argv[1] == 'nor-read-profile':
+    print(json.dumps(dict(event='result', result=q['profile'])))
+    sys.exit()
+if sys.argv[1] == 'boot-priority':
+    assert q['boot_priority'] == {'expected':'SSD', 'value':'MMC'}
+    with (root / 'changes').open('a') as record:
+        record.write('1')
+    print(json.dumps(dict(event='result', result=dict(ok=True, value='MMC', changed=True,
+                      priority_source='eeprom:MMC', verify_result='verified', effective='next-boot'))))
+    sys.exit()
+if sys.argv[1] == 'storage-inventory':
+    assert q['board_serial'] == 'BOARD-ACTION' and q['mode'] == 'partitions'
+    with (root / 'inventories').open('a') as record:
+        record.write('1')
+    storage = dict(id='nvme:0', size=64 << 30, sector_size=512, partitions=[], capacity_verified=True)
+    print(json.dumps(dict(event='result', result=dict(ok=True, storages=[storage], priority_source='eeprom:SSD',
+                      default_storage='nvme:0', boot_priority_editable=True))))
+    sys.exit()
+assert sys.argv[1] == 'discover'
 devices = []
 if (root / 'pressed').exists():
     dev = dict(device=dict(port_path=[1,2,3], vendor_id=0x361c, product_id=0x1001, usb_address=11),
@@ -588,9 +607,10 @@ if (root / 'pressed').exists():
         (root / 'echo').write_text(q['link_token'])
         sn = 'BOARD-ACTION'
         dev.update(identity={'serialno':sn,'eeprom-serial':sn,'version-bootloader':'U-Boot 2025'},
-                   serial=sn, serial_source='eeprom', strong_serial=True, supported=True, link_sent=True,
+                   serial=sn, serial_source='eeprom', strong_serial=True, supported=True,
+                   link_sent=not (root / 'inventories').exists(),
                    inspection=dict(storages=[dict(verify=True)]),
-                   profile=dict(id='auto-spacemit-gpt-v1', chip_family='k3', storages=[
+                   profile=dict(id='auto-spacemit-gpt-v1', chip_family='k3', ram_loader_protocol='spacemit-ram-v1', storages=[
                        dict(id='active', layout_source='spacemit-gpt', size_getvar='__decklab_gpt_capacity')]))
     devices.append(dev)
 print(json.dumps(dict(event='result', result=dict(devices=devices))))
@@ -637,6 +657,33 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             self.assertEqual(task['result']['flash_target'], result['flash_target'])
             self.assertEqual(rpc('reboot_to_bootrom', **args)['task_id'], result['task_id'])
             self.assertEqual(rpc('get_board_stage', device=serial)['stage'], 'uboot-download')
+            target = {k:result['flash_target'][k] for k in ('target_id','target_generation')}
+            caps = rpc('flash_capabilities', target=target)
+            self.assertTrue(caps['storage_inventory_supported'])
+            inspection = dict(target=target, request_id=secrets.token_hex(12), binding_revision=caps['binding_revision'])
+            inventory = rpc('inspect_flash_disks', **inspection)['task']
+            for _ in range(80):
+                status = request('/api/task?id=' + inventory['id'])['task']
+                if status['state'] in ('completed','failed','cancelled'):
+                    break
+                time.sleep(.05)
+            self.assertEqual(status['state'], 'completed', status.get('error'))
+            self.assertEqual(status['flash']['storage_inventory']['storages'][0]['size'], 64 << 30)
+            self.assertEqual(rpc('inspect_flash_disks', **inspection)['task']['id'], inventory['id'])
+            self.assertEqual(rpc('get_task', task_id=inventory['id'])['task'], status)
+            self.assertEqual((base / 'inventories').read_text(), '1')
+            priority = dict(target=target, task_id=status['id'], expected='SSD', value='MMC',
+                            request_id=secrets.token_hex(12))
+            accepted = rpc('set_boot_priority', **priority)
+            self.assertEqual(accepted['change']['request_id'], priority['request_id'])
+            for _ in range(80):
+                result = request('/api/task?id=' + accepted['task']['id'])['task']
+                if result['state'] in ('completed','failed','cancelled'):
+                    break
+                time.sleep(.05)
+            self.assertEqual((result['state'], result['outcome']), ('completed','verified'))
+            self.assertEqual(rpc('set_boot_priority', **priority)['task']['id'], result['id'])
+            self.assertEqual((base / 'changes').read_text(), '1')
             self.assertEqual([x[1]['entity_id'] for x in presses], [entity, download])
 
     def test_download_single_dispatch_and_shared_history(self):

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 type FlashObservation = flashObservation
@@ -99,6 +100,15 @@ func (r *LocalRegistry) CheckDownloadBoard(ctx context.Context, sn string) error
 
 type FlashPrepare = flashPrepareRequest
 type PrepareReply = flashPrepareReply
+
+func (r *LocalRegistry) Prepare(ctx context.Context, q FlashPrepare) (PrepareReply, error) {
+	_, op, ok := strings.Cut(q.Action, "-")
+	if !ok {
+		op = q.Action
+	}
+	write := op != "match" && q.Action != "check" && op != "events"
+	return useLocal(ctx, r, write, func(c context.Context, db *sql.Conn) (PrepareReply, error) { return flashPrepareJournal(c, db, q) })
+}
 
 func (r *LocalRegistry) EEPROM(ctx context.Context, q FlashPrepare) (PrepareReply, error) {
 	return useLocal(ctx, r, q.Action != "match" && q.Action != "check" && q.Action != "checkpoint", func(c context.Context, db *sql.Conn) (PrepareReply, error) { return flashEEPROMJournal(c, db, q) })
