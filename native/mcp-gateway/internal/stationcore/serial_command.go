@@ -26,14 +26,22 @@ func (j *job) serialCommand() (object, error) {
 	r, v := j.r, j.target
 	command := text(r.data, "command")
 	timeout, e := intField(r.data, "timeout", 60, 1, 604800)
-	if !r.only("command", "timeout") || e != nil || len(command) > 2048 || strings.TrimSpace(command) == "" || !utf8.ValidString(command) || strings.ContainsFunc(command, func(c rune) bool { return c != '\n' && c < 32 || c == 127 }) {
+	if !r.only("command", "timeout", "titanx", "stdin_artifact") || e != nil || len(command) > 2048 || strings.TrimSpace(command) == "" || !utf8.ValidString(command) || strings.ContainsFunc(command, func(c rune) bool { return c != '\n' && c < 32 || c == 127 }) {
 		return nil, problem(400, "invalid serial command parameters")
 	}
 	if v.serial() == "" || text(r.data, "serial") != v.serial() {
 		return nil, problem(409, "an identified board is required")
 	}
-	j.run = func(j *job) error { return j.runSerial(command, time.Duration(timeout)*time.Second) }
-	return object{"kind": j.kind, "serial": v.serial(), "connection_id": r.data["connection_id"], "command": command, "timeout": timeout, "titanx": nil}, nil
+	doc := object{"kind": j.kind, "serial": v.serial(), "connection_id": r.data["connection_id"], "command": command, "timeout": timeout, "titanx": nil}
+	input, e := j.commandInput(doc, false)
+	if e != nil {
+		return nil, e
+	}
+	if input.file != nil && input.file.State != "ready" {
+		j.prepare = func(*job) error { return problem(409, "串口输入文件未就绪") }
+	}
+	j.run = func(j *job) error { return j.runSerial(command, time.Duration(timeout)*time.Second, input) }
+	return doc, nil
 }
 
 type console struct {
@@ -221,7 +229,7 @@ func (c console) run(command string, timeout time.Duration, transfer bool, befor
 	return reply, nil
 }
 
-func (j *job) runSerial(command string, timeout time.Duration) (err error) {
+func (j *job) runSerial(command string, timeout time.Duration, input *commandInput) (err error) {
 	a := j.target.a
 	if !a.write.TryLock() {
 		return problem(423, "serial input busy")
@@ -233,6 +241,7 @@ func (j *job) runSerial(command string, timeout time.Duration) (err error) {
 		return problem(423, "current execution lease required")
 	}
 	receipt := object{"command": command, "state": "checking", "stdout": "", "exit_code": nil, "reservation_id": proof.ID}
+	input.annotate(receipt, false)
 	result := object{"serial_receipt": receipt}
 	if e := j.change("update", result, ""); e != nil {
 		return e
@@ -259,8 +268,30 @@ func (j *job) runSerial(command string, timeout time.Duration) (err error) {
 			err = e
 		}
 	}()
-	answer, e := c.run(stationshell.Command(command, nonce), timeout, false, func() error {
-		receipt["serial_window"] = object{"connection_id": a.id, "start_off": a.stream.cursor()}
+	script := stationshell.Command(command, nonce)
+	if input.file != nil {
+		plan, e := j.stageSerialInput(c, input, receipt, result, nonce)
+		if e != nil {
+			return e
+		}
+		defer func() {
+			if !issued && !j.s.registry.Lost() {
+				if e := j.discardSerialInput(c, plan, receipt, result); e != nil {
+					err = e
+				}
+			}
+		}()
+		upload, e := plan.execute(j, "upload", j.progress)
+		if e != nil {
+			return e
+		}
+		receipt["stdin_transfer"] = upload
+		script = stationshell.CommandWithInput(command, nonce)
+	}
+	answer, e := c.run(script, timeout, false, func() error {
+		if receipt["serial_window"] == nil {
+			receipt["serial_window"] = object{"connection_id": a.id, "start_off": a.stream.cursor()}
+		}
 		receipt["state"], receipt["started_at"], result["cleanup_confirmed"] = "running", epoch(), false
 		if e := j.change("issue", result, ""); e != nil {
 			return e

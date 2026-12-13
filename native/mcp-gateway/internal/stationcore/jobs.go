@@ -404,7 +404,11 @@ func (j *job) configure(q *stationtask.Transition) {
 	}
 }
 func (j *job) change(event string, result object, outcome string) error {
+	return j.changeWithArtifact(event, result, outcome, "")
+}
+func (j *job) changeWithArtifact(event string, result object, outcome, artifact string) error {
 	var q stationtask.Transition
+	q.ArtifactID = artifact
 	q.Event, q.Outcome = event, outcome
 	j.configure(&q)
 	var e error

@@ -107,3 +107,12 @@ func Exit(output, nonce string) (string, int, bool) {
 	n, e := strconv.Atoi(rc)
 	return data, n, e == nil && n <= 255
 }
+
+func InputPath(nonce string) string { return "/tmp/.decklab-stdin-" + nonce }
+
+// CommandWithInput opens the verified input and unlinks it before invoking
+// the child. A missing cleanup acknowledgement is never treated as an exit.
+func CommandWithInput(command, nonce string) string {
+	file := Quote(InputPath(nonce))
+	return "{ rm -f " + file + " && sh -c " + Quote(command) + "; } <" + file + `; __dl_input_rc=$?; if [ ! -e ` + file + " ] && [ ! -L " + file + ` ]; then printf '\n%s%s:%s\n' '__DECKLAB_SERIAL_RC_' '` + nonce + `__' "$__dl_input_rc"; fi; unset __dl_input_rc`
+}

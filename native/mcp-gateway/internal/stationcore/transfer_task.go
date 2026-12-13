@@ -20,6 +20,7 @@ import (
 )
 
 type filePlan struct {
+	cleanupUnknown      bool
 	source, destination fileEndpoint
 	owner               stationartifact.Owner
 	artifact            string
@@ -234,7 +235,13 @@ func (p *filePlan) run(j *job) (err error) {
 	if e := j.transferEvent("issue", nil); e != nil {
 		return e
 	}
-	direction := strings.TrimPrefix(j.kind, "file-")
+	result, e := p.execute(j, strings.TrimPrefix(j.kind, "file-"), func(doc object) error { return j.transferEvent("update", doc) })
+	if e != nil {
+		return e
+	}
+	return j.transferEvent("complete", result)
+}
+func (p *filePlan) execute(j *job, direction string, update func(object) error) (object, error) {
 	src, dst := p.source.description(), p.destination.description()
 	channel := p.source.channel
 	if channel == "" {
@@ -255,24 +262,24 @@ func (p *filePlan) run(j *job) (err error) {
 		}
 		dst["name"] = name
 	}
-	receipt := newFileReceipt(direction, src, dst, chans, func(doc object) error { return j.transferEvent("update", doc) })
+	receipt := newFileReceipt(direction, src, dst, chans, update)
 	started := time.Now()
 	result, err := p.copy(j, receipt)
 	if err != nil {
 		receipt.failure(j.ctx.Err() != nil)
-		return err
+		return nil, err
 	}
 	receipt.complete("destination")
 	receipt.data["sha256"] = result["sha256"]
 	if e := receipt.report("completed"); e != nil {
-		return e
+		return nil, e
 	}
 	elapsed := time.Since(started)
 	rate := result["rate_diagnostics"].(object)
 	rate["total_s"], rate["effective_kib_s"] = math.Round(elapsed.Seconds()*1000)/1000, fileRate(receipt.total, elapsed)
 	result["transfer"], result["ok"] = receipt.data, true
 	maps.Copy(result, chans)
-	return j.transferEvent("complete", result)
+	return result, nil
 }
 func fileRate(size int64, t time.Duration) float64 {
 	return math.Round(100*float64(size)/max(t.Seconds(), 0.001)/1024) / 100
@@ -302,7 +309,7 @@ func (p *filePlan) copy(j *job, x *fileReceipt) (object, error) {
 			incoming.Stop()
 		}
 		if outgoing != nil {
-			_ = outgoing.Abort(cleanup)
+			p.cleanupUnknown = outgoing.Abort(cleanup) != nil
 		}
 		if artifact != nil && !saved && !j.s.registry.Lost() {
 			if artifact.Direction == "upload" && !corrupt {

@@ -48,7 +48,7 @@ func (f *fileEndpoint) guard(ctx context.Context, j *job) error {
 }
 
 func (f *fileEndpoint) open(j *job) error {
-	if f.v.a == nil {
+	if f.link.Eval != nil || f.v.a == nil {
 		return nil
 	}
 	if e := f.guard(j.ctx, j); e != nil {
