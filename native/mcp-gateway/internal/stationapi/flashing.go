@@ -17,7 +17,7 @@ import (
 
 func FlashTool(name string) bool {
 	switch name {
-	case "list_images", "list_downloaded_images", "download_image", "download_controller_image", "prepare_cached_image", "confirm_image_preparation_recovery", "stream_flash", "prepare_stream_flash", "confirm_prepared_stream_flash", "confirm_stream_flash_layout", "confirm_flash_recovery", "read_device_storage", "preview_flash_selection", "confirm_flash_selection", "start_flash", "skip_flash_verification", "preview_flash", "boot_ram", "set_boot_priority", "inspect_flash_disks", "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
+	case "list_images", "list_downloaded_images", "download_image", "download_controller_image", "list_controller_image_sources", "import_controller_image", "list_image_workspace", "read_image_workspace_text", "stage_image_workspace_file", "edit_image_workspace", "select_image_partition_table", "prepare_cached_image", "confirm_image_preparation_recovery", "stream_flash", "prepare_stream_flash", "confirm_prepared_stream_flash", "confirm_stream_flash_layout", "confirm_flash_recovery", "read_device_storage", "preview_flash_selection", "confirm_flash_selection", "start_flash", "skip_flash_verification", "preview_flash", "boot_ram", "set_boot_priority", "inspect_flash_disks", "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
 		return true
 	}
 	return false
@@ -97,6 +97,8 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 		return s.confirmWorker(ctx, args, false)
 	case "confirm_image_preparation_recovery":
 		return s.confirmWorker(ctx, args, true)
+	case "list_controller_image_sources", "import_controller_image", "list_image_workspace", "read_image_workspace_text", "stage_image_workspace_file", "edit_image_workspace", "select_image_partition_table":
+		return s.imageWorkspace(ctx, name, args)
 	case "prepare_cached_image":
 		return s.submitImage(ctx, "image-prepare", str(args, "artifact_id"), str(args, "request_id"), Object{})
 	case "get_board_stage", "reboot_to_bootrom":

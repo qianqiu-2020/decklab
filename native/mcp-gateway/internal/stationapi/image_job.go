@@ -21,6 +21,19 @@ func (s *Session) submitImage(ctx context.Context, op, artifact, id string, data
 	if !requestID.MatchString(id) {
 		return nil, errors.New("Specify a stable image operation request ID")
 	}
+	caps, fail := s.read(ctx, "/api/capabilities", nil)
+	if fail != nil {
+		return nil, fail
+	}
+	if e := ValidateContract(caps, "image-prepare"); e != nil {
+		return nil, e
+	}
+	flags := obj(caps, "features")
+	exact := op == "image-workspace" && data["action"] != "select-table"
+	archive := data["action"] == "import-archive"
+	if op == "image-import" && (flags["durable_controller_image_import"] != true || archive && flags["controller_archive_import_mode"] != true) || exact && flags["image_workspace_edit_lookup"] != true {
+		return nil, failure("unsupported-contract", "Station does not support exact image job lookup")
+	}
 	data["request_id"] = id
 	unlock, e := s.server.writes.try(s.operationKey(attachment))
 	if e != nil {
@@ -40,18 +53,36 @@ func (s *Session) submitImage(ctx context.Context, op, artifact, id string, data
 		return target["connection_id"] == attachment
 	}
 	path := "/api/" + op
-	doc, _, f := s.command(ctx, path, data)
+	if op == "image-import" {
+		path = "/api/image-workspace"
+	}
+	send := func() (Object, int, *Failure) {
+		// The legacy edit digest uses exactly the browser body and excludes
+		// adapter-injected scope fields for the owner.
+		if exact {
+			return s.exchange(ctx, path, nil, data)
+		}
+		return s.command(ctx, path, data)
+	}
+	doc, _, f := send()
 	if f == nil && same(doc) {
 		return doc, nil
 	}
 	if f != nil && (f.Rejected || !f.Attempted) {
 		return nil, f
 	}
-	if op == "image-prepare" {
+	if op == "image-prepare" || op == "image-workspace" && flags["image_workspace_edit_lookup"] != true {
 		doc, f = s.read(ctx, "/api/task", url.Values{"request_id": {id}})
 	} else {
-		data["lookup_only"] = true
-		doc, _, f = s.command(ctx, path, data)
+		if op == "image-import" {
+			data["action"] = "import-status"
+			if archive {
+				data["archive_only"] = true
+			}
+		} else {
+			data["lookup_only"] = true
+		}
+		doc, _, f = send()
 	}
 	if f == nil && same(doc) {
 		return doc, nil

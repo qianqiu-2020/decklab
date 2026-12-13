@@ -117,9 +117,13 @@ func (s *Station) prepareLocked(ctx context.Context, row *stationartifact.Record
 	artifact := s.imageArtifact(row)
 	req := object{"version": 1, "artifact": artifact, "workspace": dir, "max_expanded_bytes": int64(32 << 30), "max_cache_bytes": budget}
 	op := "prepare-image"
-	origin := strings.TrimSuffix(text(artifact, "path"), ".bin") + ".directory.json"
-	if _, e := os.Lstat(origin); !errors.Is(e, fs.ErrNotExist) || strings.HasSuffix(row.Name, ".directory") {
-		return nil, problem(409, "目录来源记录需要重新核验，请重新选择控制机目录")
+	origin, e := s.controllerOrigin(ctx, row)
+	if e != nil {
+		return nil, e
+	}
+	if origin != nil {
+		op = "prepare-directory"
+		req["directory_source"] = origin.Root
 	}
 	value, e := s.config.Flash(ctx, op, req, event)
 	if e != nil {
@@ -150,6 +154,14 @@ func (s *Station) prepareLocked(ctx context.Context, row *stationartifact.Record
 	}
 	if e = stationflash.PreparedMetadata(ctx, s.flashRoot(), dir, value, event); e != nil {
 		return nil, e
+	}
+	if origin != nil {
+		if _, e = s.controllerOrigin(ctx, row); e != nil {
+			return nil, e
+		}
+		if len(origin.Choice) > 0 {
+			value["table_choice"] = origin.Choice
+		}
 	}
 	now := time.Now()
 	os.Chtimes(dir, now, now)

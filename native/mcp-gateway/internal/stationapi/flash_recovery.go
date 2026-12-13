@@ -19,9 +19,6 @@ func (s *Session) confirmWorker(ctx context.Context, args Object, image bool) (O
 	target := obj(args, "target")
 	var v flashScope
 	if image {
-		if s.actor != "web" {
-			return nil, errOwner
-		}
 		target = nil
 	} else {
 		var e error
@@ -81,7 +78,7 @@ func (s *Session) confirmWorker(ctx context.Context, args Object, image bool) (O
 		return nil, e
 	}
 	actor := "web"
-	if s.actor != "web" {
+	if !image && s.actor != "web" {
 		actor = str(orig, "actor")
 	}
 	matches := func(t Object) bool {

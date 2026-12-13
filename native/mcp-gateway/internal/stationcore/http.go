@@ -331,6 +331,8 @@ func (s *Station) handle(r request) (int, object, error) {
 				return s.submitAndWait(r, 270*time.Second)
 			}
 			return s.submitAndWait(r, time.Minute)
+		case "image-workspace":
+			return s.imageWorkspace(r)
 		case "image-prepare":
 			return s.startImagePreparation(r)
 		case "image-download":
@@ -552,8 +554,9 @@ func (s *Station) capabilities() object {
 	return object{
 		"api_version": 1, "version": s.config.Version,
 		"flashing":        s.flashContract(),
+		"images":          object{"catalog_endpoint": "/api/image-catalog", "library_endpoint": "/api/image-library", "import_endpoint": "/api/image-download", "import_task_kind": "image-download", "prepare_endpoint": "/api/image-prepare", "prepare_task_kind": "image-prepare", "preparation_requires_device": false, "workspace_endpoint": "/api/image-workspace", "workspace_owner_only": true, "directory_location": "control-host", "editable_revisions": true, "companion_firmware_field": "firmware_artifact_id"},
 		"contract":        object{"name": "decklab-execution", "revision": 1},
-		"features":        object{"terminal_stream": true},
+		"features":        object{"terminal_stream": true, "image_catalog": true, "managed_artifacts": true, "durable_controller_image_import": true, "controller_archive_import_mode": true, "durable_controller_image_download": true, "image_workspace_edit_lookup": true},
 		"input_ownership": "optional-client", "ssh_provisioning": "profile-controlled",
 		"artifacts":       object{"chunk_size": 1 << 20, "append_body_limit": 2 << 20, "download": "stream", "integrity": "sha256", "actions": []string{"create", "append", "seal", "delete", "download"}},
 		"file_transfer":   object{"transport": "serial", "requires_linux_shell": true, "integrity": "sha256", "channels": []string{"serial", "adb", "ssh"}, "default_channel": "serial", "channel_parameter": "channel", "copy_channel_parameters": []string{"source_channel", "destination_channel"}, "automatic_fallback": false},

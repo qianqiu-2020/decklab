@@ -228,6 +228,7 @@ func (s *Station) imageLibrary(r request) (object, error) {
 			return nil, e
 		}
 		item := cachedImage(row)
+		s.directoryInfo(row, item)
 		item["updated"] = row.Updated
 		prep, e := s.latestPreparation(r, id)
 		if e != nil {

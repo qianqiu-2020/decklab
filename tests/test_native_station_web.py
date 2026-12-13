@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 from urllib.parse import urlencode
@@ -498,6 +499,89 @@ class NativeWebTests(unittest.TestCase):
                 request('/api/log?file=other.log&serial=' + serial)
             self.assertEqual(rejection.exception.code, 404)
             rejection.exception.close()
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_FLASH_EXECUTOR'), 'requires host-only preparation helper')
+    def test_image_workspaces_share_original_ids_and_tables(self):
+        from decklab_core.image_workspaces import members
+        from decklab_core.storage import Store
+        from decklab_core.tasks import TaskStore
+        import hashlib
+        src = None
+        default, alternative = 'partition_universal.json', 'partition_alternate.json'
+
+        @contextmanager
+        def collector(root):
+            nonlocal src
+            ports = root / 'empty-ports'
+            ports.mkdir()
+            src = root / 'example'
+            src.mkdir()
+            (src / 'fastboot.yaml').write_text("version: 1.0\nsupport: [k3]\nactions:\n - multi_flash:\n     relate_partition: ['partition_{size1}.json']\n")
+            (src / 'rootfs.ext4').write_bytes(b'filesystem fixture')
+            (src / 'note.txt').write_text('version 1')
+            for name, offset in [(default, '1M'), (alternative, '2M')]:
+                (src / name).write_text(json.dumps(dict(format='gpt', partitions=[
+                    dict(name='rootfs', offset=offset, size='-', image='rootfs.ext4')])))
+            store = Store(root / 'registry.sqlite3')
+            try:
+                TaskStore(store).request_key()
+            finally:
+                store.close()
+            wrapper = root / 'offline'
+            executor = os.environ['DECKLAB_TEST_FLASH_EXECUTOR']
+            wrapper.write_text("#!/usr/bin/python3\nimport os, sys\n"
+                               "if sys.argv[1] != 'prepare-directory': sys.exit(2)\n"
+                               f"os.execv({executor!r}, [{executor!r}, *sys.argv[1:]])\n")
+            wrapper.chmod(0o700)
+            with native_process(self, root, ports, '--flash-executor', wrapper):
+                yield
+
+        with standalone(collector) as (request, rpc):
+            def wait(row):
+                for _ in range(100):
+                    receipt = request('/api/task?id=' + row['id'])['task']
+                    if receipt['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.04)
+                self.assertEqual(receipt['state'], 'completed', receipt.get('error'))
+                return receipt['result']
+
+            directory = rpc('list_controller_image_sources', directory=str(src.parent))
+            self.assertIn(str(src), {v['path'] for v in directory['directories']})
+            rid = secrets.token_hex(12)
+            task = rpc('import_controller_image', path=str(src), request_id=rid)['task']
+            imported = wait(task)
+            info = wait(imported['preparation_task'])['preparation']
+            self.assertEqual(info['layout_version'], 2)
+            self.assertNotIn('root_path', info)
+            self.assertEqual(request('/api/image-workspace', dict(action='import-status',
+                              path=str(src), request_id=rid))['task']['id'], task['id'])
+            file = imported['artifact']['id']
+            listing = rpc('list_image_workspace', artifact_id=file)
+            _, old = members(src)
+            self.assertEqual(listing['revision'], hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest())
+            args = dict(artifact_id=file, revision=listing['revision'])
+            original = (src / default).read_text()
+            self.assertEqual(rpc('read_image_workspace_text', **args, path=default)['text'], original)
+            changed = rpc('select_image_partition_table', **args, source_artifact_id=file,
+                          table=alternative, destination=default, request_id=secrets.token_hex(12))
+            fork = wait(changed['task'])
+            self.assertEqual(wait(fork['preparation_task'])['preparation']['table_choice']['original_id'], file)
+            self.assertEqual((src / default).read_text(), original)
+            self.assertEqual(request('/api/image-workspace', dict(id=fork['artifact']['id'],
+                              action='read', path=default))['text'], (src / alternative).read_text())
+            staged = rpc('stage_image_workspace_file', name='note.txt', size=3)['artifact']['id']
+            request('/api/artifact-append', dict(id=staged, offset=0, data_b64='bmV3'))
+            rpc('seal_artifact', artifact_id=staged)
+            update = dict(**args, action='replace', path='note.txt', replacement_id=staged,
+                          request_id=secrets.token_hex(12))
+            edited = rpc('edit_image_workspace', **update)['task']
+            check = wait(edited)
+            wait(check['preparation_task'])
+            self.assertEqual((src / 'note.txt').read_text(), 'new')
+            same = {k: v for k, v in update.items() if k != 'artifact_id'}
+            self.assertEqual(request('/api/image-workspace', dict(id=file, lookup_only=True,
+                                     **same))['task']['id'], edited['id'])
 
     def test_native_board_control_on_reviewed_wiring(self):
         import time

@@ -325,7 +325,7 @@ func (j *job) preparePinned(ctx context.Context, row *stationartifact.Record, o 
 }
 
 func (s *Station) recoverImage(r request) (int, object, error) {
-	if !r.owner || r.actor != "web" {
+	if !r.owner && r.principal == nil {
 		return 403, nil, problem(403, "only the human owner may recover image preparation")
 	}
 	id, attempt, reason := text(r.data, "task_id"), text(r.data, "attempt_id"), strings.TrimSpace(text(r.data, "reason"))
@@ -334,12 +334,22 @@ func (s *Station) recoverImage(r request) (int, object, error) {
 	}
 	s.imageAdmission.Lock()
 	defer s.imageAdmission.Unlock()
-	m, e := s.readJob(r, id)
+	lookup := r
+	if r.principal != nil {
+		lookup.actor = "web"
+		lookup.data = object{}
+	}
+	m, e := s.readJob(lookup, id)
 	if e != nil {
 		return 0, nil, e
 	}
 	row := m["task"].(*stationtask.TaskReceipt)
 	var f object
+	if r.principal != nil {
+		if e = s.authorizeRecovery(r, row.BoardTargets, id, row.Actor); e != nil {
+			return 0, nil, e
+		}
+	}
 	if row.Kind != "image-prepare" || json.Unmarshal(row.Flash, &f) != nil || f["native_image_prepare"] != true || f["attempt_id"] != attempt {
 		return 409, nil, problem(409, "image preparation recovery attempt changed")
 	}
@@ -350,7 +360,7 @@ func (s *Station) recoverImage(r request) (int, object, error) {
 		return 409, nil, problem(409, "image preparation worker is still active")
 	}
 	q := stationtask.ImagePrepare{Action: "recover", TaskID: id, AttemptID: attempt, Reason: reason, Stopped: true}
-	q.Actor = r.actor
+	q.Actor = "web"
 	ids := []string{text(f, "artifact_id")}
 	if output := text(f, "output_artifact_id"); output != "" {
 		ids = append(ids, output)
@@ -358,6 +368,12 @@ func (s *Station) recoverImage(r request) (int, object, error) {
 	if e = s.artifacts.WithClaims(ids, true, func() error { _, err := s.registry.ImagePrepare(r.ctx, q); return err }); e != nil {
 		return 0, nil, e
 	}
-	m, e = s.readJob(r, id)
+	if f["operation"] == "image-workspace" {
+		s.recoverWorkspace(r.ctx, id, text(f, "output_artifact_id"))
+	}
+	m, e = s.readJob(lookup, id)
+	if e == nil && r.principal != nil {
+		s.noteRecovery(r, row.BoardTargets, "image-prepare", id, m)
+	}
 	return 200, m, e
 }

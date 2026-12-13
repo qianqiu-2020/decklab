@@ -1,0 +1,344 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"decklab/mcp-gateway/internal/stationartifact"
+	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationimage"
+	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/strictjson"
+)
+
+type imageOrigin struct {
+	Version int                   `json:"version"`
+	Root    string                `json:"directory"`
+	Files   []stationimage.Member `json:"files"`
+	Choice  object                `json:"table_choice,omitempty"`
+}
+
+func (s *Station) imageOrigin(row *stationartifact.Record) (*imageOrigin, error) {
+	b, e := s.artifacts.Origin(row.ID)
+	if e != nil {
+		return nil, e
+	}
+	if b == nil {
+		if strings.HasSuffix(row.Name, ".directory") {
+			return nil, problem(409, "目录来源记录缺失，请重新选择控制机目录")
+		}
+		return nil, nil
+	}
+	var origin imageOrigin
+	doc, e := strictjson.Decode(b)
+	if e != nil || fingerprint(stationconfig.CompactASCII(doc)) != row.SHA256 || json.Unmarshal(b, &origin) != nil || origin.Version != 1 || len(origin.Files) == 0 {
+		return nil, problem(409, "镜像目录来源记录无效")
+	}
+	return &origin, nil
+}
+func (s *Station) directoryInfo(row *stationartifact.Record, info object) {
+	if row.Direction != "upload" || !strings.HasSuffix(row.Name, ".directory") {
+		return
+	}
+	o, e := s.imageOrigin(row)
+	if e != nil || o == nil {
+		return
+	}
+	var total int64
+	for _, f := range o.Files {
+		if f.Size < 0 || f.Size > 32<<30-total {
+			return
+		}
+		total += f.Size
+	}
+	info["directory"], info["directory_bytes"] = true, total
+}
+func scanImageTree(ctx context.Context, dir string) (*stationimage.Tree, error) {
+	tree, e := stationimage.ScanTree(ctx, dir)
+	if e == nil || ctx.Err() != nil {
+		return tree, e
+	}
+	if errors.Is(e, stationimage.ErrCapacity) {
+		return nil, problem(413, e.Error())
+	}
+	return nil, problem(409, "镜像目录已变化或包含非普通文件，请重新读取")
+}
+func (s *Station) controllerOrigin(ctx context.Context, row *stationartifact.Record) (*imageOrigin, error) {
+	o, e := s.imageOrigin(row)
+	if e != nil || o == nil {
+		return nil, e
+	}
+	curr, e := scanImageTree(ctx, o.Root)
+	if e != nil {
+		return nil, e
+	}
+	if !slices.Equal(curr.Files, o.Files) {
+		return nil, problem(409, "目录内容已修改，请重新读取目录生成新版本")
+	}
+	return o, nil
+}
+func absolutePath(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	return !slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..")
+}
+
+func (s *Station) importImage(r request, action string) (int, object, error) {
+	m := r.data
+	path := text(m, "path")
+	if path == "" {
+		path = text(m, "directory")
+	}
+	if !absolutePath(path) {
+		return 400, nil, problem(400, "请输入控制机上的绝对路径")
+	}
+	path = filepath.Clean(path)
+	lookup, archive := action == "import-status", action == "import-archive"
+	if v, provided := m["archive_only"]; provided {
+		b, ok := v.(bool)
+		if !ok || !lookup {
+			return 400, nil, problem(400, "无效的镜像导入方式")
+		}
+		archive = b
+	}
+	doc := object{"operation": "controller-image-import", "path": path}
+	if name := text(m, "name"); name != "" {
+		doc["name"] = name
+	}
+	if archive {
+		doc["archive_only"] = true
+	}
+	digest, e := s.registry.Digest(r.ctx, doc)
+	if e != nil {
+		return 0, nil, e
+	}
+	q := stationtask.ImagePrepare{Action: "match-import"}
+	q.Actor, q.ClientID, q.RequestID, q.InputDigest = "web", r.client, text(m, "request_id"), digest
+	if m["request_id"] != nil {
+		prev, e := s.registry.ImagePrepare(r.ctx, q)
+		if e != nil {
+			return 0, nil, e
+		}
+		if prev.TaskID != nil {
+			out, err := s.readJob(r, *prev.TaskID)
+			if lookup {
+				return 200, out, err
+			}
+			return 202, out, err
+		}
+	}
+	if lookup {
+		return 404, nil, problem(404, "找不到与路径和请求编号匹配的镜像导入")
+	}
+	if !stationimage.Physical(path) {
+		return 400, nil, problem(400, "请输入可访问的控制机绝对路径")
+	}
+	initial, e := os.Lstat(path)
+	if e != nil || !initial.IsDir() && !initial.Mode().IsRegular() {
+		return 400, nil, problem(400, "镜像文件或目录不可用")
+	}
+	directory := !archive && initial.IsDir()
+	if !directory && (!stationimage.Archive(path) || !initial.Mode().IsRegular() || initial.Size() <= 0) {
+		return 400, nil, problem(400, "请选择控制机上的普通镜像包（tar.gz、tgz、tar 或 zip）")
+	}
+	if q.RequestID == "" && directory {
+		out, err := s.registerDirectory(r, nil, path, text(m, "name"), nil, false)
+		return 202, out, err
+	}
+	if q.RequestID == "" {
+		q.RequestID = "image-import-" + randomID()
+	}
+	q.Action = "accept-import"
+	return s.submitImage(r, q, func(j *job) error {
+		if started, err := j.startHostedImage(); err != nil || !started {
+			return err
+		}
+		var output object
+		var err error
+		if directory {
+			if err = j.prepStage("importing-image", 0, 0); err == nil {
+				if current, e := os.Lstat(path); e != nil || !os.SameFile(initial, current) {
+					err = problem(409, "目录已变化，请重新读取")
+				} else {
+					output, err = s.registerDirectory(j.r, j, path, text(m, "name"), nil, true)
+				}
+			}
+		} else {
+			output, err = j.importArchive(path, initial)
+		}
+		return j.finishHostedImage(output, err, true)
+	})
+}
+
+func (j *job) importArchive(path string, initial os.FileInfo) (object, error) {
+	if e := j.flashCheck(); e != nil {
+		return nil, e
+	}
+	bad := problem(409, "控制机镜像包已变化")
+	member := stationimage.Member{Name: filepath.Base(path), Size: initial.Size(), ModifiedNS: initial.ModTime().UnixNano()}
+	tree := stationimage.Tree{Root: filepath.Dir(path)}
+	f, e := tree.Open(member)
+	if e != nil {
+		return nil, bad
+	}
+	defer f.Close()
+	unchanged := func() bool {
+		stat, e := f.Stat()
+		dest, de := os.Lstat(path)
+		return e == nil && de == nil && os.SameFile(initial, stat) && os.SameFile(initial, dest) && member.Matches(stat) && stationimage.Physical(path)
+	}
+	if !unchanged() {
+		return nil, bad
+	}
+	s := j.s
+	o := stationartifact.Owner{Actor: "web", Serial: new(string)}
+	row, e := s.artifacts.Create(j.ctx, o, "upload", member.Name, initial.Size(), &j.id)
+	if e != nil {
+		return nil, e
+	}
+	id := row.ID
+	defer func() {
+		if row != nil && !s.registry.Lost() {
+			_ = s.artifacts.Fail(context.WithoutCancel(j.ctx), id, j.id)
+		}
+	}()
+	if e = j.bindImageOutput(id, true); e != nil {
+		return nil, e
+	}
+	if e = j.prepStage("importing-image", 0, initial.Size()); e != nil {
+		return nil, e
+	}
+	buf := make([]byte, 1<<20)
+	for off := int64(0); off < initial.Size(); {
+		if e = j.flashCheck(); e != nil {
+			return nil, e
+		}
+		n, e := io.ReadFull(f, buf[:min(int64(len(buf)), initial.Size()-off)])
+		if e != nil {
+			return nil, bad
+		}
+		if _, e = s.artifacts.Append(j.ctx, id, o, j.id, off, buf[:n]); e != nil {
+			return nil, e
+		}
+		off += int64(n)
+		if e = j.prepStage("importing-image", off, initial.Size()); e != nil {
+			return nil, e
+		}
+	}
+	if !unchanged() {
+		return nil, bad
+	}
+	ready, e := s.artifacts.FinishImport(j.ctx, id, j.id, "")
+	if e != nil {
+		return nil, e
+	}
+	row = nil
+	result := object{"artifact": ready, "preparation_task": nil}
+	s.prepareAfterUpload(j.r, ready, result)
+	return result, nil
+}
+
+func (j *job) bindImageOutput(id string, importing bool) error {
+	if !importing {
+		return j.prepChange(stationtask.ImagePrepare{Event: "bind-workspace-output", ArtifactID: id})
+	}
+	if e := j.prepChange(stationtask.ImagePrepare{Event: "bind-import-output", ArtifactID: id}); e != nil {
+		return e
+	}
+	_, e := j.s.artifacts.BeginImport(j.ctx, id, j.id)
+	return e
+}
+func (s *Station) registerDirectory(r request, j *job, path, name string, choice object, importing bool) (object, error) {
+	tree, e := scanImageTree(r.ctx, path)
+	if e != nil {
+		return nil, e
+	}
+	descriptor, e := tree.Descriptor(choice)
+	if errors.Is(e, stationimage.ErrCapacity) {
+		return nil, problem(413, e.Error())
+	}
+	if e != nil {
+		return nil, problem(409, e.Error())
+	}
+	if name == "" {
+		name = filepath.Base(path)
+	}
+	if v := []rune(name); len(v) > 220 {
+		name = string(v[:220])
+	}
+	var task *string
+	id := ""
+	if j != nil {
+		task = &j.id
+		id = j.id
+	}
+	serial := ""
+	if r.actor != "web" {
+		serial = text(r.data, "serial")
+	}
+	o := stationartifact.Owner{Actor: r.actor, Serial: &serial}
+	store := s.artifacts
+	row, e := store.Create(r.ctx, o, "upload", name+".directory", int64(len(descriptor)), task)
+	if e != nil {
+		return nil, e
+	}
+	file := row.ID
+	defer func() {
+		if row == nil || s.registry.Lost() {
+			return
+		}
+		ctx := context.WithoutCancel(r.ctx)
+		if j == nil {
+			_, _ = store.Remove(ctx, file, o)
+		} else if importing {
+			_ = store.Fail(ctx, file, id)
+		} else if j.prepChange(stationtask.ImagePrepare{Event: "discard-workspace-output", ArtifactID: file}) == nil {
+			_ = store.RemoveFailed(ctx, file)
+		}
+	}()
+	if j != nil {
+		if e = j.bindImageOutput(file, importing); e != nil {
+			return nil, e
+		}
+	}
+	for off := 0; off < len(descriptor); off += 1 << 20 {
+		if e = r.ctx.Err(); e != nil {
+			return nil, e
+		}
+		if _, e = store.Append(r.ctx, file, o, id, int64(off), descriptor[off:min(off+1<<20, len(descriptor))]); e != nil {
+			return nil, e
+		}
+	}
+	if e = store.SetOrigin(r.ctx, file, id, descriptor); e != nil {
+		return nil, e
+	}
+	var ready *stationartifact.Record
+	hash := fingerprint(string(descriptor))
+	if importing {
+		ready, e = store.FinishImport(r.ctx, file, id, hash)
+	} else {
+		ready, e = store.Seal(r.ctx, file, o, id, hash)
+	}
+	if e != nil {
+		return nil, e
+	}
+	row = nil
+	raw, _ := json.Marshal(ready)
+	metadata := object{}
+	if e = json.Unmarshal(raw, &metadata); e != nil {
+		return nil, e
+	}
+	metadata["directory"], metadata["directory_bytes"] = true, tree.Bytes
+	out := object{"artifact": metadata, "preparation_task": nil}
+	s.prepareAfterUpload(r, ready, out)
+	return out, nil
+}

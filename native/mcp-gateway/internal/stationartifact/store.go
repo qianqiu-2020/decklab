@@ -251,7 +251,7 @@ func (s *Store) unlink(id string) error {
 	if !validID.MatchString(id) {
 		return problem(400, "invalid artifact")
 	}
-	for _, ext := range []string{".part", ".bin"} {
+	for _, ext := range []string{".part", ".bin", ".directory.json"} {
 		name := id + ext
 		fi, e := s.root.Lstat(name)
 		if errors.Is(e, os.ErrNotExist) {

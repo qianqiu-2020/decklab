@@ -3,6 +3,7 @@ package stationapi
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -13,6 +14,10 @@ func TestMCPImageReceipts(t *testing.T) {
 			var posts, reads atomic.Int32
 			recovery := mode == "recovery" || mode == "wrong-attempt"
 			s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/capabilities" {
+					w.Write([]byte(strings.ReplaceAll(durable, "adb-command", "image-prepare")))
+					return
+				}
 				if r.Method == "POST" {
 					var m Object
 					if json.NewDecoder(r.Body).Decode(&m) != nil || r.URL.Path != "/api/image-prepare" || m["actor"] != "web" {
