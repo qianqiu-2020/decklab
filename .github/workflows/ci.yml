@@ -132,8 +132,8 @@ jobs:
           python tools/verify_release.py dist/decklab_*_amd64.deb --linux-package --version "$(python -c 'from decklab_core import __version__; print(__version__)')" --require-go-terminal --require-visual-runner
       - name: Verify native archive search, registry, flash calibration and MCP replay from the package
         run: |
-          # The registry tests also exercise the Windows serial scan.
-          python -m pip install 'pyserial>=3.5,<4'
+          # Test fixtures scan serial ports and generate temporary TLS certificates.
+          python -m pip install 'pyserial>=3.5,<4' 'cryptography==50.0.2'
           package_root=$(mktemp -d)
           trap 'rm -rf "$package_root"' EXIT
           dpkg-deb -x dist/decklab_*_amd64.deb "$package_root"

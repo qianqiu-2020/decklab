@@ -45,7 +45,8 @@ NATIVE_COLLECTOR_PACKAGES = (
     'stationuart', 'controllerhttp', 'homeassistant', 'modbusrtu', 'redfish', 'spacemitbmc', 'strictjson',
     'esphomeboard', 'hostnetwork', 'logscan', 'stationaccess', 'stationartifact', 'stationboard',
     'stationcases', 'stationconfig', 'stationcore', 'stationdb', 'stationdemo', 'stationdesktop', 'stationimage',
-    'stationlog', 'stationram', 'stationrelease', 'stationsettings', 'stationshell', 'stationterm', 'stationtransfer', 'stationusb',
+    'stationlog', 'stationpath', 'stationram', 'stationrelease', 'stationsettings', 'stationshell', 'stationterm',
+    'stationtransfer', 'stationusb',
 )
 
 

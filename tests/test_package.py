@@ -455,7 +455,8 @@ class PackageTests(unittest.TestCase):
                          root / 'decklab_core/ramboot-root.sh', gateway / 'collector_station_linux.go',
                          gateway / 'collector_config.go', gateway / 'backend_station_linux.go', gateway / 'go.sum']
             for package in ('stationentry', 'stationowner', 'stationdriver', 'stationflash', 'stationadb',
-                            'stationcore', 'stationtask', 'stationterm', 'redfish', 'spacemitbmc', 'modbusrtu'):
+                            'stationcore', 'stationpath', 'stationtask', 'stationterm', 'redfish', 'spacemitbmc',
+                            'modbusrtu'):
                 collector.append(gateway / 'internal' / package / 'worker.go')
             agent = [root / 'packaging/decklab-agent-runner.service', gateway / 'agent_station.go',
                      gateway / 'internal/stationagent/worker.go', gateway / 'internal/stationweb/router.go']
