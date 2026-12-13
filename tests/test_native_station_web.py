@@ -46,7 +46,7 @@ def standalone(fixture):
                     with urlopen(req, timeout=25, context=trust) as resp:
                         return json.load(resp)
 
-                def rpc(name, **args):
+                def rpc(name, /, **args):
                     result = request('/mcp', {'jsonrpc':'2.0', 'id':1, 'method':'tools/call',
                                               'params':{'name':name, 'arguments':args}})
                     if 'error' in result:
@@ -199,6 +199,98 @@ class NativeWebTests(unittest.TestCase):
             self.assertEqual(current['result']['serial_receipt']['stdout'], 'done')
             self.assertEqual(request('/api/task-start', params)['task']['id'], task['id'])
             self.assertFalse(select.select([master], [], [], .05)[0])
+
+    def test_mcp_and_web_transfer_on_one_collector(self):
+        import base64
+        import hashlib
+        import select
+        import time
+        from decklab_core import handoff
+        from decklab_core.storage import Store
+        from decklab_core.tasks import TaskStore
+
+        serial, key = 'BOARD-COPY', 'fixture-transfer'
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+
+        @contextmanager
+        def collector(root):
+            directory = root / 'ports'
+            directory.mkdir()
+            device = os.ttyname(slave)
+            ident = os.stat(device)
+            (directory / key).symlink_to(device)
+            store = Store(root / 'registry.sqlite3')
+            try:
+                store.bind(dict(serial=serial, serial_source='device-tree', identity_status='confirmed'),
+                           key, device, label='fixture-file', connection_id=secrets.token_hex(12))
+                TaskStore(store).request_key()
+            finally:
+                store.close()
+            handoff.write(root / 'collector-handoff.json', [dict(by_path=key, dev=device, serial=serial,
+                                     identity=[ident.st_dev, ident.st_ino, ident.st_rdev])])
+            with native_process(self, root, directory):
+                yield
+
+        def respond():
+            # The simulated board only executes the generated transfer helper.
+            # No real serial endpoint is opened.
+            wire = bytearray()
+            while not wire.endswith(b'unset __decklab_transfer __decklab_transfer_nl\r'):
+                self.assertTrue(select.select([master], [], [], 3)[0], 'missing serial transfer frame')
+                wire.extend(os.read(master, 4096))
+                if wire == b'\r':
+                    os.write(master, b'\r\nroot@fixture:~# ')
+                    wire.clear()
+                self.assertLess(len(wire), 65536)
+            self.assertTrue(wire.startswith(b"__decklab_transfer=''"))
+            output = subprocess.run(['/bin/sh', '-c', wire.replace(b'\r', b'\n').decode()],
+                                    check=True, timeout=3, stdout=subprocess.PIPE).stdout
+            os.write(master, output + b'root@fixture:~# ')
+
+        def complete(request_id, task):
+            for _ in range(60):
+                row = request('/api/task?id=' + task['id'])['task']
+                if row['state'] not in ('queued', 'running'):
+                    break
+                time.sleep(.025)
+            self.assertEqual(row['state'], 'completed', row.get('error'))
+            self.assertEqual(row['outcome'], 'verified')
+            current = rpc('get_task', request_id=request_id)['task']
+            self.assertEqual((current['id'], current['result']), (row['id'], row['result']))
+            return row['result']
+
+        with tempfile.TemporaryDirectory() as board, standalone(collector) as (request, rpc):
+            row, = request('/api/devices')['devices']
+            target = dict(device=serial, connection_id=row['connection_id'])
+            content = bytes(range(256)) * 4
+            digest = hashlib.sha256(content).hexdigest()
+            aid = rpc('create_file_artifact', **target, name='input.bin', size=len(content))['artifact']['id']
+            arg = dict(artifact_id=aid, data_b64=base64.b64encode(content).decode(), offset=0)
+            rpc('append_artifact', **arg)
+            self.assertEqual(request('/api/artifact?id=' + aid)['artifact']['received'], len(content))
+            self.assertEqual(rpc('seal_artifact', artifact_id=aid)['artifact']['sha256'], digest)
+            dest = Path(board) / '测试数据.bin'
+            upload = dict(**target, path=str(dest), artifact_id=aid, request_id=secrets.token_hex(12))
+            task = rpc('upload_file', **upload)['task']
+            for _ in range(3):
+                respond()
+            self.assertEqual(complete(upload['request_id'], task)['sha256'], digest)
+            self.assertEqual(dest.read_bytes(), content)
+            self.assertEqual(rpc('upload_file', **upload)['task']['id'], task['id'])
+            self.assertFalse(select.select([master], [], [], .05)[0])
+            rid = secrets.token_hex(12)
+            task = rpc('download_file', **target, path=str(dest), request_id=rid)['task']
+            for _ in range(3):
+                respond()
+            aid = complete(rid, task)['artifact_id']
+            self.assertEqual(rpc('get_artifact', artifact_id=aid)['download_path'],
+                             '/api/artifact-download?id=' + aid)
+            reply = rpc('read_download_artifact', artifact_id=aid, offset=80, limit=330)
+            self.assertEqual((reply['next_offset'], reply['more'], reply['sha256']), (410, True, digest))
+            self.assertEqual(base64.b64decode(reply['data_b64']), content[80:410])
+            self.assertTrue(rpc('delete_artifact', artifact_id=aid)['ok'])
 
     def test_native_settings_switch_and_legacy_readback(self):
         import select

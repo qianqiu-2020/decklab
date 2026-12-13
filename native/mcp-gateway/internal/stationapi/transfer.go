@@ -107,6 +107,9 @@ func (s *Session) Stage(ctx context.Context, a Attachment, path string) (Object,
 func validChannel(c string) bool { return c == "serial" || c == "adb" || c == "ssh" }
 
 func (s *Session) TransferOptions(ctx context.Context, options Object) error {
+	return s.transferContract(ctx, options, false)
+}
+func (s *Session) transferContract(ctx context.Context, options Object, strict bool) error {
 	var caps Object
 	for _, name := range []string{"channel", "source_channel", "destination_channel"} {
 		if !has(options, name) {
@@ -125,6 +128,13 @@ func (s *Session) TransferOptions(ctx context.Context, options Object) error {
 				return f
 			}
 			caps = c
+			if strict {
+				t := obj(caps, "file_transfer")
+				pair := list(t, "copy_channel_parameters")
+				if t["automatic_fallback"] != false || name == "channel" && t["channel_parameter"] != "channel" || name != "channel" && (len(pair) != 2 || pair[0] != "source_channel" || pair[1] != "destination_channel") {
+					return failure("unsupported-contract", "Station does not advertise the selected file transfer channels")
+				}
+			}
 		}
 		if !slices.Contains(list(obj(caps, "file_transfer"), "channels"), any(channel)) {
 			return errors.New("This station does not advertise the requested file transfer channel")

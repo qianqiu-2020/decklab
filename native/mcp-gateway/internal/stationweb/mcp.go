@@ -90,6 +90,9 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	req.Body = io.NopCloser(bytes.NewReader(b))
+	if s.cfg.PublicOrigin != "" {
+		req.Header.Set("X-DeckLab-MCP-Origin", s.cfg.PublicOrigin)
+	}
 	caller := Caller{Owner: owner, Actor: p.actor}
 	if owner {
 		req.Header.Set("X-DeckLab-MCP-Owner", "1")

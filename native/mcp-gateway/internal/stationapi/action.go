@@ -36,10 +36,13 @@ func leaseAction(name string) bool {
 	return false
 }
 func IsAction(name string) bool {
-	return actions[name] != nil || name == "cancel_task" || leaseAction(name)
+	return fileTools[name] != nil || actions[name] != nil || name == "cancel_task" || leaseAction(name)
 }
 
 func (s *Session) Action(ctx context.Context, a Attachment, name string, args Object) (Object, error) {
+	if file := fileTools[name]; file != nil {
+		return file(s, ctx, a, args)
+	}
 	if leaseAction(name) {
 		return s.Lease(ctx, a, name, args)
 	}

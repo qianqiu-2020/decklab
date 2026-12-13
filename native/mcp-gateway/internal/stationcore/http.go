@@ -473,6 +473,9 @@ func (s *Station) capabilities() object {
 		"api_version": 1, "version": s.config.Version,
 		"contract":        object{"name": "decklab-execution", "revision": 1},
 		"features":        object{"terminal_stream": true},
+		"input_ownership": "optional-client", "ssh_provisioning": "profile-controlled",
+		"artifacts":       object{"chunk_size": 1 << 20, "append_body_limit": 2 << 20, "download": "stream", "integrity": "sha256", "actions": []string{"create", "append", "seal", "delete", "download"}},
+		"file_transfer":   object{"transport": "serial", "requires_linux_shell": true, "integrity": "sha256", "channels": []string{"serial", "adb", "ssh"}, "default_channel": "serial", "channel_parameter": "channel", "copy_channel_parameters": []string{"source_channel", "destination_channel"}, "automatic_fallback": false},
 		"execution_lease": object{"supported": true, "scope": "collector", "resource": "board", "optional": true, "claim_endpoint": "/api/input-claim", "claim_scope": "board", "renew_endpoint": "/api/input-renew", "release_endpoint": "/api/input-release", "query_endpoint": "/api/input-owner", "proof_fields": []string{"id", "generation", "token"}, "ttl_seconds": object{"min": 30, "max": 3600}, "generation_type": "integer", "cross_platform_exclusive": false, "expiry": "recovery", "restart": "recovery", "claim_replay_supported": false, "proof_storage": "hash-only"},
 		"tasks": object{
 			"request_dedup":  object{"supported": true, "persistent": true, "parameter": "request_id", "scope": []string{"actor", "request_id"}, "kinds": taskKinds()},

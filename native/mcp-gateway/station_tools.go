@@ -165,6 +165,11 @@ func stationTool(ctx context.Context, b *pipeBridge, server *stationapi.Server, 
 		if e != nil {
 			return toolError(e.Error())
 		}
+		if name == "get_artifact" && result["download_path"] != nil {
+			if path, ok := result["download_path"].(string); ok {
+				result["download_url"] = h.Get("X-DeckLab-MCP-Origin") + path
+			}
+		}
 		return stationResult(a.WithSelection(result))
 	}
 	switch name {
