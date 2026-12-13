@@ -742,6 +742,19 @@ print(json.dumps(dict(event='result', result=result)))
             finally:
                 request('/api/agent-revoke', {'id':grant['grant']['id']})
             self.assertEqual(rpc('flash_capabilities', target=target)['board_serial'], 'SAMPLE-01')
+            upload = rpc('create_flash_artifact', target=target, name='payload.bin', size=3)
+            self.assertEqual(upload['direct_upload']['chunk_bytes'], 1 << 20)
+            artifact = upload['artifact']['id']
+            chunks = dict(id=artifact, offset=0, data_b64='YWJj')
+            request(upload['direct_upload']['append_path'], chunks)
+            sealed = rpc('seal_artifact', artifact_id=artifact)['artifact']
+            self.assertEqual(sealed['sha256'], hashlib.sha256(b'abc').hexdigest())
+            self.assertEqual(request('/api/artifact?id=' + artifact)['artifact'], sealed)
+            with self.assertRaises(HTTPError) as stale:
+                request('/api/artifact-create', dict(target, name='bad.bin', size=3,
+                                                     target_generation=secrets.token_hex(12)))
+            self.assertEqual(stale.exception.code, 409)
+            rpc('delete_artifact', artifact_id=artifact)
             preset = rpc('save_fastboot_sequence', name='检查版本', script='getvar version')['preset']
             raw = {k:v for k,v in preset.items() if k != 'revision'}
             sha = hashlib.sha256(json.dumps(raw, sort_keys=True, ensure_ascii=False,

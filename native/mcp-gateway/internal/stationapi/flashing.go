@@ -17,7 +17,7 @@ import (
 
 func FlashTool(name string) bool {
 	switch name {
-	case "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
+	case "create_flash_artifact", "get_board_stage", "reboot_to_bootrom", "list_flash_targets", "probe_flash_target", "flash_capabilities", "get_flash_events", "list_fastboot_sequences", "save_fastboot_sequence", "delete_fastboot_sequence", "run_fastboot_sequence", "read_board_eeprom", "save_board_eeprom":
 		return true
 	}
 	return false
@@ -108,13 +108,32 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 	var v flashScope
 	var e error
 	if name != "get_flash_events" || args["target"] != nil {
-		v, e = s.flashScope(ctx, obj(args, "target"), name != "get_flash_events" && name != "flash_capabilities", name == "flash_capabilities" || name == "get_flash_events")
+		v, e = s.flashScope(ctx, obj(args, "target"), name != "get_flash_events" && name != "flash_capabilities", name == "flash_capabilities" || name == "get_flash_events" || name == "create_flash_artifact")
 		if e != nil {
 			return nil, e
 		}
 	}
 	fields := v.fields()
 	switch name {
+	case "create_flash_artifact":
+		maps.Copy(fields, pick(args, "name", "size"))
+		if id := str(args, "task_id"); id != "" {
+			if !receiptID.MatchString(id) || v.ID == "" {
+				return nil, errors.New("Use the original USB target and task_id")
+			}
+			fields["task_id"] = id
+		}
+		w, release, err := s.usbWrite(v, args)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		result, err := w.Post(ctx, Attachment{}, "/api/artifact-create", fields)
+		if err != nil {
+			return nil, err
+		}
+		result["direct_upload"] = Object{"method": "POST", "append_path": "/api/artifact-append", "append_fields": []string{"id", "offset", "data_b64"}, "chunk_bytes": 1 << 20, "seal_path": "/api/artifact-seal", "seal_fields": []string{"id"}, "authorization": "Use the same Bearer token and origin as /mcp."}
+		return result, nil
 	case "flash_capabilities":
 		response, e := s.Get(ctx, Attachment{}, "/api/flash-capabilities", fields)
 		if e == nil {

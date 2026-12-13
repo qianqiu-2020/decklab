@@ -43,14 +43,26 @@ func (s *Station) handleArtifact(r request) (int, object, error) {
 	case "artifact":
 		row, e = s.artifacts.Get(r.ctx, r.q.Get("id"), o)
 	case "artifact-create":
+		var serial string
 		if text(m, "target_id") != "" {
-			return 0, nil, problem(409, "no current flash target")
+			if text(m, "task_id") != "" {
+				return s.stageForSelection(r, o)
+			}
+			target, err := s.submittedFlash(r)
+			if err != nil {
+				return 0, nil, err
+			}
+			serial = serialOf(target)
+		} else {
+			if m["target_generation"] != nil || m["task_id"] != nil {
+				return 400, nil, problem(400, "USB attachment required")
+			}
+			v, e := r.target(s)
+			if e != nil {
+				return 0, nil, e
+			}
+			serial = v.serial()
 		}
-		v, e := r.target(s)
-		if e != nil {
-			return 0, nil, e
-		}
-		serial := v.serial()
 		o.Serial = &serial
 		size, e := intField(m, "size", -1, 0, math.MaxInt64)
 		if e != nil || size < 0 {
@@ -91,7 +103,11 @@ func (s *Station) handleArtifact(r request) (int, object, error) {
 	if e != nil {
 		return 0, nil, e
 	}
-	return 200, object{"artifact": row}, nil
+	result := object{"artifact": row}
+	if r.path == "artifact-create" && text(m, "target_id") != "" {
+		result["ok"] = true
+	}
+	return 200, result, nil
 }
 
 var artifactRange = regexp.MustCompile("^bytes=([0-9]{1,18})-([0-9]{1,18})$")
@@ -157,4 +173,23 @@ func (s *Station) downloadArtifact(w http.ResponseWriter, raw *http.Request, r r
 		}
 	}
 	return nil
+}
+
+// A task awaiting selection may already have moved to a prepared loader.
+// Its worker owns both generations and serializes uploads with confirmation.
+func (s *Station) stageForSelection(r request, o stationartifact.Owner) (int, object, error) {
+	id := text(r.data, "task_id")
+	if !taskID.MatchString(id) {
+		return 400, nil, problem(400, "invalid flash task")
+	}
+	if _, err := s.readJob(r, id); err != nil {
+		return 0, nil, err
+	}
+	s.jobs.mu.Lock()
+	j := s.jobs.active[id]
+	s.jobs.mu.Unlock()
+	if j == nil || j.stageUpload == nil || j.r.actor != o.Actor {
+		return 409, nil, problem(409, "flash selection is no longer available")
+	}
+	return j.stageUpload(r)
 }
