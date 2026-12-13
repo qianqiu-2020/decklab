@@ -8,6 +8,7 @@ param(
     [string]$FailureNote,
     [switch]$RetirePillowAvif,
     [switch]$NativeTerminalWorker,
+    [switch]$NativeStation,
     [switch]$PreserveTitanX
 )
 $ErrorActionPreference = 'Stop'
@@ -137,6 +138,76 @@ function Get-ApprovedFiles([string]$OldManifestSHA256) {
     }
     return ,$result
 }
+# A native upgrade retires only reviewed locations described by the previous
+# distribution or its desktop add-on. Never infer ownership from a suffix alone.
+$hostFiles = @('decklab.exe', 'installation.json', '_internal/mcp-catalog.json',
+               'third-party/mcp-gateway/inventory.json')
+function Test-NativeRetirement([string]$Name) {
+    if (!$NativeStation -or $Name -cnotmatch '^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)*$' -or
+        $Name -match '(?:^|/)[.]{1,2}(?:/|$)') { return $false }
+    if ($Name -cmatch '^examples/(?:decklabctl|home_assistant_control|modbus_control_driver|platform_executor|check_station_https|render_station_ingress|ingress_controller_probe)[.]py$') { return $true }
+    if ($Name -cin @('decklab-mcp-gateway.exe', '_internal/base_library.zip',
+                    '_internal/decklab-app-sources.zip', '_internal/pycryptodomex-sources.zip',
+                    '_internal/decklabctl.py', '_internal/pyproject.toml', '_internal/requirements-mcp.txt',
+                    'third-party/Python-LICENSE.txt', 'third-party/README.txt',
+                    'third-party/native-source.zip', 'third-party/native-source-index.html',
+                    'desktop-component/component-manifest.json')) { return $true }
+    if ($Name -cmatch '^third-party/(?:[a-z0-9_-]+/[0-9]{3}-[^/]+|sources/paramiko-source[.](?:tar[.]gz|zip)|(?:desktop-runtime|runtime-source|native|mcp-gateway)/.+)$') { return $true }
+    if ($Name -cmatch '^(?:desktop-component/)?_internal/(?:desktop-worker|desktop-runtime|aardwolf|vncdotool|twisted|asysocks|asyauth|minikerberos|unicrypto)/.+$') { return $true }
+    if ($Name -cmatch '^desktop-component/_internal/third-party/.+$') { return $true }
+    if ($Name -cmatch '^_internal/(?:vendor/python|Cryptodome|PIL|certifi|bcrypt|cryptography|nacl|_cffi_backend|charset_normalizer|win32|pywin32_system32|zope|yaml|multidict|frozenlist|yarl|aiohttp|propcache|psutil|_tcl_data|_tk_data|setuptools|pydantic_core|rpds|mcp|mcp_types|uvicorn|[^/]+[.]dist-info)/.+$') { return $true }
+    return ($Name -match '^_internal/(?:[^/]+[.]pyd|(?:python3[0-9]*|pyexpat|vcruntime140(?:_1)?|msvcp140|libcrypto-3(?:-x64)?|libssl-3(?:-x64)?|libffi-8|sqlite3|pywintypes[0-9]+|pythoncom[0-9]+|tcl86t|tk86t)[.]dll|decklab_core/[a-z_]+[.]py)$')
+}
+function Get-DesktopRetirement($Files) {
+    $name = 'desktop-component/component-manifest.json'
+    $file = Join-Path $root $name
+    if (!$NativeStation -or $Files.PSObject.Properties[$name] -or !(Exists $file)) { return }
+    $raw = [MigrationFile]::Read($file)
+    $component = $utf8.GetString($raw) | ConvertFrom-Json
+    if ($component.schema -ne 1 -or $component.component -cne 'desktop' -or $component.platform -cne 'windows-amd64' -or
+        $component.edition -cnotin @('internal','community') -or $component.version -cnotmatch '^\d+\.\d+\.\d+$' -or
+        !$component.files) { throw 'Unrecognized desktop component. Its files have been preserved.' }
+    foreach ($entry in $component.files.PSObject.Properties) {
+        $relative = 'desktop-component/' + $entry.Name
+        if ($relative -ceq $name -or !(Test-NativeRetirement $relative) -or $entry.Value -cnotmatch '^[a-f0-9]{64}$') {
+            throw ('Unrecognized desktop component member: ' + $entry.Name)
+        }
+        [pscustomobject]@{name=$relative; sha256=$entry.Value}
+    }
+    [pscustomobject]@{name=$name; sha256=(Hash-Bytes $raw)}
+}
+
+function Confirm-NativeOwnership($Rows, $IncomingFiles) {
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $hostFiles) {
+        if (!$IncomingFiles.PSObject.Properties[$name]) { throw ('Incoming native package missing ' + $name) }
+    }
+    foreach ($row in $Rows) {
+        if (!$seen.Add($row.name) -or $IncomingFiles.PSObject.Properties[$row.name]) {
+            throw ('Conflicting previous file: ' + $row.name)
+        }
+    }
+    # Do not follow junctions or scan the workstation data directory.
+    $todo = New-Object 'System.Collections.Generic.Stack[string]'
+    foreach ($name in @('_internal','desktop-component','decklab-mcp-gateway.exe')) {
+        if (Exists (Join-Path $root $name)) { $todo.Push($name) }
+    }
+    while ($todo.Count) {
+        $name = $todo.Pop()
+        $item = Get-Item -LiteralPath (Join-Path $root $name) -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw ('Redirected application path preserved: ' + $name)
+        }
+        if ($item.PSIsContainer) {
+            foreach ($child in $item.GetFileSystemInfos()) { $todo.Push($name + '/' + $child.Name) }
+        } elseif (!$IncomingFiles.PSObject.Properties[$name] -and !$seen.Contains($name) -and
+                  ($name -match '[.](?:pyd|pyc?|pyo|pyw|whl|pyz|egg)$|/python[0-9.]*[.]dll$' -or
+                   $name -match '^(?:desktop-component/|_internal/desktop-worker/|decklab-mcp-gateway[.]exe$)')) {
+            throw ('Unrecognized previous runtime file preserved: ' + $name)
+        }
+    }
+}
+
 function Read-Plan {
     Assert-Dir $journal
     $p = Read-Object $planFile
@@ -146,15 +217,16 @@ function Read-Plan {
         throw 'Unrecognized retirement journal; existing files were preserved'
     }
     $allowedFiles = Get-ApprovedFiles $p.old_manifest
-    if ($p.rows.Count -gt $allowedFiles.Count) { throw 'Journal exceeds package-owned migration scope' }
+    if ($p.rows.Count -gt 20000 -or (!$NativeStation -and $p.rows.Count -gt $allowedFiles.Count)) { throw 'Journal exceeds package-owned migration scope' }
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     [void]$names.Add('plan.json'); [void]$names.Add('accepted.json')
     for ($i=0; $i -lt $p.rows.Count; $i++) {
         $r = $p.rows[$i]
-        if (!$allowedFiles.ContainsKey([string]$r.name) -or !$seen.Add($r.name) -or
+        $reviewed = $allowedFiles.ContainsKey([string]$r.name)
+        if ((!$reviewed -and !(Test-NativeRetirement $r.name)) -or !$seen.Add($r.name) -or
             $r.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
-            ($allowedFiles[$r.name] -ne '' -and $allowedFiles[$r.name] -cne $r.sha256)) {
+            ($reviewed -and $allowedFiles[$r.name] -ne '' -and $allowedFiles[$r.name] -cne $r.sha256)) {
             throw 'Journal exceeds package-owned migration scope'
         }
         [void]$names.Add(('f{0:D4}' -f $i))
@@ -169,8 +241,10 @@ function Read-Plan {
 function Get-OwnedFiles([byte[]]$Data, [string]$OldManifestSHA256, $IncomingFiles) {
     $oldFiles = Convert-Inventory $Data
     $allowedFiles = Get-ApprovedFiles $OldManifestSHA256
+    Get-DesktopRetirement $oldFiles
     foreach ($entry in $oldFiles.PSObject.Properties) {
-        if (!$allowedFiles.ContainsKey($entry.Name) -or $entry.Name -cin $retainedTerminalFiles -or
+        $reviewed = $allowedFiles.ContainsKey($entry.Name)
+        if ((!$reviewed -and !(Test-NativeRetirement $entry.Name)) -or $entry.Name -cin $retainedTerminalFiles -or
             ($null -ne $IncomingFiles -and $IncomingFiles.PSObject.Properties[$entry.Name])) { continue }
         $digest = [string]$entry.Value.sha256
         # Some packages still ship this codec. Retire only the known old payload when Setup omits it.
@@ -178,7 +252,7 @@ function Get-OwnedFiles([byte[]]$Data, [string]$OldManifestSHA256, $IncomingFile
             continue
         }
         if ($digest -cnotmatch '^[a-f0-9]{64}$' -or
-            ($allowedFiles[$entry.Name] -ne '' -and $allowedFiles[$entry.Name] -cne $digest)) {
+            ($reviewed -and $allowedFiles[$entry.Name] -ne '' -and $allowedFiles[$entry.Name] -cne $digest)) {
             throw "Old package checksum outside reviewed scope: $($entry.Name)"
         }
         [pscustomobject]@{name=$entry.Name; sha256=$digest}
@@ -212,6 +286,23 @@ function Clean-Accepted($Plan) {
     for ($i=0; $i -lt $Plan.rows.Count; $i++) {
         $path = Slot $i
         if (Exists $path) { [MigrationFile]::Remove($path, $Plan.rows[$i].sha256) }
+    }
+    if ($NativeStation) {
+        # Remove only empty package directories after the durable commit.
+        $parents = @{}
+        foreach ($row in $Plan.rows) {
+            $parent = [IO.Path]::GetDirectoryName((Join-Path $root $row.name))
+            while ($parent -and $parent -ine $root) {
+                $parents[$parent] = $true
+                $parent = [IO.Path]::GetDirectoryName($parent)
+            }
+        }
+        foreach ($folder in ($parents.Keys | Sort-Object -Descending)) {
+            if (Exists $folder) {
+                Assert-Dir $folder
+                if (![IO.Directory]::GetFileSystemEntries($folder).Length) { [IO.Directory]::Delete($folder, $false) }
+            }
+        }
     }
     # Atomic directory rename makes a crash during final metadata removal
     # distinguishable from a transaction still awaiting commit/rollback.
@@ -307,10 +398,18 @@ try {
                 throw 'Reviewed predecessor migration requires the incoming inventory'
             }
             $rows = @(Get-OwnedFiles $oldBytes $oldHash $incomingFiles | Sort-Object -Property name)
+            if ($rows.Count -gt 20000) { throw 'Too many files in previous runtime' }
+            if ($NativeStation) {
+                if (!$incomingFiles) { throw 'Native retirement requires the incoming inventory' }
+                Confirm-NativeOwnership $rows $incomingFiles
+            }
             if (!$rows.Count) { exit 0 }
             # No file moves until every old member has passed read/write-delete
             # sharing, regular-file, ownership and checksum checks.
-            foreach ($row in $rows) { [MigrationFile]::Check((Join-Path $root $row.name), $row.sha256) }
+            foreach ($row in $rows) {
+                try { [MigrationFile]::Check((Join-Path $root $row.name), $row.sha256) }
+                catch { throw ('Cannot retire ' + $row.name + ': ' + $_.Exception.Message) }
+            }
             $plan = [pscustomobject]@{schema=1; owner='decklab-legacy-retirement-v1'; root=$root
                 old_manifest=$oldHash; new_manifest=$ExpectedManifestSHA256.ToLowerInvariant(); rows=$rows}
             Publish-Plan $plan
@@ -342,6 +441,13 @@ try {
         }
         if (!(Already-Accepted $plan)) {
             $installed = Read-Object $packageManifest
+            if ($NativeStation) {
+                foreach ($name in $hostFiles) {
+                    $member = $installed.files.PSObject.Properties[$name]
+                    if (!$member) { throw ('Missing native replacement: ' + $name) }
+                    [MigrationFile]::CheckRetained((Join-Path $root $name), $member.Value.sha256)
+                }
+            }
             $terminalReplacements = @()
             if ($NativeTerminalWorker -or @($plan.rows | Where-Object { $_.name -cin $terminalFiles }).Count) {
                 $terminalReplacements = $retainedTerminalFiles

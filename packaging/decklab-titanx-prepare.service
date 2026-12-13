@@ -10,8 +10,7 @@ Type=oneshot
 User=decklab
 Group=decklab
 EnvironmentFile=/etc/decklab/decklab.env
-Environment=PYTHONPATH=/usr/lib/decklab
-ExecStart=/usr/bin/python3 -m decklab_core.titanx_workbench
+ExecStart=/usr/lib/decklab/decklab-mcp-gateway station-titanx prepare
 RuntimeDirectory=decklab-titanx-config
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes

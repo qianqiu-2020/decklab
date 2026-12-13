@@ -14,7 +14,15 @@ import (
 )
 
 func (r request) canFlash() bool {
-	return r.share == "" && r.connection == "" && (r.owner || r.actor != "web" && r.flashMaintainer)
+	if r.share != "" || r.connection != "" {
+		return false
+	}
+	if r.owner || r.actor != "web" {
+		return r.owner || r.flashMaintainer
+	}
+	// A browser collaborator runs as web. The private Web transport must
+	// supply the named member and the maintainer decision for this action.
+	return r.scoped && r.member != nil && r.generation == 0 && r.flashMaintainer && r.allFlash
 }
 func (s *Station) skipVerification(r request) (int, object, error) {
 	if !r.canFlash() {

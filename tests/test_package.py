@@ -1,33 +1,29 @@
 """Extract the deb and run it against an empty fake serial directory, never install it."""
-from contextlib import redirect_stdout
-import io
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
-import socket
 import struct
 import subprocess
+import sys
 import tempfile
-import time
 import unittest
 from unittest import mock
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, build_opener, urlopen
 
 from decklab_core.storage import Store
 from decklab_core import __version__
-from tools.build_deb import ROOT, WEB_AGENT_MODULES, agent_build_id, build, collector_build_id, flash_executor_metadata, flash_notice_files
-from tools import build_linux_mcp as mcp_builder
+from tools.build_deb import ROOT, agent_build_id, build, collector_build_id, flash_executor_metadata, flash_notice_files
+from tools import build_desktop_worker as worker, build_terminal_worker as terminal
+from tools import package_desktop_runtime as desktop_sdk
+from tools.check_native_install import inventory
+from tools.contract_snapshot import tool_catalog
 from tools.build_deb import stage_desktop_runtime
 from tools.build_native_gateway import build as build_native_gateway
 from tools.build_native_gateway import verify_gateway
 from tools.verify_release import verify_frontend_components
-from test_linux_mcp_runtime import prepare_desktop_runtime_fixture
+from test_linux_mcp_runtime import prepare_native_worker_fixture
 from test_native_gateway import package_gateway_fixture
-
-SOURCE_ROOT = Path(__file__).resolve().parents[1]
 
 
 def gateway_inventory(extracted):
@@ -40,6 +36,7 @@ class PackageTests(unittest.TestCase):
         builder = mock.patch('tools.build_deb.build_gateway', side_effect=package_gateway_fixture)
         builder.start()
         self.addCleanup(builder.stop)
+
     def test_legacy_preinstall_uses_dpkg_inventory_even_when_channel_file_was_lost(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -63,29 +60,27 @@ class PackageTests(unittest.TestCase):
                         self.assertEqual(result.returncode == 0, previous == incoming, result.stderr)
 
     def prepare_runtime_fixture(self, root, desktop=True):
-        # Package layout tests use an inert ELF header. Real frozen worker and
-        # license validation run in the clean Ubuntu installation gate.
         runtime = root / 'runtime'
-        runtime.mkdir()
-        executable = runtime / mcp_builder.EXECUTABLE
-        executable.write_bytes(b'\x7fELF\x02\x01' + bytes(12) + struct.pack('<H', 62))
-        executable.chmod(0o755)
-        (runtime / 'third-party').mkdir()
-        (runtime / 'third-party/inventory.json').write_text('{"schema": 1}')
-        target = runtime / '_internal/decklab_core'
-        target.mkdir(parents=True)
-        for name in mcp_builder.TARGET_SCRIPTS:
-            shutil.copyfile(SOURCE_ROOT / 'decklab_core' / name, target / name)
-        if desktop:
-            prepare_desktop_runtime_fixture(runtime / mcp_builder.DESKTOP_RUNTIME)
-        manifest = {
-            'schema': 2, 'role': 'desktop-worker', 'architecture': 'amd64', 'elf_machine': 62,
-            'executable': mcp_builder.EXECUTABLE, 'python_version': '3.12.16',
-            'build_platform': {'os': 'ubuntu', 'version': '22.04', 'glibc': '2.35', 'machine': 'x86_64'},
-            'requirements_sha256': mcp_builder.sha256(mcp_builder.LOCK),
-            'source_files': {name: mcp_builder.sha256(SOURCE_ROOT / name) for name in mcp_builder.SOURCES},
-            'notices': 'third-party/inventory.json', 'files': mcp_builder.runtime_files(runtime)}
-        (runtime / 'runtime-manifest.json').write_text(json.dumps(manifest))
+        info, descriptor = prepare_native_worker_fixture(self, runtime)
+        if not desktop:
+            shutil.rmtree(runtime / desktop_sdk.RESOURCE_PATH)
+        descriptor['files'] = worker.tree_inventory(runtime)
+        (runtime / worker.MANIFEST).write_text(json.dumps(descriptor))
+        patcher = mock.patch.object(worker, 'go', return_value=json.dumps(info))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        self.terminal = root / 'terminal-worker'
+        self.terminal.mkdir()
+        name = terminal.worker_name('linux-amd64')
+        shutil.copy2(runtime / worker.EXECUTABLE, self.terminal / name)
+        for notice in terminal.NOTICES:
+            (self.terminal / notice).write_text(notice)
+        manifest = {'worker': name, 'platform': 'linux-amd64', 'go_version': info['GoVersion'],
+                    'xterm_go_revision': terminal.XTERM_GO_REVISION,
+                    'sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in self.terminal.iterdir()},
+                    'source': terminal.terminal_source_digests()}
+        (self.terminal / 'source.json').write_text(json.dumps(manifest))
         return runtime
 
     def test_internal_station_separates_titanx_payload_and_preserves_an_existing_install(self):
@@ -111,13 +106,12 @@ class PackageTests(unittest.TestCase):
                         for name in ('edge', 'case-cli')}
             (workers / 'manifest.json').write_text(json.dumps(manifest))
             version = '1.90.1'
-            with mock.patch.object(mcp_builder, 'notice_module'):
-                options = {'complete': True, 'runtime': runtime, 'flash_executor': executor,
-                           'flash_notices': notices, 'flash_loaders': loaders, 'titanx_tools': workers,
-                           'nexus_update_base': 'https://updates.example.test/repository/software/decklab'}
-                complete = build(root / 'dist', version, **options)
-                station = build(root / 'dist', version, separate_desktop=True, **options)
-                retention = build(root / 'upgrade', version, **{**options, 'titanx_tools': None})
+            options = {'complete': True, 'runtime': runtime, 'terminal_worker': self.terminal, 'flash_executor': executor,
+                       'flash_notices': notices, 'flash_loaders': loaders, 'titanx_tools': workers,
+                       'nexus_update_base': 'https://updates.example.test/repository/software/decklab'}
+            complete = build(root / 'dist', version, **options)
+            station = build(root / 'dist', version, separate_desktop=True, **options)
+            retention = build(root / 'upgrade', version, **{**options, 'titanx_tools': None})
 
             addon = station.with_name(f'decklab-titanx_{version}_amd64.deb')
             for package, mode, embedded in ((complete, 'embedded', True), (station, 'separate', False)):
@@ -129,7 +123,8 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(info['terminal_audit_default'], 'per-board-fresh')
                 self.assertEqual(info['registry_owner_default'], 'go')
                 self.assertEqual((code / '.collector-build-id').read_text().strip(),
-                                 collector_build_id(fresh_board_audit=True, gateway_inventory=gateway_inventory(extracted)))
+                                 collector_build_id(fresh_board_audit=True, gateway_inventory=gateway_inventory(extracted),
+                                                    terminal_worker_manifest=code / 'terminal-worker/source.json'))
                 self.assertEqual((extracted / 'usr/libexec/decklab/titanx/edge').is_file(), embedded)
                 self.assertEqual((extracted / 'lib/systemd/system/decklab-titanx.service').is_file(), embedded)
                 dependencies = subprocess.check_output(['dpkg-deb', '-f', package, 'Depends'], text=True)
@@ -203,9 +198,9 @@ class PackageTests(unittest.TestCase):
                 library.write_bytes(content)
                 library.chmod(mode)
                 (directory / 'config.json').write_text('{}')
-            inventory = mcp_builder.runtime_files(source)
+            inventory = worker.tree_inventory(source)
             stage_desktop_runtime(source, destination, inventory)
-            self.assertEqual(mcp_builder.runtime_files(destination), inventory)
+            self.assertEqual(worker.tree_inventory(destination), inventory)
             installed = destination / '_internal'
             lib = installed / 'a/example.so.1'
             self.assertTrue(lib.samefile(installed / 'b/example.so.1'))
@@ -217,9 +212,8 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runtime = self.prepare_runtime_fixture(root, desktop=False)
-            with mock.patch.object(mcp_builder, 'notice_module'), \
-                    self.assertRaisesRegex(ValueError, 'Complete x64 installation requires the prepared desktop SDK'):
-                build(root / 'dist', __version__, runtime=runtime, complete=True)
+            with self.assertRaisesRegex(ValueError, 'desktop runtime must be a regular directory'):
+                build(root / 'dist', __version__, runtime=runtime, terminal_worker=self.terminal, complete=True)
 
     def test_complete_package_preserves_the_validated_desktop_sdk(self):
         from test_flash_loaders import FlashLoaderTests
@@ -233,27 +227,26 @@ class PackageTests(unittest.TestCase):
             notices.mkdir()
             (notices / 'LICENSE').write_text('private flash component fixture')
             loaders = FlashLoaderTests().bundle(root / 'loaders').parent
-            with mock.patch.object(mcp_builder, 'notice_module'):
-                package = build(root / 'dist', __version__, runtime=runtime, complete=True,
-                    flash_executor=executor, flash_notices=notices, flash_loaders=loaders)
+            package = build(root / 'dist', __version__, runtime=runtime, terminal_worker=self.terminal, complete=True,
+                flash_executor=executor, flash_notices=notices, flash_loaders=loaders)
             extracted = root / 'extracted'
             subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True,
                            stdout=subprocess.DEVNULL)
             installed = extracted / 'usr/lib/decklab'
             self.assertEqual(json.loads((installed / 'installation.json').read_text())['profile'], 'complete')
             self.assertIs(gateway_inventory(extracted)['station_registry'], True)
-            self.assertEqual(validate(installed / 'mcp-runtime' / mcp_builder.DESKTOP_RUNTIME, 'linux-amd64'),
-                validate(runtime / mcp_builder.DESKTOP_RUNTIME, 'linux-amd64'))
-            mcp_builder.check_target_scripts(installed / 'mcp-runtime', installed / 'decklab_core')
+            self.assertEqual(validate(installed / 'desktop-worker' / desktop_sdk.RESOURCE_PATH, 'linux-amd64'),
+                validate(runtime / desktop_sdk.RESOURCE_PATH, 'linux-amd64'))
+            self.assertEqual(worker.verify(installed / 'desktop-worker', 'linux-amd64'),
+                             worker.verify(runtime, 'linux-amd64'))
 
-            with mock.patch.object(mcp_builder, 'notice_module'):
-                station = build(root / 'dist', __version__, runtime=runtime, complete=True,
-                    flash_executor=executor, flash_notices=notices, flash_loaders=loaders,
-                    separate_desktop=True)
+            station = build(root / 'dist', __version__, runtime=runtime, terminal_worker=self.terminal, complete=True,
+                flash_executor=executor, flash_notices=notices, flash_loaders=loaders,
+                separate_desktop=True)
             base = root / 'station-root'
             subprocess.run(['dpkg-deb', '-x', station, base], check=True)
             code = base / 'usr/lib/decklab'
-            self.assertFalse((code / 'mcp-runtime').exists())
+            self.assertFalse((code / 'desktop-worker').exists())
             self.assertTrue((code / 'decklab-mcp-gateway').is_file())
             self.assertIs(gateway_inventory(base)['station_registry'], True)
             self.assertTrue((base / 'usr/libexec/decklab/decklab-flash').is_file())
@@ -264,38 +257,40 @@ class PackageTests(unittest.TestCase):
             dependencies = subprocess.check_output(['dpkg-deb', '-f', addon, 'Depends'], text=True)
             self.assertIn(f'decklab-station-community (= {__version__})', dependencies)
             subprocess.run(['dpkg-deb', '-x', addon, base], check=True)
-            mcp_builder.check_target_scripts(code / 'mcp-runtime', code / 'decklab_core')
+            self.assertEqual(worker.verify(code / 'desktop-worker', 'linux-amd64'),
+                             worker.verify(runtime, 'linux-amd64'))
 
     def test_packaging_requires_prepared_runtime(self):
         with tempfile.TemporaryDirectory() as temporary:
-            with self.assertRaisesRegex(ValueError, 'Prepared desktop runtime is required'):
+            with self.assertRaisesRegex(ValueError, 'prepared Go desktop worker is required'):
                 build(Path(temporary) / 'dist', __version__, runtime=Path(temporary) / 'missing')
 
-    def test_desktop_vendor_tree_is_packaged_unchanged_and_zip_imports_without_site_packages(self):
+            runtime = self.prepare_runtime_fixture(Path(temporary))
+            with self.assertRaisesRegex(ValueError, 'native terminal worker is required'):
+                build(Path(temporary) / 'dist', __version__, runtime=runtime)
+
+    def test_desktop_vendor_tree_is_packaged_unchanged_without_python(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runtime = self.prepare_runtime_fixture(root)
-            with mock.patch.object(mcp_builder, 'notice_module'):
-                package = build(root / 'dist', __version__, runtime=runtime)
+            package = build(root / 'dist', __version__, runtime=runtime, terminal_worker=self.terminal)
             extracted = root / 'extract'
             subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True,
                            stdout=subprocess.DEVNULL)
             code = extracted / 'usr/lib/decklab'
             verify_frontend_components(code)
-            for tree in ('novnc', 'python', 'preact'):
-                original = SOURCE_ROOT / 'vendor' / tree
+            for tree in ('novnc', 'preact', 'markdown-it', 'ace', 'terminal'):
+                original = ROOT / 'vendor' / tree
                 installed = code / 'vendor' / tree
                 expected = {path.relative_to(original) for path in original.rglob('*') if path.is_file()}
                 self.assertEqual(expected, {path.relative_to(installed) for path in installed.rglob('*') if path.is_file()})
                 for name in expected:
                     self.assertEqual((installed / name).read_bytes(), (original / name).read_bytes(), str(name))
-            result = subprocess.run([os.sys.executable, '-S', '-c',
-                'from decklab_core.websocket_io import _protocol_modules; p,e=_protocol_modules(); '
-                'import h11,sys; assert p.__version__=="1.3.2" and h11.__version__=="0.16.0"; '
-                'assert ".whl/" in p.__file__.replace(chr(92),"/"); assert "mcp" not in sys.modules'],
-                cwd=code, capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('ZIP importer', (extracted / 'usr/share/doc/decklab/THIRD_PARTY.md').read_text())
+            self.assertFalse((code / 'vendor/python').exists())
+            self.assertFalse((code / 'decklabctl.py').exists())
+            self.assertEqual(json.loads((code / 'client-downloads.json').read_bytes()),
+                             {'decklabctl.py': (ROOT / 'decklabctl.py').read_text(encoding='utf-8')})
+            self.assertEqual(inventory(extracted)['findings'], {})
 
     def test_optional_flash_executor_is_packaged_with_dependency_digest_and_inert_example(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -306,9 +301,8 @@ class PackageTests(unittest.TestCase):
             notices = root / 'notices'
             notices.mkdir()
             (notices / 'LICENSE').write_text('fixture upstream notice')
-            with mock.patch.object(mcp_builder, 'notice_module'):
-                package = build(root / 'dist', '1.7.5~local1', runtime=runtime,
-                                flash_executor=executor, flash_notices=notices)
+            package = build(root / 'dist', '1.7.5~local1', runtime=runtime, terminal_worker=self.terminal,
+                            flash_executor=executor, flash_notices=notices)
             extracted, control = root / 'extract', root / 'control'
             subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True)
             subprocess.run(['dpkg-deb', '--control', str(package), str(control)], check=True)
@@ -362,18 +356,33 @@ class PackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'links or special'):
                 flash_notice_files(root)
 
-    def test_native_terminal_package_omits_node_scripts_and_dependency(self):
-        def stage_worker_fixture(_bundle, destination, _platform):
-            destination.mkdir()
-            (destination / 'source.json').write_text('{}')
+    def test_package_upgrade_removes_only_legacy_bytecode(self):
+        script = (ROOT / 'packaging/postinst').read_text()
+        cleanup = script[script.index('    retire_bytecode()'):script.index('    /usr/lib/decklab/decklab-mcp-gateway station-migrate')]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'station'
+            outsider = Path(temporary) / 'other'
+            paths = [root, root / 'tools', root / 'decklab_core', root / 'decklab_core/mcp_tools']
+            for path in [*paths, outsider]:
+                (path / '__pycache__').mkdir(parents=True)
+                (path / '__pycache__/code.pyc').write_bytes(b'bytecode')
+            note = root / 'tools/__pycache__/keep.txt'
+            note.write_text('keep')
+            for _ in range(2):
+                subprocess.run(['sh', '-ec', cleanup.replace('/usr/lib/decklab', '"$1"'), 'test', str(root)], check=True)
+                self.assertTrue(note.is_file())
+                self.assertFalse(any(root.rglob('*.pyc')))
+                self.assertFalse(paths[-1].exists() and not paths[-1].is_symlink())
+                if not paths[-1].exists():
+                    paths[-1].symlink_to(outsider, target_is_directory=True)
+            self.assertTrue((outsider / '__pycache__/code.pyc').is_file())
 
+    def test_native_terminal_package_omits_node_scripts_and_dependency(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runtime = self.prepare_runtime_fixture(root)
-            with mock.patch('tools.build_deb.stage_worker', side_effect=stage_worker_fixture), \
-                    mock.patch.object(mcp_builder, 'notice_module'):
-                package = build(root / 'dist', '1.7.5~local1', runtime=runtime,
-                                terminal_worker=root / 'native', local_fast=True)
+            (self.terminal / terminal.worker_name('linux-amd64')).chmod(0o775)
+            package = build(root / 'dist', '1.7.5~local1', runtime=runtime, terminal_worker=self.terminal, local_fast=True)
             extracted = root / 'extract'
             subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True)
             dependencies = subprocess.check_output(['dpkg-deb', '--field', str(package), 'Depends'], text=True)
@@ -385,98 +394,53 @@ class PackageTests(unittest.TestCase):
             self.assertFalse((code / 'decklab_core/terminal_worker.js').exists())
             self.assertFalse((code / 'decklab_core/terminal_snapshot.js').exists())
             self.assertTrue((code / 'terminal-worker/source.json').is_file())
+            self.assertEqual((code / 'terminal-worker/decklab-terminal-worker').stat().st_mode & 0o777, 0o755)
+            self.assertEqual((self.terminal / terminal.worker_name('linux-amd64')).stat().st_mode & 0o777, 0o775)
             self.assertTrue((code / 'vendor/xterm.js').is_file())
+            self.assertNotIn('python', dependencies)
+            self.assertEqual(metadata['terminal_engine'], 'go')
+            self.assertEqual(terminal.verify_worker(code / 'terminal-worker', 'linux-amd64'),
+                             terminal.verify_worker(self.terminal, 'linux-amd64'))
+            (self.terminal / terminal.worker_name('linux-amd64')).write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'files differ from their inventory'):
+                build(root / 'changed', __version__, runtime=runtime, terminal_worker=self.terminal)
 
-    def test_collector_build_id_ignores_control_but_tracks_collector(self):
+    def test_native_service_fingerprints_track_only_relevant_changes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / 'decklab_core').mkdir()
-            (root / 'packaging').mkdir()
-            for name in WEB_AGENT_MODULES | {'__init__.py', 'admin.py', 'control_server.py', 'mcp_host.py', 'version.py',
-                                             'collector_server.py', 'desktop_proxy.py', 'desktop.py', 'board_cases.py'}:
-                (root / 'decklab_core' / name).write_text(name)
-            unit = root / 'packaging/decklab-collector.service'
-            unit.write_text('collector unit')
-            station_adb = root / 'native/mcp-gateway/internal/stationadb'
-            station_adb.mkdir(parents=True)
-            native = station_adb / 'terminal.go'
-            native.write_text('collector-owned Go transport')
             gateway = root / 'native/mcp-gateway'
-            worker_sources = []
-            for directory in ('stationentry', 'stationowner', 'stationdriver', 'stationflash',
-                              'redfish', 'spacemitbmc', 'modbusrtu', 'strictjson'):
-                module = gateway / 'internal' / directory / 'worker.go'
-                module.parent.mkdir()
-                module.write_text(directory)
-                worker_sources.append(module)
-            go_sum = gateway / 'go.sum'
-            go_sum.write_text('pinned dependency')
-            worker_sources.append(go_sum)
-            for name in ('main.go', 'registry-slice.mod', 'registry-slice.sum'):
-                source = gateway / name
-                source.write_text(name)
-                worker_sources.append(source)
-            original = collector_build_id(root)
-            worker_manifest = root / 'terminal-worker.json'
-            worker_manifest.write_text('first terminal worker')
-            first_worker = collector_build_id(root, terminal_worker_manifest=worker_manifest)
-            self.assertNotEqual(first_worker, original)
-            self.assertNotEqual(collector_build_id(root, terminal_worker_manifest=worker_manifest,
-                                                   fresh_board_audit=True), first_worker)
-            node_worker = root / 'decklab_core/terminal_worker.js'
-            node_worker.write_text('legacy terminal worker')
-            self.assertNotEqual(collector_build_id(root), original)
-            self.assertEqual(collector_build_id(root, terminal_worker_manifest=worker_manifest), first_worker)
-            node_worker.unlink()
-            decoder = root / 'static/serial-progress.js'
-            decoder.parent.mkdir()
-            decoder.write_text('legacy terminal decoder')
-            self.assertNotEqual(collector_build_id(root), original)
-            self.assertEqual(collector_build_id(root, terminal_worker_manifest=worker_manifest), first_worker)
-            decoder.unlink()
-            worker_manifest.write_text('second terminal worker')
-            self.assertNotEqual(collector_build_id(root, terminal_worker_manifest=worker_manifest), first_worker)
-            for name in ('fleet_web.py', 'fleet_node.py', 'fleet_defaults.py', 'fleet_node_execution.py', 'native_mcp.py'):
-                (root / 'decklab_core' / name).write_text('new Web-side dispatcher')
-            (root / 'decklab_core/control_server.py').write_text('new control')
-            (root / 'decklab_core/static_assets.py').write_text('updated Web asset negotiation')
-            (root / 'decklab_core/mcp_host.py').write_text('new control-owned MCP worker')
-            (root / 'decklab_core/version.py').write_text("__version__ = 'next'")
-            (root / 'decklab_core/hermes_component.py').write_text('offline image import CLI')
-            (root / 'decklab_core/desktop_proxy.py').write_text('new control-owned desktop proxy')
-            for name in WEB_AGENT_MODULES:
-                (root / 'decklab_core' / name).write_text('new Web Agent code')
-            (station_adb / 'terminal_test.go').write_text('new Go tests')
-            (gateway / 'web_gateway.go').write_text('updated Web MCP server')
-            (gateway / 'internal/logscan').mkdir()
-            (gateway / 'internal/logscan/scan.go').write_text('updated Web archive search')
-            self.assertEqual(collector_build_id(root), original)
-            for source in worker_sources:
-                with self.subTest(native_worker=source.parent.name):
-                    content = source.read_text()
-                    source.write_text(content + ' changed')
-                    self.assertNotEqual(collector_build_id(root), original)
-                    source.write_text(content)
-            native.write_text('new native collector behavior')
-            self.assertNotEqual(collector_build_id(root), original)
-            native.write_text('collector-owned Go transport')
-            for name in ('desktop.py', 'board_cases.py'):
-                module = root / 'decklab_core' / name
-                module.write_text('new collector behavior')
-                self.assertNotEqual(collector_build_id(root), original)
-                module.write_text(name)
-            (root / 'vendor/python').mkdir(parents=True)
-            wheel = root / 'vendor/python/protocol.whl'
-            wheel.write_bytes(b'fixed protocol wheel')
-            changed_wheel = collector_build_id(root)
-            self.assertNotEqual(changed_wheel, original)
-            wheel.write_bytes(b'revised protocol wheel')
-            self.assertNotEqual(collector_build_id(root), changed_wheel)
-            (root / 'decklab_core/collector_server.py').write_text('new collector')
-            self.assertNotEqual(collector_build_id(root), original)
-            changed_collector = collector_build_id(root)
-            unit.write_text('new collector unit')
-            self.assertNotEqual(collector_build_id(root), changed_collector)
+            collector = [root / 'packaging/decklab-collector.service', root / 'static/root-ssh-policy.sh',
+                         root / 'decklab_core/ramboot-root.sh', gateway / 'collector_station_linux.go',
+                         gateway / 'collector_config.go', gateway / 'backend_station_linux.go', gateway / 'go.sum']
+            for package in ('stationentry', 'stationowner', 'stationdriver', 'stationflash', 'stationadb',
+                            'stationcore', 'stationtask', 'stationterm', 'redfish', 'spacemitbmc', 'modbusrtu'):
+                collector.append(gateway / 'internal' / package / 'worker.go')
+            agent = [root / 'packaging/decklab-agent-runner.service', gateway / 'agent_station.go',
+                     gateway / 'internal/stationagent/worker.go', gateway / 'internal/stationweb/router.go']
+            shared = [gateway / 'main.go', gateway / 'registry-slice.mod', gateway / 'registry-slice.sum',
+                      gateway / 'internal/strictjson/parser.go']
+            ignored = [root / 'decklab_core/terminal_worker.js', root / 'decklab_core/collector_server.py',
+                       root / 'vendor/python/protocol.whl', root / 'static/app.js', gateway / 'web_station.go',
+                       gateway / 'internal/stationcore/worker_test.go']
+            for path in collector + agent + shared + ignored:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('original')
+            baseline = collector_build_id(root), agent_build_id(root)
+            for path in collector + agent + shared + ignored:
+                with self.subTest(source=path.relative_to(root)):
+                    path.write_text('revised')
+                    self.assertEqual(collector_build_id(root) != baseline[0], path in collector + shared)
+                    self.assertEqual(agent_build_id(root) != baseline[1], path in agent + shared)
+                    path.write_text('original')
+            manifest = root / 'terminal-worker.json'
+            manifest.write_text('first worker')
+            first = collector_build_id(root, terminal_worker_manifest=manifest)
+            self.assertNotEqual(first, baseline[0])
+            self.assertNotEqual(first, collector_build_id(root, terminal_worker_manifest=manifest,
+                                                          fresh_board_audit=True))
+            manifest.write_text('second worker')
+            self.assertNotEqual(first, collector_build_id(root, terminal_worker_manifest=manifest))
+            self.assertNotEqual(agent_build_id(root, visual_runner={'sha256': 'ab' * 32}), baseline[1])
 
     def test_packaged_collector_build_id_tracks_only_its_compiled_gateway_inputs(self):
         inventory = {'sha256': 'whole Web and station gateway', 'modules': {'example.test/web': 'v1.0.0'},
@@ -525,30 +489,21 @@ service_action() {
                 self.assertEqual('restart decklab-agent-runner.service' in output, after == 1)
                 self.assertEqual(marker.exists(), after != 1)
 
+    @unittest.skipUnless(shutil.which('go'), 'requires Go to read the station dependency graph')
     def test_collector_modules_do_not_depend_on_web_agent_modules(self):
-        import ast
+        from tools.build_deb import NATIVE_COLLECTOR_PACKAGES
+        modules = subprocess.check_output(
+            ['go', 'list', '-deps', '-p=1', '-mod=readonly', '-tags=decklab_registry_slice',
+             '-modfile=registry-slice.mod', './internal/stationentry', './internal/stationcore'], cwd=ROOT / 'native/mcp-gateway',
+            env=dict(os.environ, GOPROXY='off'), text=True)
+        prefix = 'decklab/mcp-gateway/internal/'
+        packages = {name.removeprefix(prefix).split('/')[0] for name in modules.splitlines() if name.startswith(prefix)}
+        self.assertIn('stationcore', packages)
+        self.assertFalse(packages & {'stationagent', 'stationweb'})
+        self.assertEqual(packages - set(NATIVE_COLLECTOR_PACKAGES), set(),
+                         'A collector dependency changed without updating the service restart fingerprint')
 
-        agent_modules = {Path(name).stem for name in WEB_AGENT_MODULES}
-        for path in (ROOT / 'decklab_core').glob('*.py'):
-            if path.name in WEB_AGENT_MODULES | {'control_server.py'}:
-                continue
-            for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
-                if isinstance(node, ast.Import):
-                    modules = [alias.name.removeprefix('decklab_core.') for alias in node.names
-                               if alias.name.startswith('decklab_core.')]
-                elif isinstance(node, ast.ImportFrom) and (node.level == 1 or (node.module or '').split('.')[0] == 'decklab_core'):
-                    module = (node.module or '').removeprefix('decklab_core.')
-                    modules = [alias.name for alias in node.names] if module in ('', 'decklab_core') else [module]
-                else:
-                    continue
-                self.assertFalse(agent_modules.intersection(modules), f'{path.name}:{node.lineno} imports Web Agent code')
-
-    @unittest.skipUnless(shutil.which('go'), 'requires a real native station gateway')
-    def test_extracted_package_runs_and_preserves_offline_registry(self):
-        from decklab_core.control_server import ControlHandler
-        from decklab_core.web_assets import WEB_MCP_MODULES, WebAssets, installation_supports_web_mcp
-        from tools.build_web_assets import build as build_web_assets
-
+    def test_installed_layout_and_restart_markers(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             package_version = '1.90.1'
@@ -558,25 +513,16 @@ service_action() {
                 session='desktop', desktop='observe', steps='Capture', assertion='The screen is visible')]}))
             for option in ('visual_cases', 'visual_fixtures'):
                 with self.subTest(option=option), self.assertRaisesRegex(ValueError, 'internal release channel'):
-                    build(root / 'dist', __version__, runtime=runtime, **{option: catalogue})
-            # The inert gateway used by layout tests cannot discover serial
-            # ports or start MCP when the extracted package is actually run.
-            with mock.patch.object(mcp_builder, 'notice_module') as notices, \
-                    mock.patch('tools.build_deb.build_gateway',
-                               side_effect=lambda platform, output, licenses, station_registry, **_: build_native_gateway(
-                                   platform, output, licenses, station_registry=station_registry)):
-                package = build(root / 'dist', package_version, runtime=runtime, visual_cases=catalogue,
-                                nexus_update_base='https://packages.example.test/repository/example/releases')
-                notices.return_value.verify.assert_called_once_with(runtime / 'third-party', bundle=runtime)
+                    build(root / 'dist', __version__, runtime=runtime, terminal_worker=self.terminal, **{option: catalogue})
+            package = build(root / 'dist', package_version, runtime=runtime, terminal_worker=self.terminal,
+                            visual_cases=catalogue,
+                            nexus_update_base='https://packages.example.test/repository/example/releases')
             self.assertEqual(package.name, 'decklab_%s_amd64.deb' % package_version)
             extracted = root / 'extract'
             subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True,
                            stdout=subprocess.DEVNULL)
             installed = extracted / 'usr/lib/decklab'
-            self.assertTrue(installation_supports_web_mcp(installed))
-            self.assertIs(verify_gateway(installed / 'decklab-mcp-gateway', 'linux-amd64',
-                                         extracted / 'usr/share/doc/decklab/mcp-gateway',
-                                         require_current_source=True, station_registry=True)['station_registry'], True)
+            self.assertEqual(json.loads((installed / 'installation.json').read_text())['web_runtime'], 'go-v1')
             subprocess.run(['dpkg-deb', '--control', str(package), str(root / 'control')], check=True)
             catalogue_path = 'etc/decklab/visual-cases.json'
             self.assertIn('/' + catalogue_path, (root / 'control/conffiles').read_text().splitlines())
@@ -585,12 +531,13 @@ service_action() {
             self.assertIn('DeckLab-Edition: internal\n', (root / 'control/control').read_text())
             self.assertEqual((extracted / 'usr/lib/decklab/release-edition.txt').read_text(), 'internal\n')
             self.assertIn('libstdc++6, libgcc-s1', (root / 'control/control').read_text())
-            packaged_runtime = extracted / 'usr/lib/decklab/mcp-runtime'
+            packaged_runtime = installed / 'desktop-worker'
+            self.assertFalse((installed / 'mcp-runtime').exists())
             self.assertEqual((packaged_runtime / 'runtime-manifest.json').read_bytes(),
                              (runtime / 'runtime-manifest.json').read_bytes())
-            worker = packaged_runtime / mcp_builder.EXECUTABLE
-            self.assertEqual(worker.read_bytes(), (runtime / mcp_builder.EXECUTABLE).read_bytes())
-            self.assertEqual(worker.stat().st_mode & 0o777, 0o755)
+            binary = packaged_runtime / worker.EXECUTABLE
+            self.assertEqual(binary.read_bytes(), (runtime / worker.EXECUTABLE).read_bytes())
+            self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
             self.assertFalse((extracted / 'usr/libexec/decklab/decklab-flash').exists())
             self.assertFalse((extracted / 'lib/udev/rules.d/70-decklab-fastboot.rules').exists())
             self.assertNotIn('libusb-1.0-0', (root / 'control/control').read_text())
@@ -606,24 +553,12 @@ service_action() {
             self.assertIn('collector kept running (collector code unchanged)', postinst)
             self.assertIn('collector started (was not running)', postinst)
             self.assertNotIn('service_action restart decklab-titanx.service', postinst)
-            address_script = postinst.split("<<'PY'", 1)[1].split('\n', 1)[1].split('\nPY\n', 1)[0]
-            address_output = io.StringIO()
-            address_environment = f'DECKLAB_BASE={root}\nDECKLAB_PORT=9123\nDECKLAB_BIND=0.0.0.0\n'
-            with mock.patch('pathlib.Path.read_text', return_value=address_environment), \
-                    mock.patch('decklab_core.network.lan_hosts', return_value=['192.0.2.161']), \
-                    redirect_stdout(address_output):
-                exec(compile(address_script, 'postinst-access', 'exec'), {})
-            self.assertIn('http://127.0.0.1:9123/', address_output.getvalue())
-            self.assertIn('http://192.0.2.161:9123/', address_output.getvalue())
-            public_output = io.StringIO()
-            with mock.patch('pathlib.Path.read_text', return_value=address_environment +
-                            'DECKLAB_PUBLIC_ORIGIN=https://station.example.test\n'), redirect_stdout(public_output):
-                exec(compile(address_script, 'postinst-access', 'exec'), {})
-            self.assertIn('https://station.example.test/', public_output.getvalue())
-            self.assertNotIn('http://', public_output.getvalue())
+            self.assertIn('/usr/lib/decklab/decklab-mcp-gateway station-welcome', postinst)
+            self.assertEqual(inventory(extracted, control=root / 'control')['findings'], {})
             installed_build_id = (extracted / 'usr/lib/decklab/.collector-build-id').read_text().strip()
             installed_agent_id = (extracted / 'usr/lib/decklab/.agent-build-id').read_text().strip()
-            self.assertEqual(installed_build_id, collector_build_id(gateway_inventory=gateway_inventory(extracted)))
+            self.assertEqual(installed_build_id, collector_build_id(
+                gateway_inventory=gateway_inventory(extracted), terminal_worker_manifest=installed / 'terminal-worker/source.json'))
             self.assertEqual(installed_agent_id, agent_build_id())
             self.assertIn(installed_build_id, preinst)
             self.assertIn(installed_agent_id, preinst)
@@ -667,15 +602,20 @@ service_action() {
                     links_checked += 1
             self.assertGreater(links_checked, 25)
             self.assertTrue((extracted / 'usr/share/doc/decklab/examples/hardware.json').is_file())
-            self.assertTrue((code / 'decklab_core/hardware.py').is_file())
-            self.assertTrue((code / 'decklab_core/console_protocol.py').is_file())
-            self.assertTrue((code / 'decklab_core/ssh_pty.py').is_file())
-            self.assertTrue((code / 'decklab_core/terminal_worker.js').is_file())
-            self.assertTrue((code / 'decklab_core/terminal_snapshot.js').is_file())
+            self.assertEqual(json.loads((code / 'mcp-catalog.json').read_text()), tool_catalog())
+            for script in ('check_station_https', 'render_station_ingress', 'ingress_controller_probe'):
+                example = doc_root / 'examples' / (script + '.py.md')
+                self.assertIn((ROOT / 'tools' / (script + '.py')).read_text().rstrip(), example.read_text())
             self.assertTrue((code / 'vendor/terminal/headless-LICENSE').is_file())
             self.assertTrue((extracted / 'usr/share/doc/decklab/examples/profiles.json').is_file())
-            self.assertTrue((code / 'decklab_core/profiles.py').is_file())
-            self.assertTrue((code / 'decklab_demo.py').is_file())
+            for command, subcommand in {'decklab-demo': 'demo', 'decklabctl': 'station-cli',
+                                        'decklab-admin': 'station-admin', 'decklab-collector': 'station-collector',
+                                        'decklab-backend': 'station-backend', 'decklab-web': 'station-web',
+                                        'decklab-control': 'station-agent', 'decklab-access': 'station-access',
+                                        'decklab-web-update': 'update-web', 'decklab-update': 'update'}.items():
+                launcher = extracted / 'usr/bin' / command
+                self.assertTrue(os.access(launcher, os.X_OK), command)
+                self.assertIn('exec /usr/lib/decklab/decklab-mcp-gateway ' + subcommand + ' ', launcher.read_text())
             self.assertFalse(any(extracted.rglob('SKILL*.md')))
             package_env = (extracted / 'etc/decklab/decklab.env').read_text()
             self.assertIn('DECKLAB_BASE=/data/decklab-data', package_env)
@@ -699,235 +639,119 @@ service_action() {
             self.assertIn('--serve-agent /run/decklab-agent-runner/control.sock', agent_unit)
             self.assertIn('RuntimeDirectoryMode=0700', agent_unit)
             self.assertNotIn('PartOf=decklab.service', agent_unit)
-            state, ports = root / 'state', root / 'empty-ports'
-            ports.mkdir()
+
+    def test_legacy_185_web_reader_can_restore_the_packaged_runtime(self):
+        from decklab_core.web_assets import WEB_MCP_MODULES, WebAssets
+        from legacy_web_fixture import build as build_legacy
+        from tools.build_web_assets import build as build_web
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            installation = root / 'station'
+            installation.mkdir()
+            (installation / 'installation.json').write_text(json.dumps(
+                {'version': '1.19.185', 'profile': 'station', 'web_runtime_mcp': True}))
+            (installation / 'release-edition.txt').write_text('community\n')
+            for role in ('agent', 'collector'):
+                (installation / f'.{role}-build-id').write_text(hashlib.sha256(role.encode()).hexdigest())
+            assets = WebAssets(installation, root / 'legacy', owner=os.getuid())
+            archive = root / 'previous.zip'
+            required = {'index.html'}
+            with self.assertRaisesRegex(ValueError, 'installed predecessor'):
+                build_web(ROOT, installation, '1.90.2', archive, required, include_runtime=True)
+            digest = build_legacy(ROOT, installation, '1.19.185', archive, required, include_runtime=True)
+            staged = assets.stage(archive, digest, required)
+            self.assertTrue(WEB_MCP_MODULES <= staged.runtime_files)
+            calls = []
+            assets.change(digest, calls.append, required)
+            self.assertEqual(calls[-1].digest, digest)
+            assets.rollback(calls.append, required)
+            self.assertIsNone(calls[-1])
+            self.assertEqual(assets.selection(), {'active': None, 'previous': digest})
+
+    def isolated_station(self):
+        """Never expose host serial devices, USB sysfs, services or network to the collector."""
+        import sysconfig
+
+        binary = shutil.which('bwrap')
+        runtime = Path('/lib/x86_64-linux-gnu')
+        loader = Path('/lib64/ld-linux-x86-64.so.2')
+        if not binary or not runtime.is_dir() or not loader.exists():
+            self.skipTest('extracted station requires Linux amd64 with bubblewrap')
+        version = f'python{sys.version_info.major}.{sys.version_info.minor}'
+        isolation = [binary, '--unshare-user', '--unshare-net', '--unshare-pid', '--unshare-ipc',
+                     '--unshare-uts', '--die-with-parent', '--new-session', '--uid', '0', '--gid', '0',
+                     '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--hostname', 'localhost',
+                     '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--dir', '/sys',
+                     '--dir', '/run', '--dir', '/empty-ports', '--dir', '/usr/bin',
+                     '--ro-bind', runtime, runtime, '--ro-bind', loader, loader,
+                     '--ro-bind', '/bin/dash', '/bin/sh', '--ro-bind', sys.executable, '/tester/python',
+                     '--ro-bind', sysconfig.get_path('stdlib'), '/usr/lib/' + version,
+                     '--file', '0', '/tester/isolated']
+        tester = ['/tester/python', '-B', '-I', '-S']
+        probe = subprocess.run(isolation + tester + ['-c', 'import socket, ssl, unittest, zipfile'],
+                               input=b'', capture_output=True, timeout=10)
+        if probe.returncode:
+            self.skipTest('isolated Linux namespaces unavailable: ' + probe.stderr.decode(errors='replace'))
+        return isolation, tester
+
+    @unittest.skipUnless(shutil.which('go'), 'requires a real native station gateway')
+    def test_extracted_package_runs_and_preserves_offline_registry(self):
+        from decklab_core.control_server import ControlHandler
+        from tools.build_web_assets import build as build_web
+
+        isolation, tester = self.isolated_station()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime = self.prepare_runtime_fixture(root)
+            catalogue = root / 'visual-cases.json'
+            catalogue.write_text(json.dumps({'gui_checks': [dict(id='SCREEN', title='Read the screen',
+                session='desktop', desktop='observe', steps='Capture', assertion='The screen is visible')]}))
+            # Exercise the normal registry-enabled build without release-host library pinning.
+            with mock.patch('tools.build_deb.build_gateway',
+                            side_effect=lambda platform, output, licenses, station_registry, **_: build_native_gateway(
+                                platform, output, licenses, station_registry=station_registry)):
+                package = build(root / 'dist', '1.90.1', runtime=runtime, terminal_worker=self.terminal,
+                                local_fast=True, visual_cases=catalogue,
+                                nexus_update_base='https://packages.example.test/repository/example/releases')
+            extracted = root / 'extract'
+            subprocess.run(['dpkg-deb', '-x', package, extracted], check=True)
+            code = extracted / 'usr/lib/decklab'
+            self.assertIs(verify_gateway(code / 'decklab-mcp-gateway', 'linux-amd64',
+                                         extracted / 'usr/share/doc/decklab/mcp-gateway',
+                                         require_current_source=True, station_registry=True)['station_registry'], True)
+            self.assertEqual(inventory(extracted)['findings'], {})
+            state = root / 'state'
+            state.mkdir()
             store = Store(str(state / 'registry.sqlite3'))
-            store.bind({'serial': 'TEST-SERIAL', 'hostname': 'test-board', 'ips': []}, 'usb-old', '/dev/old')
-            store.close()
-            (state / 'visual-cases.json').write_bytes((extracted / catalogue_path).read_bytes())
-            with socket.socket() as sock:
-                sock.bind(('127.0.0.1', 0))
-                port = sock.getsockname()[1]
-            collector_socket = state / 'collector.sock'
-            agent_path = root / 'agent'
-            agent_path.mkdir(mode=0o700)
-            agent_socket = agent_path / 'control.sock'
-            owner = 'packaged-station-test-password'
-            opener = build_opener()
-            opener.addheaders.append(('Authorization', 'Bearer ' + owner))
-            urlopen = opener.open
-            env = dict(os.environ, PYTHONPATH=str(code), DECKLAB_BASE=str(state),
-                       DECKLAB_STATIC=str(code), DECKLAB_SOCKET=str(collector_socket),
-                       DECKLAB_BY_PATH=str(ports), DECKLAB_PORT=str(port), DECKLAB_BIND='127.0.0.1',
-                       DECKLAB_DEVICE_AGENT_KEY='', DECKLAB_MCP_ENABLED='1', DECKLAB_HTTPS_PORT='0',
-                       DECKLAB_AUTH_TOKEN=owner)
-            collector = subprocess.Popen(['python3', '-m', 'decklab_core.collector_server'], cwd=code, env=env,
-                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            control = runner = None
-
-            def start_control():
-                command = ('import os; from pathlib import Path; from decklab_core.web_runtime import main; '
-                           'main(assets_root=Path(os.environ["DECKLAB_TEST_WEB_ASSETS"]), owner=os.getuid())')
-                return subprocess.Popen(['python3', '-c', command,
-                                         '--agent-socket', str(agent_socket)], cwd=code, env=env,
-                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-
-            assets = WebAssets(installed, root / 'web-assets', owner=os.getuid())
-            env['DECKLAB_TEST_WEB_ASSETS'] = str(assets.root)
-
-            def stop(process):
-                if process is None:
-                    return
-                process.terminate()
-                try:
-                    process.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=2)
-
             try:
-                for _ in range(50):
-                    if collector_socket.exists():
-                        break
-                    if collector.poll() is not None:
-                        self.fail(collector.stdout.read().decode())
-                    time.sleep(.05)
-                else:
-                    self.fail('collector socket did not start')
-                collector_pid = collector.pid
-                duplicate = subprocess.run(
-                    ['python3', '-m', 'decklab_core.collector_server'], cwd=code, env=env,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=5)
-                self.assertNotEqual(duplicate.returncode, 0)
-                self.assertIn('another collector already owns this runtime data directory', duplicate.stdout)
-                self.assertIsNone(collector.poll(), 'duplicate launch must not disturb the live collector')
-                runner = subprocess.Popen(['python3', '-m', 'decklab_core.control_server',
-                                           '--serve-agent', str(agent_socket)], cwd=code, env=env,
-                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                for _ in range(50):
-                    if agent_socket.exists():
-                        break
-                    if runner.poll() is not None:
-                        self.fail(runner.stdout.read().decode())
-                    time.sleep(.05)
-                else:
-                    self.fail('Agent execution socket did not start')
-                control = start_control()
-                url = 'http://127.0.0.1:%d' % port
-                failed_request = ''
-                for _ in range(50):
-                    try:
-                        with urlopen(url + '/api/devices', timeout=.5) as response:
-                            devices = json.load(response)['devices']
-                        break
-                    except (URLError, TimeoutError) as error:
-                        failed_request = str(error)
-                        if isinstance(error, HTTPError):
-                            with error:
-                                failed_request += ': ' + error.read(4096).decode(errors='replace')
-                        if control.poll() is not None:
-                            self.fail(control.stdout.read().decode())
-                        time.sleep(.05)
-                else:
-                    stop(control)
-                    stop(collector)
-                    self.fail('isolated service did not start\n' + failed_request + '\n'
-                              + control.stdout.read().decode(errors='replace')
-                              + collector.stdout.read().decode(errors='replace'))
-                with urlopen(url + '/api/device-agent') as response:
-                    self.assertFalse(json.load(response)['configured'])
-                with urlopen(url + '/healthz') as response:
-                    web_health = json.load(response)
-                    self.assertEqual(web_health['version'], package_version)
-                    self.assertTrue(web_health['web_runtime_supported'])
-                    self.assertIsNone(web_health['web_runtime'])
-                with urlopen(url + '/api/access') as response:
-                    web_access = json.load(response)
-                    self.assertTrue(web_access['mcp_enabled'])
-                    self.assertEqual(web_access['package_version'], package_version)
-                self.assertEqual([(d['key'], d['serial'], d['state']) for d in devices],
-                                 [('test-board', 'TEST-SERIAL', 'offline')])
-                with urlopen(url + '/decklabctl.py') as response:
-                    self.assertIn(b'class Client', response.read())
-                for route in ('/skills/decklab-board/SKILL.md', '/decklab_mcp.py', '/requirements-mcp.txt', '/pyproject.toml'):
-                    with self.assertRaises(HTTPError) as removed:
-                        urlopen(url + route)
-                    self.assertEqual(removed.exception.code, 404)
-                    removed.exception.close()
-                share = Request(url + '/api/agent-share',
-                                data=json.dumps({'scope': 'device', 'serial': 'TEST-SERIAL'}).encode(),
-                                headers={'Content-Type': 'application/json'})
-                with urlopen(share) as response:
-                    grant = json.load(response)
-                scoped = Request(url + '/api/devices', headers={'Authorization': 'Bearer ' + grant['token']})
-                with urlopen(scoped) as response:
-                    self.assertEqual(json.load(response)['devices'][0]['serial'], 'TEST-SERIAL')
-                with urlopen(url + '/api/health') as response:
-                    first_health = json.load(response)
-                self.assertEqual(first_health['role'], 'collector')
-                self.assertEqual(first_health['version'], package_version)
-                self.assertEqual(first_health['pid'], collector_pid)
-                for name in ('i18n.js', 'ui-common.js', 'app.js', 'board-tests.js', 'flashing.js', 'serial-progress.js'):
-                    with urlopen(url + '/static/' + name) as response:
-                        self.assertIn('no-cache', response.headers['Cache-Control'])
-                        self.assertEqual(response.read(), (SOURCE_ROOT / 'static' / name).read_bytes())
-                with urlopen(url + '/static/icons.svg') as response:
-                    self.assertIn('image/svg+xml', response.headers['Content-Type'])
-                    self.assertIn('no-cache', response.headers['Cache-Control'])
-                    sprite = response.read()
-                    self.assertIn(b'id="i-terminal"', sprite)
-                    self.assertIn(b'id="i-transfer"', sprite)
-                for asset, mime, signature in (('decklab.svg', 'image/svg+xml', b'<svg'),
-                                                ('decklab.png', 'image/png', b'\x89PNG')):
-                    with urlopen(url + '/static/' + asset) as response:
-                        self.assertIn(mime, response.headers['Content-Type'])
-                        self.assertIn('no-cache', response.headers['Cache-Control'])
-                        self.assertTrue(response.read().startswith(signature))
-                for route in ('/registry.sqlite3', '/vendor/%2e%2e/decklab.py'):
-                    with self.assertRaises(HTTPError) as error:
-                        urlopen(url + route)
-                    self.assertEqual(error.exception.code, 404)
-                cli = subprocess.run(['python3', str(code / 'decklabctl.py'), '--url', url, 'devices'],
-                                     env=dict(os.environ, DECKLAB_TOKEN=owner),
-                                     capture_output=True, text=True, timeout=5)
-                self.assertEqual(cli.returncode, 0, cli.stdout + cli.stderr)
-                self.assertEqual(json.loads(cli.stdout)['devices'][0]['key'], 'test-board')
-                stop(control)
-                control.stdout.close()
-                control = start_control()
-                for _ in range(50):
-                    try:
-                        with urlopen(url + '/api/devices', timeout=.5) as response:
-                            restarted = json.load(response)['devices']
-                        break
-                    except (URLError, TimeoutError):
-                        time.sleep(.05)
-                else:
-                    self.fail('control plane did not restart')
-                with urlopen(scoped) as response:
-                    self.assertEqual(json.load(response)['devices'][0]['serial'], 'TEST-SERIAL')
-                self.assertIsNone(collector.poll(), 'collector must survive control restart')
-                self.assertIsNone(runner.poll(), 'the Agent runner must survive control restart')
-                with urlopen(url + '/api/visual-case-catalog') as response:
-                    self.assertEqual(json.load(response)['cases'][0]['id'], 'SCREEN')
-                self.assertEqual(collector.pid, collector_pid)
-                self.assertEqual(restarted[0]['key'], 'test-board')
-                with urlopen(url + '/api/health') as response:
-                    second_health = json.load(response)
-                self.assertEqual(second_health['pid'], first_health['pid'])
-                self.assertEqual(second_health['started'], first_health['started'])
-
-                required = {'index.html'} | {path[1:] for path in ControlHandler.allowed_static}
-                archive = root / 'web-update.zip'
-                version = '1.90.2'
-                digest = build_web_assets(SOURCE_ROOT, installed, version, archive, required, include_runtime=True)
-                staged = assets.stage(archive, digest, required)
-                self.assertTrue(WEB_MCP_MODULES <= staged.runtime_files)
-
-                def restart_web(asset):
-                    nonlocal control
-                    stop(control)
-                    control.stdout.close()
-                    control = start_control()
-                    for _ in range(60):
-                        try:
-                            with urlopen(url + '/healthz', timeout=.5) as response:
-                                health = json.load(response)
-                            break
-                        except (URLError, TimeoutError):
-                            if control.poll() is not None:
-                                self.fail(control.stdout.read().decode())
-                            time.sleep(.05)
-                    else:
-                        self.fail('isolated Web service did not restart')
-                    self.assertEqual(health['web_assets'], {'version': asset.version, 'sha256': asset.digest} if asset else None)
-                    with urlopen(url + '/api/health') as response:
-                        self.assertEqual(json.load(response)['pid'], collector_pid)
-                    self.assertIsNone(runner.poll())
-                    call = Request(url + '/mcp', data=json.dumps({
-                        'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
-                        'params': {'name': 'get_workbench_access', 'arguments': {}},
-                    }).encode(), headers={'Authorization': 'Bearer ' + grant['token'],
-                                         'Content-Type': 'application/json',
-                                         'Accept': 'application/json, text/event-stream',
-                                         'MCP-Protocol-Version': '2025-11-25'})
-                    with urlopen(call, timeout=8) as response:
-                        access = json.load(response)['result']['structuredContent']
-                    self.assertEqual(access['web_component_version'], asset.version if asset else None)
-                    self.assertEqual(access['package_version'], package_version)
-                    self.assertEqual(access['grant_scope'], 'device')
-
-                assets.change(digest, restart_web, required)
-                assets.rollback(restart_web, required)
+                store.bind({'serial': 'TEST-SERIAL', 'hostname': 'test-board', 'ips': []}, 'usb-old', '/dev/old')
             finally:
-                stop(control)
-                stop(runner)
-                stop(collector)
-                if control and control.stdout:
-                    control.stdout.close()
-                if runner and runner.stdout:
-                    runner.stdout.close()
-                collector.stdout.close()
+                store.close()
+            (state / 'visual-cases.json').write_bytes(catalogue.read_bytes())
+            assets = root / 'assets'
+            assets.mkdir(mode=0o755)
+            required = {'index.html'} | {path[1:] for path in ControlHandler.allowed_static}
+            # Give the static component a visible marker. A health-only response
+            # cannot prove that the service switched or rolled back the page.
+            browser = root / 'browser'
+            for name in required:
+                destination = browser / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(code / name, destination)
+            with (browser / 'index.html').open('ab') as index:
+                index.write(b'<!-- fixture web component -->')
+            build_web(browser, code, '1.90.2', state / 'browser.zip', required, include_runtime=False)
+            build_web(ROOT, code, '1.90.2', state / 'service.zip', required, include_runtime=True)
+            script = Path(__file__).with_name('package_station_fixture.py')
+            mounts = ['--ro-bind', code, '/usr/lib/decklab', '--ro-bind', extracted / 'usr/bin', '/usr/bin',
+                      '--bind', extracted / 'etc/decklab', '/etc/decklab', '--bind', state, '/state',
+                      '--bind', assets, '/var/lib/decklab-web-assets', '--ro-bind', script, '/tester/run.py']
+            result = subprocess.run(isolation + mounts + tester + ['/tester/run.py'], input=b'',
+                                    capture_output=True, timeout=70)
+            self.assertEqual(result.returncode, 0, (result.stderr + result.stdout).decode(errors='replace'))
             restored = Store(str(state / 'registry.sqlite3'))
-            self.assertEqual(restored.get('TEST-SERIAL')['label'], 'test-board')
-            restored.close()
+            try:
+                self.assertEqual(restored.get('TEST-SERIAL')['label'], 'test-board')
+            finally:
+                restored.close()

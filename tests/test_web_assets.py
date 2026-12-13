@@ -19,7 +19,7 @@ from decklab_core.control_server import ControlHandler, WebTCPServer
 from decklab_core.updates import UpdateError
 from decklab_core.web_assets import MANIFEST, WEB_ENTRY, WEB_MODULES, WEB_RUNTIME_MODULES, WebAssets
 from decklab_core.web_assets_update import LinuxWebService, _installation_lock, _verify_peer, compatible_release, online_package
-from tools.build_web_assets import build
+from legacy_web_fixture import build
 
 
 class WebAssetsTest(unittest.TestCase):

@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 # Run on a clean Windows builder. Protocol checks use an isolated demo and loopback desktop peers.
 param([switch]$Station, [switch]$BuildWebComponent, [string]$ReceiptPath, [string]$PreviousSetup,
-    [string]$BundleDirectory, [switch]$PreflightOnly)
+    [string]$BundleDirectory, [switch]$PreflightOnly, [string]$BuildPython)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
 if ($BuildWebComponent -and -not $Station) { throw 'Build the Web component from the installed station profile.' }
@@ -24,6 +24,14 @@ if (Test-Path -LiteralPath $desktopLink) { throw 'Use a clean test account; a De
 # Installed content verification reads the gateway's linked modules with `go version -m`.
 if (-not (Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue)) {
     throw 'Add the Go toolchain to PATH; installed content verification runs go version -m on the MCP gateway.'
+}
+$python = if ($BuildPython) { (Resolve-Path -LiteralPath $BuildPython).Path }
+          elseif (Get-Command py.exe -CommandType Application -ErrorAction SilentlyContinue) { & py.exe -3.12 -c 'import sys; print(sys.executable)' }
+          else { (Get-Command python.exe -CommandType Application).Source }
+if (-not $python -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'A build interpreter is required for installer acceptance.' }
+if (!$Station) {
+    & $python -B -c 'from cryptography import x509'
+    if ($LASTEXITCODE -ne 0) { throw 'Select a build interpreter with cryptography for the isolated HTTPS proxy.' }
 }
 if ($PreflightOnly) { return }
 & (Join-Path $PSScriptRoot 'test_windows_retirement.ps1')
@@ -381,7 +389,6 @@ try {
             $extra += @('--station-titanx', $titanx)
         }
     }
-    $python = Join-Path $root 'build\windows-venv\Scripts\python.exe'
     # Keep the verifier's traceback readable: a separate UTF-8 file instead of the console stream.
     $verifyErrors = Join-Path $env:TEMP ('decklab-install-verify-' + [guid]::NewGuid().ToString('N') + '.log')
     $verifyArguments = @((Join-Path $root 'tools\verify_windows_install.py'), $target, $setup, $bundle, $verification) + $extra |
@@ -425,6 +432,9 @@ try {
             }
             $upgrade.previous_setup_sha256 = $previousHash
         }
+        $runtimeReport = & $python (Join-Path $root 'tools/check_native_install.py') $target
+        if ($LASTEXITCODE -ne 0) { throw 'Previous Python runtime remained in the upgraded installation.' }
+        $upgrade.python_inventory = ($runtimeReport | ConvertFrom-Json)
         $record = Get-Content -LiteralPath $verification -Raw | ConvertFrom-Json
         $record | Add-Member -NotePropertyName running_upgrade -NotePropertyValue $upgrade
         $recordJson = $record | ConvertTo-Json -Depth 30

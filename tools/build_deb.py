@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import platform
+import shlex
 from pathlib import Path
 import shutil
 import stat
@@ -22,7 +23,11 @@ from decklab_core.station_defaults import write_packaged_defaults
 from decklab_core.updates import write_packaged_update_channel
 from tools.package_docs import publish as publish_docs
 from tools.package_flash_loaders import publish as publish_flash_loaders
-from tools.build_linux_mcp import DESKTOP_RUNTIME, MACHINES, validate_runtime
+from tools.build_linux_mcp import DESKTOP_RUNTIME, MACHINES
+from tools.build_desktop_worker import verify as verify_desktop_worker
+from tools.native_station_assets import copy_assets, SCRIPTS
+from tools.check_native_install import inventory as installation_inventory
+from tools import native_catalog
 from tools.build_native_gateway import PACKAGE_STATION_REGISTRY, REGISTRY_MODULE_FILES, build as build_gateway
 from tools.build_terminal_worker import stage_worker
 from tools import build_visual_runner
@@ -35,19 +40,31 @@ TITANX_UNITS = ('decklab-titanx.service', 'decklab-titanx-prepare.service',
                 'decklab-titanx-boards.path', 'decklab-titanx-boards.service')
 
 
-WEB_AGENT_MODULES = frozenset({'agent_tool_catalog.py', 'agent_turn.py', 'device_agent.py', 'device_agent_chats.py', 'visual_suites.py', 'visual_runner.py',
-                               'visual_login.py', 'visual_fixtures.py', 'visual_frames.py'})
-NODE_TERMINAL_SCRIPTS = ('decklab_core/terminal_worker.js', 'decklab_core/terminal_snapshot.js')
 NATIVE_COLLECTOR_PACKAGES = (
     'stationentry', 'stationadb', 'stationdriver', 'stationflash', 'stationlease', 'stationowner', 'stationtask',
     'stationuart', 'controllerhttp', 'homeassistant', 'modbusrtu', 'redfish', 'spacemitbmc', 'strictjson',
+    'esphomeboard', 'hostnetwork', 'logscan', 'stationaccess', 'stationartifact', 'stationboard',
+    'stationcases', 'stationconfig', 'stationcore', 'stationdb', 'stationdemo', 'stationdesktop', 'stationimage',
+    'stationlog', 'stationram', 'stationrelease', 'stationsettings', 'stationshell', 'stationterm', 'stationtransfer', 'stationusb',
 )
 
 
+def module_sources(gateway, packages):
+    for name in packages:
+        for path in (gateway / 'internal' / name).rglob('*'):
+            if path.is_file() and (path.suffix in ('.go', '.c', '.h', '.s', '.S') or path.name.endswith('_target.py')):
+                if not path.name.endswith('_test.go'):
+                    yield path
+
+
 def agent_build_id(root=ROOT, *, visual_runner=None):
-    modules = WEB_AGENT_MODULES | {'agent_grants.py', 'control_server.py', 'desktop_actions.py', 'httpd.py'}
-    sources = [root / 'decklab_core' / name for name in modules]
-    sources.extend(root / name for name in ('decklabctl.py', 'packaging/decklab-agent-runner.service'))
+    gateway = root / 'native/mcp-gateway'
+    sources = [root / 'packaging/decklab-agent-runner.service']
+    sources.extend(gateway / n for n in ('main.go', 'agent_station.go', *REGISTRY_MODULE_FILES)
+                   if (gateway / n).is_file())
+    sources.extend(module_sources(gateway, ('stationapi', 'stationagent', 'stationweb', 'stationvisual',
+                                             'stationaccess', 'stationconfig', 'stationsettings', 'strictjson',
+                                             'hostnetwork', 'visualframe')))
     digest = hashlib.sha256()
     for path in sorted(sources):
         digest.update(path.relative_to(root).as_posix().encode('utf-8') + b'\0' + path.read_bytes() + b'\0')
@@ -57,39 +74,18 @@ def agent_build_id(root=ROOT, *, visual_runner=None):
 
 
 def collector_build_id(root=ROOT, *, terminal_worker_manifest=None, fresh_board_audit=False, gateway_inventory=None):
-    """Hash code and service policy that require replacing the live collector."""
-    # The collector owns desktop sessions and board execution. Agent dispatch,
-    # review storage, and visual case orchestration run outside the collector.
-    excluded = WEB_AGENT_MODULES | {
-        'admin.py', 'control_server.py', 'static_assets.py', 'web_tls.py', 'desktop_proxy.py', 'mcp_host.py', 'version.py', 'updates.py',
-        'web_assets.py', 'web_assets_update.py', 'web_runtime.py', 'hermes_component.py',
-        'fleet_web.py', 'fleet_node.py', 'fleet_defaults.py', 'fleet_node_execution.py', 'managed_web_certificate.py',
-        'native_mcp.py',
-    }
-    sources = [path for path in (root / 'decklab_core').glob('*.py')
-               if path.name not in excluded]
-    sources.append(root / 'packaging/decklab-collector.service')
-    terminal_sources = ('static/root-ssh-policy.sh',)
-    if terminal_worker_manifest is None:
-        terminal_sources += (*NODE_TERMINAL_SCRIPTS, 'static/serial-progress.js')
-        sources.extend((root / 'vendor/terminal').glob('*.js'))
-    sources.extend(root / name for name in terminal_sources if (root / name).is_file())
-    # The collector imports these pinned pure-Python protocol implementations.
-    sources.extend((root / 'vendor/python').glob('*.whl'))
-    # Track the collector dispatch, its packages, and shared Go dependencies.
-    # Web-only changes to the native gateway's MCP and archive code can reload
-    # the Web service without replacing the collector.
+    """A Web-only asset upgrade must not replace the process holding the serial ports."""
+    sources = [root / 'packaging/decklab-collector.service']
+    sources.extend(root / name for name in (*SCRIPTS, 'static/root-ssh-policy.sh') if (root / name).is_file())
     gateway = root / 'native/mcp-gateway'
-    entrypoint = gateway / 'main.go'
-    if entrypoint.is_file():
-        sources.append(entrypoint)
+    sources.extend(gateway / name for name in ('main.go', 'collector_config.go', 'collector_station_linux.go',
+                                                'backend_credentials.go', 'backend_station_linux.go')
+                   if (gateway / name).is_file())
     if gateway_inventory is None:
         # Also support source-only diagnostics and older extracted packages.
         sources.extend(gateway / name for name in ('go.mod', 'go.sum', *REGISTRY_MODULE_FILES)
                        if (gateway / name).is_file())
-    for component in NATIVE_COLLECTOR_PACKAGES:
-        directory = gateway / 'internal' / component
-        sources.extend(path for path in directory.rglob('*.go') if not path.name.endswith('_test.go'))
+    sources.extend(module_sources(gateway, NATIVE_COLLECTOR_PACKAGES))
     digest = hashlib.sha256()
     for path in sorted(sources):
         relative = path.relative_to(root).as_posix().encode('utf-8')
@@ -223,6 +219,36 @@ def stage_desktop_runtime(source, destination, inventory):
         target.chmod(mode)
 
 
+def stage_launchers(write, version, complete, flash):
+    """Keep the installed command names and environment used by existing service files."""
+    prefix = """#!/bin/sh
+export DECKLAB_BASE="${DECKLAB_BASE-${SERIALD_BASE-/data/decklab-data}}"
+export DECKLAB_STATIC="${DECKLAB_STATIC-${SERIALD_STATIC-/usr/lib/decklab}}"
+"""
+    exe = '/usr/lib/decklab/decklab-mcp-gateway'
+    runtime = f'--terminal-worker /usr/lib/decklab/terminal-worker/decklab-terminal-worker --version {shlex.quote(version)}'
+    if complete:
+        runtime += ' --per-board-audit'
+    if flash:
+        runtime += ' --flash-executor "${DECKLAB_FLASH_EXECUTOR-${SERIALD_FLASH_EXECUTOR-/usr/libexec/decklab/decklab-flash}}"'
+    web = 'station-web --catalog /usr/lib/decklab/mcp-catalog.json'
+    agent = f"""if [ "${{1:-}}" = --serve-agent ]; then
+  shift
+  exec {exe} station-agent --socket "$@"
+fi
+"""
+    for command, args in {
+        'decklabctl': 'station-cli', 'decklab-admin': 'station-admin',
+        'decklab-collector': 'station-collector ' + runtime,
+        'decklab-backend': 'station-backend ' + runtime,
+        'decklab-control': web, 'decklab-web': web,
+        'decklab-access': 'station-access', 'decklab-update': 'update',
+        'decklab-web-update': 'update-web', 'decklab-demo': 'demo',
+    }.items():
+        script = prefix + (agent if command == 'decklab-control' else '')
+        write('usr/bin/' + command, script + f'exec {exe} {args} "$@"\n', 0o755)
+
+
 def build(output, version, runtime=None, flash_executor=None, flash_notices=None, flash_loaders=None,
           complete=False, components_manifest=None, local_fast=False, titanx_tools=None, bundle_platform_tools=False,
           visual_cases=None, visual_fixtures=None, nexus_update_base=None,
@@ -243,15 +269,18 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         runtime = ROOT / 'build/linux-mcp' / (architecture or platform.machine()) / 'runtime'
     runtime = Path(runtime)
     if not runtime.is_dir():
-        raise ValueError('Prepared desktop runtime is required. Run tools/build_linux_mcp.py '
-                         '--arch <amd64|arm64> first, then pass --runtime PATH.')
-    descriptor = validate_runtime(runtime)
+        raise ValueError('A prepared Go desktop worker is required. Run tools/build_desktop_worker.py '
+                         'first, then pass --runtime PATH.')
+    metadata = json.loads((runtime / 'runtime-manifest.json').read_bytes())
+    descriptor = verify_desktop_worker(runtime, 'linux-' + str(metadata.get('architecture')))
+    if terminal_worker is None:
+        raise ValueError('A native terminal worker is required. Pass --terminal-worker PATH.')
     architecture = descriptor['architecture']
     desktop_runtime = runtime / DESKTOP_RUNTIME
     if complete and architecture == 'amd64':
         from tools.package_desktop_runtime import validate
         if not desktop_runtime.is_dir():
-            raise ValueError('Complete x64 installation requires the prepared desktop SDK in the frozen runtime')
+            raise ValueError('Complete x64 installation requires the prepared FreeRDP SDK')
         validate(desktop_runtime, 'linux-amd64')
     lz4 = None
     if complete:
@@ -300,6 +329,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         if terminal_worker is not None:
             installed_worker = update_dir / 'terminal-worker'
             stage_worker(terminal_worker, installed_worker, 'linux-' + architecture)
+            (installed_worker / 'decklab-terminal-worker').chmod(0o755)
             worker_manifest = installed_worker / 'source.json'
         gateway_notices = stage / 'usr/share/doc/decklab/mcp-gateway'
         build_gateway('linux-' + architecture, update_dir / 'decklab-mcp-gateway', gateway_notices,
@@ -347,17 +377,10 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         build_id = collector_build_id(terminal_worker_manifest=worker_manifest, fresh_board_audit=complete,
                                       gateway_inventory=gateway_inventory)
         runner_id = agent_build_id(visual_runner=visual_runner_receipt)
-        for name in ('decklab.py', 'decklab_demo.py', 'decklabctl.py', 'decklab_mcp.py', 'index.html'):
-            put(name, 'usr/lib/decklab/' + name)
+        copy_assets(ROOT, update_dir)
+        native_catalog.stage(update_dir)
         write('usr/lib/decklab/.collector-build-id', build_id + '\n')
         write('usr/lib/decklab/.agent-build-id', runner_id + '\n')
-        for name in ('decklab_core', 'static', 'vendor'):
-            for path in (ROOT / name).rglob('*'):
-                if path.is_file() and '__pycache__' not in path.parts and path.suffix != '.pyc':
-                    relative = path.relative_to(ROOT).as_posix()
-                    if worker_manifest is not None and relative in NODE_TERMINAL_SCRIPTS:
-                        continue
-                    put(relative, 'usr/lib/decklab/' + relative)
         if visual_cases is not None:
             from decklab_core.visual_suites import load_catalogue
             put(Path(visual_cases).resolve(), 'usr/lib/decklab/visual-cases.json')
@@ -370,24 +393,12 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         bundled_tools = bundle_platform_tools and architecture == 'amd64'
         if bundled_tools:
             stage_platform_tools('linux', stage / 'usr/lib/decklab/platform-tools')
-        stage_desktop_runtime(runtime, desktop_stage / 'usr/lib/decklab/mcp-runtime', descriptor['files'])
-        write('usr/bin/decklabctl',
-              '#!/bin/sh\nexec /usr/lib/decklab/decklab-mcp-gateway station-cli "$@"\n', 0o755)
-        for command, invocation in [('decklab-admin', '-m decklab_core.admin'),
-                                    ('decklab-collector', '-m decklab_core.collector_server'),
-                                    ('decklab-control', '-m decklab_core.control_server'),
-                                    ('decklab-web', '-m decklab_core.web_runtime'),
-                                    ('decklab-backend', '-m decklab_core.backend_server')]:
-            write('usr/bin/' + command, '#!/bin/sh\nexport PYTHONPATH=/usr/lib/decklab\nexec /usr/bin/python3 ' + invocation + ' "$@"\n', 0o755)
-        write('usr/bin/decklab-access',
-              '#!/bin/sh\nexec /usr/lib/decklab/decklab-mcp-gateway station-access "$@"\n', 0o755)
+        worker = desktop_stage / 'usr/lib/decklab/desktop-worker'
+        stage_desktop_runtime(runtime, worker, descriptor['files'])
+        if verify_desktop_worker(worker, 'linux-' + architecture) != descriptor:
+            raise ValueError('Desktop worker changed during packaging')
+        stage_launchers(write, version, complete, bool(flash_executor))
         put('rescue.sh', 'usr/libexec/decklab/rescue.sh', 0o755)
-        write('usr/bin/decklab-update',
-              '#!/bin/sh\nexec /usr/bin/python3 -I -c \'import sys; sys.path.insert(0, "/usr/lib/decklab"); from decklab_core.updates import main; sys.exit(main())\' "$@"\n',
-              0o755)
-        write('usr/bin/decklab-web-update',
-              '#!/bin/sh\nexec /usr/bin/python3 -I -c \'import sys; sys.path.insert(0, "/usr/lib/decklab"); from decklab_core.web_assets_update import main; sys.exit(main())\' "$@"\n',
-              0o755)
         put('packaging/decklab.service', 'lib/systemd/system/decklab.service')
         put('packaging/decklab-agent-runner.service', 'lib/systemd/system/decklab-agent-runner.service')
         put('packaging/decklab-collector.service', 'lib/systemd/system/decklab-collector.service')
@@ -403,8 +414,11 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         write('usr/lib/decklab/installation.json', json.dumps({
             'profile': ('station' if separate_desktop else 'complete') if complete else 'core',
             'version': version, 'titanx_worker': bool(titanx_tools and not titanx_as_addon),
-            'web_runtime_mcp': True,
-            'terminal_engine': 'go' if worker_manifest is not None else 'node',
+            'web_runtime_mcp': True, 'web_runtime': 'go-v1',
+            'hermes_image': 'decklab/hermes-agent:' + hashlib.sha256(
+                (ROOT / 'packaging/device-agent.Dockerfile').read_bytes() + b'\0' +
+                (ROOT / 'tools/device_agent_worker.py').read_bytes()).hexdigest()[:12],
+            'terminal_engine': 'go',
             **({'terminal_audit_default': 'per-board-fresh'} if complete else {}),
             **({'registry_owner_default': 'go'} if complete and PACKAGE_STATION_REGISTRY else {}),
             'titanx_delivery': ('separate' if titanx_as_addon else 'embedded' if titanx_tools
@@ -439,7 +453,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                    .replace('@AGENT_BUILD_ID@', runner_id).replace('@RELEASE_EDITION@', edition)
                    .replace('@TITANX_VERSION@', version if separate_desktop else '')
                    .replace('@RETAIN_TITANX@', 'yes' if retains_titanx else 'no')
-                   .replace('@TITANX_RETENTION_SOURCE@', (ROOT / 'decklab_core/titanx_linux.py').read_text().rstrip()
+                   .replace('@TITANX_RETENTION_SOURCE@', (ROOT / 'packaging/retain-titanx.sh').read_text().rstrip()
                             if retains_titanx else ''))
         write('DEBIAN/preinst', preinst, 0o755)
         for name in ('postinst', 'prerm', 'postrm'):
@@ -462,17 +476,20 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         conflicts = 'seriald, decklab' if separate_desktop else 'seriald, decklab-station, decklab-desktop, decklab-titanx'
         replaces = 'seriald' if separate_desktop else conflicts
         provides = 'Provides: decklab-station-%s (= %s)\n' % (edition, version) if separate_desktop else ''
-        terminal_dependency = 'nodejs (>= 12), ' if worker_manifest is None else ''
         write('DEBIAN/control', (
             f'Package: {package_name}\nVersion: {version}\nSection: admin\nPriority: optional\n'
             f'Installed-Size: {installed_kib(stage)}\n'
             f'Architecture: {architecture}\nDeckLab-Edition: {edition}\n{provides}Conflicts: {conflicts}\n'
             f'Replaces: {replaces}\nMaintainer: DeckLab contributors <root@localhost>\n'
-            f'Depends: libc6 (>= 2.35), python3 (>= 3.10), python3-cryptography, {terminal_dependency}'
+            'Depends: libc6 (>= 2.35), '
             f'openssh-client, sshpass, sudo, adduser, init-system-helpers{flash_dependency}{desktop_dependency}{visual_dependency}\n'
             f'{recommends}Description: Persistent serial board registry and shared agent console\n'
             ' Serial capture, web terminals, agent operation history and Streamable HTTP MCP.\n'
         ))
+        for payload in [stage, desktop_stage] if separate_desktop else [stage]:
+            scan = installation_inventory(payload, control=payload / 'DEBIAN' if payload == stage else None)
+            if scan['findings']:
+                raise ValueError('Python dependencies in native package: ' + str(scan['findings']))
         with tempfile.TemporaryDirectory(dir=output) as package_dir:
             candidate = Path(package_dir) / artifact.name
             build_archive(stage, candidate, local_fast)

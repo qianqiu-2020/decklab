@@ -14,12 +14,12 @@ sys.path.insert(0, str(ROOT))
 from decklab_core.hermes_component import image_inputs
 from decklab_core.updates import package_name, version_key
 from decklab_core.version import __version__
-from tools.windows_app_sources import INSTALLED_SOURCE_ROWS_SCHEMA
+from tools.build_native_gateway import gateway_source_inputs
 
 PLATFORM = 'windows-amd64'
 RECEIPT = 'windows-install-verification.json'
 INSTALLER = ROOT / 'tools/windows_offline_install.ps1'
-HERMES_IMPORTER = 'decklab_core/hermes_component.py'
+HERMES_IMPORTER = 'native/mcp-gateway/internal/stationupdate/hermes.go'
 VENDOR = {
     'docker': ('docker-desktop-x64.exe', 2 * 1024**3, bytes.fromhex('4d5a')),
     'rancher': ('rancher-desktop-x64.msi', 2 * 1024**3, bytes.fromhex('d0cf11e0a1b11ae1')),
@@ -90,16 +90,13 @@ def _document(directory, version, edition, *, wsl_sha256, hermes_sha256, docker_
     host_digest = report.get('web_host_sha256')
     if not isinstance(host_digest, str) or not re.fullmatch(r'[0-9a-f]{64}', host_digest):
         raise ValueError('Windows installed-file receipt lacks the verified decklab.exe digest')
-    importer = hashlib.sha256((ROOT / HERMES_IMPORTER).read_bytes()).hexdigest()
-    sources = report.get('application_source_files')
-    if (type(report.get('installed_source_rows_schema')) is not int
-            or report['installed_source_rows_schema'] != INSTALLED_SOURCE_ROWS_SCHEMA
-            or not isinstance(sources, dict) or sources.get(HERMES_IMPORTER) != importer):
-        raise ValueError('Windows installed-file receipt lacks the matching frozen Hermes importer')
-    _, workers = image_inputs()
-    if report.get('hermes_worker_files') != {name: hashlib.sha256(contents).hexdigest()
-                                              for name, contents in workers.items()}:
-        raise ValueError('Windows installed-file receipt lacks the matching Hermes worker files')
+    native = gateway_source_inputs(station_registry=True)
+    importer = native['files'][HERMES_IMPORTER]
+    if (report.get('web_runtime') != 'go-v1' or report.get('native_gateway_station_registry') is not True
+            or report.get('native_gateway_sources_sha256') != native['sha256']):
+        raise ValueError('Windows installed-file receipt lacks the matching native Hermes importer')
+    if report.get('hermes_image') != image_inputs(ROOT)[0]:
+        raise ValueError('Windows installed-file receipt lacks the matching Hermes worker image')
     files = {
         'setup': setup,
         'receipt': release_file(receipt),
@@ -107,6 +104,8 @@ def _document(directory, version, edition, *, wsl_sha256, hermes_sha256, docker_
         'wsl': inspect_vendor(directory / names['wsl'], 'wsl', wsl_sha256),
     }
     hermes = inspect_hermes_archive(directory / names['hermes'], version, hermes_sha256)
+    if hermes['image'] != report['hermes_image']:
+        raise ValueError('Windows Hermes archive image differs from installed metadata')
     files['hermes'] = {key: hermes[key] for key in ('name', 'size', 'sha256')}
     return {'schema': 1, 'version': version, 'edition': edition, 'platform': PLATFORM,
             'files': files, 'decklab_exe_sha256': host_digest, 'hermes_importer_sha256': importer,

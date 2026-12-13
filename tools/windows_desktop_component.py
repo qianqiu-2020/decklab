@@ -1,23 +1,22 @@
-"""Split Windows desktop-only files from the shared interpreter and verify the standalone archive."""
+"""Create the separately installable native Windows desktop worker ZIP."""
 import argparse
 import hashlib
 import json
-from importlib import metadata
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from decklab_core.desktop_component import RDP_SOURCE_PACKAGES, RDP_SOURCES
 from decklab_core.version import __version__
-from tools import collect_windows_notices as notices
+from tools import build_desktop_worker
+from tools.check_native_install import inventory as python_inventory
 
 NAME = 'desktop-component'
 MANIFEST = 'component-manifest.json'
-DESKTOP_PACKAGES = ('aardwolf', 'vncdotool', 'twisted', 'asysocks', 'asyauth', 'minikerberos', 'unicrypto')
+WORKER = '_internal/desktop-worker'
+PLATFORM = 'windows-amd64'
 
 
 def inventory(directory):
@@ -34,16 +33,18 @@ def verify(directory, edition, version=__version__):
     data = json.loads((directory / MANIFEST).read_text(encoding='utf-8'))
     expected = dict(schema=1, component='desktop', platform='windows-amd64', version=version,
                     edition=edition, files=inventory(directory))
-    if (data != expected
-            or not all(any(name.startswith('_internal/' + package + '/') for name in data['files'])
-                       for package in ('desktop-runtime/freerdp', *DESKTOP_PACKAGES))
-            or not {'_internal/third-party/inventory.json', '_internal/third-party/desktop-codec/inventory.json'} <= data['files'].keys()):
+    if (edition not in ('community', 'internal') or data != expected
+            or any(not name.startswith(WORKER + '/') for name in data['files'])
+            or python_inventory(directory)['findings']):
         raise ValueError('Windows desktop component files, platform, edition or version do not match')
+    build_desktop_worker.verify(directory / WORKER, PLATFORM)
     return data
 
 
 def pack_rdp_sources(libraries):
     """Keep package initializers on disk and group their importable children in one file."""
+    # Only used by archival compatibility tests for previous installers.
+    from decklab_core.desktop_component import RDP_SOURCE_PACKAGES, RDP_SOURCES
     sources = []
     # The upstream layout index spells this module both KBDNE and kbdne.
     # Keep the filesystem's case handling for that entry on Windows.
@@ -94,40 +95,32 @@ def pack_rdp_sources(libraries):
 
 
 def split(bundle, output, edition):
-    directory = bundle / NAME
-    directory.mkdir()
-    internal = directory / '_internal'
-    internal.mkdir()
-    for name in ('desktop-runtime', *DESKTOP_PACKAGES):
-        (bundle / '_internal' / name).rename(internal / name)
-    pack_rdp_sources(internal)
-    licenses = internal / 'third-party'
-    notices.inventory([metadata.distribution(name) for name in DESKTOP_PACKAGES], licenses,
-                      Path(sys.base_prefix) / 'LICENSE.txt')
-    source = ROOT / 'packaging/third-party/linux-mcp-native-notices'
-    catalog = (source / 'inventory.json').read_bytes()
-    if hashlib.sha256(catalog).hexdigest() != notices.DESKTOP_SOURCE_CATALOG_HASH:
-        raise ValueError('Desktop codec notice catalog differs from the reviewed inventory')
-    codec = json.loads(catalog)
-    notices.verify_native_providers(directory, codec['providers'])
-    for name, digest in codec['files'].items():
-        if hashlib.sha256((source / name).read_bytes()).hexdigest() != digest:
-            raise ValueError('Desktop codec notice content differs from its inventory')
-    shutil.copytree(source, licenses / 'desktop-codec')
-    data = dict(schema=1, component='desktop', platform='windows-amd64', version=__version__,
-                edition=edition, files=inventory(directory))
-    (directory / MANIFEST).write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-    verify(directory, edition)
+    """Do not relocate any DLL relative to the executable that loads it."""
+    if edition not in ('community', 'internal'):
+        raise ValueError('Invalid desktop component edition')
+    worker = bundle / WORKER
+    build_desktop_worker.verify(worker, PLATFORM)
+    if python_inventory(worker)['findings']:
+        raise ValueError('Invalid desktop worker payload')
+    files = {WORKER + '/' + name: digest for name, digest in inventory(worker).items()}
+    data = dict(schema=1, component='desktop', platform=PLATFORM, version=__version__,
+                edition=edition, files=files)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         archive = Path(temporary) / output.name
-        with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as writer:
-            for name in [MANIFEST, *data['files']]:
-                member = zipfile.ZipInfo(name)
-                member.compress_type = zipfile.ZIP_DEFLATED
-                with (directory / name).open('rb') as source, writer.open(member, 'w') as sink:
-                    shutil.copyfileobj(source, sink)
+        with zipfile.ZipFile(archive, 'x') as writer:
+            def member(name, content):
+                writer.writestr(zipfile.ZipInfo(name), content, compress_type=zipfile.ZIP_DEFLATED)
+            member(MANIFEST, (json.dumps(data, sort_keys=True) + '\n').encode())
+            for name in files:
+                member(name, (bundle / name).read_bytes())
+        with zipfile.ZipFile(archive) as reader:
+            if (json.loads(reader.read(MANIFEST)) != data
+                    or any(hashlib.sha256(reader.read(name)).hexdigest() != digest
+                           for name, digest in files.items())):
+                raise ValueError('Windows desktop worker changed during packaging')
         archive.replace(output)
+    return data
 
 
 if __name__ == '__main__':

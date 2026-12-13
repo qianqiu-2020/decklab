@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 from copy import deepcopy
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 import json
@@ -12,10 +13,10 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
-from decklab_core.web_assets import WebAssets
+from decklab_core.web_assets import MANIFEST, WEB_MODULES, WebAssets, compatibility
 from test_windows_web_continuity import BOARD, MARKER, TASK, Station
 from tools import ubuntu_web_continuity as continuity
-from tools.build_web_assets import build
+from legacy_web_fixture import build
 
 
 TTY = '/dev/ttyUSB4'
@@ -168,3 +169,54 @@ class UbuntuWebContinuityTests(unittest.TestCase):
             continuity.check_snapshot(observed, dict(metadata, runtime=True), 'active')
         with self.assertRaisesRegex(ValueError, 'not been rolled back'):
             continuity.check_snapshot(observed, metadata, 'rollback')
+
+    def test_full_upgrade_ignores_selected_legacy_service_and_observes_installed_page(self):
+        installation = self.assets.installation / 'installation.json'
+        installation.write_text('{"version":"1.19.185"}')
+        source = self.root / 'candidate'
+        for name in WEB_MODULES:
+            (source / name).parent.mkdir(exist_ok=True)
+            (source / name).write_text('raise AssertionError("unexpected old service")')
+        archive = self.root / 'old.zip'
+        digest = build(source, self.assets.installation, '1.19.185', archive, ['index.html'], include_runtime=True)
+        self.assets.stage(archive, digest, {'index.html'})
+        self.assets.change(digest, lambda _: None, {'index.html'})
+        installation.write_text('{"version":"1.19.186","web_runtime":"go-v1"}')
+        station = LinuxStation(0, self.assets)
+
+        def read(route):
+            row = station.read(route)
+            if route == '/healthz':
+                row.update(backend_transport='local', web_assets=None, web_runtime=None, web_assets_supported=True)
+            return row
+
+        with patch.object(self.assets, 'selected', side_effect=AssertionError('historical reader')):
+            result = self.real_snapshot(read, lambda _: b'installed Web', self.assets, station.units)
+            self.assertIsNone(result['component'])
+            self.assertIsNone(result['runtime_sha256'])
+            self.assertEqual(self.assets.selection()['active'], digest)
+            with self.assertRaisesRegex(ValueError, 'selected index'):
+                self.real_snapshot(read, lambda _: b'updated Web', self.assets, station.units)
+
+    def test_native_component_checks_selected_binary_and_index(self):
+        (self.assets.installation / 'installation.json').write_text('{"version":"1.19.186","web_runtime":"go-v1"}')
+        base = compatibility(self.assets.installation)
+        slot = self.target.root
+        path = slot / MANIFEST
+        manifest = json.loads(path.read_bytes())
+        manifest.update(**base, version='1.19.187')
+        binary = 'web-runtime/decklab-web'
+        (slot / binary).parent.mkdir(mode=0o755)
+        (slot / binary).write_bytes(b'test executable')
+        (slot / binary).chmod(0o755)
+        runtime = sha256(b'test executable').hexdigest()
+        manifest['files'][binary] = runtime
+        path.write_text(json.dumps(manifest))
+        selected = continuity.selected_component(self.assets, base, self.target.digest)
+        self.assertEqual((selected.version, selected.runtime_sha256), ('1.19.187', runtime))
+        for name in ('index.html', binary):
+            original = (slot / name).read_bytes()
+            (slot / name).write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'file digest'):
+                continuity.selected_component(self.assets, base, self.target.digest)
+            (slot / name).write_bytes(original)

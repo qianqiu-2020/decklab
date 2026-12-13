@@ -1,0 +1,303 @@
+"""Runs only inside the private mount, process and network namespaces of test_package."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import time
+import unittest
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, build_opener
+from zipfile import ZipFile
+
+CODE = Path('/usr/lib/decklab')
+STATE = Path('/state')
+ASSETS = Path('/var/lib/decklab-web-assets')
+VERSION = '1.90.1'
+
+
+class IsolatedStation(unittest.TestCase):
+    def test_native_station(self):
+        # Fail closed if someone invokes this test helper outside the sandbox.
+        self.assertTrue(Path('/tester/isolated').is_file())
+        self.assertFalse(Path('/sys/bus').exists())
+        self.assertFalse(Path('/dev/serial').exists())
+        self.assertIsNone(shutil.which('python3'))
+        self.assertIsNone(shutil.which('node'))
+        os.umask(0o022)
+        self.check_welcome()
+        self.check_web_archive()
+
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        collector_socket = Path('/run/decklab/collector.sock')
+        agent_socket = Path('/run/decklab-agent-runner/control.sock')
+        for path in (collector_socket, agent_socket):
+            path.parent.mkdir(mode=0o700)
+        owner = 'packaged-station-test-password'
+        opener = build_opener()
+        opener.addheaders.append(('Authorization', 'Bearer ' + owner))
+        urlopen = opener.open
+        env = dict(os.environ, DECKLAB_BASE=str(STATE),
+                   DECKLAB_STATIC=str(CODE), DECKLAB_SOCKET=str(collector_socket),
+                   DECKLAB_BY_PATH='/empty-ports', DECKLAB_PORT=str(port), DECKLAB_BIND='127.0.0.1',
+                   DECKLAB_DEVICE_AGENT_KEY='', DECKLAB_MCP_ENABLED='1', DECKLAB_HTTPS_PORT='0',
+                   DECKLAB_AUTH_TOKEN=owner)
+        collector = subprocess.Popen(['decklab-collector'], cwd=CODE, env=env,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        control = runner = None
+
+        def start_control():
+            return subprocess.Popen(['decklab-web', '--agent-socket', str(agent_socket)], cwd=CODE, env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+        def stop(process):
+            if process is None:
+                return
+            process.terminate()
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2)
+
+        try:
+            for _ in range(50):
+                if collector_socket.exists():
+                    break
+                if collector.poll() is not None:
+                    self.fail(collector.stdout.read().decode())
+                time.sleep(.05)
+            else:
+                self.fail('collector socket did not start')
+            collector_pid = collector.pid
+            duplicate = subprocess.run(
+                ['decklab-collector'], cwd=CODE, env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=5)
+            self.assertNotEqual(duplicate.returncode, 0)
+            self.assertIn('another collector already owns this runtime data directory', duplicate.stdout)
+            self.assertIsNone(collector.poll(), 'duplicate launch must not disturb the live collector')
+            runner = subprocess.Popen(['decklab-control',
+                                       '--serve-agent', str(agent_socket)], cwd=CODE, env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            for _ in range(50):
+                if agent_socket.exists():
+                    break
+                if runner.poll() is not None:
+                    self.fail(runner.stdout.read().decode())
+                time.sleep(.05)
+            else:
+                self.fail('Agent execution socket did not start')
+            control = start_control()
+            url = 'http://127.0.0.1:%d' % port
+            failed_request = ''
+            for _ in range(50):
+                try:
+                    with urlopen(url + '/api/devices', timeout=.5) as response:
+                        devices = json.load(response)['devices']
+                    break
+                except (URLError, TimeoutError) as error:
+                    failed_request = str(error)
+                    if isinstance(error, HTTPError):
+                        with error:
+                            failed_request += ': ' + error.read(4096).decode(errors='replace')
+                    if control.poll() is not None:
+                        self.fail(control.stdout.read().decode())
+                    time.sleep(.05)
+            else:
+                stop(control)
+                stop(collector)
+                self.fail('isolated service did not start\n' + failed_request + '\n'
+                          + control.stdout.read().decode(errors='replace')
+                          + collector.stdout.read().decode(errors='replace'))
+            with urlopen(url + '/api/device-agent') as response:
+                self.assertFalse(json.load(response)['configured'])
+            with urlopen(url + '/healthz') as response:
+                web_health = json.load(response)
+                self.assertEqual(web_health['version'], VERSION)
+                self.assertTrue(web_health['web_assets_supported'])
+                # This private namespace maps the test user to UID 0. Independent
+                # service executables are deliberately disabled for that UID.
+                self.assertFalse(web_health['web_runtime_supported'])
+                self.assertIsNone(web_health['web_runtime'])
+            with urlopen(url + '/api/access') as response:
+                web_access = json.load(response)
+                self.assertTrue(web_access['mcp_enabled'])
+                self.assertEqual(web_access['package_version'], VERSION)
+            self.assertEqual([(d['key'], d['serial'], d['state']) for d in devices],
+                             [('test-board', 'TEST-SERIAL', 'offline')])
+            client = json.loads((CODE / 'client-downloads.json').read_bytes())['decklabctl.py'].encode()
+            self.assertIn(b'class Client', client)
+            with urlopen(url + '/decklabctl.py') as response:
+                self.assertEqual(response.read(), client)
+                self.assertIn('attachment', response.headers['Content-Disposition'])
+            for route in ('/skills/decklab-board/SKILL.md', '/decklab_mcp.py', '/requirements-mcp.txt', '/pyproject.toml'):
+                with self.assertRaises(HTTPError) as removed:
+                    urlopen(url + route)
+                self.assertEqual(removed.exception.code, 404)
+                removed.exception.close()
+            share = Request(url + '/api/agent-share',
+                            data=json.dumps({'scope': 'device', 'serial': 'TEST-SERIAL'}).encode(),
+                            headers={'Content-Type': 'application/json'})
+            with urlopen(share) as response:
+                grant = json.load(response)
+            scoped = Request(url + '/api/devices', headers={'Authorization': 'Bearer ' + grant['token']})
+            with urlopen(scoped) as response:
+                self.assertEqual(json.load(response)['devices'][0]['serial'], 'TEST-SERIAL')
+            with urlopen(url + '/api/health') as response:
+                first_health = json.load(response)
+            self.assertEqual(first_health['role'], 'collector')
+            self.assertEqual(first_health['version'], VERSION)
+            self.assertEqual(first_health['pid'], collector_pid)
+            for name in ('i18n.js', 'ui-common.js', 'app.js', 'board-tests.js', 'flashing.js', 'serial-progress.js'):
+                with urlopen(url + '/static/' + name) as response:
+                    self.assertIn('no-cache', response.headers['Cache-Control'])
+                    self.assertEqual(response.read(), (CODE / 'static' / name).read_bytes())
+            with urlopen(url + '/static/icons.svg') as response:
+                self.assertIn('image/svg+xml', response.headers['Content-Type'])
+                self.assertIn('no-cache', response.headers['Cache-Control'])
+                sprite = response.read()
+                self.assertIn(b'id="i-terminal"', sprite)
+                self.assertIn(b'id="i-transfer"', sprite)
+            for asset, mime, signature in (('decklab.svg', 'image/svg+xml', b'<svg'),
+                                            ('decklab.png', 'image/png', b'\x89PNG')):
+                with urlopen(url + '/static/' + asset) as response:
+                    self.assertIn(mime, response.headers['Content-Type'])
+                    self.assertIn('no-cache', response.headers['Cache-Control'])
+                    self.assertTrue(response.read().startswith(signature))
+            for route, expected in (('/registry.sqlite3', 404), ('/vendor/%2e%2e/decklab.py', 400)):
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(url + route)
+                self.assertEqual(error.exception.code, expected, route)
+                error.exception.close()
+            cli = subprocess.run(['decklabctl', '--url', url, 'devices'],
+                                 env=dict(os.environ, DECKLAB_TOKEN=owner),
+                                 capture_output=True, text=True, timeout=5)
+            self.assertEqual(cli.returncode, 0, cli.stdout + cli.stderr)
+            self.assertEqual(json.loads(cli.stdout)['devices'][0]['key'], 'test-board')
+            stop(control)
+            control.stdout.close()
+            control = start_control()
+            for _ in range(50):
+                try:
+                    with urlopen(url + '/api/devices', timeout=.5) as response:
+                        restarted = json.load(response)['devices']
+                    break
+                except (URLError, TimeoutError):
+                    time.sleep(.05)
+            else:
+                self.fail('control plane did not restart')
+            with urlopen(scoped) as response:
+                self.assertEqual(json.load(response)['devices'][0]['serial'], 'TEST-SERIAL')
+            self.assertIsNone(collector.poll(), 'collector must survive control restart')
+            self.assertIsNone(runner.poll(), 'the Agent runner must survive control restart')
+            with urlopen(url + '/api/visual-case-catalog') as response:
+                self.assertEqual(json.load(response)['cases'][0]['id'], 'SCREEN')
+            self.assertEqual(collector.pid, collector_pid)
+            self.assertEqual(restarted[0]['key'], 'test-board')
+            with urlopen(url + '/api/health') as response:
+                second_health = json.load(response)
+            self.assertEqual(second_health['pid'], first_health['pid'])
+            self.assertEqual(second_health['started'], first_health['started'])
+
+            def restart_web(active, previous):
+                nonlocal control
+                (ASSETS / 'selection.json').write_text(json.dumps({'active': active, 'previous': previous}))
+                stop(control)
+                control.stdout.close()
+                control = start_control()
+                for _ in range(60):
+                    try:
+                        with urlopen(url + '/healthz', timeout=.5) as response:
+                            health = json.load(response)
+                        break
+                    except (URLError, TimeoutError):
+                        if control.poll() is not None:
+                            self.fail(control.stdout.read().decode())
+                        time.sleep(.05)
+                else:
+                    self.fail('isolated Web service did not restart')
+                self.assertEqual(health['web_assets'], {'version': '1.90.2', 'sha256': active} if active else None)
+                with urlopen(url + '/index.html') as response:
+                    self.assertEqual(b'<!-- fixture web component -->' in response.read(), bool(active))
+                with urlopen(url + '/serialctl.py') as response:
+                    self.assertEqual(response.read(), client)
+                with urlopen(url + '/api/health') as response:
+                    self.assertEqual(json.load(response)['pid'], collector_pid)
+                self.assertIsNone(runner.poll())
+                call = Request(url + '/mcp', data=json.dumps({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                    'params': {'name': 'get_workbench_access', 'arguments': {}},
+                }).encode(), headers={'Authorization': 'Bearer ' + grant['token'],
+                                     'Content-Type': 'application/json',
+                                     'Accept': 'application/json, text/event-stream',
+                                     'MCP-Protocol-Version': '2025-11-25'})
+                with urlopen(call, timeout=8) as response:
+                    access = json.load(response)['result']['structuredContent']
+                self.assertEqual(access['web_component_version'], '1.90.2' if active else None)
+                self.assertEqual(access['package_version'], VERSION)
+                self.assertEqual(access['grant_scope'], 'device')
+
+            digest = self.prepare_static_slot()
+            restart_web(digest, None)
+            restart_web(None, digest)
+        finally:
+            stop(control)
+            stop(runner)
+            stop(collector)
+            if control and control.stdout:
+                control.stdout.close()
+            if runner and runner.stdout:
+                runner.stdout.close()
+            collector.stdout.close()
+
+    def check_welcome(self):
+        config = Path('/etc/decklab/decklab.env')
+        original = config.read_bytes()
+        try:
+            env = 'DECKLAB_BASE=/state\nDECKLAB_PORT=9123\nDECKLAB_BIND=0.0.0.0\n'
+            command = [CODE / 'decklab-mcp-gateway', 'station-welcome']
+            config.write_text(env)
+            self.assertIn('http://127.0.0.1:9123/', subprocess.check_output(command, text=True))
+            config.write_text(env + 'DECKLAB_PUBLIC_ORIGIN=https://station.example.test\n')
+            addresses = subprocess.check_output(command, text=True)
+            self.assertIn('https://station.example.test/', addresses)
+            self.assertNotIn('http://', addresses)
+        finally:
+            config.write_bytes(original)
+
+    def check_web_archive(self):
+        for runtime in (True, False):
+            archive = STATE / ('service.zip' if runtime else 'browser.zip')
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            command = ['decklab-web-update', '--verify-archive', archive, '--sha256', digest,
+                       '--installation', CODE]
+            result = json.loads(subprocess.check_output(command, text=True))
+            self.assertEqual(result['sha256'], digest)
+            self.assertEqual(result['base']['station_version'], VERSION)
+            self.assertEqual(result['version'], '1.90.2')
+            self.assertIs(result['runtime'], runtime)
+            self.assertGreater(result['required_browser_files'], 10)
+            command[4] = '0' * 64
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+
+    def prepare_static_slot(self):
+        """Simulate the installed state after the verified static archive is selected."""
+        archive = STATE / 'browser.zip'
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        target = ASSETS / 'slots' / digest
+        target.mkdir(parents=True)
+        with ZipFile(archive) as bundle:
+            bundle.extractall(target)
+        manifest = target / 'web-assets-manifest.json'
+        content = json.loads(manifest.read_bytes())
+        content['archive_sha256'] = digest
+        manifest.write_text(json.dumps(content))
+        return digest
+
+
+if __name__ == '__main__':
+    unittest.main()

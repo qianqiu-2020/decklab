@@ -25,46 +25,24 @@ class BuildEnvironmentTests(unittest.TestCase):
                 self.assertIn('internal release channel', result.stdout + result.stderr)
 
     @unittest.skipUnless(shutil.which('powershell') or shutil.which('pwsh'), 'requires PowerShell')
-    def test_desktop_alias_reconciliation_precedes_validation_and_stops_on_failure(self):
-        source = Path(__file__).resolve().parents[1] / 'tools/build_windows.ps1'
+    def test_native_stage_and_manifest_verification_precede_setup_compilation(self):
+        tools = Path(__file__).resolve().parents[1] / 'tools'
         script = r'''
 $ErrorActionPreference='Stop'
-$tokens=$null;$errors=$null
-$ast=[Management.Automation.Language.Parser]::ParseFile('__SOURCE__',[ref]$tokens,[ref]$errors)
-if($errors.Count -ne 0){throw 'Builder syntax invalid'}
-$sdk=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.IfStatementAst] -and $node.Clauses[0].Item1.Extent.Text -eq '$DesktopRuntime' -and $node.Extent.Text.Contains('--prune-frozen-aliases')},$true))
-if($sdk.Count -ne 1){throw 'Expected one SDK finalization block'}
-$freeze=$ast.Find({param($node) $node -is [Management.Automation.Language.CommandAst] -and $node.CommandElements[0].Extent.Text -eq '$pyinstaller'},$true)
-$notices=$ast.Find({param($node) $node -is [Management.Automation.Language.CommandAst] -and $node.Extent.Text.Contains('@noticeArguments')},$true)
-if($freeze.Extent.EndOffset -ge $sdk[0].Extent.StartOffset -or $sdk[0].Extent.EndOffset -ge $notices.Extent.StartOffset){throw 'SDK finalization must be between freeze and notice collection'}
-$body=$sdk[0].Clauses[0].Item2.Extent.Text
-$block=[ScriptBlock]::Create($body.Substring(1,$body.Length-2))
-$DesktopRuntime='fixture-input';$bundle=[IO.Path]::GetTempPath();$python='Invoke-PythonFixture';$desktopManifestHash='fixture-manifest'
-function Invoke-PythonFixture {
- $script:calls.Add(@($args))
- $global:LASTEXITCODE=0
- if($script:failPrune -and $args -contains '--prune-frozen-aliases'){$global:LASTEXITCODE=1}
+foreach ($name in @('build_windows.ps1','build_windows_installer.ps1','test_windows_installer.ps1')) {
+    $tokens=$null
+    $errors=$null
+    $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path '__TOOLS__' $name),[ref]$tokens,[ref]$errors)
+    if ($errors.Count -ne 0) { throw ('Invalid syntax: ' + $name) }
+    if ($ast.Extent.Text -match 'pyinstaller|windows-venv|windows_frozen_inputs') { throw 'Legacy build entry point' }
 }
-function Get-FileHash { param($LiteralPath,$Algorithm) [PSCustomObject]@{Hash='fixture-manifest'} }
-foreach($failPrune in @($false,$true)){
- $script:failPrune=$failPrune;$script:calls=[Collections.Generic.List[object]]::new()
- $rejected=$false
- try { & $block } catch { $rejected=$true }
- if($failPrune){
-  if(-not $rejected -or $script:calls.Count -ne 1){throw 'Failed reconciliation must stop before validation'}
- } else {
-  if($rejected -or $script:calls.Count -ne 2){throw 'Successful reconciliation must validate canonical SDK'}
-  if($script:calls[1] -contains '--prune-frozen-aliases'){throw 'Validation must be a separate call'}
- }
- if($script:calls[0] -notcontains '--prune-frozen-aliases'){throw 'First operation must reconcile only validated aliases'}
-}
-Write-Output 'SDK reconciliation order and failure gate passed'
-'''.replace('__SOURCE__', str(source).replace("'", "''"))
+'''.replace('__TOOLS__', str(tools).replace("'", "''"))
         encoded = base64.b64encode(script.encode('utf-16-le')).decode('ascii')
-        result = subprocess.run([shutil.which('powershell') or shutil.which('pwsh'),
-            '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('SDK reconciliation order and failure gate passed', result.stdout)
+        subprocess.run([shutil.which('powershell') or shutil.which('pwsh'),
+                        '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], check=True)
+        builder = (tools / 'build_windows_installer.ps1').read_text()
+        self.assertLess(builder.index('bundle_manifest.py'), builder.index('stage_windows_native.py'))
+        self.assertLess(builder.index('stage_windows_native.py'), builder.index('& $Compiler /Q'))
 
     @unittest.skipUnless(shutil.which('powershell') or shutil.which('pwsh'), 'requires PowerShell')
     def test_formal_builder_rejects_missing_desktop_sdk_before_preparing_python(self):
@@ -81,6 +59,7 @@ Write-Output 'SDK reconciliation order and failure gate passed'
             compiler.touch()
             (root / 'native/mcp-gateway').mkdir(parents=True)
             environment = root / 'build/windows-venv'
+            (root / 'build/terminal-worker/windows-amd64').mkdir(parents=True)
             environment.mkdir(parents=True)
             marker = environment / 'keep.txt'
             marker.write_text('must not reset an environment for missing SDK input')

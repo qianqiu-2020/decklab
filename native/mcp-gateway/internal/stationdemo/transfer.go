@@ -41,7 +41,7 @@ func (b *Board) transfer(script string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w, valid := split(script)
-	if !valid || len(w) < 5 {
+	if !valid || len(w) < 6 {
 		return "SD_ERROR=unsupported\n"
 	}
 	switch {

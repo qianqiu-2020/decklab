@@ -8,14 +8,17 @@ from http.client import HTTPException
 import json
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from decklab_core.updates import version_key
-from decklab_core.web_assets import COMPATIBILITY_FIELDS, MAX_BYTES, WebAssets, compatibility
+from decklab_core.web_assets import (AssetSet, COMPATIBILITY_FIELDS, MANIFEST, MAX_BYTES, MAX_FILES,
+                                     MAX_MANIFEST, WebAssets, asset_name, compatibility, validate_manifest)
 from decklab_core.web_assets_update import SYSTEMCTL, UNITS
+from tools.native_web_assets import LAST_PYTHON, MAX_NATIVE, NOTICES, executable_name, supports_native
 from tools.windows_web_continuity import (
     PHASES, collect_station, json_reader, local_getter, read_json, require, verify,
 )
@@ -63,10 +66,56 @@ def index_digest(path):
     return sha256(content).hexdigest()
 
 
+def selected_component(assets, base, digest):
+    if not supports_native(assets.installation, base):
+        active = assets.selected(None)
+        require((active.digest if active else None) == digest, 'Web selection changed during observation')
+        return active
+    if not digest:
+        return None
+    directory = assets.slots / digest
+    for path in (assets.root, assets.slots, directory):
+        assets._trusted(path, stat.S_IFDIR)
+    assets._trusted(directory / MANIFEST, stat.S_IFREG)
+    manifest = read_json(directory / MANIFEST, MAX_MANIFEST)
+    require(manifest.pop('archive_sha256', None) == digest, 'Web component archive digest mismatch')
+    # A full station upgrade leaves the previous slot untouched. The native
+    # launcher serves the installed page when that slot belongs to an older build.
+    if version_key(manifest['station_version']) < version_key(base['station_version']):
+        return None
+    files = manifest['files']
+    require(isinstance(files, dict) and len(files) < MAX_FILES, 'Invalid Web component inventory')
+    browser = {name: value for name, value in files.items() if asset_name(name)}
+    validate_manifest(dict(manifest, files=browser), None, base)
+    executable = executable_name('linux')
+    remaining = MAX_NATIVE if executable in files else MAX_BYTES
+    for name, expected in files.items():
+        require(name in browser or name == executable or (
+            executable in files and name.startswith(NOTICES + '/') and
+            all(re.fullmatch(r'[\w.~\-]+', part) and part not in ('.', '..') for part in name.split('/'))),
+            'Invalid Web component path')
+        path = directory / name
+        for parent in reversed(path.relative_to(directory).parents):
+            assets._trusted(directory / parent, stat.S_IFDIR)
+        assets._trusted(path, stat.S_IFREG)
+        info = path.stat()
+        if name == executable:
+            require(info.st_mode & 0o111 and not info.st_mode & 0o6000, 'Unsafe Web runtime mode')
+        remaining -= info.st_size
+        require(remaining >= 0, 'Web component exceeds size limit')
+        checksum = sha256()
+        with path.open('rb') as source:
+            while block := source.read(1024 * 1024):
+                checksum.update(block)
+        require(checksum.hexdigest() == expected, 'Web component file digest mismatch')
+    return AssetSet(directory, manifest['version'], digest, files.get(executable))
+
+
 def snapshot(read, get, assets, read_units=unit_states):
     processes = select_processes(read_units())
     base = compatibility(assets.installation)
-    active = assets.selected(None)
+    selection = assets.selection()
+    active = selected_component(assets, base, selection['active'])
     component = {'version': active.version, 'sha256': active.digest} if active else None
     runtime = active.runtime_sha256 if active else None
     control = read('/healthz')
@@ -81,8 +130,8 @@ def snapshot(read, get, assets, read_units=unit_states):
     index = index_digest((active.root if active else assets.installation) / 'index.html')
     require(sha256(get('/index.html')).hexdigest() == index,
             'The actual Web listener is not serving the selected index')
-    require(select_processes(read_units()) == processes and assets.selection()['active'] == (
-        component['sha256'] if component else None), 'Systemd processes or Web selection changed during observation')
+    require(select_processes(read_units()) == processes and assets.selection() == selection,
+            'Systemd processes or Web selection changed during observation')
     boot_id = BOOT_ID.read_text(encoding='ascii').strip()
     require(re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', boot_id), 'Invalid station boot ID')
     return {**processes, 'run_id': boot_id, 'base': base,
@@ -92,9 +141,10 @@ def snapshot(read, get, assets, read_units=unit_states):
 
 def reviewed_metadata(path):
     doc = read_json(path, 8192)
+    native = doc['runtime'] is True and version_key(doc['station_version']) > LAST_PYTHON
     require(type(doc['schema']) is int and doc['schema'] == 1 and doc['component'] == 'linux-web-assets'
             and doc['edition'] in ('community', 'internal') and type(doc['runtime']) is bool
-            and type(doc['size']) is int and 0 < doc['size'] <= MAX_BYTES
+            and type(doc['size']) is int and 0 < doc['size'] <= (MAX_NATIVE if native else MAX_BYTES)
             and all(DIGEST.fullmatch(doc[key]) for key in ('sha256', 'collector_build_id', 'agent_build_id')),
             'Use reviewed Ubuntu Web component metadata')
     require(version_key(doc['version']) >= version_key(doc['station_version']),

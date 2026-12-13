@@ -8,8 +8,7 @@ try {
     & $Python tools/frontend_assets.py
     if ($LASTEXITCODE -ne 0) { throw 'Browser and terminal asset build failed.' }
     if ($PackagingOnly) {
-        $suites = @('test_windows_portable', 'test_windows_entrypoint', 'test_windows_web_update',
-                    'test_windows_offline', 'test_bundle_manifest')
+        $suites = @('test_windows_native', 'test_windows_offline', 'test_bundle_manifest')
     } else {
         $suites = @('test_request_json', 'test_collector_injection', 'test_serial_log',
                     'test_windows_build_env', 'test_windows_portable', 'test_windows_entrypoint', 'test_windows_web_update',

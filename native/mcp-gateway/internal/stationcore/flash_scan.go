@@ -12,6 +12,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/stationuart"
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
@@ -251,6 +252,22 @@ func flashOptions(r request, t object, features map[string]bool) {
 	t["stream_flash_extended"], t["k3_usb_speed_supported"] = features["stream_flash_v2"], features["k3_usb_speed"]
 }
 
+// The two addresses of a USB socket are hints for choosing which target to
+// inspect first. Neither an address nor a former serial establishes identity.
+func discoveryHints(item, doc object, ports func(string) ([][]int, error)) {
+	if item["present"] != true || text(item, "serial") != "" || item["eeprom_identity_supported"] != true {
+		return
+	}
+	if serial := text(doc, "last_verified_serial"); serial != "" {
+		item["last_verified_serial"] = serial
+	}
+	if path := usbFlashPath(child(item, "usb")); path != "" {
+		if pair, err := ports(path); err == nil && len(pair) == 2 {
+			item["usb_companion_path"] = pair[1]
+		}
+	}
+}
+
 func (s *Station) discoverFlash(r request) (object, error) {
 	if r.connection != "" {
 		return nil, problem(403, "USB inspection requires board access")
@@ -290,8 +307,8 @@ func (s *Station) discoverFlash(r request) (object, error) {
 			flashOptions(r, item, features)
 			if !row.Present {
 				item["supported"], item["reason"] = false, "USB device is offline or unverified; an active or recovery task remains"
-			} else if serialOf(row) == "" && item["eeprom_identity_supported"] == true && text(doc, "last_verified_serial") != "" {
-				item["last_verified_serial"] = doc["last_verified_serial"]
+			} else {
+				discoveryHints(item, doc, stationuart.DownloadPorts)
 			}
 			targets = append(targets, item)
 		}

@@ -3,8 +3,8 @@
 The snapshot holds the collector and control API route paths, and for every
 MCP tool its name, annotations and argument schema, together with the owner
 tool list and the tools hidden from each grant scope and role. Tool
-descriptions and server instructions are left out: rewording them does not
-break a client that cached the tool list.
+descriptions and server instructions affect the release digest but do
+not change the interface compatibility analysis.
 
 Changes may only add routes or tools. Removing or renaming a route or a tool,
 changing an existing tool's annotations or schema, or exposing a tool to a
@@ -12,6 +12,7 @@ scope that could not see it before needs --allow-breaking and a recorded
 decision (see the non-regression gate in docs/development/workstation-performance.md).
 """
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -27,6 +28,11 @@ def tool_catalog():
     return ToolRegistry(Adapter(Settings('http://127.0.0.1:8898'))).catalog()
 
 
+def catalog_bytes(catalog):
+    """Exact resource used by the installed Go service, including tool descriptions."""
+    return json.dumps(catalog, ensure_ascii=False, separators=(',', ':'), sort_keys=True).encode('utf-8')
+
+
 def current():
     from tools.check_public_docs import inventory
 
@@ -39,6 +45,7 @@ def current():
         tools[tool['name']] = row
     return {
         'schema': 1,
+        'catalog_sha256': hashlib.sha256(catalog_bytes(catalog)).hexdigest(),
         'api_routes': sorted(inventory(ROOT)[1]),
         'mcp': {
             'tools': dict(sorted(tools.items())),
@@ -96,7 +103,7 @@ def main():
     for line in additions:
         print('added    ' + line)
     if args.catalog and not (breaking or additions):
-        args.catalog.write_text(json.dumps(tool_catalog(), ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+        args.catalog.write_bytes(catalog_bytes(tool_catalog()))
     if not args.write:
         return 1 if breaking or additions else 0
     if breaking and not args.allow_breaking:

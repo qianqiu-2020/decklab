@@ -8,6 +8,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +20,12 @@ import (
 
 func TestDemoNativeShell(t *testing.T) {
 	b := Boards()[0]
-	for _, command := range []string{"uname -a", "echo 'quoted text'", "echo " + strings.Repeat("demo", 256), "cat /etc/passwd", "echo $(touch /tmp/test)", "evil; cmd"} {
+	dir := t.TempDir()
+	existing, missing := filepath.Join(dir, "host.txt"), filepath.Join(dir, "output")
+	if e := os.WriteFile(existing, []byte("host-only"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	for _, command := range []string{"uname -a", "echo 'quoted text'", "echo " + strings.Repeat("demo", 256), "cat " + stationshell.Quote(existing), "echo $(touch " + stationshell.Quote(missing) + ")", "evil; cmd"} {
 		expected, rc := b.command(command)
 		if strings.HasPrefix(command, "cat") && rc != 1 || strings.HasPrefix(command, "evil") && rc != 127 {
 			t.Fatal("unsupported command")
@@ -34,6 +41,9 @@ func TestDemoNativeShell(t *testing.T) {
 		if !ok || !complete || stdout != expected || status != rc {
 			t.Fatalf("unexpected reply: %.80q", response)
 		}
+	}
+	if _, e := os.Stat(missing); !os.IsNotExist(e) {
+		t.Fatal("host command executed")
 	}
 }
 

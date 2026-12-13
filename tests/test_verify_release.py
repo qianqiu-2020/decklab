@@ -337,7 +337,7 @@ class ReleaseVerificationTests(unittest.TestCase):
     def test_independent_web_archive_must_match_the_installed_station(self):
         from decklab_core.control_server import ControlHandler
         from decklab_core.web_assets import WEB_MODULES, compatibility
-        from tools.build_web_assets import build
+        from legacy_web_fixture import build
         from tools.verify_release import inspect_web_assets
 
         version = '1.19.117'
@@ -387,7 +387,7 @@ class ReleaseVerificationTests(unittest.TestCase):
     def test_online_web_offer_checks_the_earlier_station_and_channel(self):
         from decklab_core.control_server import ControlHandler
         from decklab_core.updates import component_name
-        from tools.build_web_assets import build
+        from legacy_web_fixture import build
         from tools.verify_release import inspect_web_update
 
         base = self.root / 'station'
@@ -422,7 +422,7 @@ class ReleaseVerificationTests(unittest.TestCase):
     def test_release_can_use_only_the_explicitly_verified_earlier_web_pair(self):
         from decklab_core.control_server import ControlHandler
         from decklab_core.updates import component_name
-        from tools.build_web_assets import build
+        from legacy_web_fixture import build
         from tools.verify_release import (inspect_components, inspect_web_update, make_web_predecessor_receipt,
                                           read_web_predecessors, web_predecessor_installer_name)
 
@@ -494,7 +494,7 @@ class ReleaseVerificationTests(unittest.TestCase):
     def test_complete_release_accepts_predecessor_web_pairs_without_split_installers(self):
         from decklab_core.control_server import ControlHandler
         from decklab_core.updates import component_name
-        from tools.build_web_assets import build
+        from legacy_web_fixture import build
         from tools.check_release_editions import inspect_candidate
         from tools.verify_release import (inspect_web_update, make_web_predecessor_receipt, release_file,
                                           web_predecessor_installer_name)

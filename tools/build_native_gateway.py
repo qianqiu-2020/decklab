@@ -63,7 +63,10 @@ def collector_go_inputs(go, build_args, invocation, station_registry):
     """Record the Go settings and modules that can change the collector commands."""
     template = '{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Version}}\t{{if .Replace}}replaced{{end}}{{end}}{{end}}'
     modules = {}
-    for line in go('list', *build_args, '-deps', '-f', template, './internal/stationentry',
+    roots = ['./internal/stationentry']
+    if station_registry:
+        roots.append('./internal/stationcore')
+    for line in go('list', *build_args, '-deps', '-f', template, *roots,
                    capture=True).splitlines():
         if not line:
             continue
@@ -97,7 +100,8 @@ def gateway_source_inputs(project=None, *, station_registry=False):
     module_files = ('go.mod', 'go.sum') + (REGISTRY_MODULE_FILES if station_registry else ())
     paths = {f'native/mcp-gateway/{name}': root / name for name in module_files}
     for path in root.rglob('*'):
-        if path.suffix in ('.go', '.c', '.cc', '.cpp', '.h', '.s', '.S', '.syso') and not path.name.endswith('_test.go'):
+        if (path.suffix in ('.go', '.c', '.cc', '.cpp', '.h', '.s', '.S', '.syso') and not path.name.endswith('_test.go')
+                or path.parent.name == 'stationdesktop' and path.name.endswith('_target.py')):
             paths[f'native/mcp-gateway/{path.relative_to(root).as_posix()}'] = path
     paths.update({'tools/build_native_gateway.py': recipe, 'packaging/visual-static-linux-amd64.json': static})
     files = {}

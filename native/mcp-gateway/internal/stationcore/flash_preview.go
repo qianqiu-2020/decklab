@@ -21,7 +21,7 @@ func (r request) flashIntentDigest(kind string) string {
 	return fingerprint(stationconfig.CompactASCII(object{"kind": kind, "input": fields}))
 }
 func (s *Station) startPreview(r request) (int, object, error) {
-	if r.share != "" || r.connection != "" || !r.owner && (r.actor == "web" || !r.flashMaintainer) {
+	if !r.canFlash() {
 		return 403, nil, problem(403, "预览普通刷机需要目标板卡的维护者授权或工位主访问身份。")
 	}
 	d := r.data

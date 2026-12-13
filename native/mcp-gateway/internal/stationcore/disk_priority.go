@@ -11,7 +11,7 @@ import (
 
 func (s *Station) startPriority(r request) (int, object, error) {
 	m := r.data
-	if r.connection != "" || r.share != "" || !r.owner && (r.actor == "web" || !r.flashMaintainer) {
+	if !r.canFlash() {
 		return 403, nil, problem(403, "修改优先启动介质需要目标板维护权限")
 	}
 	if !r.only("action", "id", "target_id", "target_generation", "expected", "value") || m["kind"] != nil || m["connection_id"] != nil || !requestPattern.MatchString(text(m, "request_id")) {

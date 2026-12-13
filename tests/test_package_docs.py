@@ -86,7 +86,16 @@ class PackageDocsTests(unittest.TestCase):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory) / 'bundle'
                 outputs = publish(root, platform)
-                route_tool = root / 'examples' / 'render_station_ingress.py'
+                self.assertFalse(any(root.rglob('*.py')))
+                for example in root.glob('examples/*.py.md'):
+                    src = example.read_text(encoding='utf-8').split('~~~~python\n', 1)[1].removesuffix('~~~~\n')
+                    original = Path(__file__).resolve().parents[1]
+                    name = example.stem
+                    path = next(p / name for p in [original, original / 'tools', original / 'examples']
+                                if (p / name).is_file())
+                    self.assertEqual(src, path.read_text(encoding='utf-8').rstrip('\n') + '\n')
+                    (root.parent / name).write_text(src, encoding='utf-8')
+                route_tool = root.parent / 'render_station_ingress.py'
                 help_text = subprocess.check_output([sys.executable, str(route_tool), '--help'], text=True)
                 self.assertIn('--gateway-pod', help_text)
                 self.assertIn('`reset <slot>`', (root / 'examples/esphome-board-driver.md').read_text(encoding='utf-8'))

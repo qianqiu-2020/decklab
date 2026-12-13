@@ -24,7 +24,7 @@ from decklab_core.updates import UpdateError
 from decklab_core.web_assets import WEB_ENTRY, WEB_MODULES
 from decklab_core.windows_station import RECEIPT, _LocalStationWeb
 from decklab_core.windows_web_update import STATUS_FILE, browser_status, change, required_assets, windows_assets
-from tools.build_web_assets import build
+from legacy_web_fixture import build
 
 
 ROOT = Path(__file__).resolve().parents[1]

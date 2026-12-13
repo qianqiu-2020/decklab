@@ -10,8 +10,7 @@ Type=oneshot
 User=decklab
 Group=decklab
 EnvironmentFile=/etc/decklab/decklab.env
-Environment=PYTHONPATH=/usr/lib/decklab
-ExecStart=/usr/bin/python3 -m decklab_core.titanx_enroll
+ExecStart=/usr/lib/decklab/decklab-mcp-gateway station-titanx enroll
 TimeoutStartSec=infinity
 UMask=0077
 NoNewPrivileges=yes

@@ -39,6 +39,10 @@
   #define NativeTerminalWorker
 #endif
 
+#if FileExists(BundleDir + "\_internal\mcp-catalog.json")
+  #define NativeStation
+#endif
+
 #ifndef RetirementTransactionSource
   #define RetirementTransactionSource "windows-upgrade-transaction.ps1"
 #endif
@@ -102,10 +106,13 @@ Source: "{#BundleDir}\Install-decklab-USB-Driver.ps1"; Flags: dontcopy
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Excludes: "data\*,\bundle-manifest.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
+#ifndef NativeStation
 Type: filesandordirs; Name: "{app}\desktop-component"
+#endif
 #ifdef BundledTitanX
 Type: files; Name: "{app}\titanx\component-manifest.json"
 #endif
+#ifndef NativeStation
 ; Remove files from the pre-component runtime on in-place upgrades.
 Type: filesandordirs; Name: "{app}\_internal\skills\decklab-board"
 Type: filesandordirs; Name: "{app}\_internal\desktop-runtime"
@@ -123,6 +130,7 @@ Type: filesandordirs; Name: "{app}\_internal\mcp_types"
 Type: filesandordirs; Name: "{app}\_internal\uvicorn"
 Type: files; Name: "{app}\_internal\requirements-mcp.txt"
 Type: files; Name: "{app}\_internal\pyproject.toml"
+#endif
 ; Register the previous host with Restart Manager and remove renamed launchers.
 Type: files; Name: "{app}\seriald.exe"
 Type: files; Name: "{app}\seriald.exe.sha256"
@@ -346,6 +354,9 @@ begin
       TitanXArgument +
 #ifdef RetirePillowAvif
       ' -RetirePillowAvif' +
+#endif
+#ifdef NativeStation
+      ' -NativeStation' +
 #endif
 #ifdef NativeTerminalWorker
       ' -NativeTerminalWorker' +

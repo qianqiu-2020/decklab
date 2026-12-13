@@ -3,8 +3,8 @@ Description=DeckLab verified package update
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/decklab"); from decklab_core.linux_update import serve; serve()'
-ExecStopPost=/usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/decklab"); from decklab_core.linux_update import record_interruption; record_interruption()'
+ExecStart=/usr/lib/decklab/decklab-mcp-gateway update-worker
+ExecStopPost=/usr/lib/decklab/decklab-mcp-gateway update-interrupted
 StandardInput=socket
 StandardOutput=journal
 StandardError=journal

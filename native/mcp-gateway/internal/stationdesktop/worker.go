@@ -53,7 +53,7 @@ func executable(path string) string {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	for _, dir := range []string{filepath.Dir(self), filepath.Join(filepath.Dir(self), "mcp-runtime")} {
+	for _, dir := range []string{filepath.Dir(self), filepath.Join(filepath.Dir(self), "desktop-worker"), filepath.Join(filepath.Dir(self), "mcp-runtime")} {
 		p := filepath.Join(dir, name)
 		if info, e := os.Stat(p); e == nil && info.Mode().IsRegular() {
 			return p

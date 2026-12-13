@@ -1,4 +1,4 @@
-"""Reject legacy RDP with the frozen worker, using loopback and dummy credentials."""
+"""Reject legacy RDP with the packaged worker, using loopback and dummy credentials."""
 import argparse
 import base64
 import hashlib
@@ -14,8 +14,22 @@ import threading
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from decklab_core.desktop_errors import DESKTOP_WORKER_REQUEST_TIMEOUT
+# This check also runs from /tmp in a disconnected native installation.
+DESKTOP_WORKER_REQUEST_TIMEOUT = 28
+
+
+def worker_command(executable):
+    if sys.platform != 'win32':
+        return [str(executable), '--desktop-worker']
+    root = executable.parent
+    layout = root / 'installation.json'
+    if layout.is_file() and json.loads(layout.read_text(encoding='utf-8-sig')).get('web_runtime') == 'go-v1':
+        for parent in (root, root / 'desktop-component'):
+            worker = parent / '_internal/desktop-worker/decklab-mcp-worker.exe'
+            if worker.is_file() and not worker.is_symlink():
+                return [str(worker), '--desktop-worker']
+        raise ValueError('Installed native desktop worker is missing')
+    return [str(executable), 'desktop-worker']
 
 
 def read_packet(connection):
@@ -80,7 +94,7 @@ def probe(executable, pinned, negotiation):
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith('DECKLAB_') and key not in ('PYTHONPATH', 'PYTHONHOME')}
         environment['DECKLAB_BASE'] = directory
-        command = [str(executable), 'desktop-worker' if sys.platform == 'win32' else '--desktop-worker']
+        command = worker_command(executable)
         process = subprocess.Popen(command, env=environment,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
@@ -112,7 +126,7 @@ def vnc_frame(executable):
         environment = {k: v for k, v in os.environ.items() if not k.startswith('DECKLAB_')
                        and k not in ('PYTHONHOME', 'PYTHONPATH')}
         environment['DECKLAB_BASE'] = folder
-        command = [str(executable), 'desktop-worker' if sys.platform == 'win32' else '--desktop-worker']
+        command = worker_command(executable)
         started = time.monotonic()
         deadline = started + DESKTOP_WORKER_REQUEST_TIMEOUT
         phase = 'TCP connection'

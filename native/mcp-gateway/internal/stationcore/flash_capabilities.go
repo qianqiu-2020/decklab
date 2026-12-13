@@ -92,13 +92,19 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	family := k3 || p["chip_family"] == "k1"
 	rom := doc["mode"] == "bootrom" && gpt && family && doc["preparable"] == true && len(child(p, "bootrom_identity")) > 0
 	ready := doc["mode"] != "bootrom" && (p["bootrom_identity"] == nil || p["bootrom_identity"] == false)
-	if k3 && gpt && (ready && p["ram_loader_protocol"] == stationflash.K3RAM || rom && s.loaderAvailable("k3", "nor", false)) {
-		caps["storage_inventory_supported"], caps["storage_inventory_only"] = true, true
-	}
-	if r.actor != "web" && !r.flashMaintainer {
+	// Use the same loader check as storage admission. An inventory-only
+	// reply forces even an explicit workspace request into metadata mode.
+	disk := diskAttempt{profile: p}
+	readable := gpt && family && (rom || ready) && disk.canReadNOR(s)
+	inventory := k3 && readable
+	caps["storage_inventory_supported"], caps["storage_inventory_only"] = inventory, inventory
+	if !r.canFlash() {
 		return caps, nil
 	}
-	caps["nor_workspace_supported"] = gpt && family && (k3 && ready && p["ram_loader_protocol"] == stationflash.K3RAM || rom && s.loaderAvailable(text(p, "chip_family"), "nor", false))
+	if readable {
+		caps["nor_workspace_supported"] = true
+		caps["storage_inventory_only"], caps["storage_inventory_preferred"] = false, inventory
+	}
 	if !ready && !rom {
 		return caps, nil
 	}

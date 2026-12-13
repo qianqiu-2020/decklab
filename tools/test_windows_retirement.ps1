@@ -18,11 +18,12 @@ function Write-Json([string]$Path, $Value) {
 function Digest([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
-function Run-Phase([string]$Phase, [bool]$Succeeds = $true, [switch]$PreserveTitanX) {
+function Run-Phase([string]$Phase, [bool]$Succeeds = $true, [switch]$PreserveTitanX, [switch]$NativeStation) {
     $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
         '-File', ('"' + $script + '"'), '-Phase', $Phase, '-InstallDir', ('"' + $app + '"'),
         '-Scope', ('"' + $scope + '"'), '-ExpectedManifestSHA256', $incomingHash,
         '-IncomingManifest', ('"' + $incoming + '"'), '-FailureNote', ('"' + $note + '"'))
+    if ($NativeStation) { $arguments += '-NativeStation' }
     if ($PreserveTitanX) { $arguments += '-PreserveTitanX' }
     $hostExecutable = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $process = Start-Process -FilePath $hostExecutable -ArgumentList $arguments -Wait -PassThru
@@ -129,6 +130,62 @@ try {
     Assert-File 'titanx/edge.exe' 'released worker'
     Assert-File $data $data
     Write-Output 'TitanX preflight refused a changed worker and retained the verified original across repeated upgrades.'
+
+    # Use a separate synthetic full inventory and a side-loaded desktop component.
+    $oldNames = @('_internal/python312.dll', '_internal/base_library.zip', '_internal/decklabctl.py',
+        '_internal/decklab-app-sources.zip', '_internal/vendor/python/websocket.whl',
+        '_internal/Cryptodome/Cipher/_AES.pyd', 'decklab-mcp-gateway.exe', 'examples/decklabctl.py')
+    $old = @{$retain=$files[$retain]}
+    foreach ($name in $oldNames) {
+        $path = Join-Path $app $name
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+        [IO.File]::WriteAllText($path, $name)
+        $old[$name] = @{sha256=(Digest $path)}
+    }
+    $addon = 'desktop-component/_internal/aardwolf/rdp-sources.zip'
+    $addonPath = Join-Path $app $addon
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $addonPath))
+    [IO.File]::WriteAllText($addonPath, $addon)
+    Write-Json (Join-Path $app 'desktop-component/component-manifest.json') @{
+        schema=1; component='desktop'; platform='windows-amd64'; version='1.19.153'; edition='internal'
+        files=@{'_internal/aardwolf/rdp-sources.zip'=(Digest $addonPath)}
+    }
+    Write-Json $installed @{schema=1; scope='complete-distribution-files'; files=$old}
+    $hostFiles = @{$retain=$files[$retain]}
+    foreach ($name in @('decklab.exe','installation.json','_internal/mcp-catalog.json','third-party/mcp-gateway/inventory.json')) {
+        $path = Join-Path $app $name
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+        [IO.File]::WriteAllText($path, $name)
+        $hostFiles[$name] = @{sha256=(Digest $path)}
+    }
+    Write-Json $incoming @{schema=1; scope='complete-distribution-files'; files=$hostFiles}
+    $incomingHash = Digest $incoming
+    $unknown = Join-Path $app '_internal/unknown.py'
+    [IO.File]::WriteAllText($unknown, 'do not remove')
+    Run-Phase Prepare $false -NativeStation
+    Assert-File '_internal/unknown.py' 'do not remove'
+    Remove-Item -LiteralPath $unknown
+    [IO.File]::WriteAllText($addonPath, 'customized')
+    Run-Phase Prepare $false -NativeStation
+    Assert-File $addon 'customized'
+    [IO.File]::WriteAllText($addonPath, $addon)
+    Run-Phase Prepare -NativeStation
+    Run-Phase Rollback -NativeStation
+    foreach ($name in ($oldNames + $addon)) { Assert-File $name $name }
+    Run-Phase Prepare -NativeStation
+    Copy-Item -LiteralPath $incoming -Destination $installed -Force
+    $exe = Join-Path $app 'decklab.exe'
+    [IO.File]::WriteAllText($exe, 'incomplete replacement')
+    Run-Phase Accept $false -NativeStation
+    [IO.File]::WriteAllText($exe, 'decklab.exe')
+    Run-Phase Accept -NativeStation
+    Run-Phase Clean -NativeStation
+    foreach ($name in ($oldNames + $addon + 'desktop-component')) {
+        if (Test-Path -LiteralPath (Join-Path $app $name)) { throw ('Runtime file survived: ' + $name) }
+    }
+    Assert-File $data $data
+    Assert-File $extra $extra
+    Write-Output 'Native transition preserved unknown content and verified the replacement before cleanup.'
 } finally {
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
 }

@@ -43,32 +43,38 @@ def prepare_desktop_runtime_fixture(destination):
     return manifest
 
 
+def prepare_native_worker_fixture(test, runtime):
+    """Use the checked worker layout with inert ELF files, Go metadata and test notices."""
+    sdk = runtime / desktop_sdk.RESOURCE_PATH
+    prepare_desktop_runtime_fixture(sdk)
+    binary = runtime / worker.EXECUTABLE
+    shutil.copyfile(sdk / 'libdecklab-freerdp.so', binary)
+    binary.chmod(0o755)
+    (runtime / 'third-party').mkdir()
+    notices = {}
+    for name in worker.NOTICES:
+        notice = runtime / 'third-party' / ('Go-' + name)
+        notice.write_bytes(name.encode())
+        notices[name] = desktop_sdk.digest(notice)
+    patcher = patch.object(worker, 'NOTICES', notices)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    info = {'Path': 'decklab/desktop-worker', 'GoVersion': 'go1.26.12',
+             'Settings': [{'Key': k, 'Value': v} for k, v in
+                          [('GOOS', 'linux'), ('GOARCH', 'amd64'),
+                           ('CGO_ENABLED', '1'), ('-trimpath', 'true')]]}
+    inventory = {'schema': 3, 'platform': 'linux-amd64', 'architecture': 'amd64',
+                  'role': 'desktop-worker', 'executable': binary.name,
+                  'go_version': info['GoVersion'], 'source_files': worker.sources()}
+    return info, inventory
+
+
 class NativeWorkerTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.runtime = Path(temp.name)
-        sdk = self.runtime / desktop_sdk.RESOURCE_PATH
-        prepare_desktop_runtime_fixture(sdk)
-        binary = self.runtime / worker.EXECUTABLE
-        shutil.copyfile(sdk / 'libdecklab-freerdp.so', binary)
-        binary.chmod(0o755)
-        (self.runtime / 'third-party').mkdir()
-        notices = {}
-        for name in worker.NOTICES:
-            notice = self.runtime / 'third-party' / ('Go-' + name)
-            notice.write_bytes(name.encode())
-            notices[name] = desktop_sdk.digest(notice)
-        patcher = patch.object(worker, 'NOTICES', notices)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.info = {'Path': 'decklab/desktop-worker', 'GoVersion': 'go1.26.12',
-                     'Settings': [{'Key': k, 'Value': v} for k, v in
-                                  [('GOOS', 'linux'), ('GOARCH', 'amd64'),
-                                   ('CGO_ENABLED', '1'), ('-trimpath', 'true')]]}
-        self.inventory = {'schema': 3, 'platform': 'linux-amd64', 'architecture': 'amd64',
-                          'role': 'desktop-worker', 'executable': binary.name,
-                          'go_version': self.info['GoVersion'], 'source_files': worker.sources()}
+        self.info, self.inventory = prepare_native_worker_fixture(self, self.runtime)
         self.publish()
 
     def publish(self):

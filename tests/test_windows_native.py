@@ -1,0 +1,163 @@
+"""Exercise native Windows packaging on synthetic trees. Never execute an input binary."""
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from tools import bundle_manifest, stage_windows_native as native, windows_desktop_component as desktop
+from tools import test_desktop_security
+from tools.check_native_install import inventory
+
+
+class WindowsNativeTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.bundle = self.root / 'stage'
+        self.internal = self.bundle / '_internal'
+
+    def put(self, relative, data=b'placeholder'):
+        path = self.bundle / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def test_only_browser_assets_and_boot_scripts(self):
+        for name in native.BROWSER + native.SCRIPTS:
+            self.put(name if Path(name).suffix else name + '/asset.js')
+        self.put('vendor/python/package.whl')
+        self.put('decklab_core/server.py')
+        self.put('tools/device_agent_worker.py')
+        self.put('decklabctl.py', b'#!/usr/bin/env python3\nprint("client")\n')
+        target = self.root / 'resources'
+        native.copy_assets(self.bundle, target)
+        self.assertEqual(inventory(target)['findings'], {})
+        self.assertFalse((target / 'vendor/python').exists())
+        for name in native.BROWSER + native.SCRIPTS:
+            self.assertTrue((target / name).exists())
+
+    def test_desktop_zip_preserves_dependencies_and_rejects_other_content(self):
+        self.put('decklab.exe')
+        for name in ('decklab-mcp-worker.exe', 'runtime-manifest.json', 'third-party/Go-LICENSE',
+                     '_internal/desktop-runtime/freerdp/decklab-freerdp.dll'):
+            self.put(native.WORKER + '/' + name)
+        with patch.object(native.build_desktop_worker, 'verify') as check:
+            archive = self.root / 'component.zip'
+            manifest = desktop.split(self.bundle, archive, 'community')
+            check.assert_called_once_with(self.bundle / native.WORKER, native.PLATFORM)
+            with ZipFile(archive) as reader:
+                self.assertEqual(set(reader.namelist()), {desktop.MANIFEST, *manifest['files']})
+                self.assertNotIn('decklab.exe', reader.namelist())
+                reader.extractall(self.root / 'installed')
+            self.assertEqual(desktop.verify(self.root / 'installed', 'community'), manifest)
+            with self.assertRaises(ValueError):
+                desktop.verify(self.root / 'installed', 'internal')
+            original = archive.read_bytes()
+            desktop.split(self.bundle, archive, 'community')
+            self.assertEqual(archive.read_bytes(), original)
+            self.put(native.WORKER + '/bad.py')
+            with self.assertRaises(ValueError):
+                desktop.split(self.bundle, archive, 'community')
+            self.assertEqual(archive.read_bytes(), original)
+
+    def test_profile_assembly_keeps_one_host_and_the_correct_desktop_layout(self):
+        exe = self.put('input/decklab.exe')
+        self.put('input/third-party/mcp-gateway/inventory.json')
+        worker = self.put('component/decklab-mcp-worker.exe').parent
+        self.put('component/_internal/desktop-runtime/freerdp/sdk.dll')
+        with (patch.object(native, 'prepare_frontend'), patch.object(native, 'copy_assets'),
+              patch.object(native.native_catalog, 'stage'), patch.object(native, 'gateway') as gateway,
+              patch.object(native.build_terminal_worker, 'stage_worker') as terminal,
+              patch.object(native.build_visual_runner, 'stage') as visual,
+              patch.object(native.build_desktop_worker, 'verify')):
+            for edition in ('community', 'internal'):
+                for profile in ('complete', 'station', 'core'):
+                    with self.subTest(edition=edition, profile=profile):
+                        base = self.root / edition / profile
+                        archive = base / 'desktop.zip'
+                        target = base / 'decklab'
+                        args = SimpleNamespace(bundle=target, profile=profile, edition=edition,
+                                               desktop_worker=None if profile == 'core' else worker,
+                                               desktop_runtime=None, desktop_archive=archive, gateway=exe,
+                                               terminal_worker=self.root / 'term',
+                                               visual_runner=None if profile == 'core' else self.root / 'visual')
+                        native.stage(args)
+                        gateway.assert_called_with(target / native.HOST, target / native.NOTICES)
+                        terminal.assert_called_with(args.terminal_worker, target / '_internal/terminal-worker',
+                                                    native.PLATFORM)
+                        self.assertEqual((target / native.HOST).read_bytes(), exe.read_bytes())
+                        self.assertFalse((target / 'decklab-mcp-gateway.exe').exists())
+                        self.assertEqual((target / native.WORKER).exists(), profile == 'complete')
+                        self.assertEqual(archive.exists(), profile != 'core')
+                        self.assertEqual(visual.called, profile != 'core')
+                        visual.reset_mock()
+                        if archive.exists():
+                            with ZipFile(archive) as payload:
+                                self.assertEqual(json.loads(payload.read(desktop.MANIFEST))['edition'], edition)
+
+    def test_station_worker_activation_and_previous_host(self):
+        host = self.put('decklab.exe')
+        with patch.object(test_desktop_security.sys, 'platform', 'win32'):
+            self.assertEqual(test_desktop_security.worker_command(host), [str(host), 'desktop-worker'])
+            self.put('installation.json', b'{"web_runtime":"go-v1"}')
+            with self.assertRaises(ValueError):
+                test_desktop_security.worker_command(host)
+            worker = self.put('desktop-component/' + native.WORKER + '/decklab-mcp-worker.exe')
+            self.assertEqual(test_desktop_security.worker_command(host), [str(worker), '--desktop-worker'])
+            bundled = self.put(native.WORKER + '/decklab-mcp-worker.exe')
+            self.assertEqual(test_desktop_security.worker_command(host), [str(bundled), '--desktop-worker'])
+
+    def test_publish_only_replaces_verified_previous_tree(self):
+        destination = self.root / 'decklab'
+        self.put('decklab.exe')
+        bundle_manifest.create(self.bundle)
+        native.publish(self.bundle, destination)
+        self.put('decklab.exe', b'replacement')
+        bundle_manifest.create(self.bundle)
+        (destination / 'user.keep').write_bytes(b'keep')
+        with self.assertRaises(ValueError):
+            native.publish(self.bundle, destination)
+        self.assertEqual((destination / 'user.keep').read_bytes(), b'keep')
+        (destination / 'user.keep').unlink()
+        (destination / 'data').mkdir()
+        with self.assertRaises(ValueError):
+            native.publish(self.bundle, destination)
+        (destination / 'data').rmdir()
+        native.publish(self.bundle, destination)
+        self.assertEqual((destination / 'decklab.exe').read_bytes(), b'replacement')
+        bundle_manifest.verify(destination)
+
+    def test_receipt_excludes_python_and_binds_notices(self):
+        self.put('installation.json', b'{"profile":"station","titanx_component":true}')
+        self.put('_internal/mcp-catalog.json', b'catalog')
+        self.put('_internal/client-downloads.json', native.client_download(native.ROOT))
+        notice = self.put('third-party/mcp-gateway/Go/LICENSE')
+        native.finalize(self.bundle)
+        metadata = json.loads((self.bundle / 'installation.json').read_bytes())
+        self.assertTrue(metadata['titanx_component'])
+        self.assertEqual(metadata['web_runtime'], 'go-v1')
+        self.assertEqual(metadata['terminal_engine'], 'go')
+        self.assertEqual(metadata['process_model'], 'split')
+        with (patch.object(native.native_catalog, 'content', return_value=b'catalog'),
+              patch.object(native, 'verify_installed_markdown'), patch.object(native, 'gateway'),
+              patch.object(native, 'terminal_receipt'), patch.object(native.build_visual_runner, 'verify')):
+            self.assertEqual(native.verify(self.bundle)['python_inventory']['findings'], {})
+            notice.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'notices'):
+                native.verify(self.bundle)
+            notice.write_bytes(b'placeholder')
+            with ZipFile(self.bundle / 'legacy.zip', 'w') as archive:
+                archive.writestr('legacy.pyc', b'old source')
+            with self.assertRaisesRegex(ValueError, 'Python dependencies'):
+                native.verify(self.bundle)
+            self.put('decklab-mcp-gateway.exe')
+            with self.assertRaisesRegex(ValueError, 'Unexpected Windows'):
+                native.verify(self.bundle)
+
+
+if __name__ == '__main__':
+    unittest.main()

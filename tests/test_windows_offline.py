@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 from decklab_core.version import __version__
 from tools import verify_release, windows_offline
-from tools.windows_app_sources import INSTALLED_SOURCE_ROWS_SCHEMA
 
 
 POWERSHELL = shutil.which('powershell') or shutil.which('pwsh')
@@ -31,20 +30,19 @@ class OfflineWindowsTests(unittest.TestCase):
         self.write('hermes', b'fixture archive')
         self.hashes = {role + '_sha256': hashlib.sha256(self.path(role).read_bytes()).hexdigest()
                        for role in ('docker', 'wsl', 'hermes')}
-        _, workers = windows_offline.image_inputs()
-        importer = windows_offline.ROOT / windows_offline.HERMES_IMPORTER
-        self.importer_digest = hashlib.sha256(importer.read_bytes()).hexdigest()
+        image, _ = windows_offline.image_inputs(windows_offline.ROOT)
+        source = windows_offline.gateway_source_inputs(station_registry=True)
+        self.importer_digest = source['files'][windows_offline.HERMES_IMPORTER]
         self.exe_digest = hashlib.sha256(self.installed_exe).hexdigest()
         self.report = {'profile': 'complete', 'platform': 'windows-amd64',
-                       'web_host_sha256': self.exe_digest,
-                       'installed_source_rows_schema': INSTALLED_SOURCE_ROWS_SCHEMA,
-                       'application_source_files': {windows_offline.HERMES_IMPORTER: self.importer_digest},
-                       'hermes_worker_files': {name: hashlib.sha256(data).hexdigest() for name, data in workers.items()}}
+                       'web_host_sha256': self.exe_digest, 'web_runtime': 'go-v1',
+                       'native_gateway_station_registry': True,
+                       'native_gateway_sources_sha256': source['sha256'], 'hermes_image': image}
         self.windows = patch.object(verify_release, 'check_windows_receipt', return_value=self.report).start()
         self.addCleanup(patch.stopall)
         patch.object(verify_release, 'inspect_hermes_archive',
                      return_value={**verify_release.release_file(self.path('hermes')),
-                                   'image': 'test/hermes:image', 'image_id': 'sha256:' + 'c' * 64}).start()
+                                   'image': image, 'image_id': 'sha256:' + 'c' * 64}).start()
 
     def path(self, role):
         return self.root / self.names[role]
@@ -106,17 +104,17 @@ class OfflineWindowsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'complete setup'):
             self.build()
         self.report['profile'] = 'complete'
-        self.report.pop('hermes_worker_files')
-        with self.assertRaisesRegex(ValueError, 'matching Hermes worker files'):
+        self.report.pop('hermes_image')
+        with self.assertRaisesRegex(ValueError, 'matching Hermes worker image'):
             self.build()
 
     def test_rejects_an_unverified_or_different_hermes_importer(self):
         self.build()
-        self.report['application_source_files'][windows_offline.HERMES_IMPORTER] = '0' * 64
-        with self.assertRaisesRegex(ValueError, 'matching frozen Hermes importer'):
+        self.report['native_gateway_sources_sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'matching native Hermes importer'):
             self.verify()
-        self.report.pop('application_source_files')
-        with self.assertRaisesRegex(ValueError, 'matching frozen Hermes importer'):
+        self.report.pop('native_gateway_sources_sha256')
+        with self.assertRaisesRegex(ValueError, 'matching native Hermes importer'):
             self.build()
         self.report.pop('web_host_sha256')
         with self.assertRaisesRegex(ValueError, 'verified decklab.exe digest'):

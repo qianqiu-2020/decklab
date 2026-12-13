@@ -32,8 +32,11 @@ type diskAttempt struct {
 
 func (s *Station) startStorage(r request) (int, object, error) {
 	m := r.data
-	if r.share != "" || r.connection != "" || !r.owner && (r.actor == "web" || !r.flashMaintainer) {
+	if !r.canFlash() {
 		return 403, nil, problem(403, "USB storage inspection requires board maintainer access")
+	}
+	if r.actor == "web" && !r.owner && text(m, "serial") == "" {
+		return 409, nil, problem(409, "USB storage inspection requires the previously verified board")
 	}
 	if !r.only("target_id", "target_generation", "inventory_only", "read_system", "temporary_snapshot", "binding_revision", "include_versions") || m["connection_id"] != nil || !requestPattern.MatchString(text(m, "request_id")) {
 		return 400, nil, problem(400, "invalid USB storage request")

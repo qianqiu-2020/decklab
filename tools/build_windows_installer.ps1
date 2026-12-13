@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-param([string]$Compiler, [switch]$LocalFast, [string]$BundleDirectory)
+param([string]$Compiler, [switch]$LocalFast, [string]$BundleDirectory, [string]$BuildPython)
 
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this builder on Windows.' }
@@ -14,14 +14,11 @@ $notices = Join-Path $bundle 'third-party\inventory.json'
 if (-not (Test-Path -LiteralPath $notices -PathType Leaf)) {
     throw 'Third-party inventory is missing. Rebuild with Build-decklab.cmd.'
 }
-$noticePython = Join-Path $root 'build\windows-venv\Scripts\python.exe'
-if (-not (Test-Path -LiteralPath $noticePython -PathType Leaf)) {
-    throw 'The packaging interpreter is missing. Rebuild with Build-decklab.cmd.'
-}
-& $noticePython (Join-Path $PSScriptRoot 'bundle_manifest.py') $bundle --verify
+if (-not $BuildPython) { $BuildPython = (Get-Command python.exe -CommandType Application).Source }
+& $BuildPython (Join-Path $PSScriptRoot 'bundle_manifest.py') $bundle --verify
 if ($LASTEXITCODE -ne 0) { throw 'Complete bundle changed or its manifest is missing. Rebuild with Build-decklab.cmd.' }
-& $noticePython (Join-Path $PSScriptRoot 'collect_windows_notices.py') (Join-Path $bundle 'third-party') --verify
-if ($LASTEXITCODE -ne 0) { throw 'Third-party notice inventory validation failed.' }
+& $BuildPython (Join-Path $PSScriptRoot 'stage_windows_native.py') verify $bundle
+if ($LASTEXITCODE -ne 0) { throw 'Windows host, worker or notice inventory validation failed.' }
 $versionSource = Get-Content -LiteralPath (Join-Path $root 'decklab_core\version.py') -Raw
 if ($versionSource -notmatch "__version__\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'") { throw 'Package version was not found.' }
 $version = $Matches[1]

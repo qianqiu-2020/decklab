@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+type demoTransport struct{ http.RoundTripper }
+
 // demoPipe keeps the streaming HTTP transport, but does not publish a
 // second listener that could bypass the access checks on the Web endpoint.
 type demoPipe struct {
@@ -47,7 +49,7 @@ func DemoLink(ctx context.Context, backend http.Handler) (*Link, func()) {
 	t.DialContext = l.dial
 	srv := &http.Server{Handler: backend, BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(l)
-	return &Link{origin: "http://localhost", transport: t}, func() {
+	return &Link{origin: "http://localhost", transport: demoTransport{t}}, func() {
 		l.Close()
 		deadline, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()

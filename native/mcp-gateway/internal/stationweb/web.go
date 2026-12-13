@@ -101,7 +101,11 @@ func (s *Server) access(r *http.Request, p principal) object {
 	admin := p.owner && password
 	maint := p.maintainer() && p.fleet
 	quick := p.owner || maint || p.member != nil && p.member.Allows("POST", "/api/desktop/quick-open", nil, false)
-	lan := lanHosts()
+	_, demo := s.cfg.Backend.transport.(demoTransport)
+	var lan []string
+	if !demo {
+		lan = lanHosts()
+	}
 	if lan == nil {
 		lan = []string{}
 	}
@@ -145,6 +149,10 @@ func (s *Server) access(r *http.Request, p principal) object {
 		}
 	}
 	s.updateAccess(r, p, payload)
+	if demo {
+		payload["board_recovery_authorized"], payload["maintainer_recovery_authorized"] = false, false
+		payload["desktop_preview_enabled"], payload["desktop_quick_connect_enabled"] = false, false
+	}
 	return payload
 }
 
@@ -181,8 +189,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if get && path == "/decklabctl.py" && s.cfg.StaticRoot != "" {
-		s.assets.serve(w, r, s.cfg.StaticRoot)
+	if (get || method == "HEAD") && one(path, "/decklabctl.py", "/serialctl.py") && s.cfg.StaticRoot != "" {
+		s.serveClient(w, r)
 		return
 	}
 	if path == "/fleet-maintenance" && (get || method == "POST") {

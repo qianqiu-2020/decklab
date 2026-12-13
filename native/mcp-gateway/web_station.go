@@ -209,8 +209,10 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 			return e
 		}
 	}
-	if *cert == "" && !net.ParseIP(*bind).IsLoopback() && cfg.Password == "" {
-		return errors.New("initial setup requires a loopback listener")
+	// A fresh installation listens on the configured address. Setup itself
+	// requires a direct loopback request and all other access stays locked.
+	if *cert == "" && !net.ParseIP(*bind).IsLoopback() && cfg.Password == "" && (!cfg.RequireLogin || cfg.SavePassword == nil) {
+		return errors.New("unprotected Web listener requires loopback")
 	}
 	listener, e := net.Listen("tcp", net.JoinHostPort(*bind, strconv.Itoa(*port)))
 	if e != nil {

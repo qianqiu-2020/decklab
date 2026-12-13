@@ -25,6 +25,7 @@ from tools.verify_release import (STATION_RECEIPT, WINDOWS_DESKTOP_SDK, browser_
                                   check_windows_receipt, fingerprint, inspect_complete_web_pair, inspect_components, inspect_linux_packages,
                                   read_web_predecessors, release_file, source_digest)
 from tools.windows_app_sources import ENTRY_MODULES, INSTALLED_SOURCE_ROWS_SCHEMA
+from tools.native_station_assets import BROWSER, STATION_RESOURCES, client_source
 from tools.windows_frozen_inputs import NODE_SCRIPTS
 from tools.windows_offline import RECEIPT as WINDOWS_COMPLETE_RECEIPT, SHA256 as OFFLINE_SHA256
 
@@ -44,8 +45,10 @@ def public_sources(repository, revision):
         raise ValueError('Public source must be the root of its own checkout')
     commit = subprocess.check_output([*git, 'rev-parse', '--verify', '--end-of-options', revision + '^{commit}'],
                                      text=True).strip()
+    native = bool(subprocess.check_output([*git, 'ls-tree', '--name-only', commit, '--',
+                                            'tools/native_station_assets.py']))
     windows = {name + '.py' for name in ENTRY_MODULES}
-    inputs = sorted(windows | {'decklab.py', 'index.html', 'decklab_core', 'static', 'vendor'})
+    inputs = list(BROWSER) if native else sorted(windows | {'decklab.py', 'index.html', 'decklab_core', 'static', 'vendor'})
     sources = {}
     with subprocess.Popen([*git, 'archive', '--format=tar', commit, '--', *inputs],
                           stdout=subprocess.PIPE) as process:
@@ -69,8 +72,28 @@ def public_sources(repository, revision):
                             if name.startswith('static/')})
     python = {name: digest for name, digest in sources.items()
               if name in windows or name.startswith('decklab_core/') and name.endswith('.py')}
-    del sources['decklab_windows.py']  # Windows-only executable entry point.
-    return commit, sources, source_digest(python)
+    if native:
+        # The installed application is a Go binary. Its separately distributed
+        # resources come from the same pinned revision on both platforms.
+        def blob(name):
+            return subprocess.check_output([*git, 'cat-file', 'blob', f'{commit}:{name}'])
+        for name in STATION_RESOURCES:
+            if name == 'mcp-catalog.json':
+                sources[name] = json.loads(blob('tests/contracts/station-contract.json'))['catalog_sha256']
+            elif name == 'client-downloads.json':
+                text = blob('decklabctl.py').decode('utf-8').replace('\r\n', '\n')
+                sources[name] = sha256(client_source(text)).hexdigest()
+            else:
+                sources[name] = sha256(blob(name).replace(b'\r\n', b'\n')).hexdigest()
+    else:
+        del sources['decklab_windows.py']  # Windows-only executable entry point.
+    # Keep Go provenance out of the exact browser/Python payload map used
+    # to compare old packages. Independent Web review consumes it separately.
+    if subprocess.check_output([*git, 'ls-tree', '--name-only', commit, '--', 'tools/native_web_assets.py']):
+        from tools.native_web_assets import WebSources
+        sources = WebSources(sources)
+        sources.native_gateway = public_native_gateway(repository, commit)
+    return commit, sources, None if native else source_digest(python)
 
 
 def build_public_center(repository, commit, version):
@@ -152,6 +175,8 @@ def public_terminal_sources(repository, commit):
 def public_windows_rows(repository, commit, reference):
     """Release snapshots predating source rows retain aggregate verification."""
     git = ['git', '-C', str(repository)]
+    if 'mcp-catalog.json' in reference:
+        return {name: reference[name] for name in STATION_RESOURCES}
     recipe = 'tools/windows_app_sources.py'
     if not subprocess.check_output([*git, 'ls-tree', '-r', '--name-only', commit, '--', recipe]):
         return None
@@ -181,7 +206,8 @@ def community_windows_checkout(repository, commit, reference, windows_rows):
     if windows_rows is None:
         raise ValueError('Windows checkout comparison requires installed source rows')
     windows_entries = {name + '.py' for name in ENTRY_MODULES}
-    rows = {'python': dict(windows_rows), 'browser': browser_source_files(reference)}
+    source = 'station' if 'mcp-catalog.json' in reference else 'python'
+    rows = {source: dict(windows_rows), 'browser': browser_source_files(reference)}
     changes = {}
     git = ['git', '--no-replace-objects', '-C', str(repository)]
     static_blobs = set(subprocess.check_output(
@@ -189,6 +215,8 @@ def community_windows_checkout(repository, commit, reference, windows_rows):
     compiled_assets = 'static/app.js' not in static_blobs
     for kind, entries in rows.items():
         for path, original in entries.items():
+            if kind == 'station':
+                continue  # Canonical LF resources, independent of checkout line endings.
             if kind == 'python':
                 allowed = path in windows_entries or (path.startswith('decklab_core/') and path.endswith('.py'))
             else:
@@ -279,13 +307,18 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
                 raise ValueError('Expected a Windows Go terminal worker: ' + name)
             windows_workers[profile] = check_windows_worker_source(receipt.get('terminal_worker'),
                                                                   terminal_sources, windows_terminal_manifest)
-        receipts[profile] = {
-            'python': receipt.get('application_sources_sha256'),
-            'browser': receipt.get('browser_sources_sha256'),
-        }
+        receipts[profile] = {'browser': receipt.get('browser_sources_sha256')}
+        if receipt.get('web_runtime') == 'go-v1':
+            receipts[profile]['station'] = source_digest(receipt['station_resources'])
+            if collect_rows:
+                rows[profile] = {'station': receipt['station_resources'],
+                                 'browser': receipt.get('browser_source_files'),
+                                 'receipt': release_file(directory / name)}
+        else:
+            receipts[profile]['python'] = receipt.get('application_sources_sha256')
         if collect_native:
             receipts[profile]['native-gateway'] = receipt.get('native_gateway_sources_sha256')
-        if collect_rows and type(receipt.get('installed_source_rows_schema')) is int \
+        if collect_rows and receipt.get('web_runtime') != 'go-v1' and type(receipt.get('installed_source_rows_schema')) is int \
                 and receipt['installed_source_rows_schema'] == INSTALLED_SOURCE_ROWS_SCHEMA:
             rows[profile] = {'python': receipt.get('application_source_files'),
                              'browser': receipt.get('browser_source_files'),
@@ -369,7 +402,12 @@ def inspect_paired_windows_offline(directories, version, candidates, **checks):
 
 def source_rows(candidates, reference, windows, community_checkout=None):
     """Match exact hashes in the installer receipts and Linux package payloads."""
+    native = 'mcp-catalog.json' in reference
+
     def linux_rows(files):
+        if native:
+            return {'station': {name: files.get(name) for name in STATION_RESOURCES},
+                    'browser': browser_source_files(files)}
         return {'python': {name: digest for name, digest in files.items() if name.endswith('.py')
                            and (name.startswith('decklab_core/') or '/' not in name)},
                 'browser': browser_source_files(files)}
@@ -385,7 +423,7 @@ def source_rows(candidates, reference, windows, community_checkout=None):
         return value
 
     references = {'linux': linux_rows(reference),
-                  'windows': {'python': windows, 'browser': browser_source_files(reference)}}
+                  'windows': {('station' if native else 'python'): windows, 'browser': browser_source_files(reference)}}
     proven = {}
     discrepancies = {}
     for edition, result in candidates.items():
@@ -455,12 +493,20 @@ def compare(version, candidates, commit, reference, windows_python, public_nativ
     linux['public-commit'] = reference
     names = sorted(set().union(*linux.values()))
     differences = [name for name in names if len({files.get(name) for files in linux.values()}) != 1]
-    fingerprints = {'python': {'public-commit': windows_python},
-                    'browser': {'public-commit': browser_source_digest(reference)}}
+    fingerprints = {'browser': {'public-commit': browser_source_digest(reference)}}
+    native = 'mcp-catalog.json' in reference
+    if native:
+        if not public_native or not windows_rows:
+            raise ValueError('Missing native gateway or station resource fingerprints')
+        fingerprints['station'] = {'public-commit': source_digest({k: reference[k] for k in STATION_RESOURCES})}
+    else:
+        fingerprints['python'] = {'public-commit': windows_python}
     if public_native is not None:
         fingerprints['native-gateway'] = {'public-commit': public_native}
     for edition, result in candidates.items():
         for profile, receipt in result['windows'].items():
+            if native and set(receipt) != {'station', 'browser', 'native-gateway'}:
+                raise ValueError('Incomplete Windows native fingerprints')
             for component, digest in receipt.items():
                 fingerprints.setdefault(component, {})[f'windows-{edition}-{profile}'] = digest
             if public_native is not None:

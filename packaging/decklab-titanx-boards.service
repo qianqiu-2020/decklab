@@ -6,8 +6,7 @@ Type=oneshot
 User=decklab
 Group=decklab
 EnvironmentFile=/etc/decklab/decklab.env
-Environment=PYTHONPATH=/usr/lib/decklab
-ExecStart=/usr/bin/python3 -m decklab_core.titanx_setup
+ExecStart=/usr/lib/decklab/decklab-mcp-gateway station-titanx wait-idle
 ExecStartPost=+/usr/bin/systemctl restart decklab-titanx.service
 TimeoutStartSec=infinity
 UMask=0077

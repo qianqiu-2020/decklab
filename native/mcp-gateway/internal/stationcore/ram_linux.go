@@ -50,7 +50,7 @@ func (s *Station) ramReason(profile object, flags map[string]bool) string {
 }
 func (s *Station) startRAM(r request) (int, object, error) {
 	m := r.data
-	if r.share != "" || r.connection != "" || !r.owner && (r.actor == "web" || !r.flashMaintainer) {
+	if !r.canFlash() {
 		return 403, nil, problem(403, "内存启动需要目标板维护权限")
 	}
 	if !r.only("target_id", "target_generation", "binding_revision", "artifact_id") || m["connection_id"] != nil || m["key"] != nil {

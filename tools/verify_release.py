@@ -34,6 +34,7 @@ from tools.build_terminal_worker import (check_windows_worker_source, check_work
 from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST, validate as inspect_desktop_runtime
 from tools.build_go_fleet_center import archive_name as center_archive_name, build as build_center
 from tools.frontend_assets import prepare_frontend
+from tools.native_web_assets import LAST_PYTHON, MAX_NATIVE, inspect_native, supports_native
 from tools.build_modbus_driver import ESPHOME, MODBUS, PLATFORMS as DRIVER_PLATFORMS, archive_name as driver_archive
 from tools.build_modbus_driver import verify_archive as verify_driver_archive
 from decklab_core.version import __version__
@@ -205,13 +206,58 @@ def inspect_edition(resources):
     return 'community'
 
 
+def native_resources():
+    from tools.native_station_assets import SCRIPTS, client_download
+    from tools.contract_snapshot import SNAPSHOT
+    return {'mcp-catalog.json': json.loads(SNAPSHOT.read_bytes())['catalog_sha256'],
+            'client-downloads.json': hashlib.sha256(client_download(ROOT)).hexdigest(),
+            **{name: hashlib.sha256((ROOT / name).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+               for name in SCRIPTS}}
+
+
+def check_native_windows(report):
+    from tools.build_desktop_worker import FIELDS, NOTICES, binary_name, sources
+    from tools.check_native_install import _require_clean
+    from tools.package_desktop_runtime import RESOURCE_PATH, WRAPPERS
+
+    _require_clean(report.get('python_inventory'), report['bundle_files'], 'Windows')
+    platform = 'windows-amd64'
+    name = binary_name(platform)
+    worker = report.get('desktop_worker')
+    files = worker.get('files') if isinstance(worker, dict) else None
+    if (not isinstance(files, dict) or set(worker) != FIELDS or worker.get('schema') != 3
+            or worker.get('platform') != platform or worker.get('architecture') != 'amd64'
+            or worker.get('role') != 'desktop-worker' or worker.get('executable') != name
+            or worker.get('source_files') != sources() or not isinstance(files.get(name), dict)
+            or not isinstance(files.get(RESOURCE_PATH + '/' + DESKTOP_MANIFEST), dict)
+            or files[RESOURCE_PATH + '/' + DESKTOP_MANIFEST].get('sha256') != report.get(WINDOWS_DESKTOP_SDK)
+            or not all(isinstance(row, dict) and re.fullmatch('[0-9a-f]{64}', str(row.get('sha256')))
+                       and type(row.get('size')) is int and row['size'] > 0 for row in files.values())):
+        raise ValueError('Missing verified native Windows desktop worker')
+    if (RESOURCE_PATH + '/' + WRAPPERS[platform] not in files
+            or any(files.get('third-party/Go-' + label, {}).get('sha256') != expected
+                   for label, expected in NOTICES.items())):
+        raise ValueError('Missing Windows desktop library or worker notices')
+    if (report.get('platform') != platform or report.get('process_model') != 'split'
+            or report.get('terminal_engine') != 'go' or report.get('web_runtime') != 'go-v1'
+            or report.get('native_gateway_station_registry') is not True
+            or report.get('station_resources') != native_resources()
+            or not re.fullmatch('[0-9a-f]{64}', str(report.get('web_host_sha256')))
+            or report.get('hermes_image') != image_inputs(ROOT)[0]):
+        raise ValueError('Windows installed native station inputs differ from the reviewed build')
+
+
 def check_windows_receipt(path, version, digest, edition, *, terminal_sources=None, windows_terminal_manifest=None,
                           station_registry=False, require_visual_runner=False, visual_sources=None):
     report = json.loads(Path(path).read_text(encoding='utf-8'))
     if (not isinstance(report, dict) or report.get('schema') != 1 or report.get('version') != version
             or report.get('sha256') != digest or report.get('edition') != edition
-            or not all(type(report.get(key)) is int and report[key] > 0
-                       for key in ('bundle_files', 'distribution_notice_sets'))):
+            or type(report.get('bundle_files')) is not int or report['bundle_files'] <= 0):
+        raise ValueError('Windows installed-file verification does not match the exact installer and edition')
+    if version_key(version) > LAST_PYTHON or report.get('web_runtime') == 'go-v1':
+        check_native_windows(report)
+        station_registry = True
+    elif type(report.get('distribution_notice_sets')) is not int or report['distribution_notice_sets'] <= 0:
         raise ValueError('Windows installed-file verification does not match the exact installer and edition')
     if station_registry and (report.get('native_gateway_station_registry') is not True
                              or not re.fullmatch(r'[0-9a-f]{64}', str(report.get('native_gateway_sources_sha256')))):
@@ -335,6 +381,18 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
         subprocess.run(['dpkg-deb', '--extract', str(package), str(root)], check=True)
         installation = inspect_complete_install(root, 'linux-amd64', profile=profile)
         code = root / 'usr/lib/decklab'
+        native = installation.get('web_runtime') == 'go-v1'
+        if native:
+            from tools.check_native_install import inventory, _require_clean
+            from tools.native_station_assets import resource_digests
+            if (installation.get('registry_owner_default') != 'go' or installation.get('terminal_engine') != 'go'
+                    or installation.get('web_runtime_mcp') is not True or installation.get('version') != version
+                    or installation.get('hermes_image') != image_inputs(ROOT)[0]
+                    or resource_digests(code) != native_resources()
+                    or (code / 'mcp-runtime').exists() or (code / 'mcp-runtime').is_symlink()):
+                raise ValueError('Debian native station resources or engine do not match this build')
+            station_registry = True
+        desktop_dir = 'desktop-worker' if native else 'mcp-runtime'
         if require_visual_runner or visual_sources is not None:
             from tools.build_visual_runner import verify as verify_visual_runner
 
@@ -343,7 +401,10 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
             verify_internal_flash_executor(root / 'usr/libexec/decklab/decklab-flash', 'linux-amd64', code)
         if web_compatibility is not None:
             web_compatibility.update(compatibility(code))
-        if hermes_inputs is not None:
+        if native and hermes_inputs is not None:
+            if hermes_inputs != image_inputs(ROOT)[1]:
+                raise ValueError('Hermes image sources differ from the reviewed native image reference')
+        elif hermes_inputs is not None:
             worker_inputs = {'Dockerfile': code / 'packaging/device-agent.Dockerfile',
                              'tools/device_agent_worker.py': code / 'tools/device_agent_worker.py'}
             for name, worker_file in worker_inputs.items():
@@ -367,6 +428,8 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
         if inspect_edition(code) != edition:
             raise ValueError('Expected a matching edition in the Debian package')
         features = debian_feature_version(version)
+        if not native and features > LAST_PYTHON:
+            raise ValueError('A new station must ship a native runtime')
         if features >= (1, 19, 111):
             verify_installed_markdown(code)
         if features > (1, 19, 113) or (code / 'vendor/preact').exists():
@@ -391,24 +454,32 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
         if addon:
             inspect_debian_metadata(addon, 'decklab-desktop', version, edition)
             inspect_station_dependency(addon, version, edition)
-            if (code / 'mcp-runtime').exists():
+            if (code / desktop_dir).exists():
                 raise ValueError('Station already contains the separate desktop runtime')
             desktop_root = root / 'addon'
             subprocess.run(['dpkg-deb', '--extract', str(addon), str(desktop_root)], check=True)
-            desktop_runtime = desktop_root / 'usr/lib/decklab/mcp-runtime'
+            desktop_runtime = desktop_root / 'usr/lib/decklab' / desktop_dir
             for path in desktop_root.rglob('*'):
                 if path.is_file() and not path.is_relative_to(desktop_runtime):
                     raise ValueError('Desktop component contains files outside the desktop runtime')
-            desktop_runtime.rename(code / 'mcp-runtime')
-        if terminal_sources is not None:
+            desktop_runtime.rename(code / desktop_dir)
+        if native:
+            for index, deb in enumerate([package, addon] if addon else [package]):
+                with tempfile.TemporaryDirectory(prefix='decklab-verify-control-') as folder:
+                    control = Path(folder)
+                    subprocess.run(['dpkg-deb', '--control', str(deb), str(control)], check=True)
+                    _require_clean(inventory(root if index == 0 else code / desktop_dir, control=control), 1, 'Linux')
+        if terminal_sources is not None or native:
             check_linux_go_payload(root, (package, addon) if addon else (package,))
         inspect_platform_tools(code / 'platform-tools')
         gateway = verify_gateway(code / 'decklab-mcp-gateway', 'linux-amd64', root / 'usr/share/doc/decklab/mcp-gateway',
                                  station_registry=station_registry)
         if native_sources is not None:
             native_sources[profile] = (gateway.get('source') or {}).get('sha256')
-        inspect_desktop_runtime(code / 'mcp-runtime' / DESKTOP_RUNTIME, 'linux-amd64')
-        runtime = inspect_linux_runtime(code / 'mcp-runtime', 'amd64')
+        inspect_desktop_runtime(code / desktop_dir / DESKTOP_RUNTIME, 'linux-amd64')
+        runtime = inspect_linux_runtime(code / desktop_dir, 'amd64')
+        if native and runtime['schema'] != 3:
+            raise ValueError('Native Debian worker manifest is missing')
         if runtime['schema'] == 2:
             check_target_scripts(code / 'mcp-runtime', code / 'decklab_core')
         for name, digest in runtime['source_files'].items():
@@ -423,7 +494,8 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
 
 def shipped_station_sources(code):
     """Fingerprint distributed application and browser files, excluding installation configuration."""
-    paths = [p for p in code.iterdir() if p.suffix in ('.py', '.html', '.js')]
+    paths = [p for p in code.iterdir() if p.suffix in ('.py', '.html', '.js')
+             or p.name in ('mcp-catalog.json', 'client-downloads.json')]
     for directory in ('decklab_core', 'decklab_fleet', 'static', 'vendor'):
         paths.extend((code / directory).rglob('*'))
     sources = {}
@@ -517,34 +589,42 @@ def inspect_web_assets(path, version, edition, platform='linux', *, station=None
     if station is not None and station['edition'] != edition:
         raise ValueError('Web component base station belongs to a different release channel')
     item = release_file(path)
-    if item['size'] > MAX_WEB_BYTES:
+    if item['size'] > MAX_NATIVE or path.is_symlink():
         raise ValueError('Web component is outside update limits')
     with zipfile.ZipFile(path) as bundle:
-        manifest = archive_manifest(bundle, required)
-        if not isinstance(manifest, dict) or manifest.get('version') != version:
-            raise ValueError('Web component does not match the release version')
-        base = {name: manifest.get(name) for name in ('station_version', 'collector_build_id', 'agent_build_id')}
-        validate_manifest(manifest, required, station if station is not None else dict(base, edition=edition), platform)
-        if station is not None and require_runtime and WEB_ENTRY not in manifest['files']:
-            raise ValueError('The required independent Web component must carry Web service code')
-        if WEB_ENTRY in manifest['files'] and expected_mcp_runtime is not None:
-            if (WEB_MCP_MODULES <= manifest['files'].keys()) != expected_mcp_runtime:
-                raise ValueError('Web component MCP tools do not match the installed predecessor capability')
-        for name, digest in manifest['files'].items():
-            with bundle.open(name) as payload:
-                archived = fingerprint(payload)
-            if source_digests is None:
-                with (ROOT / name).open('rb') as reviewed:
-                    expected = fingerprint(reviewed)['sha256']
-            else:
-                expected = source_digests.get(name)
-            if archived['sha256'] != expected or archived['sha256'] != digest:
-                raise ValueError('Web component asset differs from the reviewed source: ' + name)
+        native = any(name.startswith('web-runtime/') for name in bundle.namelist())
+        if native:
+            manifest = inspect_native(bundle, version, edition, platform, required, station, source_digests, ROOT)
+        else:
+            if item['size'] > MAX_WEB_BYTES:
+                raise ValueError('Web component is outside update limits')
+            manifest = archive_manifest(bundle, required)
+            if not isinstance(manifest, dict) or manifest.get('version') != version:
+                raise ValueError('Web component does not match the release version')
+            base = {name: manifest.get(name) for name in ('station_version', 'collector_build_id', 'agent_build_id')}
+            validate_manifest(manifest, required, station if station is not None else dict(base, edition=edition), platform)
+            if station is not None and require_runtime and WEB_ENTRY not in manifest['files']:
+                raise ValueError('The required independent Web component must carry Web service code')
+            if WEB_ENTRY in manifest['files'] and version_key(version) > LAST_PYTHON:
+                raise ValueError('A new Web component cannot carry a legacy Python runtime')
+            if WEB_ENTRY in manifest['files'] and expected_mcp_runtime is not None:
+                if (WEB_MCP_MODULES <= manifest['files'].keys()) != expected_mcp_runtime:
+                    raise ValueError('Web component MCP tools do not match the installed predecessor capability')
+            for name, digest in manifest['files'].items():
+                with bundle.open(name) as payload:
+                    archived = fingerprint(payload)
+                if source_digests is None:
+                    with (ROOT / name).open('rb') as reviewed:
+                        expected = fingerprint(reviewed)['sha256']
+                else:
+                    expected = source_digests.get(name)
+                if archived['sha256'] != expected or archived['sha256'] != digest:
+                    raise ValueError('Web component asset differs from the reviewed source: ' + name)
     metadata = path.with_suffix('.json')
-    if station is not None and (not metadata.is_file() or metadata.is_symlink()):
+    if (station is not None or native) and (not metadata.is_file() or metadata.is_symlink()):
         raise ValueError('Missing compatibility metadata for the independent Web component')
     if metadata.is_file():
-        expected = release_binding(version, manifest, item, runtime=WEB_ENTRY in manifest['files'], platform=platform)
+        expected = release_binding(version, manifest, item, runtime=native or WEB_ENTRY in manifest['files'], platform=platform)
         with metadata.open('rb') as source:
             data = source.read(MAX_DESCRIPTOR + 1)
         binding = json.loads(data) if len(data) <= MAX_DESCRIPTOR else None
@@ -560,6 +640,9 @@ def inspect_web_update(path, version, edition, platform, installation, *, source
         raise ValueError('An online Web component needs a version newer than its base station')
     if path.name != component_name(platform + '-web-assets', version):
         raise ValueError('Online Web component filename does not match its release')
+    with zipfile.ZipFile(path) as bundle:
+        if any(name.startswith('web-runtime/') for name in bundle.namelist()) and not supports_native(installation, station):
+            raise ValueError('The predecessor does not support a native Web runtime')
     archive = inspect_web_assets(path, version, edition, platform, station=station,
                                  source_digests=source_digests, require_runtime=False,
                                  expected_mcp_runtime=installation_supports_web_mcp(installation))
@@ -607,7 +690,8 @@ def read_web_predecessors(paths, version, edition, commit):
             raise ValueError('Web predecessor receipt does not describe an earlier same-channel station')
         expected = {
             'predecessor_installer': (web_predecessor_installer_name(platform, entry['profile'], base['station_version']), MAX_PACKAGE),
-            'archive': (component_name(platform + '-web-assets', version), MAX_WEB_BYTES),
+            'archive': (component_name(platform + '-web-assets', version),
+                        MAX_NATIVE if version_key(base['station_version']) > LAST_PYTHON else MAX_WEB_BYTES),
             'metadata': (component_name(platform + '-web-assets-metadata', version), MAX_DESCRIPTOR),
         }
         for role, (name, limit) in expected.items():
@@ -650,12 +734,15 @@ def inspect_complete_web_pair(directory, version, edition, platform, *, required
                                         source_digests=source_digests)
 
 
-def check_windows_sdk(archive, station_manifest, complete_manifest):
+def check_windows_sdk(archive, station_manifest, complete_manifest, *, native=False):
     if complete_manifest is not None and complete_manifest != station_manifest:
         raise ValueError('Windows complete and station installs used different desktop SDK inputs')
     if station_manifest is None:
         return  # Historical installed receipts did not include an SDK digest.
     name = (DESKTOP_RUNTIME / DESKTOP_MANIFEST).as_posix()
+    if native:
+        from tools.windows_desktop_component import WORKER
+        name = WORKER + '/' + name
     match = [entry for entry in archive.infolist() if entry.filename == name]
     if (len(match) != 1 or not 0 < match[0].file_size <= 512 * 1024
             or hashlib.sha256(archive.read(match[0])).hexdigest() != station_manifest):
@@ -714,7 +801,8 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
                             'version': version, 'edition': edition}
                 if not isinstance(info, dict) or any(info.get(key) != value for key, value in expected.items()):
                     raise ValueError('Windows desktop archive metadata differs from its station')
-                check_windows_sdk(archive, report.get(WINDOWS_DESKTOP_SDK), windows_sdk_manifest)
+                check_windows_sdk(archive, report.get(WINDOWS_DESKTOP_SDK), windows_sdk_manifest,
+                                  native=report.get('web_runtime') == 'go-v1')
         titanx_kind = platform + '-titanx'
         titanx = Path(directory) / component_name(titanx_kind, version)
         if platform == 'windows' and report.get('titanx_component') is True and not titanx.is_file():

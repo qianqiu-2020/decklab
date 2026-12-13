@@ -6,7 +6,7 @@ import unittest
 from zipfile import ZipFile
 
 from decklab_core.windows_web_update import required_assets
-from tools.build_web_assets import build
+from legacy_web_fixture import build
 from tools.verify_windows_web_predecessor import NOVNC_MANIFEST, verify
 from tools.windows_app_sources import ARCHIVE, stage_archive
 

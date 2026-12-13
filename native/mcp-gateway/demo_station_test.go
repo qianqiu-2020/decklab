@@ -95,6 +95,10 @@ func TestDemoNativeWeb(t *testing.T) {
 		return result
 	}
 	request("api/access", "", "", "https://example.test", 403)
+	access := request("api/access", "", "", "", 200)
+	if len(access["lan_hosts"].([]any)) != 0 || access["board_recovery_authorized"] != false || access["desktop_preview_enabled"] != false || access["desktop_quick_connect_enabled"] != false {
+		t.Fatal("demo advertised hardware or LAN services")
+	}
 	request("api/settings", "{}", "", "", 409)
 	request("api/desktop/quick-open", "{}", "", "", 409)
 	if devices := request("api/devices", "", "", "", 200)["devices"].([]any); len(devices) != 3 {

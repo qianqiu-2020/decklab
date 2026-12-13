@@ -42,7 +42,10 @@ def document_map(platform):
     pairs['tools/ingress_controller_probe.py'] = 'examples/ingress_controller_probe.py'
     if platform == 'windows':
         pairs['README.md'] = 'README-project.md'
-    return pairs
+    # Examples run on a separate client or integrator's development host.
+    # Keep the complete source and its relative links as documentation.
+    return {source: (target + '.md' if source.endswith('.py') else target)
+            for source, target in pairs.items()}
 
 
 def render(source, target, mapping):
@@ -64,6 +67,12 @@ def render(source, target, mapping):
     return LINK.sub(replace, text)
 
 
+def source_example(path):
+    return (f'# {path.name}\n\nSave this example as `{path.name}` on your development computer. '
+            'It requires Python 3 there. DeckLab runs independently on the station.\n\n'
+            '~~~~python\n' + path.read_text(encoding='utf-8').rstrip('\n') + '\n~~~~\n')
+
+
 def publish(destination, platform):
     destination = Path(destination)
     if (destination / 'data').exists():
@@ -76,7 +85,8 @@ def publish(destination, platform):
     if any(not source.is_file() for source, _ in outputs):
         raise ValueError('release documentation source is missing')
     # Validate all links before changing any documentation files.
-    prepared = [(source, target, render(source, target, mapping) if source.suffix == '.md' else None)
+    prepared = [(source, target, render(source, target, mapping) if source.suffix == '.md'
+                 else source_example(source) if source.suffix == '.py' else None)
                 for source, target in outputs]
     for source, target, text in prepared:
         target.parent.mkdir(parents=True, exist_ok=True)
