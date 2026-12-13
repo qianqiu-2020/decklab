@@ -18,6 +18,8 @@ type internalCapture struct {
 	pending      []byte
 	begin, end   string
 	inside, skip bool
+	complete     bool
+	prompt       string
 	display      strings.Builder
 }
 
@@ -34,6 +36,10 @@ func (a *attachment) captureFrame(nonce string) *internalCapture {
 	a.dispatch.Lock()
 	defer a.dispatch.Unlock()
 	p := &internalCapture{w: newWindow(256 << 10), held: a.screen.BeginInternal(), begin: "__SD_B_" + nonce + "__", end: "__SD_E_" + nonce + "__"}
+	if a.display.ready() {
+		tail := a.display.tail
+		p.prompt = string(tail[bytes.LastIndexAny(tail, "\r\n")+1:])
+	}
 	a.private = p
 	return p
 }
@@ -46,8 +52,21 @@ func (a *attachment) finishFrame(p *internalCapture) {
 	a.private = nil
 	p.w.close()
 	if p.held {
-		a.screen.EndInternal(strings.TrimRight(p.display.String(), "\n"))
+		output := strings.TrimRight(p.display.String(), "\n")
+		if p.promptReturned(&a.display) {
+			a.screen.EndSerialSetup(output)
+		} else {
+			a.screen.EndInternal(output)
+		}
 	}
+}
+
+// A single read can contain both the private frame and the next shell
+// prompt. Only let the worker retain the actual cursor line when this
+// frame ended on a fresh line and the idle prompt has returned unchanged.
+func (p *internalCapture) promptReturned(d *serialDisplay) bool {
+	return p.complete && p.prompt != "" && !p.skip && string(p.pending) == p.prompt &&
+		d.ready() && bytes.HasSuffix(d.tail, []byte(p.end+"\r\n"+p.prompt))
 }
 
 func (p *internalCapture) receive(a *attachment, data []byte, off int64) {
@@ -89,14 +108,16 @@ func (p *internalCapture) line(a *attachment, b []byte) {
 		b = b[system[0]:]
 	}
 	line := strings.TrimSpace(stationshell.Clean(b))
+	p.complete = false
 	switch {
 	case line == p.begin:
 		p.inside = true
 		return
 	case line == p.end:
+		p.complete = p.inside && string(b) == p.end
 		p.inside = false
 		return
-	case line == "" || strings.Contains(line, "__decklab_transfer"):
+	case line == "" || strings.Contains(line, "__decklab_transfer") || strings.HasPrefix(line, "__SD_"):
 		return
 	case system != nil:
 		a.banners.observe(append(b[:len(b):len(b)], '\n'))
