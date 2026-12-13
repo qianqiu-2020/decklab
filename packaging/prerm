@@ -1,29 +1,51 @@
 #!/bin/sh
 set -e
 # Releases up to 1.19.185 count OS threads to decide if the runner is
-# idle. Stop a confirmed idle native runner before handing control back.
+# idle. Stop a confirmed idle runner before handing control back.
 if [ "$1" = upgrade ] && [ -n "${2:-}" ] && [ -d /run/systemd/system ] &&
-   dpkg --compare-versions "$2" le 1.19.185 &&
-   systemctl is-active --quiet decklab-agent-runner.service; then
+   dpkg --compare-versions "$2" le 1.19.185; then
+  unit_active() {
+    state=$(systemctl show --property=ActiveState --value "$1") || exit 1
+    case "$state" in active) return 0;; inactive|failed) return 1;; *) exit 1;; esac
+  }
+  unit_active decklab-agent-runner.service || exit 0
+  agent_pid=
   agent_idle() {
     pid=$(systemctl show --property=MainPID --value decklab-agent-runner.service) || return 1
+    case "$pid" in ''|0|*[!0-9]*) return 1;; esac
+    [ -z "$agent_pid" ] || [ "$agent_pid" = "$pid" ] || return 1
+    agent_pid=$pid
     /usr/lib/decklab/decklab-mcp-gateway station-agent idle /run/decklab-agent-runner/control.sock "$pid"
   }
   if ! agent_idle; then
     echo 'decklab: finish active Agent work before downgrading' >&2
     exit 1
   fi
-  web_unit=decklab.service
-  if systemctl is-active --quiet decklab-web.service; then web_unit=decklab-web.service; fi
-  resume_web=false
-  if systemctl is-active --quiet "$web_unit"; then
+  web_unit=none
+  for unit in decklab.service decklab-web.service; do
+    if unit_active "$unit"; then
+      [ "$web_unit" = none ] || exit 1
+      web_unit=$unit
+    fi
+  done
+  # A successful downgrade installs an older postinst. Keep one bounded
+  # receipt in /run, keyed to this dpkg PID and its start time, for aborts.
+  case "${DPKG_MAINTSCRIPT_PACKAGE:-}" in decklab|decklab-station) ;; *) exit 1;; esac
+  receipt=/run/decklab-downgrade-"$DPKG_MAINTSCRIPT_PACKAGE"
+  started=$(awk '{print $22}' "/proc/$PPID/stat")
+  case "$started" in ''|*[!0-9]*) exit 1;; esac
+  tmp=$(mktemp "$receipt.XXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  printf '%s %s %s %s\n' "$PPID" "$started" "$2" "$web_unit" > "$tmp"
+  mv -fT "$tmp" "$receipt"
+  trap - EXIT
+  if [ "$web_unit" != none ]; then
     deb-systemd-invoke stop "$web_unit"
-    if systemctl is-active --quiet "$web_unit"; then exit 1; fi
-    resume_web=true
+    if unit_active "$web_unit"; then exit 1; fi
   fi
   if ! agent_idle || ! deb-systemd-invoke stop decklab-agent-runner.service ||
-     systemctl is-active --quiet decklab-agent-runner.service; then
-    if $resume_web; then deb-systemd-invoke start "$web_unit"; fi
+     unit_active decklab-agent-runner.service; then
+    if [ "$web_unit" != none ]; then deb-systemd-invoke start "$web_unit"; fi
     echo 'decklab: could not safely stop the Agent before downgrading' >&2
     exit 1
   fi

@@ -68,6 +68,68 @@ func TestUpdateAgentIdle(t *testing.T) {
 	}
 }
 
+func TestUpdateAgentRunnerAcrossMigration(t *testing.T) {
+	const previous = "/usr/bin/python3\x00-m\x00decklab_core.control_server\x00--serve-agent\x00/run/decklab-agent-runner/control.sock\x00"
+	const current = "/usr/lib/decklab/decklab-mcp-gateway\x00station-agent\x00--socket\x00" + agentSocket + "\x00"
+	for _, tc := range []struct {
+		name, args, tasks, last string
+		reply, want             bool
+	}{
+		{"legacy-idle", previous, "1", "843", false, true},
+		{"legacy-busy", previous, "2", "843", true, false},
+		{"legacy-unknown", previous, "[not set]", "843", false, false},
+		{"legacy-replaced", previous, "1", "844", false, false},
+		{"different-role", strings.Replace(previous, "--serve-agent", "--agent-socket", 1), "1", "843", false, false},
+		{"different-socket", previous + "--other\x00", "1", "843", false, false},
+		{"missing-process", "", "1", "843", true, false},
+		{"native-busy", current, "1", "843", false, false},
+		{"native-idle", current, "7", "843", true, true},
+		{"native-replaced", current, "7", "844", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sampled := false
+			run := func(_ context.Context, path string, args ...string) (string, error) {
+				if path != "/usr/bin/systemctl" || len(args) != 5 || !slices.Equal(args[:3], []string{"show", "decklab-agent-runner.service", "-p"}) || args[4] != "--value" {
+					t.Fatal("unexpected command")
+				}
+				switch args[3] {
+				case "TasksCurrent":
+					if tc.args != previous {
+						t.Fatal("thread count may only be used for the old packaged runner")
+					}
+					return tc.tasks, nil
+				case "MainPID":
+					if sampled {
+						return tc.last, nil
+					}
+					sampled = true
+					return "843", nil
+				}
+				t.Fatal("unexpected service property")
+				return "", nil
+			}
+			read := func(path string) ([]byte, error) {
+				if path != "/proc/843/cmdline" || !sampled {
+					t.Fatal("unexpected process")
+				}
+				if tc.args == "" {
+					return nil, os.ErrNotExist
+				}
+				return []byte(tc.args), nil
+			}
+			probe := func(_ context.Context, socket string, pid int) bool {
+				if tc.args == previous || socket != agentSocket || pid != 843 {
+					t.Fatal("wrong private health probe")
+				}
+				return tc.reply
+			}
+			if serviceAgentIdle(t.Context(), 843, run, read, probe) != tc.want {
+				t.Fatal("invalid idle decision")
+			}
+		})
+	}
+}
+
 func TestUpdateSocketProtocolAndInterruption(t *testing.T) {
 	token := strings.Repeat("a", 64)
 	for _, line := range []string{"1.2.3", "desktop 1.2.3", "titanx 1.2.3", "web 1.2.3", "web-rollback 1.2.3 " + token} {

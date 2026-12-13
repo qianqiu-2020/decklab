@@ -162,14 +162,47 @@ func execute(ctx context.Context, path string, args ...string) (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
-// CheckAgentIdle asks the package-owned Unix service about pending work.
-// A stale socket, another PID or an old reply cannot authorize a restart.
+const agentSocket = "/run/decklab-agent-runner/control.sock"
+
+// A busy .185 runner can survive installation until the next safe restart.
+// Only that package's exact Unix launch command may use the old thread count.
 func CheckAgentIdle(socket string, pid int) bool {
+	return checkAgentIdle(context.Background(), socket, pid, execute)
+}
+
+func checkAgentIdle(parent context.Context, socket string, pid int, run command) bool {
 	if pid < 1 || !filepath.IsAbs(socket) {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
+	if socket != agentSocket {
+		return nativeAgentIdle(ctx, socket, pid)
+	}
+	return serviceAgentIdle(ctx, pid, run, os.ReadFile, nativeAgentIdle)
+}
+
+func serviceAgentIdle(ctx context.Context, pid int, run command, readFile func(string) ([]byte, error), native func(context.Context, string, int) bool) bool {
+	property := func(name, want string) bool {
+		value, err := run(ctx, "/usr/bin/systemctl", "show", "decklab-agent-runner.service", "-p", name, "--value")
+		return err == nil && value == want
+	}
+	id := strconv.Itoa(pid)
+	if !property("MainPID", id) {
+		return false
+	}
+	args, err := readFile("/proc/" + id + "/cmdline")
+	if err != nil || len(args) == 0 {
+		return false
+	}
+	const legacy = "/usr/bin/python3\x00-m\x00decklab_core.control_server\x00--serve-agent\x00" + agentSocket + "\x00"
+	if string(args) == legacy {
+		return property("TasksCurrent", "1") && property("MainPID", id)
+	}
+	return native(ctx, agentSocket, pid) && property("MainPID", id)
+}
+
+func nativeAgentIdle(ctx context.Context, socket string, pid int) bool {
 	tr := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 4096,
 		DialContext: func(c context.Context, _, _ string) (net.Conn, error) { return connect(c, socket) }}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/healthz", nil)
@@ -193,7 +226,7 @@ func CheckAgentIdle(socket string, pid int) bool {
 func (s *Service) agentIdle(ctx context.Context, socket string) bool {
 	value, err := s.run(ctx, "/usr/bin/systemctl", "show", "decklab-agent-runner.service", "-p", "MainPID", "--value")
 	pid, parseErr := strconv.Atoi(value)
-	return err == nil && parseErr == nil && (pid == 0 || CheckAgentIdle(socket, pid))
+	return err == nil && parseErr == nil && (pid == 0 || checkAgentIdle(ctx, socket, pid, s.run))
 }
 
 func (s *Service) lease(ctx context.Context) (net.Conn, error) {
@@ -219,7 +252,7 @@ func (s *Service) lease(ctx context.Context) (net.Conn, error) {
 	}
 	check, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if !s.agentIdle(check, "/run/decklab-agent-runner/control.sock") {
+	if !s.agentIdle(check, agentSocket) {
 		c.Close()
 		return nil, errors.New("设备助手或图形用例仍在运行，请结束后再升级")
 	}
