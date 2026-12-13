@@ -7,6 +7,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+
+	"decklab/mcp-gateway/internal/stationpath"
 )
 
 func identical(x, y any) bool {
@@ -66,8 +68,7 @@ func verifyStages(ctx context.Context, workspace string, steps []any, bundle Doc
 			return staleLoader
 		}
 		path := str(stage, "path")
-		resolved, e := filepath.EvalSymlinks(path)
-		if e != nil || resolved != path {
+		if !stationpath.Physical(path) {
 			return staleLoader
 		}
 		rel, e := filepath.Rel(workspace, path)

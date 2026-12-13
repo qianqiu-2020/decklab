@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationimage"
+	"decklab/mcp-gateway/internal/stationpath"
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
@@ -71,8 +72,7 @@ func payloadFile(roots []string, path string) (*os.File, error) {
 		if e != nil || !filepath.IsLocal(rel) {
 			continue
 		}
-		clean, e := filepath.EvalSymlinks(path)
-		if e != nil || clean != path {
+		if !stationpath.Physical(path) {
 			return nil, bad
 		}
 		r, e := os.OpenRoot(base)

@@ -15,6 +15,7 @@ import (
 	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationimage"
+	"decklab/mcp-gateway/internal/stationpath"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/strictjson"
 )
@@ -139,7 +140,7 @@ func (s *Station) importImage(r request, action string) (int, object, error) {
 	if lookup {
 		return 404, nil, problem(404, "找不到与路径和请求编号匹配的镜像导入")
 	}
-	if !stationimage.Physical(path) {
+	if !stationpath.Physical(path) {
 		return 400, nil, problem(400, "请输入可访问的控制机绝对路径")
 	}
 	initial, e := os.Lstat(path)
@@ -194,7 +195,7 @@ func (j *job) importArchive(path string, initial os.FileInfo) (object, error) {
 	unchanged := func() bool {
 		stat, e := f.Stat()
 		dest, de := os.Lstat(path)
-		return e == nil && de == nil && os.SameFile(initial, stat) && os.SameFile(initial, dest) && member.Matches(stat) && stationimage.Physical(path)
+		return e == nil && de == nil && os.SameFile(initial, stat) && os.SameFile(initial, dest) && member.Matches(stat) && stationpath.Physical(path)
 	}
 	if !unchanged() {
 		return nil, bad

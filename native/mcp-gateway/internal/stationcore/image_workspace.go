@@ -15,6 +15,7 @@ import (
 	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationimage"
+	"decklab/mcp-gateway/internal/stationpath"
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
@@ -54,7 +55,7 @@ func (s *Station) locateImage(ctx context.Context, o stationartifact.Owner, id s
 		}
 		path = text(doc, "root_path")
 		rel, e := filepath.Rel(dir, path)
-		if e != nil || !filepath.IsLocal(rel) || !stationimage.Physical(path) {
+		if e != nil || !filepath.IsLocal(rel) || !stationpath.Physical(path) {
 			return w, stale
 		}
 	}

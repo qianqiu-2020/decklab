@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/stationpath"
 )
 
 // Copy into the task's new directory only. Try a copy-on-write clone before
@@ -170,7 +172,7 @@ func (t *Tree) Replace(ctx context.Context, m Member, src io.Reader, want string
 	if e = ctx.Err(); e != nil {
 		return e
 	}
-	if info, e := root.Lstat(name); e != nil || !m.Matches(info) || !Physical(filepath.Join(t.Root, name)) {
+	if info, e := root.Lstat(name); e != nil || !m.Matches(info) || !stationpath.Physical(filepath.Join(t.Root, name)) {
 		return ErrChanged
 	}
 	if checksumFile != "" {

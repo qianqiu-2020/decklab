@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 
+	"decklab/mcp-gateway/internal/stationpath"
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
@@ -154,8 +155,7 @@ func OwnedWorkspace(base, path string) bool {
 	if !(parent == filepath.Join(base, "cache") && planName.MatchString(name) || parent == filepath.Join(base, "images") && digestRE.MatchString(name)) {
 		return false
 	}
-	resolved, e := filepath.EvalSymlinks(path)
-	if e != nil || resolved != path {
+	if !stationpath.Physical(path) {
 		return false
 	}
 	st, e := os.Lstat(path)

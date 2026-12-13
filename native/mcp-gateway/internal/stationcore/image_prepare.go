@@ -15,6 +15,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationpath"
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
@@ -50,7 +51,7 @@ func (s *Station) openPreparation(digest string) (string, string, error) {
 	if e := os.MkdirAll(filepath.Dir(dir), 0700); e != nil {
 		return "", "", bad
 	}
-	if real, e := filepath.EvalSymlinks(filepath.Dir(dir)); e != nil || real != filepath.Dir(dir) {
+	if !stationpath.Physical(filepath.Dir(dir)) {
 		return "", "", bad
 	}
 	root, e := os.OpenRoot(filepath.Dir(dir))

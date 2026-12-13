@@ -15,6 +15,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationimage"
+	"decklab/mcp-gateway/internal/stationpath"
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
@@ -35,7 +36,7 @@ func (s *Station) workDir(ctx context.Context, id string, bytes int64) (string, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	base := filepath.Join(s.flashRoot(), "workdirs")
-	if os.MkdirAll(base, 0700) != nil || !stationimage.Physical(base) {
+	if os.MkdirAll(base, 0700) != nil || !stationpath.Physical(base) {
 		return "", nil, bad
 	}
 	_, free, ok := disk(base)
@@ -62,7 +63,7 @@ func (s *Station) workDir(ctx context.Context, id string, bytes int64) (string, 
 }
 func (s *Station) discardWorkDir(id string) {
 	base := filepath.Join(s.flashRoot(), "workdirs")
-	if !taskID.MatchString(id) || !stationimage.Physical(base) {
+	if !taskID.MatchString(id) || !stationpath.Physical(base) {
 		return
 	}
 	r, e := os.OpenRoot(base)

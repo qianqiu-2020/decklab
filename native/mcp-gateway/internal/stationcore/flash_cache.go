@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationpath"
 )
 
 const flashCacheLimit int64 = 64 << 30
@@ -50,7 +51,7 @@ func (s *Station) reserveWorkspace(ctx context.Context, limit, minBytes int64) (
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return "", 0, nil, denied
 	}
-	if real, e := filepath.EvalSymlinks(dir); e != nil || real != dir {
+	if !stationpath.Physical(dir) {
 		return "", 0, nil, denied
 	}
 	_, free, ok := disk(dir)

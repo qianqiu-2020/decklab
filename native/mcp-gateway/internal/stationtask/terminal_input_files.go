@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"decklab/mcp-gateway/internal/stationpath"
 )
 
 const terminalAuditApplicationID = 0x444c4941
@@ -52,8 +54,7 @@ func terminalAuditFileInfo(path string, directory bool) (os.FileInfo, error) {
 		// Closing an unrelated fd can release SQLite's POSIX process locks.
 		return info, nil
 	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil || !strings.EqualFold(resolved, path) {
+	if !stationpath.Physical(path) {
 		return nil, terminalAuditUnavailable
 	}
 	file, err := os.Open(path)
@@ -68,6 +69,20 @@ func terminalAuditFileInfo(path string, directory bool) (os.FileInfo, error) {
 		return nil, terminalAuditUnavailable
 	}
 	return pinned, nil
+}
+
+// SQLite can remove a WAL or shared-memory file when the last connection
+// closes. Check its type in one lookup under the validated directory. Opening
+// it here can race with deletion or cause a Windows sharing violation.
+func checkTerminalSidecar(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !stationpath.Regular(info) || runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
+		return terminalAuditUnavailable
+	}
+	return nil
 }
 
 func (files terminalAuditFiles) path(key string) (string, error) {
@@ -92,7 +107,7 @@ func (files terminalAuditFiles) check(key string) (terminalAuditFileSnapshot, er
 		return snapshot, err
 	}
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-		if _, err := terminalAuditFileInfo(path+suffix, false); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := checkTerminalSidecar(path + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return snapshot, err
 		}
 	}

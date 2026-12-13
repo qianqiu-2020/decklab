@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationpath"
 )
 
 const MaxDescriptor = 8 << 20
@@ -44,15 +45,8 @@ func Archive(name string) bool {
 	}
 	return false
 }
-func Physical(path string) bool {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return false
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	return err == nil && resolved == path
-}
 func directoryRoot(path string) (*os.Root, error) {
-	if !Physical(path) {
+	if !stationpath.Physical(path) {
 		return nil, ErrDirectory
 	}
 	root, e := os.OpenRoot(path)
@@ -191,7 +185,7 @@ func (m Member) Matches(info os.FileInfo) bool {
 }
 func (t *Tree) Open(m Member) (*os.File, error) {
 	name := filepath.FromSlash(m.Name)
-	if !filepath.IsLocal(name) || !Physical(filepath.Join(t.Root, name)) {
+	if !filepath.IsLocal(name) || !stationpath.Physical(filepath.Join(t.Root, name)) {
 		return nil, ErrMember
 	}
 	root, e := directoryRoot(t.Root)
