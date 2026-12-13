@@ -331,6 +331,8 @@ func (s *Station) handle(r request) (int, object, error) {
 				return s.submitAndWait(r, 270*time.Second)
 			}
 			return s.submitAndWait(r, time.Minute)
+		case "image-prepare":
+			return s.startImagePreparation(r)
 		case "image-download":
 			return s.startImageDownload(r)
 		case "flash-stream":

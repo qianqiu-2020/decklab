@@ -1,0 +1,146 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"context"
+	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationimage"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestOfflineImagePreparation(t *testing.T) {
+	program := os.Getenv("DECKLAB_TEST_FLASH_EXECUTOR")
+	if program == "" {
+		t.Skip("host image helper not selected")
+	}
+	f := apiStation(t, false)
+	file := f.stageNamed(t, "disk.img", []byte(strings.Repeat("abcd", 4096)))
+	exe := stationflash.Executor(program, f.s.flashRoot())
+	var runs atomic.Int32
+	f.s.config.Flash = func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
+		if op != "prepare-image" {
+			panic("host-only test cannot dispatch USB")
+		}
+		runs.Add(1)
+		return exe(ctx, op, q, event)
+	}
+	m := object{"id": file["id"], "request_id": randomID()}
+	first := child(f.call(t, "image-prepare", m, 202), "task")
+	id := text(first, "id")
+	if second := child(f.call(t, "image-prepare", m, 202), "task"); second["id"] != id {
+		t.Fatal(second)
+	}
+	row := f.waitJob(t, id)
+	raw, _ := json.Marshal(row["result"])
+	if row["state"] != "completed" || child(row, "flash")["cleanup_confirmed"] != true || child(row, "progress")["phase"] != "image-preparation-ready" || strings.Contains(string(raw), f.s.config.Base) {
+		t.Fatal(row)
+	}
+	delete(m, "request_id")
+	if again := child(f.call(t, "image-prepare", m, 202), "task"); again["id"] != id || runs.Load() != 1 {
+		t.Fatal("prepared image was not reused", again)
+	}
+	if q := child(f.call(t, "artifact?id="+text(file, "id"), nil, 200), "artifact"); q["state"] != "ready" {
+		t.Fatal(q)
+	}
+	dir := f.s.imageDir(text(file, "sha256"))
+	if e := os.Remove(filepath.Join(dir, "image-metadata.json")); e != nil {
+		t.Fatal(e)
+	}
+	if fresh := child(f.call(t, "image-prepare", m, 202), "task"); fresh["id"] == id {
+		t.Fatal("obsolete receipt reused")
+	} else {
+		f.waitJob(t, text(fresh, "id"))
+	}
+}
+
+func TestImagePreparationRecovery(t *testing.T) {
+	f := apiStation(t, false)
+	row := f.stageNamed(t, "disk.img", []byte("cached"))
+	f.s.config.Flash = func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
+		return nil, &stationflash.Failure{Message: "worker cleanup unconfirmed", CleanupUnknown: true}
+	}
+	p := object{"id": row["id"]}
+	id := text(child(f.call(t, "image-prepare", p, 202), "task"), "id")
+	task := f.waitJob(t, id)
+	detail := child(task, "flash")
+	if task["state"] != "failed" || detail["recovery_required"] != true || detail["cleanup_confirmed"] != false {
+		t.Fatal(task)
+	}
+	if again := child(f.call(t, "image-prepare", p, 202), "task"); again["id"] != id {
+		t.Fatal(again)
+	}
+	f.call(t, "artifact-delete", p, 409)
+	confirm := object{"action": "recover", "task_id": id, "attempt_id": randomID(), "confirm_stopped": true, "reason": "fixture worker exited"}
+	f.call(t, "image-prepare", confirm, 409)
+	confirm["attempt_id"] = detail["attempt_id"]
+	for range 2 {
+		task := child(f.call(t, "image-prepare", confirm, 200), "task")
+		if task["state"] != "failed" || child(task, "flash")["recovery_required"] != false || child(child(task, "flash"), "recovery_confirmation")["reason"] != confirm["reason"] {
+			t.Fatal(task)
+		}
+	}
+	if got := child(f.call(t, "artifact?id="+text(row, "id"), nil, 200), "artifact"); got["state"] != "ready" {
+		t.Fatal(got)
+	}
+}
+func TestAutoPrepareImages(t *testing.T) {
+	f := apiStation(t, false)
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	f.s.config.Flash = func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
+		if e := event(object{"phase": "checking-image-sha256", "done": int64(2), "total": 3}); e != nil {
+			return nil, e
+		}
+		calls.Add(1)
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return object{"artifact_sha256": child(q, "artifact")["sha256"], "files": []any{object{"name": "image.bin"}}}, nil
+	}
+	f.s.config.FetchImage = func(context.Context, stationimage.FetchRequest) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, ContentLength: 3, Body: io.NopCloser(strings.NewReader("abc"))}, nil
+	}
+	id := text(child(f.call(t, "image-download", object{"url": "https://images.example.test/disk.img", "request_id": randomID()}, 202), "task"), "id")
+	downloaded := f.waitJob(t, id)
+	task := child(child(downloaded, "result"), "preparation_task")
+	if downloaded["state"] != "completed" || task["kind"] != "image-prepare" {
+		t.Fatal(downloaded)
+	}
+	for deadline := time.Now().Add(time.Second); calls.Load() == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	f.call(t, "task-cancel", object{"id": task["id"]}, 200)
+	if cancelled := f.waitJob(t, text(task, "id")); cancelled["state"] != "cancelled" || child(cancelled, "flash")["cleanup_confirmed"] != true {
+		t.Fatal(cancelled)
+	}
+	close(gate)
+	for _, suffix := range []string{".img", ".txt", ".ZIP"} {
+		file := child(f.call(t, "artifact-create", object{"name": "file" + suffix, "size": 3, "serial": "BOARD-1", "connection_id": f.a.id}, 200), "artifact")
+		f.call(t, "artifact-append", object{"serial": "BOARD-1", "id": file["id"], "offset": 0, "data_b64": base64.StdEncoding.EncodeToString([]byte("def"))}, 200)
+		seal := f.call(t, "artifact-seal", object{"id": file["id"], "prepare_image": true, "serial": "BOARD-1"}, 200)
+		if suffix == ".txt" {
+			if seal["preparation_task"] != nil {
+				t.Fatal(seal)
+			}
+			continue
+		}
+		if row := f.waitJob(t, text(child(seal, "preparation_task"), "id")); row["state"] != "completed" {
+			t.Fatal(row)
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatal(calls.Load())
+	}
+}

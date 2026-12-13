@@ -104,6 +104,9 @@ func (s *Station) handleArtifact(r request) (int, object, error) {
 		return 0, nil, e
 	}
 	result := object{"artifact": row}
+	if r.path == "artifact-seal" && m["prepare_image"] == true {
+		s.prepareAfterUpload(r, row, result)
+	}
 	if r.path == "artifact-create" && text(m, "target_id") != "" {
 		result["ok"] = true
 	}

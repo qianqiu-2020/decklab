@@ -296,5 +296,7 @@ func (j *job) fetchToCache(serial, link, name, sha string, sources map[string]st
 	if e = d.Stage("image-ready", ready.Size, ready.Size); e != nil {
 		return nil, e
 	}
-	return object{"artifact": cachedImage(ready), "download": info}, nil
+	result := object{"artifact": cachedImage(ready), "download": info}
+	j.s.prepareAfterUpload(j.r, ready, result)
+	return result, nil
 }

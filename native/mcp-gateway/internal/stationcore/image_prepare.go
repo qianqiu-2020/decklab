@@ -90,8 +90,7 @@ func (j *job) prepareImage(row *stationartifact.Record, check func() error, even
 	if row.Direction != "upload" || !stationtask.ValidDigest(row.SHA256) {
 		return nil, problem(409, "a sealed image artifact is required")
 	}
-	var result object
-	_, err := j.flashWork(time.Hour, check, false, func(ctx context.Context) (object, error) {
+	return j.flashWork(time.Hour, check, false, func(ctx context.Context) (object, error) {
 		unlock, e := s.flashCache.imageLock(ctx, row.SHA256)
 		if e != nil {
 			return nil, e
@@ -100,55 +99,61 @@ func (j *job) prepareImage(row *stationartifact.Record, check func() error, even
 		if e = ctx.Err(); e != nil {
 			return nil, e
 		}
-		dir, seal, e := s.openPreparation(row.SHA256)
-		if e != nil {
-			return nil, e
-		}
-		budget, release, e := s.imageBudget(ctx, dir, row.Size)
-		if e != nil {
-			return nil, e
-		}
-		defer release()
-		artifact := s.imageArtifact(row)
-		req := object{"version": 1, "artifact": artifact, "workspace": dir, "max_expanded_bytes": int64(32 << 30), "max_cache_bytes": budget}
-		op := "prepare-image"
-		origin := strings.TrimSuffix(text(artifact, "path"), ".bin") + ".directory.json"
-		if _, e := os.Lstat(origin); !errors.Is(e, fs.ErrNotExist) || strings.HasSuffix(row.Name, ".directory") {
-			return nil, problem(409, "目录来源记录需要重新核验，请重新选择控制机目录")
-		}
-		value, e := s.config.Flash(ctx, op, req, event)
-		if e != nil {
-			if confirmedCleanup(e) {
-				if _, e := os.Lstat(filepath.Join(dir, seal)); errors.Is(e, fs.ErrNotExist) && stationflash.OwnedWorkspace(s.flashRoot(), dir) {
-					if r, e := os.OpenRoot(filepath.Dir(dir)); e == nil {
-						r.RemoveAll(row.SHA256)
-						r.Close()
-					}
+		return s.prepareLocked(ctx, row, event)
+	})
+}
+
+// The digest lock also covers claiming and releasing the persistent hold.
+func (s *Station) prepareLocked(ctx context.Context, row *stationartifact.Record, event stationflash.EventSink) (object, error) {
+	dir, seal, e := s.openPreparation(row.SHA256)
+	if e != nil {
+		return nil, e
+	}
+	budget, release, e := s.imageBudget(ctx, dir, row.Size)
+	if e != nil {
+		return nil, e
+	}
+	defer release()
+	artifact := s.imageArtifact(row)
+	req := object{"version": 1, "artifact": artifact, "workspace": dir, "max_expanded_bytes": int64(32 << 30), "max_cache_bytes": budget}
+	op := "prepare-image"
+	origin := strings.TrimSuffix(text(artifact, "path"), ".bin") + ".directory.json"
+	if _, e := os.Lstat(origin); !errors.Is(e, fs.ErrNotExist) || strings.HasSuffix(row.Name, ".directory") {
+		return nil, problem(409, "目录来源记录需要重新核验，请重新选择控制机目录")
+	}
+	value, e := s.config.Flash(ctx, op, req, event)
+	if e != nil {
+		if confirmedCleanup(e) {
+			if _, e := os.Lstat(filepath.Join(dir, seal)); errors.Is(e, fs.ErrNotExist) && stationflash.OwnedWorkspace(s.flashRoot(), dir) {
+				if r, e := os.OpenRoot(filepath.Dir(dir)); e == nil {
+					r.RemoveAll(row.SHA256)
+					r.Close()
 				}
 			}
+		}
+		return nil, e
+	}
+	if path := value["receipt_path"]; path != nil && path != "" {
+		if path != filepath.Join(dir, seal) {
+			return nil, problem(502, "image receipt outside preparation directory")
+		}
+		reused := value["reused"] == true
+		value, e = stationflash.ReadReceipt(dir, seal, 16<<20)
+		if e != nil {
 			return nil, e
 		}
-		if path := value["receipt_path"]; path != nil && path != "" {
-			if path != filepath.Join(dir, seal) {
-				return nil, problem(502, "image receipt outside preparation directory")
-			}
-			reused := value["reused"] == true
-			value, e = stationflash.ReadReceipt(dir, seal, 16<<20)
-			if e != nil {
-				return nil, e
-			}
-			value["reused"] = reused
-		}
-		files, _ := value["files"].([]any)
-		if value["artifact_sha256"] != row.SHA256 || len(files) == 0 {
-			return nil, problem(502, "invalid image preparation receipt")
-		}
-		now := time.Now()
-		os.Chtimes(dir, now, now)
-		result = value
-		return result, nil
-	})
-	return result, err
+		value["reused"] = reused
+	}
+	files, _ := value["files"].([]any)
+	if value["artifact_sha256"] != row.SHA256 || len(files) == 0 {
+		return nil, problem(502, "invalid image preparation receipt")
+	}
+	if e = stationflash.PreparedMetadata(ctx, s.flashRoot(), dir, value, event); e != nil {
+		return nil, e
+	}
+	now := time.Now()
+	os.Chtimes(dir, now, now)
+	return value, nil
 }
 
 type imageSources struct {

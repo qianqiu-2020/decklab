@@ -748,6 +748,18 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             image = rpc('create_flash_artifact',target=target,name='fixture.img',size=6)['artifact']['id']
             request('/api/artifact-append',dict(id=image,offset=0,data_b64='YWJjZGVm'))
             rpc('seal_artifact',artifact_id=image)
+            prepare_id = secrets.token_hex(12)
+            prep = rpc('prepare_cached_image', artifact_id=image, request_id=prepare_id)['task']
+            for _ in range(80):
+                done = request('/api/task?id=' + prep['id'])['task']
+                if done['state'] not in ('queued', 'running'):
+                    break
+                time.sleep(.05)
+            self.assertEqual(done['state'], 'completed', done.get('error'))
+            self.assertEqual(done['targets'][0]['connection_id'], 'image-prepare:' + image)
+            self.assertNotIn('path', done['result']['artifact'])
+            self.assertEqual(request('/api/image-prepare', dict(id=image, request_id=prepare_id))['task']['id'],
+                             prep['id'])
             preview = dict(target=target,request_id=secrets.token_hex(12),artifact_id=image,
                            mode='full',binding_revision=caps['binding_revision'])
             planned = rpc('preview_flash',**preview)['task']

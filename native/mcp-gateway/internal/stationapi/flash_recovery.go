@@ -10,16 +10,25 @@ import (
 
 // Recovery must work with a disconnected USB target. The saved generation
 // is matched against the task and never replaced by a new device scan.
-func (s *Session) confirmFlash(ctx context.Context, args Object) (Object, error) {
+func (s *Session) confirmWorker(ctx context.Context, args Object, image bool) (Object, error) {
 	id, attempt := str(args, "task_id"), str(args, "attempt_id")
 	reason := strings.TrimSpace(str(args, "reason"))
 	if args["confirm_stopped"] != true || !receiptID.MatchString(id) || attempt == "" || reason == "" || len(reason) > 2048 || strings.ContainsFunc(reason, func(c rune) bool { return c < 32 || c >= 127 && c <= 159 }) {
 		return nil, errors.New("Review the task, attempt ID and operator's reason before confirming that the original worker stopped")
 	}
 	target := obj(args, "target")
-	v, e := s.flashScope(ctx, target, false, true)
-	if e != nil {
-		return nil, e
+	var v flashScope
+	if image {
+		if s.actor != "web" {
+			return nil, errOwner
+		}
+		target = nil
+	} else {
+		var e error
+		v, e = s.flashScope(ctx, target, false, true)
+		if e != nil {
+			return nil, e
+		}
 	}
 	unlock, e := s.server.writes.try(s.operationKey("flash-recovery:" + id))
 	if e != nil {
@@ -35,6 +44,9 @@ func (s *Session) confirmFlash(ctx context.Context, args Object) (Object, error)
 		f := obj(t, "flash")
 		if t["id"] != id || f["attempt_id"] != attempt {
 			return false
+		}
+		if image {
+			return t["kind"] == "image-prepare"
 		}
 		if v.ID == "" {
 			return true
@@ -90,7 +102,13 @@ func (s *Session) confirmFlash(ctx context.Context, args Object) (Object, error)
 		return nil, errors.New("The reviewed attempt has no pending recovery")
 	}
 	fields["reason"], fields["confirm_stopped"], fields["attempt_id"] = reason, true, attempt
-	doc, _, f := s.command(ctx, "/api/flash-recovery", fields)
+	route := "/api/flash-recovery"
+	if image {
+		route = "/api/image-prepare"
+		delete(fields, "id")
+		fields["action"], fields["task_id"] = "recover", id
+	}
+	doc, _, f := s.command(ctx, route, fields)
 	if f == nil && matches(obj(doc, "task")) {
 		return doc, nil
 	}
@@ -99,6 +117,9 @@ func (s *Session) confirmFlash(ctx context.Context, args Object) (Object, error)
 	}
 	if row, e := read(); e == nil && matches(row) {
 		return Object{"ok": true, "task": row}, nil
+	}
+	if image {
+		return nil, failure("image-recovery-unconfirmed", "Confirmation uncertain. Read original image task "+id+" before acting")
 	}
 	return nil, failure("flash-recovery-unconfirmed", "Confirmation uncertain. Read original flash task "+id+" before acting")
 }
