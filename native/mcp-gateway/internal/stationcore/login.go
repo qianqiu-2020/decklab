@@ -86,7 +86,11 @@ func (s *Station) loginProfile(ctx context.Context, v view, p profile) (profile,
 		}
 		family, written = saved.FlashOS.Family, saved.FlashOS.Updated
 	}
-	if recent := v.a.banners.last.Load(); recent != nil && recent.observed >= written {
+	var recent *banner
+	if v.a != nil {
+		recent = v.a.banners.last.Load()
+	}
+	if recent != nil && recent.observed >= written {
 		family = recent.family
 	} else if v.b != nil {
 		ts, ok := v.b.info["ts"].(float64)

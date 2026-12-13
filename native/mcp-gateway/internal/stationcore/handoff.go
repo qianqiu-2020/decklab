@@ -31,6 +31,31 @@ type priorConnection struct {
 	Geometry json.RawMessage `json:"terminal_geometry,omitempty"`
 }
 
+// Only save observed remote dimensions alongside a complete parser snapshot.
+// The parser viewport alone cannot establish the remote terminal size.
+func (a *attachment) snapshotGeometry() json.RawMessage {
+	if len(a.snapshot) == 0 {
+		return nil
+	}
+	a.dispatch.Lock()
+	defer a.dispatch.Unlock()
+	if a.display.cols == 0 {
+		return nil
+	}
+	raw, _ := json.Marshal(geometry(a.display.cols, a.display.rows))
+	return raw
+}
+
+func (d *serialDisplay) restoreGeometry(raw json.RawMessage, off int64) {
+	var grid struct{ Cols, Rows int }
+	if json.Unmarshal(raw, &grid) != nil || grid.Cols < 20 || grid.Cols > 500 || grid.Rows < 2 || grid.Rows > 200 {
+		return
+	}
+	// No previous input authority, idle prompt or setup success is inherited.
+	d.cols, d.rows = grid.Cols, grid.Rows
+	d.history = []serialGeometry{{off, grid.Cols, grid.Rows}}
+}
+
 type restartRecord struct {
 	Version     int               `json:"version"`
 	Created     *float64          `json:"created"`

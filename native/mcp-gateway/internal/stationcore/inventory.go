@@ -112,6 +112,27 @@ func (s *Station) current(v view) bool {
 }
 
 func (s *Station) candidate(v view, rows []view, history map[string]priorConnection) object {
+	a := v.a
+	if !v.live() || v.b != nil || a.port.Key == "" || time.Now().Before(a.armedUntil) ||
+		a.controllerReady() || a.inspecting.Load() || a.operation.Load() != nil || !s.current(v) {
+		return nil
+	}
+	// A candidate is a display hint only. Skip it during input, probing
+	// and task admission without ever waiting for a writer or the registry.
+	if !a.write.TryLock() {
+		return nil
+	}
+	a.write.Unlock()
+	if !s.jobs.mu.TryLock() {
+		return nil
+	}
+	for _, j := range s.jobs.active {
+		if j.kind == "identify" && j.admission.ConnectionID == a.id {
+			s.jobs.mu.Unlock()
+			return nil
+		}
+	}
+	s.jobs.mu.Unlock()
 	var candidates []object
 	for _, r := range rows {
 		if r.a != nil || r.b == nil {
@@ -193,14 +214,14 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 				degraded = true
 			}
 		}
-		if !degraded && v.live() && !restricted {
+		if !degraded && !restricted && (v.live() || owner && v.b != nil) {
 			if settings, err := s.sshMetadata(ctx, v); err == nil {
 				r["ssh_settings"] = settings
 			} else {
 				degraded = true
 			}
 		}
-		if owner && v.a != nil && v.b == nil && v.live() {
+		if owner && !restricted && v.a != nil && v.b == nil && v.live() {
 			if hint := s.candidate(v, rows, history); hint != nil {
 				r["port_candidate"] = hint
 			}

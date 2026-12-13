@@ -93,7 +93,13 @@ func (s *Station) boardLogin(ctx context.Context, v view, custom *credentials) (
 }
 
 func (s *Station) sshMetadata(ctx context.Context, v view) (object, error) {
-	p, family, e := s.loginProfile(ctx, v, s.localProfile(v.serial(), v.a.port.Key))
+	port := ""
+	if v.a != nil {
+		port = v.a.port.Key
+	} else if v.b != nil {
+		port = v.b.record.LastPath
+	}
+	p, family, e := s.loginProfile(ctx, v, s.localProfile(v.serial(), port))
 	if e != nil {
 		return nil, e
 	}

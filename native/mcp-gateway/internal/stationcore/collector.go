@@ -116,6 +116,7 @@ type Station struct {
 	scan     sync.Mutex
 	ports    map[string]*attachment
 	failed   map[string]*attachment // diagnostic-only, never available for input
+	retries  map[string]readerRetry // protected by scan
 	boards   map[string]*board
 	degraded atomic.Bool
 	wiring   atomic.Pointer[object]
@@ -152,12 +153,14 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 type attachment struct {
 	failCount            int
 	retryAt              time.Time
+	readFailedAt         time.Time // read only after done closes
 	roundTrip            serialRoundTrip
 	captures             *captureHistory
 	rescueNote           atomic.Pointer[string]
 	pause                boardPause
 	echo                 *echoWatch
 	controller           *controllerProbe
+	inspecting           atomic.Bool
 	shells               shellSet
 	verifiedADB          atomic.Pointer[stationadb.Device]
 	updatedLabel         atomic.Pointer[string]
@@ -251,6 +254,9 @@ func (a *attachment) readGeneration() *attachment {
 			recipient.consume(buf[:n])
 		} else if healthy {
 			recipient.health.Store(time.Now().UnixNano())
+		}
+		if err != nil && next == nil && !a.stopping.Load() {
+			a.readFailedAt = time.Now()
 		}
 		done := err != nil || a.stopping.Load()
 		if done {
@@ -484,6 +490,11 @@ func (s *Station) Scan(ctx context.Context) error {
 	for _, p := range found {
 		byKey[p.Key] = p
 	}
+	for key, retry := range s.retries {
+		if !retry.matches(byKey[key], time.Now()) {
+			delete(s.retries, key)
+		}
+	}
 	s.mu.Lock()
 	for key, a := range s.failed {
 		if byKey[key] != a.port {
@@ -505,6 +516,7 @@ func (s *Station) Scan(ctx context.Context) error {
 		case <-s.ctx.Done():
 			return s.ctx.Err()
 		}
+		s.rememberReader(a, byKey[a.port.Key])
 		s.mu.Lock()
 		delete(s.ports, a.port.Key)
 		s.mu.Unlock()
@@ -542,8 +554,6 @@ func (s *Station) Scan(ctx context.Context) error {
 }
 
 func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
-	local := s.localProfile("", p.Key)
-	settings := local.line
 	pending, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "switch-pending", Port: &p.Key})
 	if e != nil {
 		return e
@@ -553,10 +563,9 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 		return e
 	}
 	hash := sha256.Sum256([]byte(p.Key))
-	a := &attachment{echo: &s.echo, port: p, id: randomID(), temporary: hex.EncodeToString(hash[:8]), label: *alias.Label, settings: settings, started: epoch()}
-	line, e := stationuart.OpenLine(p, settings.request())
+	a := &attachment{echo: &s.echo, port: p, id: randomID(), temporary: hex.EncodeToString(hash[:8]), label: *alias.Label, started: epoch()}
+	line, screen, e := s.openReader(ctx, a, pending.SwitchPending != nil)
 	if e != nil {
-		s.noteOpenFailure(a)
 		return e
 	}
 	attached := false
@@ -565,40 +574,20 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 			line.Close()
 		}
 	}()
-	if !stationuart.Attached(s.config.Directory, p) {
-		return errors.New("serial endpoint replaced")
-	}
 	a.device, a.stream = line, newWindow(s.config.Scrollback)
 	a.stop, a.done = make(chan struct{}), make(chan struct{})
 	a.screen = s.terminal.Screen("serial", 80, 24, s.config.Scrollback)
 	a.log.root = s.logs
 	a.log.directory = filepath.Join("_unprovisioned", a.temporary, a.id)
-	v, match := s.prior.match(p, epoch(), uptime())
-	b := s.boards[v.Serial]
 	if pending.SwitchPending != nil {
-		match = false
 		a.armedUntil = autoDeadline(*pending.SwitchPending, time.Now())
 	}
-	for _, existing := range s.ports {
-		if existing.serial() == v.Serial {
-			match = false
-		}
-	}
-	if match && b != nil {
-		valid := func() bool {
-			return s.ctx.Err() == nil && stationuart.Attached(s.config.Directory, p) && s.prior.eligible(epoch(), uptime())
-		}
-		e = s.registry.Attach(ctx, v.Serial, a.id, valid)
-		var failure *stationtask.QueueFailure
-		if e == nil {
-			a.board = b
-			b.offline.Store(nil)
-			a.log.directory = b.archive
-			if off, ok := a.screen.Restore(v.Screen); ok {
-				a.stream.head = off
-			}
-		} else if !errors.As(e, &failure) || failure.Status != 409 {
-			return e
+	if b := a.board; b != nil {
+		b.offline.Store(nil)
+		a.log.directory = b.archive
+		if off, ok := a.screen.Restore(screen.Screen); ok {
+			a.stream.head = off
+			a.display.restoreGeometry(screen.Geometry, off)
 		}
 	}
 	// Bad probe preferences must never prevent passive capture.
@@ -615,6 +604,9 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 		}
 	}
 	s.startCapture(a)
+	inspect := a.controller != nil && !a.controllerReady()
+	a.inspecting.Store(inspect)
+	delete(s.retries, p.Key)
 	s.mu.Lock()
 	if s.prior.file != nil {
 		delete(s.prior.byPath, p.Key)
@@ -624,8 +616,11 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 	s.mu.Unlock()
 	attached = true
 	go a.receive()
-	if a.controller != nil && !a.controllerReady() {
-		s.workers.Go(func() { s.inspectController(a) })
+	if inspect {
+		s.workers.Go(func() {
+			defer a.inspecting.Store(false)
+			s.inspectController(a)
+		})
 	}
 	return nil
 }
@@ -664,6 +659,7 @@ func (s *Station) close(publish bool) error {
 		s.terminal.Close()
 		for i, r := range records {
 			records[i].Screen = s.ports[r.Key].snapshot
+			records[i].Geometry = s.ports[r.Key].snapshotGeometry()
 		}
 		collect := func(e error) {
 			if e != nil {
