@@ -1,5 +1,5 @@
 'use strict';
-require('./prepare_frontend');
+if (!process.argv.includes('--installed-demo')) require('./prepare_frontend');
 // Shared browser startup for isolated UI fixtures; retain bounded diagnostics.
 const fs = require('node:fs');
 const path = require('node:path');

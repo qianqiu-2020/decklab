@@ -100,6 +100,20 @@ func TestDemoNativeWeb(t *testing.T) {
 		t.Fatal("demo advertised hardware or LAN services")
 	}
 	request("api/settings", "{}", "", "", 409)
+	revision := request("api/settings", "", "", "", 200)["revision"].(string)
+	draft := `{"action":"preview","revision":"` + revision + `","configuration":{"version":1,"environment":{"LOG_RETENTION_DAYS":"14"}}}`
+	if request("api/settings", draft, "", "", 200)["preview"] != true {
+		t.Fatal("missing demo settings preview")
+	}
+	for _, action := range []string{"save", "activate", "export", "titanx-status"} {
+		request("api/settings", strings.Replace(draft, "preview", action, 1), "", "", 409)
+	}
+	for _, field := range []string{"BACKEND_CA", "HARDWARE", "PROFILES", "DESKTOP", "FLASH", "AGENT_TOKENS_FILE"} {
+		request("api/settings", strings.Replace(draft, "LOG_RETENTION_DAYS", field, 1), "", "", 409)
+	}
+	if request("api/settings", "", "", "", 200)["revision"] != revision {
+		t.Fatal("demo settings changed")
+	}
 	request("api/desktop/quick-open", "{}", "", "", 409)
 	if devices := request("api/devices", "", "", "", 200)["devices"].([]any); len(devices) != 3 {
 		t.Fatal("missing demo boards")

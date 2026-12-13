@@ -8,7 +8,7 @@ const {spawn} = require('node:child_process');
 const {launchBrowser, stopBrowser} = require('./browser_launch');
 // --measure-homepage [checkout] times a fresh normal visit and the first working filter.
 const timingArg = process.argv.indexOf('--measure-homepage');
-const root = timingArg >= 0 && process.argv[timingArg + 1]
+const root = timingArg >= 0 && process.argv[timingArg + 1] && !process.argv[timingArg + 1].startsWith('--')
   ? path.resolve(process.argv[timingArg + 1]) : path.resolve(__dirname, '..');
 function optionPath(name) {
   const index = process.argv.indexOf(name);
@@ -18,8 +18,13 @@ function optionPath(name) {
   return path.resolve(value);
 }
 const gateway = optionPath('--native-gateway');
+// --installed-demo <gateway> serves the UI and MCP from its own package.
+const installedDemo = optionPath('--installed-demo');
 const screenshotDirectory = optionPath('--screenshots-dir') || path.join(root, 'dist');
 const nativeWeb = process.argv.includes('--native-web');
+if (installedDemo && (gateway || nativeWeb || process.argv.includes('--fleet-only'))) {
+  throw new Error('--installed-demo requires a standalone, unregistered demo');
+}
 if (nativeWeb && !gateway) throw new Error('--native-web needs --native-gateway');
 const demoArguments = nativeWeb ? ['tools/demo_native_web.py'] : ['decklab_demo.py', '--port', '0'];
 if (gateway) demoArguments.push('--native-gateway', gateway);
@@ -35,7 +40,15 @@ async function until(check, description) {
   throw new Error('Timed out: ' + description);
 }
 (async () => {
-  demo = spawn(process.env.PYTHON || 'python3', demoArguments, {cwd: root});
+  if (installedDemo) {
+    const env = {HOME:profile, TEMP:profile, TMP:profile, TMPDIR:profile, USERPROFILE:profile};
+    for (const name of ['PATH', 'SystemRoot', 'LANG', 'LC_ALL']) {
+      if (process.env[name]) env[name] = process.env[name];
+    }
+    demo = spawn(installedDemo, ['demo', '--port', '0'], {cwd:profile, env, windowsHide:true});
+  } else {
+    demo = spawn(process.env.PYTHON || 'python3', demoArguments, {cwd: root});
+  }
   let output = '';
   demo.stdout.on('data', chunk => { output += chunk; });
   demo.stderr.on('data', chunk => errors.push(String(chunk)));
@@ -339,7 +352,10 @@ async function until(check, description) {
     assert.deepEqual(errors, []);
     return;
   }
-  if (!process.argv.includes('--usb-topology-only')) {
+  if (installedDemo) {
+    const fleet = await fetch(address + 'api/fleet-node');
+    assert.equal(fleet.status, 409, 'an installed demo cannot enroll with a center');
+  } else if (!process.argv.includes('--usb-topology-only')) {
     await require('./browser_fleet_station')({address, profile, evaluate, rpc, until});
   }
   if (process.argv.includes('--fleet-only')) { assert.deepEqual(errors, []); return; }

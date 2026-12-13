@@ -21,6 +21,10 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request, p principal, b
 		failure(w, 400, "需要 application/json 请求", "")
 		return
 	}
+	if _, demo := s.cfg.Backend.transport.(demoTransport); demo && (r.URL.RawQuery != "" || r.Method != "GET" && !demoSettingsPreview(body)) {
+		failure(w, 409, "demo configuration is read-only", "")
+		return
+	}
 	q, e := url.ParseQuery(r.URL.RawQuery)
 	if e != nil || len(q["target"]) > 1 || !one(q.Get("target"), "", "web", "backend") {
 		failure(w, 400, "配置节点无效", "")

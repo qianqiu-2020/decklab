@@ -67,7 +67,7 @@ func (s *Server) ServeDemo(w http.ResponseWriter, r *http.Request) {
 	// A settings draft can be inspected in the browser, but never activated.
 	switch r.URL.Path {
 	case "/api/settings":
-		if r.Method == "GET" && r.URL.RawQuery == "" {
+		if (r.Method == "GET" || r.Method == "POST") && r.URL.RawQuery == "" {
 			break
 		}
 		fallthrough
@@ -76,4 +76,21 @@ func (s *Server) ServeDemo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ServeHTTP(w, r)
+}
+
+// Check the decoded body, including internal MCP calls, before settings
+// dispatch can reach an installer, a remote service or a config transaction.
+func demoSettingsPreview(body object) bool {
+	if body["action"] != "preview" {
+		return false
+	}
+	config, _ := body["configuration"].(object)
+	env, _ := config["environment"].(object)
+	// The settings validator resolves these files even for a dry run.
+	for _, key := range []string{"BACKEND_CA", "HARDWARE", "PROFILES", "DESKTOP", "FLASH", "AGENT_TOKENS_FILE"} {
+		if value, ok := env[key]; ok && value != "" {
+			return false
+		}
+	}
+	return true
 }
