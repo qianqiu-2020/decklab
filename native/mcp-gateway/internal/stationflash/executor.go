@@ -176,9 +176,13 @@ func Executor(program, base string) Execute {
 
 type Capabilities func(context.Context) map[string]bool
 
+func sameExecutor(old, current os.FileInfo) bool {
+	return os.SameFile(old, current) && old.ModTime() == current.ModTime() && old.Size() == current.Size()
+}
+
 // Recheck the executable identity when a new package is installed while
 // the collector remains live. Do not cache a failed or cancelled query.
-func Features(program string) Capabilities {
+func Features(program, bundleRoot string) Capabilities {
 	var mu sync.Mutex
 	var previous os.FileInfo
 	var flags map[string]bool
@@ -189,7 +193,7 @@ func Features(program string) Capabilities {
 		if e != nil || !filepath.IsAbs(program) || !info.Mode().IsRegular() {
 			return nil
 		}
-		if previous != nil && os.SameFile(previous, info) && info.ModTime() == previous.ModTime() && info.Size() == previous.Size() {
+		if previous != nil && sameExecutor(previous, info) {
 			return flags
 		}
 		deadline, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -208,6 +212,9 @@ func Features(program string) Capabilities {
 		})
 		if e != nil {
 			return nil
+		}
+		if _, declared := result["stream_flash_v2"]; !declared && legacyStreamV2(bundleRoot, program, info) {
+			result["stream_flash_v2"] = true
 		}
 		previous, flags = info, map[string]bool{}
 		for _, key := range []string{"ram_boot", "ram_boot_k1", "ram_boot_k3_stock", "k3_usb_speed", "eeprom_identity", "stream_flash_v2", "custom_fastboot_sequence"} {

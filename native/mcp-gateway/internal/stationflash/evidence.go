@@ -37,14 +37,29 @@ func evidencePort(parts []int) string {
 	return strconv.Itoa(parts[0]) + "-" + strings.Join(suffix, ".")
 }
 
+func executorDigest(program string, expected os.FileInfo) string {
+	file, err := os.Open(program)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	if expected != nil {
+		info, err := file.Stat()
+		if err != nil || !sameExecutor(expected, info) {
+			return ""
+		}
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
 func executorEvidence(program, version string, req Document) Document {
 	d := Document{"event": "executor-start", "decklab_version": version}
-	if file, err := os.Open(program); err == nil {
-		defer file.Close()
-		hash := sha256.New()
-		if _, err = io.Copy(hash, file); err == nil {
-			d["executor_sha256"] = hex.EncodeToString(hash.Sum(nil))
-		}
+	if digest := executorDigest(program, nil); digest != "" {
+		d["executor_sha256"] = digest
 	}
 	device := sub(req, "device")
 	var parts []int

@@ -36,7 +36,7 @@ func TestExecutorUpdatesCapabilities(t *testing.T) {
 		t.Skip("shell fixture")
 	}
 	path := filepath.Join(t.TempDir(), "executor")
-	features := Features(path)
+	features := Features(path, "")
 	if features(t.Context()) != nil {
 		t.Fatal("missing executable")
 	}

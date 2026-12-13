@@ -49,7 +49,7 @@ func configureCollector(o *stationcore.Options, socket, flash *string) error {
 		}
 		o.FlashProgram = *flash
 		o.Flash = stationflash.Executor(*flash, filepath.Join(o.Base, "flashing"))
-		o.FlashFlags = stationflash.Features(*flash)
+		o.FlashFlags = stationflash.Features(*flash, o.BundleRoot)
 	}
 	return nil
 }
