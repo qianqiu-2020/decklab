@@ -27,6 +27,19 @@ type enumeration struct {
 	err  error
 }
 
+// Only errors from reading the executor's inventory can fall back to
+// retained tasks. A failed snapshot write may already have taken effect.
+type inventoryReadError struct{ *stationtask.QueueFailure }
+
+func (e *inventoryReadError) Unwrap() error { return e.QueueFailure }
+
+func inventoryFailure(err error) error {
+	if f, ok := err.(*stationtask.QueueFailure); ok && (f.Status == 502 || f.Status == 503 || f.Status == 504) {
+		return &inventoryReadError{f}
+	}
+	return err
+}
+
 func flashError(err error) error {
 	if err == nil {
 		return nil
@@ -124,6 +137,9 @@ func (s *Station) scanFlash(ctx context.Context, fresh bool) ([]flashRow, error)
 			s.usb.pending = nil
 			close(call.done)
 			s.usb.mu.Unlock()
+			if e, ok := call.err.(*inventoryReadError); fresh && ok {
+				return nil, e.Unwrap()
+			}
 			return call.rows, call.err
 		}
 		s.usb.mu.Unlock()
@@ -141,12 +157,12 @@ func (s *Station) scanFlash(ctx context.Context, fresh bool) ([]flashRow, error)
 func (s *Station) enumerate(ctx context.Context) ([]flashRow, error) {
 	devices, e := s.usbDevices(ctx, nil, "")
 	if e != nil {
-		return nil, e
+		return nil, inventoryFailure(e)
 	}
 	list := make([]stationtask.FlashObservation, len(devices))
 	for i, c := range devices {
 		if list[i], e = stationtask.ObserveUSB(c); e != nil {
-			return nil, e
+			return nil, inventoryFailure(e)
 		}
 	}
 	if s.degrading() {
@@ -278,16 +294,26 @@ func (s *Station) discoverFlash(r request) (object, error) {
 	if s.config.Flash != nil {
 		rows, e = s.scanFlash(r.ctx, false)
 		if e != nil {
-			return nil, e
+			if _, ok := e.(*inventoryReadError); !ok || !r.owner || r.ctx.Err() != nil || s.degrading() {
+				return nil, e
+			}
+			result["available"] = false
+			result["reason"] = "USB discovery is unavailable; retained tasks can still be managed"
 		}
 	} else {
 		result["reason"] = "bundled flashing executor is unavailable"
 	}
-	old, e := s.registry.Flash(r.ctx, stationtask.FlashQuery{Action: "recoverable"})
-	if e != nil {
+	old, err := s.registry.Flash(r.ctx, stationtask.FlashQuery{Action: "recoverable"})
+	if err != nil {
+		return nil, err
+	}
+	if e != nil && (old.Targets == nil || len(*old.Targets) == 0 || s.degrading()) {
 		return nil, e
 	}
-	features := s.flashFeatures(r.ctx)
+	var features map[string]bool
+	if e == nil {
+		features = s.flashFeatures(r.ctx)
+	}
 	targets := []object{}
 	seen := map[string]bool{}
 	for i, group := range [][]flashRow{rows, *old.Targets} {
