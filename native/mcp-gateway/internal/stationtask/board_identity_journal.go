@@ -457,7 +457,7 @@ func registerObservedBMC(ctx context.Context, tx *sql.Tx, req boardIdentityReque
 	return readBoardRegistryRow(ctx, tx, req.Serial)
 }
 
-func promoteBoardIdentity(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, now float64) (*boardRegistryRecord, error) {
+func promoteBoardIdentity(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, now float64, observed bool) (*boardRegistryRecord, error) {
 	old, err := readBoardRegistryRow(ctx, tx, req.OldSerial)
 	if err != nil {
 		return nil, err
@@ -477,6 +477,22 @@ func promoteBoardIdentity(ctx context.Context, tx *sql.Tx, req boardIdentityRequ
 	if old == nil || occupied || json.Unmarshal(old.Info, &previous) != nil || previous.Status != "provisional" ||
 		json.Unmarshal(req.Info, &selected) != nil || selected.Source != "eeprom-onie" || selected.Status != "confirmed" {
 		return nil, &QueueFailure{409, "候选档案或 EEPROM 正式身份不满足自动迁移条件"}
+	}
+	if observed {
+		// Recheck the same evidence inside the write transaction. An older
+		// caller may still submit a separate administrator-approved promotion.
+		var proof struct {
+			Marker string `json:"boot_marker"`
+			EEPROM string `json:"eeprom_serial"`
+		}
+		var conflict bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)`, req.OldSerial).Scan(&conflict); err != nil {
+			return nil, err
+		}
+		if conflict || previous.Source != "boot-marker" || req.Path == "" || old.LastPath != req.Path ||
+			json.Unmarshal(req.Info, &proof) != nil || proof.Marker != req.OldSerial || proof.EEPROM != req.Serial {
+			return nil, &QueueFailure{409, "boot marker no longer matches this serial attachment"}
+		}
 	}
 	if held {
 		return nil, &QueueFailure{409, "开发板刷机维护占用尚未释放，不能修改身份"}
@@ -539,7 +555,7 @@ func mutateObservedIdentity(ctx context.Context, db *sql.Conn, req boardIdentity
 				reply.Label = *req.Label
 			}
 		case "promote":
-			reply.Board, err = promoteBoardIdentity(ctx, tx, req, now)
+			reply.Board, err = promoteBoardIdentity(ctx, tx, req, now, valid != nil)
 		case "attach-connection":
 			var registered bool
 			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM boards b WHERE b.serial=?

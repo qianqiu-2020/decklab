@@ -196,9 +196,18 @@ func (j *job) bindIdentity(info object, ev stationuart.IdentityEvidence, pairing
 	old := o.records[serial]
 	if ev.EEPROM != "" && old == nil {
 		for _, alias := range []string{ev.Reported, ev.Marker, ev.SoC} {
-			if b := o.records[alias]; b != nil && text(b.info, "identity_status") == "provisional" {
+			b := o.records[alias]
+			if b == nil || text(b.info, "identity_status") != "provisional" {
+				continue
+			}
+			// Only a fresh automatic probe can promote a boot marker on its
+			// original port. Manual tasks cannot merge existing archives.
+			if !j.automatic || resolved != "" || id.Source != "eeprom-onie" || alias != ev.Marker ||
+				text(b.info, "serial_source") != "boot-marker" || b.record.LastPath != a.port.Key ||
+				o.conflicts[alias] != 0 || j.otherOnline(alias, true) || j.otherOnline(serial, true) {
 				return problem(409, "archive promotion requires identity verification")
 			}
+			old = b
 		}
 	}
 	info["reported_serial"], info["serial"], info["serial_source"], info["identity_status"] = ev.Reported, serial, id.Source, id.Status
@@ -209,6 +218,9 @@ func (j *job) bindIdentity(info object, ev stationuart.IdentityEvidence, pairing
 	q := stationtask.IdentityRequest{Action: "bind-uart-identify", Serial: serial, Path: a.port.Key, Device: a.port.Device, ConnectionID: &a.id, IdentifyTaskID: j.id, Info: raw, PortAlias: s.historyAlias(a.port.Key)}
 	if j.automatic {
 		q.Action = "bind"
+		if old != nil && old.record.Serial != serial {
+			q.Action, q.OldSerial = "promote", old.record.Serial
+		}
 	}
 	if resolved != "" {
 		if resolved != serial || o.conflicts[serial] == 0 || j.otherOnline(serial, true) {
@@ -295,6 +307,9 @@ func (s *Station) installBoard(ctx context.Context, v view, old *board, serial, 
 		p.probe, p.command, p.automatic = "manual", "", false
 	}
 	s.mu.Lock()
+	if old != nil && old.record.Serial != serial {
+		delete(s.boards, old.record.Serial)
+	}
 	s.boards[serial] = b
 	a.board = b
 	a.captures.bind(b)
