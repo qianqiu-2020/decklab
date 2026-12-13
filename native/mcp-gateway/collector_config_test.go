@@ -79,6 +79,32 @@ func TestCollectorExplicitEmptyFlashFlags(t *testing.T) {
 	}
 }
 
+func TestCollectorFlashBundleFollowsExecutable(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed := filepath.Dir(executable)
+	t.Setenv("DECKLAB_FLASH_EXECUTOR", "")
+	t.Setenv("DECKLAB_FLASH_LOADERS", "")
+	for _, web := range []string{"", t.TempDir()} {
+		t.Setenv("DECKLAB_STATIC", web)
+		opts := stationcore.Options{Base: t.TempDir()}
+		var socket string
+		flags := map[string]string{"FLASH_EXECUTOR": filepath.Join(t.TempDir(), "executor")}
+		if err := configureCollector(&opts, &socket, flags); err != nil {
+			t.Fatal(err)
+		}
+		loaderRoot := web
+		if loaderRoot == "" {
+			loaderRoot = installed
+		}
+		if opts.BundleRoot != installed || opts.Loaders != filepath.Join(loaderRoot, "flash-loaders", "manifest.json") {
+			t.Fatalf("bundle %q, loaders %q, Web override %q", opts.BundleRoot, opts.Loaders, web)
+		}
+	}
+}
+
 func TestCollectorFlashBundleSeparateFromWeb(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("DECKLAB_STATIC", t.TempDir())
