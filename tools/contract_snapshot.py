@@ -12,7 +12,9 @@ scope that could not see it before needs --allow-breaking and a recorded
 decision (see the non-regression gate in docs/development/workstation-performance.md).
 """
 import argparse
+import ast
 import hashlib
+import inspect
 import json
 from pathlib import Path
 import sys
@@ -25,7 +27,17 @@ SNAPSHOT = ROOT / 'tests' / 'contracts' / 'station-contract.json'
 def tool_catalog():
     from decklab_core.native_mcp import ToolRegistry
     from decklab_mcp import Adapter, Settings
-    return ToolRegistry(Adapter(Settings('http://127.0.0.1:8898'))).catalog()
+    registry = ToolRegistry(Adapter(Settings('http://127.0.0.1:8898')))
+    catalog = registry.catalog()
+    for tool in catalog['tools']:
+        if '\n' in tool['description']:
+            # Python 3.13 removes common indentation from compiled docstrings.
+            # Keep the reviewed source bytes, including continuation indentation.
+            # Parse nested tools in a block so dedenting cannot alter the literal.
+            source = inspect.getsource(registry.functions[tool['name']])
+            node = ast.parse('if True:\n' + source).body[0].body[0]
+            tool['description'] = ast.get_docstring(node, clean=False).strip()
+    return catalog
 
 
 def catalog_bytes(catalog):

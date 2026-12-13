@@ -86,8 +86,8 @@ class NativeWebComponentTests(unittest.TestCase):
             run.return_value.returncode = 0
             run.return_value.stdout = json.dumps(expected)
             evidence = verify(self.base, self.archive, '1.19.186', 'community')
-        self.assertEqual(run.call_args.args[0][1:], ['update-web', '--verify-archive', str(self.archive),
-                                                     '--sha256', sha, '--installation', str(self.base)])
+        self.assertEqual(run.call_args.args[0][1:], ['update-web', '--verify-archive', str(self.archive.resolve()),
+                                                     '--sha256', sha, '--installation', str(self.base.resolve())])
         self.assertEqual(evidence['predecessor_binary_sha256'], expected['base']['collector_build_id'])
         self.assertFalse(Path(run.call_args.kwargs['cwd']).exists())
 
