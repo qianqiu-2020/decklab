@@ -252,7 +252,14 @@ sudo systemctl start decklab
 
 `VERIFIED_SERIAL` 换成已核实的原编号。启动后在对应待识别串口重新识别。
 本机 Web、Agent 和采集器各自运行。停止 Web 后采集器仍可能持有注册库。使用自定义服务名时请一并停止这些进程，确认没有其他进程占用数据目录。
-Windows 安装版使用 `decklab-admin.cmd` 或 `decklab.exe admin`，步骤见 [Windows 指南](../operations/install-windows.md#核实后解除旧序列号冲突)。
+
+Windows 上先按[停止工位的步骤](../operations/install-windows.md#停止恢复和卸载)退出所有进程，再从安装目录的 PowerShell 窗口预览。使用自定义数据目录时，把 `.\data` 换成实际目录。
+
+```powershell
+.\decklab-admin.cmd --base (Resolve-Path .\data).Path resolve-conflict --serial VERIFIED_SERIAL --reason "已核实原档案属于保留编号的板子"
+```
+
+核对预览中的档案和板号后，才在原命令末尾加上 `--apply`。重新启动工位后，在原串口上再次识别。
 
 命令要求已有档案及非空核实原因；只删除指定编号的冲突标记，不更改板载编号、身份来源、
 标签或档案内容。原冲突时间及原因写入 `identity-conflict-resolved` 操作记录，并与解除操作一起提交。

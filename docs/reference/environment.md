@@ -355,8 +355,9 @@ and the legacy root-provisioning permission enabled. Normal SSH opens still do
 not modify credentials or sshd policy. Profiles are generic settings, not
 automatic board-model detection or proof of support on other boards. The
 example below explicitly disables the legacy root-provisioning permission for its Linux
-profiles. See the [board support list](../../README.md#board-support-and-defaults)
-for the physical-board validation scope.
+profiles. The [hardware observations](device-identity-observations.md) list the
+board and kernel combinations tested for identification. Check the
+[identity selection rules](../modules/device-identity.md#自动选择规则) when a device appears under a new port.
 
 Copy `examples/profiles.json` and replace its example serial
 and physical port key. Omitted fields inherit environment defaults. Selection

@@ -401,7 +401,9 @@ class PackageTests(unittest.TestCase):
 
     def test_package_upgrade_removes_only_legacy_bytecode(self):
         script = (ROOT / 'packaging/postinst').read_text()
-        cleanup = script[script.index('    retire_bytecode()'):script.index('    if ! getent passwd decklab')]
+        start = script.index('    retire_bytecode()')
+        end = script.index('    /usr/lib/decklab/decklab-mcp-gateway station-migrate', start)
+        cleanup = script[start:end]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / 'station'
             outsider = Path(temporary) / 'other'
