@@ -16,16 +16,18 @@ import (
 type action func(*Session, context.Context, Attachment, Object) (Object, error)
 
 var actions = map[string]action{
-	"start_task":               (*Session).start,
-	"execute_adb_command":      (*Session).adbCommand,
-	"execute_command":          (*Session).sshCommand,
-	"execute_terminal_command": (*Session).sharedCommand,
-	"send_input":               (*Session).sendInput,
-	"resize_terminal":          (*Session).resize,
-	"close_ssh":                (*Session).closeSession,
-	"close_adb":                (*Session).closeADB,
-	"close_terminal_sessions":  (*Session).closeMany,
-	"manage_terminal_input":    (*Session).handoff,
+	"rename_device":              (*Session).rename,
+	"prepare_device_replacement": (*Session).replace,
+	"start_task":                 (*Session).start,
+	"execute_adb_command":        (*Session).adbCommand,
+	"execute_command":            (*Session).sshCommand,
+	"execute_terminal_command":   (*Session).sharedCommand,
+	"send_input":                 (*Session).sendInput,
+	"resize_terminal":            (*Session).resize,
+	"close_ssh":                  (*Session).closeSession,
+	"close_adb":                  (*Session).closeADB,
+	"close_terminal_sessions":    (*Session).closeMany,
+	"manage_terminal_input":      (*Session).handoff,
 }
 
 func leaseAction(name string) bool {
@@ -36,10 +38,13 @@ func leaseAction(name string) bool {
 	return false
 }
 func IsAction(name string) bool {
-	return fileTools[name] != nil || actions[name] != nil || name == "cancel_task" || leaseAction(name)
+	return managementTool(name) || fileTools[name] != nil || actions[name] != nil || name == "cancel_task" || leaseAction(name)
 }
 
 func (s *Session) Action(ctx context.Context, a Attachment, name string, args Object) (Object, error) {
+	if managementTool(name) {
+		return s.manage(ctx, a, name, args)
+	}
 	if file := fileTools[name]; file != nil {
 		return file(s, ctx, a, args)
 	}

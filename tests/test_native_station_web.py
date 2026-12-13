@@ -340,17 +340,50 @@ class NativeWebTests(unittest.TestCase):
                                               connection_id=connection))
             self.assertEqual(request('/api/port-history?' + urlencode(dict(alias='调试 0')))['intervals'],
                              request('/api/port-history?port=' + key)['intervals'])
+            access = rpc('get_workbench_access')
+            self.assertTrue(access['workbench_actions']['web_sharing'])
+            self.assertNotIn('lan_hosts', access)
+            link = rpc('create_web_share_link', device=serial)
+            self.assertTrue(link['path'].endswith('#device=' + serial))
+            for scope in ('all', 'connection', 'device'):
+                fields = {} if scope == 'all' else dict(device=serial)
+                if scope == 'connection':
+                    fields['connection_id'] = connection
+                issued = rpc('create_agent_grant', scope=scope, **fields)
+                ident = issued['grant']['id']
+                try:
+                    grants = rpc('list_agent_grants')['grants']
+                    self.assertTrue(any(g['id'] == ident for g in grants))
+                    self.assertNotIn(issued['token'], json.dumps(grants))
+                    query = dict(jsonrpc='2.0', id=3, method='tools/call',
+                                 params=dict(name='get_workbench_access', arguments={}))
+                    result = request('/mcp', query, issued['token'])['result']['structuredContent']
+                    self.assertEqual(result['grant_scope'], scope)
+                    self.assertFalse(result['workbench_actions']['agent_grant_management'])
+                finally:
+                    rpc('revoke_agent_grant', grant_id=ident)
+                with self.assertRaises(HTTPError) as revoked:
+                    request('/mcp', query, issued['token'])
+                self.assertEqual(revoked.exception.code, 401)
+                revoked.exception.close()
+            rpc('rename_device', device=serial, connection_id=connection, label='renamed')
+            self.assertEqual(request('/api/devices')['devices'][0]['label'], 'renamed')
+            rpc('set_probe_settings', device=serial, connection_id=connection, mode='manual')
+            self.assertEqual(rpc('get_probe_settings', device=serial, connection_id=connection)['mode'], 'manual')
             before = request('/api/device-preferences')
+            self.assertEqual(rpc('get_device_preferences'), before)
             revision = _snapshot(before['configuration'], before['connections'], [])['revision']
             self.assertEqual(before['revision'], revision)
             patch = dict(version=1, boards={serial:dict(label='label-after')},
                          ports={key:dict(probe=dict(mode='manual'))})
             for action in ('preview', 'save'):
-                edit = request('/api/device-preferences', dict(action=action, configuration=patch,
+                edit = rpc('change_device_preferences', action=action, configuration=patch,
+                           revision=revision) if action == 'preview' else request(
+                               '/api/device-preferences', dict(action=action, configuration=patch,
                                                               revision=revision, client_id='tab'))
                 self.assertEqual(edit['preview'], action == 'preview')
             self.assertEqual(request('/api/probe-settings?serial=' + serial)['mode'], 'manual')
-            reply = request('/api/switch-mode', dict(key='label-after', serial=serial, connection_id=connection))
+            reply = rpc('prepare_device_replacement', device=serial, connection_id=connection, confirmed=True)
             self.assertNotEqual(reply['connection_id'], connection)
             with self.assertRaises(HTTPError) as failure:
                 request('/api/port-aliases', dict(port=key, alias='different', connection_id=connection,
