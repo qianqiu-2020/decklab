@@ -97,7 +97,7 @@ export interface Xterm {
   rows: number;
   options: TerminalOptions;
   element?: HTMLElement;
-  buffer: {active: TerminalBuffer; normal?: TerminalBuffer};
+  buffer: {active: TerminalBuffer};
   modes: {mouseTrackingMode: string};
   parser: {
     registerCsiHandler(id: EscapeIdentifier, handler: (params: (number | number[])[]) => boolean): unknown;

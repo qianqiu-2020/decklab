@@ -231,7 +231,7 @@ function harness(options = {}) {
       this.decoder = new TextDecoder(); terminals.push(this);
       const owner = this;
       this.buffer = { active: {
-        baseY: 0, cursorY: 0, viewportY: 0,
+        baseY: 0, cursorY: 0, cursorX: 0, viewportY: 0,
         get length() { return owner.parsed.split('\n').length; },
         getLine(row) {
           const line = owner.parsed.split('\n')[row]?.replace(/\s+$/, '');
@@ -4505,6 +4505,28 @@ test('managed snapshots preserve fragmented bytes and wait behind queued screen 
   assert.ok(terminal.refreshes > 0, 'paint a recovered screen even when no new output follows');
 });
 
+test('serial can switch from a managed screen to raw startup output and back', async () => {
+  const h = await setup({sse:true}), term = h.select('A'), stream = h.streams.at(-1);
+  let off = 0;
+  function send(text, state) {
+    stream.emit({...readResponse('A',text,off += text.length),terminal_state:state});
+    term.flush();
+  }
+  const managed = {managed:true,revision:1,phase:'shell',geometry:{cols:80,rows:24}};
+  send('shell\r\n',managed);
+  assert.deepEqual([term.cols,term.rows],[80,24]);
+  send('sys: 0x10000200\r\nU-Boot SPL 2022.10\r\n\x1b[2J\x1b[50;1HGRUB',{managed:false});
+  assert.equal(term.rows,50);
+  send('\x1b[', {managed:false});
+  send('r\x1b[Hmenu\r\n', {managed:false});
+  assert.ok(term.parsed.endsWith('\x1b[2;50r\x1b[Hmenu\r\n'));
+  send('[    0.000000] Linux version 6.18\r\n', {managed:false});
+  assert.deepEqual([term.cols,term.rows],[140,42]);
+  send('running',{...managed,revision:2,geometry:{cols:92,rows:28}});
+  assert.deepEqual([term.cols,term.rows],[92,28]);
+  assert.equal(h.sends().length,0);
+});
+
 test('managed serial reuses the viewport width after GRUB hands off to a Debian kernel', async () => {
   const h=await setup({sse:true}), terminal=h.select('A'), stream=h.streams.at(-1);
   function emit(phase, cols, rows, revision, off, text) {
@@ -4718,6 +4740,31 @@ test('legacy UART keeps a split kernel prefix in place on the normal screen', as
   assert.ok(term.parsed.endsWith('\x1b[42;1H\n\x1b[1;10H' + rest));
 });
 
+test('legacy UART keeps ordinary text scrollable during a menu without a loader banner', async () => {
+  const h = await setup({sse:true}), term = h.select('A'), stream = h.streams.at(-1);
+  let off = 0;
+  function send(chunk) {
+    stream.emit(readResponse('A', chunk, off += chunk.length));
+    term.flush();
+  }
+  const prior = 'serial line 0\r\nserial line 1\r\n';
+  const menu = '\x1b[2J\x1b[47m\x1b[Hfirst menu cell\x1b[50;1Hlast menu cell';
+  send(prior + menu);
+  assert.equal(term.rows, 50);
+  assert.equal(term.parsed, prior + '\x1b[r\x1b[50;1H\n\n\x1b[H\x1b[2;50r' + menu);
+  Object.assign(term.buffer.active, {cursorY:49, cursorX:14});
+  send('\x1b[2J\x1b[1;1Hsmaller menu');
+  assert.equal(term.rows, 24);
+  assert.ok(term.parsed.includes('\x1b[H\x1b[2;24r'));
+  send('\r\n[    0.000');
+  send('000] SBI DBCN extension detected\r\n');
+  assert.ok(term.parsed.startsWith(prior));
+  assert.ok(term.parsed.endsWith('\x1b[0m\x1b[?25h\x1b[?7h\x1b[r\x1b[2J\x1b[H[    0.000000] SBI DBCN extension detected\r\n'));
+  assert.doesNotMatch(term.parsed, /\x1b\[\?1049h/);
+  assert.equal(term.rows, 42);
+  assert.equal(h.sends().length, 0);
+});
+
 test('legacy UART keeps each loader once and leaves firmware before the first kernel line', async () => {
   const rom = 'sys: 0x10000200', spl = 'U-Boot SPL 2022.10', loader = 'U-Boot 2022.10';
   const menu = '\x1b[2J\x1b[47m\x1b[50;1Hmenu\x1b[?25l\x1b[2;40r';
@@ -4736,14 +4783,15 @@ test('legacy UART keeps each loader once and leaves firmware before the first ke
     assert.equal(term.rows, 42);
     assert.equal(term.cols, 140);
     let end = 0;
-    for (const token of [rom, spl, loader, '\x1b[?1049h', menu, '\x1b[?1049l', '\x1b[!p',
-      '\x1b[?25h', '\x1b[r', '\x1b[42;1H', '\x1b[H' + kernel, 'ready']) {
+    for (const token of [rom, spl, loader, '\x1b[2J\x1b[47m', '\x1b[50;1Hmenu\x1b[?25l\x1b[2;40r', '\x1b[!p',
+      '\x1b[?25h', '\x1b[?7h\x1b[r\x1b[2J', '\x1b[H' + kernel, 'ready']) {
       assert.equal(term.parsed.split(token).length, 2, 'render once: ' + token);
       const at = term.parsed.indexOf(token);
       assert.ok(at >= end, 'ordered stage: ' + token);
       end = at + token.length;
     }
-    assert.match(term.parsed, /\x1b\[42;1H\n{3,}\x1b\[H<6>/);
+    assert.doesNotMatch(term.parsed, /\x1b\[\?1049h/);
+    assert.match(term.parsed, /\x1b\[(24|50);1H\n{3}\x1b\[H\x1b\[2;\1r/);
     for (const chunk of ['U-Boot SP', 'L 2022.10 restarted\r\n']) {
       stream.emit(readResponse('A', chunk, off += chunk.length));
       term.flush();

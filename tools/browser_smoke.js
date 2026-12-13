@@ -1101,20 +1101,12 @@ let chrome, ws;
   assert.notEqual(await evaluate('testTerm.buffer.active.getLine(testTerm.buffer.active.baseY).getCell(0).getBgColorMode()'),0,'fixture must actually contain a firmware background');
   serialLiveChunks.push('\r\n[    0.000');
   serialLiveChunks.push('000] SBI DBCN extension detected\r\n[    0.000000] earlycon: sbi0 enabled\r\n');
-  for(let n=0;n<40 && !await evaluate(`testTerm.buffer.active.getLine(0)?.translateToString().includes('SBI DBCN')`);n++)await delay(50);
-  assert.ok(await evaluate(`testTerm.buffer.active.getLine(0)?.translateToString().includes('SBI DBCN')`));
-  assert.equal(await evaluate('testTerm.buffer.active.getLine(0).getCell(0).getBgColorMode()'),0,'firmware background must reset');
-  assert.ok(await evaluate(`Array.from({length:testTerm.rows},(_,i)=>testTerm.buffer.active.getLine(i)?.translateToString()||'').every(s=>!s.includes('last firmware row'))`));
-  // Captured systemd size probe: without a CPR reply it never restores the
-  // original cursor. Merely suppressing replies leaves a screen-sized gap.
-  serialLiveChunks.push('[    1.326449] pcieport: failed with rc=-22\r\n\x1bP+q6E616D65\x1b\\\x1b[6n\x1b[32766;');
-  serialLiveChunks.push('32766H\x1b[6n\x1b[!p\x1b]104\x1b\\\x1b[0m\x1b[?7h\x1b[1G\x1b[0J\x1b]3008;start=test-boot;type=boot\x1b\\[    3.516763] dracut-cmdline: copymods warning\r\n');
   // Small desktops may wrap either kernel message. Reassemble only the
   // physical rows xterm marks as continuations, retaining genuine blank rows.
-  const logicalRows = `(() => {
+  const linesFrom = start => `(() => {
     const buffer = testTerm.buffer.active;
     const lines = [];
-    for (let i = 0; i < buffer.length; i++) {
+    for (let i = ${start}; i < buffer.length; i++) {
       const line = buffer.getLine(i);
       const value = line.translateToString(!buffer.getLine(i + 1)?.isWrapped);
       if (line.isWrapped && lines.length) lines[lines.length - 1] += value;
@@ -1122,6 +1114,21 @@ let chrome, ws;
     }
     return lines;
   })()`;
+  const logicalRows = linesFrom('0');
+  const visibleRows = linesFrom('testTerm.buffer.active.baseY');
+  // Line zero is the oldest scrollback row. Check the first row of the
+  // current screen separately from the history that must survive the menu.
+  const bootTop = 'testTerm.buffer.active.getLine(testTerm.buffer.active.baseY)';
+  for(let n=0;n<40 && !await evaluate(bootTop + "?.translateToString().includes('SBI DBCN')");n++)await delay(50);
+  assert.equal(await evaluate(visibleRows + '[0]'), '[    0.000000] SBI DBCN extension detected');
+  assert.equal(await evaluate(bootTop + '.getCell(0).getBgColorMode()'),0,'firmware background must reset');
+  assert.ok(await evaluate(`Array.from({length:testTerm.buffer.active.length},(_,i)=>testTerm.buffer.active.getLine(i)?.translateToString()||'').every(s=>!s.includes('last firmware row'))`));
+  assert.ok(await evaluate(`Array.from({length:testTerm.buffer.active.baseY},(_,i)=>testTerm.buffer.active.getLine(i)?.translateToString(true)).includes('serial line 0')`),
+    'the first line of plain serial output must survive a menu without a ROM banner');
+  // Captured systemd size probe: without a CPR reply it never restores the
+  // original cursor. Merely suppressing replies leaves a screen-sized gap.
+  serialLiveChunks.push('[    1.326449] pcieport: failed with rc=-22\r\n\x1bP+q6E616D65\x1b\\\x1b[6n\x1b[32766;');
+  serialLiveChunks.push('32766H\x1b[6n\x1b[!p\x1b]104\x1b\\\x1b[0m\x1b[?7h\x1b[1G\x1b[0J\x1b]3008;start=test-boot;type=boot\x1b\\[    3.516763] dracut-cmdline: copymods warning\r\n');
   for (let n = 0; n < 40 && !await evaluate(logicalRows + ".some(line => line.includes('copymods warning'))"); n++) await delay(50);
   const probeLines = await evaluate(logicalRows);
   const beforeProbe = probeLines.findIndex(line => line.includes('pcieport: failed with rc=-22'));
@@ -1129,6 +1136,35 @@ let chrome, ws;
   assert.equal(probeLines.findIndex(line => line.includes('dracut-cmdline: copymods warning')), beforeProbe + 1,
     'systemd size probe must not insert blank rows between kernel messages');
   assert.deepEqual(posts,[], 'passive size probes must not send terminal replies to the board');
+  // Leave the cursor on the last menu row. A newline before the kernel
+  // banner must not scroll the first menu row into the loader history.
+  const loaderText = '\x00sys: 0x10000200\r\nU-Boot SPL 2022.10\r\nU-Boot 2022.10\r\n'
+    + Array.from({length:80},(_,i)=>'loader line '+i+'\r\n').join('');
+  const menuText = '\x1b[2J\x1b[r\x1b[47m\x1b[HGRUB-FIRST\x1b[50;1HGRUB-LAST';
+  const firstKernel = '<6>[    0.000000] Linux version 6.18';
+  serialLiveChunks.push(loaderText + menuText);
+  for(let n=0;n<50 && !await evaluate(logicalRows + ".some(line=>line.includes('GRUB-LAST'))");n++)await delay(50);
+  const bootLines = await evaluate(logicalRows);
+  assert.ok(bootLines.includes('GRUB-FIRST') && bootLines.includes('GRUB-LAST'));
+  assert.equal(await evaluate('testTerm.rows'),50);
+  assert.equal(await evaluate('testTerm.buffer.active.getLine(testTerm.buffer.active.baseY + 49).translateToString(true)'),'GRUB-LAST');
+  assert.equal(await evaluate('testTerm.buffer.active.type'), 'normal');
+  assert.ok(await evaluate('testTerm.buffer.active.baseY') >= 80, 'the loader remains scrollable while the menu is open');
+  assert.notEqual(await evaluate(bootTop + '.getCell(0).getBgColorMode()'),0);
+  serialLiveChunks.push('\r\n' + firstKernel.slice(0,14), firstKernel.slice(14) + '\r\n[    1.123456] ready\r\n');
+  for(let n=0;n<50 && !await evaluate(logicalRows + ".includes('[    1.123456] ready')");n++)await delay(50);
+  const combined = await evaluate(logicalRows);
+  const expected = loaderText.slice(1).trimEnd().split('\r\n');
+  assert.deepEqual(combined.slice(0,expected.length+2), [...expected,firstKernel,'[    1.123456] ready']);
+  assert.ok(combined.every(row=>!/(GRUB-|SBI DBCN|copymods warning|serial line )/.test(row)));
+  assert.equal(await evaluate(visibleRows + '[0]'),firstKernel);
+  assert.equal(await evaluate(bootTop + '.getCell(0).getBgColorMode()'),0);
+  await evaluate('testTerm.scrollToTop()');
+  assert.equal(await evaluate('testTerm.buffer.active.viewportY'),0);
+  assert.equal(await evaluate('testTerm.buffer.active.getLine(testTerm.buffer.active.viewportY).translateToString(true)'),expected[0]);
+  await evaluate('testTerm.scrollToBottom()');
+  assert.equal(await evaluate('testTerm.buffer.active.viewportY'),await evaluate('testTerm.buffer.active.baseY'));
+  assert.deepEqual(posts,[], 'replaying boot output and scrolling must be passive');
   // The records pane holds the terminal's pre-open dimensions, including
   // across our synthetic mobile-to-desktop switch. Start the large viewport
   // replay at the size a full-width desktop user actually has.

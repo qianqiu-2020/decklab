@@ -496,11 +496,33 @@ function create(options: Options) {
     }
     if (ctx.sid === 'serial' && payload.off !== undefined && ctx.lastRenderedOff != null
         && payload.off < ctx.lastRenderedOff) { done(); return; }
+    if (ctx.sid === 'serial' && ctx.screenManaged && payload.terminal_state?.managed === false) {
+      // Process this handover in render order. A failed parser can leave a
+      // fixed shell grid behind even when the next packet is raw boot data.
+      ctx.screenManaged = false;
+      ctx.screenGeometry = ctx.terminalRevision = undefined;
+      ctx.serialMode = ctx.screenPhase === 'firmware' ? 'firmware' : 'text';
+      ctx.serialRows = ctx.serialMode === 'firmware' ? ctx.term.rows : 24;
+      ctx.serialCols = null;
+      ctx.bootScan = {prefix:''};
+      resetProgress(ctx);
+      fitTerminal(ctx);
+      syncTerminalLayers(ctx);
+    }
     if (payload.terminal_initial_geometry) applySerialGeometry(ctx, payload.terminal_initial_geometry);
     var redraw = false;
-    function startStage(reset: boolean, kernel: boolean, shown: string) {
+    // Scroll just the occupied rows into xterm's normal history. The
+    // alternate screen has no scrollback, including while a menu is open.
+    function scrollText(keepLine = false) {
+      const buffer = ctx.term.buffer.active;
+      let rows = keepLine ? buffer.cursorY : ctx.term.rows;
+      if (!keepLine) while (rows && !buffer.getLine(buffer.baseY + rows - 1)?.translateToString(true)) rows--;
+      const home = keepLine ? '\x1b[1;' + (buffer.cursorX + 1) + 'H' : '\x1b[H';
+      return '\x1b[' + ctx.term.rows + ';1H' + '\n'.repeat(rows) + home;
+    }
+    const restore = '\x18\x1b[!p\x1b[0m\x1b[?25h\x1b[?7h\x1b[r';
+    function startStage(reset: boolean, kernel: boolean, shown: string, cleared: boolean) {
       if (!kernel && !reset && ctx.serialMode === 'text') return '';
-      const menu = ctx.serialMode === 'firmware' || ctx.term.buffer.active.type === 'alternate';
       options.clearCommandDecorations(ctx);
       ctx.term.clearSelection();
       ctx.serialRows = 24; ctx.serialCols = null; ctx.serialMode = 'text'; ctx.geometryGen++;
@@ -512,24 +534,14 @@ function create(options: Options) {
       }
       fitTerminal(ctx);
       syncTerminalLayers(ctx);
-      if (reset) return shown;
-      // Return from any firmware menu. DECSTR resets attributes and margins
-      // without RIS destroying the loader's scrollback. Push occupied rows of
-      // the normal screen into history before starting Linux at the top left.
-      const restore = '\x18\x1b[?1049l\x1b[!p\x1b[0m\x1b[?25h\x1b[?7h\x1b[r';
-      const buffer = ctx.term.buffer.normal || ctx.term.buffer.active;
-      // A split banner is already visible. Only restore its prefix when
-      // the screen carrying it disappeared (reset or alternate buffer).
-      const keep = shown && !menu;
-      let rows = keep ? buffer.cursorY : ctx.term.rows;
-      if (!keep) while (rows && !buffer.getLine(buffer.baseY + rows - 1)?.translateToString(true)) rows--;
-      const home = keep ? '\x1b[1;' + (buffer.cursorX + 1) + 'H' : '\x1b[H' + shown;
-      return restore + '\x1b[' + ctx.term.rows + ';1H' + '\n'.repeat(rows) + home;
+      // Only restore a split banner if its original screen has gone away.
+      if (reset || cleared) return shown;
+      return restore + scrollText(!!shown);
     }
-    function prepareSerialGeometry(raw: string) {
+    function writeStage(raw: string) {
       // The progress decoder joins split CSI sequences. Fit all absolute
       // firmware positions in this stage before xterm starts parsing it.
-      if (ctx.linuxConsole || !raw) return raw;
+      if (ctx.linuxConsole || !raw) { write(raw, nextStage); return; }
       const pattern = /\x1b\[(?:([0-9]{0,3})(?:;[0-9]{0,3})?[Hf]|2J)/g;
       let rows = ctx.serialRows || 24, first = -1;
       for (const match of raw.matchAll(pattern)) {
@@ -543,17 +555,39 @@ function create(options: Options) {
         }
         if (first < 0) first = match.index!;
       }
-      if (first < 0) return raw;
-      if (ctx.serialMode !== 'firmware') {
-        // UEFI and GRUB repaint with CUP and ED. Isolate them from the
-        // preceding normal buffer, including when a menu starts mid-packet.
-        raw = raw.slice(0, first) + '\x1b[?1049h\x1b[H' + raw.slice(first);
-        ctx.serialMode = 'firmware';
+      // Some firmware resets the full scrolling region during a redraw.
+      // Keep that redraw inside the menu, even for a split CSI sequence.
+      function menuBytes(text: string) {
+        return text.replace(/\x1b\[(?:[01]?;(\d*))?r/g, (seq, bottom) =>
+          !Number(bottom) || Number(bottom) === ctx.term.rows ? '\x1b[2;' + ctx.term.rows + 'r' : seq);
       }
-      ctx.serialRows = rows;
-      fitTerminal(ctx);
-      syncTerminalLayers(ctx);
-      return raw;
+      if (first < 0) { write(ctx.serialMode === 'firmware' ? menuBytes(raw) : raw, nextStage); return; }
+      const entering = ctx.serialMode !== 'firmware';
+      const resize = rows !== ctx.term.rows;
+      const {cursorY, cursorX} = ctx.term.buffer.active;
+      // Resizing with a bottom-row cursor can pull history into the menu
+      // (grow) or push menu cells into history (shrink). Park it first.
+      const park = !entering && resize && cursorY >= Math.min(rows, ctx.term.rows) - 1;
+      write(park ? '\x1b[H' : '', () => {
+        if (!isCurrent(ctx) || epoch !== ctx.renderEpoch) return;
+        ctx.serialMode = 'firmware';
+        ctx.serialRows = rows;
+        fitTerminal(ctx);
+        syncTerminalLayers(ctx);
+        // Exclude row one from the scrolling region. Xterm then scrolls
+        // inside the menu on a bottom-row LF without archiving menu rows.
+        const region = '\x1b[2;' + ctx.term.rows + 'r';
+        if (!entering) {
+          const cursor = '\x1b[' + (cursorY + 1) + ';' + (cursorX + 1) + 'H';
+          write((resize ? region + cursor : '') + menuBytes(raw), nextStage);
+          return;
+        }
+        // Measure occupied rows after the text before the first CUP/ED.
+        write(raw.slice(0, first), () => {
+          if (!isCurrent(ctx) || epoch !== ctx.renderEpoch) return;
+          write('\x1b[r' + scrollText() + region + menuBytes(raw.slice(first)), nextStage);
+        });
+      });
     }
     function written() {
       if (!isCurrent(ctx) || epoch !== ctx.renderEpoch) return;
@@ -599,9 +633,17 @@ function create(options: Options) {
       if (!part) { written(); return; }
       // Geometry and buffer changes must wait for the previous stage's last
       // byte, even when a single poll contains firmware and kernel together.
-      const prefix = part.start ? startStage(part.start === 'reset', part.kernel, part.shown) : '';
-      const bytes = ctx.progress ? ctx.progress.rewrite(part.raw) : part.raw;
-      write(prefix + prepareSerialGeometry(bytes), nextStage);
+      const alternate = ctx.term.buffer.active.type === 'alternate';
+      const clearMenu = part.start === 'advance' && (ctx.serialMode === 'firmware' || alternate);
+      // Clear the current menu before shrinking the grid, or xterm can move
+      // highlighted firmware cells into the loader's scrollback on resize.
+      const clear = clearMenu ? (alternate ? '\x18\x1b[?1049l' : '') + restore + '\x1b[2J\x1b[H' : '';
+      write(clear, () => {
+        if (!isCurrent(ctx) || epoch !== ctx.renderEpoch) return;
+        const prefix = part.start ? startStage(part.start === 'reset', part.kernel, part.shown, clearMenu) : '';
+        const bytes = ctx.progress ? ctx.progress.rewrite(part.raw) : part.raw;
+        writeStage(prefix + bytes);
+      });
     }
     nextStage();
   }
