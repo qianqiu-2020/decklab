@@ -17,7 +17,9 @@ import zipfile
 # targets of launchers. Build tooling and interpreter names in notices are fine.
 RUNTIME = re.compile(r'(?:lib)?(?:pythonw?|pypy)(?:[0-9_.]*[0-9])?[dtm]?(?:\.dll|\.exe|\.zip|\.so(?:\.[0-9.]+)?|\.dylib)?$', re.I)
 LAUNCH = re.compile(rb'''(?:^|[\s"'=/\\!;|&])(?:pythonw?|pypy)(?:[0-9]+(?:\.\d+)*)?(?:\.exe)?(?:\s|["';]|$)''', re.M | re.I)
-DYNAMIC = re.compile(rb'(?i)(?:libpython\d[\d.]*[dtm]?\.so[\d.]*|python\d+[dtm]?\.dll|Py_Initialize(?:Ex|FromConfig)?|PyRun_SimpleStringFlags)\x00')
+DYNAMIC = (rb'libpython\d[\d.]*[dtm]?\.so[\d.]*\x00',
+           rb'py(?:thon\d+[dtm]?\.dll|_initialize(?:ex|fromconfig)?|run_simplestringflags)\x00')
+FOLD_LIMIT = 32 << 20
 DEPENDENCY = re.compile(rb'(?mi)^(?:pre-)?depends:[^\n]*(?:\n[ \t][^\n]*)*')
 PYTHON_PACKAGE = re.compile(rb'(?i)\b(?:lib)?(?:python|pypy)\d*[\w.+-]*\b')
 ARCHIVE_LIMIT = 512 << 20
@@ -32,12 +34,24 @@ def _component(name):
     return ''
 
 
+def _has_python_symbols(content):
+    # Both patterns end at a NUL. Folding ASCII once lets the regex engine
+    # search for literal prefixes instead of trying each offset in a binary.
+    if b'\0' not in content:
+        return False
+    if len(content) > FOLD_LIMIT:
+        # Avoid a second large buffer. A symbol can cross any chunk boundary.
+        return any(re.search(pattern, content, re.I) for pattern in DYNAMIC)
+    folded = content.lower()
+    return any(re.search(pattern, folded) for pattern in DYNAMIC)
+
+
 def _inspect(name, content, executable, budget, depth=0):
     for part in name.replace('\\', '/').split('/'):
         if kind := _component(part):
             return kind
     if (b'MEI\014\013\012\013\016' in content or b'PYZ\0' in content and b'_MEIPASS' in content
-            or DYNAMIC.search(content)):
+            or _has_python_symbols(content)):
         return 'embedded_or_linked'
     if name.endswith(('.ps1', '.cmd', '.bat')):
         if content.startswith((b'\xff\xfe', b'\xfe\xff')):

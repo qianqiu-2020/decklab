@@ -52,6 +52,18 @@ class NativeInstallTests(unittest.TestCase):
                 self.assertTrue(gate.inventory(self.root)['findings'])
                 file.unlink()
 
+    def test_dynamic_symbols_have_the_same_boundaries_with_or_without_a_folded_copy(self):
+        for limit in (0, 1024):
+            for symbol in (b'LibPython3.13t.So.1.0', b'PYTHON312D.DLL', b'Py_Initialize',
+                           b'py_INITIALIZEex', b'Py_InitializeFromConfig', b'pYrUn_sImPlEsTrInGfLaGs'):
+                with self.subTest(limit=limit, symbol=symbol), patch.object(gate, 'FOLD_LIMIT', limit):
+                    data = b'\xff\x00prefix' + symbol
+                    self.assertTrue(gate._has_python_symbols(data + b'\0tail'))
+                    self.assertFalse(gate._has_python_symbols(data))
+                    self.assertFalse(gate._has_python_symbols(data + b'.other\0'))
+            with patch.object(gate, 'FOLD_LIMIT', limit):
+                self.assertFalse(gate._has_python_symbols(b'python.dll\0python3.so\0PyRun_SimpleString\0'))
+
     def test_metadata_and_symlink(self):
         metadata = self.root / 'metadata'
         metadata.mkdir()

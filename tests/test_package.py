@@ -156,7 +156,7 @@ class PackageTests(unittest.TestCase):
             # Keep release compression for the separate installer and its
             # add-ons. The other two fixtures only compare installed files.
             complete = build(root / 'dist', version, local_fast=True, **options)
-            station = build(root / 'dist', version, separate_desktop=True, **options)
+            station = build(root / 'dist', version, local_fast=True, separate_desktop=True, **options)
             retention = build(root / 'upgrade', version, local_fast=True, **{**options, 'titanx_tools': None})
 
             addon = station.with_name(f'decklab-titanx_{version}_amd64.deb')
@@ -273,7 +273,10 @@ class PackageTests(unittest.TestCase):
             notices.mkdir()
             (notices / 'LICENSE').write_text('private flash component fixture')
             loaders = FlashLoaderTests().bundle(root / 'loaders').parent
+            # Both compression paths are covered by test_deb_archive. These
+            # checks compare the extracted payloads and dependency metadata.
             package = build(root / 'dist', __version__, runtime=runtime, terminal_worker=self.terminal, complete=True,
+                local_fast=True,
                 flash_executor=executor, flash_notices=notices, flash_loaders=loaders)
             self.assertIn('pigz', subprocess.check_output(
                 ['dpkg-deb', '-f', package, 'Recommends'], text=True).strip().split(', '))
@@ -291,7 +294,7 @@ class PackageTests(unittest.TestCase):
 
             station = build(root / 'dist', __version__, runtime=runtime, terminal_worker=self.terminal, complete=True,
                 flash_executor=executor, flash_notices=notices, flash_loaders=loaders,
-                separate_desktop=True)
+                local_fast=True, separate_desktop=True)
             base = root / 'station-root'
             subprocess.run(['dpkg-deb', '-x', station, base], check=True)
             code = base / 'usr/lib/decklab'
