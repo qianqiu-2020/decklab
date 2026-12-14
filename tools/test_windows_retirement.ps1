@@ -161,10 +161,37 @@ try {
     }
     Write-Json $incoming @{schema=1; scope='complete-distribution-files'; files=$hostFiles}
     $incomingHash = Digest $incoming
-    $unknown = Join-Path $app '_internal/unknown.py'
-    [IO.File]::WriteAllText($unknown, 'do not remove')
+    # Older bundles shipped the worker. An intervening upgrade replaced the
+    # manifest but left the file in place. Exercise both upgrade paths.
+    $worker = '_internal/tools/device_agent_worker.py'
+    $workerPath = Join-Path $app $worker
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $workerPath))
+    [IO.File]::WriteAllText($workerPath, 'first worker')
+    $firstWorker = Digest $workerPath
+    [IO.File]::WriteAllText($workerPath, 'second worker')
+    $secondWorker = Digest $workerPath
+    Write-Json $scope @{schema=1; files=@{}; legacy_agent_worker_sha256=@($firstWorker, $secondWorker)}
+    $old[$worker] = @{sha256=$firstWorker}
+    Write-Json $installed @{schema=1; scope='complete-distribution-files'; files=$old}
     Run-Phase Prepare $false -NativeStation
-    Assert-File '_internal/unknown.py' 'do not remove'
+    Assert-File $worker 'second worker'
+    [IO.File]::WriteAllText($workerPath, 'first worker')
+    Run-Phase Prepare -NativeStation
+    if (Test-Path -LiteralPath $workerPath) { throw 'Manifest worker was not staged.' }
+    Run-Phase Rollback -NativeStation
+    Assert-File $worker 'first worker'
+    $old.Remove($worker)
+    Write-Json $installed @{schema=1; scope='complete-distribution-files'; files=$old}
+    [IO.File]::WriteAllText($workerPath, 'custom worker')
+    Run-Phase Prepare $false -NativeStation
+    Assert-File $worker 'custom worker'
+    if (Test-Path -LiteralPath $journal) { throw 'Unknown worker started retirement.' }
+    [IO.File]::WriteAllText($workerPath, 'second worker')
+    $unknown = Join-Path $app '_internal/tools/unknown.py'
+    [IO.File]::WriteAllText($unknown, 'second worker')
+    Run-Phase Prepare $false -NativeStation
+    Assert-File '_internal/tools/unknown.py' 'second worker'
+    Assert-File $worker 'second worker'
     Remove-Item -LiteralPath $unknown
     [IO.File]::WriteAllText($addonPath, 'customized')
     Run-Phase Prepare $false -NativeStation
@@ -177,7 +204,9 @@ try {
     [IO.File]::WriteAllText($clientPath, $client)
     Run-Phase Prepare -NativeStation
     if (Test-Path -LiteralPath $clientPath) { throw 'Old client resource not staged' }
+    if (Test-Path -LiteralPath $workerPath) { throw 'Legacy worker was not staged.' }
     Run-Phase Rollback -NativeStation
+    Assert-File $worker 'second worker'
     foreach ($name in ($oldNames + $addon)) { Assert-File $name $name }
     Run-Phase Prepare -NativeStation
     Copy-Item -LiteralPath $incoming -Destination $installed -Force
@@ -187,7 +216,7 @@ try {
     [IO.File]::WriteAllText($exe, 'decklab.exe')
     Run-Phase Accept -NativeStation
     Run-Phase Clean -NativeStation
-    foreach ($name in ($oldNames + $addon + 'desktop-component')) {
+    foreach ($name in ($oldNames + $worker + $addon + 'desktop-component')) {
         if (Test-Path -LiteralPath (Join-Path $app $name)) { throw ('Runtime file survived: ' + $name) }
     }
     Assert-File $data $data

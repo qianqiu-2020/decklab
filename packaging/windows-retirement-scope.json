@@ -1,5 +1,9 @@
 {
   "schema": 1,
+  "legacy_agent_worker_sha256": [
+    "4a06d34f8324fc488af696108251f6f137a6e71e92eda007761ed143916eed78",
+    "bb68076916e1d8d95dd2568a5de3bbe4d9819e933d75ec075febfe022010ae59"
+  ],
   "files": {
     "_internal/Cryptodome/Cipher/AES.py": "",
     "_internal/Cryptodome/Cipher/AES.pyi": "",

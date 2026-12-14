@@ -19,6 +19,7 @@ $journal = Join-Path $root '.decklab-retirement-7f0a36e6'
 $planFile = Join-Path $journal 'plan.json'
 $commitFile = Join-Path $journal 'accepted.json'
 $packageManifest = Join-Path $root 'bundle-manifest.json'
+$legacyAgentWorker = '_internal/tools/device_agent_worker.py'
 $pillowAvif = '_internal/PIL/_avif.cp312-win_amd64.pyd'
 $nodeTerminalFiles = @('_internal/runtime/node.exe', '_internal/runtime/LICENSE', '_internal/runtime/source.json',
                        '_internal/decklab_core/terminal_worker.js', '_internal/decklab_core/terminal_snapshot.js')
@@ -138,13 +139,14 @@ function Get-ApprovedFiles([string]$OldManifestSHA256) {
     }
     return ,$result
 }
-# A native upgrade retires only reviewed locations described by the previous
-# distribution or its desktop add-on. Never infer ownership from a suffix alone.
+# Never infer ownership from a suffix alone. The two reviewed agent worker
+# versions can also survive an intervening upgrade that omitted their entry.
 $hostFiles = @('decklab.exe', 'installation.json', '_internal/mcp-catalog.json',
                'third-party/mcp-gateway/inventory.json')
-function Test-NativeRetirement([string]$Name) {
+function Test-NativeRetirement([string]$Name, [string]$Digest) {
     if (!$NativeStation -or $Name -cnotmatch '^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)*$' -or
         $Name -match '(?:^|/)[.]{1,2}(?:/|$)') { return $false }
+    if ($Name -ceq $legacyAgentWorker) { return $Digest -cin $allow.legacy_agent_worker_sha256 }
     if ($Name -cmatch '^examples/(?:decklabctl|home_assistant_control|modbus_control_driver|platform_executor|check_station_https|render_station_ingress|ingress_controller_probe)[.]py$') { return $true }
     if ($Name -cin @('Start-decklab-Web.cmd', 'Start-decklab-Backend.cmd', '_internal/static/web-update.js',
                     '_internal/decklab_core/ramboot-root.sh', '_internal/decklab_core/ramboot-buildroot-init.sh',
@@ -234,7 +236,7 @@ function Read-Plan {
     for ($i=0; $i -lt $p.rows.Count; $i++) {
         $r = $p.rows[$i]
         $reviewed = $allowedFiles.ContainsKey([string]$r.name)
-        if ((!$reviewed -and !(Test-NativeRetirement $r.name)) -or !$seen.Add($r.name) -or
+        if ((!$reviewed -and !(Test-NativeRetirement $r.name $r.sha256)) -or !$seen.Add($r.name) -or
             $r.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
             ($reviewed -and $allowedFiles[$r.name] -ne '' -and $allowedFiles[$r.name] -cne $r.sha256)) {
             throw 'Journal exceeds package-owned migration scope'
@@ -252,9 +254,22 @@ function Get-OwnedFiles([byte[]]$Data, [string]$OldManifestSHA256, $IncomingFile
     $oldFiles = Convert-Inventory $Data
     $allowedFiles = Get-ApprovedFiles $OldManifestSHA256
     Get-DesktopRetirement $oldFiles
+    # 1.19.153 stopped shipping this file without removing existing copies.
+    # Only supplement a Python bundle's inventory when the entry is absent.
+    # Listed files still have to match their own manifest during preflight.
+    if ($NativeStation -and $IncomingFiles -and $oldFiles.PSObject.Properties['_internal/base_library.zip'] -and
+        !$oldFiles.PSObject.Properties[$legacyAgentWorker] -and !$IncomingFiles.PSObject.Properties[$legacyAgentWorker]) {
+        $path = Join-Path $root $legacyAgentWorker
+        if (Exists $path) {
+            $digest = Hash-Bytes ([MigrationFile]::Read($path))
+            if (Test-NativeRetirement $legacyAgentWorker $digest) {
+                [pscustomobject]@{name=$legacyAgentWorker; sha256=$digest}
+            }
+        }
+    }
     foreach ($entry in $oldFiles.PSObject.Properties) {
         $reviewed = $allowedFiles.ContainsKey($entry.Name)
-        if ((!$reviewed -and !(Test-NativeRetirement $entry.Name)) -or $entry.Name -cin $retainedTerminalFiles -or
+        if ((!$reviewed -and !(Test-NativeRetirement $entry.Name $entry.Value.sha256)) -or $entry.Name -cin $retainedTerminalFiles -or
             ($null -ne $IncomingFiles -and $IncomingFiles.PSObject.Properties[$entry.Name])) { continue }
         $digest = [string]$entry.Value.sha256
         # Some packages still ship this codec. Retire only the known old payload when Setup omits it.

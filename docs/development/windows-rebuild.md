@@ -76,6 +76,13 @@ the reported file and compare both manifests before making changes. Preserve
 local files and the journal. Review `packaging/windows-retirement-scope.json`
 and `packaging/windows-upgrade-transaction.ps1` for the applicable rules.
 
+Include a chained upgrade when checking older installations. Install 1.19.152,
+upgrade to 1.19.183 and then install the candidate in the same directory.
+The intermediate installer leaves `_internal/tools/device_agent_worker.py`
+on disk but omits it from the new manifest. Only the reviewed SHA-256 values
+at that exact path qualify for retirement. Verify that rollback restores the
+original bytes and that a modified script stops setup before any files move.
+
 Set `$InstallDir` to the test installation root and verify its files.
 
 ```powershell
