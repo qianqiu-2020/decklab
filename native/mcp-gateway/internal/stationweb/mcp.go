@@ -71,6 +71,18 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 	s.handleMCP(w, r, &mcpLog)
 }
 
+// With Connection: close, net/http skips draining the request. A TCP reset
+// while the client is still writing can mask the rejection (including an
+// expired upload ticket). Send the response first, then drain bounded input.
+func finishRejectedBody(w http.ResponseWriter, r *http.Request, limit int64) {
+	if r.ProtoMajor == 1 && r.Close && r.ContentLength > 0 && r.ContentLength <= limit && r.Header.Get("Expect") == "" {
+		rc := http.NewResponseController(w)
+		if rc.Flush() == nil && rc.SetReadDeadline(time.Now().Add(250*time.Millisecond)) == nil {
+			_, _ = io.CopyN(io.Discard, r.Body, r.ContentLength)
+		}
+	}
+}
+
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnostics) {
 	started := d.now()
 	p := s.resolve(r)
@@ -80,15 +92,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnos
 	reject := func(status int, message, code string) {
 		d.note(status, method, owner, p.grant != nil, started)
 		failure(w, status, message, code)
-		// net/http skips draining Connection: close requests. On Windows an
-		// unread packet can reset the socket and hide the error from the client.
-		// Send the reply first, then discard only a bounded, announced body.
-		if r.ProtoMajor == 1 && r.Close && r.ContentLength > 0 && r.ContentLength <= mcpBodyLimit && r.Header.Get("Expect") == "" {
-			rc := http.NewResponseController(w)
-			if rc.Flush() == nil && rc.SetReadDeadline(time.Now().Add(250*time.Millisecond)) == nil {
-				_, _ = io.CopyN(io.Discard, r.Body, r.ContentLength)
-			}
-		}
+		finishRejectedBody(w, r, mcpBodyLimit)
 	}
 	if !owner && (p.grant == nil || p.fleet || p.grant.Fleet != nil && !s.secure(r)) {
 		w.Header().Set("WWW-Authenticate", "Bearer")

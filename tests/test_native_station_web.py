@@ -311,6 +311,107 @@ class NativeWebTests(unittest.TestCase):
             self.assertEqual(base64.b64decode(reply['data_b64']), content[80:410])
             self.assertTrue(rpc('delete_artifact', artifact_id=aid)['ok'])
 
+    def test_mcp_direct_upload_with_proxy_held_grant(self):
+        import base64
+        import select
+
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        serial = 'BOARD-UPLOAD'
+
+        @contextmanager
+        def collector(root):
+            ports = seed_terminal(root, serial, 'fixture-upload', slave, 'upload')
+            with native_process(self, root, ports):
+                yield
+
+        with standalone(collector) as (request, owner):
+            row, = request('/api/devices')['devices']
+            target = dict(device=serial, connection_id=row['connection_id'])
+            grant = request('/api/agent-share', {'scope':'device', 'role':'operator',
+                            'serial':serial, 'key':row['key'], 'connection_id':row['connection_id']})
+
+            def proxy(tool, **arguments):
+                payload = {'jsonrpc':'2.0', 'id':1, 'method':'tools/call',
+                           'params':{'name':tool, 'arguments':arguments}}
+                result = request('/mcp', payload, grant['token'])['result']
+                self.assertNotIn(grant['token'], json.dumps(result))
+                self.assertFalse(result.get('isError'), str(result['content'])[:160])
+                return result['structuredContent']
+
+            def authorize(client, artifact):
+                local = secrets.token_hex(32)
+                result = client('prepare_direct_upload', artifact_id=artifact,
+                                token_sha256=hashlib.sha256(local.encode()).hexdigest())
+                self.assertNotIn(local, json.dumps(result))
+                self.assertEqual(result['artifact_id'], artifact)
+                self.assertLessEqual(result['expires_at'], time.time() + 900)
+                self.assertGreater(result['expires_at'], time.time())
+                return result['token_prefix'] + local
+
+            def refused(path, body, ticket, status):
+                with self.assertRaises(HTTPError) as rejected:
+                    request(path, body, ticket)
+                self.assertEqual(rejected.exception.code, status)
+                rejected.exception.close()
+
+            data = bytes(range(256)) * 8368
+            staged = proxy('create_file_artifact', **target, name='fixture.bin', size=len(data))
+            aid = staged['artifact']['id']
+            direct = staged['direct_upload']
+            step = direct['chunk_bytes']
+            self.assertEqual(step, 1 << 20)
+            append, seal = direct['append_path'], direct['seal_path']
+            other = owner('create_file_artifact', **target, name='other.bin', size=1)['artifact']['id']
+            token = authorize(proxy, aid)
+            prepare = '/api/artifact-upload-token'
+            challenge = hashlib.sha256(secrets.token_hex(32).encode()).hexdigest()
+            with self.assertRaises(HTTPError) as foreign:
+                request(prepare, {'id':aid, 'token_sha256':challenge})
+            self.assertEqual(foreign.exception.code, 404)
+            foreign.exception.close()
+            refused(prepare, {'id':other, 'token_sha256':challenge}, grant['token'], 404)
+            refused(prepare, {'id':aid, 'token_sha256':'bad'}, grant['token'], 400)
+            refused(prepare, {'id':aid, 'token_sha256':challenge}, token, 401)
+            refused('/api/devices', None, token, 401)
+            refused('/api/artifact-delete', {'id':aid}, token, 401)
+            refused(seal, {'id':other}, token, 403)
+            refused(seal, {'id':aid, 'prepare_image':True}, token, 403)
+            refused(append, {'id':aid, 'offset':0, 'data_b64':'YQ==', 'actor':'web'}, token, 403)
+            refused(append, {'id':aid, 'offset':1, 'data_b64':'YQ=='}, token, 409)
+            for offset in range(0, len(data), step):
+                chunk = data[offset:offset + step]
+                body = {'id':aid, 'offset':offset, 'data_b64':base64.b64encode(chunk).decode()}
+                receipt = request(append, body, token)['artifact']
+                self.assertEqual((receipt['id'], receipt['received']), (aid, offset + len(chunk)))
+                if offset == 0:
+                    # A caller that lost the append reply checks the original
+                    # artifact before proceeding. Rotation retires the old ticket.
+                    self.assertEqual(proxy('get_artifact', artifact_id=aid)['artifact']['received'], step)
+                    fresh = authorize(proxy, aid)
+                    refused(append, body, token, 401)
+                    token = fresh
+            sealed = request(seal, {'id':aid}, token)['artifact']
+            self.assertEqual((sealed['received'], sealed['sha256']), (len(data), hashlib.sha256(data).hexdigest()))
+            refused(seal, {'id':aid}, token, 401)
+            self.assertEqual(proxy('get_artifact', artifact_id=aid)['artifact']['state'], 'ready')
+            refused(prepare, {'id':aid, 'token_sha256':challenge}, grant['token'], 409)
+            unused = proxy('create_file_artifact', **target, name='unused.bin', size=1)['artifact']['id']
+            discarded = authorize(proxy, unused)
+            self.assertTrue(proxy('delete_artifact', artifact_id=unused)['ok'])
+            refused(append, {'id':unused, 'offset':0, 'data_b64':'YQ=='}, discarded, 401)
+            remaining = proxy('create_file_artifact', **target, name='next.bin', size=1)['artifact']['id']
+            token = authorize(proxy, remaining)
+            request('/api/agent-revoke', {'id':grant['grant']['id']})
+            refused(append, {'id':remaining, 'offset':0, 'data_b64':'YQ=='}, token, 401)
+            self.assertEqual(owner('get_artifact', artifact_id=remaining)['artifact']['received'], 0)
+            owner_token = authorize(owner, other)
+            request(append, {'id':other, 'offset':0, 'data_b64':'YQ=='}, owner_token)
+            owner('seal_artifact', artifact_id=other)
+            refused(seal, {'id':other}, owner_token, 401)
+            self.assertFalse(select.select([master], [], [], .05)[0])
+
     def test_native_settings_switch_and_legacy_readback(self):
         import select
         master, slave = os.openpty()
@@ -1132,6 +1233,15 @@ print(json.dumps(dict(event='result', result=result)))
             sealed = rpc('seal_artifact', artifact_id=artifact)['artifact']
             self.assertEqual(sealed['sha256'], hashlib.sha256(b'abc').hexdigest())
             self.assertEqual(request('/api/artifact?id=' + artifact)['artifact'], sealed)
+            fresh = rpc('create_flash_artifact', target=target, name='direct.bin', size=3)['artifact']['id']
+            secret = secrets.token_hex(32)
+            ticket = rpc('prepare_direct_upload', artifact_id=fresh,
+                         token_sha256=hashlib.sha256(secret.encode()).hexdigest())
+            auth = ticket['token_prefix'] + secret
+            request(ticket['direct_upload']['append_path'], dict(chunks, id=fresh), auth)
+            result = request(ticket['direct_upload']['seal_path'], {'id':fresh}, auth)
+            self.assertEqual(result['artifact']['sha256'], sealed['sha256'])
+            self.assertTrue(rpc('delete_artifact', artifact_id=fresh)['ok'])
             with self.assertRaises(HTTPError) as stale:
                 request('/api/artifact-create', dict(target, name='bad.bin', size=3,
                                                      target_generation=secrets.token_hex(12)))
@@ -1178,7 +1288,7 @@ print(json.dumps(dict(event='result', result=result)))
             self.assertEqual(row['serial'], serial)
             payload = {'jsonrpc':'2.0', 'id':1, 'method':'tools/list', 'params':{}}
             tools = {t['name'] for t in request('/mcp', payload)['result']['tools']}
-            self.assertTrue({'list_devices','list_tasks','enter_bound_board_download'} <= tools)
+            self.assertTrue({'list_devices','list_tasks','enter_bound_board_download','prepare_direct_upload'} <= tools)
             # Diagnostics issued by the built-in agent are specific to its
             # scoped grant. They are intentionally absent from the owner view.
             catalog = {t['name'] for t in contract['tools']}
@@ -1192,6 +1302,14 @@ print(json.dumps(dict(event='result', result=result)))
                         try:
                             scoped = request('/mcp', payload, grant['token'])['result']['tools']
                             hidden = set(contract['ownerTools']) | set(contract['toolExclusions'][scope+':'+role])
-                            self.assertEqual({t['name'] for t in scoped}, catalog - hidden)
+                            names = {t['name'] for t in scoped}
+                            self.assertEqual(names, catalog - hidden)
+                            can_delegate = role != 'observer' and scope != 'connection'
+                            self.assertEqual('prepare_direct_upload' in names, can_delegate)
+                            if not can_delegate:
+                                with self.assertRaises(HTTPError) as refused:
+                                    request('/api/artifact-upload-token', {}, grant['token'])
+                                self.assertEqual(refused.exception.code, 403)
+                                refused.exception.close()
                         finally:
                             request('/api/agent-revoke', {'id':grant['grant']['id']})

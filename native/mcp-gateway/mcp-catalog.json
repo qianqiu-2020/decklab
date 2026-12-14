@@ -4234,7 +4234,7 @@
     },
     {
       "name": "create_file_artifact",
-      "description": "Stage an upload for the selected board. Use append_artifact and seal_artifact before upload_file. The name is metadata; the station provides no access to arbitrary local files.",
+      "description": "Stage a file upload for the selected board. For local files use direct_upload, or prepare_direct_upload if a proxy holds the MCP Bearer. For small inputs use append_artifact and seal_artifact. Call upload_file separately. The name is metadata only.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -6794,7 +6794,7 @@
     },
     {
       "name": "create_flash_artifact",
-      "description": "Reserve an upload for an image or partition file. For a file on your computer, use the returned direct_upload paths with the same origin and Bearer token, or decklabctl flash-upload. The recipient is the station. For an awaiting-selection task include task_id and its original target generation.",
+      "description": "Reserve an image or partition upload. For local files use direct_upload, prepare_direct_upload when a proxy holds the MCP Bearer, or decklabctl flash-upload. The recipient is the station. For an awaiting-selection task include task_id and its original target generation.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -7419,8 +7419,44 @@
       }
     },
     {
+      "name": "prepare_direct_upload",
+      "description": "Authorize direct HTTPS append and seal for one unfinished upload when a proxy holds your MCP token. Generate 32 random bytes locally as 64 lowercase hex characters. Send only the SHA-256 of that text without a newline. Keep the secret on the uploading machine. A new ticket replaces the previous one for this file and expires within 15 minutes. Does not execute a board operation.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "title": "Artifact Id",
+            "pattern": "^[0-9a-f]{24}$"
+          },
+          "token_sha256": {
+            "type": "string",
+            "title": "Lowercase SHA-256 of the local secret text",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "additionalProperties": false,
+        "title": "prepare_direct_uploadArguments",
+        "required": [
+          "artifact_id",
+          "token_sha256"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true,
+        "title": "prepare_direct_uploadDictOutput"
+      }
+    },
+    {
       "name": "append_artifact",
-      "description": "Append up to 60000 base64 characters to an owned upload at its exact byte offset. For a local file use direct_upload from create_flash_artifact or decklabctl flash-upload to send bytes without the MCP message size limit. After a lost response inspect get_artifact.received before continuing.",
+      "description": "Append up to 60000 base64 characters to an owned upload at its exact byte offset. For large files use direct_upload. If a proxy holds the MCP Bearer use prepare_direct_upload. After a lost response inspect get_artifact.received before continuing.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -10031,6 +10067,7 @@
       "manage_terminal_input",
       "open_desktop",
       "prepare_cached_image",
+      "prepare_direct_upload",
       "prepare_stream_flash",
       "preview_flash",
       "preview_flash_selection",
@@ -10163,6 +10200,7 @@
       "open_desktop",
       "prepare_cached_image",
       "prepare_device_replacement",
+      "prepare_direct_upload",
       "prepare_stream_flash",
       "preview_flash",
       "preview_flash_selection",
@@ -10564,6 +10602,7 @@
       "open_desktop",
       "prepare_cached_image",
       "prepare_device_replacement",
+      "prepare_direct_upload",
       "prepare_stream_flash",
       "preview_flash",
       "preview_flash_selection",
@@ -10942,6 +10981,7 @@
       "open_desktop",
       "prepare_cached_image",
       "prepare_device_replacement",
+      "prepare_direct_upload",
       "prepare_stream_flash",
       "preview_flash",
       "preview_flash_selection",
@@ -11100,6 +11140,7 @@
       "open_desktop",
       "prepare_cached_image",
       "prepare_device_replacement",
+      "prepare_direct_upload",
       "prepare_stream_flash",
       "preview_flash",
       "preview_flash_selection",
@@ -11248,6 +11289,7 @@
       "open_desktop",
       "prepare_cached_image",
       "prepare_device_replacement",
+      "prepare_direct_upload",
       "prepare_stream_flash",
       "preview_flash",
       "preview_flash_selection",

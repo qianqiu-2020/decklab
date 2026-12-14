@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"decklab/mcp-gateway/internal/stationapi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -183,6 +184,11 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		if name == "get_artifact" && result["download_path"] != nil {
 			if path, ok := result["download_path"].(string); ok {
 				result["download_url"] = h.Get("X-DeckLab-MCP-Origin") + path
+			}
+		}
+		if name == "prepare_direct_upload" {
+			if origin := h.Get("X-DeckLab-MCP-Origin"); strings.HasPrefix(origin, "https://") {
+				result["station_origin"] = origin
 			}
 		}
 		return stationResult(a.WithSelection(result))

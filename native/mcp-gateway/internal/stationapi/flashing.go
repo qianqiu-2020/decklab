@@ -142,7 +142,7 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 		if err != nil {
 			return nil, err
 		}
-		result["direct_upload"] = Object{"method": "POST", "append_path": "/api/artifact-append", "append_fields": []string{"id", "offset", "data_b64"}, "chunk_bytes": 1 << 20, "seal_path": "/api/artifact-seal", "seal_fields": []string{"id"}, "authorization": "Use the same Bearer token and origin as /mcp."}
+		result["direct_upload"] = uploadInstructions()
 		return result, nil
 	case "flash_capabilities":
 		response, e := s.Get(ctx, Attachment{}, "/api/flash-capabilities", fields)

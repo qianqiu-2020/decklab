@@ -19,6 +19,8 @@ import (
 
 func bodyLimit(n string) int64 {
 	switch n {
+	case "artifact-upload-token":
+		return 4096
 	case "settings", "image-workspace", "artifact-append":
 		return 2 << 20
 	case "update-install", "components/desktop/install", "components/titanx/install":
@@ -155,7 +157,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, c *invocation, ra
 		}
 	}
 	if c.post {
-		if c.actor != "" || c.member != nil {
+		if c.actor != "" || c.member != nil || c.upload != nil {
 			raw, _ = json.Marshal(c.payload)
 			if int64(len(raw)) > bodyLimit(c.name) {
 				failure(w, 413, "请求内容过长", "")
@@ -185,6 +187,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, c *invocation, ra
 		return
 	}
 	if resp.StatusCode == 200 {
+		if c.post && one(c.name, "artifact-seal", "artifact-delete") {
+			s.uploads.remove(str(c.payload, "id"))
+		}
 		// Only the collector can filter tasks before pagination. Never expose a
 		// successful shared read without confirmation that it applied the scope.
 		if !c.owner && one(c.name, "tasks", "task") && resp.Header.Get("X-DeckLab-Task-Scope") != "2" {

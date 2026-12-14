@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "3ce44f6c86e7db8063c9077717c43435e7ed252936bc6fe61a4285c60e5f1314",
+ "catalog_sha256": "88ff380b5eb50a0d110232530b246884cb1597d8d3a55b714b624c3133f0373c",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -15,6 +15,7 @@
   "/api/artifact-delete",
   "/api/artifact-download",
   "/api/artifact-seal",
+  "/api/artifact-upload-token",
   "/api/board-agent",
   "/api/board-test-cases",
   "/api/board-usage-history",
@@ -5549,6 +5550,40 @@
      "title": "prepare_device_replacementDictOutput"
     }
    },
+   "prepare_direct_upload": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "artifact_id": {
+       "type": "string",
+       "title": "Artifact Id",
+       "pattern": "^[0-9a-f]{24}$"
+      },
+      "token_sha256": {
+       "type": "string",
+       "title": "Lowercase SHA-256 of the local secret text",
+       "pattern": "^[0-9a-f]{64}$"
+      }
+     },
+     "additionalProperties": false,
+     "title": "prepare_direct_uploadArguments",
+     "required": [
+      "artifact_id",
+      "token_sha256"
+     ]
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "prepare_direct_uploadDictOutput"
+    }
+   },
    "prepare_stream_flash": {
     "annotations": {
      "readOnlyHint": false,
@@ -9919,6 +9954,7 @@
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
+    "prepare_direct_upload",
     "prepare_stream_flash",
     "preview_flash",
     "preview_flash_selection",
@@ -10163,6 +10199,7 @@
     "manage_terminal_input",
     "open_desktop",
     "prepare_cached_image",
+    "prepare_direct_upload",
     "prepare_stream_flash",
     "preview_flash",
     "preview_flash_selection",
@@ -10288,6 +10325,7 @@
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
+    "prepare_direct_upload",
     "prepare_stream_flash",
     "preview_flash",
     "preview_flash_selection",
@@ -10447,6 +10485,7 @@
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
+    "prepare_direct_upload",
     "prepare_stream_flash",
     "preview_flash",
     "preview_flash_selection",
@@ -10605,6 +10644,7 @@
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
+    "prepare_direct_upload",
     "prepare_stream_flash",
     "preview_flash",
     "preview_flash_selection",
@@ -10871,6 +10911,7 @@
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
+    "prepare_direct_upload",
     "prepare_stream_flash",
     "preview_flash",
     "preview_flash_selection",

@@ -257,12 +257,26 @@ func IsAgent(token string) bool {
 	return len(token) <= 128 && (strings.HasPrefix(token, agentPrefix) || strings.HasPrefix(token, "seriald-ag-") || strings.HasPrefix(token, fleetPrefix) || strings.HasPrefix(token, allocationPrefix))
 }
 
-func (s *Store) lookup(ctx context.Context, token string) (Grant, error) {
+// GrantReference can recheck a delegated operation without retaining its
+// parent bearer. Only the original credential can construct a reference.
+type GrantReference struct {
+	digest           string
+	allocated, fleet bool
+}
+
+func Reference(token string) GrantReference {
 	if !IsAgent(token) {
+		return GrantReference{}
+	}
+	return GrantReference{digest: hash(token), allocated: strings.HasPrefix(token, allocationPrefix), fleet: strings.HasPrefix(token, fleetPrefix)}
+}
+
+func (s *Store) lookup(ctx context.Context, ref GrantReference) (Grant, error) {
+	if ref.digest == "" {
 		return Grant{}, ErrDenied
 	}
 	var g Grant
-	err := s.db.QueryRowContext(ctx, "SELECT "+grantFields+" FROM grants WHERE token_hash=?", hash(token)).Scan(g.destinations()...)
+	err := s.db.QueryRowContext(ctx, "SELECT "+grantFields+" FROM grants WHERE token_hash=?", ref.digest).Scan(g.destinations()...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Grant{}, ErrDenied
 	}
@@ -272,12 +286,11 @@ func (s *Store) lookup(ctx context.Context, token string) (Grant, error) {
 	if g.Revoked != nil || g.Expires != nil && *g.Expires <= s.now().Unix() {
 		return Grant{}, ErrDenied
 	}
-	allocated := strings.HasPrefix(token, allocationPrefix)
-	if allocated || strings.HasPrefix(token, fleetPrefix) {
+	if ref.allocated || ref.fleet {
 		var m Maintenance
 		err = s.db.QueryRowContext(ctx, `SELECT r.node_id,r.purpose,coalesce(a.allocation_id,''),coalesce(a.resource_id,''),coalesce(a.connection_id,'')
    FROM fleet_maintenance_redemptions r LEFT JOIN fleet_maintenance_allocations a ON a.grant_id=r.grant_id WHERE r.grant_id=?`, g.ID).Scan(&m.Node, &m.Purpose, &m.Allocation, &m.Resource, &m.Connection)
-		if errors.Is(err, sql.ErrNoRows) || (m.Allocation != "") != allocated {
+		if errors.Is(err, sql.ErrNoRows) || (m.Allocation != "") != ref.allocated {
 			return Grant{}, ErrDenied
 		}
 		if err != nil {
@@ -291,7 +304,11 @@ func (s *Store) lookup(ctx context.Context, token string) (Grant, error) {
 // Lookup rechecks the live sharing policy on every use of a center ticket.
 // A local agent token is never a browser session.
 func (s *Store) Lookup(ctx context.Context, token, purpose string, allowed func(node, serial string) bool) (Grant, error) {
-	g, err := s.lookup(ctx, token)
+	return s.LookupReference(ctx, Reference(token), purpose, allowed)
+}
+
+func (s *Store) LookupReference(ctx context.Context, ref GrantReference, purpose string, allowed func(node, serial string) bool) (Grant, error) {
+	g, err := s.lookup(ctx, ref)
 	if err != nil {
 		return Grant{}, err
 	}

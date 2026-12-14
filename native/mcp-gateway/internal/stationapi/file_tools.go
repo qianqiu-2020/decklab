@@ -16,6 +16,7 @@ import (
 // file named in tool input. Direct CLI transfers use Stage and Fetch.
 var fileTools = map[string]action{
 	"create_file_artifact":   (*Session).createArtifact,
+	"prepare_direct_upload":  (*Session).prepareDirectUpload,
 	"append_artifact":        artifactMutation("append"),
 	"seal_artifact":          artifactMutation("seal"),
 	"delete_artifact":        artifactMutation("delete"),
@@ -37,7 +38,37 @@ func (s *Session) createArtifact(ctx context.Context, a Attachment, args Object)
 	if e := checkFileAttachment(a, args); e != nil {
 		return nil, e
 	}
-	return s.Post(ctx, a, "/api/artifact-create", Object{"name": args["name"], "size": args["size"]})
+	result, err := s.Post(ctx, a, "/api/artifact-create", Object{"name": args["name"], "size": args["size"]})
+	if err == nil {
+		result["direct_upload"] = uploadInstructions()
+	}
+	return result, err
+}
+
+func uploadInstructions() Object {
+	return Object{
+		"method": "POST", "append_path": "/api/artifact-append", "append_fields": []string{"id", "offset", "data_b64"},
+		"chunk_bytes": 1 << 20, "seal_path": "/api/artifact-seal", "seal_fields": []string{"id"},
+		"authorization": "Use the verified station HTTPS origin and the same Bearer as /mcp. If a proxy holds it, use prepare_direct_upload with a local secret digest when available. If you cannot reach the station or the tool is unavailable, use append_artifact and seal_artifact via MCP.",
+	}
+}
+
+func (s *Session) prepareDirectUpload(ctx context.Context, _ Attachment, args Object) (Object, error) {
+	id, digest := str(args, "artifact_id"), str(args, "token_sha256")
+	if !receiptID.MatchString(id) || !revisionHash.MatchString(digest) || len(args) != 2 {
+		return nil, errors.New("Use an artifact ID and SHA-256 of a fresh local secret in lowercase hex")
+	}
+	reply, err := s.Post(ctx, Attachment{}, "/api/artifact-upload-token", Object{"id": id, "token_sha256": digest})
+	if err != nil {
+		return nil, err
+	}
+	if reply["artifact_id"] != id || str(reply, "token_prefix") == "" {
+		return nil, errors.New("Direct upload ticket was not confirmed")
+	}
+	direct := uploadInstructions()
+	direct["authorization"] = "Use Authorization: Bearer <token_prefix><local secret> only at the verified station HTTPS origin. Never send the secret to MCP. After a lost reply, check get_artifact before continuing."
+	reply["direct_upload"] = direct
+	return reply, nil
 }
 
 func artifactMutation(method string) action {

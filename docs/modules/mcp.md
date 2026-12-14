@@ -268,6 +268,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `get_flash_events` | 按任务编号和游标读取刷机事件。USB 拔出后仍可查原记录，可选填原目标过滤。传 `wait_seconds`（0–60）时在本次调用内等待 `after` 之后出现新事件或任务结束 |
 | `list_images` / `list_downloaded_images` / `download_image` | 浏览镜像商店、查询当前授权可见的镜像、按 URL 后台下载。目录中的 `download_state` 为 `cached` 或 `downloading`。主访问读取工位缓存，设备授权按授权板卡读取本令牌的下载状态。全站 Agent 可通过 `device` 指定板卡。用 `history=true` 查看近期下载和准备任务 |
 | `create_flash_artifact` / `append_artifact` / `seal_artifact` | 分块上传镜像或独立分区文件，完成后计算摘要 |
+| `prepare_direct_upload` | 当代理保管 MCP 令牌时，为自己创建的一个待上传文件申请临时直传凭证 |
 | `get_artifact` / `delete_artifact` | 查询上传位置或备份下载地址，删除无活动引用的文件 |
 | `list_visual_cases` / `start_visual_case_run` / `get_visual_case_run` | 查询用例目录、发起执行并按运行编号跟踪 |
 | `diagnose_board` / `check_board_visual_agent` | 分别发起设备授权范围内的只读诊断，或用内置样图检查已配置的图形模型 |
@@ -482,7 +483,7 @@ SSH 会话仍可能被其他客户端使用，操作前应协调操作者，避�
 
 先用 `list_devices` 取得目标和当前 `connection_id`。`upload_file` 和 `download_file` 接受 `channel=serial|adb|ssh`，默认串口。`copy_file` 接受两块板的标识和连接代次，通过 `source_channel`、`destination_channel` 分别选择通路。通路失败会写入任务回执。
 
-- 上传先 `create_file_artifact`，再按返回的接收偏移调用 `append_artifact`，最后 `seal_artifact`。把就绪产物的 ID 交给 `upload_file`。
+- 上传先 `create_file_artifact`，再按返回的接收偏移调用 `append_artifact`，最后 `seal_artifact`。大文件可以[直传至工位](#代理保管-mcp-令牌时直传文件)。把就绪产物的 ID 交给 `upload_file`。
 - 下载调用 `download_file`。任务验证完成后，从 `get_task` 的结果取 `artifact_id`。仅通过 MCP 读取时，用 `read_download_artifact` 每次取最多 64 KiB，按 `next_offset` 续读并解码 `data_b64`。下载大文件时，用 `get_artifact` 获取 `download_path`，在与 `/mcp` 相同的 HTTPS 入口使用同一令牌下载。保存前核对整文件 SHA-256。
 - 三种操作都用稳定的 `request_id`。响应丢失时调用 `get_task(request_id=…)` 查原任务。`list_tasks(category="file-transfer")` 单独显示授权范围内的传输记录，同一个任务编号也能在网页查到。
 
@@ -517,7 +518,18 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 
 临时本地文件可以从网页「上传镜像文件」直传，或者在能读到文件的电脑上用 `decklabctl --url <工位地址> --device <板号> flash-upload <本地文件>`。通过 `DECKLAB_TOKEN` 提供同一工位的板卡授权。AI 也可以读取 `create_flash_artifact` 返回的 `direct_upload`，沿用同一工位地址和 Bearer 凭证直接上传并封存，再使用返回的文件编号。直传使用普通 HTTP 接口，可以按 1 MiB 的原始文件分块，不经过 MCP 消息。
 
-如果由代理保管工位凭证，`direct_upload` 返回的路径本身不授予上传权限。代理需要使用创建文件时的同一授权转发追加和封存请求。只支持 MCP 的代理可以通过 `append_artifact` 分块传小文件，每次最多 60,000 个 Base64 字符。响应丢失时先用 `get_artifact` 查询 `received`，按工位实际收到的字节数继续。
+### 代理保管 MCP 令牌时直传文件
+
+当上传程序能直接访问工位 HTTPS 地址时，代理只需转发 MCP 调用。持有主访问令牌或有上传权限的板卡、全部设备授权可按以下步骤操作。
+
+1. 通过 MCP 调用 `create_file_artifact` 或 `create_flash_artifact`，保存返回的 `artifact.id` 和 `direct_upload`。文件名仅作显示，上传程序要能读取本地文件。
+2. 上传程序在本机生成 32 个随机字节，写成 64 位小写十六进制文本并留在本机内存中。计算这段文本的 SHA-256，输入不带换行。只把小写十六进制摘要交给 MCP。不要把随机文本放进对话、命令行或日志。
+3. 使用创建文件的同一授权调用 `prepare_direct_upload(artifact_id=文件编号, token_sha256=摘要)`。上传程序把返回的 `token_prefix` 和本机随机文本直接拼接，作为 `Authorization: Bearer <拼接结果>`。前缀已包含分隔点。使用已核实的工位 HTTPS 地址，确认与返回的 `station_origin`（如有）一致，保留证书校验，不跟随重定向。
+4. 从 `received` 字节处读文件，每块原始数据最多 1 MiB。向 `/api/artifact-append` 发送 JSON 对象 `{"id":"文件编号","offset":0,"data_b64":"…"}`，每次使用回执中的 `artifact.received` 作为下一次偏移。全部传完后向 `/api/artifact-seal` 发送 `{"id":"文件编号"}`。这两个请求都使用 HTTPS POST 和上述临时凭证。核对回执中的文件大小和 SHA-256 后再提交后续任务。封存只完成工位暂存。
+
+临时凭证仅用于这个文件的追加和封存，最长有效 15 分钟。续期时生成新的随机文本，重新申请会使旧凭证失效。撤销原授权、封存、删除文件或重启网页服务也会使凭证失效。遇到回包丢失或授权过期，先用原 MCP 会话调用 `get_artifact` 核对 `state` 和 `received`，按实际进度继续。不要重发已接收的块。
+
+上传端无法直连工位时，仍可通过 MCP 调用 `append_artifact` 和 `seal_artifact`。每次最多 60,000 个 Base64 字符，约合 45,000 个原始字节。临时凭证不会为客户端建立网络通道。
 
 ### 自定义 Fastboot 序列
 

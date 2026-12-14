@@ -220,6 +220,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			s.unauthorized(w, r)
+			if method == "POST" && path == "/api/artifact-append" {
+				finishRejectedBody(w, r, bodyLimit("artifact-append"))
+			}
 		}
 		return
 	}
@@ -282,6 +285,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			failure(w, 400, "bad json", "")
 			return
 		}
+	}
+	if n == "artifact-upload-token" {
+		s.prepareUpload(w, r, p, payload)
+		return
 	}
 	if n == "settings" {
 		s.settings(w, r, p, payload)

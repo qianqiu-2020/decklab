@@ -54,6 +54,14 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 		return nil, &problem{400, "bad query", ""}
 	}
 	c := &invocation{principal: p, name: n, post: r.Method == "POST", q: q, payload: m, headers: http.Header{}}
+	if p.upload != nil {
+		if !p.upload.accepts(n, m) {
+			return nil, forbidden
+		}
+		if p.owner {
+			m["actor"] = "web"
+		}
+	}
 	if one(n, "backend-settings", "settings-health", "settings-activate", "local-update-lease", "agent-revoke", "agent-grants", "agent-share", "collaborators", "access-password", "share-link") || strings.HasPrefix(n, "desktop/reserved-") {
 		return nil, missing
 	}

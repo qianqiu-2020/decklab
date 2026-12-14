@@ -289,6 +289,7 @@ See [team workstation configuration](../modules/platform-integration.md#团队�
 GET parameters go in the query string. POST bodies are UTF-8 JSON objects with
 `Content-Length`; chunked request bodies are unsupported. The ordinary body limit
 is 64 KiB; `/api/artifact-append` permits 2 MiB for at most 1 MiB decoded bytes.
+`/api/artifact-upload-token` accepts at most 4 KiB.
 JSON responses use UTF-8. Downloads and SSE use separate streaming formats.
 Request JSON rejects duplicate fields, non-finite numbers (including exponent
 overflow), lone Unicode surrogates and nesting beyond 64 levels. Malformed
@@ -822,6 +823,27 @@ staging through `/api/artifact-create`, `/api/artifact-append`,
 `/api/artifact-seal`, `/api/artifact-delete`, `/api/artifact` and
 `/api/artifact-download`. Downloads include `Content-Length` and
 `X-Checksum-SHA256`; verify both before publishing a local file.
+
+For an uploader behind an MCP proxy, the proxy can keep its original Bearer.
+The `prepare_direct_upload` tool uses `POST /api/artifact-upload-token` over
+HTTPS with that same Bearer. Send `id` and `token_sha256` as JSON. The latter
+is the lowercase SHA-256 digest of the **64 ASCII lowercase hex characters**
+encoding 32 fresh random bytes generated on the uploading machine, with no
+newline. Keep those characters on the uploader. The caller must own the
+unfinished upload and have permission to append and seal it. Browser sessions,
+observer grants and connection-only grants cannot issue these tickets.
+
+The response contains `artifact_id`, `received`, `size`, `expires_at` (Unix
+seconds) and a public `token_prefix`. Append the local secret text to that
+prefix without another delimiter to form a temporary Bearer. Only send it to
+the verified station HTTPS origin, with no query parameters or cookies.
+It allows exactly `POST /api/artifact-append` with `id`, `offset`, `data_b64`
+and `POST /api/artifact-seal` with `id` for this one upload. It cannot read
+metadata, prepare an image or start a task. Each issuance replaces the previous
+ticket for this file. Tickets live in memory for at most 15 minutes and are
+checked against the original grant on each request. After a lost response,
+check the original artifact through MCP before resuming. See the
+[upload workflow](../modules/mcp.md#代理保管-mcp-令牌时直传文件).
 
 `GET /api/capabilities` advertises supported `file_transfer.channels`. If the
 field is absent the collector supports serial only. For `file-upload` and

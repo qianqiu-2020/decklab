@@ -305,7 +305,9 @@ the submitting connection closes.
 Upload staging uses `POST /api/artifact-create` with board `key`, optional expected
 `serial`, display `name`, `size` and actor. `POST /api/artifact-append` takes `id`,
 `offset` and `data_b64`; decoded host chunks are at most 1 MiB. Only this endpoint
-has a 2 MiB JSON body limit; other request limits remain 64 KiB.
+has a 2 MiB JSON body limit among these upload operations. A proxy can use
+[`POST /api/artifact-upload-token`](../reference/http-api.md) to delegate
+HTTPS append and seal for a single upload without disclosing its MCP token.
 `POST /api/artifact-seal` finalizes a complete upload. These host-only operations
 do not reserve or write the board's serial console. `GET /api/artifact?id=…` reads
 scoped metadata and `POST /api/artifact-delete` removes an inactive file.
