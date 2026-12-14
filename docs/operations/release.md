@@ -4,9 +4,11 @@
 
 ## 选定本次发布提交
 
-1. 更新 `tools/release_inputs/version.py` 和 [CHANGELOG](../../CHANGELOG.md)。按[贡献指南](../../CONTRIBUTING.md)完成检查，审核全部公开内容，安装推送检查钩子 `sh tools/install_hooks.sh`。
-2. 将经审核的提交合入 `main`，用 `git push github main` 快进更新。核对 Linux、Windows 和应用回归成功运行的提交号，记为 `CORE_COMMIT`。用 `python3 tools/check_release_tag.py "v$VERSION"` 检查版本。
+1. 更新 `tools/release_inputs/version.py` 和 [CHANGELOG](../../CHANGELOG.md)。推送前运行 `python3 tools/check_release_tag.py "v$VERSION"`，核对版本、发布日期、发布说明和比较链接。按[贡献指南](../../CONTRIBUTING.md)完成检查，审核全部公开内容，安装推送检查钩子 `sh tools/install_hooks.sh`。
+2. 将经审核的提交合入 `main`，用 `git push github main` 快进更新。核对 Linux、Windows 和应用回归成功运行的提交号，记为 `CORE_COMMIT`。
 3. 两个渠道从该提交构建，在各自目录准备[候选成品与回执](#两个渠道同时更新时核对实际成品)，完成[发布验收](release-acceptance.md)。正式发布时由下述脚本创建或核对带注释的标签。已发布的标签不移动，修订使用新版本号。
+
+Linux 原生工位回归和 Debian 打包分别执行。Windows 在回归任务中检查编译器、原生模块和前端，打包任务仍逐个验证两个安装器。发布工作流会检查同一提交在两个平台上的所有任务是否通过。拉取请求有新提交时只取消该请求的旧检查，主分支和手动运行的任务继续执行。
 
 ## 主分支与发布渠道
 

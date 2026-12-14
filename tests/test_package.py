@@ -153,9 +153,11 @@ class PackageTests(unittest.TestCase):
             options = {'complete': True, 'runtime': runtime, 'terminal_worker': self.terminal, 'flash_executor': executor,
                        'flash_notices': notices, 'flash_loaders': loaders, 'titanx_tools': workers,
                        'nexus_update_base': 'https://updates.example.test/repository/software/decklab'}
-            complete = build(root / 'dist', version, **options)
+            # Keep release compression for the separate installer and its
+            # add-ons. The other two fixtures only compare installed files.
+            complete = build(root / 'dist', version, local_fast=True, **options)
             station = build(root / 'dist', version, separate_desktop=True, **options)
-            retention = build(root / 'upgrade', version, **{**options, 'titanx_tools': None})
+            retention = build(root / 'upgrade', version, local_fast=True, **{**options, 'titanx_tools': None})
 
             addon = station.with_name(f'decklab-titanx_{version}_amd64.deb')
             for package, mode, embedded in ((complete, 'embedded', True), (station, 'separate', False)):
@@ -320,7 +322,7 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runtime = self.prepare_runtime_fixture(root)
-            package = build(root / 'dist', __version__, runtime=runtime, terminal_worker=self.terminal)
+            package = build(root / 'dist', __version__, runtime=runtime, terminal_worker=self.terminal, local_fast=True)
             extracted = root / 'extract'
             subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True,
                            stdout=subprocess.DEVNULL)
@@ -349,7 +351,7 @@ class PackageTests(unittest.TestCase):
             notices.mkdir()
             (notices / 'LICENSE').write_text('fixture upstream notice')
             package = build(root / 'dist', '1.7.5~local1', runtime=runtime, terminal_worker=self.terminal,
-                            flash_executor=executor, flash_notices=notices)
+                            flash_executor=executor, flash_notices=notices, local_fast=True)
             extracted, control = root / 'extract', root / 'control'
             subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True)
             subprocess.run(['dpkg-deb', '--control', str(package), str(control)], check=True)
@@ -698,7 +700,7 @@ invoke() {
                 with self.subTest(option=option), self.assertRaisesRegex(ValueError, 'internal release channel'):
                     build(root / 'dist', __version__, runtime=runtime, terminal_worker=self.terminal, **{option: catalogue})
             package = build(root / 'dist', package_version, runtime=runtime, terminal_worker=self.terminal,
-                            visual_cases=catalogue,
+                            visual_cases=catalogue, local_fast=True,
                             nexus_update_base='https://packages.example.test/repository/example/releases')
             self.assertEqual(package.name, 'decklab_%s_amd64.deb' % package_version)
             extracted = root / 'extract'
