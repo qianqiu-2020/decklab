@@ -56,6 +56,7 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
 
   const lostLink = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
   const unmatched = '尚未核对到该板的 USB 身份，请检查原控制任务和刷机线。';
+  const tr = (message: string) => browser.DeckLabI18n?.translate(message) ?? message;
   // The collector refuses board intake while another client owns the console.
   const SERIAL_INPUT_OWNED = 'board input is owned by another client';
   const scope = (board: Board) => ({key:board.key, serial:board.serial, connection_id:board.connection_id});
@@ -94,6 +95,7 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
 
     async function observe(initial: Task, board: Board, pending: Pending, currentView: () => boolean) {
       const current = () => currentView() && state === pending && options.actor() === pending.actor;
+      const started = Date.now();
       const result = await options.watch(initial, {key:'', serial:pending.serial}, value => {
         const targets = value.targets || [];
         if (!current()) return;
@@ -101,7 +103,9 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
             || targets.length !== 1 || targets[0]?.serial !== pending.serial || targets[0]?.connection_id !== pending.connection_id)
           throw new Error('任务响应与请求不匹配');
         if (['queued', 'running'].includes(value.state)) {
-          options.status(options.phaseLabel(value.progress?.phase || '') || '正在让当前开发板进入下载模式…');
+          const phase = options.phaseLabel(value.progress?.phase || '') || '正在让当前开发板进入下载模式…';
+          const elapsed = Math.floor((Date.now() - started) / 1000);
+          options.status(elapsed > 0 ? tr(phase) + ' · ' + tr('已用') + ' ' + elapsed + ' ' + tr('秒') : phase);
         } else if (value.state !== 'completed') {
           const recovered = value.result?.recovery_confirmation?.confirmed_stopped === true;
           const stopped = value.result?.cleanup_confirmed === true && value.flash?.recovery_required !== true;
@@ -116,6 +120,7 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
       if (typeof confirmed?.target_id !== 'string' || !confirmed.target_id || typeof confirmed.target_generation !== 'string'
           || !confirmed.target_generation || confirmed.serial !== pending.serial) throw new Error(unmatched);
       const targetScope = {target_id:confirmed.target_id, target_generation:confirmed.target_generation, serial:confirmed.serial};
+      options.status('正在读取下载设备身份和刷机能力…');
       let reply: {capabilities?: Attachment} & Partial<Attachment>;
       try { reply = await options.request('/api/flash-capabilities?' + options.query(targetScope).slice(1)); }
       catch (error) {
@@ -189,8 +194,14 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
     async function readWiring(board: Board): Promise<Wiring | null> {
       if (!board.connection_id) return null;
       const query = Object.entries(scope(board)).map(([key, value]) => key + '=' + encodeURIComponent(String(value))).join('&');
-      const result = await options.request<{actions?: string[]; wiring?: Wiring}>('/api/hardware?' + query);
-      return result.actions?.includes('enter-download') ? result.wiring || {} : null;
+      const result = await options.request<{actions?: string[]; wiring?: Wiring}>('/api/hardware?' + query)
+        .catch(error => {
+          const message = errorText(error);
+          throw new Error(tr('读取槽位绑定失败：') + tr(message === 'device connection changed' ? '设备连接已变化，请重新选择设备' : message));
+        });
+      if (result.actions?.includes('enter-download')) return result.wiring || {};
+      if (result.wiring) throw new Error(tr('已绑定控制槽位，但无法进入下载模式。请检查接线和操作权限。'));
+      return null;
     }
 
     return {scope, submit, resume, readWiring,

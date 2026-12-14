@@ -1319,6 +1319,20 @@ test('independent human pages cannot mistake another browser reservation for the
   assert.equal(takeover.body.expected_owner, 'first');
 });
 
+test('serial input and claims explain a board hold without retrying or releasing it', async () => {
+  const h = await setup(), terminal = h.select('A');
+  const busy = {ok:false, error:'board operation or recovery hold is active'};
+  terminal.data('x');
+  h.take('/api/session-send').resolve(busy, 423); await drain();
+  assert.match(h.get('d-status').textContent, /写入失败.*板卡有操作正在执行或等待恢复/);
+  h.get('b-input-owner').click();
+  h.take('/api/input-claim').resolve(busy, 423); await drain();
+  assert.match(h.get('d-status').textContent, /^板卡有操作正在执行或等待恢复.*任务记录/);
+  assert.equal(h.sends().length, 1);
+  assert.equal(h.requests.filter(r => r.url === '/api/input-claim').length, 1);
+  assert.equal(h.requests.some(r => r.url === '/api/input-release'), false);
+});
+
 test('late input ownership response cannot affect a newly selected device or leave its button disabled', async () => {
   const h = await setup();
   h.select('A');

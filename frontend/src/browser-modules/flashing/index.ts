@@ -367,7 +367,7 @@ function create(options: FlashingOptions) {
   var eeprom = mountEEPROM({
     byId:$, client:resultClient, requestId:id, scope:scope, current:same, port:targetView.portLabel, observe:observe, status:status,
     copyText:options.copyText,
-    context:function () { return {board:board, task:task, flow:flow, sequence:sequence, busy:busy,
+    context:function () { return {board:board, task:task, flow:flow, sequence:sequence, busy:busy || preparingBoard || submissionUnknown,
       identitySupported:(capabilities || board)?.eeprom_identity_supported === true,
       identityWriteSupported:!!options.isOwner?.() && (capabilities || board)?.eeprom_identity_write_supported !== false,
       identityTaskResume:typeof (capabilities?.eeprom_identity_write_supported ?? board?.eeprom_identity_write_supported) === 'boolean',

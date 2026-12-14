@@ -89,7 +89,13 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
   function connectionChanged(targetId: string, generation: string | undefined, id?: string, received?: string) {
     return !!(id && id !== targetId || generation && received && received !== generation);
   }
+  // Older collectors kept the board serial but invalidated the BootROM inspection
+  // when a storage task handed the USB connection over to its temporary loader.
+  const pendingLoader = 'task prepared this loader; detect again after the task finishes';
+  const verifyingLoader = 'verifying the prepared USB loader';
   const reasons: Record<string, string> = {
+    [pendingLoader]: '临时加载器尚未核实。请等原任务结束后点击「重新检测 USB」。',
+    [verifyingLoader]: '正在核对临时加载器的 USB 身份和刷机能力，请稍候。若原任务已结束，请点击「重新检测 USB」。',
     'target-unavailable': '无法打开 USB 下载连接。请检查数据线、驱动或其他刷机程序是否占用了设备。',
     'probe-protocol-failed': 'USB 数据传输失败，尚未读取芯片型号。请检查数据线和端口，重新进入下载模式后检测。',
     'download-capability-unavailable': '设备尚未提供下载能力，无法确认下载模式。请重新进入下载模式后检测。',
@@ -154,15 +160,22 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       const sequence = options.begin(selected);
       const current = () => options.current(selected, sequence);
       const history = async () => await options.loadHistory(selected, sequence, null, fresh) || automatic && !options.view().open;
-      // A serial in the live inventory belongs to this generation. Support for
-      // a particular operation does not determine whether the board was verified.
+      // A genuine unsupported result is also an inspection. Only a pending
+      // loader needs a fresh probe after checking the original task.
+      const recheck = target.mode === 'loader' && target.supported === false
+        && (target.reason === pendingLoader || target.reason === verifyingLoader);
       const alreadyInspected = !!generation && !!selected.serial && typeof target.supported === 'boolean'
         && !linkConflicts(target.console_link) && (!view.page || view.page.serial === selected.serial);
       try {
         // A running task owns the USB endpoint; avoid a competing capability probe after refresh.
         if (await history() || !current() || stillBound && !stillBound()) return;
         if (selected.present === false) { status('设备未连接，原任务待处理'); return; }
-        const result = probed || (alreadyInspected ? {
+        if (recheck && !probed) {
+          if (!options.view().open) return;
+          if (!alreadyInspected) { status('USB 设备身份已变化，请检查当前开发板的接线。', true); return; }
+          status('正在重新核对临时加载器的 USB 身份和刷机能力…');
+        }
+        const result = probed || (alreadyInspected && !recheck ? {
           target, capabilities:await options.request<FlashCapabilities>('/api/flash-capabilities?' + query(selected).slice(1))
         } : await probe(selected));
         if (!current()) return;
@@ -176,8 +189,10 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
           return;
         }
         const page = options.view().page, serial = options.linkedSerial(resolved);
-        const canReadIdentity = !serial && capabilities.reason === 'board-identity-read-required';
-        if (page && serial !== page.serial && !canReadIdentity || manualPage && (linkConflicts(resolved.console_link)
+        const canReadIdentity = !serial && !linkConflicts(resolved.console_link) && capabilities.reason === 'board-identity-read-required';
+        if (recheck && (resolved.serial !== selected.serial || serial !== selected.serial || resolved.present === false
+            || capabilities.board_serial && capabilities.board_serial !== serial || capabilities.serial && capabilities.serial !== serial)
+            || page && serial !== page.serial && !canReadIdentity || manualPage && (linkConflicts(resolved.console_link)
             || serial && manualPage.serial && serial !== manualPage.serial)) {
           options.restorePage(page, manualPage);
           status('USB 设备身份已变化，请检查当前开发板的接线。', true);
@@ -322,7 +337,7 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       if (retained) options.prepareImage(retained);
       (options.byId('fl-storage-details') as HTMLDetailsElement).open = image.mode() === 'partitions';
       const unsupported = capabilities.supported === false && !pending;
-      if (unsupported) status(options.capabilityReason(), true);
+      if (unsupported) status(options.capabilityReason(), capabilities.reason !== verifyingLoader);
       else if (flow === 'ram') status(options.ramStatus());
       else if (flow === 'fast') status(capabilities.stream_flash_supported ? '' : '当前设备不支持 URL 极速刷机。');
       else if (capabilities.nor_workspace_supported) status('');

@@ -171,6 +171,8 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
         const remaining = Math.max(0, Math.ceil(deadline - Date.now() / 1000));
         return translate('确认剩余') + ' · ' + Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0');
       }
+      if (details?.operation === 'storage-inventory' && task.state === 'completed' && details.storage_inventory && !details.recovery_required)
+        return '';
       return options.view().board?.observingTask && !active(task) ? '新刷写请先重新检测设备。' : '';
     }
 

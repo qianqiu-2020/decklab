@@ -378,19 +378,28 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
             await options.select(match.target, true, match.probe);
             const selected = options.view();
             if (selected.page !== page || selected.epoch !== view.epoch || !options.isOpen()) return;
-            if (options.hasTarget()) return true;
-            if (selected.board !== page) return false;
-            // The probe returned us to the original board page. Load its wiring
-            // so preparation can ask for and verify a fresh USB attachment.
+            if (options.hasTarget()) {
+              // A UART pairing identifies the port, but a staged sequence needs
+              // a verified USB serial and must not leave BootROM to read EEPROM.
+              if (!preserveBootROM || selected.board?.mode !== 'bootrom' || selected.board.serial) return true;
+              if (!options.canDiscover()) return false;
+              options.setBusy(true);
+              options.controls();
+            } else if (selected.board !== page || preserveBootROM && !rejectedFor(match.target, page)) return false;
+            // Keep the selection while checking the original board's controller.
             view = selected;
           }
-          const wiring = page.serial ? await options.readWiring(page).catch(() => null) : null;
+          if (prepare) options.status('正在核对当前开发板的控制槽位…');
+          const wiring = page.serial ? await options.readWiring(page).catch(error => {
+            if (prepare) throw error;
+            return null;
+          }) : null;
           if (!waiting()) return;
           options.setWiring(wiring);
-          manual = targets.some(target => !rejectedFor(target, page) && eligible(target, page));
+          manual = !options.hasTarget() && targets.some(target => !rejectedFor(target, page) && eligible(target, page));
           reason = result.reason || '';
           options.draw();
-          options.status(wiring && !manual && !reason && !targets.some(target => rejectedFor(target, page))
+          options.status(wiring && (preserveBootROM || !manual && !reason && !targets.some(target => rejectedFor(target, page)))
             ? '' : manualMessage(preserveBootROM && !wiring));
           return true;
         }
@@ -403,7 +412,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         else if (!expectedTargetId && targets.length === 1) await options.select(targets[0], true);
         else if (expectedTargetId) options.status('准备已结束。请重新选择原来的 USB 刷机设备。');
       } catch (caught) {
-        if (waiting()) options.status((caught as Error).message);
+        if (waiting()) options.status((caught as Error).message, true);
       } finally {
         // A hidden workspace can discard a result and still release its busy flag.
         if (options.current(view.board, view.sequence)) {

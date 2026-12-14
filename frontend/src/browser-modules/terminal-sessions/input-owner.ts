@@ -1,3 +1,5 @@
+import {errorMessage} from '../tasks/client';
+
 const {h, render, Fragment} = window.preact;
 const translate = (text: string) => window.DeckLabI18n?.translate(text) ?? text;
 
@@ -188,7 +190,7 @@ function create(options: Options) {
     const result: Receipt = await response.json();
     if (!current()) return;
     if (!response.ok || !Object.prototype.hasOwnProperty.call(result, 'input_owner')) {
-      throw new Error(result.error || '无法核对当前执行占用；原占用仍保留');
+      throw new Error(errorMessage(result.error) || '无法核对当前执行占用；原占用仍保留');
     }
     const owner = result.input_owner;
     const changed = '执行占用已变化，请核对当前状态后再操作';
@@ -218,7 +220,7 @@ function create(options: Options) {
     if (!current()) return;
     if (!reply.ok || !receipt.ok || receipt.input_owner !== null) {
       const detail = reply.status === 403 ? '需要工位管理员或板卡维护者恢复执行占用；当前占用仍保留'
-        : (receipt.error || '恢复尚未确认') + '；执行占用仍保留';
+        : (errorMessage(receipt.error) || '恢复尚未确认') + '；执行占用仍保留';
       throw new Error(detail);
     }
     options.advance();
@@ -246,7 +248,7 @@ function create(options: Options) {
         : {...target, takeover:!!owner, expected_owner:owner?.id});
       const receipt: Receipt = await response.json();
       if (!current()) return;
-      if (!response.ok || !receipt.ok) { notice(receipt.error || '输入占用操作失败'); return; }
+      if (!response.ok || !receipt.ok) { notice(errorMessage(receipt.error) || '输入占用操作失败'); return; }
       const next = receipt.input_owner || null;
       options.advance();
       options.update(view, next);

@@ -1,3 +1,4 @@
+import {errorMessage} from '../tasks/client';
 import type {SendReceipt, View} from './model';
 import type {createSessionClient} from './session-client';
 
@@ -23,7 +24,7 @@ export function createTerminalInput(options: Options) {
       const receipt = await options.client.send(ctx, item.data);
       if (!isCurrent(ctx)) return;
       if (!receipt.ok) {
-        options.showStatus(' 写入失败：' + (receipt.error || ''));
+        options.showStatus(' 写入失败：' + (errorMessage(receipt.error) || ''));
         if (receipt.code === 'session-controlled' && revision === ctx.inputOwnerRevision) options.controlChanged(ctx, receipt);
       } else if (/[\r\n]/.test(item.data)) {
         options.loadCommands();

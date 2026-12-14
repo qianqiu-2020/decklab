@@ -358,7 +358,9 @@ export const {mountProgress} = (function (browser: Window) {
         + (total ? ' · ' + Math.floor(Math.min(done, total) / total * 100) + '%' : '');
       const now = Date.now();
       sample = active ? sampleFor(sample, phase, done, total, now) : null;
-      if (active && phase !== 'writing') label += remaining(sample, done, total, now);
+      if (sample && !total && task?.flash?.operation === 'storage-inventory' && now - sample.time >= 1000)
+        label += ' · ' + translate('已用') + ' ' + duration(Math.floor((now - sample.time) / 1000));
+      else if (active && phase !== 'writing') label += remaining(sample, done, total, now);
 
       let estimate: WriteEstimate | undefined;
       if (active && phase === 'writing' && task) {

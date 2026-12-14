@@ -3753,12 +3753,22 @@ test('administrator takes the console over before retrying Enter Download', asyn
   await adoptControlledDownload(h);
 });
 
+const pendingInventoryLoader = {...scopedUSB, target_generation:'inventory-loader', mode:'loader', chip:'k3',
+  supported:false, reason:'task prepared this loader; detect again after the task finishes'};
+
 test('native controlled URL flash reviews the disk before writing to the confirmed USB target', async () => {
-  const h = harness(new Map());
+  let now = 0;
+  const h = harness(new Map(), {}, () => now);
   await openWithoutUSB(h,'fast',controlledDownloadCapabilities);
   h.get('fl-fast-url').value = 'https://images.example/os.tar.gz'; h.get('fl-fast-url').emit('input');
   const request = await startControlledDownload(h,'fl-fast-start');
-  request.resolve({task:controlledDownloadTask(request.payload.request_id,{state:'running',result:{}})}); await drain();
+  const checking = controlledDownloadTask(request.payload.request_id,{state:'running',progress:{phase:'checking-usb-identity'},result:{}});
+  request.resolve({task:checking}); await drain();
+  now += 12000;
+  h.take('/api/task?id=').resolve({task:checking}); await drain();
+  assert.match(h.get('fl-status').textContent,/等待新 USB 连接.*已用 12 秒/);
+  const poll = [...h.timers.values()].pop();
+  h.timers.clear(); poll();
   assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream' || entry.url === '/api/flash-discover'),false);
   h.take('/api/task?id=').resolve({task:controlledDownloadTask(request.payload.request_id)}); await drain();
   await adoptControlledDownload(h);
@@ -3767,18 +3777,30 @@ test('native controlled URL flash reviews the disk before writing to the confirm
   assert.equal(read.payload.inventory_only,true);
   assert.equal(read.payload.include_versions,undefined);
   assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream'),false);
-  const loader = {...scopedUSB,target_generation:'inventory-loader'};
+  const loader = pendingInventoryLoader;
   const ready = {id:'native-url-inventory',kind:'flash',state:'completed',request_id:read.payload.request_id,
+    flash_targets:[scopedUSB],board_targets:[controlledBoard.serial],
     result:{target_generation:loader.target_generation},flash:{operation:'storage-inventory',storage_inventory:{
       storages:[{id:'nvme:0',size:200,capacity_verified:true}]}}};
   read.resolve({task:ready}); await drain();
+  assert.match(h.get('fl-status').textContent,/已读取磁盘列表.*核对/);
+  assert.equal(h.get('fl-task-status').textContent,'');
   h.take('/api/flash-events').resolve({events:[]});
   h.take('/api/flash-discover').resolve({targets:[loader]}); await drain();
+  assert.equal(h.requests.some(entry => entry.url === '/api/flash-target'),false);
   h.take('/api/tasks').resolve({tasks:[ready]}); await drain();
-  h.take('/api/flash-target').resolve({target:loader,capabilities:{...verifiedDownloadCapabilities,
+  assert.match(h.get('fl-status').textContent,/正在重新核对临时加载器/);
+  h.get('fl-fast-read-disks').click(); h.get('fl-fast-start').click(); h.api.refreshUSB();
+  const probe = h.take('/api/flash-target');
+  assert.equal(probe.payload.target_generation,loader.target_generation);
+  assert.equal(probe.payload.serial,controlledBoard.serial);
+  assert.equal(h.requests.length,0);
+  probe.resolve({target:{...loader,supported:true,reason:''},capabilities:{...verifiedDownloadCapabilities,
     target_generation:loader.target_generation}}); await drain();
   assert.equal(h.get('fl-fast-storage').value,'nvme:0');
   assert.equal(h.get('fl-fast-start').textContent,'确认覆盖并刷写');
+  assert.equal(h.get('fl-fast-start').disabled,false);
+  assert.equal(h.get('fl-status').textContent,'');
   assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream'),false);
   h.get('fl-fast-start').click();
   const stream = h.take('/api/flash-stream');
@@ -3786,6 +3808,63 @@ test('native controlled URL flash reviews the disk before writing to the confirm
   assert.equal(stream.payload.target_generation,loader.target_generation);
   assert.equal(stream.payload.system_storage,'nvme:0');
   assert.equal(stream.payload.serial,controlledBoard.serial);
+});
+
+test('a restored inventory waits for the original task and checks the loader only after completion', async () => {
+  let now = 0;
+  const h = harness(new Map(), {}, () => now);
+  const target = {...pendingInventoryLoader, reason:'verifying the prepared USB loader'};
+  const reading = {id:'original-disk-read',kind:'flash',state:'running',progress:{phase:'preparing-loader'},
+    flash:{operation:'storage-inventory',write_result:'not-started',target_id:target.target_id}};
+  h.api.open(target,null,false,'fast');
+  h.take('/api/tasks').resolve({tasks:[reading]}); await drain();
+  h.take('/api/flash-events').resolve({events:[]});
+  h.take('/api/flash-capabilities?').resolve({...target,stream_flash_supported:false}); await drain();
+  const poll = () => { const next = [...h.timers.values()].pop(); h.timers.clear(); next(); };
+  now += 9000; poll();
+  h.take('/api/task?id=original-disk-read').resolve({task:reading}); await drain();
+  h.take('/api/flash-events').resolve({events:[]}); await drain();
+  assert.match(h.get('fl-progress-text').textContent,/加载临时刷机器.*已用 9 秒/);
+  assert.equal(h.requests.length,0);
+  const ready = {...reading,state:'completed',result:{target_generation:target.target_generation},
+    flash:{...reading.flash,storage_inventory:{storages:[{id:'nvme:0',size:200,capacity_verified:true}]}}};
+  poll();
+  h.take('/api/task?id=original-disk-read').resolve({task:ready}); await drain();
+  h.take('/api/flash-events').resolve({events:[]});
+  h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+  h.take('/api/tasks').resolve({tasks:[ready]}); await drain();
+  const probe = h.take('/api/flash-target');
+  probe.resolve({target,capabilities:{...target,stream_flash_supported:false}}); await drain();
+  assert.match(h.get('fl-status').textContent,/正在核对临时加载器.*请稍候.*重新检测 USB/);
+  assert.equal(h.get('fl-fast-start').disabled,true);
+  assert.equal(h.requests.length,0);
+  assert.deepEqual(h.paths.filter(path => path === '/api/flash-target' || path === '/api/task-start' || path === '/api/flash-stream'),
+    ['/api/flash-target']);
+});
+
+test('loader recovery respects a hold, an unsupported device, and changes of board or USB generation', async () => {
+  for (const state of ['hold','unsupported','serial','paired-only','generation']) {
+    const h = harness(), target = {...pendingInventoryLoader};
+    if (state === 'unsupported') target.reason = 'live-layout-invalid';
+    const held = {id:'recovery',kind:'flash',state:'completed',result:{target_generation:target.target_generation},
+      flash:{operation:'storage-inventory',storage_inventory:{storages:[]},recovery_required:true}};
+    h.api.open(target,null,false,'fast');
+    h.take('/api/tasks').resolve({tasks:state === 'hold' ? [held] : []}); await drain();
+    if (state === 'hold') h.take('/api/flash-events').resolve({events:[]});
+    if (state === 'unsupported' || state === 'hold') {
+      h.take('/api/flash-capabilities?').resolve(target); await drain();
+      assert.equal(h.paths.includes('/api/flash-target'),false);
+      if (state === 'hold') assert.equal(h.get('fl-recovery-field').hidden,false);
+      else assert.match(h.get('fl-status').textContent,/存储布局校验失败/);
+    } else {
+      const changed = state === 'paired-only' ? {...target,serial:'',console_link:{state:'linked',serial:target.serial}}
+        : state === 'serial' ? {...target,serial:'OTHER-SN'} : {...target,target_generation:'another-generation'};
+      h.take('/api/flash-target').resolve({target:changed,capabilities:usbCapabilities}); await drain();
+      assert.match(h.get('fl-status').textContent,/身份已变化|连接已变化/);
+    }
+    assert.equal(h.get('fl-fast-start').disabled,true);
+    assert.equal(h.requests.length,0);
+  }
 });
 
 test('URL flash can keep USB 2.0 or prepare a new USB connection before writing', async () => {
@@ -4424,7 +4503,7 @@ test('fast flash lists verified disks from the prepared USB generation and waits
   assert.equal(read.payload.inventory_only,true);
   assert.equal(read.payload.read_system,true);
   assert.equal(read.payload.include_versions,undefined);
-  const replacement={...scopedUSB,target_generation:'prepared-generation'};
+  const replacement={...scopedUSB,target_generation:'prepared-generation',mode:'loader',supported:true};
   const inventory={storages:[{id:'scsi:0',size:100,capacity_verified:true},
     {id:'nvme:0',size:200,capacity_verified:true},{id:'mmc:0',size:0,capacity_verified:false}]};
   const ready={id:'fast-inventory',kind:'flash',state:'completed',request_id:read.payload.request_id,
@@ -4433,8 +4512,9 @@ test('fast flash lists verified disks from the prepared USB generation and waits
   h.take('/api/flash-events').resolve({events:[]});
   h.take('/api/flash-discover').resolve({targets:[replacement]}); await drain();
   h.take('/api/tasks').resolve({tasks:[ready]}); await drain();
-  h.take('/api/flash-target').resolve({target:replacement,capabilities:{...usbCapabilities,
-    target_generation:replacement.target_generation}}); await drain();
+  const refreshed = h.take('/api/flash-capabilities?target_id=');
+  assert.match(refreshed.url,/target_generation=prepared-generation/);
+  refreshed.resolve({...usbCapabilities,...replacement}); await drain();
   const select=h.get('fl-fast-storage');
   assert.equal(select.children.find(node=>node.value==='auto').disabled,true);
   assert.equal(select.children.find(node=>node.value==='mmc:0').disabled,true);
@@ -5043,6 +5123,84 @@ test('a staged Fastboot diagnostic without board control asks to select the phys
   assert.equal(h.requests.length, 0);
 });
 
+const serialSlotZero = {actions:['reset','enter-download'], wiring:{name:'USB 串口控制器',number:0,revision:'slot-zero'}};
+
+async function preparePairedBootROM() {
+  const h = harness(new Map(), {isOwner:() => true, canManageFastbootSequences:() => true});
+  const target = {...scopedUSB, target_generation:'paired-bootrom', serial:'', chip:'k3', mode:'bootrom',
+    usb:{port_path:[3,4,2]}, usb_link_speed:3, console_link:{state:'linked', serial:controlledBoard.serial}};
+  const reply = {target, capabilities:{...target, supported:false, reason:'board-identity-read-required',
+    custom_fastboot_sequence:true}};
+  const discover = async () => {
+    h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    const probe = h.take('/api/flash-target');
+    assert.equal(probe.payload.action, undefined);
+    assert.equal(probe.payload.target_generation, target.target_generation);
+    probe.resolve(reply); await drain();
+  };
+  h.api.open(controlledBoard);
+  h.take('/api/flash-capabilities').resolve({...controlledDownloadCapabilities,supported:false}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  await discover();
+  assert.equal(h.get('fl-identity').dataset.required, 'true');
+  assert.equal(h.get('fl-board-link').dataset.connected, 'true');
+  const editor = h.get('fl-fastboot-sequence');
+  editor.open = true; editor.emit('toggle');
+  h.take('/api/flash-target').resolve({presets:[{id:'diagnostic', revision:'r1', name:'BootROM diagnostic',
+    script:'fastboot getvar version\nfastboot stage example.bin\nfastboot continue', files:{'example.bin':'payload'}}]});
+  await drain();
+  h.get('fl-sequence-picker').value = 'diagnostic'; h.get('fl-sequence-picker').emit('change');
+  assert.equal(h.get('fl-sequence-run').textContent, '准备设备');
+  assert.match(h.get('fl-sequence-stage').textContent, /当前是 BootROM.*读取板载身份或磁盘会启动临时加载器/);
+  h.get('fl-sequence-run').click(); h.get('fl-sequence-run').click();
+  await discover();
+  const wiring = h.take('/api/hardware');
+  const query = new URL(wiring.url, 'https://example.test').searchParams;
+  for (const key of ['key','serial','connection_id']) assert.equal(query.get(key), controlledBoard[key]);
+  assert.equal(h.get('fl-identity-read').disabled, true);
+  assert.equal(h.requests.length, 0);
+  return {h, wiring};
+}
+
+test('a UART-paired BootROM requires consent and a verified USB receipt before a staged sequence', async () => {
+  const {h, wiring} = await preparePairedBootROM();
+  wiring.resolve(serialSlotZero); await drain();
+  assert.equal(h.get('fl-reenter-dialog').open, true);
+  assert.match(h.get('fl-reenter-description').textContent, /重启此板/);
+  assert.equal(h.requests.length, 0);
+  h.get('fl-reenter-submit').click(); h.get('fl-reenter-submit').click(); await drain();
+  const start = h.take('/api/task-start');
+  assert.equal(start.payload.resolve_flash_target, true);
+  assert.equal(start.payload.wiring_revision, serialSlotZero.wiring.revision);
+  assert.equal(start.payload.serial, controlledBoard.serial);
+  assert.equal(start.payload.connection_id, controlledBoard.connection_id);
+  assert.equal(h.get('fl-identity-read').disabled, true);
+  start.resolve({task:controlledDownloadTask(start.payload.request_id)}); await drain();
+  await adoptControlledDownload(h, {...verifiedDownloadCapabilities,mode:'bootrom',custom_fastboot_sequence:true});
+  assert.equal(h.get('fl-sequence-run').textContent, '运行序列');
+  assert.equal(h.requests.length, 0);
+});
+
+test('paired BootROM preparation stops on cancellation, late replies and inaccessible control slots', async () => {
+  for (const state of ['cancel','closed','denied','changed']) {
+    const {h, wiring} = await preparePairedBootROM();
+    if (state === 'closed') h.get('flash-dialog').close();
+    if (state === 'changed') wiring.resolve({error:'device connection changed'}, 404);
+    else wiring.resolve(state === 'denied' ? {...serialSlotZero,actions:[]} : serialSlotZero);
+    await drain();
+    if (state === 'changed') assert.match(h.get('fl-status').textContent, /读取槽位绑定失败.*设备连接已变化/);
+    if (state === 'denied') assert.match(h.get('fl-status').textContent, /已绑定控制槽位.*操作权限/);
+    if (state === 'cancel') {
+      assert.equal(h.get('fl-reenter-dialog').open, true);
+      h.get('fl-reenter-cancel').click(); await drain();
+    }
+    assert.equal(h.get('fl-reenter-dialog').open, false);
+    assert.equal(h.get('fl-sequence-run').textContent, '准备设备');
+    assert.equal(h.requests.length, 0);
+  }
+});
+
 test('the next Fastboot sequence verifies a known or sole returned BootROM without a board-control reset', async () => {
   for (const [knownPort, otherBoard] of [['saved'], ['workspace'], ['companion'], [false], [false, 'verified']]) {
     const {h, returned, confirmations} = await nextSequenceAfterLostIdentity(knownPort, otherBoard);
@@ -5079,6 +5237,10 @@ test('Fastboot uses the original task after the response times out on the select
   assert.equal(list.payload.action,'sequence-list');
   list.resolve({presets:[{id:'recipe-1',revision:'r1',name:'Verify loader',script:'getvar:version-IC'}]}); await drain();
   h.get('fl-sequence-picker').value = 'recipe-1'; h.get('fl-sequence-picker').emit('change');
+  assert.doesNotMatch(editor.textContent, /若序列需要 BootROM/);
+  h.get('fl-sequence-script').value = 'fastboot stage example.bin'; h.get('fl-sequence-script').emit('input');
+  assert.match(h.get('fl-sequence-stage').textContent, /当前是下载加载器.*重新进入下载模式/);
+  h.get('fl-sequence-picker').emit('change');
   h.get('fl-sequence-run').click();
   const submit = h.take('/api/flash-target');
   assert.equal(submit.payload.action,'sequence-run');

@@ -196,7 +196,10 @@ export const {createStorageInventory} = (function (browser: Window) {
       const normal = options.view().flow === 'normal', reading = readSequence;
       // A new read can be submitted while the previous receipt is rechecking this same attachment.
       const current = () => reading === readSequence && options.current(selected, sequence) && options.view().task?.id === task.id;
-      if (!normal) options.busy(true);
+      if (!normal) {
+        options.busy(true);
+        options.status('已读取磁盘列表，正在核对刷机 USB 连接…');
+      }
       options.paint();
       try {
         const restored = await options.reconnect(task, selected, sequence, normal, current);
@@ -214,7 +217,8 @@ export const {createStorageInventory} = (function (browser: Window) {
           return;
         }
         const {capabilities} = options.view();
-        const cached = capabilities?.target_generation === generation && selected.target_generation === generation
+        const cached = target.supported !== false && capabilities?.supported !== false
+          && capabilities?.target_generation === generation && selected.target_generation === generation
           ? {target, capabilities} : null;
         const previousDisk = cached ? options.fastDisk() : '';
         options.busy(false);
@@ -253,7 +257,7 @@ export const {createStorageInventory} = (function (browser: Window) {
 
     function observeReadout(task: Task, board: Board, sequence: number) {
       const flow = options.view().flow, details = task.flash;
-      if (task.state !== 'completed' || !details?.storage_inventory ||
+      if (task.state !== 'completed' || !details?.storage_inventory || details.recovery_required ||
           !(details.operation === 'storage-inventory' && (flow === 'normal' || flow === 'fast') || editablePriority(task) && flow === 'normal')) return false;
       void reopen(task, board, sequence, details.storage_inventory);
       return true;

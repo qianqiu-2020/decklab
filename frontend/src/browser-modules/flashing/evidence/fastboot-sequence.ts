@@ -71,6 +71,10 @@ export const {mountFastbootSequence} = (function (browser: Window) {
       return !!selected && currentPreset()?.revision !== selected.revision;
     }
 
+    function stagesPayload() {
+      return script.split('\n').some(line => /^(?:fastboot\s+)?(?:stage|download)\s/.test(line.trim()));
+    }
+
     function draftChanged(preset: Preset) {
       const original = preset.files || {};
       return name !== preset.name || script !== preset.script || Object.keys(original).length !== Object.keys(files).length
@@ -110,6 +114,10 @@ export const {mountFastbootSequence} = (function (browser: Window) {
             h('button', {id:'fl-sequence-copy-example', type:'button', disabled:disabled || !example, onClick:copyExample}, '复制到命令序列')),
           example ? h(Fragment, null, h('p', {class:'fl-hint'}, example.description),
             h('pre', {'data-i18n-ignore':''}, example.script)) : null) : null,
+        stagesPayload() && (board?.mode === 'loader' || board?.mode === 'bootrom') &&
+          h('p', {id:'fl-sequence-stage', class:'fl-hint'}, board.mode === 'bootrom'
+            ? '当前是 BootROM。若序列需要这个阶段，请直接准备或运行序列。读取板载身份或磁盘会启动临时加载器。'
+            : '当前是下载加载器。若序列需要 BootROM，请先重新进入下载模式。'),
         h('div', {class:'fl-sequence-header'},
           h('label', {class:'ft-field'}, '命令序列', h('select', {id:'fl-sequence-picker', value:selected?.id || '', disabled,
             onChange:(ev: import('preact').TargetedEvent<HTMLSelectElement>) => select(ev.currentTarget.value)},
@@ -282,8 +290,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
         draw();
         // An identity helper would take an attached BootROM out of the stage
         // where a staged diagnostic expects to run.
-        const stagesPayload = script.split('\n').some(line => /^(?:fastboot\s+)?(?:stage|download)\s/.test(line.trim()));
-        try { await options.prepareTarget(stagesPayload); }
+        try { await options.prepareTarget(stagesPayload()); }
         finally { working = false; draw(); }
         return;
       }

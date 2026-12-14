@@ -1,3 +1,4 @@
+import {errorMessage} from '../tasks/client';
 import {createSerialProgress} from '../terminal-text/serial-progress';
 import {mountClipboard} from './clipboard';
 import {mountComposer} from './composer';
@@ -304,7 +305,7 @@ function create(options: Options) {
         clearSerialSizeStatus(ctx);
       } else if (!d.ok && !automatic) {
         serialSizeStatus(ctx, d.code === 'not-idle' || d.code === 'busy'
-          ? ' 等待空闲控制台同步尺寸' : ' 尺寸同步失败：' + (d.error || ''));
+          ? ' 等待空闲控制台同步尺寸' : ' 尺寸同步失败：' + (errorMessage(d.error) || ''));
       }
     }).catch(function (e: unknown) {
       if (!isCurrent(ctx) || ctx.geometryGen !== sizeGeometryGen || request.completed) return;
@@ -371,7 +372,7 @@ function create(options: Options) {
       setInputMode(ctx);
       if (controlChanged && options.onControlChange) options.onControlChange(ctx);
     }
-    if (state.error) showTerminalStatus(' 终端状态不可用：' + state.error);
+    if (state.error) showTerminalStatus(' 终端状态不可用：' + errorMessage(state.error));
   }
 
   function resizeTerm() {
