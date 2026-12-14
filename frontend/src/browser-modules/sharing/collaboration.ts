@@ -2,13 +2,32 @@ import {shareOrigin} from './address';
 import type {Access, Role} from './model';
 import {copyShareText, errorText, reply} from './transport';
 
-interface Member {id: string; name: string; role: Role; delegate: boolean; expires: number; revoked?: number}
+interface Member {id: string; name: string; role: Role; delegate: boolean; created: number; expires: number; revoked?: number | null}
 export const roles: Record<Role, string> = {observer:'旁观者', operator:'操作者', maintainer:'维护者'};
 const summaries: Record<Role, string> = {
   observer:'查看设备、终端、桌面预览和日志。',
   operator:'可创建 ADB、SSH 和桌面会话，使用串口、板控和文件传输。',
   maintainer:'包含操作权限，并可读取存储、上传镜像、刷机和内存启动。',
 };
+
+async function changeMembership(body: object) {
+  return reply<{members?: Member[]; member?: Member; path?: string}>(await window.fetch('/api/collaborators', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body),
+  }), '无法保存协作权限');
+}
+
+export type LogRole = NonNullable<Access['log_share_role']>;
+
+export async function inviteLogReader(role: LogRole, board: string, offset: number) {
+  const ttl = 7 * 86400;
+  const name = '日志分享 · ' + Array.from(board).slice(0, 36).join('') + ' · ' + offset;
+  const {path, member} = await changeMembership({action:'invite', name, role, delegate:false, ttl});
+  if (!path || !/^\/share\/member-[A-Za-z0-9_-]+$/.test(path) || !member || member.role !== role
+      || member.delegate !== false || member.revoked != null || member.expires - member.created !== ttl) {
+    throw new Error('无法核实日志分享权限');
+  }
+  return path;
+}
 
 export function createCollaboration(dialog: HTMLDialogElement, access: () => Access, openAgent: () => void) {
   const {h, render, Fragment} = window.preact;
@@ -89,9 +108,7 @@ export function createCollaboration(dialog: HTMLDialogElement, access: () => Acc
     busy = true; notice = ''; link = ''; paint();
     try {
       const body = {action, ...(action === 'revoke' ? {id:remove?.id} : {id:editing?.id, name, role, delegate, ttl:days * 86400})};
-      const result = await reply<{members?: Member[]; member?: Member; path?: string}>(await window.fetch('/api/collaborators', {
-        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body),
-      }), '无法保存协作权限');
+      const result = await changeMembership(body);
       if (!dialog.open || request !== generation) return;
       reset();
       if (result.members) members = result.members;

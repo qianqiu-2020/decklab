@@ -166,6 +166,7 @@ function harness(options = {}) {
       'archive-earlier':'d-archive','archive-pages':'d-archive','archive-later':'d-archive',
       'archive-position-seek':'archive-position','archive-position-value':'archive-position',
       'archive-live-follow':'archive-preview-tools','archive-copy-line':'archive-preview-tools',
+      'archive-share-role':'archive-preview-tools',
       'archive-copy-fallback':'archive-preview-link',
     };
     if (archiveHosts[id]) {
@@ -3149,6 +3150,60 @@ test('returning home consumes a delayed board link and invalidates its pending a
   assert.equal(focusCount,2);
   assert.equal(h.requests.length,requestCount,'the logo just focuses search on the directory');
   assert.equal(h.requests.some(request => request.url === '/api/session-close'),false);
+});
+
+test('owner log links grant the selected workstation role for seven days without delegation', async () => {
+  for (const role of ['observer','operator']) {
+    const file = 'serial-20260921.log';
+    const h = harness({hash:'#device=SN-B&log='+file+'&at=57',execCommand:()=>false});
+    h.take('/api/access').resolve({public_origin:'https://station.example.test', collaboration_enabled:true, log_share_role:role});
+    h.take('/api/devices').resolve({devices:[{key:'B',label:'B',serial:'SN-B',alive:true}]});
+    await drain();
+    h.take('/api/log').resolve({file, lines:[{off:57,text:'target'},{off:89,text:'next'}]});
+    await drain();
+    const picker = h.get('archive-share-role');
+    const link = h.get('archive-copy-fallback');
+    const rows = () => h.get('archive-pages').children[0].children;
+    const invites = () => h.requests.filter(r=>r.url==='/api/collaborators');
+    const response = role => ({member:{role, delegate:false, created:20, expires:604820}, path:'/share/member-fixture-invite'});
+    assert.equal(picker.value,role);
+    assert.equal(invites().length,0,'opening a deep link must not invite anyone');
+    rows()[0].click();
+    const invite = h.take('/api/collaborators');
+    assert.equal(invite.options.method,'POST');
+    assert.deepEqual(invite.body,{action:'invite',name:'日志分享 · SN-B · 57',role,delegate:false,ttl:604800});
+    assert.equal(link.hidden,true);
+    assert.equal(h.get('archive-copy-line').disabled,true);
+    rows()[1].click();
+    assert.equal(invites().length,1);
+    invite.resolve(response(role),201);
+    await drain();
+    assert.equal(link.value,'https://station.example.test/share/member-fixture-invite#device=SN-B&log=serial-20260921.log&at=89');
+    assert.equal(h.get('archive-copy-line').disabled,false);
+    picker.value='observer'; picker.emit('change');
+    h.get('archive-copy-line').click();
+    const changed = h.take('/api/collaborators');
+    assert.equal(changed.body.role,'observer');
+    picker.value=''; picker.emit('change');
+    h.get('archive-copy-line').click();
+    changed.resolve(response('observer'),201);
+    await drain();
+    assert.equal(invites().length,2);
+    assert.equal(link.value,'https://station.example.test/#device=SN-B&log=serial-20260921.log&at=89');
+    picker.value='operator'; picker.emit('change');
+    for (const result of [response('observer'),{...response('operator'),path:'//other.example.test/'},{error:'denied'}]) {
+      h.get('archive-copy-line').click();
+      h.take('/api/collaborators').resolve(result, result.error ? 403 : 201);
+      await drain();
+      assert.equal(link.hidden,true);
+      assert.match(h.get('d-status').textContent,/未能创建日志邀请/);
+    }
+    h.get('archive-copy-line').click();
+    h.get('b-home').click();
+    h.take('/api/collaborators').resolve(response('operator'),201);
+    await drain();
+    assert.ok(link.hidden && !link.value);
+  }
 });
 
 test('archive position jumps across the full log and cancels the previous page request', async () => {
@@ -8528,26 +8583,40 @@ test('the initialization guide moves to HTTPS only after this browser reaches it
   assert.equal(h.timer(4000), undefined);
 });
 
-test('first setup tries the signed IP after DNS fails without trusting arbitrary addresses or losing wiring', async () => {
+test('first setup waits for DNS before trying the signed IP without trusting arbitrary addresses or losing wiring', async () => {
   const name = 'https://pico.stations.example.test:8443', ip = 'https://192.0.2.17:8443';
-  for (const outcome of ['ip', 'untrusted', 'wiring', 'closed', 'name']) {
+  for (const outcome of ['ip', 'untrusted', 'wiring', 'closed', 'name', 'delayed']) {
     const assigned = [];
     const h = harness({wiring:true, location:httpStation(assigned)});
     void h.wiring.openGuide(undefined, 'access', true);
     h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[], boards:[],
       serial_bindings:[], serial_controllers:[], pending_uarts:[]});
-    h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({
-      public_origin:name, managed_https_origins:['invalid', 'http://192.0.2.17', 'https://user@example.test', ip + '/path', ip, name, ip],
-      lan_hosts:['192.0.2.18'],
-    }));
-    h.take('/api/fleet-node').resolve({enrolled:true, self_enrolled:true, name:'pico'});
-    await drain();
+    const refresh = async () => {
+      h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({
+        public_origin:name, managed_https_origins:['invalid', 'http://192.0.2.17', 'https://user@example.test', ip + '/path', ip, name, ip],
+        lan_hosts:['192.0.2.18'],
+      }));
+      h.take('/api/fleet-node').resolve({enrolled:true, self_enrolled:true, name:'pico'});
+      await drain();
+    };
+    await refresh();
     const dialog = h.document.body.children.at(-1);
-    const probe = h.take(name + '/healthz');
-    if (outcome === 'name') probe.resolve({});
-    else probe.reject(new TypeError('no DNS'));
-    await drain();
-    if (outcome !== 'name') {
+    const attempts = outcome === 'name' ? 1 : outcome === 'delayed' ? 17 : 19;
+    const ready = outcome === 'name' || outcome === 'delayed';
+    for (let n = 1; n <= attempts; n++) {
+      const probe = h.take(name + '/healthz');
+      if (ready && n === attempts) probe.resolve({});
+      else probe.reject(new TypeError('no DNS'));
+      await drain();
+      if (n < attempts) {
+        assert.deepEqual(assigned, []);
+        assert.match(dialog.textContent, /等待工位域名生效/);
+        assert.ok(!h.requests.some(item => item.url === ip + '/healthz'));
+        h.fire(h.timer(4000)[0]);
+        await refresh();
+      }
+    }
+    if (!ready) {
       const fallback = h.take(ip + '/healthz');
       assert.equal(fallback.options.credentials, 'omit');
       assert.equal(fallback.options.referrerPolicy, 'no-referrer');
@@ -8563,8 +8632,8 @@ test('first setup tries the signed IP after DNS fails without trusting arbitrary
       await drain();
     }
     assert.deepEqual(h.requests.filter(item => item.url.endsWith('/healthz')).map(item => item.url),
-      (outcome === 'name' ? [name] : [name, ip]).map(origin => origin + '/healthz'));
-    assert.deepEqual(assigned, outcome === 'name' ? [name + '/?setup=wiring'] : outcome === 'ip' ? [ip + '/?setup=wiring'] : []);
+      [...Array(attempts).fill(name + '/healthz'), ...(ready ? [] : [ip + '/healthz'])]);
+    assert.deepEqual(assigned, ready ? [name + '/?setup=wiring'] : outcome === 'ip' ? [ip + '/?setup=wiring'] : []);
     if (outcome === 'untrusted') assert.match(dialog.textContent, /HTTPS 证书已签发.*暂时打不开工位 HTTPS.*根证书/);
   }
 });

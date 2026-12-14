@@ -261,7 +261,10 @@ def check_packaged_image_source():
         env = json.load(response)['configuration']['environment']
     assert env['IMAGE_INTERNAL_BROWSE'] == expected
     with station_request('http://127.0.0.1:8898/api/access', timeout=5) as response:
-        assert json.load(response)['internal_image_catalog'] is bool(expected)
+        access = json.load(response)
+        edition = pathlib.Path('/usr/lib/decklab/release-edition.txt').read_text().strip()
+        assert access['internal_image_catalog'] is bool(expected)
+        assert access['log_share_role'] == {'community': 'observer', 'internal': 'operator'}[edition]
     print('PASS: installed station applies the packaged image source before catalog access', flush=True)
 
 def save_previous_settings():

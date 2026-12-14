@@ -130,6 +130,12 @@ func (s *Server) access(r *http.Request, p principal) object {
 	if p.owner {
 		payload["internal_image_catalog"] = s.cfg.internalImageCatalog
 	}
+	if admin {
+		payload["log_share_role"] = "observer"
+		if s.cfg.Updates.InternalEdition() {
+			payload["log_share_role"] = "operator"
+		}
+	}
 	if s.cfg.MCP == nil {
 		payload["mcp_error"] = "服务端 MCP 尚未启用"
 	}

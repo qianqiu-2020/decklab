@@ -238,7 +238,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `get_board_stage` | 只读查询已识别板卡当前大概处于 BootROM、SPL、U-Boot 下载还是 Linux。先看本板已核实且在线的 USB 下载目标模式，再看最近串口日志中的启动横幅。Fastboot 命令回显和 `unknown variable` 警告不算阶段标记。只有日志显示板子已离开 USB 所示阶段时，较新的横幅才覆盖 USB 结论。这时那些 USB 目标是板子离开前留下的旧枚举，回执把它们标为 `stale`，`evidence.usb_stage` 为空，原来的模式放在 `evidence.stale_usb_stage`。`basis` 说明用了哪类证据。不发起板控动作，也不保证物理状态；需要确定时仍以串口为准 |
 | `list_logs` / `read_boot` / `search_boots` | 按稳定启动 ID 分页读取或搜索归档 |
 | `compare_boots` | 返回网页「启动对比」同一份变化与线索。两块板都须在当前授权范围内 |
-| `create_log_line_link` | 核对日志文件和行的字节位置，生成同网页「复制此行链接」的定位路径。收件人使用自己的网页访问权限打开 |
+| `create_log_line_link` | 核对日志文件和行的字节位置，生成同网页「仅复制位置」的定位路径。收件人使用自己的网页访问权限打开 |
 | `read_archive_log` | 按日志文件名和字节偏移读取原行与上下文，串口、SSH 和 ADB 归档通用 |
 | `read_log_preview` | 使用与网页相同的归档预览，支持前后翻页、按字节跳转和跟随新增输出 |
 | `read_live_log_preview` | 查询已识别板卡最近写入的串口日志行。可选 `tail_lines` 只取最新若干行；`grep` 按不区分大小写的子串筛选，多个子串用 `|` 分隔，不解释正则表达式。先筛选再取最新行，两者都不填时返回完整的最近窗口。用返回的文件名和行偏移调用 `create_log_line_link`，该行滑出最近窗口后仍可打开归档 |
@@ -514,6 +514,8 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 单板授权遇到未核实的 USB 连接时，`probe_flash_target` 会返回 `usb-target-verification-required`。此时不要反复重试探测：板卡维护者可以调用 `reboot_to_bootrom(device, request_id)` 一步回到下载模式并取得已核实目标；也可以按上面“先进入下载模式”的步骤自己调用 `start_task`。需要网页操作时，请现场同事在网页打开目标板的「刷机工作区」，选择实际 USB 端口并读取板载身份。核对板号后，点击「复制 USB 目标信息」，把带有 `target_id` 和 `target_generation` 的信息提供给 AI。主访问用户或持全部设备授权的 AI 可以先用 `list_flash_targets` 找到下载连接。
 
 临时本地文件可以从网页「上传镜像文件」直传，或者在能读到文件的电脑上用 `decklabctl --url <工位地址> --device <板号> flash-upload <本地文件>`。通过 `DECKLAB_TOKEN` 提供同一工位的板卡授权。AI 也可以读取 `create_flash_artifact` 返回的 `direct_upload`，沿用同一工位地址和 Bearer 凭证直接上传并封存，再使用返回的文件编号。直传使用普通 HTTP 接口，可以按 1 MiB 的原始文件分块，不经过 MCP 消息。
+
+如果由代理保管工位凭证，`direct_upload` 返回的路径本身不授予上传权限。代理需要使用创建文件时的同一授权转发追加和封存请求。只支持 MCP 的代理可以通过 `append_artifact` 分块传小文件，每次最多 60,000 个 Base64 字符。响应丢失时先用 `get_artifact` 查询 `received`，按工位实际收到的字节数继续。
 
 ### 自定义 Fastboot 序列
 

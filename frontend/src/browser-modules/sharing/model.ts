@@ -21,6 +21,7 @@ export interface Access {
   share_enabled?: boolean;
   agent_share_enabled?: boolean;
   collaboration_enabled?: boolean;
+  log_share_role?: 'observer' | 'operator';
   managed_auth?: boolean;
   admin_signed_in?: boolean;
   admin_browser_session?: boolean;

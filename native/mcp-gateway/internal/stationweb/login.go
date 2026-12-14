@@ -34,7 +34,7 @@ padding:10px 12px;margin-top:6px;border:1px solid #a9b8ce;border-radius:7px}butt
 color:white;border-color:#214f80;cursor:pointer}[role=alert]{color:#a22430}
 </style><main><h1>DeckLab · {{.title}}</h1><p>{{.hint}}</p>
 {{if .message}}<p role="alert">{{.message}}</p>{{end}}
-{{if .local}}<form method="post" action="{{.action}}"><label>管理员密码<input name="password" type="password"
+{{if .local}}<form method="post"{{if .action}} action="{{.action}}"{{end}}><label>管理员密码<input name="password" type="password"
 autocomplete="{{if .setup}}new-password{{else}}current-password{{end}}" required {{if .setup}}minlength="12" {{end}}maxlength="256" autofocus></label>
 {{if .setup}}<label>确认密码<input name="confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="256"></label>{{end}}
 <button>{{if .setup}}设置密码并登录{{else}}登录{{end}}</button></form>{{end}}</main></html>`))
@@ -57,7 +57,13 @@ func loginPage(w http.ResponseWriter, r *http.Request, setup bool, status int, m
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
 	w.WriteHeader(status)
-	loginTemplate.Execute(w, object{"title": title, "action": action + setupQuery(r), "hint": hint, "message": message, "local": local, "setup": setup})
+	// Posting to the current document preserves the browser-only log fragment
+	// through failed logins and the final 303. Never accept a return URL.
+	action += setupQuery(r)
+	if r.URL.RequestURI() == action {
+		action = ""
+	}
+	loginTemplate.Execute(w, object{"title": title, "action": action, "hint": hint, "message": message, "local": local, "setup": setup})
 }
 func redirect(w http.ResponseWriter, path string) {
 	w.Header().Set("Location", path)

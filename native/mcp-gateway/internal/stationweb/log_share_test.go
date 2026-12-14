@@ -1,0 +1,97 @@
+//go:build decklab_registry_slice
+
+package stationweb
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestLoginKeepsDocumentFragment(t *testing.T) {
+	s := fixture(t, nil, nil)
+	for _, path := range []string{"/login", "/login?setup=wiring"} {
+		failed := request(path, "password=incorrect")
+		failed.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		failed.Header.Set("Origin", "http://"+failed.Host)
+		for _, page := range []string{call(t, s, request(path, ""), 200).Body.String(), call(t, s, failed, 401).Body.String()} {
+			if !strings.Contains(page, `<form method="post">`) {
+				t.Fatal("explicit login form destination discards the browser fragment")
+			}
+		}
+	}
+	other := call(t, s, request("/login?return=https://example.test/", ""), 200).Body.String()
+	if !strings.Contains(other, `action="/login"`) || strings.Contains(other, "example.test") {
+		t.Fatal("unexpected return URL")
+	}
+}
+
+func TestLogSharingUsesInstalledChannel(t *testing.T) {
+	if runtime.GOARCH != "amd64" || runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("installation channels require Ubuntu or Windows amd64")
+	}
+	for _, channel := range []string{"community", "internal", "incomplete"} {
+		t.Run(channel, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(dir, file, data string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(root, "installation.json", `{"version":"1.2.3","profile":"complete"}`)
+			config := root
+			if runtime.GOOS == "windows" {
+				write(root, "package-version.txt", "1.2.3")
+				config = filepath.Join(root, "_internal")
+				if err := os.Mkdir(config, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			role, edition := "observer", "community"
+			if channel != "community" {
+				edition = "internal"
+			}
+			if channel == "internal" {
+				write(config, "update-channel.json", `{"nexus_base":"https://example.test/repository/example/packages"}`)
+				role = "operator"
+			}
+			write(config, "release-edition.txt", edition)
+			s := fixture(t, nil, func(c *Config) {
+				c.Version = "1.2.3"
+				c.internalImageCatalog = channel == "community"
+				ConfigureUpdates(c, root, root)
+			})
+			owner := func(path, body string) *http.Request { return bearer(request(path, body), s.admin()) }
+			if access := output(t, call(t, s, owner("/api/access", ""), 200)); access["log_share_role"] != role {
+				t.Fatalf("wrong default for %s", channel)
+			}
+			body := fmt.Sprintf(`{"action":"invite","name":"Log","role":%q,"ttl":604800,"delegate":false}`, role)
+			invite := output(t, call(t, s, owner("/api/collaborators", body), 201))
+			path := str(invite, "path")
+			accepted := call(t, s, request(path, ""), 303)
+			cookie := accepted.Result().Cookies()[0]
+			if accepted.Header().Get("Location") != "/" || cookie.MaxAge > 604800 || cookie.MaxAge < 604790 || !cookie.HttpOnly {
+				t.Fatal("unexpected invitation lifetime or destination")
+			}
+			guest := func(path, body string) *http.Request {
+				r := request(path, body)
+				r.AddCookie(cookie)
+				return r
+			}
+			access := output(t, call(t, s, guest("/api/access", ""), 200))
+			member := access["collaborator"].(object)
+			if member["role"] != role || member["delegate"] != false || access["log_share_role"] != nil || access["agent_share_enabled"] != false {
+				t.Fatal("unexpected guest rights")
+			}
+			call(t, s, guest("/api/collaborators", body), 403)
+			call(t, s, owner("/api/collaborators", fmt.Sprintf(`{"action":"revoke","id":%q}`, member["id"])), 200)
+			call(t, s, request(path, ""), 403)
+			call(t, s, guest("/api/access", ""), 401)
+		})
+	}
+}

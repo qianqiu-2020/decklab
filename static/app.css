@@ -347,6 +347,7 @@
   .terminal-nav-tools{padding-left:8px;border-left:1px solid var(--line)}
   .terminal-extra-tools{padding-left:8px;border-left:1px solid var(--line);margin-left:auto}
   .terminal-tools button{height:30px;padding:4px 7px;white-space:nowrap}
+  #archive-share-role{height:30px;padding:3px 6px;border:1px solid var(--line-strong);border-radius:6px;font:inherit;color:var(--ink);background:var(--surface)}
   .terminal-nav-tools button,.terminal-extra-tools button{display:inline-flex;align-items:center;gap:5px}
   .terminal-nav-tools button[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
   .terminal-tools #terminal-search-status{font:11.5px var(--font-mono);color:var(--ink-3);white-space:nowrap}

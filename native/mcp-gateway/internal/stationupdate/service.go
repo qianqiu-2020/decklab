@@ -49,6 +49,7 @@ var (
 type Service struct {
 	Root, Base, Platform, Version, Language string
 	channel                                 *stationrelease.Channel
+	internalEdition                         bool
 	checkOnly                               func(context.Context) (*stationrelease.Release, error)
 	setupErr                                error
 	thin                                    bool
@@ -210,6 +211,7 @@ func New(root, base, version string) *Service {
 		if installed == s.Version && stationrelease.ValidVersion(baseVersion) {
 			if source, err := stationrelease.Open(root, baseVersion); err == nil {
 				s.checkOnly = source.Latest
+				s.internalEdition = source.Internal()
 			}
 		}
 		return s
@@ -218,8 +220,12 @@ func New(root, base, version string) *Service {
 		return s
 	}
 	s.channel, s.setupErr = stationrelease.Open(configDir(root, platform), s.Version)
+	s.internalEdition = s.setupErr == nil && s.channel.Internal()
 	return s
 }
+
+// InternalEdition is determined by the installed channel, never by user settings.
+func (s *Service) InternalEdition() bool { return s != nil && s.internalEdition }
 
 func (s *Service) Installed(kind string) bool {
 	switch kind {

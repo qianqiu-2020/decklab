@@ -36,7 +36,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     state: string;
     progress?: {phase?: string};
   }
-  const global = browser, secureTryLimit = 15;
+  const global = browser, secureTryLimit = 19;
   const {h, render} = global.preact;
   const tr = (text: string) => global.DeckLabI18n?.translate(text) ?? text;
   const api = <T>(data: object) => requestWiring<T>(global.DeckLabUI.fetch.bind(global.DeckLabUI), data);
@@ -386,6 +386,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           guide.selfEnrolled = guide.enrolled && fleet.self_enrolled === true;
           guide.fleetRevision = typeof fleet.revision === 'number' ? fleet.revision : undefined;
         }
+        if (guide.httpsOrigin !== address) guide.secureTries = 0;
         guide.httpsOrigin = address;
         guide.secure = origins.includes(global.location.origin);
         const certificateState: Record<string, string> = {
@@ -406,12 +407,19 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         else guide.accessStatus = '可在系统配置的资源共享页登记中心。';
         if (canLeave(address)) {
           const unreachable = '证书已签发，但这个浏览器暂时打不开工位 HTTPS。请检查网络，并确认浏览器已信任组织的根证书。可以先在本机接线。';
-          guide.accessStatus = guide.secureTries ? unreachable : '证书已签发，正在确认这个浏览器能打开工位 HTTPS…';
+          // Allow the center’s 60 s negative DNS cache entry to expire,
+          // plus three more 4 s intervals before switching login origins.
+          const waiting = '证书已签发，正在等待工位域名生效。约一分钟后仍无法连接时，会尝试证书中的 IP 地址。';
+          const host = new URL(address).hostname;
+          const waitForName = origins.length > 1 && !host.includes(':') && !/^[\d.]+$/.test(host)
+            && (guide.secureTries ?? 0) < secureTryLimit - 1;
+          guide.accessStatus = guide.secureTries ? (waitForName ? waiting : unreachable)
+            : '证书已签发，正在确认这个浏览器能打开工位 HTTPS…';
           draw();
           let reachable = await reaches(address) ? address : '';
           // The center can sign a station name and its IP before local DNS
           // learns the name. Only try addresses covered by the same certificate.
-          if (!reachable && present() && generation === accessGeneration && canLeave(address)) {
+          if (!reachable && !waitForName && present() && generation === accessGeneration && canLeave(address)) {
             const alternatives = origins.filter(origin => origin !== address && canLeave(origin));
             const checked = await Promise.all(alternatives.map(async origin => await reaches(origin) ? origin : ''));
             reachable = checked.find(Boolean) || '';
@@ -425,7 +433,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
             global.location.assign(reachable + '/?setup=wiring');
           } else {
             guide.secureTries = (guide.secureTries ?? 0) + 1;
-            guide.accessStatus = unreachable;
+            guide.accessStatus = waitForName ? waiting : unreachable;
           }
         }
       } catch (_) {

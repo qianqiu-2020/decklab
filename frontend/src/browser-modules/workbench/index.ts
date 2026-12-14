@@ -88,6 +88,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const wiringEntry = mountWiringEntry(window, $('wiring-entry'), () => { void openWiringGuide('wiring'); });
   const access = stationAccess(fetch, result => {
     sharing.updateAccess(result);
+    archives.setLogShareRole(result.collaboration_enabled ? result.log_share_role : undefined);
     packageUpdate.observeAccess(result);
     if (typeof result.internal_image_catalog === 'boolean') imageStore.setOrganizationAvailable(result.internal_image_catalog);
     const recovery = result.board_recovery_authorized === true;

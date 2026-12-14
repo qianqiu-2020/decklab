@@ -1,5 +1,6 @@
 import {ArchivePageView, type ArchiveBlock, type ArchiveCursor, type ArchiveLine, type ArchiveRange} from './preview-view';
 import {errorMessage, revealRow, type ArchiveContext, type LogAnchor, type PreviewOptions} from './model';
+import {inviteLogReader, type LogRole} from '../sharing/collaboration';
 
 interface PreviewReply {
   error?: string;
@@ -27,6 +28,7 @@ interface PreviewState {
   blocks: ArchiveBlock[];
   selected: {line: ArchiveLine} | null;
   shareUrl: string;
+  invite?: Promise<string>;
   position: number;
   fallback: (reply: PreviewReply) => void;
   canFollow: boolean;
@@ -55,6 +57,30 @@ export function mountPreview(options: PreviewOptions) {
   const previewToolbar = $('archive-preview-tools'), previewLink = $('archive-preview-link');
   const positionSteps = 10000;
   let lineView: PreviewState | null = null, pageId = 0;
+  let defaultRole: LogRole | undefined, shareRole: LogRole | undefined;
+
+  function selectRole(role?: LogRole) {
+    shareRole = role;
+    if (!lineView) return;
+    lineView.invite = undefined;
+    lineView.shareUrl = '';
+    if (lineView.selected) lineView.selected = {line:lineView.selected.line};
+    paintPreviewTools();
+    showTerminalStatus(copyHint(lineView));
+  }
+
+  function copyHint(view: PreviewState) {
+    if (shareRole === 'operator') return '点击日志行复制链接，持链接者可操作整个工位 7 天。';
+    if (shareRole === 'observer') return '点击日志行复制链接，持链接者可旁观整个工位 7 天。';
+    return view.following ? '正在跟随最新日志 · 点击日志行可复制定位链接' : '只读归档 · 点击日志行可复制定位链接';
+  }
+
+  function setLogShareRole(value?: LogRole) {
+    const role = value === 'operator' || value === 'observer' ? value : undefined;
+    if (role === defaultRole) return;
+    defaultRole = role;
+    selectRole(role);
+  }
 
   function paintPreviewTools() {
     const view = lineView;
@@ -62,8 +88,18 @@ export function mountPreview(options: PreviewOptions) {
       h('button', {id:'archive-live-follow', type:'button', hidden:!view?.canFollow,
         onClick:() => { if (view?.canFollow) followArchive(view, !view.following); }},
       view?.canFollow && !view.following ? '继续跟随' : '暂停跟随'),
-      h('button', {id:'archive-copy-line', type:'button', hidden:!view, disabled:!view?.selected,
-        title:'收件人通过已有的 DeckLab 网页权限访问', onClick:copyLine}, '复制此行链接')),
+      view && defaultRole && h('select', {id:'archive-share-role', 'aria-label':'日志链接的工位权限',
+        value:shareRole || '', title:'持链接者获得所选工位权限，可在「协作与授权」中撤销。',
+        onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => {
+          const value = event.currentTarget.value;
+          selectRole(value === 'observer' || value === 'operator' ? value : undefined);
+        }},
+        h('option', {value:'observer'}, '工位旁观者 · 7 天'),
+        h('option', {value:'operator'}, '工位操作者 · 7 天'),
+        h('option', {value:''}, '仅复制位置')),
+      h('button', {id:'archive-copy-line', type:'button', hidden:!view, disabled:!view?.selected || !!view.invite,
+        title:shareRole ? '持链接者获得所选工位权限，可在「协作与授权」中撤销。'
+          : '收件人通过已有的 DeckLab 网页权限访问', onClick:copyLine}, '复制此行链接')),
     previewToolbar);
     render(h('input', {id:'archive-copy-fallback', readOnly:true, hidden:!view?.shareUrl,
       'aria-label':'日志定位链接', 'data-i18n-ignore':'', value:view?.shareUrl || ''}), previewLink);
@@ -250,8 +286,7 @@ export function mountPreview(options: PreviewOptions) {
       if (appending && !data.lines.length) {
         if (!view.followError && data.current !== false) return;
         view.followError = false;
-        showTerminalStatus(view.following ? '正在跟随最新日志 · 点击日志行可复制定位链接'
-          : '只读归档 · 点击日志行可复制定位链接');
+        showTerminalStatus(copyHint(view));
         return;
       }
       view.followError = false;
@@ -302,8 +337,7 @@ export function mountPreview(options: PreviewOptions) {
         paintPreviewPosition();
       }
       if (focused?.element) revealRow(focused.element, 'center');
-      showTerminalStatus(view.following ? '正在跟随最新日志 · 点击日志行可复制定位链接'
-        : data.lines.length ? '只读归档 · 点击日志行可复制定位链接' : '此文件暂无日志行');
+      showTerminalStatus(view.following || data.lines.length ? copyHint(view) : '此文件暂无日志行');
       succeeded = true;
     } catch (error) {
       if (lineView === view && view.controller === controller && isCurrent(view.ctx)) {
@@ -332,24 +366,51 @@ export function mountPreview(options: PreviewOptions) {
     const selection = view.selected, selected = selection.line;
     const origin = options.shareOrigin();
     if (!origin) { showTerminalStatus('未发现局域网地址，无法生成同事可访问的链接'); return; }
-    var url = new URL('/', origin), params = new URLSearchParams({log:selected.file, at:String(selected.off)});
+    const role = shareRole;
+    const current = () => lineView === view && isCurrent(view.ctx) && view.selected === selection
+      && shareRole === role && options.shareOrigin() === origin;
+    let path = '/';
+    if (role) {
+      const invite = view.invite ??= inviteLogReader(role, view.ctx.serial || view.ctx.key, selected.off);
+      view.shareUrl = '';
+      paintPreviewTools();
+      showTerminalStatus('正在创建分享链接…');
+      try {
+        path = await invite;
+      } catch (_) {
+        if (current()) showTerminalStatus('未能创建日志邀请，请检查协作权限或选择「仅复制位置」。');
+        return;
+      } finally {
+        if (view.invite === invite) {
+          view.invite = undefined;
+          if (lineView === view) paintPreviewTools();
+        }
+      }
+      if (!current()) return;
+    }
+    const url = new URL(path, origin), params = new URLSearchParams({log:selected.file, at:String(selected.off)});
     var connection = view.url.searchParams.get('archive_connection'), boot = view.url.searchParams.get('id');
     if (connection) params.set('connection', connection);
     if (boot) params.set('boot', boot);
     url.hash = 'device=' + encodeURIComponent(view.ctx.serial || view.ctx.key) + '&' + params;
-    view.shareUrl = url.href;
-    paintPreviewTools();
-    const field = $('archive-copy-fallback');
     const showResult = (copied: boolean) => {
-      if (lineView === view && view.selected === selection) {
-        showTerminalStatus(copied ? '已复制此行链接' : '链接已选中，请按 Ctrl+C 或长按复制。');
+      if (!current()) return;
+      if (copied && role) {
+        view.shareUrl = '';
+        paintPreviewTools();
       }
+      const message = role === 'operator' ? '已复制此行链接，持链接者可操作整个工位 7 天。'
+        : role === 'observer' ? '已复制此行链接，持链接者可旁观整个工位 7 天。' : '已复制此行链接';
+      showTerminalStatus(copied ? message : '链接已选中，请按 Ctrl+C 或长按复制。');
     };
     if (window.isSecureContext && window.navigator?.clipboard?.writeText) {
       try { await window.navigator.clipboard.writeText(url.href); showResult(true); return; }
       catch (_) { /* The visible link provides a fallback when clipboard permission is denied. */ }
     }
-    if (lineView !== view || view.selected !== selection) return;
+    if (!current()) return;
+    view.shareUrl = url.href;
+    paintPreviewTools();
+    const field = $('archive-copy-fallback');
     field.focus({preventScroll:true});
     field.select();
     var copied = false;
@@ -419,5 +480,5 @@ export function mountPreview(options: PreviewOptions) {
     if (preview.scrollTop < 140 && lineView?.blocks[0]?.previous) readPage('earlier');
     else if (preview.scrollHeight - preview.scrollTop - preview.clientHeight < 160) readPage('later');
   });
-  return {openPreview, closePreview, searchPreview, refreshPreview};
+  return {openPreview, closePreview, searchPreview, refreshPreview, setLogShareRole};
 }
