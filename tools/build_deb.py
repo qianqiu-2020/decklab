@@ -149,6 +149,14 @@ def installed_kib(stage):
 
 
 def build_archive(stage, output, local_fast):
+    # dpkg records modes from the staging tree, including parent directories
+    # created under a developer's umask. Keep stricter modes and never chmod
+    # through a symlink (some targets are outside the staged package).
+    stage = Path(stage)
+    for path in (stage, *stage.rglob('*')):
+        mode = path.lstat().st_mode
+        if mode & 0o022 and (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+            path.chmod(stat.S_IMODE(mode) & ~0o022)
     env = os.environ.copy()
     env.setdefault('SOURCE_DATE_EPOCH', '0')
     # Keep every intermediate on the destination filesystem. Even dpkg's

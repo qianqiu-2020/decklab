@@ -44,6 +44,32 @@ class DebArchiveTests(unittest.TestCase):
         # Root and etc, two unique data files (1 + 2 KiB), one short symlink.
         self.assertEqual(installed_kib(self.stage), 6)
 
+    def test_build_omits_group_write_without_following_links(self):
+        def modes(flag):
+            data = subprocess.check_output(['dpkg-deb', flag, self.output])
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                return {m.name: m.mode for m in archive}
+
+        external = self.root / 'outside'
+        external.write_text('external fixture')
+        external.chmod(0o664)
+        (self.stage / 'etc/outside.link').symlink_to('../../outside')
+        protected = self.stage / 'etc/protected'
+        protected.touch(mode=0o600)
+        for fast in (False, True):
+            with self.subTest(fast=fast):
+                self.stage.chmod(0o775)
+                (self.stage / 'etc').chmod(0o775)
+                (self.stage / 'etc/sample').chmod(0o664)
+                (self.stage / 'DEBIAN/postinst').chmod(0o775)
+                build_archive(self.stage, self.output, fast)
+                payload = modes('--fsys-tarfile')
+                self.assertEqual((payload['.'], payload['./etc']), (0o755, 0o755))
+                self.assertEqual((payload['./etc/sample'], payload['./etc/sample.hard']), (0o644, 0o644))
+                self.assertEqual(payload['./etc/protected'], 0o600)
+                self.assertEqual(modes('--ctrl-tarfile')['./postinst'], 0o755)
+                self.assertEqual(stat.S_IMODE(external.stat().st_mode), 0o664)
+
     def test_reproducible_release_and_local_archives(self):
         for fast in (False, True):
             for epoch in (None, '1700000000'):
