@@ -1,3 +1,5 @@
+import {matchesDiskRead} from './storage-inventory';
+
 /* Start URL flashing or RAM boot from the reviewed device and recover the original request. */
 export const {createDeviceLaunch} = (function (browser: Window) {
   'use strict';
@@ -234,7 +236,9 @@ export const {createDeviceLaunch} = (function (browser: Window) {
         const task = response.task, echoed = task?.request_id || task?.flash?.request_id;
         const matches = flow === 'ram' ? task?.kind === 'ram-boot'
           : ['stream', 'stream-prepare', 'storage-inventory'].includes(task?.flash?.operation ?? '');
-        if (!task?.id || !matches || echoed && echoed !== requestId) throw new Error(options.translate('任务响应与请求不匹配'));
+        if (!task?.id || !matches || echoed && echoed !== requestId
+            || task.flash?.operation === 'storage-inventory' && !matchesDiskRead(task, scope, requestId))
+          throw new Error(options.translate('任务响应与请求不匹配'));
         options.uncertain(false);
         options.observe(task, board, sequence);
       } catch (caught) {

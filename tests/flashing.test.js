@@ -4016,6 +4016,33 @@ test('keeping USB 2.0 preserves an explicit disk, and cancelling the prompt does
   assert.equal(h.requests.length,0);
 });
 
+test('a foreign disk receipt after switching USB is ignored and only the original request can be queried', async () => {
+  for (const mismatched of ['request', 'target']) {
+    const h = harness(new Map());
+    await openSpeedChoice(h,usb2SSD.id);
+    await confirmUSB3(h);
+    const read = h.take('/api/task-start');
+    const ready = {id:'another-inventory', kind:'flash', state:'completed',
+      request_id:mismatched === 'request' ? 'earlier-inventory-request' : read.payload.request_id,
+      result:{target_generation:streamLoader.target_generation},
+      flash:{operation:'storage-inventory',target_id:mismatched === 'target' ? usb2Loader.target_id : streamLoader.target_id,
+        storage_inventory:{storages:[usb2SSD]}}};
+    read.resolve({task:ready}); await drain();
+    assert.equal(h.requests.length,0);
+    assert.equal(h.get('fl-fast-start').disabled,true);
+    assert.equal(h.get('fl-recover').hidden,false);
+    h.get('fl-recover').click();
+    const query = h.take('/api/task?request_id=');
+    assert.equal(new URL(query.url,'https://example.test').searchParams.get('request_id'),read.payload.request_id);
+    query.resolve({task:ready}); await drain();
+    assert.equal(h.requests.length,0);
+    assert.equal(h.get('fl-fast-start').disabled,true);
+    assert.match(h.get('fl-status').textContent,/任务响应与请求不匹配/);
+    assert.equal(h.paths.filter(path => path === '/api/task-start').length,2);
+    assert.equal(h.paths.includes('/api/flash-stream'),false);
+  }
+});
+
 test('changing a disk while the USB speed prompt is open cancels the original action before reset', async () => {
   const h = harness(new Map());
   await openSpeedChoice(h,usb2SSD.id);

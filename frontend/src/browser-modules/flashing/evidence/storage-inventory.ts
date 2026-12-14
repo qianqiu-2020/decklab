@@ -1,4 +1,12 @@
 /* Read the attached storage and restore only receipts for the same USB attachment. */
+export function matchesDiskRead(task: FlashTaskReceipt, board: FlashBoard, requestId: string) {
+  // The loader can change generation, but it cannot change the request, target or board.
+  const flash = task.flash;
+  return (!task.request_id || task.request_id === requestId) && (!flash?.request_id || flash.request_id === requestId)
+    && (!flash?.target_id || flash.target_id === board.target_id)
+    && (!flash?.request_serial || !board.serial || flash.request_serial === board.serial);
+}
+
 export const {createStorageInventory} = (function (browser: Window) {
   'use strict';
 
@@ -156,6 +164,7 @@ export const {createStorageInventory} = (function (browser: Window) {
         const {task} = await options.request<{task?: Task}>('/api/task-start', payload);
         if (!current()) return;
         if (!task?.id) throw new Error('缺少备份任务回执');
+        if (flow === 'fast' && inventoryOnly && !matchesDiskRead(task, board, requestId)) throw new Error('任务响应与请求不匹配');
         if (afterRead && flow === 'normal' && inventoryOnly) afterInventory = {taskId:task.id, run:afterRead};
         options.observe(task, board, sequence);
       } catch (error) {
