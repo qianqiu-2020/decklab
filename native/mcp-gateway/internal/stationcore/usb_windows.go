@@ -7,6 +7,8 @@ import (
 	"decklab/mcp-gateway/internal/stationusb"
 )
 
+func downloadCompanion(string) string { return "" }
+
 func (s *Station) usbStatus(r request) (object, error) {
 	if r.path == "usb-throughput" {
 		return stationusb.WindowsThroughput(r.ctx), nil

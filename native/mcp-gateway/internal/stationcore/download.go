@@ -20,6 +20,7 @@ type controlledDownload struct {
 	ports    [][]int
 	adb      *stationadb.Device
 	previous *flashSource
+	uartHint string
 }
 type flashSource struct {
 	id, gen, port string
@@ -34,7 +35,7 @@ func (s *Station) flashContract() object {
 		"plan_endpoint": "/api/flash-plan", "selection_endpoint": "/api/flash-selection",
 		"events_endpoint": "/api/flash-events", "recovery_endpoint": "/api/flash-recovery",
 		"modes": []string{"full", "partitions"}, "verification": []string{"required", "if-supported", "none"}, "readback": "per-target",
-		"nor_backup": object{"submit_kind": "nor-backup", "task_kind": "flash", "availability_field": "nor_workspace_supported", "requires_supported_k3_usb_target": true},
+		"nor_backup":        object{"submit_kind": "nor-backup", "task_kind": "flash", "availability_field": "nor_workspace_supported", "requires_supported_k3_usb_target": true},
 		"storage_inventory": object{"availability_field": "storage_inventory_supported"},
 	}
 }
@@ -133,6 +134,15 @@ func (d *controlledDownload) prepare(j *job, check checkControl) error {
 			d.previous, d.ports = previous, ports
 		}
 	}
+	// Some hubs have no reciprocal sysfs peer links. Use the observed hub
+	// layout to start a UART check sooner, never to widen the trusted ports.
+	if len(d.ports) == 1 {
+		if d.adb != nil {
+			d.uartHint = downloadCompanion(d.adb.Port)
+		} else if d.previous != nil {
+			d.uartHint = downloadCompanion(d.previous.port)
+		}
+	}
 	if e := check(); e != nil {
 		return e
 	}
@@ -172,6 +182,28 @@ func waitUSB(ctx context.Context) error {
 	}
 }
 
+// The other branch is useful only after the original USB instance disappears.
+// Never treat the hint as a verified port, even if the two hubs have peers.
+func (d *controlledDownload) candidateQuery(j *job, expired, seen bool) stationtask.ControlDownload {
+	q := stationtask.ControlDownload{Action: "candidate"}
+	if !j.target.live() || j.admission.DownloadUSBOnly {
+		return q
+	}
+	q.AllowUART = len(d.ports) == 0 || expired
+	if q.AllowUART || !seen || d.uartHint == "" {
+		return q
+	}
+	if d.adb != nil && !j.s.config.ADB.Verify(*d.adb) {
+		q.UARTEndpoint = d.uartHint
+	}
+	if d.previous != nil {
+		if id, _ := stationusb.Device(d.previous.port); id != d.previous.device {
+			q.UARTEndpoint = d.uartHint
+		}
+	}
+	return q
+}
+
 // Reserve each candidate in the same registry transaction as the task. Once
 // a command has been sent all subsequent operations are observations, never
 // another reset. A different verified board ends the attempt immediately.
@@ -202,12 +234,12 @@ func (d *controlledDownload) verify(j *job, check checkControl) (err error) {
 		if e := check(); e != nil {
 			return e
 		}
-		if _, e := j.s.scanFlash(j.ctx, true); e != nil {
+		rows, e := j.s.scanFlash(j.ctx, true)
+		if e != nil {
 			return e
 		}
 		expired := !time.Now().Before(deadline)
-		uart := j.target.live() && (len(d.ports) == 0 || expired) && !j.admission.DownloadUSBOnly
-		choice, e := j.downloadEvent(stationtask.ControlDownload{Action: "candidate", AllowUART: uart})
+		choice, e := j.downloadEvent(d.candidateQuery(j, expired, len(rows) > 0))
 		if e != nil {
 			return e
 		}

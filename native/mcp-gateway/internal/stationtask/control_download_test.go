@@ -214,6 +214,52 @@ func TestControlledDownloadPersistsTimeoutObservation(t *testing.T) {
 	}
 }
 
+func TestControlledDownloadCompanionStillRequiresUniqueUART(t *testing.T) {
+	ctx := t.Context()
+	db, req, transition := controlledDownloadFixture(t, [][]int{{1, 2, 3}})
+	if _, err := controlDownloadJournal(ctx, db, req); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := transition("issue", "", ""); err != nil || !changed {
+		t.Fatalf("issue: %t %v", changed, err)
+	}
+	if changed, err := transition("update", mockControlAck, "acknowledged"); err != nil || !changed {
+		t.Fatalf("acknowledge: %t %v", changed, err)
+	}
+	req.Action, req.UARTEndpoint = "candidate", "4.5.3"
+	other := flashObservation{Selector: `{"port_path":[4,5,1],"usb_address":7}`, Mode: "bootrom"}
+	chosen := flashObservation{Selector: `{"port_path":[4,5,3],"usb_address":8}`, Mode: "bootrom"}
+	candidate := func(rows ...flashObservation) controlDownloadReply {
+		t.Helper()
+		if _, err := commitFlashSnapshot(ctx, db, rows); err != nil {
+			t.Fatal(err)
+		}
+		reply, err := controlDownloadJournal(ctx, db, req)
+		if err != nil || reply.Target == nil {
+			t.Fatalf("candidate: %+v %v", reply, err)
+		}
+		return reply
+	}
+	if *candidate(other).Target != nil || *candidate(other, chosen).Target != nil {
+		t.Fatal("premature probe of an unrelated or ambiguous device")
+	}
+	match := candidate(chosen)
+	if *match.Target == nil || match.RequireUART == nil || !*match.RequireUART {
+		t.Fatal("expected the matching port to require a UART check")
+	}
+	row := *match.Target
+	req.Action, req.TargetID, req.Generation, req.Selector, req.UARTEndpoint = "publish", row.ID, row.Generation, chosen.Selector, ""
+	for _, console := range []string{"", "wrong-connection"} {
+		req.Observation = controlledDownloadProbe(req, req.Selector, "", "", console)
+		_, err := controlDownloadJournal(ctx, db, req)
+		checkManualRecoveryFailure(t, err, 409, controlDownloadIdentity.Detail)
+	}
+	req.Observation = controlledDownloadProbe(req, req.Selector, "", "", req.Connection)
+	if _, err := controlDownloadJournal(ctx, db, req); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestControlledDownloadUARTAndInterruptedResourceRecovery(t *testing.T) {
 	for _, stopped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("inspection stopped=%t", stopped), func(t *testing.T) {

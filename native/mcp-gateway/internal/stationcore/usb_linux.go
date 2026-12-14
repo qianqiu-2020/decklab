@@ -4,9 +4,19 @@ package stationcore
 
 import (
 	"cmp"
-	"decklab/mcp-gateway/internal/stationusb"
 	"slices"
+	"strings"
+
+	"decklab/mcp-gateway/internal/stationusb"
 )
+
+func downloadCompanion(port string) string {
+	tree, err := stationusb.LinuxTopology(stationusb.LinuxRoot)
+	if err != nil {
+		return ""
+	}
+	return strings.Replace(tree.CompanionHint(port), "-", ".", 1)
+}
 
 func (s *Station) usbStatus(r request) (object, error) {
 	if r.path == "usb-throughput" {

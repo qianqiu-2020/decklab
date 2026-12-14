@@ -64,8 +64,32 @@ func TestDownloadSerialScopeDoesNotClaimBoardLease(t *testing.T) {
 	f.call(t, "input-release", args, 200)
 }
 
+func TestDownloadCompanionCheckNeedsOriginalDisconnect(t *testing.T) {
+	f := apiStation(t, false)
+	gen := stationusb.Instance{Node: 17, Address: 2}
+	f.s.config.ADB = &stationadb.Client{Generation: func(string) stationusb.Instance { return gen }}
+	d := controlledDownload{ports: [][]int{{1, 2, 3}}, uartHint: "4.5.3",
+		adb: &stationadb.Device{Port: "1-2.3", Generation: gen}}
+	j := &job{s: f.s, target: view{a: f.a}}
+	check := func(expired, seen, uart bool, hint string) {
+		t.Helper()
+		q := d.candidateQuery(j, expired, seen)
+		if q.AllowUART != uart || q.UARTEndpoint != hint {
+			t.Fatalf("unexpected candidate scope: %+v", q)
+		}
+	}
+	check(false, true, false, "")
+	gen.Node++
+	check(false, false, false, "")
+	check(false, true, false, "4.5.3")
+	check(true, true, true, "")
+	j.admission.DownloadUSBOnly = true
+	check(false, true, false, "")
+	check(true, true, false, "")
+}
+
 func TestResolvedBoardDownload(t *testing.T) {
-	for _, scenario := range []string{"echo", "wrong", "swapped", "adb", "moved", "retry-enumeration", "duplicate", "usb-only", "unverified", "ram-reader", "ram-wrong"} {
+	for _, scenario := range []string{"echo", "bootrom-echo", "wrong", "swapped", "adb", "moved", "retry-enumeration", "duplicate", "usb-only", "unverified", "ram-reader", "ram-wrong"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := apiStation(t, false)
 			control, _ := f.resetFixture(t, "serial")
@@ -90,6 +114,11 @@ func TestResolvedBoardDownload(t *testing.T) {
 				}
 			}
 			f.s.config.ADB = (*stationadb.Client)(c)
+			if scenario == "bootrom-echo" {
+				f.s.config.FlashFlags = func(context.Context) map[string]bool {
+					return map[string]bool{"custom_fastboot_sequence": true, "eeprom_identity": true}
+				}
+			}
 			f.s.config.Flash = func(ctx context.Context, op string, q object, _ stationflash.EventSink) (object, error) {
 				if op != "discover" {
 					t.Errorf("unexpected %s", op)
@@ -107,6 +136,15 @@ func TestResolvedBoardDownload(t *testing.T) {
 					return object{"devices": []any{}}, nil
 				}
 				address := 42
+				if scenario == "bootrom-echo" {
+					device := bootUSB("k3")
+					if q["probe"] == true {
+						probes.Add(1)
+						f.v.feed(t, "decklab-link-"+text(q, "link_token")+"\n")
+						device["link_sent"] = true
+					}
+					return singleUSB(device), nil
+				}
 				if scenario == "swapped" && probes.Load() > 0 || scenario == "retry-enumeration" && probes.Load() > 0 {
 					address = 43
 				}
@@ -187,11 +225,11 @@ func TestResolvedBoardDownload(t *testing.T) {
 				control.v.feed(t, "ok: fastboot 0\r\n")
 			}
 			receipt := f.waitJob(t, id)
-			ok := scenario == "echo" || scenario == "adb" || scenario == "retry-enumeration" || only && scenario != "ram-wrong"
+			ok := scenario == "echo" || scenario == "bootrom-echo" || scenario == "adb" || scenario == "retry-enumeration" || only && scenario != "ram-wrong"
 			target := child(receipt, "result", "flash_target")
 			if ok {
 				if receipt["state"] != "completed" || receipt["outcome"] != "observed" || target["serial"] != board ||
-					text(target, "target_id") == "" || text(target, "target_generation") == "" || child(receipt, "result", "serial_evidence")["verified"] != true {
+					text(target, "target_id") == "" || text(target, "target_generation") == "" || child(receipt, "result", "serial_evidence")["verified"] != (scenario != "bootrom-echo") {
 					t.Fatalf("missing target: %v outcome %v, %v, %v", receipt["state"], receipt["outcome"], receipt["error"], receipt["result"])
 				}
 			} else if receipt["state"] != "failed" || target != nil {
@@ -199,6 +237,13 @@ func TestResolvedBoardDownload(t *testing.T) {
 			}
 			if scenario == "moved" && receipt["outcome"] != "not-issued" {
 				t.Fatal("stale adb sent command")
+			}
+			if scenario == "bootrom-echo" {
+				path := "flash-capabilities?serial=" + board + "&target_id=" + text(target, "target_id") + "&target_generation=" + text(target, "target_generation")
+				caps := f.call(t, path, nil, 200)
+				if caps["mode"] != "bootrom" || caps["board_serial"] != board || caps["custom_fastboot_sequence"] != true {
+					t.Fatalf("BootROM unattached after UART confirmation: %+v", caps)
+				}
 			}
 			n := int32(1)
 			switch scenario {

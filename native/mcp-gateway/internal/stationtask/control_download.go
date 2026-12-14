@@ -31,6 +31,7 @@ type controlDownloadRequest struct {
 	Proof          *boardLeaseProof `json:"proof"`
 	Ports          [][]int          `json:"ports"`
 	AllowUART      bool             `json:"allow_uart"`
+	UARTEndpoint   string           `json:"uart_endpoint,omitempty"`
 	TargetID       string           `json:"target_id"`
 	Generation     string           `json:"generation"`
 	Selector       string           `json:"selector"`
@@ -324,12 +325,13 @@ func readPinnedDownloadTarget(ctx context.Context, tx *sql.Tx, serial string, d 
 	return &row, nil
 }
 
-func matchingDownloadTarget(ctx context.Context, tx *sql.Tx, d controlDownloadBinding, allowUART bool) (*flashObservationRow, bool, error) {
+func matchingDownloadTarget(ctx context.Context, tx *sql.Tx, d controlDownloadBinding, allowUART bool, uartEndpoint string) (*flashObservationRow, bool, error) {
 	rows, err := readControlDownloadTargets(ctx, tx)
 	if err != nil {
 		return nil, false, err
 	}
 	var peers, alternate []flashObservationRow
+	var hinted bool
 	for _, row := range rows {
 		if !d.fresh(row) {
 			continue
@@ -348,13 +350,16 @@ func matchingDownloadTarget(ctx context.Context, tx *sql.Tx, d controlDownloadBi
 			}
 		} else if slices.Contains(d.Ports, document.Endpoint) {
 			peers = append(peers, row)
-		} else if allowUART {
+		} else if allowUART || uartEndpoint != "" {
 			alternate = append(alternate, row)
+			hinted = document.Endpoint == uartEndpoint
 		}
 	}
 	requireUART := false
 	candidates := peers
-	if len(peers) == 0 && (allowUART || d.USBOnly) {
+	// A topology hint may only advance the existing echo check for a single
+	// fresh candidate. An unrelated or ambiguous arrival must keep waiting.
+	if len(peers) == 0 && (allowUART || d.USBOnly || hinted && len(alternate) == 1) {
 		requireUART = true
 		candidates = alternate
 	}
@@ -373,7 +378,7 @@ func reserveControlDownloadCandidate(ctx context.Context, tx *sql.Tx, req contro
 		row, err := readPinnedDownloadTarget(ctx, tx, serial, d)
 		return row, d.Candidate.RequireUART, err
 	}
-	row, requireUART, err := matchingDownloadTarget(ctx, tx, d, req.AllowUART)
+	row, requireUART, err := matchingDownloadTarget(ctx, tx, d, req.AllowUART, req.UARTEndpoint)
 	if err != nil || row == nil {
 		return row, requireUART, err
 	}
@@ -423,7 +428,7 @@ func publishControlDownload(ctx context.Context, tx *sql.Tx, req controlDownload
 	if err != nil {
 		return nil, err
 	}
-	unique, requireUART, err := matchingDownloadTarget(ctx, tx, d, d.Candidate.RequireUART)
+	unique, requireUART, err := matchingDownloadTarget(ctx, tx, d, d.Candidate.RequireUART, "")
 	if err != nil {
 		return nil, err
 	}
@@ -569,6 +574,7 @@ func permitKnownDownloadBoard(ctx context.Context, tx *sql.Tx, serial, targetID 
 
 func controlDownloadJournal(ctx context.Context, db *sql.Conn, req controlDownloadRequest) (controlDownloadReply, error) {
 	if !taskReceiptID.MatchString(req.TaskID) || req.Actor == "" || len(req.Actor) > 320 || len(req.Selector) > 2048 ||
+		req.UARTEndpoint != "" && (req.Action != "candidate" || req.AllowUART || !validFlashPrepareEndpoint(req.UARTEndpoint)) ||
 		len(req.Observation) > 768<<10 || req.USBObservation != "" && (req.Action != "stopped" ||
 		(req.USBObservation != downloadNoMatch && req.USBObservation != downloadOriginalADB)) {
 		return controlDownloadReply{}, controlDownloadInvalid

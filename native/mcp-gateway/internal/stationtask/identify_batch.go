@@ -733,7 +733,7 @@ func prepareBatchEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 		return controlDownloadStale
 	}
 	baseline := controlDownloadBinding{Ports: []string{}, Baseline: current.Baseline, IssuedAt: current.IssuedAt}
-	row, _, err := matchingDownloadTarget(ctx, tx, baseline, true)
+	row, _, err := matchingDownloadTarget(ctx, tx, baseline, true, "")
 	if err != nil {
 		return err
 	}

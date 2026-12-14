@@ -179,3 +179,28 @@ func (t *LinuxTree) joinRoots(names, peer map[string]string, locations map[strin
 		}
 	}
 }
+
+// CompanionHint returns the other speed branch of an occupied hub socket.
+// The layout is a search hint. It cannot establish a device's identity.
+func (t *LinuxTree) CompanionHint(path string) string {
+	if !ValidPath(path) || t.Nodes[path] == nil {
+		return ""
+	}
+	for _, hub := range Physical(t.Buses, false, t.Groups) {
+		slots, _ := hub["slots"].([]node)
+		for _, slot := range slots {
+			if field(slot, "device_path") != path {
+				continue
+			}
+			paths, _ := slot["paths"].([]string)
+			if len(paths) == 2 && slices.Contains(paths, path) {
+				for _, other := range paths {
+					if other != path && t.Nodes[other] == nil && ValidPath(other) {
+						return other
+					}
+				}
+			}
+		}
+	}
+	return ""
+}

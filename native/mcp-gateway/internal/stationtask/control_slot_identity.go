@@ -188,7 +188,7 @@ func prepareSlotEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest)
 		return err
 	}
 	baseline := controlDownloadBinding{Ports: []string{}, Baseline: proof.Baseline, IssuedAt: proof.IssuedAt}
-	row, _, err := matchingDownloadTarget(ctx, tx, baseline, true)
+	row, _, err := matchingDownloadTarget(ctx, tx, baseline, true, "")
 	if err != nil {
 		return err
 	}

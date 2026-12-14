@@ -45,8 +45,11 @@ func TestLinuxUSBTree(t *testing.T) {
 	if tree.Groups["2-1"] != "1-1" || tree.Protocols["1-1"] != 5000 || tree.Protocols["1-1.2"] != 480 {
 		t.Fatal(tree.Groups, tree.Protocols)
 	}
+	if hint := tree.CompanionHint("1-1.1"); hint != "2-1.1" || tree.CompanionHint("2-1.1") != "" || tree.CompanionHint("1-2.3") != "" {
+		t.Fatalf("expected only the empty companion of an attached port, got %q", hint)
+	}
 	dev("2-1.1", "5000", "0")
-	if changed, e := LinuxTopology(root); e != nil || len(changed.Groups) != 0 {
+	if changed, e := LinuxTopology(root); e != nil || len(changed.Groups) != 0 || changed.CompanionHint("1-1.1") != "" {
 		t.Fatal("two endpoints share a slot", e, changed.Groups)
 	}
 }
