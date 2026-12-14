@@ -81,7 +81,18 @@ upgrade to 1.19.183 and then install the candidate in the same directory.
 The intermediate installer leaves `_internal/tools/device_agent_worker.py`
 on disk but omits it from the new manifest. Only the reviewed SHA-256 values
 at that exact path qualify for retirement. Verify that rollback restores the
-original bytes and that a modified script stops setup before any files move.
+original bytes. A modified file listed for retirement must stop setup before
+any files move.
+
+Test with older Python modules left outside the intermediate manifest, including
+`_internal/seriald_mcp.py` and `_internal/serialctl.py`. The native host does
+not load them. Setup leaves unlisted modules in place when the new package does
+not use their paths. This includes an unrecognized copy of the old agent script.
+Check that both upgrade and reinstall preserve their contents. In the old
+`seriald_core` and `decklab_core` directories, Setup retires verified package
+files and removes empty directories after acceptance. Never delete the entire
+`_internal` tree. Check that a conflicting replacement, a redirected path or
+an unrecognized runtime DLL still stops setup.
 
 Set `$InstallDir` to the test installation root and verify its files.
 

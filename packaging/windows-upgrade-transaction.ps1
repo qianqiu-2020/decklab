@@ -153,6 +153,7 @@ function Test-NativeRetirement([string]$Name, [string]$Digest) {
                     'decklab-mcp-gateway.exe', '_internal/base_library.zip',
                     '_internal/decklab-app-sources.zip', '_internal/pycryptodomex-sources.zip',
                     '_internal/client-downloads.json', '_internal/decklabctl.py',
+                    '_internal/serialctl.py', '_internal/seriald_mcp.py',
                     '_internal/pyproject.toml', '_internal/requirements-mcp.txt',
                     'third-party/Python-LICENSE.txt', 'third-party/README.txt',
                     'third-party/native-source.zip', 'third-party/native-source-index.html',
@@ -160,8 +161,8 @@ function Test-NativeRetirement([string]$Name, [string]$Digest) {
     if ($Name -cmatch '^third-party/(?:[a-z0-9_-]+/[0-9]{3}-[^/]+|sources/paramiko-source[.](?:tar[.]gz|zip)|(?:desktop-runtime|runtime-source|native|mcp-gateway)/.+)$') { return $true }
     if ($Name -cmatch '^(?:desktop-component/)?_internal/(?:desktop-worker|desktop-runtime|aardwolf|vncdotool|twisted|asysocks|asyauth|minikerberos|unicrypto)/.+$') { return $true }
     if ($Name -cmatch '^desktop-component/_internal/third-party/.+$') { return $true }
-    if ($Name -cmatch '^_internal/(?:vendor/python|Cryptodome|PIL|certifi|bcrypt|cryptography|nacl|_cffi_backend|charset_normalizer|win32|pywin32_system32|zope|yaml|multidict|frozenlist|yarl|aiohttp|propcache|psutil|_tcl_data|_tk_data|setuptools|pydantic_core|rpds|mcp|mcp_types|uvicorn|[^/]+[.]dist-info)/.+$') { return $true }
-    return ($Name -match '^_internal/(?:[^/]+[.]pyd|(?:python3[0-9]*|pyexpat|vcruntime140(?:_1)?|msvcp140|libcrypto-3(?:-x64)?|libssl-3(?:-x64)?|libffi-8|sqlite3|pywintypes[0-9]+|pythoncom[0-9]+|tcl86t|tk86t)[.]dll|decklab_core/[a-z_]+[.]py)$')
+    if ($Name -cmatch '^_internal/(?:seriald_core|decklab_core|vendor/python|Cryptodome|PIL|certifi|bcrypt|cryptography|nacl|_cffi_backend|charset_normalizer|win32|pywin32_system32|zope|yaml|multidict|frozenlist|yarl|aiohttp|propcache|psutil|_tcl_data|_tk_data|setuptools|pydantic_core|rpds|mcp|mcp_types|uvicorn|[^/]+[.]dist-info)/.+$') { return $true }
+    return ($Name -match '^_internal/(?:[^/]+[.]pyd|(?:python3[0-9]*|pyexpat|vcruntime140(?:_1)?|msvcp140|libcrypto-3(?:-x64)?|libssl-3(?:-x64)?|libffi-8|sqlite3|pywintypes[0-9]+|pythoncom[0-9]+|tcl86t|tk86t)[.]dll)$')
 }
 function Get-DesktopRetirement($Files) {
     $name = 'desktop-component/component-manifest.json'
@@ -212,10 +213,19 @@ function Confirm-NativeOwnership($Rows, $IncomingFiles, $PreviousFiles) {
                 throw ('Unrecognized desktop worker file preserved: ' + $name)
             }
             [MigrationFile]::CheckRetained($item.FullName, $prior.Value.sha256)
-        } elseif (!$IncomingFiles.PSObject.Properties[$name] -and !$seen.Contains($name) -and
-                  ($name -match '[.](?:pyd|pyc?|pyo|pyw|whl|pyz|egg)$|/python[0-9.]*[.]dll$' -or
-                   $name -match '^(?:desktop-component/|_internal/desktop-worker/|_internal/desktop-runtime/|decklab-mcp-gateway[.]exe$)')) {
-            throw ('Unrecognized previous runtime file preserved: ' + $name)
+        } elseif (!$seen.Contains($name)) {
+            # Older upgrades replaced the inventory but could leave unrelated
+            # Python modules behind. The native host never loads these. Leave
+            # them in place without treating the extension as proof of ownership.
+            $module = $name -match '[.](?:pyd|pyc?|pyo|pyw|whl|pyz|egg)$'
+            $incoming = $IncomingFiles.PSObject.Properties[$name]
+            if ($module -and $incoming -and !$PreviousFiles.PSObject.Properties[$name]) {
+                throw ('Unrecognized file at replacement path: ' + $name)
+            }
+            if (!$incoming -and (($module -and $PreviousFiles.PSObject.Properties[$name]) -or
+                  $name -match '/python[0-9.]*[.]dll$|^(?:desktop-component/|_internal/desktop-worker/|_internal/desktop-runtime/|decklab-mcp-gateway[.]exe$)')) {
+                throw ('Unrecognized previous runtime file preserved: ' + $name)
+            }
         }
     }
 }

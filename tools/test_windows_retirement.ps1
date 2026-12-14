@@ -135,7 +135,8 @@ try {
     $client = '_internal/client-downloads.json'
     $oldNames = @($client, '_internal/python312.dll', '_internal/base_library.zip', '_internal/decklabctl.py',
         '_internal/decklab-app-sources.zip', '_internal/vendor/python/websocket.whl',
-        '_internal/Cryptodome/Cipher/_AES.pyd', 'decklab-mcp-gateway.exe', 'examples/decklabctl.py')
+        '_internal/Cryptodome/Cipher/_AES.pyd', '_internal/seriald_core/old/owned.js',
+        '_internal/decklab_core/obsolete/owned.py', 'decklab-mcp-gateway.exe', 'examples/decklabctl.py')
     $old = @{$retain=$files[$retain]}
     foreach ($name in $oldNames) {
         $path = Join-Path $app $name
@@ -183,16 +184,35 @@ try {
     $old.Remove($worker)
     Write-Json $installed @{schema=1; scope='complete-distribution-files'; files=$old}
     [IO.File]::WriteAllText($workerPath, 'custom worker')
-    Run-Phase Prepare $false -NativeStation
+    Run-Phase Prepare -NativeStation
+    Run-Phase Rollback -NativeStation
     Assert-File $worker 'custom worker'
-    if (Test-Path -LiteralPath $journal) { throw 'Unknown worker started retirement.' }
     [IO.File]::WriteAllText($workerPath, 'second worker')
-    $unknown = Join-Path $app '_internal/tools/unknown.py'
-    [IO.File]::WriteAllText($unknown, 'second worker')
+    # Seriald -> DeckLab -> native. The middle installer replaced the
+    # manifest. Unlisted modules are neither owned nor loaded by DeckLab.
+    $orphans = @('_internal/seriald_mcp.py', '_internal/serialctl.py', '_internal/_zoneinfo.pyd',
+        '_internal/seriald_core/local.py', '_internal/tools/unknown.py',
+        '_internal/Cryptodome/Cipher/local.py', '_internal/cache/old.pyc')
+    foreach ($item in $orphans) {
+        $file = Join-Path $app $item
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+        [IO.File]::WriteAllText($file, $item)
+    }
+    $collision = $orphans[0]
+    $hostFiles[$collision] = @{sha256=(Digest (Join-Path $app $collision))}
+    Write-Json $incoming @{schema=1; scope='complete-distribution-files'; files=$hostFiles}
+    $incomingHash = Digest $incoming
     Run-Phase Prepare $false -NativeStation
-    Assert-File '_internal/tools/unknown.py' 'second worker'
+    $hostFiles.Remove($collision)
+    Write-Json $incoming @{schema=1; scope='complete-distribution-files'; files=$hostFiles}
+    $incomingHash = Digest $incoming
+    $unknownRuntime = Join-Path $app '_internal/python311.dll'
+    [IO.File]::WriteAllText($unknownRuntime, 'not ours')
+    Run-Phase Prepare $false -NativeStation
+    Assert-File '_internal/python311.dll' 'not ours'
+    Remove-Item -LiteralPath $unknownRuntime
+    foreach ($item in $orphans) { Assert-File $item $item }
     Assert-File $worker 'second worker'
-    Remove-Item -LiteralPath $unknown
     [IO.File]::WriteAllText($addonPath, 'customized')
     Run-Phase Prepare $false -NativeStation
     Assert-File $addon 'customized'
@@ -207,6 +227,7 @@ try {
     if (Test-Path -LiteralPath $workerPath) { throw 'Legacy worker was not staged.' }
     Run-Phase Rollback -NativeStation
     Assert-File $worker 'second worker'
+    foreach ($item in $orphans) { Assert-File $item $item }
     foreach ($name in ($oldNames + $addon)) { Assert-File $name $name }
     Run-Phase Prepare -NativeStation
     Copy-Item -LiteralPath $incoming -Destination $installed -Force
@@ -219,6 +240,12 @@ try {
     foreach ($name in ($oldNames + $worker + $addon + 'desktop-component')) {
         if (Test-Path -LiteralPath (Join-Path $app $name)) { throw ('Runtime file survived: ' + $name) }
     }
+    foreach ($folder in @('_internal/seriald_core/old', '_internal/decklab_core')) {
+        if (Test-Path -LiteralPath (Join-Path $app $folder)) { throw ('Empty legacy directory survived: ' + $folder) }
+    }
+    # Reinstalling over the native manifest must leave the same files alone.
+    Run-Phase Prepare -NativeStation
+    foreach ($item in $orphans) { Assert-File $item $item }
     Assert-File $data $data
     Assert-File $extra $extra
     Write-Output 'Native transition preserved unknown content and verified the replacement before cleanup.'
