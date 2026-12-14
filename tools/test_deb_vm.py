@@ -251,11 +251,30 @@ def reject_wrong_edition(first, check_https, expected_config):
         agent_ready()
         print(f'PASS: rejected alternate edition while preserving version {original_version} and its services', flush=True)
 
+def save_previous_settings():
+    # First login writes only the password. Exercise a workstation that has
+    # also saved the former settings page's default fields before upgrading.
+    url = 'http://127.0.0.1:8898/api/settings'
+    with station_request(url, timeout=5) as response:
+        current = json.load(response)
+    env = current['configuration']['environment']
+    values = {k: v for k, v in env.items() if k.startswith('BACKEND_') or k == 'MCP_PYTHON'}
+    values['BAUD'] = '57600'
+    body = {'action': 'save', 'revision': current['revision'],
+            'configuration': {'version': 1, 'environment': values}}
+    request = Request(url, data=json.dumps(body).encode(),
+                      headers={'Authorization': 'Bearer ' + owner_password,
+                               'Origin': 'http://127.0.0.1:8898', 'Content-Type': 'application/json'})
+    with urlopen(request, timeout=5) as response:
+        assert json.load(response)['ok']
+    print('PASS: saved settings through the previous Web service before upgrade', flush=True)
+
 def upgrade_previous(first, check_https, expected_config):
     original_version = installed_version()
     new_version = command('dpkg-deb', '-f', '/tmp/decklab.deb', 'Version').strip()
     command('dpkg', '--compare-versions', original_version, 'lt', new_version)
     reject_wrong_edition(first, check_https, expected_config)
+    save_previous_settings()
     # Jammy APT needs its local file transport even with every remote dependency
     # already cached. The guest has no default routes at this point.
     upgrade = command('apt-get', 'install', '-y', '-o', 'Acquire::Retries=0',
@@ -264,6 +283,10 @@ def upgrade_previous(first, check_https, expected_config):
     assert installed_version() == new_version
     collector_changed = fingerprint.read_bytes() != installed_id
     upgraded = ready()
+    with station_request('http://127.0.0.1:8898/api/settings', timeout=5) as response:
+        env = json.load(response)['configuration']['environment']
+    assert env['BAUD'] == '57600' and not any(k.startswith('BACKEND_') or k == 'MCP_PYTHON' for k in env)
+    print('PASS: upgraded services read saved settings and omit retired defaults', flush=True)
     if collector_changed:
         assert 'collector restarted (collector code changed)' in upgrade
         assert upgraded != first

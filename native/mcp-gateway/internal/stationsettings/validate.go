@@ -39,8 +39,21 @@ func only(m Object, keys ...string) bool {
 	}
 	return true
 }
+
+// Earlier single-host installations could persist these defaults when the
+// settings page was saved. Keep the stored revision intact. effective and
+// patch still expose and accept only current fields. A configured remote
+// endpoint must never silently become a local station.
+var retiredDefaults = map[string]string{
+	"BACKEND_BIND": "127.0.0.1", "BACKEND_PORT": "8899", "BACKEND_URL": "", "BACKEND_TOKEN": "",
+	"BACKEND_CA": "", "BACKEND_CERT": "", "BACKEND_KEY": "", "MCP_PYTHON": "",
+}
+
 func shape(record Object, absolute bool) error {
 	for k, v := range child(record, "environment") {
+		if previous, ok := retiredDefaults[k]; ok && v == previous {
+			continue
+		}
 		if !slices.ContainsFunc(fields, func(f struct{ name, fallback string }) bool { return f.name == k }) {
 			return invalid("存在未知配置项")
 		}

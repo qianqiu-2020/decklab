@@ -166,6 +166,52 @@ func TestSettingsScopeAndStartup(t *testing.T) {
 	}
 }
 
+func TestLocalUpgradeWithSavedDefaults(t *testing.T) {
+	d := t.TempDir()
+	path := stationconfig.Path(d)
+	old := doc{
+		"BACKEND_BIND": "127.0.0.1", "BACKEND_PORT": "8899", "BACKEND_URL": "", "BACKEND_TOKEN": "",
+		"BACKEND_CA": "", "BACKEND_CERT": "", "BACKEND_KEY": "", "MCP_PYTHON": "",
+	}
+	values := stationconfig.Clone(old)
+	values["BAUD"] = "57600"
+	before := stationconfig.Canonical(patch(values, doc{}))
+	if err := os.WriteFile(path, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range []string{"web", "backend"} {
+		s := stationcore.NewSettings(d, node)
+		if err := s.Err(); err != nil {
+			t.Fatal(node, err)
+		}
+		env := s.Environment()
+		if env["BAUD"] != "57600" {
+			t.Fatal("lost saved baud rate")
+		}
+		for _, body := range []doc{nil, {"action": "export", "include_secrets": true}} {
+			result := api(t, s, policy{}, body, 200)
+			visible := stationconfig.ObjectAt(result, "configuration", "environment")
+			for k := range old {
+				_, effective := env[k]
+				if effective || visible[k] != nil {
+					t.Fatalf("exposed retired field %s", k)
+				}
+			}
+		}
+	}
+	s := stationcore.NewSettings(d, "web")
+	for k, v := range old {
+		api(t, s, policy{}, edit(s.Revision(), patch(doc{k: v}, nil)), 400)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Fatal("startup or rejected settings rewrote the previous configuration")
+	}
+	api(t, s, policy{}, edit(s.Revision(), patch(doc{"BAUD": "9600"}, nil)), 200)
+	if stationcore.NewSettings(d, "backend").Environment()["BAUD"] != "9600" {
+		t.Fatal("could not update settings after upgrade")
+	}
+}
+
 func TestUnknownSettingsAreRejected(t *testing.T) {
 	d := t.TempDir()
 	path := stationconfig.Path(d)
@@ -184,5 +230,13 @@ func TestUnknownSettingsAreRejected(t *testing.T) {
 	}
 	if stationcore.NewSettings(d, "web").Err() == nil {
 		t.Fatal("startup accepted unknown settings")
+	}
+	for _, settings := range []doc{{"BACKEND_URL": "https://example.test"}, {"BACKEND_PORT": "8900"}, {"BACKEND_EXTRA": ""}} {
+		if err := os.WriteFile(path, stationconfig.Canonical(patch(settings, doc{})), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if stationcore.NewSettings(d, "web").Err() == nil {
+			t.Fatal("non-default or unrecognized backend configuration silently treated as local")
+		}
 	}
 }
