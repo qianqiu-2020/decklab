@@ -19,7 +19,7 @@
       },
       "uboot": {
         "file": "k3/u-boot.itb",
-        "sha256": "5e9b7eb1e6b7e732c1fc20c768e1d03340028859a54ee6344902e2f036e964ee"
+        "sha256": "569cf6ad895c03132e0477b5e36ec11d6c63418fce6614b4143498becd9703ac"
       },
       "ram_boot": {
         "protocol": "spacemit-k3-ramboot-v1",

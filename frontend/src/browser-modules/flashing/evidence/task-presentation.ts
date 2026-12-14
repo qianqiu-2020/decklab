@@ -120,6 +120,14 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
       if ((phase === 'writing-nor' || phase === 'writing' && task.progress?.component === 'Firmware') && task.progress?.partition
           && ['unknown', 'unknown-or-partial', 'partial-or-unknown'].includes(written || '') && error.endsWith(': protocol-failed'))
         return translate('NOR 分区写入未确认，请先回读核对。') + ' · ' + task.progress.partition + (diagnostic ? ' ' + diagnostic : '');
+      if (task.state === 'failed' && evidence?.operation === 'stream' && error.endsWith(': protocol-failed')
+          && (phase === 'writing' || phase === 'streaming-image') && task.progress?.stream?.write?.phase === 'writing'
+          && (written === 'partial-or-unknown' || written === 'unknown-or-partial')) {
+        const hint = evidence.recovery_required ? '请先处理恢复占用。' : evidence.cleanup_confirmed
+          ? '系统盘可能只写入了一部分。请重新进入下载模式，核对目标盘后从头刷写。'
+          : '写入结果需要核对，请查看原任务后再操作。';
+        return translate(hint) + ' ' + error;
+      }
       return error;
     }
 

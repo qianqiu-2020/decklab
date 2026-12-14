@@ -9,11 +9,11 @@
     "path": "flash-loaders",
     "files": {
       "BUILD-INFO.txt": {
-        "sha256": "43f88ea093adbf555258b13e77abbed590d493308c3fa53fdcd2c18b9af09445",
-        "size": 1216
+        "sha256": "48344e519580e0333419b05325198d96fc2576296c9426b35c6386925ea5c274",
+        "size": 1570
       },
       "CONFIGURATION.txt": {
-        "sha256": "769c37f016fea4b8ae6b94d665a7a4674690ebd4f0d48a1cac41a8941a31461c",
+        "sha256": "447ce24ed470d76dae0f1aad66fc92bf9c1b054efeb9025b1fb20b8f99fb3975",
         "size": 56741
       },
       "COPYING.txt": {
@@ -117,16 +117,16 @@
         "size": 1396
       },
       "k3/SOURCE-OFFER.txt": {
-        "sha256": "93ed8cc8276a44cf088923954d53058f406ec0e81a508ec20ae1c605079b59a1",
-        "size": 1379
+        "sha256": "a1725e62afca818dda8a569fa330b5e60b13ddd23740b6296603c9d60e305359",
+        "size": 1681
       },
       "k3/u-boot-usb2.itb": {
         "sha256": "023cfa17a4e1e257a6a1f611f895147f493741540e5a0277edadffcae9169c4c",
         "size": 1249501
       },
       "k3/u-boot.itb": {
-        "sha256": "5e9b7eb1e6b7e732c1fc20c768e1d03340028859a54ee6344902e2f036e964ee",
-        "size": 1249265
+        "sha256": "569cf6ad895c03132e0477b5e36ec11d6c63418fce6614b4143498becd9703ac",
+        "size": 1241865
       },
       "k3-ram-boot/BUILD-INFO.txt": {
         "sha256": "daeeb1783f22ca29d94b4ac526d720eabb8ac7ba73cd13aa0f034a64605b7cee",
@@ -145,12 +145,16 @@
         "size": 1176365
       },
       "manifest.json": {
-        "sha256": "debe4d218e8d9b85a5a3e2de47f88a80c6d4833b6c94df5828b39c7908fb41b5",
+        "sha256": "2bf1a4b93f5c1054e2d47805a21a9ea7c6c01c44929d4612d0b0331678a18ec3",
         "size": 2244
       },
       "patches/0002-k3-ram-fastboot-speed-follows-oem-speed.patch": {
         "sha256": "9e4d5de292b31fe3d68be1a993a147181890d6623e7de67076febd06716457cf",
         "size": 1046
+      },
+      "patches/0003-k3-ram-disable-usb-link-power-states.patch": {
+        "sha256": "4c677d50cb30bd83b7345c49ffe3fc639e5205270f9a19127171250e7bafe257",
+        "size": 3333
       }
     }
   },

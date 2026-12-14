@@ -56,7 +56,7 @@ func executorDigest(program string, expected os.FileInfo) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-func executorEvidence(program, version string, req Document) Document {
+func executorEvidence(program, version, operation string, req Document) Document {
 	d := Document{"event": "executor-start", "decklab_version": version}
 	if digest := executorDigest(program, nil); digest != "" {
 		d["executor_sha256"] = digest
@@ -88,6 +88,19 @@ func executorEvidence(program, version string, req Document) Document {
 	materials := sub(req, "boot_materials")
 	if len(materials) == 0 {
 		materials = sub(req, "loader")
+	}
+	// A separate prepare call carries the validated RAM stages in the
+	// profile. Keep their fingerprints without exposing workspace paths.
+	if len(materials) == 0 && operation == "prepare" {
+		if steps, _ := sub(req, "profile")["prepare"].([]any); len(steps) == 4 {
+			fsbl, _ := steps[0].(Document)
+			first, _ := steps[1].(Document)
+			uboot, _ := steps[2].(Document)
+			second, _ := steps[3].(Document)
+			if fsbl["kind"] == "stage" && first["kind"] == "continue" && uboot["kind"] == "stage" && second["kind"] == "continue" {
+				materials = Document{"fsbl": fsbl, "uboot": uboot}
+			}
+		}
 	}
 	for k, v := range map[string]string{"image_sha256": digest, "fsbl_sha256": str(sub(materials, "fsbl"), "sha256"), "uboot_sha256": str(sub(materials, "uboot"), "sha256")} {
 		if fingerprint.MatchString(v) {
@@ -175,6 +188,10 @@ func (f *Failure) diagnostic(operation string, message any) {
 		}
 	}
 	switch f.Code {
+	case "protocol-failed":
+		if operation == "stream-flash" && strings.Contains(text, "USB write: libusb_bulk_transfer write failed:") {
+			f.boundary = "usb-bulk-write"
+		}
 	case "loader-superspeed-failed":
 		f.boundary = "waiting-for-uboot-usb"
 	case "loader-fsbl-timeout":
@@ -286,7 +303,20 @@ func recorded(ctx context.Context, program, operation string, q Document, report
 	}
 	started := time.Now()
 	phase := ""
+	downloadPending := false
 	record := func(d Document) error {
+		// Archive reads continue concurrently with Fastboot. Their progress
+		// cannot confirm that the board received the pending data block.
+		if operation == "stream-flash" {
+			switch d["event"] {
+			case "command", "command-limit":
+				downloadPending = d["event"] == "command" && d["status"] == "DATA" && strings.HasPrefix(str(d, "command"), "download:")
+			case "executor-error":
+				if downloadPending && d["code"] == "protocol-failed" && d["boundary"] == nil {
+					d["boundary"] = "fastboot-download-unconfirmed"
+				}
+			}
+		}
 		if IsAudit(str(d, "event")) {
 			now := time.Now()
 			d["operation"], d["invocation"], d["received_ms"], d["elapsed_ms"] = operation, id[:12], now.UnixMilli(), now.Sub(started).Milliseconds()
@@ -298,7 +328,7 @@ func recorded(ctx context.Context, program, operation string, q Document, report
 		}
 		return report(d)
 	}
-	start := executorEvidence(program, version, q)
+	start := executorEvidence(program, version, operation, q)
 	var monitor usbMonitor
 	switch operation {
 	case "prepare", "stream-flash", "execute", "ram-boot", "fastboot-sequence":

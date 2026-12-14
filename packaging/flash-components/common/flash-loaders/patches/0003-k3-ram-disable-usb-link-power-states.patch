@@ -1,0 +1,107 @@
+diff --git a/drivers/usb/dwc3/ep0.c b/drivers/usb/dwc3/ep0.c
+index 7322fb89..cd3e6eab 100644
+--- a/drivers/usb/dwc3/ep0.c
++++ b/drivers/usb/dwc3/ep0.c
+@@ -419,12 +419,15 @@ static int dwc3_ep0_handle_feature(struct dwc3 *dwc,
+ 			if (dwc->speed != DWC3_DSTS_SUPERSPEED)
+ 				return -EINVAL;
+ 
+-			reg = dwc3_readl(dwc->regs, DWC3_DCTL);
+-			if (set)
+-				reg |= DWC3_DCTL_INITU1ENA;
+-			else
++			/*
++			 * DeckLab test: acknowledge SET_FEATURE(U1_ENABLE)
++			 * without enabling device-initiated U1.
++			 */
++			if (!set) {
++				reg = dwc3_readl(dwc->regs, DWC3_DCTL);
+ 				reg &= ~DWC3_DCTL_INITU1ENA;
+-			dwc3_writel(dwc->regs, DWC3_DCTL, reg);
++				dwc3_writel(dwc->regs, DWC3_DCTL, reg);
++			}
+ 			break;
+ 
+ 		case USB_DEVICE_U2_ENABLE:
+@@ -433,12 +436,15 @@ static int dwc3_ep0_handle_feature(struct dwc3 *dwc,
+ 			if (dwc->speed != DWC3_DSTS_SUPERSPEED)
+ 				return -EINVAL;
+ 
+-			reg = dwc3_readl(dwc->regs, DWC3_DCTL);
+-			if (set)
+-				reg |= DWC3_DCTL_INITU2ENA;
+-			else
++			/*
++			 * DeckLab test: acknowledge SET_FEATURE(U2_ENABLE)
++			 * without enabling device-initiated U2.
++			 */
++			if (!set) {
++				reg = dwc3_readl(dwc->regs, DWC3_DCTL);
+ 				reg &= ~DWC3_DCTL_INITU2ENA;
+-			dwc3_writel(dwc->regs, DWC3_DCTL, reg);
++				dwc3_writel(dwc->regs, DWC3_DCTL, reg);
++			}
+ 			break;
+ 
+ 		case USB_DEVICE_LTM_ENABLE:
+@@ -542,7 +548,6 @@ static int dwc3_ep0_set_config(struct dwc3 *dwc, struct usb_ctrlrequest *ctrl)
+ 	enum usb_device_state state = dwc->gadget.state;
+ 	u32 cfg;
+ 	int ret;
+-	u32 reg;
+ 
+ 	dwc->start_config_issued = false;
+ 	cfg = le16_to_cpu(ctrl->wValue);
+@@ -567,12 +572,9 @@ static int dwc3_ep0_set_config(struct dwc3 *dwc, struct usb_ctrlrequest *ctrl)
+ 						USB_STATE_CONFIGURED);
+ 
+ 			/*
+-			 * Enable transition to U1/U2 state when
+-			 * nothing is pending from application.
++			 * DeckLab test: do not accept U1/U2 transitions, so
++			 * the link stays in U0 during bulk transfers.
+ 			 */
+-			reg = dwc3_readl(dwc->regs, DWC3_DCTL);
+-			reg |= (DWC3_DCTL_ACCEPTU1ENA | DWC3_DCTL_ACCEPTU2ENA);
+-			dwc3_writel(dwc->regs, DWC3_DCTL, reg);
+ 
+ 			dwc->resize_fifos = true;
+ 			dev_dbg(dwc->dev, "resize FIFOs flag SET");
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
+index ff70938a..5fa4bbd0 100644
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -1576,6 +1576,16 @@ static int dwc3_gadget_stop(struct usb_gadget *g)
+ 	return 0;
+ }
+ 
++/*
++ * DeckLab test: advertise zero U1/U2 exit latency. The Linux host treats a
++ * zero value as "link state not implemented" and skips usb_enable_link_state().
++ */
++static void dwc3_gadget_get_config_params(struct usb_dcd_config_params *params)
++{
++	params->bU1devExitLat = 0;
++	params->bU2DevExitLat = 0;
++}
++
+ static const struct usb_gadget_ops dwc3_gadget_ops = {
+ 	.get_frame		= dwc3_gadget_get_frame,
+ 	.wakeup			= dwc3_gadget_wakeup,
+@@ -1583,6 +1593,7 @@ static const struct usb_gadget_ops dwc3_gadget_ops = {
+ 	.pullup			= dwc3_gadget_pullup,
+ 	.udc_start		= dwc3_gadget_start,
+ 	.udc_stop		= dwc3_gadget_stop,
++	.get_config_params	= dwc3_gadget_get_config_params,
+ };
+ 
+ /* -------------------------------------------------------------------------- */
+@@ -2636,6 +2647,8 @@ int dwc3_gadget_init(struct dwc3 *dwc)
+ 		goto err4;
+ 	}
+ 
++	printf("dwc3: U1/U2 disabled (DeckLab test)\n");
++
+ 	return 0;
+ 
+ err4:

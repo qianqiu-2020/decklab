@@ -195,6 +195,7 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
 
   function WriteResult({task, format}: {task: FlashTask; format: EvidenceOptions['formatBytes']}) {
     const result = task.result || {}, details = task.flash || {};
+    const write = task.state === 'failed' && details.operation === 'stream' && task.progress?.stream?.write;
     const ram = result.ram_boot || details.ram_boot;
     const fields: [string, Outcome | undefined][] = [
       ['EC 更新', result.ec_result || details.ec_result], ['写入结果', result.write_result || details.write_result],
@@ -215,6 +216,9 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
         return h(Fragment, {key:label}, h('dt', null, label),
           h('dd', {'data-result':typeof value === 'string' ? value : ''}, reportedOutcome(value)));
       }),
+      write && write.partition && write.done && write.total && write.done > 0 && write.done <= write.total
+        ? h(Fragment, null, h('dt', null, '最近写入进度'),
+          h('dd', {'data-i18n-ignore':''}, write.partition + ' · ' + format(write.done) + ' / ' + format(write.total))) : null,
       written.system ? h(WriteScope, {key:'system', medium:written.system, caption:'系统盘', format}) : null,
       written.nor ? h(WriteScope, {key:'nor', medium:written.nor, caption:'NOR 启动固件', format}) : null);
   }
@@ -445,7 +449,9 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
           lines.push(sequenceText(event)); return;
         }
         case 'command': command(event); return;
-        case 'command-limit': lines.push(translate('本次执行器命令记录达到上限，后续命令未记录。')); return;
+        case 'command-limit':
+          pending = null;
+          lines.push(translate('本次执行器命令记录达到上限，后续命令未记录。')); return;
         case 'loader-material': {
           const material = translate('加载文件到板上 RAM') + ' · ' + event.partition;
           trace.keyCommands.push({command:material, line:lines.length, replies:[translate('开始传输')]});
@@ -455,7 +461,18 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
         case 'firmware-skipped': lines.push([translate('包内 NOR 固件已跳过'), event.partition].join(' · ')); return;
         case 'usb-link':
           lines.push([translate('刷机环境 USB 连接'), evidenceText(event, usbLabel)].join(' · ')); return;
-        case 'executor-start': case 'executor-end': case 'executor-error': case 'host-usb':
+        case 'executor-error':
+          // Include the incomplete block next to the successful writes, even
+          // for older receipts. Leave the original protocol log intact.
+          if (event.operation === 'stream-flash' && event.code === 'protocol-failed' && event.invocation
+              && pending?.invocation === event.invocation && /^Fastboot download:[0-9a-f]{8}$/i.test(pending.command)
+              && pending.replies[pending.replies.length - 1] === 'DATA') {
+            const detail = translate(event.boundary === 'usb-bulk-write' ? 'USB 数据发送失败' : '未收到传输完成应答');
+            trace.keyCommands.push({...pending, replies:[...pending.replies, detail]});
+          }
+          pending = null;
+          lines.push(evidenceText(event)); return;
+        case 'executor-start': case 'executor-end': case 'host-usb':
           lines.push(evidenceText(event)); return;
       }
       lines.push([event.phase || event.event || event.type, event.message,
@@ -484,7 +501,10 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
       showLabel(label: string) { report.label = label; draw(); },
       clearTask() { report.label = ''; report.attachment = ''; report.fields = []; render(null, results); draw(); },
       startPage(truncated: boolean) {
-        if (truncated) lines.push(translate('较早的进度事件已超出保留范围。'));
+        if (truncated) {
+          pending = null;
+          lines.push(translate('较早的进度事件已超出保留范围。'));
+        }
         trace.note = '';
       },
       flush() { trace.raw = lines.map((line, index) => (index + 1) + ' · ' + line).join('\n'); draw(); },

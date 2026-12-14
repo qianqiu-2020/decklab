@@ -1848,6 +1848,10 @@
     '命令序列已保存': 'Sequence saved', '暂存 Fastboot 文件': 'Stage Fastboot file', '文件已暂存': 'File staged',
     '换接下载设备时，可用 wait-usb 产品号 阶段 秒数 等待同一块板重新出现，阶段写 bootrom、spl 或 uboot。': 'Use wait-usb PRODUCT STAGE SECONDS to wait for the same board to enumerate again; STAGE is bootrom, spl or uboot.',
     'NOR 分区写入未确认，请先回读核对。': 'NOR partition write was unconfirmed. Read it back before another write.',
+    '最近写入进度': 'Last reported write progress', 'USB 数据发送失败': 'USB data transfer failed',
+    '未收到传输完成应答': 'Transfer completion not acknowledged',
+    '系统盘可能只写入了一部分。请重新进入下载模式，核对目标盘后从头刷写。':
+      'The system disk may be partially written. Re-enter download mode, check the target disk and flash from the beginning.',
     '控制机的文件缓存已达到额度上限。可从「已下载」复用镜像，或删除不用的镜像缓存后重试。': 'The controller has reached its file cache quota. Reuse the image from Downloads or delete unused cached images and try again.',
     "读取与核对": "Read and check",
     "复位与启动": "Reset and boot",

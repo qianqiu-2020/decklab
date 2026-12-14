@@ -75,6 +75,73 @@ if test "$1" = exit;then exit 3;fi
 	}
 }
 
+func TestExecutorPreparedLoaderDigests(t *testing.T) {
+	stage := func(c string) Document {
+		return Document{"kind": "stage", "sha256": strings.Repeat(c, 64), "path": "/private/path"}
+	}
+	next := Document{"kind": "continue"}
+	steps := []any{stage("a"), next, stage("b"), next}
+	request := Document{"profile": Document{"prepare": steps}}
+	start := executorEvidence("", "test", "prepare", request)
+	if start["fsbl_sha256"] != strings.Repeat("a", 64) || start["uboot_sha256"] != strings.Repeat("b", 64) {
+		t.Fatal("missing loader digests")
+	}
+	if data, _ := json.Marshal(start); strings.Contains(string(data), "private") {
+		t.Fatal("leaked loader path")
+	}
+	if executorEvidence("", "test", "stream-flash", request)["uboot_sha256"] != nil {
+		t.Fatal("attributed a loader upload to a later task")
+	}
+	steps[1] = stage("c")
+	if executorEvidence("", "test", "prepare", request)["uboot_sha256"] != nil {
+		t.Fatal("attributed an arbitrary stage sequence to the installed loader")
+	}
+}
+
+func TestStreamDownloadFailureEvidence(t *testing.T) {
+	for _, test := range []struct{ last, reason, want string }{
+		{"DATA", "download failed; not retried: USB write: libusb_bulk_transfer write failed: -1", "usb-bulk-write"},
+		{"DATA", "unavailable", "fastboot-download-unconfirmed"},
+		{"OKAY", "unavailable", ""},
+		{"FAIL", "unavailable", ""},
+		{"command-limit", "unavailable", ""},
+	} {
+		t.Run(test.last, func(t *testing.T) {
+			ctx := WithEvidence(t.Context(), "test")
+			var end Document
+			failure := &Failure{Code: "protocol-failed"}
+			failure.diagnostic("stream-flash", "PRIVATE "+test.reason)
+			_, err := recorded(ctx, "", "stream-flash", nil, func(d Document) error {
+				end = d
+				return nil
+			}, func(emit EventSink) (Document, error) {
+				statuses := []string{"issuing", "DATA"}
+				if test.last != "DATA" {
+					statuses = append(statuses, test.last)
+				}
+				for _, status := range statuses {
+					ev := Document{"event": "command", "command": "download:08000000", "status": status}
+					if status == "command-limit" {
+						ev = Document{"event": status}
+					}
+					if e := emit(ev); e != nil {
+						t.Fatal(e)
+					}
+				}
+				if e := emit(Document{"event": "progress", "phase": "streaming-image", "done": 44, "total": 300}); e != nil {
+					t.Fatal(e)
+				}
+				return nil, failure
+			})
+			data, _ := json.Marshal(end)
+			if err != failure || end["event"] != "executor-error" || end["code"] != failure.Code ||
+				len(str(end, "diagnostic_id")) != 12 || str(end, "boundary") != test.want || strings.Contains(string(data), "PRIVATE") {
+				t.Fatalf("wrong failure receipt %s", data)
+			}
+		})
+	}
+}
+
 func TestExecutorEvidenceUSBNotice(t *testing.T) {
 	packet := "ACTION=remove\x00SUBSYSTEM=usb\x00DEVTYPE=usb_device\x00DEVPATH=/devices/PRIVATE/1-3.2\x00PRODUCT=1234/456/01\x00DEVNUM=17"
 	ports := []string{"1-3.2", "2-3.2"}

@@ -1826,6 +1826,39 @@ test('completed URL flash drains all trace pages and shows commands and skipped 
   assert.doesNotMatch(h.get('fl-task-id').textContent, /preparing-loader/);
 });
 
+test('URL flash separates the last partition write from archive reads and flags an unconfirmed Fastboot block', async () => {
+  const error = 'URL flash executor failed（诊断 0123456789ab）: protocol-failed';
+  const write = {phase:'writing', partition:'rootfs', done:496*1024**2, total:8*1024**3};
+  const task = {id:'stream-block',kind:'flash',state:'failed',error,flash:{operation:'stream',
+    write_result:'partial-or-unknown',verify_result:'not-completed',cleanup_confirmed:true},
+    progress:{phase:'streaming-image',done:300,total:2300,stream:{write}}};
+  for (const scenario of ['pending','bulk','complete','other','truncated','limit','recovery']) {
+    const h = harness();
+    h.api.open(board, {...task,flash:{...task.flash,recovery_required:scenario === 'recovery'}});
+    h.take('/api/flash-capabilities').resolve(capabilities); await drain();
+    const command = {event:'command',operation:'stream-flash',command:'download:08000000',invocation:'same'};
+    h.take('/api/flash-events').resolve({events:[{...command,cursor:1,status:'issuing'},
+      {...command,cursor:2,status:'DATA'}],has_more:true,next_after:2}); await drain();
+    assert.equal(h.get('fl-key-command-list').textContent, '');
+    const events = [{event:'progress',phase:'streaming-image',done:300,total:2300,cursor:3}];
+    if (scenario === 'complete') events.push({...command,cursor:4,status:'OKAY'});
+    if (scenario === 'limit') events.push({event:'command-limit',cursor:4});
+    events.push({event:'executor-error', operation:'stream-flash', invocation:scenario === 'other' ? 'different' : 'same',
+      ...(scenario === 'bulk' ? {boundary:'usb-bulk-write'} : {}), code:'protocol-failed', diagnostic_id:'0123456789ab',cursor:5});
+    h.take('/api/flash-events').resolve({events,next_after:5,truncated_before:scenario === 'truncated' ? 3 : 0}); await drain();
+    assert.match(h.get('fl-results').textContent,/最近写入进度.*rootfs.*520093696 B.*8589934592 B/);
+    assert.ok(h.get('fl-task-status').textContent.includes(error));
+    assert.match(h.get('fl-task-status').textContent,scenario === 'recovery' ? /请先处理恢复占用/ : /重新进入下载模式/);
+    const list = h.get('fl-key-command-list').textContent;
+    if (scenario === 'bulk') assert.match(list,/download:08000000.*USB 数据发送失败/);
+    else if (scenario === 'pending' || scenario === 'recovery') assert.match(list,/download:08000000.*DATA.*未收到传输完成应答/);
+    else assert.equal(list,'');
+    assert.match(h.get('fl-events').textContent,/executor-error.*protocol-failed.*0123456789ab/);
+    assert.doesNotMatch(h.get('fl-events').textContent,/未收到传输完成应答|USB 数据发送失败/);
+    assert.ok(h.paths.every(path => !path.startsWith('/api/task-start')));
+  }
+});
+
 test('current run shows writes in order and keeps bulk probes in the collapsed protocol log', async () => {
   let copied;
   const h = harness(null, {copyText(value, silent) { assert.equal(silent, true); copied = value; return true; }});
