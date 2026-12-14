@@ -480,6 +480,13 @@ PowerShell parsing do not establish native Windows installation or COM behavior.
 RAM-only FSBL/U-Boot files; the package default is `flash-loaders/manifest.json`.
 The collector verifies the chip family and SHA-256 before staging either file.
 
+Set `DECKLAB_IMAGE_RAPIDGZIP=1` to opt into faster first-time imports of local
+single-member `.tar.gz` images on Ubuntu amd64 and Windows x64. The default is
+`0` (pgzip). Saving this option in the Web settings affects future imports.
+Only one decoder runs at a time. Missing components, custom executors and low
+memory retain the default path. The URL streaming and flashing paths do not
+use this option.
+
 Set `DECKLAB_FLASH_K3_USB_SPEED` to `auto` (default, request USB 3.0) or
 `usb2` (skip the request) for K3 loading from BootROM. The saved Web setting
 takes precedence and applies to subsequent loader preparation on the collector.

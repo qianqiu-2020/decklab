@@ -100,7 +100,7 @@ func TestSettingsInvalidPatchesNeverPersist(t *testing.T) {
 	d := t.TempDir()
 	s := stationcore.NewSettings(d, "web")
 	for _, env := range []doc{
-		{"UNKNOWN": "x"}, {"PORT": "0"}, {"HTTPS_PORT": "65536"}, {"BAUD": "49"}, {"BASE": "relative"},
+		{"IMAGE_RAPIDGZIP": "yes"}, {"UNKNOWN": "x"}, {"PORT": "0"}, {"HTTPS_PORT": "65536"}, {"BAUD": "49"}, {"BASE": "relative"},
 		{"PROFILES": filepath.Join(d, "missing.json")}, {"MCP_ENABLED": "no"}, {"STOP_BITS": "3"},
 		{"PROBE": "custom", "PROBE_COMMAND": "echo x", "AUTO_CONFIGURE_SSH": "1"}, {"SSH_USER": "-bad"},
 		{"TRANSFER_MAX_FILES": "0"}, {"LOG_RETENTION_DAYS": "36501"}, {"FLASH_USB2_PORTS": "1.2,bad"},
@@ -134,7 +134,7 @@ func TestSettingsExternalDocumentsAndLiveChanges(t *testing.T) {
 	}
 	t.Setenv("DECKLAB_PROFILES", path)
 	s := stationcore.NewSettings(d, "web")
-	change := patch(doc{"TEAM_CATALOGUE_URL": "https://example.test", "TEAM_CATALOGUE_TOKEN": "fixture-token", "FLASH_K3_USB_SPEED": "usb2"}, nil)
+	change := patch(doc{"TEAM_CATALOGUE_URL": "https://example.test", "TEAM_CATALOGUE_TOKEN": "fixture-token", "FLASH_K3_USB_SPEED": "usb2", "IMAGE_RAPIDGZIP": "1"}, nil)
 	saved := api(t, s, policy{}, edit(s.Revision(), change), 200)
 	snapshot := api(t, s, policy{}, nil, 200)
 	if snapshot["active_revision"] != saved["revision"] || snapshot["revision"] != saved["revision"] {

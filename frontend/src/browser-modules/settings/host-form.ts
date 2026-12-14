@@ -31,7 +31,7 @@ function FieldControl({view, field, onChange}: DraftProps & {field: Field}) {
   let control;
   if (field.choices) {
     const choiceLabels = name === 'FLASH_K3_USB_SPEED' ? {auto:'USB 3.0 优先（默认）', usb2:'仅 USB 2.0'} : labelsByChoice;
-    const toggle = ['MCP_ENABLED', 'TRUST_LOOPBACK', 'AUTO_CONFIGURE_SSH', 'LOG_RETENTION_KEEP_MARKED'].includes(name);
+    const toggle = ['IMAGE_RAPIDGZIP', 'MCP_ENABLED', 'TRUST_LOOPBACK', 'AUTO_CONFIGURE_SSH', 'LOG_RETENTION_KEEP_MARKED'].includes(name);
     const choices = [...new Set(field.choices.map(value => settingChoice(name, value)))];
     control = h('select', {...common, onChange:edit, disabled:name === 'AUTO_CONFIGURE_SSH' && !!deviceProbe && deviceProbe.value !== 'linux'},
       choices.map(value => h('option', {key:value, value, disabled:name === 'FLASH_K3_USB_SPEED' && value === 'usb2' && !forceUSB},

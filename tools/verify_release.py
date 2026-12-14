@@ -21,7 +21,7 @@ from tools.release_inputs.updates import (GITHUB_INSTALLER_ALIASES, MAX_PACKAGE,
                                           packaged_update_channel, version_key)
 from tools.build_deb import TITANX_UNITS
 from tools.build_third_party_notices import VENDOR, markdown_receipt, verify_installed_markdown
-from tools.install_components import executor_metadata, tree_inventory, verify_internal_flash_executor
+from tools.install_components import executor_metadata, image_import_files, tree_inventory, verify_internal_flash_executor
 from tools.package_flash_loaders import publish as inspect_loaders
 from tools.build_desktop_worker import verify as verify_desktop_worker
 from tools.build_native_gateway import PACKAGE_STATION_REGISTRY, verify_gateway
@@ -68,6 +68,7 @@ def inspect_complete_install(root, platform, profile='complete'):
         raise ValueError('release requires the selected complete standalone installation profile')
     executor = root / ('_internal/decklab-flash.exe' if windows else 'usr/libexec/decklab/decklab-flash')
     actual = executor_metadata(executor, platform)
+    image_import_files(executor.parent, platform)
     pinned = info if windows else json.loads((root / 'usr/share/doc/decklab/flash-executor.json').read_text())
     if any(actual[key] != pinned.get(key) for key in ('sha256', 'size')):
         raise ValueError('installed flash executor checksum mismatch')

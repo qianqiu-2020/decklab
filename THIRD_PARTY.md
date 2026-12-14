@@ -110,6 +110,14 @@ Windows. The corresponding upstream NOTICE and revision metadata accompany
 these files in `platform-tools/`. Build inputs and digests are pinned in
 `tools/stage_platform_tools.py`.
 
+## Local image import
+
+The optional `decklab-rapidgzip` filter and its [third-party notices](docs/reference/image-import-notices.md)
+ship alongside the local `decklab-import` helper in x64 workstation packages.
+The latter uses the same goflash import routines and component notices as the
+binary executor below. The filter is built from the source and pinned input
+described in [the importer build notes](tools/rapidgzip/importer/README.md).
+
 ## Binary flashing component
 
 The goflash flashing executor is a separate, non-open-source component. This

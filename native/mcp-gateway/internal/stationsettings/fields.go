@@ -25,7 +25,7 @@ var fields = []struct{ name, fallback string }{
 	{"SSH_USER", "root"}, {"SSH_PASSWORD", "bianbu"}, {"CONSOLE_USER", ""}, {"CONSOLE_PASSWORD", ""},
 	{"PROBE", "linux"}, {"PROBE_COMMAND", ""}, {"AUTO_CONFIGURE_SSH", "1"},
 	{"PROFILES", ""}, {"HARDWARE", ""}, {"FLASH", ""}, {"DESKTOP", ""}, {"FLASH_EXECUTOR", ""}, {"FLASH_LOADERS", ""},
-	{"FLASH_K3_USB_SPEED", "auto"}, {"FLASH_USB2_PORTS", ""},
+	{"IMAGE_RAPIDGZIP", "0"}, {"FLASH_K3_USB_SPEED", "auto"}, {"FLASH_USB2_PORTS", ""},
 	{"LOG_RETENTION_DAYS", "0"}, {"LOG_RETENTION_KEEP_MARKED", "1"}, {"DISK_MIN_FREE_MB", "1024"},
 	{"TEAM_CATALOGUE_URL", ""}, {"TEAM_CATALOGUE_TOKEN", ""}, {"IMAGE_INTERNAL_BROWSE", ""}, {"IMAGE_INTERNAL_DOWNLOAD", ""},
 	{"DISK_MIN_FREE_PERCENT", "5"}, {"TRANSFER_MAX_FILES", "128"}, {"TRANSFER_MAX_FILE_BYTES", "8589934592"},
@@ -39,7 +39,7 @@ var choices = map[string][]string{
 	"FLOW_CONTROL": {"none", "rtscts", "xonxoff"}, "NEWLINE": {"auto", "cr", "lf", "crlf"},
 	"PROBE": {"linux", "custom", "manual"}, "MCP_ENABLED": {"0", "1"}, "TRUST_LOOPBACK": {"0", "1"},
 	"LOG_RETENTION_KEEP_MARKED": {"0", "1"}, "AUTO_CONFIGURE_SSH": {"0", "1", "false", "true"},
-	"FLASH_K3_USB_SPEED": {"auto", "usb2"}, "UI_LANGUAGE": {"auto", "en", "zh-CN"},
+	"IMAGE_RAPIDGZIP": {"0", "1"}, "FLASH_K3_USB_SPEED": {"auto", "usb2"}, "UI_LANGUAGE": {"auto", "en", "zh-CN"},
 	"HTTPS_CERT_MODE": {"auto", "center-issued", "provided", "self-signed"},
 }
 
@@ -52,7 +52,7 @@ func set(keys string) map[string]bool {
 }
 
 var (
-	live    = set("TEAM_CATALOGUE_URL TEAM_CATALOGUE_TOKEN FLASH_K3_USB_SPEED FLASH_USB2_PORTS")
+	live    = set("TEAM_CATALOGUE_URL TEAM_CATALOGUE_TOKEN FLASH_K3_USB_SPEED FLASH_USB2_PORTS IMAGE_RAPIDGZIP")
 	secret  = set("TEAM_CATALOGUE_TOKEN AUTH_TOKEN SSH_PASSWORD CONSOLE_PASSWORD")
 	paths   = set("BASE STATIC SOCKET HANDOFF BY_PATH RESCUE_BIN AGENT_TOKENS_FILE PROFILES HARDWARE FLASH DESKTOP FLASH_EXECUTOR FLASH_LOADERS HTTPS_CERT HTTPS_KEY")
 	control = set("PORT HTTPS_PORT BIND PUBLIC_ORIGIN AUTH_TOKEN AGENT_TOKENS_FILE TRUST_LOOPBACK HTTPS_CERT_MODE HTTPS_CERT HTTPS_KEY HTTPS_LISTEN_ADDRESSES MCP_ENABLED MCP_ALLOWED_HOSTS STATIC UI_LANGUAGE SHARE_SECONDS")

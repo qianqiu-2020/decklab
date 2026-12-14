@@ -57,6 +57,26 @@ def executor_metadata(path, platform):
     return {'sha256': digest(path), 'size': path.stat().st_size, 'platform': platform}
 
 
+def image_import_files(directory, platform, *, stage=False):
+    """Use the same pins as the collector for each packaged local importer."""
+    if platform not in ('linux-amd64', 'windows-amd64'):
+        return
+    manifest = ROOT / 'native/mcp-gateway/internal/stationflash/import.sha256'
+    rows = {path: sha for sha, path in (row.split() for row in manifest.read_text().splitlines())}
+    for stem in ('decklab-import', 'decklab-rapidgzip'):
+        name = stem + ('.exe' if platform == 'windows-amd64' else '')
+        target = Path(directory) / name
+        if stage:
+            source = regular(ROOT / 'packaging/image-import' / platform / name)
+            if target.is_symlink():
+                raise ValueError('invalid local image importer path')
+            shutil.copyfile(source, target)
+            if platform == 'linux-amd64':
+                target.chmod(0o755)
+        if executor_metadata(target, platform)['sha256'] != rows.get(platform + '/' + name):
+            raise ValueError('local image import component checksum mismatch: ' + name)
+
+
 def verify_internal_flash_executor(path, platform, config_root):
     """Check the reviewed helper on its native build host without opening USB."""
     from tools.release_inputs.legacy_components import read_legacy_components
@@ -156,6 +176,7 @@ def publish_windows(bundle, components):
     if not all((components['driver'] / name).is_file() for name in ('spacemit_usb.inf', 'WinUSB/spacemit_amd64.cat', 'driverinstall.exe')):
         raise ValueError('complete Windows installation requires the signed USB driver package')
     shutil.copyfile(components['executor'], bundle / '_internal/decklab-flash.exe')
+    image_import_files(bundle / '_internal', 'windows-amd64', stage=True)
     publish_loaders(components['loaders'], bundle / '_internal/flash-loaders')
     shutil.copytree(components['notices'], bundle / 'flash-third-party')
     shutil.copytree(components['driver'], bundle / 'usb-driver')

@@ -144,3 +144,46 @@ func TestAutoPrepareImages(t *testing.T) {
 		t.Fatal(calls.Load())
 	}
 }
+
+func TestLocalImportOptInAndFormat(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		enabled, fast bool
+	}{{"first.tar.gz", false, false}, {"next.tar.gz", true, true}, {"file.tgz", true, false}, {"file.zip", true, false}} {
+		t.Run(test.name, func(t *testing.T) {
+			f := apiStation(t, false)
+			f.s.config.RapidGzip = test.enabled
+			var normal, fast atomic.Int32
+			runner := func(counter *atomic.Int32) stationflash.Execute {
+				return func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
+					if op != "prepare-image" {
+						panic("unexpected operation")
+					}
+					counter.Add(1)
+					artifact := child(q, "artifact")
+					digest := text(artifact, "sha256")
+					if err := os.WriteFile(filepath.Join(text(q, "workspace"), "prepared-"+digest+".json"), []byte("{}"), 0600); err != nil {
+						return nil, err
+					}
+					return object{"artifact_sha256": digest, "files": []any{object{"name": "file.bin"}}}, nil
+				}
+			}
+			f.s.config.Flash, f.s.config.LocalImport = runner(&normal), runner(&fast)
+			file := f.stageNamed(t, test.name, []byte("demo"))
+			// Force the second request through the executor. An existing receipt,
+			// even one needing revalidation, must always use the original path.
+			for round := range 2 {
+				task := child(f.call(t, "image-prepare", object{"id": file["id"], "request_id": randomID()}, 202), "task")
+				if row := f.waitJob(t, text(task, "id")); row["state"] != "completed" {
+					t.Fatal(row)
+				}
+				if round == 0 && (fast.Load() == 1) != test.fast {
+					t.Fatal("first invocation", normal.Load(), fast.Load())
+				}
+			}
+			if normal.Load()+fast.Load() != 2 || (fast.Load() == 1) != test.fast {
+				t.Fatal(normal.Load(), fast.Load())
+			}
+		})
+	}
+}

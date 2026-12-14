@@ -135,7 +135,14 @@ func (j *job) prepareLocked(ctx context.Context, row *stationartifact.Record, ev
 		defer timing.finish(&err)
 		event = j.prepSink(timing)
 	}
-	value, e := s.flashRun(ctx, op, req, event)
+	run := s.flashRun
+	if op == "prepare-image" && s.config.LocalImport != nil && strings.HasSuffix(strings.ToLower(row.Name), ".tar.gz") && s.useRapidGzip() {
+		if _, statErr := os.Lstat(filepath.Join(dir, seal)); errors.Is(statErr, fs.ErrNotExist) {
+			run = s.config.LocalImport
+			ctx = stationflash.WithEvidence(ctx, s.config.Version)
+		}
+	}
+	value, e := run(ctx, op, req, event)
 	if e != nil {
 		if confirmedCleanup(e) {
 			if _, e := os.Lstat(filepath.Join(dir, seal)); errors.Is(e, fs.ErrNotExist) && stationflash.OwnedWorkspace(s.flashRoot(), dir) {

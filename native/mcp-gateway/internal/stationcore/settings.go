@@ -180,6 +180,20 @@ func (s *Station) settingsPath() string {
 	return stationconfig.Path(s.config.Base)
 }
 
+// Read the preference once for a new local import. Running jobs keep their decoder.
+func (s *Station) useRapidGzip() bool {
+	if s.config.Settings != nil {
+		saved, e := stationconfig.Saved(s.settingsPath())
+		if e != nil {
+			return false
+		}
+		if v, ok := child(saved, "environment")["IMAGE_RAPIDGZIP"].(string); ok {
+			return v == "1"
+		}
+	}
+	return s.config.RapidGzip
+}
+
 // USB speed preferences take effect without restarting the active collector.
 // A failed read leaves the last startup policy in force.
 func (s *Station) useUSB2(device object) bool {

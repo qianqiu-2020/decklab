@@ -1948,6 +1948,8 @@
     '高级访问设置': 'Advanced access settings', '串口与登录': 'Serial & login', '串口连接': 'Serial connection',
     '日志与文件': 'Logs & files', '日志保留': 'Log retention', '传输与会话限额': 'Transfer & session limits',
     '刷机与接线': 'Flashing & wiring', '高级刷机设置': 'Advanced flashing settings', '管理接线': 'Manage wiring',
+    '本地镜像导入': 'Local image import', '使用 rapidgzip 加速解压': 'Speed up decompression with rapidgzip',
+    '仅加速本地 .tar.gz 镜像的首次导入，默认关闭。可用内存不足 3 GiB 或加速器忙时使用 pgzip。URL 刷机不受影响。': 'Off by default. Only speeds up the first import of a local .tar.gz image. Uses pgzip when less than 3 GiB is available or the decoder is busy. URL flashing is unaffected.',
     '下载模式 USB': 'Download mode USB', 'K3 下载模式 USB 速度': 'K3 download mode USB speed',
     'USB 3.0 优先（默认）': 'Prefer USB 3.0 (default)', '仅 USB 2.0': 'USB 2.0 only',
     '选择刷机 USB 速率': 'Select flashing USB speed',

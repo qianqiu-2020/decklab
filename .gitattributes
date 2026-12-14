@@ -2,6 +2,8 @@
 /tools/release_inputs/*.py text eol=lf
 /ramboot/*.sh text eol=lf
 /native/mcp-gateway/mcp-catalog.json text eol=lf
+/native/mcp-gateway/internal/stationflash/import.sha256 text eol=lf
+/packaging/image-import/** binary
 # The Hermes image tag includes both of these exact byte streams.
 /packaging/device-agent.Dockerfile text eol=lf
 /tools/device_agent_worker.py text eol=lf

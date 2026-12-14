@@ -8,7 +8,34 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationconfig"
 )
+
+func TestLocalImporterPreferenceAppliesOnNextRequest(t *testing.T) {
+	s := apiStation(t, false).s
+	s.config.RapidGzip = false
+	if s.useRapidGzip() {
+		t.Fatal("local acceleration must be opt-in")
+	}
+	s.config.RapidGzip = true
+	if !s.useRapidGzip() {
+		t.Fatal("startup preference ignored")
+	}
+	for _, value := range []string{"0", "1", "0"} {
+		tx, err := stationconfig.Begin(s.settingsPath(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved := stationconfig.Clone(tx.Saved)
+		child(saved, "environment")["IMAGE_RAPIDGZIP"] = value
+		err = tx.Commit(saved, nil)
+		tx.Close()
+		if err != nil || s.useRapidGzip() != (value == "1") {
+			t.Fatalf("live preference %s: %v", value, err)
+		}
+	}
+}
 
 func TestSettingsCollectorIdleAndDiagnostics(t *testing.T) {
 	f := apiStation(t, false)

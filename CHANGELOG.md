@@ -6,12 +6,16 @@
 
 ## [Unreleased]
 
+## [1.19.189] - 2026-12-14
+
 ### Added
 
+- 在「系统配置 → 刷机与接线 → 本地镜像导入」可开启 rapidgzip，加速首次解开本地 `.tar.gz` 镜像。默认继续使用 pgzip，URL 极速刷机保持原样。
 - 代理保管 MCP 令牌时，可用 `prepare_direct_upload` 为一个待上传文件申请临时凭证。上传程序可通过 HTTPS 直接向工位追加和封存文件，原授权留在代理中。
 
 ### Fixed
 
+- 采集器正常重启后，核实原串口连接仍然有效时保留板级占用。换板、拔线和身份未确认时仍需核实。
 - Windows 连续升级时，旧版清单遗漏的 Python 模块不再阻止安装。安装器保留这些文件，清理已核实的旧组件，并在升级成功后移除空目录。
 - 从工位生成 AI 授权时，默认复制接入说明和 MCP 配置。可展开原始配置单独复制 JSON。
 - 串口识别会先分段发送命令并逐字节核对，传输不完整时停止执行。识别超时后若仍保留串口，主访问用户可从输入失败提示打开原任务详情。设备列表也会说明已读到板号但占用待恢复的情况。
@@ -1131,7 +1135,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.188...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.189...HEAD
+[1.19.189]: https://github.com/qianqiu-2020/decklab/compare/v1.19.188...v1.19.189
 [1.19.188]: https://github.com/qianqiu-2020/decklab/compare/v1.19.187...v1.19.188
 [1.19.187]: https://github.com/qianqiu-2020/decklab/compare/v1.19.185...v1.19.187
 [1.19.186]: https://github.com/qianqiu-2020/decklab/compare/v1.19.185...v1.19.186

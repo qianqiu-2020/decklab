@@ -15,6 +15,7 @@ export const groups: SettingGroup[] = [
   ]],
   ['flash', '刷机与接线', [
     ['组织镜像', ['IMAGE_INTERNAL_BROWSE', 'IMAGE_INTERNAL_DOWNLOAD']],
+    ['本地镜像导入', ['IMAGE_RAPIDGZIP']],
     ['下载模式 USB', ['FLASH_K3_USB_SPEED']],
     ['高级刷机设置', ['HARDWARE', 'FLASH', 'FLASH_EXECUTOR', 'FLASH_LOADERS', 'FLASH_USB2_PORTS', 'RESCUE_BIN'], true, ['hardware', 'flash']]
   ]],
@@ -32,6 +33,7 @@ export const labels: Record<string, string> = {
   IMAGE_INTERNAL_BROWSE: '组织 Nexus 地址', IMAGE_INTERNAL_DOWNLOAD: '自定义下载地址（可选）',
   TEAM_CATALOGUE_URL: '平台 HTTPS 地址', TEAM_CATALOGUE_TOKEN: '平台访问令牌',
   DESKTOP: '图形接入配置文件',
+  IMAGE_RAPIDGZIP: '使用 rapidgzip 加速解压',
   FLASH_K3_USB_SPEED: 'K3 下载模式 USB 速度',
   FLASH_USB2_PORTS: 'K3 使用 USB 2.0 的刷机端口（填写 USB 路径，多个用逗号分隔）',
   FLASH_LOADERS: '预备刷机环境清单',
@@ -74,6 +76,7 @@ export const placeholders: Record<string, string> = {
   IMAGE_INTERNAL_DOWNLOAD:'https://repo.example.test/repository/image/',
 };
 export const fieldHelp: Record<string, string> = {
+  IMAGE_RAPIDGZIP:'仅加速本地 .tar.gz 镜像的首次导入，默认关闭。可用内存不足 3 GiB 或加速器忙时使用 pgzip。URL 刷机不受影响。',
   IMAGE_INTERNAL_BROWSE:'填写 Nexus 根地址即可使用 image 仓库。组织镜像支持自签证书。',
   IMAGE_INTERNAL_DOWNLOAD:'仅自定义浏览目录时填写。',
   BIND:'127.0.0.1 仅本机访问，0.0.0.0 监听所有网卡。',

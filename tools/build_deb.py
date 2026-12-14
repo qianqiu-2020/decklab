@@ -293,7 +293,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         validate(desktop_runtime, 'linux-amd64')
     lz4 = None
     if complete:
-        from tools.install_components import load, default_manifest
+        from tools.install_components import load, default_manifest, image_import_files
         explicit = any(value is not None for value in (flash_executor, flash_notices, flash_loaders))
         if components_manifest is not None and explicit:
             raise ValueError('component manifest cannot be combined with individual flashing inputs')
@@ -438,6 +438,8 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             put('packaging/70-decklab-fastboot.rules', 'lib/udev/rules.d/70-decklab-fastboot.rules')
             target = stage / executor_metadata['installed_path'].lstrip('/')
             target.parent.mkdir(parents=True, exist_ok=True)
+            if complete:
+                image_import_files(target.parent, 'linux-' + architecture, stage=True)
             shutil.copyfile(flash_executor, target)
             target.chmod(0o755)
             if flash_executor_metadata(target, architecture) != executor_metadata:
@@ -477,7 +479,11 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         embeds_titanx = bool(titanx_tools and not titanx_as_addon)
         if embeds_titanx and not bundled_tools:
             flash_dependency += ', adb'
-        desktop_dependency = ', libstdc++6, libgcc-s1' if desktop_runtime.is_dir() and not separate_desktop else ''
+        has_importer = complete and architecture == 'amd64'
+        if has_importer:
+            flash_dependency += ', zlib1g'
+        needs_cpp = has_importer or (desktop_runtime.is_dir() and not separate_desktop)
+        desktop_dependency = ', libstdc++6, libgcc-s1' if needs_cpp else ''
         visual_dependency = ', libssl3 | libssl3t64' if visual_runner_receipt else ''
         recommends = '' if bundled_tools or embeds_titanx else 'Recommends: adb\n'
         conflicts = 'seriald, decklab' if separate_desktop else 'seriald, decklab-station, decklab-desktop, decklab-titanx'

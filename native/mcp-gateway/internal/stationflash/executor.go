@@ -30,6 +30,7 @@ type Failure struct {
 	DiagnosticID   string
 	boundary       string
 	exitStatus     *int
+	notStarted     bool // set only when the local OS refused to start a worker
 }
 
 func (f *Failure) Error() string { return f.Message }
@@ -246,7 +247,7 @@ func runProgram(ctx context.Context, cmd *exec.Cmd, read func(io.Reader) (Docume
 	stop, e := startGroup(cmd)
 	w.Close()
 	if e != nil {
-		return nil, &Failure{Status: 503, Code: "host-process-start-failed", Message: "could not start the flashing executor"}
+		return nil, &Failure{Status: 503, notStarted: true, Code: "host-process-start-failed", Message: "could not start the flashing executor"}
 	}
 	// Reap the root even if a descendant holds the output FD. Only
 	// acknowledge completion after the owned group has stopped.

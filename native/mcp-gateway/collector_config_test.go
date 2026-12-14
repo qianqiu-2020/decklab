@@ -58,6 +58,9 @@ func TestCollectorFlashPaths(t *testing.T) {
 			if err := configureCollector(&o, &socket, nil); err != nil {
 				t.Fatal(err)
 			}
+			if (o.LocalImport != nil) != (tc.available && tc.bundled == tc.wantProgram) {
+				t.Fatal("custom or missing executor unexpectedly selected the bundled importer")
+			}
 			if o.FlashProgram != tc.wantProgram || o.Loaders != tc.wantLoaders || (o.Flash != nil) != tc.available {
 				t.Fatalf("program %q loaders %q available %t", o.FlashProgram, o.Loaders, o.Flash != nil)
 			}

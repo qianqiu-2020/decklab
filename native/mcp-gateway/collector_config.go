@@ -39,6 +39,7 @@ func configureCollector(o *stationcore.Options, socket *string, overrides map[st
 		}
 		return bundled
 	}
+	bundled := o.FlashProgram
 	o.FlashProgram = flashPath("FLASH_EXECUTOR", o.FlashProgram)
 	o.Loaders = flashPath("FLASH_LOADERS", o.Loaders)
 	if o.FlashProgram != "" {
@@ -61,7 +62,11 @@ func configureCollector(o *stationcore.Options, socket *string, overrides map[st
 			}
 			o.Loaders = filepath.Join(root, "flash-loaders", "manifest.json")
 		}
-		o.Flash = stationflash.Executor(o.FlashProgram, filepath.Join(o.Base, "flashing"))
+		base := filepath.Join(o.Base, "flashing")
+		o.Flash = stationflash.Executor(o.FlashProgram, base)
+		if o.FlashProgram == bundled {
+			o.LocalImport = stationflash.LocalImporter(bundled, base, o.Flash)
+		}
 		o.FlashFlags = stationflash.Features(o.FlashProgram, o.BundleRoot)
 	}
 	return nil

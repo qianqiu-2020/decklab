@@ -55,6 +55,8 @@ type Options struct {
 	Loaders                    string
 	Flash                      stationflash.Execute
 	FlashProgram               string
+	LocalImport                stationflash.Execute
+	RapidGzip                  bool
 	FlashFlags                 stationflash.Capabilities
 	ImageBrowse, ImageDownload string
 	K3USBSpeed, USB2Ports      string
