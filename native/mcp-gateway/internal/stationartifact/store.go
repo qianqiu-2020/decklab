@@ -185,15 +185,15 @@ func (s *Store) state(ctx context.Context, r *Record, value string) (*Record, er
 }
 
 func (s *Store) Create(ctx context.Context, o Owner, direction, name string, size int64, task *string) (*Record, error) {
-	return s.create(ctx, o, direction, name, size, task, 0660)
+	return s.create(ctx, o, direction, name, size, task, 0660, false)
 }
 
 // CreatePrivate protects hardware readbacks from the first byte onward.
 func (s *Store) CreatePrivate(ctx context.Context, o Owner, name string, size int64, task string) (*Record, error) {
-	return s.create(ctx, o, "download", name, size, &task, 0600)
+	return s.create(ctx, o, "download", name, size, &task, 0600, false)
 }
 
-func (s *Store) create(ctx context.Context, o Owner, direction, name string, size int64, task *string, mode os.FileMode) (*Record, error) {
+func (s *Store) create(ctx context.Context, o Owner, direction, name string, size int64, task *string, mode os.FileMode, localArchive bool) (*Record, error) {
 	free, e := s.free()
 	if e != nil {
 		return nil, e
@@ -204,9 +204,12 @@ func (s *Store) create(ctx context.Context, o Owner, direction, name string, siz
 	l := s.lock(id)
 	defer s.unlock(id, l)
 	p := s.policy
-	r, e := s.row(ctx, request{Action: "reserve", ID: id, Actor: o.Actor, Serial: o.Serial, Reserve: &stationtask.Reservation{Direction: direction, Name: name, Size: size, TaskID: task, MaxFile: p.MaxFile, MaxFiles: p.MaxFiles, MaxTotal: p.MaxTotal, MinFree: p.MinFree, Free: free}})
-	if e != nil {
-		return nil, e
+	r, e := s.row(ctx, request{Action: "reserve", ID: id, Actor: o.Actor, Serial: o.Serial, Reserve: &stationtask.Reservation{
+		Direction: direction, Name: name, Size: size, TaskID: task, LocalArchive: localArchive,
+		MaxFile: p.MaxFile, MaxFiles: p.MaxFiles, MaxTotal: p.MaxTotal, MinFree: p.MinFree, Free: free,
+	}})
+	if e != nil || localArchive {
+		return r, e
 	}
 	f, e := s.root.OpenFile(id+".part", os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
 	if e == nil {
@@ -251,7 +254,7 @@ func (s *Store) unlink(id string) error {
 	if !validID.MatchString(id) {
 		return problem(400, "invalid artifact")
 	}
-	for _, ext := range []string{".part", ".bin", ".directory.json"} {
+	for _, ext := range []string{".part", ".bin", ".directory.json", ".archive.json"} {
 		name := id + ext
 		fi, e := s.root.Lstat(name)
 		if errors.Is(e, os.ErrNotExist) {
@@ -266,9 +269,10 @@ func (s *Store) unlink(id string) error {
 
 type Reader struct {
 	*os.File
-	release   func()
-	closeOnce sync.Once
-	err       error
+	release      func()
+	checkArchive func() error
+	closeOnce    sync.Once
+	err          error
 }
 
 func (r *Reader) Close() error {
@@ -276,6 +280,9 @@ func (r *Reader) Close() error {
 	return r.err
 }
 func (s *Store) Read(ctx context.Context, id string, o Owner, task string) (*Record, *Reader, error) {
+	return s.read(ctx, id, o, task, false)
+}
+func (s *Store) read(ctx context.Context, id string, o Owner, task string, allowArchive bool) (*Record, *Reader, error) {
 	l := s.lock(id)
 	defer s.unlock(id, l)
 	r, e := s.get(ctx, id, o)
@@ -285,16 +292,30 @@ func (s *Store) Read(ctx context.Context, id string, o Owner, task string) (*Rec
 	if r.State != "available" && r.State != "ready" && (r.State != "claimed" || task == "" || !matches(r, task)) {
 		return nil, nil, problem(409, "artifact is unavailable")
 	}
-	f, e := s.file(id+".bin", r.Size, false)
+	var ref *archiveRef
+	if allowArchive {
+		ref, e = s.archive(r)
+		if e != nil {
+			return nil, nil, e
+		}
+	}
+	reader := &Reader{}
+	if ref == nil {
+		reader.File, e = s.file(id+".bin", r.Size, false)
+	} else {
+		reader.File, e = ref.open(r)
+		reader.checkArchive = func() error { return ref.check(reader.File, r.Size) }
+	}
 	if e != nil {
 		return nil, nil, e
 	}
 	l.readers++
-	return r, &Reader{File: f, release: func() {
+	reader.release = func() {
 		l := s.lock(id)
 		l.readers--
 		s.unlock(id, l)
-	}}, nil
+	}
+	return r, reader, nil
 }
 
 // Copy never reads ahead of a cancelled transfer.

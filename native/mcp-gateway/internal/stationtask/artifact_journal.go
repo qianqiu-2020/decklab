@@ -51,15 +51,16 @@ type artifactChanges struct {
 }
 
 type artifactReservation struct {
-	Direction string  `json:"direction"`
-	Name      string  `json:"name"`
-	Size      int64   `json:"size"`
-	TaskID    *string `json:"task_id"`
-	MaxFile   int64   `json:"max_file"`
-	MaxFiles  int64   `json:"max_files"`
-	MaxTotal  int64   `json:"max_total"`
-	Free      int64   `json:"free"`
-	MinFree   int64   `json:"min_free"`
+	LocalArchive bool    `json:"local_archive,omitempty"`
+	Direction    string  `json:"direction"`
+	Name         string  `json:"name"`
+	Size         int64   `json:"size"`
+	TaskID       *string `json:"task_id"`
+	MaxFile      int64   `json:"max_file"`
+	MaxFiles     int64   `json:"max_files"`
+	MaxTotal     int64   `json:"max_total"`
+	Free         int64   `json:"free"`
+	MinFree      int64   `json:"min_free"`
 }
 
 type artifactJournalRequest struct {
@@ -152,6 +153,22 @@ func reserveArtifact(ctx context.Context, tx *sql.Tx, req artifactJournalRequest
 	if err := validateArtifactTask(ctx, tx, r.TaskID); err != nil {
 		return nil, err
 	}
+	// The bytes already exist on the controller. Keep the same logical file
+	// and transfer limits, but don't reserve a second copy on the spool disk.
+	var received int64
+	if r.LocalArchive {
+		if req.Actor != "web" || *req.Serial != "" || r.Direction != "upload" || r.Size <= 0 || r.TaskID == nil {
+			return nil, badImagePrepare
+		}
+		binding, err := nativeImagePrepareBinding(ctx, tx, *r.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		if binding.Operation != controllerImageImport || binding.ArtifactID != "" {
+			return nil, staleImagePrepare
+		}
+		received = r.Size
+	}
 	var count, used, remaining int64
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(size),0),COALESCE(SUM(size-received),0)
 		FROM transfer_artifacts WHERE state IN `+liveArtifacts).Scan(&count, &used, &remaining); err != nil {
@@ -160,13 +177,13 @@ func reserveArtifact(ctx context.Context, tx *sql.Tx, req artifactJournalRequest
 	if count >= r.MaxFiles || used > r.MaxTotal-r.Size {
 		return nil, &QueueFailure{413, "artifact quota exceeded"}
 	}
-	if r.Free < r.MinFree || remaining > r.Free-r.MinFree || r.Size > r.Free-r.MinFree-remaining {
+	if r.Free < r.MinFree || remaining > r.Free-r.MinFree || r.Size-received > r.Free-r.MinFree-remaining {
 		return nil, &QueueFailure{503, "insufficient free space for artifact"}
 	}
 	now := desktopJournalTime()
 	result, err := tx.ExecContext(ctx, `INSERT INTO transfer_artifacts (`+artifactColumns+`)
-		VALUES(?,?,?,?,?,?,0,'',?,?,?,?) ON CONFLICT(id) DO NOTHING`,
-		req.ID, req.Actor, *req.Serial, r.Direction, r.Name, r.Size, state, r.TaskID, now, now)
+		VALUES(?,?,?,?,?,?,?,'',?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+		req.ID, req.Actor, *req.Serial, r.Direction, r.Name, r.Size, received, state, r.TaskID, now, now)
 	if err != nil {
 		return nil, err
 	}

@@ -374,7 +374,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `quick_open_desktop` / `get_desktop_login_stage` | 自动连接桌面并查询自己打开的 Debian 首次设置会话。工位管理员沿用原 `control_id`，单板维护者沿用原授权，且该板的桌面接入须已允许 AI。均须指定当前连接编号 |
 | `prepare_cached_image` / `select_image_partition_table` | 准备镜像并读取分区目录，从目录中选择 NOR 或系统盘的分区表，生成新镜像供刷机预览 |
 | `download_controller_image` | 无需选择板卡，按 URL 下载到网页镜像商店共用的缓存，可指定 SHA-256 |
-| `list_controller_image_sources` / `import_controller_image` | 浏览控制机目录并导入镜像。为内存启动准备原始压缩包时传 `archive_only=true`。按原请求编号查询导入任务 |
+| `list_controller_image_sources` / `import_controller_image` | 浏览控制机目录并导入镜像。镜像包直接从原路径读取，请保留原文件。内存启动传 `archive_only=true` 跳过刷机预解压。按原请求编号查询导入任务 |
 | `list_image_workspace` | 读取已导入的目录或已准备的镜像中的文件、大小和当前目录版本 |
 | `read_image_workspace_text` | 按目录版本读取一个 UTF-8 文件，使用列表返回的相对路径 |
 | `edit_image_workspace` | 按目录版本保存文本、替换文件或创建副本。后台任务生成新的镜像编号 |

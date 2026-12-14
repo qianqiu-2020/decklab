@@ -6,11 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationconfig"
@@ -151,6 +151,11 @@ func (s *Station) importImage(r request, action string) (int, object, error) {
 	if !directory && (!stationimage.Archive(path) || !initial.Mode().IsRegular() || initial.Size() <= 0) {
 		return 400, nil, problem(400, "请选择控制机上的普通镜像包（tar.gz、tgz、tar 或 zip）")
 	}
+	// An unsealed workspace can be removed before extraction or by cache
+	// maintenance. Never use a file inside it as the persistent input.
+	if rel, err := filepath.Rel(s.imageDir(""), path); !directory && err == nil && filepath.IsLocal(rel) {
+		return 400, nil, problem(400, "请选择镜像工作区缓存目录以外的原文件")
+	}
 	if q.RequestID == "" && directory {
 		out, err := s.registerDirectory(r, nil, path, text(m, "name"), nil, false)
 		return 202, out, err
@@ -174,14 +179,14 @@ func (s *Station) importImage(r request, action string) (int, object, error) {
 				}
 			}
 		} else {
-			output, err = j.importArchive(path, initial)
+			output, err = j.importArchive(path, initial, archive)
 		}
 		return j.finishHostedImage(output, err, true)
 	})
 }
 
-func (j *job) importArchive(path string, initial os.FileInfo) (object, error) {
-	if e := j.flashCheck(); e != nil {
+func (j *job) importArchive(path string, initial os.FileInfo, archiveOnly bool) (object, error) {
+	if e := j.hostedImageCheck(); e != nil {
 		return nil, e
 	}
 	bad := problem(409, "控制机镜像包已变化")
@@ -192,17 +197,8 @@ func (j *job) importArchive(path string, initial os.FileInfo) (object, error) {
 		return nil, bad
 	}
 	defer f.Close()
-	unchanged := func() bool {
-		stat, e := f.Stat()
-		dest, de := os.Lstat(path)
-		return e == nil && de == nil && os.SameFile(initial, stat) && os.SameFile(initial, dest) && member.Matches(stat) && stationpath.Physical(path)
-	}
-	if !unchanged() {
-		return nil, bad
-	}
 	s := j.s
-	o := stationartifact.Owner{Actor: "web", Serial: new(string)}
-	row, e := s.artifacts.Create(j.ctx, o, "upload", member.Name, initial.Size(), &j.id)
+	row, e := s.artifacts.CreateArchive(j.ctx, member.Name, initial.Size(), j.id)
 	if e != nil {
 		return nil, e
 	}
@@ -218,33 +214,27 @@ func (j *job) importArchive(path string, initial os.FileInfo) (object, error) {
 	if e = j.prepStage("importing-image", 0, initial.Size()); e != nil {
 		return nil, e
 	}
-	buf := make([]byte, 1<<20)
-	for off := int64(0); off < initial.Size(); {
-		if e = j.flashCheck(); e != nil {
-			return nil, e
+	last := time.Now()
+	ready, e := s.artifacts.FinishArchive(j.ctx, id, j.id, f, initial, func(done int64) error {
+		if err := j.hostedImageCheck(); err != nil {
+			return err
 		}
-		n, e := io.ReadFull(f, buf[:min(int64(len(buf)), initial.Size()-off)])
-		if e != nil {
-			return nil, bad
+		if done < initial.Size() && time.Since(last) < 200*time.Millisecond {
+			return nil
 		}
-		if _, e = s.artifacts.Append(j.ctx, id, o, j.id, off, buf[:n]); e != nil {
-			return nil, e
-		}
-		off += int64(n)
-		if e = j.prepStage("importing-image", off, initial.Size()); e != nil {
-			return nil, e
-		}
-	}
-	if !unchanged() {
-		return nil, bad
-	}
-	ready, e := s.artifacts.FinishImport(j.ctx, id, j.id, "")
+		last = time.Now()
+		return j.prepStage("importing-image", done, initial.Size())
+	})
 	if e != nil {
 		return nil, e
 	}
 	row = nil
 	result := object{"artifact": ready, "preparation_task": nil}
-	s.prepareAfterUpload(j.r, ready, result)
+	// RAM boot extracts its own inputs from the verified archive. A later
+	// flash preview can still prepare the regular workspace on demand.
+	if !archiveOnly {
+		s.prepareAfterUpload(j.r, ready, result)
+	}
 	return result, nil
 }
 

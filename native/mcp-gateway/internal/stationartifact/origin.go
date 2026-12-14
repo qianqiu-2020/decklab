@@ -21,10 +21,13 @@ func (s *Store) SetOrigin(ctx context.Context, id, task string, descriptor []byt
 	if !matches(r, task) || r.State != "receiving" && r.State != "writing" || len(descriptor) == 0 || len(descriptor) > 8<<20 || int64(len(descriptor)) != r.Size || r.Received != r.Size {
 		return problem(409, "invalid directory source record")
 	}
-	name := id + ".directory.json"
+	return s.writeOrigin(id+".directory.json", descriptor)
+}
+
+func (s *Store) writeOrigin(name string, descriptor []byte) error {
 	f, e := s.root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_EXCL|extraFlags, 0600)
 	if e != nil {
-		return problem(409, "directory record already exists")
+		return problem(409, "image source record already exists")
 	}
 	if _, e = f.Write(descriptor); e == nil {
 		e = f.Sync()
@@ -34,7 +37,7 @@ func (s *Store) SetOrigin(ctx context.Context, id, task string, descriptor []byt
 	}
 	if e != nil {
 		_ = s.root.Remove(name)
-		return problem(503, "cannot save image directory descriptor")
+		return problem(503, "cannot save image source descriptor")
 	}
 	return nil
 }
@@ -44,13 +47,15 @@ func (s *Store) Origin(id string) ([]byte, error) {
 	}
 	l := s.lock(id)
 	defer s.unlock(id, l)
-	name := id + ".directory.json"
+	return s.readOrigin(id+".directory.json", 8<<20)
+}
+func (s *Store) readOrigin(name string, limit int64) ([]byte, error) {
 	fi, e := s.root.Lstat(name)
 	if errors.Is(e, os.ErrNotExist) {
 		return nil, nil
 	}
-	bad := problem(409, "镜像目录来源记录无效")
-	if e != nil || fi.Size() < 1 || fi.Size() > 8<<20 {
+	bad := problem(409, "镜像来源记录无效")
+	if e != nil || fi.Size() < 1 || fi.Size() > limit {
 		return nil, bad
 	}
 	f, e := s.file(name, fi.Size(), false)

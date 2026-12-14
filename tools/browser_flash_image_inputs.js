@@ -332,6 +332,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await toggleMore();await click('fl-directory');
   await wait(el('image-workspace-dialog')+'.open');
   await until(()=>mock.directories.length===2,'locate the original archive on the controller');
+  assert.ok(await evaluate(el('iw-import-hint')+'.textContent.includes("内存启动直接读取原始镜像包")'));
   await replace('iw-directory','/fixtures/images/original-system.zip');
   await click('iw-import');
   await wait('!'+el('image-workspace-dialog')+'.open','recover the original controller import');

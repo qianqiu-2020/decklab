@@ -485,7 +485,10 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         needs_cpp = has_importer or (desktop_runtime.is_dir() and not separate_desktop)
         desktop_dependency = ', libstdc++6, libgcc-s1' if needs_cpp else ''
         visual_dependency = ', libssl3 | libssl3t64' if visual_runner_receipt else ''
-        recommends = '' if bundled_tools or embeds_titanx else 'Recommends: adb\n'
+        optional_tools = [] if bundled_tools or embeds_titanx else ['adb']
+        if executor_metadata is not None:
+            optional_tools.append('pigz')
+        recommends = f'Recommends: {", ".join(optional_tools)}\n' if optional_tools else ''
         conflicts = 'seriald, decklab' if separate_desktop else 'seriald, decklab-station, decklab-desktop, decklab-titanx'
         replaces = 'seriald' if separate_desktop else conflicts
         provides = 'Provides: decklab-station-%s (= %s)\n' % (edition, version) if separate_desktop else ''

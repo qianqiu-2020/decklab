@@ -5,6 +5,7 @@ package stationcore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -92,7 +93,7 @@ func (s *Station) startImagePreparation(r request) (int, object, error) {
 		if e != nil {
 			return 0, nil, e
 		}
-		if previous != nil && s.preparedCurrent(row, previous) {
+		if previous != nil && s.preparedCurrent(r.ctx, row, o, previous) {
 			return 202, object{"task": previous}, nil
 		}
 		q.RequestID = "image-prepare-" + randomID()
@@ -115,7 +116,7 @@ func (s *Station) submitImage(r request, q stationtask.ImagePrepare, run func(*j
 	return 202, doc, e
 }
 
-func (s *Station) preparedCurrent(row *stationartifact.Record, t *stationtask.TaskReceipt) bool {
+func (s *Station) preparedCurrent(ctx context.Context, row *stationartifact.Record, owner stationartifact.Owner, t *stationtask.TaskReceipt) bool {
 	var d, result object
 	_ = json.Unmarshal(t.Flash, &d)
 	if t.State == "queued" || t.State == "running" || d["recovery_required"] == true {
@@ -136,8 +137,17 @@ func (s *Station) preparedCurrent(row *stationartifact.Record, t *stationtask.Ta
 	if e != nil || usbNumber(doc, "version") != 1 || doc["artifact_sha256"] != row.SHA256 || int64(usbNumber(doc, "artifact_size")) != row.Size {
 		return false
 	}
-	path := text(s.imageArtifact(row), "path")
-	info, e := os.Lstat(path)
+	task := ""
+	if row.TaskID != nil {
+		task = *row.TaskID
+	}
+	_, reader, e := s.artifacts.ReadImage(ctx, row.ID, owner, task)
+	if e != nil {
+		return false
+	}
+	defer reader.Close()
+	path := reader.Name()
+	info, e := reader.Stat()
 	if e != nil || !info.Mode().IsRegular() || info.Size() != row.Size {
 		return false
 	}
@@ -232,6 +242,43 @@ func (j *job) startHostedImage() (bool, error) {
 	}
 	return started, nil
 }
+
+// A local extraction can stall its own progress transaction on a busy disk.
+// Queue one bounded read behind it before stopping the worker. Never retry a
+// write or relax flashCheck for a task that may be operating on a device.
+func (j *job) hostedImageCheck() error {
+	registry := j.s.registry
+	if registry.Degraded() && !registry.Lost() && j.ctx.Err() == nil {
+		reply, err := registry.Receipt(j.ctx, stationtask.ReceiptQuery{Actor: j.r.actor, TaskID: &j.id})
+		if err != nil {
+			return err
+		}
+		t := reply.Task
+		if reply.Status != 200 || t == nil || t.ID != j.id || t.Actor != j.r.actor || t.Kind != "image-prepare" || t.State != "running" {
+			return problem(409, "image operation changed")
+		}
+		if t.CancelRequested {
+			return context.Canceled
+		}
+	}
+	return j.flashCheck()
+}
+
+func hostedImageFailure(err error) string {
+	var executor *stationflash.Failure
+	var rejected *stationtask.QueueFailure
+	switch {
+	case errors.Is(err, stationtask.ErrRegistryLost):
+		return "image task registry unavailable"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "image operation timed out"
+	case errors.As(err, &executor), errors.As(err, &rejected), errors.Is(err, context.Canceled), !confirmedCleanup(err):
+		return flashFailure(err)
+	default:
+		return "image operation failed"
+	}
+}
+
 func (j *job) finishHostedImage(result object, e error, stopped bool) error {
 	if e == nil {
 		var raw []byte
@@ -240,7 +287,7 @@ func (j *job) finishHostedImage(result object, e error, stopped bool) error {
 		}
 	}
 	if e != nil && !j.s.registry.Lost() {
-		q := stationtask.ImagePrepare{Event: "fail", Entered: true, Cancelled: j.ctx.Err() != nil, Error: flashFailure(e), Stopped: stopped}
+		q := stationtask.ImagePrepare{Event: "fail", Entered: true, Cancelled: j.ctx.Err() != nil, Error: hostedImageFailure(e), Stopped: stopped}
 		if err := j.prepChange(q); err != nil {
 			j.s.registry.Fence()
 			return stationtask.ErrRegistryLost
@@ -256,13 +303,13 @@ func (j *job) preparation(row *stationartifact.Record, o stationartifact.Owner) 
 	e := j.prepChange(stationtask.ImagePrepare{Event: "update", Result: raw})
 	var value object
 	if e == nil {
-		value, e = j.flashWork(time.Hour, j.flashCheck, false, func(ctx context.Context) (object, error) {
+		value, e = j.flashWork(time.Hour, j.hostedImageCheck, false, func(ctx context.Context) (object, error) {
 			unlock, e := j.s.flashCache.imageLock(ctx, row.SHA256)
 			if e != nil {
 				return nil, e
 			}
 			defer unlock()
-			if e = j.flashCheck(); e != nil {
+			if e = j.hostedImageCheck(); e != nil {
 				return nil, e
 			}
 			if e = j.prepChange(stationtask.ImagePrepare{Event: "begin", Workspace: j.s.imageDir(row.SHA256)}); e != nil {
@@ -321,7 +368,7 @@ func (j *job) preparePinned(ctx context.Context, row *stationartifact.Record, o 
 			return nil, e
 		}
 	}
-	checked, reader, e := store.Read(ctx, row.ID, o, task)
+	checked, reader, e := store.ReadImage(ctx, row.ID, o, task)
 	if e != nil {
 		return nil, e
 	}
@@ -329,7 +376,7 @@ func (j *job) preparePinned(ctx context.Context, row *stationartifact.Record, o 
 	if checked.SHA256 != row.SHA256 || checked.Size != row.Size {
 		return nil, problem(409, "image changed before preparation")
 	}
-	return j.prepareLocked(ctx, row, nil)
+	return j.prepareLocked(ctx, row, reader, nil)
 }
 
 func (s *Station) recoverImage(r request) (int, object, error) {

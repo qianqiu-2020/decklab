@@ -187,3 +187,46 @@ func TestLocalImportOptInAndFormat(t *testing.T) {
 		})
 	}
 }
+
+// A large local extraction can delay the progress transaction on the same
+// disk beyond the registry's two-second slow-write warning.
+func TestHostedImageProgressWaitsForRegistry(t *testing.T) {
+	f := apiStation(t, false)
+	db, err := openFixtureRegistry(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	input := f.stageNamed(t, "slow.zip", []byte("input"))
+	var slow atomic.Bool
+	f.s.config.Flash = func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
+		if op != "prepare-image" {
+			panic("unexpected action")
+		}
+		tx, err := db.Begin()
+		if err != nil {
+			return nil, err
+		}
+		done := make(chan error, 1)
+		time.AfterFunc(2700*time.Millisecond, func() {
+			slow.Store(f.s.registry.Degraded())
+			done <- tx.Rollback()
+		})
+		err = event(object{"event": "progress", "phase": "expanding-image", "done": int64(1), "total": int64(5)})
+		if e := <-done; e != nil {
+			return nil, e
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err = ctx.Err(); err != nil {
+			return nil, err
+		}
+		return imageFixture(t, op, q)
+	}
+	task := child(f.call(t, "image-prepare", object{"id": input["id"]}, 202), "task")
+	row := f.waitJob(t, text(task, "id"))
+	if !slow.Load() || row["state"] != "completed" || f.s.registry.Lost() {
+		t.Fatalf("slow=%v state=%v err=%v", slow.Load(), row["state"], row["error"])
+	}
+}

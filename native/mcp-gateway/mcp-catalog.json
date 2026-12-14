@@ -7824,7 +7824,7 @@
     },
     {
       "name": "import_controller_image",
-      "description": "Owner only. Import an extracted image directory or archive on the controller. Set archive_only to require the original package, as in the Web memory boot workflow. Poll get_task using the original request ID and use the task's output artifact. No board is written.",
+      "description": "Owner only. Import a directory or reference an archive on the controller. Keep the original archive in place and unchanged. Set archive_only for RAM boot to skip flash preparation. Poll get_task with the original request ID and use the output artifact. No board is written.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,

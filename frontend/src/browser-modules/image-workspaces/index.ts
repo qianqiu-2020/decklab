@@ -96,7 +96,9 @@ function create(options: WorkspaceOptions) {
           h('button', {id:'iw-copy', type:'button', onClick:() => options.copyText(directoryInput.value)}, '复制路径'),
           h('button', {id:'iw-import', type:'button', hidden:!!artifact, disabled:busy,
             onClick:() => importPath(directoryInput.value.trim())}, '导入路径')),
-        h('p', {id:'iw-import-hint', class:'log-note', hidden:!!artifact || !archiveOnly}, '内存启动请选择原始镜像包。'),
+        h('p', {id:'iw-import-hint', class:'log-note', hidden:!!artifact}, archiveOnly
+          ? '内存启动直接读取原始镜像包，请保留原文件。'
+          : '导入镜像包时直接读取原文件。使用期间请勿移动、修改或删除原文件。'),
         h('div', {id:'iw-directories', class:'iw-directories', hidden:!directory},
           directory && h(DirectoryBrowser, {result:directory, busy,
             canChooseDirectory:!artifact && !archiveOnly, showArchives:!artifact, formatBytes:options.formatBytes,

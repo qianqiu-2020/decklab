@@ -273,6 +273,9 @@ class PackageTests(unittest.TestCase):
             loaders = FlashLoaderTests().bundle(root / 'loaders').parent
             package = build(root / 'dist', __version__, runtime=runtime, terminal_worker=self.terminal, complete=True,
                 flash_executor=executor, flash_notices=notices, flash_loaders=loaders)
+            self.assertIn('pigz', subprocess.check_output(
+                ['dpkg-deb', '-f', package, 'Recommends'], text=True).strip().split(', '))
+            self.assertNotIn('pigz', subprocess.check_output(['dpkg-deb', '-f', package, 'Depends'], text=True))
             extracted = root / 'extracted'
             subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True,
                            stdout=subprocess.DEVNULL)
@@ -323,6 +326,7 @@ class PackageTests(unittest.TestCase):
                            stdout=subprocess.DEVNULL)
             code = extracted / 'usr/lib/decklab'
             verify_frontend_components(code)
+            self.assertNotIn('pigz', subprocess.check_output(['dpkg-deb', '-f', package, 'Recommends'], text=True))
             for tree in ('novnc', 'preact', 'markdown-it', 'ace', 'terminal'):
                 original = ROOT / 'vendor' / tree
                 installed = code / 'vendor' / tree

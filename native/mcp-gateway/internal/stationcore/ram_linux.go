@@ -118,7 +118,7 @@ func (a *diskAttempt) prepareRAM(j *job, k1 bool) error {
 }
 
 func (a *diskAttempt) runRAM(j *job) error {
-	row, in, e := j.s.artifacts.Read(j.ctx, a.q.ArtifactID, a.owner(), a.q.TaskID)
+	row, in, e := j.s.artifacts.ReadImage(j.ctx, a.q.ArtifactID, a.owner(), a.q.TaskID)
 	if e != nil {
 		return e
 	}
@@ -191,10 +191,15 @@ func (a *diskAttempt) runRAM(j *job) error {
 	payload, e := j.flashWork(time.Hour, check, false, func(ctx context.Context) (object, error) {
 		return stationram.Prepare(ctx, j.s.ramRoot(), in.File, row.Name, row.SHA256, model, bytes, output)
 	})
+	if errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
+		return e
+	}
+	// The file descriptor remains pinned during preparation. Also verify
+	// the controller path before handing the payload to the loader.
+	if changed := in.CheckSource(); changed != nil {
+		return changed
+	}
 	if e != nil {
-		if errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
-			return e
-		}
 		return problem(409, "未能生成内存启动文件，请检查镜像、板型和可用空间")
 	}
 	transfer := a.record("transfer")

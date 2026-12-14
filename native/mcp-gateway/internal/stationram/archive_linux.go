@@ -13,6 +13,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"hash"
+	"hash/crc32"
 	"io"
 	"os"
 	"path"
@@ -59,6 +61,7 @@ type archive struct {
 	dir       string
 	remaining int64
 	roots     map[string]string
+	rootCRC   hash.Hash32
 }
 
 func (a *archive) partition(name string, size int64, regular bool, source io.Reader) error {
@@ -82,7 +85,13 @@ func (a *archive) partition(name string, size int64, regular bool, source io.Rea
 	if e != nil {
 		return e
 	}
-	n, e := io.Copy(f, checkedReader{a.ctx, io.LimitReader(source, size+1)})
+	// Check the compressor's gzip trailer without rereading the partition.
+	var dst io.Writer = f
+	if base == "rootfs.ext4" {
+		a.rootCRC = crc32.NewIEEE()
+		dst = io.MultiWriter(f, a.rootCRC)
+	}
+	n, e := io.Copy(dst, checkedReader{a.ctx, io.LimitReader(source, size+1)})
 	closeErr := f.Close()
 	if e != nil || closeErr != nil || n != size {
 		return errors.New("incomplete or corrupt partition image")
@@ -155,7 +164,7 @@ func (a *archive) extract(file *os.File, size int64) error {
 	return nil
 }
 
-func unpack(ctx context.Context, file *os.File, dir, want string, ram int64) (map[string]string, error) {
+func unpack(ctx context.Context, file *os.File, dir, want string, ram int64) (*archive, error) {
 	before, e := file.Stat()
 	if e != nil || !before.Mode().IsRegular() || before.Size() <= 0 {
 		return nil, errors.New("input archive unavailable")
@@ -167,7 +176,7 @@ func unpack(ctx context.Context, file *os.File, dir, want string, ram int64) (ma
 	if sum != want {
 		return nil, errors.New("input does not match the sealed image digest")
 	}
-	a := archive{ctx, dir, ram - 2*gib, map[string]string{}}
+	a := archive{ctx: ctx, dir: dir, remaining: ram - 2*gib, roots: map[string]string{}}
 	if e = a.extract(file, before.Size()); e != nil {
 		return nil, e
 	}
@@ -175,5 +184,5 @@ func unpack(ctx context.Context, file *os.File, dir, want string, ram int64) (ma
 	if e != nil || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) || before.Sys().(*syscall.Stat_t).Ctim != after.Sys().(*syscall.Stat_t).Ctim {
 		return nil, errors.New("input changed during preparation")
 	}
-	return a.roots, nil
+	return &a, nil
 }

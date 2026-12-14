@@ -138,7 +138,7 @@ func (c *flashCache) imageLock(ctx context.Context, sha string) (func(), error) 
 	}
 }
 
-func (s *Station) imageBudget(ctx context.Context, workspace string, size int64) (int64, func(), error) {
+func (s *Station) imageBudget(ctx context.Context, workspace string, size int64, localArchive bool) (int64, func(), error) {
 	c := &s.flashCache
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -167,8 +167,14 @@ func (s *Station) imageBudget(ctx context.Context, workspace string, size int64)
 	if e != nil {
 		return 0, nil, e
 	}
-	reserve := min(avail, (32<<30)+size)
-	budget := min(flashCacheLimit, used+reserve)
+	// The executor counts the input in its budget even if it lives outside
+	// the cache. Reserve disk space only for what it can add to the cache.
+	var existing int64
+	if localArchive {
+		existing = size
+	}
+	reserve := min(avail, (32<<30)+size-existing)
+	budget := min(flashCacheLimit, used+reserve+existing)
 	if budget < size {
 		return 0, nil, problem(503, "insufficient free space or cache quota")
 	}

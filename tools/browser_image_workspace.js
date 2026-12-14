@@ -84,7 +84,7 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
   }
   if(p.action==='import-archive'){
    assert.equal(p.path,'/data/simulated/'+controllerArchive.name);
-   return json({task:{id:'import-ram-archive',kind:'image-prepare',request_id:p.request_id,state:'completed',result:{artifact:controllerArchive,preparation_task:prepared(controllerArchive)}}});
+   return json({task:{id:'import-ram-archive',kind:'image-prepare',request_id:p.request_id,state:'completed',result:{artifact:controllerArchive,preparation_task:null}}});
   }
  }
  if(url.pathname==='/api/task-cancel'){
@@ -264,6 +264,7 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await evaluate('document.querySelector("#fl-directory").click();document.querySelector("#iw-directory").value="/data/simulated";document.querySelector("#iw-browse").click()');
  await wait('document.querySelector("#iw-directories").textContent.includes("Debian-local.tar.gz")');
  assert.equal(await evaluate('document.querySelector("#iw-title").textContent'),'从控制机导入镜像');
+ assert.ok(await evaluate('!document.querySelector("#iw-import-hint").hidden && document.querySelector("#iw-import-hint").textContent.includes("直接读取原文件")'));
  await evaluate('document.querySelector("#iw-directories .iw-directory-archive[title=\'/data/simulated/Debian-local.tar.gz\']").click()');
  await wait('!document.querySelector("#image-workspace-dialog").open&&document.querySelector("#fl-artifact").value==="archive-fixture"');
  await evaluate('document.querySelector("#fl-directory").click();document.querySelector("#iw-directory").value="/data/simulated";document.querySelector("#iw-browse").click()');

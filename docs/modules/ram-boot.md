@@ -24,6 +24,13 @@ confirms the loader accepted the boot command. Use the board console to check
 that userspace started and verify the root backing mount. Rebooting from RAM
 uses the board's normal boot settings.
 
+When you choose a controller archive in **内存启动**, DeckLab records its
+SHA-256 and reads the original file in place. Keep the file unchanged at
+that path. RAM boot skips the ordinary flash workspace. It still needs
+temporary space to extract the root and boot partitions, compress the ext4
+root in gzip format and include it in `initrd.img`. The board decompresses the
+ext4 image into RAM, mounts it read-only and keeps changes in a RAM overlay.
+
 ## Offline preparation
 
 On an installed Linux workstation, use the original OS archive, the exact
@@ -43,6 +50,14 @@ before the archive name to verify a known input digest.
 The native command uses the `ramboot/` scripts next to the executable and
 requires `debugfs`, `lsinitramfs`, `fdtget`, `fdtput`, `gzip`, `lz4`,
 `lz4cat`, `xz` and `zstd`. It reads the archive without mounting storage.
+
+The Web, MCP and offline commands use `pigz` with four threads when it is
+available on the Linux workstation. A successful parallel run records
+`pigz_threads: 4` in the RAM boot receipt. Otherwise the workstation uses
+`gzip -1nc`. If pigz fails or the gzip header or trailer check fails, DeckLab
+discards that output and tries gzip once. Cancellation, timeouts, write
+errors and output limits stop preparation. Both tools produce standard
+gzip data, but their `initrd.img` checksums can differ.
 
 From a source checkout, the [development wrapper](https://github.com/qianqiu-2020/decklab/blob/main/tools/prepare_ramboot.py)
 builds a temporary Go executable using the project's build toolchain. Pass

@@ -10,6 +10,7 @@ import sqlite3
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -622,7 +623,7 @@ class NativeWebTests(unittest.TestCase):
             wrapper = root / 'offline'
             executor = os.environ['DECKLAB_TEST_FLASH_EXECUTOR']
             wrapper.write_text("#!/usr/bin/python3\nimport os, sys\n"
-                               "if sys.argv[1] != 'prepare-directory': sys.exit(2)\n"
+                               "if sys.argv[1] not in ('prepare-directory', 'prepare-image'): sys.exit(2)\n"
                                f"os.execv({executor!r}, [{executor!r}, *sys.argv[1:]])\n")
             wrapper.chmod(0o700)
             with native_process(self, root, ports, '--flash-executor', wrapper):
@@ -675,6 +676,38 @@ class NativeWebTests(unittest.TestCase):
             same = {k: v for k, v in update.items() if k != 'artifact_id'}
             self.assertEqual(request('/api/image-workspace', dict(id=file, lookup_only=True,
                                      **same))['task']['id'], edited['id'])
+
+            # The same archive is available to Web and MCP without a second
+            # copy. A RAM-only request must not launch workspace preparation.
+            path = src.parent / 'original.tar.gz'
+            with tarfile.open(path, 'w:gz') as archive:
+                for member in src.iterdir():
+                    archive.add(member, arcname=member.name)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            prepared = src.parent / 'flashing' / 'images' / digest / f'prepared-{digest}.json'
+            for ram in (True, False):
+                rid = secrets.token_hex(12)
+                args = dict(path=str(path), request_id=rid, archive_only=ram)
+                task = rpc('import_controller_image', **args)['task']
+                result = wait(task)
+                self.assertEqual(request('/api/image-workspace', dict(action='import-status',
+                                 **args))['task']['id'], task['id'])
+                artifact = result['artifact']
+                self.assertEqual(artifact['sha256'], digest)
+                self.assertNotIn(str(path), json.dumps(result))
+                prefix = src.parent / 'transfers' / artifact['id']
+                for suffix in ('.part', '.bin'):
+                    self.assertFalse(prefix.with_suffix(suffix).exists())
+                if ram:
+                    self.assertIsNone(result['preparation_task'])
+                    self.assertFalse(prepared.exists())
+                    continue
+                self.assertEqual(wait(result['preparation_task'])['preparation']['layout_version'], 2)
+                self.assertEqual(json.loads(prepared.read_text())['source_path'], str(path))
+                cached = rpc('prepare_cached_image', artifact_id=artifact['id'],
+                             request_id=secrets.token_hex(12))
+                self.assertEqual(wait(cached['task'])['preparation']['layout_version'], 2)
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
 
     @contextmanager
     def wired_station(self, *, usb_only=False):

@@ -224,6 +224,11 @@ func (p *imagePlan) component(intent object, id, scope string) (object, error) {
 	if e != nil {
 		return nil, e
 	}
+	for _, reader := range p.sources.readers {
+		if err := reader.CheckSource(); err != nil {
+			return nil, err
+		}
+	}
 	initial := child(image, "plan")
 	if initial == nil {
 		return nil, problem(502, "flashing executor returned an invalid image plan")

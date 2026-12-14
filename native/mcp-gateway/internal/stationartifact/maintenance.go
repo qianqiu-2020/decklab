@@ -107,6 +107,13 @@ func (s *Store) maintain(ctx context.Context, id string, recovering, temporary b
 		return nil
 	}
 	if recovering {
+		// The controller path may be on a removable drive. Validate the
+		// private reference here and reopen the source only on explicit use.
+		if r.State == "ready" {
+			if ref, err := s.archive(r); err == nil && ref != nil {
+				return nil
+			}
+		}
 		suffix := ".bin"
 		if r.State == "receiving" {
 			suffix = ".part"

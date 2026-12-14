@@ -38,7 +38,7 @@ func Prepare(ctx context.Context, assetsRoot string, source *os.File, name, sum,
 	if e = os.Mkdir(b.p("result"), 0700); e != nil {
 		return nil, e
 	}
-	roots, e := unpack(ctx, source, dir, sum, ram)
+	image, e := unpack(ctx, source, dir, sum, ram)
 	if e != nil {
 		return nil, e
 	}
@@ -50,12 +50,12 @@ func Prepare(ctx context.Context, assetsRoot string, source *os.File, name, sum,
 	buildroot := distribution == "buildroot"
 	var a *assets
 	if buildroot {
-		if board != K3Model || roots["rootfs.ext4"] != roots["bootfs.img"] {
+		if board != K3Model || image.roots["rootfs.ext4"] != image.roots["bootfs.img"] {
 			return nil, errors.New("Buildroot RAM boot requires K3 Pico-ITX and its FAT boot partition")
 		}
 		a, e = b.buildroot()
 	} else {
-		if _, ok := roots["bootfs.ext4"]; !ok {
+		if _, ok := image.roots["bootfs.ext4"]; !ok {
 			boot = root
 		}
 		a, e = b.bootAssets(root, boot, board)
@@ -102,8 +102,8 @@ func Prepare(ctx context.Context, assetsRoot string, source *os.File, name, sum,
 	if e != nil {
 		return nil, e
 	}
-	// Keep gzip -1nc for byte compatibility with existing verified payloads.
-	if e = b.toolFile(b.p("rootfs.gz"), min(space(dir), ram-2*gib), "gzip", "-1nc", root); e != nil {
+	compressor, e := b.compressRoot(root, info.Size(), image.rootCRC.Sum32(), min(space(dir), ram-2*gib))
+	if e != nil {
 		return nil, e
 	}
 	packed, e := os.Open(b.p("rootfs.gz"))
@@ -150,6 +150,9 @@ func Prepare(ctx context.Context, assetsRoot string, source *os.File, name, sum,
 		files[key] = Document{"size": st.Size(), "sha256": sha}
 	}
 	receipt := Document{"image": name, "image_sha256": sum, "distribution": distribution, "board_model": board, "chip": chip, "architecture": "riscv64", "kernel_version": a.version, "bootargs": args, "ram_bytes": ram, "estimated_min_ram_bytes": estimate, "ram_ext4_bytes": info.Size(), "disabled_device_tree_nodes": disabled, "files": files}
+	if compressor == "pigz" {
+		receipt["pigz_threads"] = pigzThreads
+	}
 	if len(limitations) > 0 {
 		receipt["limitations"] = limitations
 	}

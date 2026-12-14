@@ -39,8 +39,8 @@ func checkPackageFamily(chip, name string, prepared object) error {
 func (s *Station) imageDir(digest string) string {
 	return filepath.Join(s.flashRoot(), "images", digest)
 }
-func (s *Station) imageArtifact(record *stationartifact.Record) object {
-	return object{"id": record.ID, "name": record.Name, "size": record.Size, "sha256": record.SHA256, "path": filepath.Join(s.config.Base, "transfers", record.ID+".bin")}
+func imageArtifact(record *stationartifact.Record, reader *stationartifact.Reader) object {
+	return object{"id": record.ID, "name": record.Name, "size": record.Size, "sha256": record.SHA256, "path": reader.Name()}
 }
 func (s *Station) openPreparation(digest string) (string, string, error) {
 	bad := problem(409, "image preparation directory changed")
@@ -86,7 +86,7 @@ func (s *Station) openPreparation(digest string) (string, string, error) {
 
 // Prepare and reuse only the digest-addressed directory. The executor checks
 // source and member seals even when it returns a cached receipt.
-func (j *job) prepareImage(row *stationartifact.Record, check func() error, event stationflash.EventSink) (object, error) {
+func (j *job) prepareImage(row *stationartifact.Record, reader *stationartifact.Reader, check func() error, event stationflash.EventSink) (object, error) {
 	s := j.s
 	if row.Direction != "upload" || !stationtask.ValidDigest(row.SHA256) {
 		return nil, problem(409, "a sealed image artifact is required")
@@ -100,23 +100,26 @@ func (j *job) prepareImage(row *stationartifact.Record, check func() error, even
 		if e = ctx.Err(); e != nil {
 			return nil, e
 		}
-		return j.prepareLocked(ctx, row, event)
+		return j.prepareLocked(ctx, row, reader, event)
 	})
 }
 
 // The digest lock also covers claiming and releasing the persistent hold.
-func (j *job) prepareLocked(ctx context.Context, row *stationartifact.Record, event stationflash.EventSink) (result object, err error) {
+func (j *job) prepareLocked(ctx context.Context, row *stationartifact.Record, reader *stationartifact.Reader, event stationflash.EventSink) (result object, err error) {
 	s := j.s
+	if e := reader.CheckSource(); e != nil {
+		return nil, e
+	}
 	dir, seal, e := s.openPreparation(row.SHA256)
 	if e != nil {
 		return nil, e
 	}
-	budget, release, e := s.imageBudget(ctx, dir, row.Size)
+	budget, release, e := s.imageBudget(ctx, dir, row.Size, reader.LocalArchive())
 	if e != nil {
 		return nil, e
 	}
 	defer release()
-	artifact := s.imageArtifact(row)
+	artifact := imageArtifact(row, reader)
 	req := object{"version": 1, "artifact": artifact, "workspace": dir, "max_expanded_bytes": int64(32 << 30), "max_cache_bytes": budget}
 	op := "prepare-image"
 	origin, e := s.controllerOrigin(ctx, row)
@@ -136,22 +139,31 @@ func (j *job) prepareLocked(ctx context.Context, row *stationartifact.Record, ev
 		event = j.prepSink(timing)
 	}
 	run := s.flashRun
-	if op == "prepare-image" && s.config.LocalImport != nil && strings.HasSuffix(strings.ToLower(row.Name), ".tar.gz") && s.useRapidGzip() {
-		if _, statErr := os.Lstat(filepath.Join(dir, seal)); errors.Is(statErr, fs.ErrNotExist) {
-			run = s.config.LocalImport
-			ctx = stationflash.WithEvidence(ctx, s.config.Version)
-		}
+	_, statErr := os.Lstat(filepath.Join(dir, seal))
+	fresh := errors.Is(statErr, fs.ErrNotExist)
+	if fresh && op == "prepare-image" && s.config.LocalImport != nil && strings.HasSuffix(strings.ToLower(row.Name), ".tar.gz") && s.useRapidGzip() {
+		run = s.config.LocalImport
+		ctx = stationflash.WithEvidence(ctx, s.config.Version)
 	}
 	value, e := run(ctx, op, req, event)
-	if e != nil {
-		if confirmedCleanup(e) {
-			if _, e := os.Lstat(filepath.Join(dir, seal)); errors.Is(e, fs.ErrNotExist) && stationflash.OwnedWorkspace(s.flashRoot(), dir) {
-				if r, e := os.OpenRoot(filepath.Dir(dir)); e == nil {
+	if confirmedCleanup(e) {
+		// A child opens the pathname independently. Never reuse a new
+		// receipt if the source changed while the child was reading it.
+		changed := reader.CheckSource()
+		if e == nil {
+			e = changed
+		}
+		if e != nil && fresh {
+			_, statErr := os.Lstat(filepath.Join(dir, seal))
+			if (changed != nil || errors.Is(statErr, fs.ErrNotExist)) && stationflash.OwnedWorkspace(s.flashRoot(), dir) {
+				if r, err := os.OpenRoot(filepath.Dir(dir)); err == nil {
 					r.RemoveAll(row.SHA256)
 					r.Close()
 				}
 			}
 		}
+	}
+	if e != nil {
 		return nil, e
 	}
 	if path := value["receipt_path"]; path != nil && path != "" {
@@ -190,7 +202,7 @@ type imageSources struct {
 	catalog   map[string]object
 	artifacts map[string]object
 	dirs      []string
-	readers   []*stationartifact.Reader
+	readers   map[string]*stationartifact.Reader
 	sealed    map[string]stationflash.SealedPayload
 }
 
@@ -200,7 +212,7 @@ func (i *imageSources) close() {
 	}
 }
 func (a *diskAttempt) previewSources(j *job, in object) (imageSources, error) {
-	m := imageSources{sealed: map[string]stationflash.SealedPayload{}, catalog: map[string]object{}, artifacts: map[string]object{}}
+	m := imageSources{readers: map[string]*stationartifact.Reader{}, sealed: map[string]stationflash.SealedPayload{}, catalog: map[string]object{}, artifacts: map[string]object{}}
 	ids := stationflash.SourceIDs(in)
 	rows := map[string]*stationartifact.Record{}
 	for _, id := range ids {
@@ -212,15 +224,15 @@ func (a *diskAttempt) previewSources(j *job, in object) (imageSources, error) {
 				return m, e
 			}
 		}
-		row, reader, e := j.s.artifacts.Read(j.ctx, id, a.owner(), a.q.TaskID)
+		row, reader, e := j.s.artifacts.ReadImage(j.ctx, id, a.owner(), a.q.TaskID)
 		if e != nil {
 			return m, e
 		}
-		m.readers = append(m.readers, reader)
+		m.readers[id] = reader
 		if row.Direction != "upload" || row.Size <= 0 || (row.State != "claimed" && !(a.storage && row.State == "ready")) || !stationtask.ValidDigest(row.SHA256) {
 			return m, problem(409, "flash image must be sealed")
 		}
-		rows[id], m.artifacts[id] = row, j.s.imageArtifact(row)
+		rows[id], m.artifacts[id] = row, imageArtifact(row, reader)
 		m.sealed[text(m.artifacts[id], "path")] = stationflash.SealedPayload{File: reader.File, SHA256: row.SHA256}
 	}
 	source := rows[text(in, "artifact_id")]
@@ -252,7 +264,7 @@ func (a *diskAttempt) previewSources(j *job, in object) (imageSources, error) {
 		return m, e
 	}
 	for _, id := range ids {
-		prep, e := j.prepareImage(rows[id], func() error { return a.check(j) }, m.timing.wrap(a.events(j)))
+		prep, e := j.prepareImage(rows[id], m.readers[id], func() error { return a.check(j) }, m.timing.wrap(a.events(j)))
 		if e != nil {
 			return m, e
 		}

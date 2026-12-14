@@ -70,3 +70,46 @@ func TestControllerImportReplaysOldTaskAndFencesOutput(t *testing.T) {
 		checkDesktopFailure(t, err, 409)
 	}
 }
+
+func TestControllerArchiveReservation(t *testing.T) {
+	ctx := t.Context()
+	db, _ := boardJournalFixture(t)
+	if _, err := db.ExecContext(ctx, testArtifactSchema); err != nil {
+		t.Fatal(err)
+	}
+	admission, err := imagePrepareJournal(ctx, db, imagePrepareRequest{Action: "accept-import", desktopAdmission: desktopAdmission{
+		Actor: "web", RequestID: "fixture-archive-ref", InputDigest: strings.Repeat("a", 64), Limit: 2}})
+	if err != nil || admission.TaskID == nil {
+		t.Fatal(admission, err)
+	}
+	task := *admission.TaskID
+	if started, err := Schedule(ctx, db, QueueRequest{TaskID: task, Operation: "claim", TracksOutcome: true}); err != nil || !started {
+		t.Fatal(started, err)
+	}
+	id := strings.Repeat("b", 24)
+	serial := ""
+	r := artifactReservation{Direction: "upload", Name: "local.zip", TaskID: &task, Size: 8 << 20, MaxFile: 8 << 20, MaxTotal: 16 << 20, MaxFiles: 3, Free: 2 << 20, MinFree: 1 << 20}
+	q := artifactJournalRequest{Action: "reserve", ID: id, Reserve: &r, Actor: "web", Serial: &serial}
+	// An upload still needs room for every byte.
+	_, err = artifactJournal(ctx, db, q)
+	checkDesktopFailure(t, err, 503)
+	r.LocalArchive = true
+	serial = "BOARD-1"
+	_, err = artifactJournal(ctx, db, q)
+	checkDesktopFailure(t, err, 400)
+	serial = ""
+	r.Size++
+	_, err = artifactJournal(ctx, db, q)
+	checkDesktopFailure(t, err, 413)
+	r.Size--
+	reply, err := artifactJournal(ctx, db, q)
+	if err != nil || reply.Artifact == nil || reply.Artifact.Received != r.Size || reply.Artifact.SHA256 != "" || reply.Artifact.State != "receiving" {
+		t.Fatal(reply, err)
+	}
+	// Local references must not reserve that space against another upload.
+	r.LocalArchive, r.Size, r.TaskID = false, 1<<20, nil
+	q.ID = strings.Repeat("c", 24)
+	if _, err = artifactJournal(ctx, db, q); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -64,27 +65,37 @@ func findTool(path, name string) string {
 type bounded struct {
 	dst  io.Writer
 	left int64
+	err  error
 }
 
 func (b *bounded) Write(p []byte) (int, error) {
 	if int64(len(p)) > b.left {
-		return 0, errors.New("RAM boot tool output exceeds limit")
+		b.err = errors.New("RAM boot tool output exceeds limit")
+		return 0, b.err
 	}
-	b.left -= int64(len(p))
-	return b.dst.Write(p)
+	n, err := b.dst.Write(p)
+	if n != len(p) && err == nil {
+		err = io.ErrShortWrite
+	}
+	b.left -= int64(n)
+	b.err = err
+	return n, err
 }
+
+var errToolFailed = errors.New("RAM payload preparation failed")
 
 // Only fixed system tools run, without a shell or inherited credentials. The
 // private temporary directory and process group belong to this preparation.
 func (b *builder) run(dst io.Writer, limit int64, name string, args ...string) error {
 	exe := findTool(b.toolPath, name)
 	if exe == "" {
-		return errors.New("missing RAM boot tool " + name)
+		return fmt.Errorf("%w: missing RAM boot tool %s", errToolFailed, name)
 	}
 	cmd := exec.CommandContext(b.ctx, exe, args...)
 	cmd.Dir = b.dir
 	cmd.Env = []string{"LC_ALL=C", "PATH=" + b.toolPath, "TMPDIR=" + b.dir}
-	cmd.Stdout = &bounded{dst, limit}
+	out := &bounded{dst: dst, left: limit}
+	cmd.Stdout = out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		e := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -94,11 +105,17 @@ func (b *builder) run(dst io.Writer, limit int64, name string, args ...string) e
 		return e
 	}
 	cmd.WaitDelay = 3 * time.Second
-	if e := cmd.Run(); e != nil {
-		if b.ctx.Err() != nil {
-			return b.ctx.Err()
-		}
-		return errors.New("RAM payload preparation failed in " + name)
+	err := cmd.Run()
+	if e := b.ctx.Err(); e != nil {
+		return e
+	}
+	// A failed write can also break the child's pipe. Preserve the original
+	// error so a full disk or output limit never triggers a compressor retry.
+	if out.err != nil {
+		return out.err
+	}
+	if err != nil {
+		return fmt.Errorf("%w in %s", errToolFailed, name)
 	}
 	return nil
 }
@@ -108,18 +125,6 @@ func (b *builder) read(limit int64, tool string, args ...string) ([]byte, error)
 		return nil, e
 	}
 	return out.Bytes(), nil
-}
-func (b *builder) toolFile(dest string, limit int64, tool string, args ...string) error {
-	f, e := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if e != nil {
-		return e
-	}
-	e = b.run(f, limit, tool, args...)
-	end := f.Close()
-	if e != nil {
-		return e
-	}
-	return end
 }
 func (b *builder) p(name string) string { return filepath.Join(b.dir, name) }
 
