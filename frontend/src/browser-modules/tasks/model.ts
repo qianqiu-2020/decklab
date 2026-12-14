@@ -6,7 +6,7 @@ export interface TransferRoute {channel?: string; source_channel?: string; desti
 export interface TransferRates {effective_kib_s?: number; source_kib_s?: number; destination_kib_s?: number; total_s?: number}
 interface TransferLeg {channel?: string; started_at?: number}
 interface TransferProgress extends TransferRoute {transfer?: {source?: TransferLeg; destination?: TransferLeg}}
-export interface ControlRoute {provider?: string; transport?: string; acknowledged?: boolean; serial_written?: boolean}
+export interface ControlRoute {provider?: string; transport?: string; acknowledged?: boolean; serial_written?: boolean; observation?: string}
 interface TransportStage {phase: string; endpoint?: string}
 export interface TransportTask {
   kind: string;
@@ -70,6 +70,7 @@ export interface TaskResult extends TransferRoute {
   ssh_enable_receipt?: CommandReceipt;
   control?: ControlRoute;
   control_result?: string;
+  flash_target?: {target_id?: string; target_generation?: string; serial?: string};
   provider?: string;
   desktop_route?: string;
   serial_artifact_id?: string;
@@ -115,6 +116,7 @@ export interface TaskStart extends ConnectionOptions {
   connection_id?: string;
   request_id?: string;
   wiring_revision?: string;
+  resolve_flash_target?: boolean;
 }
 export interface RequestResponse {error?: string; ok?: boolean}
 export interface WatchedTask {id?: string; state?: string; error?: string; kind?: string; request_id?: string}

@@ -117,6 +117,8 @@ func (s *Station) hardware(r request, v view) (object, error) {
 		adapter = "windows-job-object"
 	}
 	out := object{"actions": actions, "supported": true, "adapter": adapter, "providers": providers, "routes": routes, "wiring": s.boardWiring(doc, v.serial())}
+	// Advertising the option does not enumerate USB or claim the console.
+	out["controlled_download_supported"] = slices.Contains(actions, "enter-download") && s.canResolveDownload(r, v)
 	s.managementCapabilities(v.serial(), out)
 	if doc != nil && r.actor == "web" && v.live() {
 		network := child(*doc, "home_assistant")
@@ -135,6 +137,13 @@ func (s *Station) hardware(r request, v view) (object, error) {
 		return nil, staleWiring()
 	}
 	return s.caseHardware(r, v, out)
+}
+
+// The caller checks for an authorized enter-download route in the same
+// wiring snapshot. A control-only request also works without a flash executor.
+func (s *Station) canResolveDownload(r request, v view) bool {
+	return v.live() && v.b != nil && s.config.Flash != nil && r.connection == "" && r.share == "" &&
+		(r.actor == "web" || r.flashMaintainer)
 }
 
 func (s *Station) route(serial, actor, action string) (*hardwareRoute, error) {

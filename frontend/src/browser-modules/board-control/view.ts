@@ -48,6 +48,10 @@ function ControlForm({selection, actions, showDetails, routeLabel}: {
           h('span', {id:id + '-label'}, label),
           route ? h('small', {id:id + '-route', class:'board-control-route'}, route) : null);
       })),
+    capability.verifyUSB ? h('label', {class:'board-control-verify'},
+      h('input', {id:'board-control-verify-usb', type:'checkbox', checked:selection.verifyUSB, disabled:phase !== 'ready',
+        onChange:(event: Event) => { selection.verifyUSB = (event.currentTarget as HTMLInputElement).checked; }}),
+      '进入下载模式时自动核对刷机 USB') : null,
     h('p', {id:'board-control-status', role:'status'},
       selection.transport ? h('span', {id:'board-control-used-route'}, '实际通路 · ' + selection.transport + ' · ') : null,
       status,

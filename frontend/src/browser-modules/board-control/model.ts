@@ -12,6 +12,7 @@ export interface Management {
 }
 export interface Hardware {
   supported?: boolean;
+  controlled_download_supported?: boolean;
   actions?: string[];
   wiring?: Wiring;
   slot_handoff?: boolean;
@@ -22,6 +23,7 @@ export interface Capability {
   scope: string;
   owner: boolean;
   actions: Action[];
+  verifyUSB?: boolean;
   wiring?: Wiring;
   handoff?: boolean;
   management?: Management;
@@ -29,6 +31,7 @@ export interface Capability {
 }
 export interface Selection {
   view: View & {connectionId: string}; capability: Capability; phase: 'ready' | 'running' | 'failed';
+  verifyUSB: boolean;
   status: string; transport: string; taskId: string;
 }
 export interface FormActions {

@@ -9,10 +9,13 @@ const actions = ['reset', 'enter-download', 'power-on', 'power-off', 'wake'];
 function fixture() {
   const starts = [], reads = [], slots = [], taskReads = [], replies = new Map();
   const tasks = new Map(), requestIds = new Map();
+  const usbReads = [];
+  const bootrom = {target_id:'fixture-rom', target_generation:'fixture-generation', mode:'bootrom',
+    supported:true, present:true, chip:'k3', usb:{port_path:[3,4,2]}, eeprom_identity_supported:true};
   const wiring = {name:'Bench <fixture>', number:2, revision:'wiring-revision-1'};
   const origin = 'https://control.example.test';
   const controller = {id:'Bench', origin, name:'Bench', area:'', credential_saved:true};
-  const caps = key => ({supported:true, actions:key === 'milkv2' ? actions : ['reset'],
+  const caps = key => ({supported:true, actions:key === 'milkv2' ? actions : ['reset'], controlled_download_supported:key === 'milkv2',
     routes:key === 'milkv2' ? {reset:['esphome-board','home-assistant'], 'power-on':['esphome-board']} : {reset:['bmc']},
     wiring:key === 'milkv2' ? wiring : {name:'Second', number:3, revision:'wiring-revision-2'}});
   // Arm one HTTP boundary at a time. A held reply can arrive after the person
@@ -41,6 +44,16 @@ function fixture() {
       const view = Object.fromEntries(url.searchParams);
       reads.push(view);
       resume(data => json(data || caps(view.key)));
+      return true;
+    }
+    if (route === '/api/flash-discover' || route === '/api/flash-capabilities' || route === '/api/flash-target') {
+      usbReads.push({route, ...Object.fromEntries(url.searchParams)});
+      const target = [...tasks.values()].find(task => task.result?.flash_target)?.result.flash_target;
+      if (route === '/api/flash-discover') json({available:true,targets:target ? [{...bootrom,...target}] : []});
+      else if (route === '/api/flash-capabilities' && target && url.searchParams.has('target_id'))
+        json({...bootrom, ...target, board_serial:target.serial, custom_fastboot_sequence:true,
+          modes:['full'], artifacts:[], storages:[], binding_revision:7});
+      else json({supported:false,controlled_download_supported:true,board_serial:url.searchParams.get('serial')});
       return true;
     }
     if (route === '/api/task') {
@@ -95,7 +108,7 @@ function fixture() {
     });
     return true;
   }
-  return {serve, hold, starts, reads, slots, taskReads, tasks, requestIds, caps};
+  return {serve, hold, starts, reads, slots, taskReads, tasks, requestIds, caps, bootrom, usbReads};
 }
 
 async function run({evaluate, rpc, out, fixtures, mock}) {
@@ -153,6 +166,7 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   assert.equal(await evaluate(el('board-control-power-on-route') + '.textContent'), 'USB 串口');
   await evaluate("window.DeckLabI18n.setLocale('en')");
   await until(resetRoute + '.textContent.includes("USB serial · Fallback Home Assistant (network)")');
+  await until(el('board-control-verify-usb') + '.parentElement.textContent.includes("Verify the flashing USB")');
   await rpc('Emulation.setDeviceMetricsOverride', {width:360,height:800,deviceScaleFactor:1,mobile:true});
   await frames();
   assert.ok(await evaluate(`${dlg}.scrollWidth <= ${dlg}.clientWidth && ${resetRoute}.getBoundingClientRect().width > 0`));
@@ -177,16 +191,22 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   await until("!document.querySelector('.wiring-dialog')");
   assert.equal(await evaluate('fixtureConfirms.length'), 1);
   assert.match(await evaluate('fixtureConfirms[0]'), /Bench.*2/);
-  assert.deepEqual(mock.slots.map(s => s.action), ['list', 'discover', 'save']);
-  assert.equal(mock.slots[0].serial, first.serial);
-  assert.equal(mock.slots[1].controller, 'Bench');
-  assert.deepEqual(mock.slots[2].changes, {'Bench/2':{serial:first.serial,allow_agent:true}});
+  // The workbench refreshes its inventory on entry and after the save.
+  for (let n = 0; n < 60 && mock.slots.length < 5; n++) await wait(30);
+  assert.deepEqual(mock.slots.map(s => s.action), ['list', 'list', 'discover', 'save', 'list']);
+  assert.deepEqual(mock.slots[0], {action:'list'});
+  assert.equal(mock.slots[1].serial, first.serial);
+  assert.equal(mock.slots[2].controller, 'Bench');
+  assert.deepEqual(mock.slots[3].changes, {'Bench/2':{serial:first.serial,allow_agent:true}});
+  assert.deepEqual(mock.slots[4], {action:'list'});
   assert.equal(mock.starts.length, 0);
   if (await evaluate(dlg + '.open')) await click('board-control-close');
 
   for (const action of actions) {
     await open();
+    if (action === 'enter-download') await click('board-control-verify-usb');
     const start = await act(action);
+    assert.equal(mock.starts.at(-1).resolve_flash_target, undefined);
     if (action === 'reset') {
       const watch = mock.hold('/api/task');
       await start.send({state:'running', outcome:'issued', result:{control:{provider:'esphome-board', transport:'home-assistant'}}});
@@ -295,5 +315,33 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   assert.equal(mock.tasks.size, beforeLastAction + 1, 'one durable task per action, even if the transport resends the POST');
   console.log('Simulated board actions:', mock.tasks.size, 'HTTP POSTs:', mock.starts.length,
     'POSTs after dropping the last socket:', attempted.length);
+
+  // Open the ordinary power dialog, then the flash workspace on the same
+  // board. A verified attachment needs no second task or EEPROM probe.
+  if (await evaluate(dlg + '.open')) await click('board-control-close');
+  await select(first);
+  await open();
+  assert.equal(await evaluate(el('board-control-verify-usb') + '.checked'), true);
+  const before = mock.starts.length;
+  const start = await act('enter-download');
+  assert.equal(mock.starts.at(-1).resolve_flash_target, true);
+  const watch = mock.hold('/api/task');
+  await start.send({state:'running',progress:{phase:'checking-usb-identity'}});
+  await watch.received();
+  await until(status + '.textContent.includes("等待新 USB 连接")');
+  const {target_id, target_generation} = mock.bootrom;
+  await watch.send({state:'completed',outcome:'observed',result:{control_result:'acknowledged',
+    control:{transport:'serial',observation:'usb-identity-verified'},flash_target:{serial:first.serial,target_id,target_generation}}});
+  await until('!' + dlg + '.open');
+  await until(terminalStatus + '.textContent.includes("已核对刷机 USB")');
+  await click('b-flash');
+  await until(el('fl-board') + '?.textContent.includes("3.4.2")');
+  await frames();
+  assert.equal(mock.starts.length, before + 1);
+  assert.ok(mock.usbReads.some(q => q.route === '/api/flash-capabilities' && q.target_id === target_id &&
+    q.target_generation === target_generation && q.serial === first.serial));
+  assert.ok(!mock.usbReads.some(q => q.route === '/api/flash-target'));
+  assert.doesNotMatch(await evaluate(el('flash-dialog') + '.innerText'), /请点击「读取板载身份」|请绑定控制槽位/);
+  await click('fl-close');
 }
 module.exports = {fixture, run};

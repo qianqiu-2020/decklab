@@ -1,6 +1,7 @@
 /* Board power and boot controls. Capabilities and wiring revisions come from the station. */
 import {createClient} from '../tasks/client';
-import {configuredControlRoute, controlTransportLabel, taskControlTransport} from '../tasks/presentation';
+import type {Task} from '../tasks/model';
+import {configuredControlRoute, controlTransportLabel, phaseLabel, taskControlTransport} from '../tasks/presentation';
 import {actions as supportedActions, type Action, type Capability, type FormActions,
   type Hardware, type Selection, type View} from './model';
 import {draw as drawControls, launchers} from './view';
@@ -78,6 +79,7 @@ function create<CurrentView extends View>(options: BoardControlOptions<CurrentVi
       capability.management = data.management;
       capability.routes = data.routes;
       capability.actions = data.supported ? supportedActions.filter(action => data.actions?.includes(action)) : [];
+      capability.verifyUSB = !!view.serial && capability.actions.includes('enter-download') && data.controlled_download_supported === true;
       drawLaunchers(capability, true);
     }).catch(() => { if (observed === capability) retryCapabilities = true; });
   }
@@ -86,7 +88,7 @@ function create<CurrentView extends View>(options: BoardControlOptions<CurrentVi
     if (!view?.connectionId || !capability || active || !current(capability) || pending.has(view.connectionId)
         || (!capability.actions.length && !capability.owner)) return;
     active = {view:{key:view.key, serial:view.serial, connectionId:view.connectionId}, capability,
-      phase:'ready', status:'', transport:'', taskId:''};
+      phase:'ready', verifyUSB:!!capability.verifyUSB, status:'', transport:'', taskId:''};
     draw(active);
     dialog.showModal();
     if (capability.management?.provider === 'bmc') {
@@ -116,33 +118,49 @@ function create<CurrentView extends View>(options: BoardControlOptions<CurrentVi
     const requestId = Array.from(browser.crypto.getRandomValues(new Uint8Array(16)),
       byte => byte.toString(16).padStart(2, '0')).join('');
     const query = new URLSearchParams({key:view.key, serial:view.serial || '', connection_id:view.connectionId});
+    const resolve = action === 'enter-download' && capability.verifyUSB && selection.verifyUSB;
+    const kind = 'hardware-' + action;
+    const matches = (task: Task) => task.targets?.length === 1 && task.targets[0]?.serial === view.serial
+      && task.targets[0]?.connection_id === view.connectionId;
     try {
       const receipt = await client.start({key:view.key, serial:view.serial, connection_id:view.connectionId,
-        kind:'hardware-' + action, actor:'web', request_id:requestId, wiring_revision:capability.wiring?.revision || ''}, task => {
+        kind, actor:'web', request_id:requestId, wiring_revision:capability.wiring?.revision || '',
+        ...(resolve ? {resolve_flash_target:true} : {})}, task => {
+        if (resolve && (task.kind !== kind || task.request_id !== requestId || !matches(task)))
+          throw new Error('任务响应与请求不匹配');
         selection.taskId = task.id;
         if (current(capability)) options.onTask?.();
         const transport = taskControlTransport(task);
-        if (transport && transport !== selection.transport && present(selection)) {
-          selection.transport = transport;
+        const phase = resolve && phaseLabel(task.progress?.phase);
+        if (present(selection) && (transport && transport !== selection.transport || phase && phase !== selection.status)) {
+          if (transport) selection.transport = transport;
+          if (phase) selection.status = phase;
           draw(selection);
         }
-      }, view, {query, requireMatchingSubmission:true, matches:task => {
-        const target = task.targets?.[0];
-        return task.targets?.length === 1 && target?.serial === view.serial && target?.connection_id === view.connectionId;
-      }});
+      }, view, {query, requireMatchingSubmission:true, matches});
       if (!present(selection)) return;
-      close();
       let message = '操作已完成。';
-      if (receipt?.control_result === 'acknowledged') message = '控制请求已确认，请查看终端启动输出。';
-      if (receipt?.control_result === 'written') message = '串口命令已写入，尚未收到控制器确认。';
+      if (resolve) {
+        const target = receipt?.flash_target;
+        if (!target?.target_id || !target.target_generation || target.serial !== view.serial
+            || receipt?.control?.observation !== 'usb-identity-verified')
+          throw new Error('尚未核对到该板的 USB 身份，请检查原控制任务和刷机线。');
+        message = '已进入下载模式，已核对刷机 USB。';
+      } else if (receipt?.control_result === 'acknowledged') message = '控制请求已确认，请查看终端启动输出。';
+      else if (receipt?.control_result === 'written') message = '串口命令已写入，尚未收到控制器确认。';
+      close();
       const label = controlTransportLabel(receipt?.control) || selection.transport;
       options.notice?.(label ? label + ' · ' + message : message, options.getView(), selection.taskId);
     } catch (error) {
       if (!present(selection)) return;
-      const failure = error as {submissionUnknown?: boolean; message?: string} | null;
+      const failure = error as {submissionUnknown?: boolean; message?: string; task?: Task} | null;
       selection.phase = 'failed';
       selection.status = failure?.submissionUnknown
         ? '提交结果未知，请先在任务中检查记录。请求编号 ' + requestId : failure?.message || String(error);
+      if (resolve && failure?.task?.result?.control?.acknowledged && !selection.status.startsWith('控制器已确认')) {
+        const prefix = '控制器已确认，刷机 USB 核对未完成。';
+        selection.status = (browser.DeckLabI18n?.translate(prefix) ?? prefix) + ' ' + selection.status;
+      }
       draw(selection);
     } finally {
       pending.delete(view.connectionId);

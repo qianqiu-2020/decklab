@@ -25,7 +25,7 @@ func (s *Station) flashCapabilities(r request) (object, error) {
 		}
 		_, e = s.route(v.serial(), r.actor, "enter-download")
 		return object{"supported": false, "board_serial": v.serial(), "modes": []string{}, "artifacts": []object{}, "storages": []object{},
-			"can_upload": false, "controlled_download_supported": v.live() && (r.actor == "web" || r.flashMaintainer) && e == nil,
+			"can_upload": false, "controlled_download_supported": e == nil && s.canResolveDownload(r, v),
 			"reason": "请先选择已核实的 USB 下载设备。"}, nil
 	}
 	var gen *string

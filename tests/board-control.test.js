@@ -7,7 +7,7 @@ const source = ['tasks.js', 'board-control.js'].map(name => readAsset('static/' 
 class Element {
   constructor(tag = 'div') {
     this.tagName = tag; this.events = {}; this.children = []; this.text = ''; this.value = '';
-    this.hidden = false; this.disabled = false; this.onclick = null;
+    this.hidden = false; this.disabled = false; this.onclick = null; this.onchange = null;
   }
   set textContent(value) { this.text = value; this.children = []; }
   get textContent() { return this.text + this.children.map(node => node.textContent).join(''); }
@@ -119,6 +119,71 @@ function harness({owner = false} = {}) {
   assert.equal(next.get('board-control-dialog').open, false, 'success closes the dialog');
   assert.deepEqual(next.notices, ['Home Assistant（网络） · 控制请求已确认，请查看终端启动输出。']);
   assert.deepEqual(next.receipted, [['A', 'download']]);
+
+  const usbControls = {supported:true, actions:['reset', 'enter-download'], controlled_download_supported:true,
+    wiring:{name:'Fixture', number:0, revision:'revision-0'}};
+  const verified = {id:'verified', actor:'web', state:'completed', outcome:'observed', result:{
+    control_result:'acknowledged', control:{transport:'serial', observation:'usb-identity-verified'},
+    flash_target:{target_id:'bootrom', target_generation:'generation-2', serial:'SN-A'}}};
+  for (const scenario of ['verified', 'lost', 'wrong-board', 'wrong-connection', 'missing-id', 'unverified', 'timeout', 'control-only', 'reset']) {
+    const power = harness({owner:true});
+    power.select(power.ctx);
+    power.requests[0].reply(usbControls); await drain();
+    power.get('b-board-control').click();
+    const verify = power.get('board-control-verify-usb');
+    assert.equal(verify.checked, true);
+    if (scenario === 'control-only') {
+      verify.checked = false;
+      verify.events.change.call(verify, {type:'change', currentTarget:verify, target:verify});
+    }
+    const button = power.get(scenario === 'reset' ? 'board-control-reset' : 'board-control-enter-download');
+    button.click(); button.click();
+    const submitted = power.requests[1];
+    assert.equal(submitted.url, '/api/task-start');
+    assert.equal(submitted.body.wiring_revision, 'revision-0');
+    if (scenario === 'reset' || scenario === 'control-only') {
+      assert.equal('resolve_flash_target' in submitted.body, false);
+      replySubmission(submitted, {id:'control', state:'completed', result:{control_result:'acknowledged'}});
+      await drain();
+      assert.deepEqual(power.notices, ['控制请求已确认，请查看终端启动输出。']);
+    } else {
+      assert.equal(submitted.body.resolve_flash_target, true);
+      assert.equal(submitted.body.kind, 'hardware-enter-download');
+      assert.equal(submitted.body.connection_id, 'A1');
+      assert.equal(submitted.body.serial, 'SN-A');
+      if (scenario === 'lost') {
+        submitted.reject(new Error('connection lost')); await drain();
+        const lookup = power.requests[2];
+        assert.ok(lookup.url.endsWith('request_id=' + submitted.body.request_id));
+        lookup.reply({task:{...verified, kind:submitted.body.kind, request_id:submitted.body.request_id,
+          targets:[{serial:'SN-A', connection_id:'A1'}]}});
+      } else {
+        replySubmission(submitted, {id:verified.id, actor:'web', state:'running', progress:{phase:'checking-usb-identity'}});
+        await drain();
+        assert.match(power.get('board-control-status').textContent, /等待新 USB 连接/);
+        const task = {...verified, request_id:submitted.body.request_id, kind:submitted.body.kind,
+          targets:[{serial:'SN-A', connection_id:'A1'}],result:structuredClone(verified.result)};
+        if (scenario === 'wrong-board') task.result.flash_target.serial = 'SN-B';
+        if (scenario === 'wrong-connection') task.targets[0].connection_id = 'A2';
+        if (scenario === 'missing-id') delete task.result.flash_target.target_generation;
+        if (scenario === 'unverified') task.result.control.observation = 'not-checked';
+        if (scenario === 'timeout') Object.assign(task, {state:'failed', error:'USB timeout',
+          result:{control_result:'acknowledged', control:{acknowledged:true}}});
+        power.requests[2].reply({task});
+      }
+      await drain();
+      if (scenario === 'verified' || scenario === 'lost') {
+        assert.equal(power.get('board-control-dialog').open, false);
+        assert.match(power.notices[0], /已核对刷机 USB/);
+      } else {
+        assert.deepEqual(power.notices, []);
+        assert.equal(power.get('board-control-dialog').open, true);
+        assert.match(power.get('board-control-status').textContent, /任务详情/);
+        if (scenario === 'timeout') assert.match(power.get('board-control-status').textContent, /控制器已确认.*USB timeout/);
+      }
+    }
+    assert.equal(power.requests.filter(item => item.body).length, 1, scenario);
+  }
 
   next.get('b-board-control').click();
   next.get('board-control-enter-download').click();

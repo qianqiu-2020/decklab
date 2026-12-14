@@ -362,6 +362,7 @@
   #board-control-actions>button:hover:not(:disabled){border-color:var(--accent-line)}
   #board-control-actions>button .icon{width:30px;height:30px;color:var(--accent)}
   .board-control-route{color:var(--ink-2);font-size:11px;line-height:1.35;overflow-wrap:anywhere}
+  .board-control-verify{display:flex;align-items:center;gap:6px;margin-top:12px;font-size:13px}
   #board-control-status:empty{display:none}
   .console-layout{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0;flex:1;overflow:hidden}
   .console-layout.records-open{grid-template-columns:minmax(0,1fr) clamp(300px,var(--records-width,var(--records-default,360px)),calc(100% - 260px))}

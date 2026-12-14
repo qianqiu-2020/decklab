@@ -88,6 +88,27 @@ func TestDownloadCompanionCheckNeedsOriginalDisconnect(t *testing.T) {
 	check(true, true, false, "")
 }
 
+func TestHardwareDownloadCapability(t *testing.T) {
+	f := apiStation(t, false)
+	path := "hardware?serial=BOARD-1&connection_id=" + f.a.id
+	control, _ := f.resetFixture(t, "serial")
+	if f.call(t, path, nil, 200)["controlled_download_supported"] == true {
+		t.Fatal("offered USB verification without a flash executor")
+	}
+	f.s.config.Flash = func(context.Context, string, object, stationflash.EventSink) (object, error) {
+		t.Error("reading board controls must not probe USB")
+		return nil, nil
+	}
+	if f.call(t, path, nil, 200)["controlled_download_supported"] != true {
+		t.Fatal("missing USB verification on the live board's download action")
+	}
+	f.resetFixture(t, "network") // This controller only exposes reset.
+	if f.call(t, path, nil, 200)["controlled_download_supported"] == true {
+		t.Fatal("offered USB verification without a download action")
+	}
+	control.expect(t, "")
+}
+
 func TestResolvedBoardDownload(t *testing.T) {
 	for _, scenario := range []string{"echo", "bootrom-echo", "wrong", "swapped", "adb", "moved", "retry-enumeration", "duplicate", "usb-only", "unverified", "ram-reader", "ram-wrong"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -204,6 +225,11 @@ func TestResolvedBoardDownload(t *testing.T) {
 				}
 			} else {
 				args["connection_id"], args["kind"], args["resolve_flash_target"] = f.a.id, "hardware-enter-download", true
+				if scenario == "bootrom-echo" {
+					info := f.call(t, "hardware?serial="+board+"&connection_id="+f.a.id, nil, 200)
+					args["wiring_revision"] = text(child(info, "wiring"), "revision")
+					args["resolve_flash_target"] = info["controlled_download_supported"] == true
+				}
 			}
 			job := child(f.call(t, endpoint, args, 202), "task")
 			id := text(job, "id")
@@ -239,9 +265,16 @@ func TestResolvedBoardDownload(t *testing.T) {
 				t.Fatal("stale adb sent command")
 			}
 			if scenario == "bootrom-echo" {
+				// The workspace opens after the power dialog has closed. Its
+				// inventory round trip must preserve this exact BootROM attachment.
+				reopened := f.discoverOne(t)
+				if reopened["target_id"] != target["target_id"] || reopened["target_generation"] != target["target_generation"] ||
+					reopened["serial"] != board || reopened["mode"] != "bootrom" || reopened["supported"] != true {
+					t.Fatalf("lost verified BootROM on reopening: %+v", reopened)
+				}
 				path := "flash-capabilities?serial=" + board + "&target_id=" + text(target, "target_id") + "&target_generation=" + text(target, "target_generation")
 				caps := f.call(t, path, nil, 200)
-				if caps["mode"] != "bootrom" || caps["board_serial"] != board || caps["custom_fastboot_sequence"] != true {
+				if caps["mode"] != "bootrom" || caps["board_serial"] != board || caps["custom_fastboot_sequence"] != true || caps["supported"] != true {
 					t.Fatalf("BootROM unattached after UART confirmation: %+v", caps)
 				}
 			}

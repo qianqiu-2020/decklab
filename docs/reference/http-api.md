@@ -528,17 +528,20 @@ with controller reachability, verified board identity, agent availability and ob
 The observation does not grant serial access, power control or allocation.
 See [control adapters](../modules/hardware-control.md).
 
-Set `resolve_flash_target=true` on `hardware-enter-download` with a stable
-`request_id`. The Go coordinator requires owner authorization and the original
-online board connection. The older coordinator requires the current board
-execution lease. DeckLab snapshots the verified ADB USB socket and checks for a
-new download generation, including a USB 2/3 companion port when the kernel
-reports a reciprocal link. The original task returns `result.flash_target`
-for the accepted USB connection and retains the controller acknowledgement if
-identification fails. A BootROM connection without a serial needs EEPROM
-verification in a temporary RAM loader. The older coordinator may perform that
-read in a separate identity task and report `result.identity_task_id`.
-Entering download mode and resolving the USB target leave persistent storage untouched.
+When `/api/hardware` reports `controlled_download_supported=true`, the power
+dialog defaults to `resolve_flash_target=true` on `hardware-enter-download`.
+Send a stable `request_id`, the original live board connection and the current
+`wiring_revision`. Omit the flag for a control-only request. Connection-only
+grants cannot resolve a flashing target.
+
+DeckLab records the existing USB connections before issuing the control request.
+It checks a new attachment against the original port or a unique echo on the
+original UART. The original task returns `result.flash_target` with the serial,
+`target_id` and `target_generation` for that attachment. It retains the
+controller acknowledgement if resolution fails. A verified BootROM attachment
+can be reused while that generation is current. This check leaves BootROM
+running and does not replace the EEPROM check before storage writes. The
+separate USB-only workflow may need a temporary RAM loader to read the serial.
 
 If waiting expires before a download device is selected, `result.download_observation`
 records `original-adb-still-enumerated` when the original physical ADB enumeration
