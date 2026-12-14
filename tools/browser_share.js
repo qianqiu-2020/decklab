@@ -315,6 +315,21 @@ module.exports = async function checkShare({evaluate, rpc, until}) {
     'a late response neither replaces the new device nor reaches the clipboard');
     await close();
 
+    await menu('platform-menu', '#b-agent-share-all');
+    await evaluate('shareFixture.allowClipboard = true');
+    await click('#agent-share-create');
+    await wait(`${hasOutput} && shareFixture.copied === ${prompt}?.value`, 'station instructions match the clipboard');
+    await check(`shareFixture.copied.includes('list_devices') && !shareFixture.copied.includes('DEMO-002') &&
+      shareFixture.copied.includes(${output}.value) && !${by('#agent-share-copy-prompt')}`,
+      'station onboarding defers board selection until requested');
+    await click('#agent-share-dialog details summary');
+    await click('#agent-share-copy-json');
+    await check(`shareFixture.copied === ${output}.value`, 'JSON-only copy is directly importable');
+    await click('#agent-share-copy');
+    await check(`shareFixture.copied === ${prompt}.value && shareFixture.issued.length === 4`,
+      'copying the instructions again reuses the grant');
+    await close();
+
     await reload('foreign-mcp');
     await wait(`!${by('#b-agent-share-all')}.disabled`, 'wrong MCP path advertised by the simulated station');
     await menu('platform-menu', '#b-agent-share-all');

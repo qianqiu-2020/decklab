@@ -198,7 +198,7 @@ async function grantLifecycle() {
   await h.click('b-agent-share');
   assert.match(h.byId('agent-share-prompt-help').textContent, /生成授权后会附上 MCP 配置/);
   assert.doesNotMatch(h.byId('agent-share-dialog').textContent, /stdio|pip install|SKILL\.md/);
-  assert.equal(h.document.getElementById('agent-share-format'), null);
+  assert.ok(h.document.getElementById('agent-share-format') === null, 'unexpected element agent-share-format');
   assert.equal(h.byId('agent-share-scope').value, 'all');
   assert.match(h.byId('agent-share-prompt').value, /list_devices.*SN-A/);
   assert.doesNotMatch(h.byId('agent-share-prompt').value, /mcpServers|Bearer/);
@@ -270,13 +270,49 @@ async function grantLifecycle() {
   const previousField = h.byId('agent-share-text');
   await h.click('agent-share-close');
   assert.equal(previousField.value, '', 'closing the dialog erases the old field');
-  assert.equal(h.document.getElementById('agent-share-text'), null);
+  assert.ok(h.document.getElementById('agent-share-text') === null, 'unexpected element agent-share-text');
   h.select({key:'usb-attachment', label:'串口', alive:false});
   await h.click('b-agent-share');
-  assert.equal(h.document.getElementById('agent-share-copy-prompt'), null);
+  assert.ok(h.document.getElementById('agent-share-copy-prompt') === null, 'unexpected element agent-share-copy-prompt');
   h.change('agent-share-scope', 'device');
   assert.equal(h.byId('agent-share-scope').value, 'device', 'an unavailable port does not widen the grant');
   assert.equal(h.byId('agent-share-create').disabled, true);
+}
+
+async function stationGrantInstructions() {
+  const h = await fixture({public_origin:station});
+  h.select(boardA);
+  await h.click('b-agent-share-all');
+  assert.equal(h.byId('agent-share-scope').value, 'all');
+  assert.ok(h.document.getElementById('agent-share-copy-prompt') === null, 'unexpected element agent-share-copy-prompt');
+  await h.click('agent-share-create');
+  const text = h.copied.at(-1);
+  const json = h.byId('agent-share-text').value;
+  assert.match(text, /DeckLab MCP.*list_devices/);
+  assert.match(text, /指定.*设备/);
+  assert.doesNotMatch(text, /SN-A|Board A/);
+  assert.equal(text.split(json).length, 2);
+  assert.equal(h.byId('agent-share-prompt').value, text);
+  assert.equal(config(h).url, station + '/mcp');
+  await h.click('agent-share-copy-json');
+  assert.equal(h.copied.at(-1), json);
+  await h.click('agent-share-copy');
+  assert.equal(h.copied.at(-1), text);
+  assert.equal(h.count('/api/agent-share'), 1);
+  const preview = h.byId('agent-share-prompt');
+  h.change('agent-share-scope', 'device');
+  assert.doesNotMatch(preview.value, /Bearer/);
+  await h.click('agent-share-create');
+  assert.match(h.copied.at(-1), /list_devices.*SN-A/);
+  assert.doesNotMatch(h.copied.at(-1), /fixture-1/);
+  await h.click('agent-share-copy-prompt');
+  assert.doesNotMatch(h.copied.at(-1), /mcpServers|Bearer/);
+  h.change('agent-share-scope', 'all');
+  h.controls.rejectClipboard = h.controls.rejectNativeCopy = true;
+  await h.click('agent-share-create');
+  assert.match(h.byId('agent-share-status').textContent, /手动复制/);
+  assert.match(h.byId('agent-share-prompt').value, /list_devices[\s\S]*Bearer/);
+  await h.click('agent-share-close');
 }
 
 async function grantRaces() {
@@ -360,10 +396,10 @@ async function pageLinkRaces() {
   await h.click('b-device-share');
   const fallback = h.byId('share-link-copy');
   assert.equal(fallback.value, lan + '/share/fixture-web-link#device=SN-B');
-  assert.equal(h.document.activeElement, fallback);
+  assert.ok(h.document.activeElement === fallback, 'manual copy field must have focus');
   assert.equal(fallback.selectionEnd, fallback.value.length);
   h.select(boardA);
-  assert.equal(h.document.getElementById('share-link-copy'), null);
+  assert.ok(h.document.getElementById('share-link-copy') === null, 'unexpected element share-link-copy');
 }
 
 async function originAndAccess() {
@@ -449,10 +485,13 @@ async function namedCollaborator() {
   h.change('agent-share-name', '同事甲的调试 Agent', 'input');
   await h.click('agent-share-create');
   assert.equal(h.grants[0].name, '同事甲的调试 Agent');
+  assert.match(h.copied.at(-1), /list_devices[\s\S]*mcpServers/);
+  assert.doesNotMatch(h.copied.at(-1), /SN-A/);
 }
 
 async function main() {
   await grantLifecycle();
+  await stationGrantInstructions();
   await grantRaces();
   await pageLinkRaces();
   await originAndAccess();

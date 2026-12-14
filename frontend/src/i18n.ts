@@ -405,6 +405,11 @@
     '已有 MCP 连接时可直接复制设备任务提示。生成授权后会附上 MCP 配置。':
       'Copy the instructions if MCP is already set up. Generating access will append the MCP configuration.',
     '原始 MCP 配置': 'Raw MCP configuration',
+    '只复制 JSON': 'Copy JSON only',
+    '生成后可直接粘贴给 AI。内容包含工位接入说明和令牌，请只发给可信的客户端。':
+      'Paste the connection instructions and token into a trusted AI client only.',
+    '请按下方名称接入 DeckLab MCP，保留其他服务配置。先调用 list_devices，告诉我哪些设备在线，等我指定目标设备和任务后再操作。请勿在回复中显示令牌。':
+      'Connect to DeckLab MCP using the name below. Keep the other server settings. Call list_devices first and tell me which devices are online. Wait for me to specify the device and task before taking action. Do not include the token in your reply.',
     '如果已有可用的 DeckLab MCP 连接，请复用。否则将下方配置按名称加入客户端，再核对目标设备。':
       'Reuse an existing DeckLab MCP connection if available. Otherwise add the configuration below to the client under its given name, then verify the target device.',
     '使用已配置的 DeckLab MCP。先调用 list_devices 核对目标 {target}。本次只操作匹配的设备。找不到目标时，停止并告诉我。':

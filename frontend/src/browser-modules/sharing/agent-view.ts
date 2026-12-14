@@ -19,6 +19,7 @@ interface DialogProps {
   config: string;
   serviceName?: string;
   prompt: string;
+  hasTask: boolean;
   promptIncludesConfig: boolean;
   promptCopied: boolean;
   hint: string;
@@ -39,7 +40,7 @@ interface DialogProps {
   setConfigField(node: HTMLTextAreaElement | null): void;
   setPromptField(node: HTMLTextAreaElement | null): void;
   copy(config: boolean): void;
-  copyPrompt(): void;
+  copyPrompt(onlyTask: boolean): void;
   issue(): void;
   refresh(): void;
   revoke(grant: Grant): void;
@@ -68,7 +69,7 @@ function GrantRows({current, revoke}: Pick<DialogProps, 'current' | 'revoke'>) {
           onClick:() => revoke(grant)}, '撤销')))));
 }
 
-export function AgentSharing({current, endpoint, error, config, serviceName, prompt, promptIncludesConfig, promptCopied, hint, publicOrigin, fixedOrigin, canCreate,
+export function AgentSharing({current, endpoint, error, config, serviceName, prompt, hasTask, promptIncludesConfig, promptCopied, hint, publicOrigin, fixedOrigin, canCreate,
     delegated, role, availableRoles, openCollaboration, close, setScope, setMode, setAddress, setName, setRole,
     setEndpointField, setConfigField, setPromptField, copy, copyPrompt, issue, refresh, revoke}: DialogProps) {
   const createDisabled = !endpoint || current.creating || current.issued || !canCreate;
@@ -103,7 +104,7 @@ export function AgentSharing({current, endpoint, error, config, serviceName, pro
       h('label', null, 'Agent 可访问的服务地址', h('input', {id:'agent-share-url', type:'url', spellcheck:false,
         placeholder:'http://上位机IP:8898', value:current.address, readOnly:fixedOrigin,
         onInput:(event: AddressChange) => setAddress(event.currentTarget.value)}))),
-    !prompt && h('p', null, '将生成的配置作为新条目添加到 MCP 客户端。手动添加时，使用生成的名称、下方地址和配置中的 Bearer 令牌。'),
+    !prompt && h('p', null, '生成后可直接粘贴给 AI。内容包含工位接入说明和令牌，请只发给可信的客户端。'),
     h('div', {className:'agent-share-endpoint'},
       h('label', {className:'agent-share-launcher'}, 'MCP 服务地址',
         h('input', {id:'agent-share-endpoint', type:'url', readOnly:true, spellcheck:false, 'data-i18n-ignore':'',
@@ -113,10 +114,10 @@ export function AgentSharing({current, endpoint, error, config, serviceName, pro
     h('p', {id:'agent-share-mcp-status', role:'status', hidden:!error}, error),
     h('div', {className:'agent-share-actions'},
       h('button', {className:'pri', type:'button', id:'agent-share-create', hidden:current.issued, disabled:createDisabled,
-        onClick:issue}, prompt ? '生成并复制给 AI' : '生成并复制'),
+        onClick:issue}, '生成并复制给 AI'),
       h('button', {className:'pri', type:'button', id:'agent-share-copy', hidden:!current.issued, disabled:!config,
-        onClick:() => copy(true)}, prompt ? '再次复制给 AI' : '再次复制'),
-      prompt && h('button', {type:'button', id:'agent-share-copy-prompt', onClick:copyPrompt}, '复制设备任务提示'),
+        onClick:() => copyPrompt(false)}, '再次复制给 AI'),
+      hasTask && h('button', {type:'button', id:'agent-share-copy-prompt', onClick:() => copyPrompt(true)}, '复制设备任务提示'),
       h('span', {id:'agent-share-status', role:'status'}, current.notice)),
     prompt && h(Fragment, null,
       h('label', {htmlFor:'agent-share-prompt'}, '给 AI 的内容'),
@@ -128,7 +129,9 @@ export function AgentSharing({current, endpoint, error, config, serviceName, pro
         'data-includes-config':String(promptIncludesConfig), 'data-i18n-ignore':'', value:prompt, ref:setPromptField})),
     config && h('p', null, 'MCP 配置名称', ' ', h('code', {id:'agent-share-service-name'}, serviceName)),
     config && h('p', null, '如需隔离会话，请在客户端为每个会话或项目只启用对应的授权配置。'),
-    prompt ? h('details', {hidden:!config}, h('summary', null, '原始 MCP 配置'), rawConfig) : rawConfig,
+    h('details', {hidden:!config}, h('summary', null, '原始 MCP 配置'),
+      h('button', {type:'button', id:'agent-share-copy-json', disabled:!config, onClick:() => copy(true)}, '只复制 JSON'),
+      rawConfig),
     h('div', {className:'agent-share-head agent-share-list-head'},
       h('strong', null, delegated ? '我发放的授权' : '全站已有授权'),
       h('button', {id:'agent-share-refresh', type:'button', onClick:refresh}, '刷新')),
