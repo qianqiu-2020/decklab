@@ -188,6 +188,7 @@ type attachment struct {
 	stop                 chan struct{}
 	done                 chan struct{}
 	write                sync.Mutex
+	lastTerminalInput    time.Time // protected by write, scoped to this connection
 	// The reader, private capture and board switch serialize on dispatch. One line
 	// descriptor is transferred between consecutive attachment generations.
 	dispatch     sync.Mutex

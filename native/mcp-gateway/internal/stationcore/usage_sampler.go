@@ -233,9 +233,10 @@ func (s *Station) usageSerial(ctx context.Context, v view) usageReading {
 	j := job{s: s, r: request{ctx: ctx, actor: "service"}, ctx: ctx, target: v, kind: "board-usage"}
 	script := stationadb.UsageCommand([]string{v.serial()}, "", address != "")
 	output, e := j.idleCommand("(\n"+script+"\n) 2>/dev/null | sed 's/^/SD_USAGE_/'", func() error {
-		// idleCommand holds the writer mutex. A fragment may still be pending
-		// even after a browser has released its input claim.
-		if len(v.a.commands) != 0 || v.a.capturePaused() || v.a.status() != nil {
+		// idleCommand holds the writer mutex. Leave the terminal available
+		// between interactive commands, even when the prompt has returned.
+		if time.Since(v.a.lastTerminalInput) < 10*time.Second || len(v.a.commands) != 0 ||
+			v.a.capturePaused() || v.a.status() != nil {
 			return problem(423, "serial input busy")
 		}
 		return s.checkADBBoard(ctx, v)

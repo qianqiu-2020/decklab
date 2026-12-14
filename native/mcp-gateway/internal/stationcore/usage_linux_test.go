@@ -147,6 +147,67 @@ func TestUsageBoardBatch(t *testing.T) {
 	}
 }
 
+func TestUsageSerialPacesIdleFrame(t *testing.T) {
+	f := apiStation(t, false)
+	head := f.a.stream.cursor()
+	denied := fmt.Errorf("lease changed")
+	var calls int
+	c := console{ctx: t.Context(), a: f.a, idleAt: &head, capture: newWindow(4096), guard: func(context.Context) error {
+		calls++
+		switch calls {
+		case 3:
+			// The first burst has reached the shell. Its echo is not a
+			// change to the idle prompt observed before the first write.
+			f.a.stream.append([]byte("echo"))
+		case 5:
+			return denied
+		}
+		return nil
+	}}
+	frame := strings.Repeat("0123456789", 18) + "\r"
+	if err := c.write(frame); err != denied {
+		t.Fatalf("expected the third burst to stop at its guard, got %v", err)
+	}
+	f.expect(t, frame[:64])
+	f.expect(t, "")
+
+	// A new idle write must still reject the stale cursor before sending.
+	if err := c.write(frame); err == nil {
+		t.Fatal("wrote after the idle prompt changed")
+	}
+	f.expect(t, "")
+
+	// If even transmission alone would exceed the budget, do not leave
+	// part of the sample in the interactive shell.
+	head = f.a.stream.cursor()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	c.ctx = ctx
+	if err := c.write(strings.Repeat(frame, 12)); err != context.DeadlineExceeded {
+		t.Fatalf("expected a short budget to stop the sample, got %v", err)
+	}
+	f.expect(t, "")
+}
+
+func TestUsageYieldsAfterInteractiveInput(t *testing.T) {
+	f := apiStation(t, false)
+	v := view{f.a, f.a.board}
+	f.a.write.Lock()
+	f.a.newline = "\r"
+	f.a.write.Unlock()
+	f.call(t, "session-send", object{"serial": v.serial(), "connection_id": v.connection(), "client_id": "tab", "data": "\r"}, 200)
+	f.expect(t, "\r")
+	f.v.feed(t, "\r\nroot@fixture:~# ")
+	awaitBytes(t, f.a, "\r\nroot@fixture:~# ")
+	if !f.a.idleSerial(nil) {
+		t.Fatal("expected a complete prompt")
+	}
+	if f.s.usageSerial(t.Context(), v).sample != nil {
+		t.Fatal("recent interactive input was ignored")
+	}
+	f.expect(t, "")
+}
+
 func TestUsagePrivateFallback(t *testing.T) {
 	f := apiStation(t, false)
 	f.ip()
@@ -179,7 +240,7 @@ func TestUsagePrivateFallback(t *testing.T) {
 	awaitBytes(t, f.a, "root@fixture:~# ")
 	done := make(chan usageReading, 1)
 	go func() { done <- s.usageFallback(ctx, v, usagePin{}) }()
-	wire := f.readWire(t, "", "unset __decklab_transfer __decklab_transfer_nl\r")
+	wire := f.readWireTimeout(t, "", "unset __decklab_transfer __decklab_transfer_nl\r", 10*time.Second)
 	marker := regexp.MustCompile(`([0-9a-f]{24})__`).FindStringSubmatch(wire)
 	if len(marker) != 2 || !strings.Contains(wire, "SD_USAGE_") {
 		t.Fatal("private idle command missing")
@@ -203,7 +264,7 @@ func TestUsagePrivateFallback(t *testing.T) {
 	}
 	// A failed pinned login may use an idle private serial sample.
 	go func() { done <- s.usageFallback(ctx, v, reading.pin) }()
-	wire = f.readWire(t, "", "unset __decklab_transfer __decklab_transfer_nl\r")
+	wire = f.readWireTimeout(t, "", "unset __decklab_transfer __decklab_transfer_nl\r", 10*time.Second)
 	marker = regexp.MustCompile(`([0-9a-f]{24})__`).FindStringSubmatch(wire)
 	if len(marker) != 2 {
 		t.Fatal("private fallback frame missing")

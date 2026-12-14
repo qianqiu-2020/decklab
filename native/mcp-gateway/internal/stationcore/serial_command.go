@@ -59,32 +59,44 @@ type consoleSettings struct {
 }
 
 func (c console) write(line string) error {
+	// Keep one deadline for the whole write, including the pauses.
+	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+	defer cancel()
+	c.ctx = ctx
+
 	// The shell's line length and the UART's receive capacity are different
-	// limits. Even one short assignment can overrun a slow console. Leave
-	// wire time plus a quiet interval and recheck ownership for every burst.
-	// Probe frames, their verification request and the execute line are ASCII.
-	const burst = 32
-	for c.verifyProbe && len(line) > burst {
-		if err := c.writeBurst(line[:burst]); err != nil {
-			return err
-		}
-		line = line[burst:]
-		wire := burst * 10 * time.Second / time.Duration(max(1, c.a.settings.Baud))
-		select {
-		case <-c.ctx.Done():
-			return c.ctx.Err()
-		case <-time.After(wire + 10*time.Millisecond):
+	// limits. Private idle samples can overrun the same port just after
+	// identification. User input and file transfers keep their own pacing.
+	const burst, quiet = 32, 10 * time.Millisecond
+	idleSample := c.idleAt != nil && c.capture != nil
+	if !c.verifyProbe && !idleSample || len(line) <= burst {
+		return c.writeBurst(line, 0)
+	}
+	baud := time.Duration(max(1, c.a.settings.Baud))
+	// Do not start a background command which cannot fit the write budget.
+	if idleSample {
+		need := time.Duration(len(line))*10*time.Second/baud + time.Duration((len(line)-1)/burst)*quiet
+		if deadline, _ := ctx.Deadline(); time.Until(deadline) <= need {
+			return context.DeadlineExceeded
 		}
 	}
-	return c.writeBurst(line)
+	for off := 0; ; off += burst {
+		end := min(off+burst, len(line))
+		if err := c.writeBurst(line[off:end], off); err != nil || end == len(line) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(burst*10*time.Second/baud + quiet):
+		}
+	}
 }
 
-func (c console) writeBurst(line string) error {
+func (c console) writeBurst(line string, offset int) error {
 	if e := c.ctx.Err(); e != nil {
 		return e
 	}
-	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
-	defer cancel()
 	c.a.preventProbe()
 	beforeWrite := func(ctx context.Context, written int) error {
 		if err := c.guard(ctx); err != nil {
@@ -92,12 +104,12 @@ func (c console) writeBurst(line string) error {
 		}
 		// Recheck after admission and opening the writer. Once a byte has
 		// been sent, a new cursor can be our own command echo.
-		if written == 0 && c.idleAt != nil && (c.a.stream.cursor() != *c.idleAt || c.a.input.owner() != nil) {
+		if c.idleAt != nil && (c.a.input.owner() != nil || offset+written == 0 && c.a.stream.cursor() != *c.idleAt) {
 			return problem(409, "console no longer idle")
 		}
 		return nil
 	}
-	n, e := c.a.device.Write(ctx, []byte(line), stationuart.WriteGuards{BeforeOpen: c.guard, BeforeWrite: beforeWrite})
+	n, e := c.a.device.Write(c.ctx, []byte(line), stationuart.WriteGuards{BeforeOpen: c.guard, BeforeWrite: beforeWrite})
 	if e != nil {
 		return e
 	}

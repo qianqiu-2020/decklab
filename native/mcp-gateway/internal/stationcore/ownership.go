@@ -289,6 +289,9 @@ func (s *Station) control(r request, v view) (object, error) {
 		}
 		return nil
 	}})
+	if n > 0 {
+		a.lastTerminalInput = time.Now()
+	}
 	if e != nil {
 		var rejected *stationtask.QueueFailure
 		if n == 0 && (errors.As(e, &rejected) || errors.Is(e, stationaccess.ErrDenied) || errors.Is(e, stationtask.ErrRegistryLost)) {
