@@ -92,6 +92,40 @@ func bearer(r *http.Request, token string) *http.Request {
 	r.Header.Set("Authorization", "Bearer "+token)
 	return r
 }
+
+func TestSerialInputDerivesOwnerBeforeReportingBlockingTask(t *testing.T) {
+	const id = "0123456789abcdef01234567"
+	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		m := object{"ok": false, "error": "UART identification requires recovery"}
+		switch r.Header.Get("X-DeckLab-Owner") {
+		case "1":
+			m["blocking_task_id"] = id
+		case "0":
+		default:
+			t.Error("serial owner status not sent to collector")
+		}
+		reply(w, 423, m)
+	}, nil)
+	token, _, err := s.cfg.Store.Invite(t.Context(), "Guest", "operator", false, 3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := call(t, s, request("/share/"+token, ""), 303).Result().Cookies()[0]
+	for _, path := range []string{"/api/session-send", "/api/send"} {
+		body := `{"key":"pending","sid":"serial","data":"\u0003"}`
+		owner := bearer(request(path, body), s.admin())
+		owner.Header.Set("X-DeckLab-Owner", "0")
+		if output(t, call(t, s, owner, 423))["blocking_task_id"] != id {
+			t.Error("missing original task", path)
+		}
+		guest := request(path, body)
+		guest.AddCookie(member)
+		guest.Header.Set("X-DeckLab-Owner", "1")
+		if has(output(t, call(t, s, guest, 423)), "blocking_task_id") {
+			t.Error("member received private task id", path)
+		}
+	}
+}
 func issue(t *testing.T, s *Server, scope, role string) string {
 	t.Helper()
 	token, _, e := s.cfg.Store.Issue(t.Context(), stationaccess.GrantRequest{Scope: scope, Role: role, Serial: "ok", Key: "port", Connection: "link"})
