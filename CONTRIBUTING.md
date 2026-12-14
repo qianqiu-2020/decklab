@@ -15,7 +15,11 @@ lists current guides. Git history retains completed plans and old investigations
 
 ## Development checks
 
-Install the locked dependencies with `npm --prefix frontend ci`. Run `python3 tools/dev.py` and open http://127.0.0.1:8899/ for a live development session. The [simulated station](docs/operations/demo.md) uses the Go implementation with an isolated store. Run these checks from the repository root.
+Install the locked dependencies with `npm --prefix frontend ci`. Run `python3 tools/dev.py` and open http://127.0.0.1:8899/ for a live development session. The [simulated station](docs/operations/demo.md) uses the Go implementation with an isolated store.
+
+For a quick first pass, run `python3 tools/check_changes.py`. Use `--list` to preview the selection or `--base <commit>` to include committed changes. It checks directly edited Go packages using the workstation build for the gateway, browser tests without Chromium, and matching Python test modules. Review any paths with no selected test. The full checks below also cover callers, other build modes, and integration behavior.
+
+Run these checks from the repository root.
 
 ```sh
 npm --prefix frontend run check

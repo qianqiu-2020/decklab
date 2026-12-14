@@ -5,8 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const {prepareElements, loadPreact} = require('./preact-dom');
 const {transformSync} = require('../frontend/node_modules/esbuild');
-const source = transformSync(fs.readFileSync(path.join(__dirname, '../static/flashing.js'), 'utf8'),
-  {format:'cjs'}).code;
+const flashScript = new vm.Script(transformSync(fs.readFileSync(path.join(__dirname, '../static/flashing.js'), 'utf8'),
+  {format:'cjs'}).code, {filename:'flashing.js'});
 
 class Element {
   constructor(tag = 'div', register) {
@@ -85,7 +85,7 @@ function harness(storage, controls = {}, now = Date.now) {
   sandbox.window = sandbox;
   sandbox.confirm = controls.confirm || (() => true);
   loadPreact(sandbox);
-  vm.runInNewContext(source, sandbox);
+  flashScript.runInNewContext(sandbox);
   const api = sandbox.module.exports.flashing.create({byId: get, formatBytes: value => value + ' B', ...controls,
     openImageStore: (choose,picker) => {imageChoice=choose;imagePicker=picker;},
     fetch: (url, options = {}) => new Promise((resolve, reject) => { paths.push(String(url).split('?')[0]); requests.push({url, options,

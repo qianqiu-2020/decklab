@@ -1,0 +1,112 @@
+"""Run a first pass on edited packages. The complete CI suites still run before release."""
+import argparse
+import os
+from pathlib import Path, PurePosixPath
+import shlex
+import shutil
+import subprocess
+import sys
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PYTHON = sys.executable
+GO_MODULES = {'native/mcp-gateway', 'native/fleet-center', 'native/desktop-worker'}
+STATION = ('-timeout=15m', '-tags', 'decklab_registry_slice', '-modfile=registry-slice.mod')
+WEB_SUITES = ('frontend', 'share', 'image-store', 'desktop', 'browser-process')
+
+
+def changes(root, base):
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=root)
+
+    revision = git('rev-parse', '--verify', '--end-of-options', base + '^{commit}').decode().strip()
+    # A move can affect both the original and the destination package.
+    tracked = git('diff', '--name-only', '--no-renames', '-z', revision, '--')
+    new = git('ls-files', '-z', '--others', '--exclude-standard')
+    return revision, {os.fsdecode(name) for name in (tracked + new).split(b'\0') if name}
+
+
+def plan(root, paths):
+    commands, unhandled = [], []
+    modules, suites = {}, set()
+    browser = docs = contract = workflows = False
+    for name in sorted(paths):
+        path = PurePosixPath(name)
+        module = '/'.join(path.parts[:2])
+        if module in GO_MODULES and path.suffix in ('.go', '.mod', '.sum', '.c', '.h'):
+            packages = modules.setdefault(module, set())
+            if path.suffix in ('.mod', '.sum') or not any((root / path.parent).glob('*.go')):
+                packages.add('./...')
+            else:
+                package = path.parent.relative_to(module).as_posix()
+                packages.add('.' if package == '.' else './' + package)
+            contract |= module == 'native/mcp-gateway'
+        elif name == 'native/mcp-gateway/mcp-catalog.json' or name.startswith('tests/contracts/'):
+            contract = True
+        elif name.startswith(('frontend/', 'static/', 'tests/frontend-fixtures/')) or name == 'index.html':
+            browser = True
+        elif (path.parent == PurePosixPath('tests') and name.endswith('.js')
+              and '-browser.' not in name and '-browser-' not in name):
+            browser = True
+        elif name.startswith(('.github/workflows/', '.github/actions/')) and shutil.which('actionlint'):
+            workflows = True
+        elif name.endswith('.md'):
+            docs = True
+        elif name == 'rescue.sh':
+            commands.append(('bash', '-n', name))
+        elif name in ('tools/build_deb.py', 'packaging/postinst', 'packaging/prerm', 'packaging/postrm'):
+            suites.update(('test_package.py', 'test_deb_archive.py'))
+        elif name == 'tools/check_native_install.py':
+            suites.add('test_native_install.py')
+        elif name.startswith('tools/') and path.suffix == '.py':
+            suite = 'test_' + path.name
+            if (root / 'tests' / suite).is_file():
+                suites.add(suite)
+            else:
+                unhandled.append(name)
+        elif path.parent == PurePosixPath('tests') and path.match('test_*.py') and (root / path).is_file():
+            suites.add(path.name)
+        else:
+            unhandled.append(name)
+
+    if workflows:
+        commands.append(('actionlint',))
+    if contract:
+        commands.append((PYTHON, 'tools/contract_snapshot.py'))
+    if docs:
+        commands.append((PYTHON, 'tools/check_public_docs.py'))
+    for module, packages in sorted(modules.items()):
+        targets = ['./...'] if './...' in packages else sorted(packages)
+        options = STATION if module == 'native/mcp-gateway' else ()
+        commands.append(('go', '-C', module, 'test', '-p=1', *options, *targets))
+    if browser:
+        commands.append((PYTHON, 'tools/frontend_assets.py'))
+        # The frontend entry already imports the flashing and board suites.
+        for suite in WEB_SUITES:
+            commands.append(('node', 'tests/' + suite + '.test.js'))
+    for suite in sorted(suites):
+        commands.append((PYTHON, '-m', 'unittest', 'discover', '-s', 'tests', '-p', suite))
+    return commands, unhandled
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--base', default='HEAD', help='compare the working tree to this commit')
+    parser.add_argument('--list', action='store_true', help='show selections without running checks')
+    args = parser.parse_args()
+    revision, paths = changes(ROOT, args.base)
+    commands, unhandled = plan(ROOT, paths)
+    print(f'Focused checks for {len(paths)} changed paths against {revision[:12]}')
+    for name in unhandled:
+        print(f'No focused test selected for {name!r}')
+    for command in [('git', 'diff', '--check', revision, '--'), *commands]:
+        print(shlex.join(command), flush=True)
+        if not args.list:
+            status = subprocess.run(command, cwd=ROOT).returncode
+            if status:
+                return status
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

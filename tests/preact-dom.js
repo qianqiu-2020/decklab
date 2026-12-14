@@ -3,7 +3,8 @@ require('../tools/prepare_frontend');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const runtime = fs.readFileSync(path.join(__dirname, '../vendor/preact/preact.umd.js'), 'utf8');
+const runtime = new vm.Script(fs.readFileSync(path.join(__dirname, '../vendor/preact/preact.umd.js'), 'utf8'),
+  {filename:'preact.umd.js'});
 
 function nextSibling(node) {
   if (!node.parentNode) return null;
@@ -43,7 +44,7 @@ function prepareElements(Element) {
 
 function loadPreact(context) {
   context.document.createTextNode = value => new TextNode(value);
-  vm.runInNewContext(runtime, context, {filename:'preact.umd.js'});
+  runtime.runInNewContext(context);
 }
 
 module.exports = {prepareElements, loadPreact};

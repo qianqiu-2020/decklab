@@ -15,10 +15,12 @@ const {prepareElements, loadPreact} = require('./preact-dom');
 require('./i18n.test.js');
 const { TextDecoder } = require('node:util');
 
-const script = fs.readFileSync(path.join(__dirname, '..', 'static', 'ui-common.js'), 'utf8');
-const taskScript = readAsset('static/tasks.js').toString();
-const appScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8')
-  .replace(/\bimport\(url\)/g, 'importBrowserModule(url)');
+// Compile each bundle once. Every fixture still gets its own globals, DOM and timers.
+const staticDir = path.join(__dirname, '..', 'static');
+const commonScript = new vm.Script(fs.readFileSync(path.join(staticDir, 'ui-common.js'), 'utf8'), {filename:'index.html'});
+const taskScript = new vm.Script(readAsset('static/tasks.js').toString(), {filename:'tasks.js'});
+const appScript = new vm.Script(fs.readFileSync(path.join(staticDir, 'app.js'), 'utf8')
+  .replace(/\bimport\(url\)/g, 'importBrowserModule(url)'), {filename:'app.js'});
 
 class Element {
   constructor(tag = 'div') {
@@ -351,7 +353,7 @@ function harness(options = {}) {
     dialogs.push({kind: 'prompt', text});
     return options.prompt ? options.prompt(text, value) : '新编号';
   };
-  vm.runInNewContext(script, sandbox, { filename: 'index.html' });
+  commonScript.runInNewContext(sandbox);
   const flashCalls = [], flashImports = [];
   // Stub browser module loading in the VM. Chromium exercises the real imports.
   sandbox.importBrowserModule = async url => {
@@ -363,8 +365,8 @@ function harness(options = {}) {
       return {open: (...args) => flashCalls.push(args), refreshUSB:options.refreshUSB};
     }}};
   };
-  vm.runInNewContext(appScript, sandbox, { filename: 'app.js' });
-  vm.runInNewContext(taskScript, sandbox, { filename: 'tasks.js' });
+  appScript.runInNewContext(sandbox);
+  taskScript.runInNewContext(sandbox);
   if (options.wiring) {
     sandbox.dispatchEvent = () => {};
     vm.runInNewContext(readAsset('static/control-slots.js').toString(), sandbox);
