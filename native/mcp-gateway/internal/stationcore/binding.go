@@ -102,23 +102,28 @@ func (j *job) offer(o observations, ev stationuart.IdentityEvidence) error {
 	}
 	return refusal
 }
-func (j *job) blocked(e error) error {
+func (j *job) blocked(e error) (string, error) {
 	var q *stationtask.QueueFailure
-	if j.automatic || e == nil || !errors.As(e, &q) || q.Status != 423 || j.admission.Identify.BootMarker != "" {
-		return e
+	if e == nil || !errors.As(e, &q) || q.Status != 423 || j.admission.Identify == nil || j.admission.Identify.BootMarker != "" {
+		return "board identity could not be confirmed", e
 	}
 	detail := object{}
+	reason := stationtask.IdentityInputHeld
 	if id := stationtask.BlockingTask(e); id != "" {
 		detail["blocking_task_id"] = id
+		reason = stationtask.IdentityTaskHeld
 	} else if q.Detail == "execution lease requires recovery" {
 		detail["lease_block"] = "lease-recovery"
+		reason = stationtask.IdentityLeaseRecovery
 	} else {
 		detail["lease_block"] = "input-owned"
 	}
-	if err := j.change("identity-blocked", detail, ""); err != nil {
-		return err
+	if !j.automatic {
+		if err := j.change("identity-blocked", detail, ""); err != nil {
+			return reason, err
+		}
 	}
-	return e
+	return reason, e
 }
 
 // Bind under the same writer order as hotplug. The console command has already
@@ -167,9 +172,10 @@ func (j *job) bindIdentity(info object, ev stationuart.IdentityEvidence, pairing
 	if ev.EEPROM != "" {
 		reported = ev.EEPROM
 	}
+	reason := "board identity could not be confirmed"
 	defer func() {
 		if err != nil {
-			a.lastIdentity.Store(&identityFailure{reported, "board identity could not be confirmed"})
+			a.lastIdentity.Store(&identityFailure{reported, reason})
 		}
 	}()
 	if id.Failure != "" || id.Serial == "" {
@@ -228,7 +234,7 @@ func (j *job) bindIdentity(info object, ev stationuart.IdentityEvidence, pairing
 		}
 		q.ConflictResolution = &stationtask.ConflictResolution{Serial: serial, Actor: j.r.actor, DetectedAt: o.conflicts[serial], Reason: j.admission.Association.Reason}
 	}
-	return j.blocked(s.installBoard(j.ctx, v, old, q.Serial, id.Source, valid, func() (*stationtask.BoardRecord, error) {
+	reason, err = j.blocked(s.installBoard(j.ctx, v, old, q.Serial, id.Source, valid, func() (*stationtask.BoardRecord, error) {
 		reply, e := s.registry.Bind(j.ctx, q, valid)
 		if e == nil && reply.Pairing != nil {
 			p := reply.Pairing
@@ -241,6 +247,7 @@ func (j *job) bindIdentity(info object, ev stationuart.IdentityEvidence, pairing
 		}
 		return reply.Board, e
 	}))
+	return err
 }
 
 func (s *Station) installBoard(ctx context.Context, v view, old *board, serial, source string, valid func() bool, commit func() (*stationtask.BoardRecord, error)) error {

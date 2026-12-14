@@ -37,6 +37,7 @@ function create(options: Options) {
     client,
     loadCommands: options.loadCommands,
     showStatus: showTerminalStatus,
+    showTaskStatus: options.showTaskStatus,
     prepare(ctx, text, paste) {
       if (!paste && ctx.screenManaged && ctx.sid === 'serial' && !ctx.serialConfigured
           && /[^\r\n]/.test(text) && idleSerialPrompt(ctx)) {

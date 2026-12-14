@@ -2,9 +2,32 @@ package stationshell
 
 import (
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 )
+
+func TestProbePayloadRoundTrip(t *testing.T) {
+	value := "中文 '$()\\n'\nline two\n" + strings.Repeat("%s", 600)
+	encoded := ProbePayload("printf '%s' "+Quote(value), "fixture")
+	if !regexp.MustCompile(`^[a-zA-Z0-9_=/.:\\-]+$`).MatchString(encoded) {
+		t.Fatal("payload contains shell syntax")
+	}
+	for _, shell := range []string{"sh", "bash"} {
+		t.Run(shell, func(t *testing.T) {
+			if _, e := exec.LookPath(shell); e != nil {
+				t.Skip("shell not installed")
+			}
+			c := exec.Command(shell)
+			c.Stdin = strings.NewReader("__decklab_command='" + encoded + "'\n" + RunProbe + "\n")
+			got, err := c.Output()
+			raw, ok := Response(got, "fixture")
+			if err != nil || !ok || raw != value+"\n" {
+				t.Fatal("probe did not round trip", err, len(raw))
+			}
+		})
+	}
+}
 
 func TestFrameExactValues(t *testing.T) {
 	if _, e := exec.LookPath("sh"); e != nil {

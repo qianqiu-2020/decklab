@@ -292,6 +292,14 @@ func (s *Station) control(r request, v view) (object, error) {
 	if e != nil {
 		var rejected *stationtask.QueueFailure
 		if n == 0 && (errors.As(e, &rejected) || errors.Is(e, stationaccess.ErrDenied) || errors.Is(e, stationtask.ErrRegistryLost)) {
+			// Pending identification receipts are owner-only. The lease
+			// check already matched the exact attachment, without another
+			// potentially slow registry read under the terminal write lock.
+			if r.owner && r.actor == "web" && r.principal == nil && r.connection == "" && v.serial() == "" {
+				if id := stationtask.BlockingTask(e); id != "" {
+					return object{"blocking_task_id": id}, e
+				}
+			}
 			return nil, e
 		}
 		return object{"written": n, "outcome": "unknown"}, problem(502, "serial input unconfirmed; inspect the original terminal")

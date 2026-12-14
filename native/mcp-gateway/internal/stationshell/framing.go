@@ -21,9 +21,38 @@ func Quote(s string) string {
 func Command(command, nonce string) string {
 	return "sh -c " + Quote(command) + ` </dev/null; printf '\n%s%s:%s\n' '__DECKLAB_SERIAL_RC_' '` + nonce + `__' "$?"`
 }
-func Frame(script, nonce, newline string, transfer bool) string {
+
+func frameParts(script, nonce string) (string, string) {
 	begin := `printf '\n%s%s\n' '__SD_B_' '` + nonce + `__'; ` + script
 	end := `printf '\n%s%s\n' '__SD_E_' '` + nonce + "__'"
+	return begin, end
+}
+
+// ProbePayload is data until the sender verifies the copy held by the
+// remote shell. A missing quote or newline must not expose pieces of a
+// probe as standalone shell commands. POSIX printf %b needs no extra tool.
+func ProbePayload(script, nonce string) string {
+	begin, end := frameParts(script, nonce)
+	raw := begin + "\n" + end
+	var out strings.Builder
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || strings.IndexByte("_=/.-:", b) >= 0 {
+			out.WriteByte(b)
+			continue
+		}
+		out.WriteString(`\0`)
+		out.WriteByte('0' + b>>6)
+		out.WriteByte('0' + (b>>3)&7)
+		out.WriteByte('0' + b&7)
+	}
+	return out.String()
+}
+
+const RunProbe = `eval "$(printf '%b' "$__decklab_command")"; unset __decklab_command`
+
+func Frame(script, nonce, newline string, transfer bool) string {
+	begin, end := frameParts(script, nonce)
 	long := transfer
 	for l := range strings.SplitSeq(begin, "\n") {
 		long = long || len(l) > 512

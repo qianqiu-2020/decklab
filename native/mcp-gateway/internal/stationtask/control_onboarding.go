@@ -158,8 +158,11 @@ func checkPendingSlotUART(ctx context.Context, tx *sql.Tx, connection, taskID, u
 	if uartPath != "" {
 		pathResource = (uartIdentifyAttachment{Path: uartPath}).pathResource()
 	}
-	var held bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM flash_resource_holds h
+	var id, state string
+	var identify bool
+	err := tx.QueryRowContext(ctx, `SELECT h.task_id, h.state,
+		h.resource=? AND EXISTS(SELECT 1 FROM tasks owner WHERE owner.id=h.task_id AND owner.kind=?)
+		FROM flash_resource_holds h
 		WHERE (h.resource=? OR h.resource=? AND EXISTS(
 			SELECT 1 FROM tasks owner WHERE owner.id=h.task_id AND
 				(owner.kind=? OR owner.kind=? AND EXISTS(SELECT 1 FROM flash_details d
@@ -175,13 +178,21 @@ func checkPendingSlotUART(ctx context.Context, tx *sql.Tx, connection, taskID, u
 			 (t.kind=? AND json_type(d.document,'$.serial_rescue')='object' AND
 				(?='' OR json_extract(d.document,'$.serial_rescue.path')=?) AND
 				EXISTS(SELECT 1 FROM task_targets x WHERE x.task_id=t.id AND x.connection_id=?)))
-		)))`, "control-uart:"+connection, pathResource, serialRescueKind, uartIdentifyKind, taskID, controlDownloadKind,
-		uartIdentifyKind, sshOpenTask, uartPath, uartPath, connection, serialRescueKind, uartPath, uartPath, connection).Scan(&held)
+		)) LIMIT 1`, "control-uart:"+connection, uartIdentifyKind, "control-uart:"+connection, pathResource,
+		serialRescueKind, uartIdentifyKind, taskID, controlDownloadKind, uartIdentifyKind, sshOpenTask, uartPath,
+		uartPath, connection, serialRescueKind, uartPath, uartPath, connection).Scan(&id, &state, &identify)
+	if err == sql.ErrNoRows {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if held {
-		return &QueueFailure{423, "pending UART is reserved for slot identification"}
+	if identify {
+		detail := "UART identification in progress"
+		if state == "recovery" {
+			detail = "UART identification requires recovery"
+		}
+		return &resourceTaskConflict{&QueueFailure{423, detail}, id}
 	}
-	return nil
+	return &QueueFailure{423, "pending UART is reserved for slot identification"}
 }

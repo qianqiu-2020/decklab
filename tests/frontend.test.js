@@ -939,6 +939,32 @@ test('continuous slow device replies advance the directory with bounded periodic
   }
 });
 
+test('rejected serial interrupt opens only the blocking identification and never repeats the input', async () => {
+  const h = harness();
+  h.take('/api/access').resolve({board_recovery_authorized:true});
+  const board = {key:'pending', label:'待识别', dev:'COM5', alive:true, state:'pending', serial:'', connection_id:'fixture'};
+  const reason = '已读取板卡信息，原设备的执行占用待恢复。请打开已登记的设备，核实原操作停止后恢复执行占用。';
+  h.take('/api/devices').resolve({devices:[{...board, identity_error:reason, reported_serial:'FIXTURE'}]});
+  await drain();
+  assert.ok(h.get('grid').textContent.includes(reason));
+  const terminal = h.select('pending'), id = 'a'.repeat(24);
+  terminal.data('\x03');
+  h.sends()[0].resolve({ok:false, error:'UART identification requires recovery', blocking_task_id:id});
+  await drain();
+  const notice = h.get('d-status');
+  assert.match(notice.textContent, /确认停止并释放串口/);
+  notice.children[0].children.find(el => el.textContent === '任务详情').click();
+  const query = h.take('/api/task');
+  assert.ok(query.url.includes('id=' + id));
+  query.resolve({task:{id, kind:'identify', actor:'web', updated:10, state:'failed', outcome:'unknown',
+    targets:[{serial:'',connection_id:'fixture'}], flash:{identify_attachment:{path:'fixture'}},
+    result:{cleanup_confirmed:false}}});
+  await drain();
+  assert.match(h.get('diagnostics-body').textContent, /确认停止并释放串口/);
+  assert.deepEqual(h.sends().map(r => r.body.data), ['\x03']);
+  assert.ok(!h.requests.some(r => r.url === '/api/task-recovery'));
+});
+
 test('registry degradation overrides a pending claim, drops queued input and rejects late owners after recovery', async () => {
   const h = await setup({sse:true}), terminal = h.select('A'), stream = h.streams[0];
   const poll = async devices => {

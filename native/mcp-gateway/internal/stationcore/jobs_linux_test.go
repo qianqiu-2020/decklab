@@ -12,9 +12,13 @@ import (
 
 func (f *apiFixture) readWire(t *testing.T, id, end string) string {
 	t.Helper()
+	return f.readWireTimeout(t, id, end, 2*time.Second)
+}
+func (f *apiFixture) readWireTimeout(t *testing.T, id, end string, timeout time.Duration) string {
+	t.Helper()
 	var b [4096]byte
 	wire := ""
-	for until := time.Now().Add(2 * time.Second); time.Now().Before(until); {
+	for until := time.Now().Add(timeout); time.Now().Before(until); {
 		n, e := unix.Read(f.v.fd, b[:])
 		if e == unix.EAGAIN {
 			time.Sleep(time.Millisecond * 5)

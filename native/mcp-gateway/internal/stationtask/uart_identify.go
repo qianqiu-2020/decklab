@@ -16,6 +16,14 @@ import (
 
 const uartIdentifyKind = "identify"
 
+// Share the public explanations with the pending device card. Never copy
+// arbitrary registry errors or another actor's task details into inventory.
+const (
+	IdentityTaskHeld      = "已读取板卡信息，原任务仍占用设备，暂未更新身份。请查看占用任务。"
+	IdentityLeaseRecovery = "已读取板卡信息，原设备的执行占用待恢复。请打开已登记的设备，核实原操作停止后恢复执行占用。"
+	IdentityInputHeld     = "已读取板卡信息，原设备仍被其他操作者占用。请在原设备页面查看占用者，释放后再识别。"
+)
+
 func pendingUARTTaskKind(kind string) bool {
 	return kind == uartIdentifyKind || kind == sshOpenTask
 }
@@ -716,6 +724,12 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			if progress.Phase == "waiting-slot-boot" {
 				message = "串口控制器已确认复位，但原串口未收到系统启动输出"
 			}
+			if !clean && progress.Phase == "waiting-probe-response" {
+				message = "未收到完整的识别结果，串口仍被保留。请核实原操作已停止，再在任务详情中确认停止并释放串口。"
+			}
+			if !clean && progress.Phase == "sending-probe" {
+				message = "识别命令传输未确认，串口仍被保留。请核实原操作已停止，再在任务详情中确认停止并释放串口。"
+			}
 			if string(row.Result["code"]) == `"identity-mismatch"` {
 				outcome = "observed"
 				message = "当前串口未核实为已登记板卡，请核对接线后重新识别"
@@ -726,11 +740,11 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			}
 			switch string(row.Result["code"]) {
 			case `"board-identity-blocked"`:
-				message = "已读取板卡信息，原任务仍占用设备，暂未更新身份。请查看占用任务。"
+				message = IdentityTaskHeld
 			case `"board-identity-lease-recovery"`:
-				message = "已读取板卡信息，原设备的执行占用待恢复。请打开已登记的设备，核实原操作停止后恢复执行占用。"
+				message = IdentityLeaseRecovery
 			case `"board-identity-input-owned"`:
-				message = "已读取板卡信息，原设备仍被其他操作者占用。请在原设备页面查看占用者，释放后再识别。"
+				message = IdentityInputHeld
 			}
 			if binding.provisionsBootMarker() {
 				if row.Result["boot_marker_refusal"] != nil {

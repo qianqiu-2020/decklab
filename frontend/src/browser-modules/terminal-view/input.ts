@@ -10,6 +10,7 @@ interface Options {
   controlChanged(view: View, receipt: SendReceipt): void;
   loadCommands(): void;
   showStatus(message: string): void;
+  showTaskStatus?(ctx: View, message: string, taskId: string): void;
 }
 
 export function createTerminalInput(options: Options) {
@@ -24,7 +25,13 @@ export function createTerminalInput(options: Options) {
       const receipt = await options.client.send(ctx, item.data);
       if (!isCurrent(ctx)) return;
       if (!receipt.ok) {
-        options.showStatus(' 写入失败：' + (errorMessage(receipt.error) || ''));
+        const message = ' 写入失败：' + (errorMessage(receipt.error) || '');
+        const id = receipt.blocking_task_id;
+        if (options.showTaskStatus && ctx.sid === 'serial' && id && /^[0-9a-f]{24}$/.test(id)) {
+          options.showTaskStatus(ctx, message, id);
+        } else {
+          options.showStatus(message);
+        }
         if (receipt.code === 'session-controlled' && revision === ctx.inputOwnerRevision) options.controlChanged(ctx, receipt);
       } else if (/[\r\n]/.test(item.data)) {
         options.loadCommands();

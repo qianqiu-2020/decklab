@@ -3,6 +3,7 @@
 package stationcore
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -128,6 +129,58 @@ func (j *job) runIdentify() error {
 	}
 	return j.change("complete", result, "")
 }
+
+// Pace the long identification script for UARTs with limited receive
+// buffers. Verify the actual assembled bytes, not the terminal's input
+// echo, before allowing the separate execute line. Never replay a write.
+func (c console) stageProbe(script, nonce string) error {
+	// A 9600 baud console needs several seconds in each direction.
+	ctx, stop := context.WithTimeout(c.ctx, 30*time.Second)
+	defer stop()
+	c.ctx = ctx
+	capture := c.a.captureFrame(nonce)
+	defer c.a.finishFrame(capture)
+	c.capture = capture.w
+	want := stationshell.ProbePayload(script, nonce)
+	prefix := "__decklab_command="
+	for left := want; left != ""; {
+		n := min(len(left), 144)
+		part := left[:n]
+		left = left[n:]
+		if err := c.write(prefix + "'" + part + "'" + c.a.newline); err != nil {
+			return err
+		}
+		prefix = "__decklab_command=${__decklab_command}"
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	start := c.raw().cursor()
+	if err := c.write(`printf '\n%s%s:%s\n' '__SD_CHECK_' '` + nonce + `__' "$__decklab_command"` + c.a.newline); err != nil {
+		return err
+	}
+	prefixBytes := []byte("\n__SD_CHECK_" + nonce + "__:")
+	var match bool
+	_, err := c.wait(start, 20*time.Second, func(data []byte) bool {
+		_, data, found := bytes.Cut(data, prefixBytes)
+		if !found {
+			return false
+		}
+		line, _, done := bytes.Cut(data, []byte("\n"))
+		match = done && string(bytes.TrimSuffix(line, []byte("\r"))) == want
+		return done
+	})
+	if err != nil {
+		return err
+	}
+	if !match {
+		return problem(502, "serial probe delivery mismatch")
+	}
+	return nil
+}
+
 func (j *job) readIdentity(p profile, marker string) (object, stationuart.IdentityEvidence, error) {
 	none := stationuart.IdentityEvidence{}
 	a := j.target.a
@@ -160,6 +213,8 @@ func (j *job) readIdentity(p profile, marker string) (object, stationuart.Identi
 		}
 		script = init + " && { " + script + "; }"
 	}
+	// The simulated terminal decodes whole frames without a real shell.
+	c.verifyProbe = !j.s.config.simulated
 	raw, err := c.run(script, 30*time.Second, false, func() error {
 		if e := j.stage("sending-probe"); e != nil {
 			return e

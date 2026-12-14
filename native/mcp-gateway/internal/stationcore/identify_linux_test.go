@@ -3,6 +3,7 @@
 package stationcore
 
 import (
+	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/stationtask"
 	"fmt"
 	"net/http"
@@ -33,19 +34,74 @@ func pendingStation(t *testing.T) *apiFixture {
 func (f *apiFixture) identifyParams() object {
 	return object{"kind": "identify", "request_id": randomID(), "key": f.a.key(), "serial": f.a.serial(), "connection_id": f.a.id, "client_id": "tab-a"}
 }
+func (f *apiFixture) stagedProbe(t *testing.T, id string, damage bool) string {
+	t.Helper()
+	wire := f.readWireTimeout(t, id, "\"$__decklab_command\"\r", 9*time.Second)
+	lines := strings.Split(strings.TrimSuffix(wire, "\r"), "\r")
+	m := regexp.MustCompile(`'__SD_CHECK_' '([0-9a-f]{24}__)' `).FindStringSubmatch(lines[len(lines)-1])
+	if m == nil || strings.Contains(wire, "eval ") {
+		t.Fatal("missing check before execution")
+	}
+	var payload strings.Builder
+	prefix := "__decklab_command='"
+	for _, line := range lines[:len(lines)-1] {
+		if len(line) > 190 || !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, "'") {
+			t.Fatal("invalid staging line")
+		}
+		payload.WriteString(line[len(prefix) : len(line)-1])
+		prefix = "__decklab_command=${__decklab_command}'"
+	}
+	value := payload.String()
+	if !strings.Contains(value, m[1]) {
+		t.Fatal("missing frame nonce")
+	}
+	reply := value
+	if damage {
+		reply = value[:50] + "!" + value[51:]
+	}
+	f.v.feed(t, "\r\n__SD_CHECK_"+m[1]+":"+reply+"\r\n# ")
+	if !damage && f.readWire(t, id, "unset __decklab_command\r") != stationshell.RunProbe+"\r" {
+		t.Fatal("unexpected probe execution")
+	}
+	return value
+}
 func (f *apiFixture) sendProbe(t *testing.T, id, serial string) {
 	t.Helper()
 	if wire := f.readWire(t, id, "\r"); wire != "\r" {
 		t.Fatal("expected initial newline", len(wire))
 	}
 	f.v.feed(t, "root@fixture:~# ")
-	wire := f.readWire(t, id, "unset __decklab_command\r")
+	wire := f.stagedProbe(t, id, false)
 	m := regexp.MustCompile(`[0-9a-f]{24}__`).FindString(wire)
 	if m == "" || !strings.Contains(wire, "HOST=") || strings.Contains(wire, "BOOT_MARKER_STATUS=") {
 		t.Fatal("unexpected identification script")
 	}
 	f.v.feed(t, fmt.Sprintf("\r\n__SD_B_%s\r\nHOST=demo\r\nSERIAL=%s\r\nMODEL=fixture\r\nSSHD=inactive\r\nIP=eth0 192.0.2.1/24\r\n__SD_E_%s\r\n# ", m, serial, m))
 }
+func TestIdentifyDamagedProbeHeldUntilExplicitRecovery(t *testing.T) {
+	f := pendingStation(t)
+	args := f.identifyParams()
+	id := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
+	f.readWire(t, id, "\r")
+	f.v.feed(t, "root@fixture:~# ")
+	f.stagedProbe(t, id, true)
+	row := f.waitJob(t, id)
+	if row["state"] != "failed" || row["outcome"] != "unknown" || row["result"].(object)["cleanup_confirmed"] != false {
+		t.Fatal("uncertain probe was not retained", row["state"], row["outcome"])
+	}
+	f.expect(t, "")
+	input := object{"key": f.a.key(), "connection_id": f.a.id, "sid": "serial", "client_id": "tab-a", "data": "\x03"}
+	reply := f.call(t, "session-send", input, 423)
+	if reply["blocking_task_id"] != id || reply["error"] != "UART identification requires recovery" {
+		t.Fatal("missing pending UART recovery details", reply)
+	}
+	f.expect(t, "")
+	f.call(t, "task-recovery", object{"id": id, "expected_updated": row["updated"], "process_stopped_confirmed": true, "reason": "fixture command was never executed"}, 200)
+	f.expect(t, "")
+	f.call(t, "session-send", input, 200)
+	f.expect(t, "\x03")
+}
+
 func TestIdentifyTransaction(t *testing.T) {
 	for _, which := range []string{"pending", "known", "different", "occupied", "missing"} {
 		t.Run(which, func(t *testing.T) {
@@ -123,6 +179,43 @@ func TestIdentifyTransaction(t *testing.T) {
 	}
 }
 
+func TestIdentifyPendingCardReportsOriginalLeaseRecovery(t *testing.T) {
+	f := pendingStation(t)
+	old := randomID()
+	_, err := f.s.registry.Identity(t.Context(), stationtask.IdentityRequest{Action: "bind", Serial: "BOARD-1",
+		Path: "fixture-old", Device: "tty-old", ConnectionID: &old,
+		Info: []byte(`{"serial":"BOARD-1","serial_source":"device-tree","identity_status":"confirmed"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.s.registry.Lease(t.Context(), stationtask.LeaseRequest{Action: "claim", Serial: "BOARD-1", Actor: "web", ClientID: "old-tab", ConnectionID: old, TTL: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openFixtureRegistry(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("UPDATE board_input_owners SET state='recovery' WHERE serial='BOARD-1'"); err != nil {
+		t.Fatal(err)
+	}
+	id := text(f.call(t, "task-start", f.identifyParams(), 202)["task"].(object), "id")
+	f.sendProbe(t, id, "BOARD-1")
+	row := f.waitJob(t, id)
+	if row["state"] != "failed" || row["result"].(object)["code"] != "board-identity-lease-recovery" {
+		t.Fatal("missing lease recovery result", row["error"])
+	}
+	for _, device := range f.call(t, "devices", nil, 200)["devices"].([]any) {
+		d := device.(object)
+		if d["connection_id"] == f.a.id && d["reported_serial"] == "BOARD-1" && text(d, "serial") == "" &&
+			d["identity_error"] == row["error"] && strings.Contains(text(d, "identity_error"), "恢复执行占用") {
+			return
+		}
+	}
+	t.Fatal("pending card did not preserve the safe lease explanation")
+}
+
 func TestIdentifyExplicitAssociation(t *testing.T) {
 	f := pendingStation(t)
 	id := "BOARD-1"
@@ -150,7 +243,7 @@ func TestIdentifyExplicitAssociation(t *testing.T) {
 	task = text(f.call(t, "task-start", args, 202)["task"].(object), "id")
 	// The already-established shell does not require a second login.
 	f.v.feed(t, "\r\nroot@fixture:~# ")
-	wire := f.readWire(t, task, "unset __decklab_command\r")
+	wire := f.stagedProbe(t, task, false)
 	marker := regexp.MustCompile(`[0-9a-f]{24}__`).FindString(wire)
 	f.v.feed(t, "__SD_B_"+marker+"\r\nHOST=demo\r\nSERIAL=BOARD-1\r\nMODEL=fixture\r\nSSHD=inactive\r\n__SD_E_"+marker+"\r\n# ")
 	if row := f.waitJob(t, task); row["state"] != "completed" {
@@ -165,7 +258,7 @@ func TestIdentifyMarkerNoReplay(t *testing.T) {
 	id := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
 	f.readWire(t, id, "\r")
 	f.v.feed(t, "root@fixture:~# ")
-	wire := f.readWire(t, id, "unset __decklab_command\r")
+	wire := f.stagedProbe(t, id, false)
 	frame := regexp.MustCompile(`[0-9a-f]{24}__`).FindString(wire)
 	marker := regexp.MustCompile(`boot-[0-9a-f-]{36}`).FindString(wire)
 	if marker == "" || frame == "" {

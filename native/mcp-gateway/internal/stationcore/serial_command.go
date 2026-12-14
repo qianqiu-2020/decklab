@@ -45,12 +45,13 @@ func (j *job) serialCommand() (object, error) {
 }
 
 type console struct {
-	capture  *window
-	idleAt   *int64
-	ctx      context.Context
-	a        *attachment
-	guard    func(context.Context) error
-	settings consoleSettings
+	verifyProbe bool
+	capture     *window
+	idleAt      *int64
+	ctx         context.Context
+	a           *attachment
+	guard       func(context.Context) error
+	settings    consoleSettings
 }
 type consoleSettings struct {
 	ending, user, password string
@@ -207,7 +208,6 @@ func (c console) run(command string, timeout time.Duration, transfer bool, befor
 		return "", problem(409, "no confirmed console line ending")
 	}
 	nonce := randomID()
-	command = stationshell.Frame(command, nonce, c.a.newline, transfer)
 	if transfer {
 		capture := c.a.captureFrame(nonce)
 		defer c.a.finishFrame(capture)
@@ -218,6 +218,15 @@ func (c console) run(command string, timeout time.Duration, transfer bool, befor
 		if e := before(); e != nil {
 			return "", e
 		}
+	}
+	if c.verifyProbe {
+		if e := c.stageProbe(command, nonce); e != nil {
+			return "", e
+		}
+		start = c.raw().cursor()
+		command = stationshell.RunProbe + c.a.newline
+	} else {
+		command = stationshell.Frame(command, nonce, c.a.newline, transfer)
 	}
 	if e := c.write(command); e != nil {
 		return "", e

@@ -65,6 +65,7 @@ export interface ResizeReceipt {
 }
 export interface SendReceipt {
   ok?: boolean;
+  blocking_task_id?: string;
   code?: string;
   error?: string;
   terminal_state?: TerminalState;
@@ -224,6 +225,7 @@ export interface Options {
   clearTerminalSearch(focus: boolean): void;
   findArchiveMatch(query: string): void;
   loadCommands(): void;
+  showTaskStatus?(ctx: View, message: string, taskId: string): void;
   copyText(text: string, silent?: boolean): unknown;
   copySel(ctx: View): unknown;
   updateInputOwner?(ctx: View, owner?: Owner | null): void;

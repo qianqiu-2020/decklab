@@ -94,7 +94,7 @@ export function cardContent(d: Board, props: CardOptions): CardProps {
   if (!d.controller && (d.identity_error || !observedOnly &&
       ((d.needs_provisioning && Object.keys(inf).length) || inf.identity_status === 'provisional'))) {
     identityWarning = (d.reported_serial ? 'SN ' + d.reported_serial + '：' : '') +
-      (d.identity_error || (d.needs_provisioning
+      (d.identity_error ? translate(d.identity_error) : (d.needs_provisioning
         ? 'EEPROM 尚未写入序列号；当前身份仅作过渡，请写入 ONIE TLV 0x23'
         : '该身份来源尚未正式确认；确认后迁入正式序列号档案'));
   }

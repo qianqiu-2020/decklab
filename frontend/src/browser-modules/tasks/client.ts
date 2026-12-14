@@ -19,6 +19,15 @@ const states = { queued: '等待执行', running: '执行中', completed: '已�
 export function stateLabel(state?: string) { return lookup(states, state); }
 export function active(task: {state?: string}) { return task.state === 'queued' || task.state === 'running'; }
 export function errorMessage(message?: string) {
+  if (message === 'UART identification requires recovery') {
+    return '上次识别未确认结束，串口仍被保留。请核实原操作已停止，再打开任务详情，点击「确认停止并释放串口」。';
+  }
+  if (message === 'UART identification in progress') {
+    return '正在识别串口，请等待识别结束后再输入。';
+  }
+  if (message === 'pending UART is reserved for slot identification') {
+    return '串口正被其他任务保留，请查看任务记录和恢复状态。';
+  }
   if (message === 'execution lease requires recovery') {
     return '板卡执行占用待恢复。请联系工位管理员，核实原操作已停止后，在串口页点击「恢复执行占用」。';
   }

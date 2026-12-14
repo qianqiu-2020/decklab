@@ -248,6 +248,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       terminalSearch.search(1);
     },
     loadCommands: function () { commandLists.frequent(); },
+    showTaskStatus,
     updatePortLabel: function (ctx, label) { boardHeading.updatePort(ctx, label); },
     copyText: copyText, copySel: function (ctx) { terminalClipboard.copySelection(ctx); },
     updateInputOwner: inputMode.fromStream
