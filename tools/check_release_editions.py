@@ -1,7 +1,6 @@
 """Check both editions' release candidates and compare their shipped application code offline."""
 import argparse
 from hashlib import sha256
-from io import BytesIO
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -19,6 +18,7 @@ from tools.build_native_gateway import GATEWAY_SOURCE_SCHEMA, gateway_source_inp
 from tools.build_terminal_worker import (XTERM_GO_REVISION, check_windows_worker_source, check_worker_provenance,
                                          terminal_source_digests)
 from tools.build_visual_runner import BUILD_SOURCES as VISUAL_RUNNER_SOURCES
+from tools.check_native_install import upgraded_windows
 from tools.frontend_assets import asset_digests, prepare_frontend
 from tools.contract_snapshot import catalog_bytes
 from tools.install_components import INTERNAL_FLASH_CAPABILITIES
@@ -38,6 +38,11 @@ XTERM_GO_LICENSE_LF_SHA256 = 'e625cb3be4cc70b4d7555ad71e0fb4a1485c3020e82a9763de
 
 
 def public_sources(repository, revision):
+    commit, sources, _ = public_build(repository, revision)
+    return commit, sources
+
+
+def public_build(repository, revision, *, center_version=None):
     """Read committed objects, even when the supplied checkout contains local edits."""
     git = ['git', '-C', str(repository)]
     root = subprocess.check_output([*git, 'rev-parse', '--show-toplevel'], text=True).strip()
@@ -55,19 +60,6 @@ def public_sources(repository, revision):
                     sources[item.name] = fingerprint(archive.extractfile(item))['sha256']
         if process.wait():
             raise ValueError('Could not read the pinned public source')
-    # Older tags carry their browser bundles as blobs. New tags carry the
-    # locked TypeScript build and are checked against a fresh build of it.
-    if 'static/app.js' not in sources:
-        with TemporaryDirectory(prefix='decklab-public-frontend-') as folder:
-            root = Path(folder)
-            contents = subprocess.check_output([*git, 'archive', '--format=zip', commit, '--',
-                                                'frontend', 'index.html'])
-            with ZipFile(BytesIO(contents)) as archive:
-                archive.extractall(root)
-            prepare_frontend(root)
-            sources.update({name: digest for name, digest in asset_digests(root).items()
-                            if name.startswith('static/')})
-
     # Both native installers ship the same normalized resources.
     def blob(name):
         return subprocess.check_output([*git, 'cat-file', 'blob', f'{commit}:{name}'])
@@ -81,22 +73,34 @@ def public_sources(repository, revision):
         else:
             data = blob(name).replace(b'\r\n', b'\n')
         sources[name] = sha256(data).hexdigest()
-    return commit, sources
+    center = None
+    if 'static/app.js' not in sources or center_version is not None:
+        center = build_public_assets(git, commit, sources, center_version)
+    return commit, sources, center
 
 
-def build_public_center(repository, commit, version):
-    with TemporaryDirectory() as folder:
+def build_public_assets(git, commit, sources, center_version):
+    # Build both browser bundles once in a fresh archive. The pinned center
+    # recipe checks the input and output digests again before reusing them.
+    with TemporaryDirectory(prefix='decklab-public-assets-') as folder:
         root = Path(folder)
         archive = root / 'source.zip'
-        git = ['git', '-C', str(repository)]
         recipe = 'tools/build_go_fleet_center.py'
-        inputs = [recipe, 'tools/release_inputs', 'LICENSE', 'NOTICE', 'native/fleet-center',
-                  'packaging/decklab-center-go.service', 'vendor/preact', 'frontend', 'index.html',
-                  'tools/frontend_assets.py']
-        subprocess.run([*git, 'archive', '--format=zip', '--output', str(archive), commit, *inputs], check=True)
+        inputs = ['frontend', 'index.html']
+        if center_version is not None:
+            inputs.extend([recipe, 'tools/release_inputs', 'LICENSE', 'NOTICE', 'native/fleet-center',
+                           'packaging/decklab-center-go.service', 'vendor/preact', 'tools/frontend_assets.py'])
+        subprocess.run([*git, 'archive', '--format=zip', '--output', str(archive), commit, '--', *inputs], check=True)
         with ZipFile(archive) as source:
             source.extractall(root)
-        center = root / center_archive_name(version)
+        # Older tags carry their browser bundles as blobs.
+        if 'static/app.js' not in sources:
+            prepare_frontend(root)
+            sources.update({name: digest for name, digest in asset_digests(root).items()
+                            if name.startswith('static/')})
+        if center_version is None:
+            return None
+        center = root / center_archive_name(center_version)
         subprocess.run([sys.executable, '-I', str(root / recipe), str(center)], check=True)
         return release_file(center)
 
@@ -200,6 +204,42 @@ def xterm_go_license_checkout(repository):
         raise ValueError('Pinned xterm-go license differs from its audited SHA-256')
     return {'upstream_revision': XTERM_GO_REVISION, 'git_blob_sha256': XTERM_GO_LICENSE_LF_SHA256,
             'checkout_crlf_sha256': checkout_crlf_hash(raw, XTERM_GO_LICENSE)}
+
+
+def check_windows_profiles(repository, revision, directory, version):
+    """Check both Windows jobs' artifacts against one clean build of the public sources."""
+    commit, sources = public_sources(repository, revision)
+    browser = browser_source_files(sources)
+    resources = public_windows_rows(sources)
+    native = public_native_gateway(repository, commit)
+    terminal = public_terminal_sources(repository, commit)
+    visual = public_visual_runner(repository, commit)
+    profiles = {}
+    for profile, filename, receipt in (
+        ('complete', package_name('windows', version), WINDOWS_COMPLETE_RECEIPT),
+        ('station', component_name('windows-station', version), STATION_RECEIPT),
+    ):
+        digest = release_file(directory / filename)['sha256']
+        if (directory / (filename + '.sha256')).read_text('ascii').strip().lower() != digest:
+            raise ValueError(f'Installer checksum mismatch for {profile}')
+        installed = check_windows_receipt(directory / receipt, version, digest, 'community',
+                                          terminal_sources=terminal, station_registry=True,
+                                          require_visual_runner=True, visual_sources=visual)
+        if (installed['profile'] != profile or installed['station_resources'] != resources
+                or installed['browser_source_files'] != browser
+                or installed['browser_sources_sha256'] != source_digest(browser)
+                or installed['native_gateway_sources_sha256'] != native):
+            raise ValueError(f'Installed {profile} differs from the reviewed build')
+        profiles[profile] = installed
+
+    complete, station = profiles['complete'], profiles['station']
+    upgraded_windows(complete, migrating=version in ('1.19.186', '1.19.187'))
+    for field in ('web_host_sha256', 'terminal_worker', WINDOWS_DESKTOP_SDK):
+        if complete[field] != station[field]:
+            raise ValueError(f'Windows profiles disagree on {field}')
+    desktop = directory / component_name('windows-desktop', version)
+    if station['desktop_sha256'] != release_file(desktop)['sha256']:
+        raise ValueError('Installed desktop differs from the separate archive')
 
 
 def inspect_candidate(directory, version, edition, public_center, *,
@@ -514,8 +554,7 @@ def main():
         version_key(args.version)
         if args.community.resolve() == args.internal.resolve():
             raise ValueError('Use a separate candidate directory for each edition')
-        commit, reference = public_sources(args.public_source, args.public_commit)
-        center = build_public_center(args.public_source, commit, args.version)
+        commit, reference, center = public_build(args.public_source, args.public_commit, center_version=args.version)
         native, station_registry = public_native_gateway(args.public_source, commit, with_build_mode=True)
         rows = public_windows_rows(reference)
         checkout = (community_windows_checkout(args.public_source, commit, reference, rows)

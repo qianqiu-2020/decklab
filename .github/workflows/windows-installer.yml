@@ -51,6 +51,23 @@ jobs:
           go -C native/mcp-gateway test '-mod=readonly' -tags decklab_registry_slice '-modfile=registry-slice.mod' ./internal/stationtask/ ./internal/stationowner/ ./internal/stationvisual/ ./internal/stationwindows/ ./internal/stationterm/ ./internal/stationupdate/ ./cmd/...
   build:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Both builds generate a desktop ZIP. Only the station job installs
+          # it separately, so only that job supplies it to the combined bundle.
+          - profile: complete
+            files: |
+              dist/decklab-*-windows-x64-setup.exe
+              dist/decklab-*-windows-x64-setup.exe.sha256
+              dist/windows-install-verification.json
+          - profile: station
+            files: |
+              dist/decklab-*-station-windows-x64-setup.exe
+              dist/decklab-*-station-windows-x64-setup.exe.sha256
+              dist/decklab-*-desktop-windows-amd64.zip
+              dist/windows-station-install-verification.json
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,8 +89,11 @@ jobs:
         with:
           platform: windows-amd64
           output: build/terminal-worker-windows
-      - name: Prepare the graphical case runner toolchain
-        run: rustup toolchain install 1.94.1 --profile minimal
+      - name: Compile the graphical case runner
+        uses: ./.github/actions/visual-runner
+        with:
+          platform: windows-amd64
+          output: build/windows-visual
       - name: Install installer compiler
         shell: pwsh
         run: .\tools\install_inno_build_tool.ps1
@@ -101,7 +121,7 @@ jobs:
           $manifest = (Get-FileHash (Join-Path $desktop 'runtime-manifest.json')).Hash.ToLowerInvariant()
           "DECKLAB_REVIEWED_DESKTOP_RUNTIME=$desktop" >> $env:GITHUB_ENV
           "DECKLAB_REVIEWED_DESKTOP_MANIFEST=$manifest" >> $env:GITHUB_ENV
-      - name: Build the shared Go workstation, desktop worker and Rust visual runner with their notices
+      - name: Build the Go workstation and desktop worker with their notices
         shell: pwsh
         run: |
           $target = gcc.exe -dumpmachine
@@ -110,9 +130,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native workstation build failed.' }
           python tools/build_desktop_worker.py --platform windows-amd64 --sdk $env:DECKLAB_REVIEWED_DESKTOP_RUNTIME --cc gcc.exe --output build/windows-desktop
           if ($LASTEXITCODE -ne 0) { throw 'Native desktop worker build failed.' }
-          python tools/build_visual_runner.py --platform windows-amd64 --output build/windows-visual
-          if ($LASTEXITCODE -ne 0) { throw 'Visual runner build failed.' }
       - name: Build the complete Windows installer
+        if: matrix.profile == 'complete'
         shell: pwsh
         # The regression job runs the full source suite and compiler checks.
         # Keep runtime checks and release compression on both installers.
@@ -123,6 +142,7 @@ jobs:
             -FlashComponents build/install-components/windows-amd64/manifest.json
           if ($LASTEXITCODE -ne 0) { throw 'Windows package build failed.' }
       - name: Smoke test staged Windows host
+        if: matrix.profile == 'complete'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/decklab/data | Out-Null
@@ -190,11 +210,13 @@ jobs:
             }
           }
       - name: Check the packaged Go CLI on loopback
+        if: matrix.profile == 'complete'
         shell: pwsh
         run: |
           $env:DECKLAB_TEST_NATIVE_GATEWAY = (Resolve-Path dist/decklab/decklab.exe).Path
           python -m unittest discover -s tests -p test_native_cli.py
       - name: Verify install and upgrade preserve runtime data
+        if: matrix.profile == 'complete'
         shell: pwsh
         run: |
           $python = Join-Path $env:pythonLocation 'python.exe'
@@ -223,6 +245,7 @@ jobs:
             .\tools\test_windows_installer.ps1 -BuildPython $python
           }
       - name: Smoke test packaged simulated boards
+        if: matrix.profile == 'complete'
         shell: pwsh
         run: |
           $process = Start-Process -FilePath (Resolve-Path dist/decklab/decklab.exe) -ArgumentList 'demo','--port','18899' -PassThru
@@ -250,17 +273,64 @@ jobs:
             }
           }
       - name: Build and verify a station installer with its separate desktop archive
+        if: matrix.profile == 'station'
         shell: pwsh
         run: |
-          # The previous smoke tests created runtime data in the complete staging tree.
-          Move-Item -LiteralPath dist/decklab -Destination (Join-Path $env:RUNNER_TEMP 'decklab-tested-complete')
           & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -WithoutDesktop -UseCurrentPython -LocalFast -ValidateRuntime `
             -NativeGateway build/windows-host/decklab.exe -DesktopWorker build/windows-desktop `
             -VisualRunner build/windows-visual -TerminalWorker build/terminal-worker-windows `
             -FlashComponents build/install-components/windows-amd64/manifest.json
           if ($LASTEXITCODE -ne 0) { throw 'Station installer build failed.' }
           .\tools\test_windows_installer.ps1 -Station -BuildPython (Join-Path $env:pythonLocation 'python.exe')
-      - name: Check both installed profiles against the reviewed inputs
+      - name: Match the installed files to this runner's compiled inputs
+        shell: python
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          sys.path.insert(0, str(Path.cwd()))
+          from tools.verify_release import release_file
+
+          profile = os.environ['PROFILE']
+          suffix = {'complete': '', 'station': '-station'}[profile]
+          installed = json.loads(Path(f'dist/windows{suffix}-install-verification.json').read_text('utf-8'))
+          host = release_file(Path('build/windows-host/decklab.exe'))['sha256']
+          worker = release_file(Path('build/terminal-worker-windows/source.json'))['sha256']
+          if (installed['profile'] != profile or installed['web_host_sha256'] != host
+                  or installed['terminal_worker']['manifest_sha256'] != worker
+                  or installed['desktop_runtime_manifest_sha256'] != os.environ['DECKLAB_REVIEWED_DESKTOP_MANIFEST']):
+              raise ValueError(f'Installed {profile} differs from the reviewed build')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-profile-${{ matrix.profile }}
+          retention-days: 3
+          overwrite: true
+          path: ${{ matrix.files }}
+          compression-level: 0
+          if-no-files-found: error
+  collect:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: windows-profile-*
+          merge-multiple: true
+          path: dist
+      - name: Verify both installers and receipts against the same commit
         shell: python
         run: |
           import os
@@ -268,46 +338,14 @@ jobs:
           from pathlib import Path
 
           sys.path.insert(0, str(Path.cwd()))
-          from tools.release_inputs.version import __version__ as version
-          from tools.check_native_install import upgraded_windows
-          from tools.check_release_editions import (public_native_gateway, public_sources, public_terminal_sources,
-                                                    public_visual_runner, public_windows_rows)
-          from tools.verify_release import browser_source_files, check_windows_receipt, release_file, source_digest
+          from tools.check_release_editions import check_windows_profiles
+          from tools.release_inputs.version import __version__
 
-          commit, sources = public_sources(Path.cwd(), os.environ['GITHUB_SHA'])
-          browser = browser_source_files(sources)
-          resources = public_windows_rows(sources)
-          native = public_native_gateway(Path.cwd(), commit)
-          terminal = public_terminal_sources(Path.cwd(), commit)
-          visual = public_visual_runner(Path.cwd(), commit)
-          dist = Path('dist')
-          host = release_file(Path('build/windows-host/decklab.exe'))['sha256']
-          worker = release_file(Path('build/terminal-worker-windows/source.json'))['sha256']
-          desktop = release_file(dist / f'decklab-{version}-desktop-windows-amd64.zip')['sha256']
-          for profile, suffix in [('complete', ''), ('station', '-station')]:
-              setup = dist / f'decklab-{version}{suffix}-windows-x64-setup.exe'
-              digest = release_file(setup)['sha256']
-              if setup.with_suffix('.exe.sha256').read_text('ascii').strip().lower() != digest:
-                  raise ValueError(f'Installer checksum mismatch for {profile}')
-              receipt = dist / f'windows{suffix}-install-verification.json'
-              installed = check_windows_receipt(receipt, version, digest, 'community',
-                                                terminal_sources=terminal, station_registry=True,
-                                                require_visual_runner=True, visual_sources=visual)
-              if (installed['profile'] != profile or installed['web_host_sha256'] != host
-                      or installed['station_resources'] != resources
-                      or installed['browser_source_files'] != browser
-                      or installed['browser_sources_sha256'] != source_digest(browser)
-                      or installed['native_gateway_sources_sha256'] != native
-                      or installed['terminal_worker']['manifest_sha256'] != worker
-                      or installed['desktop_runtime_manifest_sha256'] != os.environ['DECKLAB_REVIEWED_DESKTOP_MANIFEST']):
-                  raise ValueError(f'Installed {profile} differs from the reviewed build')
-              if profile == 'complete':
-                  upgraded_windows(installed, migrating=version in ('1.19.186', '1.19.187'))
-              elif installed['desktop_sha256'] != desktop:
-                  raise ValueError('Installed desktop differs from the separate archive')
+          check_windows_profiles(Path.cwd(), os.environ['GITHUB_SHA'], Path('dist'), __version__)
       - uses: actions/upload-artifact@v4
         with:
           name: decklab-windows
+          overwrite: true
           path: |
             dist/decklab-*-windows-x64-setup.exe
             dist/decklab-*-windows-x64-setup.exe.sha256

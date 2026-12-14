@@ -59,11 +59,13 @@ class ReleaseVerificationTests(unittest.TestCase):
     def test_pinned_release_center_is_go_and_serves_its_bundled_web(self):
         from tools.release_inputs.version import __version__
         from tools.build_go_fleet_center import archive_name, build
-        from tools.check_release_editions import build_public_center
+        from tools.check_release_editions import public_build
 
         center = self.root / archive_name(__version__)
         build(center)
-        rebuilt = build_public_center(ROOT, 'HEAD', __version__)
+        commit, sources, rebuilt = public_build(ROOT, 'HEAD', center_version=__version__)
+        self.assertEqual(commit, subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip())
+        self.assertIn('static/app.js', sources)
         self.assertEqual(rebuilt['name'], center.name)
         self.assertEqual(rebuilt['sha256'], hashlib.sha256(center.read_bytes()).hexdigest())
         with tarfile.open(center) as package:

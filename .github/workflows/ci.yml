@@ -42,6 +42,10 @@ jobs:
           python tools/check_public_push.py --redact "$range"
   native_regression:
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [connections, remaining]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -57,8 +61,10 @@ jobs:
             native/mcp-gateway/registry-slice.sum
             native/fleet-center/go.sum
       - name: Check the native resource center
+        if: matrix.group == 'remaining'
         run: go -C native/fleet-center test -race ./...
       - name: Check the native desktop and gateway
+        if: matrix.group == 'remaining'
         run: |
           go -C native/desktop-worker test -race ./...
           go -C native/mcp-gateway test ./...
@@ -71,7 +77,13 @@ jobs:
         env:
           DECKLAB_TEST_TERMINAL_WORKER: ${{ github.workspace }}/build/terminal-worker-linux/decklab-terminal-worker
           LC_ALL: C
-        run: go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod ./...
+          # Complementary filters cover newly added tests too. Keep real PTY timing on both hosts.
+          CONNECTION_TESTS: '^Test(Batch|Slot|Identify|Alias|Hardware|ResolvedBoard|Serial|Collector|EEPROM)'
+          GROUP: ${{ matrix.group }}
+        run: |
+          filter="-skip=$CONNECTION_TESTS"
+          if [ "$GROUP" = connections ]; then filter="-run=$CONNECTION_TESTS"; fi
+          go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod "$filter" ./...
   package_install:
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -113,12 +125,13 @@ jobs:
         run: python tools/ci_ubuntu_network.py --repair --hosts ${{ matrix.archive_hosts }}
       - name: Install PNG build tools and native flash preparation dependencies
         run: |
-          sudo apt-get install -y gcc-11 musl-tools libdeflate-dev openssl libusb-1.0-0 udev \
+          sudo apt-get install -y gcc-11 musl-tools libdeflate-dev libssl-dev openssl libusb-1.0-0 udev \
             e2fsprogs device-tree-compiler cpio initramfs-tools-core zstd xz-utils bzip2 lz4
-      - name: Prepare the graphical case runner toolchain
-        run: |
-          rustup toolchain install 1.94.1 --profile minimal
-          sudo apt-get install -y libssl-dev
+      - name: Compile the graphical case runner
+        uses: ./.github/actions/visual-runner
+        with:
+          platform: 'linux-${{ matrix.arch }}'
+          output: build/linux-visual
       - name: Prepare reviewed complete-install inputs
         env:
           DECKLAB_COMPONENTS_URL: ${{ vars.COMPONENTS_LINUX_AMD64_URL || secrets.COMPONENTS_LINUX_AMD64_URL || 'https://github.com/qianqiu-2020/decklab/releases/download/components-1.14.0/decklab-components-1.14.0-linux-amd64.zip' }}
@@ -128,7 +141,7 @@ jobs:
         run: python tools/build_desktop_worker.py --platform 'linux-${{ matrix.arch }}' --sdk build/install-components/linux-amd64/desktop-runtime --output 'build/desktop-worker/linux-${{ matrix.arch }}'
       - name: Build the matching Debian architecture package
         run: |
-          python tools/build_deb.py --runtime 'build/desktop-worker/linux-${{ matrix.arch }}' --terminal-worker build/terminal-worker-linux --output dist
+          python tools/build_deb.py --runtime 'build/desktop-worker/linux-${{ matrix.arch }}' --terminal-worker build/terminal-worker-linux --visual-runner build/linux-visual --output dist
           python tools/verify_release.py dist/decklab_*_amd64.deb --linux-package --version "$(python -c 'from tools.release_inputs.version import __version__; print(__version__)')" --require-go-terminal --require-visual-runner
       - name: Exercise the packaged CLI, local station, archives and graphical case runner
         run: |
@@ -149,7 +162,7 @@ jobs:
           go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod -run '^TestVisualNativeRust$' ./internal/stationweb
       - name: Build and verify a separate desktop component
         run: |
-          python tools/build_deb.py --separate-desktop --runtime 'build/desktop-worker/linux-${{ matrix.arch }}' --terminal-worker build/terminal-worker-linux --output dist
+          python tools/build_deb.py --separate-desktop --runtime 'build/desktop-worker/linux-${{ matrix.arch }}' --terminal-worker build/terminal-worker-linux --visual-runner build/linux-visual --output dist
           python tools/verify_release.py dist/decklab-station_*_amd64.deb --linux-package --version "$(python -c 'from tools.release_inputs.version import __version__; print(__version__)')" --desktop-component dist/decklab-desktop_*_amd64.deb --require-go-terminal --require-visual-runner
           python tools/test_deb_container.py --image ubuntu:22.04 --package dist/decklab-station_*_amd64.deb --desktop-component dist/decklab-desktop_*_amd64.deb --expect-registry-owner go
       - name: Check fresh installs on Ubuntu 22.04 and 24.04
@@ -193,8 +206,6 @@ jobs:
         run: python -m unittest discover -s tests
   browser:
     runs-on: ubuntu-latest
-    env:
-      DECKLAB_TEST_TERMINAL_WORKER: ${{ github.workspace }}/build/terminal-worker-linux/decklab-terminal-worker
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -203,22 +214,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: native/mcp-gateway/go.mod
-          cache-dependency-path: |
-            native/mcp-gateway/registry-slice.sum
-            native/fleet-center/go.sum
-      - name: Compile the native terminal worker
-        uses: ./.github/actions/terminal-worker
-        with:
-          platform: 'linux-amd64'
-          output: build/terminal-worker-linux
       - run: python tools/check_public_docs.py
       - name: Build TypeScript browser assets
         run: python tools/frontend_assets.py
+      # frontend.test.js already runs the flashing suite.
       - run: node tests/frontend.test.js && node tests/image-store.test.js
-      - run: node tests/share.test.js && node tests/flashing.test.js && node tests/desktop.test.js
+      - run: node tests/share.test.js && node tests/desktop.test.js
       - run: node tests/browser-process.test.js
       - run: python -m compileall -q tools tests
       - run: bash -n rescue.sh
@@ -227,14 +228,8 @@ jobs:
         run: node tools/browser_smoke.js
       - name: Live desktop canvas and input isolation in Chromium
         run: node tests/desktop-browser.test.js --input-only
-      - name: Shell case editor and catalogue round trip on simulated boards
-        run: |
-          node tools/browser_smoke.js --board-case-editor-only
-          node tools/demo_smoke.js --board-case-editor-only
-      - name: Read original round evidence and discard stale run selections
-        run: node tools/demo_smoke.js --board-round-evidence-only
-      - name: Observe active board tests while reviewing historical runs
-        run: node tools/demo_smoke.js --local-case-launch-only
+      - name: Shell case editor in the owner fixture
+        run: node tools/browser_smoke.js --board-case-editor-only
       - name: Preview archived logs and edit aliases with owner permissions
         run: node tools/browser_smoke.js --archive-preview-only
       - name: File transfer input, scoped receipts and cancellation
@@ -245,6 +240,70 @@ jobs:
         run: node tests/image-store-browser.test.js
       - name: Native mouse dragging previews device positions without hardware
         run: node tools/browser_device_order.js
+      - name: NOR workspace in desktop and mobile browsers without hardware
+        run: node tools/browser_nor_workspace.js dist/nor-workspace-browser
+      - name: Review the inspected image catalogue and ignore stale board responses
+        run: DECKLAB_BROWSER_ARTIFACTS=dist/inspected-catalogue-browser node tools/browser_smoke.js --flash-inspected-catalogue-only
+      - name: Flash image selection, hardware compatibility and source drafts
+        run: DECKLAB_BROWSER_ARTIFACTS=dist/flash-image-input-browser node tools/browser_smoke.js --flash-image-inputs-only
+      - name: Read disks for URL flashing and choose manual slots in Chromium
+        run: DECKLAB_BROWSER_ARTIFACTS=dist/flash-fast-source-browser node tools/browser_smoke.js --fast-source-only
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-smoke
+          path: |
+            dist/ui-*.png
+            dist/device-drag-browser/*.png
+            dist/device-drag-browser/receipt.json
+            dist/nor-workspace-browser/*.png
+            dist/nor-workspace-browser/receipt.json
+            dist/inspected-catalogue-browser/
+            dist/flash-image-input-browser/
+            dist/flash-fast-source-browser/
+          if-no-files-found: ignore
+  browser_station:
+    runs-on: ubuntu-latest
+    env:
+      DECKLAB_TEST_TERMINAL_WORKER: ${{ github.workspace }}/build/terminal-worker-linux/decklab-terminal-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/browser-station
+      - name: Build one source gateway for isolated demos
+        run: python tools/dev_go.py --output build/browser-gateway
+      - name: Shell case editor and catalogue round trip on simulated boards
+        run: node tools/demo_smoke.js --native-gateway build/browser-gateway/decklab-mcp-gateway --board-case-editor-only
+      - name: Read original round evidence and discard stale run selections
+        run: node tools/demo_smoke.js --native-gateway build/browser-gateway/decklab-mcp-gateway --board-round-evidence-only
+      - name: Observe active board tests while reviewing historical runs
+        run: node tools/demo_smoke.js --native-gateway build/browser-gateway/decklab-mcp-gateway --local-case-launch-only
+      - name: Flash preparation, progress and recorded result in Chromium
+        run: node tools/demo_smoke.js --native-gateway build/browser-gateway/decklab-mcp-gateway --flash-progress-only dist/flash-progress-browser
+      - name: Resume graphical progress and ignore stale history and replay reads
+        run: node tools/demo_smoke.js --native-gateway build/browser-gateway/decklab-mcp-gateway --visual-history-only
+      - name: Real browser against the simulated host
+        run: node tools/demo_smoke.js --native-gateway build/browser-gateway/decklab-mcp-gateway
+      - name: Compare two boots with an observer grant and check terminal permissions
+        run: node tools/demo_smoke.js --native-gateway build/browser-gateway/decklab-mcp-gateway --station-only
+      - name: Share scoped access from the simulated station
+        run: node tools/demo_smoke.js --native-gateway build/browser-gateway/decklab-mcp-gateway --share-only
+      - name: Replay images, original input markers and adjacent-frame caching
+        run: node tools/demo_smoke.js --native-gateway build/browser-gateway/decklab-mcp-gateway --agent-replay-only
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-station
+          path: |
+            dist/demo-ui.png
+            dist/flash-progress-browser/
+          if-no-files-found: ignore
+  browser_services:
+    runs-on: ubuntu-latest
+    env:
+      DECKLAB_TEST_TERMINAL_WORKER: ${{ github.workspace }}/build/terminal-worker-linux/decklab-terminal-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/browser-station
       - name: Web configuration in an isolated hardware-free host
         run: node tools/settings_smoke.js
       - name: Workstation registration, exclusive lease and task recovery after a center restart
@@ -254,26 +313,6 @@ jobs:
       - name: Go center scheduling, certificates and API
         working-directory: native/fleet-center
         run: GOTOOLCHAIN=go1.26.12 go test ./...
-      - name: NOR workspace in desktop and mobile browsers without hardware
-        run: node tools/browser_nor_workspace.js dist/nor-workspace-browser
-      - name: Review the inspected image catalogue and ignore stale board responses
-        run: DECKLAB_BROWSER_ARTIFACTS=dist/inspected-catalogue-browser node tools/browser_smoke.js --flash-inspected-catalogue-only
-      - name: Flash image selection, hardware compatibility and source drafts
-        run: DECKLAB_BROWSER_ARTIFACTS=dist/flash-image-input-browser node tools/browser_smoke.js --flash-image-inputs-only
-      - name: Read disks for URL flashing and choose manual slots in Chromium
-        run: DECKLAB_BROWSER_ARTIFACTS=dist/flash-fast-source-browser node tools/browser_smoke.js --fast-source-only
-      - name: Flash preparation, progress and recorded result in Chromium
-        run: node tools/demo_smoke.js --flash-progress-only dist/flash-progress-browser
-      - name: Resume graphical progress and ignore stale history and replay reads
-        run: node tools/demo_smoke.js --visual-history-only
-      - name: Real browser against the simulated host
-        run: node tools/demo_smoke.js
-      - name: Compare two boots with an observer grant and check terminal permissions
-        run: node tools/demo_smoke.js --station-only
-      - name: Share scoped access from the simulated station
-        run: node tools/demo_smoke.js --share-only
-      - name: Replay images, original input markers and adjacent-frame caching
-        run: node tools/demo_smoke.js --agent-replay-only
       - name: Shared SSH and serial screens with real Vim on local PTYs
         run: |
           if ! command -v vim >/dev/null; then
@@ -286,17 +325,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: browser-smoke
+          name: browser-services
           path: |
-            dist/ui-*.png
-            dist/device-drag-browser/*.png
-            dist/device-drag-browser/receipt.json
-            dist/demo-ui.png
-            dist/nor-workspace-browser/*.png
-            dist/nor-workspace-browser/receipt.json
-            dist/inspected-catalogue-browser/
-            dist/flash-image-input-browser/
-            dist/flash-fast-source-browser/
-            dist/flash-progress-browser/
             build/settings-ui/*.png
           if-no-files-found: ignore

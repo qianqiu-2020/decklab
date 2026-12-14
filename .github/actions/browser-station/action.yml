@@ -1,0 +1,25 @@
+name: Prepare browser station
+description: Build the browser assets and pinned terminal for the simulated workstation.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: native/mcp-gateway/go.mod
+        cache-dependency-path: |
+          native/mcp-gateway/registry-slice.sum
+          native/fleet-center/go.sum
+    - name: Compile the native terminal worker
+      uses: ./.github/actions/terminal-worker
+      with:
+        platform: 'linux-amd64'
+        output: build/terminal-worker-linux
+    - name: Build TypeScript browser assets
+      shell: bash
+      run: python tools/frontend_assets.py

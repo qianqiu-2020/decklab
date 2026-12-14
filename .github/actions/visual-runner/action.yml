@@ -1,0 +1,44 @@
+name: Build graphical case runner
+description: Rebuild the executable and notices with the locked Cargo dependencies.
+inputs:
+  platform:
+    description: Target platform for the runner
+    required: true
+  output:
+    description: Workspace-relative directory for the verified bundle
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned Rust toolchain
+      shell: bash
+      run: |
+        rust=$(python -c 'from tools.build_visual_runner import RUST; print(RUST, end="")')
+        rustup toolchain install "$rust" --profile minimal
+    - name: Reuse the locked dependencies for this target
+      uses: actions/cache@v4
+      with:
+        key: visual-${{ inputs.platform }}-${{ hashFiles('native/visual-runner/Cargo.toml', 'native/visual-runner/Cargo.lock', 'native/visual-runner/.cargo/config.toml', 'tools/build_visual_runner.py', '.github/actions/visual-runner/action.yml') }}
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          build/visual-runner
+    - name: Build and verify the current runner and leave only dependencies in the cache
+      shell: python
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        OUTPUT: ${{ inputs.output }}
+        CARGO_TARGET_DIR: ${{ github.workspace }}/build/visual-runner
+      run: |
+        import os
+        from pathlib import Path
+        import subprocess
+        import sys
+
+        sys.path.insert(0, str(Path.cwd()))
+        from tools.build_visual_runner import RUST, SOURCE, TARGETS, build
+
+        platform = os.environ['PLATFORM']
+        build(platform, Path(os.environ['OUTPUT']).resolve())
+        subprocess.run(['cargo', '+' + RUST, 'clean', '--locked', '--release', '--target', TARGETS[platform],
+                        '--package', 'decklab-visual-runner'], cwd=SOURCE, check=True)

@@ -13,7 +13,7 @@ from tools.build_modbus_driver import ESPHOME
 from tools.native_station_assets import BROWSER, SCRIPTS, STATION_RESOURCES
 from tools.build_native_gateway import gateway_source_inputs
 from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, check_windows_worker_source, worker_name
-from tools.check_release_editions import (XTERM_GO_LICENSE, checkout_crlf_hash, community_windows_checkout,
+from tools.check_release_editions import (XTERM_GO_LICENSE, check_windows_profiles, checkout_crlf_hash, community_windows_checkout,
                                          compare, inspect_paired_windows_offline, inspect_shared_driver, inspect_shared_modbus,
                                          inspect_shared_ubuntu_offline, main,
                                          public_native_gateway, public_sources, public_terminal_sources,
@@ -50,6 +50,61 @@ class ReleaseEditionTests(unittest.TestCase):
 
     def test_all_four_profiles_share_sources(self):
         self.assertTrue(self.report(self.candidates())['application_matches'])
+
+    def test_windows_jobs_must_supply_matching_installers_inputs_and_upgrade(self):
+        from test_native_release import windows_report
+        from tools.release_inputs.updates import package_name
+        from tools.verify_release import STATION_RECEIPT, WINDOWS_DESKTOP_SDK
+        from tools.windows_offline import RECEIPT
+
+        version = '1.19.190'
+        base = windows_report()
+        browser = {'index.html': '1' * 64, 'static/app.js': '2' * 64}
+        reference = {**base['station_resources'], **browser}
+        terminal = {'main.go': 'a' * 64}
+        manifest = json.dumps(self.worker('windows-amd64', terminal))
+        base['terminal_worker'].update(manifest_json=manifest, manifest_sha256=hashlib.sha256(manifest.encode()).hexdigest(),
+                                       files=json.loads(manifest)['sha256'])
+        runner = {'engine': 'praisonai-rust', 'bytes': 50, 'simulated_case_passed': True,
+                  'sha256': 'c' * 64, 'sources': {'Cargo.lock': 'd' * 64}}
+        base.update(version=version, browser_source_files=browser, browser_sources_sha256=source_digest(browser),
+                    visual_runner=runner)
+        upgrade = dict(version=version, python_inventory=base['python_inventory'], https_same_port_before_and_after=True,
+                       saved_tls_configuration_retained=True, verified_direct_and_proxy=True, https_restart_with_launch_bind=True)
+        with (TemporaryDirectory() as tmp,
+              patch('tools.check_release_editions.public_sources', return_value=('c' * 40, reference)),
+              patch('tools.check_release_editions.public_native_gateway', return_value=base['native_gateway_sources_sha256']),
+              patch('tools.check_release_editions.public_terminal_sources', return_value=terminal),
+              patch('tools.check_release_editions.public_visual_runner', return_value=runner['sources'])):
+            root = Path(tmp)
+            desktop = root / component_name('windows-desktop', version)
+            desktop.write_bytes(b'desktop')
+
+            def installer(name):
+                (root / name).write_bytes(b'MZ' + name.encode())
+                digest = release_file(root / name)['sha256']
+                (root / (name + '.sha256')).write_text(digest)
+                return digest
+
+            complete = dict(base, sha256=installer(package_name('windows', version)), running_upgrade=upgrade)
+            station = dict(base, profile='station', sha256=installer(component_name('windows-station', version)),
+                           desktop_sha256=release_file(desktop)['sha256'])
+
+            def check(first=complete, second=station):
+                (root / RECEIPT).write_text(json.dumps(first))
+                (root / STATION_RECEIPT).write_text(json.dumps(second))
+                check_windows_profiles(root, 'HEAD', root, version)
+
+            check()
+            with self.assertRaisesRegex(ValueError, 'running upgrade'):
+                check(first=dict(complete, running_upgrade=None))
+            for key in ('profile', 'sha256', 'browser_sources_sha256', 'native_gateway_sources_sha256',
+                        'web_host_sha256', WINDOWS_DESKTOP_SDK, 'desktop_sha256'):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    check(second={**station, key: 'complete' if key == 'profile' else '0' * 64})
+            (root / package_name('windows', version)).write_bytes(b'MZ changed')
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                check()
 
     def test_two_complete_only_editions_compare_without_debug_profiles(self):
         candidates = self.candidates()
