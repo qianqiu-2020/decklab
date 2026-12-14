@@ -89,6 +89,10 @@ type flashPrepareDetails struct {
 	Workspace       string              `json:"workspace,omitempty"`
 	Inventory       json.RawMessage     `json:"storage_inventory,omitempty"`
 	Recovered       *flashProbeRecovery `json:"recovery_confirmation,omitempty"`
+
+	BootROMFingerprint string          `json:"usb_fingerprint,omitempty"`
+	FinalFingerprint   string          `json:"final_usb_fingerprint,omitempty"`
+	UARTLink           json.RawMessage `json:"prepared_uart_link,omitempty"`
 }
 
 type flashPrepareReply struct {
@@ -118,7 +122,13 @@ func (d flashPrepareDetails) valid(id string) bool {
 		!validRegistrySerial(d.Serial) || !validFlashPrepareEndpoint(d.Endpoint) || d.AdmittedAt <= 0 || !d.InventoryOnly {
 		return false
 	}
-	return d.FinalEndpoint == "" && d.FinalGeneration == "" ||
+	// Older receipts predate the recorded fingerprints. Keep them readable
+	// for recovery, but never use an unverified selector to publish a loader.
+	if d.BootROMFingerprint != "" && (!desktopDigest.MatchString(d.BootROMFingerprint) ||
+		d.FinalGeneration != "" && !desktopDigest.MatchString(d.FinalFingerprint)) {
+		return false
+	}
+	return d.FinalEndpoint == "" && d.FinalGeneration == "" && d.FinalFingerprint == "" ||
 		validFlashPrepareEndpoint(d.FinalEndpoint) && taskReceiptID.MatchString(d.FinalGeneration) &&
 			d.FinalGeneration != d.Generation && d.Issued
 }
@@ -270,6 +280,16 @@ func acceptFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 		document.Profile.ID != "auto-spacemit-gpt-v1" || document.Profile.Chip != "k3" {
 		return flashPrepareReply{}, &QueueFailure{409, "USB storage inventory requires a verified K3 flashing profile"}
 	}
+	if !document.ready() {
+		if !document.bootROM() {
+			return flashPrepareReply{}, flashPrepareStale
+		}
+		d.BootROMFingerprint, err = flashExecuteFingerprint(string(document.Device))
+		if err != nil {
+			return flashPrepareReply{}, err
+		}
+		d.UARTLink = document.UARTLink
+	}
 	if err := permitProbeBoard(ctx, tx, probe, now); err != nil {
 		return flashPrepareReply{}, err
 	}
@@ -287,13 +307,8 @@ func acceptFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	if err := reserveFlashAttempt(ctx, tx, req, d.resources(), "preparing-loader", string(encoded), now); err != nil {
 		return flashPrepareReply{}, err
 	}
-	// Disk inventory on a target that is already in a loader does not change
-	// enumeration. The worker boots a temporary RAM loader and hands off a new
-	// generation when the profile carries a BootROM identity
-	// (native_flash_prepare._read_inventory), so such a target joins the
-	// shared participants. ready() is false for a BootROM mode or a BootROM
-	// identity; taking the hold in either case errs towards waiting.
-	if !document.ready() {
+	// A running loader does not re-enumerate during a disk inventory.
+	if d.BootROMFingerprint != "" {
 		if err := claimUSBEnumeration(ctx, tx, req.TaskID, "", false, now); err != nil {
 			return flashPrepareReply{}, err
 		}
@@ -362,78 +377,25 @@ func issueFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	return err
 }
 
-func handoffFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashPrepareDetails, now float64) (string, error) {
-	if !d.Issued || d.FinalGeneration != "" || req.Serial != d.Serial {
-		return "", flashPrepareStale
-	}
-	final, err := normalizeObservedFlashDevice(flashObservation{Selector: req.Selector})
-	if err != nil {
-		return "", err
-	}
-	var selector flashUSBSelector
-	if json.Unmarshal([]byte(req.Selector), &selector) != nil || selector.USBAddress == nil ||
-		final.Endpoint != d.Endpoint && selector.USBSerial != nil && *selector.USBSerial != d.Serial {
-		return "", flashPrepareStale
-	}
-	var original flashObservationRow
-	err = original.scan(tx.QueryRowContext(ctx, "SELECT "+flashObservedColumns+" FROM flash_targets f WHERE f.id=?", d.TargetID))
-	if errors.Is(err, sql.ErrNoRows) {
+func (d flashPrepareDetails) inventoryLoader() flashPreviewBinding {
+	return flashPreviewBinding{Marker: flashPreviewMarker, Attempt: d.Attempt, Serial: d.Serial, TargetID: d.TargetID,
+		Generation: d.Generation, Endpoint: d.Endpoint, Fingerprint: d.BootROMFingerprint, Revision: 1,
+		Issued: d.Issued, BootROM: d.BootROMFingerprint != "", Chip: "k3", AdmittedAt: d.AdmittedAt,
+		UARTLink: d.UARTLink, FinalGeneration: d.FinalGeneration, FinalEndpoint: d.FinalEndpoint,
+		FinalFingerprint: d.FinalFingerprint}
+}
+
+func handoffFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashPrepareDetails, client string, now float64) (string, error) {
+	prepared, err := stagePreparedLoader(ctx, tx, workspaceLoaderRequest(req), d.inventoryLoader(), client, now)
+	if errors.Is(err, flashPreviewStale) {
 		return "", flashPrepareStale
 	}
 	if err != nil {
 		return "", err
 	}
-	var document map[string]json.RawMessage
-	var endpoint string
-	if original.Generation != d.Generation || original.Serial == nil || *original.Serial != d.Serial ||
-		json.Unmarshal(original.Document, &document) != nil || document == nil ||
-		json.Unmarshal(document["endpoint"], &endpoint) != nil || endpoint != d.Endpoint ||
-		len(document["superseded_by"]) != 0 {
-		return "", flashPrepareStale
-	}
-	if err := flashEndpointAvailable(ctx, tx, final.Endpoint, d.Attempt); err != nil {
-		return "", err
-	}
-	if final.Endpoint != d.Endpoint {
-		if err := displaceFlashTargets(ctx, tx, d, final); err != nil {
-			return "", err
-		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,?,'active',?)",
-			"flash-usb:local:"+final.Endpoint, d.Attempt, now); err != nil {
-			return "", err
-		}
-	}
-	// The existing planner creates the generation for a newly enumerated
-	// attachment. The previous ID remains the task's historical anchor.
-	planned, err := stationflash.Plan(stationflash.Snapshot{Observed: []stationflash.Observation{final},
-		Stored: []stationflash.StoredTarget{{Observation: stationflash.Observation{Endpoint: final.Endpoint},
-			ID: d.TargetID, Generation: d.Generation, Present: false}}})
-	if err != nil {
-		return "", err
-	}
-	if planned[0].Generation == d.Generation {
-		return "", flashPrepareStale
-	}
-	d.FinalGeneration, d.FinalEndpoint, d.Device = planned[0].Generation, final.Endpoint, json.RawMessage(req.Selector)
-	document["device"] = d.Device
-	document["endpoint"], _ = json.Marshal(final.Endpoint)
-	document["fingerprint"], _ = json.Marshal(final.Fingerprint)
-	document["mode"] = json.RawMessage(`"loader"`)
-	document["supported"] = json.RawMessage("false")
-	document["preparable"] = json.RawMessage("false")
-	document["reason"] = json.RawMessage(`"task prepared this loader; detect again after the task finishes"`)
-	raw, err := json.Marshal(document)
-	if err != nil {
-		return "", err
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE flash_targets SET generation=?,document=?,seen=?,present=1 WHERE id=?",
-		d.FinalGeneration, string(raw), now, d.TargetID); err != nil {
-		return "", err
-	}
-	if err := saveFlashPrepare(ctx, tx, d); err != nil {
-		return "", err
-	}
-	return d.FinalGeneration, nil
+	d.FinalGeneration, d.FinalEndpoint, d.FinalFingerprint = prepared.selected()
+	d.Device = json.RawMessage(req.Selector)
+	return d.FinalGeneration, saveFlashPrepare(ctx, tx, d)
 }
 
 func displaceFlashTargets(ctx context.Context, tx *sql.Tx, d flashPrepareDetails, final stationflash.Observation) error {
@@ -470,6 +432,30 @@ func displaceFlashTargets(ctx context.Context, tx *sql.Tx, d flashPrepareDetails
 	return err
 }
 
+func inventoryTarget(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashPrepareDetails, now float64) (flashPreviewTarget, error) {
+	var target flashPreviewTarget
+	if d.FinalGeneration != "" {
+		// Publish only inside the successful finish transaction. A concurrent
+		// replacement or lease change invalidates the read and its capabilities.
+		_, err := publishPreparedLoader(ctx, tx, workspaceLoaderRequest(req), d.inventoryLoader(), req.ClientID, now, k3ReadyRamProtocol)
+		if err != nil {
+			var failure *QueueFailure
+			if errors.As(err, &failure) {
+				return target, flashPrepareStale
+			}
+			return target, err
+		}
+	}
+	selected, _, err := probeSelectedTarget(ctx, tx, d.attachment(nil, req.Actor, ""))
+	if err != nil {
+		return target, err
+	}
+	if json.Unmarshal(selected.Document, &target) != nil {
+		return target, flashPrepareInvalid
+	}
+	return target, nil
+}
+
 func finishFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashPrepareDetails, state string, now float64) error {
 	outcome := "not-issued"
 	if d.Issued {
@@ -485,27 +471,23 @@ func finishFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 			BootPriorityEditable bool   `json:"boot_priority_editable"`
 			PrioritySource       string `json:"priority_source"`
 		}
-		if !d.Issued || !req.Cleanup || json.Unmarshal(req.Inventory, &inventory) != nil ||
+		if !d.Issued || !req.Cleanup || d.BootROMFingerprint != "" && d.FinalGeneration == "" ||
+			json.Unmarshal(req.Inventory, &inventory) != nil ||
 			!inventory.ReadOnly || inventory.FullBackup == nil || *inventory.FullBackup ||
 			inventory.BootPriorityEditable && !validBootPrioritySource(inventory.PrioritySource) {
 			return flashPrepareInvalid
 		}
-		attachment := d.attachment(nil, req.Actor, "")
-		selected, _, err := probeSelectedTarget(ctx, tx, attachment)
+		target, err := inventoryTarget(ctx, tx, req, d, now)
 		if err != nil {
-			if !errors.Is(err, flashProbeStale) {
+			if !errors.Is(err, flashProbeStale) && !errors.Is(err, flashPrepareStale) {
 				return err
 			}
 			state, req.Error = "failed", flashPrepareStale.Detail
 		} else {
-			var target flashPreviewTarget
-			if json.Unmarshal(selected.Document, &target) != nil {
-				return flashPrepareInvalid
-			}
 			if inventory.BootPriorityEditable {
 				if _, err := flashPrioritySelector(target.Device); err != nil ||
 					target.Profile.Chip != "k3" || target.Profile.ID != "auto-spacemit-gpt-v1" ||
-					d.FinalGeneration == "" && target.Profile.RAMProtocol != "spacemit-ram-v1" {
+					target.Profile.RAMProtocol != k3ReadyRamProtocol {
 					return flashPrepareInvalid
 				}
 			}
@@ -639,7 +621,7 @@ func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 		return flashPrepareReply{}, &QueueFailure{403, "USB storage inventory requires a board maintainer grant"}
 	}
 	if req.Action != "match" && !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 ||
-		len(req.Selector) > 2048 || len(req.Event) > 8192 || len(req.Inventory) > 65536 ||
+		len(req.Selector) > 2048 || len(req.Event) > 8192 || len(req.Inventory) > 65536 || len(req.Observation) > 64<<10 ||
 		req.Workspace != "" && (len(req.Workspace) > 4096 || !filepath.IsAbs(req.Workspace) || strings.ContainsRune(req.Workspace, 0)) {
 		return flashPrepareReply{}, flashPrepareInvalid
 	}
@@ -700,7 +682,7 @@ func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 			d.Workspace = req.Workspace
 			err = saveFlashPrepare(ctx, tx, d)
 		case "handoff":
-			reply.Generation, err = handoffFlashPrepare(ctx, tx, req, d, now)
+			reply.Generation, err = handoffFlashPrepare(ctx, tx, req, d, client, now)
 		case "event":
 			if !d.Issued {
 				return flashPrepareReply{}, flashPrepareStale
@@ -708,11 +690,12 @@ func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 			err = appendFlashPrepareEvent(ctx, tx, d.Attempt, req.Event, now)
 		case "finish":
 			next := "completed"
-			if req.Cancelled {
+			if req.Cancelled || cancelled && req.Error == "" {
 				next = "cancelled"
 			} else if req.Error != "" {
 				next = "failed"
 			}
+			req.ClientID = client
 			err = finishFlashPrepare(ctx, tx, req, d, next, now)
 		default:
 			return flashPrepareReply{}, flashPrepareInvalid

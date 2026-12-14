@@ -174,28 +174,34 @@ func (j *job) observedLoader(device object) (string, object, error) {
 	return obs.Selector, final, nil
 }
 
-func (a *diskAttempt) publishLoader(j *job, protocol string) error {
+func (a *diskAttempt) observeLoader(j *job, protocol string) (object, json.RawMessage, error) {
 	row, e := j.s.getFlash(j.ctx, a.q.TargetID, &a.q.Generation)
 	if e != nil {
-		return e
+		return nil, nil, e
 	}
 	facts, e := j.s.inspectUSB(j.ctx, row, probeExpectation{board: a.q.Serial})
 	if e != nil {
-		return e
+		return nil, nil, e
 	}
 	profile := child(facts.doc, "profile")
 	if facts.strong != a.q.Serial || facts.doc["mode"] != "loader" || facts.doc["supported"] != true || profile["chip_family"] != a.profile["chip_family"] || len(child(profile, "bootrom_identity")) != 0 || protocol != "" && protocol != stationflash.K1NOR && profile["ram_loader_protocol"] != protocol {
-		return problem(409, "ready loader did not confirm the original board and chip")
+		return nil, nil, problem(409, "ready loader did not confirm the original board and chip")
 	}
 	if e = a.check(j); e != nil {
-		return e
+		return nil, nil, e
 	}
 	delete(facts.doc, "inspection")
+	raw, e := flashDocument(facts.doc, 64<<10)
+	return profile, raw, e
+}
+
+func (a *diskAttempt) publishLoader(j *job, protocol string) error {
 	q := a.record("loader-observation")
-	q.Observation, e = flashDocument(facts.doc, 64<<10)
+	profile, observation, e := a.observeLoader(j, protocol)
 	if e != nil {
 		return e
 	}
+	q.Observation = observation
 	if e = a.persist(j, q); e != nil {
 		return e
 	}

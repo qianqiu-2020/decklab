@@ -4,11 +4,13 @@ package stationcore
 
 import (
 	"context"
-	"decklab/mcp-gateway/internal/stationflash"
 	"encoding/base64"
+	"encoding/json"
 	"maps"
 	"sync/atomic"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationflash"
 )
 
 func (f *apiFixture) diskSetup(t *testing.T, flash func(context.Context, string, object, stationflash.EventSink) (object, error)) object {
@@ -108,6 +110,96 @@ func TestDiskInventoryTask(t *testing.T) {
 			f.call(t, "task-start", p, 409)
 			if loaders.Load() != 1 {
 				t.Fatal("reused request changed parameters")
+			}
+		})
+	}
+}
+
+func TestDiskInventoryFromBootROMRefreshesStreamCapabilities(t *testing.T) {
+	for _, scenario := range []string{"ready", "swapped", "unknown-cleanup"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := apiStation(t, false)
+			f.s.config.Loaders = loaderFixture(t)
+			var prepares, probes, reads atomic.Int32
+			loader := func(serial string) object {
+				d := testUSB(43, serial)
+				child(d, "device")["port_path"] = []int{2, 8}
+				if serial != "" {
+					child(d, "profile")["ram_loader_protocol"] = stationflash.K3RAM
+				}
+				return d
+			}
+			f.s.config.Flash = func(ctx context.Context, op string, q object, sink stationflash.EventSink) (object, error) {
+				switch op {
+				case "discover":
+					if prepares.Load() == 0 {
+						return singleUSB(bootUSB("k3")), nil
+					}
+					if q["probe"] != true {
+						return singleUSB(loader("")), nil
+					}
+					probes.Add(1)
+					switch scenario {
+					case "swapped":
+						return singleUSB(loader("BOARD-2")), nil
+					case "unknown-cleanup":
+						return nil, &stationflash.Failure{Status: 503, Message: "probe stopped", CleanupUnknown: true}
+					}
+					return singleUSB(loader("BOARD-1")), nil
+				case "nor-read-profile":
+					return preparedLoader(q), nil
+				case "prepare":
+					prepares.Add(1)
+					return object{"prepared": true, "final_checked": true, "write_result": "not-started",
+						"final_device": child(loader(""), "device"), "final_identity": object{"serialno": "BOARD-1", "eeprom-serial": "BOARD-1"}}, nil
+				case "storage-inventory":
+					reads.Add(1)
+					return diskInventoryFixture(), nil
+				}
+				t.Errorf("unexpected operation %s", op)
+				return nil, context.Canceled
+			}
+			initial := f.discoverOne(t)
+			db, err := openFixtureRegistry(f.s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(bootUSB("k3"))
+			_, err = db.Exec("UPDATE flash_targets SET serial='BOARD-1',document=json_patch(document,?) WHERE id=?", string(raw), initial["id"])
+			db.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := usbParams(initial)
+			maps.Copy(p, object{"kind": "nor-backup", "request_id": randomID(), "serial": "BOARD-1", "binding_revision": 1,
+				"temporary_snapshot": true, "inventory_only": true, "read_system": true})
+			start := func() string { return text(child(f.call(t, "task-start", p, 202), "task"), "id") }
+			id := start()
+			task := f.waitJob(t, id)
+			final := f.discoverOne(t)
+			query := "flash-capabilities?serial=BOARD-1&target_id=" + text(initial, "id") + "&target_generation="
+			f.call(t, query+text(initial, "generation"), nil, 409)
+			caps := f.call(t, query+text(final, "generation"), nil, 200)
+			flash := child(task, "flash")
+			if id != start() || prepares.Load() != 1 || probes.Load() != 1 || reads.Load() != 1 ||
+				final["id"] != initial["id"] || final["generation"] == initial["generation"] ||
+				child(task, "result")["target_generation"] != final["generation"] || flash["write_result"] != "not-started" {
+				t.Fatalf("unexpected handoff or duplicate operation: %v %v", task, final)
+			}
+			holds, _ := caps["maintenance"].([]any)
+			if scenario != "ready" {
+				if task["state"] != "failed" || flash["storage_inventory"] != nil || caps["supported"] != false ||
+					caps["stream_flash_supported"] != false || flash["recovery_required"] != (scenario == "unknown-cleanup") ||
+					(len(holds) > 0) != (scenario == "unknown-cleanup") {
+					t.Fatal(task, caps)
+				}
+				return
+			}
+			if task["state"] != "completed" || child(flash, "storage_inventory")["default_storage"] != "nvme:0" ||
+				final["supported"] != true || final["reason"] != "" || final["usb_link_speed"] != float64(3) ||
+				caps["supported"] != true || caps["stream_flash_supported"] != true || caps["stream_prepare_only"] != false ||
+				caps["storage_inventory_supported"] != true || len(holds) != 0 {
+				t.Fatal(task, caps)
 			}
 		})
 	}

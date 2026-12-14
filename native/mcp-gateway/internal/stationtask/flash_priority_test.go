@@ -29,8 +29,8 @@ func flashPriorityFixture(t *testing.T, prepared bool) (*sql.Conn, flashPrepareR
 		mode, profile = "bootrom", `{"id":"auto-spacemit-gpt-v1","chip_family":"k3","bootrom_identity":{"version-brom":"fixture"}}`
 	}
 	if _, err := db.ExecContext(t.Context(), `UPDATE flash_targets SET
-		document=json_set(document,'$.device',json(?),'$.mode',?,'$.profile',json(?)) WHERE id=?`,
-		read.Selector, mode, profile, read.TargetID); err != nil {
+		document=json_set(document,'$.device',json(?),'$.mode',?,'$.profile',json(?),'$.preparable',json(?)) WHERE id=?`,
+		read.Selector, mode, profile, fmt.Sprint(prepared), read.TargetID); err != nil {
 		t.Fatal(err)
 	}
 	flashPriorityCall(t, db, read, "accept")
@@ -38,6 +38,7 @@ func flashPriorityFixture(t *testing.T, prepared bool) (*sql.Conn, flashPrepareR
 	if prepared {
 		read.Selector = `{"port_path":[1,2,3],"vendor_id":13852,"usb_address":8}`
 		read.Generation = flashPriorityCall(t, db, read, "handoff").Generation
+		read.Observation = inventoryLoaderObservation(read)
 	}
 	read.Cleanup = true
 	read.Inventory = json.RawMessage(`{"read_only":true,"full_backup":false,"boot_priority_editable":true,
@@ -48,9 +49,7 @@ func flashPriorityFixture(t *testing.T, prepared bool) (*sql.Conn, flashPrepareR
 	change.ParentTaskID, change.TaskID = read.TaskID, strings.Repeat("d", 24)
 	change.RequestID, change.InputDigest = "boot-priority-fixture", strings.Repeat("5", 64)
 	change.Expected, change.Value, change.Cleanup, change.Inventory = "-", "SSD", false, nil
-	change.Observation = json.RawMessage(fmt.Sprintf(`{"device":%s,"mode":"loader","supported":true,
-		"profile":{"id":"auto-spacemit-gpt-v1","chip_family":"k3","ram_loader_protocol":"spacemit-ram-v1"},
-		"identity":{"serialno":%q,"eeprom-serial":%q}}`, change.Selector, change.Serial, change.Serial))
+	change.Observation = inventoryLoaderObservation(change)
 	return db, change
 }
 

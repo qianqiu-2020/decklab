@@ -197,7 +197,8 @@ func (a *diskAttempt) finish(j *job, end stationtask.FlashPrepare, err error) er
 	var bad *stationtask.QueueFailure
 	if err == nil && errors.As(e, &bad) && (bad.Status == 400 || bad.Status == 413) {
 		err = e
-		end.Inventory, end.Result, end.Error = nil, nil, "USB operation returned an invalid receipt"
+		end.Inventory, end.Result, end.Observation = nil, nil, nil
+		end.Error = "USB operation returned an invalid receipt"
 		_, e = db.Prepare(ctx, end)
 	}
 	if e != nil {
@@ -210,10 +211,16 @@ func (a *diskAttempt) finish(j *job, end stationtask.FlashPrepare, err error) er
 	return err
 }
 func (a *diskAttempt) inventory(j *job) error {
-	q := a.record("finish")
+	original := a.q.Generation
 	result, err := a.readInventory(j)
+	q := a.record("finish")
 	if err == nil {
 		q.Inventory, err = flashDocument(result, 65536)
+	}
+	// Only the BootROM path changed the attachment. Verify that exact loader
+	// while we still own it and commit its capabilities with the disk receipt.
+	if err == nil && q.Generation != original {
+		_, q.Observation, err = a.observeLoader(j, stationflash.K3RAM)
 	}
 	return a.finish(j, q, err)
 }
