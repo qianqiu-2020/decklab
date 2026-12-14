@@ -153,8 +153,8 @@ class PackageTests(unittest.TestCase):
             options = {'complete': True, 'runtime': runtime, 'terminal_worker': self.terminal, 'flash_executor': executor,
                        'flash_notices': notices, 'flash_loaders': loaders, 'titanx_tools': workers,
                        'nexus_update_base': 'https://updates.example.test/repository/software/decklab'}
-            # Keep release compression for the separate installer and its
-            # add-ons. The other two fixtures only compare installed files.
+            # These fixtures exercise the installed files and upgrade paths.
+            # test_deb_archive covers both compression modes.
             complete = build(root / 'dist', version, local_fast=True, **options)
             station = build(root / 'dist', version, local_fast=True, separate_desktop=True, **options)
             retention = build(root / 'upgrade', version, local_fast=True, **{**options, 'titanx_tools': None})

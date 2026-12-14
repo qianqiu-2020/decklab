@@ -57,6 +57,29 @@ class FocusedChecks(unittest.TestCase):
         self.assertEqual([c[-1] for c in commands if 'unittest' in c],
                          ['test_deb_archive.py', 'test_package.py', 'test_verify_release.py'])
 
+    def test_standalone_browser_checks_only_expand_for_shared_changes(self):
+        for suite in checks.WEB_SUITES + checks.FRONTEND_SUITES:
+            filename = f'tests/{suite}.test.js'
+            with self.subTest(filename=filename):
+                commands, other = checks.plan(checks.ROOT, {filename})
+                self.assertFalse(other)
+                self.assertEqual([c for c in commands if c[0] == 'node'], [('node', filename)])
+                self.assertEqual(len(commands), 1 if suite == 'browser-process' else 2)
+        commands, other = checks.plan(checks.ROOT, {'tests/frontend.test.js', 'tests/session-list.test.js',
+                                                   'tests/share.test.js', 'tests/not-wired.test.js'})
+        self.assertEqual(other, ['tests/not-wired.test.js'])
+        self.assertEqual([c[-1] for c in commands if c[0] == 'node'],
+                         ['tests/frontend.test.js', 'tests/share.test.js'])
+
+    def test_typescript_test_fixtures_receive_their_own_typecheck(self):
+        commands, other = checks.plan(checks.ROOT, {'tests/frontend-fixtures/desktop.ts',
+                                                   'tests/desktop.test.js', 'tests/preact-dom.js'})
+        self.assertFalse(other)
+        self.assertEqual(commands[0], (checks.PYTHON, 'tools/frontend_assets.py'))
+        self.assertEqual(commands[1][1:], ('--prefix', 'frontend', 'run', 'check'))
+        self.assertEqual([c[-1] for c in commands if c[0] == 'node'],
+                         [f'tests/{suite}.test.js' for suite in checks.WEB_SUITES])
+
     @patch.object(checks, 'changes', return_value=('a' * 40, {'index.html'}))
     @patch.object(checks.subprocess, 'run')
     def test_preview_never_builds_and_failure_stops_the_next_check(self, run, _changes):

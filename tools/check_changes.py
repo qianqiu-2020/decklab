@@ -13,6 +13,8 @@ PYTHON = sys.executable
 GO_MODULES = {'native/mcp-gateway', 'native/fleet-center', 'native/desktop-worker'}
 STATION = ('-timeout=15m', '-tags', 'decklab_registry_slice', '-modfile=registry-slice.mod')
 WEB_SUITES = ('frontend', 'share', 'image-store', 'desktop', 'browser-process')
+FRONTEND_SUITES = ('serial-progress', 'board-control', 'board-links', 'flashing', 'device-order',
+                   'i18n', 'session-list')
 
 
 def changes(root, base):
@@ -28,8 +30,8 @@ def changes(root, base):
 
 def plan(root, paths):
     commands, unhandled = [], []
-    modules, suites = {}, set()
-    browser = docs = contract = workflows = False
+    modules, suites, web = {}, set(), set()
+    typecheck = docs = contract = workflows = False
     for name in sorted(paths):
         path = PurePosixPath(name)
         module = '/'.join(path.parts[:2])
@@ -43,11 +45,17 @@ def plan(root, paths):
             contract |= module == 'native/mcp-gateway'
         elif name == 'native/mcp-gateway/mcp-catalog.json' or name.startswith('tests/contracts/'):
             contract = True
-        elif name.startswith(('frontend/', 'static/', 'tests/frontend-fixtures/')) or name == 'index.html':
-            browser = True
-        elif (path.parent == PurePosixPath('tests') and name.endswith('.js')
-              and '-browser.' not in name and '-browser-' not in name):
-            browser = True
+        elif (name.startswith(('frontend/', 'static/', 'tests/frontend-fixtures/'))
+              or name in ('index.html', 'tests/browser_assets.js', 'tests/preact-dom.js')):
+            web.update(WEB_SUITES)
+            typecheck |= name.startswith('tests/frontend-fixtures/') or name == 'frontend/tsconfig.tests.json'
+        elif (path.parent == PurePosixPath('tests') and name.endswith('.test.js')
+              and path.name.removesuffix('.test.js') in WEB_SUITES + FRONTEND_SUITES):
+            if (root / path).is_file():
+                web.add(path.name.removesuffix('.test.js'))
+            else:
+                web.update(WEB_SUITES)
+                unhandled.append(name)
         elif name.startswith(('.github/workflows/', '.github/actions/')) and shutil.which('actionlint'):
             workflows = True
         elif name.endswith('.md'):
@@ -79,11 +87,18 @@ def plan(root, paths):
         targets = ['./...'] if './...' in packages else sorted(packages)
         options = STATION if module == 'native/mcp-gateway' else ()
         commands.append(('go', '-C', module, 'test', '-p=1', *options, *targets))
-    if browser:
-        commands.append((PYTHON, 'tools/frontend_assets.py'))
-        # The frontend entry already imports the flashing and board suites.
-        for suite in WEB_SUITES:
-            commands.append(('node', 'tests/' + suite + '.test.js'))
+    if web:
+        if web != {'browser-process'}:
+            commands.append((PYTHON, 'tools/frontend_assets.py'))
+        if typecheck:
+            commands.append((shutil.which('npm') or 'npm', '--prefix', 'frontend', 'run', 'check'))
+        # A directly edited test can run alone. The umbrella entry already
+        # imports the child suites when shared code was also edited.
+        if 'frontend' in web:
+            web.difference_update(FRONTEND_SUITES)
+        for suite in WEB_SUITES + FRONTEND_SUITES:
+            if suite in web:
+                commands.append(('node', 'tests/' + suite + '.test.js'))
     for suite in sorted(suites):
         commands.append((PYTHON, '-m', 'unittest', 'discover', '-s', 'tests', '-p', suite))
     return commands, unhandled
