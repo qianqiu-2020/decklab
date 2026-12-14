@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationrelease"
 )
 
 type Object = map[string]any
@@ -63,6 +64,12 @@ func startup(base string) map[string]string {
 	if runtime.GOOS == "windows" {
 		values["BY_PATH"] = "Windows COM"
 		values["RESCUE_BIN"] = ""
+	} else if exe, err := os.Executable(); err == nil {
+		// Ubuntu ships these next to the executable. Both station processes
+		// apply them before explicit environment overrides, including empty ones.
+		if address := stationrelease.StationDefaults(filepath.Dir(exe))["DECKLAB_IMAGE_INTERNAL_BROWSE"]; address != "" {
+			values["IMAGE_INTERNAL_BROWSE"] = address
+		}
 	}
 	for _, f := range fields {
 		if v, ok := os.LookupEnv("DECKLAB_" + f.name); ok && f.name != "BASE" {

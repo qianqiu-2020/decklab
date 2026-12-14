@@ -127,6 +127,9 @@ func (s *Server) access(r *http.Request, p principal) object {
 		"local_origin": s.localOrigin(r), "share_host_allowed": s.hostAllowed(r), "lan_hosts": lan,
 		"mcp_enabled": s.cfg.MCP != nil, "mcp_url": "/mcp", "mcp_error": "",
 	}
+	if p.owner {
+		payload["internal_image_catalog"] = s.cfg.internalImageCatalog
+	}
 	if s.cfg.MCP == nil {
 		payload["mcp_error"] = "服务端 MCP 尚未启用"
 	}

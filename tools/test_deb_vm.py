@@ -251,6 +251,19 @@ def reject_wrong_edition(first, check_https, expected_config):
         agent_ready()
         print(f'PASS: rejected alternate edition while preserving version {original_version} and its services', flush=True)
 
+def check_packaged_image_source():
+    # A package can carry a private default. Check it before contacting any
+    # catalog and keep the actual URL out of the acceptance log.
+    path = pathlib.Path('/usr/lib/decklab/station-defaults.json')
+    defaults = json.loads(path.read_bytes()) if path.is_file() else {}
+    expected = defaults.get('DECKLAB_IMAGE_INTERNAL_BROWSE', '')
+    with station_request('http://127.0.0.1:8898/api/settings', timeout=5) as response:
+        env = json.load(response)['configuration']['environment']
+    assert env['IMAGE_INTERNAL_BROWSE'] == expected
+    with station_request('http://127.0.0.1:8898/api/access', timeout=5) as response:
+        assert json.load(response)['internal_image_catalog'] is bool(expected)
+    print('PASS: installed station applies the packaged image source before catalog access', flush=True)
+
 def save_previous_settings():
     # First login writes only the password. Exercise a workstation that has
     # also saved the former settings page's default fields before upgrading.
@@ -307,6 +320,7 @@ with https_acceptance(config) as (check_https, image_https):
         first = upgrade_previous(first, check_https, config.read_bytes())
         # This exercises the native prerm/postinst abort-upgrade pair too.
         reject_wrong_edition(first, check_https, config.read_bytes())
+    check_packaged_image_source()
     check_browser_session(browser)
     native.assert_dependencies('/tmp/decklab.deb')
     native.installed_layout(installed_version())

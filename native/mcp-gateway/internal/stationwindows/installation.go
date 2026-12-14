@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"decklab/mcp-gateway/internal/stationrelease"
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
@@ -40,24 +41,6 @@ func metadata(file string, max int64) record {
 	}
 	m, _ := value.(record)
 	return m
-}
-
-func packagedDefaults(root string) map[string]string {
-	edition, e := os.ReadFile(filepath.Join(root, "release-edition.txt"))
-	if e != nil || strings.TrimSpace(string(edition)) != "internal" {
-		return nil
-	}
-	file := filepath.Join(root, "station-defaults.json")
-	values := metadata(file, 32<<10)
-	defaults := map[string]string{}
-	for k, v := range values {
-		str, ok := v.(string)
-		if k != "DECKLAB_DEVICE_AGENT_URL" && k != "DECKLAB_IMAGE_INTERNAL_BROWSE" || !ok || str == "" || strings.ContainsRune(str, 0) {
-			return nil
-		}
-		defaults[k] = str
-	}
-	return defaults
 }
 
 func Locate(exe string) (Installation, error) {
@@ -89,7 +72,7 @@ func Locate(exe string) (Installation, error) {
 // Apply defaults only at the Windows station entry point, before settings
 // are opened. Private link credentials are never added to the environment.
 func (p Installation) Apply() error {
-	for k, v := range packagedDefaults(p.Internal) {
+	for k, v := range stationrelease.StationDefaults(p.Internal) {
 		if _, exists := os.LookupEnv(k); !exists {
 			if e := os.Setenv(k, v); e != nil {
 				return e

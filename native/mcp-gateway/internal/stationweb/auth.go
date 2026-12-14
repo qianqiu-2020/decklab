@@ -41,6 +41,7 @@ type Config struct {
 	ShareSeconds                        int64
 	MCP                                 func(http.ResponseWriter, *http.Request, Caller)
 	Language                            string
+	internalImageCatalog                bool
 	HTTPS                               map[string]any
 	ManagedOrigins                      []string
 	LocalPort                           int

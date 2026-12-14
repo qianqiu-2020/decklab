@@ -89,6 +89,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const access = stationAccess(fetch, result => {
     sharing.updateAccess(result);
     packageUpdate.observeAccess(result);
+    if (typeof result.internal_image_catalog === 'boolean') imageStore.setOrganizationAvailable(result.internal_image_catalog);
     const recovery = result.board_recovery_authorized === true;
     maintainerRecoveryAuthorized = result.maintainer_recovery_authorized === true;
     wiringEntry.authorize(recovery);

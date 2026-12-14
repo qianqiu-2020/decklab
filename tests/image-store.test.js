@@ -87,6 +87,26 @@ function setup(request, storage=new Map()){
   const configuredOption=configured.ids['is-source'].options.find(option=>option.value==='internal');
   assert.equal(configuredOption.disabled,true);
   configured.store.open();await flush();assert.equal(configuredOption.disabled,false);
+  // A station on a private network can use its configured source even
+  // when the public catalog is unreachable. A late error must stay hidden.
+  let refusePublic;
+  const requests=[];
+  const offline=setup(url=>{
+    requests.push(url);
+    if(url.includes('source=public'))return new Promise((_,reject)=>{refusePublic=reject;});
+    return Promise.resolve({sources:[{id:'internal'}],entries:[]});
+  });
+  offline.store.open();await flush();
+  const internal=offline.ids['is-source'].options.find(option=>option.value==='internal');
+  assert.equal(internal.disabled,true);
+  offline.store.setOrganizationAvailable(true);
+  assert.equal(internal.disabled,false);
+  await offline.source('internal');
+  refusePublic(new Error('public unavailable'));await flush();
+  assert.equal(requests.length,2);
+  assert.match(requests[1],/source=internal/);
+  assert.equal(offline.ids['is-source'].value,'internal');
+  assert.doesNotMatch(offline.ids['image-store-dialog'].textContent,/public unavailable/);
   const streamImage={name:'Debian-13-GNOME-K1.tar.gz',kind:'package',url:'https://repo.example/os.tar.gz'};
   const streamCalls=[];let streamChoice;
   const stream=setup((url,payload)=>{

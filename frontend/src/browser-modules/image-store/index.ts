@@ -312,10 +312,7 @@ function create(options: Options) {
     try {
       const data = await directory(current, path, force);
       if (seq !== generation || current !== source) return;
-      if (data.sources) {
-        organizationAvailable = data.sources.some(item => item.id === 'internal');
-        paintStore();
-      }
+      if (data.sources) setOrganizationAvailable(data.sources.some(item => item.id === 'internal'));
       if (!path && data.entries.some(row => row.kind === 'directory' && row.path === platform + '/')) {
         const result = await browseCatalog({source:current, platform, operatingSystem, channel, version,
           picker, folderChoices, directory, catalogItem, force, isCurrent:() => seq === generation && current === source,
@@ -489,7 +486,12 @@ function create(options: Options) {
   dialog.addEventListener('cancel', retireView);
   if (global.addEventListener) global.addEventListener('pagehide', saveView);
   paintStore();
-  return {open:open};
+  function setOrganizationAvailable(available: boolean) {
+    if (organizationAvailable === available) return;
+    organizationAvailable = available;
+    if (dialog.open) paintStore();
+  }
+  return {open, setOrganizationAvailable};
 }
 
 export const imageStore = {create};

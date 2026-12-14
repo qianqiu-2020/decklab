@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationrelease"
 )
 
 func TestWindowsInstallation(t *testing.T) {
@@ -26,15 +28,15 @@ func TestWindowsInstallation(t *testing.T) {
 		}
 	}
 	writeFile("station-defaults.json", `{"DECKLAB_DEVICE_AGENT_URL":"https://example.test"}`)
-	if len(packagedDefaults(app.Internal)) != 0 {
+	if len(stationrelease.StationDefaults(app.Internal)) != 0 {
 		t.Fatal("public package overrides")
 	}
 	writeFile("release-edition.txt", "internal")
-	if len(packagedDefaults(app.Internal)) != 1 {
+	if len(stationrelease.StationDefaults(app.Internal)) != 1 {
 		t.Fatal("internal defaults missing")
 	}
 	writeFile("station-defaults.json", `{"DECKLAB_DEVICE_AGENT_URL":"https://example.test","DECKLAB_BIND":"0.0.0.0"}`)
-	if len(packagedDefaults(app.Internal)) != 0 {
+	if len(stationrelease.StationDefaults(app.Internal)) != 0 {
 		t.Fatal("unknown overrides")
 	}
 }

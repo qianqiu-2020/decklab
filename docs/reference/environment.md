@@ -490,4 +490,6 @@ that use USB 2.0 even when the station prefers USB 3.0.
 
 ## 组织镜像目录
 
+Ubuntu 和 Windows 的内部安装包都可以预置组织镜像地址。工位优先使用网页已保存的设置，其次使用启动环境变量，最后使用安装包默认值。已保存的空值或显式设为空的环境变量会停用组织镜像。未保存过该项的工位升级后自动使用包内默认值。
+
 在 Web 系统配置中填写组织 Nexus 根地址，或设置 `DECKLAB_IMAGE_INTERNAL_BROWSE`，DeckLab 会使用 `image` 仓库的浏览和下载路径。已有显式浏览和下载目录继续可用，自定义下载目录通过 `DECKLAB_IMAGE_INTERNAL_DOWNLOAD` 设置。地址须为无凭据、查询参数或片段的 HTTPS 地址。应用配置后由采集器读取；组织镜像允许自签证书。详见 [镜像商店](../modules/image-store.md)。

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationimage"
 	"decklab/mcp-gateway/internal/stationsettings"
 )
 
@@ -71,6 +72,10 @@ func ReadConfig(base, static string) (Config, error) {
 	env := settings.Environment()
 	cfg := Config{RequireLogin: true, Settings: settings, StaticRoot: env["STATIC"],
 		Language: defaultLanguage(env["BASE"], env["UI_LANGUAGE"]), Password: env["AUTH_TOKEN"], PublicOrigin: env["PUBLIC_ORIGIN"]}
+	// The picker should not depend on a successful public catalog request.
+	// Use the same source rules as the collector without publishing its URLs.
+	sources, _ := stationimage.Sources(env["IMAGE_INTERNAL_BROWSE"], env["IMAGE_INTERNAL_DOWNLOAD"])
+	_, cfg.internalImageCatalog = sources["internal"]
 	cfg.SavePassword = func(value string) error {
 		if e := initialize(stationconfig.Path(base), value); e != nil {
 			return e

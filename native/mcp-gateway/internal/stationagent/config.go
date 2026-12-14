@@ -25,6 +25,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/stationowner"
+	"decklab/mcp-gateway/internal/stationrelease"
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
@@ -58,34 +59,6 @@ func sameOrigin(a, b string) bool {
 	return strings.EqualFold(x.Hostname(), y.Hostname()) && first(x.Port(), "443") == first(y.Port(), "443")
 }
 func validKey(k string) bool { return stationapi.AgentKey(k) }
-func packagedURL(root string) string {
-	if root == "" {
-		return ""
-	}
-	edition, e := os.ReadFile(filepath.Join(root, "release-edition.txt"))
-	if e != nil || strings.TrimSpace(string(edition)) != "internal" {
-		return ""
-	}
-	path := filepath.Join(root, "station-defaults.json")
-	fi, e := os.Lstat(path)
-	if e != nil || !fi.Mode().IsRegular() || fi.Size() > 32768 {
-		return ""
-	}
-	raw, e := os.ReadFile(path)
-	if e != nil {
-		return ""
-	}
-	v, e := strictjson.Decode(bytes.TrimPrefix(raw, []byte{239, 187, 191}))
-	if e != nil {
-		return ""
-	}
-	for k, v := range obj(v) {
-		if k != "DECKLAB_DEVICE_AGENT_URL" && k != "DECKLAB_IMAGE_INTERNAL_BROWSE" || str(v) == "" || strings.ContainsRune(str(v), 0) {
-			return ""
-		}
-	}
-	return str(obj(v)["DECKLAB_DEVICE_AGENT_URL"])
-}
 func settings(base, root string) *Model {
 	m := &Model{Name: first(os.Getenv("DECKLAB_DEVICE_AGENT_MODEL"), defaultModel), root: root, revision: initialRevision}
 	raw, e := stationowner.ReadPrivate(filepath.Join(base, "device-agent.json"), 32768)
@@ -103,7 +76,7 @@ func settings(base, root string) *Model {
 	}
 	u, ok := os.LookupEnv("DECKLAB_DEVICE_AGENT_URL")
 	if !ok {
-		u = packagedURL(root)
+		u = stationrelease.StationDefaults(root)["DECKLAB_DEVICE_AGENT_URL"]
 	}
 	m.endpoint = endpoint(first(u, defaultURL))
 	if m.endpoint == "" {
