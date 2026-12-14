@@ -128,7 +128,7 @@ class ClientParity(unittest.TestCase):
         }
         base = ['--url', 'http://127.0.0.1:%d' % server.server_port, '--device', 'Port:LAB1']
         # This is the last standalone client's wire contract. Only normalize ephemeral paths and nonces.
-        command_set = json.loads(CONTRACT.read_text(encoding='utf-8').replace('<temp>', json.dumps(str(root))[1:-1]))
+        command_set = json.loads(CONTRACT.read_text(encoding='utf-8').replace('"<temp>/saved"', json.dumps(str(dest))))
         server.capabilities = command_set['capabilities']['result']
         env = {k: v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
         env['NO_PROXY'] = env['no_proxy'] = '127.0.0.1'

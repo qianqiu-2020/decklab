@@ -17,7 +17,10 @@ import (
 	"time"
 
 	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
+
+const busyTimeout = 10 * time.Second
 
 type layout struct {
 	application int
@@ -57,7 +60,7 @@ func dsn(path, mode string) string {
 	if !strings.HasPrefix(name, "/") {
 		name = "/" + name
 	}
-	options := url.Values{"mode": {mode}, "_pragma": {"busy_timeout(10000)", "foreign_keys(1)"}}
+	options := url.Values{"mode": {mode}, "_pragma": {fmt.Sprintf("busy_timeout(%d)", busyTimeout.Milliseconds()), "foreign_keys(1)"}}
 	if mode != "ro" {
 		options.Set("_txlock", "immediate")
 	}
@@ -164,7 +167,7 @@ func open(ctx context.Context, path string, l *layout, policy AuditPolicy) (*Dat
 	d := &Database{DB: db}
 	err = d.upgrade(ctx, path, l, fresh, policy.Override)
 	if err == nil {
-		_, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL")
+		err = enableWAL(ctx, db)
 	}
 	if err == nil && path != ":memory:" {
 		err = private(path)
@@ -177,6 +180,26 @@ func open(ctx context.Context, path string, l *layout, policy AuditPolicy) (*Dat
 		return nil, fmt.Errorf("%s database upgrade failed: %w", l.root, err)
 	}
 	return d, nil
+}
+
+// On first launch, another process can begin its schema check between our
+// commit and this journal switch. SQLite may then return BUSY immediately,
+// without invoking busy_timeout. Retry only the idempotent switch.
+func enableWAL(ctx context.Context, db *sql.DB) error {
+	ctx, cancel := context.WithTimeout(ctx, busyTimeout)
+	defer cancel()
+	for {
+		_, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL")
+		var dbErr *sqlite.Error
+		if !errors.As(err, &dbErr) || dbErr.Code() != sqlite3.SQLITE_BUSY {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 func names(ctx context.Context, tx *sql.Tx, query string, args ...any) (map[string]bool, error) {

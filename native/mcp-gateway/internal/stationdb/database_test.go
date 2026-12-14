@@ -3,9 +3,11 @@
 package stationdb
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func openTest(t *testing.T, path string, policy AuditPolicy) *Database {
@@ -138,6 +141,39 @@ func TestUpgradeRefusesWrongLayoutAndKeepsTransaction(t *testing.T) {
 				t.Fatal(files)
 			}
 		})
+	}
+}
+
+func TestFirstStartWALWithConcurrentGrantCheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent-grants.sqlite3")
+	owner, peer := rawTest(t, path), rawTest(t, path)
+	execTest(t, owner, "CREATE TABLE marker (n INTEGER)", "BEGIN IMMEDIATE", "INSERT INTO marker VALUES (1)")
+	// Force an immediate busy result on every supported SQLite build.
+	execTest(t, peer, "PRAGMA busy_timeout=0")
+	short, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+	defer cancel()
+	if err := enableWAL(short, peer); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("blocked switch ignored the caller's deadline: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- enableWAL(t.Context(), peer) }()
+	select {
+	case err := <-done:
+		t.Fatalf("journal switch returned while another process held the write lock: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	execTest(t, owner, "COMMIT")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var mode string
+	var count int
+	if err := peer.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil || mode != "wal" {
+		t.Fatal(mode, err)
+	}
+	if err := peer.QueryRow("SELECT count(*) FROM marker").Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
 	}
 }
 

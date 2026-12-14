@@ -78,6 +78,9 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
     }
     function Get-RunningHost([int]$PreviousPid, [string]$ExpectedVersion) {
         for ($i = 0; $i -lt 60; $i++) {
+            if ($PreviousPid -eq 0 -and $hostProcess.HasExited) {
+                throw 'The first DeckLab process exited before setup completed.'
+            }
             $health = $null
             $station = $null
             try {
@@ -144,10 +147,6 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
         $httpsPort = [IO.File]::ReadAllText($portFile).Trim()
         $https = @{HTTPS_PORT = $httpsPort; HTTPS_CERT_MODE = 'self-signed'}
         if ([version]$BeforeVersion -ge [version]'1.19.169') {
-            # The saved LAN setting takes precedence over the launch argument.
-            # The recognized no-browser command still lets Setup restart it.
-            $expectedBind = '0.0.0.0'
-            $https.BIND = $expectedBind
             $https.HTTPS_LISTEN_ADDRESSES = '127.0.0.1'
         }
         @{version = 1; environment = $https} |
@@ -164,6 +163,19 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
             -ArgumentList '--bind', '127.0.0.1', '--port', $port, '--no-browser'
         $before = Get-RunningHost 0 $BeforeVersion
         if ($before.supervisor_pid -ne $hostProcess.Id) { throw 'The running installation was not the test host.' }
+        if ($https.ContainsKey('HTTPS_LISTEN_ADDRESSES')) {
+            # First-time administrator setup requires loopback. Once configured,
+            # verify that the saved LAN bind overrides the command line on restart.
+            Stop-RunningHost $hostProcess
+            $expectedBind = '0.0.0.0'
+            $configuration = Get-Content -LiteralPath $webSettings -Encoding UTF8 -Raw | ConvertFrom-Json
+            $configuration.environment | Add-Member -NotePropertyName BIND -NotePropertyValue $expectedBind -Force
+            [IO.File]::WriteAllText($webSettings, ($configuration | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
+            $hostProcess = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru `
+                -ArgumentList '--bind', '127.0.0.1', '--port', $port, '--no-browser'
+            $before = Get-RunningHost $before.supervisor_pid $BeforeVersion
+            if ($before.supervisor_pid -ne $hostProcess.Id) { throw 'The saved LAN bind was not applied to the prior host.' }
+        }
         Test-Https $BeforeVersion $before.web_pid
         $tlsConfigHash = (Get-FileHash -LiteralPath $webSettings).Hash
         $caHash = (Get-FileHash -LiteralPath $stationCa).Hash

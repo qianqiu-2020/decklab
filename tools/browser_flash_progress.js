@@ -22,6 +22,10 @@ function installFixture(serial) {
     const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
     const method = options?.method || input?.method || 'GET';
     const reply = data => Promise.resolve(Response.json(data));
+    if (url.pathname === '/api/access' && method === 'GET') {
+      return original.call(window, input, options).then(async response =>
+        reply({...await response.json(), board_recovery_authorized:true}));
+    }
     if (fixture.target && url.pathname === '/api/flash-discover' && method === 'GET') {
       return reply({available:true, targets:[fixture.target]});
     }
@@ -142,7 +146,16 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
   const stream = (read, write) => ({id:'fixture-stream', kind:'flash', state:'running', flash:{operation:'stream'},
     progress:{phase:write.phase, stream:{read:{phase:'streaming-image', done:read, total:64 * MiB}, write}}});
 
-  await evaluate('(' + installFixture.toString() + ')(' + JSON.stringify(serial) + ')');
+  // The real demo denies owner-only actions. Set up this read-only fixture
+  // before the workbench captures fetch and loads its first permissions.
+  assert.equal(await evaluate("fetch('/api/access').then(r => r.json()).then(a => a.board_recovery_authorized)"), false);
+  const {identifier} = await rpc('Page.addScriptToEvaluateOnNewDocument', {
+    source:'(' + installFixture.toString() + ')(' + JSON.stringify(serial) + ')',
+  });
+  await rpc('Page.reload');
+  await until(() => evaluate(`!!document.querySelector('#b-wiring-guide') &&
+    !!document.querySelector('[data-key="demo-k3"]')`), 'simulated owner and board are ready');
+  await rpc('Page.removeScriptToEvaluateOnNewDocument', {identifier});
   try {
     await evaluate('document.querySelector(\'[data-key="demo-k3"]\').click()');
     await open('b-device-fast-flash');
