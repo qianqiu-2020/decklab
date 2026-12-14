@@ -3867,44 +3867,163 @@ test('loader recovery respects a hold, an unsupported device, and changes of boa
   }
 });
 
+const usb2Loader = {...scopedUSB, chip:'k3', mode:'loader', usb_link_speed:3};
+const usb2SSD = {id:'nvme:0',size:500000000000,capacity_verified:true};
+const usb2Other = {id:'scsi:0',size:128000000000,capacity_verified:true};
+
+async function openSpeedChoice(h, selected = '') {
+  h.api.open({...controlledBoard}, null, false, 'fast');
+  h.take('/api/flash-capabilities').resolve({...controlledDownloadCapabilities, supported:false}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-discover').resolve({targets:[usb2Loader]}); await drain();
+  const read = {id:'usb2-disks', kind:'flash', state:'completed', result:{target_generation:usb2Loader.target_generation},
+    flash:{operation:'storage-inventory', target_id:usb2Loader.target_id, storage_inventory:{storages:[usb2Other, usb2SSD]}}};
+  h.take('/api/tasks').resolve({tasks:selected ? [read] : []}); await drain();
+  h.take('/api/flash-target').resolve({target:usb2Loader, capabilities:{...usbCapabilities,
+    ...usb2Loader, board_serial:usb2Loader.serial, stream_prefer_usb3:true, reset_after_supported:true}}); await drain();
+  const url = h.get('fl-fast-url');
+  url.value = 'https://images.example/os.tar.gz'; url.emit('input');
+  if (selected) {
+    const select = h.get('fl-fast-storage');
+    select.value = selected; select.emit('change');
+    h.get('fl-fast-verify-archive').checked = true; h.get('fl-fast-verify-archive').emit('change');
+  }
+  h.get('fl-fast-start').click();
+  assert.equal(h.get('fl-reenter-dialog').open, true);
+  assert.match(h.get('fl-reenter-dialog').textContent, /USB 速率/);
+}
+
+async function confirmUSB3(h, caps = streamBootromCaps) {
+  h.get('fl-reenter-submit').click(); await drain();
+  h.take('/api/hardware').resolve({actions:['enter-download'],wiring:{revision:'native-wiring'}}); await drain();
+  const control = h.take('/api/task-start');
+  assert.equal(control.payload.resolve_flash_target, true);
+  assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream'), false);
+  control.resolve({task:controlledDownloadTask(control.payload.request_id,{result:{flash_target:streamBootrom}})});
+  await drain();
+  h.take('/api/flash-capabilities?target_id=').resolve(caps); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+}
+
 test('URL flash can keep USB 2.0 or prepare a new USB connection before writing', async () => {
   for (const tryUSB3 of [false, true]) {
     const h = harness(new Map());
-    const old = {...scopedUSB, chip:'k3', mode:'loader', usb_link_speed:3};
-    const fresh = {...scopedUSB, target_generation:'usb-generation-3', chip:'k3', mode:'bootrom'};
-    h.api.open({...controlledBoard}, null, false, 'fast');
-    h.take('/api/flash-capabilities').resolve({...controlledDownloadCapabilities, supported:false}); await drain();
-    h.take('/api/tasks').resolve({tasks:[]}); await drain();
-    h.take('/api/flash-discover').resolve({targets:[old]}); await drain();
-    h.take('/api/tasks').resolve({tasks:[]}); await drain();
-    h.take('/api/flash-target').resolve({target:old, capabilities:{...usbCapabilities,
-      ...old, board_serial:old.serial, stream_prefer_usb3:true}}); await drain();
-    const url = h.get('fl-fast-url');
-    url.value = 'https://images.example/os.tar.gz'; url.emit('input');
-    h.get('fl-fast-start').click();
-    assert.equal(h.get('fl-reenter-dialog').open, true);
-    assert.match(h.get('fl-reenter-dialog').textContent, /USB 速率/);
-    if (!tryUSB3) {
+    await openSpeedChoice(h);
+    if (tryUSB3) await confirmUSB3(h);
+    else {
       const choice = h.get('fl-builtin-layout-choice');
       choice.value = 'usb2'; choice.emit('change');
-    }
-    h.get('fl-reenter-submit').click(); await drain();
-    if (tryUSB3) {
-      h.take('/api/hardware').resolve({actions:['enter-download'],wiring:{revision:'native-wiring'}}); await drain();
-      const control = h.take('/api/task-start');
-      assert.equal(control.payload.resolve_flash_target, true);
-      assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream'), false);
-      control.resolve({task:controlledDownloadTask(control.payload.request_id,{result:{flash_target:fresh}})});
-      await drain();
-      h.take('/api/flash-capabilities?target_id=').resolve({...usbCapabilities,...fresh,board_serial:fresh.serial,
-        stream_prepare_only:true,binding_revision:1});
-      await drain();
-      h.take('/api/tasks').resolve({tasks:[]}); await drain();
+      h.get('fl-reenter-submit').click(); await drain();
     }
     const stream = h.take('/api/flash-stream');
-    assert.equal(stream.payload.target_generation, tryUSB3 ? fresh.target_generation : old.target_generation);
+    assert.equal(stream.payload.target_generation, tryUSB3 ? streamBootrom.target_generation : usb2Loader.target_generation);
     assert.equal(stream.payload.prepare_only, tryUSB3 ? true : undefined);
+    assert.equal(stream.payload.system_storage, 'auto');
   }
+});
+
+async function readAfterSpeedChange(h, storages) {
+  await openSpeedChoice(h, usb2SSD.id);
+  await confirmUSB3(h);
+  assert.doesNotMatch(h.get('fl-status').textContent, /目标磁盘选项已变化/);
+  const read = h.take('/api/task-start');
+  assert.equal(read.payload.inventory_only,true);
+  assert.equal(read.payload.target_id,streamBootrom.target_id);
+  assert.equal(read.payload.target_generation,streamBootrom.target_generation);
+  assert.equal(h.get('fl-fast-start').disabled,true);
+  assert.match(h.get('fl-fast-storage').textContent,/nvme:0 · 待核对/);
+  const ready = {id:'usb3-disks', kind:'flash', state:'completed', request_id:read.payload.request_id,
+    result:{target_generation:streamLoader.target_generation},
+    flash:{operation:'storage-inventory', target_id:streamLoader.target_id, storage_inventory:{storages}}};
+  read.resolve({task:ready}); await drain();
+  h.take('/api/flash-events').resolve({events:[]});
+  const loader = {...streamLoader, supported:true, usb_link_speed:4};
+  h.take('/api/flash-discover').resolve({targets:[loader]}); await drain();
+  h.take('/api/tasks').resolve({tasks:[ready]}); await drain();
+  h.take('/api/flash-capabilities?target_id=').resolve({...usbCapabilities,...loader,reset_after_supported:true}); await drain();
+  assert.equal(h.paths.includes('/api/flash-stream'),false);
+  assert.equal(h.requests.length,0);
+}
+
+test('URL flash checks the selected disk again on USB 3.0 and waits for a separate write confirmation', async () => {
+  const h = harness(new Map());
+  await readAfterSpeedChange(h, [usb2SSD,usb2Other]);
+  assert.equal(h.get('fl-fast-storage').value,usb2SSD.id);
+  assert.equal(h.get('fl-fast-start').textContent,'确认覆盖并刷写');
+  assert.equal(h.get('fl-fast-start').disabled,false);
+  h.get('fl-fast-start').click(); h.get('fl-fast-start').click();
+  const write = h.take('/api/flash-stream');
+  assert.equal(write.payload.system_storage,usb2SSD.id);
+  assert.equal(write.payload.target_generation,streamLoader.target_generation);
+  assert.equal(write.payload.url,'https://images.example/os.tar.gz');
+  assert.equal(write.payload.verify_archive,true);
+  assert.equal(h.requests.length,0);
+});
+
+test('URL flash never substitutes another or unverified disk after changing USB speed', async () => {
+  for (const disks of [[usb2Other], [{...usb2SSD,size:usb2SSD.size/2}], [{...usb2SSD,capacity_verified:false}], []]) {
+    const h = harness(new Map());
+    await readAfterSpeedChange(h, disks);
+    assert.equal(h.get('fl-fast-storage').value,'');
+    assert.equal(h.get('fl-fast-start').disabled,true);
+    assert.match(h.get('fl-status').textContent,/重新选择/);
+    h.get('fl-fast-manual-disks').click();
+    assert.equal(h.get('fl-fast-storage').value,'');
+    h.get('fl-fast-start').click();
+    assert.equal(h.requests.length,0);
+    if (disks[0]?.id === usb2Other.id) {
+      const select = h.get('fl-fast-storage');
+      select.value = usb2Other.id; select.emit('change');
+      assert.equal(h.get('fl-fast-start').disabled,false);
+      assert.doesNotMatch(h.get('fl-status').textContent,/重新选择/);
+      h.get('fl-fast-start').click();
+      assert.equal(h.take('/api/flash-stream').payload.system_storage,usb2Other.id);
+    }
+  }
+});
+
+test('URL flash stays unselected if the USB 3.0 disk check is unavailable or rejected', async () => {
+  for (const supported of [true,false]) {
+    const h = harness(new Map());
+    await openSpeedChoice(h,usb2SSD.id);
+    await confirmUSB3(h,{...streamBootromCaps,storage_inventory_supported:supported});
+    if (supported) {
+      const read = h.take('/api/task-start');
+      assert.equal(read.payload.inventory_only,true);
+      read.resolve({error:'busy'},423); await drain();
+    }
+    assert.equal(h.get('fl-fast-storage').value,'');
+    assert.equal(h.get('fl-fast-start').disabled,true);
+    h.get('fl-fast-start').click();
+    assert.equal(h.requests.length,0);
+    assert.equal(h.paths.includes('/api/flash-stream'),false);
+  }
+});
+
+test('keeping USB 2.0 preserves an explicit disk, and cancelling the prompt does not submit anything', async () => {
+  const h = harness(new Map());
+  await openSpeedChoice(h,usb2SSD.id);
+  h.get('fl-reenter-cancel').click(); await drain();
+  assert.equal(h.requests.length,0);
+  assert.equal(h.get('fl-fast-storage').value,usb2SSD.id);
+  h.get('fl-fast-start').click();
+  const choice = h.get('fl-builtin-layout-choice');
+  choice.value = 'usb2'; choice.emit('change');
+  h.get('fl-reenter-submit').click(); await drain();
+  const write = h.take('/api/flash-stream');
+  assert.equal(write.payload.system_storage,usb2SSD.id);
+  assert.equal(write.payload.target_generation,usb2Loader.target_generation);
+  assert.equal(h.requests.length,0);
+});
+
+test('changing a disk while the USB speed prompt is open cancels the original action before reset', async () => {
+  const h = harness(new Map());
+  await openSpeedChoice(h,usb2SSD.id);
+  const select = h.get('fl-fast-storage');
+  select.value = usb2Other.id; select.emit('change');
+  h.get('fl-reenter-submit').click(); await drain();
+  assert.equal(h.requests.length,0);
+  assert.equal(select.value,usb2Other.id);
 });
 
 test('an attached native URL target lists the verified disk before enabling writes', async () => {

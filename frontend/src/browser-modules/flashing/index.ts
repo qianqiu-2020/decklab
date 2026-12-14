@@ -205,6 +205,10 @@ function create(options: FlashingOptions) {
     invalidatePlan();
     if (workspaceSelection()) inspectSource();
   }, function () {
+    if (board?.fastDiskCheck && selectors.fastDisk()) {
+      delete board.fastDiskCheck;
+      status('');
+    }
     renderSystemInventory();
     updateControls();
   });
@@ -500,7 +504,7 @@ function create(options: FlashingOptions) {
     observe:observe, operationReference:operationReference, preparedStream:preparedStream,
     prepareDevice:prepareDevice, invalidatePlan:invalidatePlan, status:status, translate:translate, ramImageStatus:ramImageStatus,
     reprepareStream:function (target) { return prepareDevice('fast', '', undefined, target); },
-    readStorage:function () { return storage.read(true, false); },
+    readStorage:storage.readFast,
     view:function () {
       return {board:board, pageBoard:pageBoard, task:task, sequence:sequence, epoch:downloadEpoch, flow:flow, busy:busy, requestId:requestId,
         open:$('flash-dialog').open, hasTarget:hasDownloadTarget(), ramSupported:!!capabilities?.ram_boot_supported,

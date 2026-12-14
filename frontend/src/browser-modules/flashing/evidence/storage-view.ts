@@ -208,7 +208,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
     field.textContent = fastField.textContent = '';
     let stores: Disk[] = [], inspected = false, locked = false, restored = '';
     let fastDisks: Disk[] = [], fastUsable: Disk[] = [], fastManual = false, fastInspected = false, fastLocked = false;
-    let fastChoice = 'auto', preparedDisk = '';
+    let fastChoice = 'auto', preparedDisk = '', pendingDisk = '';
     const diskId = (disk: Disk) => disk.physical_device || disk.id;
     const eligible = (disk: Disk) => !inspected || !!disk.size && disk.capacity_verified !== false;
 
@@ -235,7 +235,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
     }
 
     function paintFastDisk() {
-      const requireChoice = fastInspected && (fastDisks.length !== 1 || !fastUsable.length);
+      const requireChoice = !fastChoice || fastInspected && (fastDisks.length !== 1 || !fastUsable.length);
       const manualSlots: {label: string; id: string}[] = [];
       if (fastManual) {
         for (let slot = 0; slot < 4; slot++) {
@@ -247,7 +247,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
       }
       function choose(event: import('preact').TargetedEvent<HTMLSelectElement>) {
         const next = event.currentTarget.value;
-        const allowed = next === '' && requireChoice || next === 'auto' && !fastInspected
+        const allowed = next === '' && requireChoice || next === 'auto' && !fastInspected && !pendingDisk
           || fastUsable.some(disk => disk.id === next) || manualSlots.some(slot => slot.id === next);
         if (fastLocked || preparedDisk || !allowed) {
           event.currentTarget.value = fastChoice;
@@ -261,8 +261,8 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
         && !manualSlots.some(slot => slot.id === preparedDisk);
       render(h(Fragment, null, translate('目标系统盘'),
         h('select', {id:'fl-fast-storage', value:fastChoice, disabled:fastLocked, onInput:choose, onChange:choose},
-          h('option', {value:'auto', disabled:fastInspected}, translate('自动选择（仅在只有一块盘时）')),
-          requireChoice ? h('option', {value:''}, translate('请选择要覆盖的磁盘')) : null,
+          h('option', {value:'auto', disabled:fastInspected || !!pendingDisk}, translate('自动选择（仅在只有一块盘时）')),
+          requireChoice ? h('option', {value:''}, pendingDisk ? pendingDisk + ' · ' + translate('待核对') : translate('请选择要覆盖的磁盘')) : null,
           fastDisks.map(disk => {
             const medium = disk.id.split(':')[0];
             return h('option', {...unlocalized, key:disk.id, value:disk.id, disabled:!fastUsable.includes(disk)},
@@ -295,16 +295,18 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
         paintDestination(stores.some(disk => diskId(disk) === desired && eligible(disk)) ? desired : '');
       },
       fastDisk:() => fastChoice,
-      showFastDisks(disks: Disk[], usable: Disk[], inspected: boolean, manual: boolean, choice: string) {
+      showFastDisks(disks: Disk[], usable: Disk[], inspected: boolean, manual: boolean, choice: string, pending = '') {
         fastDisks = disks;
         fastUsable = usable;
         fastInspected = inspected;
         fastManual = manual;
         fastChoice = choice;
+        pendingDisk = pending;
         preparedDisk = '';
         paintFastDisk();
       },
       restoreFastDisk(value: string) {
+        pendingDisk = '';
         preparedDisk = value;
         fastChoice = value || 'auto';
         paintFastDisk();

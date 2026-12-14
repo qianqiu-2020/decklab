@@ -35,7 +35,7 @@ export const {createDeviceLaunch} = (function (browser: Window) {
     operationReference(target: Target, ref?: string | null): string | null;
     prepareDevice(mode: Mode, action: string): Promise<boolean>;
     reprepareStream(target: Target): Promise<boolean>;
-    readStorage(): Promise<unknown>;
+    readStorage(expected?: Target['fastDiskCheck']): Promise<unknown>;
     preparedStream(task: Task | null, target: Target): FlashStreamPreparationReceipt | null;
     invalidatePlan(): void;
     artifactId(): string;
@@ -97,23 +97,41 @@ export const {createDeviceLaunch} = (function (browser: Window) {
         return;
       }
       const draft = options.values(), disk = options.disk();
+      const sameDraft = () => {
+        const current = options.values();
+        return current.url === draft.url && current.verify_archive === draft.verify_archive
+          && current.media.join() === draft.media.join();
+      };
       let reprepare = false;
       if (view.hasTarget && view.streamPreferUSB3 && view.pageBoard?.controlled_download_supported === true
           && (chosenSpeed?.epoch !== view.epoch || chosenSpeed.targetId !== view.board.target_id)) {
+        const reset = options.resetAfter();
+        const original = view.board.fastInventory?.storages.find(item => item.id === disk);
         const choice = await options.chooseLayout('选择刷机 USB 速率',
           '当前加载器使用 USB 2.0。尝试 USB 3.0 会重启此板并重新核对 USB 身份，准备完成后再确认写入。',
           '继续', [{value:'usb3', text:'尝试 USB 3.0'}, {value:'usb2', text:'继续使用 USB 2.0'}], 'USB 速率');
         if (!choice || !confirmedTarget(view, 'fast') || options.disabled('fast')) return;
+        if (!sameDraft() || options.resetAfter() !== reset || draft.media.includes('system') && disk !== options.disk()) {
+          options.status(changed, true); return;
+        }
         reprepare = choice === 'usb3';
         if (reprepare && !await options.reprepareStream(view.board)) return;
-        chosenSpeed = {epoch:view.epoch, targetId:options.view().board?.target_id};
+        const connected = confirmedTarget(view, 'fast', reprepare);
+        if (!connected?.hasTarget || !connected.board || connected.task || connected.busy) return;
+        chosenSpeed = {epoch:view.epoch, targetId:connected.board.target_id};
+        if (reprepare && draft.media.includes('system') && disk && disk !== 'auto') {
+          // Reading the new inventory also prepares the K3 loader. A separate
+          // click on the verified loader must authorize the actual write.
+          await options.readStorage({id:disk, size:original?.size, physical_device:original?.physical_device});
+          return;
+        }
       }
       if (view.pageBoard && !view.hasTarget && !await options.prepareDevice('fast',
         '确认后将重启此板、核对 USB 连接，然后返回核对写入范围。')) return;
       const latest = confirmedTarget(view, 'fast', reprepare);
       if (!latest) return;
-      const current = options.values(), selectedDisk = options.disk();
-      if (current.url !== draft.url || current.verify_archive !== draft.verify_archive || current.media.join() !== draft.media.join()) {
+      const selectedDisk = options.disk();
+      if (!sameDraft()) {
         options.status(changed, true); return;
       }
       const limitation = options.limitation(selectedDisk, draft);

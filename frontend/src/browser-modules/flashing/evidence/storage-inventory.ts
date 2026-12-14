@@ -49,7 +49,7 @@ export const {createStorageInventory} = (function (browser: Window) {
     showVersions(): void;
     fastDisk(): string;
     streamDiskSupported(id: string): boolean;
-    showFastDisks(disks: Disk[], usable: Disk[], inspected: boolean, manual: boolean, choice: string): void;
+    showFastDisks(disks: Disk[], usable: Disk[], inspected: boolean, manual: boolean, choice: string, pending?: string): void;
   }
 
   const active = (task: Task | null) => task?.state === 'queued' || task?.state === 'running';
@@ -94,21 +94,28 @@ export const {createStorageInventory} = (function (browser: Window) {
           || capabilities.chip === 'k1' && mode === 'partitions');
     }
 
-    function setFastDisks(inventory?: Inventory | null, previous = '') {
+    function setFastDisks(inventory?: Inventory | null, previous = '', expected?: Board['fastDiskCheck']) {
       const disks = inventory?.storages || [];
       const manual = options.streamDiskSupported('usb:0') && options.view().board?.fastManualDisks === true;
       const usable = disks.filter(disk => disk.capacity_verified === true && Number(disk.size) > 0 && options.streamDiskSupported(disk.id));
       let chosen = !inventory ? 'auto' : usable.length === 1 && disks.length === 1 ? usable[0].id : '';
       if (usable.some(disk => disk.id === previous) || (manual && manualDisk(previous) && !disks.some(disk => disk.id === previous)))
         chosen = previous;
-      options.showFastDisks(disks, usable, !!inventory, manual, chosen);
+      if (expected) {
+        const matches = disks.filter(disk => disk.id === expected.id);
+        const disk = matches[0];
+        chosen = matches.length === 1 && usable.includes(disk) && (expected.size === undefined || disk.size === expected.size)
+          && (!expected.physical_device || disk.physical_device === expected.physical_device) ? expected.id : '';
+      }
+      options.showFastDisks(disks, usable, !!inventory, manual, chosen, inventory ? undefined : expected?.id);
+      return chosen;
     }
 
     function toggleSlots() {
       const {board} = options.view();
       if (!board) return;
       board.fastManualDisks = !board.fastManualDisks;
-      setFastDisks(board.fastInventory, options.fastDisk());
+      setFastDisks(board.fastInventory, options.fastDisk(), board.fastDiskCheck);
       options.paint();
     }
 
@@ -116,7 +123,7 @@ export const {createStorageInventory} = (function (browser: Window) {
       const receipt = board.fastInventoryReceipt, inventory = receipt?.flash?.storage_inventory;
       if (!inventory || !receipt?.result?.target_generation || receipt.result.target_generation !== board.target_generation) return;
       board.fastInventory = inventory;
-      setFastDisks(inventory);
+      setFastDisks(inventory, '', board.fastDiskCheck);
     }
 
     async function read(inventoryOnly?: boolean, includeVersions?: boolean, afterRead?: () => void) {
@@ -168,6 +175,22 @@ export const {createStorageInventory} = (function (browser: Window) {
     function readForPreview(afterRead?: () => void) {
       const {flow, capabilities} = options.view();
       return prefersInventory(flow, capabilities, options.mode()) ? read(true, false, afterRead) : read();
+    }
+
+    async function readFast(expected?: Board['fastDiskCheck']) {
+      const {board, capabilities} = options.view();
+      if (expected && board) {
+        // Keep the selection requirement on this attachment, including on a
+        // failed read. Never borrow the previous loader's list or default disk.
+        board.fastDiskCheck = expected;
+        setFastDisks(null, '', expected);
+        options.paint();
+        if (!capabilities?.stream_flash_supported || !capabilities.storage_inventory_supported || !canRead()) {
+          options.status('当前加载器无法读取板上存储。', true);
+          return;
+        }
+      }
+      await read(true, false);
     }
 
     async function prepareNormal(inline?: boolean) {
@@ -235,9 +258,16 @@ export const {createStorageInventory} = (function (browser: Window) {
           if (!options.current(board, nextSequence) || ready.flow !== 'fast' || ready.task || board.target_id !== selected.target_id
               || board.target_generation !== generation || !ready.capabilities) return;
           board.fastInventory = inventory;
-          setFastDisks(inventory, previousDisk);
+          const choice = setFastDisks(inventory, previousDisk, selected.fastDiskCheck);
           board.diskDetails = task.flash?.include_versions === true ? inventory : null;
           if (task.flash?.include_versions) options.showVersions();
+          if (selected.fastDiskCheck) {
+            if (choice) options.status('已核对系统盘的盘位和容量，请确认后再刷写。');
+            else {
+              board.fastDiskCheck = selected.fastDiskCheck;
+              options.status('USB 切换后无法核对原系统盘，请重新选择。', true);
+            }
+          }
           options.renderSystemInventory();
         } finally {
           draft.refreshing = false;
@@ -263,7 +293,7 @@ export const {createStorageInventory} = (function (browser: Window) {
       return true;
     }
 
-    return {read, readForPreview, canRead, canAutoRead, needsFastInventory, preferred, isStorageRead, prepareNormal, prepareFast,
+    return {read, readFast, readForPreview, canRead, canAutoRead, needsFastInventory, preferred, isStorageRead, prepareNormal, prepareFast,
       observeReadout, setFastDisks, restoreFastDisks, toggleSlots};
   }
 

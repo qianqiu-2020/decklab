@@ -52,6 +52,7 @@ interface FlashBoard extends FlashTargetSnapshot {
   recoveryStorage?: string;
   fastDraft?: {refreshing?: boolean; pick?: object};
   fastManualDisks?: boolean;
+  fastDiskCheck?: Pick<FlashInspectionDiskReceipt, 'id' | 'size' | 'physical_device'>;
   diskInventory?: FlashStorageInventoryReceipt;
   diskDetails?: FlashStorageInventoryReceipt | null;
   fastInventory?: FlashStorageInventoryReceipt;
