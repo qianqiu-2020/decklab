@@ -5,40 +5,52 @@ import (
 	"strings"
 )
 
-// Fixed, board-side scripts shared by all transports. The read-only probe
-// never creates a marker or enables a service.
-const SSHState = `if ! command -v systemctl >/dev/null 2>&1; ` +
-	`then if command -v pidof >/dev/null 2>&1 && { pidof sshd >/dev/null 2>&1 || pidof dropbear >/dev/null 2>&1; }; ` +
-	`then echo SSHD=active; ` +
-	`else echo SSHD=unsupported-systemd; fi; ` +
-	`elif command -v timeout >/dev/null 2>&1 && timeout 5 systemctl is-active --quiet ssh 2>/dev/null; ` +
-	`then echo SSHD=active; ` +
-	`elif command -v timeout >/dev/null 2>&1 && timeout 5 systemctl is-active --quiet sshd 2>/dev/null; ` +
-	`then echo SSHD=active; ` +
-	`elif ! command -v timeout >/dev/null 2>&1 && systemctl is-active --quiet ssh 2>/dev/null; ` +
-	`then echo SSHD=active; ` +
-	`elif ! command -v timeout >/dev/null 2>&1 && systemctl is-active --quiet sshd 2>/dev/null; ` +
-	`then echo SSHD=active; ` +
-	`else echo SSHD=inactive; fi`
+// Keep helper variables inside a subshell. One is-active call succeeds if
+// either service is up, with one timeout for both service names.
+const SSHState = `(if command -v systemctl >/dev/null; then ` +
+	`set --; command -v timeout >/dev/null && set -- timeout 5; ` +
+	`if "$@" systemctl is-active --quiet ssh sshd; then echo SSHD=active; else echo SSHD=inactive; fi; ` +
+	`elif pidof sshd >/dev/null || pidof dropbear >/dev/null; then echo SSHD=active; ` +
+	`else echo SSHD=unsupported-systemd; fi) 2>/dev/null`
 
-const Probe = `printf 'OS_ID=%s\n' "$(sed -n 's/^ID=//p' /etc/os-release /usr/lib/os-release 2>/dev/null | head -n 1)"; ` +
-	`printf 'HOST=%s\n' "$(hostname 2>/dev/null | tr '\r\n' '  ')"; ` +
-	`printf 'SERIAL=%s\n' "$(cat /proc/device-tree/serial-number 2>/dev/null | tr -d '\0' | tr '\r\n' '  ')"; ` +
-	`printf 'SOC_SERIAL=%s\n' "$(cat /sys/devices/soc0/serial_number 2>/dev/null | tr '\r\n' '  ')"; ` +
-	`printf 'SOC_FAMILY=%s\n' "$(cat /sys/devices/soc0/family 2>/dev/null | tr '\r\n' '  ')"; ` +
-	`printf 'SOC_ID=%s\n' "$(cat /sys/devices/soc0/soc_id 2>/dev/null | tr '\r\n' '  ')"; es=''; ` +
-	`for ep in /sys/bus/nvmem/devices/*/cells/serial-number@*; ` +
-	`do [ -r "$ep" ] || continue; es=$(head -c 100 "$ep" 2>/dev/null | tr '\r\n' '  '); [ -n "$es" ] && break; done; ` +
-	`printf 'EEPROM_SERIAL=%s\n' "$es"; eh=''; ` +
-	`if [ -z "$es" ]; ` +
-	`then for ed in /sys/bus/nvmem/devices/*; ` +
-	`do [ -r "$ed/nvmem" ] && [ -r "$ed/of_node/compatible" ] || continue; ec=$(tr -d '\0' < "$ed/of_node/compatible" 2>/dev/null); ` +
-	`case "$ec" in *24c*) [ "$(head -c 7 "$ed/nvmem" 2>/dev/null)" = TlvInfo ] || continue; eh=$(head -c 256 "$ed/nvmem" 2>/dev/null | od -An -v -tx1 | tr -d ' \n'); break;; esac; done; fi; ` +
-	`printf 'EEPROM_HEX=%s\n' "$eh"; ` +
-	`printf 'BOOT_MARKER=%s\n' "$(p=/boot/decklab-id;[ -e $p ]||[ -L $p ]||p=/boot/seriald-id;if [ -f $p ]&&[ ! -L $p ];then head -c80 $p 2>/dev/null|tr '\r\n' '  '; fi)"; ` +
-	`printf 'MODEL=%s\n' "$(cat /proc/device-tree/model 2>/dev/null | tr -d '\0' | tr '\r\n' '  ')"; ` +
-	`printf 'UBOOT_VERSION=%s\n' "$(cat /proc/device-tree/chosen/u-boot,version 2>/dev/null | tr -d '\0' | tr '\r\n' '  ')"; ` +
-	`ip -4 -o addr show 2>/dev/null | awk '{print "IP="$2" "$4}'; ` + SSHState
+// Probe reads identity first, without creating a marker or starting services.
+// Never trust a path alone or skip the EEPROM check
+// when the kernel supplies a serial. Keep metadata on one line per field.
+const Probe = `(
+dt=/proc/device-tree soc=/sys/devices/soc0 nv=/sys/bus/nvmem/devices
+clean(){ tr -d '\0' | tr '\r\n' '  '; }
+field(){ printf '%s=%s\n' "$1" "$(clean <"$2")"; }
+field SERIAL $dt/serial-number
+field SOC_SERIAL $soc/serial_number
+field SOC_FAMILY $soc/family
+field SOC_ID $soc/soc_id
+es= eh=
+for p in $nv/*/cells/serial-number@*; do
+  [ -r "$p" ] || continue
+  es=$(head -c100 "$p" | clean)
+  [ -n "$es" ] && break
+done
+if [ -z "$es" ]; then
+  for p in $nv/*; do
+    f=$p/nvmem
+    [ -r "$f" ] && [ -r "$p/of_node/compatible" ] || continue
+    case "$(clean <"$p/of_node/compatible")" in
+      *24c*) [ "$(head -c7 "$f")" = TlvInfo ] || continue
+        eh=$(head -c256 "$f" | od -An -v -tx1 | tr -d ' \n')
+        break;;
+    esac
+  done
+fi
+printf 'EEPROM_SERIAL=%s\nEEPROM_HEX=%s\n' "$es" "$eh"
+p=/boot/decklab-id
+[ -e "$p" ] || [ -L "$p" ] || p=/boot/seriald-id
+printf 'BOOT_MARKER=%s\n' "$([ -f "$p" ] && [ ! -L "$p" ] && head -c80 "$p" | clean)"
+field MODEL $dt/model
+field UBOOT_VERSION $dt/chosen/u-boot,version
+printf 'OS_ID=%s\nHOST=%s\n' "$(sed -n 's/^ID=//p' /etc/os-release /usr/lib/os-release | head -n1)" "$(hostname | clean)"
+ip -4 -o addr show | awk '{print "IP="$2" "$4}'
+` + SSHState + `
+) 2>/dev/null`
 
 const EnableSSH = `if [ "$(id -u)" != 0 ]; ` +
 	`then echo SSHD=requires-root; ` +
