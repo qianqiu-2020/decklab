@@ -18,8 +18,27 @@ PROTOCOL_VERSION = '2025-06-18'
 DISCOVERY_VERSION = '2026-07-28'
 
 
+def check_pending_ports(devices, inventory, ports):
+    """An empty Windows VM may still expose its built-in COM ports."""
+    def connections(rows):
+        if not isinstance(rows, list):
+            raise AssertionError('fixture returned no device list')
+        result = {}
+        for row in rows:
+            port = row.get('dev')
+            connection = row.get('connection_id')
+            if (port not in ports or port in result or not connection
+                    or row.get('state') != 'pending' or row.get('serial') or row.get('reported_serial')):
+                raise AssertionError('expected only unassigned fixture ports')
+            result[port] = connection
+        return result
+
+    if connections(devices) != connections(inventory):
+        raise AssertionError('MCP and HTTP fixture connections differ')
+
+
 def check(url='http://127.0.0.1:18898', owner_token=None, demo=False, *,
-          protocol_version=PROTOCOL_VERSION, require_no_sdk=True):
+          protocol_version=PROTOCOL_VERSION, require_no_sdk=True, pending_ports=None):
     """Verify the bundled MCP endpoint and a revocable tool grant."""
     if require_no_sdk and importlib.util.find_spec('mcp') is not None:
         raise AssertionError('installation fixture system Python unexpectedly contains the MCP SDK')
@@ -151,6 +170,11 @@ def check(url='http://127.0.0.1:18898', owner_token=None, demo=False, *,
             row = next((d for d in devices if d.get('serial') == 'DEMO-001'), None)
             assert row and row.get('state') == 'online', 'Expected online synthetic board DEMO-001'
             print(json.dumps({'online': row['serial'], 'ready_monotonic_ns': time.monotonic_ns()}), flush=True)
+        elif pending_ports is not None:
+            status, inventory, _ = request('/api/devices', token=owner_token)
+            if status != 200:
+                raise AssertionError('could not verify fixture connections')
+            check_pending_ports(devices, inventory.get('devices'), pending_ports)
         elif devices != []:
             raise AssertionError('installation fixture must return an empty hardware-free device list')
         status, result, _ = request('/api/agent-revoke', {'id': grant_id}, token=owner_token)

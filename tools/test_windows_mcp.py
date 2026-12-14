@@ -19,12 +19,27 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def builtin_ports():
+    import winreg
+
+    try:
+        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'HARDWARE\DEVICEMAP\SERIALCOMM')
+    except FileNotFoundError:
+        return set()
+    with key:
+        values = (winreg.EnumValue(key, i) for i in range(winreg.QueryInfoKey(key)[1]))
+        return {port for name, port, _ in values
+                if re.fullmatch(r'\\Device\\Serial[0-9]+', name, re.I) and re.fullmatch(r'COM[1-9][0-9]*', port)}
+
+
 def check_public_control(url, *, demo=False):
     if urlsplit(url).hostname not in ('localhost', '127.0.0.1', '::1'):
         raise ValueError('Windows installation checks require a loopback fixture')
     token = None if demo else os.environ.get('DECKLAB_MCP_TEST_OWNER')
+    ports = None if demo else builtin_ports()
     for version in ('2025-11-25', installed_mcp_check.DISCOVERY_VERSION):
-        installed_mcp_check.check(url, token, demo, protocol_version=version, require_no_sdk=False)
+        installed_mcp_check.check(url, token, demo, protocol_version=version, require_no_sdk=False,
+                                  pending_ports=ports)
     return 0
 
 

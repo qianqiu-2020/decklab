@@ -73,6 +73,8 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='decklab-source-') as tmp:
             binary = stage(Path(tmp), args.native_gateway)
+            # Keep the browser audit on this stream, after any build output.
+            print('Starting DeckLab native demo', file=sys.stderr, flush=True)
             process = start(binary, args.port)
             try:
                 return process.wait()

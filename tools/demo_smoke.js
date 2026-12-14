@@ -41,6 +41,12 @@ function expectGrantRevocation(listen) {
 }
 let installedStderr = '';
 function assertInstalledDemoAudit(stderr, expected) {
+  // Source builds can emit progress (e.g. Go fetching modules on a cold
+  // checkout). Only the launcher writes this boundary, before spawning Go.
+  if (!installedDemo) {
+    const start = /(?:^|\n)Starting DeckLab native demo\r?\n/.exec(stderr);
+    if (start) stderr = stderr.slice(start.index + start[0].length);
+  }
   // Only the two deliberate MCP rejections may write diagnostics. Avoid
   // echoing unexpected stderr, which could contain private information.
   const lines = stderr.split('\n');

@@ -8,6 +8,23 @@ from unittest.mock import patch
 import zipfile
 
 from tools import check_native_install as gate
+from tools.installed_mcp_check import check_pending_ports
+
+
+class WindowsFixtureTests(unittest.TestCase):
+    def test_only_matching_unassigned_builtin_ports_are_allowed(self):
+        row = {'dev': 'COM1', 'connection_id': 'first', 'state': 'pending', 'serial': ''}
+        ports = {'COM1'}
+        check_pending_ports([], [], set())
+        check_pending_ports([row], [row.copy()], ports)
+        for other in ([], [row, row], [dict(row, connection_id='second')], None):
+            with self.subTest(other=other), self.assertRaises(AssertionError):
+                check_pending_ports([row], other, ports)
+        for change in (dict(dev='COM2'), dict(state='online'), dict(serial='BOARD-1'),
+                       dict(reported_serial='BOARD-1'), dict(connection_id='')):
+            devices = [dict(row, **change)]
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                check_pending_ports(devices, devices, ports)
 
 
 class NativeInstallTests(unittest.TestCase):
