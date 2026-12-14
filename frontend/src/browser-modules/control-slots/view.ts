@@ -251,9 +251,10 @@ function SavedWiring({state, actions}: {state: WiringState; actions: WiringActio
 function WorkstationAccess({guide, actions}: {guide: WiringGuide; actions: WiringActions}) {
   const canRegister = guide.selfEnrollment && !guide.enrolled;
   const registration = guide.enrolled ? '已登记' : guide.enrolling ? '登记中' : guide.accessChecked ? '未登记' : '待检查';
-  const certificate = guide.httpsOrigin ? '可用' : !guide.enrolled ? '等待登记'
+  const unreachable = !!guide.httpsOrigin && !!guide.secureTries && !guide.secure && !guide.leaving;
+  const certificate = unreachable ? '已签发' : guide.httpsOrigin ? '可用' : !guide.enrolled ? '等待登记'
     : guide.certificateAttention ? '待处理' : '申请中';
-  const attention = !guide.httpsOrigin && (guide.enrollmentError || guide.accessFailed || (guide.enrolled && guide.certificateAttention));
+  const attention = unreachable || !guide.httpsOrigin && (guide.enrollmentError || guide.accessFailed || (guide.enrolled && guide.certificateAttention));
   return h('section', {className:'wiring-guide onboarding-access', 'aria-labelledby':'wiring-guide-step-title'},
     h('div', {className:'onboarding-access-main'},
       h('h2', {id:'wiring-guide-step-title', tabIndex:-1}, '中心登记与 HTTPS'),
@@ -290,7 +291,7 @@ function WorkstationAccess({guide, actions}: {guide: WiringGuide; actions: Wirin
     h('div', {className:'onboarding-access-state'},
       h('dl', null,
         h('div', null, h('dt', null, '中心登记'), h('dd', {'data-ready':!!guide.enrolled}, registration)),
-        h('div', null, h('dt', null, 'HTTPS 证书'), h('dd', {'data-ready':!!guide.httpsOrigin}, certificate))),
+        h('div', null, h('dt', null, 'HTTPS 证书'), h('dd', {'data-ready':!!guide.httpsOrigin && !unreachable}, certificate))),
       h('p', {role:'status', 'data-attention':!!attention}, guide.accessStatus)));
 }
 

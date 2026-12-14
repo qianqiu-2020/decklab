@@ -2355,7 +2355,7 @@
     '工位初始化向导': 'Workstation setup', '初始化向导': 'Setup wizard', '初始化步骤': 'Setup steps',
     '工位访问': 'Workstation access', '逐板接线': 'Connect boards', '中心登记与 HTTPS': 'Registration and HTTPS',
     '中心登记': 'Center registration', '未登记': 'Not registered', '登记中': 'Registering',
-    '待检查': 'Checking', '可用': 'Ready', '等待登记': 'Awaiting registration', '待处理': 'Needs attention',
+    '待检查': 'Checking', '已签发': 'Issued', '可用': 'Ready', '等待登记': 'Awaiting registration', '待处理': 'Needs attention',
     '申请中': 'Requesting', '先接线': 'Continue to wiring', '识别与绑定板卡': 'Identify and bind the board',
     '尚未检测到待识别串口': 'No unidentified serial ports detected',
     '接好板卡日志串口后，点击重新检测连接。': 'Connect the board log UART, then detect connections again.',
@@ -2443,8 +2443,8 @@
     '可以再接板卡。只看日志时接日志串口即可，不占槽位。': 'You can connect more boards. Reading logs needs only the log UART and no slot.',
     '先接日志串口，就能看日志和登录终端。': 'Connect the log UART first to read logs and use the terminal.',
     '证书已签发，正在确认这个浏览器能打开工位 HTTPS…': 'Certificate issued. Checking that this browser can open the workstation over HTTPS…',
-    '证书已签发，但这个浏览器暂时打不开工位 HTTPS。可能是域名还没生效，或这台电脑没有信任签发证书的根 CA。可以先在本机接线。':
-      'The certificate is issued, but this browser cannot open the workstation over HTTPS yet. The domain may not resolve yet, or this computer may not trust the issuing root CA. You can start wiring here.',
+    '证书已签发，但这个浏览器暂时打不开工位 HTTPS。请检查网络，并确认浏览器已信任组织的根证书。可以先在本机接线。':
+      'The certificate is issued, but this browser cannot open the workstation over HTTPS yet. Check your network and make sure this browser trusts the organization’s root certificate. You can start wiring here.',
     '正在转到工位 HTTPS，登录后继续接线。': 'Opening the workstation over HTTPS. Sign in to continue wiring.',
     '只接日志串口': 'Log UART only', '检查日志串口': 'Check the log UART', '完成接线': 'Done',
     '接好日志串口就能看日志、登录终端。远程复位、开关机和刷机需要再接控制线与刷机 USB，可以以后补接。':

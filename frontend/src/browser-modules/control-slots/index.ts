@@ -326,6 +326,17 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       });
     }
 
+    function managedOrigins(values: unknown): string[] {
+      if (!Array.isArray(values)) return [];
+      return [...new Set(values.filter((value): value is string => {
+        if (typeof value !== 'string') return false;
+        try {
+          const url = new URL(value);
+          return url.protocol === 'https:' && url.origin === value;
+        } catch (_) { return false; }
+      }))];
+    }
+
     /* Any response, even an opaque one, shows that this browser resolves the
        station's name and trusts its certificate. Navigating without knowing
        would strand the user on a browser error page. */
@@ -363,14 +374,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         const [access, enrollment] = await Promise.all([fetch('/api/access'), fetch('/api/fleet-node')]);
         const [info, fleet] = await Promise.all([access.ok ? access.json() : null, enrollment.ok ? enrollment.json() : null]);
         if (!present() || generation !== accessGeneration) return;
-        const origins = Array.isArray(info?.managed_https_origins) ? info.managed_https_origins : [];
-        let address = '';
-        const preferredOrigin = info?.public_origin;
-        const candidate = origins.includes(preferredOrigin) ? preferredOrigin : origins[0];
-        if (typeof candidate === 'string') {
-          const url = new URL(candidate);
-          if (url.protocol === 'https:' && url.origin === candidate) address = url.origin;
-        }
+        const origins = managedOrigins(info?.managed_https_origins);
+        const address = origins.find(origin => origin === info?.public_origin) || origins[0] || '';
         guide.accessFailed = !access.ok || !enrollment.ok;
         if (fleet) {
           guide.accessChecked = true;
@@ -382,7 +387,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           guide.fleetRevision = typeof fleet.revision === 'number' ? fleet.revision : undefined;
         }
         guide.httpsOrigin = address;
-        guide.secure = !!address && global.location.origin === address;
+        guide.secure = origins.includes(global.location.origin);
         const certificateState: Record<string, string> = {
           'address-not-assigned': '中心暂未授权签发当前 IP。请核对工位网络或联系中心管理员。',
           'registration-refused': '中心已拒绝此工位的证书申请。请联系中心管理员。',
@@ -400,16 +405,24 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         else if (guide.selfEnrollment) guide.accessStatus = '填写工位名称后，DeckLab 会用当前 IP 自动登记。';
         else guide.accessStatus = '可在系统配置的资源共享页登记中心。';
         if (canLeave(address)) {
-          const unreachable = '证书已签发，但这个浏览器暂时打不开工位 HTTPS。可能是域名还没生效，或这台电脑没有信任签发证书的根 CA。可以先在本机接线。';
+          const unreachable = '证书已签发，但这个浏览器暂时打不开工位 HTTPS。请检查网络，并确认浏览器已信任组织的根证书。可以先在本机接线。';
           guide.accessStatus = guide.secureTries ? unreachable : '证书已签发，正在确认这个浏览器能打开工位 HTTPS…';
           draw();
-          const reachable = await reaches(address);
+          let reachable = await reaches(address) ? address : '';
+          // The center can sign a station name and its IP before local DNS
+          // learns the name. Only try addresses covered by the same certificate.
+          if (!reachable && present() && generation === accessGeneration && canLeave(address)) {
+            const alternatives = origins.filter(origin => origin !== address && canLeave(origin));
+            const checked = await Promise.all(alternatives.map(async origin => await reaches(origin) ? origin : ''));
+            reachable = checked.find(Boolean) || '';
+          }
           if (!present() || generation !== accessGeneration) return;
-          if (!canLeave(address)) guide.accessStatus = '中心签发的证书已加载。';
+          if (!canLeave(reachable || address)) guide.accessStatus = '中心签发的证书已加载。';
           else if (reachable) {
             guide.leaving = true;
+            guide.httpsOrigin = reachable;
             guide.accessStatus = '正在转到工位 HTTPS，登录后继续接线。';
-            global.location.assign(address + '/?setup=wiring');
+            global.location.assign(reachable + '/?setup=wiring');
           } else {
             guide.secureTries = (guide.secureTries ?? 0) + 1;
             guide.accessStatus = unreachable;

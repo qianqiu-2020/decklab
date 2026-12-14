@@ -8528,6 +8528,47 @@ test('the initialization guide moves to HTTPS only after this browser reaches it
   assert.equal(h.timer(4000), undefined);
 });
 
+test('first setup tries the signed IP after DNS fails without trusting arbitrary addresses or losing wiring', async () => {
+  const name = 'https://pico.stations.example.test:8443', ip = 'https://192.0.2.17:8443';
+  for (const outcome of ['ip', 'untrusted', 'wiring', 'closed', 'name']) {
+    const assigned = [];
+    const h = harness({wiring:true, location:httpStation(assigned)});
+    void h.wiring.openGuide(undefined, 'access', true);
+    h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[], boards:[],
+      serial_bindings:[], serial_controllers:[], pending_uarts:[]});
+    h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({
+      public_origin:name, managed_https_origins:['invalid', 'http://192.0.2.17', 'https://user@example.test', ip + '/path', ip, name, ip],
+      lan_hosts:['192.0.2.18'],
+    }));
+    h.take('/api/fleet-node').resolve({enrolled:true, self_enrolled:true, name:'pico'});
+    await drain();
+    const dialog = h.document.body.children.at(-1);
+    const probe = h.take(name + '/healthz');
+    if (outcome === 'name') probe.resolve({});
+    else probe.reject(new TypeError('no DNS'));
+    await drain();
+    if (outcome !== 'name') {
+      const fallback = h.take(ip + '/healthz');
+      assert.equal(fallback.options.credentials, 'omit');
+      assert.equal(fallback.options.referrerPolicy, 'no-referrer');
+      assert.equal(fallback.options.mode, 'no-cors');
+      assert.equal(fallback.options.redirect ?? 'follow', 'follow');
+      if (outcome === 'closed') dialog.close();
+      if (outcome === 'wiring') {
+        const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+        children(dialog).find(node => node.tagName === 'button' && node.textContent === '逐板接线').click();
+      }
+      if (outcome === 'untrusted') fallback.reject(new TypeError('untrusted'));
+      else fallback.resolve({});
+      await drain();
+    }
+    assert.deepEqual(h.requests.filter(item => item.url.endsWith('/healthz')).map(item => item.url),
+      (outcome === 'name' ? [name] : [name, ip]).map(origin => origin + '/healthz'));
+    assert.deepEqual(assigned, outcome === 'name' ? [name + '/?setup=wiring'] : outcome === 'ip' ? [ip + '/?setup=wiring'] : []);
+    if (outcome === 'untrusted') assert.match(dialog.textContent, /HTTPS 证书已签发.*暂时打不开工位 HTTPS.*根证书/);
+  }
+});
+
 test('a guide opened from settings stays on its page when HTTPS is ready', async () => {
   const assigned = [], origin = 'https://pico.stations.example.test:8443';
   const h = harness({wiring:true, location:httpStation(assigned)});
