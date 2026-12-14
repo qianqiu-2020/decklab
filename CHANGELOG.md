@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [1.19.188] - 2026-12-14
+
 ### Changed
 
 - 工位在接板子的电脑上统一安装和升级。浏览器、命令行与 MCP 仍支持远程访问，资源中心仍可独立部署。
@@ -13,9 +15,15 @@
 
 ### Fixed
 
+- 修复首次设置时工位证书已经签发、浏览器却一直停在 HTTP 的问题。工位域名暂时无法解析时，向导会尝试证书包含的 IP 地址。浏览器无法建立可信连接时会保留当前页面并提示原因。
+- Ubuntu 工位现在会读取安装包预置的组织镜像地址。即使公开镜像目录暂时不可用，也能切换到「组织镜像」。已保存的自定义设置继续生效。
+- K3 默认临时加载器保留 USB 3.0 传输，关闭 U1/U2 链路省电，减少大块数据传输中断。刷写时未收到完成应答的数据块会在任务记录中标明。
+- URL 极速刷机切换 USB 速率后会重新核对已选系统盘。盘位和容量一致时保留选择，无法确认时停止准备，避免退回自动选盘。
+- 从「电源和启动」进入刷机模式后，工位会自动核对新连接。再次打开刷机工作区时，同一次 USB 连接可沿用核对结果。
 - 修复设备页准备自定义 Fastboot 序列时，已绑定控制槽位的板卡仍被提示重新绑定的问题。准备裸机序列时保留 BootROM，确认运行前可核对启动阶段。
 - 修复部分 USB 集线器切换速率后要等近半分钟才核对下载设备的问题。读取磁盘后会核实临时加载器，避免磁盘列表已返回却无法继续刷机。
 - 修复 Windows 从旧版升级时因遗留的 `device_agent_worker.py` 停在“正在准备安装”的问题。安装器只清理与旧版安装包内容一致的脚本。
+- 修复旧版工位保存过默认配置后，升级可能无法启动的问题。
 - 修复 Windows 工位拒绝未授权的 MCP 请求时，部分客户端收到连接重置、看不到 HTTP 401 的问题。
 - 资源中心不再把仅限工位主访问的身份识别列为可分配任务。旧分配仍能按原编号查询结果和释放占用。
 
@@ -1110,7 +1118,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.187...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.188...HEAD
+[1.19.188]: https://github.com/qianqiu-2020/decklab/compare/v1.19.187...v1.19.188
 [1.19.187]: https://github.com/qianqiu-2020/decklab/compare/v1.19.185...v1.19.187
 [1.19.186]: https://github.com/qianqiu-2020/decklab/compare/v1.19.185...v1.19.186
 [1.19.185]: https://github.com/qianqiu-2020/decklab/compare/v1.19.184...v1.19.185

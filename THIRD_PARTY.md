@@ -24,7 +24,7 @@ It does not replace the licenses of the following components.
 
 ## Installed notices and file inventories
 
-In 1.19.187 the workstation host and terminal worker are Go
+Since 1.19.187 the workstation host and terminal worker have been Go
 executables. Python and Node.js run build tools. The Windows installer no
 longer bundles a CPython interpreter, PyInstaller bootloader or Node.js runtime.
 

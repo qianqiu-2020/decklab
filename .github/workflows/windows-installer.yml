@@ -188,20 +188,22 @@ jobs:
         run: |
           $python = Join-Path $env:pythonLocation 'python.exe'
           $version = (Get-Content -Raw dist/decklab/package-version.txt).Trim()
-          if ($version -in @('1.19.186', '1.19.187')) {
-            $expected = 'eeaae5daad2c574ca6e2b1cfbe5666861ba1ecf90da3cce5a63d76c8fa8a4d9b'
+          $baseline = '1.19.187'
+          $expected = 'e069f23e9ec355272413450da1b5bb44fc8aa84065a7514360a743d972ff1163'
+          if ([version]$version -gt [version]$baseline) {
             $directory = Join-Path $env:RUNNER_TEMP ('decklab-upgrade-' + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $directory | Out-Null
             try {
-              $previous = Join-Path $directory 'decklab-1.19.185-windows-x64-setup.exe'
-              Invoke-WebRequest -Uri 'https://github.com/qianqiu-2020/decklab/releases/download/v1.19.185/decklab-1.19.185-windows-x64-setup.exe' -OutFile $previous
+              $filename = "decklab-$baseline-windows-x64-setup.exe"
+              $previous = Join-Path $directory $filename
+              Invoke-WebRequest -Uri "https://github.com/qianqiu-2020/decklab/releases/download/v$baseline/$filename" -OutFile $previous
               if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
-                throw 'The 1.19.185 community installer differs from the formal release receipt.'
+                throw "The $baseline community installer differs from the formal release receipt."
               }
               .\tools\test_windows_installer.ps1 -BuildPython $python -PreviousSetup $previous
               $upgrade = (Get-Content -Raw dist/windows-install-verification.json | ConvertFrom-Json).running_upgrade
-              if ($upgrade.previous_version -cne '1.19.185' -or $upgrade.previous_setup_sha256 -cne $expected) {
-                throw 'The upgrade receipt does not identify the approved 1.19.185 installer.'
+              if ($upgrade.previous_version -cne $baseline -or $upgrade.previous_setup_sha256 -cne $expected) {
+                throw "The upgrade receipt does not identify the approved $baseline installer."
               }
             } finally {
               Remove-Item -LiteralPath $directory -Recurse -Force
