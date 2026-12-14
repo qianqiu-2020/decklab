@@ -3,6 +3,7 @@
 package stationcore
 
 import (
+	"context"
 	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/stationtask"
 	"fmt"
@@ -34,6 +35,35 @@ func pendingStation(t *testing.T) *apiFixture {
 func (f *apiFixture) identifyParams() object {
 	return object{"kind": "identify", "request_id": randomID(), "key": f.a.key(), "serial": f.a.serial(), "connection_id": f.a.id, "client_id": "tab-a"}
 }
+
+func TestIdentifyPacesWireAndRechecksAttachment(t *testing.T) {
+	f := pendingStation(t)
+	line := strings.Repeat("0123456789", 18) + "\r"
+	denied := fmt.Errorf("connection changed")
+	var calls int
+	c := console{ctx: t.Context(), a: f.a, verifyProbe: true, guard: func(context.Context) error {
+		calls++
+		// One open and one write have been authorized on the PTY.
+		if calls > 2 {
+			return denied
+		}
+		return nil
+	}}
+	if err := c.write(line); err != denied {
+		t.Fatalf("expected a second guarded burst, got %v", err)
+	}
+	f.expect(t, line[:32])
+	f.expect(t, "")
+
+	// Regular input keeps its original write boundaries.
+	calls = 0
+	c.verifyProbe = false
+	if err := c.write(line); err != nil {
+		t.Fatal(err)
+	}
+	f.expect(t, line)
+}
+
 func (f *apiFixture) stagedProbe(t *testing.T, id string, damage bool) string {
 	t.Helper()
 	wire := f.readWireTimeout(t, id, "\"$__decklab_command\"\r", 9*time.Second)

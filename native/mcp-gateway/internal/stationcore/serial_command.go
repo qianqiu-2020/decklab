@@ -59,6 +59,27 @@ type consoleSettings struct {
 }
 
 func (c console) write(line string) error {
+	// The shell's line length and the UART's receive capacity are different
+	// limits. Even one short assignment can overrun a slow console. Leave
+	// wire time plus a quiet interval and recheck ownership for every burst.
+	// Probe frames, their verification request and the execute line are ASCII.
+	const burst = 32
+	for c.verifyProbe && len(line) > burst {
+		if err := c.writeBurst(line[:burst]); err != nil {
+			return err
+		}
+		line = line[burst:]
+		wire := burst * 10 * time.Second / time.Duration(max(1, c.a.settings.Baud))
+		select {
+		case <-c.ctx.Done():
+			return c.ctx.Err()
+		case <-time.After(wire + 10*time.Millisecond):
+		}
+	}
+	return c.writeBurst(line)
+}
+
+func (c console) writeBurst(line string) error {
 	if e := c.ctx.Err(); e != nil {
 		return e
 	}
