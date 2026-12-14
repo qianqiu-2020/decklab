@@ -722,9 +722,13 @@ POST device requests use `key`, expected `serial`, `actor` and optional human
 `GET /api/input-owner` returns public ownership including scope, board identity,
 integer generation, state and expiry; it never returns the proof token. Board
 claim/renew additionally return `execution_lease={id,generation,token}` once to
-the caller. Keep that proof private and attach it to subsequent writes. An
-expired, restarted or revoked board owner enters recovery instead of becoming
-available for another caller. A primary human credential can recover a lost
+the caller. Keep that proof private and attach it to subsequent writes.
+With `execution_lease.restart="preserve-on-verified-handoff"`, a clean collector
+restart keeps the original proof, generation and expiry if the first scan
+verifies the same serial attachment and board, the lease is valid, and there
+is no interrupted task or outstanding hold. Refresh the connection ID before
+writing. Expiry, revocation, a crash or a failed handoff puts the owner into
+recovery. A primary human credential can recover a lost
 proof with `/api/input-release`, `scope="board"`, `expected_generation`,
 `process_stopped_confirmed=true` and a reason after verifying the original
 execution stopped. This does not prove the board's final contents or boot state.

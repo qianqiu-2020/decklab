@@ -13,6 +13,22 @@ import (
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
+// Only the first scan runs before the collector accepts clients. At that
+// point every confirmed reader came through the original instance match
+// and transactional Attach checks. A missing or failed reader cannot carry
+// an owner, even if it happens to open on a later scan.
+func (s *Station) finishLeaseHandoff(ctx context.Context) error {
+	attached := make(map[string]bool)
+	if s.scanStarted && !s.degrading() {
+		for _, a := range s.ports {
+			if a.board != nil && text(a.board.info, "identity_status") == "confirmed" && !a.stopping.Load() && stationuart.Attached(s.config.Directory, a.port) {
+				attached[a.serial()] = true
+			}
+		}
+	}
+	return s.registry.FinishHandoff(ctx, attached)
+}
+
 // A retry crosses a failed open only while every scan still observes the
 // original instance. It never transfers a descriptor, writer or client lease.
 type readerRetry struct {

@@ -58,19 +58,30 @@ func (r *LocalRegistry) Audit(ctx context.Context, q AuditRequest) (AuditReply, 
 
 var ErrRegistryLost = errors.New("station registry unavailable")
 
-func ConnectLocal(ctx context.Context, db *sql.DB, base string, perBoard bool) (*LocalRegistry, error) {
+// A nonempty handoff only defers fencing candidate owners until the first
+// scan. The collector must finish that scan before serving any requests.
+func ConnectLocal(ctx context.Context, db *sql.DB, base string, perBoard bool, handoff map[string]bool) (*LocalRegistry, error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if err = VerifyRegistry(ctx, conn); err == nil {
-		_, err = RecoverStation(ctx, conn)
+		_, err = recoverStationTasks(ctx, conn, true, handoff)
 	}
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
 	return &LocalRegistry{conn: conn, base: base, audit: newTerminalInputAudit(conn, base, perBoard), token: make(chan struct{}, 1)}, nil
+}
+
+func (r *LocalRegistry) FinishHandoff(ctx context.Context, attached map[string]bool) error {
+	_, err := useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (int, error) {
+		return boardTransaction(ctx, c, func(tx *sql.Tx) (int, error) {
+			return 0, fenceRestartLeases(ctx, tx, desktopJournalTime(), attached)
+		})
+	})
+	return err
 }
 
 func (r *LocalRegistry) Close() error {

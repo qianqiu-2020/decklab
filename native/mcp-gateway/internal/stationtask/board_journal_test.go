@@ -438,3 +438,16 @@ func TestStationActivityIncludesDurableWorkWithoutADeviceView(t *testing.T) {
 		t.Fatalf("history and released leases blocked an idle station: %+v %v", activity, err)
 	}
 }
+
+func TestRestartHandoffFencesInterruptedBoardLease(t *testing.T) {
+	ctx := t.Context()
+	conn, a := boardJournalFixture(t)
+	id := claimBoardJournalTask(t, conn, a)
+	if n, err := recoverStationTasks(ctx, conn, false, map[string]bool{a.Serial: true}); err != nil || n != 1 {
+		t.Fatal("recovery", n, err)
+	}
+	var task, owner string
+	if err := conn.QueryRowContext(ctx, "SELECT t.state,b.state FROM tasks t,board_input_owners b WHERE t.id=? AND b.serial=?", id, a.Serial).Scan(&task, &owner); err != nil || task != "interrupted" || owner != "recovery" {
+		t.Fatal("interrupted board must remain fenced even when task cleanup removes its holds", task, owner, err)
+	}
+}

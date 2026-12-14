@@ -53,7 +53,8 @@ Agent 授权始终由服务端固定 actor，不接受此参数扩大范围。
 续期走 `POST /api/input-renew`，携带 `execution_lease` 与 `ttl`；
 释放走 `POST /api/input-release`，携带 `scope:"board"` 与同一证明。
 这些后续租约请求按板号和证明校验，不携带已过时的 UART 连接代次。
-活动任务尚未结束时不能释放；到期、撤销或进程重启留下的占用进入 `recovery`，不会自动放开。
+活动任务结束后才能释放。采集器正常重启，首次扫描能[核实原串口与板卡](device-identity.md)，且没有任务中断或恢复占用时，原租约保持原代次和到期时间。请用原证明续期或释放，发送新操作前重新查询连接编号。
+租约到期、授权撤销、采集器异常退出或交接核对失败时，占用进入 `recovery`。
 只有独立确认原执行已停止后，才可携带 `process_stopped_confirmed: true` 和非空 `reason`
 执行恢复释放。证明已丢失时，由工位管理员或有权维护该板的用户按公开占用代次
 `expected_generation` 人工恢复。只读查询无法找回 token。

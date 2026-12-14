@@ -171,12 +171,12 @@ type flashEventsPage struct {
 	Gap    bool              `json:"gap"`
 }
 
-type flashEventReader interface {
+type journalReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func readFlashEvents(ctx context.Context, db flashEventReader, id string, after int64) (flashEventsPage, error) {
+func readFlashEvents(ctx context.Context, db journalReader, id string, after int64) (flashEventsPage, error) {
 	result := flashEventsPage{Events: []json.RawMessage{}, Next: after}
 	if after < 0 {
 		return result, &QueueFailure{400, "invalid flash event cursor"}
@@ -350,7 +350,7 @@ func queryList(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRep
 	return ReceiptReply{Status: 200, Tasks: &result}
 }
 
-func readStrings(ctx context.Context, conn *sql.Conn, statement string, args ...any) ([]string, error) {
+func readStrings(ctx context.Context, conn journalReader, statement string, args ...any) ([]string, error) {
 	rows, err := conn.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return nil, err

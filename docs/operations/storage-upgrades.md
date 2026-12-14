@@ -40,8 +40,9 @@ their existing scope. Registry schema 8 adds board-scoped flash tasks, requests,
 plans and recovery resources; schema 9 adds attachment labels; schema 10 adds
 USB download targets. Schema 11 adds persistent board input ownership, fencing
 generations and token hashes. Grant schema 3 adds durable revocation generations,
-collector acknowledgements and actor fences. Existing input ownership becomes
-recovery on collector restart and is never silently reassigned. Registry schemas
+collector acknowledgements and actor fences. A clean collector restart can preserve an unexpired, idle board lease
+when the first scan verifies the same serial attachment and board. Other active
+owners enter recovery. Restart never reassigns a lease or extends its lifetime. Registry schemas
 12 and 13 add board tests and commands, 14 adds log aliases, 15 adds board
 usage history and 16 adds fleet claims. Grant schemas 4, 5 and 6 add
 collaboration, roles and administrator sessions respectively.

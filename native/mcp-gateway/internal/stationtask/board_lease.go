@@ -69,6 +69,36 @@ var boardLeaseID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var fleetLeaseToken = regexp.MustCompile(`^[a-zA-Z0-9_-]{43}$`)
 var boardGrantActor = regexp.MustCompile(`^shared-agent/[0-9a-f]{16}$`)
 
+// Only keep an existing, unexpired idle lease. This never issues a proof,
+// extends the deadline or makes a released or recovering owner active again.
+func fenceRestartLeases(ctx context.Context, tx *sql.Tx, now float64, keep map[string]bool) error {
+	if len(keep) == 0 {
+		_, err := tx.ExecContext(ctx, "UPDATE board_input_owners SET state='recovery',updated=? WHERE state='active'", now)
+		return err
+	}
+	serials, err := readStrings(ctx, tx, "SELECT serial FROM board_input_owners WHERE state='active'")
+	if err != nil {
+		return err
+	}
+	for _, serial := range serials {
+		eligible := keep[serial]
+		if eligible {
+			var busy *resourceTaskConflict
+			if err := boardLeaseIdle(ctx, tx, serial); err != nil {
+				if !errors.As(err, &busy) {
+					return err
+				}
+				eligible = false
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE board_input_owners SET state='recovery',updated=?
+			WHERE serial=? AND state='active' AND (expires<=? OR NOT ?)`, now, serial, now, eligible); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func fenceBoardActor(ctx context.Context, db *sql.Conn, actor string) (bool, error) {
 	if !boardGrantActor.MatchString(actor) {
 		return false, &QueueFailure{400, "invalid agent revocation"}

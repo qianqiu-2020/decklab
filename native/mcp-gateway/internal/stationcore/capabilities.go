@@ -95,7 +95,7 @@ func leaseContract() object {
 		"claim_endpoint": "/api/input-claim", "claim_scope": "board", "renew_endpoint": "/api/input-renew",
 		"release_endpoint": "/api/input-release", "query_endpoint": "/api/input-owner",
 		"ttl_seconds": object{"min": 30, "max": 3600}, "proof_fields": []string{"id", "generation", "token"}, "generation_type": "integer",
-		"cross_platform_exclusive": false, "expiry": "recovery", "restart": "recovery",
+		"cross_platform_exclusive": false, "expiry": "recovery", "restart": "preserve-on-verified-handoff",
 		"claim_replay_supported": false, "proof_storage": "hash-only", "recovery": recovery,
 	}
 }

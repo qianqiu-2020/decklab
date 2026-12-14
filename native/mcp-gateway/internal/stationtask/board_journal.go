@@ -1050,15 +1050,15 @@ func finishBoardHolds(ctx context.Context, tx *sql.Tx, taskID string, now float6
 // RecoverBoard runs before task intake. The candidate may only repair its own
 // unfinished tasks and must never replay a command or retain a live old lease.
 func RecoverBoard(ctx context.Context, db *sql.Conn) (int, error) {
-	return recoverStationTasks(ctx, db, false)
+	return recoverStationTasks(ctx, db, false, nil)
 }
 
 // RecoverStation recovers both task families before serving either runtime.
 func RecoverStation(ctx context.Context, db *sql.Conn) (int, error) {
-	return recoverStationTasks(ctx, db, true)
+	return recoverStationTasks(ctx, db, true, nil)
 }
 
-func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool) (int, error) {
+func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool, handoff map[string]bool) (int, error) {
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (int, error) {
 		// Every authenticated UART write checks for an attachment retirement.
 		// Create the index at startup, including for registries that have never switched boards.
@@ -1236,6 +1236,10 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			return 0, err
 		}
 		now := desktopJournalTime()
+		// Check idleness before recovery removes interrupted jobs and their holds.
+		if err := fenceRestartLeases(ctx, tx, now, handoff); err != nil {
+			return 0, err
+		}
 		for _, id := range interruptedTeamRuns {
 			if err := restartTeamRun(ctx, tx, id, now); err != nil {
 				return 0, err
@@ -1330,9 +1334,6 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			if err := finishBoardHolds(ctx, tx, row.id, now, row.release); err != nil {
 				return 0, err
 			}
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE board_input_owners SET state='recovery',updated=? WHERE state='active'", now); err != nil {
-			return 0, err
 		}
 		// Every interrupted task released its participation above. The sweep
 		// also drops rows of tasks that an older release finished.

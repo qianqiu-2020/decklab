@@ -41,7 +41,7 @@ func fixture(t *testing.T) (*Store, *faultJournal, Owner) {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { db.Close() })
-	raw, e := stationtask.ConnectLocal(t.Context(), db.DB, base, false)
+	raw, e := stationtask.ConnectLocal(t.Context(), db.DB, base, false, nil)
 	if e != nil {
 		t.Fatal(e)
 	}

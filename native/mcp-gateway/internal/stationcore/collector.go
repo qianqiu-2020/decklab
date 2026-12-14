@@ -105,6 +105,7 @@ type Station struct {
 	logs           *os.Root
 	prior          handoff
 	scanStarted    bool // guarded by scan
+	leaseHandoff   bool // checked only on the first scan, even if discovery fails
 	ctx            context.Context
 	stop           context.CancelFunc
 	workers        sync.WaitGroup
@@ -360,7 +361,17 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	if err != nil {
 		return nil, err
 	}
-	s.registry, err = stationtask.ConnectLocal(ctx, s.db.DB, opts.Base, s.db.WriteAudit)
+	if s.prior, err = readHandoff(opts.Handoff, epoch(), uptime(), bootID()); err != nil {
+		return nil, err
+	}
+	candidates := make(map[string]bool)
+	if !opts.simulated && s.prior.file != nil {
+		for _, record := range s.prior.byPath {
+			candidates[record.Serial] = true
+		}
+	}
+	s.leaseHandoff = len(candidates) > 0
+	s.registry, err = stationtask.ConnectLocal(ctx, s.db.DB, opts.Base, s.db.WriteAudit, candidates)
 	if err != nil {
 		return nil, err
 	}
@@ -380,9 +391,6 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 		return nil, err
 	}
 	if s.logs, err = os.OpenRoot(root); err != nil {
-		return nil, err
-	}
-	if s.prior, err = readHandoff(opts.Handoff, epoch(), uptime(), bootID()); err != nil {
 		return nil, err
 	}
 	dir, err := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "snapshot"})
@@ -453,7 +461,7 @@ func (s *Station) Run(ctx context.Context) error {
 
 var errHandoff = errors.New("cannot consume collector handoff")
 
-func (s *Station) Scan(ctx context.Context) error {
+func (s *Station) Scan(ctx context.Context) (result error) {
 	if s.config.simulated {
 		return nil
 	}
@@ -461,6 +469,15 @@ func (s *Station) Scan(ctx context.Context) error {
 	defer s.scan.Unlock()
 	if s.ctx.Err() != nil {
 		return s.ctx.Err()
+	}
+	if s.leaseHandoff {
+		s.leaseHandoff = false
+		defer func() {
+			if err := s.finishLeaseHandoff(context.WithoutCancel(ctx)); err != nil {
+				s.registry.Fence()
+				result = errors.Join(result, errHandoff, err)
+			}
+		}()
 	}
 	var prev []stationuart.Port
 	var keys []string
