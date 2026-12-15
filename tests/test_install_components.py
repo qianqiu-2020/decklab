@@ -10,6 +10,19 @@ from tools.install_components import (INTERNAL_FLASH_CAPABILITIES, digest, execu
 
 
 class ComponentTests(unittest.TestCase):
+    def test_both_hosts_pin_the_same_published_ram_loaders(self):
+        from tools.package_flash_loaders import publish
+
+        components = Path(__file__).resolve().parents[1] / 'packaging/flash-components'
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / 'flash-loaders'
+            publish(components / 'common/flash-loaders', destination)
+            inventory = tree_inventory(destination)
+            for platform in ('linux-amd64', 'windows-amd64'):
+                with self.subTest(platform=platform):
+                    manifest = json.loads((components / platform / 'manifest.json').read_bytes())
+                    self.assertEqual(manifest['loaders']['files'], inventory)
+
     def bundle(self, directory):
         root = Path(directory)
         executor = root/'decklab-flash'

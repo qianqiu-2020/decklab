@@ -1,9 +1,10 @@
 DeckLab K3 RAM-only download environment
-U-Boot source commit: 02680c4389ef419954e995aa753319ffabfd0884
+U-Boot source tree: 240ce180ab4fc8bb40c4b49291535c22977d5119
 Base commit: c3b2fd89a30d6c70582198a88057655f707affff
-SuperSpeed patch: patches/0003-k3-ram-disable-usb-link-power-states.patch
-Patch SHA-256: 4c677d50cb30bd83b7345c49ffe3fc639e5205270f9a19127171250e7bafe257
-The default K3 loader keeps SuperSpeed and disables U1 and U2 link states.
+SuperSpeed patch: patches/0003-k3-ram-usb3-fixes.patch
+Patch SHA-256: a92cebc830f503a5625d6491dbbadba0256e71b97d07969331908571ddae672e
+The default K3 loader programs the SuperSpeed burst size from the endpoint
+companion descriptor and disables U1 and U2 on USB 3 port A via the device tree.
 The separate USB 2.0 loader uses the base commit with patch 0002 only.
 Profile: decklab-k3-download.config
 FSBL SHA-256: de1597e3b3220afbc4ae5cf6be32f619697cfe2ae3bcc332e71b1209e50f01e2

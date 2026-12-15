@@ -6,8 +6,9 @@ reproduce the bundled build timestamp.
 The SPL uses log level 3. Its two DDR training offsets are recorded in
 ../manifest.json.
 Both temporary U-Boot images start from c3b2fd89a30d6c70582198a88057655f707affff.
-For u-boot.itb apply ../patches/0003-k3-ram-disable-usb-link-power-states.patch
-and commit the result, or use 02680c4389ef419954e995aa753319ffabfd0884 directly.
+For u-boot.itb apply ../patches/0003-k3-ram-usb3-fixes.patch with git apply
+--index and check git write-tree against the tree ID in ../BUILD-INFO.txt.
+Commit the result and set SOURCE_DATE_EPOCH=1795145228 for the build.
 Use tools/build_ram_loaders.py with that revision, GCC 15.2.0 and the settings
 in ../CONFIGURATION.txt, ../LOGGING.config and ../BUILD-INFO.txt.
 For u-boot-usb2.itb use the base revision, GCC 14.3.0 and --usb2-compatible
