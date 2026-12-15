@@ -6,6 +6,22 @@
 
 ## [Unreleased]
 
+## [1.19.191] - 2026-12-15
+
+### Added
+
+- 在 Claude Code 连接有刷机权限的 DeckLab MCP 后，输入 `/` 搜索 `decklab-flash` 即可查看刷机和 OTA 测试准备流程。「AI 接入」会显示对应的命令。加载指引不会复位或刷写设备。
+- 任务回执显示运行时长、取消请求时间、等待时间和取消是否生效。取消后仍在清理的任务会提示如何跟进。
+
+### Changed
+
+- MCP 刷机工具直接展示目标对象的字段，说明下一步应使用哪次 USB 连接的代次。参数错误、占用冲突和需要先准备加载器时，会给出后续操作提示。
+- 支持探盘的 K3 在 URL 极速刷机时可省略系统盘，采用实测清单中的默认盘。指定的盘不存在时会列出可用盘号，写入前停止。普通整包预览只更新系统盘时会提醒核对原有 NOR 固件。
+
+### Fixed
+
+- 修正 K3 临时加载器的 USB 3.0 突发传输长度，并仅在相关端口关闭 U1、U2 省电状态，减少大块传输中断。
+
 ## [1.19.190] - 2026-12-15
 
 ### Changed
@@ -1146,7 +1162,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.190...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.191...HEAD
+[1.19.191]: https://github.com/qianqiu-2020/decklab/compare/v1.19.190...v1.19.191
 [1.19.190]: https://github.com/qianqiu-2020/decklab/compare/v1.19.189...v1.19.190
 [1.19.189]: https://github.com/qianqiu-2020/decklab/compare/v1.19.188...v1.19.189
 [1.19.188]: https://github.com/qianqiu-2020/decklab/compare/v1.19.187...v1.19.188

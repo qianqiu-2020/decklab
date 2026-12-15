@@ -36,7 +36,7 @@ python3 tools/publish_release.py "$VERSION" --commit "$CORE_COMMIT" \
   --internal-config /usr/lib/decklab --receipt build/published-release.json --publish
 ```
 
-省略 `--publish` 只校验候选，回执中的 `candidates_verified` 表示可继续发布。校验包括两渠道成品、压缩大小差异、Windows 安装及升级回执、Linux 包内的依赖和文件。1.19.190 的 Windows 回执须记录同渠道 1.19.189 原安装器的版本与 SHA-256。发现 Python 运行依赖或关键回执缺失时停止。
+省略 `--publish` 只校验候选，回执中的 `candidates_verified` 表示可继续发布。校验包括两渠道成品、压缩大小差异、Windows 安装及升级回执、Linux 包内的依赖和文件。1.19.191 的 Windows 回执须记录同渠道 1.19.190 原安装器的版本与 SHA-256。发现 Python 运行依赖或关键回执缺失时停止。
 
 正式执行时，工具核对提交已进入 GitHub 的 `main`，推送并回读注解标签，上传 Nexus 版本附件并核对 SHA-256，再核对或创建 GitHub 草稿，公开并设为 Latest，最后更新 Nexus 的 `latest.json`。加 `--verify-github-downloads` 可从 GitHub 下载复核。检查回执中的版本、提交、附件和 `both_current` 结果。资源中心是否已部署另行确认。
 
