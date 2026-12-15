@@ -68,11 +68,20 @@ func (a *diskAttempt) preview(j *job, intent object) (end stationtask.FlashPrepa
 		return end, e
 	}
 	p := imagePlan{a: a, j: j, sources: sources}
-	result, e := p.plan(intent)
-	if e != nil {
-		return end, e
+	auto := intent["target_storage"] == "auto"
+	bootROM := len(child(a.profile, "bootrom_identity")) > 0
+	if auto || bootROM {
+		intent = maps.Clone(intent)
 	}
-	if len(child(a.profile, "bootrom_identity")) > 0 {
+	if auto {
+		// Auto is a request to this station, not an executor disk ID.
+		delete(intent, "target_storage")
+	}
+	if bootROM {
+		result, e := p.plan(intent)
+		if e != nil {
+			return end, e
+		}
 		if !p.issued || result["requires_prepare"] != true || child(result, "plan")["ready"] != false || child(result, "execution_profile") == nil {
 			return end, problem(409, "image did not provide a checked RAM loader")
 		}
@@ -83,24 +92,55 @@ func (a *diskAttempt) preview(j *job, intent object) (end stationtask.FlashPrepa
 			return end, e
 		}
 		a.profile = child(result, "execution_profile")
-		if e = a.prepareLoader(j); e != nil {
+		// A bundle prepares its firmware profile, which has no OS target.
+		// Check the loader and board here, then inspect the selected disk
+		// against the live profile after the USB handoff.
+		protocol := ""
+		if a.profile["chip_family"] == "k3" {
+			managed := a.profile["ram_loader_protocol"] == stationflash.K3RAM
+			if auto && !managed {
+				return end, problem(409, "自动选盘需要 K3 临时加载器")
+			}
+			if managed && (auto || intent["mode"] == "full" && stationflash.IsPhysicalDisk(text(intent, "target_storage"))) {
+				protocol = stationflash.K3RAM
+			}
+		}
+		if e = a.loadRAM(j, protocol != ""); e != nil {
 			return end, e
 		}
-		if e = a.publishLoader(j, ""); e != nil {
+		if e = a.publishLoader(j, protocol); e != nil {
 			return end, e
 		}
 		// A changed USB generation gets a new inspection against the live
 		// profile, never a patched BootROM plan.
 		end = a.record("finish")
-		intent = maps.Clone(intent)
 		delete(intent, "loader_source")
-		result, e = p.plan(intent)
+	}
+	var selection object
+	if auto {
+		selection, e = p.selectSystemDisk(intent)
 		if e != nil {
 			return end, e
 		}
+	}
+	result, e := p.plan(intent)
+	if e != nil {
+		return end, e
+	}
+	if bootROM {
 		result["execution_device"] = a.device
 	}
 	plan := child(result, "plan")
+	if auto {
+		match := plan["target_storage"] == selection["storage"] && plan["physical_storage"] == selection["storage"]
+		if selection["source"] == "loader" {
+			match = (plan["target_storage"] == nil || plan["target_storage"] == "" || plan["target_storage"] == "active") &&
+				(plan["physical_storage"] == nil || plan["physical_storage"] == "" || plan["physical_storage"] == "active")
+		}
+		if !match {
+			return end, &stationflash.Failure{Status: 409, Code: "target-changed", Message: "preview did not confirm the selected system disk"}
+		}
+	}
 	writes, _ := plan["writes"].([]any)
 	if !p.issued || len(writes) == 0 || result["requires_prepare"] == true || plan["ready"] == false {
 		return end, problem(409, "selected loader did not provide a ready write preview")
@@ -115,6 +155,9 @@ func (a *diskAttempt) preview(j *job, intent object) (end stationtask.FlashPrepa
 	record, e := stationflash.PlanRecord(a.q.Actor, binding, stationflash.BindingDigest(binding, []string{j.s.config.FlashProgram}), intent, result, nil)
 	if e != nil {
 		return end, e
+	}
+	if auto {
+		record["storage_selection"] = selection
 	}
 	end.PlanDocument = stationconfig.CompactASCII(record)
 	if len(end.PlanDocument) > 1<<20 {
@@ -143,6 +186,37 @@ type imagePlan struct {
 func (p *imagePlan) phase(phase string) error {
 	return p.sources.timing.wrap(p.a.events(p.j))(object{"event": "phase", "phase": phase})
 }
+
+func (p *imagePlan) selectSystemDisk(intent object) (object, error) {
+	a, j := p.a, p.j
+	if a.profile["chip_family"] == "k1" {
+		// K1 addresses the active medium through its own loader.
+		return object{"source": "loader", "storage": "active"}, nil
+	}
+	if a.profile["chip_family"] != "k3" || a.profile["ram_loader_protocol"] != stationflash.K3RAM {
+		return nil, problem(409, "自动选盘需要 K3 临时加载器")
+	}
+	if !p.issued {
+		if err := a.issue(j); err != nil {
+			return nil, err
+		}
+		p.issued = true
+	}
+	if err := a.check(j); err != nil {
+		return nil, err
+	}
+	inventory, err := a.inventoryAtLoader(j)
+	if err != nil {
+		return nil, err
+	}
+	disk, source, err := stationflash.AutoSystemDisk(inventory)
+	if err != nil {
+		return nil, err
+	}
+	intent["target_storage"] = disk
+	return object{"source": source, "storage": disk}, nil
+}
+
 func (p *imagePlan) plan(intent object) (object, error) {
 	id := text(intent, "artifact_id")
 	firmware, table := text(intent, "firmware_artifact_id"), text(intent, "firmware_table")

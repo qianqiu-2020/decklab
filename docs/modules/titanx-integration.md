@@ -137,11 +137,13 @@ decklab:
     1: 1
 ```
 
-Edge 刷机沿用 TitanX 的 `flash/request` 和 `flash/<task_id>/status`。受管请求携带本轮的 `apply_id`。Edge 先导入镜像 URL，若请求附带 `attach.image_sha256`，DeckLab 会在进入下载模式前校验整包。DeckLab 优先按已核实的 USB 接线识别下载设备。如果换模式后换到了系统无法对应的 USB 路径，只有唯一新设备在原板串口返回匹配的校验值时才接受该设备。DeckLab 读回板号后返回目标 ID 和连接代次，Edge 据此生成刷机计划。显式选择 `nvme:0` 等物理盘时，Edge 会在提交前复核计划读回的物理盘，并要求跳过板载嵌入式控制器（EC）更新。刷机结束后回传验证和复位回执。自动发现复用已有下载模式控制，无需额外配置 `DECKLAB_FLASH`。有多个可写目标盘时，需选定目标才可提交。 [刷机 API](../reference/http-api.md#board-level-flashing)
+Edge 刷机沿用 TitanX 的 `flash/request` 和 `flash/<task_id>/status`。受管请求携带本轮的 `apply_id`。Edge 先导入镜像 URL，若请求附带 `attach.image_sha256`，DeckLab 会在进入下载模式前校验整包。DeckLab 优先按已核实的 USB 接线识别下载设备。如果换模式后换到了系统无法对应的 USB 路径，只有唯一新设备在原板串口返回匹配的校验值时才接受该设备。DeckLab 读回板号后返回目标 ID 和连接代次，Edge 据此生成刷机计划。实验室请求显式选择 `nvme:0` 等物理盘时，Edge 会在提交前复核计划读回的物理盘，并要求跳过板载嵌入式控制器（EC）更新。刷机结束后回传验证和复位回执。自动发现复用已有下载模式控制，无需额外配置 `DECKLAB_FLASH`。 [刷机 API](../reference/http-api.md#board-level-flashing)
 
 镜像下载回执中的 `result.preparation_task` 是自动准备任务的快照。Edge 按该编号查询最新回执，核对板号、镜像编号和 SHA-256，等准备完成后才进入下载模式。多个下载请求可能复用同一份镜像，取消刷机时保留共享的准备任务。
 
-个人设备空间只给出整包 URL 时，Edge 从准备回执的 `result.preparation.catalogue` 核对镜像配置引用并选中的系统分区表与 NOR 分区表。两者同时存在时，用同包的 `firmware_table` 联合预览。Edge 核对两个组件的镜像编号、整包摘要、NOR 各分区和系统盘写入项的载荷摘要后才提交，不请求保留写前备份。准备回执缺失、分区表有歧义、载荷缺失或联合预览丢失任一介质时停止。实验室请求、显式指定系统盘和独立固件包沿用各自的写入范围。
+个人设备空间只给出整包 URL 时，Edge 从准备回执的 `result.preparation.catalogue` 核对镜像配置引用并选中的系统分区表与 NOR 分区表。两者同时存在时，用同包的 `firmware_table` 联合预览。Edge 核对两个组件的镜像编号、整包摘要、NOR 各分区和系统盘写入项的载荷摘要后才提交，不请求保留写前备份。准备回执缺失、分区表有歧义、载荷缺失或联合预览丢失任一介质时停止。实验室请求和独立固件包沿用各自的写入范围。
+
+个人整包刷机默认传 `target_storage=auto`。K3 在临时加载器确认板号后读取 EEPROM 第二级启动介质和当前磁盘清单。SSD、UFS、MMC 和 USB 分别对应 `nvme`、`scsi`、`mmc` 和 `usb`。只有唯一匹配、容量已核实且与加载器默认盘一致时才生成写入计划。未取得 EEPROM 优先级时，只有一块已确认的默认系统盘才可继续。K1 使用加载器当前介质。Edge 对照预览的 `storage_selection`、目标盘和实际物理盘，把选盘依据写入平台日志。若个人整包请求明确指定物理盘，Edge 核对该盘号，保留整包的 NOR 和适用 EC 更新。
 
 联合预览沿用工位的 EC 判定。工位核对镜像的 EC 更新步骤与发布记录。对于没有独立发布记录的 K3 系统整包，工位从根文件系统读取配套固件清单，核对适用项目、版本、长度、SHA-256 和包内两份固件。准备回执中 `ec_checked=true` 表示已检查配方，`ec_unavailable=true` 表示声明的 EC 无法核实，Edge 会在进入下载模式前停止。只附带文件且配方没选用时不会写 EC。
 

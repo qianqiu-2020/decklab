@@ -1111,9 +1111,19 @@ partition name. A partition plan retains `write_layout=false`. Preview shows
 all writes, sizes and SHA-256 values. Missing reliable target layout, unsupported
 raw disk handling, capacity mismatch or required verification prevents writing.
 No request accepts an executable, command arguments or an arbitrary host path.
-For an original full disk image, `target_storage` fixes the exact storage ID;
-multiple eligible disks require an explicit selection. This parameter does not
-redirect package entries to another disk or apply to partition mode.
+For a full system image, `target_storage` can specify a physical disk ID.
+For a full package this selects the OS disk and leaves the firmware scope intact.
+A Go station also accepts `target_storage=auto` in a full preview. For K3 it
+matches the EEPROM second-stage boot medium to the live disk inventory and
+checks capacity and the loader's default disk. If the boot priority is unavailable,
+only a single verified default disk qualifies. K1 uses the loader's active medium.
+The preview returns `result.plan.storage_selection` with `storage` and `source`
+(for example `nvme:0` and `eeprom:SSD`). Other sources include `eeprom:UFS`,
+`eeprom:MMC`, `eeprom:USB`, `single` and `loader`. Omit `target_storage` to keep
+the existing interactive selection behavior. A failed preview can report
+`flash.error_code` on its task, with `system-disk-selection-required`,
+`system-disk-unavailable`, `capacity-mismatch`, `verify-unavailable` or
+`target-changed`. Check the original task before attempting recovery.
 When inspection requires a temporary loader, the preview marks preparation as
 pending; only the submitted task may load it. A partition task without a final
 selection waits for up to ten minutes after reading the real layout. Preview

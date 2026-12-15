@@ -141,6 +141,27 @@ func PriorityDisk(disks []Document, source string) string {
 	return match
 }
 
+// AutoSystemDisk consumes Inventory's validated, live K3 result. A single
+// attached disk can be the executor's default even when EEPROM names a
+// missing medium. Never substitute that disk for an explicit boot priority.
+func AutoSystemDisk(inventory Document) (string, string, error) {
+	disks, _ := inventory["storages"].([]Document)
+	source := str(inventory, "priority_source")
+	disk := PriorityDisk(disks, source)
+	if len(disks) == 1 && (source == "ram-policy" || source == "eeprom-unavailable") {
+		disk, source = str(disks[0], "id"), "single"
+	}
+	if inventory["read_only"] != true || disk == "" || str(inventory, "default_storage") != disk {
+		return "", "", &Failure{Status: 409, Code: "system-disk-selection-required", Message: "no unique system disk for the current boot priority"}
+	}
+	for _, row := range disks {
+		if row["id"] == disk && row["capacity_verified"] == true && count64(row["size"]) > 0 {
+			return disk, source, nil
+		}
+	}
+	return "", "", &Failure{Status: 409, Code: "system-disk-unavailable", Message: "system disk capacity not verified"}
+}
+
 // Inventory validates all geometry before starting optional version reads.
 // No choice is inferred from disk order. Each partition and the whole request
 // have separate limits so metadata reads cannot turn into a disk copy.

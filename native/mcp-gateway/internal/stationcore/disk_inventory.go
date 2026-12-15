@@ -188,6 +188,10 @@ func (a *diskAttempt) finish(j *job, end stationtask.FlashPrepare, err error) er
 	if err != nil {
 		end.Error = flashFailure(err)
 		end.Cancelled = errors.Is(err, context.Canceled) || end.Error == "task cancelled"
+		var failed *stationflash.Failure
+		if end.Action == "preview-finish" && errors.As(err, &failed) {
+			end.FailureCode = failed.Code
+		}
 		if !end.Cleanup {
 			end.Workspace = a.workspace
 		}

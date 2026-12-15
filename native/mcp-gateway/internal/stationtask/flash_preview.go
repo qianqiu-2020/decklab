@@ -44,6 +44,7 @@ type flashPreviewRequest struct {
 	Workspace        string              `json:"workspace"`
 	SourceWorkspaces []string            `json:"source_workspaces"`
 	Error            string              `json:"error"`
+	FailureCode      string              `json:"failure_code,omitempty"`
 	Cleanup          bool                `json:"cleanup"`
 	Cancelled        bool                `json:"cancelled"`
 	Attempt          string              `json:"attempt_id"`
@@ -391,6 +392,24 @@ func releaseFlashPreviewClaims(ctx context.Context, tx *sql.Tx, attempt string, 
 	return err
 }
 
+// Only stable, reviewed executor codes belong in the public preview receipt.
+// Keep the diagnostic reference but never copy USB or host text from events.
+func previewFailureHint(code string) string {
+	switch code {
+	case "system-disk-selection-required":
+		return "无法唯一确定系统盘，请核对 EEPROM 第二级启动介质和已连接的磁盘。"
+	case "system-disk-unavailable":
+		return "所选系统盘不可用，请核对板卡的存储连接和盘号。"
+	case "verify-unavailable":
+		return "当前加载器或目标存储不支持所需的回读校验。"
+	case "capacity-mismatch":
+		return "请核对镜像与目标盘的容量和扇区大小。"
+	case "target-changed":
+		return "目标设备或存储布局已变化，请核对板卡和 USB 连接。"
+	}
+	return ""
+}
+
 func finishFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest, d flashPreviewBinding,
 	fields map[string]json.RawMessage, state string, now float64) error {
 	result := make(map[string]json.RawMessage)
@@ -400,6 +419,11 @@ func finishFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest
 	}
 	if d.StreamOptions != nil {
 		result["write_result"] = json.RawMessage(`"not-started"`)
+	} else if state == "failed" {
+		if hint := previewFailureHint(req.FailureCode); hint != "" {
+			fields["error_code"], _ = json.Marshal(req.FailureCode)
+			req.Error = hint + " " + req.Error
+		}
 	}
 	if state == "completed" {
 		if !d.Issued || d.BootROM && !d.ObservedLoader || !req.Cleanup {

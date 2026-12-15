@@ -128,7 +128,7 @@ func (r *LocalRegistry) Prepare(ctx context.Context, q FlashPrepare) (PrepareRep
 				ClientID: q.ClientID, RequestID: q.RequestID, InputDigest: q.InputDigest, Serial: q.Serial, TargetID: q.TargetID,
 				Generation: q.Generation, BindingRevision: q.BindingRevision, Selector: q.Selector, Observation: q.Observation, Proof: q.Proof,
 				StreamOptions: q.StreamOptions, Event: q.Event, Details: q.Details, Result: q.Result, PlanID: q.PlanID, PlanDocument: q.PlanDocument,
-				Workspace: q.Workspace, Error: q.Error, Cleanup: q.Cleanup, Cancelled: q.Cancelled,
+				Workspace: q.Workspace, Error: q.Error, FailureCode: q.FailureCode, Cleanup: q.Cleanup, Cancelled: q.Cancelled,
 				Attempt: q.Attempt, Stopped: q.Stopped, WorkerActive: q.WorkerActive, Reason: q.Reason, Claims: q.Claims,
 			})
 			return PrepareReply{TaskID: d.TaskID, Replayed: d.Replayed, Changed: d.Changed, Claims: d.Claims, Generation: d.Generation}, e

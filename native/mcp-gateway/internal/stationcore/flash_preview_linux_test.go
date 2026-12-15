@@ -53,7 +53,7 @@ func imageFixture(t *testing.T, op string, q object) (object, error) {
 	return nil, problem(409, "unexpected operation")
 }
 func TestFlashPreviewTask(t *testing.T) {
-	for _, kind := range []string{"ok", "chip", "expanded", "layout", "mismatch", "overlay", "badreceipt", "badsource"} {
+	for _, kind := range []string{"ok", "chip", "expanded", "layout", "mismatch", "overlay", "badreceipt", "badsource", "multi-disk", "unreviewed-code", "cancelled"} {
 		t.Run(kind, func(t *testing.T) {
 			f := apiStation(t, false)
 			name := "image.img"
@@ -90,6 +90,15 @@ func TestFlashPreviewTask(t *testing.T) {
 						first["partition"] = "other"
 					case "overlay":
 						first["kind"] = "disk"
+					case "multi-disk", "unreviewed-code", "cancelled":
+						failure := &stationflash.Failure{Status: 502, Code: "system-disk-selection-required",
+							Message: "flashing executor reported failure（诊断 abcdef012345）"}
+						if kind == "unreviewed-code" {
+							failure.Code = "private-usb-text"
+						} else if kind == "cancelled" {
+							failure.Message = "task cancelled"
+						}
+						return nil, failure
 					}
 				}
 				return value, nil
@@ -120,6 +129,18 @@ func TestFlashPreviewTask(t *testing.T) {
 				t.Fatal("preview replay detached from original task")
 			}
 			p := child(child(row, "result"), "plan")
+			code := text(child(row, "flash"), "error_code")
+			if kind == "multi-disk" {
+				if code != "system-disk-selection-required" || !strings.Contains(text(row, "error"), "系统盘") ||
+					!strings.Contains(text(row, "error"), "abcdef012345") || child(row, "flash")["cleanup_confirmed"] != true {
+					t.Fatalf("lost disk selection failure: %v", row)
+				}
+			} else if code != "" {
+				t.Errorf("unexpected preview failure code %q", code)
+			}
+			if raw, _ := json.Marshal(row); strings.Contains(string(raw), "private-usb-text") {
+				t.Fatal("unreviewed executor code leaked into public receipt")
+			}
 			if kind == "ok" {
 				if row["state"] != "completed" || p["ready"] != true || p["id"] != p["plan_id"] || len(text(p, "digest")) != 64 || p["target_generation"] != q["target_generation"] {
 					t.Fatalf("preview result %s %s %v", row["state"], row["error"], p)
@@ -130,6 +151,10 @@ func TestFlashPreviewTask(t *testing.T) {
 				}
 				q["verify"] = "none"
 				f.call(t, "flash-plan", q, 409)
+			} else if kind == "cancelled" {
+				if row["state"] != "cancelled" || p != nil {
+					t.Fatalf("preview cancellation lost: %v", row)
+				}
 			} else if row["state"] != "failed" || p != nil {
 				t.Fatalf("unsafe preview accepted %s", kind)
 			}
@@ -185,5 +210,89 @@ func TestOfflinePreviewImport(t *testing.T) {
 	}
 	if prepared.Load() != 2 || reused.Load() != 1 {
 		t.Fatalf("import count %d reused %d", prepared.Load(), reused.Load())
+	}
+}
+
+func TestFlashPreviewAutoSystemDisk(t *testing.T) {
+	for _, kind := range []string{"ssd", "ufs", "explicit", "missing", "mismatch", "unknown"} {
+		t.Run(kind, func(t *testing.T) {
+			f := apiStation(t, false)
+			file := f.stageNamed(t, "image.img", []byte("sealed"))
+			want, source := "nvme:0", "eeprom:SSD"
+			if kind == "ufs" {
+				want, source = "scsi:0", "eeprom:UFS"
+			}
+			if kind == "explicit" {
+				want = "scsi:0"
+			}
+			var reads, plans atomic.Int32
+			target := f.diskSetup(t, func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
+				if op == "storage-inventory" {
+					reads.Add(1)
+					raw := diskInventoryFixture()
+					disks := raw["storages"].([]any)
+					raw["storages"] = append(disks, object{"id": "scsi:0", "sector_size": 4096, "size": 128 << 20, "capacity_verified": true, "partitions": []any{}})
+					raw["priority_source"], raw["default_storage"] = source, want
+					if kind == "unknown" {
+						raw["priority_source"], raw["default_storage"] = "ram-policy", ""
+					}
+					return raw, nil
+				}
+				value, err := imageFixture(t, op, q)
+				if err != nil {
+					return nil, err
+				}
+				if op == "image-plan" || op == "check-plan" {
+					plans.Add(1)
+					if q["target_storage"] != want || q["verify"] != "required" || q["identity_only"] != nil {
+						t.Error("unresolved live disk or misplaced loader flag")
+					}
+					p := child(value, "plan")
+					p["target_storage"] = want
+					if op == "check-plan" {
+						p["physical_storage"] = want
+						p["writes"].([]any)[0].(object)["storage"] = "active"
+						if kind == "missing" {
+							delete(p, "physical_storage")
+						}
+						if kind == "mismatch" {
+							p["physical_storage"] = "scsi:0"
+						}
+					}
+				}
+				return value, nil
+			})
+			req := planInput(target, text(file, "id"))
+			req["mode"], req["target_storage"] = "full", "auto"
+			delete(req, "selections")
+			if kind == "explicit" {
+				req["target_storage"] = want
+			}
+			submit := func() string { return text(child(f.call(t, "flash-plan", req, 202), "task"), "id") }
+			id := submit()
+			row := f.waitJob(t, id)
+			if submit() != id || reads.Load() != 1 && kind != "explicit" || kind == "explicit" && reads.Load() != 0 {
+				t.Fatal("inventory or receipt replay", reads.Load())
+			}
+			plan := child(child(row, "result"), "plan")
+			choice := child(plan, "storage_selection")
+			if kind == "unknown" || kind == "missing" || kind == "mismatch" {
+				code := "target-changed"
+				if kind == "unknown" {
+					code = "system-disk-selection-required"
+					if plans.Load() != 0 {
+						t.Fatal("ambiguous disk reached planner")
+					}
+				}
+				if row["state"] != "failed" || child(row, "flash")["error_code"] != code || plan != nil {
+					t.Fatalf("unsafe preview %v %v %s", row["state"], row["error"], text(plan, "plan_id"))
+				}
+				return
+			}
+			if row["state"] != "completed" || plans.Load() != 2 || plan["target_storage"] != want || plan["physical_storage"] != want ||
+				kind != "explicit" && (choice["storage"] != want || choice["source"] != source) || kind == "explicit" && choice != nil {
+				t.Fatal(row["state"], row["error"], choice, plans.Load())
+			}
+		})
 	}
 }

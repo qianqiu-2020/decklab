@@ -198,6 +198,10 @@ func systemOnlyPlan(plan Document) bool {
 
 func Preview(record Document, id, digest string) Document {
 	out := Public(sub(record, "executor_plan")).(Document)
+	delete(out, "storage_selection")
+	if selected := sub(record, "storage_selection"); selected != nil {
+		out["storage_selection"] = Public(selected)
+	}
 	in := sub(record, "intent")
 	for _, k := range []string{"skip_ec", "firmware_table", "firmware_artifact_id", "loader_source"} {
 		if v, ok := in[k]; ok {

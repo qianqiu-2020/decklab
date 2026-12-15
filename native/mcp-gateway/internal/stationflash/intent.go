@@ -21,6 +21,8 @@ func option(d Document, key string, fallback string) string {
 }
 func invalidIntent(msg string) error { return &Failure{Status: 400, Message: msg} }
 
+func IsPhysicalDisk(storage string) bool { return physicalDisk.MatchString(storage) }
+
 // Intent normalizes the shared, untrusted part of preview and selection.
 // Execution never accepts replacement paths, layouts or a client-supplied plan.
 func Intent(in Document) (Document, error) {
@@ -33,7 +35,7 @@ func Intent(in Document) (Document, error) {
 		return nil, invalidIntent("invalid flash mode or verification policy")
 	}
 	target := str(in, "target_storage")
-	if raw, ok := in["target_storage"]; ok && (raw != target || target != "" && !physicalDisk.MatchString(target) && (mode != "full" || !diskChoice.MatchString(target))) {
+	if raw, ok := in["target_storage"]; ok && (raw != target || target != "" && !IsPhysicalDisk(target) && (mode != "full" || !diskChoice.MatchString(target))) {
 		return nil, invalidIntent("invalid full disk target storage")
 	}
 	raw, ok := in["selections"].([]any)
