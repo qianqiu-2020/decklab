@@ -34,6 +34,7 @@ type DesktopTurn struct {
 	frame                     Object
 	retained                  int
 	reserved, openUnconfirmed bool
+	initialSetup              bool
 	captureAfter              time.Time
 }
 
@@ -69,6 +70,7 @@ func (d *DesktopTurn) OpenReserved(ctx context.Context, initialSetup, systemLogi
 		return err
 	}
 	d.reserved = true
+	d.initialSetup = false
 	d.InputUnconfirmed = false
 	d.captureAfter = time.Time{}
 	d.frame = nil
@@ -93,6 +95,7 @@ func (d *DesktopTurn) OpenReserved(ctx context.Context, initialSetup, systemLogi
 		return fail(502, "桌面会话与当前板卡不匹配")
 	}
 	d.openUnconfirmed = false
+	d.initialSetup = initialSetup
 	d.Connection = picked(s, "provider", "transport", "display_kind")
 	return nil
 }

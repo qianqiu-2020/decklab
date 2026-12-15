@@ -40,12 +40,40 @@ func (b *caseBridge) model(ctx context.Context, req Object) (Object, error) {
 		return nil, fail(502, "图形执行器的模型请求与当前步骤不符")
 	}
 	t := b.turn
-	if t.verdict != nil || t.requests >= t.limit {
-		return Object{"choices": []Object{{"message": Object{"content": "", "role": "assistant"}, "finish_reason": "stop"}}}, nil
+	stop := Object{"choices": []Object{{"message": Object{"content": "", "role": "assistant"}, "finish_reason": "stop"}}}
+	if t.verdict != nil || t.requests >= t.limit || t.visualStop != "" {
+		return stop, nil
 	}
-	response, _, calls, e := t.request(ctx, objects(messages))
+	history := objects(messages)
+	response, _, calls, e := t.request(ctx, history, false)
 	if e != nil {
 		return nil, e
+	}
+	// A missing verdict gets at most one report-only request, within the
+	// original budget. Never replay the free-form answer or queue new input.
+	if len(calls) == 0 {
+		if t.frame == "" || t.image == "" || t.Desktop.InputUnconfirmed || t.requests >= t.limit {
+			return stop, nil
+		}
+		if e = t.check(ctx); e != nil {
+			return nil, e
+		}
+		t.visualStop += "按原画面补报一次后仍无有效判定。"
+		response, _, calls, e = t.request(ctx, history, true)
+		if e != nil {
+			return nil, e
+		}
+		if len(calls) != 1 || obj(calls[0]["function"])["name"] != "report_test_result" {
+			return stop, nil
+		}
+	}
+	if len(calls) > 1 {
+		for _, call := range calls {
+			if obj(call["function"])["name"] == "report_test_result" {
+				t.visualStop = "模型同时请求提交判定和其他操作，本批请求均未执行。"
+				return stop, nil
+			}
+		}
 	}
 	for _, call := range calls {
 		f := obj(call["function"])
