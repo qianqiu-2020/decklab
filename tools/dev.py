@@ -16,12 +16,13 @@ if __package__ is None:
     sys.path.insert(0, str(ROOT))
 
 from tools import demo_station, native_catalog
+from tools.contract_snapshot import FLASH_SKILL
 from tools.dev_go import build_gateway, gateway_sources
 
 
 def source_state():
     sources = {}
-    for path in (*gateway_sources(), ROOT / 'native/mcp-gateway/mcp-catalog.json'):
+    for path in (*gateway_sources(), ROOT / 'native/mcp-gateway/mcp-catalog.json', ROOT / FLASH_SKILL):
         try:
             info = path.stat()
         except FileNotFoundError:

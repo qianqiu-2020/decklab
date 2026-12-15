@@ -20,7 +20,7 @@ from tools.build_terminal_worker import (XTERM_GO_REVISION, check_windows_worker
 from tools.build_visual_runner import BUILD_SOURCES as VISUAL_RUNNER_SOURCES
 from tools.check_native_install import upgraded_windows
 from tools.frontend_assets import asset_digests, prepare_frontend
-from tools.contract_snapshot import catalog_bytes
+from tools.contract_snapshot import assembled_catalog, catalog_bytes
 from tools.install_components import INTERNAL_FLASH_CAPABILITIES
 from tools.verify_release import (STATION_RECEIPT, WINDOWS_DESKTOP_SDK, browser_source_digest, browser_source_files,
                                   check_windows_receipt, fingerprint, inspect_components, inspect_linux_packages,
@@ -66,7 +66,7 @@ def public_build(repository, revision, *, center_version=None):
 
     for name in STATION_RESOURCES:
         if name == 'mcp-catalog.json':
-            catalog = json.loads(blob('native/mcp-gateway/mcp-catalog.json'))
+            catalog = assembled_catalog(blob)
             data = catalog_bytes(catalog)
             if sha256(data).hexdigest() != json.loads(blob('tests/contracts/station-contract.json'))['catalog_sha256']:
                 raise ValueError('Public MCP catalog differs from the reviewed contract')

@@ -1339,6 +1339,8 @@
     '将生成的配置作为新条目添加到 MCP 客户端。手动添加时，使用生成的名称、下方地址和配置中的 Bearer 令牌。':
       'Add the generated configuration as a new MCP entry. For manual setup, use the generated name, the URL below, and the Bearer token from the configuration.',
     'MCP 配置名称': 'MCP entry name',
+    '在 Claude Code 输入 / 搜索 decklab-flash，选择此连接即可查看刷机指引。':
+      'In Claude Code, type /, search for decklab-flash and select this connection to load the flashing guide.',
     '如需隔离会话，请在客户端为每个会话或项目只启用对应的授权配置。':
       'To isolate access, enable only the matching MCP entry in each client session or project.',
     '当前网页允许免登录访问，MCP 调用仍需令牌。': 'The web UI allows access without signing in. MCP calls still require a token.',

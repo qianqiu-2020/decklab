@@ -20,12 +20,30 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 SNAPSHOT = ROOT / 'tests' / 'contracts' / 'station-contract.json'
+FLASH_SKILL = '.claude/skills/decklab-flash/SKILL.md'
+
+
+def assembled_catalog(read):
+    """Use one copy of the guide for source clients, offline docs and MCP.
+
+    Release comparisons pass a Git blob reader so older commits never read
+    the guide from the current working tree.
+    """
+    catalog = json.loads(read('native/mcp-gateway/mcp-catalog.json'))
+    if 'flashPrompt' in catalog:
+        prompt = catalog['flashPrompt']
+        source = read(FLASH_SKILL).decode('utf-8').replace('\r\n', '\n')
+        header, separator, body = source.partition('\n---\n')
+        if (not separator or not header.startswith('---\n') or not body.strip()
+                or prompt['name'] != 'decklab-flash' or 'name: decklab-flash' not in header.splitlines()):
+            raise ValueError('Invalid decklab-flash skill')
+        prompt['text'] = body.strip()
+    return catalog
 
 
 def tool_catalog():
     """Read the reviewed tool definitions shared by every station build."""
-    path = ROOT / 'native' / 'mcp-gateway' / 'mcp-catalog.json'
-    catalog = json.loads(path.read_text(encoding='utf-8'))
+    catalog = assembled_catalog(lambda name: (ROOT / name).read_bytes())
     names = [tool['name'] for tool in catalog['tools']]
     if not names or len(names) != len(set(names)):
         raise ValueError('Missing or duplicate MCP tool names')

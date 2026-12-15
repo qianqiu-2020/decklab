@@ -14,7 +14,7 @@ interface View {
   grantRequest: number;
   revoking: Set<string>;
   creating: boolean;
-  issued: {token: string; id: string; serviceName: string} | null;
+  issued: {token: string; id: string; serviceName: string; canFlash: boolean} | null;
   name: string;
   role: Role;
   fromDevice: boolean;
@@ -99,7 +99,7 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
     if (availableRoles.length && !availableRoles.includes(current.role)) current.role = maxRole;
     render(h(AgentSharing, {
       current:{scope, mode, address, notice, grants, listError, revoking, creating, issued:!!issued, name:current.name},
-      endpoint, error, config, hint:grantHint(current), serviceName:issued?.serviceName,
+      endpoint, error, config, hint:grantHint(current), serviceName:issued?.serviceName, canFlash:!!issued?.canFlash,
       prompt, hasTask:!!agentPrompt(current, ''), promptIncludesConfig:!!config && !current.promptOnly,
       promptCopied:!!prompt && current.copiedPrompt === prompt,
       publicOrigin:!!access().public_origin, fixedOrigin:!!(access().public_origin || access().dedicated_https),
@@ -198,7 +198,9 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
       const result = await reply<{token: string; grant: Grant}>(response, '授权失败');
       if (!visible(current)) return;
       if (!result.token || !result.grant?.id) throw new Error('授权失败');
-      current.issued = {token:result.token, id:result.grant.id, serviceName:serviceName(current, result.grant.id)};
+      const {id, scope, role} = result.grant;
+      const canFlash = (scope === 'all' || scope === 'device') && (!role || role === 'maintainer');
+      current.issued = {token:result.token, id, serviceName:serviceName(current, id), canFlash};
       if (connection(access(), current).endpoint) await copyInstructions(current, false, true);
       else announce(current, '授权已生成；请修正连接地址后复制配置。');
       await loadGrants(current);

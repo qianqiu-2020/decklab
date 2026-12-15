@@ -220,6 +220,10 @@ async function grantLifecycle() {
   assert.deepEqual(h.requests.find(request => request.route === '/api/agent-share').body,
     {scope:'all', serial:''});
   const issued = h.byId('agent-share-text').value;
+  const service = Object.keys(JSON.parse(issued).mcpServers)[0];
+  assert.ok(h.byId('agent-share-flash-guide').textContent.includes('/' + service + ':decklab-flash'));
+  assert.doesNotMatch(h.byId('agent-share-flash-guide').textContent, /Bearer/);
+  assert.doesNotMatch(h.copied.at(-1), /decklab-flash/);
   assert.deepEqual(config(h), {
     type:'http', url:lan + '/mcp', headers:{Authorization:'Bearer ' + token('fixture-1')},
   });
@@ -252,6 +256,7 @@ async function grantLifecycle() {
   h.byId('agent-share-grants').children[0].children[1].click();
   await tick();
   assert.equal(h.grants[0].revoked, 2);
+  assert.equal(h.document.getElementById('agent-share-flash-guide'), null);
   assert.equal(h.byId('agent-share-grants').children[0].children.length, 1, 'revoked entries have no revoke action');
   assert.equal(h.byId('agent-share-text').value, '');
   assert.match(h.byId('agent-share-status').textContent, /相关终端会话已关闭/);
@@ -266,6 +271,7 @@ async function grantLifecycle() {
   assert.deepEqual(h.requests.filter(request => request.route === '/api/agent-share').at(-1).body,
     {scope:'connection', key:'usb-attachment', connection_id:'fixture-connection'});
   assert.equal(config(h).headers.Authorization, 'Bearer ' + token('fixture-2'));
+  assert.equal(h.document.getElementById('agent-share-flash-guide'), null);
   assert.match(h.byId('agent-share-hint').textContent, /当前串口连接/);
   const previousField = h.byId('agent-share-text');
   await h.click('agent-share-close');
@@ -483,7 +489,9 @@ async function namedCollaborator() {
   await h.click('collaboration-agent');
   assert.equal(h.byId('agent-share-dialog').open, true);
   h.change('agent-share-name', '同事甲的调试 Agent', 'input');
+  h.change('agent-share-role', 'operator');
   await h.click('agent-share-create');
+  assert.equal(h.document.getElementById('agent-share-flash-guide'), null);
   assert.equal(h.grants[0].name, '同事甲的调试 Agent');
   assert.match(h.copied.at(-1), /list_devices[\s\S]*mcpServers/);
   assert.doesNotMatch(h.copied.at(-1), /SN-A/);

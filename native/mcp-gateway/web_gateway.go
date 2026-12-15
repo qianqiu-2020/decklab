@@ -27,6 +27,22 @@ type catalog struct {
 	OwnerTools     []string            `json:"ownerTools"`
 	ToolExclusions map[string][]string `json:"toolExclusions"`
 	Tools          []*mcp.Tool         `json:"tools"`
+	FlashPrompt    *flashPrompt        `json:"flashPrompt,omitempty"`
+}
+
+type flashPrompt struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Text        string `json:"text"`
+}
+
+func (p *flashPrompt) get(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+	if len(req.Params.Arguments) != 0 {
+		return nil, errors.New("decklab-flash takes no arguments")
+	}
+	return &mcp.GetPromptResult{Description: p.Description, Messages: []*mcp.PromptMessage{
+		{Role: "user", Content: &mcp.TextContent{Text: p.Text}},
+	}}, nil
 }
 
 func bridgeHandler(tool *mcp.Tool, c *catalog) (mcp.ToolHandler, error) {
@@ -70,15 +86,28 @@ func serveCatalog(c catalog) (http.Handler, error) {
 		return nil, errors.New("invalid station tool catalog")
 	}
 	impl := &mcp.Implementation{Name: "DeckLab", Version: "0.1.0"}
-	// The catalog is fixed at startup. Do not infer listChanged from AddTool.
-	options := &mcp.ServerOptions{Instructions: c.Instructions, Capabilities: &mcp.ServerCapabilities{
-		Tools: &mcp.ToolCapabilities{}, Logging: &mcp.LoggingCapabilities{},
-	}}
-	scoped, owner := mcp.NewServer(impl, options), mcp.NewServer(impl, options)
+	// A static prompt is discoverable only alongside the corresponding tool.
+	// Neither catalog changes during a session.
+	canFlash := slices.ContainsFunc(c.Tools, func(t *mcp.Tool) bool { return t.Name == "start_flash" })
+	newServer := func(scope string) *mcp.Server {
+		caps := &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}, Logging: &mcp.LoggingCapabilities{}}
+		p := c.FlashPrompt
+		if p != nil && p.Name == "decklab-flash" && p.Text != "" && canFlash &&
+			!slices.Contains(c.ToolExclusions[scope], "start_flash") &&
+			(scope == "owner" || !slices.Contains(c.OwnerTools, "start_flash")) {
+			caps.Prompts = &mcp.PromptCapabilities{}
+		}
+		server := mcp.NewServer(impl, &mcp.ServerOptions{Instructions: c.Instructions, Capabilities: caps})
+		if caps.Prompts != nil {
+			server.AddPrompt(&mcp.Prompt{Name: p.Name, Description: p.Description}, p.get)
+		}
+		return server
+	}
+	scoped, owner := newServer(""), newServer("owner")
 	serversByGrant := make(map[string]*mcp.Server)
 	for scope, excluded := range c.ToolExclusions {
 		if scope != "owner" && len(excluded) > 0 {
-			serversByGrant[scope] = mcp.NewServer(impl, options)
+			serversByGrant[scope] = newServer(scope)
 		}
 	}
 	restricted := make(map[string]bool)

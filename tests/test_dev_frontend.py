@@ -30,7 +30,7 @@ class DevelopmentFrontendTests(unittest.TestCase):
                 shutil.copytree(ROOT / name, checkout / name, ignore=shutil.ignore_patterns(*patterns))
             (checkout / 'frontend/node_modules').symlink_to(ROOT / 'frontend/node_modules', target_is_directory=True)
             shutil.copy2(ROOT / 'index.html', checkout / 'index.html')
-            for path in ('native/mcp-gateway', 'tests/contracts'):
+            for path in ('native/mcp-gateway', 'tests/contracts', '.claude/skills/decklab-flash'):
                 shutil.copytree(ROOT / path, checkout / path)
 
             source = checkout / 'frontend/src/browser-modules/workbench/index.ts'

@@ -1338,6 +1338,28 @@ print(json.dumps(dict(event='result', result=result)))
             # scoped grant. They are intentionally absent from the owner view.
             catalog = {t['name'] for t in contract['tools']}
             self.assertEqual(tools, catalog - set(contract['toolExclusions']['owner']))
+            def check_flash_prompt(enabled, *credentials):
+                def call(method, **params):
+                    return request('/mcp', dict(payload, method=method, params=params), *credentials)
+
+                init = call('initialize', protocolVersion='2025-11-25', capabilities={},
+                            clientInfo={'name':'guide-test','version':'1'})['result']
+                self.assertEqual('prompts' in init['capabilities'], enabled)
+                self.assertNotIn('# DeckLab 刷机', init['instructions'])
+                if enabled:
+                    self.assertFalse(init['capabilities']['prompts'].get('listChanged', False))
+                prompts = call('prompts/list')['result']['prompts']
+                self.assertEqual([p['name'] for p in prompts], ['decklab-flash'] if enabled else [])
+                reply = call('prompts/get', name='decklab-flash')
+                if enabled:
+                    message, = reply['result']['messages']
+                    self.assertEqual(message['role'], 'user')
+                    self.assertEqual(message['content'], {'type':'text', 'text':contract['flashPrompt']['text']})
+                    self.assertIn('error', call('prompts/get', name='decklab-flash', arguments={'disk':'usb:0'}))
+                else:
+                    self.assertIn('error', reply)
+
+            check_flash_prompt(True)
             for scope in ('all','device','connection'):
                 for role in ('observer','operator','maintainer'):
                     with self.subTest(scope=scope, role=role):
@@ -1349,6 +1371,7 @@ print(json.dumps(dict(event='result', result=result)))
                             hidden = set(contract['ownerTools']) | set(contract['toolExclusions'][scope+':'+role])
                             names = {t['name'] for t in scoped}
                             self.assertEqual(names, catalog - hidden)
+                            check_flash_prompt('start_flash' in names, grant['token'])
                             can_delegate = role != 'observer' and scope != 'connection'
                             self.assertEqual('prepare_direct_upload' in names, can_delegate)
                             if not can_delegate:

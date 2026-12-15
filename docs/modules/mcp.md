@@ -528,9 +528,14 @@ SSH 会话仍可能被其他客户端使用，操作前应协调操作者，避�
 
 ## USB、存储与刷机
 
-需要让 AI 准备 OTA 测试环境时，可将 [DeckLab 刷机技能示例](../../.claude/skills/decklab-flash/SKILL.md)
-保存为客户端项目中的 `.claude/skills/decklab-flash/SKILL.md`。DeckLab 源码仓库中已包含此文件。
-工位安装包只在离线文档中提供示例，启用技能后仍需按本文配置 MCP 授权。
+在 Claude Code 输入 `/` 搜索 `decklab-flash`，按「AI 接入」中的配置名称选择工位。
+支持 MCP 提示词的其他客户端可以用 `prompts/list` 发现它，通过 `prompts/get` 按名称读取，参数留空。
+工位只向能使用 `start_flash` 的连接提供此指引。读取指引不会认领设备、复位或开始刷写。
+升级后若看不到命令，先重新连接 MCP，再核对授权。已有客户端授权仍有效。
+
+不支持 MCP 提示词的客户端仍有初始化说明和工具参数提示。需要项目级技能时，可将
+[同一份刷机指引](../../.claude/skills/decklab-flash/SKILL.md) 保存为客户端项目中的
+`.claude/skills/decklab-flash/SKILL.md`。本地副本需自行更新，不能替代 MCP 授权。
 
 USB 下载设备可独立于串口使用。首页“Agent 接入”生成的**全部设备授权**可以调用
 `list_flash_targets` 发现尚未识别的设备，再用 `probe_flash_target` 读取能力。

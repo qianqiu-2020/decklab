@@ -8,10 +8,24 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import native_catalog  # noqa: E402
-from tools.contract_snapshot import SNAPSHOT, compare, current, tool_catalog  # noqa: E402
+from tools.contract_snapshot import FLASH_SKILL, SNAPSHOT, assembled_catalog, compare, current, tool_catalog  # noqa: E402
 
 
 class ContractSnapshotTest(unittest.TestCase):
+    def test_flash_prompt_matches_the_client_guide_and_pinned_release_source(self):
+        data = json.loads(native_catalog.content())
+        guide = (SNAPSHOT.parents[2] / FLASH_SKILL).read_text(encoding='utf-8')
+        self.assertEqual(data['flashPrompt']['text'], guide.split('\n---\n', 1)[1].strip())
+        self.assertNotIn('---\nname:', data['flashPrompt']['text'])
+        files = {'native/mcp-gateway/mcp-catalog.json': b'{"tools":[]}'}
+        self.assertEqual(assembled_catalog(files.__getitem__), {'tools':[]})
+        files['native/mcp-gateway/mcp-catalog.json'] = b'{"flashPrompt":{"name":"decklab-flash"}}'
+        files[FLASH_SKILL] = b'---\r\nname: decklab-flash\r\n---\r\nPinned guide\r\n'
+        self.assertEqual(assembled_catalog(files.__getitem__)['flashPrompt']['text'], 'Pinned guide')
+        files[FLASH_SKILL] = b'---\nname: decklab-flash\n---\n'
+        with self.assertRaisesRegex(ValueError, 'Invalid decklab-flash'):
+            assembled_catalog(files.__getitem__)
+
     def test_packaged_catalog_preserves_reviewed_multiline_descriptions(self):
         data = native_catalog.content()
         recorded = json.loads(SNAPSHOT.read_text(encoding='utf-8'))
