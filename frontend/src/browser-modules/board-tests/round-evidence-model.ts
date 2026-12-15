@@ -26,7 +26,7 @@ export interface TeamRound {
   execution_mode?: string;
   plan_url?: string;
   visual_sha256?: string;
-  round: {round?: number; started_at?: string; ended_at?: string};
+  round: {round?: number; task_case_id?: number | string; started_at?: string; ended_at?: string};
   commands?: TeamCommand[];
   logs?: string[];
   script?: {stdin_size?: number; script_preview?: string; matched_digest?: boolean; stdin_sha256?: string};

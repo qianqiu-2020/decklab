@@ -5,9 +5,34 @@ package stationcore
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"decklab/mcp-gateway/internal/stationcases"
+	"decklab/mcp-gateway/internal/stationtask"
 )
+
+func TestTeamVisualSerialIncludesInitialBoot(t *testing.T) {
+	begin := time.Date(2026, 1, 1, 9, 0, 0, 0, time.Local)
+	end := begin.Add(7 * time.Minute)
+	task := &stationtask.TaskReceipt{Created: float64(begin.Unix()), Updated: float64(end.Unix())}
+	row := object{"started_at": begin.Format(time.DateTime), "ended_at": end.Format(time.DateTime)}
+	if a, b, clipped := teamSerialInterval(task, row, true); !a.Equal(begin) || !b.Equal(end) || clipped {
+		t.Fatal("lost initial boot during desktop reconnection", a, b)
+	}
+	if a, b, clipped := teamSerialInterval(task, row, false); !a.Equal(end.Add(-5*time.Minute)) || !b.Equal(end) || !clipped {
+		t.Fatal("script interval changed", a, b)
+	}
+	for _, bad := range []object{
+		{"started_at": row["started_at"]},
+		{"started_at": row["ended_at"], "ended_at": row["started_at"]},
+		{"started_at": begin.Add(-time.Minute).Format(time.DateTime), "ended_at": row["ended_at"]},
+		{"started_at": row["started_at"], "ended_at": end.Add(time.Minute).Format(time.DateTime)},
+	} {
+		if a, b, _ := teamSerialInterval(task, bad, true); !a.IsZero() || !b.IsZero() {
+			t.Fatal("accepted unrelated serial interval", a, b)
+		}
+	}
+}
 
 func TestTeamVisualRequiresReviewedDefinition(t *testing.T) {
 	p, err := stationcases.NewPersonal("https://example.test", "fixture")

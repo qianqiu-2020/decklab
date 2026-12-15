@@ -124,7 +124,7 @@ export function personalLogs(host: HTMLElement, options: Options) {
     h('p', {role:'status'}, status),
     data && loaded && h('section', null,
       h('p', null, '作业 ' + data.job_id + ' · ' + data.state + ' · 最新在前'),
-      h(PlanDetails, {url:data.plan_url, plan}),
+      h(PlanDetails, {url:data.plan_url, plan, taskCase:item?.id || (data.cases.length === 1 ? data.cases[0].id : undefined)}),
       h(ReceiptList, {...receipts, kind:'adb-command', rows:data.adb_receipts}),
       h(ReceiptList, {...receipts, kind:'ssh-command', rows:data.ssh_receipts}),
       h(ReceiptList, {...receipts, kind:'serial-command', rows:data.serial_receipts}),

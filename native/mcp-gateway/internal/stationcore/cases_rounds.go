@@ -369,17 +369,17 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 			return out, nil
 		}
 	}
-	begin, eb := time.ParseInLocation(time.DateTime, text(row, "started_at"), time.Local)
-	end, ee := time.ParseInLocation(time.DateTime, text(row, "ended_at"), time.Local)
-	if eb == nil && ee == nil && !end.Before(begin) && float64(begin.Unix()) >= t.Created-5 && float64(end.Unix()) <= t.Updated+5 {
+	if begin, end, clipped := teamSerialInterval(t, row, visual); !begin.IsZero() {
 		if l, e := s.logsFor(v, r); e == nil {
 			defer l.close()
-			if end.Sub(begin) > 5*time.Minute {
-				begin = end.Add(-5 * time.Minute)
+			if clipped {
 				warnings = append(warnings, "串口预览显示本轮最后 5 分钟。")
 			}
 			if data, e := l.Interval(r.ctx, float64(begin.Unix()), float64(end.Unix())); e == nil {
 				out["serial"] = data
+				if visual && data["data"] == "" {
+					warnings = append(warnings, "本轮时间范围内未找到串口输出。")
+				}
 			}
 		}
 	}
@@ -388,4 +388,18 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 	}
 	out["warnings"] = warnings
 	return out, nil
+}
+
+func teamSerialInterval(t *stationtask.TaskReceipt, row object, visual bool) (time.Time, time.Time, bool) {
+	begin, eb := time.ParseInLocation(time.DateTime, text(row, "started_at"), time.Local)
+	end, ee := time.ParseInLocation(time.DateTime, text(row, "ended_at"), time.Local)
+	if eb != nil || ee != nil || end.Before(begin) || float64(begin.Unix()) < t.Created-5 || float64(end.Unix()) > t.Updated+5 {
+		return time.Time{}, time.Time{}, false
+	}
+	// An initial setup reboot can be followed by several minutes of silent
+	// desktop negotiation. Include that boot; Interval still caps the bytes.
+	if !visual && end.Sub(begin) > 5*time.Minute {
+		return end.Add(-5 * time.Minute), end, true
+	}
+	return begin, end, false
 }

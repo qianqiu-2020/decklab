@@ -1,9 +1,13 @@
 const {h, Fragment} = window.preact;
 
-export function PlanDetails({url, plan}: {url?: string; plan?: string | number}) {
+export function PlanDetails({url, plan, taskCase}: {url?: string; plan?: string | number; taskCase?: string | number}) {
   const match = url && /^https:\/\/[^@/?#\\\s]+\/task\/taskdetail\?id=([1-9]\d*)$/.exec(url);
   if (!match || plan !== undefined && match[1] !== String(plan)) return null;
-  return h('a', {href:url, target:'_blank', rel:'noopener noreferrer'}, '打开 TitanX 计划详情');
+  // The platform uses a JavaScript number to select the row. For larger
+  // identifiers open the plan itself to avoid focusing a different case.
+  const focused = /^[1-9]\d*$/.test(String(taskCase)) && Number.isSafeInteger(Number(taskCase));
+  const href = focused ? url + '&taskCaseId=' + taskCase : url;
+  return h('a', {href, target:'_blank', rel:'noopener noreferrer'}, '打开 TitanX 计划详情');
 }
 
 export interface Entry {

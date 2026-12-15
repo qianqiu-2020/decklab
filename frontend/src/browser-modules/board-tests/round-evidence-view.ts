@@ -49,7 +49,7 @@ function TeamEvidence({data, states, plan}: {data: TeamRound; states: Record<str
   if (data.execution_mode === 'ai_visual') {
     return h(Fragment, null,
       h('p', null, 'TitanX 图形用例 · 在计划详情中选择对应轮次，查看步骤、判定原因和可用的回放。'),
-      h(PlanDetails, {url:data.plan_url, plan}),
+      h(PlanDetails, {url:data.plan_url, plan, taskCase:data.round.task_case_id}),
       logSection('platform', '图形用例执行日志', data.logs?.join('\n') || '当前轮次暂无平台日志。', true),
       data.visual_sha256 && logSection('definition', '用例定义 SHA-256', data.visual_sha256),
       data.serial?.data && logSection('serial', '同期板卡串口日志', data.serial.data),

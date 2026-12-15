@@ -5552,13 +5552,20 @@ test('TitanX plans show the same acknowledged phase in task history and the case
   const first = history();
   assert.ok(first.url.includes('plan_id=42') && first.url.includes('task_id=' + task.id));
   const ready = {plan_id:'42', plan_url:'https://example.test/task/taskdetail?id=42',
-    job_id:'42_1', running:true, state:'执行中', cases:[], logs:['开始图形测试']};
+    job_id:'42_1', running:true, state:'执行中', logs:['开始图形测试'],
+    cases:[{id:'81', code:'UI-1', times:2, state:'执行中', name:'桌面示例'}]};
   first.resolve(ready);
   h.take('/api/team-test-cases').resolve({configured:true, personal:true, cases:[], page:1, total:0, page_size:20});
   await drain();
   const logs = h.get('board-tests-personal-logs');
   assert.match(logs.textContent, /开始图形测试/);
   assert.match(logs.textContent, /打开 TitanX 计划详情/);
+  const link = () => logs.children[0].children.find(el => el.tagName === 'section').children.find(el => el.tagName === 'a');
+  assert.equal(link().getAttribute('href'), ready.plan_url + '&taskCaseId=81');
+  h.fire(h.timer(5000)[0]);
+  history().resolve({...ready, cases:[{...ready.cases[0], id:'9007199254740993'}]});
+  await drain();
+  assert.equal(link().getAttribute('href'), ready.plan_url);
   h.fire(h.timer(5000)[0]);
   history().resolve({...ready, plan_url:'https://example.test/task/taskdetail?id=43', running:false});
   await drain();
