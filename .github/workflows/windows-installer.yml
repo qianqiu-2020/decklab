@@ -54,10 +54,11 @@ jobs:
           go -C native/mcp-gateway test '-mod=readonly' ./...
           if ($LASTEXITCODE -ne 0) { throw 'Native gateway tests failed.' }
           go -C native/mcp-gateway test '-mod=readonly' -tags decklab_registry_slice '-modfile=registry-slice.mod' ./internal/stationtask/ ./internal/stationowner/ ./internal/stationvisual/ ./internal/stationwindows/ ./internal/stationterm/ ./internal/stationupdate/ ./cmd/...
+  # The host and terminal use pure Go. Compile them while Windows builds the
+  # desktop worker against its native C runtime and the reviewed SDK.
   native:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     outputs:
-      desktop_manifest: ${{ steps.sdk.outputs.manifest }}
       checksums: ${{ steps.compiled.outputs.checksums }}
     steps:
       - uses: actions/checkout@v4
@@ -71,12 +72,52 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: native/mcp-gateway/go.mod
-          cache-dependency-path: native/mcp-gateway/registry-slice.sum
+          cache-dependency-path: |
+            native/mcp-gateway/registry-slice.sum
+            native/terminal-worker/go.mod
       - name: Compile the native terminal worker
         uses: ./.github/actions/terminal-worker
         with:
           platform: windows-amd64
           output: build/terminal-worker-windows
+      - name: Cross-compile the Windows host and its notices
+        run: python tools/build_native_gateway.py --platform windows-amd64 --station-registry --output build/windows-host/decklab.exe
+      - name: Record the compiled host and worker manifests before transfer
+        id: compiled
+        shell: bash
+        run: |
+          {
+            echo 'checksums<<EOF'
+            sha256sum build/windows-host/decklab.exe build/windows-host/third-party/mcp-gateway/inventory.json \
+              build/terminal-worker-windows/source.json
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-native
+          path: |
+            build/windows-host
+            build/terminal-worker-windows
+          compression-level: 1
+          retention-days: 3
+          overwrite: true
+          if-no-files-found: error
+  desktop:
+    runs-on: windows-latest
+    outputs:
+      desktop_manifest: ${{ steps.sdk.outputs.manifest }}
+      checksum: ${{ steps.compiled.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/mcp-gateway/go.mod
+          cache-dependency-path: native/desktop-worker/go.mod
       - name: Prepare reviewed complete-install inputs
         env:
           DECKLAB_COMPONENTS_URL: ${{ vars.COMPONENTS_WINDOWS_AMD64_URL || secrets.COMPONENTS_WINDOWS_AMD64_URL || env.DEFAULT_COMPONENTS_URL }}
@@ -102,32 +143,21 @@ jobs:
           $manifest = (Get-FileHash (Join-Path $desktop 'runtime-manifest.json')).Hash.ToLowerInvariant()
           "DECKLAB_REVIEWED_DESKTOP_RUNTIME=$desktop" >> $env:GITHUB_ENV
           "manifest=$manifest" >> $env:GITHUB_OUTPUT
-      - name: Build the Go workstation and desktop worker with their notices
+      - name: Build the Windows desktop worker with its notices
         shell: pwsh
         run: |
           $target = gcc.exe -dumpmachine
           if ($LASTEXITCODE -ne 0 -or $target -cne 'x86_64-w64-mingw32') { throw 'The desktop worker requires a Windows x64 MinGW compiler.' }
-          python tools/build_native_gateway.py --platform windows-amd64 --station-registry --output build/windows-host/decklab.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Native workstation build failed.' }
           python tools/build_desktop_worker.py --platform windows-amd64 --sdk $env:DECKLAB_REVIEWED_DESKTOP_RUNTIME --cc gcc.exe --output build/windows-desktop
           if ($LASTEXITCODE -ne 0) { throw 'Native desktop worker build failed.' }
-      - name: Record the compiled host and worker manifests before transfer
+      - name: Record the desktop worker manifest before transfer
         id: compiled
         shell: bash
-        run: |
-          {
-            echo 'checksums<<EOF'
-            sha256sum build/windows-host/decklab.exe build/windows-host/third-party/mcp-gateway/inventory.json \
-              build/windows-desktop/runtime-manifest.json build/terminal-worker-windows/source.json
-            echo EOF
-          } >> "$GITHUB_OUTPUT"
+        run: echo "checksum=$(sha256sum build/windows-desktop/runtime-manifest.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-native
-          path: |
-            build/windows-host
-            build/windows-desktop
-            build/terminal-worker-windows
+          name: windows-desktop
+          path: build/windows-desktop
           compression-level: 1
           retention-days: 3
           overwrite: true
@@ -161,7 +191,8 @@ jobs:
           overwrite: true
           if-no-files-found: error
   build:
-    needs: [native, visual]
+    name: build (${{ matrix.profile }})
+    needs: [native, desktop, visual]
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -209,15 +240,21 @@ jobs:
           path: build
       - uses: actions/download-artifact@v4
         with:
+          name: windows-desktop
+          path: build/windows-desktop
+      - uses: actions/download-artifact@v4
+        with:
           name: windows-visual
           path: build/windows-visual
-      - name: Match both input bundles to the builders before packaging
+      - name: Match the input bundles to the builders before packaging
         shell: bash
         env:
           NATIVE_CHECKSUMS: ${{ needs.native.outputs.checksums }}
+          DESKTOP_CHECKSUM: ${{ needs.desktop.outputs.checksum }}
           VISUAL_CHECKSUM: ${{ needs.visual.outputs.checksum }}
         run: |
           sha256sum --strict --check <<< "$NATIVE_CHECKSUMS"
+          sha256sum --strict --check <<< "$DESKTOP_CHECKSUM"
           sha256sum --strict --check <<< "$VISUAL_CHECKSUM"
       - name: Build the complete Windows installer
         if: matrix.profile == 'complete'
@@ -375,7 +412,7 @@ jobs:
         shell: python
         env:
           PROFILE: ${{ matrix.profile }}
-          DECKLAB_REVIEWED_DESKTOP_MANIFEST: ${{ needs.native.outputs.desktop_manifest }}
+          DECKLAB_REVIEWED_DESKTOP_MANIFEST: ${{ needs.desktop.outputs.desktop_manifest }}
         run: |
           import json
           import os

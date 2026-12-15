@@ -50,7 +50,9 @@ def serve(directory, station_ca):
     certificate, key = directory / 'issuer.pem', directory / 'proxy.key'
     options = directory / 'proxy.cnf'
     options.write_text('[req]\ndistinguished_name=dn\n[dn]\n', encoding='ascii')
-    subprocess.run(['openssl', 'req', '-config', options, '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
+    # Keep a fresh key for every test without a variable RSA prime search on the runner.
+    subprocess.run(['openssl', 'req', '-config', options, '-batch', '-new', '-x509', '-nodes', '-days', '2',
+                    '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
                     '-subj', '/CN=DeckLab test proxy', '-addext', 'subjectAltName=IP:' + PROXY,
                     '-keyout', key, '-out', certificate], check=True, timeout=10)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
