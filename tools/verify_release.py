@@ -19,7 +19,7 @@ from tools.release_inputs.station_defaults import FILENAME as STATION_DEFAULTS_F
 from tools.release_inputs.fastboot_examples import FILENAME as FASTBOOT_EXAMPLES_FILE, load_examples
 from tools.release_inputs.updates import (GITHUB_INSTALLER_ALIASES, MAX_PACKAGE, component_name,
                                           packaged_update_channel, version_key)
-from tools.build_deb import TITANX_UNITS
+from tools.build_deb import TITANX_UNITS, browser_install_modes
 from tools.build_third_party_notices import VENDOR, markdown_receipt, verify_installed_markdown
 from tools.install_components import executor_metadata, image_import_files, tree_inventory, verify_internal_flash_executor
 from tools.package_flash_loaders import publish as inspect_loaders
@@ -57,6 +57,15 @@ def verify_frontend_components(resources):
         path = resources / name
         if not path.is_file() or path.is_symlink() or path.read_bytes() != (ROOT / name).read_bytes():
             raise ValueError('Installed frontend resource differs from the release checkout: ' + name)
+
+
+def verify_linux_browser_access(root):
+    # Extraction makes the verifier the owner. A successful read here says
+    # nothing about the access that decklab will have after dpkg installs it.
+    for path, mode in browser_install_modes(root):
+        required = mode & 0o007
+        if path.stat().st_mode & required != required:
+            raise ValueError('Web service cannot read packaged browser resource: ' + str(path.relative_to(root)))
 
 
 def inspect_complete_install(root, platform, profile='complete'):
@@ -321,6 +330,7 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
             check_worker_provenance(manifest, 'linux-amd64', terminal_sources)
         debian_feature_version(version)
         verify_installed_markdown(code)
+        verify_linux_browser_access(root)
         verify_frontend_components(code)
         delivery = installation.get('titanx_delivery')
         if delivery is not None:

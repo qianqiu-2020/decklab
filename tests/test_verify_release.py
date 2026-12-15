@@ -603,6 +603,7 @@ class ReleaseVerificationTests(unittest.TestCase):
               patch('tools.verify_release.subprocess.run', side_effect=dpkg),
               patch('tools.verify_release.inspect_complete_install', return_value=install),
               patch('tools.verify_release.verify_installed_markdown'),
+              patch('tools.verify_release.verify_linux_browser_access') as browser_access,
               patch('tools.verify_release.verify_frontend_components'),
               patch('tools.verify_release.check_linux_go_payload'),
               patch('tools.verify_release.verify_worker') as terminal,
@@ -611,6 +612,7 @@ class ReleaseVerificationTests(unittest.TestCase):
               patch('tools.verify_release.inspect_platform_tools') as usb):
             result = inspect_release(self.root, '1.19.0')
             self.assertEqual(result['debian_architectures'], ['amd64'])
+            browser_access.assert_called_once()
             self.assertTrue(gateway.call_args.kwargs['station_registry'])
             self.assertEqual(desktop.call_args.args[0].name, 'desktop-worker')
             terminal.assert_called_once()

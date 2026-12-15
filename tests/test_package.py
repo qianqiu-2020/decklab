@@ -22,7 +22,8 @@ from tools.contract_snapshot import tool_catalog
 from tools.build_deb import stage_desktop_runtime, stage_launchers
 from tools.build_native_gateway import build as build_native_gateway
 from tools.build_native_gateway import verify_gateway
-from tools.verify_release import verify_frontend_components
+from tools.native_station_assets import copy_assets
+from tools.verify_release import verify_frontend_components, verify_linux_browser_access
 from test_native_desktop_worker import prepare_native_worker_fixture
 from test_native_gateway import package_gateway_fixture
 
@@ -320,6 +321,36 @@ class PackageTests(unittest.TestCase):
             runtime = self.prepare_runtime_fixture(Path(temporary))
             with self.assertRaisesRegex(ValueError, 'native terminal worker is required'):
                 build(Path(temporary) / 'dist', __version__, runtime=runtime)
+
+    def test_web_assets_are_readable_by_the_service_after_a_private_build(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime = self.prepare_runtime_fixture(root)
+
+            def private_assets(source, target):
+                copy_assets(source, target)
+                for name in ('index.html', 'static/app.js', 'static/board-tests.js', 'vendor/xterm.js'):
+                    (target / name).chmod(0o600)
+                for directory in (target, target / 'static', target / 'vendor/ace'):
+                    directory.chmod(0o700)
+
+            with mock.patch('tools.build_deb.copy_assets', side_effect=private_assets):
+                package = build(root / 'dist', __version__, runtime=runtime,
+                                terminal_worker=self.terminal, local_fast=True)
+            extracted = root / 'extract'
+            subprocess.run(['dpkg-deb', '--extract', package, extracted], check=True)
+            code = extracted / 'usr/lib/decklab'
+            verify_linux_browser_access(extracted)
+            for name, mode in (('static/app.js', 0o644), ('static/board-tests.js', 0o644),
+                               ('static', 0o755), ('vendor/ace', 0o755)):
+                with self.subTest(name=name):
+                    path = code / name
+                    self.assertEqual(path.stat().st_mode & 0o777, mode)
+                    path.chmod(mode & 0o700)
+                    with self.assertRaisesRegex(ValueError, 'Web service cannot read .*' + name):
+                        verify_linux_browser_access(extracted)
+                    path.chmod(mode)
+            self.assertEqual((extracted / 'etc/decklab/decklab.env').stat().st_mode & 0o007, 0)
 
     def test_desktop_vendor_tree_is_packaged_unchanged_without_python(self):
         with tempfile.TemporaryDirectory() as temporary:

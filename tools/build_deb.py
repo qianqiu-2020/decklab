@@ -24,7 +24,7 @@ from tools.release_inputs.updates import write_packaged_update_channel
 from tools.package_docs import publish as publish_docs
 from tools.package_flash_loaders import publish as publish_flash_loaders
 from tools.build_desktop_worker import DESKTOP_RUNTIME, MACHINES, verify as verify_desktop_worker
-from tools.native_station_assets import copy_assets, SCRIPTS
+from tools.native_station_assets import BROWSER, copy_assets, SCRIPTS
 from tools.check_native_install import inventory as installation_inventory
 from tools import native_catalog
 from tools.build_native_gateway import PACKAGE_STATION_REGISTRY, REGISTRY_MODULE_FILES, build as build_gateway
@@ -146,6 +146,21 @@ def installed_kib(stage):
         else:
             total += 1
     return total
+
+
+def browser_install_modes(stage):
+    """The root-owned package must let the unprivileged Web service open its assets."""
+    code = stage / 'usr/lib/decklab'
+    for directory in (stage / 'usr', stage / 'usr/lib', code, code / 'vendor'):
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError('Invalid browser directory: ' + str(directory.relative_to(stage)))
+        yield directory, 0o755
+    for name in BROWSER:
+        entry = code / name
+        for path in (entry, *entry.rglob('*')):
+            if path.is_symlink() or not (path.is_file() or path.is_dir()):
+                raise ValueError('Invalid browser asset: ' + str(path.relative_to(stage)))
+            yield path, 0o755 if path.is_dir() else 0o644
 
 
 def build_archive(stage, output, local_fast):
@@ -387,6 +402,10 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                                       gateway_inventory=gateway_inventory)
         runner_id = agent_build_id(visual_runner=visual_runner_receipt)
         copy_assets(ROOT, update_dir)
+        # copytree preserves cached bundles' modes, including 0600 from a
+        # previous build under umask 077. Change only staged browser files.
+        for path, mode in browser_install_modes(stage):
+            path.chmod(mode)
         native_catalog.stage(update_dir)
         write('usr/lib/decklab/.collector-build-id', build_id + '\n')
         write('usr/lib/decklab/.agent-build-id', runner_id + '\n')
