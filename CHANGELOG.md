@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+## [1.19.193] - 2026-12-15
+
+### Fixed
+
+- Windows 启动器会等到工位就绪再打开实际监听地址。启动失败时窗口保留错误和退出码，便于排查升级或重装后的启动问题。
+- 首次设置管理员密码时，即使保留了旧的工位登记和证书，也能在本机打开设置页。仅在本机监听时，页面不会提前跳到尚未开放的 HTTPS 域名。
+- 网页和 MCP 日志预览会还原用退格符原地刷新的进度，归档搜索可以找到最终结果。原始日志和已有分享链接的定位保持不变。
+
 ## [1.19.192] - 2026-12-15
 
 ### Added
@@ -1172,7 +1180,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.192...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.193...HEAD
+[1.19.193]: https://github.com/qianqiu-2020/decklab/compare/v1.19.192...v1.19.193
 [1.19.192]: https://github.com/qianqiu-2020/decklab/compare/v1.19.191...v1.19.192
 [1.19.191]: https://github.com/qianqiu-2020/decklab/compare/v1.19.190...v1.19.191
 [1.19.190]: https://github.com/qianqiu-2020/decklab/compare/v1.19.189...v1.19.190
