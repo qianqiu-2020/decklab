@@ -1,0 +1,91 @@
+diff --git a/cmd/decklab-flash/main.go b/cmd/decklab-flash/main.go
+index 56132ca..5a5fa50 100644
+--- a/cmd/decklab-flash/main.go
++++ b/cmd/decklab-flash/main.go
+@@ -66 +66 @@ func run(args []string, stdout, stderr io.Writer) int {
+-		if err := json.NewEncoder(stdout).Encode(map[string]bool{"ram_boot": true, "ram_boot_k1": true, "custom_fastboot_sequence": true}); err != nil {
++		if err := json.NewEncoder(stdout).Encode(map[string]bool{"ram_boot": true, "ram_boot_k1": true, "custom_fastboot_sequence": true, "k3_usb_speed": true}); err != nil {
+diff --git a/internal/flashplan/auto_prepare.go b/internal/flashplan/auto_prepare.go
+index bce6464..d29281c 100644
+--- a/internal/flashplan/auto_prepare.go
++++ b/internal/flashplan/auto_prepare.go
+@@ -92,0 +93,8 @@ func prepareAutomaticWithClock(req Request, open func(DeviceSelector) (*Session,
++					// SPL records the maximum speed for the next enumeration.
++					// Continue on a Fastboot rejection. A lost reply leaves the stage unknown.
++					if req.Profile.ChipFamily == "k3" && req.Profile.RAMLoaderProtocol == stockRAMProtocol &&
++						!req.SkipUSB3 && !req.IdentityOnly {
++						if _, err := session.Device.Oem("speed:super-speed"); err != nil && !optionalUnsupported(err) {
++							return fmt.Errorf("request K3 USB speed before staging U-Boot: %w", err)
++						}
++					}
+diff --git a/internal/flashplan/auto_prepare_test.go b/internal/flashplan/auto_prepare_test.go
+index 0b2baa9..9144d9a 100644
+--- a/internal/flashplan/auto_prepare_test.go
++++ b/internal/flashplan/auto_prepare_test.go
+@@ -94 +94,12 @@ func (d *automaticPrepareDevice) Oem(command string) (string, error) {
+-	return "", errors.New("unexpected arbitrary OEM command")
++	f := d.fixture
++	if command != "speed:super-speed" || d.address != 8 || len(f.actions) != 2 {
++		return "", errors.New("unexpected OEM command or stage")
++	}
++	f.actions = append(f.actions, command)
++	switch f.fail {
++	case "speed-rejected":
++		return "", errors.New("FAIL: unsupported speed")
++	case "speed-timeout":
++		return "", errors.New("USB read timeout")
++	}
++	return "", nil
+@@ -192,0 +204,3 @@ func (f *automaticPrepareFixture) enumerate() ([]transport.DeviceInfo, error) {
++	if f.fail == "usb2-link" && f.address == 9 {
++		target.Speed = 3 // libusb High Speed
++	}
+@@ -249,0 +264,42 @@ func TestAutomaticPreparePinsEveryStepAndChecksFinalGPTWithoutStorageWrites(t *t
++func TestK3DownloadSpeed(t *testing.T) {
++	for _, tc := range []struct {
++		name                          string
++		skip, identity, request, stop bool
++	}{
++		{name: "preferred", request: true},
++		{name: "usb2-link", request: true},
++		{name: "usb2", skip: true},
++		{name: "identity", identity: true},
++		{name: "speed-rejected", request: true},
++		{name: "speed-timeout", request: true, stop: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			f := newAutomaticPrepareFixture(t, 512)
++			f.req.Profile.RAMLoaderProtocol = stockRAMProtocol
++			f.req.loaderOnly, f.ramLoader = true, true
++			f.req.SkipUSB3, f.req.IdentityOnly = tc.skip, tc.identity
++			f.fail = tc.name
++			link := 0
++			_, err := prepareAutomaticWithClock(f.req, f.open, f.enumerate, func(event Event) error {
++				if event.Event == "usb-link" {
++					link = event.USBLinkSpeed
++				}
++				return nil
++			}, f.clock())
++			if tc.name == "usb2-link" && link != 3 {
++				t.Fatalf("expected negotiated High Speed, got %d", link)
++			}
++			want := []string{"download:7:fixed FSBL", "continue:7"}
++			if tc.request {
++				want = append(want, "speed:super-speed")
++			}
++			if !tc.stop {
++				want = append(want, "download:8:fixed temporary U-Boot", "continue:8")
++			}
++			if (err != nil) != tc.stop || !reflect.DeepEqual(f.actions, want) || f.closed != len(f.selectors) {
++				t.Fatalf("actions %v, result %v", f.actions, err)
++			}
++		})
++	}
++}
++
+diff --git a/internal/flashplan/types.go b/internal/flashplan/types.go
+index fe9aad2..1220c28 100644
+--- a/internal/flashplan/types.go
++++ b/internal/flashplan/types.go
+@@ -89,0 +90 @@ type Request struct {
++	SkipUSB3         bool                         `json:"skip_usb3,omitempty"`

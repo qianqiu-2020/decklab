@@ -3,18 +3,18 @@
   "platform": "linux-amd64",
   "executor": {
     "path": "decklab-flash",
-    "sha256": "a1e37cab6323f7ee0cefa5f0c84448287681f109848caa8002c308b40604f688"
+    "sha256": "f35cbc92dcdfe814eed5415f010f96d53bb6aac745aa533d3b5536a630729f39"
   },
   "loaders": {
     "path": "flash-loaders",
     "files": {
       "BUILD-INFO.txt": {
-        "sha256": "da5ed57ab7ed1c2cdb2f5c59107bc8c60aac029e41e7cfe8dd2e3de9faae4a24",
-        "size": 1630
+        "sha256": "eed1aecb41b004def931e5684d94d046eba5861f4000b700867e306a53cb7be1",
+        "size": 1832
       },
       "CONFIGURATION.txt": {
-        "sha256": "447ce24ed470d76dae0f1aad66fc92bf9c1b054efeb9025b1fb20b8f99fb3975",
-        "size": 56741
+        "sha256": "353e1e79fcdadce10b5649bf1cf7e4dc233a3f56ab9e19944cb79ed1bf2c8a8a",
+        "size": 56618
       },
       "COPYING.txt": {
         "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
@@ -117,16 +117,12 @@
         "size": 1396
       },
       "k3/SOURCE-OFFER.txt": {
-        "sha256": "e0d9e79e1ff19748483813bde2133b6f5f7e9934d124680bb78cf56f9d7333e9",
-        "size": 1741
-      },
-      "k3/u-boot-usb2.itb": {
-        "sha256": "023cfa17a4e1e257a6a1f611f895147f493741540e5a0277edadffcae9169c4c",
-        "size": 1249501
+        "sha256": "aed1f288f4080ba49c8573d36ba42149fa8e5c7560929abd1ba47fe1cf25aaf2",
+        "size": 1589
       },
       "k3/u-boot.itb": {
-        "sha256": "ce32d8ff00a91b1da32fa7a96e20e4f01f8bf015849376187494fecd3f7e7608",
-        "size": 1242193
+        "sha256": "4f3db63a8fdc901cdf163c8fdcc1b9dbac3e72f227c7b7a71662f38e00feb35a",
+        "size": 971578
       },
       "k3-ram-boot/BUILD-INFO.txt": {
         "sha256": "daeeb1783f22ca29d94b4ac526d720eabb8ac7ba73cd13aa0f034a64605b7cee",
@@ -145,8 +141,8 @@
         "size": 1176365
       },
       "manifest.json": {
-        "sha256": "e4b85e152a5bca945053fd9716eac71fc875907f52b13f44a30bd2bbe1a7a27b",
-        "size": 2244
+        "sha256": "c284eb260112d08d5a9437889941b679bdf8ec3adcfd165da79ffe9155933dd6",
+        "size": 2239
       },
       "patches/0002-k3-ram-fastboot-speed-follows-oem-speed.patch": {
         "sha256": "9e4d5de292b31fe3d68be1a993a147181890d6623e7de67076febd06716457cf",

@@ -206,7 +206,7 @@ Windows 可单独更新经过审核的桌面 SDK。公开构建用 `WINDOWS_DESK
 
 公开构建使用本标签提供的执行器和平台清单。若更换执行器，需查明新二进制的再分发许可，更新同平台清单，并对新包重新执行实板回归。查看当前工件的扩展能力可执行 `decklab-flash --capabilities`。适用范围见[刷机工作区](../modules/flashing.md)。
 
-公开执行器的自定义 Fastboot 代码见 [Fastboot 补丁](../../packaging/flash-components/fastboot-sequence.patch)。在与原组件二进制可重复构建的同版执行器源码上运行 `git apply --unidiff-zero <补丁路径>`。用 Go 1.25.0、`CGO_ENABLED=0` 和 `go build -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w" ./cmd/decklab-flash` 依次构建 `linux/amd64` 和 `windows/amd64`。
+公开执行器基于可逐字节复现原组件的源码构建。按顺序用 `git apply --unidiff-zero <补丁路径>` 应用 [Fastboot 序列补丁](../../packaging/flash-components/fastboot-sequence.patch) 和 [K3 选速补丁](../../packaging/flash-components/k3-usb-speed.patch)。用 Go 1.25.0、`CGO_ENABLED=0` 和 `go build -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w" ./cmd/decklab-flash` 依次构建 `linux/amd64` 和 `windows/amd64`。配套执行器的 `--capabilities` 应包含 `"k3_usb_speed": true`。不发送选速命令的旧执行器使用统一加载器时，K3 下载速率上限为 480 Mbit/s。
 
 干净构建时，使用新的输出目录重建工位程序与桌面组件。Windows 默认检查 MCP、远程桌面与命令行入口。`-LocalFast` 跳过部分回归，搭配 `-ValidateRuntime` 可保留上述入口检查。
 

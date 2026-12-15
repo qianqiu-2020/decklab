@@ -36,6 +36,7 @@ def document_map(platform):
     pairs['packaging/station-relay/README.md'] = 'examples/station-relay.md'
     pairs['packaging/esphome-board-driver/README.md'] = 'examples/esphome-board-driver.md'
     pairs['packaging/flash-components/fastboot-sequence.patch'] = 'examples/fastboot-sequence.patch'
+    pairs['packaging/flash-components/k3-usb-speed.patch'] = 'examples/k3-usb-speed.patch'
     pairs['tools/rapidgzip/README.md'] = prefix + 'development/rapidgzip-replay.md'
     pairs['tools/rapidgzip/importer/README.md'] = prefix + 'development/rapidgzip-importer.md'
     pairs['tools/check_station_https.py'] = 'examples/check_station_https.py'

@@ -1,11 +1,48 @@
-"""Exercise the build-time loader publisher with synthetic, host-only inputs."""
+"""Check loader packaging and boot targets without connecting to a board."""
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 
+from tools.build_ram_loaders import check_download_fit
 from tools.package_flash_loaders import publish
+
+
+class K3DownloadTests(unittest.TestCase):
+    kit = Path(__file__).resolve().parents[1] / 'packaging/flash-components/common/flash-loaders'
+
+    def test_both_speed_policies_publish_one_download_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            k3 = publish(self.kit, target)['families']['k3']
+            self.assertEqual(k3['uboot'], k3['usb2_uboot'])
+            self.assertNotEqual(k3['uboot']['file'], k3['ram_boot']['uboot']['file'])
+            self.assertEqual(list((target / 'k3').glob('*.itb')), [target / k3['uboot']['file']])
+
+    @unittest.skipUnless(shutil.which('fdtget'), 'requires device tree tools')
+    def test_spl_starts_uboot_directly_only_for_downloads(self):
+        k3 = json.loads((self.kit / 'manifest.json').read_text())['families']['k3']
+        check_download_fit(self.kit / k3['uboot']['file'])
+        linux = self.kit / k3['ram_boot']['uboot']['file']
+        images = subprocess.check_output(['fdtget', '-l', linux, '/images'], text=True)
+        self.assertIn('opensbi', images.split())
+        with self.assertRaises(ValueError):
+            check_download_fit(linux)
+
+    @unittest.skipUnless(shutil.which('fdtget') and shutil.which('fdtput'), 'requires device tree tools')
+    def test_rejects_firmware_in_a_single_board_configuration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / 'u-boot.itb'
+            shutil.copyfile(self.kit / 'k3/u-boot.itb', image)
+            configs = subprocess.check_output(['fdtget', '-l', image, '/configurations'], text=True).split()
+            node = '/configurations/' + configs[-1]
+            subprocess.run(['fdtput', '-t', 's', image, node, 'firmware', 'opensbi'], check=True)
+            with self.assertRaises(ValueError) as caught:
+                check_download_fit(image)
+            self.assertIn(configs[-1], str(caught.exception))
 
 
 class FlashLoaderTests(unittest.TestCase):

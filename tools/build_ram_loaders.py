@@ -1,23 +1,43 @@
 #!/usr/bin/env python3
 """Build a private K3 RAM-only download environment, without accessing a board.
 
-The supplied U-Boot commit owns the volatile download profile. FSBL and
-OpenSBI are checksum-pinned vendor inputs, reused solely for RAM staging.
+The supplied U-Boot commit owns the volatile download profile. The pinned
+FSBL loads U-Boot directly from the vendor USB FIT, without a resident SBI.
 """
 import argparse
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tarfile
 import tempfile
 
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def check_download_fit(path):
+    """SPL prefers firmware over loadables. Check the actual boot target on every board."""
+    def read(*args):
+        return subprocess.check_output(['fdtget', *args], text=True).split()
+
+    images = set(read('-l', path, '/images'))
+    configs = read('-l', path, '/configurations')
+    if ('opensbi' in images or 'uboot' not in images or not configs
+            or read(path, '/images/uboot', 'os') != ['u-boot']):
+        raise ValueError('expected a direct K3 USB U-Boot FIT')
+    for name in configs:
+        node = '/configurations/' + name
+        dtb = read('-d', '', path, node, 'fdt')
+        if ('firmware' in read('-p', path, node)
+                or read('-d', '', path, node, 'loadables') != ['uboot']
+                or len(dtb) != 1 or dtb[0] not in images
+                or read(path, '/images/' + dtb[0], 'type') != ['flat_dt']):
+            raise ValueError('unexpected K3 USB boot target in ' + name)
 
 
 def main():
@@ -29,16 +49,11 @@ def main():
     parser.add_argument('--fsbl-sha256', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--jobs', type=int, default=8)
-    parser.add_argument('--opensbi', type=Path, required=True, help='OpenSBI fw_dynamic.bin started by SPL before U-Boot')
-    parser.add_argument('--opensbi-sha256', required=True)
-    parser.add_argument('--usb2-compatible', action='store_true', help='build the optional K3 USB 2.0 download loader')
     parser.add_argument('--log-max-level', type=int, choices=range(10),
                         help='compile main U-Boot logs up to this level for a diagnostic build')
     parser.add_argument('--log-default-level', type=int, choices=range(10),
                         help='override the main U-Boot console threshold for a diagnostic build')
     args = parser.parse_args()
-    if digest(args.opensbi) != args.opensbi_sha256:
-        parser.error('OpenSBI checksum mismatch')
     if digest(args.fsbl) != args.fsbl_sha256 or not 0 < args.fsbl.stat().st_size <= 475136:
         parser.error('FSBL checksum or BootROM size limit mismatch')
     if args.output.exists():
@@ -54,8 +69,10 @@ def main():
                 subprocess.run(['git', '-C', str(args.source), 'archive', commit], stdout=output, check=True)
             with tarfile.open(work / 'source.tar') as archive:
                 archive.extractall(source)
-            speed_patch = Path(__file__).resolve().parents[1] / 'packaging/flash-components/common/flash-loaders/patches' / '0002-k3-ram-fastboot-speed-follows-oem-speed.patch'
-            logging_profile = speed_patch.parent.parent / 'LOGGING.config'
+            kit = Path(__file__).resolve().parents[1] / 'packaging/flash-components/common/flash-loaders'
+            speed_patch = kit / 'patches/0002-k3-ram-fastboot-speed-follows-oem-speed.patch'
+            usb3_patch = kit / 'patches/0003-k3-ram-usb3-fixes.patch'
+            logging_profile = kit / 'LOGGING.config'
             if args.log_max_level is not None or args.log_default_level is not None:
                 logging = logging_profile.read_text()
                 for name, level in (('LOG_MAX_LEVEL', args.log_max_level),
@@ -68,18 +85,22 @@ def main():
                         raise RuntimeError(f'expected exactly one CONFIG_{name} in the logging profile')
                 logging_profile = work / logging_profile.name
                 logging_profile.write_text(logging)
-            if args.usb2_compatible:
-                subprocess.run(['patch', '--batch', '--forward', '-p1', '-i', str(speed_patch)], cwd=source, check=True)
+            for patch in (speed_patch, usb3_patch):
+                subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(patch)],
+                               cwd=source, check=True)
             profile = source / 'configs/decklab-k3-download.config'
             environment = source / 'board/spacemit/k3/decklab-download.env'
+            template = source / 'board/spacemit/k3/configs/uboot_fdt.its'
             (args.output / 'BUILD-INPUT.json').write_text(json.dumps({
                 'uboot_commit': commit, 'profile': profile.name, 'profile_sha256': digest(profile),
                 'default_env_sha256': digest(environment), 'fsbl_sha256': args.fsbl_sha256,
                 'cross_compile': args.cross_compile, 'configuration': 'k3_defconfig', 'ram_only': True,
                 'ddr_training_persistence': False, 'target': 'u-boot.bin', 'jobs': args.jobs,
-                'opensbi_sha256': args.opensbi_sha256,
+                'fit_template_sha256': digest(template),
                 'logging_profile_sha256': digest(logging_profile),
-                'usb_speed_patch_sha256': digest(speed_patch) if args.usb2_compatible else None,
+                'usb_speed_patch_sha256': digest(speed_patch),
+                'usb3_patch_sha256': digest(usb3_patch),
+                'source_date_epoch': os.environ.get('SOURCE_DATE_EPOCH'),
             }, indent=2) + '\n')
             with (args.output / 'build.log.txt').open('w') as log:
                 command = ['make', 'O=' + str(build), 'CROSS_COMPILE=' + args.cross_compile]
@@ -87,8 +108,10 @@ def main():
                 subprocess.run([str(source / 'scripts/kconfig/merge_config.sh'), '-m', '-O',
                                 str(build), str(build / '.config'), str(profile), str(logging_profile)],
                                cwd=source, check=True, stdout=log, stderr=subprocess.STDOUT)
+                # SPL calls the image in M-mode. Use the SoC watchdog for reset.
                 subprocess.run([str(source / 'scripts/config'), '--file', str(build / '.config'),
-                                '--set-str', 'DEFAULT_ENV_FILE', str(environment)], check=True)
+                                '--set-str', 'DEFAULT_ENV_FILE', str(environment),
+                                '-d', 'RISCV_SMODE', '-e', 'RISCV_MMODE', '-d', 'SMP'], check=True)
                 ec_config = [str(source / 'scripts/config'), '--file', str(build / '.config')]
                 for symbol in ('ESPI', 'DM_ESPI', 'ESPI_SPACEMIT_K3', 'CROS_EC', 'CROS_EC_ESPI', 'CMD_CROS_EC'):
                     ec_config.extend(['-e', symbol])
@@ -96,7 +119,8 @@ def main():
                 subprocess.run(command + ['olddefconfig'], cwd=source, check=True, stdout=log, stderr=subprocess.STDOUT)
                 configuration = (build / '.config').read_text()
                 configured_symbols = set(configuration.splitlines())
-                (args.output / 'CONFIGURATION.txt').write_text(configuration)
+                (args.output / 'CONFIGURATION.txt').write_text(
+                    configuration.replace(str(environment), str(environment.relative_to(source))))
                 required_logging = logging_profile.read_text().splitlines()
                 for expected in (*required_logging,
                                  '# CONFIG_BOARD_LATE_INIT is not set',
@@ -104,15 +128,18 @@ def main():
                                  '# CONFIG_ENV_IS_IN_UFS is not set',
                                  '# CONFIG_ENV_IS_IN_MTD is not set',
                                  'CONFIG_ENV_IS_NOWHERE=y', 'CONFIG_USE_DEFAULT_ENV_FILE=y',
-                                 'CONFIG_FASTBOOT_UUU_SUPPORT=y',
+                                 'CONFIG_RISCV_MMODE=y', 'CONFIG_SYSRESET_WATCHDOG=y',
+                                 'CONFIG_SYSRESET_WATCHDOG_AUTO=y', 'CONFIG_WDT_SPACEMIT=y',
+                                 'CONFIG_FASTBOOT_UUU_SUPPORT=y', 'CONFIG_FASTBOOT_CMD_OEM_SPEED=y',
                                  'CONFIG_BOOTDELAY=-2', 'CONFIG_PCI_INIT_R=y',
                                  'CONFIG_CMD_UNZIP=y', 'CONFIG_GZIP=y', 'CONFIG_CMD_BOOTI=y'):
                     if expected not in configured_symbols:
                         raise RuntimeError('required stock RAM configuration missing: ' + expected)
-                for forbidden in ('CONFIG_CMD_UNZSTD=y', 'CONFIG_CMD_BGBLK=y',
+                for forbidden in ('CONFIG_SBI=y', 'CONFIG_SYSRESET_SBI=y', 'CONFIG_SMP=y',
+                                  'CONFIG_CMD_UNZSTD=y', 'CONFIG_CMD_BGBLK=y',
                                   'CONFIG_FASTBOOT_FOLLOW_SPL_USB_SPEED=y'):
-                    if forbidden in configuration:
-                        raise RuntimeError('obsolete flash transport configuration enabled: ' + forbidden)
+                    if forbidden in configured_symbols:
+                        raise RuntimeError('unexpected download configuration: ' + forbidden)
                 subprocess.run(command + ['-j%d' % args.jobs, 'u-boot.bin'], cwd=source, check=True, stdout=log, stderr=subprocess.STDOUT)
                 elf = (build / 'u-boot').read_bytes()
                 if b'bootcmd=while true; do fastboot 0; done\x00' not in elf or b'bootcmd=run autoboot' in elf:
@@ -131,14 +158,14 @@ def main():
 
                 (fit / 'configs').mkdir(parents=True)
                 (fit / 'dtb').mkdir()
-                # The vendor OpenSBI starts U-Boot in S-mode.
-                shutil.copyfile(args.opensbi, fit / 'fw_dynamic.bin')
                 description = fit / 'configs/uboot_fdt.its'
-                subprocess.run([sys.executable, str(source / 'tools/spacemit_k3_download_fit.py'),
-                                str(source / 'board/spacemit/k3/configs/uboot_fdt.its'),
-                                str(description)], check=True)
+                shutil.copyfile(template, description)
                 its = description.read_text()
                 def lzo(incoming, outgoing):
+                    # lzop records the file mode and mtime in its header.
+                    if 'SOURCE_DATE_EPOCH' in os.environ:
+                        incoming.chmod(0o644)
+                        os.utime(incoming, (int(os.environ['SOURCE_DATE_EPOCH']),) * 2)
                     with outgoing.open('wb') as output:
                         subprocess.run(['lzop', '-9', '-c', str(incoming)], stdout=output, stderr=log, check=True)
                 lzo(build / 'u-boot-nodtb.bin', fit / 'u-boot-nodtb.bin.lzo')
@@ -152,6 +179,7 @@ def main():
                 (args.output / 'k3').mkdir()
                 subprocess.run([str(build / 'tools/mkimage'), '-f', str(fit / 'configs/uboot_fdt.its'),
                     str(args.output / 'k3/u-boot.itb')], check=True, stdout=log, stderr=subprocess.STDOUT)
+                check_download_fit(args.output / 'k3/u-boot.itb')
             shutil.copyfile(args.fsbl, args.output / 'k3/FSBL.bin')
             shutil.copyfile(environment, args.output / 'RAM-ENV.txt')
             shutil.copyfile(logging_profile, args.output / logging_profile.name)
@@ -159,12 +187,15 @@ def main():
             materials = {'protocol': 'spacemit-ram-v1'}
             for kind, name in (('fsbl', 'k3/FSBL.bin'), ('uboot', 'k3/u-boot.itb')):
                 materials[kind] = {'file': name, 'sha256': digest(args.output / name)}
+            # Existing stations select this key for identity reads and forced USB 2.0.
+            materials['usb2_uboot'] = materials['uboot']
             (args.output / 'manifest.json').write_text(json.dumps({'version': 1, 'families': {'k3': materials}}, indent=2) + '\n')
             (args.output / 'BUILD-INFO.txt').write_text('DeckLab K3 RAM-only download environment\n' +
                 'U-Boot source commit: ' + commit + '\nProfile: ' + profile.name + '\n' +
                 'FSBL SHA-256: ' + args.fsbl_sha256 + '\nToolchain prefix: ' + Path(args.cross_compile).name + '\n' +
                 'Build: k3_defconfig + native RAM configuration, u-boot.bin, compressed multi-DTB FIT\n' +
-                'OpenSBI fw_dynamic SHA-256: ' + args.opensbi_sha256 + ' (started by SPL; U-Boot runs in S-mode)\n' +
+                'SPL starts the single-hart M-mode U-Boot directly. Reset uses the SoC watchdog.\n' +
+                'One loader follows the SPL speed request for both USB 2.0 and USB 3.0.\n' +
                 'U-Boot logging uses LOGGING.config. The incoming FSBL keeps its own SPL configuration.\n' +
                 'DDR training policy: decided by the staged FSBL; board_late_init disabled, so nothing is saved.\n' +
                 'Loaders are RAM-only, never partition payloads. NOR map selection does not save env or write storage.\n' +
