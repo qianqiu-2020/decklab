@@ -259,7 +259,7 @@ func (p *Platform) Historical(ctx context.Context, id string, result, row object
 }
 func (p *Platform) Logs(ctx context.Context, job, taskCase any, round int, code string) ([]string, bool, error) {
 	if p.personal {
-		return p.personalLogs(ctx, job, taskCase, round, code)
+		return p.personalLogs(ctx, job, taskCase, round, code, nil)
 	}
 	rows, e := p.many(ctx, "/deviceLog/testJobLog", object{"jobId": job, "caseOnlyId": taskCase, "round": round, "size": 101, "order": 0})
 	if e != nil {

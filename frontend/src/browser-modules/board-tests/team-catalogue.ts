@@ -1,5 +1,11 @@
 const {h, Fragment} = window.preact;
 
+export function PlanDetails({url, plan}: {url?: string; plan?: string | number}) {
+  const match = url && /^https:\/\/[^@/?#\\\s]+\/task\/taskdetail\?id=([1-9]\d*)$/.exec(url);
+  if (!match || plan !== undefined && match[1] !== String(plan)) return null;
+  return h('a', {href:url, target:'_blank', rel:'noopener noreferrer'}, '打开 TitanX 计划详情');
+}
+
 export interface Entry {
   id: number;
   name: string;

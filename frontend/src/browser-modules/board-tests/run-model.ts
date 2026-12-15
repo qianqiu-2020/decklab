@@ -44,7 +44,7 @@ export interface BoardTask extends Attempt {
   cancel_requested?: boolean;
   error?: string;
   created?: number;
-  progress?: {total?: number};
+  progress?: {total?: number; phase?: string};
   result?: BoardResult & {recovery_confirmation?: Confirmation};
 }
 

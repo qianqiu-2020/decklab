@@ -3,6 +3,8 @@ package stationcases
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 )
 
 // Link only to the configured site, never to a URL supplied by a case or
@@ -13,6 +15,10 @@ func (p *Platform) VisualPlanURL(result object) string {
 		result["personal"] != true || result["execution_mode"] != "ai_visual" {
 		return ""
 	}
+	return p.planURL(id)
+}
+
+func (p *Platform) planURL(id int64) string {
 	return fmt.Sprintf("%s/task/taskdetail?id=%d", p.origin, id)
 }
 
@@ -150,6 +156,11 @@ func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64)
 	}
 	if plan.VisualSHA256 != "" && plan.Rounds == 1 && number(item["status"]) == 6 && len(failed) == 0 {
 		rounds[0]["reason"] = "TitanX 标记为 NA/NT，请在计划详情核对未执行原因"
+		// The free-form model response can include account details or input.
+		// Expose only the known failure category, never a copy of that text.
+		if strings.Contains(str(item["result"]), "等待板子重启后重连桌面超时") {
+			rounds[0]["reason"] = "TitanX 标记为 NA/NT，板卡重启后桌面重连超时。请检查远程桌面和原预约状态"
+		}
 	}
 	for _, v := range failed {
 		n := number(v)
@@ -161,7 +172,40 @@ func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64)
 	return rounds, nil
 }
 
-func (p *Platform) personalLogs(ctx context.Context, job, taskCase any, round int, code string) ([]string, bool, error) {
+// LiveVisualRound identifies a running plan's job. Its final verdict still
+// comes exclusively from Records, even if a log line already claims success.
+func (p *Platform) LiveVisualRound(ctx context.Context, result object, taskID string, m *Mapping, rounds, n int) (object, error) {
+	if p.VisualPlanURL(result) == "" || m == nil || m.serial == "" || m.Code != result["platform_device"] ||
+		n < 1 || n > rounds || rounds > 100 || taskID == "" || result["platform_plan"] != "DeckLab-"+taskID {
+		return nil, badPlan
+	}
+	plan := Plan{ID: number(result["platform_task_id"]), Name: str(result["platform_plan"]),
+		Code: m.Code, CaseCode: str(result["case_code"]), Rounds: rounds}
+	row, err := p.overview(ctx, plan.ID)
+	if err != nil {
+		return nil, err
+	}
+	remote, err := plan.checkOverview(row)
+	if err != nil || number(row["status"]) != 1 {
+		return nil, &Error{409, "请等待 TitanX 返回运行中的作业或最终轮次回执"}
+	}
+	job, _, err := plan.personalJob(row, remote)
+	if err != nil {
+		return nil, err
+	}
+	return object{"round": n, "status": "pending", "job_id": job, "task_case_id": remote}, nil
+}
+
+// VisualLogs also supplies the timestamps of the platform's round markers.
+// A partial page cannot establish the whole interval for serial log lookup.
+func (p *Platform) VisualLogs(ctx context.Context, row object, round int, code string) ([]string, bool, error) {
+	if !p.personal || positive(fmt.Sprint(row["round"]), 3) != int64(round) {
+		return nil, false, invalid
+	}
+	return p.personalLogs(ctx, row["job_id"], row["task_case_id"], round, code, row)
+}
+
+func (p *Platform) personalLogs(ctx context.Context, job, taskCase any, round int, code string, visual object) ([]string, bool, error) {
 	if !jobID.MatchString(str(job)) || positive(fmt.Sprint(taskCase), 19) == 0 || round < 1 || code == "" {
 		return nil, false, invalid
 	}
@@ -175,6 +219,11 @@ func (p *Platform) personalLogs(ctx context.Context, job, taskCase any, round in
 		return nil, false, invalid
 	}
 	out := []string{}
+	var begin, end string
+	prefix := "[" + code + "] "
+	startLine := fmt.Sprintf("开始执行第 %d 轮", round)
+	endLine := fmt.Sprintf("第 %d 轮完成，result=", round)
+	ambiguous := false
 	for _, row := range rows {
 		line, ok := row["text"].(string)
 		if !ok || number(row["round"]) != int64(round) || row["caseCode"] != code {
@@ -186,7 +235,27 @@ func (p *Platform) personalLogs(ctx context.Context, job, taskCase any, round in
 		}
 		text := []rune(line)
 		more = more || len(text) > 8192
-		out = append(out, string(text[:min(len(text), 8192)]))
+		line = string(text[:min(len(text), 8192)])
+		if visual != nil {
+			stamp := str(row["time"])
+			parsed, err := time.Parse(time.DateTime, stamp)
+			valid := err == nil && parsed.Format(time.DateTime) == stamp
+			switch strings.TrimPrefix(line, prefix) {
+			case startLine:
+				ambiguous = ambiguous || !valid || begin != "" || end != ""
+				begin = stamp
+			case endLine + "PASS", endLine + "FAIL", endLine + "NA":
+				ambiguous = ambiguous || !valid || begin == "" || end != ""
+				end = stamp
+			}
+			if valid {
+				line = stamp + " " + line
+			}
+		}
+		out = append(out, line)
+	}
+	if visual != nil && !ambiguous && !more && begin != "" && end >= begin && visual["status"] != "pending" {
+		visual["started_at"], visual["ended_at"] = begin, end
 	}
 	return out, more, nil
 }

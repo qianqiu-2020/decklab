@@ -1,10 +1,11 @@
-import {ReceiptList, type Receipt, type ReceiptKind} from './team-catalogue';
+import {PlanDetails, ReceiptList, type Receipt, type ReceiptKind} from './team-catalogue';
 
 const {h, render} = window.preact;
 interface History {
   configured?: true;
   job_id: string;
   plan_id: string;
+  plan_url?: string;
   state: string;
   running: boolean;
   cases: {id: string; name: string; code: string; times: number; state: string}[];
@@ -123,6 +124,7 @@ export function personalLogs(host: HTMLElement, options: Options) {
     h('p', {role:'status'}, status),
     data && loaded && h('section', null,
       h('p', null, '作业 ' + data.job_id + ' · ' + data.state + ' · 最新在前'),
+      h(PlanDetails, {url:data.plan_url, plan}),
       h(ReceiptList, {...receipts, kind:'adb-command', rows:data.adb_receipts}),
       h(ReceiptList, {...receipts, kind:'ssh-command', rows:data.ssh_receipts}),
       h(ReceiptList, {...receipts, kind:'serial-command', rows:data.serial_receipts}),

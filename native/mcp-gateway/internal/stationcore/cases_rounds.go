@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -98,7 +99,7 @@ func (s *Station) caseRound(r request) (object, error) {
 			return nil, e
 		}
 	}
-	if row == nil {
+	if row == nil && !(team && t.Kind == "team-plan" && t.State == "running" && result["personal"] == true && result["execution_mode"] == "ai_visual") {
 		return nil, problem(404, "该任务尚无此轮回执")
 	}
 	if team {
@@ -197,7 +198,31 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 		return nil, e
 	}
 	code, script := text(result, "case_code"), text(result, "script_url")
-	if row["job_id"] == nil || row["job_id"] == "" {
+	visual := result["personal"] == true && result["execution_mode"] == "ai_visual"
+	pending := row == nil
+	if pending {
+		// Only a live, issued plan can supply the job before the final receipt.
+		// Do not take a platform ID, slot or job ID from the caller.
+		var details stationtask.TeamDetails
+		if !visual || p == nil || p.VisualPlanURL(result) == "" || !stationtask.ValidDigest(text(result, "visual_sha256")) ||
+			json.Unmarshal(t.Flash, &details) != nil {
+			return nil, problem(409, "查看运行中轮次需要原 TitanX 图形计划")
+		}
+		a := details.NativeTeam
+		if a.Phase != "issued" || !a.Delegated || !v.live() || v.serial() != a.Serial || v.connection() != a.ConnectionID ||
+			a.PlatformDevice != result["platform_device"] || a.PlatformOrigin != result["platform_origin"] ||
+			fmt.Sprint(a.PlatformID) != fmt.Sprint(result["platform_task_id"]) || fmt.Sprint(a.CaseID) != fmt.Sprint(result["case_id"]) || n > a.Rounds {
+			return nil, problem(404, "该任务尚无此轮回执")
+		}
+		m, err := p.Mapping(r.ctx, s.config.workbench, v.serial())
+		if err != nil {
+			return nil, err
+		}
+		row, e = p.LiveVisualRound(r.ctx, result, t.ID, m, a.Rounds, n)
+		if e != nil {
+			return nil, e
+		}
+	} else if row["job_id"] == nil || row["job_id"] == "" {
 		if p == nil {
 			return nil, problem(503, "读取历史轮次需要原 TitanX 平台连接")
 		}
@@ -207,7 +232,7 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 		}
 	}
 	out := object{"round": row, "script_url": script, "script": object{}}
-	if result["personal"] == true && result["execution_mode"] == "ai_visual" {
+	if visual {
 		out["execution_mode"] = "ai_visual"
 		out["visual_sha256"] = result["visual_sha256"]
 		if p != nil {
@@ -276,8 +301,10 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 		}
 		return nil
 	}
-	if e = read(nil); e != nil {
-		return nil, e
+	if !visual {
+		if e = read(nil); e != nil {
+			return nil, e
+		}
 	}
 	for reservation := range reservations {
 		if e = read(&reservation); e != nil {
@@ -312,6 +339,36 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 		return cmp.Or(cmp.Compare(x, y), strings.Compare(text(a, "id"), text(b, "id")))
 	})
 	out["commands"] = commands
+	if p != nil && ((result["personal"] == true) != p.Personal() ||
+		p.Personal() && text(result, "platform_origin") != p.Fingerprint()) {
+		warnings = append(warnings, "当前平台与原计划不一致，仅显示本机记录。")
+	} else if p != nil {
+		var logs []string
+		var limited bool
+		if visual {
+			logs, limited, e = p.VisualLogs(r.ctx, row, n, code)
+		} else {
+			logs, limited, e = p.Logs(r.ctx, row["job_id"], row["task_case_id"], n, code)
+		}
+		if e != nil {
+			if pending {
+				return nil, e
+			}
+			warnings = append(warnings, e.Error())
+		} else {
+			out["logs"] = logs
+			if limited {
+				warnings = append(warnings, "平台日志预览最多显示前 100 条，每条最多 8192 字符。")
+			}
+		}
+		if pending {
+			if len(logs) == 0 {
+				return nil, problem(404, "该任务尚无此轮日志")
+			}
+			out["pending"], out["warnings"] = true, warnings
+			return out, nil
+		}
+	}
 	begin, eb := time.ParseInLocation(time.DateTime, text(row, "started_at"), time.Local)
 	end, ee := time.ParseInLocation(time.DateTime, text(row, "ended_at"), time.Local)
 	if eb == nil && ee == nil && !end.Before(begin) && float64(begin.Unix()) >= t.Created-5 && float64(end.Unix()) <= t.Updated+5 {
@@ -328,20 +385,6 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 	}
 	if out["serial"] == nil {
 		warnings = append(warnings, "无法读取原轮次时段的本板串口归档。")
-	}
-	if p != nil && ((result["personal"] == true) != p.Personal() ||
-		p.Personal() && text(result, "platform_origin") != p.Fingerprint()) {
-		warnings = append(warnings, "当前平台与原计划不一致，仅显示本机记录。")
-	} else if p != nil {
-		logs, limited, e := p.Logs(r.ctx, row["job_id"], row["task_case_id"], n, code)
-		if e != nil {
-			warnings = append(warnings, e.Error())
-		} else {
-			out["logs"] = logs
-			if limited {
-				warnings = append(warnings, "平台日志预览最多显示前 100 条，每条最多 8192 字符。")
-			}
-		}
 	}
 	out["warnings"] = warnings
 	return out, nil

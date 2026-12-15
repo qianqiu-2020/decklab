@@ -309,6 +309,35 @@ func (j *job) team(q stationtask.TeamRun) error {
 	_, e := j.s.registry.Team(context.WithoutCancel(j.ctx), q)
 	return e
 }
+
+// Progress is descriptive only. The durable issue and terminal receipts own
+// the plan. Losing a status update must never interrupt tracking or retry Start.
+type teamProgress struct {
+	total  int
+	stages []object
+	write  func(stationtask.TeamRun) error
+}
+
+func (p *teamProgress) report(phase string, passed int) {
+	p.stages = append(p.stages, object{"phase": phase, "at_ms": time.Now().UnixMilli()})
+	raw, _ := json.Marshal(object{"done": passed, "total": p.total, "phase": phase, "stages": p.stages})
+	_ = p.write(stationtask.TeamRun{Action: "progress", Progress: raw})
+}
+
+func (p *teamProgress) failed() {
+	if len(p.stages) == 0 {
+		return
+	}
+	switch p.stages[len(p.stages)-1]["phase"] {
+	case "creating-team-plan", "verifying-team-plan":
+		p.report("team-plan-not-started", 0)
+	case "starting-team-plan", "waiting-team-plan":
+		p.report("team-plan-unconfirmed", 0)
+	case "reading-team-results":
+		p.report("team-results-unconfirmed", 0)
+	}
+}
+
 func (c *teamCase) run(j *job) error {
 	reply, e := j.s.registry.Team(context.WithoutCancel(j.ctx), stationtask.TeamRun{Action: "claim", Actor: j.r.actor, TaskID: j.id})
 	if e != nil {
@@ -318,9 +347,11 @@ func (c *teamCase) run(j *job) error {
 	if reply.TaskID == nil {
 		return nil
 	}
-	result, e := c.execute(j)
+	progress := teamProgress{total: c.plan.Rounds, write: j.team}
+	result, e := c.execute(j, &progress)
 	finish := stationtask.TeamRun{Action: "finish"}
 	if e != nil {
+		progress.failed()
 		finish.Error = "无法核对团队用例平台回执"
 		var f *stationtask.QueueFailure
 		if errors.As(caseError(e), &f) {
@@ -338,7 +369,7 @@ func (c *teamCase) run(j *job) error {
 	return e
 }
 
-func (c *teamCase) execute(j *job) (object, error) {
+func (c *teamCase) execute(j *job, progress *teamProgress) (object, error) {
 	p, plan := c.platform, &c.plan
 	plan.Name = "DeckLab-" + j.id
 	result := object{"source": "titanx", "case_id": plan.CaseID, "case_code": c.item["code"], "script_url": c.item["script_url"], "case_name": c.item["name"], "platform_device": plan.Code, "platform_plan": plan.Name}
@@ -369,15 +400,8 @@ func (c *teamCase) execute(j *job) (object, error) {
 		}
 		return project, j.ctx.Err()
 	}
-	progress := func(n int, phase string) error {
-		raw, _ := json.Marshal(object{"done": n, "total": plan.Rounds, "phase": phase})
-		return j.team(stationtask.TeamRun{Action: "progress", Progress: raw})
-	}
 	project, e := check()
 	if e != nil {
-		return nil, e
-	}
-	if e = progress(0, "creating-team-plan"); e != nil {
 		return nil, e
 	}
 	raw, _ := json.Marshal(result)
@@ -387,6 +411,7 @@ func (c *teamCase) execute(j *job) (object, error) {
 	if e = j.team(stationtask.TeamRun{Action: "creating", Result: raw}); e != nil {
 		return nil, e
 	}
+	progress.report("creating-team-plan", 0)
 	plan.ID, e = p.Create(j.ctx, *plan, project)
 	if e != nil {
 		return nil, e
@@ -395,6 +420,7 @@ func (c *teamCase) execute(j *job) (object, error) {
 	if e = j.team(stationtask.TeamRun{Action: "created", PlatformID: plan.ID}); e != nil {
 		return nil, e
 	}
+	progress.report("verifying-team-plan", 0)
 	remote, _, e := p.Verify(j.ctx, *plan, false)
 	if e != nil {
 		return nil, e
@@ -405,14 +431,10 @@ func (c *teamCase) execute(j *job) (object, error) {
 	if e = j.team(stationtask.TeamRun{Action: "issue", PlatformID: plan.ID}); e != nil {
 		return nil, e
 	}
-	// Once issued, a request cancellation must not prevent reading the original
-	// plan state. The station lifetime still bounds all follow-up requests.
-	if e = p.Start(j.s.ctx, plan.ID); e != nil {
+	if e = progress.startAndWait(j.s.ctx, j.ctx, p, plan.ID); e != nil {
 		return nil, e
 	}
-	if e = c.await(j); e != nil {
-		return nil, e
-	}
+	progress.report("reading-team-results", 0)
 	rounds, e := p.Records(j.s.ctx, *plan, remote)
 	if e != nil {
 		return nil, e
@@ -428,39 +450,55 @@ func (c *teamCase) execute(j *job) (object, error) {
 		return nil, problem(502, "平台轮次记录过大")
 	}
 	if done != plan.Rounds {
+		progress.report("team-test-incomplete", done)
 		return result, problem(409, "团队测试包含失败、取消或未执行的轮次")
 	}
-	return result, progress(done, "team-test-completed")
+	progress.report("team-test-completed", done)
+	return result, nil
 }
 
-func (c *teamCase) await(j *job) error {
-	ctx, stop := context.WithTimeout(j.s.ctx, 65*time.Minute)
+type teamPlanMonitor interface {
+	Start(context.Context, int64) error
+	State(context.Context, int64) (int, error)
+	Cancel(context.Context, int64) error
+	Personal() bool
+}
+
+// Once issued, a request cancellation must not prevent reading the original
+// plan state. The station lifetime still bounds all follow-up requests.
+func (p *teamProgress) startAndWait(station, request context.Context, platform teamPlanMonitor, tid int64) error {
+	p.report("starting-team-plan", 0)
+	if err := platform.Start(station, tid); err != nil {
+		return err
+	}
+	p.report("waiting-team-plan", 0)
+	ctx, stop := context.WithTimeout(station, 65*time.Minute)
 	defer stop()
-	tid := c.plan.ID
-	cancel := j.ctx.Done()
+	cancel := request.Done()
 	for ctx.Err() == nil {
-		if j.ctx.Err() != nil && cancel != nil {
-			if c.platform.Personal() {
+		if request.Err() != nil && cancel != nil {
+			if platform.Personal() {
 				cancel = nil
 			} else {
-				if e := j.team(stationtask.TeamRun{Action: "cancel-sent", PlatformID: tid}); e != nil {
+				if e := p.write(stationtask.TeamRun{Action: "cancel-sent", PlatformID: tid}); e != nil {
 					return e
 				}
 				cancel = nil
-				_ = c.platform.Cancel(ctx, tid)
+				_ = platform.Cancel(ctx, tid)
 			}
 		}
-		status, e := c.platform.State(ctx, tid)
+		status, e := platform.State(ctx, tid)
 		if errors.Is(e, stationcases.ErrPlanState) {
 			return e
 		}
 		if e == nil && stationcases.Terminal(status) {
-			if e = j.team(stationtask.TeamRun{Action: "terminal", PlatformID: tid, PlatformStatus: &status}); e != nil {
+			if e = p.write(stationtask.TeamRun{Action: "terminal", PlatformID: tid, PlatformStatus: &status}); e != nil {
 				return e
 			}
 			if status == 2 {
 				return nil
 			}
+			p.report("team-plan-stopped", 0)
 			if status == -2 && cancel == nil {
 				return context.Canceled
 			}

@@ -4,6 +4,7 @@ import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
 import {createVisualPanel, type ReplayAgent} from './visual-panel';
 import {active as isRunning, createClient} from '../tasks/client';
+import {phaseLabel} from '../tasks/presentation';
 import {confirmAttempt} from '../tasks/recovery';
 import {createRoundInspector} from './round-inspector';
 import {createRunMonitor} from './run-monitor';
@@ -423,6 +424,8 @@ export const boardTestsUI = (function (browser: Window) {
       if (!task) { mount(null, box); return; }
       const result = task.result || {};
       const total = task.progress?.total;
+      const teamPlan = task.kind === 'team-plan' || result.source === 'titanx';
+      const phase = teamPlan && phaseLabel(task.progress?.phase);
       const issue = result.first_issue;
       const link = result.personal && result.platform_task_id && !scoped
         ? {planId:result.platform_task_id, taskId:task.id} : undefined;
@@ -435,10 +438,11 @@ export const boardTestsUI = (function (browser: Window) {
         link && h('button', {type:'button', id:'board-tests-plan-log', onClick:() => {
           if (editorBoardCurrent() && task?.id === link.taskId) selectSource('team', link);
         }}, '查看本次计划日志'),
-        active() && stopOnPlatform() && h('p', null, '如需停止，请在 TitanX 停止原计划。这里会继续跟踪结果。'),
+        phase && (active() || !task.error) && h('p', null, phase),
+        active() && stopOnPlatform() && task.outcome === 'issued' && h('p', null, '如需停止，请在 TitanX 停止原计划。这里会继续跟踪结果。'),
         result.retry_of && h('p', null, '复测 TitanX 原计划 ' + result.retry_of.plan_id +
           ' · 第 ' + result.retry_of.round + ' 轮 · 失败记录 ' + result.retry_of.record_id),
-        h('p', null, '通过 ' + (result.completed_rounds || 0) + ' 轮' + (total ? ' / ' + total : '')
+        (!teamPlan || result.completed_rounds !== undefined) && h('p', null, '通过 ' + (result.completed_rounds || 0) + ' 轮' + (total ? ' / ' + total : '')
           + (result.in_flight ? ' · 正在观察第 ' + result.in_flight + ' 轮' : '')
           + (result.current_command ? ' · 命令 ' + result.current_command + ' / ' + result.total_commands : '')),
         task.cancel_requested && active() && h('p', null, result.current_command

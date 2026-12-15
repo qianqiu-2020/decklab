@@ -96,7 +96,7 @@ func (p *Platform) PersonalHistory(ctx context.Context, m *Mapping, q url.Values
 		}
 		lines = append(lines, str(line["time"])+" "+value)
 	}
-	out := object{"plan_id": q.Get("plan_id"), "job_id": id, "state": str(selected["statusName"]), "cases": options,
+	out := object{"plan_id": q.Get("plan_id"), "plan_url": p.planURL(tid), "job_id": id, "state": str(selected["statusName"]), "cases": options,
 		"case_code": code, "logs": lines, "running": number(overview["status"]) == 1 || number(overview["status"]) == -1}
 	if page["hasMore"] == true {
 		if number(page["nextCursor"]) <= 0 || fmt.Sprint(page["nextCursor"]) == q.Get("cursor") {

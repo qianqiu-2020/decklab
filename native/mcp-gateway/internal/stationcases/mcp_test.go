@@ -258,12 +258,16 @@ func TestPersonalVisualInconclusiveAndEvidence(t *testing.T) {
 		row := exampleOverview(2)
 		item := row["cases"].([]object)[0]
 		item["status"], item["times"], item["totalRounds"] = 6, 1, 1
+		item["result"] = "等待板子重启后重连桌面超时 (private detail)"
 		return row
 	})
 	plan := Plan{Name: "DeckLab-sample", Code: personalCode, CaseCode: "TC-1", ID: 91, Rounds: 1, VisualSHA256: strings.Repeat("a", 64)}
 	rounds, e := p.Records(t.Context(), plan, remoteCase)
 	if e != nil || len(rounds) != 1 || rounds[0]["status"] != "uncertain" || !strings.Contains(str(rounds[0]["reason"]), "NA/NT") {
 		t.Fatalf("NA must not pass: %v %v", rounds, e)
+	}
+	if reason := str(rounds[0]["reason"]); !strings.Contains(reason, "桌面重连超时") || strings.Contains(reason, "private detail") {
+		t.Fatalf("unexpected failure category %q", reason)
 	}
 	result := object{"platform_task_id": json.Number("91"), "personal": true, "execution_mode": "ai_visual", "platform_origin": p.Fingerprint()}
 	if got := p.VisualPlanURL(result); got != p.origin+"/task/taskdetail?id=91" {
@@ -272,6 +276,80 @@ func TestPersonalVisualInconclusiveAndEvidence(t *testing.T) {
 	result["platform_origin"] = "other"
 	if p.VisualPlanURL(result) != "" {
 		t.Error("sent an old plan ID to another site")
+	}
+}
+
+func TestPersonalVisualLiveRoundAndLogInterval(t *testing.T) {
+	const start, end = "2026-01-01 09:00:00", "2026-01-01 09:01:36"
+	begin := object{"caseCode": "TC-1", "round": 2, "time": start, "text": "[TC-1] 开始执行第 2 轮"}
+	done := object{"caseCode": "TC-1", "round": 2, "time": end, "text": "[TC-1] 第 2 轮完成，result=PASS"}
+	m := &Mapping{Code: personalCode, serial: "SAMPLE"}
+	p := personalFixture(t, func(name string, args object) any {
+		switch name {
+		case "getTaskOverview":
+			return exampleOverview(1)
+		case "getTestJobLog":
+			if args["jobId"] != "91_1" || number(args["round"]) != 2 || number(args["caseOnlyId"]) != remoteCase || args["logScope"] != "CASE" {
+				t.Error("wrong round scope")
+			}
+			return object{"lines": []object{begin, done}, "hasMore": false}
+		}
+		t.Errorf("unexpected tool %q", name)
+		return nil
+	})
+	result := object{"platform_task_id": json.Number("91"), "personal": true, "execution_mode": "ai_visual", "platform_origin": p.Fingerprint(),
+		"platform_device": personalCode, "platform_plan": "DeckLab-sample", "case_code": "TC-1"}
+	ctx := t.Context()
+	for _, bad := range []struct {
+		key   string
+		value any
+	}{
+		{"platform_origin", "other"}, {"platform_device", "pc-elsewhere:3"}, {"platform_plan", "DeckLab-other"},
+		{"case_code", "TC-2"}, {"platform_task_id", json.Number("92")}, {"execution_mode", "script"},
+	} {
+		save := result[bad.key]
+		result[bad.key] = bad.value
+		if _, err := p.LiveVisualRound(ctx, result, "sample", m, 2, 2); err == nil {
+			t.Errorf("accepted mismatched %s", bad.key)
+		}
+		result[bad.key] = save
+	}
+	if _, err := p.LiveVisualRound(ctx, result, "sample", m, 2, 3); err == nil {
+		t.Error("accepted round outside plan")
+	}
+	row, err := p.LiveVisualRound(ctx, result, "sample", m, 2, 2)
+	if err != nil || row["status"] != "pending" || row["task_case_id"] != remoteCase {
+		t.Fatalf("missing live identity %v %v", row, err)
+	}
+	logs, more, err := p.VisualLogs(ctx, row, 2, "TC-1")
+	if err != nil || more || len(logs) != 2 || logs[0] != start+" "+str(begin["text"]) || row["status"] != "pending" || row["ended_at"] != nil {
+		t.Fatalf("premature verdict or lost timestamps %v %v %v", row, logs, err)
+	}
+	row["status"], row["round"] = "uncertain", json.Number("2")
+	if _, _, err := p.VisualLogs(ctx, row, 2, "TC-1"); err != nil || row["started_at"] != start || row["ended_at"] != end || row["status"] != "uncertain" {
+		t.Errorf("wrong archival interval or verdict %v %v", row, err)
+	}
+	if lines, _, err := p.Logs(ctx, "91_1", remoteCase, 2, "TC-1"); err != nil || len(lines) != 2 || lines[0] != begin["text"] {
+		t.Error("script log format changed")
+	}
+	for _, tc := range []struct {
+		lines        []object
+		more, reject bool
+	}{
+		{[]object{begin}, false, false},
+		{[]object{done, begin}, false, false},
+		{[]object{begin, begin, done}, false, false},
+		{[]object{begin, done}, true, false},
+		{[]object{begin, {"caseCode": "TC-1", "round": 2, "time": "12:00", "text": done["text"]}}, false, false},
+		{[]object{begin, {"caseCode": "TC-1", "round": 2, "time": "2025-12-31 12:00:00", "text": done["text"]}}, false, false},
+		{[]object{begin, {"caseCode": "TC-1", "round": 1, "time": end, "text": done["text"]}}, false, true},
+		{[]object{begin, {"caseCode": "TC-2", "round": 2, "time": end, "text": done["text"]}}, false, true},
+	} {
+		f := personalFixture(t, func(string, object) any { return object{"lines": tc.lines, "hasMore": tc.more} })
+		r := object{"job_id": "91_1", "task_case_id": remoteCase, "round": 2, "status": "failed"}
+		if _, _, err := f.VisualLogs(ctx, r, 2, "TC-1"); (err != nil) != tc.reject || r["started_at"] != nil || r["ended_at"] != nil {
+			t.Errorf("unsafe interval %v %v", r, err)
+		}
 	}
 }
 
@@ -350,7 +428,8 @@ func TestPersonalHistoryScope(t *testing.T) {
 	}
 	q.Set("round", "1")
 	data, e := p.PersonalHistory(t.Context(), m, q)
-	if e != nil || reads.Load() != 1 || data["cursor"] != "9007199254740993" || data["running"] != true || fmt.Sprint(data["logs"]) != "[12:30 output]" {
+	if e != nil || reads.Load() != 1 || data["cursor"] != "9007199254740993" || data["running"] != true ||
+		data["plan_url"] != p.origin+"/task/taskdetail?id=91" || fmt.Sprint(data["logs"]) != "[12:30 output]" {
 		t.Fatal(e, data)
 	}
 }

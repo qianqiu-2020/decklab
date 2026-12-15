@@ -321,6 +321,13 @@ the returned `case.visual_sha256` in the task body as `visual_sha256`.
 This binds the ordered steps, prerequisites and expectations to the request.
 TitanX can complete desktop setup and create a test account. The round
 response includes the platform log and a `plan_url` on the original site.
+For a running visual plan, query `view=round` with the local task ID, board
+and round number. Once the job emits logs, the response has `pending:true`
+and `round.status=pending`. A 404 can mean that no lines are available yet.
+Only the final plan receipt establishes the verdict. When the platform
+supplies a complete pair of timestamps for this round, DeckLab can also
+show the matching local serial interval. Platform steps and video remain
+available through the plan link under the viewer's TitanX login.
 After dispatch, stop the plan in TitanX.
 Inspect the existing task and plan after an uncertain reply.
 

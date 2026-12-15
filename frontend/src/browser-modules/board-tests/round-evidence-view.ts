@@ -1,6 +1,6 @@
 import type {RoundInspection, TeamCommand, TeamRound} from './round-evidence-model';
 import {roundStates, type Round} from './run-model';
-import type {ReceiptKind} from './team-catalogue';
+import {PlanDetails, type ReceiptKind} from './team-catalogue';
 
 const {h, Fragment} = window.preact;
 
@@ -18,7 +18,7 @@ export function RoundEvidence({view, states, copy, retry}: {
           href:view?.download?.url}, view?.download?.label || '下载串口'))),
     h('p', {id:'board-tests-log-note', role:'status'}, view?.note || ''),
     h('div', {id:'board-tests-command-results', class:'log-note', 'data-i18n-ignore':''},
-      view?.evidence ? h(TeamEvidence, {data:view.evidence, states}) : view?.retry
+      view?.evidence ? h(TeamEvidence, {data:view.evidence, states, plan:view.platformTaskId}) : view?.retry
         ? h('button', {type:'button', onClick:retry}, '重新读取本轮')
         : view?.commands?.join(' · ')),
     h('pre', {id:'board-tests-log', 'aria-label':'本轮原始串口日志', tabIndex:0,
@@ -37,7 +37,7 @@ export function RoundList({taskId, rows, selected, choose}: {
 }
 
 
-function TeamEvidence({data, states}: {data: TeamRound; states: Record<string, string>}) {
+function TeamEvidence({data, states, plan}: {data: TeamRound; states: Record<string, string>; plan?: number}) {
   const commands = data.commands || [];
   const logSection = (key: string, label: string, content: string, expanded = false, source?: string) =>
     h('details', {key, ...(expanded ? {open:true} : {})},
@@ -49,8 +49,7 @@ function TeamEvidence({data, states}: {data: TeamRound; states: Record<string, s
   if (data.execution_mode === 'ai_visual') {
     return h(Fragment, null,
       h('p', null, 'TitanX 图形用例 · 在计划详情中选择对应轮次，查看步骤、判定原因和可用的回放。'),
-      data.plan_url && /^https:\/\/[^@/?#\s]+\/task\/taskdetail\?id=[1-9]\d*$/.test(data.plan_url)
-        && h('a', {href:data.plan_url, target:'_blank', rel:'noopener noreferrer'}, '打开 TitanX 计划详情'),
+      h(PlanDetails, {url:data.plan_url, plan}),
       logSection('platform', '图形用例执行日志', data.logs?.join('\n') || '当前轮次暂无平台日志。', true),
       data.visual_sha256 && logSection('definition', '用例定义 SHA-256', data.visual_sha256),
       data.serial?.data && logSection('serial', '同期板卡串口日志', data.serial.data),

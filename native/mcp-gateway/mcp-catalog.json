@@ -3244,7 +3244,7 @@
     },
     {
       "name": "get_team_test_round",
-      "description": "Read a round of your TitanX task on this board, including commands, script, output and serial log.",
+      "description": "Read one round of your TitanX task on this board. Personal visual plans provide live logs and a plan link once logs arrive. Wait for a final receipt when pending is true. Completed rounds can include serial logs and, for scripts, commands and output.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
