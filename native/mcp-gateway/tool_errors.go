@@ -1,0 +1,131 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"decklab/mcp-gateway/internal/stationapi"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// Keep the human-readable text for clients that ignore structuredContent.
+// Do not forward the raw station error body or the caller's arguments.
+func toolError(message string) *mcp.CallToolResult {
+	return toolFailure(errors.New(message))
+}
+
+func toolFailure(err error) *mcp.CallToolResult {
+	code, message, hint := "tool-error", err.Error(), ""
+	plain := message
+	fields := stationapi.Object{}
+	var f *stationapi.Failure
+	if errors.As(err, &f) {
+		if f.Status > 0 {
+			fields["status"] = f.Status
+			code = fmt.Sprintf("http-%d", f.Status)
+		}
+		if err == f {
+			plain = strings.TrimPrefix(f.Message, fmt.Sprintf("HTTP %d: ", f.Status))
+		}
+		if c, _ := f.Detail["code"].(string); c != "" {
+			code = c
+		}
+		for _, k := range []string{"field", "blocking_task_id", "target_id", "target_generation", "available"} {
+			if v, ok := f.Detail[k]; ok {
+				fields[k] = v
+			}
+		}
+		switch code {
+		case "lease-proof-unavailable":
+			hint = "Check get_input_owner. Only an authorized maintainer or owner, after the operator confirms the original process stopped, may use recover_board_lease with expected_generation=input_owner.generation, process_stopped_confirmed=true and a reason. Never take over active or center-managed work."
+		case "stream-prepare-required":
+			hint = "Check flash_capabilities, then use prepare_stream_flash with binding_revision. Review result.stream_preparation and its new USB generation before confirmation."
+		case "storage-not-found", "storage-default-unavailable":
+			hint = "Check inspect_flash_disks on the current target. Review result.storage_inventory.storages[].id before choosing a disk."
+		case "invalid-arguments":
+			hint = "Check the named field in the tool input schema."
+			if field, _ := fields["field"].(string); strings.HasPrefix(field, "target.target_") {
+				hint = "Copy target_id and target_generation together from the relevant verified USB receipt."
+			}
+		default:
+			if f.Status == 423 && fields["blocking_task_id"] != nil {
+				hint = "Check the blocking task with get_task. Do not repeat a write."
+			} else if f.Detail["outcome"] == "unknown" || strings.HasSuffix(code, "-unconfirmed") {
+				hint = "Inspect the original operation before taking further action. Do not repeat an uncertain write."
+			}
+		}
+	}
+	fields["ok"], fields["code"], fields["message"], fields["hint"] = false, code, plain, hint
+	if hint != "" {
+		message += " " + hint
+	}
+	return &mcp.CallToolResult{IsError: true, StructuredContent: fields, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
+}
+
+// Only run this diagnostic after the full schema rejected the request. Use
+// schema-defined names, never a validator error containing input values.
+func invalidArguments(name string, schema *jsonschema.Schema, instance any) *mcp.CallToolResult {
+	field, reason := argumentProblem(schema, instance, "")
+	return toolFailure(&stationapi.Failure{
+		Message: fmt.Sprintf("Invalid arguments for %s: %s %s", name, field, reason),
+		Detail:  stationapi.Object{"code": "invalid-arguments", "field": field},
+	})
+}
+
+func argumentProblem(s *jsonschema.Schema, value any, prefix string) (string, string) {
+	if m, ok := value.(map[string]any); ok {
+		// An optional object (such as get_flash_events.target) can be
+		// wrapped in anyOf with null. Diagnose its fields, not the wrapper.
+		if s.Type == "" {
+			for _, branch := range s.AnyOf {
+				if branch.Type == "object" {
+					return argumentProblem(branch, m, prefix)
+				}
+			}
+		}
+		for _, name := range s.Required {
+			if _, has := m[name]; !has {
+				return prefix + name, "is required"
+			}
+		}
+		if prefix == "target." && len(s.AnyOf) > 0 {
+			_, id := m["target_id"]
+			_, generation := m["target_generation"]
+			if id && !generation {
+				return prefix + "target_generation", "is required with target_id"
+			}
+			if generation && !id {
+				return prefix + "target_id", "is required with target_generation"
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(s.Properties)) {
+			v, has := m[name]
+			if !has {
+				continue
+			}
+			child := s.Properties[name]
+			if check, err := child.Resolve(nil); err == nil && check.Validate(v) != nil {
+				return argumentProblem(child, v, prefix+name+".")
+			}
+		}
+	}
+	field := strings.TrimSuffix(prefix, ".")
+	if field == "" {
+		return "arguments", "must be an object matching the listed fields"
+	}
+	if field == "target" {
+		if len(s.AnyOf) > 0 {
+			return field, "must be an object with device or both target_id and target_generation"
+		}
+		return field, "must be a USB object with target_id and target_generation"
+	}
+	if s.Type != "" && len(s.Enum) == 0 {
+		return field, "must match type " + s.Type
+	}
+	return field, "does not match the listed choices or type"
+}

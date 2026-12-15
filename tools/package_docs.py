@@ -19,6 +19,8 @@ def document_map(platform):
              'CONTRIBUTING.md': 'CONTRIBUTING.md', 'SECURITY.md': 'SECURITY.md',
              'CHANGELOG.md': 'CHANGELOG.md'}
     prefix = '' if platform == 'linux' else 'docs/'
+    # Ship a client example in the offline manual, outside the station runtime.
+    pairs['.claude/skills/decklab-flash/SKILL.md'] = 'examples/decklab-flash.md'
     for source in sorted((ROOT / 'docs').rglob('*')):
         if source.is_file() and source.suffix in ('.md', '.json', '.svg', '.png', '.dot'):
             pairs[source.relative_to(ROOT).as_posix()] = prefix + source.relative_to(ROOT / 'docs').as_posix()

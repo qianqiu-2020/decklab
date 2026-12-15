@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "d897e5db43e3fa22464ce7933a33f37731909e47d2f649b076d80a98e7f65133",
+ "catalog_sha256": "4ec54e3abbc706f024a1a7c5a22ab1bb18b87a59aeeac308f7b13dce1ef26273",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -348,7 +348,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "artifact_id": {
        "type": "string",
@@ -378,36 +399,6 @@
      },
      "additionalProperties": false,
      "title": "boot_ramArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "artifact_id",
@@ -1377,7 +1368,41 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use a registered device or a USB pair, never both.",
+       "additionalProperties": false,
+       "properties": {
+        "device": {
+         "type": "string",
+         "title": "Device"
+        },
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "anyOf": [
+        {
+         "required": [
+          "device"
+         ]
+        },
+        {
+         "required": [
+          "target_id",
+          "target_generation"
+         ]
+        }
+       ]
       },
       "task_id": {
        "type": "string",
@@ -1398,36 +1423,6 @@
      },
      "additionalProperties": false,
      "title": "confirm_flash_recoveryArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "task_id",
@@ -1453,7 +1448,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "task_id": {
        "type": "string",
@@ -1492,36 +1508,6 @@
      },
      "additionalProperties": false,
      "title": "confirm_flash_selectionArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "task_id",
@@ -1589,7 +1575,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "task_id": {
        "type": "string",
@@ -1602,36 +1609,6 @@
      },
      "additionalProperties": false,
      "title": "confirm_prepared_stream_flashArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "task_id",
@@ -1655,7 +1632,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "task_id": {
        "type": "string",
@@ -1685,36 +1683,6 @@
      },
      "additionalProperties": false,
      "title": "confirm_stream_flash_layoutArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "task_id",
@@ -1960,7 +1928,41 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use a registered device or a USB pair, never both.",
+       "additionalProperties": false,
+       "properties": {
+        "device": {
+         "type": "string",
+         "title": "Device"
+        },
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "anyOf": [
+        {
+         "required": [
+          "device"
+         ]
+        },
+        {
+         "required": [
+          "target_id",
+          "target_generation"
+         ]
+        }
+       ]
       },
       "name": {
        "type": "string",
@@ -1991,36 +1993,6 @@
      },
      "additionalProperties": false,
      "title": "create_flash_artifactArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "name",
@@ -2608,7 +2580,41 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use a registered device or a USB pair, never both.",
+       "additionalProperties": false,
+       "properties": {
+        "device": {
+         "type": "string",
+         "title": "Device"
+        },
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "anyOf": [
+        {
+         "required": [
+          "device"
+         ]
+        },
+        {
+         "required": [
+          "target_id",
+          "target_generation"
+         ]
+        }
+       ]
       },
       "url": {
        "type": "string",
@@ -2649,36 +2655,6 @@
      },
      "additionalProperties": false,
      "title": "download_imageArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "url",
@@ -3092,41 +3068,45 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
-      }
-     },
-     "additionalProperties": false,
-     "title": "flash_capabilitiesArguments",
-     "$defs": {
-      "FlashTarget": {
        "type": "object",
        "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
+       "description": "Use a registered device or a USB pair, never both.",
        "additionalProperties": false,
        "properties": {
         "device": {
          "type": "string",
-         "default": "",
          "title": "Device"
         },
         "target_id": {
          "type": "string",
-         "default": "",
          "title": "Target Id"
         },
         "target_generation": {
          "type": "string",
-         "default": "",
          "title": "Target Generation"
         },
         "serial": {
          "type": "string",
-         "default": "",
          "title": "Serial"
         }
-       }
+       },
+       "anyOf": [
+        {
+         "required": [
+          "device"
+         ]
+        },
+        {
+         "required": [
+          "target_id",
+          "target_generation"
+         ]
+        }
+       ]
       }
      },
+     "additionalProperties": false,
+     "title": "flash_capabilitiesArguments",
      "required": [
       "target"
      ]
@@ -3529,7 +3509,41 @@
       "target": {
        "anyOf": [
         {
-         "$ref": "#/$defs/FlashTarget"
+         "type": "object",
+         "title": "FlashTarget",
+         "description": "Use a registered device or a USB pair, never both.",
+         "additionalProperties": false,
+         "properties": {
+          "device": {
+           "type": "string",
+           "title": "Device"
+          },
+          "target_id": {
+           "type": "string",
+           "title": "Target Id"
+          },
+          "target_generation": {
+           "type": "string",
+           "title": "Target Generation"
+          },
+          "serial": {
+           "type": "string",
+           "title": "Serial"
+          }
+         },
+         "anyOf": [
+          {
+           "required": [
+            "device"
+           ]
+          },
+          {
+           "required": [
+            "target_id",
+            "target_generation"
+           ]
+          }
+         ]
         },
         {
          "type": "null"
@@ -3546,36 +3560,6 @@
      },
      "additionalProperties": false,
      "title": "get_flash_eventsArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "task_id"
      ]
@@ -4447,7 +4431,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "binding_revision": {
        "type": "integer",
@@ -4465,36 +4470,6 @@
      },
      "additionalProperties": false,
      "title": "inspect_flash_disksArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "binding_revision",
@@ -5595,7 +5570,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "url": {
        "type": "string",
@@ -5603,7 +5599,8 @@
       },
       "system_storage": {
        "type": "string",
-       "title": "System Storage"
+       "title": "System Storage",
+       "description": "Optional. Use result.storage_inventory.default_storage or storages[].id from inspect_flash_disks (e.g. nvme:0 or scsi:0). Omit for automatic selection or NOR alone. Use usb:0 only for a listed board-side USB disk."
       },
       "binding_revision": {
        "type": "integer",
@@ -5646,40 +5643,9 @@
      },
      "additionalProperties": false,
      "title": "prepare_stream_flashArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "url",
-      "system_storage",
       "binding_revision",
       "request_id"
      ]
@@ -5701,7 +5667,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "artifact_id": {
        "type": "string",
@@ -5750,7 +5737,8 @@
       "target_storage": {
        "type": "string",
        "title": "Target Storage",
-       "default": ""
+       "default": "",
+       "description": "System disk ID from the current inventory (e.g. nvme:0), not a USB port or a host device path."
       },
       "execution_lease": {
        "anyOf": [
@@ -5777,8 +5765,7 @@
       },
       "request_id": {
        "type": "string",
-       "title": "Request Id",
-       "default": ""
+       "title": "Request Id"
       },
       "firmware_artifact_id": {
        "type": "string",
@@ -5803,41 +5790,12 @@
      },
      "additionalProperties": false,
      "title": "preview_flashArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "artifact_id",
       "mode",
-      "binding_revision"
+      "binding_revision",
+      "request_id"
      ]
     },
     "outputSchema": {
@@ -5857,7 +5815,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "task_id": {
        "type": "string",
@@ -5947,36 +5926,6 @@
      },
      "additionalProperties": false,
      "title": "preview_flash_selectionArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "task_id",
@@ -6034,7 +5983,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "execution_lease": {
        "anyOf": [
@@ -6052,36 +6022,6 @@
      },
      "additionalProperties": false,
      "title": "probe_flash_targetArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target"
      ]
@@ -6187,7 +6127,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "request_id": {
        "type": "string",
@@ -6209,36 +6170,6 @@
      },
      "additionalProperties": false,
      "title": "read_board_eepromArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "request_id"
@@ -6486,7 +6417,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "binding_revision": {
        "type": "integer",
@@ -6522,36 +6474,6 @@
      },
      "additionalProperties": false,
      "title": "read_device_storageArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "binding_revision",
@@ -7510,7 +7432,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "preset_id": {
        "type": "string",
@@ -7545,36 +7488,6 @@
      },
      "additionalProperties": false,
      "title": "run_fastboot_sequenceArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "preset_id",
@@ -7737,7 +7650,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "read_id": {
        "type": "string",
@@ -7762,36 +7696,6 @@
      },
      "additionalProperties": false,
      "title": "save_board_eepromArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "read_id",
@@ -8543,7 +8447,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "task_id": {
        "type": "string",
@@ -8590,36 +8515,6 @@
      },
      "additionalProperties": false,
      "title": "set_boot_priorityArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "task_id",
@@ -8826,7 +8721,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "task_id": {
        "type": "string",
@@ -8839,36 +8755,6 @@
      },
      "additionalProperties": false,
      "title": "skip_flash_verificationArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "task_id",
@@ -8924,7 +8810,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "plan_id": {
        "type": "string",
@@ -8964,36 +8871,6 @@
      },
      "additionalProperties": false,
      "title": "start_flashArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "plan_id",
@@ -9218,7 +9095,28 @@
      "type": "object",
      "properties": {
       "target": {
-       "$ref": "#/$defs/FlashTarget"
+       "type": "object",
+       "title": "FlashTarget",
+       "description": "Use the verified USB pair from the relevant receipt. Optional serial must match the board.",
+       "additionalProperties": false,
+       "properties": {
+        "target_id": {
+         "type": "string",
+         "title": "Target Id"
+        },
+        "target_generation": {
+         "type": "string",
+         "title": "Target Generation"
+        },
+        "serial": {
+         "type": "string",
+         "title": "Serial"
+        }
+       },
+       "required": [
+        "target_id",
+        "target_generation"
+       ]
       },
       "url": {
        "type": "string",
@@ -9226,7 +9124,8 @@
       },
       "system_storage": {
        "type": "string",
-       "title": "System Storage"
+       "title": "System Storage",
+       "description": "Optional. Use result.storage_inventory.default_storage or storages[].id from inspect_flash_disks (e.g. nvme:0 or scsi:0). Omit for automatic selection or NOR alone. Use usb:0 only for a listed board-side USB disk."
       },
       "request_id": {
        "type": "string",
@@ -9278,40 +9177,9 @@
      },
      "additionalProperties": false,
      "title": "stream_flashArguments",
-     "$defs": {
-      "FlashTarget": {
-       "type": "object",
-       "title": "FlashTarget",
-       "description": "Use device for a registered board, or target_id + target_generation from USB discovery. The flash_target returned by reboot_to_bootrom can be passed unchanged; its optional serial must match the board verified for the target.",
-       "additionalProperties": false,
-       "properties": {
-        "device": {
-         "type": "string",
-         "default": "",
-         "title": "Device"
-        },
-        "target_id": {
-         "type": "string",
-         "default": "",
-         "title": "Target Id"
-        },
-        "target_generation": {
-         "type": "string",
-         "default": "",
-         "title": "Target Generation"
-        },
-        "serial": {
-         "type": "string",
-         "default": "",
-         "title": "Serial"
-        }
-       }
-      }
-     },
      "required": [
       "target",
       "url",
-      "system_storage",
       "request_id"
      ]
     },

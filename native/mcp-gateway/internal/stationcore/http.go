@@ -53,6 +53,10 @@ func respond(w http.ResponseWriter, status int, value object, err error) {
 				value = object{}
 			}
 			value["error"], value["ok"] = failure.Detail, false
+			var disk *stationtask.StorageUnavailable
+			if errors.As(err, &disk) {
+				value["code"], value["available"] = disk.Code, disk.Available
+			}
 		case errors.Is(err, stationaccess.ErrDenied):
 			status, value = 403, object{"ok": false, "error": "agent authorization revoked", "code": "forbidden"}
 		default:

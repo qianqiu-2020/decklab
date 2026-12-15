@@ -7,7 +7,7 @@ import (
 	"slices"
 )
 
-var invalidPreparation = errors.New("The original task has no confirmed preparation for this USB loader")
+var invalidPreparation = errors.New("Check the completed preparation task and use its result.stream_preparation.target_id and target_generation for this USB loader")
 
 // Confirmation only accepts a task ID and a target. Reconstruct the full
 // immutable request from its receipt, never from a second set of AI choices.
@@ -43,7 +43,7 @@ func (s *Session) streamFields(ctx context.Context, v flashScope, args, fields O
 		}
 		fields["prepared_stream_from"] = id
 	default:
-		fields["url"], fields["system_storage"] = args["url"], args["system_storage"]
+		fields["url"], fields["system_storage"] = args["url"], str(args, "system_storage")
 		fields["sha256"], fields["reset_after"] = str(args, "sha256"), args["reset_after"] != false
 		if args["media"] != nil {
 			fields["media"] = args["media"]

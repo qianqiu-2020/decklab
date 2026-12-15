@@ -275,6 +275,22 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `list_visual_case_runs` / `get_visual_case_replay` | 按授权板卡查询历史运行，按运行和用例编号读取正在执行或已归档的步骤、截图和输入回执 |
 | `run_board_visual_test` / `get_board_visual_test` | 在原占用下执行临时图形检查，用原设备授权读取执行步骤、输入回执、判定和原图 |
 
+### 看懂失败和取消回执
+
+工具执行失败时，查看 `isError` 和 `structuredContent` 中的 `ok=false`、`code`、`message`、`hint`。
+只展示文本的客户端也能看到错误和下一步建议。参数错误可用 `field` 定位字段。工位拒绝请求时还可带
+`status`、`blocking_task_id` 或可用盘号 `available`。连接错误或没有收到回执时，按原请求编号查状态。
+身份验证和协议错误可能发生在调用工具之前。
+
+`cancel_task` 的成功响应表示处理了取消请求。完整 `get_task` 和 `cancel_task` 都返回 `task`，
+`get_task(compact=true)` 则把以下字段直接放在摘要里。
+
+- `elapsed_seconds` 从创建任务开始计时，包含排队时间。
+- `cancel_requested` 记录是否请求过取消，`cancel_requested_at` 是首次请求的 Unix 秒数。旧任务可能没有记录时间。
+- 任务仍在运行时，`cancel_effective=false`，可看 `cancel_wait_seconds` 和 `cancel_hint`，按原任务号等待。
+  长时间没有进展，请维护者检查执行器和清理状态。不要直接释放任务占用。
+- 只有终态为 `cancelled` 才报告 `cancel_effective=true`。仍要核对写入结果和恢复标记，取消无法撤销已经写入的数据。
+
 ### 在一个工具调用里等待
 
 网页点一次按钮就在工位后台跑完整个流程，进度轮询几乎不花时间。MCP 每次轮询都是一次完整的模型回合，所以 `get_task` 和 `get_flash_events` 现在可以带 `wait_seconds`（0–60）。工具在本次调用内用较短间隔重新读取采集器。`get_task` 默认在任务状态、阶段、结果或 `updated` 有变化，或者任务结束时立即返回；只关心最终结果时加 `until="terminal"`，工具会跳过中间状态，等到任务结束或超时。默认值 0 保持原来的立即返回行为。
@@ -325,7 +341,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `confirm_task_recovery` | 先用 `get_task` 核对原任务。操作者确认原任务及外部进程已停止后，提交原任务的 `updated` 和判断依据，恢复该任务的占用。工位管理员和授权板卡的维护者都可以调用，见下文「板卡维护者的恢复权限」。响应丢失时按原任务编号查找确认记录 |
 | `confirm_flash_recovery` | 按原任务的 `attempt_id` 和 USB 目标代次确认执行器已停止。维护者可以解除授权板卡上任何发起者的刷机、板卡用例和团队任务的恢复占用。中心分配留下的占用除外。原写入结果保留，掉线后按原任务查询 |
 | `confirm_image_preparation_recovery` | 用 `get_task` 核对工位镜像准备的原任务及 `flash.attempt_id`。操作者确认进程已停止后，提交原编号和判断依据，释放镜像缓存占用。维护者只能恢复属于授权板卡的镜像准备；不属于具体板卡的缓存占用仍由工位管理员处理。响应丢失时回查原确认，保留任务结果 |
-| `recover_board_lease` | 恢复其他调用者留下的板级执行占用。先用 `get_input_owner` 读取占用代次，操作者确认原操作已停止后，提交 `expected_generation` 和原因。工位管理员和授权板卡的维护者都可以调用；占用已变化时拒绝，需要重新读取 |
+| `recover_board_lease` | 恢复原进程停止后遗留的板级占用，包括自己上一次会话丢失证明的情况。先用 `get_input_owner` 读取占用代次，操作者确认原操作已停止后，提交 `expected_generation` 和原因。工位管理员和授权板卡的维护者都可以调用；占用已变化时拒绝，需要重新读取 |
 | `skip_flash_verification` | 经操作者明确确认后，停止原刷机任务允许跳过的剩余回读。按任务编号和原目标查询实际校验结果 |
 | `list_agent_grants` / `create_agent_grant` / `revoke_agent_grant` | 查看网页中的授权记录，按全部设备、序列号或当前串口连接签发授权，并按编号撤销。新令牌只在签发回执中返回。撤销回执说明关联会话是否已关闭 |
 | `create_web_share_link` | 创建全站访问链接，返回相对工位网页地址的路径。指定设备只决定打开哪块板，不缩小网页访问范围 |
@@ -398,7 +414,10 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 占用只约束当前采集器。云平台的业务设备需要另行申请。采集器正常重启后，首次扫描[核实原串口与板卡](device-identity.md)，且没有任务中断或待恢复操作时，原租约继续有效。用 `list_devices` 刷新连接编号，保留原证明续期或释放。
 到期、撤销、异常退出或交接核对失败时，占用进入恢复。不要换一个占用重试。
 如果 MCP 服务也重启了，内存中的证明会丢失。先用 `get_input_owner` 查看。
-原证明无法恢复时由工位管理员或该板卡的维护者明确恢复（网页或 `recover_board_lease`），查询不会泄露证明。
+`claim_board` 或 `release_board` 返回 `lease-proof-unavailable` 时，读取 `get_input_owner`。
+先请操作者确认原进程已停止。原证明无法找回时，由工位管理员或该板卡的维护者调用
+`recover_board_lease`，将 `input_owner.generation` 传给 `expected_generation`，并提供
+`process_stopped_confirmed=true` 和实际原因 `reason`。占用代次变化时需重新核对。不能用它接管活动进程或资源中心分配的板卡。
 
 #### 板卡维护者的恢复权限
 
@@ -509,6 +528,10 @@ SSH 会话仍可能被其他客户端使用，操作前应协调操作者，避�
 
 ## USB、存储与刷机
 
+需要让 AI 准备 OTA 测试环境时，可将 [DeckLab 刷机技能示例](../../.claude/skills/decklab-flash/SKILL.md)
+保存为客户端项目中的 `.claude/skills/decklab-flash/SKILL.md`。DeckLab 源码仓库中已包含此文件。
+工位安装包只在离线文档中提供示例，启用技能后仍需按本文配置 MCP 授权。
+
 USB 下载设备可独立于串口使用。首页“Agent 接入”生成的**全部设备授权**可以调用
 `list_flash_targets` 发现尚未识别的设备，再用 `probe_flash_target` 读取能力。
 单设备授权只能操作已核实为该序列号的 USB 目标，不能扫描所有 USB 或探测未知目标；
@@ -567,8 +590,9 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 
 刷机进入支持跳过的回读阶段后，主访问客户端可在操作者明确确认时调用 `skip_flash_verification`。传入原任务编号、当前任务的 USB 目标与代次，以及 `confirm_skip=true`。任务若已切换到临时加载器，使用回执中的 `prepared_target_generation`。旧版固定板卡绑定使用已登记板卡目标。提交应答丢失时按原任务查询。回执中的 `verify_skip_requested` 表示已接受请求，最终的 `verify_result` 表示实际校验结果。
 
-以下刷机工具的 `target` 二选一：已登记设备使用 `{"device":"设备完整 key 或序列号"}`；
-自动发现设备使用下面的对象，值必须来自发现或探测结果，不能根据 USB 端口猜测：
+`get_board_stage`、`reboot_to_bootrom` 等设备工具的 `device` 是字符串。刷机工具的 `target` 是对象。
+`flash_capabilities`、`download_image`、`create_flash_artifact` 也可接受 `{"device":"设备完整 key 或序列号"}`。
+探盘、预览和提交写入都需要以下 USB 目标。直接使用已核实的 `flash_target`，不要根据接口位置或 IP 猜测。
 
 ```json
 {"target_id":"0123456789abcdef01234567","target_generation":"实际返回的连接代次"}
@@ -577,12 +601,16 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 通常按以下顺序调用：
 
 1. `list_flash_targets` → `probe_flash_target` → `flash_capabilities`，保留目标和 `binding_revision`。
-   BootROM 阶段可能还读不到 EEPROM，进入匹配的 RAM 环境后才关联物理编号；不会改写序列号。
+   已通过 `reboot_to_bootrom` 取得核实目标时可直接读能力。若 `storage_inventory_supported=true`，
+   用 `inspect_flash_disks(target, binding_revision, request_id)` 查盘号和容量。任务完成后读取
+   `result.storage_inventory.default_storage`、`storages[].id` 和容量，使用 `result.target_generation` 更新目标并刷新能力。
+   备份 NOR 或交互选分区才需要 `read_device_storage` 工作区。
 2. 使用 `list_images` 返回的 URL 调用 `download_image`，或创建上传、按返回的 `received`
    字节位置追加 Base64 数据（每次最多 60000 字符）、再 `seal_artifact`。
    下载返回任务 ID，用 `get_task` 等待完成，从 `result.artifact.id` 取得镜像 ID。
 3. 需要换分区表时，从 `list_downloaded_images` 的镜像准备回执查看 `result.preparation.catalogue`。需要生成准备回执时，调用 `prepare_cached_image` 并查询原任务。用 `select_image_partition_table` 指定目标镜像、来源镜像、分区表名称和要替换的默认表。从任务结果取得新镜像 ID 后再预览，原镜像仍可选。
-4. `preview_flash` 指定 `mode="full"` 可一次预览整包，不用逐项勾选；
+4. `preview_flash` 指定 `mode="full"` 预览整包，`target_storage` 传入获准系统盘的 ID。
+   若 `result.plan.warnings` 提示保留 NOR，请核对原固件与新系统的兼容性。不能仅根据发行版推断是否需要更新固件。
    `mode="partitions"` 则传入 `selections`，每项含 `storage`、`partition` 和可选 `artifact_id`。
    整包可用 `firmware_artifact_id` 选择独立固件包，也可用 `firmware_table` 选择系统镜像包内的 NOR 分区表。
    使用目标板的维护者授权或主访问凭据、已核实的 USB 目标和新的 `request_id` 提交。通过 `get_task(request_id=…)`
@@ -598,15 +626,23 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
    `get_flash_events` 从 `after=0` 开始，后续用 `next_after`；`truncated_before` 提示事件缓存空档。
    成功提交不代表刷写成功，还需检查终态及 `flash.write_result`、`flash.verify_result`。
 
-工位管理员和目标板维护者都可以执行 URL 极速刷机。若 `flash_capabilities` 返回 `stream_prepare_only=true`，先调用 `prepare_stream_flash`，传入
+工位管理员和目标板维护者都可以执行 URL 极速刷机。`stream_flash` 和 `prepare_stream_flash` 的
+`system_storage` 可省略。已核实的 K3 临时加载器会在写入前读取当前清单，用 `default_storage` 解析自动选择。
+用户指定了盘时，传入清单里匹配的 ID，例如 `nvme:0` 或 `scsi:0`。`usb:0` 指接在板上的 USB 盘。
+若同一调用者在当前连接的探盘记录里没有该盘，工位在受理前返回 409 和可用盘号。实时清单缺盘或自动选择无默认盘时，任务在写入前失败。
+K1 和不支持探盘的加载器沿用原有选盘规则。只刷 NOR 时省略系统盘。流式刷写要同时更新系统和 NOR，
+需同一归档包含匹配的两种载荷且均已获准，再指定 `media=["system","nor"]`。独立固件包走普通整包预览。
+
+若 `flash_capabilities` 返回 `stream_prepare_only=true`，先调用 `prepare_stream_flash`，传入
 USB 目标、绑定版本、镜像 URL、介质，以及本次准备的 `request_id`。工位只加载 RAM 中的临时加载器。
 用 `get_task(request_id=…)` 读取 `result.stream_preparation`，核对其中的镜像、介质和新 USB 代次。
-取得用户对该范围的写入授权后，用准备任务编号、新 USB 代次和另一个 `request_id`
+取得用户对该范围的写入授权后，用准备任务编号、`result.stream_preparation.target_generation` 和另一个 `request_id`
 通过原凭证调用 `confirm_prepared_stream_flash`。工位使用准备时保存的选项。提交应答丢失时查确认请求的编号。
 
 若极速刷机失败，且 `get_task` 显示 `flash.write_result="not-started"` 并返回 `flash.builtin_layout.choices`，
 核对任务里的原目标盘、介质和候选分区表。得到具体写入授权后，调用 `confirm_stream_flash_layout`，
-提供原任务 ID、原 USB 目标、选中项的 `archive_sha256` 和新操作的 `request_id`。
+提供失败任务的 ID、`flash.target_id` 和 `flash.target_generation`，把选中项的 `archive_sha256` 传给
+`layout_sha256`，并使用新的 `request_id`。不要沿用更早的 BootROM 代次。
 提交结果未知时，按该请求编号查回执。
 
 用 `read_device_storage` 备份或替换 NOR 分区。默认先备份完整 NOR，再读取系统盘分区和版本。
@@ -614,7 +650,7 @@ USB 目标、绑定版本、镜像 URL、介质，以及本次准备的 `request
 `read_system=false` 可只备份 NOR。任务进入 `awaiting-selection` 后，备份信息位于
 `task.flash.nor_before`，系统盘信息位于 `task.flash.storage_inventory`。
 调用 `get_artifact` 获得备份的 `download_path` 和 SHA-256，从 `/mcp` 的同一站点使用同一 Bearer 授权通过 HTTP 下载。
-只读取时可用 `cancel_task` 释放工作区。默认备份继续保留。使用 `temporary_snapshot=true` 时，工作区结束后可回收快照。
+只读取时可用 `cancel_task` 请求关闭工作区，等原任务进入终态并核对占用释放。默认备份继续保留。使用 `temporary_snapshot=true` 时，工作区结束后可回收快照。
 若要保留这份临时快照，可在确认已核对的分区写入计划时传 `retain_backup=true`。
 
 要继续替换分区，使用该任务 `flash_targets` 中的 ID 和 `generation`（作为 `target_generation`），

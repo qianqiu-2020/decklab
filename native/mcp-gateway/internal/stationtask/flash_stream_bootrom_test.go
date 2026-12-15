@@ -75,7 +75,12 @@ func TestBootROMStreamPreparationFencesExactFinalConfirmation(t *testing.T) {
 	prep.Cleanup, prep.Action, prep.Result = true, "finish", json.RawMessage(`{"ok":true,"write_result":"completed"}`)
 	_, err = flashPreviewJournal(ctx, db, prep)
 	checkManualRecoveryFailure(t, err, 400, flashPreviewInvalid.Detail)
-	prep.Result = nil
+	for _, disk := range []string{"", "usb:0", "auto", "active"} {
+		prep.Result, _ = json.Marshal(disk)
+		_, err = flashPreviewJournal(ctx, db, prep)
+		checkManualRecoveryFailure(t, err, 400, flashPreviewInvalid.Detail)
+	}
+	prep.Result, _ = json.Marshal(prep.StreamOptions.Storage)
 	call("finish")
 	receipt := ReadReceipt(ctx, db, ReceiptQuery{Actor: prep.Actor, RequestID: &prep.RequestID})
 	var result struct {

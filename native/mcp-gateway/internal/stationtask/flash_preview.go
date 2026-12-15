@@ -77,6 +77,7 @@ type flashPreviewBinding struct {
 	ObservedLoader   bool                `json:"prepared_loader_observed,omitempty"`
 	Operation        string              `json:"operation,omitempty"`
 	StreamOptions    *flashStreamOptions `json:"stream_options,omitempty"`
+	PreparedStorage  string              `json:"prepared_system_storage,omitempty"`
 	WriteResult      string              `json:"write_result,omitempty"`
 }
 
@@ -97,6 +98,9 @@ func (d flashPreviewBinding) valid(id string) bool {
 	}
 	if d.StreamOptions != nil && (!d.BootROM || d.Chip != "k3" || d.Operation != flashStreamPrepareOperation || d.WriteResult != "not-started" ||
 		!validBootROMStreamOptions(*d.StreamOptions)) || d.StreamOptions == nil && d.Operation != "" {
+		return false
+	}
+	if d.PreparedStorage != "" && (!d.ObservedLoader || d.StreamOptions == nil || !d.StreamOptions.acceptsSystemDisk(d.PreparedStorage)) {
 		return false
 	}
 	if d.FinalGeneration == "" {
@@ -402,7 +406,7 @@ func finishFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest
 			return flashPreviewInvalid
 		}
 		if d.StreamOptions != nil {
-			if err := completeBootROMStreamPreparation(req, d, result); err != nil {
+			if err := completeBootROMStreamPreparation(req, &d, result); err != nil {
 				return err
 			}
 		} else {

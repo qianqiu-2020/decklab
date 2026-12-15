@@ -96,7 +96,23 @@ func tuningReceipt(config object) object {
 	}
 	return object{"port": config["port"], "scope": config["scope"], "board_serial": config["board_serial"], "measured_at": config["measured_at"], "tuning": config["tuning"]}
 }
-func (a *diskAttempt) stream(j *job, payload object) error {
+
+func (a *diskAttempt) streamStorage(j *job, requested string) (string, error) {
+	if err := a.check(j); err != nil {
+		return "", err
+	}
+	inventory, err := a.inventoryAtLoader(j)
+	if err != nil {
+		return "", err
+	}
+	raw, err := flashDocument(inventory, 65536)
+	if err != nil {
+		return "", err
+	}
+	return stationtask.StreamStorage(raw, requested)
+}
+
+func (a *diskAttempt) stream(j *job, payload object, inspectSystem bool) error {
 	p := streamProgress{a: a, j: j, state: object{}}
 	q := a.record("finish")
 	config := a.tuning(j.s)
@@ -105,6 +121,14 @@ func (a *diskAttempt) stream(j *job, payload object) error {
 	}
 	var result object
 	e := a.issue(j)
+	selected, checkFailed := "", false
+	if e == nil && inspectSystem {
+		selected, e = a.streamStorage(j, text(payload, "system_storage"))
+		checkFailed = e != nil
+		if e == nil {
+			payload["system_storage"] = selected
+		}
+	}
 	if e == nil {
 		result, e = j.flashWork(4*time.Hour, func() error { return a.check(j) }, true, func(ctx context.Context) (object, error) {
 			return j.s.flashRun(ctx, "stream-flash", payload, p.event)
@@ -113,6 +137,8 @@ func (a *diskAttempt) stream(j *job, payload object) error {
 	if e == nil {
 		if result["ok"] != true || result["write_result"] != "completed" {
 			e = problem(502, "URL flash executor did not confirm all writes")
+		} else if selected != "" && result["system_disk"] != selected {
+			e = problem(502, "URL flash executor did not confirm the selected system disk")
 		} else {
 			out := stationtask.StreamResult(result)
 			out["flash_configuration"] = tuningReceipt(config)
@@ -128,7 +154,17 @@ func (a *diskAttempt) stream(j *job, payload object) error {
 		q.Error = flashFailure(e)
 		q.Cancelled = errors.Is(e, context.Canceled) || q.Error == "task cancelled"
 		var failed *stationflash.Failure
-		if errors.As(e, &failed) && failed.Code != "" && len(failed.Code) <= 80 {
+		if checkFailed && confirmedCleanup(e) && !q.Cancelled {
+			// No stream executor was dispatched. This evidence cannot be used
+			// once the streaming call has begun, even on a missing receipt.
+			q.FailureCode = "storage-inspection-failed"
+			var disk *stationtask.StorageUnavailable
+			if errors.As(e, &disk) {
+				q.FailureCode = disk.Code
+			}
+			q.Error += ": " + q.FailureCode
+			q.Result = json.RawMessage(`{"write_result":"not-started"}`)
+		} else if errors.As(e, &failed) && failed.Code != "" && len(failed.Code) <= 80 {
 			q.FailureCode = failed.Code
 			q.Error = "URL flash executor failed"
 			if failed.DiagnosticID != "" {
@@ -139,7 +175,9 @@ func (a *diskAttempt) stream(j *job, payload object) error {
 			delete(out, "ok")
 			delete(out, "write_result")
 			if !p.writing && confirmedCleanup(e) {
-				if failed.Code == "stream-layout-builtin-available" && payload["use_builtin_layout"] != true && text(failed.Outcome, "system_disk") != "" {
+				disk := text(failed.Outcome, "system_disk")
+				if failed.Code == "stream-layout-builtin-available" && payload["use_builtin_layout"] != true &&
+					disk != "" && (selected == "" || selected == disk) {
 					out["builtin_layout"] = object{"system_disk": failed.Outcome["system_disk"], "choices": failed.Outcome["builtin_layouts"], "recommended_sha256": failed.Outcome["recommended_layout"]}
 				} else if failed.Outcome["write_result"] == "not-started" {
 					out["write_result"] = "not-started"

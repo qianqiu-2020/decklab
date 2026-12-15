@@ -785,10 +785,10 @@ assert sys.argv[2] == '--request'
 q = json.loads(Path(sys.argv[3]).read_text())
 if sys.argv[1] == 'stream-flash':
     assert q['source_url'] == 'https://images.example.test/k3/test.tar'
-    assert q['reset_after'] is False and q['system_storage'] == 'mmc:0'
+    assert q['reset_after'] is False and q['system_storage'] == 'nvme:0'
     with (root / 'streams').open('a') as f:
         f.write('1')
-    result = dict(ok=True, write_result='completed', system_disk='mmc:0', verify_result='archive-sha256')
+    result = dict(ok=True, write_result='completed', system_disk='nvme:0', verify_result='archive-sha256')
     print(json.dumps(dict(event='result', result=result)))
     sys.exit()
 if sys.argv[1] == 'snapshot-nor':
@@ -1042,7 +1042,18 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             self.assertEqual(rpc('confirm_flash_selection', **confirm)['task']['id'],workspace)
             self.assertEqual((base / 'executions').read_text(),'111')
             stream = dict(target=target, url='https://images.example.test/k3/test.tar', reset_after=False,
-                          request_id=secrets.token_hex(12), system_storage='mmc:0')
+                          request_id=secrets.token_hex(12))
+            wrong = dict(stream, request_id=secrets.token_hex(12), system_storage='usb:0')
+            response = request('/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                                        'params': {'name': 'stream_flash', 'arguments': wrong}})['result']
+            self.assertTrue(response['isError'])
+            detail = response['structuredContent']
+            self.assertEqual((detail['code'], detail['status'], detail['available']),
+                             ('storage-not-found', 409, ['nvme:0']))
+            self.assertEqual(detail['message'], 'storage usb:0 not found; available: nvme:0')
+            self.assertIn('inspect_flash_disks', detail['hint'])
+            self.assertIn('usb:0', response['content'][0]['text'])
+            self.assertFalse((base / 'streams').exists())
             streaming = rpc('stream_flash', **stream)['task']
             for _ in range(80):
                 status = request('/api/task?id=' + streaming['id'])['task']
@@ -1051,6 +1062,7 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
                 time.sleep(.05)
             self.assertEqual(status['state'], 'completed', status.get('error'))
             self.assertEqual(status['flash']['verify_result'], 'archive-sha256')
+            self.assertEqual(status['flash']['system_disk'], 'nvme:0')
             self.assertEqual(rpc('stream_flash', **stream)['task']['id'], streaming['id'])
             self.assertEqual(rpc('get_task', task_id=streaming['id'])['task'], status)
             self.assertEqual((base / 'streams').read_text(), '1')

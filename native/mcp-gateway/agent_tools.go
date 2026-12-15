@@ -15,7 +15,7 @@ func agentResult(ctx context.Context, s *stationapi.Session, name string, raw js
 	}
 	result, e := s.Agent(ctx, name, args)
 	if e != nil {
-		return toolError(e.Error())
+		return toolFailure(e)
 	}
 	if name == "get_device_agent_frame" {
 		return desktopImageResult(result)

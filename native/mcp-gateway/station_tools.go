@@ -21,7 +21,7 @@ func stationQuery(ctx context.Context, server *stationapi.Server, h http.Header,
 	}
 	raw, err := stationRead(ctx, server, h, route)
 	if err != nil {
-		return toolError(err.Error())
+		return toolFailure(err)
 	}
 	if name == "list_devices" {
 		var opts stationapi.DirectoryOptions
@@ -31,11 +31,11 @@ func stationQuery(ctx context.Context, server *stationapi.Server, h http.Header,
 		if opts.Device != "" || opts.Compact {
 			result, err := stationapi.Decode(raw)
 			if err != nil {
-				return toolError(err.Error())
+				return toolFailure(err)
 			}
 			result, err = stationapi.Directory(result, opts)
 			if err != nil {
-				return toolError(err.Error())
+				return toolFailure(err)
 			}
 			return stationResult(result)
 		}
@@ -125,11 +125,11 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 			e = a.Current(args)
 		}
 		if e != nil {
-			return toolError(e.Error())
+			return toolFailure(e)
 		}
 		result, e := read(session, ctx, a, args)
 		if e != nil {
-			return toolError(e.Error())
+			return toolFailure(e)
 		}
 		return stationResult(a.WithSelection(result))
 	}
@@ -140,7 +140,7 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		}
 		result, err := session.TitanX(ctx, name, args)
 		if err != nil {
-			return toolError(err.Error())
+			return toolFailure(err)
 		}
 		return stationResult(result)
 	}
@@ -160,7 +160,7 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		}
 		result, e := session.Flash(ctx, name, args)
 		if e != nil {
-			return toolError(e.Error())
+			return toolFailure(e)
 		}
 		return stationResult(result)
 	}
@@ -171,7 +171,7 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		}
 		a, e := stationAttachment(ctx, server, h, args)
 		if e != nil {
-			return toolError(e.Error())
+			return toolFailure(e)
 		}
 		run := session.Action
 		if stationapi.CaseTool(name) {
@@ -179,7 +179,7 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		}
 		result, e := run(ctx, a, name, args)
 		if e != nil {
-			return toolError(e.Error())
+			return toolFailure(e)
 		}
 		if name == "get_artifact" && result["download_path"] != nil {
 			if path, ok := result["download_path"].(string); ok {
@@ -201,11 +201,11 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		}
 		directoryRaw, e := stationRead(ctx, server, h, "/api/devices")
 		if e != nil {
-			return toolError(e.Error())
+			return toolFailure(e)
 		}
 		directory, e := stationapi.Decode(directoryRaw)
 		if e != nil {
-			return toolError(e.Error())
+			return toolFailure(e)
 		}
 		baseline, _ := args["baseline_device"].(string)
 		target, _ := args["target_device"].(string)
@@ -214,11 +214,11 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		}
 		left, e := stationapi.Select(directory, baseline)
 		if e != nil {
-			return toolError(e.Error())
+			return toolFailure(e)
 		}
 		right, e := stationapi.Select(directory, target)
 		if e != nil {
-			return toolError(e.Error())
+			return toolFailure(e)
 		}
 		if left.Serial == "" || right.Serial == "" {
 			return toolError("Boot comparison requires identified boards")
@@ -257,7 +257,7 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		}
 		a, e := stationAttachment(ctx, server, h, args)
 		if e != nil {
-			return toolError(e.Error())
+			return toolFailure(e)
 		}
 		if name == "get_task" {
 			data, err = session.GetTask(ctx, a, args)
@@ -291,7 +291,7 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		return nil
 	}
 	if err != nil {
-		return toolError(err.Error())
+		return toolFailure(err)
 	}
 	return stationResult(data)
 }

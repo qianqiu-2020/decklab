@@ -29,10 +29,6 @@ type catalog struct {
 	Tools          []*mcp.Tool         `json:"tools"`
 }
 
-func toolError(message string) *mcp.CallToolResult {
-	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
-}
-
 func bridgeHandler(tool *mcp.Tool, c *catalog) (mcp.ToolHandler, error) {
 	data, err := json.Marshal(tool.InputSchema)
 	if err != nil {
@@ -53,7 +49,7 @@ func bridgeHandler(tool *mcp.Tool, c *catalog) (mcp.ToolHandler, error) {
 		}
 		var instance any
 		if json.Unmarshal(args, &instance) != nil || validator.Validate(instance) != nil {
-			return toolError("Invalid arguments for " + tool.Name + "; see the tool's input schema"), nil
+			return invalidArguments(tool.Name, &schema, instance), nil
 		}
 		if req.Extra == nil || req.Extra.Header.Get("Authorization") == "" {
 			return toolError("Missing request credential"), nil

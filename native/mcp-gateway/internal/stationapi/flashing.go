@@ -40,10 +40,11 @@ func (v flashScope) fields() Object {
 func (s *Session) flashScope(ctx context.Context, t Object, check, board bool) (flashScope, error) {
 	v := flashScope{ID: str(t, "target_id"), Generation: str(t, "target_generation")}
 	device, serial := str(t, "device"), str(t, "serial")
-	invalid := errors.New("Choose a registered device OR a USB target_id with target_generation")
 	mismatch := failure("usb-target-serial-mismatch", "USB target does not match the selected board serial")
 	if device != "" {
 		if !board || v.ID != "" || v.Generation != "" {
+			invalid := failure("invalid-arguments", "Use target.device only for a board selector, or target.target_id and target.target_generation together for USB")
+			invalid.Detail["field"] = "target"
 			return v, invalid
 		}
 		a, e := s.Select(ctx, device)
@@ -56,8 +57,12 @@ func (s *Session) flashScope(ctx context.Context, t Object, check, board bool) (
 		v.Attachment = a
 		return v, nil
 	}
-	if !receiptID.MatchString(v.ID) || !receiptID.MatchString(v.Generation) {
-		return v, invalid
+	for _, field := range []string{"target_id", "target_generation"} {
+		if !receiptID.MatchString(str(t, field)) {
+			invalid := failure("invalid-arguments", "target."+field+" must be the 24-character lowercase hex value from the USB receipt")
+			invalid.Detail["field"] = "target." + field
+			return v, invalid
+		}
 	}
 	if check && (serial != "" || s.hasCachedLease()) {
 		status, e := s.Get(ctx, Attachment{}, "/api/flash-capabilities", v.fields())

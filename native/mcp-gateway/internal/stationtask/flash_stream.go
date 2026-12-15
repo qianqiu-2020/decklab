@@ -283,6 +283,9 @@ func acceptFlashStream(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	if err := validateBootROMStreamConfirmation(ctx, tx, d, req.Actor); err != nil {
 		return flashPrepareReply{}, err
 	}
+	if err := checkInspectedStorage(ctx, tx, d, req.Actor); err != nil {
+		return flashPrepareReply{}, err
+	}
 	details := map[string]json.RawMessage{
 		"write_result": json.RawMessage(`"not-started"`), "verify_result": json.RawMessage(`"not-started"`),
 		"boot_result": json.RawMessage(`"not-requested"`),

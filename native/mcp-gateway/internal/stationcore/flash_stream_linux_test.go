@@ -14,6 +14,13 @@ import (
 
 const streamLink = "https://images.example.test/k3/system.tar.gz"
 
+func streamInventoryFixture() object {
+	raw := diskInventoryFixture()
+	raw["storages"].([]any)[0].(object)["id"] = "mmc:0"
+	raw["default_storage"] = "mmc:0"
+	return raw
+}
+
 func TestStreamThroughCollector(t *testing.T) {
 	for _, tc := range []string{"system", "mixed", "layout", "lost", "invalid", "old", "wrong-disk", "no-write", "spoof-preflight"} {
 		t.Run(tc, func(t *testing.T) {
@@ -22,6 +29,9 @@ func TestStreamThroughCollector(t *testing.T) {
 			sha := strings.Repeat("a", 64)
 			f.s.config.FlashFlags = func(context.Context) map[string]bool { return map[string]bool{"stream_flash_v2": tc != "old"} }
 			p := f.diskSetup(t, func(ctx context.Context, op string, q object, sink stationflash.EventSink) (object, error) {
+				if op == "storage-inventory" {
+					return streamInventoryFixture(), nil
+				}
 				n := calls.Add(1)
 				if op != "stream-flash" || q["source_url"] != streamLink || q["system_storage"] != "mmc:0" || q["reset_after"] != true {
 					t.Errorf("wrong request %s %+v", op, q)
@@ -148,7 +158,12 @@ func TestStreamPreparationRequiresConfirmation(t *testing.T) {
 		case "prepare":
 			prepares.Add(1)
 			return object{"prepared": true, "final_checked": true, "write_result": "not-started", "final_device": child(testUSB(43, ""), "device"), "final_identity": object{"serialno": "BOARD-1", "eeprom-serial": "BOARD-1"}}, nil
+		case "storage-inventory":
+			return streamInventoryFixture(), nil
 		case "stream-flash":
+			if q["system_storage"] != "mmc:0" {
+				t.Error("did not pin the prepared disk")
+			}
 			writes.Add(1)
 			if q["source_url"] != streamLink {
 				t.Error("wrong url")
@@ -172,16 +187,24 @@ func TestStreamPreparationRequiresConfirmation(t *testing.T) {
 	p := usbParams(d)
 	maps.Copy(p, object{"serial": "BOARD-1", "prepare_only": true, "binding_revision": 1, "request_id": randomID(), "url": streamLink})
 	run := func(m object) string { return text(child(f.call(t, "flash-stream", m, 202), "task"), "id") }
+	direct := maps.Clone(p)
+	delete(direct, "prepare_only")
+	delete(direct, "binding_revision")
+	refusal := f.call(t, "flash-stream", direct, 409)
+	if refusal["code"] != "stream-prepare-required" || refusal["target_generation"] != p["target_generation"] || !strings.Contains(text(refusal, "error"), "prepare_stream_flash") {
+		t.Fatal(refusal)
+	}
 	id := run(p)
 	task := f.waitJob(t, id)
 	receipt := child(child(task, "result"), "stream_preparation")
-	if task["state"] != "completed" || receipt == nil || run(p) != id || prepares.Load() != 1 || writes.Load() != 0 {
+	if task["state"] != "completed" || receipt["system_storage"] != "mmc:0" || run(p) != id || prepares.Load() != 1 || writes.Load() != 0 {
 		t.Fatal(task)
 	}
 	delete(p, "prepare_only")
 	delete(p, "binding_revision")
 	p["request_id"], p["prepared_stream_from"], p["target_generation"] = randomID(), id, receipt["target_generation"]
-	for k, v := range (object{"url": "https://images.example.test/k3/other.tar", "reset_after": false, "target_generation": d["generation"], "prepared_stream_from": randomID()}) {
+	p["system_storage"] = receipt["system_storage"]
+	for k, v := range (object{"system_storage": "auto", "url": "https://images.example.test/k3/other.tar", "reset_after": false, "target_generation": d["generation"], "prepared_stream_from": randomID()}) {
 		bad := maps.Clone(p)
 		bad[k] = v
 		f.call(t, "flash-stream", bad, 409)
@@ -192,4 +215,100 @@ func TestStreamPreparationRequiresConfirmation(t *testing.T) {
 	}
 	p["request_id"] = randomID()
 	f.call(t, "flash-stream", p, 409)
+}
+
+func TestStreamUsesCurrentStorageInventory(t *testing.T) {
+	for _, tc := range []string{"inspected", "unknown", "automatic", "explicit", "missing-default", "changed", "nor-only", "wrong-receipt", "wrong-layout"} {
+		t.Run(tc, func(t *testing.T) {
+			f := apiStation(t, false)
+			f.s.config.FlashFlags = func(context.Context) map[string]bool { return map[string]bool{"stream_flash_v2": true} }
+			var scans, writes atomic.Int32
+			p := f.diskSetup(t, func(_ context.Context, op string, q object, _ stationflash.EventSink) (object, error) {
+				switch op {
+				case "nor-read-profile":
+					return maps.Clone(child(q, "profile")), nil
+				case "storage-inventory":
+					n := scans.Add(1)
+					raw := diskInventoryFixture()
+					other := maps.Clone(raw["storages"].([]any)[0].(object))
+					other["id"] = "scsi:0"
+					raw["storages"] = append(raw["storages"].([]any), other)
+					raw["default_storage"] = "scsi:0"
+					if tc == "missing-default" {
+						delete(raw, "default_storage")
+					}
+					if tc == "changed" && n == 2 {
+						raw["storages"] = []any{other}
+					}
+					return raw, nil
+				case "stream-flash":
+					writes.Add(1)
+					disk := "scsi:0"
+					if tc == "explicit" {
+						disk = "nvme:0"
+					}
+					if tc != "nor-only" && q["system_storage"] != disk {
+						t.Errorf("selected %v, want %s", q["system_storage"], disk)
+					}
+					if tc == "wrong-layout" {
+						sha := strings.Repeat("a", 64)
+						return nil, &stationflash.Failure{Code: "stream-layout-builtin-available", Outcome: object{
+							"system_disk": "nvme:0", "recommended_layout": sha,
+							"builtin_layouts": []any{object{"name": "layout.bin", "family": "debian", "archive_sha256": sha}}}}
+					}
+					if tc == "wrong-receipt" {
+						disk = "nvme:0"
+					}
+					return object{"ok": true, "write_result": "completed", "system_disk": disk}, nil
+				}
+				t.Errorf("unexpected operation %s", op)
+				return nil, context.Canceled
+			})
+			if tc == "inspected" || tc == "changed" {
+				id := text(child(f.call(t, "task-start", p, 202), "task"), "id")
+				task := f.waitJob(t, id)
+				if task["state"] != "completed" {
+					t.Fatal(task)
+				}
+				p["target_generation"] = child(task, "result")["target_generation"]
+			}
+			for _, k := range []string{"kind", "binding_revision", "inventory_only", "read_system"} {
+				delete(p, k)
+			}
+			p["request_id"], p["url"] = randomID(), streamLink
+			switch tc {
+			case "inspected", "unknown":
+				p["system_storage"] = "usb:0"
+			case "changed", "explicit":
+				p["system_storage"] = "nvme:0"
+			case "nor-only":
+				p["media"] = []string{"nor"}
+			}
+			if tc == "inspected" {
+				resp := f.call(t, "flash-stream", p, 409)
+				if resp["code"] != "storage-not-found" || !strings.Contains(text(resp, "error"), "storage usb:0 not found; available: nvme:0, scsi:0") || len(resp["available"].([]any)) != 2 || scans.Load() != 1 || writes.Load() != 0 {
+					t.Fatalf("refusal %+v, scans %d, writes %d", resp, scans.Load(), writes.Load())
+				}
+				return
+			}
+			run := func() string { return text(child(f.call(t, "flash-stream", p, 202), "task"), "id") }
+			id := run()
+			task := f.waitJob(t, id)
+			if run() != id {
+				t.Fatal("duplicate task")
+			}
+			if tc == "automatic" || tc == "explicit" || tc == "nor-only" {
+				if writes.Load() != 1 || task["state"] != "completed" || tc == "nor-only" && scans.Load() != 0 {
+					t.Fatal(task)
+				}
+			} else if tc == "wrong-receipt" || tc == "wrong-layout" {
+				flash := child(task, "flash")
+				if writes.Load() != 1 || task["state"] != "failed" || flash["write_result"] != "partial-or-unknown" || flash["builtin_layout"] != nil {
+					t.Fatal(task)
+				}
+			} else if task["state"] != "failed" || child(task, "flash")["write_result"] != "not-started" || !strings.Contains(text(task, "error"), "available:") || writes.Load() != 0 {
+				t.Fatal(task)
+			}
+		})
+	}
 }

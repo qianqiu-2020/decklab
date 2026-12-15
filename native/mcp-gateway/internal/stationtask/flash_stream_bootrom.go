@@ -34,13 +34,27 @@ type flashStreamPreparedTarget struct {
 	Revision   int    `json:"binding_revision"`
 }
 
-func completeBootROMStreamPreparation(req flashPreviewRequest, d flashPreviewBinding, result map[string]json.RawMessage) error {
+func (o flashStreamOptions) acceptsSystemDisk(disk string) bool {
+	return slices.Contains(o.Media, "system") && (o.Storage == "auto" || o.Storage == disk) &&
+		disk != "auto" && disk != "active" && flashStreamStorage.MatchString(disk)
+}
+
+func completeBootROMStreamPreparation(req flashPreviewRequest, d *flashPreviewBinding, result map[string]json.RawMessage) error {
 	if d.FinalGeneration == "" || req.Generation != d.FinalGeneration || req.PlanID != "" ||
-		len(req.PlanDocument) != 0 || len(req.Result) != 0 {
+		len(req.PlanDocument) != 0 {
 		return flashPreviewInvalid
 	}
 	prepared := flashStreamPreparedTarget{flashStreamOptions: *d.StreamOptions, TargetID: d.TargetID,
 		Generation: d.FinalGeneration, Serial: d.Serial, Revision: d.Revision}
+	// Keep the originally requested options for idempotency. Pin an automatic
+	// choice to the concrete disk the caller will review and confirm.
+	if len(req.Result) != 0 || slices.Contains(prepared.Media, "system") {
+		var selected string
+		if json.Unmarshal(req.Result, &selected) != nil || !prepared.acceptsSystemDisk(selected) {
+			return flashPreviewInvalid
+		}
+		d.PreparedStorage, prepared.Storage = selected, selected
+	}
 	encoded, err := json.Marshal(prepared)
 	if err != nil {
 		return err
@@ -83,7 +97,10 @@ func validateBootROMStreamConfirmation(ctx context.Context, tx *sql.Tx, d flashS
 	if preparationActor != actor {
 		return flashStreamConfirmation
 	}
-	options, requested := prepared.StreamOptions, d.flashStreamOptions
+	options, requested := *prepared.StreamOptions, d.flashStreamOptions
+	if prepared.PreparedStorage != "" {
+		options.Storage = prepared.PreparedStorage
+	}
 	if options.Source != requested.Source || options.Checksum != requested.Checksum || options.Storage != requested.Storage ||
 		options.Reset != requested.Reset || options.Memory != requested.Memory || options.Verify != requested.Verify ||
 		!slices.Equal(options.Media, requested.Media) {

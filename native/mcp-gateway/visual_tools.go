@@ -14,7 +14,7 @@ func visualResult(ctx context.Context, s *stationapi.Session, name string, raw j
 	}
 	data, err := s.Visual(ctx, name, args)
 	if err != nil {
-		return toolError(err.Error())
+		return toolFailure(err)
 	}
 	if name == "get_visual_case_replay" || name == "get_board_visual_test" {
 		return desktopImageResult(data)

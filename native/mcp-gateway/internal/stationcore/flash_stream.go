@@ -210,11 +210,23 @@ func (s *Station) startStream(r request) (int, object, error) {
 		a.q.StreamOptions = &in.opts
 		return a.launch(s, r, func(j *job) error {
 			err := a.prepareStream(j)
-			return a.finish(j, a.record("finish"), err)
+			end := a.record("finish")
+			if err == nil && slices.Contains(o.Media, "system") {
+				var selected string
+				selected, err = a.streamStorage(j, o.Storage)
+				if err == nil {
+					end.Result, err = json.Marshal(selected)
+				}
+			}
+			return a.finish(j, end, err)
 		})
 	}
 	if len(child(a.profile, "bootrom_identity")) != 0 {
-		return 409, nil, problem(409, "URL flash requires a verified local USB loader")
+		if chip == "k3" && a.canReadNOR(s) {
+			return 409, object{"code": "stream-prepare-required", "target_id": a.q.TargetID, "target_generation": a.q.Generation},
+				problem(409, "BootROM requires prepare_stream_flash first. Review its new loader generation before confirming.")
+		}
+		return 409, nil, problem(409, "URL flash requires a verified local USB loader. Check flash_capabilities for this target.")
 	}
 	a.q.Details, e = flashDocument(struct {
 		stationtask.StreamOptions
@@ -247,7 +259,8 @@ func (s *Station) startStream(r request) (int, object, error) {
 	if o.OriginalID != "" {
 		payload["use_builtin_layout"] = true
 	}
-	return a.launch(s, r, func(j *job) error { return a.stream(j, payload) })
+	inspectSystem := chip == "k3" && a.canReadNOR(s) && slices.Contains(o.Media, "system")
+	return a.launch(s, r, func(j *job) error { return a.stream(j, payload, inspectSystem) })
 }
 
 func (a *diskAttempt) prepareStream(j *job) error {

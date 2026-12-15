@@ -1,0 +1,35 @@
+---
+name: decklab-flash
+description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像，或为 Bianbu、Debian 的 OTA 测试准备旧系统。适用于普通整包、URL 极速刷机、确认 USB 代次、排查任务占用和取消。仅在用户授权的板卡、磁盘和固件范围内操作。
+---
+
+# DeckLab 刷机
+
+每项新操作用唯一的 `request_id`，由 8 至 100 个 ASCII 字母、数字、下划线或短横线组成。**响应丢失只按原请求号查 `get_task`，不要重发。** 下文的 `result` 和 `flash` 均为完整回执中 `task` 下的字段。
+
+## 先选板，再选盘
+
+1. 用 `list_devices` 核对序列号、完整 key 和当前连接。板号不符、只知道 IP、同名或接线存疑时停下核对。不要从主机直开串口、调用本机 ADB 或使用项目配置里的密钥绕过 MCP。
+2. 用 `get_input_owner(device)` 查看占用。资源中心分配的板由中心管理。直接工位需要独占时，在同一 MCP 服务和凭据下 `claim_board`，长任务在过期前 `renew_board`。别人的活动占用不能接管。
+3. 已有核实的 USB 目标就复用。需要复位且已获授权时，调用 `reboot_to_bootrom(device, request_id)`，取得 `flash_target` 或原任务的 `result.flash_target`。检查板号。设备工具的 `device` 是字符串，刷写工具的 `target` 是对象，例如 `{"target_id":"…","target_generation":"…"}`。只复制回执中的这两个值及可选的 `serial`，不要传整份任务。
+4. 对 USB 目标调用 `flash_capabilities(target)`，取 `binding_revision`。只查盘号和容量时，若 `storage_inventory_supported` 为真，调用 `inspect_flash_disks(target, binding_revision, request_id)`。可能会加载 RAM。等任务完成，读取 `result.storage_inventory.default_storage` 和 `storages[].id`，核对容量和授权。换用 `result.target_generation` 并刷新能力。绑定版本变化时停止确认，核对板号和连接后重新预览。只批准刷某一盘时，即使默认盘不同也要明确指定获准的盘。找不到它就停止。刷机线不代表板上有 `usb:0`。
+5. 仅在需要 NOR 备份或交互选择分区时使用 `read_device_storage`。它可能在 `awaiting-selection` 保持占用。沿用该工作区任务做选择，或请求取消并等待终态，别另开写入任务。
+
+## 普通整包
+
+- **下载和预览**。用 `download_image(target, url, request_id)` 下载，若有可信摘要则带 `sha256`。从完成任务的 `result.artifact.id` 取镜像编号。用 `preview_flash(target, binding_revision, artifact_id, mode="full", target_storage, request_id)` 预览。核对 `result.plan` 的 `writes`、`erase_ranges`、`write_layout`、`warnings` 和校验方式。系统盘单刷保留原有 NOR，需核对固件与目标系统的兼容性。可从发行说明和板卡启动日志核对版本，无法确认时向操作者核实。确需更新时，先确认额外范围，使用独立包的 `firmware_artifact_id` 或同包的 `firmware_table` 重新预览。
+- **提交整包**。只在预览完成、计划可执行且用户同意具体写入范围后，使用预览的 `flash.prepared_target_generation`（缺省沿用预览目标）和 `result.plan.id`，调用 `start_flash(target, plan_id, binding_revision, request_id)`。如果任务等待选择，在原任务上先 `preview_flash_selection`，审核后再 `confirm_flash_selection`。
+
+## URL 极速
+
+- 用当前清单中获准的 ID 指定 `system_storage`，不要猜测或换盘。仅允许覆盖系统盘时传 `media=["system"]`。只有同一归档带匹配的固件且用户同意覆盖 NOR 时才能加入 `"nor"`。当能力报告 `stream_prepare_only=true`，先用 `prepare_stream_flash(target, binding_revision, url, system_storage, media, request_id)`。核对完成回执 `result.stream_preparation` 的 URL、介质、具体盘号和新 USB 代次，用 `confirm_prepared_stream_flash(target, task_id, request_id)` 提交。这里的 `target` 取准备回执中的 USB 二元组，`task_id` 是准备任务 ID，`request_id` 必须新建。确认响应丢失时查确认请求号，准备任务无法证明写入结果。
+- 支持直接流式刷写时，获准后使用 `stream_flash(target, url, system_storage, media, request_id)`。有可信的整包 SHA-256 时，在准备或直接提交时带 `sha256`。注意流式的整包校验在写入后结束。
+- **内置分区表**。只有原任务失败并报告 `stream-layout-builtin-available`、`flash.write_result="not-started"` 且列出 `flash.builtin_layout.choices` 时才考虑。核对原盘和分区表，得到明确批准后使用失败任务的 `flash.target_id` 和 `flash.target_generation`，将所选 `archive_sha256` 作为 `layout_sha256`，带原 `task_id` 和新请求号调用 `confirm_stream_flash_layout`。
+
+## 追踪任务与收尾
+
+- USB 代次变化且没有对应回执时重新核对板号、连接和原任务，不能用新代次强行确认旧计划。
+- `get_task(task_id, until="terminal", wait_seconds=45)` 可反复等待。校验可能耗时数分钟。核对终态、`flash.write_result`、`flash.verify_result` 和恢复标记。包摘要校验与写后回读含义不同。
+- 启动后核对实际启动盘和系统版本。已获准使用板端 SSH 时，调用 `execute_command` 分别读取 `findmnt -no SOURCE /`、`lsblk -o NAME,PKNAME,SIZE,MODEL` 和 `cat /etc/os-release`，检查退出码并把根分区对应到实际磁盘。缺少工具或证据时记录待核实项。测试 OTA 先记录旧版本，只在授权升级后执行并复查启动、版本和服务。
+- `cancel_task` 成功仅表示请求已处理。若 `cancel_requested=true` 且任务仍在运行，核对 `cancel_requested_at` 和进度，继续等原任务。长时间停滞请维护者检查进程。取消不能回滚已写数据。
+- 原工作已结束才 `release_board` 释放自己申请的占用。遇到 `lease-proof-unavailable` 先查 `get_input_owner`。仅当操作者确认原进程确实停止后，管理员或该板维护者才可用 `input_owner.generation` 作为 `expected_generation`，带 `process_stopped_confirmed=true` 和真实 `reason` 调用 `recover_board_lease`。登录板卡时使用用户授权的凭据，不猜密码。

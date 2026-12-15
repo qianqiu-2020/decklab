@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"decklab/mcp-gateway/internal/stationapi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -20,9 +21,9 @@ func desktopResult(ctx context.Context, s *stationapi.Session, name string, raw 
 		var f *stationapi.Failure
 		if errors.As(err, &f) && f.Detail["details"] != nil {
 			msg, _ := json.Marshal(f.Detail["details"])
-			return toolError(err.Error() + " " + string(msg))
+			return toolFailure(fmt.Errorf("%w %s", err, msg))
 		}
-		return toolError(err.Error())
+		return toolFailure(err)
 	}
 	if name != "capture_desktop" && name != "watch_desktop" && name != "desktop_input" {
 		return stationResult(data)

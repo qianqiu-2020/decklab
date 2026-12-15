@@ -114,3 +114,30 @@ func TestImageCatalogueAndMemberChecks(t *testing.T) {
 		t.Fatal("changed payload accepted")
 	}
 }
+
+func TestPreviewWarnsAboutRetainedFirmwareByWriteScope(t *testing.T) {
+	disk := Document{"kind": "partition", "storage": "nvme:0", "partition": "rootfs"}
+	nor := Document{"kind": "layout", "storage": "active", "target": "mtd"}
+	for _, tc := range []struct {
+		mode           string
+		writes, erases []any
+		warn           bool
+	}{
+		{"full", []any{disk}, nil, true},
+		{"full", []any{Document{"storage": "active", "target": "gpt"}}, nil, true},
+		{"full", []any{disk, nor}, nil, false},
+		{"full", []any{disk, Document{"storage": "NOR", "component": "Firmware"}}, nil, false},
+		{"full", []any{disk}, []any{nor}, false},
+		{"full", []any{nor}, nil, false},
+		{"full", nil, nil, false},
+		{"partitions", []any{disk}, nil, false},
+	} {
+		p := Document{"writes": tc.writes, "erase_ranges": tc.erases, "warnings": []any{"prior"}}
+		record := Document{"intent": Document{"mode": tc.mode}, "executor_plan": p}
+		preview := Preview(record, "plan", "digest")
+		w := preview["warnings"].([]any)
+		if w[0] != "prior" || (len(w) == 2 && w[1] == retainedNORWarning) != tc.warn || len(p["warnings"].([]any)) != 1 || preview["digest"] != "digest" {
+			t.Fatalf("%+v: %v", tc, w)
+		}
+	}
+}

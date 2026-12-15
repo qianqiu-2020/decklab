@@ -20,6 +20,27 @@ class ContractSnapshotTest(unittest.TestCase):
         self.assertIn('\n\n        Category file-transfer', tools['list_tasks']['description'])
         self.assertIn('\n        Select media system', tools['stream_flash']['description'])
 
+    def test_flash_target_shape_is_visible_without_schema_references(self):
+        tools = {t['name']: t for t in tool_catalog()['tools']}
+        for name, tool in tools.items():
+            target = tool['inputSchema'].get('properties', {}).get('target', {})
+            if 'FlashTarget' not in json.dumps(target):
+                continue
+            with self.subTest(tool=name):
+                if name == 'get_flash_events':
+                    target = target['anyOf'][0]
+                self.assertEqual(target['type'], 'object')
+                self.assertIn('target_generation', tool['description'])
+                self.assertIn('target_id', tool['description'])
+                for field in ('target_id', 'target_generation'):
+                    self.assertEqual(target['properties'][field]['type'], 'string')
+        for name in ('stream_flash', 'prepare_stream_flash'):
+            schema = tools[name]['inputSchema']
+            self.assertNotIn('system_storage', schema['required'])
+            self.assertIn('default_storage', schema['properties']['system_storage']['description'])
+            self.assertEqual(set(schema['properties']['target']['required']),
+                             {'target_id', 'target_generation'})
+
     def test_packaged_catalog_rejects_description_only_changes(self):
         catalog = tool_catalog()
         tool = next(tool for tool in catalog['tools'] if tool['name'] == 'list_tasks')

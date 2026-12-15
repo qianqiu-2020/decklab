@@ -69,6 +69,9 @@ class PackageDocsTests(unittest.TestCase):
                 outputs = publish(root, platform)
                 self.assertFalse(any(root.rglob('*.py')))
                 self.assertFalse((root / 'examples/decklabctl.py.md').exists())
+                source = Path(__file__).resolve().parents[1] / '.claude/skills/decklab-flash/SKILL.md'
+                self.assertEqual((root / 'examples/decklab-flash.md').read_bytes(), source.read_bytes())
+                self.assertFalse(any(root.rglob('SKILL*.md')))
                 for example in root.glob('examples/*.py.md'):
                     src = example.read_text(encoding='utf-8').split('~~~~python\n', 1)[1].removesuffix('~~~~\n')
                     original = Path(__file__).resolve().parents[1]

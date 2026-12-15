@@ -4,6 +4,7 @@ import (
 	"decklab/mcp-gateway/internal/stationconfig"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -172,6 +173,29 @@ func SnapshotInspection(record Document) Document {
 	}
 	return inspection
 }
+
+const retainedNORWarning = "本次只更新系统盘，保留板上已有的 NOR 固件。固件与新系统不匹配可能导致无法启动。请核对板型和固件版本，如需更新请加入配套固件并重新预览。"
+
+// A combined archive can intentionally select only the OS. Describe the
+// reviewed writes, not an inferred distro, archive name or boot outcome.
+func systemOnlyPlan(plan Document) bool {
+	system := false
+	for _, key := range []string{"writes", "erase_ranges"} {
+		entries, _ := plan[key].([]any)
+		for _, entry := range entries {
+			d, _ := entry.(Document)
+			storage, target := strings.ToLower(str(d, "storage")), strings.ToLower(str(d, "target"))
+			if d["component"] == "Firmware" || storage == "nor" || storage == "mtd" || target == "mtd" || target == "nor" {
+				return false
+			}
+			if key == "writes" && (d["component"] == "OS" || target == "gpt" || diskName.MatchString(storage) || storage == "active" && diskName.MatchString(str(plan, "physical_storage"))) {
+				system = true
+			}
+		}
+	}
+	return system
+}
+
 func Preview(record Document, id, digest string) Document {
 	out := Public(sub(record, "executor_plan")).(Document)
 	in := sub(record, "intent")
@@ -190,6 +214,10 @@ func Preview(record Document, id, digest string) Document {
 	out["id"], out["plan_id"], out["digest"] = id, id, digest
 	for _, k := range []string{"target_id", "target_generation", "binding_revision", "requires_prepare", "pending_checks", "payload_metadata"} {
 		out[k] = Public(record[k])
+	}
+	if in["mode"] == "full" && systemOnlyPlan(out) {
+		warnings, _ := out["warnings"].([]any)
+		out["warnings"] = append(warnings, retainedNORWarning)
 	}
 	out["reset_after"] = in["reset_after"] == true
 	return out
