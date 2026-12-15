@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- 支持 MCP 资源的客户端可按需读取 `decklab://guides/flash`。刷机和探盘工具会提示 AI 主动读取，与 Claude Code 的 `decklab-flash` 命令共用同一份指引。只支持工具的客户端仍可按原流程操作。
+
 ## [1.19.191] - 2026-12-15
 
 ### Added

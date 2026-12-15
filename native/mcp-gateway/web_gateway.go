@@ -36,6 +36,8 @@ type flashPrompt struct {
 	Text        string `json:"text"`
 }
 
+const flashGuideURI = "decklab://guides/flash"
+
 func (p *flashPrompt) get(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
 	if len(req.Params.Arguments) != 0 {
 		return nil, errors.New("decklab-flash takes no arguments")
@@ -43,6 +45,11 @@ func (p *flashPrompt) get(_ context.Context, req *mcp.GetPromptRequest) (*mcp.Ge
 	return &mcp.GetPromptResult{Description: p.Description, Messages: []*mcp.PromptMessage{
 		{Role: "user", Content: &mcp.TextContent{Text: p.Text}},
 	}}, nil
+}
+
+func (p *flashPrompt) read(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+	// The SDK matches the registered URI and fills in its URI and MIME type.
+	return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{Text: p.Text}}}, nil
 }
 
 func bridgeHandler(tool *mcp.Tool, c *catalog) (mcp.ToolHandler, error) {
@@ -86,20 +93,27 @@ func serveCatalog(c catalog) (http.Handler, error) {
 		return nil, errors.New("invalid station tool catalog")
 	}
 	impl := &mcp.Implementation{Name: "DeckLab", Version: "0.1.0"}
-	// A static prompt is discoverable only alongside the corresponding tool.
-	// Neither catalog changes during a session.
+	// The prompt and the resource expose the same static guide to the same callers.
 	canFlash := slices.ContainsFunc(c.Tools, func(t *mcp.Tool) bool { return t.Name == "start_flash" })
 	newServer := func(scope string) *mcp.Server {
 		caps := &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}, Logging: &mcp.LoggingCapabilities{}}
+		instructions := c.Instructions
 		p := c.FlashPrompt
 		if p != nil && p.Name == "decklab-flash" && p.Text != "" && canFlash &&
 			!slices.Contains(c.ToolExclusions[scope], "start_flash") &&
 			(scope == "owner" || !slices.Contains(c.OwnerTools, "start_flash")) {
 			caps.Prompts = &mcp.PromptCapabilities{}
+			caps.Resources = &mcp.ResourceCapabilities{}
+			instructions += " Before planning a flash or OTA test, read this server's MCP resource " + flashGuideURI +
+				" once per session unless the decklab-flash guide is already loaded. If unavailable, follow the tool descriptions."
 		}
-		server := mcp.NewServer(impl, &mcp.ServerOptions{Instructions: c.Instructions, Capabilities: caps})
+		server := mcp.NewServer(impl, &mcp.ServerOptions{Instructions: instructions, Capabilities: caps})
 		if caps.Prompts != nil {
 			server.AddPrompt(&mcp.Prompt{Name: p.Name, Description: p.Description}, p.get)
+			server.AddResource(&mcp.Resource{
+				URI: flashGuideURI, Name: p.Name, Description: p.Description,
+				MIMEType: "text/markdown", Size: int64(len(p.Text)),
+			}, p.read)
 		}
 		return server
 	}

@@ -34,6 +34,17 @@ class ContractSnapshotTest(unittest.TestCase):
         self.assertIn('\n\n        Category file-transfer', tools['list_tasks']['description'])
         self.assertIn('\n        Select media system', tools['stream_flash']['description'])
 
+    def test_flash_guide_hints_are_optional_and_limited_to_planning_tools(self):
+        catalog = tool_catalog()
+        uri = 'decklab://guides/flash'
+        hints = {t['name']: t['description'] for t in catalog['tools'] if uri in t['description']}
+        self.assertEqual(set(hints), {'flash_capabilities', 'inspect_flash_disks', 'read_device_storage',
+                                      'preview_flash', 'prepare_stream_flash', 'stream_flash'})
+        for name, description in hints.items():
+            with self.subTest(tool=name):
+                self.assertIn('once per session if available', description)
+                self.assertNotIn(catalog['flashPrompt']['text'], description)
+
     def test_flash_target_shape_is_visible_without_schema_references(self):
         tools = {t['name']: t for t in tool_catalog()['tools']}
         for name, tool in tools.items():

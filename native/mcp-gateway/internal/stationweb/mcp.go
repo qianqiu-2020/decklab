@@ -54,7 +54,8 @@ func (d *mcpDiagnostics) note(status int, method string, owner, grant bool, star
 	d.mu.Unlock()
 
 	// Never log arbitrary headers, request IDs, tool names or arguments.
-	if !one(method, "initialize", "server/discover", "notifications/initialized", "subscriptions/listen", "ping", "tools/list", "tools/call", "prompts/list", "prompts/get") {
+	if !one(method, "initialize", "server/discover", "notifications/initialized", "subscriptions/listen", "ping",
+		"tools/list", "tools/call", "prompts/list", "prompts/get", "resources/list", "resources/templates/list", "resources/read") {
 		method = "other"
 	}
 	caller := "unknown"

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,9 +10,54 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"decklab/mcp-gateway/internal/stationapi"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// Exercise discovery and resource reads with the SDK's negotiated protocol.
+// Loading either form of the guide must not contact a device or create a task.
+func TestFlashGuideClient(t *testing.T) {
+	const guide = "# Flash guide\n\n核对板号"
+	c := catalog{
+		FlashPrompt: &flashPrompt{Name: "decklab-flash", Text: guide},
+		Tools:       []*mcp.Tool{{Name: "start_flash", InputSchema: map[string]any{"type": "object"}}},
+		api: stationapi.InProcess(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Error("guide request reached the station API")
+		})),
+	}
+	handler, err := serveCatalog(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Authorization", "Bearer example")
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "guide-test", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	list, err := session.ListResources(ctx, nil)
+	if err != nil || len(list.Resources) != 1 || list.Resources[0].URI != flashGuideURI {
+		t.Fatalf("resource list: %v %v", list, err)
+	}
+	read, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: list.Resources[0].URI})
+	if err != nil || len(read.Contents) != 1 || read.Contents[0].Text != guide {
+		t.Fatalf("resource read: %v %v", read, err)
+	}
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != "start_flash" {
+		t.Fatalf("tool list after guide: %v %v", tools, err)
+	}
+}
 
 // Exercise the actual installed catalog and MCP serialization, including
 // clients that show only text and those that read structuredContent.

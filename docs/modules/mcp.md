@@ -18,6 +18,7 @@ DeckLab 在工位通过 Streamable HTTP 提供 Model Context Protocol（MCP，�
 
 同机客户端可用 `http://127.0.0.1:8898/mcp`，使用单板或全设备范围的 Agent 令牌。
 工位 Web 启动后工具目录固定。初始化保留 `tools` 和 `logging`，不声明 `tools.listChanged`。客户端收到 `subscriptions/listen` 的 `-32601` 时，直接继续 `tools/list`。不需要保持订阅或为此重连。
+能使用 `start_flash` 的连接还会看到 `resources` 和 `prompts`。两者提供同一份[刷机指引](#usb存储与刷机)，无需订阅。只使用工具的客户端可以照常调用。
 跨机器访问建议选用客户端信任的 HTTPS 地址，例如 `https://decklab.example.test/mcp`。
 跨机器的分享和 MCP 配置默认使用工位已启动的 HTTPS 入口。反向代理部署时，管理员在「系统配置 → 访问与共享 → 网页登录 → 工位对外地址」保存代理的 HTTPS 地址，网页会在所有分享入口使用该地址。本机 MCP 连接仍可选择本机 HTTP 地址。可信客户端需要主访问工具时，使用文中的「主访问工具」配置。
 Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访问这个地址。
@@ -528,14 +529,21 @@ SSH 会话仍可能被其他客户端使用，操作前应协调操作者，避�
 
 ## USB、存储与刷机
 
-已有连接可在 Claude Code 输入 `/` 搜索 `decklab-flash`，按配置名称选择工位。
-新建授权时，也可以在「AI 接入」点击「复制刷机指引命令」，接入工位后粘贴到 Claude Code。
-命令格式为 `/mcp__配置名称__decklab-flash`，不含令牌。若在客户端改过配置名称，按实际名称选择命令。
-支持 MCP 提示词的其他客户端可以用 `prompts/list` 发现它，通过 `prompts/get` 按名称读取，参数留空。
-工位只向能使用 `start_flash` 的连接提供此指引。读取指引不会认领设备、复位或开始刷写。
-升级后若看不到命令，先重新连接 MCP，再核对授权。已有客户端授权仍有效。
+准备刷机或 OTA 测试时，初始化说明和相关工具描述会提示 AI 从当前工位读取 `decklab://guides/flash`。
+同一会话内，同一工位的指引只需读一次。若已通过提示词载入，可以直接使用。读取指引不会认领设备、复位或开始刷写。
 
-不支持 MCP 提示词的客户端仍有初始化说明和工具参数提示。需要项目级技能时，可将
+| 客户端 | 如何使用刷机指引 |
+| --- | --- |
+| Codex 等支持 MCP 资源的客户端 | 可以直接说「请从当前工位读取 MCP 资源 `decklab://guides/flash`，先给我刷写计划，等我确认再写」。 |
+| Claude Code 交互模式 | 输入 `@` 选择资源，或使用 `@配置名称:decklab://guides/flash`。也可以输入 `/` 搜索 `decklab-flash`，或粘贴「AI 接入」复制的 `/mcp__配置名称__decklab-flash`。名称以客户端实际配置为准。 |
+| Claude Code 非交互模式 | `claude -p` 会将 `@` 引用当作普通文本。请明确要求模型用资源读取工具加载指引。 |
+| 只支持 MCP 工具的客户端 | 直接按初始化说明和工具参数提示核对设备、目标盘和写入范围。无需加载指引。 |
+
+开发客户端时，用 `resources/list` 发现资源，再用 `resources/read` 传入 `{"uri":"decklab://guides/flash"}` 读取 Markdown 正文。
+地址固定，`resources/templates/list` 返回空列表。支持 MCP 提示词的客户端也可以用 `prompts/list` 发现 `decklab-flash`，通过 `prompts/get` 按名称读取，参数留空。
+工位只向能使用 `start_flash` 的连接提供这两种入口。升级后若看不到指引，先重新连接 MCP，再核对授权。已有客户端授权仍有效。
+
+需要项目级技能时，可将
 [同一份刷机指引](../../.claude/skills/decklab-flash/SKILL.md) 保存为客户端项目中的
 `.claude/skills/decklab-flash/SKILL.md`。本地副本需自行更新，不能替代 MCP 授权。
 

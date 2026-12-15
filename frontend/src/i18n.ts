@@ -1342,8 +1342,10 @@
     '复制刷机指引命令': 'Copy flash guide command',
     '已复制刷机指引命令，不含令牌': 'Flash guide command copied without the token',
     '请手动复制下方的刷机指引命令': 'Copy the flash guide command below manually',
-    '在 Claude Code 输入 / 搜索 decklab-flash，选择此连接即可查看刷机指引。':
-      'In Claude Code, type /, search for decklab-flash and select this connection to load the flashing guide.',
+    '在 Claude Code 输入 / 搜索 decklab-flash，或粘贴以下命令。':
+      'In Claude Code, type / and search for decklab-flash, or paste the command below.',
+    '在 Codex 等支持 MCP 资源的客户端中，可以请 AI 从此连接读取刷机指引':
+      'In Codex or another client with MCP resources, ask the assistant to read the flash guide from this connection at',
     '如需隔离会话，请在客户端为每个会话或项目只启用对应的授权配置。':
       'To isolate access, enable only the matching MCP entry in each client session or project.',
     '当前网页允许免登录访问，MCP 调用仍需令牌。': 'The web UI allows access without signing in. MCP calls still require a token.',

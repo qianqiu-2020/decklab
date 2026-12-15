@@ -1338,28 +1338,47 @@ print(json.dumps(dict(event='result', result=result)))
             # scoped grant. They are intentionally absent from the owner view.
             catalog = {t['name'] for t in contract['tools']}
             self.assertEqual(tools, catalog - set(contract['toolExclusions']['owner']))
-            def check_flash_prompt(enabled, *credentials):
+            guide_uri = 'decklab://guides/flash'
+            guide_text = contract['flashPrompt']['text']
+
+            def check_flash_guide(enabled, *credentials):
                 def call(method, **params):
                     return request('/mcp', dict(payload, method=method, params=params), *credentials)
 
                 init = call('initialize', protocolVersion='2025-11-25', capabilities={},
                             clientInfo={'name':'guide-test','version':'1'})['result']
-                self.assertEqual('prompts' in init['capabilities'], enabled)
-                self.assertNotIn('# DeckLab 刷机', init['instructions'])
-                if enabled:
-                    self.assertFalse(init['capabilities']['prompts'].get('listChanged', False))
+                for feature in ('prompts', 'resources'):
+                    self.assertEqual(feature in init['capabilities'], enabled)
+                    if enabled:
+                        self.assertEqual(init['capabilities'][feature], {})
+                self.assertNotIn(guide_text, init['instructions'])
+                self.assertEqual(guide_uri in init['instructions'], enabled)
+                resources = call('resources/list')['result']['resources']
+                self.assertEqual([r['uri'] for r in resources], [guide_uri] if enabled else [])
+                self.assertEqual(call('resources/templates/list')['result']['resourceTemplates'], [])
+                resource = call('resources/read', uri=guide_uri)
                 prompts = call('prompts/list')['result']['prompts']
                 self.assertEqual([p['name'] for p in prompts], ['decklab-flash'] if enabled else [])
                 reply = call('prompts/get', name='decklab-flash')
                 if enabled:
+                    entry, = resources
+                    self.assertEqual(entry['name'], 'decklab-flash')
+                    self.assertEqual(entry['mimeType'], 'text/markdown')
+                    self.assertEqual(entry['size'], len(guide_text.encode('utf-8')))
+                    self.assertNotIn('text', entry)
+                    content, = resource['result']['contents']
+                    self.assertEqual(content, {'uri':guide_uri, 'mimeType':'text/markdown', 'text':guide_text})
                     message, = reply['result']['messages']
                     self.assertEqual(message['role'], 'user')
-                    self.assertEqual(message['content'], {'type':'text', 'text':contract['flashPrompt']['text']})
+                    self.assertEqual(message['content'], {'type':'text', 'text':content['text']})
                     self.assertIn('error', call('prompts/get', name='decklab-flash', arguments={'disk':'usb:0'}))
                 else:
+                    self.assertIn('error', resource)
                     self.assertIn('error', reply)
 
-            check_flash_prompt(True)
+            check_flash_guide(True)
+            for uri in ('decklab://guides/other', guide_uri + '?disk=usb:0'):
+                self.assertIn('error', request('/mcp', dict(payload, method='resources/read', params={'uri':uri})))
             for scope in ('all','device','connection'):
                 for role in ('observer','operator','maintainer'):
                     with self.subTest(scope=scope, role=role):
@@ -1371,7 +1390,9 @@ print(json.dumps(dict(event='result', result=result)))
                             hidden = set(contract['ownerTools']) | set(contract['toolExclusions'][scope+':'+role])
                             names = {t['name'] for t in scoped}
                             self.assertEqual(names, catalog - hidden)
-                            check_flash_prompt('start_flash' in names, grant['token'])
+                            enabled = 'start_flash' in names
+                            self.assertEqual(any(guide_uri in t['description'] for t in scoped), enabled)
+                            check_flash_guide(enabled, grant['token'])
                             can_delegate = role != 'observer' and scope != 'connection'
                             self.assertEqual('prepare_direct_upload' in names, can_delegate)
                             if not can_delegate:
@@ -1381,3 +1402,10 @@ print(json.dumps(dict(event='result', result=result)))
                                 refused.exception.close()
                         finally:
                             request('/api/agent-revoke', {'id':grant['grant']['id']})
+                        if enabled:
+                            with self.assertRaises(HTTPError) as revoked:
+                                request('/mcp', dict(payload, method='resources/read', params={'uri':guide_uri}),
+                                        grant['token'])
+                            self.assertEqual(revoked.exception.code, 401)
+                            revoked.exception.close()
+            self.assertEqual(request('/api/tasks')['tasks'], [])

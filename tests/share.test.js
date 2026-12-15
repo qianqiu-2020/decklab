@@ -223,8 +223,9 @@ async function grantLifecycle() {
   const service = Object.keys(JSON.parse(issued).mcpServers)[0];
   const command = '/mcp__' + service + '__decklab-flash';
   assert.ok(h.byId('agent-share-flash-guide').textContent.includes(command));
+  assert.ok(h.byId('agent-share-flash-guide').textContent.includes('decklab://guides/flash'));
   assert.doesNotMatch(h.byId('agent-share-flash-guide').textContent, /Bearer/);
-  assert.doesNotMatch(h.copied.at(-1), /decklab-flash/);
+  assert.doesNotMatch(h.copied.at(-1), /decklab-flash|decklab:\/\/guides/);
   assert.deepEqual(config(h), {
     type:'http', url:lan + '/mcp', headers:{Authorization:'Bearer ' + token('fixture-1')},
   });
