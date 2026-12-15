@@ -124,6 +124,12 @@ func Schedule(ctx context.Context, db *sql.Conn, request QueueRequest) (changedT
 	updated := float64(now.Unix()) + float64(now.Nanosecond())/1e9
 	var changed sql.Result
 	if plan.Action == "signal" {
+		// Personal MCP has no stop-plan tool. Decide in the same
+		// transaction as issue so the UI never reports a fictitious stop.
+		if (row.Outcome == "issued" || row.Outcome == "observed") &&
+			string(result["source"]) == `"titanx"` && string(result["personal"]) == "true" {
+			return false, &QueueFailure{409, "个人计划已派发，请在 TitanX 停止原计划。DeckLab 会继续跟踪结果"}
+		}
 		changed, err = tx.ExecContext(ctx, "UPDATE tasks SET cancel_requested=1,updated=?"+expected,
 			updated, request.TaskID, row.State, saved, cancelled)
 	} else {

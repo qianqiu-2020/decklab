@@ -32,7 +32,10 @@ func TestTitanXCollectorLink(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/devices":
-			reply(w, 200, object{"devices": []object{{"key": "demo", "serial": "ONE", "connection_id": "live", "info": object{"identity_status": "confirmed"}}}})
+			if r.URL.Query().Get("desktop_access") != "1" {
+				t.Error("missing desktop policy query")
+			}
+			reply(w, 200, object{"devices": []object{{"key": "demo", "serial": "ONE", "connection_id": "live", "desktop_access": "disabled", "info": object{"identity_status": "confirmed"}}}})
 		case "/api/hardware":
 			q := r.URL.Query()
 			if q.Get("adb_binding") != "1" || q.Get("key") != "demo" || q.Get("connection_id") != "live" || q.Get("serial") != "ONE" {
@@ -48,7 +51,7 @@ func TestTitanXCollectorLink(t *testing.T) {
 	station.System = ""
 	station.GUI = d
 	out, e := station.Request(t.Context(), object{"action": "titanx-status"})
-	if e != nil || out["configured"] != false || len(out["boards"].([]object)) != 1 {
+	if e != nil || out["configured"] != false || len(out["boards"].([]object)) != 1 || out["boards"].([]object)[0]["desktop_access"] != "disabled" {
 		t.Fatal("no board candidate", e)
 	}
 	items, e := station.Devices(t.Context())

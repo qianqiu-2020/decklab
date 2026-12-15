@@ -2,7 +2,7 @@
 // Use the real settings and case-library entries with simulated TitanX HTTP replies.
 const assert = require('node:assert/strict');
 
-module.exports = async function titanxSetup({evaluate, rpc, until}) {
+module.exports = async function titanxSetup({evaluate, rpc, until, saveScreenshot}) {
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   const text = selector => evaluate(`document.querySelector(${JSON.stringify(selector)})?.textContent`);
   const message = '#titanx-message';
@@ -31,8 +31,8 @@ module.exports = async function titanxSetup({evaluate, rpc, until}) {
     const original = window.fetch;
     const fixture = window.titanxSetupFixture = {original, phase:'remote-component', requests:[], installs:[], pending:[], allowPause:false};
     const reply = (value,status=200) => Response.json(value, {status});
-    const candidates = [{serial:'DEMO-002',label:'Pico fixture',online:true,project:'K3'},
-      {serial:'DEMO-001',label:'K1 fixture',online:false,project:'K1'}];
+    const candidates = [{serial:'DEMO-002',label:'Pico fixture',online:true,project:'K3',desktop_access:'disabled'},
+      {serial:'DEMO-001',label:'K1 fixture',online:false,project:'K1',desktop_access:'unconfigured'}];
     const available = [{serial:'DEMO-003',label:'Offline fixture',online:false,project:'Buildroot'}];
     const station = fixture.station = {configured:true,node_id:'fixture-station',lab_id:12,lab_name:'Fixture lab',
       first_com:90,next_slot:3,revision:'revision-1',worker_state:'active',platform_state:'online',
@@ -40,10 +40,11 @@ module.exports = async function titanxSetup({evaluate, rpc, until}) {
       applied_slots:{1:'DEMO-002'},board_states:{'DEMO-002':'busy','DEMO-001':'idle'},available_boards:available,
       connection:{lab_id:12,api_url:${JSON.stringify(platform)},broker:${JSON.stringify(broker)},project:'K3',username:'',accept_dispatch:true}};
     const environment = {TEAM_CATALOGUE_URL:'',TEAM_CATALOGUE_TOKEN:{$redacted:true}};
-    window.confirm = () => fixture.allowPause;
+    window.confirm = message => { fixture.confirmation = message; return fixture.allowPause; };
     window.fetch = async (input, options) => {
       const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
-      if (url.pathname === '/api/team-test-cases') return reply({configured:true,groups:[],page:1,page_size:20,total:0,cases:[]});
+      if (url.pathname === '/api/team-test-cases') return reply({configured:true,personal:fixture.phase === 'linked',
+        groups:[],page:1,page_size:20,total:0,cases:[]});
       if (url.pathname === '/api/components/titanx/install') {
         const body = JSON.parse(options.body);
         fixture.installs.push(body);
@@ -65,12 +66,26 @@ module.exports = async function titanxSetup({evaluate, rpc, until}) {
           }
           if (fixture.phase === 'unauthorized') return reply({error:'只有主访问凭证可以管理系统配置'},403);
           if (fixture.phase.endsWith('-component')) return reply({component:{version:${JSON.stringify(version)},local_install:fixture.phase === 'local-component'}});
+          if (fixture.phase === 'linked') return reply(fixture.personalStation);
+          if (fixture.phase === 'switch') return reply({...station, personal_setup:{
+            configured:false,personal_supported:true,personal_node_id:'pc-fixture',replace_revision:station.revision,
+            api_url:${JSON.stringify(platform)},broker:'tcp://mqtt.example.test:1883',boards:candidates}});
+          if (fixture.phase === 'personal') return reply({configured:false,personal_supported:true,personal_node_id:'pc-fixture',
+            api_url:${JSON.stringify(platform)},broker:${JSON.stringify(broker)},boards:candidates});
           if (fixture.phase === 'unconfigured') return reply({configured:false,node_id:station.node_id,boards:candidates});
           return reply(station);
         case 'titanx-labs':
           if (body.api_token === 'fixture-old') return new Promise(resolve => fixture.pending.push({kind:'labs',resolve,signal:options.signal}));
           return reply({labs:[{id:12,name:'Fixture lab'}]});
         case 'titanx-initialize':
+          if (body.configuration.mode === 'personal') {
+            if (fixture.phase === 'switch' && body.revision !== station.revision) return reply({error:'stale lab revision'},409);
+            fixture.personalStation = {configured:true,personal:true,node_id:'pc-fixture',slots:body.configuration.slots,
+              first_com:1,revision:'personal-revision',has_lab:fixture.phase === 'switch',connection:{mode:'personal',
+                api_url:body.configuration.api_url,broker:body.configuration.broker,allow_plain_mqtt:body.configuration.allow_plain_mqtt}};
+            fixture.phase = 'linked';
+            return reply(fixture.personalStation);
+          }
           fixture.phase = 'configured';
           return reply(station);
         case 'titanx-add-board':
@@ -85,6 +100,14 @@ module.exports = async function titanxSetup({evaluate, rpc, until}) {
           station.revision = 'revision-' + (Number(station.revision.split('-')[1]) + 1);
           return reply(station);
         case 'titanx-maintain':
+          if (body.operation === 'connection' && fixture.phase === 'linked' && body.revision === 'personal-revision') {
+            fixture.personalStation.revision = 'rotated-revision';
+            return reply(fixture.personalStation);
+          }
+          if (body.operation === 'disconnect' && fixture.phase === 'linked' && body.revision === 'personal-revision') {
+            fixture.phase = 'switch';
+            return reply(station);
+          }
           if (body.revision !== station.revision) return reply({error:'fixture stale revision'},409);
           station.revision = 'revision-' + (Number(station.revision.split('-')[1]) + 1);
           if (body.operation === 'pause') {
@@ -231,6 +254,160 @@ module.exports = async function titanxSetup({evaluate, rpc, until}) {
       input => input.checked)`), [true, false]);
     await click('#titanx-close');
 
+    await evaluate(`titanxSetupFixture.phase = 'personal'`);
+    await click('#titanx-setup-open');
+    await waitText(initial, 'MCP 个人密钥', 'personal setup');
+    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#titanx-boards .tx-desktop-policy'), el => el.textContent)"),
+      ['桌面未授权', '桌面未配置']);
+    assert.match(await text(initial), /全部设备的维护者授权/);
+    assert.match(await text(initial), /节点 ID 一致时沿用原节点令牌，新节点需要新令牌/);
+    assert.match(await text('#titanx-node-preview'), /pc-fixture/);
+    await fill(input('api_url'), 'https://other.example.test');
+    assert.equal(await evaluate("!!document.querySelector('#titanx-node-preview')"), false);
+    await fill(input('api_url'), platform + '/open/mcp');
+    assert.match(await text('#titanx-node-preview'), /pc-fixture/);
+    await fill(input('api_url'), platform);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('${initial} a')].map(link => link.href)`),
+      [platform + '/mcp', platform + '/personal']);
+    assert.equal(await evaluate(`!!document.querySelector('${input('allow_plain_mqtt')}')`), false);
+    const mcp = input('mcp_token'), node = input('agent_key');
+    for (const selector of [mcp, node]) {
+      assert.equal(await evaluate(`document.querySelector('${selector}').type`), 'password');
+    }
+    await fill(mcp, 'sample-mcp');
+    await fill(node, 'sample-node');
+    await click('#titanx-submit');
+    await waitText('#titanx-summary', 'pc-fixture', 'saved personal node');
+    assert.deepEqual((await requests('titanx-initialize')).at(-1).configuration, {
+      mode:'personal', api_url:platform, broker, slots:{1:'DEMO-002'}, mcp_token:'sample-mcp',
+      agent_key:'sample-node', allow_plain_mqtt:false,
+    });
+    assert.doesNotMatch(await text('#titanx-setup'), /sample-mcp|sample-node|COM |实验室编号/);
+    const writes = (await requests('titanx-initialize')).length;
+    await evaluate(`Object.assign(titanxSetupFixture.personalStation, {
+      worker_state:'active',platform_state:'unconfirmed',applied_slots:{1:'DEMO-002'},
+      local_board_states:{'DEMO-002':'adb_verified'},registered:[],reported_slots:[],available_boards:[],next_slot:2
+    }); void 0`);
+    await waitText('#titanx-platform-state', '未匹配', 'read back the new personal profile without resubmitting it');
+    assert.equal(await text('#titanx-worker-state'), '运行中');
+    assert.match(await text(boards), /平台未匹配.*本机 ADB 已确认/s);
+    assert.match(await text(boards), /桌面授权待确认/);
+    assert.match(await text('#titanx-match-help'), /原记录的节点令牌/);
+    assert.equal(await evaluate("document.querySelector('#titanx-match-help a').href"), platform + '/personal');
+    if (saveScreenshot) await saveScreenshot('titanx-personal-pending.png');
+    await evaluate(`titanxSetupFixture.personalStation.local_board_states['DEMO-002'] = 'adb_unverified'`);
+    await click('#titanx-refresh');
+    await waitText('#titanx-match-help', 'USB 数据线', 'an unverified local ADB connection has its own remedy');
+    assert.doesNotMatch(await text('#titanx-match-help'), /节点令牌/);
+    await evaluate(`titanxSetupFixture.personalStation.local_board_states['DEMO-002'] = 'adb_verified'`);
+    await click('#titanx-refresh');
+    await waitText('#titanx-match-help', '节点令牌', 'restore waiting for the platform');
+    await evaluate('titanxSetupFixture.holdStatus = true');
+    await until(() => evaluate("titanxSetupFixture.pending.some(request => request.kind === 'status')"), 'hold background status read');
+    await click('#titanx-connection-tab');
+    assert.equal(await evaluate('titanxSetupFixture.pending[0].signal.aborted'), true);
+    assert.equal(await evaluate(`[...document.querySelectorAll('#titanx-connection input[type=password]')].every(el => !el.value)`), true);
+    const agentField = maintenance + ' [name="agent_key"]';
+    await fill(agentField, 'fixture-original');
+    await evaluate(`titanxSetupFixture.pending.shift().resolve(Response.json(titanxSetupFixture.station))`);
+    await paint();
+    assert.equal(await evaluate(`document.querySelector('${agentField}').value`), 'fixture-original');
+    await click(maintenance + ' button[type="submit"]');
+    await waitText(message, '连接配置已保存', 'save only the node credential');
+    assert.deepEqual((await requests('titanx-maintain')).at(-1), {
+      action:'titanx-maintain',operation:'connection',connection:{agent_key:'fixture-original'},revision:'personal-revision',
+    });
+    assert.equal(await evaluate("document.querySelector('#titanx-board-panel').checkVisibility()"), true);
+    await evaluate(`Object.assign(titanxSetupFixture.personalStation, {
+      platform_state:'online',board_states:{'DEMO-002':'idle'},reported_slots:['1'],registered:['DEMO-002'],
+      local_board_states:{'DEMO-002':'serial_adb'},reported_channels:{'DEMO-002':['uart','adb','ssh']},
+      desktop_access:{'DEMO-002':'disabled'}
+    }); void 0`);
+    await waitText('#titanx-platform-state', '在线', 'the next heartbeat confirms the matching board');
+    assert.match(await text(boards), /已匹配.*空闲/s);
+    assert.match(await text(boards), /串口 · ADB · SSH/);
+    assert.match(await text(boards), /桌面未授权/);
+    assert.match(await text('#titanx-readback'), /持续上报新增串口输出/);
+    assert.equal(await evaluate("!!document.querySelector('#titanx-match-help')"), false);
+    assert.equal((await requests('titanx-initialize')).length, writes);
+    if (saveScreenshot) await saveScreenshot('titanx-personal-matched.png');
+    await evaluate('DeckLabI18n.setLocale("en")');
+    assert.equal(await text('#titanx-lab-name'), 'Personal devices');
+    assert.match(await text(boards), /Matched on TitanX/);
+    assert.equal(await text('#titanx-node-name'), 'pc-fixture');
+    await evaluate('DeckLabI18n.setLocale("zh-CN")');
+    await click('#titanx-board-panel .tx-desktop-help summary');
+    assert.match(await text('#titanx-board-panel .tx-desktop-help'), /连接设置.*同时影响 TitanX 和其他持有该板授权的 Agent/s);
+    if (saveScreenshot) await saveScreenshot('titanx-desktop-settings.png');
+    await evaluate(`titanxSetupFixture.personalStation.reported_channels['DEMO-002'] = ['adb'];
+      titanxSetupFixture.personalStation.desktop_access['DEMO-002'] = 'allowed'`);
+    await click('#titanx-refresh');
+    await waitText(boards, '平台未收到串口地址', 'a local serial connection alone does not imply a platform terminal');
+    assert.match(await text(boards), /桌面已授权/);
+    await evaluate(`titanxSetupFixture.personalStation.reported_channels['DEMO-002'] = ['uart'];
+      titanxSetupFixture.personalStation.desktop_access['DEMO-002'] = 'unconfigured'`);
+    await click('#titanx-refresh');
+    await waitText('#titanx-registered .tx-channels', '串口', 'serial only board');
+    assert.match(await text(boards), /桌面未配置/);
+    assert.doesNotMatch(await text(boards), /平台未收到串口地址/);
+    await evaluate(`Object.assign(titanxSetupFixture.personalStation, {
+      slots:{1:'DEMO-002',2:'DEMO-001',3:'DEMO-003'},paused_slots:['3'],
+      local_board_states:{'DEMO-002':'adb_verified','DEMO-001':'adb_unverified'}
+    }); void 0`);
+    await click('#titanx-refresh');
+    await waitText('#titanx-platform-state', '1/2 在线', 'count matched boards without counting paused slots');
+    assert.equal(await evaluate(`document.querySelectorAll('${boards}').length`), 1, 'board entry still shows only the selected board');
+    await click('#titanx-close');
+
+    await until(() => evaluate(`!!document.querySelector('.tx-personal-logs')`), 'personal catalogue applied on dialog close');
+    await evaluate(`titanxSetupFixture.phase = 'switch'`);
+    await click('#titanx-setup-open');
+    await waitText('#titanx-summary', 'fixture-station', 'existing laboratory profile');
+    await click('#titanx-connection-tab');
+    await click('#titanx-switch-profile');
+    await waitText(initial, 'MCP 个人密钥', 'switch to personal setup');
+    await paint();
+    if (saveScreenshot) await saveScreenshot('titanx-personal-setup.png');
+    await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await paint();
+    assert.ok(await evaluate(`(() => {
+      const form = document.querySelector('${initial}');
+      return form.scrollWidth <= form.clientWidth + 1;
+    })()`), 'personal setup fits the mobile dialog');
+    if (saveScreenshot) await saveScreenshot('titanx-personal-mobile.png');
+    await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
+    await paint();
+    await fill(mcp, 'sample-mcp');
+    await fill(node, 'sample-node');
+    const plain = input('allow_plain_mqtt');
+    const before = (await requests('titanx-initialize')).length;
+    await click('#titanx-submit');
+    assert.equal((await requests('titanx-initialize')).length, before, 'TCP requires consent');
+    await click(plain);
+    await evaluate('titanxSetupFixture.allowPause = false; DeckLabI18n.setLocale("en")');
+    await click('#titanx-submit');
+    assert.equal((await requests('titanx-initialize')).length, before, 'cancel keeps lab settings');
+    assert.match(await evaluate('titanxSetupFixture.confirmation'), /stop accepting lab jobs/);
+    await evaluate('titanxSetupFixture.allowPause = true; DeckLabI18n.setLocale("zh-CN")');
+    await click('#titanx-submit');
+    await waitText('#titanx-summary', 'pc-fixture', 'personal override');
+    const switched = (await requests('titanx-initialize')).at(-1);
+    assert.equal(switched.revision, await evaluate('titanxSetupFixture.station.revision'));
+    assert.equal(switched.configuration.allow_plain_mqtt, true);
+    await click('#titanx-connection-tab');
+    await evaluate('titanxSetupFixture.allowPause = false; DeckLabI18n.setLocale("en")');
+    await click('#titanx-switch-profile');
+    assert.match(await evaluate('titanxSetupFixture.confirmation'), /Disconnect this personal node.*lab settings.*node ID changes/);
+    await evaluate('titanxSetupFixture.allowPause = true; DeckLabI18n.setLocale("zh-CN")');
+    await click('#titanx-switch-profile');
+    await waitText('#titanx-summary', 'fixture-station', 'restored lab profile');
+    assert.match(await evaluate('titanxSetupFixture.confirmation'), /保留节点绑定.*沿用原节点令牌.*节点 ID 改变请生成新令牌/);
+    assert.deepEqual((await requests('titanx-maintain')).at(-1), {
+      action:'titanx-maintain', operation:'disconnect', revision:'personal-revision',
+    });
+    await click('#titanx-close');
+
+    await until(() => evaluate(`!document.querySelector('.tx-personal-logs')`), 'lab catalogue restored after disconnect');
     await evaluate(`titanxSetupFixture.phase = 'configured';
       titanxSetupFixture.station.worker_state = 'inactive'; titanxSetupFixture.station.platform_state = 'offline';`);
     await click('#titanx-setup-open');

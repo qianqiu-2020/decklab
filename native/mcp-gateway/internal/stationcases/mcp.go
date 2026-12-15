@@ -1,0 +1,246 @@
+package stationcases
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/strictjson"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// Personal stations use the public MCP surface exclusively. A rejected MCP
+// request must never fall through to the lab API with the same credential.
+func NewPersonal(origin, token string) (*Platform, error) {
+	p, e := NewPlatform(origin, token)
+	if e != nil {
+		return nil, e
+	}
+	if strings.Contains(token, " ") {
+		return nil, configError
+	}
+	p.personal = true
+	p.fingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte("personal/"+p.fingerprint)))
+	return p, nil
+}
+
+func (p *Platform) Personal() bool { return p.personal }
+
+type bearerTransport struct {
+	base            http.RoundTripper
+	endpoint, token string
+	denied          atomic.Int32
+}
+
+func (t *bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.String() != t.endpoint {
+		return nil, invalid
+	}
+	req := r.Clone(r.Context())
+	req.Header.Set("Authorization", "Bearer "+t.token)
+	res, e := t.base.RoundTrip(req)
+	if e == nil {
+		if res.StatusCode == 401 || res.StatusCode == 403 {
+			t.denied.Store(int32(res.StatusCode))
+		}
+		res.Body = http.MaxBytesReader(nil, res.Body, 4<<20)
+	}
+	return res, e
+}
+
+// Use a short-lived session per call. No server-initiated tools, redirects,
+// stream resumption or reissuing a write after an ambiguous disconnect.
+func (p *Platform) call(ctx context.Context, name string, args object) (any, error) {
+	if !p.personal {
+		return nil, configError
+	}
+	client := p.client
+	tr := &bearerTransport{base: client.Transport, endpoint: p.origin + "/open/mcp", token: p.token}
+	client.Transport = tr
+	fail := func() error {
+		if status := tr.denied.Load(); status != 0 {
+			return &Error{502, fmt.Sprintf("TitanX MCP 返回 HTTP %d，请检查个人密钥和权限", status)}
+		}
+		return &Error{502, "未能确认 TitanX MCP 调用结果，请核对平台原记录"}
+	}
+	c := mcp.NewClient(&mcp.Implementation{Name: "DeckLab", Version: "1"}, &mcp.ClientOptions{Logger: discardLogger})
+	session, e := c.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: tr.endpoint, HTTPClient: &client, MaxRetries: -1, DisableStandaloneSSE: true, MaxEventSize: 4 << 20}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-06-18"})
+	if e != nil {
+		return nil, fail()
+	}
+	defer session.Close()
+	res, e := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if e != nil {
+		return nil, fail()
+	}
+	if res.IsError || len(res.Content) != 1 {
+		return nil, &Error{502, "TitanX MCP 未返回预期结果，请核对工具权限、参数和原记录"}
+	}
+	data, ok := res.Content[0].(*mcp.TextContent)
+	if !ok || !utf8.ValidString(data.Text) {
+		return nil, invalid
+	}
+	value, e := strictjson.Decode([]byte(data.Text))
+	if e != nil {
+		return nil, invalid
+	}
+	return value, nil
+}
+
+var discardLogger = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+func (p *Platform) tool(ctx context.Context, name string, args object) (object, error) {
+	value, e := p.call(ctx, name, args)
+	if e != nil {
+		return nil, e
+	}
+	row, ok := value.(object)
+	if !ok {
+		return nil, invalid
+	}
+	return row, nil
+}
+
+func (p *Platform) PersonalDevices(ctx context.Context) ([]object, error) {
+	data, e := p.call(ctx, "listPersonalDevices", object{})
+	if e != nil {
+		return nil, e
+	}
+	rows, e := objects(data)
+	if e != nil {
+		return nil, e
+	}
+	seen := map[string]bool{}
+	for _, r := range rows {
+		code := str(r["deviceCode"])
+		if !slotPattern.MatchString(code) || seen[code] {
+			return nil, invalid
+		}
+		seen[code] = true
+	}
+	return rows, nil
+}
+
+// DeckLab addresses cases by numeric ID, getCase accepts only caseCode.
+// Keep bounded hints from listCases; getCase must confirm both values before
+// a detail can be used. Hints grant no access and contain no credentials.
+var caseHints = struct {
+	sync.Mutex
+	codes map[caseKey]string
+}{codes: make(map[caseKey]string)}
+
+type caseKey struct {
+	site string
+	id   int64
+}
+
+func (p *Platform) listPersonalCases(ctx context.Context, page int64, name string) (object, error) {
+	data, e := p.tool(ctx, "listCases", object{"pageNo": page, "pageSize": 20, "caseName": name})
+	if e != nil {
+		return nil, e
+	}
+	cases, e := objects(data["list"])
+	if e != nil || len(cases) > 20 || number(data["pageNo"]) != page || number(data["total"]) < int64(len(cases)) {
+		return nil, invalid
+	}
+	list := []object{}
+	hints := map[caseKey]string{}
+	for _, row := range cases {
+		id, code := number(row["caseId"]), str(row["caseCode"])
+		key := caseKey{p.fingerprint, id}
+		if id <= 0 || code == "" || len(code) > 256 || hints[key] != "" || str(row["caseName"]) == "" {
+			return nil, invalid
+		}
+		hints[key] = code
+		list = append(list, object{"id": row["caseId"], "code": code, "name": row["caseName"], "automated": row["isAutomated"] == true && row["isAutomationCompleted"] == true, "execution_mode": row["executionMode"], "review_status": nil})
+	}
+	caseHints.Lock()
+	if len(caseHints.codes)+len(hints) > 4096 {
+		clear(caseHints.codes)
+	}
+	for k, v := range hints {
+		caseHints.codes[k] = v
+	}
+	caseHints.Unlock()
+	return object{"configured": true, "personal": true, "cases": list, "page": page, "page_size": 20, "total": data["total"]}, nil
+}
+
+func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (object, error) {
+	if code == "" {
+		caseHints.Lock()
+		code = caseHints.codes[caseKey{p.fingerprint, id}]
+		caseHints.Unlock()
+	}
+	if code == "" {
+		return nil, &Error{409, "请先重新查询团队用例列表，以核对 TitanX 用例编号"}
+	}
+	data, e := p.tool(ctx, "getCase", object{"caseCode": code})
+	if e != nil {
+		return nil, e
+	}
+	active, _ := data["caseInfo"].(object)
+	if number(active["caseId"]) != id || active["caseCode"] != code {
+		return nil, invalid
+	}
+	active["id"] = active["caseId"]
+	item, e := summary(active)
+	if e != nil {
+		return nil, e
+	}
+	steps := []object{}
+	if active["steps"] != nil {
+		rows, e := objects(active["steps"])
+		if e != nil {
+			return nil, e
+		}
+		for _, r := range rows {
+			steps = append(steps, object{"command": str(r["stepInfo"]), "expected": str(r["expectedResult"])})
+		}
+	}
+	item["steps"], item["prerequisite"] = steps, str(active["testPreCondition"])
+	item["execution_mode"] = active["executionMode"]
+	item["personal"] = true
+	if active["executionMode"] != "script" {
+		item["runnable"] = false
+	} else if item["runnable"] == true {
+		script, err := p.tool(ctx, "getCaseScript", object{"caseCode": code})
+		if err != nil {
+			return nil, err
+		}
+		target, digest := scriptTarget(script, code)
+		item["target"], item["script_sha256"] = target, digest
+		item["runnable"] = target == "board"
+	}
+	return item, nil
+}
+
+// Follow TitanX's ShellScriptHeader rule. Only the first declaration in
+// the first 20 lines selects a target. The Edge independently rejects host
+// execution, including cases started from the other site's UI.
+func scriptTarget(script object, code string) (string, string) {
+	content := str(script["content"])
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+	if script["found"] != true || script["caseCode"] != code || script["engine"] != "shell" || content == "" ||
+		script["contentSha"] != digest {
+		return "unverified", ""
+	}
+	lines := strings.SplitN(strings.TrimPrefix(content, "\ufeff"), "\n", 21)
+	for _, line := range lines[:min(len(lines), 20)] {
+		value, comment := strings.CutPrefix(strings.TrimSpace(strings.ReplaceAll(line, "\r", "")), "#")
+		fields := strings.Fields(value)
+		if comment && len(fields) == 2 && fields[0] == "@case.target" {
+			if strings.EqualFold(fields[1], "pc") {
+				return "pc", digest
+			}
+			break
+		}
+	}
+	return "board", digest
+}

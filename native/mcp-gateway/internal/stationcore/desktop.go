@@ -181,6 +181,11 @@ func (s *Station) desktopTarget(r request) (view, error) {
 	return v, nil
 }
 func (s *Station) desktopConfig(serial string) (object, string, error) {
+	boards, revision, err := s.desktopConfigs()
+	return stationconfig.ObjectAt(boards, serial), revision, err
+}
+
+func (s *Station) desktopConfigs() (object, string, error) {
 	snapshot, e := stationconfig.Load(s.settingsPath())
 	if e != nil {
 		return nil, "", e
@@ -207,7 +212,31 @@ func (s *Station) desktopConfig(serial string) (object, string, error) {
 		s.desktops.active.CompareAndSwap(nil, &boards)
 		active = s.desktops.active.Load()
 	}
-	return stationconfig.ObjectAt(*active, serial), snapshot.Revision, nil
+	return *active, snapshot.Revision, nil
+}
+
+// Expose only the active per-board policy. Inspecting it must not start a
+// worker, discover hosts, or return any part of the desktop connection.
+func (s *Station) describeDesktopAccess(rows []object) {
+	boards, _, err := s.desktopConfigs()
+	if err != nil {
+		return
+	}
+	for _, row := range rows {
+		sn := text(row, "serial")
+		if sn == "" {
+			continue
+		}
+		c := stationconfig.ObjectAt(boards, sn)
+		switch {
+		case c == nil:
+			row["desktop_access"] = "unconfigured"
+		case c["allow_agent"] == true:
+			row["desktop_access"] = "allowed"
+		default:
+			row["desktop_access"] = "disabled"
+		}
+	}
 }
 func (s *Station) desktop(r request) (int, object, error) {
 	status, data, e := s.desktopRoute(r)

@@ -3,7 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.release_inputs.station_defaults import FILENAME, IMAGE_BROWSE, MODEL_URL, write_packaged_defaults
+from tools.release_inputs.station_defaults import (FILENAME, IMAGE_BROWSE, MODEL_URL, TITANX_BROKER,
+                                                   TITANX_URL, write_packaged_defaults)
 from tools.release_inputs.updates import write_packaged_update_channel
 from tools.verify_release import inspect_edition
 
@@ -19,6 +20,7 @@ class StationDefaultsTests(unittest.TestCase):
             write_packaged_update_channel(path, 'https://releases.example.test/repository/software/decklab')
         self.source = self.root / 'defaults.json'
         self.defaults = {MODEL_URL: 'https://models.example.test/v1', IMAGE_BROWSE: 'https://images.example.test/'}
+        self.defaults.update({TITANX_URL: 'https://cases.example.test', TITANX_BROKER: 'ssl://broker.example.test:8883'})
         self.source.write_text(json.dumps(self.defaults), encoding='utf-8-sig')
 
     def test_both_packages_use_identical_defaults(self):
@@ -43,7 +45,13 @@ class StationDefaultsTests(unittest.TestCase):
 
     def test_build_and_acceptance_reject_invalid_fields_or_urls(self):
         root = self.resources[0]
-        malformed = (json.dumps({**self.defaults, 'DECKLAB_DEVICE_AGENT_KEY': 'fixture'}),
+        malformed = (json.dumps({TITANX_URL: 'http://cases.example.test'}),
+                     json.dumps({TITANX_URL: 'https://cases.example.test/?key=sample'}),
+                     json.dumps({TITANX_BROKER: 'ssl://user@broker.example.test:8883'}),
+                     json.dumps({TITANX_BROKER: 'tcp://broker.example.test'}),
+                     json.dumps({TITANX_BROKER: 'ssl://broker.example.test:8883/private'}),
+                     json.dumps({TITANX_BROKER: 'tcp://broker.example.test:99999'}),
+                     json.dumps({**self.defaults, 'DECKLAB_DEVICE_AGENT_KEY': 'fixture'}),
                      json.dumps({MODEL_URL: 'https://user@models.example.test/v1'}),
                      json.dumps({MODEL_URL: 'https://models.example.test/\0'}),
                      json.dumps({IMAGE_BROWSE: 'http://images.example.test/'}),

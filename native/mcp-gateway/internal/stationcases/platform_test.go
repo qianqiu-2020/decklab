@@ -76,7 +76,8 @@ func TestCaseCredentials(t *testing.T) {
 	}
 	t.Setenv("DECKLAB_TEST_PLATFORM_URL", "https://example.test")
 	t.Setenv("DECKLAB_TEST_PLATFORM_TOKEN_FILE", file)
-	p, e := Configured(base, config)
+	paths := Workbench{Base: base, GUI: base}
+	p, e := paths.Configured(config)
 	if e != nil || p.token != "sample" {
 		t.Fatal("private file", e)
 	}
@@ -87,8 +88,30 @@ func TestCaseCredentials(t *testing.T) {
 	if e = os.WriteFile(config, []byte(`{"version":1,"environment":{"TEAM_CATALOGUE_URL":"","TEAM_CATALOGUE_TOKEN":""},"documents":{}}`), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if p, e = Configured(base, config); e != nil || p != nil {
+	if p, e = paths.Configured(config); e != nil || p != nil {
 		t.Fatal("disabled settings ignored", e)
+	}
+	personal := []byte(`{"mode":"personal","node_id":"pc-test","slots":{"1":"ONE"},"api_url":"https://example.test","broker":"ssl://example.test:8883","mcp_token":"example-mcp","agent_key":"example-node"}`)
+	if e = os.WriteFile(paths.PersonalPath(), personal, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if p, e = paths.Configured(config); e != nil || p == nil || !p.Personal() || p.token != "example-mcp" {
+		t.Fatal("personal profile did not take precedence", e)
+	}
+	if e = os.Remove(config); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(paths.PersonalPath(), []byte("{}"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if p, e = paths.Configured(config); e == nil || p != nil {
+		t.Fatal("malformed personal profile fell back to laboratory credentials")
+	}
+	if e = os.Remove(paths.PersonalPath()); e != nil {
+		t.Fatal(e)
+	}
+	if p, e = paths.Configured(config); e != nil || p == nil || p.Personal() || p.token != "sample" {
+		t.Fatal("laboratory credentials not restored", e)
 	}
 }
 func TestCaseBrowse(t *testing.T) {
@@ -278,10 +301,10 @@ func TestCasePlatformMappingAndRetry(t *testing.T) {
 	if origin, e := p.Retry(ctx, "board", ref); e != nil || origin["case_id"] != int64(17) {
 		t.Fatal("retry", e)
 	}
-	if _, _, e = p.Logs(ctx, "job", 3, 1); e == nil {
+	if _, _, e = p.Logs(ctx, "job", 3, 1, "case"); e == nil {
 		t.Fatal("wrong log scope")
 	}
-	if rows, _, e := p.Logs(ctx, "job", 3, 2); e != nil || len(rows) != 1 {
+	if rows, _, e := p.Logs(ctx, "job", 3, 2, "case"); e != nil || len(rows) != 1 {
 		t.Fatal("missing logs", e)
 	}
 }
@@ -360,7 +383,7 @@ func TestCaseWorkbenchSource(t *testing.T) {
 		if err := os.WriteFile(user.ConfigPath(), []byte(`{"node_id":"local"}`), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if cfg, err := workbench(base); err != nil || cfg["node_id"] != "local" {
+		if cfg, _, err := user.Read(); err != nil || cfg["node_id"] != "local" {
 			t.Fatalf("failed to read Windows user configuration: %v", err)
 		}
 	}

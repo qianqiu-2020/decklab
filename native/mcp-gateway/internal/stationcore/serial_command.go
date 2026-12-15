@@ -47,6 +47,7 @@ func (j *job) serialCommand() (object, error) {
 
 type console struct {
 	verifyProbe bool
+	observe     func([]byte, string)
 	capture     *window
 	idleAt      *int64
 	ctx         context.Context
@@ -280,6 +281,9 @@ func (c console) run(command string, timeout time.Duration, transfer bool, befor
 	}
 	end := []byte("__SD_E_" + nonce + "__")
 	raw, e := c.wait(start, timeout, func(b []byte) bool {
+		if c.observe != nil {
+			c.observe(b, nonce)
+		}
 		i := bytes.LastIndex(b, end)
 		return i >= 0 && bytes.IndexByte(b[i+len(end):], '\n') >= 0
 	})
@@ -356,6 +360,9 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 		receipt["stdin_transfer"] = upload
 		script = stationshell.CommandWithInput(command, nonce)
 	}
+	if j.commandLog != nil {
+		c.observe = j.commandLog.serialObserver(nonce)
+	}
 	answer, e := c.run(script, timeout, false, func() error {
 		if receipt["serial_window"] == nil {
 			receipt["serial_window"] = object{"connection_id": a.id, "start_off": a.stream.cursor()}
@@ -376,6 +383,10 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 	}
 	receipt["state"], receipt["finished_at"], receipt["exit_code"] = "exited", epoch(), code
 	receipt["end_off"], receipt["stdout"], receipt["stdout_truncated_bytes"] = a.stream.cursor(), data[:min(4096, len(data))], max(0, len(data)-4096)
+	if j.commandLog != nil {
+		j.commandLog.stdout.completeSerial(data)
+		j.commandLog.seal(j, receipt)
+	}
 	result["cleanup_confirmed"] = true
 	observed = true
 	if e := j.change("update", result, "observed"); e != nil {

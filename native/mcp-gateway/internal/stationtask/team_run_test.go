@@ -333,3 +333,35 @@ func TestTeamRunRecoveryLeavesOtherOwnersUnfinishedTasksUntouched(t *testing.T) 
 		t.Fatalf("failed attachment changed foreign task state: %s %v", state, err)
 	}
 }
+
+func TestPersonalPlanCancellationStopsBeforeIssueOnly(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		conn, req, _ := teamFixture(t)
+		ctx := t.Context()
+		if _, err := teamRunJournal(ctx, conn, req); err != nil {
+			t.Fatal(err)
+		}
+		teamAction(t, conn, req, "claim", nil)
+		teamAction(t, conn, req, "creating", func(v *teamRunRequest) {
+			v.Result = teamStartResult(req, `,"personal":true,"platform_origin":"`+req.PlatformOrigin+`"`)
+		})
+		platform := func(v *teamRunRequest) { v.PlatformID = 42 }
+		teamAction(t, conn, req, "created", platform)
+		if started {
+			teamAction(t, conn, req, "issue", platform)
+		}
+		changed, err := Schedule(ctx, conn, QueueRequest{Operation: "cancel", TaskID: req.TaskID, Requester: "web"})
+		if started {
+			checkDesktopFailure(t, err, 409)
+			if changed {
+				t.Fatal("false personal cancellation")
+			}
+			var cancelled bool
+			if e := conn.QueryRowContext(ctx, "SELECT cancel_requested FROM tasks WHERE id=?", req.TaskID).Scan(&cancelled); e != nil || cancelled {
+				t.Fatal("modified cancellation after issue", e)
+			}
+		} else if err != nil || !changed {
+			t.Fatal("did not stop before dispatch", err)
+		}
+	}
+}

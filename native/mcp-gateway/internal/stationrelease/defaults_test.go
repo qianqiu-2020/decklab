@@ -16,7 +16,7 @@ func TestStationDefaults(t *testing.T) {
 		}
 	}
 	const source = "https://catalog.example.test/"
-	const valid = `{"DECKLAB_IMAGE_INTERNAL_BROWSE":"https://catalog.example.test/","DECKLAB_DEVICE_AGENT_URL":"https://model.example.test"}`
+	const valid = `{"DECKLAB_IMAGE_INTERNAL_BROWSE":"https://catalog.example.test/","DECKLAB_DEVICE_AGENT_URL":"https://model.example.test","DECKLAB_TITANX_API_URL":"https://cases.example.test","DECKLAB_TITANX_BROKER":"ssl://mqtt.example.test:8883"}`
 	const name = "station-defaults.json"
 	write(name, "\uFEFF"+valid)
 	for _, edition := range []string{"community", "unknown"} {
@@ -27,6 +27,9 @@ func TestStationDefaults(t *testing.T) {
 	}
 	write("release-edition.txt", "internal\n")
 	got := StationDefaults(root)
+	if got["DECKLAB_TITANX_API_URL"] != "https://cases.example.test" || got["DECKLAB_TITANX_BROKER"] != "ssl://mqtt.example.test:8883" {
+		t.Fatal("missing station endpoints")
+	}
 	if got["DECKLAB_IMAGE_INTERNAL_BROWSE"] != source || got["DECKLAB_DEVICE_AGENT_URL"] != "https://model.example.test" {
 		t.Fatal("missing internal defaults")
 	}

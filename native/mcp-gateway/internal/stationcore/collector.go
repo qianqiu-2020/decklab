@@ -21,6 +21,7 @@ import (
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationartifact"
+	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationdb"
 	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationimage"
@@ -46,6 +47,7 @@ func (s Settings) request() stationuart.CaptureRequest {
 }
 
 type Options struct {
+	workbench                  stationcases.Workbench
 	simulated                  bool
 	Settings                   *stationsettings.Service
 	DesktopWorker              string
@@ -329,6 +331,9 @@ func (a *attachment) consume(data []byte) {
 func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	if !filepath.IsAbs(opts.Base) || opts.Directory == "" || runtime.GOOS != "windows" && !filepath.IsAbs(opts.Directory) {
 		return nil, errors.New("supply an absolute station base and serial directory")
+	}
+	if opts.workbench.GUI == "" {
+		opts.workbench = stationcases.Paths(opts.Base)
 	}
 	if opts.Settings == nil {
 		opts.Settings = NewSettings(opts.Base, "backend")

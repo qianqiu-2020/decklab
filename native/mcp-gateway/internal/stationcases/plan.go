@@ -23,6 +23,9 @@ func ValidReference(ref object) bool {
 }
 
 func (p *Platform) Retry(ctx context.Context, serial string, ref object) (object, error) {
+	if p.personal {
+		return nil, &Error{409, "TitanX MCP 未提供原始失败记录，请从团队用例列表新建计划"}
+	}
 	if !ValidReference(ref) {
 		return nil, &Error{400, "复测链接缺少有效的原计划、作业或失败记录"}
 	}
@@ -76,12 +79,15 @@ func (p *Platform) Retry(ctx context.Context, serial string, ref object) (object
 }
 
 type Plan struct {
-	Name, Code, Remark string
-	CaseID, ID         int64
-	Rounds             int
+	Name, Code, Remark, CaseCode, ScriptSHA256 string
+	CaseID, ID                                 int64
+	Rounds                                     int
 }
 
 func (p *Platform) Create(ctx context.Context, plan Plan, project string) (int64, error) {
+	if p.personal {
+		return p.createPersonal(ctx, plan)
+	}
 	user, e := p.one(ctx, "/userInfo/detail", nil)
 	if e != nil {
 		return 0, e
@@ -106,6 +112,13 @@ func (p *Platform) Create(ctx context.Context, plan Plan, project string) (int64
 }
 func Terminal(status int) bool { return status == 2 || status == -2 || status == -3 }
 func (p *Platform) State(ctx context.Context, tid int64) (int, error) {
+	if p.personal {
+		row, e := p.overview(ctx, tid)
+		if e != nil {
+			return 0, e
+		}
+		return int(number(row["status"])), nil
+	}
 	row, e := p.one(ctx, fmt.Sprintf("/taskInfo/%d", tid), nil)
 	if e != nil {
 		return 0, e
@@ -117,6 +130,9 @@ func (p *Platform) State(ctx context.Context, tid int64) (int, error) {
 	return state, nil
 }
 func (p *Platform) Verify(ctx context.Context, plan Plan, recovering bool) (int64, int, error) {
+	if p.personal {
+		return p.verifyPersonal(ctx, plan, recovering)
+	}
 	key := strconv.FormatInt(plan.ID, 10)
 	devices, e := p.many(ctx, "/taskInfo/taskDevice/list/"+key, nil)
 	if e != nil {
@@ -145,6 +161,9 @@ func (p *Platform) Verify(ctx context.Context, plan Plan, recovering bool) (int6
 	return number(cases[0]["id"]), status, nil
 }
 func (p *Platform) Start(ctx context.Context, tid int64) error {
+	if p.personal {
+		return p.startPersonal(ctx, tid)
+	}
 	_, e := p.request(ctx, fmt.Sprintf("/taskInfo/start?taskId=%d", tid), nil)
 	if e != nil {
 		if status, err := p.State(ctx, tid); err != nil || status != 1 && !Terminal(status) {
@@ -159,6 +178,9 @@ func (p *Platform) Cancel(ctx context.Context, tid int64) error {
 }
 
 func (p *Platform) Records(ctx context.Context, plan Plan, remote int64) ([]object, error) {
+	if p.personal {
+		return p.personalRecords(ctx, plan, remote)
+	}
 	data, e := p.one(ctx, "/taskInfo/listJob/page", object{"taskId": plan.ID, "pageNo": 1, "pageSize": 2})
 	if e != nil {
 		return nil, e
@@ -234,7 +256,10 @@ func (p *Platform) Historical(ctx context.Context, id string, result, row object
 	}
 	return records[index-1], code, script, nil
 }
-func (p *Platform) Logs(ctx context.Context, job, taskCase any, round int) ([]string, bool, error) {
+func (p *Platform) Logs(ctx context.Context, job, taskCase any, round int, code string) ([]string, bool, error) {
+	if p.personal {
+		return p.personalLogs(ctx, job, taskCase, round, code)
+	}
 	rows, e := p.many(ctx, "/deviceLog/testJobLog", object{"jobId": job, "caseOnlyId": taskCase, "round": round, "size": 101, "order": 0})
 	if e != nil {
 		return nil, false, e

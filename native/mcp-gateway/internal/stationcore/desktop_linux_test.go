@@ -55,6 +55,62 @@ func TestDesktopNativeConfigure(t *testing.T) {
 	}
 }
 
+func TestTitanXDesktopAccessUsesActiveSettings(t *testing.T) {
+	f := desktopFixture(t)
+	sn := f.a.serial()
+	check := func(path string, want any) {
+		t.Helper()
+		result := f.call(t, path, nil, 200)
+		raw, _ := json.Marshal(result)
+		for _, secret := range []string{"synthetic-value", "example.test", "secret_url", "allow_agent"} {
+			if bytes.Contains(raw, []byte(secret)) {
+				t.Fatal("desktop configuration escaped the access summary")
+			}
+		}
+		for _, r := range result["devices"].([]any) {
+			row := r.(object)
+			if row["serial"] == sn {
+				if row["desktop_access"] != want {
+					t.Fatalf("got access %v, want %v", row["desktop_access"], want)
+				}
+				return
+			}
+		}
+		t.Fatal("board missing")
+	}
+	const endpoint = "devices?desktop_access=1"
+	check(endpoint, "unconfigured")
+	setup := f.call(t, "desktop/sessions?serial="+sn, nil, 200)["setup"].(object)
+	config := object{"serial": sn, "revision": setup["revision"], "provider": "rdp", "transport": "network",
+		"host": "example.test", "port": 3389, "username": "operator", "password": "synthetic-value", "allow_agent": false}
+	saved := f.call(t, "desktop/configure", config, 200)
+	check(endpoint, "disabled")
+	config["revision"], config["allow_agent"] = saved["setup"].(object)["revision"], true
+	f.call(t, "desktop/configure", config, 200)
+	check(endpoint, "allowed")
+	check("devices", nil)
+	for _, actor := range []string{"web", "fixture-agent"} {
+		req, err := http.NewRequest(http.MethodGet, f.server.URL+"/api/"+endpoint, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-DeckLab-Actor", actor)
+		req.Header.Set("X-DeckLab-Owner", "0")
+		resp, err := f.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || !bytes.Contains(raw, []byte(sn)) || bytes.Contains(raw, []byte("desktop_access")) {
+			t.Fatalf("unexpected directory for non-owner %s, status %d", actor, resp.StatusCode)
+		}
+	}
+	if f.s.desktops.get(sn) != nil {
+		t.Fatal("reading the policy opened a desktop")
+	}
+}
+
 // A tiny synthetic RFB endpoint for the actual native worker binary. The
 // service only accepts a single loopback connection and sends a 4 x 3 image.
 func desktopRFB(t *testing.T) (int, <-chan []byte) {

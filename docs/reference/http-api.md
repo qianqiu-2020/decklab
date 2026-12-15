@@ -178,7 +178,33 @@ body of at most 2 MiB. Supported actions:
   assignments, the next slot, and platform registration. `titanx-labs` accepts
   `use_saved:true` for the station's configured platform or the explicit
   `api_url` and `api_token` used during first setup.
-- `titanx-initialize` takes the first station `configuration` including
+- For a personal station, `titanx-status` offers `personal_supported` and optional
+  site and broker defaults. A configured lab offers the same fields in
+  `personal_setup` with a `replace_revision`. A primary Web client sends
+  `titanx-initialize` with `configuration.mode="personal"`, `api_url`, `broker`,
+  `mcp_token`, `agent_key` and a `slots` object mapping positive slot numbers
+  to confirmed board serials. For a switch, send `replace_revision` as the
+  top-level `revision`. Plain MQTT requires `allow_plain_mqtt:true`.
+  Credentials are independent. One all-device maintainer grant is issued
+  locally for the worker. A successful save still requires a status readback
+  to check applied slots, reported slots and matching board serials.
+  Before setup, optional `personal_node_id` previews the stable PC identity
+  for the suggested site. Reuse the existing node token for a bound PC.
+- Personal status separates `worker_state` from TitanX board availability.
+  `local_board_states` maps enabled serials with local evidence to
+  `adb_verified`, `adb_unverified` or `disconnected`. The aggregate
+  `platform_state` is `online` when at least one slot is online, `offline`
+  when all enabled boards are explicitly offline, `paused` when all slots
+  are paused, or `unconfirmed` when matching data is insufficient.
+  A failed lookup sets `platform_error`. Missing boards do not establish
+  whether the MQTT connection is live.
+- For a personal profile, `titanx-add-board` uses `revision`, `node_id`,
+  `serial` and `slot`. Maintenance supports pause, resume, individual
+  credential rotation via `connection` and `operation:"disconnect"`.
+  Disconnect revokes the worker grant and removes the local personal
+  profile. It restores any previous lab configuration, leaving platform
+  tokens and prior task history intact.
+- For lab mode, `titanx-initialize` takes the first station `configuration` including
   the lab, broker, board slots and platform credential. `titanx-add-board`
   takes the current `revision`, `node_id`, `lab_id`, `serial`, `project`,
   `slot` and `com`. `titanx-maintain` takes the current `revision` and an
@@ -283,6 +309,36 @@ An unconfigured collector returns `{"configured":false}`. To run one reviewed,
 automated case, send `kind:"board-test"`, `source:"titanx"`, its numeric `case`
 and `rounds` (1–100) through the task API for the mapped board.
 See [team workstation configuration](../modules/platform-integration.md#团队用例与测试工位).
+
+In [personal mode](../modules/titanx-workbench.md#接入个人设备) this API uses
+the station's MCP credential. Query `view=cases` before `view=detail` to
+resolve a numeric case ID to its platform code. Personal mode supports
+individual board Shell cases. The collector checks the script target and
+digest before starting the plan. After dispatch, stop the plan in TitanX.
+Inspect the existing task and plan after an uncertain reply.
+
+The primary Web client can query `GET /api/team-test-cases` with
+`view=personal-logs`, `key`, `serial`, `connection_id` and `plan_id`. DeckLab
+locates a unique job for the current node and slot from the plan overview.
+A link from local run history also supplies `task_id` to verify the
+original site, board, slot and plan before requesting logs.
+The default view covers the job. Supply `task_case_id` from the returned
+`cases[].id` and a one-based `round` for case output and matching local
+command receipts. Preserve IDs and the optional paging `cursor` as decimal
+strings. Pages show up to 100 lines, newest first. A long line is marked
+after 8192 characters. Poll the first page while `running` is true.
+
+When `tasks.titanx_command_output` is available, the owner or the issuing
+actor can request `GET /api/task` for a TitanX board command with its
+`id` or `request_id` and `stdout_offset` or `stderr_offset`. Each stream
+in `command_output` has a byte `offset`, base64 `data`, `more` and
+`incomplete`. Read up to 64 KiB per stream per page. Advance each cursor
+by the decoded byte count, keeping partial UTF-8 characters across pages.
+A live stream can receive more bytes after `more:false`. Drain the final
+pages after completion. Beyond the 4 KiB receipt preview, a successful
+archive adds `stdout_artifact_id` or `stderr_artifact_id`. A stream over
+8 MiB or a failed archive is marked incomplete. The exit code still
+reports the board result.
 
 ## Requests, identity and errors
 
@@ -548,6 +604,12 @@ If waiting expires before a download device is selected, `result.download_observ
 records `original-adb-still-enumerated` when the original physical ADB enumeration
 is still present at the deadline, or `no-matching-download-device` otherwise.
 The original control receipt remains available in `result.control`.
+
+The workstation owner can request `/api/devices?desktop_access=1` to see the
+active desktop policy on each identified board. The optional `desktop_access`
+field is `unconfigured`, `disabled` (configured with Agent access off), or
+`allowed`. A missing field means the policy was not returned. Reading the
+policy neither opens a session nor checks current availability.
 
 `/api/devices` reports a boolean `registry_degraded` even when the device
 list is empty. If it or any row reports degradation, suspend writes and refresh

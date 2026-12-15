@@ -1,0 +1,171 @@
+package stationcases
+
+import (
+	"context"
+	"fmt"
+)
+
+// A plan always names exactly one personal device. An empty deviceCodes
+// array would authorize the scheduler to pick another board.
+func (p *Platform) createPersonal(ctx context.Context, plan Plan) (int64, error) {
+	if !slotPattern.MatchString(plan.Code) || plan.CaseCode == "" || plan.Rounds < 1 || plan.Rounds > 100 {
+		return 0, badPlan
+	}
+	row, e := p.tool(ctx, "createTestPlan", object{
+		"name": plan.Name, "deviceCodes": []string{plan.Code}, "cases": []object{{"caseCode": plan.CaseCode, "times": plan.Rounds}},
+		"restartDeviceBeforeTest": false, "autoCommitBug": false, "timeoutMinutes": 60})
+	if e != nil {
+		return 0, e
+	}
+	if row["success"] != true || number(row["taskId"]) <= 0 || row["name"] != plan.Name || number(row["caseCount"]) != 1 {
+		return 0, badPlan
+	}
+	return number(row["taskId"]), nil
+}
+
+func (p *Platform) overview(ctx context.Context, id int64) (object, error) {
+	row, e := p.tool(ctx, "getTaskOverview", object{"taskId": id})
+	if e != nil {
+		return nil, e
+	}
+	status := int(number(row["status"]))
+	if number(row["taskId"]) != id || status != 0 && status != 1 && status != -1 && !Terminal(status) {
+		return nil, ErrPlanState
+	}
+	return row, nil
+}
+
+func (plan Plan) checkOverview(row object) (int64, error) {
+	cfg, _ := row["config"].(object)
+	devices, _ := cfg["deviceCodes"].([]any)
+	cases, e := objects(row["cases"])
+	if e != nil || number(row["taskId"]) != plan.ID || row["taskName"] != plan.Name ||
+		len(devices) != 1 || devices[0] != plan.Code || number(row["caseTotal"]) != 1 || len(cases) != 1 ||
+		plan.CaseCode == "" || cases[0]["caseCode"] != plan.CaseCode || number(cases[0]["times"]) != int64(plan.Rounds) ||
+		number(cases[0]["caseOnlyId"]) <= 0 || cfg["imageUrl"] != nil && cfg["imageUrl"] != "" ||
+		cfg["restartDeviceBeforeTest"] != false || cfg["autoCommitBug"] != false {
+		return 0, badPlan
+	}
+	return number(cases[0]["caseOnlyId"]), nil
+}
+
+func (p *Platform) verifyPersonal(ctx context.Context, plan Plan, recovering bool) (int64, int, error) {
+	row, e := p.overview(ctx, plan.ID)
+	if e != nil {
+		return 0, 0, e
+	}
+	status := int(number(row["status"]))
+	if recovering && !Terminal(status) || !recovering && (status != 0 || number(row["jobTotal"]) != 0) {
+		return 0, 0, badPlan
+	}
+	remote, e := plan.checkOverview(row)
+	if e != nil {
+		return 0, 0, e
+	}
+	if !recovering {
+		item, e := p.personalDetail(ctx, plan.CaseID, plan.CaseCode)
+		if e != nil {
+			return 0, 0, e
+		}
+		if item["runnable"] != true || plan.ScriptSHA256 == "" || item["script_sha256"] != plan.ScriptSHA256 {
+			return 0, 0, badPlan
+		}
+	}
+	return remote, status, nil
+}
+
+func (p *Platform) startPersonal(ctx context.Context, id int64) error {
+	reply, e := p.tool(ctx, "startTestPlan", object{"taskId": id})
+	if e == nil && reply["success"] == true && number(reply["taskId"]) == id {
+		return nil
+	}
+	// Never resend startTestPlan, even when the connection died before the ack.
+	if status, err := p.State(ctx, id); err == nil && (status == 1 || Terminal(status)) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	return badPlan
+}
+
+func (plan Plan) personalJob(row object, remote int64) (string, object, error) {
+	id, e := plan.checkOverview(row)
+	jobs, err := objects(row["jobs"])
+	if e != nil || err != nil || id != remote || number(row["jobTotal"]) != 1 || len(jobs) != 1 || jobs[0]["deviceCode"] != plan.Code {
+		return "", nil, badPlan
+	}
+	job := str(jobs[0]["jobId"])
+	items, e := objects(jobs[0]["cases"])
+	if !jobID.MatchString(job) || e != nil || len(items) != 1 || items[0]["caseCode"] != plan.CaseCode ||
+		number(items[0]["caseOnlyId"]) != remote || number(items[0]["times"]) != int64(plan.Rounds) {
+		return "", nil, badPlan
+	}
+	return job, items[0], nil
+}
+
+func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64) ([]object, error) {
+	row, e := p.overview(ctx, plan.ID)
+	if e != nil {
+		return nil, e
+	}
+	job, item, e := plan.personalJob(row, remote)
+	if e != nil || number(row["status"]) != 2 || plan.Rounds < 1 || plan.Rounds > 100 {
+		return nil, badPlan
+	}
+	jobs, _ := objects(row["jobs"])
+	failed, ok := item["failedRounds"].([]any)
+	total := number(item["totalRounds"])
+	if !ok || total < 0 || total > int64(plan.Rounds) || int64(len(failed)) > total {
+		return nil, invalid
+	}
+	// The overview aggregates all statuses (including NT and cancelled). It
+	// identifies failed rounds only. Never turn an unlisted round into a pass
+	// solely because it is missing from failedRounds.
+	state := "uncertain"
+	if number(jobs[0]["status"]) == 2 && row["isPass"] == true && number(item["status"]) == 3 && total == int64(plan.Rounds) && len(failed) == 0 {
+		state = "passed"
+	}
+	rounds := make([]object, plan.Rounds)
+	for i := range rounds {
+		rounds[i] = object{"round": i + 1, "status": state, "job_id": job, "task_case_id": remote}
+	}
+	for _, v := range failed {
+		n := number(v)
+		if n < 1 || n > int64(plan.Rounds) || rounds[n-1]["status"] == "failed" {
+			return nil, invalid
+		}
+		rounds[n-1]["status"] = "failed"
+	}
+	return rounds, nil
+}
+
+func (p *Platform) personalLogs(ctx context.Context, job, taskCase any, round int, code string) ([]string, bool, error) {
+	if !jobID.MatchString(str(job)) || positive(fmt.Sprint(taskCase), 19) == 0 || round < 1 || code == "" {
+		return nil, false, invalid
+	}
+	page, e := p.tool(ctx, "getTestJobLog", object{"jobId": job, "caseOnlyId": taskCase, "round": round, "logScope": "CASE", "size": 101, "order": 0})
+	if e != nil {
+		return nil, false, e
+	}
+	rows, e := objects(page["lines"])
+	more, ok := page["hasMore"].(bool)
+	if e != nil || !ok || len(rows) > 101 {
+		return nil, false, invalid
+	}
+	out := []string{}
+	for _, row := range rows {
+		line, ok := row["text"].(string)
+		if !ok || number(row["round"]) != int64(round) || row["caseCode"] != code {
+			return nil, false, invalid
+		}
+		if len(out) == 100 {
+			more = true
+			break
+		}
+		text := []rune(line)
+		more = more || len(text) > 8192
+		out = append(out, string(text[:min(len(text), 8192)]))
+	}
+	return out, more, nil
+}

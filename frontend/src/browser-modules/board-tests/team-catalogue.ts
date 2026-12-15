@@ -5,6 +5,9 @@ export interface Entry {
   name: string;
   code?: string;
   automated?: boolean;
+  execution_mode?: string;
+  personal?: boolean;
+  target?: string;
   review_status?: number | null;
   order?: number;
   times?: number;
@@ -97,6 +100,15 @@ function Execution({data, retry, blocked, bind, run}: Pick<DetailProps, 'retry' 
     return h(Fragment, null, h('p', null, '此板尚未关联 TitanX 工位，可查看用例。'),
       bind && h('button', {type:'button', onClick:bind}, '接入当前板卡'));
   }
+  if (data.case.personal && data.case.execution_mode !== 'script') {
+    return h('p', null, '个人工位暂只支持板端脚本。图形用例可在 DeckLab 本地运行。');
+  }
+  if (data.case.personal && data.case.target === 'pc') {
+    return h('p', null, '此脚本要求在控制机上执行。个人工位仅开放板端执行。');
+  }
+  if (data.case.personal && data.case.target === 'unverified') {
+    return h('p', null, '无法核对板端 Shell 脚本，请在 TitanX 检查脚本和权限。');
+  }
   if (!data.case.runnable) {
     return h('p', null, !data.case.automated ? '此用例尚未自动化。'
       : data.case.review_status === 3 ? '此用例评审未通过。' : '无法确认用例的评审状态。');
@@ -108,12 +120,13 @@ function Execution({data, retry, blocked, bind, run}: Pick<DetailProps, 'retry' 
       const count = event.currentTarget.elements.namedItem('rounds') as HTMLInputElement;
       if (count.reportValidity() && Number.isInteger(count.valueAsNumber)) run(count.valueAsNumber);
     }},
+    data.case.personal && h('p', {class:'log-note'}, '板端 Shell 脚本。启动后请在 TitanX 上取消计划。'),
     h('label', {class:'ft-field'}, '轮数',
       h('input', {name:'rounds', type:'number', defaultValue:'1', min:'1', max:'100'})),
     h('button', {class:'pri', type:'submit', disabled:blocked}, retry ? '在当前板上复测' : '在当前板上执行'));
 }
 
-function ReceiptList({rows, kind, taskStates, openReceipt}: {
+export function ReceiptList({rows, kind, taskStates, openReceipt}: {
   rows?: Receipt[]; kind: ReceiptKind; taskStates: DetailProps['taskStates']; openReceipt: DetailProps['openReceipt'];
 }) {
   if (!openReceipt || !Array.isArray(rows) || !rows.length) return null;

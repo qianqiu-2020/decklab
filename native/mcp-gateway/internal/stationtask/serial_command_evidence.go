@@ -9,6 +9,7 @@ import (
 )
 
 type serialBoardReceipt struct {
+	commandFiles
 	Command              string             `json:"command"`
 	State                string             `json:"state"`
 	ReservationID        string             `json:"reservation_id"`
@@ -170,7 +171,7 @@ func parseSerialBoardReceipt(raw json.RawMessage) (adbBoardReceipt, *serialBoard
 	} else if value.ExitCode != nil || value.EndOff != nil || value.Stdout != "" || value.StdoutTruncatedBytes != nil {
 		return adbBoardReceipt{}, nil, false
 	}
-	return adbBoardReceipt{Command: value.Command, State: value.State, ReservationID: &value.ReservationID,
+	return adbBoardReceipt{commandFiles: value.commandFiles, remoteBoardEvidence: remoteBoardEvidence{TitanX: value.TitanX}, Command: value.Command, State: value.State, ReservationID: &value.ReservationID,
 		ExitCode: value.ExitCode, SerialWindow: window}, &value, true
 }
 

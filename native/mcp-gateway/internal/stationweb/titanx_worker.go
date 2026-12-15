@@ -113,6 +113,13 @@ func (w *TitanXWorker) run(ctx context.Context, path, origin string) {
 			return "failed"
 		}
 		if cfg == nil {
+			if applied["mode"] == "personal" {
+				process.close()
+				if err := os.Remove(config); err != nil && !os.IsNotExist(err) {
+					return "failed"
+				}
+				applied = nil
+			}
 			if applied == nil {
 				return "inactive"
 			}

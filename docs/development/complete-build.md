@@ -159,7 +159,9 @@ python3 tools/test_deb_container.py --package "$CANDIDATE_DEB" \
 
 内部构建可用 `--titanx-tools <已核对的工具目录>` 提供 Edge、case-cli 和摘要清单。完整包将它们和工位服务一同安装。加 `--separate-desktop` 时，轻量工位、桌面和 TitanX 各出一个 Debian 包。`decklab-titanx` 只依赖同版内部工位，控制机缺少打包的 ADB 时由该组件引入系统依赖。
 
-内部 Ubuntu 包可用 `--station-defaults <JSON>` 注入与 Windows `-StationDefaults` 相同的默认值。JSON 只接受 `DECKLAB_DEVICE_AGENT_URL` 和 `DECKLAB_IMAGE_INTERNAL_BROWSE` 两个无凭据 HTTPS 地址。图形助手和镜像商店均可使用随包默认值，已有用户设置及显式环境设置优先。
+内部 Ubuntu 包可用 `--station-defaults <JSON>` 注入与 Windows `-StationDefaults` 相同的默认值。JSON 允许图形助手地址 `DECKLAB_DEVICE_AGENT_URL`、镜像浏览地址 `DECKLAB_IMAGE_INTERNAL_BROWSE`、TitanX 站点 `DECKLAB_TITANX_API_URL` 和消息服务器 `DECKLAB_TITANX_BROKER`。前三项使用 HTTPS，最后一项使用带端口的 `ssl://` 或 `tcp://` 地址。所有地址均不含凭据。已有用户设置及显式环境设置优先。
+
+[个人设备接入](../modules/titanx-workbench.md#接入个人设备)需要支持 `decklab-personal` 的 Edge。升级保留的实验室组件若不支持该模式，网页将提示更新。组装时只提供组件、摘要与站点默认值。MCP 密钥和节点令牌由用户在工位接入时填写。
 
 ## Windows x64
 

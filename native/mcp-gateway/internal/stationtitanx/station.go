@@ -45,10 +45,11 @@ type api interface {
 }
 type Station struct {
 	stationcases.Workbench
-	Devices func(context.Context) ([]object, error)
-	Binding func(context.Context, object) (object, error)
-	State   func(context.Context) string
-	client  api // tests only
+	Devices        func(context.Context) ([]object, error)
+	Binding        func(context.Context, object) (object, error)
+	State          func(context.Context) string
+	client         api // tests only
+	RevokePersonal func(context.Context, string) error
 }
 
 func (s Station) platform(settings object) (api, error) {
@@ -81,6 +82,13 @@ func (s Station) lock(ctx context.Context) (*stationowner.Lock, error) {
 		}
 	}
 	return nil, conflict("工位正在应用更改，请稍后刷新")
+}
+func (s Station) personalState() string { return filepath.Join(s.Base, "titanx-personal-worker.json") }
+func (s Station) stateFor(cfg object) string {
+	if personal(cfg) {
+		return s.personalState()
+	}
+	return s.state()
 }
 func (s Station) state() string   { return filepath.Join(s.Base, "titanx-worker.json") }
 func (s Station) journal() string { return filepath.Join(s.Base, "titanx-enroll-pending.json") }
@@ -123,6 +131,11 @@ func filter(src object, fields ...string) object {
 	return out
 }
 func connection(settings object) (object, error) {
+	if personal(settings) {
+		if e := personalConfig(settings); e != nil {
+			return nil, e
+		}
+	}
 	fail := bad("请检查节点 ID、MQTT 地址（含端口）和认证信息")
 	node := str(settings["node_id"])
 	broker := str(settings["broker"])
@@ -266,7 +279,18 @@ func (s Station) inventory(ctx context.Context) ([]object, error) {
 			label = sn
 		}
 		project := strings.ToUpper(socID.FindString(str(obj(row["info"])["soc_id"])))
-		out = append(out, object{"serial": sn, "label": label, "online": row["alive"] == true, "project": project, "busy": busy(row["busy"]) || busy(row["input_owner"]) || busy(row["operation"])})
+		board := object{"serial": sn, "label": label, "online": row["alive"] == true, "project": project, "busy": busy(row["busy"]) || busy(row["input_owner"]) || busy(row["operation"])}
+		if current, ok := obj(obj(row["usb_wiring"])["adb"])["current"].(bool); ok {
+			board["adb_current"] = current
+		}
+		switch access := str(row["desktop_access"]); access {
+		case "allowed", "disabled", "unconfigured":
+			board["desktop_access"] = access
+		}
+		if obj(obj(row["links"])["serial"])["state"] == "connected" && obj(obj(row["usb_wiring"])["serial"])["current"] == true {
+			board["serial_current"] = true
+		}
+		out = append(out, board)
 	}
 	slices.SortFunc(out, func(a, b object) int { return strings.Compare(str(a["serial"]), str(b["serial"])) })
 	return out, nil

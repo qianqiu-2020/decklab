@@ -257,7 +257,8 @@ async function until(check, description) {
     const {devices} = await (await fetch(address + 'api/devices')).json();
     const {key, serial, connection_id:connection} = devices.find(device => device.key === 'demo-k3');
     const test = teamCasesOnly ? require('./browser_team_cases') : require('./browser_local_case_launch');
-    const result = await test({evaluate, rpc, until, boardKey:key, serial, connection, scoped:scopedTeamCases});
+    const result = await test({evaluate, rpc, until, boardKey:key, serial, connection, scoped:scopedTeamCases,
+      saveScreenshot:optionPath('--screenshots-dir') ? saveScreenshot : undefined});
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;
@@ -329,7 +330,8 @@ async function until(check, description) {
     return;
   }
   if (process.argv.includes('--titanx-setup-only')) {
-    await require('./browser_titanx_setup')({evaluate, rpc, until});
+    await require('./browser_titanx_setup')({evaluate, rpc, until,
+      saveScreenshot:optionPath('--screenshots-dir') ? saveScreenshot : undefined});
     assert.deepEqual(errors, []);
     return;
   }

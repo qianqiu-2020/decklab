@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationartifact"
-	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
@@ -193,7 +192,7 @@ func caseCommandPhase(cmd string) string {
 }
 
 func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, result, row object, n int) (object, error) {
-	p, e := stationcases.Configured(s.config.Base, s.settingsPath())
+	p, e := s.config.workbench.Configured(s.settingsPath())
 	if e != nil {
 		return nil, e
 	}
@@ -323,8 +322,11 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 	if out["serial"] == nil {
 		warnings = append(warnings, "无法读取原轮次时段的本板串口归档。")
 	}
-	if p != nil {
-		logs, limited, e := p.Logs(r.ctx, row["job_id"], row["task_case_id"], n)
+	if p != nil && ((result["personal"] == true) != p.Personal() ||
+		p.Personal() && text(result, "platform_origin") != p.Fingerprint()) {
+		warnings = append(warnings, "当前平台与原计划不一致，仅显示本机记录。")
+	} else if p != nil {
+		logs, limited, e := p.Logs(r.ctx, row["job_id"], row["task_case_id"], n, code)
 		if e != nil {
 			warnings = append(warnings, e.Error())
 		} else {

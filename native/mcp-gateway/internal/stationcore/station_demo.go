@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationadb"
+	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationdemo"
 	"decklab/mcp-gateway/internal/stationimage"
 	"decklab/mcp-gateway/internal/stationsettings"
@@ -39,8 +40,9 @@ func OpenDemo(ctx context.Context, base, terminalWorker, version string) (*Stati
 		return nil, errors.New("demo board offline")
 	}
 	opts := Options{simulated: true, Base: base, Directory: filepath.Join(base, "simulated"), TerminalWorker: terminalWorker, Version: version,
-		Settings: stationsettings.NewDemo(base),
-		ADB:      &stationadb.Client{Listing: func(context.Context) (string, error) { return "", stationadb.ErrListing }},
+		workbench: stationcases.LocalPaths(base),
+		Settings:  stationsettings.NewDemo(base),
+		ADB:       &stationadb.Client{Listing: func(context.Context) (string, error) { return "", stationadb.ErrListing }},
 		ADBTerminal: func(context.Context, stationadb.Device, int, int) (stationadb.Terminal, error) {
 			return nil, stationadb.ErrOffline
 		},

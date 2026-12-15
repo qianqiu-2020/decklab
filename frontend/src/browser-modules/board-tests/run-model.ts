@@ -18,6 +18,7 @@ export interface BoardResult {
   case?: string;
   case_name?: string;
   source?: string;
+  personal?: boolean;
   platform_device?: string;
   platform_task_id?: number;
   platform_plan?: string;
@@ -37,6 +38,7 @@ export interface BoardResult {
 export interface BoardTask extends Attempt {
   id: string;
   request_id?: string;
+  outcome?: string;
   kind: string;
   state: string;
   cancel_requested?: boolean;

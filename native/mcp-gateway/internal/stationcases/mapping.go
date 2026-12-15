@@ -38,8 +38,16 @@ func fileObject(path string) (object, error) {
 	return doc, nil
 }
 
-// Saved settings take precedence, including an explicit disable.
-func Configured(base, settingsPath string) (*Platform, error) {
+// Personal mode takes precedence over all lab credentials. For the lab,
+// saved settings take precedence, including an explicit disable.
+func (paths Workbench) Configured(settingsPath string) (*Platform, error) {
+	w, err := paths.readPersonal()
+	if err != nil {
+		return nil, err
+	}
+	if w != nil {
+		return NewPersonal(str(w["api_url"]), str(w["mcp_token"]))
+	}
 	saved, e := stationconfig.Saved(settingsPath)
 	if e != nil {
 		return nil, configError
@@ -57,9 +65,9 @@ func Configured(base, settingsPath string) (*Platform, error) {
 			}
 			token = strings.TrimSpace(string(raw))
 		} else {
-			w, e := workbench(base)
-			if e != nil {
-				return nil, e
+			w, _, err := paths.ReadLab()
+			if err != nil {
+				return nil, err
 			}
 			origin, token = w["api_url"], w["api_token"]
 		}
@@ -72,6 +80,7 @@ func Configured(base, settingsPath string) (*Platform, error) {
 
 type Mapping struct {
 	Code, Device string
+	serial       string
 	lab, node    any
 	com, slot    int64
 	require      bool
@@ -215,12 +224,18 @@ func (p *Platform) commissioned(ctx context.Context, base, serial string, w obje
 	return m, true, nil
 }
 
-func (p *Platform) Mapping(ctx context.Context, base, serial string) (*Mapping, error) {
-	w, e := workbench(base)
+func (p *Platform) Mapping(ctx context.Context, paths Workbench, serial string) (*Mapping, error) {
+	w, _, e := paths.Read()
 	if e != nil {
 		return nil, e
 	}
-	if m, known, e := p.commissioned(ctx, base, serial, w); known || e != nil {
+	if p.personal {
+		return p.personalMapping(ctx, w, serial)
+	}
+	if w["mode"] == "personal" {
+		return nil, configError
+	}
+	if m, known, e := p.commissioned(ctx, paths.Base, serial, w); known || e != nil {
 		return m, e
 	}
 	if m, e := fileMapping(serial); m != nil || e != nil {
@@ -249,6 +264,19 @@ func (p *Platform) Mapping(ctx context.Context, base, serial string) (*Mapping, 
 // A catalogue mapping alone does not authorize execution. Check the actual
 // USB port and current remote claim again directly before starting the plan.
 func (p *Platform) Match(ctx context.Context, m *Mapping, serial, port string) (string, bool, error) {
+	if p.personal {
+		if port == "" || m.Device != m.Code || m.serial != serial {
+			return "", false, badPlan
+		}
+		row, e := p.personalBoard(ctx, m)
+		if e != nil {
+			return "", false, e
+		}
+		if row["state"] != "idle" || row["online"] != true {
+			return "", false, &Error{409, "TitanX 个人设备不在线或已被占用"}
+		}
+		return "", true, nil
+	}
 	q := object{"deviceCode": m.Code, "deviceId": m.Device, "pageNo": 1, "pageSize": 2}
 	if m.lab != nil {
 		q["namespaceId"], q["nodeIds"] = m.lab, []any{m.node}
@@ -280,14 +308,23 @@ func (p *Platform) Match(ctx context.Context, m *Mapping, serial, port string) (
 // private and never override a system configuration's station identity.
 type Workbench struct{ Base, System, GUI string }
 
+// LocalPaths confines the profile to a per-user or isolated station.
+func LocalPaths(base string) Workbench {
+	return Workbench{Base: base, GUI: filepath.Join(base, "titanx")}
+}
+
 func Paths(base string) Workbench {
 	if runtime.GOOS == "windows" {
-		return Workbench{Base: base, GUI: filepath.Join(base, "titanx")}
+		return LocalPaths(base)
 	}
 	return Workbench{base, "/etc/decklab/titanx.json", "/var/lib/decklab-workbench"}
 }
-func (w Workbench) ConfigPath() string { return filepath.Join(w.GUI, "titanx.json") }
-func (w Workbench) Additions() string  { return filepath.Join(w.GUI, "titanx-boards.json") }
+
+// The personal profile is an explicit, reversible override. Keep both
+// the lab's original configuration and its board assignments intact.
+func (w Workbench) PersonalPath() string { return filepath.Join(w.GUI, "titanx-personal.json") }
+func (w Workbench) ConfigPath() string   { return filepath.Join(w.GUI, "titanx.json") }
+func (w Workbench) Additions() string    { return filepath.Join(w.GUI, "titanx-boards.json") }
 func (w Workbench) source() (object, error) {
 	if w.System != "" {
 		info, e := os.Lstat(w.System)
@@ -330,6 +367,22 @@ func StationKey(config object) []any {
 	return []any{config["api_url"], config["lab_id"], config["broker"], config["node_id"], first}
 }
 func (w Workbench) Read() (object, object, error) {
+	personal, err := w.readPersonal()
+	if err != nil || personal != nil {
+		return personal, nil, err
+	}
+	return w.ReadLab()
+}
+
+func (w Workbench) readPersonal() (object, error) {
+	cfg, err := fileObject(w.PersonalPath())
+	if cfg != nil && (cfg["mode"] != "personal" || checkMode(cfg) != nil) {
+		return nil, configError
+	}
+	return cfg, err
+}
+
+func (w Workbench) ReadLab() (object, object, error) {
 	config, e := w.source()
 	if e != nil || config == nil {
 		return nil, nil, e
@@ -340,6 +393,9 @@ func (w Workbench) Read() (object, object, error) {
 		default:
 			return nil, nil, configError
 		}
+	}
+	if e = checkMode(config); e != nil {
+		return nil, nil, e
 	}
 	extra, e := fileObject(w.Additions())
 	if e != nil {
@@ -393,9 +449,9 @@ func (w Workbench) Read() (object, object, error) {
 		paused = []any{}
 	}
 	config["paused_slots"] = paused
-	return config, extra, nil
+	return config, extra, checkMode(config)
 }
-func workbench(base string) (object, error) { cfg, _, e := Paths(base).Read(); return cfg, e }
+
 func ArchiveMatches(row object, node any, device, serial string, slot, com int64) bool {
 	if number(node) < 1 {
 		return false

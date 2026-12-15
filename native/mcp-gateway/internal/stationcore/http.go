@@ -669,7 +669,15 @@ func (s *Station) tasks(r request) (object, error) {
 		return object{"events": page.Events, "next_cursor": page.Next, "has_more": page.More, "gap": page.Gap, "details": details, "next_after": page.Next, "truncated_before": page.Gap}, nil
 	}
 	if q.TaskID != nil || q.RequestID != nil {
-		return object{"task": result.Task}, nil
+		reply := object{"task": result.Task}
+		if r.path == "task" && (r.q.Has("stdout_offset") || r.q.Has("stderr_offset")) {
+			output, err := s.taskOutput(r, result.Task)
+			if err != nil {
+				return nil, err
+			}
+			reply["command_output"] = output
+		}
+		return reply, nil
 	}
 	return object{"tasks": result.Tasks}, nil
 }

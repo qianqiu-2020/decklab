@@ -68,6 +68,15 @@ func TitanXCommand(args []string) error {
 	}
 	for {
 		cfg, _, e := s.Read()
+		if e == nil && cfg == nil && args[0] == "wait-idle" {
+			// The owner disconnected the last profile. The .path unit
+			// will stop the worker and its start condition now fails.
+			e = os.Remove("/run/decklab-titanx-config/edge.yaml")
+			if errors.Is(e, os.ErrNotExist) {
+				return nil
+			}
+			return e
+		}
 		if e != nil || cfg == nil {
 			return errors.New("cannot read TitanX configuration")
 		}

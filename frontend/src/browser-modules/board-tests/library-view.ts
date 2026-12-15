@@ -34,6 +34,7 @@ function LocalCasePanel({hidden}: {hidden: boolean}) {
 function TeamCasePanel({hidden}: {hidden: boolean}) {
   return h('section', {id:'board-tests-team', hidden},
     h('div', {id:'board-tests-team-controls'}),
+    h('div', {id:'board-tests-personal-logs'}),
     h('div', {class:'team-browser'},
       h('section', {class:'team-results', 'aria-label':'用例列表'}, h('div', {id:'board-tests-team-results'})),
       h('section', {class:'team-inspector', 'aria-label':'用例详情'}, h('div', {id:'board-tests-team-case'}))));

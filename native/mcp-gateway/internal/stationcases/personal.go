@@ -1,0 +1,103 @@
+package stationcases
+
+import (
+	"context"
+	"slices"
+	"strings"
+
+	"decklab/mcp-gateway/internal/stationconfig"
+)
+
+func checkMode(cfg object) error {
+	if _, ok := cfg["mode"]; !ok {
+		for _, k := range []string{"mcp_token", "agent_key", "allow_plain_mqtt"} {
+			if _, has := cfg[k]; has {
+				return configError
+			}
+		}
+		return nil
+	}
+	if cfg["mode"] != "personal" || !strings.HasPrefix(str(cfg["node_id"]), "pc-") || len(str(cfg["node_id"])) <= 3 || len(stationconfig.ObjectAt(cfg, "slots")) == 0 {
+		return configError
+	}
+	for k := range cfg {
+		switch k {
+		case "mode", "node_id", "mcp_token", "agent_key", "api_url", "broker", "username", "password", "allow_plain_mqtt", "slots", "paused_slots":
+		default:
+			return configError
+		}
+	}
+	if v, has := cfg["paused_slots"]; has {
+		paused, ok := v.([]any)
+		if !ok {
+			return configError
+		}
+		for _, k := range paused {
+			if stationconfig.ObjectAt(cfg, "slots")[str(k)] == nil {
+				return configError
+			}
+		}
+	}
+	agent := str(cfg["agent_key"])
+	if agent == "" || agent == cfg["mcp_token"] || len(agent) > 4096 || strings.ContainsFunc(agent, func(r rune) bool { return r < 33 || r > 126 }) {
+		return configError
+	}
+	if v, ok := cfg["allow_plain_mqtt"]; ok && v != true && v != false {
+		return configError
+	}
+	if strings.HasPrefix(strings.ToLower(str(cfg["broker"])), "tcp://") && cfg["allow_plain_mqtt"] != true {
+		return configError
+	}
+	_, e := NewPersonal(str(cfg["api_url"]), str(cfg["mcp_token"]))
+	return e
+}
+
+func (p *Platform) personalMapping(ctx context.Context, w object, serial string) (*Mapping, error) {
+	if w["mode"] != "personal" || serial == "" {
+		return nil, configError
+	}
+	site, e := NewPersonal(str(w["api_url"]), str(w["mcp_token"]))
+	if e != nil || site.origin != p.origin || site.token != p.token {
+		return nil, configError
+	}
+	paused, _ := w["paused_slots"].([]any)
+	var selected *Mapping
+	for k, v := range stationconfig.ObjectAt(w, "slots") {
+		if v != serial {
+			continue
+		}
+		if selected != nil || positive(k, 5) < 1 || k[0] == '0' || positive(k, 5) > 65535 {
+			return nil, configError
+		}
+		if slices.Contains(paused, any(k)) {
+			return nil, &Error{409, "此板的 TitanX 接入已暂停"}
+		}
+		code := str(w["node_id"]) + ":" + k
+		selected = mapping(code, code)
+		if selected == nil {
+			return nil, configError
+		}
+		selected.serial = serial
+	}
+	if selected == nil {
+		return nil, nil
+	}
+	_, e = p.personalBoard(ctx, selected)
+	if e != nil {
+		return nil, e
+	}
+	return selected, nil
+}
+
+func (p *Platform) personalBoard(ctx context.Context, m *Mapping) (object, error) {
+	rows, e := p.PersonalDevices(ctx)
+	if e != nil {
+		return nil, e
+	}
+	for _, row := range rows {
+		if row["deviceCode"] == m.Device && row["boardSn"] == m.serial {
+			return row, nil
+		}
+	}
+	return nil, &Error{409, "TitanX 个人设备的节点、槽位和板号尚未匹配，请检查节点令牌与上报状态"}
+}

@@ -89,6 +89,13 @@ export function createCommandReceipt(options: CommandUIOptions) {
     const serial = view.serial;
     const fromSerial = task.kind === 'serial-command';
     const transport = fromSerial ? '串口' : task.kind === 'ssh-command' ? 'SSH' : 'ADB';
+    const archive = (stream: 'stdout' | 'stderr') => {
+      const id = latest[`${stream}_artifact_id`];
+      if (latest[`${stream}_incomplete`]) return h('p', {role:'status'}, '输出超限或归档失败，仅保留回执预览。');
+      if (!id) return null;
+      const params = new URLSearchParams({id, key:view.context.key, serial:view.context.serial});
+      return h('a', {href:'/api/artifact-download?' + params, download:''}, '下载完整' + (stream === 'stdout' ? '输出' : '标准错误'));
+    };
     render(h(Fragment, {key:view.generation},
       h('div', {className:'agent-share-head'},
         h('strong', {id:'adb-command-title'}, fromSerial ? '串口命令回执' : transport + ' 命令回执'),
@@ -100,9 +107,9 @@ export function createCommandReceipt(options: CommandUIOptions) {
           onToggle:(event: import('preact').TargetedEvent<HTMLDetailsElement>) => { view.originalOpen = event.currentTarget.open; }},
           h('summary', null, '原命令'), h('pre', {id:'adb-command-text', 'data-i18n-ignore':''}, latest.command || '')),
         h('div', null, h('strong', {id:'adb-command-output-title'}, fromSerial ? '串口输出' : '标准输出'),
-          h('pre', {id:'adb-command-stdout', 'data-i18n-ignore':''}, formatCommandOutput(latest, 'stdout'))),
+          h('pre', {id:'adb-command-stdout', 'data-i18n-ignore':''}, formatCommandOutput(latest, 'stdout')), archive('stdout')),
         h('div', {id:'adb-command-error-output', hidden:fromSerial}, h('strong', null, '标准错误'),
-          h('pre', {id:'adb-command-stderr', 'data-i18n-ignore':''}, formatCommandOutput(latest, 'stderr'))),
+          h('pre', {id:'adb-command-stderr', 'data-i18n-ignore':''}, formatCommandOutput(latest, 'stderr')), archive('stderr')),
         h('div', {className:'adb-command-actions'},
           h('button', {id:'adb-command-read-serial', type:'button', disabled:!latest.serial_window || !!serial?.busy,
             onClick:() => readSerial(view)}, serial?.label || '查看本次串口'),

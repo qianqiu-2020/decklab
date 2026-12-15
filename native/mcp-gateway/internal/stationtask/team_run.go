@@ -403,6 +403,12 @@ func updateTeamResult(row *teamRunRow, raw json.RawMessage, creating bool) error
 		json.Unmarshal(next["platform_plan"], &plan) != nil || !strings.HasPrefix(plan, "DeckLab-") {
 		return invalidTeamRun
 	}
+	if raw, ok := next["platform_origin"]; ok {
+		var origin string
+		if json.Unmarshal(raw, &origin) != nil || origin != p.PlatformOrigin {
+			return staleTeamRun
+		}
+	}
 	id, hasID := next["platform_task_id"]
 	if p.PlatformID > 0 && (!hasID || json.Unmarshal(id, &platformID) != nil || platformID != p.PlatformID) ||
 		p.PlatformID == 0 && hasID {
@@ -410,7 +416,7 @@ func updateTeamResult(row *teamRunRow, raw json.RawMessage, creating bool) error
 	}
 	for key, value := range next {
 		switch key {
-		case "source", "case_id", "case_code", "case_name", "script_url", "platform_device", "platform_plan", "platform_task_id", "retry_of":
+		case "source", "case_id", "case_code", "case_name", "script_url", "script_sha256", "personal", "platform_origin", "platform_device", "platform_plan", "platform_task_id", "retry_of":
 			if !creating && !sameTeamJSON(row.Result[key], value) {
 				return staleTeamRun
 			}

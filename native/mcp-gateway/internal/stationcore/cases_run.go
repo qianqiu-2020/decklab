@@ -74,6 +74,10 @@ func (j *job) sealCaseArtifact(file *os.File, name string) (string, error) {
 	if _, e = file.Seek(0, io.SeekStart); e != nil {
 		return "", e
 	}
+	return j.sealCaseContent(file, name, size)
+}
+
+func (j *job) sealCaseContent(file io.Reader, name string, size int64) (string, error) {
 	ctx := j.s.ctx
 	store := j.s.artifacts
 	owner := stationartifact.Owner{Actor: j.r.actor, Serial: &j.admission.Serial}

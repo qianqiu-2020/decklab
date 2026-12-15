@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
@@ -75,6 +76,7 @@ func (p testPort) feed(t *testing.T, data string) {
 }
 func newTestStation(t *testing.T, opts Options) *Station {
 	t.Helper()
+	opts.workbench = stationcases.LocalPaths(opts.Base)
 	s, e := Open(t.Context(), opts)
 	if e != nil {
 		t.Fatal(e)

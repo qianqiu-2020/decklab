@@ -598,7 +598,42 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 	})
 }
 
+type commandFiles struct {
+	StdoutID         string `json:"stdout_artifact_id"`
+	StderrID         string `json:"stderr_artifact_id"`
+	StdoutIncomplete bool   `json:"stdout_incomplete"`
+	StderrIncomplete bool   `json:"stderr_incomplete"`
+}
+
+func (c commandFiles) validate(ctx context.Context, tx *sql.Tx, task, actor, serial string, linked, uart bool) error {
+	if c == (commandFiles{}) {
+		return nil
+	}
+	invalid := &QueueFailure{409, "invalid command output archive"}
+	if !linked || uart && (c.StderrID != "" || c.StderrIncomplete) || c.StdoutID != "" && c.StdoutIncomplete || c.StderrID != "" && c.StderrIncomplete {
+		return invalid
+	}
+	for name, id := range map[string]string{"stdout": c.StdoutID, "stderr": c.StderrID} {
+		if id == "" {
+			continue
+		}
+		if !artifactID.MatchString(id) {
+			return invalid
+		}
+		a, err := readArtifact(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if a.Actor != actor || a.Serial != serial || a.TaskID == nil || *a.TaskID != task || a.Name != task+"-"+name+".log" ||
+			a.Direction != "download" || a.State != "available" || a.Received != a.Size || a.SHA256 == "" {
+			return invalid
+		}
+	}
+	return nil
+}
+
 type adbBoardReceipt struct {
+	commandFiles
 	remoteBoardEvidence
 	Command              string             `json:"command"`
 	State                string             `json:"state"`
@@ -972,6 +1007,9 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 			if parsed.sshEnable != nil && parsed.sshEnable.State == "exited" {
 				parsed.values["sshd"] = json.RawMessage(strconv.Quote(parsed.sshEnable.Service))
 				parsed.values["ok"] = json.RawMessage(strconv.FormatBool(parsed.sshEnable.successful()))
+			}
+			if err := parsed.receipt.commandFiles.validate(ctx, tx, req.TaskID, actor, serial, parsed.receipt.TitanX != nil, parsed.serial != nil); err != nil {
+				return false, err
 			}
 			if parsed.serial != nil {
 				if err := checkSerialInput(ctx, tx, req, *parsed.serial, previous[receiptKey], binding, actor, serial, connection); err != nil {

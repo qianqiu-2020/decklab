@@ -174,11 +174,20 @@ func (a archive) available(cfg, slots object) error {
 func wrongOrigin(node, cfg object) bool {
 	return str(cfg["web_origin"]) != "" && node["decklabWebOrigin"] != nil && node["decklabWebOrigin"] != str(cfg["web_origin"])
 }
-func (s Station) idle(ctx context.Context, cfg, slots object, boards []object, set map[string]bool) (archive, error) {
+func localIdle(boards []object, set map[string]bool) error {
 	for _, b := range boards {
-		if set[str(b["serial"])] && b["busy"] == true {
-			return archive{}, conflict("板卡正在使用中，请在作业释放后再应用")
+		if (set == nil || set[str(b["serial"])]) && b["busy"] == true {
+			return conflict("板卡正在使用中，请在作业释放后再应用")
 		}
+	}
+	return nil
+}
+func (s Station) idle(ctx context.Context, cfg, slots object, boards []object, set map[string]bool) (archive, error) {
+	if err := localIdle(boards, set); err != nil {
+		return archive{}, err
+	}
+	if personal(cfg) {
+		return archive{}, nil
 	}
 	if num(cfg["lab_id"]) < 1 {
 		return archive{}, bad("请先在维护工位连接中选择实验室")
@@ -204,8 +213,28 @@ func (s Station) idle(ctx context.Context, cfg, slots object, boards []object, s
 	}
 	return a, nil
 }
+
+// A worker restart affects all its active slots, including any that are
+// about to be removed. A busy board outside both profiles can keep running.
+func (s Station) profileIdle(boards []object, set map[string]bool, previous object) error {
+	if previous != nil {
+		state, e := load(s.stateFor(previous))
+		if e != nil {
+			return e
+		}
+		slots, applied, e := current(previous, state)
+		if e != nil {
+			return e
+		}
+		for sn := range affected(previous, slots, applied) {
+			set[sn] = true
+		}
+	}
+	return localIdle(boards, set)
+}
+
 func (s Station) Idle(ctx context.Context, cfg object) error {
-	state, e := load(s.state())
+	state, e := load(s.stateFor(cfg))
 	if e != nil {
 		return e
 	}
@@ -217,6 +246,23 @@ func (s Station) Idle(ctx context.Context, cfg object) error {
 	if e != nil {
 		return e
 	}
-	_, e = s.idle(ctx, cfg, slots, boards, affected(cfg, slots, applied))
+	// During a profile transition the old worker is the one being
+	// stopped. Check local reservations on both sets, including a board
+	// removed by the next profile. Lab API credentials may have expired.
+	set := affected(cfg, slots, applied)
+	if personal(cfg) {
+		if state == nil || state["station_token"] == "" {
+			previous, _, err := s.ReadLab()
+			if err != nil {
+				return err
+			}
+			return s.profileIdle(boards, set, previous)
+		}
+	} else if prior, err := load(s.personalState()); err != nil {
+		return err
+	} else if prior != nil {
+		return localIdle(boards, set)
+	}
+	_, e = s.idle(ctx, cfg, slots, boards, set)
 	return e
 }

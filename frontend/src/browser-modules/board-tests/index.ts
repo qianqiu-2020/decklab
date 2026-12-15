@@ -1,3 +1,4 @@
+import {personalLogs} from './personal-logs';
 import {CaseLibrary, type BoardCaption, type LibrarySource} from './library-view';
 import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
@@ -22,7 +23,7 @@ export const boardTestsUI = (function (browser: Window) {
     replayAgent?: ReplayAgent;
     copyText?(value: string, silent?: boolean, parent?: HTMLElement): unknown;
     openCommandReceipt?(task: BoardTask): void;
-    openTitanX?(board: BoardSelection): void;
+    openTitanX?(board: BoardSelection, onChanged?: () => void): void;
   }
   type CaseCommand = localDefinition.Command;
   type LocalCase = localDefinition.Case;
@@ -36,7 +37,7 @@ export const boardTestsUI = (function (browser: Window) {
   type ReceiptKind = teamCatalogue.ReceiptKind;
   type TeamEntry = teamCatalogue.Entry;
   type TeamDetails = teamCatalogue.Details;
-  interface TeamCases {configured?: boolean; page: number; total: number; page_size: number; cases: TeamEntry[]; members?: TeamEntry[]}
+  interface TeamCases {personal?: boolean; configured?: boolean; page: number; total: number; page_size: number; cases: TeamEntry[]; members?: TeamEntry[]}
   interface TeamBrowserView {
     group: string; groups: TeamEntry[] | null; draft: string; query: string;
     page: number; pages: number; items: TeamEntry[]; picked: number | null; busy: boolean; status: string;
@@ -71,7 +72,18 @@ export const boardTestsUI = (function (browser: Window) {
     let source: LibrarySource = 'local';
     let scoped = false;
     const teamView = () => source === 'team';
-    const setupTitanX = () => { if (!scoped && teamView() && editorBoardCurrent()) openTitanX?.(selected); };
+    const stopOnPlatform = () => !!task?.result?.personal && ['issued', 'observed'].includes(task.outcome || '');
+    const setupTitanX = () => {
+      if (scoped || !teamView() || !editorBoardCurrent()) return;
+      const gen = sequence;
+      openTitanX?.(selected, () => {
+        if (!current(gen) || !teamView() || !editorBoardCurrent()) return;
+        logs.reset();
+        team.groups = null;
+        team.group = '';
+        void loadTeam(1);
+      });
+    };
 
     function renderLibrary() {
       mount(h(CaseLibrary, {source, board:selected, scoped, select:selectSource,
@@ -118,7 +130,7 @@ export const boardTestsUI = (function (browser: Window) {
         return blocksStart(run);
       },
     });
-    let teamRequest = 0, detailRequest = 0;
+    let teamRequest = 0, detailRequest = 0, personal = false;
     const team: TeamBrowserView = {
       group:'', groups:null, draft:'', query:'', page:1, pages:0, items:[], picked:null, busy:false, status:'',
     };
@@ -199,6 +211,12 @@ export const boardTestsUI = (function (browser: Window) {
       }
       if (current(view.generation) && view === teamCase) renderTeamCase();
     }
+    const logs = personalLogs($('board-tests-personal-logs'), {
+      visible:() => !scoped && teamView() && editorBoardCurrent(), states,
+      read:(fields, signal) => client.request('/api/team-test-cases?' +
+        new URLSearchParams({...scope(), view:'personal-logs', ...fields}), undefined, {signal}),
+      openReceipt:openCommandReceipt && ((id, kind, button) => openOriginalReceipt(id, kind, button, sequence, detailRequest)),
+    });
     const teamControlsHost = $('board-tests-team-controls');
     const teamResultsHost = $('board-tests-team-results');
     const teamCaseHost = $('board-tests-team-case');
@@ -211,20 +229,23 @@ export const boardTestsUI = (function (browser: Window) {
       copied:() => message('已复制串口日志')});
     const visual = createVisualPanel({byId:$, dialog, getView, copyText, requestJSON:client.request, states, replayAgent});
 
-    function selectSource(next: LibrarySource) {
+    type PlanLink = {planId: number; taskId: string};
+    function selectSource(next: LibrarySource, link?: PlanLink) {
+      logs.reset();
       source = next;
       if (next !== 'visual') visual.hide();
       renderLibrary();
       detailRequest++;
       teamCase = null;
-      if (teamView()) loadTeam(team.page);
+      if (link) team.group = '';
+      if (teamView()) void loadTeam(link ? 1 : team.page, link);
       else teamRequest++;
       if (next === 'visual') visual.show();
     }
 
     function renderTeamBrowser() {
       mount(h(teamCatalogue.Search, {
-        group:team.group, groups:scoped ? undefined : team.groups || [], draft:team.draft,
+        group:team.group, groups:scoped || personal ? undefined : team.groups || [], draft:team.draft,
         changeGroup(group) { team.group = group; loadTeam(1); },
         changeDraft(draft) { team.draft = draft; },
         search(draft) { team.draft = draft; team.query = draft.trim(); loadTeam(1); },
@@ -238,7 +259,7 @@ export const boardTestsUI = (function (browser: Window) {
       }}), teamResultsHost);
     }
 
-    async function loadTeam(page: number) {
+    async function loadTeam(page: number, link?: PlanLink) {
       const gen = sequence, request = ++teamRequest, query = team.query;
       const actual = () => current(gen) && teamView() && request === teamRequest;
       detailRequest++;
@@ -252,26 +273,38 @@ export const boardTestsUI = (function (browser: Window) {
       renderTeamCase();
       try {
         if (!scoped && team.groups === null) {
-          const groups = await client.request<{groups?: TeamEntry[]}>('/api/team-test-cases?view=groups');
+          const groups = await client.request<{personal?: boolean; groups?: TeamEntry[]}>('/api/team-test-cases?view=groups');
           if (!actual()) return;
+          personal = !!groups.personal;
           team.groups = groups.groups || [];
           if (team.group && !team.groups.some(group => String(group.id) === team.group)) team.group = '';
         }
+        // Personal mode is available locally, even if the separate MCP
+        // catalogue request fails. A receipt must open its plan only once.
+        const showLogs = () => link ? logs.show(link.planId, link.taskId) : logs.paint();
+        const shown = personal;
+        if (shown) showLogs();
         const group = team.group;
         const params: Record<string, string> = scoped ? {...scope(), view:'cases', page:String(page), name:query}
           : group ? {view:'members', id:group} : {page:String(page), name:query};
         const data = await client.request<TeamCases>('/api/team-test-cases?' + new URLSearchParams(params));
         if (!actual()) return;
         if (!data.configured) {
+          personal = false;
+          logs.reset();
           team.status = scoped ? '请联系工位管理员接入 TitanX。' : '请在系统设置中配置团队用例平台地址和令牌。';
           return;
         }
+        personal = !!data.personal && !scoped;
+        if (!personal) logs.reset();
+        else if (!shown) showLogs();
         const members = group && (data.members || []).filter(item => item.name.toLowerCase().includes(query.toLowerCase()));
         const total = members ? members.length : data.total;
         team.page = members ? page : data.page;
         team.pages = Math.ceil(total / (members ? 20 : data.page_size));
         team.items = members ? members.slice((page - 1) * 20, page * 20) : data.cases;
         team.status = total ? '第 ' + team.page + ' / ' + team.pages + ' 页 · ' + total + ' 项用例' : '没有匹配的团队用例';
+        if (link && !personal) team.status = '查看本次日志需要原 TitanX 个人接入。';
       } catch (error) {
         if (actual()) team.status = failure(error).message;
       } finally {
@@ -336,7 +369,7 @@ export const boardTestsUI = (function (browser: Window) {
           !scoped && h('button', {id:'board-tests-new-case', type:'button', disabled:!canCreate, onClick:() => definition.edit()}, '新建 Shell 用例'),
           h('button', {id:'board-tests-retry-connection', type:'button', hidden:(!canCreate && !scoped) || !!allowedBuiltins.length,
             onClick:() => open()}, '重新检测测试连接'),
-          h('button', {id:'board-tests-cancel', type:'button', hidden:!active(), disabled:pending || !!task?.cancel_requested,
+          h('button', {id:'board-tests-cancel', type:'button', hidden:!active() || stopOnPlatform(), disabled:pending || !!task?.cancel_requested,
             onClick:cancelLocal}, '停止用例'),
           h('button', {id:'board-tests-lookup', type:'button', hidden:!requestId, disabled:pending || lookingUp,
             onClick:lookupLocal}, '查询原任务'),
@@ -388,12 +421,18 @@ export const boardTestsUI = (function (browser: Window) {
       const result = task.result || {};
       const total = task.progress?.total;
       const issue = result.first_issue;
+      const link = result.personal && result.platform_task_id && !scoped
+        ? {planId:result.platform_task_id, taskId:task.id} : undefined;
       mount(h(Fragment, null,
         h('div', {class:'board-tests-summary'},
           h('strong', null, result.case_name || names[result.case || ''] || '板卡用例'),
           h('span', {'data-state':task.state}, states[task.state] || task.state)),
         result.source === 'titanx' && h('p', null, 'TitanX · ' + result.platform_device + ' · ' +
           (result.platform_task_id ? '任务 ' + result.platform_task_id : result.platform_plan)),
+        link && h('button', {type:'button', id:'board-tests-plan-log', onClick:() => {
+          if (editorBoardCurrent() && task?.id === link.taskId) selectSource('team', link);
+        }}, '查看本次计划日志'),
+        active() && stopOnPlatform() && h('p', null, '如需停止，请在 TitanX 停止原计划。这里会继续跟踪结果。'),
         result.retry_of && h('p', null, '复测 TitanX 原计划 ' + result.retry_of.plan_id +
           ' · 第 ' + result.retry_of.round + ' 轮 · 失败记录 ' + result.retry_of.record_id),
         h('p', null, '通过 ' + (result.completed_rounds || 0) + ' 轮' + (total ? ' / ' + total : '')
@@ -463,6 +502,7 @@ export const boardTestsUI = (function (browser: Window) {
       visual.reset(board);
       const retry = existing || scoped ? null : linkedRetry(selected.serial);
       team.groups = null;
+      personal = false;
       if (scoped) team.group = '';
       stopFollow();
       task=null; pending=false; lookingUp=false; requestId=null; blockingRun=undefined;
@@ -511,6 +551,7 @@ export const boardTestsUI = (function (browser: Window) {
     dialog.addEventListener('close',()=>{
       if (!dialog.open) {
         sequence++;
+        logs.reset();
         stopFollow();
         monitor.stop();
         visual.close();
