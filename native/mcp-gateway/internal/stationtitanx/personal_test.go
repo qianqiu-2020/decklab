@@ -436,11 +436,16 @@ func TestPersonalRestartWaitsOnlyForParticipatingBoards(t *testing.T) {
 	if err := s.Idle(t.Context(), cfg); err != nil {
 		t.Fatal("unrelated busy board blocked the worker", err)
 	}
-	f.devices[0]["busy"] = true
-	if err := s.Idle(t.Context(), cfg); err == nil {
-		t.Fatal("selected busy board ignored")
+	for _, field := range []string{"busy", "session_active", "input_owner", "operation"} {
+		f.devices[0][field] = true
+		if err := s.Idle(t.Context(), cfg); err == nil {
+			t.Fatal("selected busy board ignored", field)
+		}
+		delete(f.devices[0], field)
+		if err := s.Idle(t.Context(), cfg); err != nil {
+			t.Fatal("released board still blocked", field, err)
+		}
 	}
-	delete(f.devices[0], "busy")
 	if err := s.profileIdle([]object{{"serial": "TWO", "busy": true}}, map[string]bool{"ONE": true}, object{"slots": object{"2": "TWO"}}); err == nil {
 		t.Fatal("old assignment was ignored during a profile change")
 	}

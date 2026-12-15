@@ -32,8 +32,8 @@ func TestTitanXCollectorLink(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/devices":
-			if r.URL.Query().Get("desktop_access") != "1" {
-				t.Error("missing desktop policy query")
+			if r.URL.Query().Get("desktop_access") != "1" || r.URL.Query().Get("session_activity") != "1" {
+				t.Error("missing desktop policy or session activity query")
 			}
 			reply(w, 200, object{"devices": []object{{"key": "demo", "serial": "ONE", "connection_id": "live", "desktop_access": "disabled", "info": object{"identity_status": "confirmed"}}}})
 		case "/api/hardware":
@@ -66,5 +66,15 @@ func TestTitanXCollectorLink(t *testing.T) {
 	defer worker.Close()
 	if worker.Tick("http://127.0.0.1:12345") != "inactive" {
 		t.Fatal("missing worker was started")
+	}
+}
+
+func TestTitanXDegradedDirectoryCannotConfirmIdle(t *testing.T) {
+	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, object{"registry_degraded": true, "devices": []object{}})
+	}, nil)
+	station := titanXStation(t.TempDir(), s.cfg.Backend)
+	if rows, err := station.Devices(t.Context()); err == nil || rows != nil {
+		t.Fatal("directory without reliable occupancy was accepted")
 	}
 }

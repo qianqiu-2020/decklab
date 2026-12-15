@@ -27,9 +27,11 @@ func titanXStation(base string, link *Link) stationtitanx.Station {
 		if link == nil {
 			return nil, unavailable
 		}
-		data, status, e := link.query(ctx, "/api/devices", url.Values{"desktop_access": {"1"}}, ownerHeaders())
+		data, status, e := link.query(ctx, "/api/devices", url.Values{"desktop_access": {"1"}, "session_activity": {"1"}}, ownerHeaders())
 		rows, ok := data["devices"].([]any)
-		if e != nil || status != 200 || !ok {
+		// A degraded directory omits leases and operations. It cannot prove
+		// that replacing the running worker is safe.
+		if e != nil || status != 200 || !ok || data["registry_degraded"] == true {
 			return nil, unavailable
 		}
 		out := make([]object, 0, len(rows))

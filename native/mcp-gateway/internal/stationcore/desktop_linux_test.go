@@ -78,7 +78,7 @@ func TestTitanXDesktopAccessUsesActiveSettings(t *testing.T) {
 		}
 		t.Fatal("board missing")
 	}
-	const endpoint = "devices?desktop_access=1"
+	const endpoint = "devices?desktop_access=1&session_activity=1"
 	check(endpoint, "unconfigured")
 	setup := f.call(t, "desktop/sessions?serial="+sn, nil, 200)["setup"].(object)
 	config := object{"serial": sn, "revision": setup["revision"], "provider": "rdp", "transport": "network",
@@ -102,13 +102,55 @@ func TestTitanXDesktopAccessUsesActiveSettings(t *testing.T) {
 		}
 		raw, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if err != nil || resp.StatusCode != 200 || !bytes.Contains(raw, []byte(sn)) || bytes.Contains(raw, []byte("desktop_access")) {
+		if err != nil || resp.StatusCode != 200 || !bytes.Contains(raw, []byte(sn)) || bytes.Contains(raw, []byte("desktop_access")) || bytes.Contains(raw, []byte("session_active")) {
 			t.Fatalf("unexpected directory for non-owner %s, status %d", actor, resp.StatusCode)
 		}
 	}
 	if f.s.desktops.get(sn) != nil {
 		t.Fatal("reading the policy opened a desktop")
 	}
+}
+
+func TestTitanXActivityIncludesQuietSessions(t *testing.T) {
+	f := desktopFixture(t)
+	sn := f.a.serial()
+	check := func(path string, want any) {
+		t.Helper()
+		for _, r := range f.call(t, path, nil, 200)["devices"].([]any) {
+			row := r.(object)
+			if row["serial"] == sn {
+				if row["session_active"] != want {
+					t.Fatalf("got activity %v, want %v", row["session_active"], want)
+				}
+				return
+			}
+		}
+		t.Fatal("board missing")
+	}
+	const endpoint = "devices?session_activity=1"
+	check(endpoint, false)
+	if !f.a.shells.reserve(1) {
+		t.Fatal("failed to reserve a shell")
+	}
+	check(endpoint, true)
+	f.a.shells.release()
+	h := &shell{sid: "quiet", kind: "adb", v: view{a: f.a, b: f.a.board}}
+	f.a.shells.add(h)
+	defer f.a.shells.remove(h)
+	check(endpoint, true)
+	check("devices", nil)
+	f.a.shells.remove(h)
+	check(endpoint, false)
+	p := &f.s.desktops
+	p.mu.Lock()
+	p.boards = map[string]*desktopSession{sn: {serial: sn}}
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		delete(p.boards, sn)
+		p.mu.Unlock()
+	}()
+	check(endpoint, true)
 }
 
 // A tiny synthetic RFB endpoint for the actual native worker binary. The

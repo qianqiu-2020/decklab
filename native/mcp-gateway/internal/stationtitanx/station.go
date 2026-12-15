@@ -279,7 +279,8 @@ func (s Station) inventory(ctx context.Context) ([]object, error) {
 			label = sn
 		}
 		project := strings.ToUpper(socID.FindString(str(obj(row["info"])["soc_id"])))
-		board := object{"serial": sn, "label": label, "online": row["alive"] == true, "project": project, "busy": busy(row["busy"]) || busy(row["input_owner"]) || busy(row["operation"])}
+		inUse := busy(row["busy"]) || busy(row["input_owner"]) || busy(row["operation"]) || row["session_active"] == true
+		board := object{"serial": sn, "label": label, "online": row["alive"] == true, "project": project, "busy": inUse}
 		if current, ok := obj(obj(row["usb_wiring"])["adb"])["current"].(bool); ok {
 			board["adb_current"] = current
 		}
