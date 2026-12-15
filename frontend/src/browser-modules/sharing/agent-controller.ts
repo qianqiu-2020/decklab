@@ -99,7 +99,8 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
     if (availableRoles.length && !availableRoles.includes(current.role)) current.role = maxRole;
     render(h(AgentSharing, {
       current:{scope, mode, address, notice, grants, listError, revoking, creating, issued:!!issued, name:current.name},
-      endpoint, error, config, hint:grantHint(current), serviceName:issued?.serviceName, canFlash:!!issued?.canFlash,
+      endpoint, error, config, hint:grantHint(current), serviceName:issued?.serviceName,
+      flashCommand:flashCommand(current), copyFlashCommand:() => { void copyFlashCommand(current); },
       prompt, hasTask:!!agentPrompt(current, ''), promptIncludesConfig:!!config && !current.promptOnly,
       promptCopied:!!prompt && current.copiedPrompt === prompt,
       publicOrigin:!!access().public_origin, fixedOrigin:!!(access().public_origin || access().dedicated_https),
@@ -209,6 +210,28 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
     } finally {
       current.creating = false;
       paint(current);
+    }
+  }
+
+  function flashCommand(current: View) {
+    const issued = current.issued;
+    // The short display name can be passed through as user text by non-interactive clients.
+    return issued?.canFlash ? '/mcp__' + issued.serviceName + '__decklab-flash' : '';
+  }
+
+  async function copyFlashCommand(current: View) {
+    const value = flashCommand(current);
+    if (!visible(current) || !value || !connection(access(), current).endpoint) return;
+    const id = ++current.promptCopyId;
+    const active = () => visible(current) && current.promptCopyId === id && flashCommand(current) === value
+      && !!connection(access(), current).endpoint;
+    try {
+      await copyShareText(value, active);
+      if (!active()) return;
+      current.copiedPrompt = '';
+      announce(current, '已复制刷机指引命令，不含令牌');
+    } catch (_) {
+      if (active()) announce(current, '请手动复制下方的刷机指引命令');
     }
   }
 

@@ -221,7 +221,8 @@ async function grantLifecycle() {
     {scope:'all', serial:''});
   const issued = h.byId('agent-share-text').value;
   const service = Object.keys(JSON.parse(issued).mcpServers)[0];
-  assert.ok(h.byId('agent-share-flash-guide').textContent.includes('/' + service + ':decklab-flash'));
+  const command = '/mcp__' + service + '__decklab-flash';
+  assert.ok(h.byId('agent-share-flash-guide').textContent.includes(command));
   assert.doesNotMatch(h.byId('agent-share-flash-guide').textContent, /Bearer/);
   assert.doesNotMatch(h.copied.at(-1), /decklab-flash/);
   assert.deepEqual(config(h), {
@@ -231,6 +232,11 @@ async function grantLifecycle() {
   assert.ok(h.copied.at(-1).includes(issued));
   assert.equal(h.byId('agent-share-prompt').value, h.copied.at(-1));
   assert.match(h.byId('agent-share-status').textContent, /已自动复制/);
+  await h.click('agent-share-copy-flash');
+  assert.equal(h.copied.at(-1), command);
+  assert.match(h.byId('agent-share-status').textContent, /不含令牌/);
+  assert.equal(h.byId('agent-share-text').value, issued);
+  assert.equal(h.count('/api/agent-share'), 1);
   assert.equal(h.byId('agent-share-create').hidden, true);
   assert.equal(h.byId('agent-share-copy').hidden, false);
   assert.equal(h.byId('agent-share-text').hidden, false);
@@ -351,9 +357,9 @@ async function grantRaces() {
   assert.equal(h.byId('agent-share-text').value, '', 'scope changes clear the old credentials');
   assert.equal(h.byId('agent-share-copy').disabled, true);
 
-  const exerciseRejectedCopy = async (changeView) => {
+  const exerciseRejectedCopy = async (changeView, button = 'agent-share-copy') => {
     const rejection = h.controls.clipboardGate = deferred();
-    await h.click('agent-share-copy');
+    await h.click(button);
     const fallbacks = h.controls.nativeCopies;
     await changeView();
     rejection.reject(new Error('Fixture delayed Clipboard rejection'));
@@ -365,6 +371,10 @@ async function grantRaces() {
   assert.deepEqual(h.requests.filter(request => request.route === '/api/agent-share').at(-1).body,
     {scope:'all', serial:''});
   await exerciseRejectedCopy(() => h.change('agent-share-scope', 'device'));
+  await h.click('agent-share-create');
+  await exerciseRejectedCopy(() => h.change('agent-share-scope', 'all'), 'agent-share-copy-flash');
+  assert.equal(h.document.getElementById('agent-share-copy-flash'), null);
+  h.change('agent-share-scope', 'device');
 
   await h.click('agent-share-create');
   await exerciseRejectedCopy(async () => {

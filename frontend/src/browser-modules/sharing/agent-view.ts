@@ -18,7 +18,8 @@ interface DialogProps {
   error: string;
   config: string;
   serviceName?: string;
-  canFlash: boolean;
+  flashCommand: string;
+  copyFlashCommand(): void;
   prompt: string;
   hasTask: boolean;
   promptIncludesConfig: boolean;
@@ -70,7 +71,7 @@ function GrantRows({current, revoke}: Pick<DialogProps, 'current' | 'revoke'>) {
           onClick:() => revoke(grant)}, '撤销')))));
 }
 
-export function AgentSharing({current, endpoint, error, config, serviceName, canFlash, prompt, hasTask, promptIncludesConfig, promptCopied, hint, publicOrigin, fixedOrigin, canCreate,
+export function AgentSharing({current, endpoint, error, config, serviceName, flashCommand, copyFlashCommand, prompt, hasTask, promptIncludesConfig, promptCopied, hint, publicOrigin, fixedOrigin, canCreate,
     delegated, role, availableRoles, openCollaboration, close, setScope, setMode, setAddress, setName, setRole,
     setEndpointField, setConfigField, setPromptField, copy, copyPrompt, issue, refresh, revoke}: DialogProps) {
   const createDisabled = !endpoint || current.creating || current.issued || !canCreate;
@@ -129,9 +130,10 @@ export function AgentSharing({current, endpoint, error, config, serviceName, can
       h('textarea', {id:'agent-share-prompt', readOnly:true, rows:4, spellcheck:false, 'aria-describedby':'agent-share-prompt-help',
         'data-includes-config':String(promptIncludesConfig), 'data-i18n-ignore':'', value:prompt, ref:setPromptField})),
     config && h('p', null, 'MCP 配置名称', ' ', h('code', {id:'agent-share-service-name'}, serviceName)),
-    config && canFlash && h('p', {id:'agent-share-flash-guide'},
-      '在 Claude Code 输入 / 搜索 decklab-flash，选择此连接即可查看刷机指引。', ' ',
-      h('code', {'data-i18n-ignore':''}, '/' + serviceName + ':decklab-flash')),
+    config && flashCommand && h('p', {id:'agent-share-flash-guide', className:'agent-share-actions'},
+      h('button', {type:'button', id:'agent-share-copy-flash', onClick:copyFlashCommand}, '复制刷机指引命令'),
+      '在 Claude Code 输入 / 搜索 decklab-flash，选择此连接即可查看刷机指引。',
+      h('code', {'data-i18n-ignore':''}, flashCommand)),
     config && h('p', null, '如需隔离会话，请在客户端为每个会话或项目只启用对应的授权配置。'),
     h('details', {hidden:!config}, h('summary', null, '原始 MCP 配置'),
       h('button', {type:'button', id:'agent-share-copy-json', disabled:!config, onClick:() => copy(true)}, '只复制 JSON'),
