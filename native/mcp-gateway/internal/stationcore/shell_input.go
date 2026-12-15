@@ -4,12 +4,36 @@ package stationcore
 
 import (
 	"context"
+	"encoding/base64"
 	"strings"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationlease"
 	"decklab/mcp-gateway/internal/stationtask"
 )
+
+// A terminal is a byte stream. A frame need not end on a UTF-8 boundary.
+// Decode before applying the existing length, ownership and audit checks.
+func terminalInput(data object, limit int) (string, bool) {
+	plain, hasPlain := data["data"]
+	encoded, hasEncoded := data["data_b64"]
+	if hasPlain == hasEncoded {
+		return "", false
+	}
+	if hasPlain {
+		s, ok := plain.(string)
+		return s, ok && len(s) <= limit
+	}
+	s, ok := encoded.(string)
+	if !ok || s == "" || len(s) > base64.StdEncoding.EncodedLen(limit) || strings.ContainsAny(s, "\r\n") {
+		return "", false
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(s)
+	if err != nil || len(raw) > limit {
+		return "", false
+	}
+	return string(raw), true
+}
 
 func (s *Station) shellControl(r request, v view) (object, error) {
 	sid := text(r.data, "sid")
@@ -163,8 +187,8 @@ func (h *shell) apply(r request) (object, error) {
 		h.output.Unlock()
 		return object{"cols": h.cols, "rows": h.rows}, nil
 	case "session-send":
-		data := text(r.data, "data")
-		if data == "" || len(data) > 1<<20 {
+		data, ok := terminalInput(r.data, 1<<20)
+		if !ok || data == "" {
 			return nil, problem(400, "invalid terminal input")
 		}
 		audit, e := h.s.prepareInput(r.ctx, h.v.serial(), r.actor, h.sid)

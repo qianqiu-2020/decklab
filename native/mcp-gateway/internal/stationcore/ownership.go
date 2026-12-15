@@ -264,6 +264,9 @@ func (s *Station) control(r request, v view) (object, error) {
 		return s.resizeSerial(r, v)
 	}
 	data, ok := r.data["data"].(string)
+	if r.path == "session-send" {
+		data, ok = terminalInput(r.data, 32768)
+	}
 	if r.path == "probe" {
 		data, ok = "\r", true
 	}

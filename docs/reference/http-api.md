@@ -708,7 +708,7 @@ POST device requests use `key`, expected `serial`, `actor` and optional human
 | POST route | Main additional fields |
 | --- | --- |
 | `/api/send` | `data`; literal serial input |
-| `/api/session-send` | `sid`, `data`; serial, SSH or ADB input |
+| `/api/session-send` | `sid` and exactly one of `data` (text) or `data_b64` (standard padded Base64) for serial, SSH or ADB input. The decoded limit is 32 KiB on serial and 1 MiB on SSH or ADB. The response field `written` counts bytes. Never replay unconfirmed input. |
 | `/api/adb-connect` | Open an interactive USB shell for the selected board and current connection. Returns its session ID in `sid`. |
 | `/api/ssh-connect` | Optional `title`, `ssh_user`, `ssh_password`; returns sid, session persistence policy and credential-save status; authentication rejection uses `code=ssh-authentication-failed` and nonsecret `ssh_user` |
 | `/api/session-resize` | `sid`, `cols`, `rows`; serial also requires `observed_off`, with optional `automatic` boolean, `presentation` boolean and per-page `client_id` |

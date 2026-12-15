@@ -202,6 +202,29 @@ decklabctl --device musepi2 boot-compare --baseline-device riscv-118 \
 
 ## 交互式会话
 
+### 在 Linux 上供第三方串口软件使用
+
+先运行 `decklabctl devices` 核对板卡。要让串口助手查看新输出，在一个终端中运行
+`decklabctl --device riscv-118 pty`，把返回的 `path`（形如 `/dev/pts/7`）
+填入串口软件的设备路径。命令运行期间路径有效，仅供当前系统用户打开。
+每个虚拟设备接一个读者，多份独立输出可以分别启动映射。
+
+默认只看输出。确需输入时，先与其他操作者协调，再加 `--write`。
+第三方软件应使用原始模式并关闭本地回显。工位仍负责真实串口的波特率和控制线。
+映射独立于物理 USB 设备，不适用于要求 USB 枚举、硬件流控或切换复位线的软件。
+
+```sh
+decklabctl --device riscv-118 pty --write
+decklabctl --device riscv-118 pty --sid 已有的会话ID --write
+```
+
+第二条命令连接已打开的 SSH 或 ADB 会话，提供该终端的字节流。选用该会话的原授权。
+本机不监听新网络端口，不转交登录凭据，不自动接管输入。
+会话结束、连接变化或字节缺失时映射停止，避免把输入发给换上的板。
+Ctrl+C 撤销映射并保留原会话。输入未确认时先检查原会话，避免重复发送。
+
+### 打开和关闭会话
+
 ```sh
 decklabctl --device riscv-118 ssh-open
 decklabctl --device riscv-118 read --sid 返回的sid

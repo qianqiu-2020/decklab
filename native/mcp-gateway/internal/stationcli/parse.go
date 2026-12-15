@@ -1,5 +1,5 @@
 // Package stationcli adapts command-line arguments to the same station API
-// as the gateway. It never opens a local board, terminal or registry file.
+// as the gateway. It never opens a physical port or the station registry.
 package stationcli
 
 import (
