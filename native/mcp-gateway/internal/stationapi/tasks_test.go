@@ -114,3 +114,17 @@ func TestTaskFilterAndInputValidation(t *testing.T) {
 		t.Fatal(err, calls.Load())
 	}
 }
+
+func TestTaskCancellationProjection(t *testing.T) {
+	task := Object{"id": taskID, "state": "running", "cancel_requested": true, "cancel_requested_at": json.Number("102"), "elapsed_seconds": 10, "cancel_wait_seconds": 8, "cancel_effective": false, "cancel_hint": "pending",
+		"flash": Object{"verify_result": "not-completed", "write_result": "partial-or-unknown", "prepared_target_generation": "new"}}
+	got := taskView(Object{"task": task}, true)
+	for _, k := range []string{"cancel_requested", "cancel_requested_at", "cancel_effective", "elapsed_seconds", "cancel_wait_seconds", "cancel_hint"} {
+		if got[k] != task[k] {
+			t.Errorf("%s missing from %v", k, got)
+		}
+	}
+	if obj(got, "result")["verify_result"] != "not-completed" || obj(got, "result")["prepared_target_generation"] != "new" {
+		t.Fatal(got)
+	}
+}

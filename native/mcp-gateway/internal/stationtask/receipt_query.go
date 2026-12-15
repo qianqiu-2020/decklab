@@ -40,23 +40,28 @@ type flashTarget struct {
 }
 
 type TaskReceipt struct {
-	ID              string          `json:"id"`
-	Kind            string          `json:"kind"`
-	Actor           string          `json:"actor"`
-	ClientID        string          `json:"client_id"`
-	State           string          `json:"state"`
-	Progress        json.RawMessage `json:"progress"`
-	Result          json.RawMessage `json:"result"`
-	Error           string          `json:"error"`
-	Created         float64         `json:"created"`
-	Updated         float64         `json:"updated"`
-	CancelRequested bool            `json:"cancel_requested"`
-	RequestID       *string         `json:"request_id"`
-	Outcome         json.RawMessage `json:"outcome"`
-	Targets         []taskTarget    `json:"targets"`
-	BoardTargets    []string        `json:"board_targets,omitempty"`
-	FlashTargets    []flashTarget   `json:"flash_targets,omitempty"`
-	Flash           json.RawMessage `json:"flash,omitempty"`
+	ID                string          `json:"id"`
+	Kind              string          `json:"kind"`
+	Actor             string          `json:"actor"`
+	ClientID          string          `json:"client_id"`
+	State             string          `json:"state"`
+	Progress          json.RawMessage `json:"progress"`
+	Result            json.RawMessage `json:"result"`
+	Error             string          `json:"error"`
+	Created           float64         `json:"created"`
+	Updated           float64         `json:"updated"`
+	CancelRequested   bool            `json:"cancel_requested"`
+	CancelRequestedAt *float64        `json:"cancel_requested_at,omitempty"`
+	CancelEffective   bool            `json:"cancel_effective"`
+	CancelWaitSeconds *int64          `json:"cancel_wait_seconds,omitempty"`
+	CancelHint        string          `json:"cancel_hint,omitempty"`
+	ElapsedSeconds    int64           `json:"elapsed_seconds"`
+	RequestID         *string         `json:"request_id"`
+	Outcome           json.RawMessage `json:"outcome"`
+	Targets           []taskTarget    `json:"targets"`
+	BoardTargets      []string        `json:"board_targets,omitempty"`
+	FlashTargets      []flashTarget   `json:"flash_targets,omitempty"`
+	Flash             json.RawMessage `json:"flash,omitempty"`
 }
 
 type ReceiptReply struct {
@@ -401,6 +406,15 @@ func readTask(ctx context.Context, conn *sql.Conn, id, actor string, hideBatches
 	if err != nil {
 		return record, err
 	}
+	if record.CancelRequested {
+		// Old receipts carry only the flag. Do not infer a timestamp from
+		// the latest progress update.
+		err = conn.QueryRowContext(ctx, "SELECT requested_at FROM task_cancellations WHERE task_id=?", record.ID).Scan(&record.CancelRequestedAt)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return record, err
+		}
+	}
+	record.setTiming(desktopJournalTime())
 	record.Progress = json.RawMessage(progress)
 	if flash.Valid && !transferTaskKind(record.Kind) {
 		record.Flash = json.RawMessage(flash.String)
@@ -412,6 +426,24 @@ func readTask(ctx context.Context, conn *sql.Conn, id, actor string, hideBatches
 		return record, err
 	}
 	return record, nil
+}
+
+// HTTP and MCP expose the same receipt. Cancellation is cooperative:
+// the final state and any irreversible board effects are independent.
+func (r *TaskReceipt) setTiming(now float64) {
+	end := r.Updated
+	if r.State == "queued" || r.State == "running" {
+		end = now
+		if r.CancelRequested {
+			r.CancelHint = "Cancellation is pending. Wait for this task to finish. If progress stays stuck, ask a maintainer to inspect the worker before recovery. Do not repeat writes."
+			if r.CancelRequestedAt != nil {
+				wait := int64(max(0, now-*r.CancelRequestedAt))
+				r.CancelWaitSeconds = &wait
+			}
+		}
+	}
+	r.CancelEffective = r.State == "cancelled"
+	r.ElapsedSeconds = int64(max(0, end-r.Created))
 }
 
 func attachOutcome(record *TaskReceipt, result sql.NullString) error {

@@ -151,6 +151,13 @@ func Schedule(ctx context.Context, db *sql.Conn, request QueueRequest) (changedT
 	if count != 1 {
 		return false, errors.New("task row changed during its write transaction")
 	}
+	// updated and progress can both change while the executor is winding
+	// down. Preserve the first accepted cancellation in this transaction.
+	if request.Operation == "cancel" && !row.CancelRequested {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO task_cancellations(task_id,requested_at) VALUES(?,?)", request.TaskID, updated); err != nil {
+			return false, fmt.Errorf("record cancellation time: %w", err)
+		}
+	}
 	if plan.Hold == "release-active" {
 		_, err = tx.ExecContext(ctx,
 			"DELETE FROM flash_resource_holds WHERE task_id=? AND state='active'", request.TaskID)

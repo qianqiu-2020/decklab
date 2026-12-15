@@ -230,3 +230,57 @@ func TestHostedImageProgressWaitsForRegistry(t *testing.T) {
 		t.Fatalf("slow=%v state=%v err=%v", slow.Load(), row["state"], row["error"])
 	}
 }
+
+func TestCancelImagePayloadCheckWaitsForCleanup(t *testing.T) {
+	f := apiStation(t, false)
+	file := f.stageNamed(t, "disk.img", []byte(strings.Repeat("abcd", 4096)))
+	checking, stopped, cleanup := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-cleanup:
+		default:
+			close(cleanup)
+		}
+	}()
+	f.s.config.Flash = func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
+		if op != "prepare-image" {
+			t.Errorf("unexpected operation %s", op)
+			return nil, context.Canceled
+		}
+		if err := event(object{"event": "progress", "phase": "checking-payloads", "done": 21, "total": 100}); err != nil {
+			return nil, err
+		}
+		close(checking)
+		<-ctx.Done()
+		close(stopped)
+		<-cleanup
+		return nil, ctx.Err()
+	}
+	m := object{"id": file["id"], "request_id": randomID()}
+	start := child(f.call(t, "image-prepare", m, 202), "task")
+	id := text(start, "id")
+	select {
+	case <-checking:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("did not reach checking-payloads: %+v", start)
+	}
+	cancel := func() object { return child(f.call(t, "task-cancel", object{"id": id}, 200), "task") }
+	first := cancel()
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not receive cancellation")
+	}
+	at := first["cancel_requested_at"]
+	if at == nil || first["cancel_requested"] != true || first["cancel_effective"] != false || first["cancel_wait_seconds"] == nil || first["cancel_hint"] == nil || first["elapsed_seconds"] == nil || first["state"] != "running" || child(first, "progress")["phase"] != "checking-payloads" {
+		t.Fatal(first)
+	}
+	if again := cancel(); again["cancel_requested_at"] != at || again["state"] != "running" {
+		t.Fatal(again)
+	}
+	close(cleanup)
+	last := f.waitJob(t, id)
+	if last["state"] != "cancelled" || last["cancel_effective"] != true || last["cancel_hint"] != nil || last["cancel_requested_at"] != at || child(last, "flash")["cleanup_confirmed"] != true {
+		t.Fatal(last)
+	}
+}

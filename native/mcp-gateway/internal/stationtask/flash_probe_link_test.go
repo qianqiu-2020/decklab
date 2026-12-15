@@ -28,6 +28,7 @@ func flashProbeLinkFixture(t *testing.T) (*sql.Conn, flashProbeRequest) {
 		"DROP TABLE flash_resource_holds",
 		"CREATE TABLE flash_resource_holds(resource PRIMARY KEY,task_id,state,updated)",
 		"CREATE TABLE tasks(id TEXT PRIMARY KEY,kind,actor,client_id,state,progress,result,error,created,updated,cancel_requested)",
+		"CREATE TABLE IF NOT EXISTS task_cancellations(task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, requested_at REAL NOT NULL)",
 		"CREATE TABLE task_board_targets(task_id,serial,PRIMARY KEY(task_id,serial))",
 		"CREATE TABLE flash_requests(actor,request_id,input_digest,task_id,PRIMARY KEY(actor,request_id))",
 		"CREATE TABLE flash_details(task_id TEXT PRIMARY KEY,document TEXT,next_event INTEGER)",

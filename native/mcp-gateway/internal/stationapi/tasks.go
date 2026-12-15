@@ -70,13 +70,13 @@ func (s *Session) ListTasks(ctx context.Context, a Attachment, args Object) (Obj
 	return a.WithSelection(result), nil
 }
 
-func signature(task Object) [5]any {
-	return [5]any{task["state"], obj(task, "progress")["phase"], task["outcome"], task["updated"], task["error"]}
+func signature(task Object) [6]any {
+	return [6]any{task["cancel_requested"], task["state"], obj(task, "progress")["phase"], task["outcome"], task["updated"], task["error"]}
 }
 
 func active(task Object) bool { return task["state"] == "queued" || task["state"] == "running" }
 
-var flashFields = []string{"storage_writes", "serial_evidence", "failure", "write_result", "steps_completed", "last_step", "steps_truncated", "script_truncated"}
+var flashFields = []string{"verify_result", "prepared_target_generation", "recovery_required", "storage_writes", "serial_evidence", "failure", "write_result", "steps_completed", "last_step", "steps_truncated", "script_truncated"}
 
 func taskView(result Object, compact bool) Object {
 	task := obj(result, "task")
@@ -88,7 +88,7 @@ func taskView(result Object, compact bool) Object {
 		return result
 	}
 	data := obj(task, "result")
-	summary := fields(data, []string{"flash_target", "serial_evidence", "steps_completed", "download_error"})
+	summary := fields(data, []string{"flash_target", "target_generation", "write_result", "verify_result", "serial_evidence", "steps_completed", "download_error"})
 	if observation, found := obj(data, "control")["observation"]; found {
 		summary["control"] = Object{"observation": observation}
 	} else if observation, ok := data["observation"].(string); ok {
@@ -106,6 +106,11 @@ func taskView(result Object, compact bool) Object {
 			out[key] = v
 		} else {
 			out[key] = ""
+		}
+	}
+	for _, key := range []string{"elapsed_seconds", "cancel_requested", "cancel_requested_at", "cancel_effective", "cancel_wait_seconds", "cancel_hint"} {
+		if v, ok := task[key]; ok {
+			out[key] = v
 		}
 	}
 	return out
