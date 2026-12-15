@@ -34,6 +34,80 @@ def gateway_inventory(extracted):
 
 @unittest.skipUnless(Path('/bin/sh').is_file(), 'requires a POSIX shell')
 class LauncherTests(unittest.TestCase):
+    def test_running_titanx_update_waits_outside_dpkg(self):
+        worker = 'decklab-titanx.service'
+        apply = 'decklab-titanx-boards.service'
+        queue = f'--no-block --job-mode=fail start {apply}'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            live = root / 'proc/42/exe'
+            live.parent.mkdir(parents=True)
+            edge = root / 'edge'
+            edge.write_text('new')
+            script = (ROOT / 'packaging/refresh-titanx.sh').read_text()
+            script = (script.replace('/usr/libexec/decklab/titanx/edge', '$PWD/edge')
+                      .replace('/var/lib/decklab-titanx-runtime/edge', '$PWD/retained')
+                      .replace('/usr/sbin/policy-rc.d', './policy')
+                      .replace('/proc/', './proc/'))
+            policy = root / 'policy'
+            policy.write_text('#!/bin/sh\necho "$*" >> policy.log\n'
+                              'if [ "$1" = "$deny" ]; then exit 101; fi\nexit "$allowed"\n')
+            policy.chmod(0o755)
+            # Never invoke a real service manager, even for the read-only checks.
+            systemctl = """
+systemctl() {
+  echo "$*" >> calls
+  case "$*" in
+    "is-active --quiet decklab-titanx.service") return "$inactive" ;;
+    "show --property=MainPID --value decklab-titanx.service")
+      if [ -e inspected ]; then echo "$next_pid"; else touch inspected; echo "$pid_value"; fi ;;
+    "--no-block --job-mode=fail start decklab-titanx-boards.service") return "$queue_error" ;;
+    *) echo unexpected >&2; return 97 ;;
+  esac
+}
+"""
+
+            def run(*, target='edge (deleted)', content='old', queued=False, **overrides):
+                for name in ['calls', 'inspected', 'policy.log', 'proc/42/exe']:
+                    (root / name).unlink(missing_ok=True)
+                image = root / target
+                if content is not None:
+                    image.write_text(content)
+                else:
+                    image.unlink(missing_ok=True)
+                live.symlink_to(image)
+                env = dict(os.environ, inactive='0', pid_value='42', next_pid='42', queue_error='0',
+                           allowed='0', deny='')
+                env.update(overrides)
+                result = subprocess.run(['sh', '-ec', systemctl + script], cwd=root, env=env,
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, int(env['queue_error'] != '0'), result.stderr)
+                self.assertNotIn('unexpected', result.stderr)
+                actions = [line for line in (root / 'calls').read_text().splitlines()
+                           if not line.startswith(('show ', 'is-active '))]
+                self.assertEqual(actions, [queue] if queued else [])
+                self.assertEqual('queued ' in result.stdout, queued and not result.returncode)
+                return result.stdout + result.stderr
+
+            self.assertIn('unchanged', run(content='new'))
+            self.assertIn('when idle', run(queued=True))
+            self.assertEqual((root / 'policy.log').read_text().splitlines(), [f'{apply} start', f'{worker} restart'])
+            run(target='retained', allowed='104', queued=True)
+            run(inactive='3')
+            for pid in ['', '0', '1', 'invalid']:
+                self.assertIn('cannot identify', run(pid_value=pid))
+            self.assertIn('unrecognized', run(target='unrelated'))
+            self.assertIn('cannot compare', run(content=None))
+            self.assertIn('changed during upgrade', run(next_pid='43'))
+            for unit in [worker, apply]:
+                self.assertIn('deferred', run(deny=unit))
+            self.assertIn('deferred', run(allowed='102'))
+            self.assertIn('could not queue', run(queued=True, queue_error='1'))
+
+        unit = (ROOT / 'packaging' / apply).read_text()
+        self.assertLess(unit.index('station-titanx wait-idle'), unit.index('systemctl restart ' + worker))
+        self.assertIn('TimeoutStartSec=infinity', unit)
+
     def test_flash_executor_arguments(self):
         default = '/usr/libexec/decklab/decklab-flash'
         legacy = '/opt/old executor'
@@ -161,6 +235,19 @@ class PackageTests(unittest.TestCase):
             retention = build(root / 'upgrade', version, local_fast=True, **{**options, 'titanx_tools': None})
 
             addon = station.with_name(f'decklab-titanx_{version}_amd64.deb')
+            for package, ships_edge in [(complete, True), (addon, True), (station, False), (retention, False)]:
+                with self.subTest(package=package):
+                    postinst = subprocess.check_output(['dpkg-deb', '-I', package, 'postinst'], text=True)
+                    subprocess.run(['sh', '-n'], input=postinst, text=True, check=True)
+                    self.assertNotIn('@TITANX_REFRESH@', postinst)
+                    self.assertEqual('cmp -s "$edge" "$running"' in postinst, ships_edge)
+                    self.assertNotIn('restart decklab-titanx.service', postinst)
+                    if ships_edge:
+                        self.assertLess(postinst.index('decklab-titanx-boards.path'), postinst.index('cmp -s'))
+                        if package == complete:
+                            self.assertLess(postinst.index('if $deferred; then exit 0; fi'), postinst.index('cmp -s'))
+                        prerm = subprocess.check_output(['dpkg-deb', '-I', package, 'prerm'], text=True)
+                        self.assertIn('decklab-titanx-boards.service decklab-titanx.service', prerm)
             for package, mode, embedded in ((complete, 'embedded', True), (station, 'separate', False)):
                 extracted = root / mode
                 subprocess.run(['dpkg-deb', '-x', package, extracted], check=True)

@@ -55,7 +55,9 @@ systemctl status decklab decklab-collector
 
 仅重启 `decklab.service` 时，已在运行的采集器可继续写串口日志。整包升级时，安装器比较采集器的构建指纹。指纹未变、没有待处理的重启且采集器仍在运行时可继续采集。指纹变化会重启采集器，串口采集会短暂中断，终端需要重连。Agent 执行程序变化也可能触发相应服务重启。
 
-已运行的 TitanX Edge 在安装期间继续处理现有作业。更新 Edge 本身时，等工位作业结束后再重启 `decklab-titanx.service` 加载新程序。
+内部完整版和独立 TitanX 组件安装时都会比较正在运行的 Edge 和随包程序。内容相同就保留原进程。内容有变化时，安装器会在后台启动 `decklab-titanx-boards.service`。它会等接入板卡的作业、输入占用、SSH、ADB 和桌面会话结束，再自动重启 Edge。实验室模式还要确认平台已释放作业。正常升级无需手动重启。
+
+安装完成后，Edge 可能仍在等待空闲。用 `systemctl status decklab-titanx-boards.service decklab-titanx.service` 查看等待进度和 Edge 最近一次启动时间。无法确认板卡占用时会继续等待。如果本机服务策略禁止切换，或安装器无法核实运行中的程序，安装输出会提示原因，原进程继续运行。
 
 内部完整版移除随包提供的 TitanX 时，升级程序先核对已安装执行器的文件摘要，再保留该版本的执行器和原工位配置。全新安装按需配置 TitanX。
 

@@ -7,5 +7,6 @@ if [ "$1" = configure ]; then
     systemctl daemon-reload
     deb-systemd-helper enable decklab-titanx.path decklab-titanx-boards.path >/dev/null
     deb-systemd-invoke start decklab-titanx.path decklab-titanx-boards.path
+    # @TITANX_REFRESH@
   fi
 fi

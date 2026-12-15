@@ -186,7 +186,7 @@ sequenceDiagram
 
 首次保存配置后，systemd 自动启动工位。单板工位自动绑定首次确认的板号到槽位 1，之后重启沿用原板号。多板或换板时显式填写 `"slots": {"1": "SAMPLE-BOARD-A", "2": "SAMPLE-BOARD-B"}`。只列要接管的板，其他板继续由原平台管理。槽位 N 的 COM 为 `first_com + N - 1`。DeckLab 逐板签发设备授权，生成 Edge 配置。配套的 TitanX 设备服务会为该工位的 PC 用例选用随包的 case-cli。
 
-运行 `systemctl status decklab-titanx.service` 查看连接状态。已有配置改动在作业释放后用 `systemctl restart decklab-titanx.service` 应用。停用时在空闲窗口移走配置并停止该服务，撤销对应设备授权。TitanX 档案登记、接受调度与失败轮次的回链依赖平台侧的接口和权限。
+运行 `systemctl status decklab-titanx.service` 查看执行器状态，在工位页核对节点是否在线。个人配置、板卡分配和[安装包带来的 Edge 更新](../operations/install-linux.md#upgrade-an-existing-installation)由 `decklab-titanx-boards.service` 等待板卡空闲后应用。手动修改实验室连接文件后，可运行 `sudo systemctl start --no-block decklab-titanx-boards.service` 请求同样的空闲检查。停用时在空闲窗口移走配置并停止执行器，撤销对应设备授权。TitanX 档案登记、接受调度与失败轮次的回链依赖平台侧的接口和权限。
 
 
 ## 在指定板卡执行团队用例

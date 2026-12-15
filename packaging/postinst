@@ -191,13 +191,12 @@ case "$1" in
       refresh_agent decklab.service
       service_action restart decklab.service
       if $titanx && [ -e /lib/systemd/system/decklab-titanx.path ]; then
-        # Restart the config watchers. Edge owns active jobs and picks up the
-        # installed binary when it next starts.
         service_action restart decklab-titanx.path
         service_action restart decklab-titanx-boards.path
       fi
       if $deferred; then exit 0; fi
       rm -f "$restart_marker"
+      # @TITANX_REFRESH@
     fi
     setup_user=
     if [ -z "${2:-}" ] && [ -d /run/systemd/system ]; then
