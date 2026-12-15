@@ -97,9 +97,15 @@ func TestStopReceiptSharing(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				h, err := windows.CreateFile(p, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
+				// An exclusive reader can still allow os.Open in an elevated
+				// session. Hold a writer so the receipt really is unreadable.
+				h, err := windows.CreateFile(p, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, 0, 0)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if _, err := os.ReadFile(filepath.Join(base, receipt)); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+					windows.CloseHandle(h)
+					t.Fatal("expected a sharing violation before the stop request", err)
 				}
 				return func() {
 					if err := windows.CloseHandle(h); err != nil {

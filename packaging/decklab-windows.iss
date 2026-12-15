@@ -175,7 +175,7 @@ Filename: "{sys}\cmd.exe"; Parameters: "{code:DockerInstallerCommand}"; WorkingD
 #else
 Filename: "{code:WingetPath}"; Parameters: "install --id SUSE.RancherDesktop --exact --source winget --interactive"; Description: "{cm:InstallContainerRuntime}"; Check: CanInstallRancherDesktop; Flags: postinstall unchecked skipifsilent runasoriginaluser
 #endif
-Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\Start-decklab-LAN.ps1"""; WorkingDir: "{app}"; Description: "{cm:LaunchProtectedLAN}"; Check: OfferDefaultStart; Flags: postinstall nowait skipifsilent runasoriginaluser
+Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\Start-decklab-LAN.ps1"" -WaitOnError"; WorkingDir: "{app}"; Description: "{cm:LaunchProtectedLAN}"; Check: OfferDefaultStart; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
 var
@@ -542,6 +542,7 @@ begin
     else Launcher := 'Start-decklab-LAN-Open.ps1';
     Result := '-NoProfile -ExecutionPolicy Bypass -File "' + AddBackslash(PreviousDir) +
       Launcher + '" -Port ' + IntToStr(PreviousPort);
+    if NativeInstallDone and not WizardSilent then Result := Result + ' -WaitOnError';
   end else begin
     Result := '--bind 127.0.0.1 --port ' + IntToStr(PreviousPort);
     if PreviousMode = 4 then Result := Result + ' --no-browser';

@@ -253,7 +253,7 @@ function WorkstationAccess({guide, actions}: {guide: WiringGuide; actions: Wirin
   const registration = guide.enrolled ? '已登记' : guide.enrolling ? '登记中' : guide.accessChecked ? '未登记' : '待检查';
   const unreachable = !!guide.httpsOrigin && !!guide.secureTries && !guide.secure && !guide.leaving;
   const certificate = unreachable ? '已签发' : guide.httpsOrigin ? '可用' : !guide.enrolled ? '等待登记'
-    : guide.certificateAttention ? '待处理' : '申请中';
+    : guide.httpsLocalOnly ? '仅限本机' : guide.certificateAttention ? '待处理' : '申请中';
   const attention = unreachable || !guide.httpsOrigin && (guide.enrollmentError || guide.accessFailed || (guide.enrolled && guide.certificateAttention));
   return h('section', {className:'wiring-guide onboarding-access', 'aria-labelledby':'wiring-guide-step-title'},
     h('div', {className:'onboarding-access-main'},
@@ -291,8 +291,10 @@ function WorkstationAccess({guide, actions}: {guide: WiringGuide; actions: Wirin
     h('div', {className:'onboarding-access-state'},
       h('dl', null,
         h('div', null, h('dt', null, '中心登记'), h('dd', {'data-ready':!!guide.enrolled}, registration)),
-        h('div', null, h('dt', null, 'HTTPS 证书'), h('dd', {'data-ready':!!guide.httpsOrigin && !unreachable}, certificate))),
-      h('p', {role:'status', 'data-attention':!!attention}, guide.accessStatus)));
+        h('div', null, h('dt', null, guide.httpsLocalOnly && guide.enrolled ? 'HTTPS 访问' : 'HTTPS 证书'),
+          h('dd', {'data-ready':!!guide.httpsOrigin && !unreachable}, certificate))),
+      guide.httpsLocalOnly && guide.enrolled ? h('p', null, 'HTTPS 仅限本机访问。若刚设置管理员密码，请重启 DeckLab 后再打开工位域名。') : null,
+      guide.accessStatus ? h('p', {role:'status', 'data-attention':!!attention}, guide.accessStatus) : null));
 }
 
 function ConsoleDetection({state, actions}: {state: WiringState; actions: WiringActions}) {

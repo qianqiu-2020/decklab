@@ -32,6 +32,7 @@ func TestManagedHTTPSUpdateIndex(t *testing.T) {
 	s := fixture(t, nil, func(c *Config) {
 		c.StaticRoot = dir
 		c.ManagedOrigins = []string{origin}
+		c.HTTPS = object{"state": "active", "port": 443}
 		c.Fleet, err = OpenFleet(t.Context(), dir, dir, *c)
 		if err != nil {
 			t.Fatal(err)

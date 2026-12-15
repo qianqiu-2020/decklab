@@ -27,8 +27,8 @@ import (
 
 type dedicatedTLS struct{}
 type webTLS struct {
-	local            *localCertificate
-	dedicated, share bool
+	local                *localCertificate
+	dedicated, localOnly bool
 }
 
 func (s *Server) publicOrigin() string {
@@ -45,6 +45,16 @@ func (s *Server) managedOrigins() []string {
 	}
 	return s.cfg.ManagedOrigins
 }
+
+// An enrollment and its certificate can survive a restart into local setup.
+// Only advertise their destinations when a network HTTPS listener is running.
+func (s *Server) navigationOrigins() []string {
+	if s.cfg.HTTPS["state"] != "active" || (s.https != nil && s.https.localOnly) {
+		return nil
+	}
+	return s.managedOrigins()
+}
+
 func (s *Server) httpsStatus() object {
 	status := s.cfg.HTTPS
 	if s.https != nil && s.https.local != nil && s.cfg.Fleet != nil {
@@ -214,7 +224,8 @@ func (s *Server) StartHTTPS(ctx context.Context, base, bind string, env map[stri
 	if err != nil {
 		return noop
 	}
-	policy := &webTLS{dedicated: dedicated != "", share: dedicated == "" && !net.ParseIP(bind).IsLoopback()}
+	network := slices.ContainsFunc(addresses, func(addr string) bool { return !net.ParseIP(addr).IsLoopback() })
+	policy := &webTLS{dedicated: dedicated != "", localOnly: !network}
 	status["phase"] = "bind"
 	var listeners []net.Listener
 	closeAll := func() {

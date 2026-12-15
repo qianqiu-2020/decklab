@@ -34,6 +34,116 @@ func fleetSecret(size int) string {
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
+func TestManagedHTTPSLocalSetup(t *testing.T) {
+	t.Setenv("DECKLAB_FLEET_CENTER_URL", "")
+	t.Setenv("DECKLAB_FLEET_CENTER_CA", "")
+	dir := t.TempDir()
+	db, err := stationdb.OpenFleet(t.Context(), filepath.Join(dir, "fleet-node.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("INSERT INTO settings VALUES(1,?)", `{"self_enrolled":true}`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("local setup"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const origin = "https://station.example.test:8443"
+	var saved string
+	s := fixture(t, nil, func(c *Config) {
+		c.StaticRoot = dir
+		c.Password = ""
+		c.SavePassword = func(p string) error { saved = p; return nil }
+		c.ManagedOrigins = []string{origin}
+		c.Fleet, err = OpenFleet(t.Context(), dir, dir, *c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Fleet.Close() })
+	})
+	// A certificate can outlive the password and listener settings.
+	s.cfg.HTTPS = object{"state": "active", "port": 8443}
+	for _, path := range []string{"/", "/index.html", "/?setup=workstation"} {
+		if v := call(t, s, request(path, ""), 303).Header().Get("Location"); v != "/setup" {
+			t.Errorf("before password %s redirected to %q", path, v)
+		}
+	}
+	for _, path := range []string{"/setup", "/login"} {
+		if w := call(t, s, request(path, ""), 200); !strings.Contains(w.Body.String(), "new-password") {
+			t.Fatal("missing local setup form", path)
+		}
+	}
+	// Changing the password does not change the current listening sockets.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	l.Close()
+	stop := s.StartHTTPS(t.Context(), dir, "127.0.0.1", map[string]string{"HTTPS_PORT": port, "HTTPS_BIND": ""})
+	defer stop()
+	if s.httpsStatus()["state"] != "active" {
+		t.Fatal("local TLS listener failed")
+	}
+	form := request("/setup", "password=local+test+example&confirm=local+test+example")
+	form.Header.Set("Origin", "http://"+form.Host)
+	form.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := call(t, s, form, 303)
+	next := w.Header().Get("Location")
+	if next != "/?setup=workstation" || saved != "local test example" {
+		t.Fatal("setup did not keep the local onboarding step")
+	}
+	cookie := w.Result().Cookies()[0]
+	for _, path := range []string{next, "/", "/index.html", "/api/access"} {
+		r := request(path, "")
+		r.AddCookie(cookie)
+		page := call(t, s, r, 200)
+		if path == "/api/access" {
+			info := output(t, page)
+			if info["https_local_only"] != true || info["share_https_port"] != nil || len(info["managed_https_origins"].([]any)) != 0 {
+				t.Fatal("onboarding was given a LAN destination while bound to loopback")
+			}
+		}
+	}
+	if v := call(t, s, request("/", ""), 303).Header().Get("Location"); v != "/login" {
+		t.Fatal("local sign in unavailable", v)
+	}
+	call(t, s, request("/login", ""), 200)
+	again := request("/setup", "")
+	again.AddCookie(cookie)
+	if path := call(t, s, again, 303).Header().Get("Location"); path != "/" {
+		t.Fatal("unexpected destination for signed-in setup", path)
+	}
+}
+
+func TestManagedHTTPSNavigationOrigins(t *testing.T) {
+	const origin = "https://station.example.test:8443"
+	for _, tc := range []struct {
+		state  string
+		policy *webTLS
+		show   bool
+	}{
+		{"failed", nil, false},
+		{"disabled", nil, false},
+		{"active", &webTLS{localOnly: true}, false},
+		{"active", &webTLS{dedicated: true, localOnly: true}, false},
+		{"active", &webTLS{dedicated: true}, true},
+		{"active", &webTLS{}, true},
+	} {
+		s := fixture(t, nil, func(c *Config) {
+			c.ManagedOrigins = []string{origin}
+			c.HTTPS = object{"state": tc.state, "port": 8443}
+		})
+		s.https = tc.policy
+		got := s.navigationOrigins()
+		if tc.show && (len(got) != 1 || got[0] != origin) || !tc.show && len(got) != 0 {
+			t.Errorf("state=%s policy=%+v got %v", tc.state, tc.policy, got)
+		}
+	}
+}
+
 func TestFleetNoCenterAndLocalHTTPSRestart(t *testing.T) {
 	t.Setenv("DECKLAB_FLEET_CENTER_URL", "")
 	t.Setenv("DECKLAB_FLEET_CENTER_CA", "")

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -182,6 +183,11 @@ func open(ctx context.Context, path string, l *layout, policy AuditPolicy) (*Dat
 	return d, nil
 }
 
+func sqliteBusy(err error) bool {
+	var dbErr *sqlite.Error
+	return errors.As(err, &dbErr) && dbErr.Code() == sqlite3.SQLITE_BUSY
+}
+
 // On first launch, another process can begin its schema check between our
 // commit and this journal switch. SQLite may then return BUSY immediately,
 // without invoking busy_timeout. Retry only the idempotent switch.
@@ -190,8 +196,7 @@ func enableWAL(ctx context.Context, db *sql.DB) error {
 	defer cancel()
 	for {
 		_, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL")
-		var dbErr *sqlite.Error
-		if !errors.As(err, &dbErr) || dbErr.Code() != sqlite3.SQLITE_BUSY {
+		if !sqliteBusy(err) {
 			return err
 		}
 		select {
@@ -249,6 +254,17 @@ func apply(ctx context.Context, tx *sql.Tx, group []string) error {
 
 func (d *Database) upgrade(ctx context.Context, path string, l *layout, fresh bool, override *bool) error {
 	tx, err := d.BeginTx(ctx, nil)
+	// A Windows launch opens the registry and grants in sequence. Allow one
+	// more busy window only if BEGIN IMMEDIATE did not acquire the writer.
+	// Never repeat the migration, a backup or a commit.
+	if runtime.GOOS == "windows" && sqliteBusy(err) {
+		select {
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), err)
+		case <-time.After(100 * time.Millisecond):
+		}
+		tx, err = d.BeginTx(ctx, nil)
+	}
 	if err != nil {
 		return err
 	}

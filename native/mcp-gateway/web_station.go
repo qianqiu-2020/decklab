@@ -27,6 +27,7 @@ import (
 	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/stationcore"
 	"decklab/mcp-gateway/internal/stationweb"
+	"decklab/mcp-gateway/internal/stationwindows"
 	"decklab/mcp-gateway/internal/strictjson"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -143,7 +144,7 @@ func serveStationWeb(args []string, restart func()) error {
 	return serveStationWebWith(context.Background(), args, restart, nil, nil)
 }
 
-func serveStationWebWith(parent context.Context, args []string, restart func(), configure func(*stationweb.Config) error, ready func(stationweb.Config) error) error {
+func serveStationWebWith(parent context.Context, args []string, restart func(), configure func(*stationweb.Config) error, ready func(stationweb.Config, string) error) error {
 	flags := flag.NewFlagSet("station-web", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	base := flags.String("base", os.Getenv("DECKLAB_BASE"), "station data directory")
@@ -196,6 +197,9 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 	*bind = stationBindAddress(*bind)
 	if net.ParseIP(*bind) == nil {
 		return errors.New("invalid station-web address")
+	}
+	if runtime.GOOS == "windows" {
+		*bind = stationwindows.StartupBind(*bind, cfg.Password != "")
 	}
 	if cfg.Settings.Saved("BASE") {
 		*base = env["BASE"]
@@ -264,7 +268,7 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 	}
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 65536, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
 	if ready != nil {
-		if e = ready(cfg); e != nil {
+		if e = ready(cfg, *bind); e != nil {
 			return e
 		}
 	} else if e = json.NewEncoder(os.Stdout).Encode(map[string]any{"port": cfg.LocalPort, "tools": len(c.Tools), "https": *cert != ""}); e != nil {

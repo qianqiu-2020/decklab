@@ -185,6 +185,7 @@ export interface WiringGuide {
   /** Keep reading the certificate for a while after a rename reissues it. */
   refreshUntil?: number;
   certificateAttention?: boolean;
+  httpsLocalOnly?: boolean;
   enrollmentError?: string;
   /** Move to the HTTPS origin once this browser reaches it: only the first-run guide, until wiring starts. */
   autoSecure?: boolean;

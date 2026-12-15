@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -45,6 +46,9 @@ func loginPage(w http.ResponseWriter, r *http.Request, setup bool, status int, m
 	if setup {
 		title, action = "设置管理员密码", "/setup"
 		hint = "至少 12 个字符。设置后可以在局域网使用此密码登录。"
+		if runtime.GOOS == "windows" {
+			hint = "至少 12 个字符。如需局域网访问，请在设置密码后重启 DeckLab，使监听配置生效。"
+		}
 		if !local {
 			port := "8898"
 			if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {

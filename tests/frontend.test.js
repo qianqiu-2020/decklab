@@ -8579,6 +8579,28 @@ test('batch panel only calls routes that exist in the station contract snapshot'
 
 const httpStation = assigned => ({origin:'http://127.0.0.1:8898', protocol:'http:', assign:url => assigned.push(url)});
 
+test('the initialization guide stays local when a retained certificate has no LAN listener', async () => {
+  const assigned = [];
+  const h = harness({wiring:true, location:httpStation(assigned)});
+  const origin = 'https://pico.stations.example.test:8443';
+  void h.wiring.openGuide(undefined, 'access', true);
+  h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({
+    public_origin:origin, managed_https_origins:[origin], https_local_only:true,
+  }));
+  h.take('/api/fleet-node').resolve({enrolled:true, self_enrolled:true, name:'pico', revision:3,
+    certificate_status:'registration-refused'});
+  h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[], boards:[],
+    serial_bindings:[], serial_controllers:[], pending_uarts:[]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  assert.match(dialog.textContent, /仅限本机访问.*重启 DeckLab/);
+  assert.match(dialog.textContent, /中心已拒绝此工位的证书申请/);
+  assert.doesNotMatch(dialog.textContent, /正在申请 HTTPS|打开工位 HTTPS/);
+  assert.equal(h.requests.some(item => item.url.startsWith(origin)), false);
+  assert.equal(h.timer(4000), undefined);
+  assert.deepEqual(assigned, []);
+});
+
 test('the initialization guide moves to HTTPS only after this browser reaches it', async () => {
   const assigned = [];
   const h = harness({wiring:true, location:httpStation(assigned)});

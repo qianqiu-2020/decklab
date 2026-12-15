@@ -18,6 +18,12 @@ import (
 
 const Restart = 75
 
+// The backend can wait for two databases in sequence before the first
+// device scan. A slow launch still needs a deadline and a visible reason.
+const startupLimit = time.Minute
+
+var errStartupTimeout = fmt.Errorf("no readiness response within %s", startupLimit)
+
 type Ready struct {
 	PID  int
 	Bind string
@@ -106,7 +112,7 @@ func (b Bootstrap) start(ctx context.Context, role string, cmd *exec.Cmd) (Child
 	if e != nil {
 		input.Close()
 		output.Close()
-		return nil, e
+		return nil, fmt.Errorf("cannot launch station %s: %w", role, e)
 	}
 	p := &process{cmd: cmd, input: input, kill: kill, done: make(chan struct{})}
 	go func() { _ = cmd.Wait(); close(p.done) }()
@@ -133,16 +139,28 @@ func (b Bootstrap) start(ctx context.Context, role string, cmd *exec.Cmd) (Child
 		}
 		ready <- Ready{}
 	}()
-	select {
-	case row := <-ready:
-		if row.PID == cmd.Process.Pid {
-			p.ready = row
-			return p, nil
+	notice, deadline := time.After(10*time.Second), time.After(startupLimit)
+	for {
+		var reason error
+		select {
+		case row := <-ready:
+			if row.PID == cmd.Process.Pid {
+				p.ready = row
+				return p, nil
+			}
+		case <-ctx.Done():
+			reason = ctx.Err()
+		case <-p.done:
+		case <-notice:
+			fmt.Fprintf(os.Stderr, "Waiting for DeckLab %s to start (limit %s)...\n", role, startupLimit)
+			continue
+		case <-deadline:
+			reason = errStartupTimeout
 		}
-	case <-ctx.Done():
-	case <-p.done:
-	case <-time.After(20 * time.Second):
+		p.Close()
+		if reason == nil {
+			reason = fmt.Errorf("exited with code %d without a valid readiness response", cmd.ProcessState.ExitCode())
+		}
+		return nil, fmt.Errorf("station %s failed to start: %w", role, reason)
 	}
-	p.Close()
-	return nil, fmt.Errorf("station %s failed to start", role)
 }

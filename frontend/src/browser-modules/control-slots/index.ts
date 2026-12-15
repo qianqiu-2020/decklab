@@ -374,7 +374,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         const [access, enrollment] = await Promise.all([fetch('/api/access'), fetch('/api/fleet-node')]);
         const [info, fleet] = await Promise.all([access.ok ? access.json() : null, enrollment.ok ? enrollment.json() : null]);
         if (!present() || generation !== accessGeneration) return;
-        const origins = managedOrigins(info?.managed_https_origins);
+        guide.httpsLocalOnly = info?.https_local_only === true;
+        const origins = guide.httpsLocalOnly ? [] : managedOrigins(info?.managed_https_origins);
         const address = origins.find(origin => origin === info?.public_origin) || origins[0] || '';
         guide.accessFailed = !access.ok || !enrollment.ok;
         if (fleet) {
@@ -402,6 +403,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         if (address) guide.accessStatus = '中心签发的证书已加载。';
         else if (registrationError) guide.accessStatus = registrationError;
         else if (guide.accessFailed) guide.accessStatus = '暂时无法读取登记状态，仍可在本机继续接线。';
+        else if (guide.enrolled && guide.httpsLocalOnly) guide.accessStatus = certificateNotice || '';
         else if (guide.enrolled) guide.accessStatus = certificateNotice || '工位已登记，正在申请 HTTPS 证书。';
         else if (guide.selfEnrollment) guide.accessStatus = '填写工位名称后，DeckLab 会用当前 IP 自动登记。';
         else guide.accessStatus = '可在系统配置的资源共享页登记中心。';
@@ -446,7 +448,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         if (present() && !guide.enrolling) {
           draw();
           const retrySecure = !!guide.secureTries && guide.secureTries < secureTryLimit && canLeave(guide.httpsOrigin);
-          if (!guide.leaving && (!guide.httpsOrigin || guide.accessFailed || retrySecure
+          const waitingForCertificate = !guide.httpsOrigin && !(guide.enrolled && guide.httpsLocalOnly);
+          if (!guide.leaving && (waitingForCertificate || guide.accessFailed || retrySecure
               || Date.now() < (guide.refreshUntil ?? 0))) {
             accessTimer = global.setTimeout(refreshAccess, generation === accessGeneration ? 4000 : 0);
           }

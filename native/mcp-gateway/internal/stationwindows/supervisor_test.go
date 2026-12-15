@@ -29,6 +29,27 @@ func fixture(t *testing.T) Bootstrap {
 	return b
 }
 
+func TestWindowsBrowserURL(t *testing.T) {
+	for _, tt := range []struct {
+		bind  string
+		port  int
+		setup bool
+		want  string
+	}{
+		{"127.0.0.1", 8898, true, "http://127.0.0.1:8898/setup"},
+		{"::1", 9090, true, "http://[::1]:9090/setup"},
+		{"0.0.0.0", 9090, false, "http://127.0.0.1:9090/"},
+		{"::", 9090, false, "http://[::1]:9090/"},
+		{"192.0.2.17", 8898, true, ""},
+		{"127.0.0.1", 0, true, ""},
+	} {
+		r := Ready{Bind: tt.bind, Port: tt.port}
+		if got := r.BrowserURL(tt.setup); got != tt.want {
+			t.Errorf("%+v setup=%v got %q want %q", r, tt.setup, got, tt.want)
+		}
+	}
+}
+
 func TestWindowsServicePipe(t *testing.T) {
 	if os.Getenv("DECKLAB_TEST_STATION_PIPE") == "1" {
 		r := bufio.NewReader(os.Stdin)
@@ -212,5 +233,43 @@ func TestWindowsRelocate(t *testing.T) {
 	}})
 	if e != nil || ctx.Err() != nil || opened != 3 || closed != 3 || read(base, receipt)["state"] != "stopped" {
 		t.Fatal(opened, closed, e)
+	}
+}
+
+func TestStartupFailureReceipt(t *testing.T) {
+	for _, role := range []string{"backend", "agent", "web"} {
+		t.Run(role, func(t *testing.T) {
+			base := t.TempDir()
+			cause := errors.New("private failure detail")
+			if role == "backend" {
+				cause = errStartupTimeout
+			}
+			var started, closed []string
+			err := fixture(t).Supervise(t.Context(), Supervisor{Base: base, Start: func(ctx context.Context, name string) (Child, error) {
+				if name == role {
+					return nil, cause
+				}
+				started = append(started, name)
+				return &stubChild{ReadyInfo: Ready{PID: len(started)}, closed: func() { closed = append(closed, name) }}, nil
+			}})
+			slices.Reverse(started)
+			if !errors.Is(err, cause) || !slices.Equal(started, closed) {
+				t.Fatal(err, started, closed)
+			}
+			got := read(base, receipt)
+			if got["state"] != "stopped" || got["startup_failed_role"] != role || got["startup_timed_out"] != (role == "backend") {
+				t.Fatal(got)
+			}
+			raw, err := os.ReadFile(filepath.Join(base, receipt))
+			if err != nil || bytes.Contains(raw, []byte(cause.Error())) {
+				t.Fatal("startup receipt must not include raw errors", err)
+			}
+			if _, err := fixture(t).Begin(base, os.Getpid()); err != nil {
+				t.Fatal(err)
+			}
+			if next := read(base, receipt); next["startup_failed_role"] != nil || next["startup_timed_out"] != nil {
+				t.Fatal("stale startup error", next)
+			}
+		})
 	}
 }

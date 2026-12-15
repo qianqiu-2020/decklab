@@ -71,3 +71,27 @@ func TestWindowsLaunchOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsSetupRespectsSavedPortAndDefersLAN(t *testing.T) {
+	for _, addr := range []string{"0.0.0.0", "::", "192.0.2.1", "127.0.0.1", "::1"} {
+		env := map[string]string{"BIND": addr, "PORT": "18898"}
+		saved := func(key string) bool { _, ok := env[key]; return ok }
+		args := []string{"--bind", "0.0.0.0", "--port", "8898"}
+		for _, command := range []string{"station", "--legacy-single-process"} {
+			delete(env, "AUTH_TOKEN")
+			first, err := Parse(command, args, env, saved)
+			want := "127.0.0.1"
+			if addr == "::1" {
+				want = addr
+			}
+			if err != nil || first.Bind != want || first.Port != 18898 || env["BIND"] != addr {
+				t.Fatalf("local setup on %s: %+v, %v", addr, first, err)
+			}
+			env["AUTH_TOKEN"] = "fixture-password"
+			next, err := Parse(command, args, env, saved)
+			if err != nil || next.Bind != addr || next.Port != 18898 {
+				t.Fatalf("configured launch on %s: %+v, %v", addr, next, err)
+			}
+		}
+	}
+}

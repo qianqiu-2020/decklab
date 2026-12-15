@@ -90,7 +90,7 @@ func windowsStation(args []string, output io.Writer) (bool, error) {
 func (app windowsInstallation) launch(ctx context.Context, command string, args []string, output io.Writer) (bool, error) {
 	settings := stationsettings.New(app.Base, "web")
 	if settings.Err() != nil {
-		return false, errors.New("unable to load station settings")
+		return false, errors.New("unable to load station settings. Check web-settings.json and its referenced files in the station data directory")
 	}
 	active := settings.Environment()
 	base := active["BASE"]
@@ -118,16 +118,18 @@ func (app windowsInstallation) launch(ctx context.Context, command string, args 
 	if e != nil {
 		return false, e
 	}
-	if active["AUTH_TOKEN"] == "" && !net.ParseIP(options.Bind).IsLoopback() {
-		if settings.Saved("BIND") {
-			return false, errors.New("initial setup requires a loopback listener")
-		}
-		options.Bind = "127.0.0.1"
-	}
 	started := func(r stationwindows.Ready) {
 		fmt.Fprintln(output, "DeckLab Web listening on", net.JoinHostPort(r.Bind, strconv.Itoa(r.Port)))
+		setup := active["AUTH_TOKEN"] == ""
+		if target := r.BrowserURL(setup); target != "" {
+			if setup {
+				fmt.Fprintln(output, "Open", target, "on this computer to set the administrator password. Restart DeckLab after setup to enable the configured listener.")
+			} else {
+				fmt.Fprintln(output, "Open", target, "on this computer to sign in.")
+			}
+		}
 		if !options.NoBrowser {
-			stationwindows.OpenBrowser(r)
+			stationwindows.OpenBrowser(r, setup)
 		}
 	}
 	switch command {
@@ -245,8 +247,8 @@ func (app windowsInstallation) web(ctx context.Context, opts stationwindows.Opti
 		}
 		return stationweb.ConfigureAgent(cfg, o)
 	}
-	return serveStationWebWith(ctx, args, restart, configure, func(cfg stationweb.Config) error {
-		err := ready(stationwindows.Ready{PID: os.Getpid(), Bind: cfg.Settings.Environment()["BIND"], Port: cfg.LocalPort,
+	return serveStationWebWith(ctx, args, restart, configure, func(cfg stationweb.Config, bind string) error {
+		err := ready(stationwindows.Ready{PID: os.Getpid(), Bind: bind, Port: cfg.LocalPort,
 			Root: cfg.StaticRoot})
 		if err == nil {
 			cfg.Updates.FinishSetup()

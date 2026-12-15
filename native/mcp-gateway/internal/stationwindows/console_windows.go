@@ -39,9 +39,9 @@ func Console() (context.Context, func()) {
 		stop()
 	}
 }
-func OpenBrowser(r Ready) {
-	if origin := r.Origin(); origin != "" {
-		url, e := windows.UTF16PtrFromString(origin + "/")
+func OpenBrowser(r Ready, setup bool) {
+	if target := r.BrowserURL(setup); target != "" {
+		url, e := windows.UTF16PtrFromString(target)
 		if e == nil {
 			_ = windows.ShellExecute(0, nil, url, nil, nil, windows.SW_SHOWNORMAL)
 		}

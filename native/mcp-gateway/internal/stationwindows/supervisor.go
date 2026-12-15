@@ -43,6 +43,17 @@ func (r Ready) Origin() string {
 	return "http://" + net.JoinHostPort(ip.String(), strconv.Itoa(r.Port))
 }
 
+func (r Ready) BrowserURL(setup bool) string {
+	origin := r.Origin()
+	if origin == "" {
+		return ""
+	}
+	if setup {
+		return origin + "/setup"
+	}
+	return origin + "/"
+}
+
 func (b Bootstrap) Supervise(ctx context.Context, config Supervisor) (err error) {
 	lock, e := stationowner.Acquire(filepath.Join(config.Base, ".station"))
 	if e != nil {
@@ -80,19 +91,29 @@ func (b Bootstrap) Supervise(ctx context.Context, config Supervisor) (err error)
 		}
 		err = errors.Join(err, stopped, j.Publish(record{"state": state}))
 	}()
-	if backend, e = config.Start(ctx, "backend"); e != nil {
+	// Keep only a fixed role and timeout flag in the final receipt. Child
+	// errors can contain local paths and belong in the launcher's console.
+	start := func(role string) (Child, error) {
+		child, err := config.Start(ctx, role)
+		if err != nil && ctx.Err() == nil {
+			j.current["startup_failed_role"] = role
+			j.current["startup_timed_out"] = errors.Is(err, errStartupTimeout)
+		}
+		return child, err
+	}
+	if backend, e = start("backend"); e != nil {
 		return e
 	}
 	if e = j.Publish(record{"backend_pid": backend.Ready().PID}); e != nil {
 		return e
 	}
-	if agent, e = config.Start(ctx, "agent"); e != nil {
+	if agent, e = start("agent"); e != nil {
 		return e
 	}
 	if e = j.Publish(record{"agent_pid": agent.Ready().PID}); e != nil {
 		return e
 	}
-	if web, e = config.Start(ctx, "web"); e != nil {
+	if web, e = start("web"); e != nil {
 		return e
 	}
 	publishWeb := func(fields record) error {

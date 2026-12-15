@@ -109,7 +109,7 @@ func (s *Server) access(r *http.Request, p principal) object {
 	if lan == nil {
 		lan = []string{}
 	}
-	origins := s.managedOrigins()
+	origins := s.navigationOrigins()
 	if origins == nil {
 		origins = []string{}
 	}
@@ -139,7 +139,9 @@ func (s *Server) access(r *http.Request, p principal) object {
 	if s.cfg.MCP == nil {
 		payload["mcp_error"] = "服务端 MCP 尚未启用"
 	}
-	if s.cfg.HTTPS["state"] == "active" && (s.https == nil || s.https.share) {
+	if s.https != nil && s.https.localOnly {
+		payload["https_local_only"] = true
+	} else if s.cfg.HTTPS["state"] == "active" && (s.https == nil || !s.https.dedicated) {
 		payload["share_https_port"] = s.cfg.HTTPS["port"]
 	}
 	if g := p.grant; g != nil {

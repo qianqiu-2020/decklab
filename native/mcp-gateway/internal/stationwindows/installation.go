@@ -88,6 +88,16 @@ type Options struct {
 	NoBrowser bool
 }
 
+// An upgrade can retain a LAN bind without an administrator password.
+// Restrict just this launch to local setup. Keep the saved address for
+// the next launch after setup, including when the Web child reads it again.
+func StartupBind(bind string, hasPassword bool) string {
+	if ip := net.ParseIP(bind); ip != nil && !hasPassword && !ip.IsLoopback() {
+		return "127.0.0.1"
+	}
+	return bind
+}
+
 func Parse(role string, args []string, active map[string]string, saved func(string) bool) (Options, error) {
 	var o Options
 	fs := flag.NewFlagSet(role, flag.ContinueOnError)
@@ -113,6 +123,7 @@ func Parse(role string, args []string, active map[string]string, saved func(stri
 	if fs.NArg() != 0 || e != nil || o.Port < 0 || o.Port > 65535 || net.ParseIP(o.Bind) == nil {
 		return o, errors.New("invalid station address or port")
 	}
+	o.Bind = StartupBind(o.Bind, active["AUTH_TOKEN"] != "")
 	return o, nil
 }
 

@@ -219,8 +219,11 @@ func (s *Server) fleetExchange(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) defaultHTTPS(r *http.Request) string {
-	origins := s.managedOrigins()
-	if len(origins) == 0 || s.cfg.Fleet == nil || s.secure(r) {
+	if s.cfg.Fleet == nil || s.secure(r) || (s.cfg.RequireLogin && s.admin() == "") {
+		return ""
+	}
+	origins := s.navigationOrigins()
+	if len(origins) == 0 {
 		return ""
 	}
 	state, err := s.cfg.Fleet.Snapshot(r.Context())

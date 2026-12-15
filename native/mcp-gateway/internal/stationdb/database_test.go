@@ -177,8 +177,34 @@ func TestFirstStartWALWithConcurrentGrantCheck(t *testing.T) {
 	}
 }
 
+func TestWindowsStartupBusyBeginHonorsCancellation(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows station startup")
+	}
+	path := filepath.Join(t.TempDir(), "agent-grants.sqlite3")
+	owner, peer := rawTest(t, path), rawTest(t, path)
+	execTest(t, owner, "BEGIN IMMEDIATE")
+	execTest(t, peer, "PRAGMA busy_timeout=0")
+	db := &Database{DB: peer}
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+	defer cancel()
+	err := db.upgrade(ctx, path, &grants, false, nil)
+	if !errors.Is(err, context.DeadlineExceeded) || !sqliteBusy(err) || db.Backup != "" {
+		t.Fatalf("blocked BEGIN should stop before migration: %v", err)
+	}
+	execTest(t, owner, "ROLLBACK")
+	if err := db.upgrade(t.Context(), path, &grants, false, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCommittedWALSnapshotAndSingleUpgrade(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "registry #?.sqlite3")
+	name := "registry #?.sqlite3"
+	if runtime.GOOS == "windows" {
+		// Windows forbids '?' in file names. Keep exercising URI escaping.
+		name = "registry #%.sqlite3"
+	}
+	p := filepath.Join(t.TempDir(), name)
 	old := rawTest(t, p)
 	execTest(t, old, "PRAGMA journal_mode=WAL")
 	execTest(t, old, registry.revisions[0]...)

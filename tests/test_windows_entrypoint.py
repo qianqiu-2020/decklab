@@ -138,25 +138,28 @@ foreach ($case in @(
     def test_protected_lan_launcher_reports_actual_child_exit(self):
         with tempfile.TemporaryDirectory(prefix='launcher test ') as directory:
             launcher = shutil.copy(ROOT / 'tools/windows-launchers/Start-decklab-LAN.ps1', directory)
+            shortcut = shutil.copy(ROOT / 'tools/windows-launchers/Start-decklab-LAN.cmd', directory)
             compile_child = """Add-Type -OutputAssembly ./decklab.exe -OutputType ConsoleApplication -TypeDefinition '
 public class Fixture {
     public static int Main(string[] args) {
         if (string.Join(" ", args) != "--bind 0.0.0.0 --port 19543") return 99;
-        return int.Parse(System.Environment.GetEnvironmentVariable("FIXTURE_HOST_EXIT"));
+        int code = int.Parse(System.Environment.GetEnvironmentVariable("FIXTURE_HOST_EXIT"));
+        if (code != 0) System.Console.Error.WriteLine("fixture startup error");
+        return code;
     }
 }'"""
             powershell = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass']
             subprocess.run([*powershell, '-Command', compile_child], cwd=directory,
                            check=True, capture_output=True, timeout=30)
-            for code in (0, 37):
-                command = 'function Get-NetTCPConnection { }; & $env:FIXTURE_LAUNCHER -Port 19543'
-                result = subprocess.run([*powershell, '-Command', command],
-                                        cwd=directory, env=fixture_env(FIXTURE_LAUNCHER=launcher,
-                                                                FIXTURE_HOST_EXIT=str(code)),
-                                        capture_output=True, timeout=30)
-                if code:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(b'decklab exited with code 37', result.stderr)
-                else:
-                    self.assertEqual(result.returncode, 0, result.stderr)
+            for entry in ([*powershell, '-File', launcher, '-Port', '19543', '-WaitOnError'],
+                          ['cmd.exe', '/d', '/c', Path(shortcut).name, '-Port', '19543']):
+                for code in (0, 37):
+                    with self.subTest(launcher=entry[0], code=code):
+                        result = subprocess.run(entry, cwd=directory, env=fixture_env(FIXTURE_HOST_EXIT=str(code)),
+                                                stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+                        self.assertEqual(result.returncode, code, result.stderr)
+                        self.assertNotIn(b'listener is not ready', result.stdout + result.stderr)
+                        if code:
+                            self.assertIn(b'fixture startup error', result.stderr)
+                            self.assertIn(b'decklab exited with code 37', result.stderr)
                 self.assertFalse(Path(directory, 'data', 'lan-token.dpapi').exists())
