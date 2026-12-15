@@ -6,9 +6,15 @@
 
 ## [Unreleased]
 
+## [1.19.192] - 2026-12-15
+
 ### Added
 
 - 支持 MCP 资源的客户端可按需读取 `decklab://guides/flash`。刷机和探盘工具会提示 AI 主动读取，与 Claude Code 的 `decklab-flash` 命令共用同一份指引。只支持工具的客户端仍可按原流程操作。
+
+### Changed
+
+- K3 刷机时由 SPL 直接启动临时 U-Boot。USB 3.0 优先和仅 USB 2.0 共用同一个加载文件，社区版也可在「系统配置 → 刷机与接线」中选择下载速度。设备明确拒绝提速时沿用原速率，响应丢失时停止准备。
 
 ## [1.19.191] - 2026-12-15
 
@@ -1166,7 +1172,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.191...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.192...HEAD
+[1.19.192]: https://github.com/qianqiu-2020/decklab/compare/v1.19.191...v1.19.192
 [1.19.191]: https://github.com/qianqiu-2020/decklab/compare/v1.19.190...v1.19.191
 [1.19.190]: https://github.com/qianqiu-2020/decklab/compare/v1.19.189...v1.19.190
 [1.19.189]: https://github.com/qianqiu-2020/decklab/compare/v1.19.188...v1.19.189

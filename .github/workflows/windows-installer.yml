@@ -347,8 +347,8 @@ jobs:
         run: |
           $python = Join-Path $env:pythonLocation 'python.exe'
           $version = (Get-Content -Raw dist/decklab/package-version.txt).Trim()
-          $baseline = '1.19.190'
-          $expected = 'ea5f850f27a42ecaf67720b46e5529fa5a7cbada52908443073d236122f79c9c'
+          $baseline = '1.19.191'
+          $expected = '5cfe4cb92ee8e56a2a984af1aa74a42210417a78992245472bf53b189a79b138'
           if ([version]$version -gt [version]$baseline) {
             $directory = Join-Path $env:RUNNER_TEMP ('decklab-upgrade-' + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $directory | Out-Null
