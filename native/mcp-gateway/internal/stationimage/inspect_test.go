@@ -75,6 +75,18 @@ func TestSparseMetadata(t *testing.T) {
 	if e != nil || image["sparse"] != true || image["format"] != "ext4" || image["version"] != "Bianbu 2.3.5 · 20260908194336" {
 		t.Fatal(image, e)
 	}
+	for _, b := range [][]byte{raw, data} {
+		const name = "etc/bianbu_version"
+		files, err := ExtFiles(bytes.NewReader(b), int64(len(b)), map[string]int64{name: 128})
+		if err != nil || strings.TrimSpace(string(files[name])) != "20260908194336" {
+			t.Fatal("bounded ext read", err)
+		}
+		for _, limits := range []map[string]int64{{name: 4}, {name: SmallFile + 1}, {"missing-file": 80}} {
+			if _, err := ExtFiles(bytes.NewReader(b), int64(len(b)), limits); err == nil {
+				t.Error("read a missing or oversized ext file")
+			}
+		}
+	}
 	data[28] = 0
 	image, e = Inspect(bytes.NewReader(data), int64(len(data)), false, 0)
 	if e != nil || image["version_state"] != "invalid-format" {

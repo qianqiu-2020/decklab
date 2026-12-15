@@ -109,7 +109,7 @@ func (s *Station) startImageDownload(r request) (int, object, error) {
 				ID string `json:"id"`
 			}
 			if json.Unmarshal(task.Result, &result) == nil && json.Unmarshal(result["artifact"], &file) == nil {
-				p, e := s.latestPreparation(r, file.ID)
+				p, e := s.cachedDownloadPreparation(r, file.ID, serial, result["preparation_task"])
 				if e != nil {
 					return 0, nil, e
 				}
@@ -121,6 +121,38 @@ func (s *Station) startImageDownload(r request) (int, object, error) {
 		}
 	}
 	return 202, data, nil
+}
+
+// Only a new download alias may refresh an old preparation. The original
+// download and preparation keep their historical receipts.
+func (s *Station) cachedDownloadPreparation(r request, id, serial string, snapshot json.RawMessage) (*stationtask.TaskReceipt, error) {
+	latest, e := s.latestPreparation(r, id)
+	if e != nil {
+		return nil, e
+	}
+	task := latest
+	if task == nil {
+		// The extracted directory can expire before the sealed download.
+		// Check the original child by ID, not its usually queued snapshot.
+		var ref struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(snapshot, &ref) != nil || !taskID.MatchString(ref.ID) {
+			return nil, nil
+		}
+		doc, e := s.readJob(r, ref.ID)
+		if e != nil {
+			return nil, e
+		}
+		task = doc["task"].(*stationtask.TaskReceipt)
+	}
+	var result object
+	if task.Kind == "image-prepare" && task.State == "completed" && json.Unmarshal(task.Result, &result) == nil &&
+		text(child(result, "artifact"), "id") == id && missingCombinedECCheck(child(result, "preparation")) {
+		// Normal image admission rechecks for a concurrent refresh.
+		return s.prepareSealedImage(r, id, serial)
+	}
+	return latest, nil
 }
 
 // Alias requests for the same image can race with one another. Serialize

@@ -14,6 +14,8 @@ import (
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
+const firmwareMetadataLimit = 16 << 20
+
 // ReadReceipt reads only a regular file directly under the owned preparation.
 // An executor may use this indirection for results that exceed its line limit.
 func ReadReceipt(dir, name string, limit int64) (Document, error) {
@@ -98,7 +100,7 @@ func payloadInfo(d Document, folders []string, part string, inputs map[string]Se
 		return nil, nil
 	}
 	n := count64(d["size"])
-	if n <= 0 || firmware && n > 16<<20 {
+	if n <= 0 || firmware && n > firmwareMetadataLimit {
 		return nil, nil
 	}
 	path := str(d, "path")

@@ -6,6 +6,26 @@ import (
 	"slices"
 )
 
+// CombinedPackage identifies the pair of media selected by a system
+// archive. Auxiliary partition files alone do not select firmware.
+func CombinedPackage(prep Document) bool {
+	gpt, nor := false, false
+	tables, _ := prep["catalogue"].([]any)
+	for _, entry := range tables {
+		t, _ := entry.(Document)
+		if t["selected"] != true || t["referenced"] != true {
+			continue
+		}
+		if t["format"] == "gpt" && t["name"] == "partition_universal.json" {
+			gpt = true
+		}
+		if t["format"] == "mtd" && str(t, "name") != "" && t["name"] != "partition_flash.json" {
+			nor = true
+		}
+	}
+	return gpt && nor
+}
+
 // SetCatalogue makes NOR writes opt-in when a system image includes a
 // firmware table. EC follows the selected NOR table only.
 func SetCatalogue(q, prep, intent Document, scope string) {
@@ -35,6 +55,11 @@ func SetCatalogue(q, prep, intent Document, scope string) {
 	}
 	if scope != "" {
 		q["package_scope"] = scope
+	}
+	// A system archive's EC belongs to its explicit full NOR component.
+	// Reading its catalogue or selecting an individual partition is not enough.
+	if prep["ec_checked"] == true && (scope == "" || q["mode"] != "full") {
+		return
 	}
 	if selected && scope != "system" && intent["skip_ec"] != true && prep["ec"] != nil {
 		q["ec"] = prep["ec"]

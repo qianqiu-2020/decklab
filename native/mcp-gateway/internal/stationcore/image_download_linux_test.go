@@ -4,7 +4,9 @@ package stationcore
 
 import (
 	"context"
+	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationimage"
+	"encoding/json"
 	"errors"
 	"io"
 	"maps"
@@ -12,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -77,6 +80,123 @@ func TestImageDownloadOnController(t *testing.T) {
 	second := text(child(f.call(t, "image-download", other, 202), "task"), "id")
 	if again := f.waitJob(t, second); again["state"] != "completed" || calls.Load() != 2 {
 		t.Fatal(again)
+	}
+}
+
+func TestCachedDownloadRefreshesOnlyLegacyCombinedPreparation(t *testing.T) {
+	for _, scenario := range []string{"legacy", "legacy-evicted", "current", "os-only"} {
+		t.Run(scenario, func(t *testing.T) {
+			legacy := strings.HasPrefix(scenario, "legacy")
+			f := apiStation(t, false)
+			var fetches, prepares atomic.Int32
+			f.s.config.FetchImage = func(context.Context, stationimage.FetchRequest) (*http.Response, error) {
+				fetches.Add(1)
+				return &http.Response{StatusCode: 200, ContentLength: 6, Body: io.NopCloser(strings.NewReader("sealed"))}, nil
+			}
+			resume := make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			f.s.config.Flash = func(ctx context.Context, op string, q object, _ stationflash.EventSink) (object, error) {
+				if op != "prepare-image" {
+					t.Error("unexpected device operation", op)
+					return nil, context.Canceled
+				}
+				if prepares.Add(1) == 2 {
+					select {
+					case <-resume:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				// Keep the source and member seals valid. Only the EC decision
+				// in the public preparation receipt should force a new job.
+				artifact, dir := child(q, "artifact"), text(q, "workspace")
+				src, err := os.Stat(text(artifact, "path"))
+				if err != nil {
+					return nil, err
+				}
+				member := filepath.Join(dir, "sample.bin")
+				if err = os.WriteFile(member, []byte("sealed"), 0600); err != nil {
+					return nil, err
+				}
+				info, err := os.Stat(member)
+				if err != nil {
+					return nil, err
+				}
+				doc := object{
+					"version": 1, "artifact_sha256": artifact["sha256"], "artifact_size": src.Size(),
+					"source_path": artifact["path"], "source_modified_ns": src.ModTime().UnixNano(), "root_path": dir,
+					"files": []any{object{"name": "sample.bin", "size": info.Size(), "modified_ns": info.ModTime().UnixNano()}},
+					"catalogue": []any{
+						object{"name": "partition_universal.json", "format": "gpt", "selected": true, "referenced": true},
+						object{"name": "partition_nor.json", "format": "mtd", "selected": scenario != "os-only", "referenced": true},
+					},
+				}
+				raw, err := json.Marshal(doc)
+				if err != nil {
+					return nil, err
+				}
+				return doc, os.WriteFile(filepath.Join(dir, "prepared-"+text(artifact, "sha256")+".json"), raw, 0600)
+			}
+			const url = "https://images.example.test/combined.zip"
+			req := object{"url": url, "request_id": randomID()}
+			download := func(p object) object { return f.call(t, "image-download", p, 202) }
+			prepID := func(job object) string { return text(child(child(job, "result"), "preparation_task"), "id") }
+			id := text(child(download(req), "task"), "id")
+			first := f.waitJob(t, id)
+			old := prepID(first)
+			if p := f.waitJob(t, old); p["state"] != "completed" ||
+				(child(child(p, "result"), "preparation")["ec_checked"] == true) != (scenario != "os-only") {
+				t.Fatal(p)
+			}
+			if legacy {
+				// Model an upgrade from the previous layout v2 in this fixture.
+				db, err := openFixtureRegistry(f.s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				if _, err = db.Exec("UPDATE tasks SET result=json_remove(result,'$.preparation.ec_checked') WHERE id=?", old); err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "legacy-evicted" {
+					if err := os.RemoveAll(f.s.imageDir(fingerprint("sealed"))); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if replay := child(download(req), "task"); replay["id"] != id || prepID(replay) != old || prepares.Load() != 1 {
+				t.Fatal("original request replayed offline preparation", replay)
+			}
+			alias := func() string {
+				t.Helper()
+				hit := download(object{"url": url, "request_id": randomID()})
+				if hit["cache_hit"] != true || child(hit, "task")["id"] != id {
+					t.Fatal("cache was not reused", hit)
+				}
+				return prepID(child(hit, "task"))
+			}
+			current := alias()
+			if current == "" || (current != old) != legacy || alias() != current {
+				t.Fatalf("wrong or repeated refresh, old %q current %q", old, current)
+			}
+			release()
+			if p := f.waitJob(t, current); p["state"] != "completed" || alias() != current {
+				t.Fatal("new receipt was not reusable", p)
+			}
+			file := child(child(first, "result"), "artifact")
+			reused := child(f.call(t, "image-prepare", object{"id": file["id"]}, 202), "task")
+			want := int32(1)
+			if legacy {
+				want++
+				if child(child(f.waitJob(t, old), "result"), "preparation")["ec_checked"] != nil {
+					t.Fatal("old receipt changed")
+				}
+			}
+			if reused["id"] != current || prepID(f.waitJob(t, id)) != old || prepares.Load() != want || fetches.Load() != 1 {
+				t.Fatalf("changed history or repeated work: %d downloads, %d preparations", fetches.Load(), prepares.Load())
+			}
+		})
 	}
 }
 

@@ -147,7 +147,9 @@ func (w *writeAttempt) write(j *job, baseline object) (object, error) {
 		result = stationflash.CombinedResult(result, osResult, e != nil)
 	}
 	if raw := child(result, "nor_after"); raw != nil && confirmedCleanup(e) && !j.s.registry.Lost() {
-		backup, saveErr := w.publishNOR(j, "after", raw)
+		// Use the actual firmware request. The bundle's public write list
+		// relabels NOR storage and also contains unrelated system writes.
+		backup, saveErr := w.publishNOR(j, "after", raw, inspection, child(parts[0].request, "plan"))
 		if saveErr != nil {
 			if err := w.details(j, object{"nor_after_unavailable": true}); err != nil && e == nil {
 				e = err

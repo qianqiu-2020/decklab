@@ -15,6 +15,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/strictjson"
+	"gopkg.in/yaml.v3"
 )
 
 // Derive presentation data only from the sealed set. The executor remains
@@ -35,34 +36,17 @@ func (p preparedPackage) describe(result Document, raw []any) error {
 	if len(raw) == 0 {
 		return nil
 	}
+	var recipe packageRecipe
 	if p.files["fastboot.yaml"] != nil {
 		b, e := p.member("fastboot.yaml")
 		if e != nil {
 			return e
 		}
-		// Only the JSON form has a structured support list. Other YAML remains
-		// subject to the executor's platform check.
-		var recipe Document
-		if json.Unmarshal(b, &recipe) == nil {
-			if support, ok := recipe["support"].([]any); ok {
-				var k1, k3 bool
-				for _, name := range support {
-					switch name {
-					case "k1x", "k1pro":
-						k1 = true
-					case "k3":
-						k3 = true
-					}
-				}
-				found := []any{}
-				if k1 {
-					found = append(found, "k1")
-				}
-				if k3 {
-					found = append(found, "k3")
-				}
-				result["chip_families"] = found
-			}
+		if yaml.Unmarshal(b, &recipe) != nil {
+			return changedTable()
+		}
+		if recipe.Support != nil {
+			result["chip_families"] = recipe.families()
 		}
 	}
 	for _, v := range raw {
@@ -94,13 +78,26 @@ func (p preparedPackage) describe(result Document, raw []any) error {
 				return changedTable()
 			}
 			part["offset"], part["size"], part["remaining"] = sizeBytes(m["offset"]), sizeBytes(m["size"]), m["size"] == "-"
+			if t["format"] == "gpt" {
+				part["hidden"] = m["hidden"] == true
+			}
 			if file := p.payload(str(part, "payload")); file != nil {
 				part["payload_size"], part["sha256"] = file["size"], file["sha256"]
 			}
 		}
 	}
+	delete(result, "ec")
+	delete(result, "ec_checked")
+	delete(result, "ec_unavailable")
 	if e := p.firmware(result); e != nil {
 		return e
+	}
+	if CombinedPackage(result) {
+		result["ec_checked"] = true
+		if !p.checkPackageEC(result, recipe) {
+			delete(result, "ec")
+			result["ec_unavailable"] = true
+		}
 	}
 	result["layout_version"] = 2
 	return nil
