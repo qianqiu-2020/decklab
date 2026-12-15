@@ -329,7 +329,7 @@ class PackageTests(unittest.TestCase):
 
             def private_assets(source, target):
                 copy_assets(source, target)
-                for name in ('index.html', 'static/app.js', 'static/board-tests.js', 'vendor/xterm.js'):
+                for name in ('index.html', 'static/app.css', 'static/app.js', 'static/board-tests.js', 'vendor/xterm.js'):
                     (target / name).chmod(0o600)
                 for directory in (target, target / 'static', target / 'vendor/ace'):
                     directory.chmod(0o700)
@@ -341,7 +341,7 @@ class PackageTests(unittest.TestCase):
             subprocess.run(['dpkg-deb', '--extract', package, extracted], check=True)
             code = extracted / 'usr/lib/decklab'
             verify_linux_browser_access(extracted)
-            for name, mode in (('static/app.js', 0o644), ('static/board-tests.js', 0o644),
+            for name, mode in (('static/app.css', 0o644), ('static/app.js', 0o644), ('static/board-tests.js', 0o644),
                                ('static', 0o755), ('vendor/ace', 0o755)):
                 with self.subTest(name=name):
                     path = code / name
