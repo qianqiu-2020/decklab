@@ -91,7 +91,8 @@ def publish(destination, platform):
                 for source, target in outputs]
     for source, target, text in prepared:
         target.parent.mkdir(parents=True, exist_ok=True)
-        if text is None:
+        # The standalone client skill must match its source byte for byte on Windows too.
+        if text is None or source.name == 'SKILL.md':
             shutil.copyfile(source, target)
         else:
             target.write_text(text, encoding='utf-8')
