@@ -15,6 +15,7 @@ import (
 	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationdesktop"
+	"decklab/mcp-gateway/internal/stationtask"
 )
 
 func desktopContract() object {
@@ -64,6 +65,43 @@ type desktopFrame struct {
 	id   string
 	mode stationdesktop.Mode
 	at   time.Time
+}
+
+// Keep only the last successfully opened, lease-bound agent session on
+// this attachment. Never retain the lease token, worker or desktop settings.
+type desktopLeaseIdentity struct {
+	sid, actor, serial, lease string
+	generation                int64
+}
+
+func (s *Station) leasedDesktopIdentity(r request, v view, sid string) (desktopLeaseIdentity, error) {
+	if !strings.HasPrefix(r.actor, "shared-agent/") || r.reservedDesktop() || sid == "" ||
+		!v.live() || text(r.data, "serial") != v.serial() || text(r.data, "connection_id") != v.connection() {
+		return desktopLeaseIdentity{}, nil
+	}
+	proof, err := r.proof()
+	if err != nil || proof == nil {
+		return desktopLeaseIdentity{}, err
+	}
+	if _, err := s.registry.Lease(r.ctx, stationtask.LeaseRequest{Action: "check", Required: true, Serial: v.serial(),
+		Actor: r.actor, ClientID: r.client, Proof: proof}); err != nil {
+		return desktopLeaseIdentity{}, err
+	}
+	return desktopLeaseIdentity{sid: sid, actor: r.actor, serial: v.serial(), lease: proof.ID, generation: proof.Generation}, nil
+}
+
+func (s *Station) desktopAlreadyClosed(r request, v view, sid string) bool {
+	id, err := s.leasedDesktopIdentity(r, v, sid)
+	if err != nil || id.sid == "" || !s.current(v) || s.grants.CheckActor(r.ctx, r.actor, r.generation) != nil {
+		return false
+	}
+	// The worker exits when the board reboots. close removes the pool
+	// entry only after stopping the stream, worker and input owner. Any
+	// subsequent open invalidates this receipt, even if that open fails.
+	p := &s.desktops
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.closing && p.boards[v.serial()] == nil && v.a.leasedDesktop == id
 }
 
 func (p *desktopPool) get(serial string) *desktopSession {
@@ -333,6 +371,9 @@ func (s *Station) desktopRoute(r request) (int, object, error) {
 		sid = text(r.data, "sid")
 	}
 	d := s.desktops.get(sn)
+	if route == "close" && d == nil && s.desktopAlreadyClosed(r, v, sid) {
+		return 200, object{"ok": true, "already_closed": true, "sid": sid, "serial": sn, "connection_id": v.connection()}, nil
+	}
 	if d == nil || sid != d.id || r.actor != "web" && d.actor != r.actor {
 		return 404, nil, problem(404, "desktop session not found")
 	}
@@ -622,6 +663,9 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		d.systemLogin = system
 	}
 	d.mu.Lock()
+	if v.a != nil {
+		v.a.leasedDesktop = desktopLeaseIdentity{}
+	}
 	p.boards[d.serial] = d
 	p.mu.Unlock()
 	ready := false
@@ -740,6 +784,15 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	d.worker = worker
 	if e = check(); e != nil {
 		return nil, e
+	}
+	identity, e := s.leasedDesktopIdentity(r, v, d.id)
+	if e != nil {
+		return nil, e
+	}
+	if identity.sid != "" {
+		p.mu.Lock()
+		v.a.leasedDesktop = identity
+		p.mu.Unlock()
 	}
 	d.log("desktop-connection", text(d.config, "provider")+" · "+d.transport()+" · 连接已建立 · "+d.stage)
 	if d.member != nil {

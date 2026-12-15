@@ -491,3 +491,69 @@ func TestDesktopNativeLeaseAndStaleConnection(t *testing.T) {
 	}
 	f.call(t, "desktop/close", base, 200)
 }
+
+func TestDesktopNativeRebootCloseReceipt(t *testing.T) {
+	path := os.Getenv("DECKLAB_TEST_DESKTOP_WORKER")
+	if path == "" {
+		t.Skip("set DECKLAB_TEST_DESKTOP_WORKER to a locally built desktop-worker")
+	}
+	f := desktopFixture(t)
+	f.s.config.DesktopWorker = path
+	sn := f.a.serial()
+	claim := object{"serial": sn, "connection_id": f.a.id, "actor": "shared-agent/1234567890abcdef", "scope": "board"}
+	proof := f.call(t, "input-claim", claim, 200)["execution_lease"].(object)
+	open := func() object {
+		t.Helper()
+		port, _ := desktopRFB(t)
+		setup := f.call(t, "desktop/sessions?serial="+sn, nil, 200)["setup"].(object)
+		f.call(t, "desktop/configure", object{"serial": sn, "revision": setup["revision"],
+			"provider": "vnc", "host": "127.0.0.1", "port": port, "allow_agent": true}, 200)
+		body := maps.Clone(claim)
+		delete(body, "scope")
+		body["execution_lease"] = proof
+		body["sid"] = f.call(t, "desktop/open", body, 200)["session"].(object)["id"]
+		return body
+	}
+	first := open()
+	// Simulate the desktop process exiting before the Edge cleanup request.
+	d := f.s.desktops.get(sn)
+	d.worker.Close()
+	for deadline := time.Now().Add(3 * time.Second); f.s.desktops.get(sn) != nil; {
+		if time.Now().After(deadline) {
+			t.Fatal("worker exit did not remove the original desktop")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	badProof := maps.Clone(proof)
+	badProof["token"] = strings.Repeat("x", 43)
+	invalid := object{"sid": "desktop-" + randomID(), "actor": "shared-agent/abcdef1234567890",
+		"execution_lease": badProof, "connection_id": ""}
+	for key, value := range invalid {
+		other := maps.Clone(first)
+		other[key] = value
+		f.call(t, "desktop/close", other, 404)
+	}
+	unbound := maps.Clone(first)
+	delete(unbound, "execution_lease")
+	f.call(t, "desktop/close", unbound, 404)
+	closed := f.call(t, "desktop/close", first, 200)
+	if closed["ok"] != true || closed["already_closed"] != true || closed["sid"] != first["sid"] ||
+		closed["serial"] != sn || closed["connection_id"] != f.a.id || closed["execution_lease"] != nil {
+		t.Fatal("missing or incorrect close receipt after worker exit")
+	}
+	second := open()
+	f.call(t, "desktop/close", first, 404)
+	if current := f.s.desktops.get(sn); current == nil || current.id != second["sid"] {
+		t.Fatal("a stale close affected the new desktop")
+	}
+	f.call(t, "desktop/close", second, 200)
+	f.call(t, "desktop/close", first, 404)
+	claim["execution_lease"] = proof
+	f.call(t, "input-release", claim, 200)
+	f.call(t, "desktop/close", second, 404)
+	delete(claim, "execution_lease")
+	second["execution_lease"] = f.call(t, "input-claim", claim, 200)["execution_lease"]
+	f.call(t, "desktop/close", second, 404)
+	claim["execution_lease"] = second["execution_lease"]
+	f.call(t, "input-release", claim, 200)
+}

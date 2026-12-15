@@ -1725,6 +1725,13 @@ The text limit is 32 KiB, subject to the request envelope and the provider's nat
 
 `POST /api/desktop/close` closes the attachment and releases its input ownership. Human Web access may explicitly set `takeover:true` to disconnect the exact old session after reviewing its board/display; Agent access cannot close another grant's session. Browser JSON POSTs use the common per-page `client_id`; frame GETs pass that ID explicitly.
 
+If a board reboot already ended a leased Agent desktop, the collector can
+confirm the last session with HTTP 200, `ok:true`, `already_closed:true`,
+`sid`, `serial` and `connection_id`. Check all three identifiers. This
+requires the original grant, live connection and current lease proof.
+Opening another session invalidates the confirmation. A 404 or missing
+response leaves closure unconfirmed.
+
 ### Continuous browser desktop
 
 `GET /api/desktop/stream?key=...&serial=...&sid=...&client_id=...` upgrades an

@@ -187,6 +187,7 @@ type attachment struct {
 	log                  serialLog
 	index                stationlog.Index
 	input                serialInput
+	leasedDesktop        desktopLeaseIdentity // guarded by Station.desktops.mu
 	commands             commandLines
 	screen               *stationterm.Screen
 	snapshot             json.RawMessage
