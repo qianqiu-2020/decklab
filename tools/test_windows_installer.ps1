@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 # Run on a clean Windows builder. Protocol checks use an isolated demo and loopback desktop peers.
 param([switch]$Station, [string]$ReceiptPath, [string]$PreviousSetup,
-    [string]$BundleDirectory, [switch]$PreflightOnly, [string]$BuildPython)
+    [string]$BundleDirectory, [switch]$PreflightOnly, [string]$BuildPython, [switch]$SkipRetirementFixture)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
 if ($PreviousSetup -and $Station) { throw 'PreviousSetup needs a complete Windows installer.' }
@@ -34,7 +34,8 @@ if (!$Station) {
     }
 }
 if ($PreflightOnly) { return }
-& (Join-Path $PSScriptRoot 'test_windows_retirement.ps1')
+# CI runs this source-only fixture once alongside both installer profiles.
+if (-not $SkipRetirementFixture) { & (Join-Path $PSScriptRoot 'test_windows_retirement.ps1') }
 
 $prefix = if ($Station) { "decklab-$version-station" } else { "decklab-$version" }
 $setup = Join-Path $root "dist\$prefix-windows-x64-setup.exe"

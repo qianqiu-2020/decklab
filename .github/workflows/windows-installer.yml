@@ -14,6 +14,8 @@ env:
   GIT_CONFIG_COUNT: '1'
   GIT_CONFIG_KEY_0: core.autocrlf
   GIT_CONFIG_VALUE_0: 'false'
+  DEFAULT_COMPONENTS_URL: 'https://github.com/qianqiu-2020/decklab/releases/download/components-1.14.0/decklab-components-1.14.0-windows-amd64.zip'
+  DEFAULT_COMPONENTS_SHA256: '41389f7c9b17a1a0054b154aad27fc183f0454cd7fd289b410d27e16cf5ad08d'
 jobs:
   regression:
     runs-on: windows-latest
@@ -34,6 +36,9 @@ jobs:
       - name: Test installer compiler discovery
         shell: powershell
         run: .\tools\test_windows_compiler_discovery.ps1
+      - name: Exercise installer rollback with synthetic file inventories
+        shell: pwsh
+        run: .\tools\test_windows_retirement.ps1
       - run: .\tools\test_windows_regressions.ps1
       - name: Compile the native terminal worker
         uses: ./.github/actions/terminal-worker
@@ -49,7 +54,114 @@ jobs:
           go -C native/mcp-gateway test '-mod=readonly' ./...
           if ($LASTEXITCODE -ne 0) { throw 'Native gateway tests failed.' }
           go -C native/mcp-gateway test '-mod=readonly' -tags decklab_registry_slice '-modfile=registry-slice.mod' ./internal/stationtask/ ./internal/stationowner/ ./internal/stationvisual/ ./internal/stationwindows/ ./internal/stationterm/ ./internal/stationupdate/ ./cmd/...
+  native:
+    runs-on: windows-latest
+    outputs:
+      desktop_manifest: ${{ steps.sdk.outputs.manifest }}
+      checksums: ${{ steps.compiled.outputs.checksums }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check the version and changelog before building
+        run: python -m unittest discover -s tests -p test_release_notes.py
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/mcp-gateway/go.mod
+          cache-dependency-path: native/mcp-gateway/registry-slice.sum
+      - name: Compile the native terminal worker
+        uses: ./.github/actions/terminal-worker
+        with:
+          platform: windows-amd64
+          output: build/terminal-worker-windows
+      - name: Prepare reviewed complete-install inputs
+        env:
+          DECKLAB_COMPONENTS_URL: ${{ vars.COMPONENTS_WINDOWS_AMD64_URL || secrets.COMPONENTS_WINDOWS_AMD64_URL || env.DEFAULT_COMPONENTS_URL }}
+          DECKLAB_COMPONENTS_SHA256: ${{ vars.COMPONENTS_WINDOWS_AMD64_SHA256 || secrets.COMPONENTS_WINDOWS_AMD64_SHA256 || env.DEFAULT_COMPONENTS_SHA256 }}
+        run: python tools/fetch_install_components.py --platform windows-amd64
+      - name: Select the reviewed Windows desktop SDK
+        id: sdk
+        shell: pwsh
+        env:
+          DECKLAB_COMPONENTS_URL: ${{ vars.WINDOWS_DESKTOP_SDK_URL }}
+          DECKLAB_COMPONENTS_SHA256: ${{ vars.WINDOWS_DESKTOP_SDK_SHA256 }}
+          DECKLAB_DESKTOP_MANIFEST: ${{ vars.WINDOWS_DESKTOP_SDK_MANIFEST_SHA256 }}
+        run: |
+          $desktop = '.\build\install-components\windows-amd64\desktop-runtime'
+          if ($env:DECKLAB_COMPONENTS_URL -or $env:DECKLAB_COMPONENTS_SHA256 -or $env:DECKLAB_DESKTOP_MANIFEST) {
+            if (-not ($env:DECKLAB_COMPONENTS_URL -and $env:DECKLAB_COMPONENTS_SHA256 -and $env:DECKLAB_DESKTOP_MANIFEST)) {
+              throw 'The standalone desktop SDK needs a public URL, archive SHA-256 and runtime manifest SHA-256.'
+            }
+            $desktop = '.\build\reviewed-desktop-runtime\windows-amd64'
+            python tools/fetch_install_components.py --platform windows-amd64 --output $desktop --desktop-sdk-manifest-sha256 $env:DECKLAB_DESKTOP_MANIFEST
+            if ($LASTEXITCODE -ne 0) { throw 'Desktop SDK validation failed.' }
+          }
+          $manifest = (Get-FileHash (Join-Path $desktop 'runtime-manifest.json')).Hash.ToLowerInvariant()
+          "DECKLAB_REVIEWED_DESKTOP_RUNTIME=$desktop" >> $env:GITHUB_ENV
+          "manifest=$manifest" >> $env:GITHUB_OUTPUT
+      - name: Build the Go workstation and desktop worker with their notices
+        shell: pwsh
+        run: |
+          $target = gcc.exe -dumpmachine
+          if ($LASTEXITCODE -ne 0 -or $target -cne 'x86_64-w64-mingw32') { throw 'The desktop worker requires a Windows x64 MinGW compiler.' }
+          python tools/build_native_gateway.py --platform windows-amd64 --station-registry --output build/windows-host/decklab.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native workstation build failed.' }
+          python tools/build_desktop_worker.py --platform windows-amd64 --sdk $env:DECKLAB_REVIEWED_DESKTOP_RUNTIME --cc gcc.exe --output build/windows-desktop
+          if ($LASTEXITCODE -ne 0) { throw 'Native desktop worker build failed.' }
+      - name: Record the compiled host and worker manifests before transfer
+        id: compiled
+        shell: bash
+        run: |
+          {
+            echo 'checksums<<EOF'
+            sha256sum build/windows-host/decklab.exe build/windows-host/third-party/mcp-gateway/inventory.json \
+              build/windows-desktop/runtime-manifest.json build/terminal-worker-windows/source.json
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-native
+          path: |
+            build/windows-host
+            build/windows-desktop
+            build/terminal-worker-windows
+          compression-level: 1
+          retention-days: 3
+          overwrite: true
+          if-no-files-found: error
+  visual:
+    runs-on: windows-latest
+    outputs:
+      checksum: ${{ steps.compiled.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile the graphical case runner
+        uses: ./.github/actions/visual-runner
+        with:
+          platform: windows-amd64
+          output: build/windows-visual
+      - name: Record the visual runner manifest before transfer
+        id: compiled
+        shell: bash
+        run: echo "checksum=$(sha256sum build/windows-visual/third-party/visual-runner/source.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-visual
+          path: build/windows-visual
+          compression-level: 1
+          retention-days: 3
+          overwrite: true
+          if-no-files-found: error
   build:
+    needs: [native, visual]
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -75,61 +187,38 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Check the version and changelog before building
-        run: python -m unittest discover -s tests -p test_release_notes.py
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      # The installer verifies linked modules with Go. No compilation cache is needed.
       - uses: actions/setup-go@v5
         with:
           go-version-file: native/mcp-gateway/go.mod
-          cache-dependency-path: native/mcp-gateway/registry-slice.sum
-      - name: Compile the native terminal worker
-        uses: ./.github/actions/terminal-worker
-        with:
-          platform: windows-amd64
-          output: build/terminal-worker-windows
-      - name: Compile the graphical case runner
-        uses: ./.github/actions/visual-runner
-        with:
-          platform: windows-amd64
-          output: build/windows-visual
+          cache: false
       - name: Install installer compiler
         shell: pwsh
         run: .\tools\install_inno_build_tool.ps1
       - name: Prepare reviewed complete-install inputs
         env:
-          DECKLAB_COMPONENTS_URL: ${{ vars.COMPONENTS_WINDOWS_AMD64_URL || secrets.COMPONENTS_WINDOWS_AMD64_URL || 'https://github.com/qianqiu-2020/decklab/releases/download/components-1.14.0/decklab-components-1.14.0-windows-amd64.zip' }}
-          DECKLAB_COMPONENTS_SHA256: ${{ vars.COMPONENTS_WINDOWS_AMD64_SHA256 || secrets.COMPONENTS_WINDOWS_AMD64_SHA256 || '41389f7c9b17a1a0054b154aad27fc183f0454cd7fd289b410d27e16cf5ad08d' }}
+          DECKLAB_COMPONENTS_URL: ${{ vars.COMPONENTS_WINDOWS_AMD64_URL || secrets.COMPONENTS_WINDOWS_AMD64_URL || env.DEFAULT_COMPONENTS_URL }}
+          DECKLAB_COMPONENTS_SHA256: ${{ vars.COMPONENTS_WINDOWS_AMD64_SHA256 || secrets.COMPONENTS_WINDOWS_AMD64_SHA256 || env.DEFAULT_COMPONENTS_SHA256 }}
         run: python tools/fetch_install_components.py --platform windows-amd64
-      - name: Select the reviewed Windows desktop SDK
-        shell: pwsh
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-native
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-visual
+          path: build/windows-visual
+      - name: Match both input bundles to the builders before packaging
+        shell: bash
         env:
-          DECKLAB_COMPONENTS_URL: ${{ vars.WINDOWS_DESKTOP_SDK_URL }}
-          DECKLAB_COMPONENTS_SHA256: ${{ vars.WINDOWS_DESKTOP_SDK_SHA256 }}
-          DECKLAB_DESKTOP_MANIFEST: ${{ vars.WINDOWS_DESKTOP_SDK_MANIFEST_SHA256 }}
+          NATIVE_CHECKSUMS: ${{ needs.native.outputs.checksums }}
+          VISUAL_CHECKSUM: ${{ needs.visual.outputs.checksum }}
         run: |
-          $desktop = '.\build\install-components\windows-amd64\desktop-runtime'
-          if ($env:DECKLAB_COMPONENTS_URL -or $env:DECKLAB_COMPONENTS_SHA256 -or $env:DECKLAB_DESKTOP_MANIFEST) {
-            if (-not ($env:DECKLAB_COMPONENTS_URL -and $env:DECKLAB_COMPONENTS_SHA256 -and $env:DECKLAB_DESKTOP_MANIFEST)) {
-              throw 'The standalone desktop SDK needs a public URL, archive SHA-256 and runtime manifest SHA-256.'
-            }
-            $desktop = '.\build\reviewed-desktop-runtime\windows-amd64'
-            python tools/fetch_install_components.py --platform windows-amd64 --output $desktop --desktop-sdk-manifest-sha256 $env:DECKLAB_DESKTOP_MANIFEST
-            if ($LASTEXITCODE -ne 0) { throw 'Desktop SDK validation failed.' }
-          }
-          $manifest = (Get-FileHash (Join-Path $desktop 'runtime-manifest.json')).Hash.ToLowerInvariant()
-          "DECKLAB_REVIEWED_DESKTOP_RUNTIME=$desktop" >> $env:GITHUB_ENV
-          "DECKLAB_REVIEWED_DESKTOP_MANIFEST=$manifest" >> $env:GITHUB_ENV
-      - name: Build the Go workstation and desktop worker with their notices
-        shell: pwsh
-        run: |
-          $target = gcc.exe -dumpmachine
-          if ($LASTEXITCODE -ne 0 -or $target -cne 'x86_64-w64-mingw32') { throw 'The desktop worker requires a Windows x64 MinGW compiler.' }
-          python tools/build_native_gateway.py --platform windows-amd64 --station-registry --output build/windows-host/decklab.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Native workstation build failed.' }
-          python tools/build_desktop_worker.py --platform windows-amd64 --sdk $env:DECKLAB_REVIEWED_DESKTOP_RUNTIME --cc gcc.exe --output build/windows-desktop
-          if ($LASTEXITCODE -ne 0) { throw 'Native desktop worker build failed.' }
+          sha256sum --strict --check <<< "$NATIVE_CHECKSUMS"
+          sha256sum --strict --check <<< "$VISUAL_CHECKSUM"
       - name: Build the complete Windows installer
         if: matrix.profile == 'complete'
         shell: pwsh
@@ -233,7 +322,7 @@ jobs:
               if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
                 throw "The $baseline community installer differs from the formal release receipt."
               }
-              .\tools\test_windows_installer.ps1 -BuildPython $python -PreviousSetup $previous
+              .\tools\test_windows_installer.ps1 -SkipRetirementFixture -BuildPython $python -PreviousSetup $previous
               $upgrade = (Get-Content -Raw dist/windows-install-verification.json | ConvertFrom-Json).running_upgrade
               if ($upgrade.previous_version -cne $baseline -or $upgrade.previous_setup_sha256 -cne $expected) {
                 throw "The upgrade receipt does not identify the approved $baseline installer."
@@ -242,7 +331,7 @@ jobs:
               Remove-Item -LiteralPath $directory -Recurse -Force
             }
           } else {
-            .\tools\test_windows_installer.ps1 -BuildPython $python
+            .\tools\test_windows_installer.ps1 -SkipRetirementFixture -BuildPython $python
           }
       - name: Smoke test packaged simulated boards
         if: matrix.profile == 'complete'
@@ -281,11 +370,12 @@ jobs:
             -VisualRunner build/windows-visual -TerminalWorker build/terminal-worker-windows `
             -FlashComponents build/install-components/windows-amd64/manifest.json
           if ($LASTEXITCODE -ne 0) { throw 'Station installer build failed.' }
-          .\tools\test_windows_installer.ps1 -Station -BuildPython (Join-Path $env:pythonLocation 'python.exe')
-      - name: Match the installed files to this runner's compiled inputs
+          .\tools\test_windows_installer.ps1 -SkipRetirementFixture -Station -BuildPython (Join-Path $env:pythonLocation 'python.exe')
+      - name: Match the installed files to the shared compiled inputs
         shell: python
         env:
           PROFILE: ${{ matrix.profile }}
+          DECKLAB_REVIEWED_DESKTOP_MANIFEST: ${{ needs.native.outputs.desktop_manifest }}
         run: |
           import json
           import os

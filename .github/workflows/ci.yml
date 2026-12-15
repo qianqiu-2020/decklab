@@ -85,14 +85,9 @@ jobs:
           if [ "$GROUP" = connections ]; then filter="-run=$CONNECTION_TESTS"; fi
           go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod "$filter" ./...
   package_install:
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-22.04
-            archive_hosts: archive.ubuntu.com security.ubuntu.com
+    runs-on: ubuntu-22.04
+    outputs:
+      checksums: ${{ steps.packages.outputs.checksums }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -112,7 +107,7 @@ jobs:
       - name: Compile the native terminal worker
         uses: ./.github/actions/terminal-worker
         with:
-          platform: 'linux-${{ matrix.arch }}'
+          platform: linux-amd64
           output: build/terminal-worker-linux
       - name: Check independently installed board control drivers
         env:
@@ -122,7 +117,7 @@ jobs:
           python tools/build_modbus_driver.py --output dist
           python tools/build_modbus_driver.py --driver esphome-board-driver --output dist
       - name: Verify Ubuntu archive DNS on the temporary runner
-        run: python tools/ci_ubuntu_network.py --repair --hosts ${{ matrix.archive_hosts }}
+        run: python tools/ci_ubuntu_network.py --repair --hosts archive.ubuntu.com security.ubuntu.com
       - name: Install PNG build tools and native flash preparation dependencies
         run: |
           sudo apt-get install -y gcc-11 musl-tools libdeflate-dev libssl-dev openssl libusb-1.0-0 udev \
@@ -130,7 +125,7 @@ jobs:
       - name: Compile the graphical case runner
         uses: ./.github/actions/visual-runner
         with:
-          platform: 'linux-${{ matrix.arch }}'
+          platform: linux-amd64
           output: build/linux-visual
       - name: Prepare reviewed complete-install inputs
         env:
@@ -138,11 +133,32 @@ jobs:
           DECKLAB_COMPONENTS_SHA256: ${{ vars.COMPONENTS_LINUX_AMD64_SHA256 || secrets.COMPONENTS_LINUX_AMD64_SHA256 || '804be4bc200ddefbc99a614e676ba829670100556d6da405bb3597cfb667127c' }}
         run: python tools/fetch_install_components.py --platform linux-amd64
       - name: Build the native desktop worker with the reviewed SDK
-        run: python tools/build_desktop_worker.py --platform 'linux-${{ matrix.arch }}' --sdk build/install-components/linux-amd64/desktop-runtime --output 'build/desktop-worker/linux-${{ matrix.arch }}'
-      - name: Build the matching Debian architecture package
+        run: python tools/build_desktop_worker.py --platform linux-amd64 --sdk build/install-components/linux-amd64/desktop-runtime --output build/desktop-worker/linux-amd64
+      - name: Build complete and separate desktop packages
         run: |
-          python tools/build_deb.py --runtime 'build/desktop-worker/linux-${{ matrix.arch }}' --terminal-worker build/terminal-worker-linux --visual-runner build/linux-visual --output dist
-          python tools/verify_release.py dist/decklab_*_amd64.deb --linux-package --version "$(python -c 'from tools.release_inputs.version import __version__; print(__version__)')" --require-go-terminal --require-visual-runner
+          python -c "from tools.stage_platform_tools import checked_archive; checked_archive('linux')"
+          args=(--runtime build/desktop-worker/linux-amd64 --terminal-worker build/terminal-worker-linux --visual-runner build/linux-visual --output dist)
+          # Each profile stages in a private directory and uses two compression threads.
+          python tools/build_deb.py "${args[@]}" &
+          complete=$!
+          python tools/build_deb.py "${args[@]}" --separate-desktop &
+          station=$!
+          status=0
+          wait "$complete" || status=$?
+          wait "$station" || status=$?
+          exit "$status"
+      - name: Verify both Debian packages
+        id: packages
+        run: |
+          version=$(python -c 'from tools.release_inputs.version import __version__; print(__version__)')
+          args=(--linux-package --version "$version" --require-go-terminal --require-visual-runner)
+          python tools/verify_release.py dist/decklab_*_amd64.deb "${args[@]}"
+          python tools/verify_release.py dist/decklab-station_*_amd64.deb "${args[@]}" --desktop-component dist/decklab-desktop_*_amd64.deb
+          {
+            echo 'checksums<<EOF'
+            sha256sum dist/*.deb
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
       - name: Exercise the packaged CLI, local station, archives and graphical case runner
         run: |
           package_root=$(mktemp -d)
@@ -160,19 +176,11 @@ jobs:
           test -x "$DECKLAB_TEST_TERMINAL_WORKER"
           PYTHONPATH=tests python -m unittest test_native_cli test_native_station_web test_native_archive_search test_device_agent.LightweightAgentTests
           go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod -run '^TestVisualNativeRust$' ./internal/stationweb
-      - name: Build and verify a separate desktop component
-        run: |
-          python tools/build_deb.py --separate-desktop --runtime 'build/desktop-worker/linux-${{ matrix.arch }}' --terminal-worker build/terminal-worker-linux --visual-runner build/linux-visual --output dist
-          python tools/verify_release.py dist/decklab-station_*_amd64.deb --linux-package --version "$(python -c 'from tools.release_inputs.version import __version__; print(__version__)')" --desktop-component dist/decklab-desktop_*_amd64.deb --require-go-terminal --require-visual-runner
-          python tools/test_deb_container.py --image ubuntu:22.04 --package dist/decklab-station_*_amd64.deb --desktop-component dist/decklab-desktop_*_amd64.deb --expect-registry-owner go
-      - name: Check fresh installs on Ubuntu 22.04 and 24.04
-        run: |
-          for ubuntu in 22.04 24.04; do
-            python tools/test_deb_container.py --image "ubuntu:$ubuntu" --package dist/decklab_*_amd64.deb --expect-registry-owner go
-          done
       - uses: actions/upload-artifact@v4
         with:
-          name: decklab-linux-${{ matrix.arch }}
+          name: decklab-linux-amd64
+          overwrite: true
+          if-no-files-found: error
           path: |
             dist/*.deb
             dist/decklab-modbus-driver-*-linux-amd64.tar.gz
@@ -180,6 +188,45 @@ jobs:
             dist/decklab-esphome-board-driver-*-linux-amd64.tar.gz
             dist/decklab-esphome-board-driver-*-windows-amd64.zip
           compression-level: 0
+  ubuntu_install:
+    needs: package_install
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ubuntu: '22.04'
+            profile: complete
+          - ubuntu: '24.04'
+            profile: complete
+          - ubuntu: '22.04'
+            profile: station
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify Ubuntu archive DNS on the temporary runner
+        run: python tools/ci_ubuntu_network.py --repair --hosts archive.ubuntu.com security.ubuntu.com
+      - uses: actions/download-artifact@v4
+        with:
+          name: decklab-linux-amd64
+          path: dist
+      - name: Install and exercise the verified packages in a fresh container
+        env:
+          CHECKSUMS: ${{ needs.package_install.outputs.checksums }}
+          PROFILE: ${{ matrix.profile }}
+          UBUNTU: ${{ matrix.ubuntu }}
+        run: |
+          sha256sum --strict --check <<< "$CHECKSUMS"
+          case "$PROFILE" in
+            complete) packages=(--package dist/decklab_*_amd64.deb) ;;
+            station) packages=(--package dist/decklab-station_*_amd64.deb --desktop-component dist/decklab-desktop_*_amd64.deb) ;;
+            *) exit 1 ;;
+          esac
+          python tools/test_deb_container.py --image "ubuntu:$UBUNTU" "${packages[@]}" --expect-registry-owner go
   test:
     runs-on: ubuntu-latest
     strategy:
