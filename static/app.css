@@ -1478,6 +1478,11 @@
 .desktop-connection-help p{margin:4px 0}
 .desktop-connection-help code{display:block;overflow-wrap:anywhere;white-space:normal;font-family:var(--font-mono);color:var(--ink)}
 .desktop-error{padding:10px 14px;border-block:1px solid var(--line);color:var(--dead)}
+.desktop-recovery{display:grid;place-items:center;flex:1;padding:clamp(16px,4vw,36px);text-align:center;line-height:1.6}
+.desktop-recovery>div{max-width:32em}
+.desktop-recovery strong{font-size:16px}
+.desktop-recovery p{margin:8px 0 16px;color:var(--ink-2);font-size:13px}
+.desktop-recovery .desktop-actions{justify-content:center;gap:8px}
 .desktop-component{padding:10px 14px;border-bottom:1px solid var(--line)}
 .desktop-component p{margin:0 0 6px}
 .desktop-component code{display:block;overflow-wrap:anywhere;color:var(--ink-3);font-size:12px}

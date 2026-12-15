@@ -96,7 +96,7 @@ function fixture(configuration = {}) {
     let data = {ok: true};
     if (url.startsWith('/api/desktop/sessions')) data = {supported: configured, sessions: configuration.previous ? [configuration.previous] : [],
       ...(configuration.maintenanceActor ? {quick_connect:true} : {}),
-      ...(configuration.setup ? {setup:{revision:'revision-1',quick_connect:!!configuration.quick,connection,hosts:['10.0.0.2'],suggested_user:'user'}} : {})};
+      ...(configuration.setup ? {setup:{revision:'revision-1',quick_connect:!!configuration.quick,usb_recovery:!!configuration.recovery,connection,hosts:['10.0.0.2'],suggested_user:'user'}} : {})};
     else if (url === '/api/desktop/discover') data = configuration.discovery ? await configuration.discovery() : {candidates:[
       {id:'rdp-service',provider:'rdp',host:'10.0.0.2',port:3389,certificate_sha256:'a'.repeat(64)},
       {id:'vnc-service',provider:'vnc',host:'10.0.0.2',port:5900}]};
@@ -125,7 +125,7 @@ function fixture(configuration = {}) {
         connection_id:body.connection_id, ...configuration.lostOpen};
       throw new Error('open response lost');
     }
-    else if (url === '/api/desktop/quick-open') data = {session:{id:'session-'+serial, serial, login_stage:configuration.stage || 'initial'}};
+    else if (url === '/api/desktop/quick-open') data = {session:{id:'session-'+serial, serial, auto_usb:body.auto_usb, login_stage:configuration.stage || 'initial'}};
     else if (url === '/api/desktop/open') {
       if (configuration.previous) return {ok:false,status:409,json:async()=>({error:'another client owns the desktop'})};
       if (configuration.connectionFailure && connection.certificate_policy !== 'accept') return {ok:false,status:502,json:async()=>configuration.connectionFailure};
@@ -145,7 +145,7 @@ function fixture(configuration = {}) {
   const desktop = window.DeckLabDesktop.create({byId: $, fetch: window.DeckLabUI.fetch,
     getView: () => view, canPreview: () => false, isOwner: () => !!configuration.quick,
     canQuickConnect: () => !!(configuration.quick || configuration.maintenanceActor),
-    maintenanceActor: () => configuration.maintenanceActor || '',
+    maintenanceActor: () => configuration.maintenanceActor || '', showSerial:configuration.showSerial,
     clientId: window.DeckLabUI.clientId, copyText:text=>{copied=text;return true;}, websocketFactory: (url, protocol) => new Socket(url, protocol), libraryLoader: async () => ({Display, Keyboard}),
     stageCheckDelay: configuration.stageCheckDelay, seatRetryDelay: 10, ackTimeout: configuration.ackTimeout, settingsTimeout: configuration.settingsTimeout,
     requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: clearImmediate});
@@ -166,6 +166,66 @@ function fixture(configuration = {}) {
     clipboard: () => ({reads, writes, copied}), fireGlobal(name) { for (const fn of listeners[name] || []) fn(); }};
 }
 (async function () {
+  const attached = {key:'board-a',serial:'SERIAL-A',connectionId:'current-link'};
+  for (const [saved, provider, stage, label] of [['rdp','vnc','lxqt-initial','WayVNC'], ['vnc','rdp','login','RDP']]) {
+    const changed = fixture({setup:true, quick:true, recovery:true, saved:{provider:saved, transport:'usb', allow_agent:true},
+      connectionId:attached.connectionId, stage, liveConnection:{provider, transport:'usb'}});
+    await changed.open();
+    const requests = changed.calls.filter(call => call.body);
+    assert.deepStrictEqual(requests.map(call => call.url), ['/api/desktop/quick-open']);
+    assert.strictEqual(requests[0].body.connection_id, attached.connectionId);
+    assert.strictEqual(requests[0].body.auto_usb, undefined);
+    assert.strictEqual(changed.$('desktop-recovery').hidden, true);
+    assert.ok(changed.$('desktop-meta').textContent.includes(label + '（USB）'));
+    changed.desktop.close();
+  }
+  {
+    const config = {setup:true, quick:true, recovery:true, saved:{provider:'rdp',transport:'network'},
+      connectionId:attached.connectionId, stage:'lxqt-initial',
+      quickFailure:{code:'desktop-network-failed', login_stage:'lxqt-initial', error:'endpoint unavailable'}};
+    const changed = fixture(config);
+    changed.desktop.refresh(attached);
+    changed.$('b-desktop').fire('click'); await tick(); await tick();
+    assert.strictEqual(changed.$('desktop-recovery').hidden, false);
+    assert.ok(changed.$('desktop-recovery').textContent.includes('通过 USB 自动连接'));
+    assert.strictEqual(changed.$('desktop-login-guide').hidden, true, 'no wizard instructions before a frame is available');
+    config.quickFailure = null;
+    const action = changed.$('desktop-auto-usb');
+    action.fire('click'); action.fire('click'); await tick(); await tick();
+    const attempts = () => changed.calls.filter(x => x.url === '/api/desktop/quick-open');
+    assert.strictEqual(attempts().length, 2);
+    assert.deepStrictEqual(attempts()[1].body, {key:attached.key, serial:attached.serial,
+      client_id:changed.window.DeckLabUI.clientId, connection_id:attached.connectionId, auto_usb:true});
+    assert.strictEqual(changed.sockets.length, 1);
+    assert.strictEqual(changed.$('desktop-recovery').hidden, true);
+    changed.$('desktop-refresh').fire('click'); await tick(); await tick();
+    assert.strictEqual(attempts()[2].body.auto_usb, true, 'reconnect keeps the temporary USB selection');
+    assert.ok(!changed.calls.some(call => call.url === '/api/desktop/configure'));
+    changed.switchBoard(); action.fire('click'); await tick();
+    assert.strictEqual(attempts().length, 3);
+    changed.desktop.close();
+  }
+  for (const stage of ['lxqt-not-installed','lxqt-unavailable','']) {
+    let switches = 0;
+    const missing = fixture({setup:true, saved:{provider:'rdp'}, recovery:true, connectionId:attached.connectionId,
+      connectionFailure:{code:'desktop-network-failed', login_stage:stage, error:'transport', details:{stage:'transport'}},
+      showSerial:() => { switches++; }});
+    missing.desktop.refresh(attached);
+    missing.$('b-desktop').fire('click'); await tick(); await tick();
+    const recovery = missing.$('desktop-recovery');
+    assert.strictEqual(recovery.hidden, false);
+    assert.strictEqual(missing.calls.find(x => x.url === '/api/desktop/open').body.connection_id, attached.connectionId);
+    assert.strictEqual(recovery.textContent.includes('Minimal'), stage === 'lxqt-not-installed');
+    assert.strictEqual(recovery.textContent.includes('尚未就绪'), stage === 'lxqt-unavailable');
+    assert.strictEqual(recovery.textContent.includes('通过 USB 自动连接'), !stage);
+    assert.ok(missing.$('desktop-error-details').textContent.includes('transport'));
+    const terminal = missing.$('desktop-open-serial');
+    if (!stage) missing.switchBoard();
+    terminal.fire('click'); terminal.fire('click'); await tick();
+    assert.strictEqual(switches, stage ? 1 : 0);
+    assert.strictEqual(missing.$('desktop-panel').hidden, true);
+    assert.strictEqual(missing.calls.filter(x => x.body).length, 1, 'terminal shortcut never writes to the board');
+  }
   const connection = fixture({setup:true, saved:{provider:'rdp'}, liveConnection:{provider:'vnc', transport:'usb'}});
   await connection.open();
   assert.equal(connection.$('desktop-meta').textContent, 'SERIAL-A · WayVNC（USB） · 1000 × 500');

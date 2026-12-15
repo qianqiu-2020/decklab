@@ -33,7 +33,7 @@ type request struct {
 	path, actor, client, connection               string
 	generation                                    int64
 	owner, scoped, maintainLabel, flashMaintainer bool
-	allFlash                                      bool
+	allFlash, desktopMaintainer                   bool
 	q                                             url.Values
 	data                                          object
 	ctx                                           context.Context
@@ -178,6 +178,7 @@ func parseRequest(r *http.Request) (request, error) {
 		req.client = ""
 	}
 	req.flashMaintainer = r.Header.Get("X-DeckLab-Flash-Maintainer") == "1"
+	req.desktopMaintainer = r.Header.Get("X-DeckLab-Desktop-Maintainer") == "1"
 	req.maintainLabel = r.Header.Get("X-DeckLab-Device-Maintainer") == "1"
 	req.allFlash = req.flashMaintainer && !req.maintainLabel && req.connection == "" && r.Header.Get("X-DeckLab-Flash-All") == "1"
 	req.scoped = r.Header.Get("X-DeckLab-Owner") == "0"

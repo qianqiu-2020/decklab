@@ -351,12 +351,12 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 			h.Set("X-DeckLab-Connection", g.Connection)
 		} else if g.Role == "maintainer" {
 			h.Set("X-DeckLab-Flash-Maintainer", "1")
+			if n == "desktop/open" {
+				h.Set("X-DeckLab-Desktop-Maintainer", "1")
+			}
 		}
 		if c.maintainer() {
 			h.Set("X-DeckLab-Device-Maintainer", "1")
-			if strings.HasPrefix(n, "desktop/") {
-				h.Set("X-DeckLab-Desktop-Maintainer", "1")
-			}
 		}
 		if c.fleet && n != "task-start" && c.post {
 			h.Set("X-DeckLab-Collaborator", headerJSON(object{"id": g.ID, "name": g.Name}))

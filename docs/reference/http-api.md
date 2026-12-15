@@ -1653,7 +1653,7 @@ to Agent tokens. Downloading never prepares or writes a board.
 
 `GET /api/desktop/sessions?key=...&serial=...` reports configured support, display and managed sessions. Owner responses also include redacted connection metadata and the existing settings revision for the device connection form. `POST /api/desktop/discover` identifies VNC/RDP on at most four known board IPs and fixed ports, without authentication or graphical input. The human owner may instead supply an explicit `host`, `port`, and `provider`. An RDP request for 3389 or 3390 checks both ports on that host; custom RDP ports and VNC check only the supplied port. Agent grants cannot choose arbitrary targets. `POST /api/desktop/configure` is owner-only and saves the selected device into the existing private desktop settings document with revision checking, preserving other devices and original reservation constraints. It applies that binding without restarting the collector; an active graphical session must first be explicitly closed. Newly observed RDP pins are saved only by the owner configure action. New Web connections default to accepting the current certificate for the selected endpoint. Choosing fixed SHA-256 enables fingerprint checking on subsequent connections. Discovery alone never saves trust. Passwords and credential-bearing URLs are never returned. `POST /api/desktop/open` uses the same board selector and opens one server-managed native connection. `GET /api/desktop/frame` adds `sid` and the Web `client_id`, and returns PNG plus frame ID, dimensions, scale, display kind and capture time. Connection-scoped Agent grants are denied.
 
-`POST /api/desktop/configure` also accepts `transport: "usb"` with `provider: "rdp"` for Debian GNOME or `provider: "vnc"` for Bianbu LXQt. Omit host, port, credentials and certificate settings for USB. On open, DeckLab discovers the board-local service over a verified USB ADB connection. For USB RDP it pins the certificate read from the board for that session. Session metadata includes the actual `provider` and `transport`.
+`POST /api/desktop/configure` also accepts `transport: "usb"` with `provider: "rdp"` or `provider: "vnc"`. Omit host, port, credentials and certificate settings for USB. The stored USB provider is a compatibility hint. Both `open` and `quick-open` determine the protocol from the current board and boot over verified USB ADB on each new session. This works for existing USB settings without a configuration change. Bianbu LXQt uses WayVNC. Debian GNOME uses RDP with the certificate read from the board for that session. While a session is open, the session list reports the live provider and display. Use `session.provider` and `session.transport` for the actual route. The original configuration remains in `setup.connection`.
 
 If USB ADB is unavailable when the requested desktop requires it, the open request returns HTTP 409 with `code: "desktop-usb-unavailable"` and `login_stage: "usb-unavailable"`. The device's activity log records the ADB discovery failure.
 
@@ -1671,6 +1671,23 @@ Send `system_login: true` to require the verified system remote login entry,
 even when the saved desktop targets an already signed-in desktop. The setup
 still checks the board identity, connection, and reservation. An unavailable
 system login returns 409. The saved desktop remains available for later use.
+
+If `setup.usb_recovery` is true, the Web owner can send `auto_usb: true` with
+the current `connection_id` to `POST /api/desktop/quick-open`. This opens a
+temporary USB session using the verified board's current desktop protocol.
+It preserves the reservation, saved configuration and Agent access setting.
+Do not combine this option with `system_login: true`. The controlling client
+receives `session.auto_usb: true` and can request the same mode on reconnect.
+
+The Bianbu login stage `lxqt-not-installed` indicates no supported desktop
+components or active display. A direct USB attempt reports `desktop-not-installed`.
+The stage `lxqt-unavailable` means a usable Wayland session could not be
+confirmed. After a network connection failure, the Web owner or a device or
+all-device maintainer with Agent desktop access enabled for this board can
+receive a read-only USB diagnosis by including the current `connection_id`
+in `desktop/open`. The HTTP error retains the network code and protocol
+details alongside the observed `login_stage`. Only the Web owner can switch
+the session to USB with `auto_usb`.
 
 `POST /api/desktop/input` requires `sid`, `frame_id`, `request_id`, `action` and its parameters: click `{x,y,button}`, scroll `{x,y,steps}` (positive down), key `{keys}`, or text `{text}`. It returns 202 and the original task. Poll `/api/task`; input delivery does not prove application effect. Mode/attachment changes invalidate observations; uncertain input requires a new observation, never a new write request. Typed text/images are not stored in task history.
 

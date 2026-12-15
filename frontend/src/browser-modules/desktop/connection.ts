@@ -19,6 +19,7 @@ export interface Setup {
   os_family?: string;
   suggested_user?: string;
   quick_connect?: boolean;
+  usb_recovery?: boolean;
 }
 export interface Service {
   id: string;
@@ -33,6 +34,7 @@ export interface Target {key: string; serial: string; connectionId?: string}
 interface Session {
   id: string;
   login_stage?: string;
+  auto_usb?: boolean;
   serial?: string;
   connection_id?: string;
   actor?: string;
@@ -261,11 +263,13 @@ export function createConnection(options: Options) {
     return !availability.supported && setup() ? 'setup' : 'open';
   }
 
-  async function openSession(view: Target, version: number, route: 'quick-open' | 'open', actions: OpenActions) {
+  async function openSession(view: Target, version: number, route: 'quick-open' | 'open', actions: OpenActions, autoUSB = false) {
     opening = version;
     syncBusy();
     try {
-      const payload = route === 'quick-open' ? {...scope(view), connection_id:view.connectionId} : scope(view);
+      const payload = {...scope(view),
+        ...((route === 'quick-open' || setup()?.usb_recovery) && {connection_id:view.connectionId}),
+        ...(autoUSB && {auto_usb:true})};
       const reply = await request<OpenReply>('/api/desktop/' + route, payload);
       if (!options.current(view, version)) return;
       if (reply.manual) actions.manual(reply.login_stage);

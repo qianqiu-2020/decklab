@@ -264,11 +264,38 @@ def serve_lxqt():
                     process.wait()
 
 
+def desktop_not_installed():
+    # A graphical default target alone does not imply an installed desktop.
+    # Treat partial installs, broken links and inaccessible paths conservatively.
+    for name in ('/usr/bin/wayvnc', '/usr/bin/labwc', '/usr/bin/lxqt-session',
+                 '/usr/bin/gnome-shell', '/usr/bin/grdctl', '/usr/bin/sddm', '/usr/sbin/gdm3'):
+        try:
+            Path(name).lstat()
+        except FileNotFoundError:
+            continue
+        return False
+    for directory in ('/usr/share/wayland-sessions', '/usr/share/xsessions'):
+        try:
+            if any(entry.name.endswith('.desktop') for entry in Path(directory).iterdir()):
+                return False
+        except FileNotFoundError:
+            continue
+    for runtime in Path('/run/user').iterdir():
+        if runtime.name.isdecimal() and any(entry.name.startswith('wayland-') for entry in runtime.iterdir()):
+            return False
+    queried.append('show-display-manager')
+    status = subprocess.check_output(
+        ['/usr/bin/systemctl', 'show', 'display-manager.service', '--property=LoadState', '--property=ActiveState'],
+        text=True, stderr=subprocess.DEVNULL, timeout=2)
+    return set(status.splitlines()) == {'LoadState=not-found', 'ActiveState=inactive'}
+
+
 def report_lxqt():
     stage = 'lxqt-unavailable'
     headless = False
     try:
-        seat = lxqt_seat() if Path('/usr/bin/wayvnc').is_file() else None
+        wayvnc = Path('/usr/bin/wayvnc').is_file()
+        seat = lxqt_seat() if wayvnc else None
         if seat:
             stage = 'lxqt-greeter' if seat[2] == 'greeter' else 'lxqt-desktop'
             if seat[2] != 'greeter' and seat[3] == 'initer':
@@ -277,6 +304,8 @@ def report_lxqt():
                     headless = not drm_connected() and (SDDM_OVERRIDE.exists() or headless_launcher(seat) is not None)
                 elif Path('/usr/share/calamares/sddm.conf').is_file():
                     stage = 'lxqt-finishing'
+        elif not wayvnc and desktop_not_installed():
+            stage = 'lxqt-not-installed'
     except (OSError, ValueError, KeyError, configparser.Error, subprocess.SubprocessError):
         pass
     print(json.dumps({'stage': stage, 'queries': queried, 'headless': headless}))

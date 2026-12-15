@@ -3,7 +3,7 @@ import type {Setup, Scope, SavedConnection} from './connection';
 
 type Provider = NonNullable<SavedConnection['provider']>;
 type Policy = NonNullable<SavedConnection['certificate_policy']>;
-type Protocol = Provider | 'rdp-usb' | 'wayvnc-usb';
+type Protocol = Provider | 'usb';
 export interface Draft {
   protocol: Protocol;
   host: string;
@@ -20,7 +20,7 @@ type Configure = Scope & {revision: string; provider: Provider; allow_agent: boo
   transport?: 'usb'; host?: string; port?: number; username?: string; password?: string; reuse_password?: boolean;
   certificate_policy?: Policy | ''; certificate_sha256?: string; trust_certificate?: boolean; candidate_id?: string};
 
-export function isUsb(method: Protocol): boolean { return method === 'rdp-usb' || method === 'wayvnc-usb'; }
+export function isUsb(method: Protocol): method is 'usb' { return method === 'usb'; }
 export function emptyDraft(): Draft {
   return {protocol:'rdp', host:'', port:'3389', username:'', password:'', policy:'accept',
     certificate:'', trust:true, allowAgent:false, candidate:''};
@@ -32,8 +32,8 @@ export function credentialTarget(draft: Draft): string {
 
 export function fromSetup(setup: Setup): Draft {
   const saved = setup.connection || {};
-  const protocol = saved.transport === 'usb' ? (saved.provider === 'rdp' ? 'rdp-usb' : 'wayvnc-usb')
-    : saved.provider || (setup.os_family === 'bianbu' ? 'wayvnc-usb' : 'rdp');
+  const preferUSB = setup.os_family === 'bianbu' || (setup.quick_connect && !setup.hosts?.length);
+  const protocol = saved.transport === 'usb' ? 'usb' : saved.provider || (preferUSB ? 'usb' : 'rdp');
   return {protocol, host:saved.host || setup.hosts?.[0] || '', port:String(saved.port || 3389),
     username:saved.username || setup.suggested_user || '', password:'',
     policy:saved.certificate_policy || (saved.certificate_sha256 ? 'pin' : 'accept'),
@@ -43,8 +43,13 @@ export function fromSetup(setup: Setup): Draft {
 export function configure(setup: Setup, draft: Draft, scope: Scope): {payload: Configure} | {error: string} {
   const saved = setup.connection || {};
   const base = {...scope, revision:setup.revision, allow_agent:draft.allowAgent};
-  if (isUsb(draft.protocol))
-    return {payload:{...base, provider:draft.protocol === 'rdp-usb' ? 'rdp' : 'vnc', transport:'usb'}};
+  if (isUsb(draft.protocol)) {
+    // Keep the on-disk hint compatible with older stations. The current
+    // protocol is determined by the collector on every USB connection.
+    const provider = saved.transport === 'usb' && saved.provider ? saved.provider
+      : setup.os_family === 'bianbu' ? 'vnc' : 'rdp';
+    return {payload:{...base, provider, transport:'usb'}};
+  }
 
   const provider = draft.protocol === 'rdp' ? 'rdp' : 'vnc';
   const host = draft.host.trim(), port = Number(draft.port), username = provider === 'rdp' ? draft.username : '';

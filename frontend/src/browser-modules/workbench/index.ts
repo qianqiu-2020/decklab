@@ -443,7 +443,8 @@ import {mountWorkbenchToolbar} from './toolbar';
     maintenanceActor:function () { return maintenanceActor; },
     canPreview:function () { return desktopPreviewAuthorized; },
     clientId:UI.clientId,copyText:copyText,stageSerialCommand:stageSerialCommand,
-    prepareSetup:function () { ssh.close(); selectSetupSerial(); },getView:function () { return terminalView.current; }});
+    showSerial:selectSetupSerial, prepareSetup:function () { ssh.close(); selectSetupSerial(); },
+    getView:function () { return terminalView.current; }});
   const terminalClipboard = terminalViewModule.mountClipboard({
     byId:$, current:function () { return terminalView.current; },
     connection:function (key) { return deviceDirectory.find(key)?.connection_id; }, copyText:copyText,
