@@ -1427,8 +1427,8 @@ Include `case_id` and `version` to update a custom case. Custom cases
 run by exact ID and do not alter the bundled release groups.
 `POST /api/visual-case-run` starts a background run under a board occupation.
 Send the board `key` and current `connection_id`, the catalogue `revision`,
-the `stage` (`setup`, `desktop`, `login`, or `post-setup`), and a new lowercase hexadecimal
-32-character `run_id`. Omit `case_id` to select the entire stage.
+the `stage` (`setup`, `desktop`, `login`, `login-desktop`, or `post-setup`), and a new lowercase hexadecimal
+32-character `run_id`. Omit `case_id` to select the entire stage except for `login-desktop`.
 An existing device-granted scheduler can pass its `execution_lease` for one
 desktop case. The runner verifies and reuses that proof. The scheduler owns release
 and can resume it after a terminal response with `lease_reusable=true`.
@@ -1491,6 +1491,19 @@ state. The run retains screenshots and operation receipts. It keeps the
 password local to the board input path. The device assistant and device MCP
 grants can launch this stage when the owner enables `allow_mcp` for the board.
 
+The primary user can send `stage="login-desktop"` with one desktop `case_id`
+and `login_account_revision` from the current board's account response.
+The station runs just the catalogue's single `sign-in` action and that case
+under one reservation and RDP session. The dedicated account can be signed out
+or have one locked remote Wayland session. In the latter case the station
+authenticates through GDM, verifies the original session ID and records
+`login.resumed=true`. Other graphical user sessions prevent sign-in.
+The station checks the account revision and any camera or media prerequisites
+before signing in. Login input is local to the executor. The desktop case
+retains its original input policy, including observation-only mode. The two
+results share a run ID. A failed sign-in stops the desktop case. This stage
+does not accept a caller's lease, run lock or logout tests, or change MCP access.
+
 `stage="post-setup"` runs all registered login and desktop cases under the same
 board occupation and archive. Omit `case_id`. Start with the dedicated GNOME
 account signed out. The desktop cases reuse the RDP connection authenticated
@@ -1498,7 +1511,7 @@ by the login stage. `login.desktop_handoff` records its boot and session IDs.
 The runner checks the original GNOME session before each desktop case. Media
 preparation checks the same boot and session before writing. An unconfirmed
 desktop input stops the run and keeps the board occupation for reconciliation.
-Setup and combined runs record the installed package-set digest, kernel
+The `setup` and `post-setup` stages record the installed package-set digest, kernel
 release, and boot ID before and after the cases in `release_identity`.
 The board-command task IDs let the caller retrieve both original readbacks.
 The run records an identity error when a readback fails or the values change.

@@ -4,6 +4,17 @@ import {stepFrame, TraceRows, type ReplayStep} from '../device-agent/turn-trace'
 const {h, Fragment, Component} = window.preact;
 const verdicts: Record<string, string> = {PASS:'通过', FAIL:'失败', INCONCLUSIVE:'无结论'};
 
+function verdictSummary(counts: Record<string, number>) {
+  return Object.entries(verdicts).filter(([key]) => counts[key])
+    .map(([key, label]) => label + ' ' + counts[key]);
+}
+
+export function resultSummary(run: VisualRun) {
+  const counts: Record<string, number> = {};
+  for (const {verdict} of run.results) counts[verdict] = (counts[verdict] || 0) + 1;
+  return verdictSummary(counts).join(' · ');
+}
+
 export interface VisualCase extends VisualInputPolicy {
   id: string;
   title: string;
@@ -13,6 +24,7 @@ export interface VisualCase extends VisualInputPolicy {
   custom?: boolean;
   version?: number;
   session?: string;
+  login_action?: string;
   camera_test_card?: boolean;
 }
 
@@ -32,7 +44,7 @@ export interface VisualRun {
   cases: VisualCase[];
   results: VisualResult[];
   stage?: string;
-  login?: {desktop_handoff?: boolean};
+  login?: {desktop_handoff?: {boot_id: string; session: string}};
   media?: {state?: string};
   error?: string;
   release_identity?: {error?: string};
@@ -173,8 +185,7 @@ export function History({open, busy, rows, next, status, focusedId, liveId, task
         h('button', {type:'button', 'aria-current':focusedId === run.run_id ? 'true' : undefined,
           onClick:() => select(run.run_id)}, run.title),
         h('p', null, [historyDate.format(run.created * 1000), taskStates[run.state], run.completed + ' / ' + run.total,
-          ...Object.entries(verdicts).filter(([key]) => run.verdicts[key])
-            .map(([key, label]) => label + ' ' + run.verdicts[key])].filter(Boolean).join(' · '))))),
+          ...verdictSummary(run.verdicts)].filter(Boolean).join(' · '))))),
     h('button', {id:'board-tests-visual-history-more', type:'button', value:next,
       hidden:!next, disabled:busy, onClick:() => loadMore(next)}, '更早的记录'));
 }

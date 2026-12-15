@@ -1774,6 +1774,8 @@
 #board-tests-edit-status{color:var(--ink-2);font-size:13px;margin-inline-start:8px}
 .board-tests-form{display:grid;grid-template-columns:minmax(0,1fr) 6rem 6rem auto;align-items:end;gap:8px 12px}
 .board-tests-form.board-tests-visual-controls{grid-template-columns:minmax(8rem,.7fr) minmax(10rem,1.5fr) auto auto}
+.visual-login-first{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+#board-tests-visual-run-id{margin-inline-end:8px;overflow-wrap:anywhere}
 #board-tests-visual-login-form{grid-template-columns:repeat(2,minmax(0,1fr))}
 #board-tests-visual-login-form .ft-check,.visual-login-actions{grid-column:1/-1}
 .visual-login-actions{display:flex;flex-wrap:wrap;gap:8px}

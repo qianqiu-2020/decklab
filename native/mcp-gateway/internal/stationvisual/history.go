@@ -51,13 +51,18 @@ func (s *Service) readLocked(id, principal, serial string) (Object, error) {
 	return m, nil
 }
 
+func publicRun(m Object) Object {
+	delete(m, "principal")
+	delete(m, "case_turns")
+	delete(m, "account_binding")
+	return m
+}
+
 func (s *Service) Status(id, principal, serial string) (Object, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, e := s.readLocked(id, principal, serial)
-	delete(m, "principal")
-	delete(m, "case_turns")
-	return m, e
+	return publicRun(m), e
 }
 
 func (s *Service) History(serial, before string) (Object, error) {

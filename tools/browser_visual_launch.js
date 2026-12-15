@@ -8,7 +8,7 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
     const fetch = window.fetch.bind(window);
     const desktop = {id:'SCREEN', title:'检查桌面', session:'desktop', steps:'检查桌面状态', assertion:'桌面正常'};
     const camera = {id:'CAMERA', title:'检查摄像头', session:'desktop', camera_test_card:true};
-    const login = {id:'LOGIN', title:'测试登录', session:'login', assertion:'已建立会话'};
+    const login = {id:'LOGIN', title:'测试登录', session:'login', login_action:'sign-in', assertion:'已建立会话'};
     const custom = {id:'CUSTOM', title:'自定义用例', session:'desktop', custom:true};
     const archive = {run_id:'archived-visual', state:'completed', cases:[desktop],
       results:[{id:desktop.id, verdict:'PASS', answer:'历史检查结果', turn_id:'stored-turn'}], lease_released:true};
@@ -28,6 +28,10 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
       if (url.pathname === '/api/visual-login-account') {
         if (method === 'GET') {
           state.reads.push(Object.fromEntries(url.searchParams));
+          if (state.delayRead) return new Promise(resolve => {
+            state.replyRead = () => resolve(Response.json(account));
+          });
+          if (state.failRead) return Promise.resolve(Response.json({error:'账号暂时不可用'}, {status:503}));
           return Promise.resolve(Response.json(state.maintenance
             ? {password_saved:true, allow_mcp:state.allowLogin, can_edit:false} : account));
         }
@@ -40,7 +44,7 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
             return;
           }
           account = body.action === 'remove' ? initialAccount :
-            {username:body.username, password_saved:true, allow_mcp:body.allow_mcp};
+            {username:body.username, password_saved:true, allow_mcp:body.allow_mcp, revision:'a'.repeat(64)};
           resolve(Response.json(account));
         }; });
       }
@@ -54,6 +58,7 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
         if (method === 'POST') {
           const body = JSON.parse(options.body);
           state.writes.push({path:url.pathname, body});
+          if (state.stale) return Promise.resolve(Response.json({error:'账号版本已变化'}, {status:409}));
           launched = {run_id:body.run_id, stage:body.stage, cases:[login,desktop], current_case:login.id,
             state:'running', results:[], lease_released:true};
           return Promise.resolve(Response.json(launched));
@@ -63,7 +68,8 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
         ],next:''}));
         if (url.searchParams.get('run_id') === archive.run_id) return Promise.resolve(Response.json(archive));
         if (state.complete) return Promise.resolve(Response.json({...launched, state:'completed',
-          results:[{id:login.id, verdict:'PASS', answer:'本轮登录成功'}, {id:desktop.id, verdict:'PASS', answer:'本轮桌面正常'}]}));
+          results:[{id:login.id, verdict:'PASS', answer:'本轮登录成功'},
+            {id:desktop.id, verdict:state.inconclusive ? 'INCONCLUSIVE' : 'PASS', answer:state.inconclusive ? '待核对' : '本轮桌面正常'}]}));
         return Promise.resolve(Response.json(launched));
       }
       return fetch(input, options);
@@ -133,6 +139,35 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
   await until(() => evaluate(`Boolean(visualNode('history-list').querySelector('button'))`), 'visual history is accessible');
   await evaluate(`visualNode('history-list').querySelector('button').click()`);
   await until(() => evaluate(`!visualNode('archive').hidden && visualNode('results').textContent.includes('历史检查结果')`), 'stored visual run');
+  await evaluate(`visualChoose('stage','desktop'); visualChoose('case','SCREEN')`);
+  assert.ok(await evaluate(`!visualNode('login-first').checked && visualNode('login').hidden && !visualNode('run').disabled`));
+  await evaluate(`visualFixture.delayRead=true; visualNode('login-first').click()`);
+  await until(() => evaluate(`!!visualFixture.replyRead && visualNode('run').disabled`), 'await account binding');
+  await evaluate(`visualChoose('case','CUSTOM'); visualFixture.delayRead=false; visualFixture.failRead=true;
+    visualNode('login-first').click(); visualFixture.replyRead()`);
+  await until(() => evaluate(`visualNode('launch').textContent.includes('账号暂时不可用') && visualNode('run').disabled`),
+    'late account reply cannot authorize another case');
+  await evaluate(`visualFixture.failRead=false; visualChoose('case','');`);
+  assert.ok(await evaluate(`!visualNode('login-first')`));
+  await evaluate(`visualChoose('case','SCREEN');visualNode('login-first').click()`);
+  await until(() => evaluate(`visualNode('run').textContent === '登录后运行' && !visualNode('run').disabled`), 'saved account for a single desktop case');
+  await evaluate(`visualFixture.inconclusive=true; visualNode('run').click();visualNode('run').click()`);
+  await until(() => evaluate(`visualNode('status').textContent.includes('通过 1 · 无结论 1')`), 'counts distinguish completed from passing');
+  const singleRequests = await evaluate(`visualFixture.writes.filter(row => row.body.stage === 'login-desktop').map(row => row.body)`);
+  assert.equal(singleRequests.length, 1);
+  const {run_id:singleId, client_id:client, source:origin, ...single} = singleRequests[0];
+  assert.deepEqual(single, {key:boardKey,serial,connection_id:connection,revision:'visual-fixture',stage:'login-desktop',
+    case_id:'SCREEN',login_account_revision:'a'.repeat(64),camera_test_card:false});
+  assert.equal(await evaluate(`visualNode('run-id').textContent`), singleId);
+  assert.ok(await evaluate(`!visualNode('login-first').checked`));
+  await evaluate(`visualFixture.stale=true; visualNode('login-first').click()`);
+  await until(() => evaluate(`!visualNode('run').disabled`), 'reload binding');
+  await evaluate(`visualNode('run').click()`);
+  await until(() => evaluate(`visualNode('status').textContent.includes('账号版本已变化') && !visualNode('login-first').checked`),
+    'stale account / no automatic retry');
+  assert.equal(await evaluate(`visualFixture.writes.filter(row => row.body.stage).length`), 3);
+  await evaluate(`visualFixture.stale=false; visualChoose('stage','post-setup')`);
+  await until(() => evaluate(`!visualNode('login-save').disabled`), 'return to account management');
   await evaluate(`visualNode('login').open = true; visualNode('login-password').value = 'draft';
     document.getElementById('board-tests-local-tab').click();`);
   assert.equal(await evaluate(`visualNode('login-password').value`), '');
@@ -149,6 +184,10 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
   await until(() => evaluate(`visualNode('create').hidden && !visualNode('login-form') &&
     visualNode('feedback').textContent.includes('请让工位管理员允许使用专用账号')`), 'scoped account stays read-only');
   assert.equal(await evaluate(`visualNode('run').disabled`), true);
+  await evaluate(`visualChoose('stage','desktop');visualChoose('case','SCREEN');`);
+  assert.equal(await evaluate(`!!visualNode('login-first')`), false);
+  await evaluate(`visualChoose('stage','post-setup')`);
+  await until(() => evaluate(`visualNode('feedback').textContent.includes('请让工位管理员允许使用专用账号')`), 'scoped login stays disallowed');
   await evaluate(`visualFixture.allowLogin = true; visualFixture.complete = false; visualNode('reload').click();`);
   await until(() => evaluate(`!visualNode('run').disabled`), 'allowed account enables scoped launch');
   await evaluate(`visualNode('run').click();`);
@@ -157,5 +196,5 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
   assert.equal(await evaluate(`visualNode('archive').hidden`), true);
   assert.equal(await evaluate(`visualFixture.liveReplay.case_id`), 'LOGIN');
   return {catalog_and_camera:true, account_error_retry:true, credential_scope:true, account_removal:true,
-    single_launch:true, active_and_stored_runs:true, scoped_live_steps:true};
+    single_launch:true, login_then_selected_case:true, stale_account_blocked:true, active_and_stored_runs:true, scoped_live_steps:true};
 };

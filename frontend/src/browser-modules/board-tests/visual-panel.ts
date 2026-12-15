@@ -38,7 +38,7 @@ interface VisualEditor {
   status: string;
 }
 const visualStages = [
-  ['desktop', '已登录桌面'],
+  ['desktop', '桌面用例'],
   ['setup', '首次设置'],
   ['login', '登录与锁屏'],
   ['post-setup', '登录与桌面整组'],
@@ -81,6 +81,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
   const visualHistoryHost = $('board-tests-visual-history-host');
   const visualResults = $('board-tests-visual-results'), resultView = createRef<visualRuns.VisualResults>();
   let visualStage: VisualStage = 'desktop', visualCaseId = '', visualCamera = false;
+  let loginFirst: {revision?: string; status: string} | null = null;
   let visualStatus = '', visualCopyId = '', visualCopyLabel = '复制运行编号', definitionOpen = false;
   let managementAction = '';
   let visualEditor: VisualEditor | null = null, visualSavePending = false;
@@ -98,6 +99,29 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
 
   const combinedVisual = () => visualStage === 'post-setup';
   const usesLogin = () => visualStage === 'login' || combinedVisual();
+  function offersLogin(item?: VisualCase) {
+    return item?.session === 'desktop' && !scopedVisual() &&
+      visualCatalog?.cases.filter(row => row.session === 'login' && row.login_action === 'sign-in').length === 1;
+  }
+  async function chooseLoginFirst(enabled: boolean) {
+    const choice = loginFirst = enabled ? {status:'正在核对本板专用账号…'} : null;
+    renderVisualControls();
+    if (!choice) return;
+    try {
+      const account = await requestJSON<visualLogin.Account>('/api/visual-login-account?' + new URLSearchParams(scope()));
+      if (choice !== loginFirst) return;
+      if (account.password_saved && account.can_edit !== false && account.revision) {
+        loginFirst.revision = account.revision;
+        choice.status = '将登录 GNOME 或恢复该账号已锁定的远程桌面，再按所选用例的权限执行。';
+      } else {
+        choice.status = '请先在「登录与锁屏」保存本板的专用登录账号。';
+      }
+    } catch (error) {
+      if (choice !== loginFirst) return;
+      choice.status = taskError(error).message;
+    }
+    renderVisualControls();
+  }
   function noticeManagement(error: ReturnType<typeof taskError>) {
     const code = error.result && 'code' in error.result ? error.result.code : undefined;
     managementAction = code === 'owner-password-required' ? '设置主访问密码' :
@@ -139,8 +163,12 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
   }
   function canLaunchVisual() {
     const cases = visualSelection();
-    return !!(!visualRunBusy() && selected?.connectionId &&
-      (cases.some(entry => entry.id === visualCaseId) || cases.some(entry => !entry.custom)) &&
+    const item = cases.find(entry => entry.id === visualCaseId);
+    const board = getView();
+    if (loginFirst && (!offersLogin(item) || !loginFirst.revision || item?.camera_test_card && !visualCamera ||
+      board?.serial !== selected.serial || board.key !== selected.key || board.connectionId !== selected.connectionId)) return false;
+    return !!(shown && !visualRunBusy() && selected?.connectionId &&
+      (visualCaseId ? item : cases.some(entry => !entry.custom)) &&
       (!usesLogin() || login.ready()));
   }
   function renderVisualControls() {
@@ -156,12 +184,19 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
         visualStages.map(([id, title]) => h('option', {key:id, value:id}, title)))),
       h('label', {class:'ft-field'}, '图形用例', h('select', {id:'board-tests-visual-case', value:visualCaseId,
         disabled:visualBusy || combinedVisual(), onChange:(event: ControlEvent<HTMLSelectElement>) => {
+          loginFirst = null;
           visualCaseId = event.currentTarget.value;
           renderVisualControls();
         }}, visualOptions(cases).map(({id, title}) => h('option', {key:id, value:id}, title)))),
-      h('button', {type:'button', id:'board-tests-visual-run', class:'pri', disabled:!canLaunchVisual(), onClick:launchVisual}, '运行图形用例'),
+      h('button', {type:'button', id:'board-tests-visual-run', class:'pri', disabled:!canLaunchVisual(), onClick:launchVisual},
+        loginFirst ? '登录后运行' : '运行图形用例'),
       h('button', {type:'button', id:'board-tests-visual-archive', hidden:!visualArchive || scopedVisual(), onClick:openVisualArchive},
-        visualArchive?.live ? '查看实时步骤' : '查看会话归档')), launchHost);
+        visualArchive?.live ? '查看实时步骤' : '查看会话归档'),
+      offersLogin(item) && h('div', {class:'visual-login-first'},
+        h('label', {class:'ft-check'}, h('input', {id:'board-tests-visual-login-first', type:'checkbox', checked:!!loginFirst,
+          disabled:visualBusy || !connected, onChange:event => { void chooseLoginFirst(event.currentTarget.checked); }}),
+          '先用本板专用账号登录'),
+        h('p', {role:'status'}, loginFirst?.status || '未勾选时，请先登录桌面。'))), launchHost);
     mount(h('div', {class:'board-tests-sources', role:'group', 'aria-label':'管理图形用例'},
       h('button', {type:'button', id:'board-tests-visual-create', hidden:scopedVisual(), disabled:visualSavePending,
         onClick:() => openVisualEditor()}, '新建用例'),
@@ -180,14 +215,16 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     mount(h(Fragment, null,
       h('label', {id:'board-tests-visual-camera-field', class:'ft-check', hidden:!usesCamera},
         h('input', {id:'board-tests-visual-camera', type:'checkbox', checked:visualCamera, disabled:visualBusy,
-          onChange:event => { visualCamera = event.currentTarget.checked; }}), '相机已连接且只对准测试卡'),
+          onChange:event => { visualCamera = event.currentTarget.checked; renderVisualControls(); }}), '相机已连接且只对准测试卡'),
       h(login.Form, {visible:usesLogin(), locked:visualBusy || !connected, readOnly:scopedVisual()}),
       h('p', {id:'board-tests-visual-status', role:'status'}, visualStatus),
       managementAction && h('a', {href:'/manage'}, managementAction),
+      visualCopyId && h('code', {id:'board-tests-visual-run-id', 'data-i18n-ignore':''}, visualCopyId),
       h('button', {type:'button', id:'board-tests-visual-copy-run', value:visualCopyId,
         hidden:!visualCopyId, onClick:copyVisualRun}, visualCopyLabel)), loginHost);
   }
   function populateVisual(preferred = visualCaseId) {
+    loginFirst = null;
     const cases = visualSelection();
     visualCaseId = !combinedVisual() && cases.some(item => item.id === preferred)
       ? preferred : visualOptions(cases)[0]?.id ?? '';
@@ -384,9 +421,11 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     if (visualCopyId !== runId) visualCopyLabel = '复制运行编号';
     visualCopyId = runId;
     if (visualFocus) {
-      const stage = running && run.stage === 'post-setup' ? run.login?.desktop_handoff ? '桌面用例' : '登录与锁屏' : '';
+      const stage = running && (run.stage === 'post-setup' || run.stage === 'login-desktop')
+        ? run.login?.desktop_handoff ? '桌面用例' : run.stage === 'login-desktop' ? '正在登录' : '登录与锁屏' : '';
       visualStatus = visualFocus.problem || (run ? [states[run.state], stage,
         running && run.media?.state === 'preparing' ? '正在准备媒体样例' : '', run.results.length + ' / ' + run.cases.length,
+        !running && visualRuns.resultSummary(run),
         run.error, run.release_identity?.error, run.lease_released === false ? '请核对原板卡占用' : '']
         .filter(Boolean).join(' · ') : '正在读取执行记录…');
     }
@@ -470,7 +509,9 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const gen = sequence;
     const id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
     const request = {...scope(), run_id:id, revision:visualCatalog.revision, stage:visualStage,
-      case_id:visualCaseId || null, camera_test_card:visualCamera};
+      case_id:visualCaseId || null, camera_test_card:visualCamera,
+      ...(loginFirst && {stage:'login-desktop', login_account_revision:loginFirst.revision})};
+    loginFirst = null;
     managementAction = '';
     stopVisualReads();
     const observation: VisualObservation = {id, busy:true, starting:true};
@@ -501,6 +542,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
 
   function reset(board: VisualBoard) {
     sequence++;
+    loginFirst = null;
     selected = board;
     shown = false;
     stopVisualReads();
@@ -533,6 +575,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
 
   function hide() {
     shown = false;
+    loginFirst = null;
     navigationRevision++;
     stopVisualReads();
     historyRequest++;

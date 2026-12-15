@@ -1,4 +1,4 @@
-interface Account {username?: string; password_saved: boolean; allow_mcp: boolean; revision?: string; can_edit?: boolean}
+export interface Account {username?: string; password_saved: boolean; allow_mcp: boolean; revision?: string; can_edit?: boolean}
 interface Target {key: string; serial: string; connection_id: string}
 interface Scope {target: Target; current(): boolean}
 interface Options {
@@ -97,7 +97,7 @@ export function create({request, selectedScope, changed}: Options) {
       h('p', {id:'board-tests-visual-login-status', role:'status'}, status));
   }
 
-  return {Form, clearPassword, load:() => update(), ready:() => !!account?.password_saved && !pending
+  return {Form, clearPassword, load:() => update(), ready:() => !!account?.password_saved && !pending && !status
       && (account.can_edit !== false || account.allow_mcp),
     reset() { pending = false; setAccount(); }};
 }

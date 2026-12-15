@@ -15,7 +15,10 @@ import (
 	"decklab/mcp-gateway/internal/stationconfig"
 )
 
-var titles = map[string]string{"setup": "首次设置图形自测", "login": "登录与锁屏自测", "desktop": "桌面图形自测", "post-setup": "登录与桌面图形自测"}
+var titles = map[string]string{
+	"setup": "首次设置图形自测", "login": "登录与锁屏自测", "desktop": "桌面图形自测",
+	"post-setup": "登录与桌面图形自测", "login-desktop": "登录后运行",
+}
 
 type registration struct {
 	service                          *Service
@@ -34,10 +37,24 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 	if principal == "" || str(board, "serial") == "" || str(board, "key") == "" || str(board, "connection_id") == "" {
 		return nil, nil, problem(409, "板卡身份或当前连接已变化")
 	}
-	combined := stage == "post-setup"
+	// Keep single-case login distinct from the release group. Older runners
+	// must reject it rather than start a group or skip the requested sign-in.
+	single := stage == "login-desktop"
+	combined := stage == "post-setup" || single
 	_, selected := selection.(string)
-	if titles[stage] == "" || selection != nil && (!selected || combined) {
+	if titles[stage] == "" || selection != nil && (!selected || stage == "post-setup") {
 		return nil, nil, problem(400, "请选择图形用例阶段")
+	}
+	accountRevision := str(payload, "login_account_revision")
+	if single {
+		if principal != "web" || fromAgent {
+			return nil, nil, problem(403, "仅工位主用户可以选择登录后运行单项桌面用例")
+		}
+		if !casePattern.MatchString(str(payload, "case_id")) || !digestPattern.MatchString(accountRevision) {
+			return nil, nil, problem(400, "请选择一项桌面用例并核对本板的专用登录账号")
+		}
+	} else if has(payload, "login_account_revision") {
+		return nil, nil, problem(400, "只有登录后运行单项桌面用例需要账号版本")
 	}
 	camera, ok := payload["camera_test_card"].(bool)
 	if has(payload, "camera_test_card") && !ok || camera && stage != "desktop" && !combined {
@@ -60,12 +77,13 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 		return nil, nil, problem(404, "找不到图形测试运行")
 	}
 	if err == nil {
-		if previous["principal"] != principal || !maps.Equal(obj(previous, "board"), target) || previous["stage"] != stage || previous["case_id"] != selection || previous["revision"] != payload["revision"] || (previous["camera_test_card"] == true) != camera || !reflect.DeepEqual(publicProof(obj(previous, "external_lease")), publicProof(external)) {
+		if previous["principal"] != principal || !maps.Equal(obj(previous, "board"), target) ||
+			previous["stage"] != stage || previous["case_id"] != selection || previous["revision"] != payload["revision"] ||
+			(previous["camera_test_card"] == true) != camera || !reflect.DeepEqual(publicProof(obj(previous, "external_lease")), publicProof(external)) ||
+			single && previous["account_binding"] != digest([]byte(id+accountRevision)) {
 			return nil, nil, problem(409, "运行编号已用于另一份图形测试")
 		}
-		delete(previous, "principal")
-		delete(previous, "case_turns")
-		return nil, previous, nil
+		return nil, publicRun(previous), nil
 	}
 	var issue *Error
 	if !errors.As(err, &issue) || issue.Status != 404 {
@@ -83,7 +101,11 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 		if session != stage && (!combined || session != "login" && session != "desktop") {
 			continue
 		}
-		if selection == nil && c["custom"] == true || selection != nil && c["id"] != selection {
+		if single && session == "login" {
+			if c["login_action"] != "sign-in" {
+				continue
+			}
+		} else if selection == nil && c["custom"] == true || selection != nil && c["id"] != selection {
 			continue
 		}
 		cases = append(cases, c)
@@ -98,6 +120,9 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 	if !combined && !stages[stage] || combined && (!stages["login"] || !stages["desktop"]) || catalogue["revision"] != payload["revision"] {
 		return nil, nil, problem(409, "图形用例已变更，请重新读取目录")
 	}
+	if single && len(cases) != 2 {
+		return nil, nil, problem(409, "目录须包含唯一的正常登录步骤和所选桌面用例")
+	}
 	var account Object
 	if stages["login"] {
 		rank := func(c Object) int {
@@ -110,18 +135,25 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 		if combined && !canSignIn {
 			return nil, nil, problem(409, "整组自测需要一个能够建立 GNOME 会话的登录用例")
 		}
-		account, _, err = s.loadAccount(str(target, "serial"))
+		var revision string
+		account, revision, err = s.loadAccount(str(target, "serial"))
 		if err != nil {
 			return nil, nil, err
 		}
 		if account == nil {
 			return nil, nil, problem(409, "请先在图形用例页保存这块板的专用登录账号")
 		}
+		if single && accountRevision != revision {
+			return nil, nil, problem(409, "专用测试账号已变化，请重新核对后再运行")
+		}
+		if single && cases[1]["camera_test_card"] == true && !camera {
+			return nil, nil, problem(409, "请先确认相机已连接且只对准测试卡")
+		}
 		if (fromAgent || principal != "web") && account["allow_mcp"] != true {
 			return nil, nil, problem(403, "板卡操作者尚未允许通过 MCP 启动此板的登录用例")
 		}
 		if combined && needsMedia && account["username"] != catalogue["media_test_user"] {
-			return nil, nil, problem(409, "整组自测的专用登录账号须与工位媒体用例账号一致")
+			return nil, nil, problem(409, "专用登录账号须与工位媒体用例账号一致")
 		}
 	}
 	if len(s.active) >= 2 {
@@ -143,6 +175,10 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 		return nil, nil, e
 	}
 	record := Object{"run_id": id, "principal": principal, "board": target, "stage": stage, "case_id": selection, "title": titles[stage], "revision": catalogue["revision"], "cases": cases, "results": []Object{}, "state": "running", "created": float64(time.Now().UnixNano()) / 1e9, "lease_released": nil, "camera_test_card": camera, "media_test_user": catalogue["media_test_user"]}
+	if single {
+		record["account_binding"] = digest([]byte(id + accountRevision))
+		record["title"] = titles[stage] + " · " + str(cases[1], "title")
+	}
 	if external != nil {
 		record["external_lease"] = publicProof(external)
 	}
@@ -151,9 +187,7 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 		return nil, nil, e
 	}
 	s.active[id] = str(target, "serial")
-	response := maps.Clone(record)
-	delete(response, "principal")
-	return &registration{s, board, record, account, external}, response, nil
+	return &registration{s, board, record, account, external}, publicRun(maps.Clone(record)), nil
 }
 func (r *registration) checkpoint() error { return r.service.write(r.record) }
 func (r *registration) finish() error {

@@ -40,6 +40,8 @@ type loginRun struct {
 	user, password string
 	desktop        *stationagent.DesktopTurn
 	backend        *fixtureBoard
+	singleDesktop  bool
+	priorSession   string
 	desktopIdentity
 	before Object
 	chats  Chats
@@ -99,13 +101,47 @@ func (l *loginRun) state() (sessions, error) {
 	l.boot = boot
 	return states, nil
 }
+func graphicalUser(v map[string]string) bool {
+	return (v["Type"] == "wayland" || v["Type"] == "x11") &&
+		(v["Class"] == "user" || strings.HasPrefix(v["Class"], "user-"))
+}
+
 func (s sessions) graphical() bool {
 	for _, v := range s {
-		if v["Class"] == "user" && (v["Type"] == "wayland" || v["Type"] == "x11") {
+		if graphicalUser(v) {
 			return true
 		}
 	}
 	return false
+}
+
+// A disconnected GNOME remote desktop can remain locked on the board.
+// Only a single-case sign-in may resume that exact test session through
+// GDM. A release login check still requires a completely new session.
+func (s sessions) loginTarget(user string, singleDesktop bool) (string, error) {
+	id := ""
+	for _, v := range s {
+		if !graphicalUser(v) {
+			continue
+		}
+		if !singleDesktop || id != "" || v["Class"] != "user" || v["Remote"] != "yes" || v["Type"] != "wayland" ||
+			v["Name"] != user || v["Active"] != "yes" || v["LockedHint"] != "yes" || v["Id"] == "" {
+			return "", problem(409, "板上已有图形用户会话，请先退出专用账号的桌面")
+		}
+		id = v["Id"]
+	}
+	return id, nil
+}
+
+func (l *loginRun) verifyLoginTarget(states sessions) error {
+	id, err := states.loginTarget(l.user, l.singleDesktop)
+	if err != nil {
+		return err
+	}
+	if id != l.priorSession {
+		return problem(409, "专用账号的图形会话已变化，已停止登录")
+	}
+	return nil
 }
 func (s sessions) greeter() bool {
 	for _, v := range s {
@@ -122,6 +158,10 @@ func (l *loginRun) active(locked string) (string, error) {
 	}
 	session := ""
 	for _, v := range states {
+		if l.singleDesktop && graphicalUser(v) && (v["Name"] != l.user || v["Class"] != "user" ||
+			v["Remote"] != "yes" || v["Type"] != "wayland" || l.session != "" && l.session != v["Id"]) {
+			return "", problem(409, "检测到其他图形会话，已停止桌面用例")
+		}
 		if v["Class"] == "user" && v["Type"] == "wayland" && v["Active"] == "yes" && v["Remote"] == "yes" && v["Name"] == l.user && v["LockedHint"] == locked && (l.session == "" || l.session == v["Id"]) {
 			if session != "" {
 				return "", nil
@@ -249,13 +289,20 @@ func (l *loginRun) prompt() (Object, error) {
 	if e != nil {
 		return nil, e
 	}
-	if states.graphical() {
-		return nil, problem(409, "板上已有图形用户会话，请先退出专用账号的桌面")
+	l.priorSession, e = states.loginTarget(l.user, l.singleDesktop)
+	if e != nil {
+		return nil, e
 	}
 	if e = l.desktop.OpenReserved(l.ctx, false, true); e != nil {
 		return nil, e
 	}
-	e = l.wait(20, "板上未出现已核验的 GNOME 系统登录页", func() (bool, error) { s, e := l.state(); return s.greeter(), e })
+	e = l.wait(20, "板上未出现已核验的 GNOME 系统登录页", func() (bool, error) {
+		s, err := l.state()
+		if err != nil {
+			return false, err
+		}
+		return s.greeter(), l.verifyLoginTarget(s)
+	})
 	if e != nil {
 		return nil, e
 	}
@@ -277,6 +324,9 @@ func (l *loginRun) prompt() (Object, error) {
 	if !states.greeter() {
 		return nil, problem(409, "系统登录页已退出")
 	}
+	if e = l.verifyLoginTarget(states); e != nil {
+		return nil, e
+	}
 	return prompt, nil
 }
 
@@ -293,8 +343,15 @@ func (l *loginRun) signIn() (Object, error) {
 	if e = l.authenticate(l.password); e != nil {
 		return nil, e
 	}
-	l.session = ""
-	e = l.wait(20, "未建立新的 GNOME 用户会话", func() (bool, error) { s, e := l.active("no"); l.session = s; return s != "", e })
+	l.session = l.priorSession
+	e = l.wait(20, "未确认专用账号的 GNOME 桌面已登录，请核对原会话", func() (bool, error) {
+		s, err := l.active("no")
+		if err != nil || s == "" {
+			return false, err
+		}
+		l.session = s
+		return true, nil
+	})
 	if e != nil {
 		return nil, e
 	}
@@ -465,6 +522,9 @@ func (l *loginRun) execute(action string) (Object, string, error) {
 	case "sign-in":
 		frame, e = l.signIn()
 		answer = "GNOME 建立了专用账号的活动 Wayland 会话，并显示了用户桌面。"
+		if l.priorSession != "" {
+			answer = "通过 GNOME 系统登录恢复了专用账号原来的远程桌面。"
+		}
 	case "lock-unlock", "logout-login":
 		if l.session == "" {
 			_, e = l.signIn()

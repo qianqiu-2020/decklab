@@ -151,6 +151,7 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		f := w.fixture("login")
 		f.record["executor"] = "GNOME"
 		l := &loginRun{ctx: ctx, user: str(w.account, "username"), password: str(w.account, "password"), backend: f, chats: w.store, desktop: b.newDesktop(str(w.board, "serial"), "interact", "", false, nil)}
+		l.singleDesktop = w.record["stage"] == "login-desktop"
 		w.login = l
 		for _, c := range cases {
 			if c["session"] == "login" {
@@ -167,6 +168,9 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		}
 		identity, session = l.desktopIdentity, l.desktop.SessionID
 		f.record["desktop_handoff"] = Object{"boot_id": l.boot, "session": l.session}
+		if l.priorSession != "" {
+			f.record["resumed"] = true
+		}
 		delete(w.record, "current_case")
 		if e := w.checkpoint(); e != nil {
 			return e
