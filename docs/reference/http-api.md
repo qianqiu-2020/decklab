@@ -654,6 +654,8 @@ limited to the current UART connection cannot read these earlier captures.
 
 Both archive preview routes return `range.start`, `range.end`, and `range.size` in bytes across the selected file or boot. Use `view=preview&seek=<byte position>` for a direct jump. Positions near a line boundary are aligned to the beginning of the line. Seeking to the end reads the final page.
 
+`view=preview`, `view=live` and boot search apply backspaces within each line. Use the returned byte offsets for links and pagination because the displayed text can be shorter than the stored line. `view=lines` preserves backspaces. For the exact bytes, use `data_b64` or download the file.
+
 Boot search applies the optional inclusive bounds to each line's collector-local timestamp. Use `YYYY-MM-DDTHH:MM[:SS]`. When a bound is set, lines without a collector timestamp are excluded. Results include the capture timestamp (`at`) and file position for opening the matching line. With `count=1`, `total` gives the exact match count on every page. With the default `count=0`, search can stop after the next match beyond the requested page and returns `total` if it reached the end.
 
 Search results run from newest to oldest. `recent=1` without explicit bounds selects the preceding 24 hours and returns the effective collector-local values in `bounds`. A non-empty first page returns `anchor.file` and `anchor.file_off`. Pass these as `anchor_file` and `anchor_off` on subsequent pages and in count requests, with the same query, archive connection and effective time range, to keep newer entries out of the result sequence.

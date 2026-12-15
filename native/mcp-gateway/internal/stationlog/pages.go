@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 )
 
 type Reader struct {
@@ -55,13 +56,39 @@ func Body(data []byte, start, size int64) Row {
 	end := start + int64(len(data))
 	return Row{"data": string(data), "data_b64": base64.StdEncoding.EncodeToString(data), "start_off": start, "off": end, "size": size, "more": end < size}
 }
-func rows(raw []byte, left int64) []Row {
+
+// A progress indicator can overwrite the same character hundreds of times.
+// Backspace moves the cursor without erasing, and can't reach the collector's timestamp.
+func previewText(raw []byte) string {
+	text := lineText(raw)
+	if !strings.ContainsRune(text, '\b') {
+		return text
+	}
+	prefix := stamp.FindString(text)
+	var cells []rune
+	pos := 0
+	for _, ch := range text[len(prefix):] {
+		if ch == '\b' {
+			pos = max(0, pos-1)
+			continue
+		}
+		if pos == len(cells) {
+			cells = append(cells, ch)
+		} else {
+			cells[pos] = ch
+		}
+		pos++
+	}
+	return prefix + string(cells)
+}
+
+func rows(raw []byte, left int64, format func([]byte) string) []Row {
 	out := []Row{}
 	if len(raw) == 0 {
 		return out
 	}
 	for line := range bytes.SplitSeq(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n")) {
-		out = append(out, Row{"off": left, "text": lineText(line)})
+		out = append(out, Row{"off": left, "text": format(line)})
 		left += int64(len(line) + 1)
 	}
 	return out
@@ -79,7 +106,7 @@ func (r Reader) Lines(f File, anchor int64) (Row, error) {
 	if left > 0 {
 		b = b[1:]
 	}
-	out := rows(b, left)
+	out := rows(b, left, lineText)
 	res := Row{"file": f.Name, "lines": out, "focus": nil, "previous_off": nil, "next_off": nil}
 	if len(out) == 0 {
 		return res, nil
@@ -126,7 +153,7 @@ func (r Reader) complete(parts []Part) ([]Row, bool, error) {
 		if count > 4096 {
 			return nil, false, nil
 		}
-		for _, row := range rows(b, p.Start) {
+		for _, row := range rows(b, p.Start, previewText) {
 			row["file"], row["archive_off"] = p.File, total+row["off"].(int64)-p.Start
 			rowsOut = append(rowsOut, row)
 		}
@@ -210,7 +237,7 @@ func (r Reader) page(p Part, off int64, before, seek bool) ([]Row, int64, int64,
 			}
 		}
 	}
-	out := rows(raw, left)
+	out := rows(raw, left, previewText)
 	right = left + int64(len(raw))
 	if len(out) > 128 {
 		if before {

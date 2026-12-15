@@ -34,6 +34,11 @@ in a log preview to see the content as you move. Small
 archives scroll locally. A large archive reads preview pages and keeps up with
 the latest selected position without downloading the entire log.
 
+Log previews and archive search apply backspaces within each line so a
+progress spinner shows its final status. Shared links keep the original
+byte offsets. Download the log to see the original bytes, including each
+progress update.
+
 ## Boot records
 
 An uninterrupted boot can span several daily files. The archive normally

@@ -178,7 +178,7 @@ func (r Reader) Search(ctx context.Context, boots []Boot, q url.Values, offset, 
 				if anchored && unordered && compare(loc, top) > 0 {
 					return true
 				}
-				text := lineText(raw)
+				text := previewText(raw)
 				normal := fold.String(text)
 				pos := strings.Index(normal, needle)
 				if pos < 0 {

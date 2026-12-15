@@ -34,6 +34,71 @@ func fixture(t *testing.T, content string) (Reader, []Boot) {
 	}
 	return Reader{root, files}, b
 }
+
+func TestArchivePreviewBackspace(t *testing.T) {
+	const prefix = "2026-01-05 01:02:03  "
+	for _, tt := range []struct{ raw, want string }{
+		{"unchanged\r\n", "unchanged"},
+		{"abc\b\bZ", "aZc"},
+		{"abc\b", "abc"},
+		{"\b\bA", "A"},
+		{prefix + "\b\b\b \bok", prefix + "ok"},
+		{"café\bE", "cafE"},
+		{"\x1b[32m|\x1b[0m\bok\r", "ok"},
+	} {
+		if got := previewText([]byte(tt.raw)); got != tt.want {
+			t.Errorf("previewText(%q) = %q, want %q", tt.raw, got, tt.want)
+		}
+	}
+}
+
+func TestArchiveSpinnerKeepsFileOffsets(t *testing.T) {
+	const prefix = "2026-01-05 01:02:03  "
+	header := prefix + "Linux version 6\n"
+	label := prefix + "  8-bit Writes        : "
+	line := label + " " + strings.Repeat("\b\\\b|\b/\b-", 210) + "\b \bok"
+	raw := header + line + "\n" + prefix + "Done.\n"
+	r, boots := fixture(t, raw)
+	f := r.Files[0]
+	parts := []Part{{File: f.Name, End: f.Size}}
+	off := int64(len(header))
+	next := off + int64(len(line)+1)
+	check := func(name string, v Row, err error, i int) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		lines := v["lines"].([]Row)
+		if len(lines) <= i+1 || lines[i]["text"] != label+"ok" || lines[i]["off"] != off || lines[i+1]["off"] != next {
+			t.Errorf("%s: expected final spinner status at %d and next line at %d", name, off, next)
+		}
+	}
+	q := url.Values{"off": {fmt.Sprint(off)}, "complete": {"auto"}}
+	full, err := r.Preview(parts, q, true)
+	check("complete", full, err, 1)
+	if full["lines"].([]Row)[2]["archive_off"] != next || full["range"].(Row)["size"] != int64(len(raw)) {
+		t.Error("preview must use archive bytes for positions and size")
+	}
+	q.Del("complete")
+	page, err := r.Preview(parts, q, true)
+	check("page", page, err, 0)
+	live, err := r.Live(f)
+	check("tail", live, err, 1)
+	found, err := r.Search(t.Context(), boots, url.Values{"q": {": ok"}}, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits := found["results"].([]Row); len(hits) != 1 || hits[0]["file_off"] != off || hits[0]["excerpt"] != label+"ok" {
+		t.Error("archive search must match the visible result and retain its original offset")
+	}
+	if body, err := r.Body(parts); err != nil || string(body) != raw {
+		t.Fatal("archive bytes changed", err)
+	}
+	if window, err := r.Lines(f, off); err != nil || window["lines"].([]Row)[1]["text"] != line {
+		t.Fatal("line window lost original progress updates", err)
+	}
+}
+
 func TestSearchOverlappingClocks(t *testing.T) {
 	s := "2026-01-05 00:00:00  Linux version 5\n2026-01-05 12:15:16  校验一Straße\n2026-01-05 10:10:20  校验二straße\n"
 	r, b := fixture(t, s)
