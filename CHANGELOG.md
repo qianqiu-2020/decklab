@@ -6,9 +6,11 @@
 
 ## [Unreleased]
 
+## [1.19.194] - 2026-12-16
+
 ### Fixed
 
-- 手动登记和自动登记的工位在启用局域网 HTTPS 后都会优先打开证书中的域名，避免从本机或局域网 IP 进入时分别保存登录信息。首次设置管理员密码仍在本机完成。
+- 手动登记和自动登记的工位启用局域网 HTTPS 后，从本机或证书覆盖的 IP 打开首页、登录页时，都会优先跳转到证书中的域名，方便浏览器复用已保存的登录信息。证书只有 IP 时使用 HTTPS IP 地址。首次设置管理员密码仍在本机完成。
 
 ## [1.19.193] - 2026-12-15
 
@@ -1185,7 +1187,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.193...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.194...HEAD
+[1.19.194]: https://github.com/qianqiu-2020/decklab/compare/v1.19.193...v1.19.194
 [1.19.193]: https://github.com/qianqiu-2020/decklab/compare/v1.19.192...v1.19.193
 [1.19.192]: https://github.com/qianqiu-2020/decklab/compare/v1.19.191...v1.19.192
 [1.19.191]: https://github.com/qianqiu-2020/decklab/compare/v1.19.190...v1.19.191
