@@ -8635,7 +8635,8 @@ test('the initialization guide moves to HTTPS only after this browser reaches it
 
 test('first setup waits for DNS before trying the signed IP without trusting arbitrary addresses or losing wiring', async () => {
   const name = 'https://pico.stations.example.test:8443', ip = 'https://192.0.2.17:8443';
-  for (const outcome of ['ip', 'untrusted', 'wiring', 'closed', 'name', 'delayed']) {
+  for (const outcome of ['ip', 'untrusted', 'wiring', 'closed', 'name', 'delayed', 'manual']) {
+    const manual = outcome === 'manual';
     const assigned = [];
     const h = harness({wiring:true, location:httpStation(assigned)});
     void h.wiring.openGuide(undefined, 'access', true);
@@ -8643,16 +8644,17 @@ test('first setup waits for DNS before trying the signed IP without trusting arb
       serial_bindings:[], serial_controllers:[], pending_uarts:[]});
     const refresh = async () => {
       h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({
-        public_origin:name, managed_https_origins:['invalid', 'http://192.0.2.17', 'https://user@example.test', ip + '/path', ip, name, ip],
+        public_origin:manual ? ip : name,
+        managed_https_origins:['invalid', 'http://192.0.2.17', 'https://user@example.test', ip + '/path', ip, name, ip],
         lan_hosts:['192.0.2.18'],
       }));
-      h.take('/api/fleet-node').resolve({enrolled:true, self_enrolled:true, name:'pico'});
+      h.take('/api/fleet-node').resolve({enrolled:true, self_enrolled:!manual, name:'pico'});
       await drain();
     };
     await refresh();
     const dialog = h.document.body.children.at(-1);
-    const attempts = outcome === 'name' ? 1 : outcome === 'delayed' ? 17 : 19;
-    const ready = outcome === 'name' || outcome === 'delayed';
+    const ready = manual || outcome === 'name' || outcome === 'delayed';
+    const attempts = outcome === 'delayed' ? 17 : ready ? 1 : 19;
     for (let n = 1; n <= attempts; n++) {
       const probe = h.take(name + '/healthz');
       if (ready && n === attempts) probe.resolve({});

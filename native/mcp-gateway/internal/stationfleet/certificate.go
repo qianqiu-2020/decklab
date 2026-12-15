@@ -4,6 +4,7 @@ package stationfleet
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -69,13 +70,29 @@ func (n *Node) PublicOrigin() string {
 	if c == nil {
 		return ""
 	}
-	for _, origin := range c.Origins {
-		u, _ := url.Parse(origin)
-		if _, e := netip.ParseAddr(u.Hostname()); e != nil {
-			return origin
+	return PreferredOrigin(c.Origins, "")
+}
+
+// PreferredOrigin selects the first DNS name among verified certificate origins.
+// For a LAN request, viaIP must also be covered and is the only IP fallback.
+func PreferredOrigin(origins []string, viaIP string) string {
+	var domain, ip string
+	for _, origin := range origins {
+		u, err := url.Parse(origin)
+		if err != nil || u.Hostname() == "" || u.Scheme != "https" {
+			continue
+		}
+		host := u.Hostname()
+		if _, err := netip.ParseAddr(host); err != nil {
+			domain = cmp.Or(domain, origin)
+		} else if viaIP == "" || host == viaIP {
+			ip = cmp.Or(ip, origin)
 		}
 	}
-	return c.Origins[0]
+	if viaIP != "" && ip == "" {
+		return ""
+	}
+	return cmp.Or(domain, ip)
 }
 
 type manager struct {

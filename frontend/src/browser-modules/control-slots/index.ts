@@ -337,6 +337,11 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       }))];
     }
 
+    function isDomainOrigin(origin: string) {
+      const host = new URL(origin).hostname;
+      return !host.includes(':') && !/^[\d.]+$/.test(host);
+    }
+
     /* Any response, even an opaque one, shows that this browser resolves the
        station's name and trusts its certificate. Navigating without knowing
        would strand the user on a browser error page. */
@@ -376,7 +381,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         if (!present() || generation !== accessGeneration) return;
         guide.httpsLocalOnly = info?.https_local_only === true;
         const origins = guide.httpsLocalOnly ? [] : managedOrigins(info?.managed_https_origins);
-        const address = origins.find(origin => origin === info?.public_origin) || origins[0] || '';
+        const address = origins.find(isDomainOrigin) || origins.find(origin => origin === info?.public_origin) || origins[0] || '';
         guide.accessFailed = !access.ok || !enrollment.ok;
         if (fleet) {
           guide.accessChecked = true;
@@ -412,8 +417,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
           // Allow the center’s 60 s negative DNS cache entry to expire,
           // plus three more 4 s intervals before switching login origins.
           const waiting = '证书已签发，正在等待工位域名生效。约一分钟后仍无法连接时，会尝试证书中的 IP 地址。';
-          const host = new URL(address).hostname;
-          const waitForName = origins.length > 1 && !host.includes(':') && !/^[\d.]+$/.test(host)
+          const waitForName = origins.length > 1 && isDomainOrigin(address)
             && (guide.secureTries ?? 0) < secureTryLimit - 1;
           guide.accessStatus = guide.secureTries ? (waitForName ? waiting : unreachable)
             : '证书已签发，正在确认这个浏览器能打开工位 HTTPS…';

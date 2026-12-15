@@ -219,23 +219,19 @@ func (s *Server) fleetExchange(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) defaultHTTPS(r *http.Request) string {
-	if s.cfg.Fleet == nil || s.secure(r) || (s.cfg.RequireLogin && s.admin() == "") {
+	if s.secure(r) || (s.cfg.RequireLogin && s.admin() == "") {
 		return ""
 	}
 	origins := s.navigationOrigins()
 	if len(origins) == 0 {
 		return ""
 	}
-	state, err := s.cfg.Fleet.Snapshot(r.Context())
-	if err != nil || state["self_enrolled"] != true {
-		return ""
-	}
 	if direct(r) {
-		return origins[0]
+		return stationfleet.PreferredOrigin(origins, "")
 	}
 	local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
 	parsed, err := url.Parse("http://" + r.Host)
-	if !ok || err != nil || parsed.User != nil || parsed.Path != "" || !local.IP.Equal(net.ParseIP(parsed.Hostname())) {
+	if !ok || local == nil || err != nil || parsed.User != nil || parsed.Path != "" || !local.IP.Equal(net.ParseIP(parsed.Hostname())) {
 		return ""
 	}
 	port := parsed.Port()
@@ -245,13 +241,7 @@ func (s *Server) defaultHTTPS(r *http.Request) string {
 	if port != strconv.Itoa(local.Port) {
 		return ""
 	}
-	for _, origin := range origins {
-		u, err := url.Parse(origin)
-		if err == nil && u.Hostname() == parsed.Hostname() {
-			return origin
-		}
-	}
-	return ""
+	return stationfleet.PreferredOrigin(origins, local.IP.String())
 }
 
 const maintenancePage = `<!doctype html>

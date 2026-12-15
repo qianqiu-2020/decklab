@@ -9,35 +9,16 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"decklab/mcp-gateway/internal/stationdb"
 )
 
 func TestManagedHTTPSUpdateIndex(t *testing.T) {
-	t.Setenv("DECKLAB_FLEET_CENTER_URL", "")
-	t.Setenv("DECKLAB_FLEET_CENTER_CA", "")
 	dir := t.TempDir()
-	// Use the persisted self-enrollment marker and a local test origin.
-	// No center, certificate fetch or remote dispatch is configured.
-	db, err := stationdb.OpenFleet(t.Context(), filepath.Join(dir, "fleet-node.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.Exec("INSERT INTO settings VALUES(1,?)", `{"self_enrolled":true}`)
-	db.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
 	const origin = "https://station.example.test"
 	s := fixture(t, nil, func(c *Config) {
 		c.StaticRoot = dir
 		c.ManagedOrigins = []string{origin}
 		c.HTTPS = object{"state": "active", "port": 443}
-		c.Fleet, err = OpenFleet(t.Context(), dir, dir, *c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { c.Fleet.Close() })
+		managedFleet(t, c, dir, true)
 	})
 
 	for _, path := range []string{"/", "/index.html", "/login"} {

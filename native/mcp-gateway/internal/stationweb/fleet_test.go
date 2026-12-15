@@ -34,19 +34,79 @@ func fleetSecret(size int) string {
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-func TestManagedHTTPSLocalSetup(t *testing.T) {
+func managedFleet(t *testing.T, c *Config, dir string, selfEnrolled bool) {
+	t.Helper()
 	t.Setenv("DECKLAB_FLEET_CENTER_URL", "")
 	t.Setenv("DECKLAB_FLEET_CENTER_CA", "")
-	dir := t.TempDir()
 	db, err := stationdb.OpenFleet(t.Context(), filepath.Join(dir, "fleet-node.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec("INSERT INTO settings VALUES(1,?)", `{"self_enrolled":true}`)
+	// Inject the active origins separately so the fixture never contacts a center.
+	settings, _ := json.Marshal(object{"self_enrolled": selfEnrolled})
+	_, err = db.Exec("INSERT INTO settings VALUES(1,?)", string(settings))
 	db.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Fleet, err = OpenFleet(t.Context(), dir, dir, *c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Fleet.Close() })
+}
+
+func TestManagedHTTPSRedirect(t *testing.T) {
+	const (
+		domain = "https://station.example.test:8443"
+		ip     = "https://192.0.2.22:8443"
+		other  = "https://[2001:db8::1]:8443"
+	)
+	for _, mode := range []string{"manual", "automatic"} {
+		t.Run(mode, func(t *testing.T) {
+			s := fixture(t, nil, func(c *Config) {
+				c.PublicOrigin = "https://proxy.example.test"
+				c.HTTPS = object{"state": "active", "port": 8443}
+				c.ManagedOrigins = []string{other, ip, domain, "https://alias.example.test:8443"}
+				managedFleet(t, c, c.StaticRoot, mode == "automatic")
+			})
+			lan := func(path string) *http.Request {
+				r := request(path, "")
+				addr := &net.TCPAddr{IP: net.ParseIP("192.0.2.22"), Port: 8898}
+				r.Host, r.RemoteAddr = addr.String(), "192.0.2.23:32000"
+				return r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, addr))
+			}
+			check := func(r *http.Request, want string) {
+				t.Helper()
+				if got := call(t, s, r, 303).Header().Get("Location"); got != want {
+					t.Errorf("%s %s redirected to %q, want %q", r.Host, r.URL, got, want)
+				}
+			}
+			for _, path := range []string{"/", "/login", "/index.html", "/?setup=wiring"} {
+				check(request(path, ""), domain+path)
+				check(lan(path), domain+path)
+			}
+			check(request("/?setup=workstation&extra=1", ""), domain+"/?setup=workstation")
+			secure := lan("/login")
+			secure.TLS = &tls.ConnectionState{}
+			call(t, s, secure, 200)
+			wrongPort := lan("/")
+			wrongPort.Host = "192.0.2.22:8888"
+			check(wrongPort, "/login")
+			s.cfg.ManagedOrigins = []string{domain}
+			check(request("/", ""), domain+"/")
+			check(lan("/"), "/login")
+			s.cfg.ManagedOrigins = []string{other, ip}
+			check(request("/", ""), other+"/")
+			check(lan("/"), ip+"/")
+			s.cfg.ManagedOrigins = nil
+			check(request("/", ""), "/login")
+		})
+	}
+}
+
+func TestManagedHTTPSLocalSetup(t *testing.T) {
+	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("local setup"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -57,11 +117,7 @@ func TestManagedHTTPSLocalSetup(t *testing.T) {
 		c.Password = ""
 		c.SavePassword = func(p string) error { saved = p; return nil }
 		c.ManagedOrigins = []string{origin}
-		c.Fleet, err = OpenFleet(t.Context(), dir, dir, *c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { c.Fleet.Close() })
+		managedFleet(t, c, dir, true)
 	})
 	// A certificate can outlive the password and listener settings.
 	s.cfg.HTTPS = object{"state": "active", "port": 8443}
