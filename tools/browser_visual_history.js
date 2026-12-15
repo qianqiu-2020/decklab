@@ -72,6 +72,9 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
         fixture.archiveAttempted = true;
         return Promise.resolve(Response.json({error:'模拟读取失败'},{status:503}));
       }
+      if (fixture.interrupted && id === 'archive-one') return Promise.resolve(Response.json({
+        run_id:id,state:'interrupted',cases:[screen],current_case:screen.id,results:[],error:'服务重启，核对原占用',
+      }));
       const saved = id === 'archive-one' ? {...result, screenshot:true, input_observations:[{image:'SCREEN-before-1.png'}]} : result;
       return Promise.resolve(Response.json({run_id:id,state:'completed',cases:[screen],results:[saved],lease_released:true}));
     };
@@ -195,6 +198,11 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   await evaluate(`visualNode('history-live').click();`);
   await until(() => evaluate(`visualNode('copy-run').value === '${liveID}' &&
     visualNode('results').textContent.includes('本次图形执行已结束')`), 'jump back to latest run');
+  await evaluate(`visualHistoryFixture.interrupted = true; visualNode('history-list').querySelector('button').click();`);
+  await until(() => evaluate(`visualNode('copy-run').value === 'archive-one' &&
+    visualNode('status').textContent.includes('服务重启，核对原占用') &&
+    visualNode('results').textContent.includes('执行中断') && !visualNode('run').disabled`),
+    'interrupted archive keeps the original receipt and leaves no poll active');
   assert.equal(await evaluate(`visualHistoryFixture.starts.length`), 1);
   const queriedSerials = await evaluate(`[...new Set(visualHistoryFixture.history.map(item=>item.serial))]`);
   assert.deepEqual(queriedSerials,[serial]);
@@ -202,5 +210,5 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     blocked_duplicate_while_browsing:true, stale_history_pages_ignored:true, page_deduplication:true, history_read_retry:true,
     return_to_latest:true, keyboard_source_navigation:true, stale_run_progress_rejected:true,
     resume_with_catalogue_offline:true, stale_replay_rejected:true, replay_request_deduplication:true,
-    replay_failure_is_scoped_and_retryable:true};
+    replay_failure_is_scoped_and_retryable:true, interrupted_archive_receipt:true};
 };

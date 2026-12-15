@@ -44,6 +44,8 @@ export interface VisualRun {
   cases: VisualCase[];
   results: VisualResult[];
   stage?: string;
+  case_id?: string | null;
+  agent_runtime?: {model: string; engine: string};
   login?: {desktop_handoff?: {boot_id: string; session: string}};
   media?: {state?: string};
   error?: string;

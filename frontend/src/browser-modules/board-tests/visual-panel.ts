@@ -178,6 +178,8 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     if (!usesCamera) visualCamera = false;
     const connected = Boolean(selected?.connectionId);
     const visualBusy = visualRunBusy();
+    const runningLogin = visualLatest?.busy && visualLatest.data?.stage === 'login-desktop' &&
+      visualLatest.data.case_id === visualCaseId;
     mount(h('div', {class:'board-tests-form board-tests-visual-controls'},
       h('label', {class:'ft-field'}, '阶段', h('select', {id:'board-tests-visual-stage', value:visualStage,
         disabled:visualBusy, onChange:(event: ControlEvent<HTMLSelectElement>) => changeVisualStage(event.currentTarget.value)},
@@ -189,14 +191,14 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
           renderVisualControls();
         }}, visualOptions(cases).map(({id, title}) => h('option', {key:id, value:id}, title)))),
       h('button', {type:'button', id:'board-tests-visual-run', class:'pri', disabled:!canLaunchVisual(), onClick:launchVisual},
-        loginFirst ? '登录后运行' : '运行图形用例'),
+        loginFirst || runningLogin ? '登录后运行' : '运行图形用例'),
       h('button', {type:'button', id:'board-tests-visual-archive', hidden:!visualArchive || scopedVisual(), onClick:openVisualArchive},
         visualArchive?.live ? '查看实时步骤' : '查看会话归档'),
       offersLogin(item) && h('div', {class:'visual-login-first'},
-        h('label', {class:'ft-check'}, h('input', {id:'board-tests-visual-login-first', type:'checkbox', checked:!!loginFirst,
+        h('label', {class:'ft-check'}, h('input', {id:'board-tests-visual-login-first', type:'checkbox', checked:!!loginFirst || !!runningLogin,
           disabled:visualBusy || !connected, onChange:event => { void chooseLoginFirst(event.currentTarget.checked); }}),
           '先用本板专用账号登录'),
-        h('p', {role:'status'}, loginFirst?.status || '未勾选时，请先登录桌面。'))), launchHost);
+        !runningLogin && h('p', {role:'status'}, loginFirst?.status || '未勾选时，请先登录桌面。'))), launchHost);
     mount(h('div', {class:'board-tests-sources', role:'group', 'aria-label':'管理图形用例'},
       h('button', {type:'button', id:'board-tests-visual-create', hidden:scopedVisual(), disabled:visualSavePending,
         onClick:() => openVisualEditor()}, '新建用例'),
@@ -421,8 +423,12 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     if (visualCopyId !== runId) visualCopyLabel = '复制运行编号';
     visualCopyId = runId;
     if (visualFocus) {
-      const stage = running && (run.stage === 'post-setup' || run.stage === 'login-desktop')
-        ? run.login?.desktop_handoff ? '桌面用例' : run.stage === 'login-desktop' ? '正在登录' : '登录与锁屏' : '';
+      let stage = '';
+      if (running && (run.stage === 'post-setup' || run.stage === 'login-desktop')) {
+        if (run.login?.desktop_handoff) stage = '桌面用例';
+        else if (!run.agent_runtime && !run.current_case) stage = '正在检查视觉模型';
+        else stage = run.stage === 'login-desktop' ? '正在登录' : '登录与锁屏';
+      }
       visualStatus = visualFocus.problem || (run ? [states[run.state], stage,
         running && run.media?.state === 'preparing' ? '正在准备媒体样例' : '', run.results.length + ' / ' + run.cases.length,
         !running && visualRuns.resultSummary(run),
@@ -443,6 +449,20 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
   function watching(observation: VisualObservation, gen: number) {
     return current(gen) && visualView() && (observation === visualFocus || observation === visualLatest);
   }
+  async function requestRun(path: string, id: string, payload?: object, options?: RequestInit) {
+    try {
+      return await requestJSON<VisualRun>(path, payload, options);
+    } catch (error) {
+      // A successful read of a failed execution includes its own error.
+      // Other HTTP and application errors remain request failures.
+      const failure = taskError(error);
+      const run = failure.result as (VisualRun & {ok?: boolean}) | undefined;
+      if ((failure.status === 200 || failure.status === 202) && run?.run_id === id && run.ok !== false &&
+        (run.state === 'failed' || run.state === 'interrupted') && typeof run.error === 'string' &&
+        Array.isArray(run.cases) && Array.isArray(run.results)) return run;
+      throw error;
+    }
+  }
   function updateVisualRun(observation: VisualObservation, run: VisualRun) {
     if (run.run_id !== observation.id || (run.board && run.board.serial !== selected.serial)) {
       throw new Error('任务响应与请求不匹配');
@@ -462,7 +482,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     let delay = 1500;
     try {
       const query = new URLSearchParams({run_id:observation.id});
-      const run = await requestJSON<VisualRun>('/api/visual-case-run?' + query, undefined, {signal:reading.signal});
+      const run = await requestRun('/api/visual-case-run?' + query, observation.id, undefined, {signal:reading.signal});
       if (!active()) return;
       updateVisualRun(observation, run);
       if (scopedVisual() && run.state === 'running' && run.current_case) {
@@ -519,7 +539,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     paintVisual();
     try { window.sessionStorage.setItem('decklab-visual-run:' + selected.serial, id); } catch (_) {}
     try {
-      const run = await requestJSON<VisualRun>('/api/visual-case-run', request);
+      const run = await requestRun('/api/visual-case-run', id, request);
       if (current(gen) && visualLatest === observation) updateVisualRun(observation, run);
     } catch (cause) {
       if (!current(gen) || visualLatest !== observation) return;

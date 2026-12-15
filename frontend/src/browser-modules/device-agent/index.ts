@@ -330,7 +330,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
       if (visual?.waiting && error instanceof AgentRequestError && error.status === 404) {
         // The runner creates the group chat with its first case, after board and media preparation.
         try {
-          const status = await api<{run_id: string; board?: {serial: string}; state: string}>(
+          const status = await api<{run_id: string; board?: {serial: string}; state: string; error?: string}>(
             '/api/visual-case-run?' + new URLSearchParams({run_id:id}), undefined, request.signal);
           if (!current()) return;
           if (status.run_id !== id || status.board?.serial !== visual.serial) {
@@ -340,7 +340,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
             showChatNotice('正在等待本次运行的第一条执行步骤…');
           } else {
             visual.waiting = false;
-            showChatNotice('本次运行已结束，尚无执行步骤。');
+            showChatNotice(status.error || '本次运行已结束，尚无执行步骤。', !!status.error);
           }
           return;
         } catch (statusError) {

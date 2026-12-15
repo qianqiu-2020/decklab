@@ -59,7 +59,7 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
           const body = JSON.parse(options.body);
           state.writes.push({path:url.pathname, body});
           if (state.stale) return Promise.resolve(Response.json({error:'账号版本已变化'}, {status:409}));
-          launched = {run_id:body.run_id, stage:body.stage, cases:[login,desktop], current_case:login.id,
+          launched = {run_id:body.run_id, stage:body.stage, case_id:body.case_id, cases:[login,desktop], current_case:login.id,
             state:'running', results:[], lease_released:true};
           return Promise.resolve(Response.json(launched));
         }
@@ -67,6 +67,10 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
           {run_id:archive.run_id,title:'此前桌面检查',state:archive.state,created:12345678,completed:1,total:1,verdicts:{PASS:1}}
         ],next:''}));
         if (url.searchParams.get('run_id') === archive.run_id) return Promise.resolve(Response.json(archive));
+        if (state.preflightFailure) {
+          state.failureReads++;
+          return Promise.resolve(Response.json({...launched,state:'failed',error:'视觉预检未通过',current_case:null}));
+        }
         if (state.complete) return Promise.resolve(Response.json({...launched, state:'completed',
           results:[{id:login.id, verdict:'PASS', answer:'本轮登录成功'},
             {id:desktop.id, verdict:state.inconclusive ? 'INCONCLUSIVE' : 'PASS', answer:state.inconclusive ? '待核对' : '本轮桌面正常'}]}));
@@ -151,7 +155,10 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
   assert.ok(await evaluate(`!visualNode('login-first')`));
   await evaluate(`visualChoose('case','SCREEN');visualNode('login-first').click()`);
   await until(() => evaluate(`visualNode('run').textContent === '登录后运行' && !visualNode('run').disabled`), 'saved account for a single desktop case');
-  await evaluate(`visualFixture.inconclusive=true; visualNode('run').click();visualNode('run').click()`);
+  await evaluate(`visualFixture.inconclusive=true; visualFixture.complete=false; visualNode('run').click();visualNode('run').click()`);
+  await until(() => evaluate(`visualNode('login-first').checked && visualNode('login-first').disabled &&
+    visualNode('status').textContent.includes('正在登录')`), 'active run shows the sign-in choice');
+  await evaluate(`visualFixture.complete=true`);
   await until(() => evaluate(`visualNode('status').textContent.includes('通过 1 · 无结论 1')`), 'counts distinguish completed from passing');
   const singleRequests = await evaluate(`visualFixture.writes.filter(row => row.body.stage === 'login-desktop').map(row => row.body)`);
   assert.equal(singleRequests.length, 1);
@@ -160,12 +167,20 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
     case_id:'SCREEN',login_account_revision:'a'.repeat(64),camera_test_card:false});
   assert.equal(await evaluate(`visualNode('run-id').textContent`), singleId);
   assert.ok(await evaluate(`!visualNode('login-first').checked`));
+  await evaluate(`visualFixture.preflightFailure=true;visualFixture.failureReads=0;visualNode('login-first').click()`);
+  await until(() => evaluate(`!visualNode('run').disabled`), 'preflight failure setup');
+  await evaluate(`visualNode('run').click()`);
+  await until(() => evaluate(`visualNode('status').textContent.includes('失败') &&
+    visualNode('status').textContent.includes('视觉预检未通过') && visualNode('results').textContent.includes('未执行') &&
+    visualNode('archive').hidden && !visualNode('run').disabled`), 'a failed run is a terminal receipt');
+  assert.equal(await evaluate(`visualFixture.failureReads`), 1);
+  await evaluate(`visualFixture.preflightFailure=false`);
   await evaluate(`visualFixture.stale=true; visualNode('login-first').click()`);
   await until(() => evaluate(`!visualNode('run').disabled`), 'reload binding');
   await evaluate(`visualNode('run').click()`);
   await until(() => evaluate(`visualNode('status').textContent.includes('账号版本已变化') && !visualNode('login-first').checked`),
     'stale account / no automatic retry');
-  assert.equal(await evaluate(`visualFixture.writes.filter(row => row.body.stage).length`), 3);
+  assert.equal(await evaluate(`visualFixture.writes.filter(row => row.body.stage).length`), 4);
   await evaluate(`visualFixture.stale=false; visualChoose('stage','post-setup')`);
   await until(() => evaluate(`!visualNode('login-save').disabled`), 'return to account management');
   await evaluate(`visualNode('login').open = true; visualNode('login-password').value = 'draft';
@@ -196,5 +211,6 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
   assert.equal(await evaluate(`visualNode('archive').hidden`), true);
   assert.equal(await evaluate(`visualFixture.liveReplay.case_id`), 'LOGIN');
   return {catalog_and_camera:true, account_error_retry:true, credential_scope:true, account_removal:true,
-    single_launch:true, login_then_selected_case:true, stale_account_blocked:true, active_and_stored_runs:true, scoped_live_steps:true};
+    single_launch:true, login_then_selected_case:true, stale_account_blocked:true, failed_run_receipt:true,
+    active_and_stored_runs:true, scoped_live_steps:true};
 };

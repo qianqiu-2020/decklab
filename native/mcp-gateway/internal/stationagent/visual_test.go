@@ -13,6 +13,33 @@ import (
 	"testing"
 )
 
+func TestAgentVisualProbeFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, finish, want string
+		calls              []Object
+	}{
+		{"length", "length", "长度上限", nil},
+		{"no tool", "stop", "指定的工具", nil},
+		{"wrong image", "tool_calls", "颜色", []Object{{"function": Object{"name": "report_colors", "arguments": jsonText(Object{"colors": []string{"red", "red", "red", "red"}})}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			private := NewID()
+			m := simulatedModel(t, func(w http.ResponseWriter, body Object) {
+				calls.Add(1)
+				if body["max_tokens"] != float64(1200) {
+					t.Error("unexpected visual budget")
+				}
+				_ = json.NewEncoder(w).Encode(Object{"choices": []Object{{"finish_reason": tc.finish, "message": Object{"tool_calls": tc.calls, "content": private}}}})
+			})
+			e := m.Ready(t.Context())
+			if e == nil || !strings.Contains(e.Error(), tc.want) || strings.Contains(e.Error(), private) || calls.Load() != 1 {
+				t.Fatal("probe must reject without replaying the response", e)
+			}
+		})
+	}
+}
+
 func TestAgentVisualReportOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, reply, verdict, want string
