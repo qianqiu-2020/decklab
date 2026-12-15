@@ -3205,7 +3205,7 @@
     },
     {
       "name": "get_team_test_case",
-      "description": "Read a case's prerequisites, steps and review status. A station owner can browse directly. Supply device for board mapping or when using a board grant, and connection_id to pin the query to that attachment.",
+      "description": "Read prerequisites, steps and review status. Supply device and connection_id to check the board mapping and desktop access. For a personal ai_visual case review every step and the expected outcomes before passing visual_sha256 to run_team_test_case.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -3332,7 +3332,7 @@
     },
     {
       "name": "run_team_test_case",
-      "description": "Dispatch one TitanX case for 1–100 rounds on this board. Use connection_id from list_devices.\n        Query get_task with the same request_id after a lost reply. Edge claims the board for the job.",
+      "description": "Dispatch one TitanX case for 1–100 rounds on this board. Use connection_id from list_devices. For a personal ai_visual case supply visual_sha256 from get_team_test_case. TitanX controls the desktop and can complete initial setup and create a test account. Confirm the intended changes first. Query get_task with the same request_id after a lost reply.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -3362,6 +3362,11 @@
             "type": "integer",
             "title": "Rounds",
             "default": 1
+          },
+          "visual_sha256": {
+            "type": "string",
+            "title": "Reviewed personal visual case SHA-256",
+            "pattern": "^[0-9a-f]{64}$"
           }
         },
         "additionalProperties": false,

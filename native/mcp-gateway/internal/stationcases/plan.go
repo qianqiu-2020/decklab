@@ -80,6 +80,7 @@ func (p *Platform) Retry(ctx context.Context, serial string, ref object) (object
 
 type Plan struct {
 	Name, Code, Remark, CaseCode, ScriptSHA256 string
+	VisualSHA256                               string
 	CaseID, ID                                 int64
 	Rounds                                     int
 }

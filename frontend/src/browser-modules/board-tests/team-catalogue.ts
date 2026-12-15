@@ -6,6 +6,8 @@ export interface Entry {
   code?: string;
   automated?: boolean;
   execution_mode?: string;
+  visual_sha256?: string;
+  desktop_access?: 'allowed' | 'disabled' | 'unconfigured';
   personal?: boolean;
   target?: string;
   review_status?: number | null;
@@ -69,7 +71,7 @@ export function Results({group, page, pages, items, picked, busy, status, select
     h('p', {id:'board-tests-team-status', role:'status'}, status),
     h('ul', {id:'board-tests-team-list', class:'board-tests-team-list', 'aria-busy':busy}, items.map(item => {
       const subtitle = group ? item.code + ' · 顺序 ' + item.order + ' · ' + item.times + ' 次'
-        : [item.code, item.automated ? '已自动化' : '待自动化',
+        : [item.code, item.execution_mode === 'ai_visual' ? '图形用例' : item.automated ? '已自动化' : '待自动化',
           reviewStates[item.review_status ?? -1] || '评审状态未知'].filter(Boolean).join(' · ');
       return h('li', {key:item.id}, h('button', {type:'button',
         'aria-current':picked === item.id ? 'true' : undefined, onClick:() => select(item.id)},
@@ -100,8 +102,17 @@ function Execution({data, retry, blocked, bind, run}: Pick<DetailProps, 'retry' 
     return h(Fragment, null, h('p', null, '此板尚未关联 TitanX 工位，可查看用例。'),
       bind && h('button', {type:'button', onClick:bind}, '接入当前板卡'));
   }
-  if (data.case.personal && data.case.execution_mode !== 'script') {
-    return h('p', null, '个人工位暂只支持板端脚本。图形用例可在 DeckLab 本地运行。');
+  const visual = data.case.personal && data.case.execution_mode === 'ai_visual';
+  if (visual) {
+    if (data.case.review_status !== 2) return h('p', null, '此图形用例尚未通过评审。');
+    if (!data.case.visual_sha256) return h('p', null, '请在 TitanX 补齐图形用例的执行条件、操作步骤和每步预期结果。');
+    if (data.case.desktop_access !== 'allowed') {
+      return h('p', null, data.case.desktop_access === 'unconfigured'
+        ? '请先在本板的「远程桌面」中配置连接，并按需开启「允许 Agent 使用桌面」。'
+        : '本板未向 Agent 开放桌面。可在本板的「远程桌面」中开启「允许 Agent 使用桌面」后重新查看用例。');
+    }
+  } else if (data.case.personal && data.case.execution_mode !== 'script') {
+    return h('p', null, '个人工位无法识别此用例的执行方式。');
   }
   if (data.case.personal && data.case.target === 'pc') {
     return h('p', null, '此脚本要求在控制机上执行。个人工位仅开放板端执行。');
@@ -120,7 +131,9 @@ function Execution({data, retry, blocked, bind, run}: Pick<DetailProps, 'retry' 
       const count = event.currentTarget.elements.namedItem('rounds') as HTMLInputElement;
       if (count.reportValidity() && Number.isInteger(count.valueAsNumber)) run(count.valueAsNumber);
     }},
-    data.case.personal && h('p', {class:'log-note'}, '板端 Shell 脚本。启动后请在 TitanX 上取消计划。'),
+    data.case.personal && h('p', {class:'log-note'}, visual
+      ? 'TitanX 将操作本板桌面，可能完成首次启动、创建测试账户或修改桌面设置。请关闭现有桌面会话。可在 TitanX 取消计划并查看步骤回放。'
+      : '板端 Shell 脚本。启动后请在 TitanX 上取消计划。'),
     h('label', {class:'ft-field'}, '轮数',
       h('input', {name:'rounds', type:'number', defaultValue:'1', min:'1', max:'100'})),
     h('button', {class:'pri', type:'submit', disabled:blocked}, retry ? '在当前板上复测' : '在当前板上执行'));

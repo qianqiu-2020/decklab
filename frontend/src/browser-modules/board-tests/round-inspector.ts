@@ -82,7 +82,8 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
       const channels = [...new Set((data.commands || []).filter(step => step.round === row.round)
         .map(step => ({'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'}[step.kind])))];
       view.note = [summary, '计划 ' + view.platformTaskId,
-        channels.length ? '本轮命令通道 · ' + channels.join('、') : '没有匹配的本轮命令回执',
+        data.execution_mode === 'ai_visual' ? '图形用例 · 远程桌面' :
+          channels.length ? '本轮命令通道 · ' + channels.join('、') : '没有匹配的本轮命令回执',
         data.round.started_at, data.round.ended_at].filter(Boolean).join(' · ');
       view.evidence = data;
       paintInspector();

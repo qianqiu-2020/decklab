@@ -49,6 +49,10 @@ type boardLeasePublic struct {
 type boardLeaseReply struct {
 	InputOwner     *boardLeasePublic `json:"input_owner"`
 	ExecutionLease *boardLeaseProof  `json:"execution_lease,omitempty"`
+	// Internal only. The collector checks the station's current Edge grant
+	// before disclosing a visual plan's device code to its execution worker.
+	VisualDevice string `json:"-"`
+	VisualOrigin string `json:"-"`
 	// CenterHold answers a status request: a center allocation holds the
 	// board, or the named task ran under one, so only the center recovers it.
 	CenterHold bool `json:"center_hold,omitempty"`
@@ -416,6 +420,9 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 			return boardLeaseReply{}, err
 		}
 		reply = boardLeaseReply{InputOwner: publicBoardLease(req.Serial, row), ExecutionLease: proof}
+		if req.FleetClaim == nil && strings.HasPrefix(req.Actor, "shared-agent/") {
+			reply.VisualDevice, reply.VisualOrigin = issuedVisualTarget(ctx, tx, req.Serial, req.ConnectionID)
+		}
 	case "renew":
 		if _, err := tx.ExecContext(ctx, `UPDATE board_input_owners SET expires=?,updated=? WHERE serial=?`,
 			decision.Expires, now, req.Serial); err != nil {

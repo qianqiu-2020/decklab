@@ -5,6 +5,17 @@ import (
 	"fmt"
 )
 
+// Link only to the configured site, never to a URL supplied by a case or
+// an AI response. The browser uses its own platform login to view evidence.
+func (p *Platform) VisualPlanURL(result object) string {
+	id := number(result["platform_task_id"])
+	if !p.personal || id <= 0 || result["platform_origin"] != p.fingerprint ||
+		result["personal"] != true || result["execution_mode"] != "ai_visual" {
+		return ""
+	}
+	return fmt.Sprintf("%s/task/taskdetail?id=%d", p.origin, id)
+}
+
 // A plan always names exactly one personal device. An empty deviceCodes
 // array would authorize the scheduler to pick another board.
 func (p *Platform) createPersonal(ctx context.Context, plan Plan) (int64, error) {
@@ -67,7 +78,14 @@ func (p *Platform) verifyPersonal(ctx context.Context, plan Plan, recovering boo
 		if e != nil {
 			return 0, 0, e
 		}
-		if item["runnable"] != true || plan.ScriptSHA256 == "" || item["script_sha256"] != plan.ScriptSHA256 {
+		if item["runnable"] != true {
+			return 0, 0, badPlan
+		}
+		if plan.VisualSHA256 != "" {
+			if plan.ScriptSHA256 != "" || item["execution_mode"] != "ai_visual" || item["visual_sha256"] != plan.VisualSHA256 {
+				return 0, 0, &Error{409, "图形用例已更改，计划未启动。请重新查看用例步骤和预期结果"}
+			}
+		} else if plan.ScriptSHA256 == "" || item["execution_mode"] != "script" || item["script_sha256"] != plan.ScriptSHA256 {
 			return 0, 0, badPlan
 		}
 	}
@@ -129,6 +147,9 @@ func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64)
 	rounds := make([]object, plan.Rounds)
 	for i := range rounds {
 		rounds[i] = object{"round": i + 1, "status": state, "job_id": job, "task_case_id": remote}
+	}
+	if plan.VisualSHA256 != "" && plan.Rounds == 1 && number(item["status"]) == 6 && len(failed) == 0 {
+		rounds[0]["reason"] = "TitanX 标记为 NA/NT，请在计划详情核对未执行原因"
 	}
 	for _, v := range failed {
 		n := number(v)

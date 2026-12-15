@@ -1077,9 +1077,16 @@ async function until(check, description) {
     const teamId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     const teamCase = {id:7, name:'验证桌面服务', code:'FIXTURE-7', automated:true, review_status:2, runnable:true,
       prerequisite:'可读取系统服务', steps:[{command:'true', expected:'退出码为 0'}]};
+    const visualCase = {...teamCase, id:8, code:'FIXTURE-8', name:'验证语言搜索', personal:true,
+      execution_mode:'ai_visual', visual_sha256:'a'.repeat(64), desktop_access:'allowed',
+      prerequisite:'首次启动', steps:[{command:'搜索语言', expected:'出现匹配项'}]};
+    const visualTaskId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
     const teamTask = {id:teamId, kind:'team-plan', state:'completed', progress:{total:2}, result:{source:'titanx',
       case_name:teamCase.name, platform_device:'fixture-board', platform_task_id:19, completed_rounds:2,
       recent_rounds:[{round:1,status:'passed'}, {round:2,status:'passed'}]}};
+    const visualTask = {...teamTask, id:visualTaskId, progress:{total:1},
+      result:{...teamTask.result, personal:true, execution_mode:'ai_visual', platform_task_id:20,
+        case_name:visualCase.name, recent_rounds:[{round:1,status:'passed'}], completed_rounds:1}};
     const sessions = JSON.parse(sessionStorage.getItem('demo-agent-chats') || '{}');
     const time = Date.now();
     const originalFrame = {id:'fixture-frame',width:1280,height:800};
@@ -1128,19 +1135,28 @@ async function until(check, description) {
         if (view === 'detail' && url.searchParams.get('id') === '7' &&
             url.searchParams.get('serial') === 'DEMO-002' && url.searchParams.get('connection_id'))
           return Promise.resolve(Response.json({configured:true, case:teamCase, mapped:true}));
+        if (view === 'detail' && url.searchParams.get('id') === '8')
+          return Promise.resolve(Response.json({configured:true, mapped:true, case:window.demoVisualAllowed ? visualCase :
+            {...visualCase, runnable:false, desktop_access:'disabled'}}));
+        if (view === 'round' && url.searchParams.get('task_id') === visualTaskId)
+          return Promise.resolve(Response.json({round:{round:1}, execution_mode:'ai_visual', logs:['fixture visual result'],
+            visual_sha256:visualCase.visual_sha256, plan_url:'https://example.test/task/taskdetail?id=20'}));
         if (view === 'round' && url.searchParams.get('task_id') === teamId && url.searchParams.get('serial') === 'DEMO-002') {
           const round = Number(url.searchParams.get('round'));
           return Promise.resolve(Response.json({round:{}, commands:[{id:'fixture-step-' + round, round, kind:'ssh-command',
             phase:'execute', exit_code:0, command:'true', stdout:'fixture-stdout-' + round, stderr:'fixture-stderr-' + round}],
             logs:['fixture-platform-log-' + round], serial:{data:'fixture-UART-' + round}}));
         }
-        if (!view) return Promise.resolve(Response.json({configured:true, page:1, page_size:20, total:1, cases:[teamCase]}));
+        if (!view) return Promise.resolve(Response.json({configured:true, page:1, page_size:20, total:2, cases:[teamCase,visualCase]}));
         return Promise.resolve(Response.json({error:'TitanX 读取参数不匹配'}, {status:400}));
       }
       if (url.pathname === '/api/task-start' && options?.method === 'POST') {
         const body = JSON.parse(options.body);
         if (body.source === 'titanx') {
           window.boardTestsTeamRequest = body;
+          if (body.case === visualCase.id && body.visual_sha256 === visualCase.visual_sha256 && body.rounds === 1 &&
+              body.kind === 'board-test' && body.serial === 'DEMO-002' && body.connection_id && body.request_id)
+            return Promise.resolve(Response.json({task:visualTask}));
           if (body.kind !== 'board-test' || body.case !== 7 || body.rounds !== 2 ||
               body.serial !== 'DEMO-002' || !body.connection_id || !body.request_id)
             return Promise.resolve(Response.json({error:'TitanX 执行参数不匹配'}, {status:400}));
@@ -1149,6 +1165,8 @@ async function until(check, description) {
       }
       if (url.pathname === '/api/task' && url.searchParams.get('id') === teamId)
         return Promise.resolve(Response.json({task:teamTask}));
+      if (url.pathname === '/api/task' && url.searchParams.get('id') === visualTaskId)
+        return Promise.resolve(Response.json({task:visualTask}));
       if (url.pathname === '/api/visual-case-catalog')
         return Promise.resolve(Response.json({revision:'browser-fixture', cases:[loginCase, desktopCase]}));
       if (url.pathname === '/api/visual-login-account') {
@@ -1380,6 +1398,9 @@ async function until(check, description) {
   await evaluate(`document.querySelector('#board-tests-team-tab').click()`);
   await until(() => evaluate(`!!document.querySelector('#board-tests-team-group option[value="3"]') &&
     !!document.querySelector('#board-tests-team-list button')`), 'TitanX team cases and groups loaded');
+  await evaluate(`document.querySelectorAll('#board-tests-team-list button')[1].click()`);
+  await until(() => evaluate(`document.querySelector('#board-tests-team-detail').textContent.includes('允许 Agent 使用桌面') &&
+    !document.querySelector('.team-run-actions')`), 'a disabled desktop never offers a visual run');
   await evaluate(`const group = document.querySelector('#board-tests-team-group');
     group.value = '3'; group.dispatchEvent(new Event('change'));`);
   await until(() => evaluate(`document.querySelector('#board-tests-team-list button small')?.textContent.includes('顺序 1 · 2 次')`),
@@ -1399,6 +1420,7 @@ async function until(check, description) {
   assert.match(await evaluate('window.boardTestsConfirmation'), /demo-k3.*验证桌面服务.*2 轮/);
   const planRequest = await evaluate('window.boardTestsTeamRequest');
   assert.equal(planRequest.case, 7);
+  assert.equal(planRequest.visual_sha256, undefined);
   assert.ok(planRequest.request_id && planRequest.connection_id);
   await evaluate(`document.querySelector('#board-tests-rounds button[data-round="1"]').click()`);
   await until(() => evaluate(`document.querySelector('#board-tests-command-results').textContent.includes('fixture-stdout-1') &&
@@ -1409,6 +1431,28 @@ async function until(check, description) {
     return result.textContent.includes('fixture-stderr-1') && result.textContent.includes('fixture-platform-log-1') &&
       result.textContent.includes('fixture-UART-1') && !result.textContent.includes('fixture-stdout-2');
   })()`));
+  await evaluate(`(() => {
+    window.demoVisualAllowed = true;
+    document.querySelector('#board-tests-team-tab').click();
+    const group = document.querySelector('#board-tests-team-group');
+    group.value = ''; group.dispatchEvent(new Event('change'));
+  })()`);
+  await until(() => evaluate(`document.querySelectorAll('#board-tests-team-list button').length === 2`), 'team case list refreshed');
+  await evaluate(`document.querySelectorAll('#board-tests-team-list button')[1].click()`);
+  await until(() => evaluate(`document.querySelector('.team-run-actions')?.textContent.includes('创建测试账户')`),
+    'visual run explains desktop changes before submission');
+  await evaluate(`(() => {
+    const restore = window.confirm;
+    window.confirm = message => { window.boardTestsConfirmation = message; return true; };
+    try { document.querySelector('.team-run-actions button').click(); } finally { window.confirm = restore; }
+  })()`);
+  await until(() => evaluate(`(() => {
+    const result = document.querySelector('#board-tests-command-results');
+    return result.textContent.includes('fixture visual result') && !result.textContent.includes('脚本正文') &&
+      result.querySelector('a')?.href === 'https://example.test/task/taskdetail?id=20';
+  })()`), 'personal visual evidence links the original plan without claiming shell output');
+  assert.match(await evaluate('window.boardTestsConfirmation'), /创建测试账户/);
+  assert.equal(await evaluate('window.boardTestsTeamRequest.visual_sha256'), 'a'.repeat(64));
   await evaluate("document.querySelector('#board-tests-close').click()");
   await evaluate('document.querySelector("#b-device-agent").click()');
   await evaluate(`document.querySelector('#device-agent-config').open = true;

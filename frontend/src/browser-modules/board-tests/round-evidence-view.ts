@@ -46,6 +46,17 @@ function TeamEvidence({data, states}: {data: TeamRound; states: Record<string, s
   const phases: Record<string, string> = {network:'网络准备与检查', probe:'探测执行通道', prepare:'创建目录', upload:'上传并校验脚本', syntax:'检查脚本语法',
     execute:'执行脚本', cleanup:'清理脚本', command:'板端命令'};
   const channelNames: Record<ReceiptKind, string> = {'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'};
+  if (data.execution_mode === 'ai_visual') {
+    return h(Fragment, null,
+      h('p', null, 'TitanX 图形用例 · 在计划详情中选择对应轮次，查看步骤、判定原因和可用的回放。'),
+      data.plan_url && /^https:\/\/[^@/?#\s]+\/task\/taskdetail\?id=[1-9]\d*$/.test(data.plan_url)
+        && h('a', {href:data.plan_url, target:'_blank', rel:'noopener noreferrer'}, '打开 TitanX 计划详情'),
+      logSection('platform', '图形用例执行日志', data.logs?.join('\n') || '当前轮次暂无平台日志。', true),
+      data.visual_sha256 && logSection('definition', '用例定义 SHA-256', data.visual_sha256),
+      data.serial?.data && logSection('serial', '同期板卡串口日志', data.serial.data),
+      data.serial?.limited && h('p', null, '串口归档预览已截断。'),
+      ...(data.warnings || []).map((warning, index) => h('p', {key:index}, warning)));
+  }
   const identityChannels: Record<string, string> = {uart:'UART 串口',adb:'ADB'};
   const label = (step: TeamCommand) => (step.scope === 'reservation' ? '同次占用 · ' : step.round ? '' : '作业共用 · ') +
     (phases[step.phase || ''] || '板端命令') + ' · ' + (channelNames[step.kind] || '通道未知') + ' · ' +

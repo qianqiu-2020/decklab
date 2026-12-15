@@ -182,6 +182,99 @@ func TestPersonalPlanAndLog(t *testing.T) {
 	}
 }
 
+func TestPersonalVisualDefinition(t *testing.T) {
+	ctx := t.Context()
+	var revision atomic.Int32
+	p := personalFixture(t, func(name string, args object) any {
+		switch name {
+		case "getTaskOverview":
+			return exampleOverview(0)
+		case "getCase":
+			if args["caseCode"] != "TC-1" {
+				t.Error("unexpected case")
+			}
+			steps := []object{{"stepInfo": "Open search", "expectedResult": "Ready"}, {"stepInfo": "Clear", "expectedResult": "Empty"}}
+			// Visual automation is defined by the ordered steps, not the
+			// script implementation flags or a draft undergoing review.
+			info := object{"caseId": 18, "caseCode": "TC-1", "caseName": "Search", "reviewStatus": 2,
+				"executionMode": "ai_visual", "testPreCondition": "Desktop", "steps": steps}
+			switch revision.Load() {
+			case 1:
+				steps[0], steps[1] = steps[1], steps[0]
+			case 2:
+				steps[1]["expectedResult"] = "Different"
+			case 3:
+				info["testPreCondition"] = "Different"
+			case 4:
+				steps[0]["stepInfo"] = "  "
+			case 5:
+				steps[1]["expectedResult"] = nil
+			case 6:
+				info["steps"] = []object{}
+			case 7:
+				info["testPreCondition"] = "\n "
+			case 8:
+				info["reviewStatus"] = 1
+			case 9:
+				info["executionMode"] = "other"
+			}
+			return object{"caseInfo": info, "pendingDraft": "omitted"}
+		default:
+			t.Errorf("visual case must not fetch a script or start a plan here: %s", name)
+			return nil
+		}
+	})
+	item, err := p.personalDetail(ctx, 18, "TC-1")
+	digest := str(item["visual_sha256"])
+	if err != nil || item["runnable"] != true || item["target"] != "desktop" || len(digest) != 64 || item["script_sha256"] != nil {
+		t.Fatalf("visual detail %v: %v", item, err)
+	}
+	plan := Plan{ID: 91, Name: "DeckLab-sample", CaseID: 18, CaseCode: "TC-1", Code: personalCode, Rounds: 2, VisualSHA256: digest}
+	if got, _, err := p.Verify(ctx, plan, false); err != nil || got != remoteCase {
+		t.Fatalf("verify visual plan: %v", err)
+	}
+	for _, altered := range []Plan{
+		{ID: 91, Name: plan.Name, CaseID: 18, CaseCode: "TC-1", Code: personalCode, Rounds: 2, ScriptSHA256: digest},
+		{ID: 91, Name: plan.Name, CaseID: 18, CaseCode: "TC-1", Code: personalCode, Rounds: 2, ScriptSHA256: digest, VisualSHA256: digest},
+	} {
+		if _, _, err := p.Verify(ctx, altered, false); err == nil {
+			t.Error("accepted script digest for a visual plan")
+		}
+	}
+	for i := int32(1); i <= 9; i++ {
+		revision.Store(i)
+		item, err := p.personalDetail(ctx, 18, "TC-1")
+		if err != nil || item["runnable"] != (i <= 3) || i > 3 && item["visual_sha256"] != nil {
+			t.Fatalf("revision %d: %v %v", i, item, err)
+		}
+		if _, _, err := p.Verify(ctx, plan, false); err == nil {
+			t.Errorf("started changed definition %d", i)
+		}
+	}
+}
+
+func TestPersonalVisualInconclusiveAndEvidence(t *testing.T) {
+	p := personalFixture(t, func(name string, args object) any {
+		row := exampleOverview(2)
+		item := row["cases"].([]object)[0]
+		item["status"], item["times"], item["totalRounds"] = 6, 1, 1
+		return row
+	})
+	plan := Plan{Name: "DeckLab-sample", Code: personalCode, CaseCode: "TC-1", ID: 91, Rounds: 1, VisualSHA256: strings.Repeat("a", 64)}
+	rounds, e := p.Records(t.Context(), plan, remoteCase)
+	if e != nil || len(rounds) != 1 || rounds[0]["status"] != "uncertain" || !strings.Contains(str(rounds[0]["reason"]), "NA/NT") {
+		t.Fatalf("NA must not pass: %v %v", rounds, e)
+	}
+	result := object{"platform_task_id": json.Number("91"), "personal": true, "execution_mode": "ai_visual", "platform_origin": p.Fingerprint()}
+	if got := p.VisualPlanURL(result); got != p.origin+"/task/taskdetail?id=91" {
+		t.Fatalf("unexpected plan link %s", got)
+	}
+	result["platform_origin"] = "other"
+	if p.VisualPlanURL(result) != "" {
+		t.Error("sent an old plan ID to another site")
+	}
+}
+
 func TestPersonalBoundaries(t *testing.T) {
 	for _, reply := range []string{"denied", "hidden", "drop", "redirect"} {
 		t.Run(reply, func(t *testing.T) {

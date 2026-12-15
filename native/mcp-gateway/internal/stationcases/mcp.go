@@ -3,6 +3,7 @@ package stationcases
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -207,9 +208,32 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 	item["steps"], item["prerequisite"] = steps, str(active["testPreCondition"])
 	item["execution_mode"] = active["executionMode"]
 	item["personal"] = true
-	if active["executionMode"] != "script" {
+	switch active["executionMode"] {
+	case "ai_visual":
+		// TitanX runs these steps against the personal desktop. In particular,
+		// stepInfo is a UI instruction, never a shell command or a local case ID.
+		item["target"] = "desktop"
 		item["runnable"] = false
-	} else if item["runnable"] == true {
+		if item["reviewed"] != true || strings.TrimSpace(str(item["prerequisite"])) == "" || len(steps) == 0 {
+			return item, nil
+		}
+		for _, step := range steps {
+			if strings.TrimSpace(str(step["command"])) == "" || strings.TrimSpace(str(step["expected"])) == "" {
+				return item, nil
+			}
+		}
+		// Bind the exact ordered instructions, including the precondition and
+		// expected outcomes, to the definition the caller reviewed.
+		definition, err := json.Marshal([]any{code, item["name"], item["prerequisite"], steps})
+		if err != nil {
+			return nil, invalid
+		}
+		item["visual_sha256"] = fmt.Sprintf("%x", sha256.Sum256(definition))
+		item["runnable"] = true
+	case "script":
+		if item["runnable"] != true {
+			return item, nil
+		}
 		script, err := p.tool(ctx, "getCaseScript", object{"caseCode": code})
 		if err != nil {
 			return nil, err
@@ -217,6 +241,8 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 		target, digest := scriptTarget(script, code)
 		item["target"], item["script_sha256"] = target, digest
 		item["runnable"] = target == "board"
+	default:
+		item["runnable"] = false
 	}
 	return item, nil
 }

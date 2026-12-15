@@ -86,6 +86,9 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 			}
 		} else {
 			body["source"] = "titanx"
+			if name == "run_team_test_case" && args["visual_sha256"] != nil {
+				body["visual_sha256"] = args["visual_sha256"]
+			}
 			if name == "retry_team_test_case" {
 				body["retry"] = pick(args, "plan_id", "job_id", "record_id")
 			}

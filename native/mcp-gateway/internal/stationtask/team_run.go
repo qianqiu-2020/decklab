@@ -369,6 +369,26 @@ func readTeamRun(ctx context.Context, tx *sql.Tx, id string) (teamRunRow, error)
 	return row, err
 }
 
+// Read the unique hold in the claim transaction. A queued, cancelled,
+// completed or unresolved plan cannot delegate desktop access to a new lease.
+func issuedVisualTarget(ctx context.Context, tx *sql.Tx, serial, connection string) (string, string) {
+	var id string
+	if err := tx.QueryRowContext(ctx, `SELECT task_id FROM flash_resource_holds WHERE resource=? AND state='active'`,
+		"team-plan:"+serial).Scan(&id); err != nil {
+		return "", ""
+	}
+	row, err := readTeamRun(ctx, tx, id)
+	p := row.Details.NativeTeam
+	var digest string
+	if err != nil || row.Kind != "team-plan" || row.State != "running" || row.Cancelled ||
+		!p.Delegated || p.Phase != "issued" || p.Serial != serial || p.ConnectionID != connection ||
+		string(row.Result["personal"]) != "true" || string(row.Result["execution_mode"]) != `"ai_visual"` ||
+		json.Unmarshal(row.Result["visual_sha256"], &digest) != nil || !desktopDigest.MatchString(digest) {
+		return "", ""
+	}
+	return p.PlatformDevice, p.PlatformOrigin
+}
+
 func validateTeamHolds(ctx context.Context, tx *sql.Tx, id string, plan teamRunPlan, state string) error {
 	holds, err := manualRecoveryHolds(ctx, tx, id)
 	if err != nil {
@@ -416,7 +436,7 @@ func updateTeamResult(row *teamRunRow, raw json.RawMessage, creating bool) error
 	}
 	for key, value := range next {
 		switch key {
-		case "source", "case_id", "case_code", "case_name", "script_url", "script_sha256", "personal", "platform_origin", "platform_device", "platform_plan", "platform_task_id", "retry_of":
+		case "source", "case_id", "case_code", "case_name", "script_url", "script_sha256", "execution_mode", "visual_sha256", "personal", "platform_origin", "platform_device", "platform_plan", "platform_task_id", "retry_of":
 			if !creating && !sameTeamJSON(row.Result[key], value) {
 				return staleTeamRun
 			}

@@ -123,6 +123,17 @@ func TestPersonalSetupAndRotation(t *testing.T) {
 		if err != nil || grant.Scope != "all" || grant.Role != "maintainer" || grant.Serial != "" || grant.Issuer != "" {
 			t.Fatal("expected one station-issued all-device maintainer grant", err)
 		}
+		site, err := s.Configured("")
+		if err != nil || site == nil {
+			t.Fatal("personal site not available", err)
+		}
+		origin := site.Fingerprint()
+		if s.PersonalWorker(ctx, grants, grant.Actor, "ONE", node+":1", origin) != (obj(state["slots"])["1"] == "ONE") ||
+			s.PersonalWorker(ctx, grants, "shared-agent/0000000000000000", "ONE", node+":1", origin) ||
+			s.PersonalWorker(ctx, grants, grant.Actor, "ONE", node+":2", origin) ||
+			s.PersonalWorker(ctx, grants, grant.Actor, "ONE", node+":1", "other-site") {
+			t.Fatal("visual handoff did not match active worker, site and slot")
+		}
 		b, _ := os.ReadFile(path)
 		if strings.Count(string(b), token) != 1 || strings.Contains(string(b), "slot_tokens") {
 			t.Fatal("expected exactly one grant in worker configuration")

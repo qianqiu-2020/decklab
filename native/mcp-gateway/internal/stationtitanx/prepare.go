@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationaccess"
+	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationowner"
 )
 
@@ -150,6 +151,37 @@ func (s Station) RevokeWorker(ctx context.Context, grants *stationaccess.Store, 
 	}
 	_, e = s.personalGrant(ctx, grants, node, object{}, state)
 	return e
+}
+
+// PersonalWorker matches the actual grant and the provisioned slot. Other
+// all-device maintainers must never be identified by their display name.
+func (s Station) PersonalWorker(ctx context.Context, grants *stationaccess.Store, actor, serial, device, origin string) bool {
+	if grants == nil || serial == "" || device == "" {
+		return false
+	}
+	cfg, _, err := s.Read()
+	if err != nil || !personal(cfg) {
+		return false
+	}
+	site, err := stationcases.NewPersonal(str(cfg["api_url"]), str(cfg["mcp_token"]))
+	if err != nil || site.Fingerprint() != origin {
+		return false
+	}
+	state, err := load(s.personalState())
+	if err != nil || state == nil || state["node_id"] != cfg["node_id"] {
+		return false
+	}
+	slots, applied, err := current(cfg, state)
+	if err != nil {
+		return false
+	}
+	for k, sn := range active(cfg, slots) {
+		if sn == serial && applied[k] == serial && code(cfg, k) == device {
+			g, err := grants.Lookup(ctx, str(state["station_token"]), "", nil)
+			return err == nil && g.Actor == actor && g.Scope == "all" && g.Role == "maintainer" && g.Issuer == "" && g.Serial == ""
+		}
+	}
+	return false
 }
 
 // The personal worker is a local workstation component. It shares one grant

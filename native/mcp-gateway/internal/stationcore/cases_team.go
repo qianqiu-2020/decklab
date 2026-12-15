@@ -119,6 +119,14 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 				return nil, e
 			}
 		}
+		if item := child(out, "case"); p.Personal() && item["execution_mode"] == "ai_visual" {
+			config, _, err := s.desktopConfig(v.serial())
+			if err != nil {
+				return nil, err
+			}
+			item["desktop_access"] = desktopAccess(config)
+			item["runnable"] = item["runnable"] == true && item["desktop_access"] == "allowed" && m != nil
+		}
 		if !s.current(v) {
 			return nil, problem(409, "当前板卡连接已变化")
 		}
@@ -142,7 +150,7 @@ func (j *job) teamCase() (*string, error) {
 	if !r.owner && (!caseAgent.MatchString(r.actor) || retry) {
 		return nil, problem(403, "运行团队用例需要主访问身份或已登记板卡的授权")
 	}
-	if !r.only("source", "case", "rounds", "retry") || a.Proof != nil {
+	if !r.only("source", "case", "rounds", "retry", "visual_sha256") || a.Proof != nil {
 		return nil, problem(400, "未知团队用例参数或已持有板卡执行占用")
 	}
 	id, ei := intField(r.data, "case", 0, 1, 999999999999999999)
@@ -152,6 +160,13 @@ func (j *job) teamCase() (*string, error) {
 	}
 	c := &teamCase{plan: stationcases.Plan{CaseID: id, Rounds: int(rounds)}}
 	doc := object{"source": "titanx", "serial": a.Serial, "generation": a.ConnectionID, "case": id, "rounds": rounds}
+	if _, present := r.data["visual_sha256"]; present {
+		c.plan.VisualSHA256 = text(r.data, "visual_sha256")
+		if !stationtask.ValidDigest(c.plan.VisualSHA256) {
+			return nil, problem(400, "请重新查看图形用例并提交其中的 visual_sha256")
+		}
+		doc["visual_sha256"] = c.plan.VisualSHA256
+	}
 	if retry {
 		c.ref = child(r.data, "retry")
 		if !stationcases.ValidReference(c.ref) {
@@ -170,6 +185,11 @@ func (j *job) teamCase() (*string, error) {
 }
 
 func (c *teamCase) check(ctx context.Context, j *job) (string, bool, error) {
+	if c.plan.VisualSHA256 != "" {
+		if err := j.s.checkTeamDesktop(j.target.serial()); err != nil {
+			return "", false, err
+		}
+	}
 	if j.s.config.ADB == nil {
 		return "", false, problem(503, "控制机缺少 adb")
 	}
@@ -192,6 +212,45 @@ func (c *teamCase) check(ctx context.Context, j *job) (string, bool, error) {
 	}
 	return project, delegated, nil
 }
+
+// The remote desktop always runs as the Edge agent, even when the station
+// owner submits the plan. Recheck the live setting before creating and issuing.
+func (s *Station) checkTeamDesktop(serial string) error {
+	config, _, err := s.desktopConfig(serial)
+	if err != nil {
+		return err
+	}
+	if desktopAccess(config) != "allowed" {
+		return problem(403, "请先在本板的远程桌面设置中启用「允许 Agent 使用桌面」")
+	}
+	if s.desktops.get(serial) != nil {
+		return problem(409, "该板桌面正在使用，请关闭原桌面会话后再启动图形用例")
+	}
+	return nil
+}
+
+func (c *teamCase) verifyDefinition() error {
+	if c.platform.Personal() && c.item["execution_mode"] == "ai_visual" {
+		if c.item["runnable"] != true {
+			return problem(409, "图形用例需要通过评审并填写前提、操作步骤和每步预期结果")
+		}
+		if c.plan.VisualSHA256 == "" || c.item["visual_sha256"] != c.plan.VisualSHA256 {
+			return problem(409, "请重新查看图形用例，核对步骤并使用最新的 visual_sha256")
+		}
+		return nil
+	}
+	if c.plan.VisualSHA256 != "" {
+		return problem(409, "所选用例已不是个人设备图形用例，请重新查看")
+	}
+	if c.platform.Personal() && c.item["runnable"] != true {
+		return problem(409, "请检查个人工位的用例类型、评审状态和板端脚本")
+	}
+	if c.item["runnable"] != true {
+		return problem(409, "此用例尚未完成自动化或评审状态不允许运行")
+	}
+	return nil
+}
+
 func (c *teamCase) prepare(j *job) error {
 	ctx, serial := j.r.ctx, j.target.serial()
 	p, e := j.s.config.workbench.Configured(j.s.settingsPath())
@@ -226,11 +285,8 @@ func (c *teamCase) prepare(j *job) error {
 	}
 	c.plan.CaseCode = text(c.item, "code")
 	c.plan.ScriptSHA256 = text(c.item, "script_sha256")
-	if c.platform.Personal() && c.item["runnable"] != true {
-		return problem(409, "个人工位仅运行可核对的板端 Shell 脚本，请检查用例类型、评审状态和脚本")
-	}
-	if c.item["runnable"] != true {
-		return problem(409, "此用例尚未完成自动化或评审状态不允许运行")
+	if e = c.verifyDefinition(); e != nil {
+		return e
 	}
 	_, c.delegated, e = c.check(ctx, j)
 	return e
@@ -288,7 +344,12 @@ func (c *teamCase) execute(j *job) (object, error) {
 	result := object{"source": "titanx", "case_id": plan.CaseID, "case_code": c.item["code"], "script_url": c.item["script_url"], "case_name": c.item["name"], "platform_device": plan.Code, "platform_plan": plan.Name}
 	if p.Personal() {
 		delete(result, "script_url")
-		result["script_sha256"] = plan.ScriptSHA256
+		if plan.VisualSHA256 != "" {
+			result["execution_mode"] = "ai_visual"
+			result["visual_sha256"] = plan.VisualSHA256
+		} else {
+			result["script_sha256"] = plan.ScriptSHA256
+		}
 		result["personal"] = true
 		result["platform_origin"] = p.Fingerprint()
 	}

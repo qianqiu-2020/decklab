@@ -9,8 +9,9 @@ import (
 )
 
 func TestCaseMCPSubmit(t *testing.T) {
-	for _, mode := range []string{"local", "delegated", "other-board", "wrong-kind", "stale"} {
+	for _, mode := range []string{"local", "delegated", "visual", "other-board", "wrong-kind", "stale"} {
 		t.Run(mode, func(t *testing.T) {
+			team := mode == "delegated" || mode == "visual"
 			a := Attachment{Serial: "board", Key: "demo", Connection: "live"}
 			calls, lookups := 0, 0
 			server := InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -23,8 +24,11 @@ func TestCaseMCPSubmit(t *testing.T) {
 					if json.NewDecoder(r.Body).Decode(&body) != nil || body["actor"] != "web" || body["kind"] != "board-test" || body["serial"] != a.Serial || body["connection_id"] != a.Connection || body["request_id"] != "case-attempt" {
 						t.Error("wrong board request")
 					}
-					if mode == "delegated" && body["source"] != "titanx" {
+					if team && body["source"] != "titanx" {
 						t.Error("not a team case")
+					}
+					if mode == "visual" && body["visual_sha256"] != strings.Repeat("a", 64) || mode != "visual" && body["visual_sha256"] != nil {
+						t.Error("wrong visual revision")
 					}
 					w.WriteHeader(503)
 				case "/api/task":
@@ -33,7 +37,7 @@ func TestCaseMCPSubmit(t *testing.T) {
 						t.Error("wrong original request")
 					}
 					board, kind := "board", "board-test"
-					if mode == "delegated" || mode == "wrong-kind" {
+					if team || mode == "wrong-kind" {
 						kind = "team-plan"
 					}
 					if mode == "other-board" {
@@ -47,15 +51,18 @@ func TestCaseMCPSubmit(t *testing.T) {
 			session := server.Session("Bearer sample", "web", "")
 			name := "run_local_test_case"
 			args := Object{"device": "demo", "connection_id": "live", "request_id": "case-attempt", "case_id": "rtc-wake", "rounds": json.Number("1")}
-			if mode == "delegated" {
+			if team {
 				name = "run_team_test_case"
 				args["case_id"] = json.Number("5")
+			}
+			if mode == "visual" {
+				args["visual_sha256"] = strings.Repeat("a", 64)
 			}
 			if mode == "stale" {
 				args["connection_id"] = "old"
 			}
 			_, e := session.Case(t.Context(), a, name, args)
-			if (e == nil) != (mode == "local" || mode == "delegated") {
+			if (e == nil) != (mode == "local" || team) {
 				t.Fatalf("unexpected %v", e)
 			}
 			if mode == "stale" {

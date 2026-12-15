@@ -276,6 +276,58 @@ func TestTeamRunRestartDoesNotResendAndRecoveryNeedsTheOriginalRemotePlan(t *tes
 	}
 }
 
+func TestTeamRunKeepsReviewedVisualDefinition(t *testing.T) {
+	conn, req, lease := teamFixture(t)
+	req.PlatformDevice = "pc-example:4"
+	if _, err := teamRunJournal(t.Context(), conn, req); err != nil {
+		t.Fatal(err)
+	}
+	teamAction(t, conn, req, "claim", nil)
+	digest := strings.Repeat("a", 64)
+	teamAction(t, conn, req, "creating", func(v *teamRunRequest) {
+		v.Result = teamStartResult(req, fmt.Sprintf(`,"personal":true,"execution_mode":"ai_visual","visual_sha256":%q`, digest))
+	})
+	var mode, saved string
+	if err := conn.QueryRowContext(t.Context(), `SELECT json_extract(result,'$.execution_mode'),json_extract(result,'$.visual_sha256')
+		FROM tasks WHERE id=?`, req.TaskID).Scan(&mode, &saved); err != nil || mode != "ai_visual" || saved != digest {
+		t.Fatalf("lost visual receipt: %s, %s, %v", mode, saved, err)
+	}
+	lease.Actor = "shared-agent/" + strings.Repeat("b", 16)
+	claim := func(want bool) {
+		t.Helper()
+		reply, err := mutateBoardLease(t.Context(), conn, lease)
+		if err != nil || reply.ExecutionLease == nil {
+			t.Fatal("board claim", err)
+		}
+		if want && (reply.VisualDevice != req.PlatformDevice || reply.VisualOrigin != req.PlatformOrigin) ||
+			!want && (reply.VisualDevice != "" || reply.VisualOrigin != "") {
+			t.Error("unexpected desktop handoff")
+		}
+		if _, err := mutateBoardLease(t.Context(), conn, boardLeaseRequest{Action: "release", Actor: lease.Actor,
+			Serial: lease.Serial, ClientID: lease.ClientID, Proof: reply.ExecutionLease}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	platform := func(v *teamRunRequest) { v.PlatformID = 42 }
+	teamAction(t, conn, req, "created", platform)
+	claim(false)
+	teamAction(t, conn, req, "issue", platform)
+	claim(true)
+	tx, err := conn.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device, _ := issuedVisualTarget(t.Context(), tx, req.Serial, "other-connection"); device != "" {
+		t.Error("visual delegation crossed a reconnect")
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	status := 2
+	teamAction(t, conn, req, "terminal", func(v *teamRunRequest) { platform(v); v.PlatformStatus = &status })
+	claim(false)
+}
+
 func TestTeamRunRecordsSuccessfulRoundsAndReplaysLegacyRequest(t *testing.T) {
 	conn, req, _ := teamFixture(t)
 	ctx := t.Context()

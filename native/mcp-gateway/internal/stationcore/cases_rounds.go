@@ -207,6 +207,13 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 		}
 	}
 	out := object{"round": row, "script_url": script, "script": object{}}
+	if result["personal"] == true && result["execution_mode"] == "ai_visual" {
+		out["execution_mode"] = "ai_visual"
+		out["visual_sha256"] = result["visual_sha256"]
+		if p != nil {
+			out["plan_url"] = p.VisualPlanURL(result)
+		}
+	}
 	warnings := []string{}
 	commands := []object{}
 	known := map[string]bool{}

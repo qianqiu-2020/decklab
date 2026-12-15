@@ -313,8 +313,15 @@ See [team workstation configuration](../modules/platform-integration.md#团队�
 In [personal mode](../modules/titanx-workbench.md#接入个人设备) this API uses
 the station's MCP credential. Query `view=cases` before `view=detail` to
 resolve a numeric case ID to its platform code. Personal mode supports
-individual board Shell cases. The collector checks the script target and
-digest before starting the plan. After dispatch, stop the plan in TitanX.
+individual board Shell cases and reviewed `ai_visual` cases. The collector
+checks the script target and digest for Shell cases. For visual cases,
+include the board identity and connection in the detail query, verify
+`case.desktop_access` is `allowed` and `case.runnable` is true, and send
+the returned `case.visual_sha256` in the task body as `visual_sha256`.
+This binds the ordered steps, prerequisites and expectations to the request.
+TitanX can complete desktop setup and create a test account. The round
+response includes the platform log and a `plan_url` on the original site.
+After dispatch, stop the plan in TitanX.
 Inspect the existing task and plan after an uncertain reply.
 
 The primary Web client can query `GET /api/team-test-cases` with

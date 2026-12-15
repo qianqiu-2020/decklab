@@ -231,17 +231,20 @@ func (s *Station) describeDesktopAccess(rows []object) {
 		if sn == "" {
 			continue
 		}
-		c := stationconfig.ObjectAt(boards, sn)
-		switch {
-		case c == nil:
-			row["desktop_access"] = "unconfigured"
-		case c["allow_agent"] == true:
-			row["desktop_access"] = "allowed"
-		default:
-			row["desktop_access"] = "disabled"
-		}
+		row["desktop_access"] = desktopAccess(stationconfig.ObjectAt(boards, sn))
 	}
 }
+
+func desktopAccess(c object) string {
+	if c == nil {
+		return "unconfigured"
+	}
+	if c["allow_agent"] == true {
+		return "allowed"
+	}
+	return "disabled"
+}
+
 func (s *Station) desktop(r request) (int, object, error) {
 	status, data, e := s.desktopRoute(r)
 	if e != nil {

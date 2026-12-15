@@ -163,7 +163,9 @@ export const boardTestsUI = (function (browser: Window) {
     async function startTeamCase(item: TeamDetails['case'], rounds: number, gen: number, retry?: RetryTarget) {
       if (!current(gen) || !editorBoardCurrent() || taskSubmissionBlocked()) return;
       const action = retry ? '复测' : '执行';
-      if (!browser.confirm('在 ' + selected.key + ' 上' + action + ' ' + item.name + '，共 ' + rounds + ' 轮？')) return;
+      const visual = item.personal && item.execution_mode === 'ai_visual';
+      const warning = visual ? 'TitanX 将操作桌面，可能完成首次启动并创建测试账户。\n' : '';
+      if (!browser.confirm(warning + '在 ' + selected.key + ' 上' + action + ' ' + item.name + '，共 ' + rounds + ' 轮？')) return;
       const rid = browser.crypto.randomUUID?.() || Array.from(browser.crypto.getRandomValues(new Uint8Array(16)),
         n => n.toString(16).padStart(2,'0')).join('');
       pending = true;
@@ -172,7 +174,8 @@ export const boardTestsUI = (function (browser: Window) {
       render();
       try {
         const receipt = await client.request<TaskReply>('/api/task-start',
-          {...scope(), kind:'board-test', source:'titanx', case:item.id, rounds, request_id:rid, ...(retry && {retry})});
+          {...scope(), kind:'board-test', source:'titanx', case:item.id, rounds, request_id:rid,
+            ...(visual && {visual_sha256:item.visual_sha256}), ...(retry && {retry})});
         if (current(gen)) await acknowledgeRun(receipt.task);
       } catch (cause) {
         if (!current(gen)) return;

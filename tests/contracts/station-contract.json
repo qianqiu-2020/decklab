@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "df9cce88e7918fa29ec016fe7780a0e21541f78f467e4835a0706d64ec2dc501",
+ "catalog_sha256": "db1c16e1c9dacf6b1fc81b4f983a45ee60e6487b44811ed8ff7ca3a2ec93d23f",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -7622,6 +7622,11 @@
        "type": "integer",
        "title": "Rounds",
        "default": 1
+      },
+      "visual_sha256": {
+       "type": "string",
+       "title": "Reviewed personal visual case SHA-256",
+       "pattern": "^[0-9a-f]{64}$"
       }
      },
      "additionalProperties": false,

@@ -23,6 +23,9 @@ export interface TeamCommand extends Receipt {
 }
 export interface TeamRound {
   error?: string;
+  execution_mode?: string;
+  plan_url?: string;
+  visual_sha256?: string;
   round: {round?: number; started_at?: string; ended_at?: string};
   commands?: TeamCommand[];
   logs?: string[];
