@@ -266,7 +266,7 @@ func TestPersonalVisualInconclusiveAndEvidence(t *testing.T) {
 	if e != nil || len(rounds) != 1 || rounds[0]["status"] != "uncertain" || !strings.Contains(str(rounds[0]["reason"]), "NA/NT") {
 		t.Fatalf("NA must not pass: %v %v", rounds, e)
 	}
-	if reason := str(rounds[0]["reason"]); !strings.Contains(reason, "桌面重连超时") || strings.Contains(reason, "private detail") {
+	if reason := str(rounds[0]["reason"]); !strings.Contains(reason, "桌面重连超时") || strings.Contains(reason, "private detail") || strings.Contains(reason, "重启") {
 		t.Fatalf("unexpected failure category %q", reason)
 	}
 	result := object{"platform_task_id": json.Number("91"), "personal": true, "execution_mode": "ai_visual", "platform_origin": p.Fingerprint()}

@@ -159,7 +159,7 @@ func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64)
 		// The free-form model response can include account details or input.
 		// Expose only the known failure category, never a copy of that text.
 		if strings.Contains(str(item["result"]), "等待板子重启后重连桌面超时") {
-			rounds[0]["reason"] = "TitanX 标记为 NA/NT，板卡重启后桌面重连超时。请检查远程桌面和原预约状态"
+			rounds[0]["reason"] = "TitanX 标记为 NA/NT，桌面重连超时。请检查登录状态、远程桌面和原预约"
 		}
 	}
 	for _, v := range failed {
