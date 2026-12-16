@@ -30,6 +30,11 @@ func TestVisualTeamWebLaunch(t *testing.T) {
 			reply(w, 200, object{"devices": []object{board}})
 		case "/api/team-test-cases":
 			lookups++
+			if r.Header.Get("X-DeckLab-Owner") != "1" {
+				t.Error("collector needs the verified owner for the catalogue lookup")
+				reply(w, 403, object{"error": "owner required"})
+				return
+			}
 			q := r.URL.Query()
 			if q.Get("view") != "detail" || q.Get("id") != "42" || q.Get("key") != "desk" || q.Get("connection_id") != "attached" {
 				t.Error("missing selection", q)

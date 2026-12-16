@@ -155,7 +155,7 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 				}
 				return s.cfg.Backend.agentCall(ctx, "/api/team-test-cases", object{
 					"view": "detail", "id": id, "key": board["key"], "connection_id": board["connection_id"],
-				}, false, nil)
+				}, false, ownerHeaders())
 			}
 			data, e = service.StartWithTeam(d, actor, board, false, s.visualBind(r, p, board), s.visualModel(true), load)
 			return data, nil, 202, e

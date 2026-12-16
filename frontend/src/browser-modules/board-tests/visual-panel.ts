@@ -188,6 +188,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const connected = Boolean(selected?.connectionId);
     const visualBusy = visualRunBusy();
     const team = teamChoice();
+    const previous = team && !visualFocus && visualLatest?.busy ? visualLatest : undefined;
     const runningLogin = visualLatest?.busy && (visualLatest.data?.stage === 'login-desktop' ||
       visualLatest.data?.stage === 'team-login-desktop') &&
       visualLatest.data.case_id === visualCaseId;
@@ -234,7 +235,8 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
         h('input', {id:'board-tests-visual-camera', type:'checkbox', checked:visualCamera, disabled:visualBusy,
           onChange:event => { visualCamera = event.currentTarget.checked; renderVisualControls(); }}), '相机已连接且只对准测试卡'),
       h(login.Form, {visible:usesLogin(), locked:visualBusy || !connected, readOnly:scopedVisual()}),
-      h('p', {id:'board-tests-visual-status', role:'status', title:visualFocus?.data?.visual_sha256}, visualStatus),
+      h('p', {id:'board-tests-visual-status', role:'status', title:visualFocus?.data?.visual_sha256},
+        previous ? previous.problem || (previous.data ? '本板另有图形用例在运行，请查看执行记录。' : '正在核对本板上次运行的状态…') : visualStatus),
       managementAction && h('a', {href:'/manage'}, managementAction),
       visualCopyId && h('code', {id:'board-tests-visual-run-id', 'data-i18n-ignore':''}, visualCopyId),
       h('button', {type:'button', id:'board-tests-visual-copy-run', value:visualCopyId,
@@ -620,10 +622,14 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       visualStage = 'team';
       visualCatalog = null;
       definitionOpen = true;
-      if (!visualLatest?.busy) visualFocus = null;
+      // A session restored from this tab can still be loading. Keep tracking
+      // it for admission, but never attach its results to a fresh selection.
+      visualFocus = null;
       visualStatus = '正在读取本机图形用例配置…';
       populateVisual();
       paintVisual();
+      dialog.querySelector('.board-tests-body')?.scrollTo({top:0});
+      $('board-tests-visual-tab').focus({preventScroll:true});
     }
     void loadVisual();
     if (visualHistory.open) void loadVisualHistory();

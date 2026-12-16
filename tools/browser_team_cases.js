@@ -10,6 +10,8 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
       code:'CASE-' + (i+1), automated:true, review_status:0, runnable:true, order:i+1, times:2,
       prerequisite:'已准备测试设备', steps:[{command:'echo ready',expected:'ready'}]}));
     const fixture = window.teamFixture = {queries:[], starts:[], confirmations:[], denied:[], access:false, localRuns:[]};
+    const previous = '9'.repeat(32);
+    if (!scoped) sessionStorage.setItem('decklab-visual-run:' + scope.serial, previous);
     const visual = {...members[0], name:'图形操作', personal:true, execution_mode:'ai_visual',
       review_status:2, reviewed:true, target:'desktop', desktop_access:'allowed', visual_sha256:'b'.repeat(64),
       steps:[{command:'打开画板',expected:'画板已打开'},{command:'选择画笔',expected:'画笔可用'},
@@ -89,6 +91,11 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
         return Promise.resolve(Response.json({password_saved:true, can_edit:true, revision:'c'.repeat(64)}));
       }
       if (url.pathname === '/api/visual-case-run') {
+        if (url.searchParams.get('run_id') === previous) {
+          fixture.restored = true;
+          return Promise.resolve(Response.json({run_id:previous, board:scope, stage:'desktop', state:'completed',
+            cases:[{id:'OTHER', title:'之前的桌面用例'}], results:[{id:'OTHER', verdict:'PASS', turn_id:'old'}]}));
+        }
         if (options?.method === 'POST') {
           const body = JSON.parse(options.body);
           fixture.localRuns.push(body);
@@ -320,8 +327,13 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await evaluate(`teamFixture.override={};teamNode('list').querySelector('button').click()`);
   await until(() => evaluate(`teamNode('local-visual')?.checkVisibility()`), 'both visual executors');
   const previousStarts = await evaluate('teamFixture.starts.length');
-  await evaluate(`teamNode('local-visual').click()`);
+  await evaluate(`const body = teamNode('local-visual').closest('.board-tests-body');
+    body.style.maxHeight='240px'; body.scrollTop=body.scrollHeight; teamNode('local-visual').click()`);
   await until(() => evaluate(`localNode('login-first') && !localNode('run').disabled`), 'local team selection');
+  assert.ok(await evaluate(`teamFixture.restored && !localNode('results').textContent && !localNode('status').textContent &&
+    localNode('archive').hidden && localNode('run').closest('.board-tests-body').scrollTop === 0`),
+    'the selected definition cannot inherit the previous desktop result or scroll position');
+  await evaluate(`localNode('run').closest('.board-tests-body').style.maxHeight=''`);
   assert.ok(await evaluate(`localNode('stage').value === 'team' && localNode('case').value === 'TX-1' &&
     localNode('definition').textContent.includes('出现直线') && localNode('edit').hidden &&
     !teamFixture.localRuns.length && teamFixture.starts.length === ${previousStarts}`));
