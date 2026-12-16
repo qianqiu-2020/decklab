@@ -1809,7 +1809,7 @@
 #board-tests-command-results details{padding:6px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 #board-tests-command-results summary{cursor:pointer}
 #board-tests-command-results pre{white-space:pre-wrap;max-height:18rem;overflow:auto;font:13px/1.5 var(--font-mono)}
-#board-tests-log{margin:9px 0 0;max-height:365px;min-height:140px;overflow:auto;padding:12px;border-radius:7px;
+#board-tests-log,#batch-tests-log{margin:9px 0 0;max-height:365px;min-height:140px;overflow:auto;padding:12px;border-radius:7px;
   background:var(--term);color:var(--term-ink,#dce5f0);font:12px/1.5 var(--font-mono);white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:630px){
   .board-tests-head,.board-tests-body{padding:12px}
@@ -2196,7 +2196,13 @@ dialog :is(button,input,textarea,select){max-width:100%}
 #team-batch-boards .ta-state{font-size:13px}
 .team-batch-info{display:grid;gap:9px;margin:20px 0;font-size:14px}
 .team-batch-info p{margin:0}
+.case-batch-rounds{max-width:130px}
+#batch-tests-log-note{margin:0;color:var(--ink-2);font-size:13px;overflow-wrap:anywhere}
 .team-batch-info code{font-size:13px;color:var(--ink-2)}
+.serial-case-steps{display:grid;gap:16px;margin:8px 0;padding:0;list-style:none}
+.serial-case-steps li{min-width:0;border-top:1px solid var(--line);padding-top:12px;overflow-wrap:anywhere}
+.serial-case-steps pre{white-space:pre-wrap;overflow:auto;max-height:25dvh;padding:8px;background:var(--surface-2);font-size:13px}
+.team-target-list label>span,.team-batch-info,.team-batch-info>*{min-width:0;overflow-wrap:anywhere}
 #team-batch-logs pre{max-height:36dvh;overflow:auto;white-space:pre-wrap}
 .team-debug{font-size:13px;color:var(--ink-2)}
 .team-debug[open]{flex-basis:100%}

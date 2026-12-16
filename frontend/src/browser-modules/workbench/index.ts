@@ -355,6 +355,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   $('b-system-diagnostics').addEventListener('click', diagnostics.system);
   const taskUI: TaskUI = mountWorkbenchTasks({
     byId:$, fetch, age:ago, current:() => terminalView.current,
+    managedPort,
     visible:() => records.visible('tasks'), notice:UI.showTerminalStatus,
     boardLabel:ctx => deviceDirectory.find(ctx.key)?.label || ctx.key,
     selectedFlashBoard:() => {

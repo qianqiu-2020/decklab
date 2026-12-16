@@ -5,6 +5,7 @@ const {h, Fragment} = window.preact;
 const librarySources = [
   {id:'team', label:'TitanX 团队用例', icon:'share'},
   {id:'local', label:'本地用例与记录', icon:'terminal'},
+  {id:'serial', label:'本地串口用例', icon:'terminal'},
   {id:'visual', label:'本地图形用例', icon:'device-desktop'},
 ] as const;
 export type LibrarySource = typeof librarySources[number]['id'];
@@ -75,21 +76,25 @@ export function CaseLibrary({source, board, scoped, select, openTitanX, close, s
     h('div', {class:'board-tests-body'},
       h('div', {class:'case-toolbar'},
         h('div', {class:'board-tests-sources is-tabs', role:'group', 'aria-label':'用例来源'},
-          librarySources.filter(({id}) => !station || id === 'team').map(({id, label, icon:name}) =>
+          librarySources.filter(({id}) => station ? id !== 'visual' : id !== 'serial').map(({id, label, icon:name}) =>
             h('button', {key:id, id:'board-tests-' + id + '-tab',
-              type:'button', 'aria-pressed':!results && source === id, 'aria-controls':'board-tests-' + id,
-              onClick:() => select(id)}, icon(name), label)),
+              type:'button', 'aria-pressed':!results && source === id, 'aria-controls':'board-tests-' + (id === 'serial' ? 'local' : id),
+              onClick:() => select(id)}, icon(name), station && id === 'local' ? '本地板卡用例' : label)),
           station && h('button',{type:'button',id:'board-tests-batch-tab','aria-pressed':!!results,disabled:!openResults,
             'aria-controls':'board-tests-batch',onClick:openResults},icon('list-check'),'本次运行')),
         openStation && source === 'team' && h('button',{type:'button',id:'team-open-station',onClick:openStation},'多板运行'),
         h('button', {id:'titanx-setup-open', type:'button', hidden:scoped || source !== 'team', onClick:openTitanX},
           icon('settings'), '工位接入')),
-      h(LocalCasePanel, {hidden:source !== 'local'}),
+      h(LocalCasePanel, {hidden:(source !== 'local' && source !== 'serial') || !!results}),
       h(TeamCasePanel, {hidden:source !== 'team' || !!results}),
       h('section', {id:'board-tests-batch', hidden:!results, class:'case-split'},
         h('aside', {class:'case-side', id:'team-batch-boards'}),
         h('section', {class:'case-work'},
-          h('div',{id:'team-batch-result'}), h('div',{id:'team-batch-logs'}))),
+          h('div',{id:'team-batch-result'}), h('div',{id:'team-batch-logs'}),
+          h('div',{id:'batch-tests-local',class:'board-tests-detail',hidden:true},
+            h('div',{class:'board-tests-rounds'},h('div',{id:'batch-tests-jump'}),
+              h('ul',{id:'batch-tests-rounds','aria-label':'轮次结果'})),
+            h('section',{id:'batch-tests-inspector',class:'board-tests-inspector','aria-labelledby':'batch-tests-log-title'})))),
       h(VisualCasePanel, {hidden:source !== 'visual'})),
     h('section', {id:'team-author', hidden:true, 'aria-labelledby':'team-author-title'}));
 }

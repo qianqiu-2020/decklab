@@ -38,6 +38,8 @@ function fixture() {
       else {
         const sample = data.devices.find(d => d.alive);
         data.devices.push(
+          ...[1,2].map(n=>({...sample,key:'interface-'+n,serial:'',busy:false,by_path:'port-'+n,port_alias:'DUT '+n,
+            connection_id:f.rewired && n===1 ? 'changed' : 'wire-'+n,management_mode:'port'})),
           {...sample,key:'port-alias',serial:'PORT-0001',connection_id:'port-only',management_mode:'port'},
           {...sample,key:'no-connection',serial:'PORT-0002',connection_id:''},
           {...sample,key:'no-serial',serial:'',connection_id:'port-no-serial'});
@@ -48,15 +50,46 @@ function fixture() {
     if (u.pathname === '/api/tasks' && u.searchParams.get('limit') === '100') return reply({tasks:
       f.busy === u.searchParams.get('target_serial') ? [{kind:'team-plan',state:'running'}] : []});
     if (u.pathname === '/api/board-test-cases') return reply({prefer_team:true,cases:[
-      {kind:'shell',id:'one',name:'本地 Shell',script:'private-wrapper',commands:[{command:'echo ok',expected:'ok'}]},
-      {kind:'builtin',id:'two',name:'本地内置',step_pairs:[{command:'观察输出',expected:'内容完整'}]}]});
+      {kind:'shell',id:'one',name:'本地 Shell',timeout:20,revision:2,script:'private-wrapper',commands:[{command:'echo ok',expected:'ok'}]},
+      {kind:'builtin',id:'rtc-wake',name:'深度挂起与 RTC 唤醒',step_pairs:[{command:'观察输出',expected:'内容完整'}]},
+      ...(f.batch ? [{kind:'builtin',id:'reboot-aging',name:'软件重启老化'}] : [])]});
     if (u.pathname === '/api/visual-case-catalog') return reply({cases:[
       {title:'本地桌面',id:'three',session:'desktop',steps:'打开图形终端',assertion:'出现终端',login_action:'private-login'}]});
-    if (u.pathname === '/api/hardware' && u.searchParams.has('test_cases')) return reply({test_cases:[]});
+    if (u.pathname === '/api/hardware' && u.searchParams.has('test_cases')) {
+      if (!f.batch) return reply({test_cases:[]});
+      const serial = u.searchParams.get('serial');
+      const index = f.inventory.findIndex(b => b.serial === serial && b.key === u.searchParams.get('key') &&
+        b.connection_id === u.searchParams.get('connection_id'));
+      if (index < 0 || f.noADB === serial) return reply({test_cases:[],test_cases_reason:'模拟 ADB 不可用'});
+      return reply({test_cases:index ? ['rtc-wake'] : ['rtc-wake','reboot-aging'],
+        test_case_connection:{usb_port:'1-' + (index+1),uart:'/dev/ttyS0'}});
+    }
+    if (f.batch && u.pathname === '/api/artifact-download' && u.searchParams.get('id').startsWith('local-log-')) {
+      const target = u.searchParams.get('serial');
+      return new Response(u.searchParams.get('id') === 'local-log-' + target ? 'console-' + target : 'wrong-board');
+    }
     if (u.pathname === '/api/task-start') {
       if (f.batch) {
         const body = JSON.parse(init.body);
         f.batchStarts.push(body);
+        if (body.kind === 'board-test' && !body.source) {
+          const task = {id:'local-' + f.batchStarts.length,kind:body.kind,request_id:body.request_id,state:'completed',
+            targets:[{serial:body.serial,connection_id:body.connection_id}],
+            result:{case:body.case,case_revision:body.case_revision,completed_rounds:body.rounds,
+              recent_rounds:[{round:body.rounds,status:'passed',serial_artifact_id:'local-log-' + body.serial}]}};
+          results[body.request_id] = task;
+          return reply({task});
+        }
+        if (body.kind === 'serial-command') {
+          const matched = body.connection_id === 'wire-1';
+          const task = {id:'local-' + body.connection_id,kind:body.kind,request_id:body.request_id,
+            state:matched ? 'completed' : 'failed',targets:[{serial:'',connection_id:body.connection_id}],
+            result:{serial_receipt:{state:'exited',local_case:{id:body.serial_case,revision:body.revision,
+              steps:[{command:'echo ok',expected:'ok',exit_code:0,expected_matched:matched,stdout:matched ? 'ok' : 'wrong'}]}}}};
+          results[body.request_id] = task;
+          if (!matched) throw new TypeError('missing response');
+          return reply({task});
+        }
         if (body.serial === f.refuse) return Response.json({ok:false,error:'板卡正在维护'},{status:409});
         const task = {id:'run-' + f.batchStarts.length,kind:'team-plan',request_id:body.request_id,state:f.finished ? 'completed' : 'running',
           targets:[{serial:body.serial,connection_id:body.connection_id}],
@@ -76,7 +109,7 @@ function fixture() {
       const task = results[q.request_id] || Object.values(results).find(row => row.id === q.id);
       if (!task || task.targets[0].serial !== q.serial || task.targets[0].connection_id !== q.connection_id)
         return Response.json({error:'原请求与设备不匹配'},{status:409});
-      if (f.finished) {
+      if (f.finished && task.kind === 'team-plan') {
         task.state = 'completed';
         task.result.completed_rounds = 2;
       }
@@ -267,6 +300,80 @@ async function stationRuns({evaluate,ready,rpc,snap,digest}) {
   await evaluate("authorFixture.noDesktop='';" + submit);
   await ready("authorFixture.batchStarts.length===6 && q('#team-batch-result').textContent.includes('已完成')",'visual dispatch');
   assert.equal(await evaluate("authorFixture.batchStarts.slice(4).every(b=>b.visual_sha256==='f'.repeat(64) && !('script_sha256' in b))"),true);
+  await evaluate("q('#board-tests-serial-tab').click()");
+  await ready("!!q('#serial-case-run') && document.querySelectorAll('[name=target_connection]').length === 2",'select serial interfaces');
+  assert.equal(await evaluate("q('#board-tests-case').options.length"),1,'only user-defined Shell cases');
+  assert.equal(await evaluate("q('#serial-case-run').disabled && !q('#board-tests-case-rules').textContent.includes('root')"),true);
+  await evaluate("q('#board-tests-local .team-targets .ta-state:last-of-type button').click();authorFixture.rewired=true;q('#serial-case-run').click()");
+  await ready("q('#board-tests-local').textContent.includes('接口连接已变化')",'stale interface blocks all targets');
+  assert.equal(await evaluate('authorFixture.batchStarts.length'),6);
+  await evaluate("authorFixture.rewired=false;q('#serial-case-run').click();q('#serial-case-run').click()");
+  await ready("!!q('.serial-case-steps') && authorFixture.batchStarts.length===8 && q('#team-batch-boards').textContent.includes('失败')",
+    'independent serial results with one recovered reply');
+  const serial = await evaluate('authorFixture.batchStarts.slice(6)');
+  for (const [index,task] of serial.entries()) {
+    assert.equal(task.kind,'serial-command');
+    assert.equal(task.serial,'');
+    assert.equal(task.key,'interface-' + (index+1));
+    assert.equal(task.connection_id,'wire-' + (index+1));
+    assert.equal(task.serial_case,'one');
+    assert.equal(task.revision,2);
+    assert.ok(!('source' in task || 'command' in task || 'execution_lease' in task));
+  }
+  assert.equal(await evaluate("q('.serial-case-steps').textContent.includes('已找到')"),true);
+  await evaluate("q('#team-batch-boards li:nth-child(2) button').click()");
+  assert.equal(await evaluate("q('.serial-case-steps').textContent.includes('未找到') && q('.serial-case-steps').textContent.includes('wrong')"),true);
+  await snap('serial-results');
+  await evaluate("q('#board-tests-serial-tab').click()");
+  await snap('serial-ports');
+  // Reopening the page while a submit was in flight preserves only the request ID.
+  // A different attachment cannot clear it. Reconciling a receipt never resubmits.
+  const pendingKey = 'decklab-serial-case:wire-1';
+  await evaluate("q('input[name=target_connection][value=wire-1]:not(:checked)')?.click();" +
+    "sessionStorage.setItem('" + pendingKey + "',authorFixture.batchStarts[7].request_id);q('#serial-case-run').click()");
+  await ready("q('#board-tests-local').textContent.includes('原请求与设备不匹配')",'pending request belongs to another port');
+  assert.equal(await evaluate("sessionStorage.getItem('" + pendingKey + "')"),serial[1].request_id);
+  await evaluate("sessionStorage.setItem('" + pendingKey + "',authorFixture.batchStarts[6].request_id);q('#serial-case-run').click()");
+  await ready("q('#board-tests-local').textContent.includes('已查到原请求')",'pending serial request lookup after reload');
+  assert.equal(await evaluate("sessionStorage.getItem('" + pendingKey + "')"),null);
+  assert.equal(await evaluate('authorFixture.batchStarts.length'),8);
+  const reads = await evaluate('authorFixture.reads.length');
+  await evaluate("q('#board-tests-local-tab').click()");
+  await ready("!!q('#local-board-run') && q('#board-tests-case').options.length===3",'local board cases');
+  const localAll = "q('#board-tests-local .team-targets .ta-state:last-of-type button').click();";
+  const localRun = "q('#local-board-run').click()";
+  assert.deepEqual(await evaluate("Array.from(q('#board-tests-local').querySelectorAll('input[name=target_serial]'),b=>b.value)"),selected);
+  await evaluate(localAll + "fill('#local-board-rounds','3');authorFixture.noADB=authorFixture.inventory[1].serial;" + localRun);
+  await ready("q('#board-tests-local').textContent.includes('模拟 ADB 不可用')",'every board must pass local checks');
+  assert.equal(await evaluate('authorFixture.batchStarts.length'),8);
+  await evaluate("authorFixture.noADB='';authorFixture.busy=authorFixture.inventory[0].serial;" + localRun);
+  await ready("q('#board-tests-local').textContent.includes('正在执行或等待恢复')",'local jobs respect busy boards');
+  assert.equal(await evaluate('authorFixture.batchStarts.length'),8);
+  await evaluate("authorFixture.busy='';authorFixture.accept=false;" + localRun);
+  await ready("authorFixture.confirmations.at(-1).includes('3 轮')",'root and board confirmation');
+  assert.ok(await evaluate("authorFixture.confirmations.at(-1).includes('root')"));
+  assert.equal(await evaluate('authorFixture.batchStarts.length'),8);
+  await snap('local-boards');
+  await evaluate("authorFixture.accept=true;" + localRun);
+  await ready("authorFixture.batchStarts.length===10 && q('#batch-tests-log').textContent==='console-' + authorFixture.inventory[0].serial",
+    'local board round log');
+  const local = await evaluate('authorFixture.batchStarts.slice(8)');
+  assert.deepEqual(local.map(r=>r.serial),selected);
+  assert.ok(local.every(b=>b.kind==='board-test' && b.case==='one' && b.case_revision===2 && b.rounds===3 &&
+    b.key && b.connection_id && !('source' in b || 'command' in b || 'serial_case' in b)));
+  assert.equal(new Set(local.map(r=>r.request_id)).size,2);
+  await evaluate("q('#team-batch-boards li:nth-child(2) button').click()");
+  await ready("q('#batch-tests-log').textContent==='console-' + authorFixture.inventory[1].serial",'board-specific round log');
+  await snap('local-results');
+  await evaluate("q('#board-tests-local-tab').click();fill('#board-tests-case','reboot-aging');" + localAll + localRun);
+  await ready("q('#board-tests-local').textContent.includes('当前板卡尚未配置此用例')",'reboot prerequisites');
+  assert.equal(await evaluate('authorFixture.batchStarts.length'),10);
+  await evaluate("fill('#board-tests-case','rtc-wake');" + localAll + localRun);
+  await ready("authorFixture.batchStarts.length===12 && q('#team-batch-result').textContent.includes('已完成')",'local RTC dispatch');
+  assert.ok(await evaluate("authorFixture.batchStarts.slice(10).every(b=>b.case==='rtc-wake' && !('source' in b || 'case_revision' in b))"));
+  assert.equal(await evaluate('authorFixture.reads.length'),reads,'local execution never calls TitanX');
+  await evaluate("q('#board-tests-team-tab').click()");
+  await ready("!!q('#board-tests-team-list button')",'return to TitanX');
   await evaluate("authorFixture.restricted=true;document.dispatchEvent(new Event('visibilitychange'))");
   await ready("!q('#b-station-cases') && !q('#board-tests-dialog').open",'permission change clears station workspace');
 }
@@ -418,7 +525,7 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await evaluate("authorFixture.finish()");
   assert.equal(await evaluate("q('#team-author [name=level]').textContent.includes('过期分类')"),false);
   for (const [i,title,mode,result] of [[0,'本地 Shell','板端 Shell','退出码为 0，串口输出包含「ok」'],
-    [1,'本地内置','上位机 Shell','内容完整'],[2,'本地桌面','图形 AI','出现终端']]) {
+    [1,'深度挂起与 RTC 唤醒','上位机 Shell','内容完整'],[2,'本地桌面','图形 AI','出现终端']]) {
     await evaluate("press('沿用本地步骤')");
     await ready("!!q('#team-author [name=template]')",'local templates');
     await evaluate(`fill('[name=template]','${i}')`);
@@ -526,7 +633,7 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   assert.equal('script' in plan || 'visual_sha256' in plan,false);
   await stationRuns({evaluate,ready,rpc,snap,digest});
   return {titanx_author:true, lost_response_recovered:true, review:true, verify_merge:true, project:true,
-    workstation_catalogue:true, batch_preflight:true, batch_receipts:true, no_boards:true,
+    workstation_catalogue:true, batch_preflight:true, batch_receipts:true, serial_ports:true, local_boards:true, no_boards:true,
     personal_verification:true, host_version_confirmation:true, stale_board_search:true, stale_host_preview:true,
     visual_author:true, uncertain_result:true, stale_editor_guard:true, draft_review:true, local_templates:true};
 };

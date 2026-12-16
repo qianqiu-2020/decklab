@@ -150,6 +150,68 @@ def native_process(test, root, directory, *extra):
 
 @unittest.skipUnless(BINARY and sys.platform == 'linux', 'requires native gateway and Unix sockets')
 class NativeWebTests(unittest.TestCase):
+    def test_saved_shell_case_on_two_managed_ports(self):
+        import re
+        import select
+
+        terminals = [os.openpty() for _ in range(2)]
+        for pair in terminals:
+            for fd in pair:
+                self.addCleanup(os.close, fd)
+
+        @contextmanager
+        def collector(root):
+            directory = seed_terminal(root, 'BOARD-A', 'fixture-a', terminals[0][1], 'first')
+            (directory / 'COM17').symlink_to(os.ttyname(terminals[1][1]))
+            with native_process(self, root, directory):
+                yield
+
+        with standalone(collector) as (request, _):
+            case = request('/api/board-test-cases', dict(name='Console version', timeout=10,
+                           commands=[dict(command='echo hello', expected='hello')]))['case']
+            rows = {d['by_path']: d for d in request('/api/devices')['devices']}
+            jobs = []
+            for (fd, _), path in zip(terminals, ('fixture-a', 'COM17')):
+                row = rows[path]
+                mode = request('/api/switch-mode', dict(client_id='fixture-tab', key=row['key'], serial=row['serial'],
+                               connection_id=row['connection_id'], by_path=path, management_mode='port'))
+                jobs.append(dict(key=mode['device_key'], connection_id=mode['connection_id'], serial='',
+                                 kind='serial-command', request_id=secrets.token_hex(12), serial_case=case['id'],
+                                 revision=case['revision'], client_id='fixture-tab'))
+                os.write(fd, b'\r\n# ')
+            for job in jobs:
+                query = dict(key=job['key'], serial='', connection_id=job['connection_id'],
+                             sid='serial', window='tail', max_bytes=2048, wait=0)
+                for _ in range(50):
+                    if request('/api/session?' + urlencode(query)).get('data_b64'):
+                        break
+                    time.sleep(.02)
+            tasks = [request('/api/task-start', job)['task'] for job in jobs]
+            self.assertNotEqual(tasks[0]['id'], tasks[1]['id'])
+            for fd, _ in terminals:
+                wire = bytearray()
+                while not wire.endswith(b'}\r'):
+                    self.assertTrue(select.select([fd], [], [], 3)[0])
+                    wire.extend(os.read(fd, 4096))
+                frame = re.search(rb"__SD_B_' '([0-9a-f]{24})__", wire)[1]
+                rc = re.search(rb"__DECKLAB_SERIAL_RC_' '([0-9a-f]{24})__", wire)[1]
+                os.write(fd, b'__SD_B_' + frame + b'__\r\nhello\r\n__DECKLAB_SERIAL_RC_' + rc +
+                         b'__:0\r\n\r\n__SD_E_' + frame + b'__\r\n# ')
+            for job, task in zip(jobs, tasks):
+                query = {k: job[k] for k in ('request_id', 'serial', 'key', 'connection_id')}
+                for _ in range(50):
+                    stored = request('/api/task?' + urlencode(query))['task']
+                    if stored['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.03)
+                self.assertEqual((stored['id'], stored['state']), (task['id'], 'completed'))
+                self.assertEqual(stored['targets'], [dict(serial='', connection_id=job['connection_id'])])
+                report = stored['result']['serial_receipt']['local_case']
+                self.assertEqual((report['id'], report['revision']), (case['id'], case['revision']))
+                self.assertTrue(report['steps'][0]['expected_matched'])
+                self.assertEqual(request('/api/task-start', job)['task']['id'], task['id'])
+            self.assertFalse(select.select([pair[0] for pair in terminals], [], [], .05)[0])
+
     def test_mixed_modes_and_pinned_terminal_input_through_web_and_mcp(self):
         import select
 

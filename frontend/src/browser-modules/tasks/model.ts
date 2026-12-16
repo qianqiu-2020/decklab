@@ -26,7 +26,12 @@ export interface TransportTask {
   };
 }
 export interface SerialWindow {connection_id: string; start_off: number}
+export interface SerialStep {
+  command:string; expected?:string; started_at?:number; finished_at?:number;
+  exit_code?:number; expected_matched?:boolean; stdout?:string; stdout_truncated_bytes?:number;
+}
 export interface CommandReceipt {
+  local_case?:{id:string; revision:number; name:string; steps:SerialStep[]};
   command?: string;
   stdout?: string;
   stderr?: string;

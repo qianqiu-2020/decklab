@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/stationshell"
+	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
@@ -24,6 +25,9 @@ var (
 
 func (j *job) serialCommand() (object, error) {
 	r, v := j.r, j.target
+	if _, selected := r.data["serial_case"]; selected {
+		return j.serialCase()
+	}
 	command := text(r.data, "command")
 	timeout, e := intField(r.data, "timeout", 60, 1, 604800)
 	if !r.only("command", "timeout", "titanx", "stdin_artifact") || e != nil || len(command) > 2048 || strings.TrimSpace(command) == "" || !utf8.ValidString(command) || strings.ContainsFunc(command, func(c rune) bool { return c != '\n' && c < 32 || c == 127 }) {
@@ -41,7 +45,7 @@ func (j *job) serialCommand() (object, error) {
 	if input.file != nil && input.file.State != "ready" {
 		j.prepare = func(*job) error { return problem(409, "串口输入文件未就绪") }
 	}
-	j.run = func(j *job) error { return j.runSerial(command, time.Duration(timeout)*time.Second, input) }
+	j.run = func(j *job) error { return j.runSerial(command, time.Duration(timeout)*time.Second, input, nil) }
 	return doc, nil
 }
 
@@ -297,7 +301,7 @@ func (c console) run(command string, timeout time.Duration, transfer bool, befor
 	return reply, nil
 }
 
-func (j *job) runSerial(command string, timeout time.Duration, input *commandInput) (err error) {
+func (j *job) runSerial(command string, timeout time.Duration, input *commandInput, test *stationtask.SerialCaseReport) (err error) {
 	a := j.target.a
 	if !a.write.TryLock() {
 		return problem(423, "serial input busy")
@@ -314,6 +318,9 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 	}
 	receipt := object{"command": command, "state": "checking", "stdout": "", "exit_code": nil, "reservation_id": reservationID}
 	input.annotate(receipt, false)
+	if test != nil {
+		receipt["local_case"] = test
+	}
 	result := object{"serial_receipt": receipt}
 	if e := j.change("update", result, ""); e != nil {
 		return e
@@ -326,6 +333,9 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 		return e
 	}
 	if e := c.ensure(); e != nil {
+		if test != nil && c.settings.manual {
+			return problem(409, "请先在接口串口终端手动登录 Shell")
+		}
 		return e
 	}
 	nonce := randomID()
@@ -363,7 +373,10 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 	if j.commandLog != nil {
 		c.observe = j.commandLog.serialObserver(nonce)
 	}
-	answer, e := c.run(script, timeout, false, func() error {
+	before := func() error {
+		if issued {
+			return j.change("update", result, "")
+		}
 		if receipt["serial_window"] == nil {
 			receipt["serial_window"] = object{"connection_id": a.id, "start_off": a.stream.cursor()}
 		}
@@ -373,13 +386,42 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 		}
 		issued = true
 		return j.stage("sending-probe")
-	}, func() error { return j.stage("waiting-probe-response") })
-	if e != nil {
-		return e
 	}
-	data, code, ok := stationshell.Exit(answer, nonce)
-	if !ok {
-		return problem(502, "missing serial exit receipt")
+	after := func() error { return j.stage("waiting-probe-response") }
+	if test != nil {
+		// One timeout and one lock for the entire case, including the gaps
+		// between steps. Every write still checks the pinned attachment.
+		var cancel context.CancelFunc
+		c.ctx, cancel = context.WithTimeout(c.ctx, timeout)
+		defer cancel()
+	}
+	var data string
+	var code int
+	var failure error
+	for i := 0; ; i++ {
+		if test != nil {
+			step := &test.Steps[i]
+			started := epoch()
+			step.Started = &started
+			nonce = randomID()
+			script = stationshell.Command(step.Command, nonce)
+		}
+		answer, e := c.run(script, timeout, false, before, after)
+		if e != nil {
+			return e
+		}
+		var ok bool
+		data, code, ok = stationshell.Exit(answer, nonce)
+		if !ok {
+			return problem(502, "missing serial exit receipt")
+		}
+		if test == nil {
+			break
+		}
+		failure = finishSerialStep(&test.Steps[i], data, code)
+		if failure != nil || i+1 == len(test.Steps) {
+			break
+		}
 	}
 	receipt["state"], receipt["finished_at"], receipt["exit_code"] = "exited", epoch(), code
 	receipt["end_off"], receipt["stdout"], receipt["stdout_truncated_bytes"] = a.stream.cursor(), data[:min(4096, len(data))], max(0, len(data)-4096)
@@ -391,6 +433,9 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 	observed = true
 	if e := j.change("update", result, "observed"); e != nil {
 		return e
+	}
+	if failure != nil {
+		return failure
 	}
 	return j.change("complete", result, "")
 }

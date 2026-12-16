@@ -29,6 +29,7 @@ interface SaveFields {
   revision?: number;
 }
 interface EditorOptions {
+  serialOnly(): boolean;
   selected(): Case | undefined;
   editScope(): number | null;
   save(payload: SaveFields): Promise<Case>;
@@ -45,11 +46,11 @@ interface CaseEditor {
   status: string;
 }
 
-function DefinitionView({item}: {item: Case}) {
+function DefinitionView({item,serialOnly}: {item: Case; serialOnly:boolean}) {
   const shell = item.kind === 'shell';
   return h('div', {id:'board-tests-definition-view'},
     h('p', {id:'board-tests-case-rules', class:'log-note', hidden:!shell},
-      shell && '以 root 依次执行，每轮超时 '+item.timeout+' 秒。退出码须为 0，并核对已配置的串口输出。'),
+      shell && (serialOnly ? '在当前串口用户下依次执行，整轮超时 ' : '以 root 依次执行，每轮超时 ')+item.timeout+' 秒。退出码须为 0，并核对已配置的串口输出。'),
     shell || item.step_pairs ? h(Steps, {id:'board-tests-case-steps', shell,
       items:shell ? item.commands?.length ? item.commands : [{command:item.script}] : item.step_pairs || []})
       : h('ol', {id:'board-tests-case-steps'}, item.steps?.map((step, index) => h('li', {key:index}, step))),
@@ -62,12 +63,13 @@ function DefinitionView({item}: {item: Case}) {
 }
 
 interface CaseFormProps {
+  serialOnly:boolean;
   editor: CaseEditor;
   add(): void;
   remove(command: CommandDraft): void;
   submit(form: HTMLFormElement): void;
 }
-function CaseForm({editor, add, remove, submit}: CaseFormProps) {
+function CaseForm({editor, serialOnly, add, remove, submit}: CaseFormProps) {
   const {item, commands} = editor;
   return h('form', {id:'board-tests-case-form', onInput:() => {editor.changes++;},
     onSubmit:(event: FormSubmit) => {event.preventDefault(); submit(event.currentTarget);}},
@@ -77,7 +79,8 @@ function CaseForm({editor, add, remove, submit}: CaseFormProps) {
       h('label', {class:'ft-field'}, '每轮超时（秒）',
         h('input', {id:'board-tests-case-timeout', name:'timeout', type:'number', min:1, max:180,
           defaultValue:String(item.timeout || 60), required:true}))),
-    h('p', {class:'log-note'}, '命令在所选板卡上以 root 依次执行。预期输出按原文查找，可留空。需要共用变量或工作目录时，把命令放在同一条中。'),
+    h('p', {class:'log-note'}, serialOnly ? '与单板的本地 Shell 用例共用定义。接口模式使用当前串口用户，单板模式使用 root。' : '命令在所选板卡上以 root 依次执行。',
+      '预期输出按原文查找，可留空。需要共用变量或工作目录时，把命令放在同一条中。'),
     h('div', {id:'board-tests-commands'}, commands.map((step, index) => h('section', {key:step.key, class:'board-tests-command'},
       h('div', {class:'board-tests-log-head'}, h('strong', null, '命令 '+(index+1)),
         h('button', {type:'button', hidden:commands.length < 2, onClick:() => remove(step)}, '移除此命令')),
@@ -112,7 +115,7 @@ export function create(host: HTMLElement, options: EditorOptions) {
             if (selected) showDefinition(selected);
             else hideDefinition();
           }}, editor ? '取消编辑' : '收起步骤'))),
-      editor ? h(CaseForm, {key:definitionKey, editor,
+      editor ? h(CaseForm, {key:definitionKey, editor, serialOnly:options.serialOnly(),
         add:() => {
           if (editor !== draft || editor.commands.length >= 16) return;
           editor.commands.push({key:++nextCommandKey});
@@ -127,7 +130,7 @@ export function create(host: HTMLElement, options: EditorOptions) {
           paintDefinition();
         },
         submit:form => saveDefinition(editor, form)})
-        : viewedCase && h(DefinitionView, {key:definitionKey, item:viewedCase})), host);
+        : viewedCase && h(DefinitionView, {key:definitionKey, item:viewedCase, serialOnly:options.serialOnly()})), host);
   }
   function showDefinition(item?: Case) {
     if (!item) return;

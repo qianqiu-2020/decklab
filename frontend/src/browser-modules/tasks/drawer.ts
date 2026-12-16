@@ -103,7 +103,7 @@ export function createTaskDrawer(options: TaskUIOptions) {
 
   function TaskCard({task, ctx, selected}: TaskCardProps) {
     const transferName = fileTransferName(task);
-    const title = taskName(task) + ' · ' + (stateLabel(task.state) || task.state);
+    const title = (task.result?.serial_receipt?.local_case?.name || taskName(task)) + ' · ' + (stateLabel(task.state) || task.state);
     const reported = task.progress || {};
     const result = task.result || {};
     const route = taskTransportRoute(task);

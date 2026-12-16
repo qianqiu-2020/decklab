@@ -184,21 +184,25 @@ function HostScript({item, target, hostPreview:preview, loadHostScript}:
           onClick:loadHostScript},preview && 'pending' in preview ? '正在读取主分支脚本…' : '查看主分支脚本')));
 }
 
-function Targets({choices:c}:{choices:BoardChoices}) {
+export function Targets({choices:c}:{choices:BoardChoices}) {
   return h('fieldset',{class:'team-targets',disabled:c.checking},
-    h('div',{class:'ta-state'},h('strong',null,'执行板卡'),
-      h('button',{type:'button',onClick:c.refresh},icon('refresh'),'刷新板卡')),
+    h('div',{class:'ta-state'},h('strong',null,c.ports ? '串口接口' : '执行板卡'),
+      h('button',{type:'button',onClick:c.refresh},icon('refresh'),c.ports ? '刷新接口' : '刷新板卡')),
     c.boards.length ? h(Fragment,null,
-      h('div',{class:'team-target-list'},c.boards.map(b => h('label',{key:b.serial,'data-selected':c.selected.has(b.serial)},
-        h('input',{type:'checkbox',name:'target_serial',value:b.serial,checked:c.selected.has(b.serial),
-          onChange:e=>c.choose(b.serial,e.currentTarget.checked)}),
-        h('span',null,h('strong',{'data-i18n-ignore':''},b.label || b.key), h('code',{'data-i18n-ignore':''},'SN ' + b.serial),
-          c.errors.has(b.serial) && h('small',{role:'alert'},c.errors.get(b.serial)))))),
+      h('div',{class:'team-target-list'},c.boards.map(b => {
+        const id = b.serial || b.connection_id;
+        return h('label',{key:id,'data-selected':c.selected.has(id)},
+          h('input',{type:'checkbox',name:c.ports ? 'target_connection' : 'target_serial',value:id,checked:c.selected.has(id),
+            onChange:e=>c.choose(id,e.currentTarget.checked)}),
+          h('span',null,h('strong',{'data-i18n-ignore':''},b.label || b.key),
+            h('code',{'data-i18n-ignore':''},c.ports ? b.by_path : 'SN ' + b.serial),
+            c.errors.has(id) && h('small',{role:'alert'},c.errors.get(id))));
+      })),
       h('div',{class:'ta-state'},h('span',null,'已选 ',c.selected.size,' / ',c.boards.length),
         h('button',{type:'button',onClick:()=>c.choose('',c.selected.size !== c.boards.length)},
-          c.selected.size === c.boards.length ? '取消全选' : '全选在线板卡'))) :
-      h('p',null,'当前没有在线且已登记的板卡。仍可浏览或创建用例。'),
-    c.checking ? h('p',{role:'status'},'正在逐板核对连接、用例版本和任务状态…') :
+          c.selected.size === c.boards.length ? '取消全选' : c.ports ? '全选在线接口' : '全选在线板卡'))) :
+      h('p',null,c.ports ? '暂无在线接口。请在设备列表切换到接口模式，并在终端登录 Shell。' : '当前没有在线且已登记的板卡。仍可浏览或创建用例。'),
+    c.checking ? h('p',{role:'status'},c.ports ? '正在核对接口连接和用例版本…' : '正在逐板核对连接、用例版本和任务状态…') :
       c.warning && h('p',{role:'alert'},c.warning));
 }
 

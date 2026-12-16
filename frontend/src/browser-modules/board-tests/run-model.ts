@@ -15,8 +15,10 @@ export interface Round {
   command_results?: {index: number; status: string; expected_matched?: boolean}[];
 }
 export interface BoardResult {
+  serial_receipt?:import('../tasks/model').CommandReceipt;
   case?: string;
   case_name?: string;
+  case_revision?: number;
   source?: string;
   personal?: boolean;
   platform_device?: string;

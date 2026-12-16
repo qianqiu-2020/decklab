@@ -821,6 +821,24 @@ and the byte range in the original serial connection. Query the same request
 after transport errors. A task with an unconfirmed exit keeps the original
 board or port protected for human recovery via `/api/task-recovery`.
 
+### Saved Shell cases on managed serial ports
+
+The workstation owner can submit one `kind=serial-command` per managed port
+using its exact `key`, empty `serial`, current `connection_id`, and a unique
+`request_id`. Set `serial_case` to the saved Shell case ID and `revision` to
+the version from `GET /api/board-test-cases`. Omit `command`, `timeout`,
+`stdin_artifact`, `titanx` and `execution_lease`. Each task holds one UART for
+the entire case and runs one pass as the current console user. The saved
+timeout applies to all steps together. A nonzero exit or missing expected
+text stops the remaining steps on that port.
+
+Read `result.serial_receipt.local_case` for the ID, name, revision, timeout
+and ordered `steps`. Each observed step reports its command, expected text,
+timestamps, exit code, combined output preview (up to 4096 bytes), omitted
+byte count when truncated, and `expected_matched` when text was requested.
+The matcher uses the full received step output. If delivery is uncertain,
+look up the original request. A new connection cannot resume that task.
+
 ## Input and sessions
 
 POST device requests use `key`, expected `serial`, `actor` and optional human

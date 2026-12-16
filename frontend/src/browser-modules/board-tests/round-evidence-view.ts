@@ -4,24 +4,25 @@ import {PlanDetails, type ReceiptKind} from './team-catalogue';
 
 const {h, Fragment} = window.preact;
 
-export function RoundEvidence({view, states, copy, retry}: {
+export function RoundEvidence({view, states, copy, retry, prefix = 'board-tests-'}: {
+  prefix?:string;
   view: RoundInspection | null; states: Record<string, string>; copy?: () => void; retry(): void;
 }) {
   const row = view?.row;
   const title = row ? '第 ' + row.round + ' 轮' + (view.team ? '执行详情' : '串口日志') : '本轮串口日志';
   return h(Fragment, null,
     h('div', {class:'board-tests-log-head'},
-      h('strong', {id:'board-tests-log-title'}, title),
+      h('strong', {id:prefix+'log-title'}, title),
       h('div', {class:'board-tests-log-actions'},
-        h('button', {id:'board-tests-copy', type:'button', hidden:!view?.serial || !copy, onClick:copy}, '复制日志'),
-        h('a', {id:'board-tests-log-download', class:'log-download', hidden:!view?.download,
+        h('button', {id:prefix+'copy', type:'button', hidden:!view?.serial || !copy, onClick:copy}, '复制日志'),
+        h('a', {id:prefix+'log-download', class:'log-download', hidden:!view?.download,
           href:view?.download?.url}, view?.download?.label || '下载串口'))),
-    h('p', {id:'board-tests-log-note', role:'status'}, view?.note || ''),
-    h('div', {id:'board-tests-command-results', class:'log-note', 'data-i18n-ignore':''},
+    h('p', {id:prefix+'log-note', role:'status'}, view?.note || ''),
+    h('div', {id:prefix+'command-results', class:'log-note', 'data-i18n-ignore':''},
       view?.evidence ? h(TeamEvidence, {data:view.evidence, states, plan:view.platformTaskId}) : view?.retry
         ? h('button', {type:'button', onClick:retry}, '重新读取本轮')
         : view?.commands?.join(' · ')),
-    h('pre', {id:'board-tests-log', 'aria-label':'本轮原始串口日志', tabIndex:0,
+    h('pre', {id:prefix+'log', 'aria-label':'本轮原始串口日志', tabIndex:0,
       'data-i18n-ignore':'', hidden:!view?.serial, key:view?.signature}, view?.serial?.preview || ''));
 }
 
