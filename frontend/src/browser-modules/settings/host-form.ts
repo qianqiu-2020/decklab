@@ -52,7 +52,7 @@ function FieldControl({view, field, onChange}: DraftProps & {field: Field}) {
     onChange();
     if (field.secret) document.getElementById(id)?.focus();
   }
-  return h('div', {className:'settings-field' + (name === 'PROBE_COMMAND' ? ' settings-wide' : ''),
+  return h('div', {className:'settings-field' + (name === 'PROBE_COMMAND' || name === 'SERIAL_EXCLUDE_PORTS' ? ' settings-wide' : ''),
     'data-field':name, hidden:name === 'PROBE_COMMAND' && !!deviceProbe && deviceProbe.value !== 'custom'},
   h('label', null, label, control),
   help ? h('small', null, help) : null,

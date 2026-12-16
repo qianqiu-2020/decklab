@@ -174,7 +174,7 @@ func browserSettingsRequest(r *http.Request) bool {
 	env, _ := cfg["environment"].(object)
 	docs, _ := cfg["documents"].(object)
 	for key := range env {
-		if !one(key, "PUBLIC_ORIGIN", "BAUD", "TRANSFER_MAX_FILE_BYTES", "TRANSFER_MAX_TOTAL_BYTES") {
+		if !one(key, "PUBLIC_ORIGIN", "BAUD", "SERIAL_EXCLUDE_PORTS", "TRANSFER_MAX_FILE_BYTES", "TRANSFER_MAX_TOTAL_BYTES") {
 			return false
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -93,6 +94,36 @@ func TestSettingsRedactionAndConcurrency(t *testing.T) {
 	a, b := <-results, <-results
 	if a+b != 609 {
 		t.Fatalf("expected one writer, got %d and %d", a, b)
+	}
+}
+
+func TestSerialExclusionsSavedAndRestored(t *testing.T) {
+	base := t.TempDir()
+	s := stationcore.NewSettings(base, "web")
+	key := "SERIAL_EXCLUDE_PORTS"
+	for _, value := range []string{"COM*", "COM0", "COM1,,COM2", "COM3 COM4", "ttyUSB0", "/dev/serial/by-path/../ttyUSB0"} {
+		api(t, s, policy{}, edit(s.Revision(), patch(doc{key: value}, nil)), 400)
+	}
+	for _, value := range []string{"com1, COM10，COM1, /dev/ttyUSB3, /dev/serial/by-path/pci-0000:00-usb-0:1.0-port0", ""} {
+		saved := api(t, s, policy{}, edit(s.Revision(), patch(doc{key: value}, nil)), 200)
+		opts := stationcore.Options{Base: base, Reserved: []string{"reserved"}}
+		if err := opts.LoadSettings(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(opts.Reserved, []string{"reserved"}) {
+			t.Fatal("settings must not overwrite independent collector reservations")
+		}
+		if value == "" {
+			if len(opts.ExcludedSerial) != 0 {
+				t.Fatal("clearing settings did not restore excluded ports")
+			}
+		} else if !slices.Equal(opts.ExcludedSerial, []string{"COM1", "COM10", "/dev/ttyUSB3", "/dev/serial/by-path/pci-0000:00-usb-0:1.0-port0"}) {
+			t.Fatalf("collector exclusions %v", opts.ExcludedSerial)
+		}
+		s = stationcore.NewSettings(base, "web")
+		if s.Revision() != saved["revision"] || s.Environment()[key] != value {
+			t.Fatal("the web form and collector settings differ")
+		}
 	}
 }
 

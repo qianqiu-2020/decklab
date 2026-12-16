@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/stationartifact"
+	"decklab/mcp-gateway/internal/stationsettings"
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
@@ -304,6 +305,13 @@ func (o *Options) LoadEnvironment() error {
 	return o.loadEnvironment(os.LookupEnv)
 }
 func (o *Options) loadEnvironment(lookup func(string) (string, bool)) error {
+	if raw, ok := lookup("DECKLAB_SERIAL_EXCLUDE_PORTS"); ok {
+		ports, err := stationsettings.SerialExclusions(raw)
+		if err != nil {
+			return err
+		}
+		o.ExcludedSerial = ports
+	}
 	o.ImageBrowse, _ = lookup("DECKLAB_IMAGE_INTERNAL_BROWSE")
 	o.ImageDownload, _ = lookup("DECKLAB_IMAGE_INTERNAL_DOWNLOAD")
 	o.K3USBSpeed, _ = lookup("DECKLAB_FLASH_K3_USB_SPEED")

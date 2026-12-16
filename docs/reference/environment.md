@@ -176,6 +176,7 @@ source setup, see the [MCP guide](../modules/mcp.md#启动故障与日志).
 | Variable | Default | Values / purpose |
 | --- | --- | --- |
 | `DECKLAB_BAUD` | 115200 | Integer 50–4000000; host adapter must support it |
+| `DECKLAB_SERIAL_EXCLUDE_PORTS` | empty | Comma-separated exact names for ports the collector must skip, e.g. `COM1,COM8` or `/dev/ttyUSB0`. Full `/dev/serial/by-path/` paths are supported. Restart the collector to apply. |
 | `DECKLAB_DATA_BITS` | 8 | 5, 6, 7, 8 |
 | `DECKLAB_PARITY` | N | N, E, O |
 | `DECKLAB_STOP_BITS` | 1 | 1, 2 |

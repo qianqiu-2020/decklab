@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -61,7 +62,14 @@ func aliasRevision(p map[string]string) string {
 func (s *Station) aliasPath() string { return filepath.Join(s.config.Base, "port-aliases.json") }
 func (s *Station) portAliases() map[string]string {
 	ports, _ := readAliases(s.aliasPath())
+	s.hideSerialAliases(ports)
 	return ports
+}
+
+func (s *Station) hideSerialAliases(ports map[string]string) {
+	if hidden := s.hiddenSerial.Load(); hidden != nil {
+		maps.DeleteFunc(ports, func(path, _ string) bool { return (*hidden)[serialPortName(path)] })
+	}
 }
 
 // The user-facing alias allows 32 characters. The history request permits
@@ -118,7 +126,11 @@ func (s *Station) aliases(r request) (int, object, error) {
 			return 0, nil, problem(503, "接口别名保存失败")
 		}
 	}
-	return 200, object{"ports": ports, "revision": aliasRevision(ports), "guarded": true}, nil
+	// The revision must cover the full file, including aliases that will
+	// reappear after an exclusion is removed.
+	revision := aliasRevision(ports)
+	s.hideSerialAliases(ports)
+	return 200, object{"ports": ports, "revision": revision, "guarded": true}, nil
 }
 
 func uniquePorts(data any, seen map[string]bool) ([]string, bool) {
@@ -190,13 +202,16 @@ func (s *Station) editAliases(ports map[string]string, d object) error {
 				}
 			}
 			for _, key := range del {
-				if !history[key] || live[key] != "" || ports[key] == "" {
+				if !history[key] || live[key] != "" || ports[key] == "" || s.serialHidden(key) {
 					return problem(409, "历史接口已变化，请刷新后重试")
 				}
 				delete(ports, key)
 			}
 		}
 		for i, key := range keys {
+			if s.serialHidden(key) {
+				return changed
+			}
 			ports[key] = strconv.Itoa(i)
 		}
 		clear(seen)
@@ -213,7 +228,7 @@ func (s *Station) editAliases(ports map[string]string, d object) error {
 		if !portOK(key) || guarded && (!hasID || remove || multi) {
 			return problem(400, "接口位置或连接编号无效")
 		}
-		if guarded && live[key] != id {
+		if s.serialHidden(key) || guarded && live[key] != id {
 			return changed
 		}
 		alias, ok := d["alias"].(string)

@@ -55,6 +55,26 @@ func TestWindowsUSBTree(t *testing.T) {
 	}
 }
 
+func TestExcludedSerialUSBTopology(t *testing.T) {
+	in := stationuart.WindowsUSBInventory{
+		Buses: []stationuart.WindowsUSBBus{{Bus: 1, HubPorts: 2}},
+		Devices: []stationuart.WindowsUSBDevice{
+			{Path: "1-1", HubPorts: 3}, {Path: "1-1.1", Product: "sensor"},
+			{Path: "1-1.2", Product: "shared"}, {Path: "1-1.3", Product: "board"},
+		},
+		SerialPorts: map[string]string{"COM1": "1-1.1", "COM2": "1-1.2", "COM3": "1-1.2", "COM4": "1-1.3"},
+	}
+	s := &Station{config: Options{ExcludedSerial: []string{"COM1", "COM2", "COM4"}}}
+	s.filterSerialPorts(nil)
+	tree := windowsNodes(in)
+	addWindowsBinding(tree.nodes["1-1.3"], object{"kind": "flash"})
+	s.hideSerialUSB(tree.buses, in.SerialPorts)
+	nodes := tree.nodes["1-1"]["children"].([]object)
+	if len(nodes) != 2 || nodes[0]["product"] != "shared" || nodes[1]["product"] != "board" {
+		t.Fatal("dedicated sensor must disappear without hiding shared USB devices")
+	}
+}
+
 func TestWindowsFlashTopology(t *testing.T) {
 	serial := "DEMO"
 	row := flashRow{Serial: &serial, Present: true, Seen: 11, Document: json.RawMessage(`{"device":{"usb_address":5,"vendor_id":256,"product_id":513,"port_path":[1,3,4],"usb_serial":"x"},"scan_mode":"loader"}`)}

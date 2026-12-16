@@ -126,6 +126,7 @@ func (s *Station) windowsTopology(ctx context.Context, read windowsInventory) ob
 			return usbBinding(s.snapshot(v, false), "adb", "verified")
 		})
 	}
+	s.hideSerialUSB(tree.buses, in.SerialPorts)
 	return object{"available": true, "platform": "windows", "buses": tree.buses, "physical": stationusb.Physical(tree.buses, true, nil), "recorded": recorded, "port_protocols": in.PortProtocols}
 }
 

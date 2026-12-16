@@ -4,6 +4,7 @@ package stationcore
 
 import (
 	"cmp"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -58,6 +59,15 @@ func (s *Station) usbStatus(r request) (object, error) {
 				recorded = append(recorded, binding)
 			}
 		}
+	}
+	if len(s.config.ExcludedSerial) != 0 {
+		ports := map[string]string{}
+		for _, port := range s.config.ExcludedSerial {
+			if dev, err := filepath.EvalSymlinks(port); err == nil {
+				ports[port] = serialUSBPath(dev, "")
+			}
+		}
+		s.hideSerialUSB(tree.Buses, ports)
 	}
 	return object{"available": true, "buses": tree.Buses, "recorded": recorded, "physical": stationusb.Physical(tree.Buses, false, tree.Groups), "port_protocols": tree.Protocols}, nil
 }

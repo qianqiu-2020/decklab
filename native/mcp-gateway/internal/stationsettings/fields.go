@@ -22,6 +22,7 @@ var fields = []struct{ name, fallback string }{
 	{"BIND", "127.0.0.1"}, {"PUBLIC_ORIGIN", ""}, {"AUTH_TOKEN", ""}, {"AGENT_TOKENS_FILE", ""},
 	{"TRUST_LOOPBACK", "0"}, {"MCP_ENABLED", "1"}, {"MCP_ALLOWED_HOSTS", ""},
 	{"BAUD", "115200"}, {"DATA_BITS", "8"}, {"PARITY", "N"}, {"STOP_BITS", "1"}, {"FLOW_CONTROL", "none"}, {"NEWLINE", "auto"},
+	{"SERIAL_EXCLUDE_PORTS", ""},
 	{"SSH_USER", "root"}, {"SSH_PASSWORD", "bianbu"}, {"CONSOLE_USER", ""}, {"CONSOLE_PASSWORD", ""},
 	{"PROBE", "linux"}, {"PROBE_COMMAND", ""}, {"AUTO_CONFIGURE_SSH", "1"},
 	{"PROFILES", ""}, {"HARDWARE", ""}, {"FLASH", ""}, {"DESKTOP", ""}, {"FLASH_EXECUTOR", ""}, {"FLASH_LOADERS", ""},

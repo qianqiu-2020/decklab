@@ -86,6 +86,101 @@ func newTestStation(t *testing.T, opts Options) *Station {
 	})
 	return s
 }
+
+func TestExcludedSerialPortNeverCaptured(t *testing.T) {
+	base, dir := t.TempDir(), t.TempDir()
+	sensor := virtualPort(t, dir, "COM1")
+	// After the last slave closes, a nonblocking master returns EIO until
+	// someone opens it again. A newly allocated pair starts with EAGAIN.
+	slave, err := unix.Open(sensor.port.Device, unix.O_RDONLY|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Close(slave); err != nil {
+		t.Fatal(err)
+	}
+	virtualPort(t, dir, "COM10")
+	other := virtualPort(t, dir, "second")
+	alias := filepath.Join(t.TempDir(), "sensor-link")
+	if err := os.Symlink(other.port.Device, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"com1", ""} {
+		t.Setenv("DECKLAB_SERIAL_EXCLUDE_PORTS", value)
+		opts := Options{Base: base, Directory: dir}
+		if err := opts.LoadSettings(); err != nil {
+			t.Fatal(err)
+		}
+		if value != "" {
+			opts.ExcludedSerial = append(opts.ExcludedSerial, alias)
+		}
+		s := newTestStation(t, opts)
+		for range 2 {
+			if err := s.Scan(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if s.ports["COM10"] == nil || s.serialHidden("COM10") {
+				t.Fatal("an exclusion must not match a port prefix")
+			}
+			if value != "" {
+				if !s.serialHidden("com1") || len(s.ports) != 1 || len(s.failed) != 0 {
+					t.Fatal("collector opened an excluded port")
+				}
+				var b [1]byte
+				if _, err := unix.Read(sensor.fd, b[:]); err != unix.EIO {
+					t.Fatalf("the excluded PTY has a reader or received data: %v", err)
+				}
+			} else if len(s.ports) != 3 {
+				t.Fatal("removing exclusions did not restore discovery")
+			}
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestExcludedSerialDirectoryAndRestoration(t *testing.T) {
+	base, dir := t.TempDir(), t.TempDir()
+	first := newTestStation(t, Options{Base: base, Directory: dir})
+	if _, _, err := first.aliases(request{ctx: t.Context(), owner: true, data: object{"port": "usb-1-2", "alias": "sensor"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newTestStation(t, Options{Base: base, Directory: dir, ExcludedSerial: []string{"COM1"}})
+	// Windows may expose a USB location as the stable key and a COM name
+	// as the OS device. Neither may become an empty alias in port order.
+	ports := s.filterSerialPorts([]stationuart.Port{{Device: "com1", Key: "usb-1-2"}, {Device: "COM10", Key: "usb-1-3"}})
+	if len(ports) != 1 || ports[0].Device != "COM10" || !s.serialHidden("usb-1-2") {
+		t.Fatal(ports)
+	}
+	_, aliases, err := s.aliases(request{ctx: t.Context(), owner: true})
+	if err != nil || len(aliases["ports"].(map[string]string)) != 0 {
+		t.Fatal("an empty alias would expose the excluded port")
+	}
+	if _, _, err = s.aliases(request{ctx: t.Context(), owner: true, data: object{"port": "usb-1-2", "alias": ""}}); err == nil {
+		t.Fatal("a stale client could erase the hidden alias")
+	}
+	if _, _, err = s.aliases(request{ctx: t.Context(), owner: true, data: object{"port": "usb-1-3", "alias": "visible",
+		"connection_id": "", "revision": aliases["revision"]}}); err != nil {
+		t.Fatal(err)
+	}
+	s.boards["OLD"] = &board{record: stationtask.BoardRecord{Serial: "OLD", LastDev: "COM1", LastPath: "usb-1-2"}}
+	for _, owner := range []bool{true, false} {
+		rows := s.inventory(t.Context(), owner, false)["devices"].([]object)
+		if len(rows) != 1 || rows[0]["serial"] != "OLD" || rows[0]["last_dev"] != "" || rows[0]["last_path"] != "" || rows[0]["port_alias"] != "" {
+			t.Fatal("board history was lost or exposed a hidden COM port")
+		}
+	}
+	s.filterSerialPorts([]stationuart.Port{{Device: "COM1", Key: "usb-1-4"}, {Device: "COM10", Key: "usb-1-2"}})
+	if ports := s.portAliases(); ports["usb-1-2"] != "sensor" || ports["usb-1-3"] != "visible" || !s.serialHidden("usb-1-4") {
+		t.Fatal("exclusion followed the old USB location or lost saved aliases")
+	}
+}
+
 func prepareStation(t *testing.T, opts Options, ports ...testPort) []priorConnection {
 	t.Helper()
 	var records []priorConnection

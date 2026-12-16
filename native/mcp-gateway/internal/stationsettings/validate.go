@@ -18,6 +18,8 @@ import (
 
 var (
 	speedPort = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3})*$`)
+	comPort   = regexp.MustCompile(`(?i)^COM[1-9][0-9]{0,7}$`)
+	linuxPort = regexp.MustCompile(`^/dev/(tty[A-Za-z0-9._-]+|serial/by-path/[A-Za-z0-9_][A-Za-z0-9_.:+-]*)$`)
 	agentName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$`)
 	boardUSB  = regexp.MustCompile(`^[1-9][0-9]*-[1-9][0-9]*(\.[1-9][0-9]*)*$`)
 	boardUART = regexp.MustCompile(`^/dev/ttyS[0-9]{1,3}$`)
@@ -49,6 +51,28 @@ var retiredDefaults = map[string]string{
 	"BACKEND_CA": "", "BACKEND_CERT": "", "BACKEND_KEY": "", "MCP_PYTHON": "",
 }
 
+// SerialExclusions parses exact device names, never patterns. Both the
+// settings preview and the collector use this parser before opening ports.
+func SerialExclusions(value string) ([]string, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+	var ports []string
+	for _, part := range strings.Split(strings.ReplaceAll(value, "，", ","), ",") {
+		port := strings.TrimSpace(part)
+		switch {
+		case comPort.MatchString(port):
+			port = strings.ToUpper(port)
+		case !linuxPort.MatchString(port) || len(filepath.Base(port)) > 255:
+			return nil, invalid("请填写完整串口名，如 COM3 或 /dev/ttyUSB0，多个端口用逗号分隔")
+		}
+		if !slices.Contains(ports, port) {
+			ports = append(ports, port)
+		}
+	}
+	return ports, nil
+}
+
 func shape(record Object, absolute bool) error {
 	for k, v := range child(record, "environment") {
 		if previous, ok := retiredDefaults[k]; ok && v == previous {
@@ -63,6 +87,11 @@ func shape(record Object, absolute bool) error {
 		}
 		if options := choices[k]; options != nil && !slices.Contains(options, value) {
 			return invalid("选项无效：" + k)
+		}
+		if k == "SERIAL_EXCLUDE_PORTS" {
+			if _, err := SerialExclusions(value); err != nil {
+				return err
+			}
 		}
 		if k == "FLASH_USB2_PORTS" && value != "" {
 			for _, port := range strings.Split(value, ",") {

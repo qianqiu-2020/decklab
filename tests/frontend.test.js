@@ -5918,6 +5918,31 @@ test('runtime diagnostics are on demand and separate the web and collector statu
   assert.equal(h.get('diagnostics-refresh').disabled, false);
 });
 
+test('serial port exclusions round trip through workstation settings, independently of browser sorting', async () => {
+  const h = harness();
+  const descendants = node => [node, ...(node.children || []).flatMap(descendants)];
+  h.get('b-settings').click();
+  h.take('/api/settings').resolve({fields:[{name:'SERIAL_EXCLUDE_PORTS', restart:'collector'}],
+    configuration:{environment:{SERIAL_EXCLUDE_PORTS:'COM1'}, documents:{}}, revision:'initial'});
+  h.take('/api/device-preferences').resolve({}, 403);
+  await drain();
+  h.findId(h.document.body, 'settings-tab-serial').click();
+  const input = h.findId(h.document.body, 'setting-serial-exclude-ports');
+  assert.equal(input.value, 'COM1');
+  assert.match(h.document.body.textContent, /排除串口.*端口号被复用/);
+  input.value = 'COM1,COM8';
+  input.emit('input');
+  await drain();
+  descendants(h.document.body).find(el => el.tagName === 'button' && el.textContent === '查看改动').click();
+  await drain();
+  const preview = h.take('/api/settings');
+  assert.equal(preview.body.action, 'preview');
+  assert.equal(preview.body.revision, 'initial');
+  assert.equal(preview.body.configuration.environment.SERIAL_EXCLUDE_PORTS, 'COM1,COM8');
+  preview.resolve({changes:[]});
+  await drain();
+});
+
 test('workstation settings and activation diagnostics use the same local endpoint', async () => {
   const h = harness();
   assert.equal(h.requests.some(r => r.url.startsWith('/api/settings')), false);

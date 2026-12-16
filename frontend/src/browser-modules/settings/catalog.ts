@@ -9,7 +9,7 @@ export const groups: SettingGroup[] = [
     ['高级访问设置', ['TRUST_LOOPBACK', 'MCP_ALLOWED_HOSTS', 'AGENT_TOKENS_FILE'], true, ['agent_tokens']]
   ]],
   ['serial', '串口与登录', [
-    ['串口连接', ['BAUD', 'DATA_BITS', 'PARITY', 'STOP_BITS', 'FLOW_CONTROL', 'NEWLINE']],
+    ['串口连接', ['BAUD', 'DATA_BITS', 'PARITY', 'STOP_BITS', 'FLOW_CONTROL', 'NEWLINE', 'SERIAL_EXCLUDE_PORTS']],
     ['设备识别', ['PROBE', 'AUTO_CONFIGURE_SSH', 'PROBE_COMMAND']],
     ['登录默认值', ['SSH_USER', 'SSH_PASSWORD', 'CONSOLE_USER', 'CONSOLE_PASSWORD'], true]
   ]],
@@ -43,6 +43,7 @@ export const labels: Record<string, string> = {
   HTTPS_LISTEN_ADDRESSES: 'HTTPS 监听地址',
   MCP_ENABLED: '启用服务端 MCP', MCP_ALLOWED_HOSTS: 'MCP 代理域名（逗号分隔）',
   BAUD: '波特率', DATA_BITS: '数据位', PARITY: '校验位', STOP_BITS: '停止位', FLOW_CONTROL: '流控', NEWLINE: '换行方式',
+  SERIAL_EXCLUDE_PORTS: '排除串口',
   PROBE: '默认探测模式', PROBE_COMMAND: '自定义探测命令', AUTO_CONFIGURE_SSH: '允许从串口设置 root SSH',
   SSH_USER: 'SSH 用户', SSH_PASSWORD: 'SSH 密码', CONSOLE_USER: '串口用户', CONSOLE_PASSWORD: '串口密码',
   LOG_RETENTION_DAYS: '日志保留天数（0 为不清理）', DISK_MIN_FREE_MB: '磁盘最低剩余 MB', DISK_MIN_FREE_PERCENT: '磁盘最低剩余百分比',
@@ -76,6 +77,7 @@ export const placeholders: Record<string, string> = {
   IMAGE_INTERNAL_DOWNLOAD:'https://repo.example.test/repository/image/',
 };
 export const fieldHelp: Record<string, string> = {
+  SERIAL_EXCLUDE_PORTS:'填写传感器等外设使用的端口，如 COM1,COM8 或 /dev/ttyUSB0。应用后整个工位停止采集这些端口，移除条目可恢复。端口号被复用时仍会排除。',
   IMAGE_RAPIDGZIP:'仅加速本地 .tar.gz 镜像的首次导入，默认关闭。可用内存不足 3 GiB 或加速器忙时使用 pgzip。URL 刷机不受影响。',
   IMAGE_INTERNAL_BROWSE:'填写 Nexus 根地址即可使用 image 仓库。组织镜像支持自签证书。',
   IMAGE_INTERNAL_DOWNLOAD:'仅自定义浏览目录时填写。',

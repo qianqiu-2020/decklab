@@ -74,11 +74,13 @@ type Options struct {
 	Default                    Settings
 	TerminalWorker             string
 	Reserved                   []string
+	ExcludedSerial             []string
 	Scrollback                 int
 	AuditPolicy                stationdb.AuditPolicy
 }
 
 type Station struct {
+	hiddenSerial   atomic.Pointer[map[string]bool]
 	serialWarnings atomic.Pointer[[]object]
 	journal        captureJournal
 	usage          usageSampler
@@ -343,6 +345,7 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 		opts.ADB = stationadb.Local()
 	}
 	s = &Station{config: opts, owner: lock, ports: map[string]*attachment{}, boards: map[string]*board{}}
+	s.filterSerialPorts(nil)
 	s.streams = make(chan struct{}, 128)
 	s.started = time.Now()
 	s.terminal.Path = opts.TerminalWorker
@@ -493,6 +496,7 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 	if e != nil {
 		return e
 	}
+	found = s.filterSerialPorts(found)
 	rescue, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "serial-rescue-blocked"})
 	if e != nil {
 		s.degraded.Store(true)

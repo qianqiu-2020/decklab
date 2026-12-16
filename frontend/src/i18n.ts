@@ -2,6 +2,11 @@
 (function (global: Window) {
   const dictionary: Record<string, string> = {
     '批量识别串口':'Identify serial ports',
+    '排除串口':'Excluded serial ports',
+    '填写传感器等外设使用的端口，如 COM1,COM8 或 /dev/ttyUSB0。应用后整个工位停止采集这些端口，移除条目可恢复。端口号被复用时仍会排除。':
+      'List ports used by sensors or other peripherals, e.g. COM1,COM8 or /dev/ttyUSB0. Applying stops capture for everyone, even if a port number is reused. Remove entries to resume capture.',
+    '请填写完整串口名，如 COM3 或 /dev/ttyUSB0，多个端口用逗号分隔':
+      'Enter full serial port names such as COM3 or /dev/ttyUSB0, separated by commas.',
     '无需控制器或刷机 USB，不复位板卡。会发送探测命令并尝试登录，请只选择开发板串口。':
       'No controller or flashing USB is needed. Boards will not reset. Select only board consoles. DeckLab sends probe commands and may sign in.',
     '选择全部待识别串口':'Select all unidentified ports', '清空选择':'Clear selection',

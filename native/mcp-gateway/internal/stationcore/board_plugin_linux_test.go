@@ -76,6 +76,22 @@ func TestManagedBoardExclusiveCommand(t *testing.T) {
 	awaitBytes(t, f.a, "after-resume")
 }
 
+func TestExcludedSerialRelay(t *testing.T) {
+	f := apiStation(t, false)
+	port := virtualPort(t, f.s.config.Directory, "sensor")
+	path := filepath.Join(f.s.config.Directory, port.port.Key)
+	cfg := object{"provider": "serial-relay", "actions": object{"reset": true}, "slot": 3, "port": path}
+	managementTarget(t, f, "BOARD-1", cfg)
+	doc := f.s.wiring.Load()
+	if f.s.managedRoute(doc, "BOARD-1", "reset") == nil {
+		t.Fatal("missing fixture relay")
+	}
+	f.s.config.ExcludedSerial = []string{port.port.Device}
+	if f.s.managedRoute(doc, "BOARD-1", "reset") != nil || !f.s.controlPortExcluded(path) {
+		t.Fatal("configured relay could still open an excluded port through its symlink")
+	}
+}
+
 func TestManagedBoardRelay(t *testing.T) {
 	f := apiStation(t, false)
 	port := virtualPort(t, f.s.config.Directory, "relay")

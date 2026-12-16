@@ -27,7 +27,7 @@ func (s *Station) managedRoute(doc *object, serial, action string) *managedContr
 		return nil
 	}
 	c := b.Routes[serial][action]
-	if c == nil {
+	if c == nil || s.controlPortExcluded(c.Port) {
 		return nil
 	}
 	return &managedControl{provider: c.Provider, allowAgent: c.AllowAgent, config: c}
@@ -146,7 +146,7 @@ func (h *hardwareRoute) runBus(ctx context.Context, s *Station, issue, check che
 			return problem(423, "previous driver cleanup is unverified")
 		}
 		b := s.managementBook(h.wiring)
-		if b == nil || c.Bus() != key || b.CheckBuses() != nil {
+		if b == nil || c.Bus() != key || s.controlPortExcluded(c.Port) || b.CheckBuses() != nil {
 			return staleWiring()
 		}
 		if c.Port != "" {
