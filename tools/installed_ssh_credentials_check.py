@@ -230,6 +230,13 @@ def native(database, gateway, seed):
                 def boards():
                     return {d['serial']: d for d in request('devices')['devices']}
 
+                def check_saved_login(serial, user):
+                    # Live simulated boards expose the restore preference even before
+                    # a key is provisioned. Keep this an exact public-field check.
+                    assert boards()[serial]['ssh_settings'] == {
+                        'saved': True, 'user': user, 'key_auto_restore': True,
+                    }
+
                 def connect(board, token=None, **fields):
                     target = {k: board[k] for k in ('key', 'serial', 'connection_id')}
                     args = dict(target, client_id='fixture', request_id=os.urandom(12).hex(), **fields)
@@ -270,7 +277,7 @@ def native(database, gateway, seed):
                 # real default-login write, then test a distinct migration row.
                 answer = connect(primary, ssh_user=USER, ssh_password=PASSWORD) if seed else connect(primary)
                 assert answer['sid'].startswith('ssh') and answer['ssh_credentials_saved'] is True
-                assert boards()[simulated]['ssh_settings'] == {'saved': True, 'user': default_user}
+                check_saved_login(simulated, default_user)
                 with closing(sqlite3.connect(active.as_uri() + '?mode=ro', uri=True)) as db:
                     saved = db.execute(select_rows).fetchall()
                 assert saved[0][0:2] == (simulated, default_user) and saved[0][3] == 1
@@ -283,7 +290,7 @@ def native(database, gateway, seed):
                     copy_fixture(database, database.parent / 'backups' / (database.name + '.fixture.sqlite3'))
                 else:
                     assert saved == rows
-                    assert boards()[SERIAL]['ssh_settings'] == {'saved': True, 'user': USER}
+                    check_saved_login(SERIAL, USER)
                     assert connect(boards()[SERIAL])['ssh_credentials_saved'] is True
                     with closing(sqlite3.connect(active.as_uri() + '?mode=ro', uri=True)) as db:
                         assert db.execute(select_rows).fetchall() == rows
