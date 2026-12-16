@@ -31,7 +31,8 @@ func k1DiskUSB() object {
 func TestK1DiskInventory(t *testing.T) {
 	for _, scenario := range []string{"bootrom", "running", "no-gpt", "wrong-chip", "wrong-serial", "wrong-version",
 		"usb-changed", "same-enumeration", "wrong-port", "unverified", "missing-eeprom", "failed-probe", "cancel", "running-no-gpt",
-		"list", "running-list", "running-list-blank", "running-list-failure", "running-list-replaced"} {
+		"list", "running-list", "running-list-blank", "running-list-failure", "running-list-replaced",
+		"list-no-live-eeprom", "running-list-no-live-eeprom", "list-changed-eeprom"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := apiStation(t, false)
 			rom := !strings.HasPrefix(scenario, "running")
@@ -55,7 +56,16 @@ func TestK1DiskInventory(t *testing.T) {
 					}
 					probes.Add(1)
 					d := k1DiskUSB()
+					if physical {
+						delete(d, "inspection")
+						if !strings.HasSuffix(scenario, "-no-live-eeprom") {
+							d["serial_source"] = "eeprom"
+							child(d, "identity")["eeprom-serial"] = "BOARD-1"
+						}
+					}
 					switch scenario {
+					case "list-changed-eeprom":
+						child(d, "identity")["eeprom-serial"] = "BOARD-2"
 					case "cancel":
 						close(reading)
 						<-ctx.Done()
@@ -78,6 +88,9 @@ func TestK1DiskInventory(t *testing.T) {
 					}
 					return singleUSB(d), nil
 				case "storage-inventory":
+					if strings.Contains(scenario, "eeprom") {
+						t.Error("disk query attempted without a fresh matching EEPROM")
+					}
 					lists.Add(1)
 					profile := child(q, "profile")
 					identity := child(profile, "identity")

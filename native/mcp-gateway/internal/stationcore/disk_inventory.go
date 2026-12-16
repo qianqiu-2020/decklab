@@ -275,8 +275,8 @@ func (a *diskAttempt) prepareInventory(j *job) error {
 	return a.check(j)
 }
 
-// Discovery reads the current GPT and identity together. A stored inspection
-// may predate a repartition, so it is never a substitute for this live probe.
+// The maintenance loader probes the EEPROM without reading a system image.
+// Other loaders report the current GPT. Never reuse a cached layout.
 func (a *diskAttempt) k1Inventory(j *job) (object, json.RawMessage, error) {
 	if e := a.events(j)(object{"event": "progress", "phase": "reading-system-layout", "done": 0, "total": 0}); e != nil {
 		return nil, nil, e
@@ -294,16 +294,20 @@ func (a *diskAttempt) k1Inventory(j *job) (object, json.RawMessage, error) {
 		facts.doc["chip"] != "k1" || p["id"] != "auto-spacemit-gpt-v1" || p["chip_family"] != "k1" || len(child(p, "bootrom_identity")) != 0 {
 		return nil, nil, problem(409, "K1 disk inspection did not confirm the original board and loader")
 	}
+	if a.k1Disks && id["eeprom-serial"] != a.q.Serial {
+		return nil, nil, problem(409, "K1 disk inventory requires a fresh matching EEPROM serial")
+	}
 	var observation json.RawMessage
 	if proof := a.k1LoaderIdentity; proof != nil {
-		// A fresh discover on this loader returns Fastboot serialno, while
-		// prepare read the physical EEPROM on this same USB enumeration.
 		version := text(id, "version-bootloader")
 		if version == "" || version != proof["version-bootloader"] || proof["eeprom-serial"] != facts.strong ||
 			id["version-IC"] != proof["version-IC"] {
 			return nil, nil, problem(409, "K1 maintenance loader changed during disk inspection")
 		}
-		id["eeprom-serial"] = proof["eeprom-serial"]
+		if !a.k1Disks {
+			// An active-GPT-only executor can report just Fastboot serialno.
+			id["eeprom-serial"] = proof["eeprom-serial"]
+		}
 		loader := maps.Clone(facts.doc)
 		delete(loader, "inspection")
 		observation, e = flashDocument(loader, 64<<10)
