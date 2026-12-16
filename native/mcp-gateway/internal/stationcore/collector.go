@@ -94,6 +94,7 @@ type Station struct {
 	desktops       desktopPool
 	catalog        stationimage.Catalog
 	imageAdmission sync.Mutex
+	teamAuthoring  stationcases.Authoring
 	usb            flashScan
 	flashCache     flashCache
 	training       stationflash.TrainingCache

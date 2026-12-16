@@ -105,19 +105,24 @@ func TestPersonalPlanAndLog(t *testing.T) {
 	p := personalFixture(t, func(name string, args object) any {
 		switch name {
 		case "listPersonalDevices":
-			return []object{{"deviceCode": personalCode, "boardSn": "SAMPLE", "state": "idle", "online": true}}
+			return []object{{"deviceCode": personalCode, "boardSn": "SAMPLE", "state": "idle", "online": true, "model": "Demo board"}}
+		case "listProjects":
+			return []object{{"code": "P1", "name": "Project one"}, {"code": "P2", "name": "Project two", "remark": "hidden"}}
+		case "listBoardModels":
+			return []object{{"model": "Demo board", "projectCode": "P2", "projectName": "Project two"}}
 		case "listCases":
 			return object{"pageNo": 1, "total": 1, "list": []object{{"caseId": 18, "caseCode": "TC-1", "caseName": "case", "executionMode": "script"}}}
 		case "getCase":
 			if args["caseCode"] != "TC-1" {
 				t.Error("case id lookup")
 			}
-			return object{"caseInfo": object{"caseId": 18, "caseName": "case", "caseCode": "TC-1", "executionMode": "script", "isAutomated": true, "isAutomationCompleted": true, "reviewStatus": 2, "steps": []object{{"stepInfo": "step", "expectedResult": "ok"}}}, "pendingDraft": "hidden"}
+			return object{"caseInfo": object{"caseId": 18, "caseName": "case", "caseCode": "TC-1", "executionMode": "script", "isAutomated": true, "isAutomationCompleted": true, "reviewStatus": 2, "steps": []object{{"stepInfo": "step", "expectedResult": "ok"}}}, "pendingDraft": "hidden",
+				"caseLabels": object{"projects": []string{}}, "pendingDraftLabels": object{"projects": []string{"Project one"}}}
 		case "getCaseScript":
 			return scriptFixture("echo test")
 		case "createTestPlan":
 			created.Add(1)
-			if fmt.Sprint(args["deviceCodes"]) != "["+personalCode+"]" || args["imageUrl"] != nil || args["restartDeviceBeforeTest"] != false || args["autoCommitBug"] != false || fmt.Sprint(args["cases"]) != "[map[caseCode:TC-1 times:2]]" {
+			if args["project"] != "P2" || fmt.Sprint(args["deviceCodes"]) != "["+personalCode+"]" || args["imageUrl"] != nil || args["restartDeviceBeforeTest"] != false || args["autoCommitBug"] != false || fmt.Sprint(args["cases"]) != "[map[caseCode:TC-1 times:2]]" {
 				t.Error("unsafe plan")
 			}
 			return object{"success": true, "name": "DeckLab-sample", "taskId": 91, "caseCount": 1}
@@ -125,7 +130,9 @@ func TestPersonalPlanAndLog(t *testing.T) {
 			if number(args["taskId"]) != 91 {
 				t.Error("wrong plan")
 			}
-			return exampleOverview(int(started.Load()) * 2)
+			row := exampleOverview(int(started.Load()) * 2)
+			row["config"].(object)["projectCode"] = "P2"
+			return row
 		case "startTestPlan":
 			started.Add(1)
 			return "drop"
@@ -161,6 +168,10 @@ func TestPersonalPlanAndLog(t *testing.T) {
 		t.Fatal("case", e)
 	}
 	plan := Plan{Name: "DeckLab-sample", CaseCode: "TC-1", ScriptSHA256: str(detail["script_sha256"]), Code: m.Code, CaseID: 18, Rounds: 2}
+	plan.Project = p.DefaultProject(ctx, m, detail)
+	if plan.Project != "P2" || plan.CheckProject(detail) != nil || (Plan{Project: "P1"}).CheckProject(detail) != nil {
+		t.Fatal("missing exact model default or explicit project choice")
+	}
 	plan.ID, e = p.Create(ctx, plan, "")
 	if e != nil || plan.ID != 91 {
 		t.Fatal(e)

@@ -11,10 +11,14 @@ func CaseTool(name string) bool {
 		"list_team_test_cases", "get_team_test_case", "list_team_test_groups", "list_team_test_group_members", "get_team_test_round", "inspect_team_test_failure", "run_team_test_case", "retry_team_test_case":
 		return true
 	}
-	return false
+	_, ok := teamAuthorTools[name]
+	return ok
 }
 
 func (s *Session) Case(ctx context.Context, a Attachment, name string, args Object) (Object, error) {
+	if action, ok := teamAuthorTools[name]; ok {
+		return s.teamAuthor(ctx, a, action, args)
+	}
 	const local = "/api/board-test-cases"
 	const team = "/api/team-test-cases"
 	if a.Key != "" || str(args, "connection_id") != "" || str(args, "device") != "" {
@@ -86,8 +90,12 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 			}
 		} else {
 			body["source"] = "titanx"
-			if name == "run_team_test_case" && args["visual_sha256"] != nil {
-				body["visual_sha256"] = args["visual_sha256"]
+			if name == "run_team_test_case" {
+				for _, key := range []string{"visual_sha256", "project"} {
+					if args[key] != nil {
+						body[key] = args[key]
+					}
+				}
 			}
 			if name == "retry_team_test_case" {
 				body["retry"] = pick(args, "plan_id", "job_id", "record_id")

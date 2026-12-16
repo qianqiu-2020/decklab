@@ -28,9 +28,16 @@ func (p *Platform) createPersonal(ctx context.Context, plan Plan) (int64, error)
 	if !slotPattern.MatchString(plan.Code) || plan.CaseCode == "" || plan.Rounds < 1 || plan.Rounds > 100 {
 		return 0, badPlan
 	}
-	row, e := p.tool(ctx, "createTestPlan", object{
+	args := object{
 		"name": plan.Name, "deviceCodes": []string{plan.Code}, "cases": []object{{"caseCode": plan.CaseCode, "times": plan.Rounds}},
-		"restartDeviceBeforeTest": false, "autoCommitBug": false, "timeoutMinutes": 60})
+		"restartDeviceBeforeTest": false, "autoCommitBug": false, "timeoutMinutes": 60}
+	if plan.Project != "" {
+		if !planProjectCode.MatchString(plan.Project) {
+			return 0, badPlan
+		}
+		args["project"] = plan.Project
+	}
+	row, e := p.tool(ctx, "createTestPlan", args)
 	if e != nil {
 		return 0, e
 	}
@@ -54,6 +61,9 @@ func (p *Platform) overview(ctx context.Context, id int64) (object, error) {
 
 func (plan Plan) checkOverview(row object) (int64, error) {
 	cfg, _ := row["config"].(object)
+	if plan.Project != "" && cfg["projectCode"] != plan.Project {
+		return 0, &Error{409, "TitanX 计划项目与本次选择不一致，请核对原计划"}
+	}
 	devices, _ := cfg["deviceCodes"].([]any)
 	cases, e := objects(row["cases"])
 	if e != nil || number(row["taskId"]) != plan.ID || row["taskName"] != plan.Name ||
@@ -86,6 +96,9 @@ func (p *Platform) verifyPersonal(ctx context.Context, plan Plan, recovering boo
 		}
 		if item["runnable"] != true {
 			return 0, 0, badPlan
+		}
+		if err := plan.CheckProject(item); err != nil {
+			return 0, 0, err
 		}
 		if plan.VisualSHA256 != "" {
 			if plan.ScriptSHA256 != "" || item["execution_mode"] != "ai_visual" || item["visual_sha256"] != plan.VisualSHA256 {
@@ -180,7 +193,7 @@ func (p *Platform) LiveVisualRound(ctx context.Context, result object, taskID st
 		return nil, badPlan
 	}
 	plan := Plan{ID: number(result["platform_task_id"]), Name: str(result["platform_plan"]),
-		Code: m.Code, CaseCode: str(result["case_code"]), Rounds: rounds}
+		Code: m.Code, CaseCode: str(result["case_code"]), Project: str(result["project"]), Rounds: rounds}
 	row, err := p.overview(ctx, plan.ID)
 	if err != nil {
 		return nil, err

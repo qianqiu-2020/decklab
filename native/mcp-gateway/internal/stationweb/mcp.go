@@ -18,6 +18,9 @@ type verifiedOrigin struct{}
 
 const mcpBodyLimit = 65536
 
+// A complete 60 KiB script can grow by a factor of six in JSON.
+const teamAuthorLimit = 512 << 10
+
 // Both listeners share one fixed set of windows. Neither a new credential
 // nor a different client-supplied method creates a new logging allowance.
 type mcpWindow struct {
@@ -131,17 +134,28 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnos
 		reject(429, "MCP 并发槽位已满，请稍后重试。", "busy")
 		return
 	}
-	if r.ContentLength > mcpBodyLimit {
+	limit := int64(mcpBodyLimit)
+	if owner && r.Method == "POST" {
+		limit = teamAuthorLimit
+	}
+	if r.ContentLength > limit {
 		reject(413, "MCP request body too large", "")
 		return
 	}
-	b, e := readBody(r, mcpBodyLimit)
+	b, e := readBody(r, limit)
 	if e != nil {
 		reject(400, "bad content length", "")
 		return
 	}
 	request, _ := decode(b)
 	method = str(request, "method")
+	if len(b) > mcpBodyLimit {
+		params, _ := request["params"].(object)
+		if method != "tools/call" || !one(str(params, "name"), "create_team_test_case", "submit_team_test_case_script") {
+			reject(413, "MCP request body too large", "")
+			return
+		}
+	}
 	if method == "subscriptions/listen" && r.Method == "POST" {
 		if !has(request, "id") {
 			d.note(202, method, owner, p.grant != nil, started)

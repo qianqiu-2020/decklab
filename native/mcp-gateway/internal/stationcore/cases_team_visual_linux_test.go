@@ -3,6 +3,7 @@
 package stationcore
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,43 @@ import (
 	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationtask"
 )
+
+func TestTeamProjectRequestDigest(t *testing.T) {
+	f := apiStation(t, false)
+	attempt := func(project any) (string, error) {
+		data := object{"source": "titanx", "case": json.Number("19")}
+		if project != nil {
+			data["project"] = project
+		}
+		j := job{s: f.s, r: request{ctx: t.Context(), owner: true, actor: "web", data: data}}
+		j.admission.Actor, j.admission.Serial, j.admission.ConnectionID, j.admission.RequestID = "web", f.a.serial(), f.a.id, "same-case-123"
+		_, err := j.teamCase()
+		return j.admission.InputDigest, err
+	}
+	before, e := attempt(nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	first, e := attempt("FIRST")
+	if e != nil {
+		t.Fatal(e)
+	}
+	next, e := attempt("SECOND")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if first == "" || before == first || first == next {
+		t.Fatal("project not bound to request")
+	}
+	if replay, e := attempt("FIRST"); e != nil || replay != first {
+		t.Fatal("same project changed the request")
+	}
+	for _, invalid := range []any{"", true, "FIRST ", strings.Repeat("x", 33)} {
+		if _, e := attempt(invalid); e == nil {
+			t.Fatal("invalid project accepted")
+		}
+	}
+}
 
 func TestTeamVisualSerialIncludesInitialBoot(t *testing.T) {
 	begin := time.Date(2026, 1, 1, 9, 0, 0, 0, time.Local)

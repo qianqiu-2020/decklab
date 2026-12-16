@@ -119,7 +119,11 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 				return nil, e
 			}
 		}
-		if item := child(out, "case"); p.Personal() && item["execution_mode"] == "ai_visual" {
+		item := child(out, "case")
+		if item["projects"] != nil && p.Personal() {
+			item["project"] = p.DefaultProject(r.ctx, m, item)
+		}
+		if p.Personal() && item["execution_mode"] == "ai_visual" {
 			config, _, err := s.desktopConfig(v.serial())
 			if err != nil {
 				return nil, err
@@ -150,7 +154,7 @@ func (j *job) teamCase() (*string, error) {
 	if !r.owner && (!caseAgent.MatchString(r.actor) || retry) {
 		return nil, problem(403, "运行团队用例需要主访问身份或已登记板卡的授权")
 	}
-	if !r.only("source", "case", "rounds", "retry", "visual_sha256") || a.Proof != nil {
+	if !r.only("source", "case", "rounds", "retry", "visual_sha256", "project") || a.Proof != nil {
 		return nil, problem(400, "未知团队用例参数或已持有板卡执行占用")
 	}
 	id, ei := intField(r.data, "case", 0, 1, 999999999999999999)
@@ -160,6 +164,13 @@ func (j *job) teamCase() (*string, error) {
 	}
 	c := &teamCase{plan: stationcases.Plan{CaseID: id, Rounds: int(rounds)}}
 	doc := object{"source": "titanx", "serial": a.Serial, "generation": a.ConnectionID, "case": id, "rounds": rounds}
+	if _, present := r.data["project"]; present {
+		c.plan.Project = text(r.data, "project")
+		if retry || !stationcases.ValidProjectCode(c.plan.Project) {
+			return nil, problem(400, "请为新的团队计划填写有效的项目标识")
+		}
+		doc["project"] = c.plan.Project
+	}
 	if _, present := r.data["visual_sha256"]; present {
 		c.plan.VisualSHA256 = text(r.data, "visual_sha256")
 		if !stationtask.ValidDigest(c.plan.VisualSHA256) {
@@ -288,6 +299,12 @@ func (c *teamCase) prepare(j *job) error {
 	if e = c.verifyDefinition(); e != nil {
 		return e
 	}
+	if p.Personal() && c.plan.Project == "" {
+		c.plan.Project = p.DefaultProject(ctx, c.mapping, c.item)
+	}
+	if e = c.plan.CheckProject(c.item); e != nil {
+		return e
+	}
 	_, c.delegated, e = c.check(ctx, j)
 	return e
 }
@@ -375,6 +392,9 @@ func (c *teamCase) execute(j *job, progress *teamProgress) (object, error) {
 	result := object{"source": "titanx", "case_id": plan.CaseID, "case_code": c.item["code"], "script_url": c.item["script_url"], "case_name": c.item["name"], "platform_device": plan.Code, "platform_plan": plan.Name}
 	if p.Personal() {
 		delete(result, "script_url")
+		if plan.Project != "" {
+			result["project"] = plan.Project
+		}
 		if plan.VisualSHA256 != "" {
 			result["execution_mode"] = "ai_visual"
 			result["visual_sha256"] = plan.VisualSHA256
@@ -527,7 +547,8 @@ func (s *Station) recoverTeam(r request, task *stationtask.TaskReceipt) (object,
 	if e != nil || p == nil || p.Fingerprint() != saved.PlatformOrigin {
 		return nil, problem(409, "恢复需要连接原 TitanX 平台")
 	}
-	plan := stationcases.Plan{CaseCode: text(decodeCase(task.Result), "case_code"), Name: "DeckLab-" + task.ID, ID: saved.PlatformID, CaseID: saved.CaseID, Rounds: saved.Rounds, Code: saved.PlatformDevice}
+	result := decodeCase(task.Result)
+	plan := stationcases.Plan{CaseCode: text(result, "case_code"), Project: text(result, "project"), Name: "DeckLab-" + task.ID, ID: saved.PlatformID, CaseID: saved.CaseID, Rounds: saved.Rounds, Code: saved.PlatformDevice}
 	_, status, e := p.Verify(r.ctx, plan, true)
 	if e != nil {
 		return nil, caseError(e)

@@ -285,11 +285,11 @@ func TestTeamRunKeepsReviewedVisualDefinition(t *testing.T) {
 	teamAction(t, conn, req, "claim", nil)
 	digest := strings.Repeat("a", 64)
 	teamAction(t, conn, req, "creating", func(v *teamRunRequest) {
-		v.Result = teamStartResult(req, fmt.Sprintf(`,"personal":true,"execution_mode":"ai_visual","visual_sha256":%q`, digest))
+		v.Result = teamStartResult(req, fmt.Sprintf(`,"personal":true,"project":"DEMO","execution_mode":"ai_visual","visual_sha256":%q`, digest))
 	})
-	var mode, saved string
-	if err := conn.QueryRowContext(t.Context(), `SELECT json_extract(result,'$.execution_mode'),json_extract(result,'$.visual_sha256')
-		FROM tasks WHERE id=?`, req.TaskID).Scan(&mode, &saved); err != nil || mode != "ai_visual" || saved != digest {
+	var mode, saved, project string
+	if err := conn.QueryRowContext(t.Context(), `SELECT json_extract(result,'$.execution_mode'),json_extract(result,'$.visual_sha256'),json_extract(result,'$.project')
+		FROM tasks WHERE id=?`, req.TaskID).Scan(&mode, &saved, &project); err != nil || mode != "ai_visual" || saved != digest || project != "DEMO" {
 		t.Fatalf("lost visual receipt: %s, %s, %v", mode, saved, err)
 	}
 	lease.Actor = "shared-agent/" + strings.Repeat("b", 16)
@@ -325,6 +325,12 @@ func TestTeamRunKeepsReviewedVisualDefinition(t *testing.T) {
 	}
 	status := 2
 	teamAction(t, conn, req, "terminal", func(v *teamRunRequest) { platform(v); v.PlatformStatus = &status })
+	changed := teamRunRequest{Action: "finish", TaskID: req.TaskID, Actor: req.Actor,
+		Result: teamStartResult(req, `,"platform_task_id":42,"project":"OTHER","completed_rounds":2,"recent_rounds":[
+			{"round":1,"status":"passed"},{"round":2,"status":"passed"}]`)}
+	if _, err := teamRunJournal(t.Context(), conn, changed); err != staleTeamRun {
+		t.Fatalf("accepted a changed project: %v", err)
+	}
 	claim(false)
 }
 

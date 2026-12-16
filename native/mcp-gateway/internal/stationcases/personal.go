@@ -82,10 +82,11 @@ func (p *Platform) personalMapping(ctx context.Context, w object, serial string)
 	if selected == nil {
 		return nil, nil
 	}
-	_, e = p.personalBoard(ctx, selected)
+	row, e := p.personalBoard(ctx, selected)
 	if e != nil {
 		return nil, e
 	}
+	selected.model = strings.TrimSpace(str(row["model"]))
 	return selected, nil
 }
 

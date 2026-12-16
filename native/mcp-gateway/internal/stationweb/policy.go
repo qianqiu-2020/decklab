@@ -82,7 +82,10 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 	}
 	named := p.member != nil
 	metadata := one(n, "label", "log-alias")
-	config := one(n, "plugins/board-control", "device-preferences", "control-slots", "port-aliases") || c.post && one(n, "identify-batch", "usb-download-resolve", "board-test-cases")
+	if n == "team-test-cases" && (c.post || q.Get("view") == "authoring") && (!p.owner || r.Header.Get("Sec-Fetch-Site") == "cross-site") {
+		return nil, forbidden
+	}
+	config := one(n, "plugins/board-control", "device-preferences", "control-slots", "port-aliases") || c.post && one(n, "identify-batch", "usb-download-resolve", "board-test-cases", "team-test-cases")
 	if !p.owner && (config || one(n, "usb-topology", "usb-throughput", "flash-calibrate", "desktop/configure") || metadata && !device || n == "board-test-cases" && !device || n == "team-test-cases" && (g == nil || g.Scope == "connection")) {
 		return nil, forbidden
 	}

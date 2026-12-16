@@ -164,7 +164,12 @@ func serveCatalog(c catalog) (http.Handler, error) {
 			http.Error(w, "DeckLab credential required", http.StatusUnauthorized)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 65536)
+		limit := int64(65536)
+		if r.Header.Get("X-DeckLab-MCP-Owner") == "1" {
+			// The authenticated Web proxy has already checked the tool name.
+			limit = 512 << 10
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		mcpHandler.ServeHTTP(w, r)
 	}), nil
 }

@@ -150,6 +150,28 @@ func (s *Station) cases(r request) (int, object, error) {
 	if r.connection != "" || !r.owner && (!caseAgent.MatchString(r.actor) || r.path == "board-test-cases" && !r.maintainLabel) {
 		return 403, nil, problem(403, "用例库需要主访问身份或已登记板卡的授权")
 	}
+	if r.path == "team-test-cases" && (r.data != nil || r.q.Get("view") == "authoring") {
+		if !r.owner {
+			return 403, nil, problem(403, "创建和发布团队用例需要工位主用户权限")
+		}
+		if r.data != nil && s.degrading() {
+			return 503, nil, stationtask.ErrRegistryLost
+		}
+		p, err := s.config.workbench.Configured(s.settingsPath())
+		if err != nil {
+			return 0, nil, caseError(err)
+		}
+		if p == nil || !p.Personal() {
+			return 409, nil, problem(409, "请在 TitanX 工位接入中启用个人设备并配置 MCP 个人密钥")
+		}
+		var reply object
+		if r.data != nil {
+			reply, err = s.teamAuthoring.Submit(r.ctx, p, s.config.Base, r.data)
+		} else {
+			reply, err = s.teamAuthoring.Read(r.ctx, p, s.config.Base, r.q)
+		}
+		return 200, reply, caseError(err)
+	}
 	if r.data != nil {
 		if !r.owner || r.path != "board-test-cases" {
 			return 403, nil, problem(403, "用例库仅限主访问身份")
@@ -198,6 +220,13 @@ func (s *Station) cases(r request) (int, object, error) {
 		rows = append(rows, caseItem(item, r.owner))
 	}
 	result["cases"] = rows
+	// Choose the initial library without making a remote request. An invalid
+	// or unavailable team configuration must not hide the local run history.
+	if r.owner {
+		if p, err := s.config.workbench.Configured(s.settingsPath()); err == nil && p != nil && p.Personal() {
+			result["prefer_team"] = true
+		}
+	}
 	return 200, result, nil
 }
 

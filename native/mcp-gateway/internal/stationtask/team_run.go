@@ -436,7 +436,7 @@ func updateTeamResult(row *teamRunRow, raw json.RawMessage, creating bool) error
 	}
 	for key, value := range next {
 		switch key {
-		case "source", "case_id", "case_code", "case_name", "script_url", "script_sha256", "execution_mode", "visual_sha256", "personal", "platform_origin", "platform_device", "platform_plan", "platform_task_id", "retry_of":
+		case "source", "case_id", "case_code", "case_name", "script_url", "script_sha256", "execution_mode", "visual_sha256", "personal", "project", "platform_origin", "platform_device", "platform_plan", "platform_task_id", "retry_of":
 			if !creating && !sameTeamJSON(row.Result[key], value) {
 				return staleTeamRun
 			}

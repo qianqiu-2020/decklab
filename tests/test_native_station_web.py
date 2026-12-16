@@ -1399,6 +1399,9 @@ print(json.dumps(dict(event='result', result=result)))
             payload = {'jsonrpc':'2.0', 'id':1, 'method':'tools/list', 'params':{}}
             tools = {t['name'] for t in request('/mcp', payload)['result']['tools']}
             self.assertTrue({'list_devices','list_tasks','enter_bound_board_download','prepare_direct_upload'} <= tools)
+            authoring = {'get_team_test_case_authoring', 'create_team_test_case',
+                         'submit_team_test_case_review', 'submit_team_test_case_script'}
+            self.assertTrue(authoring <= tools)
             # Diagnostics issued by the built-in agent are specific to its
             # scoped grant. They are intentionally absent from the owner view.
             catalog = {t['name'] for t in contract['tools']}
@@ -1454,6 +1457,7 @@ print(json.dumps(dict(event='result', result=result)))
                             scoped = request('/mcp', payload, grant['token'])['result']['tools']
                             hidden = set(contract['ownerTools']) | set(contract['toolExclusions'][scope+':'+role])
                             names = {t['name'] for t in scoped}
+                            self.assertTrue(authoring.isdisjoint(names))
                             self.assertEqual(names, catalog - hidden)
                             enabled = 'start_flash' in names
                             self.assertEqual(any(guide_uri in t['description'] for t in scoped), enabled)

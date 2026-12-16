@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -208,6 +209,9 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 	item["steps"], item["prerequisite"] = steps, str(active["testPreCondition"])
 	item["execution_mode"] = active["executionMode"]
 	item["personal"] = true
+	if e := p.personalPlanLabels(ctx, data, item); e != nil {
+		return nil, e
+	}
 	switch active["executionMode"] {
 	case "ai_visual":
 		// TitanX runs these steps against the personal desktop. In particular,
@@ -232,6 +236,9 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 			return nil, err
 		}
 		target, digest := scriptTarget(script, code)
+		if script["found"] == true && script["caseCode"] == code && script["engine"] == "titan" {
+			item["script_engine"] = "titan"
+		}
 		item["target"], item["script_sha256"] = target, digest
 		item["runnable"] = target == "board"
 	default:
@@ -259,9 +266,6 @@ func VisualDigest(code, name, prerequisite string, steps []map[string]any) strin
 	return fmt.Sprintf("%x", sha256.Sum256(definition))
 }
 
-// Follow TitanX's ShellScriptHeader rule. Only the first declaration in
-// the first 20 lines selects a target. The Edge independently rejects host
-// execution, including cases started from the other site's UI.
 func scriptTarget(script object, code string) (string, string) {
 	content := str(script["content"])
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
@@ -269,16 +273,23 @@ func scriptTarget(script object, code string) (string, string) {
 		script["contentSha"] != digest {
 		return "unverified", ""
 	}
+	return shellTarget(content), digest
+}
+
+// Match the platform's ASCII whitespace rules. Only the first declaration
+// in the first 20 lines selects a target. The Edge independently enforces
+// its host execution policy even for cases started from the platform UI.
+var shellTargetMarker = regexp.MustCompile(`^[\s\v]*#[\s\v]*@case\.target[\s\v]+([^\s\v]+)[\s\v]*$`)
+
+func shellTarget(content string) string {
 	lines := strings.SplitN(strings.TrimPrefix(content, "\ufeff"), "\n", 21)
 	for _, line := range lines[:min(len(lines), 20)] {
-		value, comment := strings.CutPrefix(strings.TrimSpace(strings.ReplaceAll(line, "\r", "")), "#")
-		fields := strings.Fields(value)
-		if comment && len(fields) == 2 && fields[0] == "@case.target" {
-			if strings.EqualFold(fields[1], "pc") {
-				return "pc", digest
+		if match := shellTargetMarker.FindStringSubmatch(strings.ReplaceAll(line, "\r", "")); match != nil {
+			if strings.EqualFold(match[1], "pc") {
+				return "pc"
 			}
 			break
 		}
 	}
-	return "board", digest
+	return "board"
 }

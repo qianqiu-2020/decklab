@@ -79,11 +79,11 @@ func (paths Workbench) Configured(settingsPath string) (*Platform, error) {
 }
 
 type Mapping struct {
-	Code, Device string
-	serial       string
-	lab, node    any
-	com, slot    int64
-	require      bool
+	Code, Device  string
+	serial, model string
+	lab, node     any
+	com, slot     int64
+	require       bool
 }
 
 var slotPattern = regexp.MustCompile("^[A-Za-z0-9_.-]+:[0-9]+$")

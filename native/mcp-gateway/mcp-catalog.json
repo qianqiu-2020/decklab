@@ -17,6 +17,7 @@
     "configure_titanx_station",
     "confirm_device_archive_association",
     "create_agent_grant",
+    "create_team_test_case",
     "create_web_share_link",
     "delete_local_test_case",
     "disconnect_previous_desktop",
@@ -35,6 +36,7 @@
     "get_station_diagnostics",
     "get_station_settings",
     "get_station_update_status",
+    "get_team_test_case_authoring",
     "get_titanx_station",
     "get_usb_diagnostics",
     "identify_board_at_control_slot",
@@ -73,6 +75,8 @@
     "set_probe_settings",
     "set_titanx_board_participation",
     "set_visual_login_access",
+    "submit_team_test_case_review",
+    "submit_team_test_case_script",
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "verify_control_slot"
@@ -3278,6 +3282,395 @@
       }
     },
     {
+      "name": "get_team_test_case_authoring",
+      "description": "Station owner only. Read TitanX authoring data. Use options for labels and projects, case for the published definition, draft and review revision, reviewers for eligible recipients, guide for shell rules and commit, script for the current script, devices for lab boards, verification for script progress and merge status, or receipt for an earlier write. Only merge_status=merged confirms a merge. Keep reviewer data private.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "type": "string",
+            "enum": [
+              "options",
+              "case",
+              "reviewers",
+              "guide",
+              "script",
+              "devices",
+              "verification",
+              "receipt"
+            ]
+          },
+          "case_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Required for case, script and verification. Use the exact TitanX case code."
+          },
+          "verify_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "description": "Verification only. Use the original verification UUID to follow that run. Omit for the latest run."
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Optional filter for devices only."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999,
+            "description": "Devices only. The first page is 1."
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "Required for receipt only. Use the original write request ID."
+          }
+        },
+        "required": [
+          "view"
+        ],
+        "additionalProperties": false,
+        "title": "get_team_test_case_authoringArguments"
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true,
+        "title": "get_team_test_case_authoringDictOutput"
+      }
+    },
+    {
+      "name": "create_team_test_case",
+      "description": "Station owner only. After explicit user confirmation, create one shared TitanX case awaiting review. Read get_team_test_case_authoring with view=options first. Use the current labels and ordered operations with expected results. Creating the case does not submit a review or start a test. If the reply is lost or uncertain, query get_team_test_case_authoring with view=receipt and the same request_id. Never repeat an uncertain write.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+          },
+          "code_prefix": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,95}$",
+            "description": "TitanX appends the sequence number."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "level": {
+            "type": "string",
+            "minLength": 1
+          },
+          "domain": {
+            "type": "string",
+            "minLength": 1
+          },
+          "module": {
+            "type": "string",
+            "minLength": 1
+          },
+          "submodule": {
+            "type": "string",
+            "minLength": 1
+          },
+          "case_type": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "prerequisite": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Required and nonblank for ai_visual."
+          },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "expected": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "command",
+                "expected"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "description": "Project codes or unambiguous project names from options."
+          },
+          "execution_mode": {
+            "type": "string",
+            "enum": [
+              "script",
+              "ai_visual"
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "code_prefix",
+          "name",
+          "level",
+          "domain",
+          "module",
+          "submodule",
+          "steps",
+          "execution_mode"
+        ],
+        "additionalProperties": false,
+        "title": "create_team_test_caseArguments"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "create"
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "pending",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "request_id",
+          "state"
+        ],
+        "additionalProperties": true,
+        "title": "create_team_test_caseDictOutput"
+      }
+    },
+    {
+      "name": "submit_team_test_case_review",
+      "description": "Station owner only. Send a TitanX case for review and notify the selected reviewers. Read get_team_test_case_authoring with view=case and view=reviewers first. Obtain explicit user confirmation of the exact revision, recipients and message. Submission does not mean approval. If the reply is lost or uncertain, query get_team_test_case_authoring with view=receipt and the same request_id. Never repeat an uncertain write.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+          },
+          "case_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Exact TitanX case code, distinct from the numeric case ID."
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Revision from the case view."
+          },
+          "review_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "reviewers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Reviewer usernames. Use an email address to resolve an ambiguous username."
+          },
+          "remark": {
+            "type": "string",
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "request_id",
+          "case_code",
+          "revision",
+          "review_name",
+          "reviewers"
+        ],
+        "additionalProperties": false,
+        "title": "submit_team_test_case_reviewArguments"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "submit_review"
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "pending",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "request_id",
+          "state"
+        ],
+        "additionalProperties": true,
+        "title": "submit_team_test_case_reviewDictOutput"
+      }
+    },
+    {
+      "name": "submit_team_test_case_script",
+      "description": "Station owner only. Read get_team_test_case_authoring with view=guide before preparing the script. Obtain explicit user confirmation of the script, target, lab device selection, possible reboots and automatic merge. TitanX starts validation on a real lab board and automatically merges a valid script. This does not create a test plan. Follow the returned verify_id with view=verification and check merge_status. If the reply is lost or uncertain, query get_team_test_case_authoring with view=receipt and the same request_id. Never repeat an uncertain write.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+          },
+          "case_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Exact TitanX case code, distinct from the numeric case ID."
+          },
+          "script": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 61440,
+            "description": "Complete shell script, at most 61440 UTF-8 bytes including the final newline. Use LF, start with #!/bin/sh and include ##CASE_RESULT##. Do not include credentials."
+          },
+          "guide_commit": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+            "description": "Copy the current commit from view=guide."
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "board",
+              "pc"
+            ],
+            "description": "For pc, declare # @case.target pc in the first 20 lines."
+          },
+          "device_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Choose a lab device code from view=devices or explicitly pass auto for platform scheduling. Personal boards cannot be selected."
+          }
+        },
+        "required": [
+          "request_id",
+          "case_code",
+          "script",
+          "guide_commit",
+          "target",
+          "device_code"
+        ],
+        "additionalProperties": false,
+        "title": "submit_team_test_case_scriptArguments"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "submit_script"
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "pending",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "request_id",
+          "state"
+        ],
+        "additionalProperties": true,
+        "title": "submit_team_test_case_scriptDictOutput"
+      }
+    },
+    {
       "name": "get_team_test_round",
       "description": "Read one round of your TitanX task on this board. Personal visual plans provide live logs and a plan link once logs arrive. Wait for a final receipt when pending is true. Completed rounds can include serial logs and, for scripts, commands and output.",
       "annotations": {
@@ -3367,7 +3760,7 @@
     },
     {
       "name": "run_team_test_case",
-      "description": "Dispatch one TitanX case for 1–100 rounds on this board. Use connection_id from list_devices. For a personal ai_visual case supply visual_sha256 from get_team_test_case. TitanX controls the desktop and can complete initial setup and create a test account. Confirm the intended changes first. Query get_task with the same request_id after a lost reply.",
+      "description": "Dispatch one TitanX case for 1–100 rounds on this board. Select a project code from case.projects in get_team_test_case. Use connection_id from list_devices. For a personal ai_visual case supply visual_sha256 from get_team_test_case. TitanX controls the desktop and can complete initial setup and create a test account. Confirm the intended changes first. Query get_task with the same request_id after a lost reply.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -3402,6 +3795,11 @@
             "type": "string",
             "title": "Reviewed personal visual case SHA-256",
             "pattern": "^[0-9a-f]{64}$"
+          },
+          "project": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
+            "description": "Choose a code from case.projects in get_team_test_case."
           }
         },
         "additionalProperties": false,
@@ -10041,6 +10439,7 @@
       "create_agent_grant",
       "create_file_artifact",
       "create_flash_artifact",
+      "create_team_test_case",
       "create_web_share_link",
       "delete_artifact",
       "delete_fastboot_sequence",
@@ -10077,6 +10476,7 @@
       "get_station_settings",
       "get_station_update_status",
       "get_team_test_case",
+      "get_team_test_case_authoring",
       "get_team_test_round",
       "get_titanx_station",
       "get_usb_diagnostics",
@@ -10165,6 +10565,8 @@
       "start_task",
       "start_visual_case_run",
       "stream_flash",
+      "submit_team_test_case_review",
+      "submit_team_test_case_script",
       "unbind_serial_control_slot",
       "unenroll_fleet_station",
       "upload_file",
@@ -10195,6 +10597,7 @@
       "confirm_task_recovery",
       "create_agent_grant",
       "create_flash_artifact",
+      "create_team_test_case",
       "create_web_share_link",
       "delete_fastboot_sequence",
       "delete_local_test_case",
@@ -10224,6 +10627,7 @@
       "get_station_settings",
       "get_station_update_status",
       "get_team_test_case",
+      "get_team_test_case_authoring",
       "get_team_test_round",
       "get_titanx_station",
       "get_usb_diagnostics",
@@ -10303,6 +10707,8 @@
       "start_flash",
       "start_visual_case_run",
       "stream_flash",
+      "submit_team_test_case_review",
+      "submit_team_test_case_script",
       "unbind_serial_control_slot",
       "unenroll_fleet_station",
       "verify_adb_wiring",
@@ -10324,6 +10730,7 @@
       "configure_titanx_station",
       "confirm_device_archive_association",
       "create_agent_grant",
+      "create_team_test_case",
       "create_web_share_link",
       "delete_local_test_case",
       "diagnose_board",
@@ -10347,6 +10754,7 @@
       "get_station_diagnostics",
       "get_station_settings",
       "get_station_update_status",
+      "get_team_test_case_authoring",
       "get_titanx_station",
       "get_usb_diagnostics",
       "get_visual_case_replay",
@@ -10406,6 +10814,8 @@
       "skip_flash_verification",
       "stage_image_workspace_file",
       "start_visual_case_run",
+      "submit_team_test_case_review",
+      "submit_team_test_case_script",
       "unbind_serial_control_slot",
       "unenroll_fleet_station",
       "verify_control_slot",
@@ -10443,6 +10853,7 @@
       "create_agent_grant",
       "create_file_artifact",
       "create_flash_artifact",
+      "create_team_test_case",
       "create_web_share_link",
       "delete_artifact",
       "delete_fastboot_sequence",
@@ -10479,6 +10890,7 @@
       "get_station_settings",
       "get_station_update_status",
       "get_team_test_case",
+      "get_team_test_case_authoring",
       "get_team_test_round",
       "get_titanx_station",
       "get_usb_diagnostics",
@@ -10567,6 +10979,8 @@
       "start_task",
       "start_visual_case_run",
       "stream_flash",
+      "submit_team_test_case_review",
+      "submit_team_test_case_script",
       "unbind_serial_control_slot",
       "unenroll_fleet_station",
       "upload_file",
@@ -10598,6 +11012,7 @@
       "copy_file",
       "create_agent_grant",
       "create_flash_artifact",
+      "create_team_test_case",
       "create_web_share_link",
       "delete_fastboot_sequence",
       "delete_local_test_case",
@@ -10627,6 +11042,7 @@
       "get_station_settings",
       "get_station_update_status",
       "get_team_test_case",
+      "get_team_test_case_authoring",
       "get_team_test_round",
       "get_titanx_station",
       "get_usb_diagnostics",
@@ -10706,6 +11122,8 @@
       "start_flash",
       "start_visual_case_run",
       "stream_flash",
+      "submit_team_test_case_review",
+      "submit_team_test_case_script",
       "unbind_serial_control_slot",
       "unenroll_fleet_station",
       "verify_adb_wiring",
@@ -10727,6 +11145,7 @@
       "confirm_device_archive_association",
       "copy_file",
       "create_agent_grant",
+      "create_team_test_case",
       "create_web_share_link",
       "delete_local_test_case",
       "disconnect_previous_desktop",
@@ -10745,6 +11164,7 @@
       "get_station_diagnostics",
       "get_station_settings",
       "get_station_update_status",
+      "get_team_test_case_authoring",
       "get_titanx_station",
       "get_usb_diagnostics",
       "identify_board_at_control_slot",
@@ -10783,6 +11203,8 @@
       "set_probe_settings",
       "set_titanx_board_participation",
       "set_visual_login_access",
+      "submit_team_test_case_review",
+      "submit_team_test_case_script",
       "unbind_serial_control_slot",
       "unenroll_fleet_station",
       "verify_control_slot"
@@ -10820,6 +11242,7 @@
       "create_agent_grant",
       "create_file_artifact",
       "create_flash_artifact",
+      "create_team_test_case",
       "create_web_share_link",
       "delete_artifact",
       "delete_fastboot_sequence",
@@ -10857,6 +11280,7 @@
       "get_station_settings",
       "get_station_update_status",
       "get_team_test_case",
+      "get_team_test_case_authoring",
       "get_team_test_round",
       "get_titanx_station",
       "get_usb_diagnostics",
@@ -10947,6 +11371,8 @@
       "start_task",
       "start_visual_case_run",
       "stream_flash",
+      "submit_team_test_case_review",
+      "submit_team_test_case_script",
       "unbind_serial_control_slot",
       "unenroll_fleet_station",
       "upload_file",
@@ -10982,6 +11408,7 @@
       "copy_file",
       "create_agent_grant",
       "create_flash_artifact",
+      "create_team_test_case",
       "create_web_share_link",
       "delete_fastboot_sequence",
       "delete_local_test_case",
@@ -11016,6 +11443,7 @@
       "get_station_settings",
       "get_station_update_status",
       "get_team_test_case",
+      "get_team_test_case_authoring",
       "get_team_test_round",
       "get_titanx_station",
       "get_usb_diagnostics",
@@ -11099,6 +11527,8 @@
       "start_flash",
       "start_visual_case_run",
       "stream_flash",
+      "submit_team_test_case_review",
+      "submit_team_test_case_script",
       "unbind_serial_control_slot",
       "unenroll_fleet_station",
       "verify_adb_wiring",
@@ -11132,6 +11562,7 @@
       "confirm_task_recovery",
       "copy_file",
       "create_agent_grant",
+      "create_team_test_case",
       "create_web_share_link",
       "delete_fastboot_sequence",
       "delete_local_test_case",
@@ -11165,6 +11596,7 @@
       "get_station_settings",
       "get_station_update_status",
       "get_team_test_case",
+      "get_team_test_case_authoring",
       "get_team_test_round",
       "get_titanx_station",
       "get_usb_diagnostics",
@@ -11248,6 +11680,8 @@
       "start_flash",
       "start_visual_case_run",
       "stream_flash",
+      "submit_team_test_case_review",
+      "submit_team_test_case_script",
       "unbind_serial_control_slot",
       "unenroll_fleet_station",
       "verify_adb_wiring",

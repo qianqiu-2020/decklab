@@ -27,6 +27,9 @@ func TestCaseMCPSubmit(t *testing.T) {
 					if team && body["source"] != "titanx" {
 						t.Error("not a team case")
 					}
+					if mode == "visual" && body["project"] != "DEMO" || mode != "visual" && body["project"] != nil {
+						t.Error("wrong plan project")
+					}
 					if mode == "visual" && body["visual_sha256"] != strings.Repeat("a", 64) || mode != "visual" && body["visual_sha256"] != nil {
 						t.Error("wrong visual revision")
 					}
@@ -57,6 +60,7 @@ func TestCaseMCPSubmit(t *testing.T) {
 			}
 			if mode == "visual" {
 				args["visual_sha256"] = strings.Repeat("a", 64)
+				args["project"] = "DEMO"
 			}
 			if mode == "stale" {
 				args["connection_id"] = "old"
