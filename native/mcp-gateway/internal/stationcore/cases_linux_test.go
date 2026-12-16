@@ -19,6 +19,23 @@ import (
 	"decklab/mcp-gateway/internal/stationadb"
 )
 
+func TestBuiltinCaseSteps(t *testing.T) {
+	legacy := builtins(false)
+	for i, row := range builtins(true) {
+		pairs := row["step_pairs"].([]object)
+		steps := legacy[i]["steps"].([]string)
+		if len(pairs) == 0 || len(pairs) != len(steps) || legacy[i]["script"] != nil || legacy[i]["step_pairs"] != nil {
+			t.Fatal("inconsistent builtin catalogue")
+		}
+		for j, pair := range pairs {
+			action, expected := text(pair, "command"), text(pair, "expected")
+			if action == "" || expected == "" || action+expected != steps[j] {
+				t.Fatalf("missing action or expectation on %v step %d", row["id"], j+1)
+			}
+		}
+	}
+}
+
 type caseChannel struct {
 	f              *apiFixture
 	mode           string

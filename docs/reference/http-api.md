@@ -277,8 +277,10 @@ commands, binding identities or migrating logs. Host and device sections are
 saved independently and have independent revisions. Control denies Agent and
 web-share credentials before proxying this API.
 
-`GET /api/board-test-cases` lists the built-in cases with their commands and
-criteria, plus saved Shell cases with their current revisions. `POST /api/board-test-cases`
+`GET /api/board-test-cases` lists the built-in cases and saved Shell cases with
+their current revisions. For owners, each built-in case includes ordered
+`step_pairs` of `{command, expected}` describing actions and checks. Legacy
+`steps` text is derived from the same pairs. `POST /api/board-test-cases`
 accepts `{name, commands, timeout}` to create a Shell case. A command entry is
 `{command, expected}` with optional literal UART text. Cases can have up to
 16 commands, with at most 256 UTF-8 bytes of expected text each. Original

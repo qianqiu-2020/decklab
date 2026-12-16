@@ -31,12 +31,32 @@ func builtins(definitions bool) []object {
 	rows := []object{
 		{"id": rebootCase, "name": "软件重启老化（NOR → UFS → Debian）", "kind": "builtin",
 			"description": "每轮软件重启一次，检查新启动编号和 NOR → UFS → Debian 启动路径。",
-			"steps":       []string{"执行前核对板卡序列号、启动编号、固件版本、EFI 启动项、ESP 和实际 UFS 根盘。", "在板上执行 systemctl --no-block reboot，通过串口观察 NOR 启动记录。", "重新连接后确认 Linux 启动编号改变、multi-user.target 已启动，且固件、EFI 启动项、ESP 与实际根盘仍匹配起始记录。"},
-			"mechanisms":  []string{"控制机按已登记的 USB 路径找到当前 ADB 连接，启动前核对板卡序列号和 Linux 启动编号。", "控制机最多观察 180 秒。通过条件包括新启动编号、从串口捕获的 NOR 启动标记，以及重连后读取的启动项与根盘。退出码 0 只说明重启命令已提交。"}},
+			"step_pairs": []object{
+				{"command": "核对板卡序列号，记录启动编号、固件版本、EFI 启动项、ESP 和系统根盘。", "expected": "连接的是所选板卡，启动环境符合配置，根盘位于 UFS。"},
+				{"command": "执行 systemctl --no-block reboot，观察串口。", "expected": "提交重启命令后，串口出现 NOR 启动标记。"},
+				{"command": "重新连接板卡，核对 Linux 启动编号、服务状态和启动路径。", "expected": "启动编号已改变，multi-user.target 已启动。固件、EFI 启动项、ESP 和根盘与起始记录一致。"},
+			},
+			"mechanisms": []string{"控制机按已登记的 USB 路径找到当前 ADB 连接，启动前核对板卡序列号和 Linux 启动编号。", "控制机最多观察 180 秒。通过条件包括新启动编号、从串口捕获的 NOR 启动标记，以及重连后读取的启动项与根盘。退出码 0 只说明重启命令已提交。"}},
 		{"id": rtcCase, "name": "深度挂起与 RTC 唤醒", "kind": "builtin",
 			"description": "每轮设置 35 秒 RTC 闹钟，进入深度挂起后通过串口核对唤醒。",
-			"steps":       []string{"检查 deep、pm_test、串口挂起策略和已有闹钟，记录当前 RTC 的唤醒证据计数和内核日志游标。", "用 rtcwake 在 rtc0 设置 35 秒闹钟，向串口写入布防标记，再执行 systemctl suspend。", "同一次启动内必须出现一次 deep 进入和一次退出，RTC 中断增加，systemd-suspend 成功，闹钟清除。"},
-			"mechanisms":  []string{"K1 读取专用 RTC 中断，K3 核对 RTC 设备自身的唤醒事件。板端用内核日志、计数变化、挂起服务状态和闹钟共同判定。", "控制机通过串口等待同一次启动的布防标记和结果，观察上限为 235 秒。证据不足的轮次记为无结果。"}},
+			"step_pairs": []object{
+				{"command": "检查深度挂起、pm_test、串口挂起策略和已有闹钟。记录 RTC 唤醒计数和内核日志位置。", "expected": "支持 deep 挂起，测试条件满足，已取得唤醒前的计数。"},
+				{"command": "在 rtc0 设置 35 秒闹钟，向串口写入布防标记，执行 systemctl suspend。", "expected": "串口收到布防标记，板卡进入深度挂起。"},
+				{"command": "唤醒后核对启动编号、内核日志、RTC 计数、挂起服务和闹钟。", "expected": "同一次启动内恰好进入和退出 deep 各一次，RTC 唤醒计数增加，systemd-suspend 成功，闹钟已清除。"},
+			},
+			"mechanisms": []string{"K1 读取专用 RTC 中断，K3 核对 RTC 设备自身的唤醒事件。板端用内核日志、计数变化、挂起服务状态和闹钟共同判定。", "控制机通过串口等待同一次启动的布防标记和结果，观察上限为 235 秒。证据不足的轮次记为无结果。"}},
+	}
+	// Older clients display steps as plain strings. Derive those from the
+	// same reviewed pairs so both representations describe the same checks.
+	for _, row := range rows {
+		steps := []string{}
+		for _, pair := range row["step_pairs"].([]object) {
+			steps = append(steps, text(pair, "command")+text(pair, "expected"))
+		}
+		row["steps"] = steps
+		if !definitions {
+			delete(row, "step_pairs")
+		}
 	}
 	if definitions {
 		rows[0]["script"] = "systemctl --no-block reboot"
