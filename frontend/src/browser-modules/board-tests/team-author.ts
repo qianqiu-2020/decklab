@@ -1,0 +1,273 @@
+import {AuthorView} from './team-author-view';
+import {templates} from './team-case-template';
+import type {Case} from './local-definition';
+import type {VisualCase} from './visual-runs';
+import {aiRequest, canReview, caseInput, freshAuthor, merged, unresolved, verifying,
+  type Author, type AuthorControls, type Submission, type Guide, type Options, type Reviewer,
+  type Room, type Script, type Snapshot, type Verification} from './team-author-model';
+
+const {h, render} = window.preact;
+const endpoint = '/api/team-test-cases';
+const lastRequest = 'decklab-team-case-request';
+const requestID = /^[0-9a-f]{32}$/;
+
+interface Context {
+  dialog:HTMLDialogElement; host:HTMLElement; allowed():boolean;
+  changed(name:string,code:string):void;
+  request<T>(url:string, payload?:object):Promise<T>;
+  copyText?(value:string, silent?:boolean, parent?:HTMLElement):unknown;
+}
+
+function matches(result:Submission, id:string, expected?:Submission) {
+  if (result.request_id !== id || !['create','submit_review','submit_script'].includes(result.action) ||
+      expected && result.action !== expected.action) return false;
+  if (result.state !== 'accepted') return ['rejected','unknown','pending'].includes(result.state);
+  return result.case_code && (!expected?.case_code || expected.case_code === result.case_code) &&
+    (result.action === 'create' || (result.action === 'submit_review' ? result.review_id : result.verify_id));
+}
+
+export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:Context) {
+  let openView:Author | null = null;
+  let previous:HTMLElement | null = null;
+  function reset() {
+    if (!openView) return;
+    openView = null;
+    render(null, host);
+    host.hidden = true;
+    dialog.classList.remove('is-authoring');
+    dialog.setAttribute('aria-labelledby','board-tests-title');
+  }
+  function close() {
+    if (!openView) return;
+    const a = openView;
+    if ((unresolved(a) || a.dirty || a.scriptDirty) && !window.confirm(unresolved(a)
+      ? '关闭后提交仍可能生效。请保留请求编号 ' + a.submission?.request_id + ' 并查询原回执。关闭页面？'
+      : '尚未提交的内容只保存在当前页面，确定离开？')) return;
+    reset();
+    if (allowed() && a.snapshot && (a.submission?.state === 'accepted' || a.verification?.merge_status === 'merged'))
+      changed(a.snapshot.case.name,a.code);
+    previous?.focus();
+  }
+  dialog.addEventListener('cancel', event => {
+    if (openView) { event.preventDefault(); close(); }
+  });
+  function open(code = '', lookup = false) {
+    if (!allowed() || openView) return;
+    previous = document.activeElement as HTMLElement;
+    const a = openView = freshAuthor(code);
+    if (lookup) {
+      a.tab = 'lookup';
+      try { a.lookup = sessionStorage.getItem(lastRequest) || ''; } catch (_) {}
+    }
+    host.hidden = false;
+    dialog.classList.add('is-authoring');
+    dialog.setAttribute('aria-labelledby','team-author-title');
+
+    function draw(top = false) {
+      if (openView !== a) return;
+      render(h(AuthorView,{a,actions}),host);
+      if (top) {
+        host.querySelector('.ta-content')?.scrollTo({top:0});
+        host.querySelector<HTMLElement>('h2')?.focus({preventScroll:true});
+      }
+    }
+    async function work(label:string, doWork:()=>Promise<void>, top = false) {
+      if (a.busy || openView !== a) return;
+      if (!allowed()) { a.warning = '工位连接已变化，请返回用例库重新打开。'; draw(); return; }
+      a.warning = a.notice = '';
+      a.busy = label;
+      draw(top);
+      try { await doWork(); }
+      catch (error) { a.warning = error instanceof Error ? error.message : String(error); }
+      finally { a.busy = ''; draw(); }
+    }
+    function read<T>(action:string, fields:Record<string,string> = {}) {
+      return request<T>(endpoint + '?' + new URLSearchParams({view:'authoring',action,...fields}));
+    }
+    async function definition() {
+      const data = await read<Snapshot>('case',{case_code:a.code});
+      if (data.case.case_code !== a.code) throw new Error('用例编号不匹配，请重新查询。');
+      const same = data.revision === a.snapshot?.revision;
+      a.snapshot = data;
+      if (!same) {
+        a.chosen = [];
+        a.reviewName = (data.draft || data.case).name.slice(0,100);
+        if (data.case.review_status === 3) a.submittedReview = undefined;
+      }
+      if (data.case.execution_mode !== 'script') a.tab = 'review';
+    }
+    async function refresh() {
+      // Reviewing and verifying an existing submission must keep working
+      // even when the independent project directory is unavailable.
+      if (a.code) await definition();
+      if (a.tab === 'script') a.guide = await read<Guide>('guide');
+      if (!a.options || !a.code) a.options = await read<Options>('options');
+    }
+    async function restore(result:Submission) {
+      a.submission = result;
+      if (result.state !== 'accepted' || !result.case_code) {
+        a.warning = result.message || '未确认提交结果，请先查询原请求。';
+        return;
+      }
+      a.code = result.case_code;
+      if (result.action === 'submit_script') {
+        a.scriptDirty = false;
+        a.fromLatest = false;
+        a.tab = 'script';
+        a.device = '';
+        a.room = undefined;
+        a.verifyID = result.verify_id!;
+        a.verification = {case_code:a.code,verify_id:a.verifyID,status:result.status || 'queued'};
+        a.notice = '脚本已提交。稍后按原验证编号刷新进度。';
+      } else {
+        a.dirty = false;
+        a.tab = 'review';
+        if (result.action === 'submit_review') {
+          a.submittedReview = result;
+          a.notice = '已发送评审通知。';
+        } else {
+          a.target = a.draft.mode === 'pc' ? 'pc' : 'board';
+          a.notice = '已创建 ' + a.code + '。核对内容后可选择评审人。';
+        }
+      }
+      draw(true);
+      if (openView === a) await refresh();
+    }
+    async function receipt() {
+      const expected = unresolved(a) ? a.submission : undefined;
+      const id = expected?.request_id || a.lookup.trim();
+      if (!requestID.test(id)) throw new Error('请填写 32 位请求编号。');
+      const data = await read<Submission>('receipt',{request_id:id});
+      if (!matches(data,id,expected)) throw new Error('原请求回执不匹配，请在 TitanX 核对。');
+      await restore(data);
+    }
+    async function send(action:Submission['action'], fields:object) {
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2,'0')).join('');
+      const pending:Submission = {action,request_id:id,case_code:a.code,state:'pending'};
+      a.lookup = id;
+      a.submission = pending;
+      try { sessionStorage.setItem(lastRequest,id); } catch (_) {}
+      draw();
+      let reply:Submission | undefined;
+      try {
+        reply = await request<Submission>(endpoint,{action,request_id:id,...fields});
+      } catch (error) {
+        const status = (error as {status?:number})?.status;
+        if (status && status >= 400 && status < 500 && status !== 408) {
+          a.submission = {...pending,state:'rejected'};
+          throw error;
+        }
+      }
+      if (reply && matches(reply,id,pending)) return restore(reply);
+      a.submission = {...pending,state:'unknown'};
+      // A network failure after a POST cannot be retried as a new submission.
+      await receipt();
+    }
+    function submit() {
+      if (openView !== a || a.busy || unresolved(a) || !allowed()) return;
+      if (a.tab === 'new') {
+        const data = caseInput(a.draft);
+        const imported = a.imported ? '请确认已检查带入的本地内容，移除了敏感信息。\n' : '';
+        if (window.confirm(imported + '在 TitanX 团队库创建「' + data.name + '」？创建后会分配用例编号，送审需另行确认。'))
+          void work('正在创建用例…',() => send('create',data));
+      } else if (a.tab === 'review' && a.snapshot && canReview(a) && a.chosen.length) {
+        const fields = {case_code:a.code,revision:a.snapshot.revision,review_name:a.reviewName.trim(),
+          reviewers:a.chosen.slice(),remark:a.remark.trim()};
+        if (window.confirm('将 ' + a.code + (a.snapshot.draft ? ' 的草稿' : '') + ' 提交评审并通知 ' + fields.reviewers.join('、') + '？'))
+          void work('正在提交评审…',() => send('submit_review',fields));
+      } else if (a.tab === 'script' && a.guide && a.snapshot?.case.execution_mode === 'script' &&
+          !verifying(a) && !merged(a) && a.current?.engine !== 'titan' && a.device && a.script.trim()) {
+        const location = a.target === 'pc' ? '上位机' : '板端';
+        const device = a.device === 'auto' ? '由 TitanX 自动选择机房设备' : '使用机房设备 ' + a.device;
+        const fields = {case_code:a.code,guide_commit:a.guide.commit,target:a.target,device_code:a.device,script:a.script};
+        if (window.confirm('将 ' + a.code + ' 的完整' + location + '脚本提交给 TitanX，' + device +
+            ' 验证？设备可能重启。脚本有效后平台可自动合入 GitLab 并供团队使用。'))
+          void work('正在提交脚本…',() => send('submit_script',fields));
+      }
+    }
+    const actions:AuthorControls = {
+      close, submit, paint:() => draw(),
+      local:() => work('正在读取本地用例…',async () => {
+        const local = await request<{cases:Case[]}>('/api/board-test-cases');
+        const visual = await request<{cases:VisualCase[]}>('/api/visual-case-catalog')
+          .catch(() => { a.warning = '暂时无法读取本地图形用例。'; return {cases:[]}; });
+        a.templates = templates(local.cases,visual.cases);
+        if (!a.templates.length) a.notice = '没有可带入的本地用例。';
+      },true),
+      reuse(index) {
+        const item = a.templates?.[index];
+        if (!item || a.tab !== 'new' || a.busy) return;
+        const {draft} = a;
+        if ((draft.name || draft.steps.some(s => s.command || s.expected)) &&
+            !window.confirm('用所选本地用例替换当前名称、执行方式和步骤？')) return;
+        draft.name = item.name;
+        draft.mode = item.mode;
+        draft.steps = item.steps.map(step => ({...step}));
+        a.imported = a.dirty = true;
+        a.templates = undefined;
+        a.copiedPrompt = a.notice = '';
+        draw(true);
+      },
+      copy() {
+        if (!a.code && !a.draft.name.trim() && !a.draft.steps.some(s => s.command.trim())) {
+          a.warning = '请先填写用例名称或步骤。'; draw(); return;
+        }
+        a.warning = '';
+        const text = aiRequest(a);
+        const copied = copyText?.(text,true,host);
+        a.copiedPrompt = copied ? undefined : text;
+        a.notice = copied ? '已复制。打开 TitanX 用例库，粘贴到「AI 助手」中。' : '请手动复制下方内容到 TitanX 的 AI 助手。';
+        draw();
+      },
+      find:() => {
+        if (!a.code.trim() || a.busy) return;
+        a.code = a.code.trim();
+        a.tab = 'review';
+        a.submission = undefined;
+        void work('正在读取用例…',refresh,true);
+      },
+      reload:() => work('正在更新…',refresh),
+      receipt:() => work('正在核对原请求…',receipt),
+      tab(name) {
+        if (a.busy || !a.snapshot || a.tab === name) return;
+        a.tab = name;
+        a.copiedPrompt = undefined;
+        a.notice = a.warning = '';
+        if (name === 'script' && !a.guide) void work('正在读取脚本规范…',refresh,true);
+        else draw(true);
+      },
+      reviewers:() => work('正在查询评审人…',async () => {
+        a.reviewers = (await read<{reviewers:Reviewer[]}>('reviewers')).reviewers;
+        a.chosen = [];
+      }),
+      loadScript:() => work('正在读取主分支脚本…',async () => {
+        const script = await read<Script>('script',{case_code:a.code});
+        if (script.case_code !== a.code) throw new Error('脚本用例编号不匹配。');
+        a.current = script;
+        if (script.found && script.engine === 'shell' && script.content && openView === a &&
+            (!a.script || window.confirm('使用主分支脚本覆盖编辑区的内容？'))) {
+          a.script = script.content;
+          if (script.target && script.target !== 'unverified') a.target = script.target;
+          a.scriptDirty = false;
+        }
+      }),
+      devices:page => work('正在查询机房设备…',async () => {
+        a.device = '';
+        a.room = undefined;
+        a.room = await read<Room>('devices',{query:a.query.trim(),page:String(page)});
+      }),
+      check:() => work('正在查询验证结果…',async () => {
+        const id = a.verifyID.trim();
+        const v = await read<Verification>('verification',{case_code:a.code,...(id && {verify_id:id})});
+        if (v.case_code !== a.code || id && v.verify_id !== id) throw new Error('验证记录不匹配。');
+        a.fromLatest = !id || !!a.fromLatest && id === a.verification?.verify_id;
+        a.verification = v;
+        if (v.verify_id) a.verifyID = v.verify_id;
+        if (v.merge_status === 'merged') await definition();
+      }),
+    };
+    if (lookup) draw(true);
+    else void work(code ? '正在载入用例…' : '正在读取 TitanX 分类和项目…',refresh,true);
+  }
+  return {open,reset};
+}

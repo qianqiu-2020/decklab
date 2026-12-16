@@ -29,10 +29,26 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 | 已连接的 MCP 身份 | 可做的用例工作 |
 |---|---|
-| 工位主用户 | 新建、修改本地 Shell 和图形用例，执行并读取结果。可以派发已评审的 TitanX 团队用例 |
+| 工位主用户 | 在个人接入下创建 TitanX 团队用例、送审和提交脚本。可派发团队用例，管理和运行本地用例 |
 | 单板维护者 | 在授权板上运行已保存的本地和团队用例，读取允许查看的日志与回放。还可以临时试跑图形操作 |
 | 全设备维护者 | 通过团队用例工具查找、派发和跟踪 TitanX 任务 |
 | 操作员、观察者、仅限当前连接的授权 | 没有上述用例工具 |
+
+### 创建和发布 TitanX 团队用例
+
+使用工位主用户的 HTTPS MCP 连接。工位用已保存的 TitanX 个人密钥操作团队库，AI 无需读取这份密钥。设备授权用于板卡操作，不包含代表个人创建或发布用例的权限。可以从[网页](titanx-integration.md#在网页创建和发布团队用例)按用例编号接着处理。
+
+1. 调用 `get_team_test_case_authoring(view="options")` 读取当前分类、一级模块下的子模块和项目。让 AI 根据需求拟定名称、前置条件、成对的执行步骤和预期结果。用 `list_team_test_cases` 查找是否已有同名用例。
+2. 确认内容后调用 `create_team_test_case`，传 `code_prefix`、`name`、`level`、`domain`、`module`、`submodule`、`execution_mode`、`steps` 和新的 `request_id`。每步填 `command` 与 `expected`。可传 `projects` 项目标识列表。图形用例填 `ai_visual` 并写明 `prerequisite`，板端和上位机脚本均填 `script`。保存返回的 `case_code`。
+3. 用查询工具读 `view="case"` 和 `view="reviewers"`。核对 `case` 和可能存在的 `draft`，有草稿时评审草稿。确认通知对象后调用 `submit_team_test_case_review`，传 `case_code`、原 `revision`、`review_name`、`reviewers` 和新请求编号。评审人在 TitanX 审核。查 `case.review_status`，0 待送审，1 评审中，2 通过，3 未通过。若有新草稿，先核对版本。图形用例无需提交脚本。
+4. 脚本用例先读 `view="guide"`。用 `view="script"` 按编号读取主分支脚本，用 `view="devices"` 查可用机房设备。确认内容、设备、可能重启和自动合入后，调用 `submit_team_test_case_script`，传 `case_code`、`script` 全文、规范的 `guide_commit`、`target`、`device_code` 和新请求编号。`target` 选 `board` 或 `pc`，上位机脚本头须声明 `# @case.target pc`。设备选具体机房编号或明确选 `auto`。
+5. 保存 `verify_id`，几分钟后用 `view="verification"` 和原 `case_code`、`verify_id` 读取输出、验证错误和合入状态。省略验证编号只能查到该用例最近一次验证。`status=passed` 表示脚本有效，只有 `merge_status=merged` 能确认已合入。核对 `merge_commit`、评审和自动化状态，再用下方的团队执行工具跑用例。
+
+每次独立提交生成 32 位小写十六进制 `request_id`。断线或结果为 `pending`、`unknown` 时，用 `get_team_test_case_authoring(view="receipt", request_id=原编号)` 查回执。若仍不确定，先在平台确认原请求，勿换编号重发。不要把脚本中的敏感输入、密钥或评审人资料写到日志。
+
+迁移本地用例时，主用户可用 `list_local_test_cases` 或 `list_visual_cases` 读取原定义，把步骤和预期组织成 `steps`。先检查本地命令中是否有敏感内容。TitanX 使用自己的脚本规范和验证流程，原始执行记录仍留在本机。
+
+### 在本机调试用例
 
 **图形用例**。开发者的 AI 可以直接写定义，也可以用 `draft_visual_case` 生成单步草稿。保存和执行分开进行。下面是传给 `save_visual_case` 的多步示例。
 
@@ -59,6 +75,8 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 **Shell 用例**。用 `save_local_test_case` 保存名称、命令列表 `commands` 和超时秒数 `timeout`。每项包含 `command` 和可选的串口预期文本 `expected`。用 `run_local_test_case` 启动指定 `case_id` 和 `case_revision`，保留 `request_id`。用 `get_task` 查询任务，按任务编号和轮次调用 `get_local_test_round` 查命令回执与串口输出。修订时传原用例编号和当前 `revision`。
 
 ### 在板卡上运行 TitanX 团队用例
+
+个人接入下先检查详情的 `case.projects`。有多个适用项目且未返回默认 `case.project` 时，选定其中的 `code` 作为 `run_team_test_case` 的 `project` 参数。旧版平台未返回项目列表时省略该参数。
 
 使用已登记板卡或全部设备范围的 Agent 令牌，按下面的顺序调用。工位负责取得执行占用，板卡应处于空闲状态。
 
@@ -424,6 +442,9 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `list_local_test_cases` | 查询内置和自定义 Shell 用例及可用的测试连接。单板维护者须指定授权设备，可读取用例名称和版本。工位管理员也可读取命令定义 |
 | `save_local_test_case` / `delete_local_test_case` | 创建 Shell 用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |
 | `run_local_test_case` / `get_local_test_round` | 在当前连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号。单板维护者可通过原凭证读取任务轮次和该轮串口输出 |
+| `get_team_test_case_authoring` | 主用户查询 TitanX 用例、草稿、分类、评审人、规范、脚本、机房设备、验证与提交回执 |
+| `create_team_test_case` / `submit_team_test_case_review` | 在 TitanX 创建团队用例，按当前版本送审并通知评审人 |
+| `submit_team_test_case_script` | 提交完整 Shell 脚本，启动机房验证。有效脚本可自动合入 GitLab |
 | `inspect_team_test_failure` / `retry_team_test_case` | 核对原 TitanX 失败轮次及板卡，按同一份失败记录提交复测并保留关联 |
 | `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。与网页共用桌面权限，可设为仅观察、按输入类型限次或允许全部桌面输入。更新需要用例编号和当前版本 |
 | `get_visual_login_account` / `save_visual_login_account` / `set_visual_login_access` / `remove_visual_login_account` | 主访问客户端可查看、保存或轮换图形登录专用账号，调整运行权限或移除工位记录。保存新口令使用当前连接和 `revision`，首次配置用空版本。单板维护者可用 `get_visual_login_account` 查看授权板卡的账号就绪状态和运行许可。回执不含口令，板端账号由板端维护 |

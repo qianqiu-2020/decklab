@@ -254,10 +254,12 @@ async function until(check, description) {
   }
   const scopedTeamCases = process.argv.includes('--scoped-team-cases-only');
   const teamCasesOnly = scopedTeamCases || process.argv.includes('--team-cases-only');
-  if (teamCasesOnly || process.argv.includes('--local-case-launch-only')) {
+  const teamAuthorOnly = process.argv.includes('--team-author-only');
+  if (teamCasesOnly || teamAuthorOnly || process.argv.includes('--local-case-launch-only')) {
     const {devices} = await (await fetch(address + 'api/devices')).json();
     const {key, serial, connection_id:connection} = devices.find(device => device.key === 'demo-k3');
-    const test = teamCasesOnly ? require('./browser_team_cases') : require('./browser_local_case_launch');
+    const test = teamAuthorOnly ? require('./browser_team_author')
+      : teamCasesOnly ? require('./browser_team_cases') : require('./browser_local_case_launch');
     const result = await test({evaluate, rpc, until, boardKey:key, serial, connection, scoped:scopedTeamCases,
       saveScreenshot:optionPath('--screenshots-dir') ? saveScreenshot : undefined});
     assert.deepEqual(errors, []);

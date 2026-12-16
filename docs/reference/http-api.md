@@ -312,6 +312,32 @@ automated case, send `kind:"board-test"`, `source:"titanx"`, its numeric `case`
 and `rounds` (1–100) through the task API for the mapped board.
 See [team workstation configuration](../modules/platform-integration.md#团队用例与测试工位).
 
+With a personal TitanX connection, the owner can author team cases without
+selecting a board. Use `GET /api/team-test-cases?view=authoring&action=…`.
+
+| Read action | Parameters | Result |
+| --- | --- | --- |
+| `options`, `reviewers`, `guide` | None | Current taxonomy and projects, eligible reviewers, or Shell guide and commit |
+| `case`, `script` | `case_code` | Definition, optional draft and revision, or main-branch script |
+| `devices` | Optional `query` and `page` | Room inventory for script verification |
+| `verification` | `case_code`, optional `verify_id` | Exact run when an ID is provided, otherwise the latest run for this case |
+| `receipt` | `request_id` | Original submission outcome on this station |
+
+Use `POST /api/team-test-cases` with JSON `action` set to `create`,
+`submit_review` or `submit_script`. The other fields match the corresponding
+[MCP tools](../modules/mcp.md#创建和发布-titanx-团队用例). Use a fresh
+32-character lowercase hex `request_id` for each distinct submission.
+Submitting a review notifies reviewers. A script submission runs on a
+room device, may reboot it and may merge into GitLab automatically.
+Use LF and at most 60 KiB of UTF-8 Shell source. For a lost reply or
+`pending` or `unknown` state, read the original receipt before taking
+further action. Check `verification_error`, `output` and `merge_error`
+separately. Only `merge_status=merged` confirms a merge.
+
+For a personal test plan, send the selected `case.projects[].code` as
+`project` on task start. When available, `case.project` identifies the
+default for this case or board. Older servers omit the project fields.
+
 In [personal mode](../modules/titanx-workbench.md#接入个人设备) this API uses
 the station's MCP credential. Query `view=cases` before `view=detail` to
 resolve a numeric case ID to its platform code. Personal mode supports

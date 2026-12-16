@@ -3,9 +3,9 @@ import {icon} from './case-components';
 const {h, Fragment} = window.preact;
 
 const librarySources = [
-  {id:'local', label:'本地用例', icon:'terminal'},
   {id:'team', label:'TitanX 团队用例', icon:'share'},
-  {id:'visual', label:'图形用例', icon:'device-desktop'},
+  {id:'local', label:'本地用例与记录', icon:'terminal'},
+  {id:'visual', label:'本地图形用例', icon:'device-desktop'},
 ] as const;
 export type LibrarySource = typeof librarySources[number]['id'];
 export interface BoardCaption {key: string; serial: string; label?: string}
@@ -40,6 +40,7 @@ function TeamCasePanel({hidden}: {hidden: boolean}) {
     h('div', {id:'board-tests-personal-logs'}),
     h('div', {class:'case-split'},
       h('aside', {class:'case-side', 'aria-label':'团队用例列表'},
+        h('div', {id:'board-tests-team-create'}),
         h('div', {id:'board-tests-team-controls'}), h('div', {id:'board-tests-team-results'})),
       h('section', {class:'case-work team-inspector', 'aria-label':'团队用例详情'}, h('div', {id:'board-tests-team-case'}))));
 }
@@ -77,5 +78,6 @@ export function CaseLibrary({source, board, scoped, select, openTitanX, close}: 
           icon('settings'), '工位接入')),
       h(LocalCasePanel, {hidden:source !== 'local'}),
       h(TeamCasePanel, {hidden:source !== 'team'}),
-      h(VisualCasePanel, {hidden:source !== 'visual'})));
+      h(VisualCasePanel, {hidden:source !== 'visual'})),
+    h('section', {id:'team-author', hidden:true, 'aria-labelledby':'team-author-title'}));
 }

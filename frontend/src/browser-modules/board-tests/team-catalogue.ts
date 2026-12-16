@@ -23,7 +23,10 @@ export interface Entry {
   desktop_access?: 'allowed' | 'disabled' | 'unconfigured';
   personal?: boolean;
   target?: string;
+  script_engine?: string;
   review_status?: number | null;
+  projects?: {code:string; name:string}[];
+  project?: string;
   order?: number;
   times?: number;
 }
@@ -138,7 +141,8 @@ interface DetailProps {
   blocked: boolean;
   taskStates: Record<string, string>;
   bind?(): void;
-  run(rounds: number): void;
+  run(rounds: number, project?: string): void;
+  publish?(code: string): void;
   showLocalRun?(): void;
   prepareLocal?(item: VisualDefinition): void;
   openReceipt?(id: string, kind: ReceiptKind, button: HTMLButtonElement): void;
@@ -163,7 +167,10 @@ function Execution({data, retry, blocked, bind, run, prepareLocal}:
     return h('p', null, '个人工位无法识别此用例的执行方式。');
   }
   if (data.case.personal && data.case.target === 'pc') {
-    return h('p', null, '此脚本要求在控制机上执行。个人工位仅开放板端执行。');
+    return h('p', null, '上位机脚本请在 TitanX 选择机房设备运行。个人工位可运行板端脚本和图形用例。');
+  }
+  if (data.case.personal && data.case.script_engine === 'titan') {
+    return h('p', null, '这是 Titan 引擎用例，请在 TitanX 平台维护和运行。');
   }
   if (data.case.personal && data.case.target === 'unverified') {
     return h('p', null, '无法核对板端 Shell 脚本，请在 TitanX 检查脚本和权限。');
@@ -173,21 +180,31 @@ function Execution({data, retry, blocked, bind, run, prepareLocal}:
       : data.case.review_status === 3 ? '此用例评审未通过。' : '无法确认用例的评审状态。');
   }
   const local = prepareLocal && reviewedVisual(data.case) ? data.case : undefined;
+  const {project, projects} = data.case;
+  if (projects && !projects.length) return h('p', null, '没有可用的适用项目，请在 TitanX 核对项目设置。');
   return h('form', {class:'team-run-actions',
     onSubmit:(event: import('preact').TargetedSubmitEvent<HTMLFormElement>) => {
       event.preventDefault();
       if (blocked) return;
       const count = event.currentTarget.elements.namedItem('rounds') as HTMLInputElement;
-      if (count.reportValidity() && Number.isInteger(count.valueAsNumber)) run(count.valueAsNumber);
+      const choice = event.currentTarget.elements.namedItem('project') as HTMLSelectElement | null;
+      if (event.currentTarget.reportValidity() && Number.isInteger(count.valueAsNumber)) run(count.valueAsNumber, choice?.value);
     }},
     data.case.personal && h('p', {class:'log-note'}, visual
       ? 'TitanX 将操作本板桌面，可能完成首次启动、创建测试账户或修改桌面设置。请关闭现有桌面会话。可在 TitanX 取消计划并查看步骤回放。'
       : '板端 Shell 脚本。启动后请在 TitanX 上取消计划。'),
+    projects && h('label', {class:'ft-field team-project'}, '项目',
+      h('select', {name:'project', required:true},
+        h('option', {value:''}, '选择项目'),
+        projects.map(p => h('option', {key:p.code, value:p.code, selected:p.code === project,
+          'data-i18n-ignore':''}, p.name || p.code)))),
     h('label', {class:'ft-field'}, '轮数',
       h('input', {name:'rounds', type:'number', defaultValue:'1', min:'1', max:'100'})),
     h('button', {class:'pri', type:'submit', disabled:blocked}, retry ? '在 TitanX 复测' : '在 TitanX 运行'),
-    local && h('button', {id:'board-tests-team-local-visual', type:'button', disabled:blocked,
-      onClick:() => prepareLocal?.(local)}, '配置 DeckLab 本地运行'));
+    local && h('details', {class:'team-debug'},h('summary',null,'本地调试'),
+      h('p',null,'用同一份图形步骤排查问题。调试记录仅保存在本机。'),
+      h('button', {id:'board-tests-team-local-visual', type:'button', disabled:blocked,
+        onClick:() => prepareLocal?.(local)}, '配置 DeckLab 本地运行')));
 }
 
 export function ReceiptList({rows, kind, taskStates, openReceipt}: {
@@ -217,7 +234,9 @@ export function Detail(props: DetailProps) {
         h('div', {class:'case-title'}, h('h3', {'data-i18n-ignore':''}, item.name),
           h('span', {'data-review':item.review_status}, reviewStates[item.review_status ?? -1] || '评审状态未知')),
         h('div', {class:'case-meta'}, item.code && h('code', {'data-i18n-ignore':''}, item.code),
-          h('span', null, item.steps.length + ' 步'), item.visual_sha256 && h(Version, {item})),
+          h('span', null, item.steps.length + ' 步'), item.visual_sha256 && h(Version, {item}),
+          props.publish && item.code && h('button', {type:'button', id:'board-tests-team-publish',
+            onClick:() => props.publish?.(item.code!)}, item.execution_mode === 'ai_visual' ? '评审与发布' : '评审、脚本与发布')),
         data.retry_of && h('p', null, '原 TitanX 计划 ' + data.retry_of.plan_id + ' · 第 ' + data.retry_of.round + ' 轮失败'),
         h('div', {class:'team-execution', 'aria-label':'执行板卡 ' + target},
           props.showLocalRun ? h(Fragment, null, h('p', null, '本板的本地图形任务尚未确认结束。'),

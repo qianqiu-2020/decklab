@@ -3,6 +3,7 @@ import {CaseLibrary, type BoardCaption, type LibrarySource} from './library-view
 import {ChoiceList, icon, revealChoice} from './case-components';
 import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
+import {createTeamAuthor} from './team-author';
 import {createVisualPanel, type ReplayAgent} from './visual-panel';
 import {active as isRunning, createClient} from '../tasks/client';
 import {phaseLabel} from '../tasks/presentation';
@@ -31,6 +32,7 @@ export const boardTestsUI = (function (browser: Window) {
   type LocalCase = localDefinition.Case;
   interface TaskReply {task: BoardTask}
   interface HardwareReply {
+    prefer_team?: boolean;
     test_cases?: string[];
     test_cases_reason?: string;
     test_case_connection?: {usb_port: string; uart: string};
@@ -164,12 +166,14 @@ export const boardTestsUI = (function (browser: Window) {
         button.disabled = false;
       }
     }
-    async function startTeamCase(item: TeamDetails['case'], rounds: number, gen: number, retry?: RetryTarget) {
+    async function startTeamCase(item: TeamDetails['case'], rounds: number, gen: number, retry?: RetryTarget, project?: string) {
       if (!current(gen) || !editorBoardCurrent() || !teamView() || taskSubmissionBlocked() || visual.teamPending()) return;
       const action = retry ? '复测' : '执行';
       const nativeVisual = item.personal && item.execution_mode === 'ai_visual';
       const warning = nativeVisual ? 'TitanX 将操作桌面，可能完成首次启动并创建测试账户。\n' : '';
-      if (!browser.confirm(warning + '在 ' + selected.key + ' 上' + action + ' ' + item.name + '，共 ' + rounds + ' 轮？')) return;
+      const projectName = item.projects?.find(p => p.code === project)?.name || project;
+      if (!browser.confirm(warning + (projectName ? '项目 ' + projectName + '\n' : '') +
+          '在 ' + selected.key + ' 上' + action + ' ' + item.name + '，共 ' + rounds + ' 轮？')) return;
       const rid = browser.crypto.randomUUID?.() || Array.from(browser.crypto.getRandomValues(new Uint8Array(16)),
         n => n.toString(16).padStart(2,'0')).join('');
       pending = true;
@@ -180,7 +184,7 @@ export const boardTestsUI = (function (browser: Window) {
       try {
         const receipt = await client.request<TaskReply>('/api/task-start',
           {...scope(), kind:'board-test', source:'titanx', case:item.id, rounds, request_id:rid,
-            ...(nativeVisual && {visual_sha256:item.visual_sha256}), ...(retry && {retry})});
+            ...(project && {project}), ...(nativeVisual && {visual_sha256:item.visual_sha256}), ...(retry && {retry})});
         if (current(gen)) await acknowledgeRun(receipt.task);
       } catch (cause) {
         if (!current(gen)) return;
@@ -197,8 +201,11 @@ export const boardTestsUI = (function (browser: Window) {
         open:!!view, data:view?.data, status:view?.status, target:selected?.label || selected?.key || selected?.serial || '',
         retry:!!view?.retry, blocked:taskSubmissionBlocked(), taskStates:states,
         bind:scoped ? undefined : setupTitanX,
-        run(rounds) {
-          if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, view.retry);
+        publish:!scoped && !view?.retry && view?.data?.case.personal ? code => {
+          if (view === teamCase) author.open(code);
+        } : undefined,
+        run(rounds, project) {
+          if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, view.retry, project);
         },
         showLocalRun:visual.teamPending() ? () => selectSource('visual') : undefined,
         prepareLocal:!scoped && view && !view.retry ? item => {
@@ -234,6 +241,15 @@ export const boardTestsUI = (function (browser: Window) {
     const teamControlsHost = $('board-tests-team-controls');
     const teamResultsHost = $('board-tests-team-results');
     const teamCaseHost = $('board-tests-team-case');
+    const author = createTeamAuthor({
+      dialog, host:$('team-author'), request:catalog.request, copyText,
+      allowed:() => !scoped && personal && teamView() && editorBoardCurrent(),
+      changed(name, code) {
+        team.group = '';
+        team.query = team.draft = name;
+        void loadTeam(1,undefined,code);
+      },
+    });
     const localRuns = $('board-tests-runs');
     const localList = $('board-tests-local-list');
     const localDefinitionHost = $('board-tests-definition');
@@ -262,6 +278,10 @@ export const boardTestsUI = (function (browser: Window) {
     }
 
     function renderTeamBrowser() {
+      mount(personal && !scoped ? h('div', {class:'team-add'},
+        h('button', {type:'button', class:'pri', id:'team-new', onClick:() => author.open()}, '新建 TitanX 用例'),
+        h('button', {type:'button', id:'team-lookup', onClick:() => author.open('', true)}, '查编号')) : null,
+      $('board-tests-team-create'));
       mount(h(teamCatalogue.Search, {
         group:team.group, groups:scoped || personal ? undefined : team.groups || [], draft:team.draft,
         changeGroup(group) { team.group = group; loadTeam(1); },
@@ -279,7 +299,7 @@ export const boardTestsUI = (function (browser: Window) {
       }}), teamResultsHost);
     }
 
-    async function loadTeam(page: number, link?: PlanLink) {
+    async function loadTeam(page: number, link?: PlanLink, focusCode?: string) {
       const gen = sequence, request = ++teamRequest, query = team.query;
       const actual = () => current(gen) && teamView() && request === teamRequest;
       detailRequest++;
@@ -297,6 +317,7 @@ export const boardTestsUI = (function (browser: Window) {
           const groups = await client.request<{personal?: boolean; groups?: TeamEntry[]}>('/api/team-test-cases?view=groups');
           if (!actual()) return;
           personal = !!groups.personal;
+          renderTeamBrowser();
           team.groups = groups.groups || [];
           if (team.group && !team.groups.some(group => String(group.id) === team.group)) team.group = '';
         }
@@ -326,6 +347,11 @@ export const boardTestsUI = (function (browser: Window) {
         team.items = members ? members.slice((page - 1) * 20, page * 20) : data.cases;
         team.status = total ? '第 ' + team.page + ' / ' + team.pages + ' 页 · ' + total + ' 项用例' : '没有匹配的团队用例';
         if (link && !personal) team.status = '查看本次日志需要原 TitanX 个人接入。';
+        const selectedCase = focusCode && team.items.find(item => item.code === focusCode);
+        if (selectedCase) {
+          team.picked = selectedCase.id;
+          void showTeamCase(selectedCase.id);
+        }
       } catch (error) {
         if (actual()) team.status = failure(error).message;
       } finally {
@@ -551,6 +577,7 @@ export const boardTestsUI = (function (browser: Window) {
       const board = getView();
       if (!board?.serial) return;
       selected = board;
+      author.reset();
       scoped = scopedMaintenance?.() === true;
       const gen=++sequence;
       monitor.stop();
@@ -571,6 +598,7 @@ export const boardTestsUI = (function (browser: Window) {
       runHistory.clear();
       if (!dialog.open) dialog.showModal();
       selectSource(retry || scoped && !existing ? 'team' : 'local');
+      const initialView = detailRequest;
       if (retry) showTeamCase(null, retry);
       message(scoped ? '正在读取运行记录…' : '正在读取用例…');
       render();
@@ -595,6 +623,10 @@ export const boardTestsUI = (function (browser: Window) {
         for(const run of runs) rememberRun(run);
         selectedRun = (existing || blockingRun || runs[0])?.id || '';
         if (requestId || blockingRun) viewingRuns = true;
+        if (!existing && !scoped && !retry && !viewingRuns && definitions.prefer_team &&
+            initialView === detailRequest && source === 'local' && !localFilter && !dialog.querySelector('.case-split :focus')) {
+          selectSource('team');
+        }
         render();
         if (requestId) await lookupLocal();
         else if (selectedRun) await follow(selectedRun);
@@ -609,6 +641,7 @@ export const boardTestsUI = (function (browser: Window) {
     dialog.addEventListener('close',()=>{
       if (!dialog.open) {
         sequence++;
+        author.reset();
         logs.reset();
         stopFollow();
         monitor.stop();

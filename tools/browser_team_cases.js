@@ -148,12 +148,14 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
       teamNode('list').querySelectorAll('button').length === 2`), 'board-scoped team catalogue opens directly');
     assert.deepEqual(await evaluate(`[teamNode('group') === null, document.getElementById('titanx-setup-open').hidden,
       document.getElementById('board-tests-new-case') === null, document.getElementById('board-tests-local-tab').textContent]`),
-    [true,true,true,'本地用例']);
+    [true,true,true,'本地用例与记录']);
     assert.equal(await evaluate(`document.getElementById('board-tests-personal-logs').childElementCount`), 0,
       'owner plan log lookup is unavailable in a scoped session');
     await evaluate(`teamNode('list').querySelector('button').click()`);
     await until(() => evaluate(`teamNode('detail').querySelector('form')?.checkVisibility()`), 'scoped launch form');
     assert.equal(await evaluate(`!!teamNode('local-visual')`), false, 'the local team runner needs the station owner');
+    assert.equal(await evaluate(`!!document.querySelector('#team-new, #team-lookup, #board-tests-team-publish')`), false,
+      'a board grant must not expose personal case publishing');
     await evaluate(`const form = teamNode('detail').querySelector('form');
       form.elements.namedItem('rounds').value = '2'; form.requestSubmit();`);
     await until(() => evaluate(`document.getElementById('board-tests-local-tab').getAttribute('aria-pressed') === 'true' &&
@@ -327,13 +329,15 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await until(() => evaluate(`teamNode('detail').textContent.includes('尚未通过评审')`), 'unreviewed steps');
   assert.equal(await evaluate(`!!teamNode('local-visual')`), false);
   await evaluate(`teamFixture.override={};teamNode('list').querySelector('button').click()`);
-  await until(() => evaluate(`teamNode('local-visual')?.checkVisibility()`), 'both visual executors');
+  await until(() => evaluate(`teamNode('detail').querySelector('.team-debug summary')?.checkVisibility()`), 'local debug option');
+  assert.equal(await evaluate(`teamNode('local-visual').checkVisibility()`), false, 'only TitanX is offered by default');
   assert.ok(await evaluate(`!document.querySelector('.tx-personal-logs[open]') &&
     teamNode('list').querySelector('[aria-current=true]').textContent.includes('画板绘制直线') &&
     teamNode('detail').querySelectorAll('.case-steps li').length === 3`), 'the selected case shows all steps above the fold without old logs');
   if (saveScreenshot) await saveScreenshot('team-visual-definition.png');
   const previousStarts = await evaluate('teamFixture.starts.length');
-  await evaluate(`const body = teamNode('local-visual').closest('.board-tests-body');
+  await evaluate(`teamNode('detail').querySelector('.team-debug summary').click();
+    const body = teamNode('local-visual').closest('.board-tests-body');
     body.style.maxHeight='240px'; body.scrollTop=body.scrollHeight; teamNode('local-visual').click()`);
   await until(() => evaluate(`localNode('login-first') && !localNode('run').disabled`), 'local team selection');
   assert.ok(await evaluate(`teamFixture.restored && !localNode('results').textContent && !localNode('status').textContent &&
@@ -355,7 +359,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await evaluate(`teamNode('list').querySelector('button').click()`);
   await until(() => evaluate(`teamNode('detail').textContent.includes('查看本地运行')`), 'avoid a competing platform submission');
   assert.equal(await evaluate(`!!teamNode('detail').querySelector('form')`),false);
-  await evaluate(`teamNode('detail').querySelector('button').click()`);
+  await evaluate(`teamNode('detail').querySelector('.team-execution button').click()`);
   const [{run_id: localId,client_id: localClient,source:localSource,...localRequest}] = await evaluate('teamFixture.localRuns');
   assert.match(localId, /^[a-f0-9]{32}$/);
   assert.deepEqual(localRequest, {key:boardKey,serial,connection_id:connection, stage:'team-login-desktop',case_id:'TX-1',
@@ -388,7 +392,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await evaluate(`teamNode('tab').click()`);
   await until(() => evaluate(`Boolean(teamNode('list').querySelector('button'))`), 'return to original case');
   await evaluate(`teamNode('list').querySelector('button').click()`);
-  await until(() => evaluate(`teamNode('local-visual')?.checkVisibility()`), 'platform executor still available');
+  await until(() => evaluate(`teamNode('detail').querySelector('button[type=submit]')?.checkVisibility()`), 'platform executor still available');
   await evaluate(`teamNode('detail').querySelector('form').requestSubmit()`);
   assert.equal(await evaluate('teamFixture.starts.at(-1).visual_sha256'),localRuns[0].visual_sha256);
   assert.deepEqual(await evaluate('[teamFixture.starts.length,teamFixture.localRuns.length]'),[previousStarts+1,3]);
