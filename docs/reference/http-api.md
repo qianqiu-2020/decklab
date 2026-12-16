@@ -1415,7 +1415,13 @@ Organizations can keep their existing case IDs when adding `login_action` to the
 The catalogue includes station-managed custom desktop cases. `POST /api/visual-case-definition`
 is private Web access. `action=draft` accepts `description` and optional current
 `title`, `steps` and `assertion` in a `current` object. `action=save` saves the three
-reviewed fields. Set `desktop` to `observe` for screenshot-only execution, or
+reviewed fields. For a multi-step custom case the Web editor submits `title`
+and `step_pairs` in place of the two text fields. Each of the 2–16 entries
+requires a non-empty `command` and `expected`. The catalogue preserves the
+pairs and supplies numbered `steps` and `assertion` text for the runner
+(2,000 characters per field including numbering and newlines). Existing
+unstructured text stays intact. The whole case has one input budget and
+one verdict. Set `desktop` to `observe` for screenshot-only execution, or
 `interact` for desktop input. With `interact`, an `input_limits` object grants
 only its listed inputs with 1 to 20 uses each. Explicit `interact` with omitted or
 null `input_limits` grants all desktop inputs. With no policy fields, creation
