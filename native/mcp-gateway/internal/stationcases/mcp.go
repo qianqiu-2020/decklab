@@ -59,9 +59,9 @@ func (t *bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // Use a short-lived session per call. No server-initiated tools, redirects,
 // stream resumption or reissuing a write after an ambiguous disconnect.
-func (p *Platform) call(ctx context.Context, name string, args object) (any, error) {
+func (p *Platform) withMCPSession(ctx context.Context, run func(*mcp.ClientSession) error) error {
 	if !p.personal {
-		return nil, configError
+		return configError
 	}
 	client := p.client
 	tr := &bearerTransport{base: client.Transport, endpoint: p.origin + "/open/mcp", token: p.token}
@@ -75,14 +75,26 @@ func (p *Platform) call(ctx context.Context, name string, args object) (any, err
 	c := mcp.NewClient(&mcp.Implementation{Name: "DeckLab", Version: "1"}, &mcp.ClientOptions{Logger: discardLogger})
 	session, e := c.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: tr.endpoint, HTTPClient: &client, MaxRetries: -1, DisableStandaloneSSE: true, MaxEventSize: 4 << 20}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-06-18"})
 	if e != nil {
-		return nil, fail()
+		return fail()
 	}
 	defer session.Close()
-	res, e := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
-	if e != nil {
-		return nil, fail()
+	if run(session) != nil {
+		return fail()
 	}
-	if res.IsError || len(res.Content) != 1 {
+	return nil
+}
+
+func (p *Platform) call(ctx context.Context, name string, args object) (any, error) {
+	var res *mcp.CallToolResult
+	e := p.withMCPSession(ctx, func(session *mcp.ClientSession) error {
+		var err error
+		res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		return err
+	})
+	if e != nil {
+		return nil, e
+	}
+	if res == nil || res.IsError || len(res.Content) != 1 {
 		return nil, &Error{502, "TitanX MCP 未返回预期结果，请核对工具权限、参数和原记录"}
 	}
 	data, ok := res.Content[0].(*mcp.TextContent)
@@ -97,6 +109,43 @@ func (p *Platform) call(ctx context.Context, name string, args object) (any, err
 }
 
 var discardLogger = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+// Both generations accept deviceCode. The personal-capable one names the
+// source of personal codes in this parameter's schema, not in the device list.
+// Never probe by submitting a script: it is saved before device assignment.
+var personalCodeSource = regexp.MustCompile(`\blistPersonalDevices\b`)
+
+func (p *Platform) personalScriptTarget(ctx context.Context) (bool, error) {
+	var supported bool
+	err := p.withMCPSession(ctx, func(session *mcp.ClientSession) error {
+		var q mcp.ListToolsParams
+		for range 8 {
+			page, err := session.ListTools(ctx, &q)
+			if err != nil {
+				return err
+			}
+			for _, tool := range page.Tools {
+				if tool == nil || tool.Name != "submitCaseScript" {
+					continue
+				}
+				schema, _ := tool.InputSchema.(object)
+				props, _ := schema["properties"].(object)
+				device, _ := props["deviceCode"].(object)
+				supported = device["type"] == "string" && personalCodeSource.MatchString(str(device["description"]))
+				return nil
+			}
+			if page.NextCursor == "" {
+				return nil
+			}
+			if q.Cursor == page.NextCursor {
+				return invalid
+			}
+			q.Cursor = page.NextCursor
+		}
+		return invalid
+	})
+	return supported, err
+}
 
 func (p *Platform) tool(ctx context.Context, name string, args object) (object, error) {
 	value, e := p.call(ctx, name, args)

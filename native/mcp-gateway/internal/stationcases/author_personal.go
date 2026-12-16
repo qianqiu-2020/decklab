@@ -4,20 +4,37 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 )
 
-// Older services list personal boards for plans but cannot pin a verification
-// to one. Only rely on an explicit acknowledgement of that feature.
-func personalVerifyReason(row object) string {
-	switch {
-	case row["scriptVerificationSupported"] != true:
-		return "当前 TitanX 服务尚未支持个人设备验证，请升级服务或选择机房设备"
-	case row["online"] != true || row["present"] != true:
-		return "个人设备离线或尚未确认板卡在位"
-	case row["state"] != "idle":
-		return "个人设备当前不空闲"
+// Discover at most once per device list. Check again for the actual submit,
+// even if the caller just loaded the list. Explicit negatives always win.
+func (p *Platform) personalVerifyCheck(ctx context.Context) func(object) string {
+	discover := sync.OnceValues(func() (bool, error) { return p.personalScriptTarget(ctx) })
+	return func(row object) string {
+		supported, explicit := row["scriptVerificationSupported"]
+		if !explicit {
+			ok, err := discover()
+			if err != nil {
+				return "无法核对 TitanX 的个人设备送验能力，请刷新设备列表"
+			}
+			supported = ok
+		}
+		if supported != true {
+			return "当前 TitanX 服务尚未支持个人设备验证，请升级服务或选择机房设备"
+		}
+		present, explicit := row["present"]
+		if !explicit {
+			present = p.LocalBoardPresent != nil && p.LocalBoardPresent(str(row["boardSn"]))
+		}
+		if row["online"] != true || present != true {
+			return "个人设备离线或尚未确认板卡在位"
+		}
+		if row["state"] != "idle" {
+			return "个人设备当前不空闲"
+		}
+		return ""
 	}
-	return ""
 }
 
 func (p *Platform) personalVerifyDevices(ctx context.Context, w Workbench, query string, page, size int64) (object, error) {
@@ -36,6 +53,7 @@ func (p *Platform) personalVerifyDevices(ctx context.Context, w Workbench, query
 	// The same TitanX account can own multiple PCs. Do not offer boards at
 	// another workstation or expose their labels, addressing or capabilities.
 	devices := []object{}
+	check := p.personalVerifyCheck(ctx)
 	query = strings.ToLower(query)
 	for _, row := range remote {
 		m := local[str(row["boardSn"])]
@@ -46,7 +64,7 @@ func (p *Platform) personalVerifyDevices(ctx context.Context, w Workbench, query
 		if !strings.Contains(strings.ToLower(strings.Join([]string{m.Code, m.serial, model, name}, " ")), query) {
 			continue
 		}
-		reason := personalVerifyReason(row)
+		reason := check(row)
 		devices = append(devices, object{
 			"code": m.Code, "board_sn": m.serial, "board_model": model, "name": name, "state": str(row["state"]),
 			"pc_shell": p.personalPCShell(ctx, row), "reason": reason, "available": reason == "",
@@ -71,7 +89,7 @@ func (p *Platform) verifyPersonalDevice(ctx context.Context, w Workbench, device
 	if err != nil {
 		return &Error{409, "无法核对 TitanX 个人设备的归属、槽位和板号，未提交脚本"}
 	}
-	if reason := personalVerifyReason(row); reason != "" {
+	if reason := p.personalVerifyCheck(ctx)(row); reason != "" {
 		return &Error{409, reason}
 	}
 	if pc && !p.personalPCShell(ctx, row) {

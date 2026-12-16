@@ -17,6 +17,11 @@ import (
 // result containing JSON text (including large numeric task and case keys).
 func personalFixture(t *testing.T, run func(string, object) any) *Platform {
 	t.Helper()
+	return personalFixtureCatalog(t, run, nil)
+}
+
+func personalFixtureCatalog(t *testing.T, run func(string, object) any, list func(string) object) *Platform {
+	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/open/mcp" || r.Header.Get("Authorization") != "Bearer personal-test" {
 			t.Error("wrong destination or authorization")
@@ -33,6 +38,7 @@ func personalFixture(t *testing.T, run func(string, object) any) *Platform {
 			Params struct {
 				Name      string
 				Arguments object
+				Cursor    string
 			} `json:"params"`
 		}
 		d := json.NewDecoder(r.Body)
@@ -51,6 +57,13 @@ func personalFixture(t *testing.T, run func(string, object) any) *Platform {
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}}`, req.ID)
 		case "notifications/initialized":
 			w.WriteHeader(202)
+		case "tools/list":
+			result := object{"tools": []object{}}
+			if list != nil {
+				result = list(req.Params.Cursor)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(object{"jsonrpc": "2.0", "id": req.ID, "result": result})
 		case "tools/call":
 			value := run(req.Params.Name, req.Params.Arguments)
 			switch value {

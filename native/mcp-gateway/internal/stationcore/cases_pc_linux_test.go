@@ -335,6 +335,9 @@ func TestPCWorkerReattachedBoardNeedsNewConfirmation(t *testing.T) {
 	if err != nil || !old.LocalPCShell(ctx, serial, device) {
 		t.Fatal("missing initial connection", err)
 	}
+	if !old.LocalBoardPresent(serial) || old.LocalBoardPresent("") || old.LocalBoardPresent("OTHER") {
+		t.Fatal("did not match a live physical board")
+	}
 	failReader(t, f.s, f.a)
 	if err = f.s.Scan(ctx); err != nil {
 		t.Fatal(err)
@@ -356,7 +359,7 @@ func TestPCWorkerReattachedBoardNeedsNewConfirmation(t *testing.T) {
 	port := f.changeMode(t, now, "port")
 	row["connection_id"], row["key"] = port.id, port.key()
 	call(worker, route, report, false)
-	if current.LocalPCShell(ctx, serial, device) {
+	if current.LocalBoardPresent(serial) || current.LocalPCShell(ctx, serial, device) {
 		t.Fatal("port-only execution inherited board permission")
 	}
 }

@@ -2400,6 +2400,7 @@
     "板卡未空闲或未连接。": "Board busy or disconnected.",
     "本机 Edge 暂不支持个人上位机脚本，请升级工位或选择机房设备": "This Edge cannot run host scripts. Update the workstation or select a lab device.",
     "个人设备离线或尚未确认板卡在位": "Device offline or board presence unconfirmed",
+    "无法核对 TitanX 的个人设备送验能力，请刷新设备列表": "Could not confirm personal device verification support in TitanX. Refresh the device list.",
     "个人设备当前不空闲": "Personal board busy",
     "当前 TitanX 服务尚未支持个人设备验证，请升级服务或选择机房设备": "TitanX cannot verify scripts on personal boards yet. Update the service or select a lab device.",
     "本机板卡与所选个人设备不匹配或已暂停，未提交脚本": "Board mismatch or connection paused. Script not submitted.",

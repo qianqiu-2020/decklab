@@ -37,6 +37,9 @@ type Platform struct {
 	personal                   bool
 	origin, token, fingerprint string
 	client                     http.Client
+	// A current physical attachment can confirm presence if the personal
+	// catalogue omits that field. It does not grant PC Shell capability.
+	LocalBoardPresent func(serial string) bool
 	// LocalPCShell checks the collector's live worker for older catalogues
 	// that omit the node capabilities. Only called for an owned board.
 	LocalPCShell func(ctx context.Context, serial, device string) bool

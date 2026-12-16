@@ -371,8 +371,16 @@ is `allowed`, confirm the full script and supply `case.script_sha256` as
 the worker's privileges. If the personal device list omits `capabilities`,
 the collector can confirm PC Shell support from a current local Edge report.
 An explicit empty or incompatible list, or `present=false`, still blocks PC
-execution. Pre-merge verification also requires `scriptVerificationSupported=true`
-and `present=true` from TitanX.
+execution.
+
+For personal Shell verification the collector checks the selected account,
+board serial, slot, online state and availability again before submission.
+When the service omits `scriptVerificationSupported`, the collector checks
+whether the MCP `submitCaseScript` tool names `listPersonalDevices` as a
+source for `deviceCode`. It reads `tools/list` without submitting a script.
+If `present` is omitted, the collector requires a live local board with
+the selected serial. Explicit negative values take precedence. A failed
+check stops submission without selecting another device.
 
 The provisioned personal Edge posts `POST /api/team-pc-worker` over loopback
 with `node_id`, `capability="pc-shell-compat-v1"` and a `devices` array.

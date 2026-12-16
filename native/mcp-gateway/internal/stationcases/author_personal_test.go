@@ -103,6 +103,111 @@ func personalScriptBody() object {
 	return d
 }
 
+func TestAuthorPersonalSubmissionSchema(t *testing.T) {
+	// The catalogue omits both presence and verification support. Only
+	// submitCaseScript's deviceCode field identifies the allowed sources.
+	for _, tc := range []struct {
+		mode         string
+		list, submit bool
+	}{
+		{"pc", true, true},
+		{"board without PC component", true, true},
+		{"room only", false, false},
+		{"unrelated parameter", false, false},
+		{"missing tool", false, false},
+		{"invalid type", false, false},
+		{"cursor loop", false, false},
+		{"explicit denial", false, false},
+		{"absent", false, false},
+		{"local disconnect", true, false},
+		{"service changed", true, false},
+		{"worker stopped", true, false},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			d := personalScriptBody()
+			if tc.mode == "board without PC component" {
+				d["target"], d["script"] = "board", boardContent
+			}
+			row := object{"deviceCode": personalCode, "boardSn": "SAMPLE", "online": true, "state": "idle"}
+			if tc.mode == "explicit denial" {
+				row["scriptVerificationSupported"] = false
+			}
+			if tc.mode == "absent" {
+				row["present"] = false
+			}
+			var lookups, writes atomic.Int32
+			var submitting atomic.Bool
+			p := personalFixtureCatalog(t, func(name string, args object) any {
+				switch name {
+				case "listPersonalDevices":
+					return []object{row, {"deviceCode": "pc-example:12", "boardSn": "OTHER", "online": true, "state": "idle"}}
+				case "readCaseShellGuide", "getCase":
+					return authorScriptFixture(name)
+				case "submitCaseScript":
+					writes.Add(1)
+					if args["deviceCode"] != personalCode || args["scriptContent"] != d["script"] || !submitting.Load() {
+						t.Error("unexpected submit or changed board")
+					}
+					reply := authorScriptFixture(name)
+					if d["target"] == "pc" {
+						reply["contentSha"] = scriptFixture(pcContent)["contentSha"]
+					}
+					return reply
+				}
+				t.Error("unexpected lookup", name)
+				return nil
+			}, func(cursor string) object {
+				if cursor == "" {
+					lookups.Add(1)
+					return object{"tools": []object{{"name": "listPersonalDevices", "inputSchema": object{"type": "object"}}}, "nextCursor": "second"}
+				}
+				if tc.mode == "cursor loop" {
+					return object{"tools": []object{}, "nextCursor": cursor}
+				}
+				if tc.mode == "missing tool" {
+					return object{"tools": []object{}}
+				}
+				prop := object{"type": "string", "description": "Use listRoomDevices or listPersonalDevices deviceCode"}
+				if tc.mode == "invalid type" {
+					prop["type"] = "array"
+				}
+				if tc.mode == "room only" || tc.mode == "service changed" && submitting.Load() {
+					prop["description"] = "Use listRoomDevices code"
+				}
+				props := object{"deviceCode": prop}
+				if tc.mode == "unrelated parameter" {
+					delete(props, "deviceCode")
+					props["scriptContent"] = prop
+				}
+				return object{"tools": []object{{"name": "submitCaseScript", "description": "listPersonalDevices", "inputSchema": object{"type": "object", "properties": props}}}}
+			})
+			p.LocalBoardPresent = func(serial string) bool {
+				return serial == "SAMPLE" && !(tc.mode == "local disconnect" && submitting.Load())
+			}
+			p.LocalPCShell = func(_ context.Context, serial, code string) bool {
+				return d["target"] == "pc" && code == personalCode && serial == "SAMPLE" && !(tc.mode == "worker stopped" && submitting.Load())
+			}
+			ctx, w, a := t.Context(), authorWorkbench(t, p), new(Authoring)
+			page, err := a.Read(ctx, p, w, url.Values{"action": {"devices"}, "source": {"personal"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := page["devices"].([]object)
+			if len(rows) != 2 || rows[0]["available"] != tc.list || rows[1]["available"] != false || lookups.Load() != 1 {
+				t.Fatal("unexpected preflight", rows, lookups.Load())
+			}
+			submitting.Store(true)
+			_, err = a.Submit(ctx, p, w, d, nil)
+			if (err == nil) != tc.submit || (writes.Load() == 1) != tc.submit || writes.Load() > 1 {
+				t.Fatal("unexpected submit", err, writes.Load())
+			}
+			if (tc.mode == "explicit denial" && lookups.Load() != 1) || (tc.mode != "explicit denial" && lookups.Load() != 2) {
+				t.Fatal("wrong number of capability checks", lookups.Load())
+			}
+		})
+	}
+}
+
 func TestPersonalPCWorkerFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

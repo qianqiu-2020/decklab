@@ -102,6 +102,10 @@ func (s *Station) currentPCWorker(ctx context.Context, site *stationcases.Platfo
 func (s *Station) casePlatform(pin *pcBinding) (*stationcases.Platform, error) {
 	p, err := s.config.workbench.Configured(s.settingsPath())
 	if err == nil && p != nil && p.Personal() {
+		p.LocalBoardPresent = func(serial string) bool {
+			v, err := s.selectView("", serial, "")
+			return err == nil && !v.byPort() && v.live() && s.current(v)
+		}
 		p.LocalPCShell = func(ctx context.Context, serial, device string) bool {
 			b, ok := s.currentPCWorker(ctx, p, serial, device)
 			if !ok || pin == nil {
