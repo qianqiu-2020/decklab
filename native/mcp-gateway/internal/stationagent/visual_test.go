@@ -28,6 +28,13 @@ func TestVisualStepBeforeAndCurrentFrames(t *testing.T) {
 			before, other, latest := NewID(), NewID(), NewID()
 			m := simulatedModel(t, func(w http.ResponseWriter, body Object) {
 				s := jsonText(body["messages"])
+				limit := float64(1200)
+				if tc.count == 2 {
+					limit = 4096
+				}
+				if body["max_tokens"] != limit {
+					t.Errorf("unexpected comparison budget: %v", body["max_tokens"])
+				}
 				if strings.Count(s, "data:image/png;base64,") != tc.count || strings.Contains(s, other) ||
 					strings.Contains(s, "old-frame") || strings.Contains(s, latest) != tc.current ||
 					strings.Contains(s, before) != (tc.count == 2) ||
