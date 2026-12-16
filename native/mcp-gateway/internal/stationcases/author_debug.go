@@ -74,18 +74,6 @@ func (a *Authoring) ByDebugger(ctx context.Context, p *Platform, w Workbench, ac
 			return nil, debugCaseDenied
 		}
 		query.Del("creation_request_id")
-	case "verification":
-		// Only read the original verification of this grant. A case may have
-		// other runs from a different board or workstation.
-		id := q.Get("request_id")
-		if !authorRequestID.MatchString(id) || !scriptVerificationID.MatchString(q.Get("verify_id")) {
-			return nil, &Error{400, "请提供送验时的 request_id 和返回的 verify_id"}
-		}
-		ack, err := a.receipt(p, w.Base, id, "", actor)
-		if err != nil || ack["action"] != "submit_script" || ack["state"] != "accepted" || ack["case_code"] != q.Get("case_code") || ack["verify_id"] != q.Get("verify_id") {
-			return nil, &Error{403, "仅可查看本次授权送验的原始记录"}
-		}
-		query.Del("request_id")
 	}
 	out, err := a.read(ctx, p, w, query, actor)
 	if err != nil {

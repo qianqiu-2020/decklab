@@ -39,6 +39,9 @@ func teamAuthorQuery(args Object) (Object, error) {
 	q := Object{}
 	switch view {
 	case "options", "guide", "reviewers":
+		if len(args) != 1 {
+			return nil, errors.New("Use only view=" + view + " for this lookup. Omit case_code and all other fields.")
+		}
 	case "case", "script", "verification":
 		if strings.TrimSpace(str(args, "case_code")) == "" {
 			return nil, errors.New("Provide the TitanX case_code for this view")
@@ -49,6 +52,12 @@ func teamAuthorQuery(args Object) (Object, error) {
 				return nil, errors.New("Use the original lowercase verification UUID")
 			}
 			q["verify_id"] = args["verify_id"]
+			if has(args, "request_id") {
+				if !teamWriteID.MatchString(str(args, "request_id")) {
+					return nil, errors.New("Use the original script submission request_id")
+				}
+				q["request_id"] = args["request_id"]
+			}
 		}
 	case "devices":
 		q = pick(args, "query", "page", "source")
@@ -248,7 +257,6 @@ func (s *Session) teamAuthor(ctx context.Context, a Attachment, action string, a
 			if !teamWriteID.MatchString(request) || !teamVerifyID.MatchString(str(args, "verify_id")) {
 				return nil, errors.New("Use the original script request_id and verify_id")
 			}
-			extra["request_id"] = request
 		}
 		if action == "submit_script" && str(args, "board_sn") == "" || action == "" && args["view"] == "devices" && has(args, "source") && args["source"] != "personal" {
 			return nil, errors.New("This grant can verify only on its personal board")

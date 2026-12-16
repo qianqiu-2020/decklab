@@ -1,4 +1,4 @@
-import {merged, personalIssue, verifying, type Verification} from './team-author-model';
+import {merged, personalIssue, verifying, waitingForScript, type Verification} from './team-author-model';
 import type {Panel} from './team-author-view';
 
 const {h, Fragment} = window.preact;
@@ -16,6 +16,13 @@ function VerificationResult({result:v}:{result:Verification}) {
     v.runner && h('small',null,'平台默认通道 ',h('code',{'data-i18n-ignore':''},v.runner)),
     h('small',null,'验证编号 ',h('code',{'data-i18n-ignore':''},v.verify_id)),
     v.merge_commit && h('small',null,'合入提交 ',h('code',{'data-i18n-ignore':''},v.merge_commit)),
+    v.merge_status === 'merged' && v.script_sync && h('div',{role:'status',class:'ta-hint'},
+      v.script_sync === 'ready' ? 'TitanX 已同步本次脚本。' :
+      v.script_sync === 'different' ? 'TitanX 当前脚本与本次送验版本不同。可能仍在同步，也可能已有更新版本。请先核对，勿重复送验。' :
+      v.script_sync === 'missing' ? 'TitanX 尚未查到该脚本，请等待同步，勿重复送验。' :
+      '暂时无法核对 TitanX 脚本版本，请稍后刷新，勿重复送验。',
+      v.script_sync !== 'ready' && v.submitted_sha256 && h('small',{'data-i18n-ignore':''},
+        '送验 ',v.submitted_sha256.slice(0,12),v.published_sha256 && ' · 平台 ' + v.published_sha256.slice(0,12))),
     v.status === 'passed' && h('p',{class:'ta-hint'},'脚本有效表示符合 TitanX 的脚本验证条件。实际测试是否通过，请查看执行日志。'),
     [v.verification_error,v.merge_error].map((text,i) => text && h('p',{key:i,role:'alert','data-i18n-ignore':''},text)),
     v.output && h('details',null,h('summary',null,'查看验证输出'),h('pre',{'data-i18n-ignore':''},v.output)));
@@ -121,7 +128,7 @@ export function ScriptEditor({a,actions}:Panel) {
       !waiting && h('button',{type:'button',onClick:actions.check},'查询验证结果'),
       waiting && !a.loginRequired && h('p',{class:'ta-hint'},a.warning || a.scriptDirty
         ? '自动刷新已暂停，可手动刷新本次验证。'
-        : '查看本页时自动刷新验证与合入进度。'),
+        : waitingForScript(a) ? '查看本页时每 30 秒核对一次脚本版本。' : '查看本页时自动刷新验证与合入进度。'),
       a.options?.verification_url && /^https:\/\/[^@/?#\\\s]+\/case\//.test(a.options.verification_url) &&
         h('a',{href:a.options.verification_url,target:'_blank',rel:'noopener noreferrer'},'在 TitanX 查看验证记录 ↗')));
 }

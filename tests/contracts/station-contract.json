@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "8e2c304cc2d87d707401c32e8b17f88b808b80ccc4c284ec9ab2e12b022b007a",
+ "catalog_sha256": "936bd50cd81e63f769825fe4cc20e02422564c6ef1fa1b0b9d07cfca2effb0a9",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -4090,7 +4090,7 @@
       "request_id": {
        "type": "string",
        "pattern": "^[0-9a-f]{32}$",
-       "description": "Original write request ID for receipt. Debuggers must also provide the script submission request ID for verification."
+       "description": "For receipt use the original write request ID. For verification supply the original script submission request ID along with verify_id to check script_sync. Required for debuggers."
       },
       "source": {
        "type": "string",
@@ -7853,7 +7853,7 @@
       "script_sha256": {
        "type": "string",
        "pattern": "^[0-9a-f]{64}$",
-       "description": "Personal pc cases only. Review the script with view=script, verify content_sha equals case.script_sha256 and supply that digest. A debugger needs prior owner approval for this exact script and case."
+       "description": "Only for target=pc. Omit for board and desktop. Review the script with view=script, verify content_sha equals case.script_sha256 and supply that digest. A debugger needs prior owner approval for this exact script and case."
       }
      },
      "additionalProperties": false,

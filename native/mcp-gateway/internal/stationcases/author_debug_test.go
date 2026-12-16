@@ -13,7 +13,7 @@ import (
 )
 
 func TestCaseDebugCreateSubmitVerifyAndUpdate(t *testing.T) {
-	var creates, submits, changes atomic.Int32
+	var creates, submits, changes, reads atomic.Int32
 	p := personalFixture(t, func(tool string, args object) any {
 		switch tool {
 		case "listCaseLabelDictionary":
@@ -41,6 +41,21 @@ func TestCaseDebugCreateSubmitVerifyAndUpdate(t *testing.T) {
 			ack := authorScriptFixture(tool)
 			ack["caseCode"] = definitionCode
 			return ack
+		case "getCaseScript":
+			if len(args) != 1 || args["caseCode"] != definitionCode {
+				t.Error("wrong script comparison", args)
+			}
+			row := scriptFixture(boardContent)
+			switch reads.Add(1) {
+			case 1:
+				row = scriptFixture("#!/bin/sh\necho old\n")
+			case 2:
+				row = object{"found": false}
+			case 3:
+				row["contentSha"] = "unexpected"
+			}
+			row["caseCode"] = definitionCode
+			return row
 		case "getCaseScriptVerifyResult":
 			if args["verifyId"] != verifyRef || args["caseCode"] != definitionCode || len(args) != 2 {
 				t.Error("wrong verification")
@@ -98,8 +113,19 @@ func TestCaseDebugCreateSubmitVerifyAndUpdate(t *testing.T) {
 	call("one", v, nil, false)
 	v.Set("request_id", str(sent["request_id"]))
 	call("two", v, nil, false)
-	if reply := call("one", v, nil, true); reply["status"] != "passed" || reply["merge_status"] != "merged" {
-		t.Fatal(reply)
+	for _, want := range []string{"different", "missing", "unknown", "ready"} {
+		reply := call("one", v, nil, true)
+		if reply["status"] != "passed" || reply["merge_status"] != "merged" || reply["script_sync"] != want ||
+			reply["submitted_sha256"] != sent["content_sha"] || reply["content"] != nil ||
+			(reply["published_sha256"] == sent["content_sha"]) != (want == "ready") {
+			t.Fatal(reply)
+		}
+	}
+	if row, err := a.Read(t.Context(), p, w, v); err != nil || row["script_sync"] != "ready" {
+		t.Fatal(row, err)
+	}
+	if reads.Load() != 5 || submits.Load() != 1 {
+		t.Fatal("verification lookup resubmitted a script or used the wrong index")
 	}
 	v.Set("verify_id", strings.Repeat("0", 8)+verifyRef[8:])
 	call("one", v, nil, false)

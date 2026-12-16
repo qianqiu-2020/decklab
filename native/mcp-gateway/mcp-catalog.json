@@ -3285,7 +3285,7 @@
     },
     {
       "name": "get_team_test_case_authoring",
-      "description": "Read TitanX authoring data. Authors can read options, case, guide and their own receipt. Debuggers can also read personal devices, script and their own verification. Owners can read all views including reviewers. Use options for labels and projects, case for definition and revision, guide for shell rules and commit, script for the current script, devices for verification targets, verification for status and merge, or receipt for a write. Only merge_status=merged confirms a merge. Keep reviewer data private.",
+      "description": "Read TitanX authoring data. Authors can read options, case, guide and their own receipt. Debuggers can also read personal devices, script and their own verification. Owners can read all views including reviewers. Use view=options for labels and projects or view=guide for shell rules and commit. Pass only view for options, guide or reviewers. Use case_code for case (definition and revision), script (current script) and verification (status and merge). Use devices for verification targets or receipt for a write. Only merge_status=merged confirms a merge. With the submission request_id and verify_id, wait for script_sync=ready before running. For different, missing or unknown recheck the same verification later, never resubmit. Keep reviewer data private.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -3333,7 +3333,7 @@
           "request_id": {
             "type": "string",
             "pattern": "^[0-9a-f]{32}$",
-            "description": "Original write request ID for receipt. Debuggers must also provide the script submission request ID for verification."
+            "description": "For receipt use the original write request ID. For verification supply the original script submission request ID along with verify_id to check script_sync. Required for debuggers."
           },
           "source": {
             "type": "string",
@@ -4023,7 +4023,7 @@
     },
     {
       "name": "run_team_test_case",
-      "description": "Dispatch one TitanX case for 1–100 rounds on this board. Select a project code from case.projects in get_team_test_case. Use connection_id from list_devices. For a personal ai_visual case supply visual_sha256 from get_team_test_case. TitanX controls the desktop and can complete initial setup and create a test account. Personal pc scripts require owner confirmation. A debugger may run only the exact pc case and script_sha256 the owner selected when granting access. Confirm the intended changes first. Query get_task with the same request_id after a lost reply.",
+      "description": "Dispatch one TitanX case for 1–100 rounds on this board. Select a project code from case.projects in get_team_test_case. Use connection_id from list_devices. Check case.target in get_team_test_case. For board omit both script_sha256 and visual_sha256 even when a digest is displayed. For a personal ai_visual case supply visual_sha256 from get_team_test_case. TitanX controls the desktop and can complete initial setup and create a test account. Personal pc scripts require owner confirmation. A debugger may run only the exact pc case and script_sha256 the owner selected when granting access. Confirm the intended changes first. Query get_task with the same request_id after a lost reply.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -4067,7 +4067,7 @@
           "script_sha256": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "Personal pc cases only. Review the script with view=script, verify content_sha equals case.script_sha256 and supply that digest. A debugger needs prior owner approval for this exact script and case."
+            "description": "Only for target=pc. Omit for board and desktop. Review the script with view=script, verify content_sha equals case.script_sha256 and supply that digest. A debugger needs prior owner approval for this exact script and case."
           }
         },
         "additionalProperties": false,

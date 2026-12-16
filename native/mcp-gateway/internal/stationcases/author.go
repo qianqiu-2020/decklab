@@ -103,8 +103,10 @@ func (a *Authoring) read(ctx context.Context, p *Platform, w Workbench, q url.Va
 			return nil, invalidAuthorInput
 		}
 		return p.authorResponse(p.authorDefinition(ctx, action, d))
-	case "guide", "script", "devices", "verification":
-		if !authorFields(d, map[string]string{"script": "case_code", "devices": "source query page", "verification": "case_code verify_id"}[action]) {
+	case "verification":
+		return p.authorResponse(a.verification(ctx, p, w, d, actor))
+	case "guide", "script", "devices":
+		if !authorFields(d, map[string]string{"script": "case_code", "devices": "source query page"}[action]) {
 			return nil, invalidAuthorInput
 		}
 		return p.authorResponse(p.authorScript(ctx, w, action, d))

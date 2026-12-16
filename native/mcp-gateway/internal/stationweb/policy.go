@@ -78,6 +78,10 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 			switch n {
 			case "team-test-cases", "task-start":
 				if !d.Allows(n, q, m) {
+					if n == "task-start" && m["serial"] == d.Serial && m["kind"] == "board-test" && m["source"] == "titanx" &&
+						m["script_sha256"] != nil && (d.PCScriptSHA256 == "" || m["script_sha256"] != d.PCScriptSHA256) {
+						return nil, denied("请先用 get_team_test_case 核对 target。板端用例（board）不要传 script_sha256。上位机用例（pc）需要主用户授权同一编号、同一版本的脚本。")
+					}
 					return nil, forbidden
 				}
 				if n == "task-start" {

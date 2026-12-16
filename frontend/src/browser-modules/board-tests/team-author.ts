@@ -2,7 +2,7 @@ import {AuthorView} from './team-author-view';
 import {templates} from './team-case-template';
 import type {Case} from './local-definition';
 import type {VisualCase} from './visual-runs';
-import {aiRequest, canReview, canSelfReview, canVerify, caseInput, freshAuthor, hostWarning, merged, readTeamScript, selfReviewReady, unresolved, verifying,
+import {aiRequest, canReview, canSelfReview, canVerify, caseInput, freshAuthor, hostWarning, merged, readTeamScript, selfReviewReady, unresolved, verifying, waitingForScript,
   type Author, type AuthorControls, type Submission, type Guide, type Options, type Reviewer,
   type DevicePage, type Script, type Snapshot, type Verification} from './team-author-model';
 
@@ -87,7 +87,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
         if (openView !== a || a.verifyID !== id) return;
         if (document.hidden || host.querySelector('textarea:focus,select:focus')) scheduleCheck();
         else void actions.check();
-      }, 5000);
+      }, waitingForScript(a) ? 30000 : 5000);
     }
     function draw(top = false) {
       if (openView !== a) return;
@@ -416,13 +416,17 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
       },
       check:() => work('正在查询验证结果…',async () => {
         const id = a.verifyID.trim();
-        const v = await read<Verification>('verification',{case_code:a.code,...(id && {verify_id:id})});
+        const submission = a.submission;
+        const same = id && submission?.action === 'submit_script' && submission.state === 'accepted' &&
+          submission.case_code === a.code && submission.verify_id === id;
+        const v = await read<Verification>('verification',{case_code:a.code,...(id && {verify_id:id}),
+          ...(same && {request_id:submission.request_id})});
         if (openView !== a || !allowed()) return;
         if (v.case_code !== a.code || id && v.verify_id !== id) throw new Error('验证记录不匹配。');
         a.fromLatest = !id || !!a.fromLatest && id === a.verification?.verify_id;
         a.verification = v;
         if (v.verify_id) a.verifyID = v.verify_id;
-        if (v.merge_status === 'merged') await definition();
+        if (v.merge_status === 'merged' && !waitingForScript(a)) await definition();
         if (!a.devices) void devices(1);
       }),
     };

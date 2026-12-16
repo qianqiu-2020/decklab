@@ -15,6 +15,8 @@ import (
 
 var authorRequest = strings.Repeat("a", 32)
 
+const verifyID = "00000000-0000-0000-0000-000000000001"
+
 func authorCreation() Object {
 	return Object{"request_id": authorRequest, "code_prefix": "GUI-1", "name": "Menu",
 		"level": "Basic", "domain": "Desktop", "module": "Shell", "submodule": "Menu",
@@ -49,13 +51,13 @@ func authorScript() Object {
 }
 
 func TestTeamAuthorMCPRead(t *testing.T) {
-	const verifyID = "00000000-0000-0000-0000-000000000001"
 	for _, args := range []Object{
 		{"view": "options"}, {"view": "reviewers"}, {"view": "guide"},
 		{"view": "case", "case_code": "P-1"}, {"view": "script", "case_code": "P-2"},
 		{"view": "devices"}, {"view": "devices", "query": "板卡 + &filter=1", "page": json.Number("2")},
 		{"view": "devices", "source": "room"}, {"view": "devices", "source": "personal", "query": "pc-demo:2"},
 		{"view": "verification", "case_code": "P-1"}, {"view": "verification", "case_code": "P-1", "verify_id": verifyID},
+		{"view": "verification", "case_code": "P-1", "verify_id": verifyID, "request_id": authorRequest},
 		{"view": "receipt", "request_id": authorRequest},
 	} {
 		t.Run(str(args, "view"), func(t *testing.T) {
@@ -337,6 +339,8 @@ func TestTeamAuthorMCPOwnerAndPreflight(t *testing.T) {
 	for _, args := range []Object{
 		{"view": "unknown"}, {"view": "receipt"}, {"view": "case"}, {"view": "script"},
 		{"view": "verification"}, {"view": "verification", "case_code": "P-1", "verify_id": "invalid"},
+		{"view": "verification", "case_code": "P-1", "request_id": authorRequest},
+		{"view": "verification", "case_code": "P-1", "verify_id": verifyID, "request_id": "invalid"},
 		{"view": "guide", "query": "sample"}, {"view": "devices", "page": json.Number("0")},
 		{"view": "guide", "source": "personal"}, {"view": "devices", "source": "other"},
 		{"view": "devices", "query": strings.Repeat("x", 201)}, {"view": "case", "case_code": "P-1", "verify_id": "unused"},

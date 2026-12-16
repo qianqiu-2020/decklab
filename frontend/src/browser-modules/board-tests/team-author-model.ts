@@ -63,6 +63,7 @@ export interface Verification {
   case_code:string; verify_id?:string; status:string; stage?:string; terminal?:boolean;
   device_id?:string; runner?:string; verification_error?:string; output?:string;
   merge_status?:string; merge_commit?:string; merge_error?:string;
+  script_sync?:'ready'|'missing'|'different'|'unknown'; submitted_sha256?:string; published_sha256?:string;
 }
 export interface Submission {
   request_id:string; action:'create' | 'submit_review' | 'self_review' | 'submit_script';
@@ -137,7 +138,12 @@ export function aiRequest(state:Author) {
 export function unresolved(state:Author) {
   return state.submission?.state === 'pending' || state.submission?.state === 'unknown';
 }
+export function waitingForScript(state:Author) {
+  const v = state.verification;
+  return !!v?.verify_id && v.merge_status === 'merged' && !!v.script_sync && v.script_sync !== 'ready' && !state.scriptDirty;
+}
 export function verifying(state:Author) {
+  if (waitingForScript(state)) return true;
   const v = state.verification;
   return v?.verify_id && (!v.terminal || v.status === 'passed' && (!v.merge_status || ['merging','pending'].includes(v.merge_status)));
 }

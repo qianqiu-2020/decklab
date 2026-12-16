@@ -245,6 +245,8 @@ function fixture() {
           {code:'room-01',name:'忙碌',available:false},{code:'room-02',name:'空闲',available:true}]});
       }
       case 'verification': return reply({case_code:code,verify_id:f.wrongRun ? 'different' : uuid,terminal:true,status:'passed',
+        ...(f.merge === 'merged' && f.scriptSync && {script_sync:f.scriptSync,submitted_sha256:'a'.repeat(64),
+          published_sha256:(f.scriptSync === 'ready' ? 'a' : 'b').repeat(64)}),
         runner:'adb',merge_status:f.merge || 'pending',output:'验证输出 <test>',merge_commit:f.merge === 'merged' ? 'a'.repeat(40) : ''});
     }
     throw new Error(params.action);
@@ -677,9 +679,17 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   assert.equal(await evaluate("q('.ta-result').textContent.includes('已合入')"),false);
   assert.equal(await evaluate("q('.ta-result').textContent.includes('平台默认通道 adb')"),true);
   assert.equal(await evaluate("q('.ta-grid aside').textContent.includes('自动刷新验证与合入进度')"),true);
-  await evaluate("authorFixture.merge='merged';authorFixture.item.automation_completed=true");
+  await evaluate("authorFixture.merge='merged';authorFixture.scriptSync='different';authorFixture.item.automation_completed=true");
   await ready("q('.ta-result').textContent.includes('已合入') && !q('#team-author fieldset').disabled",'automatic merge check');
   assert.equal(await evaluate("q('.ta-grid aside').textContent.includes('自动刷新验证与合入进度')"),false);
+  assert.equal(await evaluate("q('.ta-result').textContent.includes('送验 aaaaaaaaaaaa · 平台 bbbbbbbbbbbb')"),true);
+  assert.equal(await evaluate("q('.ta-bottom .pri').textContent"),'核对脚本版本');
+  assert.equal(await evaluate("authorFixture.reads.filter(r=>r.action==='verification').at(-1).request_id"),
+    await evaluate('authorFixture.writes[2].request_id'));
+  assert.equal(await evaluate("q('#team-author [name=script]').value"),shell);
+  await snap('awaiting-script-sync');
+  await evaluate("authorFixture.scriptSync='ready';press('核对脚本版本')");
+  await ready("q('.ta-result').textContent.includes('已同步本次脚本') && !q('#team-author fieldset').disabled",'same content after sync');
   await snap('merged');
   await rpc('Emulation.setDeviceMetricsOverride',{width:360,height:780,deviceScaleFactor:1,mobile:true});
   await evaluate("q('.ta-content').scrollTop=q('.ta-content').scrollHeight");
@@ -694,7 +704,8 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   assert.equal(after.writes[2].device_code,'room-02');
   assert.equal('board_sn' in after.writes[2],false);
   assert.equal(after.reads.filter(r => r.action === 'devices').at(-1).source,undefined);
-  assert.deepEqual(after.reads.filter(r => r.action === 'verification').map(r => r.verify_id),[after.uuid,after.uuid]);
+  assert.deepEqual(after.reads.filter(r => r.action === 'verification').map(r => [r.verify_id,r.request_id]),
+    Array.from({length:3},()=>[after.uuid,after.writes[2].request_id]));
   assert.equal(await evaluate('JSON.stringify(sessionStorage).includes("##CASE_RESULT##")'),false);
   assert.equal(await evaluate("q('.ta-bottom .pri').textContent"),'查看团队用例');
   await evaluate("press('查看团队用例')");

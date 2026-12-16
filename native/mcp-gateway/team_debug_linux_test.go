@@ -141,6 +141,10 @@ func TestCaseDebugNativeMCP(t *testing.T) {
 	const read = "get_team_test_case_authoring"
 	call(token, "list_team_test_cases", object{"name": "fixture"}, true)
 	call(token, read, object{"view": "devices", "source": "personal"}, true)
+	if result := call(token, read, object{"view": "guide", "case_code": "DEMO_0001"}, false); !strings.Contains(result, "Use only view=guide") {
+		t.Fatal("expected a view-specific guide hint")
+	}
+	call(token, read, object{"view": "guide"}, true)
 	call(token, read, object{"view": "reviewers"}, false)
 	call(token, read, object{"view": "devices", "source": "room"}, false)
 	call(token, "update_team_test_case", object{"case_code": "DEMO_0001", "revision": revision, "request_id": strings.Repeat("b", 32), "name": "Revised"}, true)
@@ -154,7 +158,9 @@ func TestCaseDebugNativeMCP(t *testing.T) {
 	call(token, "get_task", object{"request_id": "case-run-1"}, true)
 	call(token, "get_team_test_round", object{"device": "port", "task_id": task, "round_number": 1}, true)
 	run["script_sha256"] = revision
-	call(token, "run_team_test_case", run, false)
+	if result := call(token, "run_team_test_case", run, false); !strings.Contains(result, "board") || !strings.Contains(result, "script_sha256") || !strings.Contains(result, "pc") {
+		t.Fatal("expected separate guidance for board and pc scripts")
+	}
 	run["script_sha256"], run["device"] = digest, "other"
 	call(token, "run_team_test_case", run, false)
 	if edits.Load() != 1 || sends.Load() != 1 || runs.Load() != 1 {
