@@ -4,12 +4,12 @@ package stationcore
 
 import (
 	"context"
-	"decklab/mcp-gateway/internal/stationartifact"
 	"encoding/json"
 	"errors"
 	"maps"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationtask"
@@ -27,6 +27,7 @@ type diskAttempt struct {
 	profile, device   object
 	workspace, prefix string
 	storage           bool
+	k1LoaderIdentity  object
 	settled           chan error
 }
 
@@ -74,8 +75,8 @@ func (s *Station) startStorage(r request) (int, object, error) {
 	if m["inventory_only"] != true {
 		return a.openStorage(s, r)
 	}
-	if a.profile["chip_family"] != "k3" || !a.canReadNOR(s) {
-		return 409, nil, problem(409, "disk inventory requires a detected K3 USB target and its managed NOR loader")
+	if !a.liveK1() && !a.canReadNOR(s) {
+		return 409, nil, problem(409, "disk inventory requires a detected K1 or K3 USB target and a compatible loader")
 	}
 	return a.launch(s, r, a.inventory)
 }
@@ -117,6 +118,14 @@ func (a *diskAttempt) canReadNOR(s *Station) bool {
 	}
 	return a.profile["chip_family"] == "k3" && a.profile["ram_loader_protocol"] == stationflash.K3RAM
 }
+
+// A running K1 U-Boot exposes the active GPT through discovery. Only
+// BootROM needs the pinned maintenance loader for this read.
+func (a *diskAttempt) liveK1() bool {
+	return a.profile["chip_family"] == "k1" && len(child(a.profile, "bootrom_identity")) == 0 &&
+		text(a.profile, "ram_loader_protocol") == ""
+}
+
 func (a *diskAttempt) launch(s *Station, r request, run func(*job) error) (int, object, error) {
 	j := &job{s: s, r: r, kind: text(r.data, "kind"), run: run, settled: a.settled}
 	if a.storage {
@@ -212,35 +221,93 @@ func (a *diskAttempt) finish(j *job, end stationtask.FlashPrepare, err error) er
 }
 func (a *diskAttempt) inventory(j *job) error {
 	original := a.q.Generation
-	result, err := a.readInventory(j)
+	if err := a.prepareInventory(j); err != nil {
+		return a.finish(j, a.record("finish"), err)
+	}
 	q := a.record("finish")
+	var result object
+	var err error
+	if a.profile["chip_family"] == "k1" {
+		result, q.Observation, err = a.k1Inventory(j)
+	} else {
+		result, err = a.inventoryAtLoader(j)
+		if err == nil && q.Generation != original {
+			_, q.Observation, err = a.observeLoader(j, stationflash.K3RAM)
+		}
+	}
+	// Publish a newly observed loader and its inventory in one transaction.
 	if err == nil {
 		q.Inventory, err = flashDocument(result, 65536)
 	}
-	// Only the BootROM path changed the attachment. Verify that exact loader
-	// while we still own it and commit its capabilities with the disk receipt.
-	if err == nil && q.Generation != original {
-		_, q.Observation, err = a.observeLoader(j, stationflash.K3RAM)
-	}
 	return a.finish(j, q, err)
 }
-func (a *diskAttempt) readInventory(j *job) (object, error) {
+
+func (a *diskAttempt) prepareInventory(j *job) error {
 	if e := a.issue(j); e != nil {
-		return nil, e
+		return e
+	}
+	if a.liveK1() {
+		return a.check(j)
 	}
 	if e := a.makeLoader(j, "nor"); e != nil {
-		return nil, e
+		return e
 	}
 	if len(child(a.profile, "bootrom_identity")) != 0 {
+		if e := a.check(j); e != nil {
+			return e
+		}
 		if e := a.prepareLoader(j); e != nil {
-			return nil, e
+			return e
+		}
+	}
+	return a.check(j)
+}
+
+// Discovery reads the current GPT and identity together. A stored inspection
+// may predate a repartition, so it is never a substitute for this live probe.
+func (a *diskAttempt) k1Inventory(j *job) (object, json.RawMessage, error) {
+	if e := a.events(j)(object{"event": "progress", "phase": "reading-system-layout", "done": 0, "total": 0}); e != nil {
+		return nil, nil, e
+	}
+	row, e := j.s.getFlash(j.ctx, a.q.TargetID, &a.q.Generation)
+	if e != nil {
+		return nil, nil, e
+	}
+	facts, e := j.s.inspectUSB(j.ctx, row, probeExpectation{})
+	if e != nil {
+		return nil, nil, e
+	}
+	p, id := child(facts.doc, "profile"), child(facts.doc, "identity")
+	if facts.strong != a.q.Serial || facts.doc["mode"] != "loader" || facts.doc["supported"] != true ||
+		facts.doc["chip"] != "k1" || p["id"] != "auto-spacemit-gpt-v1" || p["chip_family"] != "k1" || len(child(p, "bootrom_identity")) != 0 {
+		return nil, nil, problem(409, "K1 disk inspection did not confirm the original board and loader")
+	}
+	inventory, e := stationflash.K1Inventory(child(facts.doc, "inspection"))
+	if e != nil {
+		return nil, nil, e
+	}
+	var observation json.RawMessage
+	if proof := a.k1LoaderIdentity; proof != nil {
+		// A fresh discover on this loader returns Fastboot serialno, while
+		// prepare read the physical EEPROM on this same USB enumeration.
+		version := text(id, "version-bootloader")
+		if version == "" || version != proof["version-bootloader"] || proof["eeprom-serial"] != facts.strong ||
+			id["version-IC"] != proof["version-IC"] {
+			return nil, nil, problem(409, "K1 maintenance loader changed during disk inspection")
+		}
+		id["eeprom-serial"] = proof["eeprom-serial"]
+		delete(facts.doc, "inspection")
+		observation, e = flashDocument(facts.doc, 64<<10)
+		if e != nil {
+			return nil, nil, e
 		}
 	}
 	if e := a.check(j); e != nil {
-		return nil, e
+		return nil, nil, e
 	}
-	return a.inventoryAtLoader(j)
+	return inventory, observation, nil
 }
+
 func (a *diskAttempt) inventoryAtLoader(j *job) (object, error) {
 	request := a.binding()
 	request["mode"] = "partitions"

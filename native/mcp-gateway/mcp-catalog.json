@@ -5325,7 +5325,7 @@
     },
     {
       "name": "read_device_storage",
-      "description": "Open a NOR backup and partition workspace as owner or board maintainer. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. Requires nor_workspace_supported=true. For disk IDs and capacity alone prefer inspect_flash_disks when supported. read_system defaults to true for system partition metadata. On K1 BootROM set read_system=false for NOR only. This cannot read K1 eMMC. Poll get_task by request_id. The board stays busy during awaiting-selection. To close without writing, cancel_task and wait for termination. temporary_snapshot allows cleanup on close. Use retain_backup when confirming to keep it. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when the receipt includes serial.",
+      "description": "Open a NOR backup and partition workspace as owner or board maintainer. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. Requires nor_workspace_supported=true. For disk IDs and capacity alone prefer inspect_flash_disks when supported. read_system defaults to true for system partition metadata. On K1 BootROM set read_system=false for NOR only. Use inspect_flash_disks for the active GPT. Poll get_task by request_id. The board stays busy during awaiting-selection. To close without writing, cancel_task and wait for termination. temporary_snapshot allows cleanup on close. Use retain_backup when confirming to keep it. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when the receipt includes serial.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -6884,7 +6884,7 @@
     },
     {
       "name": "inspect_flash_disks",
-      "description": "List disk IDs, capacities and the default system disk without an image or NOR backup. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. Requires storage_inventory_supported=true (currently K3) and binding_revision from flash_capabilities. May load a RAM loader. No storage writes. Releases the target on completion. Set include_versions=true to request OS versions. Poll get_task for result.storage_inventory (default_storage and storages[].id) and use result.target_generation for the next operation. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when the receipt includes serial.",
+      "description": "Inspect system disks as owner or board maintainer without an image, storage writes or a NOR backup. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. Requires storage_inventory_supported=true and binding_revision from flash_capabilities. BootROM may load temporary U-Boot into RAM. K1 returns visible GPT partitions of the current disk (active) in storages[0].partitions. Its GPT-derived size is unverified (capacity_verified=false). Do not infer eMMC. K3 lists physical disks and supports include_versions=true. Releases the task hold on completion. Poll get_task for result.storage_inventory (default_storage and storages[].id) and use result.target_generation for the next operation. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when the receipt includes serial.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -6929,6 +6929,7 @@
           "include_versions": {
             "type": "boolean",
             "title": "Include Versions",
+            "description": "Request OS versions when storage_inventory_versions_supported is true. K1 returns GPT only.",
             "default": false
           }
         },

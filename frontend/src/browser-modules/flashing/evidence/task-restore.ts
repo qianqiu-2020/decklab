@@ -128,10 +128,12 @@ export const {createTaskRestore, createRecoveryNavigation} = (function (browser:
           options.observe(pending, target, sequence);
           return true;
         }
-        const receipt = tasks.find(task => task.state === 'completed' && task.flash?.operation === 'storage-inventory'
-          && task.flash.target_id === target.target_id && task.result?.target_generation === target.target_generation
-          && Array.isArray(task.flash.storage_inventory?.storages));
-        if (receipt) target.fastInventoryReceipt = receipt;
+        // A failed refresh on the same attachment supersedes its older snapshot.
+        const receipt = tasks.find(task => task.flash?.operation === 'storage-inventory'
+          && task.flash.target_id === target.target_id && task.result?.target_generation === target.target_generation);
+        if (receipt?.state === 'completed' && Array.isArray(receipt.flash?.storage_inventory?.storages))
+          target.fastInventoryReceipt = receipt;
+        else delete target.fastInventoryReceipt;
       }
       return false;
     }

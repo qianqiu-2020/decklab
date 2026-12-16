@@ -4,6 +4,7 @@ import type {FlashImageArtifact, FlashImageInputView} from './image-inputs';
 import type {FlashTransferView} from './progress';
 import type {FlashStreamSourceView} from './stream-source';
 import type {FlashStorageView} from './targets';
+import {activeGPT} from './storage-inventory';
 import type {FlashRecoveryBinding, FlashWorkspaceFlow, FlashWorkspaceView} from './workspace';
 
 /* Project the current flash workflow into its existing Preact controls. */
@@ -110,7 +111,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
     }
 
     function diskSelectionMessage(board: Board | null, artifact?: Artifact) {
-      if (!artifact || !board?.diskInventory || image.mode() !== 'full' || options.isNorOnly(artifact) || options.destination()) return '';
+      if (!artifact || !board?.diskInventory || activeGPT(board.diskInventory) || image.mode() !== 'full' || options.isNorOnly(artifact) || options.destination()) return '';
       return board.diskInventory.storages.length ? '请选择目标系统盘' : '未发现可读取的系统盘。';
     }
 
@@ -144,7 +145,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
       const canReadPartitions = partitionSetup && (canResolve || storageReadable);
       const targetMissing = task?.state === 'failed' && missingFlashTarget(task);
       const storageReadAction = storageReadable && !active && !targetMissing;
-      const readNorWorkspace = capabilities?.storage_inventory_preferred === true && !storage.preferred();
+      const readNorWorkspace = (k1 || capabilities?.storage_inventory_preferred === true) && !storage.preferred();
       $('fl-fast').hidden = flow !== 'fast';
       options.renderTarget();
       const fastLocked = busy || preparingBoard || !!task || submissionUnknown;

@@ -14,12 +14,12 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 1. 用 `list_devices` 核对序列号、完整 key 和当前连接。板号不符、只知道 IP、同名或接线存疑时停下核对。不要从主机直开串口、调用本机 ADB 或使用项目配置里的密钥绕过 MCP。
 2. 用 `get_input_owner(device)` 查看占用。资源中心分配的板由中心管理。直接工位需要独占时，在同一 MCP 服务和凭据下 `claim_board`，长任务在过期前 `renew_board`。别人的活动占用不能接管。
 3. 已有核实的 USB 目标就复用。需要复位且已获授权时，调用 `reboot_to_bootrom(device, request_id)`，取得 `flash_target` 或原任务的 `result.flash_target`。检查板号。设备工具的 `device` 是字符串，刷写工具的 `target` 是对象，直接传回 `flash_target`，例如 `{"target_id":"…","target_generation":"…","serial":"…"}`。保留回执中的板号，不要猜测或传整份任务。
-4. 对 USB 目标调用 `flash_capabilities(target)`，取 `binding_revision`。只查盘号和容量时，仅当 `storage_inventory_supported=true`（当前为 K3）才调用 `inspect_flash_disks(target, binding_revision, request_id)`。可能会加载 RAM。等任务完成，读取 `result.storage_inventory.default_storage` 和 `storages[].id`，核对容量和授权。保留板号，换用 `result.target_generation` 并刷新能力。绑定版本变化时停止确认，核对板号和连接后重新预览。只批准刷某一盘时，即使默认盘不同也要明确指定获准的盘。找不到它就停止。刷机线不代表板上有 `usb:0`。
+4. 对 USB 目标调用 `flash_capabilities(target)`，取 `binding_revision`。查盘号、容量和分区时，仅当 `storage_inventory_supported=true` 才调用 `inspect_flash_disks(target, binding_revision, request_id)`。BootROM 下可能加载临时 U-Boot 到 RAM，无需选择镜像。等任务完成，读取 `result.storage_inventory.default_storage` 和 `storages[].id`，核对容量和授权。保留板号，换用 `result.target_generation` 并刷新能力。绑定版本变化时停止确认，核对板号和连接后重新预览。只批准刷某一盘时，即使默认盘不同也要明确指定获准的盘。找不到它就停止。刷机线不代表板上有 `usb:0`。
 5. 仅在需要 NOR 备份或交互选择分区且 `nor_workspace_supported=true` 时使用 `read_device_storage`。K1 BootROM 必须传 `read_system=false`，只能读 NOR，无法用它查 eMMC。它可能在 `awaiting-selection` 保持占用。沿用该工作区任务做选择，或请求取消并等待终态，别另开写入任务。
 
 ## 普通整包
 
-K1 的 `active` 只表示加载器选中的活动盘。整包预览可能跳过原分区表读取，不能用写入计划证明当前 eMMC 布局。仅获准查盘时，到此停止。
+K1 查盘读取 Fastboot 当前盘 `active` 的 GPT。分区见 `storages[0].partitions`，容量由 GPT 推算（`capacity_verified=false`），不能据此认定介质是 eMMC。整包预览可能跳过原分区表读取，不能用写入计划证明当前 eMMC 布局。仅获准查盘时，到此停止。
 
 - **下载和预览**。用 `download_image(target, url, request_id)` 下载，若有可信摘要则带 `sha256`。从完成任务的 `result.artifact.id` 取镜像编号。用 `preview_flash(target, binding_revision, artifact_id, mode="full", target_storage, request_id)` 预览。核对 `result.plan` 的 `writes`、`erase_ranges`、`write_layout`、`warnings` 和校验方式。系统盘单刷保留原有 NOR，需核对固件与目标系统的兼容性。可从发行说明和板卡启动日志核对版本，无法确认时向操作者核实。确需更新时，先确认额外范围，使用独立包的 `firmware_artifact_id` 或同包的 `firmware_table` 重新预览。
 - **提交整包**。只在预览完成、计划可执行且用户同意具体写入范围后，使用预览的 `flash.prepared_target_generation`（缺省沿用预览目标）和 `result.plan.id`，调用 `start_flash(target, plan_id, binding_revision, request_id)`。如果任务等待选择，在原任务上先 `preview_flash_selection`，审核后再 `confirm_flash_selection`。

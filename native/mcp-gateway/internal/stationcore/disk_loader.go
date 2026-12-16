@@ -110,7 +110,9 @@ func (a *diskAttempt) prepareLoader(j *job) error {
 	if e != nil {
 		return e
 	}
-	if (a.prefix == "ram-" || a.storage) && a.profile["chip_family"] == "k1" && (prepared["prepared"] != true || prepared["final_checked"] != true || prepared["write_result"] != "not-started") {
+	k1Inventory := a.q.Action == "match" && a.profile["chip_family"] == "k1"
+	if a.profile["chip_family"] == "k1" && (a.prefix == "ram-" || a.storage || k1Inventory) &&
+		(prepared["prepared"] != true || prepared["final_checked"] != true || prepared["write_result"] != "not-started") {
 		return problem(409, "K1 临时加载器未确认准备完成")
 	}
 	identity := child(prepared, "final_identity")
@@ -120,6 +122,10 @@ func (a *diskAttempt) prepareLoader(j *job) error {
 	selector, final, e := j.observedLoader(child(prepared, "final_device"))
 	if e != nil {
 		return e
+	}
+	if k1Inventory && (a.profile["ram_loader_protocol"] != stationflash.K1NOR ||
+		stationflash.PhysicalPort(a.device) != stationflash.PhysicalPort(final) || selector == a.q.Selector) {
+		return problem(409, "K1 disk inspection requires a new loader on the same USB port")
 	}
 	if stationflash.PhysicalPort(a.device) != stationflash.PhysicalPort(final) && text(final, "usb_serial") != "" && text(final, "usb_serial") != a.q.Serial {
 		return problem(409, "prepared USB loader identity changed")
@@ -138,6 +144,9 @@ func (a *diskAttempt) prepareLoader(j *job) error {
 		return stationtask.ErrRegistryLost
 	}
 	a.device, a.q.Generation = final, reply.Generation
+	if k1Inventory {
+		a.k1LoaderIdentity = identity
+	}
 	return nil
 }
 

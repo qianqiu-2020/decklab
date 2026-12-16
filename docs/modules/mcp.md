@@ -259,7 +259,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `capture_desktop` | 直接返回 MCP 图片内容及设备、显示器、尺寸、缩放和采集时间 |
 | `desktop_input` | 基于观察画面点击、拖动、按键、输入文本或滚动，可附带操作后截图 |
 | `list_flash_targets` / `probe_flash_target` / `flash_capabilities` | 发现 USB 下载模式设备，读取物理 EEPROM 身份和刷机能力 |
-| `inspect_flash_disks` | 无需镜像，查系统盘 ID、容量和分区，可选读系统版本。当前仅支持 K3，完成后释放本次占用 |
+| `inspect_flash_disks` | 无需镜像，K1 读取当前盘 GPT，K3 列出物理磁盘并可选读系统版本。完成后释放本次占用 |
 | `read_device_storage` | 备份整片 NOR 并打开分区选择工作区，等待选择期间持续占用设备。K1 BootROM 仅支持 NOR |
 | `preview_flash` / `start_flash` | 用指定镜像生成写入计划，核对范围并获准后再单独启动写入 |
 | `stream_flash` / `confirm_stream_flash_layout` | 从 URL 边下载边写入选定介质。原任务未写入且提供内置分区表时，可审核后明确选择继续 |
@@ -618,11 +618,14 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 通常按以下顺序调用：
 
 1. `list_flash_targets` → `probe_flash_target` → `flash_capabilities`，保留目标和 `binding_revision`。
-   已通过 `reboot_to_bootrom` 取得核实目标时可直接读能力。仅当 `storage_inventory_supported=true`（当前为 K3）时，
-   用 `inspect_flash_disks(target, binding_revision, request_id)` 查盘号、容量和分区。需要系统版本时加 `include_versions=true`。
+   已通过 `reboot_to_bootrom` 取得核实目标时可直接读能力。仅当 `storage_inventory_supported=true` 时，
+   用 `inspect_flash_disks(target, binding_revision, request_id)` 查盘号、容量和分区。K3 支持 `storage_inventory_versions_supported=true` 时可加 `include_versions=true` 读取系统版本。
    盘点可能加载临时 RAM 固件，无需镜像，不备份 NOR。任务完成后读取 `result.storage_inventory.default_storage`
    和 `storages[].id`，保留板号，使用 `result.target_generation` 更新连接代次并刷新能力。
-   K1 当前没有独立的系统盘盘点入口。`read_device_storage` 仅用于 NOR 备份和交互选分区。
+   K1 在 BootROM 时复用随包的临时 U-Boot，在已有兼容加载器时直接重读当前盘 GPT。
+   `result.storage_inventory.storages[0].partitions` 返回可见系统分区的名称、字节偏移和长度。列表会省略加载器保留的固件名称。
+   `active` 仅表示 Fastboot 当前盘，`size` 由 GPT 推算（`capacity_source="gpt-header"`、`capacity_verified=false`），无法证明介质是 eMMC。
+   K1 不读取系统版本，不修改启动优先级。读不到有效 GPT 时任务失败，不用旧布局推测。仅需查盘时到此结束。
 2. 使用 `list_images` 返回的 URL 调用 `download_image`，或创建上传、按返回的 `received`
    字节位置追加 Base64 数据（每次最多 60000 字符）、再 `seal_artifact`。
    下载返回任务 ID，用 `get_task` 等待完成，从 `result.artifact.id` 取得镜像 ID。
@@ -679,8 +682,8 @@ USB 目标、绑定版本、镜像 URL、介质，以及本次准备的 `request
 指定 `artifact_id`；核对新计划后，用 `confirm_flash_selection` 提交这个计划和请求 ID。
 不另起一个任务，也不自动扩大选区。整包任务在 RAM 准备后要求再次确认时，同样走这两个工具。
 
-工位管理员和目标板维护者可使用 `inspect_flash_disks` 读取 K3 磁盘，按需附带分区和系统版本。
-工位在读取完成后释放设备占用，并返回探盘任务编号与 `result.target_generation`。
+工位管理员和目标板维护者均可使用 `inspect_flash_disks` 查盘。查盘完成后工位释放本次设备占用。
+更改 K3 启动顺序前，确认本次查盘结果中 `boot_priority_editable=true`，并保留任务编号与 `result.target_generation`。
 从 `flash.storage_inventory.priority_source` 获取旧值。比如 `eeprom:UFS` 对应
 `expected="UFS"`，内存加载器默认策略对应 `expected="-"`。
 用户确认后，用刚才读取磁盘的凭证调用 `set_boot_priority`，传入探盘任务编号和该任务返回的 USB 代次。

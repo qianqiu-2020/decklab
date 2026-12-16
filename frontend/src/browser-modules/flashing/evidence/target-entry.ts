@@ -1,6 +1,13 @@
 import type {FlashImageMode} from './image-inputs';
 import {query} from '../target-scope';
 
+export function streamTargetHint(capabilities: FlashCapabilities | null) {
+  if (capabilities?.stream_flash_supported) return '';
+  return capabilities?.chip === 'k1' && capabilities.storage_inventory_supported && capabilities.preparable
+    ? '点击「读取当前系统盘分区表」可加载临时 U-Boot，不会写盘。'
+    : '当前设备不支持 URL 极速刷机。';
+}
+
 /* Select a particular USB attachment, or restore the original task before probing it. */
 export const {createTargetEntry, createConnectedTarget} = (function (browser: Window) {
   'use strict';
@@ -339,7 +346,11 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       const unsupported = capabilities.supported === false && !pending;
       if (unsupported) status(options.capabilityReason(), capabilities.reason !== verifyingLoader);
       else if (flow === 'ram') status(options.ramStatus());
-      else if (flow === 'fast') status(capabilities.stream_flash_supported ? '' : '当前设备不支持 URL 极速刷机。');
+      else if (flow === 'fast') {
+        if (chip === 'k1' && capabilities.storage_inventory_supported && capabilities.preparable)
+          (options.byId('fl-fast-disk-tools') as HTMLDetailsElement).open = true;
+        status(streamTargetHint(capabilities));
+      }
       else if (capabilities.nor_workspace_supported) status('');
       else if (pending) status('已检测到 BootROM；上传刷机包后可准备临时环境并读取布局，此阶段不写存储。');
       else if (capabilities.reason === 'live-gpt-unavailable' && modes.includes('full')) status('可选择整包刷写，由镜像重建 GPT。');

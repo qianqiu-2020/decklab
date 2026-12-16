@@ -54,6 +54,7 @@ func TestFlashBootCapabilities(t *testing.T) {
 	}{
 		{"stock-loader", "k3", true, true, true},
 		{"nor-only", "k1", true, false, true},
+		{"k1-no-materials", "k1", false, false, false},
 		{"no-materials", "k3", false, false, false},
 		{"missing-component", "k3", true, false, false},
 		{"already-listed", "k3", true, true, true},
@@ -93,8 +94,9 @@ func TestFlashBootCapabilities(t *testing.T) {
 				t.Fatal(e)
 			}
 			caps := f.call(t, "flash-capabilities?target_id="+text(d, "id")+"&target_generation="+text(d, "generation")+"&serial=BOARD-1", nil, 200)
-			if tt.name == "nor-only" && (caps["nor_workspace_supported"] != true || caps["storage_inventory_supported"] != false) {
-				t.Fatal("a K1 NOR loader alone cannot inspect system disks")
+			if tt.family == "k1" && (caps["nor_workspace_supported"] != tt.installed || caps["storage_inventory_supported"] != tt.installed ||
+				caps["storage_inventory_preferred"] == true || caps["storage_inventory_versions_supported"] == true) {
+				t.Fatal("wrong K1 maintenance loader capabilities", caps)
 			}
 			sources, _ := caps["loader_sources"].([]any)
 			modes, _ := caps["modes"].([]any)

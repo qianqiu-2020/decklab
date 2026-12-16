@@ -1,4 +1,10 @@
 /* Read the attached storage and restore only receipts for the same USB attachment. */
+// K1 exposes a GPT snapshot, not a list of independently verified physical disks.
+export function activeGPT(inventory?: Partial<FlashStorageInventoryReceipt> | null) {
+  return inventory?.default_storage === 'active' && inventory.storages?.length === 1
+    && inventory.storages[0].id === 'active' && inventory.storages[0].capacity_source === 'gpt-header';
+}
+
 export function matchesDiskRead(task: FlashTaskReceipt, board: FlashBoard, requestId: string) {
   // The loader can change generation, but it cannot change the request, target or board.
   const flash = task.flash;
@@ -54,10 +60,10 @@ export const {createStorageInventory} = (function (browser: Window) {
     renderSystemInventory(): void;
     adoptNormal(target: Attachment, generation: string, capabilities: Capabilities, task: Task, inventory: Inventory): void;
     reopenFast(target: Attachment, cached: {target: Attachment; capabilities: Capabilities} | null): Promise<void>;
-    showVersions(): void;
+    showDetails(versions: boolean): void;
     fastDisk(): string;
     streamDiskSupported(id: string): boolean;
-    showFastDisks(disks: Disk[], usable: Disk[], inspected: boolean, manual: boolean, choice: string, pending?: string): void;
+    showFastDisks(disks: Disk[], usable: Disk[], source: 'physical' | 'active' | 'unknown', manual: boolean, choice: string, pending?: string): void;
   }
 
   const active = (task: Task | null) => task?.state === 'queued' || task?.state === 'running';
@@ -76,8 +82,12 @@ export const {createStorageInventory} = (function (browser: Window) {
     let readSequence = 0;
     let afterInventory: {taskId: string; run: () => void} | undefined;
     function supports(capabilities: Capabilities | null, mode: string) {
+      if (capabilities?.chip === 'k1') {
+        return !!capabilities.nor_workspace_supported || !!capabilities.storage_inventory_supported
+          && (options.view().flow === 'fast' || mode === 'full' && !options.norOnly());
+      }
       return capabilities?.storage_inventory_only === true || !!(capabilities?.nor_workspace_supported
-        && (capabilities.storage_inventory_supported || capabilities.chip === 'k1' || mode === 'partitions'));
+        && (capabilities.storage_inventory_supported || mode === 'partitions'));
     }
     function canRead() { return supports(options.view().capabilities, options.mode()); }
     function needsFastInventory() {
@@ -86,7 +96,8 @@ export const {createStorageInventory} = (function (browser: Window) {
         && capabilities?.chip !== 'k1' && capabilities?.storage_inventory_supported && canRead());
     }
     function prefersInventory(flow: Flow, capabilities: Capabilities | null, mode: string) {
-      return flow === 'normal' && capabilities?.storage_inventory_preferred === true && mode === 'full' && !options.norOnly();
+      return flow === 'normal' && mode === 'full' && !options.norOnly()
+        && (capabilities?.storage_inventory_preferred === true || capabilities?.chip === 'k1' && !!capabilities.storage_inventory_supported);
     }
     function preferred() {
       const {flow, capabilities} = options.view();
@@ -99,14 +110,15 @@ export const {createStorageInventory} = (function (browser: Window) {
         && !['mismatch', 'ambiguous', 'bind-failed'].includes(board.console_link?.state || '')
         && capabilities?.bootrom_preview_supported !== true && supports(capabilities, mode) && capabilities?.supported === true
         && (capabilities.chip === 'k3' && (board.mode === 'bootrom' || board.mode === 'loader')
-          || capabilities.chip === 'k1' && mode === 'partitions');
+          || capabilities.chip === 'k1' && mode === 'partitions' && !!capabilities.nor_workspace_supported);
     }
 
     function setFastDisks(inventory?: Inventory | null, previous = '', expected?: Board['fastDiskCheck']) {
-      const disks = inventory?.storages || [];
+      const source = activeGPT(inventory) ? 'active' : inventory ? 'physical' : 'unknown';
+      const disks = source === 'physical' ? inventory?.storages || [] : [];
       const manual = options.streamDiskSupported('usb:0') && options.view().board?.fastManualDisks === true;
       const usable = disks.filter(disk => disk.capacity_verified === true && Number(disk.size) > 0 && options.streamDiskSupported(disk.id));
-      let chosen = !inventory ? 'auto' : usable.length === 1 && disks.length === 1 ? usable[0].id : '';
+      let chosen = source !== 'physical' ? 'auto' : usable.length === 1 && disks.length === 1 ? usable[0].id : '';
       if (usable.some(disk => disk.id === previous) || (manual && manualDisk(previous) && !disks.some(disk => disk.id === previous)))
         chosen = previous;
       if (expected) {
@@ -115,7 +127,7 @@ export const {createStorageInventory} = (function (browser: Window) {
         chosen = matches.length === 1 && usable.includes(disk) && (expected.size === undefined || disk.size === expected.size)
           && (!expected.physical_device || disk.physical_device === expected.physical_device) ? expected.id : '';
       }
-      options.showFastDisks(disks, usable, !!inventory, manual, chosen, inventory ? undefined : expected?.id);
+      options.showFastDisks(disks, usable, source, manual, chosen, source === 'physical' ? undefined : expected?.id);
       return chosen;
     }
 
@@ -132,6 +144,10 @@ export const {createStorageInventory} = (function (browser: Window) {
       if (!inventory || !receipt?.result?.target_generation || receipt.result.target_generation !== board.target_generation) return;
       board.fastInventory = inventory;
       setFastDisks(inventory, '', board.fastDiskCheck);
+      if (activeGPT(inventory)) {
+        board.diskDetails = inventory;
+        options.renderSystemInventory();
+      }
     }
 
     async function read(inventoryOnly?: boolean, includeVersions?: boolean, afterRead?: () => void) {
@@ -142,10 +158,12 @@ export const {createStorageInventory} = (function (browser: Window) {
         inventoryOnly = true;
         if (flow === 'normal' && includeVersions === undefined) includeVersions = true;
       }
-      if (capabilities.chip === 'k1') {
+      if (capabilities.storage_inventory_versions_supported === false || capabilities.chip === 'k1') includeVersions = false;
+      if (capabilities.chip === 'k1' && !inventoryOnly) {
         options.setMode('partitions');
         options.applyWrite('required');
       }
+      const readSystem = capabilities.storage_inventory_supported && (inventoryOnly || capabilities.chip !== 'k1');
       if (flow === 'fast' && inventoryOnly === true) {
         board.diskDetails = null;
         options.renderSystemInventory();
@@ -153,18 +171,19 @@ export const {createStorageInventory} = (function (browser: Window) {
       afterInventory = undefined;
       const reading = ++readSequence, requestId = options.begin();
       options.status(includeVersions ? '正在读取分区布局和系统版本…' : inventoryOnly === true ? '正在读取系统盘列表…'
-        : capabilities.storage_inventory_supported ? '正在读取 NOR 和系统盘信息…' : '正在提交 NOR 读取与备份任务…');
+        : readSystem ? '正在读取 NOR 和系统盘信息…' : '正在提交 NOR 读取与备份任务…');
       const current = () => reading === readSequence && options.current(board, sequence);
       try {
-        const payload = {...options.scope(board), kind:'nor-backup', temporary_snapshot:true,
+        const payload = {...options.scope(board), kind:'nor-backup',
+          ...(inventoryOnly && capabilities.chip === 'k1' ? {} : {temporary_snapshot:true}),
           binding_revision:capabilities.binding_revision, request_id:requestId,
-          ...(capabilities.storage_inventory_supported ? {read_system:true} : {}),
+          ...(readSystem ? {read_system:true} : {}),
           ...(inventoryOnly === true ? {inventory_only:true} : {}), ...(includeVersions ? {include_versions:true} : {})};
         options.operationReference(board, 'write/' + requestId);
         const {task} = await options.request<{task?: Task}>('/api/task-start', payload);
         if (!current()) return;
         if (!task?.id) throw new Error('缺少备份任务回执');
-        if (flow === 'fast' && inventoryOnly && !matchesDiskRead(task, board, requestId)) throw new Error('任务响应与请求不匹配');
+        if (inventoryOnly && !matchesDiskRead(task, board, requestId)) throw new Error('任务响应与请求不匹配');
         if (afterRead && flow === 'normal' && inventoryOnly) afterInventory = {taskId:task.id, run:afterRead};
         options.observe(task, board, sequence);
       } catch (error) {
@@ -242,7 +261,8 @@ export const {createStorageInventory} = (function (browser: Window) {
           const next = afterInventory?.taskId === task.id ? afterInventory.run : undefined;
           afterInventory = undefined;
           options.adoptNormal(target, generation, refreshed, task, inventory);
-          options.status(editablePriority(task) ? '已回读校验，下次启动生效。' : inventory.storages.length > 1
+          if (activeGPT(inventory)) options.showDetails(false);
+          else options.status(editablePriority(task) ? '已回读校验，下次启动生效。' : inventory.storages.length > 1
             ? '已读取磁盘列表，请选择本次要写入的目标系统盘。'
             : inventory.storages.length ? '已读取磁盘列表。' : '未发现可读取的系统盘。');
           next?.();
@@ -268,8 +288,8 @@ export const {createStorageInventory} = (function (browser: Window) {
               || board.target_generation !== generation || !ready.capabilities) return;
           board.fastInventory = inventory;
           const choice = setFastDisks(inventory, previousDisk, selected.fastDiskCheck);
-          board.diskDetails = task.flash?.include_versions === true ? inventory : null;
-          if (task.flash?.include_versions) options.showVersions();
+          board.diskDetails = activeGPT(inventory) || task.flash?.include_versions === true ? inventory : null;
+          if (board.diskDetails) options.showDetails(inventory.versions_supported !== false);
           if (selected.fastDiskCheck) {
             if (choice) options.status('已核对系统盘的盘位和容量，请确认后再刷写。');
             else {

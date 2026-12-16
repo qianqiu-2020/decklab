@@ -84,6 +84,19 @@ configuration and connection still determine availability. Query
 `/api/hardware`, `/api/desktop/sessions` or `/api/flash-capabilities` for the
 actual target. NOR backup and storage inventory additionally require the
 corresponding `nor_workspace_supported` / `storage_inventory_supported` flags.
+
+When `storage_inventory_supported` is true, request a disk read by sending
+a POST to `/api/task-start` with the verified
+`target_id`, `target_generation`, `serial`, `binding_revision`, a unique
+`request_id`, `kind: "nor-backup"`, `read_system: true` and `inventory_only: true`.
+No image or NOR backup is needed. BootROM may load temporary U-Boot into RAM.
+Poll the original task and use `result.target_generation` for the next query.
+On K1, `result.storage_inventory` reports the loader's current disk (`active`)
+and its visible GPT partitions with byte offsets and sizes. The list omits
+reserved firmware aliases. The GPT supplies the size (`capacity_verified: false`).
+The physical medium is unconfirmed.
+Request `include_versions: true` only when `storage_inventory_versions_supported` is true.
+
 Linux collectors that support a durable USB serial reconnect expose
 `features.serial_reconnect_task`. Submit `request_id` to `/api/rescue` and
 use the original ID with `/api/task` to resolve an uncertain response.

@@ -22,7 +22,7 @@ import {mountProgress} from './evidence/progress';
 import {createStorageInventory} from './evidence/storage-inventory';
 import {mountReadout, mountSelectors, mountPartitionWorkspace} from './evidence/storage-view';
 import {mountStreamSource} from './evidence/stream-source';
-import {createTargetEntry, createConnectedTarget} from './evidence/target-entry';
+import {createTargetEntry, createConnectedTarget, streamTargetHint} from './evidence/target-entry';
 import {mountTargets, mountStorageControls, createTargetDiscovery} from './evidence/targets';
 import {createTaskObservation} from './evidence/task-observation';
 import {createTaskPresentation, failedBeforeWriting} from './evidence/task-presentation';
@@ -331,9 +331,9 @@ function create(options: FlashingOptions) {
     busy:function (value) { busy = value; }, paint:updateControls, reset:resetDiscovery,
     renderSystemInventory:renderSystemInventory, adoptNormal:adoptNormalInventory,
     reopenFast:function (target, cached) { return selectTarget(target, true, cached); },
-    showVersions:function () {
+    showDetails:function (versions) {
       $('fl-storage-details').open = true;
-      status('已读取板上分区和系统版本。');
+      status(versions ? '已读取板上分区和系统版本。' : '已读取当前系统盘的 GPT 分区表。');
     },
     fastDisk:selectors.fastDisk, streamDiskSupported:streamDiskSupported, showFastDisks:selectors.showFastDisks
   });
@@ -368,6 +368,14 @@ function create(options: FlashingOptions) {
         current:function () { return draft === board?.fastDraft && pick === draft.pick && epoch === downloadEpoch && flow === 'fast'; }};
     }
   });
+  function clearStorageReceipts() {
+    if (!board) return;
+    delete board.diskInventory;
+    delete board.diskDetails;
+    delete board.priorityInventory;
+    delete board.fastInventory;
+    delete board.fastInventoryReceipt;
+  }
   var eeprom = mountEEPROM({
     byId:$, client:resultClient, requestId:id, scope:scope, current:same, port:targetView.portLabel, observe:observe, status:status,
     copyText:options.copyText,
@@ -380,13 +388,7 @@ function create(options: FlashingOptions) {
     busy:function (value) { busy = value; updateControls(); },
     invalidate:function () {
       capabilities = null;
-      if (board) {
-        delete board.diskInventory;
-        delete board.diskDetails;
-        delete board.priorityInventory;
-        delete board.fastInventory;
-        delete board.fastInventoryReceipt;
-      }
+      clearStorageReceipts();
       if (flow === 'fast') storage.setFastDisks(null);
       selectors.restoreDestination(''); renderSystemInventory(); invalidatePlan();
     },
@@ -508,7 +510,7 @@ function create(options: FlashingOptions) {
     view:function () {
       return {board:board, pageBoard:pageBoard, task:task, sequence:sequence, epoch:downloadEpoch, flow:flow, busy:busy, requestId:requestId,
         open:$('flash-dialog').open, hasTarget:hasDownloadTarget(), ramSupported:!!capabilities?.ram_boot_supported,
-        streamSupported:!!capabilities?.stream_flash_supported, streamPrepare:!!capabilities?.stream_prepare_only,
+        streamHint:streamTargetHint(capabilities), streamPrepare:!!capabilities?.stream_prepare_only,
         streamPreferUSB3:!!capabilities?.stream_prefer_usb3,
         needsFastInventory:storage.needsFastInventory(), inventoryBeforeWrite:capabilities?.storage_inventory_preferred === true,
         bindingRevision:capabilities?.binding_revision};
@@ -976,6 +978,12 @@ function create(options: FlashingOptions) {
     setProgress('', 0, 0, false); updateControls();
   }
   function beginStorageRead() {
+    if (capabilities?.chip === 'k1') {
+      // A previous discover may carry the same GPT. Don't fall back to it if this read fails.
+      clearStorageReceipts();
+      capabilities = {...capabilities, storages:[]};
+      renderSystemInventory();
+    }
     invalidatePlan(); requestId = id(); busy = true; updateControls();
     packageSource.clear();
     return requestId;

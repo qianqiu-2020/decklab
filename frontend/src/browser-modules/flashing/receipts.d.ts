@@ -90,6 +90,7 @@ interface FlashInspectionDiskReceipt {
 
 interface FlashStorageInventoryReceipt {
   storages: FlashInspectionDiskReceipt[];
+  versions_supported?: boolean;
   boot_priority_editable?: boolean;
   default_storage?: string;
   priority_source?: string;

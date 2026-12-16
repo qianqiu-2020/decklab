@@ -100,6 +100,7 @@ interface FlashCapabilities extends FlashTargetSnapshot {
   bootrom_preview_supported?: boolean;
   storage_inventory_only?: boolean;
   storage_inventory_supported?: boolean;
+  storage_inventory_versions_supported?: boolean;
   storage_inventory_preferred?: boolean;
   storages?: FlashTargetStorage[];
   artifacts?: FlashCapabilityArtifact[];

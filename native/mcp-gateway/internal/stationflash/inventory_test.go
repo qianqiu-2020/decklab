@@ -3,11 +3,77 @@ package stationflash
 import (
 	"compress/gzip"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"testing"
 )
+
+func TestK1InventoryRequiresCheckedActiveGPT(t *testing.T) {
+	for _, scenario := range []string{"checked", "multiple", "physical", "nor", "unchecked", "bad-size", "empty", "overlap", "misaligned", "outside", "empty-name", "duplicate-name"} {
+		t.Run(scenario, func(t *testing.T) {
+			first := Document{"name": "ESP", "offset": 1 << 20, "size": 1 << 20, "target": "ignored"}
+			second := Document{"name": "rootfs", "offset": 2 << 20, "size": 8 << 20}
+			row := Document{"id": "active", "capacity_source": "gpt-header", "capacity_verified": false, "layout_source_digest": strings.Repeat("a", 64),
+				"sector_size": 4096, "size": int64(64 << 30), "partitions": []any{second, first}}
+			doc := Document{"storages": []any{row}}
+			switch scenario {
+			case "multiple":
+				doc["storages"] = []any{row, row}
+			case "physical":
+				row["id"] = "mmc:0"
+			case "nor":
+				row["capacity_source"] = K3RAM
+			case "unchecked":
+				delete(row, "layout_source_digest")
+			case "bad-size":
+				row["size"] = -512
+			case "empty":
+				row["partitions"] = []any{}
+			case "overlap":
+				second["offset"] = first["offset"]
+			case "misaligned":
+				first["size"] = 512
+			case "outside":
+				second["size"] = row["size"]
+			case "empty-name":
+				second["name"] = ""
+			case "duplicate-name":
+				second["name"] = first["name"]
+			}
+			out, err := K1Inventory(doc)
+			if scenario != "checked" {
+				if err == nil || out != nil {
+					t.Fatal("invalid layout accepted", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(out)
+			if !ValidK1Inventory(raw) || strings.Contains(string(raw), "ignored") ||
+				out["storages"].([]Document)[0]["partitions"].([]Document)[0]["name"] != "ESP" {
+				t.Fatal(string(raw))
+			}
+			for key, value := range (Document{"default_storage": "mmc:0", "boot_priority_editable": true, "versions_supported": true, "full_backup": true}) {
+				old := out[key]
+				out[key] = value
+				raw, _ = json.Marshal(out)
+				if ValidK1Inventory(raw) {
+					t.Error("journal accepted altered field", key)
+				}
+				out[key] = old
+			}
+			doc["ok"] = true
+			if _, err = Inventory(doc, nil, nil); err == nil {
+				t.Fatal("K3 inventory admitted an active alias")
+			}
+		})
+	}
+}
 
 func inventorySample() Document {
 	return Document{"ok": true, "storages": []any{Document{"size": int64(64 << 30), "sector_size": 512, "id": "nvme:0", "partitions": []any{Document{"name": "rootfs", "offset": int64(8 << 30), "size": 8 << 20}}}}, "priority_source": "eeprom:SSD", "default_storage": "nvme:0"}

@@ -5650,6 +5650,133 @@ test('a new read on the same board supersedes the previous inventory reattachmen
   assert.match(h.get('fl-task-id').textContent, /new-read/);
 });
 
+const k1BootInventory = {...capabilities, chip:'k1', storages:[], preparable:true, bootrom_preview_supported:true,
+  storage_inventory_supported:true, storage_inventory_versions_supported:false, nor_workspace_supported:true};
+
+test('K1 reads the active GPT without an image and keeps the prepared attachment for preview and URL flash', async () => {
+  for (const flow of ['normal', 'fast']) {
+    const h = harness();
+    const target = {...norTarget, serial:'SIM-K1', chip:'k1', mode:'bootrom', supported:true};
+    h.api.open(target, null, false, flow);
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    h.take('/api/flash-capabilities?target_id=').resolve({...k1BootInventory, ...target}); await drain();
+    const read = h.get(flow === 'normal' ? 'fl-read-nor' : 'fl-fast-read-disks');
+    assert.equal(read.hidden, false);
+    assert.equal(read.disabled, false);
+    assert.equal(read.textContent, '读取当前系统盘分区表');
+    if (flow === 'fast') {
+      assert.equal(h.get('fl-fast-disk-tools').open, true);
+      assert.match(h.get('fl-status').textContent, /加载临时 U-Boot/);
+      assert.equal(h.get('fl-fast-start').disabled, true);
+    }
+    assert.equal(h.get('fl-fast-inventory-options').hidden, true);
+    assert.equal(h.requests.some(r => r.url === '/api/task-start'), false);
+    read.click();
+    const {payload, resolve} = h.take('/api/task-start');
+    assert.equal(payload.inventory_only, true);
+    assert.equal(payload.read_system, true);
+    assert.equal(payload.temporary_snapshot, undefined);
+    assert.equal(payload.include_versions, undefined);
+    assert.equal(payload.artifact_id, undefined);
+    assert.equal(payload.target_generation, target.target_generation);
+    assert.equal(h.get('fl-mode').value, 'full');
+    const loader = {...target, mode:'loader', target_generation:'fresh-k1-loader'};
+    const inventory = {default_storage:'active', read_only:true, versions_supported:false, storages:[
+      {id:'active', capacity_verified:false, capacity_source:'gpt-header', size:1073741824,
+        partitions:[{name:'rootfs', offset:1048576, size:67108864}]}]};
+    const receipt = {id:'k1-gpt', state:'completed', kind:'flash', request_id:payload.request_id,
+      result:{target_generation:loader.target_generation}, flash:{operation:'storage-inventory',
+        storage_inventory_only:true, write_result:'not-started', storage_inventory:inventory}};
+    resolve({task:receipt}); await drain();
+    h.take('/api/flash-events').resolve({events:[]});
+    h.take('/api/flash-discover').resolve({targets:[loader]}); await drain();
+    if (flow === 'fast') { h.take('/api/tasks').resolve({tasks:[receipt]}); await drain(); }
+    const lookup = h.take('/api/flash-capabilities?target_id=');
+    assert.match(lookup.url, /target_generation=fresh-k1-loader/);
+    lookup.resolve({...capabilities, ...loader, storage_inventory_supported:true, storage_inventory_only:true,
+      storage_inventory_versions_supported:false, stream_flash_supported:true, nor_workspace_supported:false, storages:inventory.storages});
+    await drain();
+    assert.equal(h.get('fl-storage-details').open, true);
+    assert.equal(h.get('fl-system').hidden, false);
+    assert.match(h.get('fl-system-origin').textContent, /未核实物理介质和实际容量/);
+    assert.match(h.get('fl-system-parts').textContent, /rootfs/);
+    assert.doesNotMatch(h.get('fl-system-parts').textContent, /尚未读取/);
+    assert.equal(h.get('fl-storage-summary').textContent, '当前系统盘分区表');
+    assert.equal(h.get('fl-boot-config').hidden, true);
+    if (flow === 'normal') {
+      h.get('fl-artifact').value = artifact.id;
+      h.get('fl-artifact').emit('change'); await drain();
+      assert.equal(h.get('fl-plan').disabled, false);
+      h.get('fl-plan').click();
+      const preview = h.take('/api/flash-plan').payload;
+      assert.equal(preview.target_generation, loader.target_generation);
+      assert.ok(!preview.target_storage);
+    } else {
+      assert.equal(h.get('fl-fast-storage').value, 'auto');
+      assert.match(h.get('fl-fast-storage').textContent, /当前系统盘（active）/);
+      assert.equal(h.get('fl-fast-storage').children.find(node => node.value === 'auto').disabled, false);
+      const next = {...target, target_id:'next-usb', target_generation:'k3-loader', chip:'k3', serial:'SIM-K3', mode:'loader'};
+      h.api.open(next, null, false, 'fast');
+      h.take('/api/tasks').resolve({tasks:[]}); await drain();
+      h.take('/api/flash-capabilities?target_id=').resolve({...capabilities, ...next, stream_flash_supported:true}); await drain();
+      assert.doesNotMatch(h.get('fl-fast-storage').textContent, /当前系统盘（active）/);
+      assert.doesNotMatch(h.get('fl-system-parts').textContent, /rootfs/);
+    }
+    assert.equal(h.requests.some(r => r.url === '/api/task-start'), false);
+  }
+});
+
+test('K1 does not show a previous GPT after a failed read on the same loader', async () => {
+  const target = {...norTarget, serial:'SIM-K1', chip:'k1', mode:'loader', supported:true};
+  const inventory = {default_storage:'active', read_only:true, versions_supported:false, storages:[
+    {id:'active', capacity_verified:false, capacity_source:'gpt-header', size:1073741824,
+      partitions:[{name:'old-rootfs', offset:1048576, size:67108864}]}]};
+  const live = {...capabilities, ...target, storage_inventory_supported:true, storage_inventory_only:true,
+    storage_inventory_versions_supported:false, stream_flash_supported:true, nor_workspace_supported:false};
+  const previous = {id:'old-k1-read', kind:'flash', state:'completed', result:{target_generation:target.target_generation},
+    flash:{target_id:target.target_id, operation:'storage-inventory', storage_inventory_only:true,
+      write_result:'not-started', storage_inventory:inventory}};
+  const failed = {...previous, id:'bad-k1-read', state:'failed', error:'K1 active system disk has no readable GPT',
+    flash:{...previous.flash, storage_inventory:undefined}};
+  for (const flow of ['normal','fast']) {
+    const h = harness();
+    h.api.open(target, null, false, flow);
+    h.take('/api/tasks').resolve({tasks:[previous]}); await drain();
+    h.take('/api/flash-capabilities?target_id=').resolve({...live, storages:inventory.storages}); await drain();
+    const read = h.get(flow === 'normal' ? 'fl-read-nor' : 'fl-fast-read-disks');
+    assert.match(h.get(flow === 'normal' ? 'fl-live-gpt' : 'fl-system-parts').textContent, /old-rootfs/);
+    read.click();
+    const {payload, resolve} = h.take('/api/task-start');
+    resolve({task:{...failed, request_id:payload.request_id}}); await drain();
+    assert.equal(h.get('fl-live-gpt').hidden, true);
+    assert.equal(h.get('fl-system').hidden, true);
+    assert.doesNotMatch(h.get('fl-system-parts').textContent, /old-rootfs/);
+  }
+  const reopened = harness();
+  reopened.api.open(target, null, false, 'fast');
+  reopened.take('/api/tasks').resolve({tasks:[failed,previous]}); await drain();
+  reopened.take('/api/flash-capabilities?target_id=').resolve({...live, storages:[]}); await drain();
+  assert.equal(reopened.get('fl-system').hidden, true);
+  assert.doesNotMatch(reopened.get('fl-system-parts').textContent, /old-rootfs/);
+});
+
+test('K1 partition mode still uses NOR only even when active GPT inspection is available', async () => {
+  const h = harness();
+  h.api.open(norTarget);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target:norTarget, capabilities:k1BootInventory}); await drain();
+  h.get('fl-mode').value = 'partitions';
+  h.get('fl-mode').emit('change');
+  assert.equal(h.get('fl-partition-read').textContent, '读取并备份 NOR');
+  assert.equal(h.get('fl-partition-read').hidden, false);
+  h.get('fl-partition-read').click(); await drain();
+  const {payload} = h.take('/api/task-start');
+  assert.equal(payload.kind, 'nor-backup');
+  assert.equal(payload.inventory_only, undefined);
+  assert.equal(payload.read_system, undefined);
+  assert.equal(h.get('fl-verify').value, 'required');
+});
+
 test('K1 NOR reads automatically on entering partition mode and requires verification', async () => {
   const h = harness();
   h.api.open(norTarget);

@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/stationimage"
+	"decklab/mcp-gateway/internal/strictjson"
 )
 
 const (
@@ -93,9 +94,9 @@ type partition struct {
 }
 
 func layout(row Document) ([]partition, error) {
-	id, size, sector := str(row, "id"), count64(row["size"]), count64(row["sector_size"])
+	size, sector := count64(row["size"]), count64(row["sector_size"])
 	list, ok := row["partitions"].([]any)
-	if !diskName.MatchString(id) || !ok || len(list) > 128 {
+	if !ok || len(list) > 128 {
 		return nil, invalidStorage("invalid system storage geometry")
 	}
 	if size == 0 && sector == 0 && row["state"] == "layout-unavailable" && row["capacity_verified"] == false && len(list) == 0 {
@@ -124,6 +125,56 @@ func layout(row Document) ([]partition, error) {
 	}
 	return parts, nil
 }
+
+// K1 discovery validates the live GPT of the loader's current block device.
+// Its last LBA describes the GPT extent, not a measured physical capacity.
+// Only expose the checked ranges. Never pass active to K3 metadata commands.
+func K1Inventory(inspection Document) (Document, error) {
+	stores, _ := inspection["storages"].([]any)
+	if len(stores) != 1 {
+		return nil, invalidStorage("K1 active system disk has no readable GPT")
+	}
+	store, _ := stores[0].(Document)
+	if store["id"] != "active" || store["capacity_source"] != "gpt-header" ||
+		store["capacity_verified"] != false || !digestRE.MatchString(str(store, "layout_source_digest")) ||
+		!empty(store["physical_device"]) {
+		return nil, invalidStorage("K1 active system disk GPT was not confirmed")
+	}
+	parts, err := layout(store)
+	if err != nil {
+		return nil, err
+	}
+	if len(parts) == 0 {
+		return nil, invalidStorage("K1 active system disk has no readable GPT partitions")
+	}
+	entries := make([]Document, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		if strings.TrimSpace(p.name) == "" || seen[p.name] || p.start == 0 || strings.IndexFunc(p.name, unicode.IsControl) >= 0 {
+			return nil, invalidStorage("invalid K1 GPT partition")
+		}
+		seen[p.name] = true
+		entries = append(entries, Document{"name": p.name, "offset": p.start, "size": p.size})
+	}
+	disk := Document{"id": "active", "state": "ready", "read_only": true, "verify": false, "partitions": entries,
+		"size": count64(store["size"]), "sector_size": count64(store["sector_size"]),
+		"capacity_verified": false, "capacity_source": "gpt-header", "layout_source_digest": store["layout_source_digest"]}
+	return Document{"storages": []Document{disk}, "default_storage": "active", "read_only": true,
+		"full_backup": false, "boot_priority_editable": false, "versions_supported": false, "metadata_bytes_read": 0}, nil
+}
+
+// The journal accepts only the read-only projection. In particular an active
+// disk cannot acquire physical identifiers or an editable boot priority.
+func ValidK1Inventory(raw json.RawMessage) bool {
+	value, err := strictjson.Decode(raw)
+	doc, ok := value.(Document)
+	if err != nil || !ok {
+		return false
+	}
+	checked, err := K1Inventory(doc)
+	return err == nil && identical(checked, doc)
+}
+
 func PriorityDisk(disks []Document, source string) string {
 	prefix := map[string]string{"eeprom:SSD": "nvme:", "eeprom:MMC": "mmc:", "eeprom:UFS": "scsi:", "eeprom:USB": "usb:"}[source]
 	if prefix == "" {
@@ -155,6 +206,9 @@ func Inventory(doc Document, fetch ReadExtent, progress EventSink) (Document, er
 	for i, raw := range storages {
 		row, _ := raw.(Document)
 		id, size := str(row, "id"), count64(row["size"])
+		if !diskName.MatchString(id) {
+			return nil, invalidStorage("invalid system storage geometry")
+		}
 		if _, ok := seen[id]; ok {
 			return nil, invalidStorage("duplicate system storage identity")
 		}

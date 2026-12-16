@@ -72,7 +72,8 @@ func TestFlashToolGuidance(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, gen := strings.Repeat("a", 24), strings.Repeat("b", 24)
-	var requests, streams, capabilities, probes atomic.Int32
+	inventoryID, loaded := strings.Repeat("c", 24), strings.Repeat("d", 24)
+	var requests, streams, capabilities, probes, inspections atomic.Int32
 	c.api = stationapi.InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		write := func(v doc) {
@@ -93,7 +94,20 @@ func TestFlashToolGuidance(t *testing.T) {
 				write(doc{"error": "USB flash target board identity changed"})
 				return
 			}
-			write(doc{"board_serial": "BOARD-1", "binding_revision": 1})
+			write(doc{"board_serial": "BOARD-1", "chip": "k1", "binding_revision": 1, "storage_inventory_supported": true,
+				"storage_inventory_versions_supported": false})
+		case "/api/task-start":
+			inspections.Add(1)
+			var q doc
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&q) != nil || q["target_id"] != id ||
+				q["target_generation"] != gen || q["serial"] != "BOARD-1" || q["kind"] != "nor-backup" ||
+				q["inventory_only"] != true || q["read_system"] != true || q["include_versions"] != false ||
+				q["binding_revision"] != float64(1) || q["artifact_id"] != nil {
+				t.Error("K1 inspection lost the verified target or requested more than system disk inventory")
+			}
+			w.WriteHeader(http.StatusAccepted)
+			write(doc{"task": doc{"id": inventoryID, "kind": "flash", "state": "queued", "request_id": q["request_id"],
+				"flash_targets": []doc{{"target_id": id, "generation": gen}}, "flash": doc{"operation": "storage-inventory"}}})
 		case "/api/flash-target":
 			probes.Add(1)
 			var q doc
@@ -110,6 +124,13 @@ func TestFlashToolGuidance(t *testing.T) {
 			w.WriteHeader(409)
 			write(doc{"ok": false, "code": "stream-prepare-required", "target_id": id, "target_generation": gen, "error": "use prepare_stream_flash first", "private": "do-not-echo"})
 		case "/api/task-cancel", "/api/task":
+			if r.URL.Query().Get("id") == inventoryID {
+				write(doc{"task": doc{"id": inventoryID, "kind": "flash", "state": "completed", "request_id": "inspect-k1",
+					"result": doc{"target_generation": loaded, "write_result": "not-started", "storage_inventory": doc{
+						"default_storage": "active", "storages": []doc{{"id": "active", "capacity_verified": false,
+							"capacity_source": "gpt-header", "partitions": []doc{{"name": "rootfs", "offset": 1048576, "size": 67108864}}}}}}}})
+				return
+			}
 			write(doc{"task": doc{"id": id, "kind": "image-prepare", "state": "running", "progress": doc{"phase": "checking-payloads"}, "cancel_requested": true, "cancel_requested_at": 110, "cancel_effective": false, "cancel_hint": "pending", "elapsed_seconds": 20, "created": 100, "updated": 120}})
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
@@ -176,6 +197,19 @@ func TestFlashToolGuidance(t *testing.T) {
 	}
 	if capabilities.Load() != 2 || probes.Load() != 1 {
 		t.Errorf("capability queries=%d probes=%d", capabilities.Load(), probes.Load())
+	}
+	inspect := call("tools/call", doc{"name": "inspect_flash_disks", "arguments": doc{
+		"target": verified, "binding_revision": 1, "request_id": "inspect-k1"}})
+	if inspect["isError"] == true || inspections.Load() != 1 || capabilities.Load() != 3 ||
+		inspect["structuredContent"].(doc)["task"].(doc)["id"] != inventoryID {
+		t.Fatal(inspect)
+	}
+	status := call("tools/call", doc{"name": "get_task", "arguments": doc{"task_id": inventoryID}})
+	result := status["structuredContent"].(doc)["task"].(doc)["result"].(doc)
+	disk := result["storage_inventory"].(doc)["storages"].([]any)[0].(doc)
+	if result["target_generation"] != loaded || result["write_result"] != "not-started" || disk["id"] != "active" ||
+		disk["capacity_verified"] != false || disk["partitions"].([]any)[0].(doc)["name"] != "rootfs" {
+		t.Fatal(status)
 	}
 	for _, name := range []string{"claim_board", "release_board"} {
 		result := call("tools/call", doc{"name": name, "arguments": doc{"device": "board"}})

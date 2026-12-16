@@ -69,6 +69,7 @@ type flashPrepareRequest struct {
 type flashPrepareDetails struct {
 	Marker          string              `json:"native_prepare"`
 	Operation       string              `json:"operation"`
+	Chip            string              `json:"chip_family,omitempty"`
 	Serial          string              `json:"request_serial"`
 	TargetID        string              `json:"target_id"`
 	Generation      string              `json:"target_generation"`
@@ -118,6 +119,7 @@ var flashPrepareBusy = &QueueFailure{423, "USB storage inventory endpoint is alr
 
 func (d flashPrepareDetails) valid(id string) bool {
 	if d.Marker != flashPrepareMarker || d.Operation != "storage-inventory" || d.Attempt != id ||
+		d.Chip != "" && d.Chip != "k1" && d.Chip != "k3" ||
 		!taskReceiptID.MatchString(d.TargetID) || !taskReceiptID.MatchString(d.Generation) ||
 		!validRegistrySerial(d.Serial) || !validFlashPrepareEndpoint(d.Endpoint) || d.AdmittedAt <= 0 || !d.InventoryOnly {
 		return false
@@ -190,6 +192,10 @@ func readFlashPrepare(ctx context.Context, tx *sql.Tx, id, actor string) (flashP
 	}
 	if json.Unmarshal([]byte(details), &d) != nil || !d.valid(id) {
 		return d, "", "", false, flashPrepareStale
+	}
+	if d.Chip == "" {
+		// Only K3 had an inventory task before the chip was recorded.
+		d.Chip = "k3"
 	}
 	var matched bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM task_flash_targets WHERE task_id=? AND target_id=? AND generation=?)
@@ -277,8 +283,12 @@ func acceptFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	}
 	var document flashPreviewTarget
 	if json.Unmarshal(selected.Document, &document) != nil || !document.Supported ||
-		document.Profile.ID != "auto-spacemit-gpt-v1" || document.Profile.Chip != "k3" {
-		return flashPrepareReply{}, &QueueFailure{409, "USB storage inventory requires a verified K3 flashing profile"}
+		document.Profile.ID != "auto-spacemit-gpt-v1" || document.Profile.Chip != "k3" && document.Profile.Chip != "k1" {
+		return flashPrepareReply{}, &QueueFailure{409, "USB storage inventory requires a verified K1 or K3 flashing profile"}
+	}
+	d.Chip = document.Profile.Chip
+	if d.Chip == "k1" && (document.Profile.RAMProtocol != "" || document.ready() && document.Mode != "loader") {
+		return flashPrepareReply{}, flashPrepareStale
 	}
 	if !document.ready() {
 		if !document.bootROM() {
@@ -368,6 +378,14 @@ func issueFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	if err := permitProbeBoard(ctx, tx, probe, now); err != nil {
 		return err
 	}
+	if d.Chip == "k1" {
+		// A new read invalidates the cached GPT even if the USB generation
+		// didn't change. Keep the loader available for a retry on failure.
+		if _, err := tx.ExecContext(ctx, `UPDATE flash_targets SET document=json_remove(document,'$.inspection')
+			WHERE id=? AND generation=?`, d.TargetID, d.Generation); err != nil {
+			return err
+		}
+	}
 	d.Issued, d.Cleanup = true, false
 	if err := saveFlashPrepare(ctx, tx, d); err != nil {
 		return err
@@ -380,7 +398,7 @@ func issueFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 func (d flashPrepareDetails) inventoryLoader() flashPreviewBinding {
 	return flashPreviewBinding{Marker: flashPreviewMarker, Attempt: d.Attempt, Serial: d.Serial, TargetID: d.TargetID,
 		Generation: d.Generation, Endpoint: d.Endpoint, Fingerprint: d.BootROMFingerprint, Revision: 1,
-		Issued: d.Issued, BootROM: d.BootROMFingerprint != "", Chip: "k3", AdmittedAt: d.AdmittedAt,
+		Issued: d.Issued, BootROM: d.BootROMFingerprint != "", Chip: d.Chip, AdmittedAt: d.AdmittedAt,
 		UARTLink: d.UARTLink, FinalGeneration: d.FinalGeneration, FinalEndpoint: d.FinalEndpoint,
 		FinalFingerprint: d.FinalFingerprint}
 }
@@ -437,7 +455,11 @@ func inventoryTarget(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d
 	if d.FinalGeneration != "" {
 		// Publish only inside the successful finish transaction. A concurrent
 		// replacement or lease change invalidates the read and its capabilities.
-		_, err := publishPreparedLoader(ctx, tx, workspaceLoaderRequest(req), d.inventoryLoader(), req.ClientID, now, k3ReadyRamProtocol)
+		protocol := k3ReadyRamProtocol
+		if d.Chip == "k1" {
+			protocol = k1NORWorkspaceProtocol
+		}
+		_, err := publishPreparedLoader(ctx, tx, workspaceLoaderRequest(req), d.inventoryLoader(), req.ClientID, now, protocol)
 		if err != nil {
 			var failure *QueueFailure
 			if errors.As(err, &failure) {
@@ -446,12 +468,37 @@ func inventoryTarget(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d
 			return target, err
 		}
 	}
-	selected, _, err := probeSelectedTarget(ctx, tx, d.attachment(nil, req.Actor, ""))
+	probe := d.attachment(req.Proof, req.Actor, req.ClientID)
+	if d.Chip == "k1" && d.FinalGeneration == "" {
+		if req.Generation != probe.Generation {
+			return target, flashPrepareStale
+		}
+		if err := permitProbeBoard(ctx, tx, probe, now); err != nil {
+			var denied *QueueFailure
+			if errors.As(err, &denied) {
+				return target, flashPrepareStale
+			}
+			return target, err
+		}
+	}
+	selected, _, err := probeSelectedTarget(ctx, tx, probe)
 	if err != nil {
 		return target, err
 	}
 	if json.Unmarshal(selected.Document, &target) != nil {
 		return target, flashPrepareInvalid
+	}
+	if target.Profile.Chip != d.Chip || target.Profile.ID != "auto-spacemit-gpt-v1" || !target.ready() ||
+		d.Chip == "k1" && (target.Mode != "loader" || target.Profile.RAMProtocol != "") {
+		return target, flashPrepareStale
+	}
+	if d.Chip == "k1" {
+		// Publish only the checked read-only projection, in the same
+		// transaction as the task result and any BootROM handoff.
+		_, err = tx.ExecContext(ctx, `UPDATE flash_targets SET document=json_set(document,
+			'$.inspection',json_object('storages',json_extract(?, '$.storages'))) WHERE id=? AND generation=?`,
+			string(req.Inventory), d.TargetID, probe.Generation)
+		return target, err
 	}
 	return target, nil
 }
@@ -472,6 +519,7 @@ func finishFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 			PrioritySource       string `json:"priority_source"`
 		}
 		if !d.Issued || !req.Cleanup || d.BootROMFingerprint != "" && d.FinalGeneration == "" ||
+			d.Chip == "k1" && !stationflash.ValidK1Inventory(req.Inventory) ||
 			json.Unmarshal(req.Inventory, &inventory) != nil ||
 			!inventory.ReadOnly || inventory.FullBackup == nil || *inventory.FullBackup ||
 			inventory.BootPriorityEditable && !validBootPrioritySource(inventory.PrioritySource) {

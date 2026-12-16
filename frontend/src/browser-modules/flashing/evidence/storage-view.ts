@@ -1,6 +1,7 @@
 import {requireFlashImageArtifact} from './image-inputs';
 import type {FlashImageArtifact, FlashImageStoreOpen} from './image-inputs';
 import {DeckLabFlashStorageLayout} from './storage-layout';
+import {activeGPT} from './storage-inventory';
 
 /* Present observed storage and collect disk and partition selections. */
 export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorkspace} = (function (global: Window) {
@@ -87,6 +88,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
 
   function diskReadout(disk: Storage, preferred: string, boot: boolean, fastSelection: string | undefined, format: Bytes) {
     const id = disk.id || '', medium = id.split(':')[0], partitions = disk.partitions || [];
+    if (id === 'active' && disk.capacity_source === 'gpt-header') return observedMap(disk, format);
     const versions = fastSelection === undefined ? [] : [...new Set(partitions.flatMap(part =>
       (part.content?.versions || []).filter(item => item.source === 'os-release').map(item => item.value)))];
     const heading = [diskMedia[medium] || medium, id, disk.size ? format(disk.size) : '容量未知',
@@ -141,6 +143,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
       const kind = eepromMedia[source], matches = disks.filter(disk => disk.id?.split(':')[0] === kind);
       const preferred = inventory?.default_storage || (kind && matches.length === 1 ? matches[0].id || '' : '');
       render(!inventory ? null : !disks.length ? '未发现可读取的系统盘。'
+        : activeGPT(inventory) ? translate('容量来自 GPT 分区表，未核实物理介质和实际容量。')
         : preferred && kind ? translate('EEPROM 优先启动介质') + ' · ' + source.slice(7)
         : !kind ? '未能确认默认介质。' : matches.length > 1 ? '有多个匹配的系统盘。' : '未发现与优先启动介质匹配的系统盘。',
       byId('fl-system-origin'));
@@ -207,7 +210,8 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
     const fastField = byId('fl-fast-disk-field');
     field.textContent = fastField.textContent = '';
     let stores: Disk[] = [], inspected = false, locked = false, restored = '';
-    let fastDisks: Disk[] = [], fastUsable: Disk[] = [], fastManual = false, fastInspected = false, fastLocked = false;
+    let fastDisks: Disk[] = [], fastUsable: Disk[] = [], fastManual = false, fastLocked = false;
+    let fastSource: 'physical' | 'active' | 'unknown' = 'unknown';
     let fastChoice = 'auto', preparedDisk = '', pendingDisk = '';
     const diskId = (disk: Disk) => disk.physical_device || disk.id;
     const eligible = (disk: Disk) => !inspected || !!disk.size && disk.capacity_verified !== false;
@@ -229,12 +233,13 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
     }
 
     function paintFastDiskStatus() {
-      const message = !fastInspected ? ''
+      const message = fastSource !== 'physical' ? ''
         : !fastUsable.length ? '未发现容量已核验的系统盘。' : !fastChoice ? '请选择要覆盖的磁盘。' : '';
       render(translate(message), byId('fl-fast-disk-status'));
     }
 
     function paintFastDisk() {
+      const fastInspected = fastSource === 'physical';
       const requireChoice = !fastChoice || fastInspected && (fastDisks.length !== 1 || !fastUsable.length);
       const manualSlots: {label: string; id: string}[] = [];
       if (fastManual) {
@@ -261,7 +266,8 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
         && !manualSlots.some(slot => slot.id === preparedDisk);
       render(h(Fragment, null, translate('目标系统盘'),
         h('select', {id:'fl-fast-storage', value:fastChoice, disabled:fastLocked, onInput:choose, onChange:choose},
-          h('option', {value:'auto', disabled:fastInspected || !!pendingDisk}, translate('自动选择（仅在只有一块盘时）')),
+          h('option', {value:'auto', disabled:fastInspected || !!pendingDisk},
+            translate(fastSource === 'active' ? '当前系统盘（active）' : '自动选择（仅在只有一块盘时）')),
           requireChoice ? h('option', {value:''}, pendingDisk ? pendingDisk + ' · ' + translate('待核对') : translate('请选择要覆盖的磁盘')) : null,
           fastDisks.map(disk => {
             const medium = disk.id.split(':')[0];
@@ -295,10 +301,10 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
         paintDestination(stores.some(disk => diskId(disk) === desired && eligible(disk)) ? desired : '');
       },
       fastDisk:() => fastChoice,
-      showFastDisks(disks: Disk[], usable: Disk[], inspected: boolean, manual: boolean, choice: string, pending = '') {
+      showFastDisks(disks: Disk[], usable: Disk[], source: typeof fastSource, manual: boolean, choice: string, pending = '') {
         fastDisks = disks;
         fastUsable = usable;
-        fastInspected = inspected;
+        fastSource = source;
         fastManual = manual;
         fastChoice = choice;
         pendingDisk = pending;

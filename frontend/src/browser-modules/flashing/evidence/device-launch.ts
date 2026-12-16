@@ -17,7 +17,7 @@ export const {createDeviceLaunch} = (function (browser: Window) {
   interface View {
     board: Target | null; pageBoard: Target | null; sequence: number; epoch: number; flow: Mode | 'normal';
     requestId: string; task: Task | null; busy: boolean; open: boolean;
-    hasTarget: boolean; ramSupported: boolean; streamSupported: boolean; streamPrepare: boolean; streamPreferUSB3: boolean;
+    hasTarget: boolean; ramSupported: boolean; streamHint: string; streamPrepare: boolean; streamPreferUSB3: boolean;
     needsFastInventory: boolean; inventoryBeforeWrite: boolean;
     bindingRevision?: number;
   }
@@ -142,7 +142,7 @@ export const {createDeviceLaunch} = (function (browser: Window) {
         options.status('目标磁盘选项已变化，请重新确认后再提交。', true); return;
       }
       if (options.disabled('fast')) {
-        if (latest.board?.target_id && !latest.streamSupported) options.status('当前设备不支持 URL 极速刷机。', true);
+        if (latest.board?.target_id && latest.streamHint) options.status(latest.streamHint);
         return;
       }
       const storage = draft.media.includes('system') ? selectedDisk : 'auto';

@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "7df40fcc30fc4fad1e9b1a8ee49e9e1cbba5a22831c3a69e48e473b2d7cdc532",
+ "catalog_sha256": "ec877424f6e98c697b95f4708f78e189e133e17917f2453a00749d4ad786d5dc",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -4465,6 +4465,7 @@
       "include_versions": {
        "type": "boolean",
        "title": "Include Versions",
+       "description": "Request OS versions when storage_inventory_versions_supported is true. K1 returns GPT only.",
        "default": false
       }
      },

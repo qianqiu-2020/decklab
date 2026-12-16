@@ -97,14 +97,17 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	// reply forces even an explicit workspace request into metadata mode.
 	disk := diskAttempt{profile: p, device: usb}
 	readable := gpt && family && (rom || ready) && disk.canReadNOR(s)
-	inventory := k3 && readable
+	inventory := readable || gpt && ready && doc["mode"] == "loader" && disk.liveK1()
 	caps["storage_inventory_supported"], caps["storage_inventory_only"] = inventory, inventory
+	if inventory {
+		caps["storage_inventory_versions_supported"] = k3
+	}
 	if !r.canFlash() {
 		return caps, nil
 	}
 	if readable {
 		caps["nor_workspace_supported"] = true
-		caps["storage_inventory_only"], caps["storage_inventory_preferred"] = false, inventory
+		caps["storage_inventory_only"], caps["storage_inventory_preferred"] = false, k3 && inventory
 	}
 	if !ready && !rom {
 		return caps, nil
