@@ -34,6 +34,7 @@ type request struct {
 	generation                                    int64
 	owner, scoped, maintainLabel, flashMaintainer bool
 	allFlash, desktopMaintainer, caseAuthor       bool
+	caseDebug                                     *stationaccess.CaseDebug
 	q                                             url.Values
 	data                                          object
 	ctx                                           context.Context
@@ -105,7 +106,7 @@ func parseRequest(r *http.Request) (request, error) {
 	bad := problem(400, "invalid collector request")
 	// The local Web service supplies exactly one identity. Reject ambiguous
 	// headers rather than falling back to a default principal.
-	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin", "Owner", "Case-Author"} {
+	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin", "Owner", "Case-Author", "Case-Debug"} {
 		if len(r.Header.Values("X-DeckLab-"+key)) > 1 || len(r.Header.Values("X-Seriald-"+key)) != 0 {
 			return request{}, bad
 		}
@@ -190,6 +191,16 @@ func parseRequest(r *http.Request) (request, error) {
 			return req, bad
 		}
 		req.caseAuthor = true
+	}
+	if value := r.Header.Get("X-DeckLab-Case-Debug"); value != "" {
+		var d stationaccess.CaseDebug
+		if req.caseAuthor || !req.scoped || !caseAgent.MatchString(req.actor) || req.connection != "" ||
+			r.Header.Get("X-DeckLab-Grant-Generation") == "" || req.member != nil || req.share != "" ||
+			req.flashMaintainer || req.desktopMaintainer || req.maintainLabel ||
+			json.Unmarshal([]byte(value), &d) != nil || !d.Allows(req.path, req.q, req.data) {
+			return req, bad
+		}
+		req.caseDebug = &d
 	}
 	if e = req.readPrincipal(r.Header.Get("X-DeckLab-Recovery-Maintainer")); e != nil {
 		return req, e

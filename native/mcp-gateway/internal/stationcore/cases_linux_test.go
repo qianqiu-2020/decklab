@@ -277,3 +277,46 @@ func TestCaseTargetShell(t *testing.T) {
 		}
 	}
 }
+
+func TestCaseDebugCollectorIdentity(t *testing.T) {
+	const team = "/api/team-test-cases"
+	const action = `{"kind":"board-test","source":"titanx","key":"port","connection_id":"live","serial":"ok"}`
+	for _, tc := range []struct {
+		path, body string
+		ok         bool
+	}{
+		{team + "?view=authoring&action=guide", "", true},
+		{team + "?view=authoring&action=devices&source=room", "", false},
+		{team + "?view=authoring&action=reviewers", "", false},
+		{team + "?view=detail&key=port&serial=ok&connection_id=live", "", true},
+		{team + "?view=detail&key=port&serial=other&connection_id=live", "", false},
+		{team, `{"action":"update"}`, true},
+		{team, `{"action":"self_review"}`, false},
+		{team, `{"action":"submit_script","board_sn":"ok","target":"board"}`, true},
+		{team, `{"action":"submit_script","board_sn":"other","target":"board"}`, false},
+		{team, `{"action":"submit_script","board_sn":"ok","target":"pc"}`, false},
+		{"/api/task-start", action, true},
+		{"/api/task-start", strings.Replace(action, "ok", "other", 1), false},
+		{"/api/task-start", strings.Replace(action, "titanx", "local", 1), false},
+		{"/api/task-start", strings.Replace(action, "board-test", "serial-command", 1), false},
+		{"/api/board-test-cases", `{"action":"create"}`, false},
+	} {
+		method := "GET"
+		if tc.body != "" {
+			method = "POST"
+		}
+		r := httptest.NewRequest(method, tc.path, strings.NewReader(tc.body))
+		r.Header.Set("X-DeckLab-Actor", "shared-agent/1234567890abcdef")
+		r.Header.Set("X-DeckLab-Owner", "0")
+		r.Header.Set("X-DeckLab-Grant-Generation", "0")
+		r.Header.Set("X-DeckLab-Case-Debug", `{"serial":"ok"}`)
+		got, err := parseRequest(r)
+		if (err == nil) != tc.ok || err == nil && (got.caseDebug == nil || got.owner || got.caseAuthor || got.maintainLabel) {
+			t.Fatal(tc, err)
+		}
+		r.Header.Set("X-DeckLab-Case-Author", "1")
+		if _, err := parseRequest(r); err == nil {
+			t.Fatal("mixed grants accepted")
+		}
+	}
+}

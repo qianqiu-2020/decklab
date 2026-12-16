@@ -61,6 +61,8 @@ func (p *Platform) authorDefinition(ctx context.Context, action string, d object
 		return snapshot, err
 	case "create":
 		return p.createDefinition(ctx, d)
+	case "update":
+		return p.updateDefinition(ctx, d)
 	case "submit_review":
 		return p.sendDefinitionReview(ctx, d)
 	case "self_review":
@@ -213,6 +215,10 @@ func (p *Platform) definitionByCode(ctx context.Context, code string) (object, s
 	if err != nil {
 		return nil, selfReviewGate{}, err
 	}
+	return definitionSnapshot(code, raw)
+}
+
+func definitionSnapshot(code string, raw object) (object, selfReviewGate, error) {
 	main, _ := raw["caseInfo"].(object)
 	item, err := definitionFields(code, main, raw["caseLabels"])
 	if err != nil {
@@ -251,19 +257,23 @@ func (p *Platform) definitionByCode(ctx context.Context, code string) (object, s
 }
 
 func definitionSteps(raw any) ([]object, error) {
-	rows, err := objects(raw)
-	if err != nil || len(rows) == 0 {
+	rows, ok := raw.([]object)
+	if !ok {
+		rows, _ = objects(raw)
+	}
+	if len(rows) == 0 {
 		return nil, &Error{400, "请至少填写一步操作和预期结果"}
 	}
+	out := make([]object, len(rows))
 	for i, row := range rows {
 		cmd, expected := str(row["command"]), str(row["expected"])
 		if len(row) != 2 || strings.TrimSpace(cmd) == "" || strings.TrimSpace(expected) == "" ||
 			strings.ContainsRune(cmd, 0) || strings.ContainsRune(expected, 0) {
 			return nil, &Error{400, fmt.Sprintf("请填写第 %d 步的操作和预期结果", i+1)}
 		}
-		rows[i] = object{"stepInfo": cmd, "expectedResult": expected}
+		out[i] = object{"stepInfo": cmd, "expectedResult": expected}
 	}
-	return rows, nil
+	return out, nil
 }
 
 func (p *Platform) definitionProjectCodes(ctx context.Context, raw any) ([]string, error) {

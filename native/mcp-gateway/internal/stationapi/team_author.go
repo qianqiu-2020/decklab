@@ -3,6 +3,7 @@ package stationapi
 import (
 	"context"
 	"errors"
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ const teamAuthorPath = "/api/team-test-cases"
 var teamAuthorTools = map[string]string{
 	"get_team_test_case_authoring": "",
 	"create_team_test_case":        "create",
+	"update_team_test_case":        "update",
 	"submit_team_test_case_review": "submit_review",
 	"self_review_team_test_case":   "self_review",
 	"submit_team_test_case_script": "submit_script",
@@ -110,6 +112,19 @@ func teamAuthorBody(action string, args Object) (Object, error) {
 		if mode == "ai_visual" && strings.TrimSpace(str(body, "prerequisite")) == "" {
 			return nil, errors.New("Provide prerequisite for ai_visual cases")
 		}
+	case "update":
+		body = pick(args, "case_code", "revision", "name", "prerequisite", "steps")
+		if strings.TrimSpace(str(body, "case_code")) == "" || !revisionHash.MatchString(str(body, "revision")) || len(body) < 3 {
+			return nil, errors.New("Use the exact case_code, current revision and at least one of name, prerequisite or steps")
+		}
+		for k, limit := range map[string]int{"name": 200, "prerequisite": 500} {
+			if has(body, k) && (strings.TrimSpace(str(body, k)) == "" || !authorTextFits(str(body, k), limit)) {
+				return nil, errors.New("Provide a valid " + k)
+			}
+		}
+		if has(body, "steps") && len(list(body, "steps")) == 0 {
+			return nil, errors.New("Supply all replacement steps and expected results")
+		}
 	case "submit_review":
 		body = pick(args, "case_code", "revision", "review_name", "reviewers", "remark")
 		if strings.TrimSpace(str(body, "case_code")) == "" || !revisionHash.MatchString(str(body, "revision")) ||
@@ -182,13 +197,16 @@ func teamAuthorReceipt(reply Object, action string, args Object) bool {
 		return false
 	}
 	switch actual {
-	case "create", "submit_review", "self_review", "submit_script":
+	case "create", "update", "submit_review", "self_review", "submit_script":
 		switch str(reply, "state") {
 		case "accepted":
 			if strings.TrimSpace(str(reply, "case_code")) == "" {
 				return false
 			}
 			switch actual {
+			case "update":
+				id, ok := number64(reply, "case_id")
+				return ok && id > 0 && id <= 1<<53-1 || positiveReviewID(str(reply, "case_id"))
 			case "submit_review":
 				return str(reply, "review_id") != ""
 			case "self_review":
@@ -206,15 +224,46 @@ func teamAuthorReceipt(reply Object, action string, args Object) bool {
 
 func (s *Session) teamAuthor(ctx context.Context, a Attachment, action string, args Object) (Object, error) {
 	authorized := s.actor == "web" || s.actor == stationaccess.CaseMCP && (action == "create" || action == "" && stationaccess.CaseView(str(args, "view")))
+	debug := s.actor == stationaccess.CaseDebugMCP
+	if debug {
+		authorized = action == "create" || action == "update" || action == "submit_script" || action == "" && stationaccess.CaseDebugView(str(args, "view"))
+	}
 	if !authorized || s.proof != nil || a.Key != "" || a.Connection != "" || a.Serial != "" {
 		return nil, errOwner
 	}
 	request := str(args, "request_id")
+	// Delegation references are separate from platform arguments. They
+	// cannot alter an owner operation or turn a read into a different view.
+	extra := Object{}
+	if debug {
+		if action == "update" || action == "submit_script" || action == "" && args["view"] == "script" {
+			if has(args, "creation_request_id") {
+				if !teamWriteID.MatchString(str(args, "creation_request_id")) {
+					return nil, errors.New("Supply the original creation_request_id")
+				}
+				extra["creation_request_id"] = args["creation_request_id"]
+			}
+		}
+		if action == "" && args["view"] == "verification" {
+			if !teamWriteID.MatchString(request) || !teamVerifyID.MatchString(str(args, "verify_id")) {
+				return nil, errors.New("Use the original script request_id and verify_id")
+			}
+			extra["request_id"] = request
+		}
+		if action == "submit_script" && str(args, "board_sn") == "" || action == "" && args["view"] == "devices" && has(args, "source") && args["source"] != "personal" {
+			return nil, errors.New("This grant can verify only on its personal board")
+		}
+		args = maps.Clone(args)
+		for field := range extra {
+			delete(args, field)
+		}
+	}
 	if action == "" {
 		q, err := teamAuthorQuery(args)
 		if err != nil {
 			return nil, err
 		}
+		maps.Copy(q, extra)
 		out, err := s.Get(ctx, Attachment{}, teamAuthorPath, q)
 		if err == nil && q["action"] == "receipt" && !teamAuthorReceipt(out, "", args) {
 			return nil, errors.New("The station did not return the requested team case receipt")
@@ -225,6 +274,7 @@ func (s *Session) teamAuthor(ctx context.Context, a Attachment, action string, a
 	if err != nil {
 		return nil, err
 	}
+	maps.Copy(body, extra)
 	out, err := s.Post(ctx, Attachment{}, teamAuthorPath, body)
 	if err == nil && teamAuthorReceipt(out, action, args) {
 		return out, nil

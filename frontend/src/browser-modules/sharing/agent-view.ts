@@ -54,11 +54,15 @@ type AddressChange = import('preact').TargetedEvent<HTMLInputElement>;
 const {h, Fragment} = window.preact;
 
 function grantLabel(grant: Grant) {
-  const identify = grant.scope === 'team-cases' ? '仅编写团队用例' : grant.scope === 'all' ? '全部设备' : grant.scope === 'connection'
+  const cases = grant.role === 'debugger'
+    ? ['单板调试', 'SN ' + grant.serial, grant.case_code, grant.pc_script_sha256 && '上位机 SHA-256 ' + grant.pc_script_sha256.slice(0,12)]
+      .filter(Boolean).join(' · ')
+    : '仅编写团队用例';
+  const identify = grant.scope === 'team-cases' ? cases : grant.scope === 'all' ? '全部设备' : grant.scope === 'connection'
     ? '串口连接 ' + (grant.key || '') + ' · ' + (grant.connection_id || '').slice(0, 12) : 'SN ' + (grant.serial || '');
   const lifetime = grant.revoked ? ' · 已撤销' : grant.expires
     ? ' · 有效期至 ' + new Date(grant.expires * 1000).toLocaleString('zh-CN') : ' · 不限期';
-  return [grant.name, identify, grant.role && grant.role !== 'author' && roles[grant.role], grant.issuer_name, grant.actor, new Date(grant.created * 1000).toLocaleString('zh-CN')]
+  return [grant.name, identify, grant.role && grant.role !== 'author' && grant.role !== 'debugger' && roles[grant.role], grant.issuer_name, grant.actor, new Date(grant.created * 1000).toLocaleString('zh-CN')]
     .filter(Boolean).join(' · ') + lifetime;
 }
 

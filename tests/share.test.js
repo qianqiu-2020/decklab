@@ -2,6 +2,7 @@
 const {readAsset} = require('./browser_assets');
 
 const assert = require('node:assert/strict');
+const {createHash,webcrypto} = require('node:crypto');
 const vm = require('node:vm');
 const {prepareElements, loadPreact} = require('./preact-dom');
 
@@ -103,7 +104,7 @@ async function fixture(access = {}, origin = local) {
     document.body.appendChild(node);
   }
   const context = {
-    document, location:new URL(origin), URL,
+    document, location:new URL(origin), URL, TextDecoder, TextEncoder,
     DeckLabShareSelection:() => selected,
     DeckLabI18n:{setDefaultLocale() {}},
     navigator:{clipboard:{async writeText(text) {
@@ -518,6 +519,7 @@ async function caseAuthorGrant() {
     document.body.appendChild(host);
     if (!options.clipboard) context.showSaveFilePicker = async () => {
       log.push('pick');
+      if (options.picking) await options.picking.promise;
       if (options.cancel) throw {name:'AbortError'};
       return {
         getFile:async () => ({size:options.size || 0}),
@@ -534,10 +536,11 @@ async function caseAuthorGrant() {
     async function request(url, body) {
       if (url === '/api/agent-share') {
         assert.equal(body.scope, 'team-cases');
-        assert.equal(body.role, 'author');
+        assert.equal(body.role, options.boards ? 'debugger' : 'author');
+        options.body = JSON.parse(JSON.stringify(body));
         log.push('issue');
         if (options.pending) await options.pending.promise;
-        return {grant:{...body,id,created:100,expires:3700},token:token(id)};
+        return {grant:{...body,id,created:100,expires:3700,...options.reply},token:token(id)};
       }
       assert.equal(url, '/api/agent-revoke');
       assert.equal(body.id, id);
@@ -546,10 +549,11 @@ async function caseAuthorGrant() {
       return {id,ok:true};
     }
     const paint = () => context.preact.render(view(),host);
-    const view = context.caseAuthorAccess(request, () => !options.closed, paint);
+    const view = context.caseAuthorAccess(request, () => !options.closed, paint, () => options.boards);
     paint();
     await f.click('team-ai-access');
-    await f.click('team-ai-grant');
+    if (options.boards) f.change('team-ai-mode','debugger');
+    else await f.click('team-ai-grant');
     return {...f,log,host};
   }
 
@@ -586,6 +590,120 @@ async function caseAuthorGrant() {
   assert.deepEqual(copied.log, ['issue']);
   assert.equal(copied.copied[0], options.data);
   assert.equal(copied.host.textContent.includes(token(id)), false);
+
+  const target = {...boardA,alive:true,connection_id:'live-a'};
+  const boards = [target, {...boardB,alive:true,connection_id:'port',management_mode:'port'},
+    {...boardB,alive:true,connection_id:'unverified',needs_provisioning:true},
+    {...boardB,alive:true,connection_id:'degraded',registry_degraded:true},
+    {...boardB,alive:true,connection_id:'duplicate'}, {...boardB,key:'alternate',alive:true,connection_id:'second'},
+    {...boardB,alive:false,connection_id:'absent'}, {...boardB,alive:true,connection_id:''}];
+  function confirm(f) {
+    const input = f.byId('team-ai-confirm');
+    assert.equal(input.disabled,false);
+    input.checked = true;
+    input.emit('change');
+  }
+  const opts = {boards};
+  const debug = await mount(opts);
+  assert.equal(debug.byId('team-ai-grant').disabled,true);
+  assert.equal(debug.byId('team-ai-script').disabled,true);
+  assert.deepEqual(debug.byId('team-ai-board').children.map(b=>b.value),['','SN-A']);
+  debug.change('team-ai-board','SN-A');
+  assert.equal(debug.byId('team-ai-grant').disabled,true);
+  confirm(debug);
+  await debug.click('team-ai-grant');
+  assert.deepEqual(debug.log,['pick','issue','write','close']);
+  assert.deepEqual(opts.body,{scope:'team-cases',role:'debugger',name:'TitanX · AI 单板调试',confirmed:true,
+    serial:'SN-A',key:'board-a',connection_id:'live-a'});
+  assert.equal(opts.data,options.data);
+  await debug.click('team-ai-grant');
+  assert.equal(debug.log.at(-1),'revoke');
+  assert.equal(debug.byId('team-ai-mode').value,'author');
+
+  const content = '#!/bin/sh\n# @case.target pc\necho "##CASE_RESULT##"  \n';
+  const digest = createHash('sha256').update(content).digest('hex');
+  async function file(f, data, delayed) {
+    let hashing;
+    f.context.crypto = {subtle:{digest(...args) {
+      hashing = webcrypto.subtle.digest(...args);
+      return hashing;
+    }}};
+    const item = f.byId('team-ai-script');
+    item.files = [{size:data.length,arrayBuffer:async () => {
+      if (delayed) await delayed.promise;
+      return Buffer.from(data);
+    }}];
+    item.emit('change');
+    await tick();
+    if (hashing) { await hashing; await tick(); }
+  }
+  const host = await mount(opts);
+  host.change('team-ai-board','SN-A');
+  host.change('team-ai-code','bad.code','input');
+  assert.equal(host.byId('team-ai-confirm').disabled,true);
+  host.change('team-ai-code','OS_TEST_0001','input');
+  assert.equal(host.byId('team-ai-script').disabled,false);
+  for (const invalid of [Buffer.from([255]),content.replace('# @case.target pc','# @case.target board\n# @case.target pc'),
+    content.replace('# @case.target pc','\n'.repeat(19)+'# @case.target pc')]) {
+    await file(host,invalid);
+    assert.equal(host.byId('team-ai-confirm').disabled,true);
+    assert.equal(host.byId('team-ai-grant').disabled,true);
+  }
+  const obsolete = deferred();
+  await file(host,content,obsolete);
+  assert.equal(host.byId('team-ai-confirm').disabled,true);
+  host.change('team-ai-code','OS_TEST_0002','input');
+  obsolete.resolve();
+  await tick();
+  assert.equal(host.host.textContent.includes(digest),false);
+  confirm(host);
+  await file(host,content.replace(/\n/g,'\r\n')+'\r\n');
+  assert.equal(host.host.textContent.includes(digest),true);
+  assert.equal(host.byId('team-ai-grant').disabled,true);
+  confirm(host);
+  await host.click('team-ai-grant');
+  assert.equal(opts.body.pc_script_sha256,digest);
+  assert.equal(opts.body.case_code,'OS_TEST_0002');
+  assert.equal(host.host.textContent.includes('##CASE_RESULT##'),false);
+  assert.equal(JSON.stringify(opts.body).includes('##CASE_RESULT##'),false);
+  assert.equal(host.host.textContent.includes(token(id)),false);
+  assert.deepEqual(host.log,['pick','issue','write','close']);
+  host.grants.push({...opts.body,id,actor:'Test',created:100,expires:3700});
+  await host.click('b-agent-share');
+  assert.match(host.byId('agent-share-grants').textContent,/单板调试 · SN SN-A · OS_TEST_0002 · 上位机 SHA-256 /);
+
+  for (const reply of [{role:'author'},{serial:'SN-B'},{case_code:'ANOTHER'},{pc_script_sha256:digest}]) {
+    const mismatch = await mount({boards,reply});
+    mismatch.change('team-ai-board','SN-A');
+    confirm(mismatch);
+    await mismatch.click('team-ai-grant');
+    assert.deepEqual(mismatch.log,['pick','issue','revoke']);
+    assert.equal(mismatch.copied.length,0);
+  }
+  for (const step of ['picking','pending']) {
+    const changed = {boards,[step]:deferred()};
+    const f = await mount(changed);
+    f.change('team-ai-board','SN-A');
+    confirm(f);
+    await f.click('team-ai-grant');
+    changed.boards = [{...target,connection_id:'reconnected'}];
+    changed[step].resolve();
+    await tick();
+    assert.deepEqual(f.log,step === 'picking' ? ['pick'] : ['pick','issue','revoke']);
+    assert.equal(f.byId('team-ai-grant').disabled,true);
+    assert.match(f.host.textContent,/板卡连接已变化/);
+  }
+  const hidden = {boards,pending:deferred()};
+  const leaving = await mount(hidden);
+  leaving.change('team-ai-board','SN-A');
+  confirm(leaving);
+  await leaving.click('team-ai-grant');
+  await leaving.click('team-ai-close');
+  hidden.pending.resolve();
+  await tick();
+  assert.deepEqual(leaving.log,['pick','issue','revoke']);
+  await leaving.click('team-ai-access');
+  assert.equal(leaving.byId('team-ai-mode').value,'author');
 }
 
 async function main() {

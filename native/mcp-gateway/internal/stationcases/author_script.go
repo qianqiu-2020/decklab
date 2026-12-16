@@ -14,8 +14,8 @@ var (
 	scriptRevision       = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 )
 
-// authorScript is called only by the station owner's authoring route. Use
-// the platform's public MCP tools for all operations, including validation.
+// Use the platform MCP tools for all operations, including validation.
+// Delegated submissions pass the per-board checks in ByDebugger first.
 // Submission starts a real verification and can cause an automatic merge.
 func (p *Platform) authorScript(ctx context.Context, w Workbench, action string, d object) (object, error) {
 	if p == nil || !p.personal {

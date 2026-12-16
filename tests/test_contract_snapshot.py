@@ -67,12 +67,13 @@ class ContractSnapshotTest(unittest.TestCase):
         for name in ('preferred_app', 'visual_sha256'):
             self.assertNotIn(name, schema['required'])
 
-    def test_team_authoring_is_owner_only_and_separate_from_board_runs(self):
+    def test_team_authoring_is_separate_from_board_grants(self):
         catalog = tool_catalog()
         tools = {tool['name']: tool for tool in catalog['tools']}
         read = 'get_team_test_case_authoring'
         writes = {
             'create_team_test_case': 'create',
+            'update_team_test_case': 'update',
             'submit_team_test_case_review': 'submit_review',
             'self_review_team_test_case': 'self_review',
             'submit_team_test_case_script': 'submit_script',
@@ -120,6 +121,15 @@ class ContractSnapshotTest(unittest.TestCase):
         self.assertEqual(steps['minItems'], 1)
         self.assertFalse(steps['items']['additionalProperties'])
         self.assertEqual(set(steps['items']['required']), {'command', 'expected'})
+        update = tools['update_team_test_case']['inputSchema']
+        self.assertEqual(set(update['required']), {'case_code', 'revision', 'request_id'})
+        self.assertEqual(set(update['properties']), {*update['required'], 'name', 'prerequisite',
+                                                    'creation_request_id', 'steps'})
+        self.assertEqual(update['properties']['steps'], steps)
+        for tool in (read, 'submit_team_test_case_script', 'update_team_test_case'):
+            source = tools[tool]['inputSchema']
+            self.assertNotIn('creation_request_id', source['required'])
+            self.assertEqual(source['properties']['creation_request_id']['pattern'], '^[0-9a-f]{32}$')
         script = tools['submit_team_test_case_script']['inputSchema']
         self.assertTrue({'script', 'guide_commit', 'device_code', 'target', 'case_code'} <= set(script['required']))
         self.assertEqual(script['properties']['script']['maxLength'], 61440)

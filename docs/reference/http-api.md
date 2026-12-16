@@ -344,10 +344,16 @@ selecting a board. Use `GET /api/team-test-cases?view=authoring&action=…`.
 | `verification` | `case_code`, optional `verify_id` | Exact run when an ID is provided, otherwise the latest run for this case |
 | `receipt` | `request_id` | Original submission outcome on this station |
 
-Use `POST /api/team-test-cases` with JSON `action` set to `create`,
+Use `POST /api/team-test-cases` with JSON `action` set to `create`, `update`,
 `submit_review`, `self_review` or `submit_script`. The other fields match the corresponding
 [MCP tools](../modules/mcp.md#创建和发布-titanx-团队用例). Use a fresh
 32-character lowercase hex `request_id` for each distinct submission.
+
+For `update`, supply the original `case_code`, the latest `revision` and at
+least one of `name`, `prerequisite` or the full set of `steps`. Check the
+definition again after submission. An active draft, a review in progress or
+a stale revision prevents the edit. The upstream API has no atomic
+compare-and-set operation across clients.
 
 `submit_review` notifies reviewers. For `self_review`, first read `action=case`
 and check `self_review.available`. Only the connected TitanX account with
@@ -1745,13 +1751,13 @@ and command examples; do not call the collector's internal revocation endpoint.
 | GET `/api/collaborators` | Station administrator only. Returns `members` without invitation secrets |
 | POST `/api/collaborators` | Station administrator only. `invite` takes `name`, `role` (`observer`, `operator`, `maintainer`), `ttl` in seconds and optional `delegate`. Returns `path` once. `update` takes `id`, `name`, `role`, `delegate`. `revoke` takes `id` |
 | POST `/api/agent-share` | `scope=all`, `device`, or `connection`. Optional `role` is `observer`, `operator`, or `maintainer`. Device scope requires `serial` (at most 128 characters). Connection scope requires a live `key` and expected `connection_id`. Returns `token` once and `grant` metadata. |
+| POST `/api/agent-share` with `scope=team-cases` | HTTPS owner session only. `role=author` grants definition creation. `role=debugger` requires `confirmed=true` and the live `serial`, `key` and `connection_id` of an identified board. Optional `case_code` selects one existing case. `pc_script_sha256` requires that code and pins the approved host file. Both roles expire in one hour and work over MCP only. |
 | POST `/api/agent-revoke` | Grant `id` (16 lowercase hex characters); returns `id`, `revocation_generation`, `sessions_closed` and `revocation_pending`; repeat calls query/reconcile the same revocation |
 | POST `/api/share-link` | No payload required; primary credential only; returns relative `path` and `expires_in` |
 
 For installed stations, `GET /api/access` reports `managed_auth`, `admin_signed_in`,
 and `grant_role` (the Agent's role, or `null`).
-Control grant JSON bodies are limited to 64 KiB. Public grant creation does not
-accept a lifetime: it creates non-expiring revocable grants. Revocation rejects
+Grant creation requests are limited to 4 KiB. Device grants remain revocable and do not expire by default. Team case grants have a fixed one-hour lifetime. Revocation rejects
 new authenticated operations immediately; `sessions_closed=false` means collector
 cleanup could not be confirmed, rather than that the grant remains valid.
 Pending notifications survive control restart and retry the original actor and

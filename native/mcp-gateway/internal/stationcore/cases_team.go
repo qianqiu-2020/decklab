@@ -20,7 +20,7 @@ var caseChannels = []string{"adb-command", "ssh-command", "serial-command"}
 
 func (r request) teamDeviceScope() bool {
 	view := r.q.Get("view")
-	return !r.owner && !r.caseAuthor || view == "personal-logs" || view == "retry" || view == "detail" && r.q.Has("key") ||
+	return !r.owner && !r.caseAuthor && r.caseDebug == nil || view == "personal-logs" || view == "retry" || view == "detail" && r.q.Has("key") ||
 		view == "cases" && r.q.Has("key") && r.q.Has("connection_id")
 }
 
@@ -37,7 +37,7 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 	if p == nil {
 		return object{"configured": false}, nil
 	}
-	if r.caseAuthor && !p.Personal() {
+	if (r.caseAuthor || r.caseDebug != nil) && !p.Personal() {
 		return nil, problem(403, "编写授权仅适用于个人接入的团队库")
 	}
 	if !r.teamDeviceScope() {
@@ -131,7 +131,7 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 		}
 		if p.Personal() && item["target"] == "pc" {
 			switch {
-			case !r.owner:
+			case !r.owner && !r.caseDebug.AllowsPC(text(item, "code"), text(item, "script_sha256")):
 				item["pc_shell_access"] = "owner_required"
 			case !m.SupportsPCShell():
 				item["pc_shell_access"] = "unavailable"
@@ -158,13 +158,13 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 }
 
 type teamCase struct {
-	platform          *stationcases.Platform
-	mapping           *stationcases.Mapping
-	plan              stationcases.Plan
-	ref, origin, item object
-	delegated         bool
-	approvedSHA       string
-	pcWorker          pcBinding
+	platform                  *stationcases.Platform
+	mapping                   *stationcases.Mapping
+	plan                      stationcases.Plan
+	ref, origin, item         object
+	delegated                 bool
+	approvedSHA, approvedCode string
+	pcWorker                  pcBinding
 }
 
 func (j *job) teamCase() (*string, error) {
@@ -199,7 +199,10 @@ func (j *job) teamCase() (*string, error) {
 	}
 	if _, supplied := r.data["script_sha256"]; supplied {
 		if !r.owner {
-			return nil, problem(403, "只有工位主用户可以在本机启动上位机脚本")
+			if r.caseDebug == nil || r.caseDebug.Serial != a.Serial || !r.caseDebug.AllowsPC(r.caseDebug.CaseCode, text(r.data, "script_sha256")) {
+				return nil, problem(403, "上位机脚本需要工位主用户确认用例编号和脚本内容")
+			}
+			c.approvedCode = r.caseDebug.CaseCode
 		}
 		c.approvedSHA = text(r.data, "script_sha256")
 		if retry || c.plan.VisualSHA256 != "" || !stationtask.ValidDigest(c.approvedSHA) {
@@ -282,7 +285,7 @@ func (c *teamCase) verifyDefinition() error {
 			return problem(409, "暂时无法确认上位机脚本支持。请检查本机 Edge 和板卡是否在线、空闲，等工位上报后再刷新")
 		}
 		if c.item["runnable"] != true || c.item["reviewed"] != true || c.item["execution_mode"] != "script" ||
-			c.approvedSHA == "" || c.approvedSHA != c.item["script_sha256"] || c.ref != nil || c.plan.VisualSHA256 != "" {
+			c.approvedCode != "" && c.approvedCode != c.item["code"] || c.approvedSHA == "" || c.approvedSHA != c.item["script_sha256"] || c.ref != nil || c.plan.VisualSHA256 != "" {
 			return problem(409, "请由工位主用户核对评审通过的上位机脚本，并确认最新的 script_sha256")
 		}
 		return nil
@@ -316,6 +319,9 @@ func (c *teamCase) prepare(j *job) error {
 	p, e := j.s.casePlatform(&c.pcWorker)
 	if e != nil {
 		return e
+	}
+	if d := j.r.caseDebug; d != nil && (d.Serial != serial || p == nil || !p.Personal()) {
+		return problem(403, "调试授权仅适用于指定板卡的个人接入")
 	}
 	c.platform = p
 	if p != nil {

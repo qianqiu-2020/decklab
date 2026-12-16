@@ -68,8 +68,37 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 		return nil, missing
 	}
 	if g := p.grant; g != nil && g.Scope == stationaccess.CaseScope {
-		if n != "team-test-cases" || g.Role != stationaccess.CaseRole || r.Context().Value(verifiedOrigin{}) != s ||
-			!one(r.Method, "GET", "POST") || c.post != (m != nil) || c.post && !mediaJSON(r) || !stationaccess.CaseRequest(q, m) {
+		if r.Context().Value(verifiedOrigin{}) != s || !caseEndpoint(g, r.Method, r.URL.Path) || c.post != (m != nil) || c.post && !mediaJSON(r) {
+			return nil, forbidden
+		}
+		if d := g.DebugBinding(); d != nil {
+			if !d.Valid() {
+				return nil, forbidden
+			}
+			switch n {
+			case "team-test-cases", "task-start":
+				if !d.Allows(n, q, m) {
+					return nil, forbidden
+				}
+				if n == "task-start" {
+					if issue := s.bindAction(r, c, false); issue != nil {
+						return nil, issue
+					}
+				} else if c.post {
+					m["actor"] = g.Actor
+				}
+				c.headers.Set("X-DeckLab-Case-Debug", headerJSON(object{"serial": d.Serial, "case_code": d.CaseCode, "pc_script_sha256": d.PCScriptSHA256}))
+			case "task":
+				q.Del("lookup_actor")
+				q.Set("serial", d.Serial)
+			case "devices", "capabilities":
+			default:
+				return nil, forbidden
+			}
+			c.deriveHeaders(r)
+			return c, nil
+		}
+		if !stationaccess.CaseRequest(q, m) {
 			return nil, forbidden
 		}
 		if c.post {

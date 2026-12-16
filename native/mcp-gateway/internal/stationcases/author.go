@@ -204,6 +204,7 @@ func (a *Authoring) submit(ctx context.Context, p *Platform, w Workbench, body o
 	delete(d, "request_id")
 	delete(d, "action")
 	fields := map[string]string{
+		"update":        "case_code revision name prerequisite steps",
 		"create":        "code_prefix name level domain module submodule case_type priority prerequisite steps projects execution_mode",
 		"submit_review": "case_code revision review_name reviewers remark",
 		"self_review":   "case_code revision decision comment",
@@ -244,7 +245,17 @@ func (a *Authoring) submit(ctx context.Context, p *Platform, w Workbench, body o
 	defer a.active.Delete(id)
 	var out object
 	var err error
-	if action == "submit_script" {
+	if action == "update" {
+		// TitanX accepts a full replacement without a conditional revision.
+		// Do not let concurrent editors here both pass the same read check.
+		key := "update/" + str(d["case_code"])
+		if _, busy := a.active.LoadOrStore(key, true); busy {
+			err = &Error{409, "本工位正在修改该用例，请等待原请求完成后重新读取"}
+		} else {
+			defer a.active.Delete(key)
+			out, err = p.authorResponse(p.authorDefinition(ctx, action, d))
+		}
+	} else if action == "submit_script" {
 		out, err = p.authorResponse(p.authorScript(ctx, w, action, d))
 	} else {
 		out, err = p.authorResponse(p.authorDefinition(ctx, action, d))

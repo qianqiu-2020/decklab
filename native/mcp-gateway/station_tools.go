@@ -117,6 +117,11 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 			return toolError("Case definition grant required for this operation")
 		}
 		actor = stationaccess.CaseMCP
+	} else if h.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseDebugMCP {
+		if !stationaccess.CaseDebugTool(name) {
+			return toolError("Tool unavailable for a case debugger")
+		}
+		actor = stationaccess.CaseDebugMCP
 	}
 	session := server.Session(h.Get("Authorization"), actor, caller)
 	var data stationapi.Object

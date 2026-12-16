@@ -87,7 +87,7 @@ func (s *Server) members(w http.ResponseWriter, r *http.Request, p principal, m 
 	reply(w, 200, object{"members": rows})
 }
 
-func (s *Server) live(ctx context.Context, key, conn string) (bool, error) {
+func (s *Server) live(ctx context.Context, key, conn, serial string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	result, status, e := s.cfg.Backend.query(ctx, "/api/devices", nil, nil)
@@ -98,7 +98,9 @@ func (s *Server) live(ctx context.Context, key, conn string) (bool, error) {
 	for _, v := range rows {
 		row, _ := v.(object)
 		if row["key"] == key && row["connection_id"] == conn && row["alive"] == true {
-			return true, nil
+			identified := row["serial"] == serial && row["management_mode"] != "port" && row["needs_provisioning"] != true &&
+				row["registry_degraded"] != true && result["registry_degraded"] != true
+			return serial == "" || identified, nil
 		}
 	}
 	return false, nil
@@ -161,6 +163,11 @@ func (s *Server) share(w http.ResponseWriter, r *http.Request, p principal, path
 			failure(w, 400, "无效的授权请求", "")
 			return
 		}
+		debug := req.Scope == stationaccess.CaseScope && req.Role == stationaccess.CaseDebugRole
+		if !debug && (has(m, "case_code") || has(m, "pc_script_sha256")) {
+			failure(w, 400, "用例编号和脚本确认只适用于单板调试", "")
+			return
+		}
 		if req.Scope == stationaccess.CaseScope {
 			if !p.owner || !p.session || s.admin() == "" || !s.secure(r) || r.Header.Get("Sec-Fetch-Site") != "" && r.Header.Get("Sec-Fetch-Site") != "same-origin" {
 				failure(w, 403, "请用主用户登录工位 HTTPS 页面后授权编写用例", "")
@@ -169,12 +176,21 @@ func (s *Server) share(w http.ResponseWriter, r *http.Request, p principal, path
 			ttl := int64(stationaccess.CaseTTL)
 			req.TTL = &ttl
 		}
-		if req.Scope == "connection" {
+		serial := ""
+		if debug {
+			if m["confirmed"] != true || req.Serial == "" || !strField(m, "case_code", 100) || !strField(m, "pc_script_sha256", 64) {
+				failure(w, 400, "请选择一块已识别板卡并确认调试范围", "")
+				return
+			}
+			req.CaseCode, req.PCScriptSHA256 = str(m, "case_code"), str(m, "pc_script_sha256")
+			serial = req.Serial
+		}
+		if req.Scope == "connection" || debug {
 			if req.Key == "" || req.Connection == "" || !strField(m, "key", 256) || !strField(m, "connection_id", 80) {
 				failure(w, 400, "当前连接需要有效的 key 和 connection_id", "")
 				return
 			}
-			ok, e := s.live(ctx, req.Key, req.Connection)
+			ok, e := s.live(ctx, req.Key, req.Connection, serial)
 			if e != nil {
 				backendError(w)
 				return
@@ -183,6 +199,11 @@ func (s *Server) share(w http.ResponseWriter, r *http.Request, p principal, path
 				failure(w, 409, "设备连接已变化或未在线，请刷新后重新授权", "")
 				return
 			}
+		}
+		if debug {
+			// Issuance requires this live connection. A verification can reboot
+			// the board, so further operations follow only the same serial.
+			req.Key, req.Connection = "", ""
 		}
 		if issuer != nil {
 			req.Issuer = *issuer

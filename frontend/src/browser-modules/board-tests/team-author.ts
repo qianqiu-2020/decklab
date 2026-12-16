@@ -2,7 +2,7 @@ import {AuthorView} from './team-author-view';
 import {templates} from './team-case-template';
 import type {Case} from './local-definition';
 import type {VisualCase} from './visual-runs';
-import {aiRequest, canReview, canSelfReview, canVerify, caseInput, freshAuthor, hostWarning, merged, selfReviewReady, unresolved, verifying,
+import {aiRequest, canReview, canSelfReview, canVerify, caseInput, freshAuthor, hostWarning, merged, readTeamScript, selfReviewReady, unresolved, verifying,
   type Author, type AuthorControls, type Submission, type Guide, type Options, type Reviewer,
   type DevicePage, type Script, type Snapshot, type Verification} from './team-author-model';
 
@@ -383,18 +383,9 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
       }),
       importScript:file => work('正在读取脚本文件…',async () => {
         if (a.tab !== 'script' || verifying(a) || unresolved(a)) return;
-        if (!file.size || file.size > 60 * 1024) throw new Error('请选择不超过 60 KiB 的非空 Shell 脚本。');
-        let script:string;
-        try {
-          script = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()).replace(/\r\n/g,'\n');
-        } catch (_) { throw new Error('请使用 UTF-8 编码的脚本文件。'); }
-        if (!script.startsWith('#!/bin/sh\n') || /[\r\0]/.test(script) || !script.includes('##CASE_RESULT##'))
-          throw new Error('首行须为 #!/bin/sh，脚本须输出 ##CASE_RESULT##。');
+        const {script,target:scriptTarget} = await readTeamScript(file);
         if (openView !== a || !allowed() || a.script && !window.confirm('使用本地文件覆盖编辑区的脚本？')) return;
-        // Mirror the first marker in the first 20 lines. The server checks it
-        // again. A new file always needs an explicit device selection.
-        const marker = script.split('\n',20).map(line => /^\s*#\s*@case\.target\s+(\S+)\s*$/.exec(line)).find(Boolean);
-        a.target = marker?.[1].toLowerCase() === 'pc' ? 'pc' : 'board';
+        a.target = scriptTarget;
         a.script = script;
         a.scriptDirty = true;
         a.notice = '文件已载入，尚未提交。请核对脚本、执行位置和验证设备。';

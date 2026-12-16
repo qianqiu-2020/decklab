@@ -315,7 +315,7 @@ export const boardTestsUI = (function (browser: Window) {
     const teamCaseHost = $('board-tests-team-case');
     const canAuthor = () => !scoped && !!getBoards?.() && !results && !runs.choices?.checking &&
       personal && teamView() && editorBoardCurrent();
-    const AuthorAccess = caseAuthorAccess(catalog.request, canAuthor, renderTeamActions);
+    const AuthorAccess = caseAuthorAccess(catalog.request, canAuthor, renderTeamActions, getBoards, dialog);
     const author = createTeamAuthor({
       dialog, host:$('team-author'), request:catalog.request, copyText,
       allowed:canAuthor,

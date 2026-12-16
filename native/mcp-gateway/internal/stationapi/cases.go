@@ -18,6 +18,10 @@ func CaseTool(name string) bool {
 }
 
 func (s *Session) Case(ctx context.Context, a Attachment, name string, args Object) (Object, error) {
+	debug := s.actor == stationaccess.CaseDebugMCP
+	if debug && (!stationaccess.CaseDebugTool(name) || s.proof != nil || has(args, "execution_lease")) {
+		return nil, errOwner
+	}
 	if s.actor == stationaccess.CaseMCP && (!stationaccess.CaseTool(name) || a.Key != "" || a.Connection != "" || a.Serial != "" || s.proof != nil || has(args, "device") || has(args, "connection_id")) {
 		return nil, errOwner
 	}
@@ -30,7 +34,7 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 		if err := a.Current(args); err != nil {
 			return nil, err
 		}
-	} else if s.actor != "web" && s.actor != stationaccess.CaseMCP {
+	} else if s.actor != "web" && s.actor != stationaccess.CaseMCP && !(debug && name == "list_team_test_cases") {
 		return nil, errOwner
 	}
 	switch name {
@@ -76,7 +80,7 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 		q["view"] = "retry"
 	case "run_team_test_case", "retry_team_test_case", "run_local_test_case":
 		if has(args, "script_sha256") {
-			if s.actor != "web" || s.proof != nil || has(args, "execution_lease") {
+			if s.actor != "web" && !debug || s.proof != nil || has(args, "execution_lease") {
 				return nil, errOwner
 			}
 			if name != "run_team_test_case" || has(args, "visual_sha256") || !revisionHash.MatchString(str(args, "script_sha256")) {

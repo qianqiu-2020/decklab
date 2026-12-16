@@ -143,7 +143,7 @@ func (s *Session) exchange(ctx context.Context, path string, query url.Values, d
 		limit := 65536
 		if path == "/api/artifact-append" || path == "/api/settings" {
 			limit = 2 << 20
-		} else if path == teamAuthorPath && s.actor == "web" {
+		} else if path == teamAuthorPath {
 			// A 60 KiB script can expand sixfold when JSON escapes its text.
 			limit = 512 << 10
 		}

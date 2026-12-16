@@ -25,18 +25,20 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 ### 让开发者的 AI 编写、调试和运行用例
 
-先看客户端的 `tools/list`，然后调用 `list_devices` 核对板号和当前连接。授权决定能操作哪些板，也决定能否修改共享用例库。
+先用 `tools/list` 核对权限。涉及实板时，调用 `list_devices` 核对板号和当前连接。只编写定义时无需板卡。
 
 | 已连接的 MCP 身份 | 可做的用例工作 |
 |---|---|
-| 工位主用户 | 在个人接入下创建 TitanX 团队用例、自评或送审、提交脚本。可派发团队用例，管理和运行本地用例 |
+| 仅编写团队用例（1 小时） | 查重、读取定义和规范、创建团队用例、查询自己的回执 |
+| 单板调试（1 小时） | 包含编写能力。可修改本次新建及主用户指定的用例，在选定板卡上送验、运行、查看结果。上位机脚本须由主用户单独确认内容 |
+| 工位主用户 | 在个人接入下创建和修改 TitanX 团队用例、自评或送审、提交脚本。可派发团队用例，管理和运行本地用例 |
 | 单板维护者 | 在授权板上运行已保存的本地和团队用例，读取允许查看的日志与回放。还可以临时试跑图形操作 |
 | 全设备维护者 | 通过团队用例工具查找、派发和跟踪 TitanX 任务 |
 | 操作员、观察者、仅限当前连接的授权 | 没有上述用例工具 |
 
 ### 创建和发布 TitanX 团队用例
 
-**用 Claude Code 编写用例**时，主用户登录工位 HTTPS 页面，打开「用例库 → TitanX 团队用例 → AI 编写」，点击「选择文件并授权 1 小时」，在仅本人可读的目录里选择新文件。取消选择不会签发授权。若浏览器只支持「授权 1 小时并复制配置」，先关闭剪贴板同步，粘贴到自己的私有 JSON 文件后清空剪贴板。请勿把含密钥的配置放进仓库或共享下载目录。在可信工作目录运行以下命令，把路径换成保存的文件。
+**用 Claude Code 编写用例**时，主用户登录工位 HTTPS 页面，打开「用例库 → TitanX 团队用例 → AI 编写与调试」。保留默认的「仅编写团队用例」，或选择「单板调试」并核对下文的调试范围。点击「选择文件并授权 1 小时」，在仅本人可读的目录里选择新文件。取消选择不会签发授权。若浏览器只支持「授权 1 小时并复制配置」，先关闭剪贴板同步，粘贴到自己的私有 JSON 文件后清空剪贴板。请勿把含密钥的配置放进仓库或共享下载目录。在可信工作目录运行以下命令，把路径换成保存的文件。
 
 ```sh
 claude --strict-mcp-config --mcp-config /path/to/decklab-cases.json
@@ -44,18 +46,25 @@ claude --strict-mcp-config --mcp-config /path/to/decklab-cases.json
 
 模型沿用 Claude Code 的配置。可以直接说「查找团队库中是否已有 Debian 的软件包一致性检查。若没有，先给我看前置条件、操作和每步预期。我确认后再创建板端用例，返回用例编号、生效状态和脚本草案。」
 
-这份授权只开放 `list_team_test_cases`、`create_team_test_case` 和 `get_team_test_case_authoring` 的 `options`、`case`、`guide`、本授权的 `receipt`。工位用已保存的 TitanX 个人密钥操作团队库。请勿将配置粘贴进对话。用完点「撤销此次授权」并删除下载文件，也可以从 AI 接入的授权列表撤销。设备授权不包含编写权限。
+「仅编写团队用例」只开放 `list_team_test_cases`、`create_team_test_case` 和 `get_team_test_case_authoring` 的 `options`、`case`、`guide`、本授权的 `receipt`。工位用已保存的 TitanX 个人密钥操作团队库。请勿将配置粘贴进对话。用完点「撤销此次授权」并删除下载文件，也可以从 AI 接入的授权列表撤销。设备授权不包含编写权限。
 
-评审、提交脚本和查询验证进度需使用工位主用户的 HTTPS MCP 连接，也可以从[网页](titanx-integration.md#在网页创建和发布团队用例)按用例编号接着处理。
+**需要在自己的板上反复调试时**，选择「单板调试」，选一块已识别且已接入个人工位的板，核对板号并确认。用例可能立即生效，送验可能重启板卡并自动合入团队仓库。这项授权不给终端、刷机、评审或机房调度权限。需评审时由主用户从[网页](titanx-integration.md#在网页创建和发布团队用例)或主用户 MCP 处理。
+
+- 新建后保留创建时的 `request_id`。在同一份调试授权下修改、读取脚本或送验时，用 `creation_request_id` 传这个编号。每次写入另用新 `request_id`。
+- 接着修改已有用例时，授权前填入确切的 `case_code`，后续不传 `creation_request_id`。只运行已发布的板端或图形用例无需填编号。
+- 上位机脚本会在工位上执行。先取得用例编号，核对脚本全文，再在授权时填入编号并选择对应的 `.sh` 文件。浏览器只提交文件摘要。改动该脚本后需要重新选择并授权。一次授权只允许一份上位机脚本。
+- 例如可以说「在所选板上运行这条用例，查看每轮输出。根据结果补充遗漏的检查，列出修改后的步骤和预期。确认后在原编号上修改并重新送验，等合入后再跑一次，给我两次的执行记录。」
 
 1. 调用 `get_team_test_case_authoring(view="options")` 读取当前分类、一级模块下的子模块和项目。让 AI 根据需求拟定名称、前置条件、成对的执行步骤和预期结果。用 `list_team_test_cases` 查找是否已有同名用例。
 2. 确认内容后调用 `create_team_test_case`，传 `code_prefix`、`name`、`level`、`domain`、`module`、`submodule`、`execution_mode`、`steps` 和新的 `request_id`。每步填 `command` 与 `expected`。可传 `projects` 项目标识列表。图形用例填 `ai_visual` 并写明 `prerequisite`，板端和上位机脚本均填 `script`。保存返回的 `case_code`。`effective=true` 表示定义已直接生效，`false` 表示还需评审。旧版可能没有此字段，按编号查询实际状态。
-3. 调用 `get_team_test_case_authoring(view="case", case_code=用例编号)`。核对当前版本 `case`、草稿 `draft` 和 `revision`。当前版本的 `review_status=2` 且没有草稿时跳过评审。图形用例可直接运行，脚本用例继续第 4 步。有草稿时以草稿为评审对象。
+3. 调用 `get_team_test_case_authoring(view="case", case_code=用例编号)`。核对当前版本 `case`、草稿 `draft` 和 `revision`。单板调试时用 `has_draft` 判断有无草稿。当前版本的 `review_status=2` 且没有草稿时跳过评审。图形用例可直接运行，脚本用例继续第 4 步。有草稿时以草稿为评审对象。
    - **自评**只在 `self_review.available=true` 时可用。当前 TitanX 账号必须拥有用例评审权限，并负责这条用例及其草稿。展示评审内容、结论和意见，由用户确认后调用 `self_review_team_test_case`，传 `case_code`、原 `revision`、`decision` 和新的 `request_id`。`pass` 通过并应用草稿，`reject` 不通过并保留草稿。意见 `comment` 最多 256 个 UTF-16 代码单元，不通过时必填。
    - **送审**先读 `view="reviewers"`。确认通知对象后调用 `submit_team_test_case_review`，传 `case_code`、原 `revision`、`review_name`、`reviewers` 和新请求编号。已送审的用例由指定评审人在 TitanX 投票。
    - 自评回执的 `state=accepted` 表示平台已记录结论。检查 `review_id`、`decision`、`reviewed_draft` 和 `review_status`。`decision=reject` 表示用例未通过，`state=rejected` 表示请求被拒绝。再读 `view="case"` 核对草稿和 `case.review_status`（0 待送审，1 评审中，2 通过，3 未通过）。内容或版本变化时重新核对并确认。
-4. 脚本用例先读 `view="guide"`。用 `view="script"` 按编号读取主分支脚本。用 `get_team_test_case_authoring(view="devices", source="personal")` 查本工位的个人板，选 `available=true` 的设备。确认内容、设备、可能重启和自动合入后，调用 `submit_team_test_case_script`，传 `case_code`、`script` 全文、规范的 `guide_commit`、`target` 和新请求编号。把所选行的 `code` 填入 `device_code`，同时传同一行的 `board_sn`。`target` 选 `board` 或 `pc`，后者要求 `pc_shell=true`，脚本头声明 `# @case.target pc`。机房设备查询省略 `source`，送验只传机房编号或明确选 `auto`，省略 `board_sn`。
-5. 保存 `verify_id`，几分钟后用 `view="verification"` 和原 `case_code`、`verify_id` 读取输出、验证错误和合入状态。省略验证编号只能查到该用例最近一次验证。`status=passed` 表示脚本有效，只有 `merge_status=merged` 能确认已合入。核对 `merge_commit`、评审和自动化状态，再用下方的团队执行工具跑用例。刚合入时，若 `get_team_test_case` 返回 `target=unverified`，稍后重新读取同一用例。仍未确认时检查主分支脚本和读取权限，不要重复送验。
+4. 脚本用例先读 `view="guide"`。用 `view="script"` 按编号读取主分支脚本。用 `get_team_test_case_authoring(view="devices", source="personal")` 查本工位的个人板，选 `available=true` 的设备。确认内容、设备、可能重启和自动合入后，调用 `submit_team_test_case_script`，传 `case_code`、`script` 全文、规范的 `guide_commit`、`target` 和新请求编号。把所选行的 `code` 填入 `device_code`，同时传同一行的 `board_sn`。`target` 选 `board` 或 `pc`，后者要求 `pc_shell=true`，脚本头声明 `# @case.target pc`。单板调试只可使用选定的个人板。主用户另可省略 `source` 查询机房设备，送验只传机房编号或明确选 `auto`，省略 `board_sn`。
+5. 保存 `verify_id`，几分钟后用 `view="verification"` 和原 `case_code`、`verify_id` 读取输出、验证错误和合入状态。单板调试还必须提供送验时的 `request_id`，只能查这次授权发起的验证。主用户省略验证编号只能查到该用例最近一次验证。`status=passed` 表示脚本有效，只有 `merge_status=merged` 能确认已合入。核对 `merge_commit`、评审和自动化状态，再用下方的团队执行工具跑用例。刚合入时，若 `get_team_test_case` 返回 `target=unverified`，稍后重新读取同一用例。仍未确认时检查主分支脚本和读取权限，不要重复送验。
+
+**迭代原用例**时，先检查 `get_task` 和 `get_team_test_round` 的实际结果。重新读取 `view="case"`，确认没有草稿或进行中的评审后调用 `update_team_test_case`。传原 `case_code`、最新 `revision`、新的 `request_id` 和要改的 `name`、`prerequisite` 或 `steps`。修改步骤需给出完整的步骤和预期，未指定的字段沿用原值。保存后读回原编号，核对生效内容。平台若无法保留原有扩展字段，请到 TitanX 修改。板端脚本有变化时按第 4、5 步重新送验，图形用例用新 `visual_sha256` 运行，均须单独查新一轮结果。
 
 每次独立提交生成 32 位小写十六进制 `request_id`。断线或结果为 `pending`、`unknown` 时，用 `get_team_test_case_authoring(view="receipt", request_id=原编号)` 查回执。若仍不确定，先在平台确认原请求，勿换编号重发。不要把脚本中的敏感输入、密钥或评审人资料写到日志。
 
@@ -91,7 +100,7 @@ claude --strict-mcp-config --mcp-config /path/to/decklab-cases.json
 
 个人接入下先检查详情的 `case.projects`。有多个适用项目且未返回默认 `case.project` 时，选定其中的 `code` 作为 `run_team_test_case` 的 `project` 参数。旧版平台未返回项目列表时省略该参数。
 
-个人板的上位机脚本会直接在工位运行。使用主用户的 HTTPS MCP 连接，传板卡和连接编号读取详情，检查 `case.pc_shell_access="allowed"` 且 `case.runnable=true`。再用 `get_team_test_case_authoring(view="script", case_code=原编号)` 读取完整脚本，确认 `content_sha` 和 `case.script_sha256` 相同。核对内容和目标后把该摘要作为 `script_sha256` 传给 `run_team_test_case`。普通板卡授权不能批准上位机脚本。多板运行时每板独立核对并分配一个请求编号，分别查询原任务。
+个人板的上位机脚本会直接在工位运行。使用主用户的 HTTPS MCP 连接或已确认该脚本的单板调试授权，传板卡和连接编号读取详情，检查 `case.pc_shell_access="allowed"` 且 `case.runnable=true`。再用 `get_team_test_case_authoring(view="script", case_code=原编号)` 读取完整脚本，确认 `content_sha` 和 `case.script_sha256` 相同。核对内容和目标后把该摘要作为 `script_sha256` 传给 `run_team_test_case`。普通板卡授权不能批准上位机脚本。多板运行时每板独立核对并分配一个请求编号，分别查询原任务。
 
 使用已登记板卡或全部设备范围的 Agent 令牌，按下面的顺序调用。工位负责取得执行占用，板卡应处于空闲状态。
 
@@ -459,8 +468,9 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `run_local_test_case` / `get_local_test_round` | 在当前连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号。单板维护者可通过原凭证读取任务轮次和该轮串口输出 |
 | `get_team_test_case_authoring` | 临时作者可读取分类、定义、脚本规范和自己的回执。主用户可查询 TitanX 用例、草稿、分类、评审人、规范、脚本、机房设备、验证与提交回执 |
 | `create_team_test_case` / `submit_team_test_case_review` | 在 TitanX 创建团队用例，按当前版本送审并通知评审人 |
+| `update_team_test_case` | 工位主用户或单板调试者按当前版本修改原用例的名称、前置条件或完整步骤和预期 |
 | `self_review_team_test_case` | 工位主用户确认后，对本人负责的一条用例或草稿执行快速评审 |
-| `submit_team_test_case_script` | 提交完整 Shell 脚本，启动机房验证。有效脚本可自动合入 GitLab |
+| `submit_team_test_case_script` | 提交完整 Shell 脚本，在个人板或机房设备上验证。有效脚本可自动合入 GitLab |
 | `inspect_team_test_failure` / `retry_team_test_case` | 核对原 TitanX 失败轮次及板卡，按同一份失败记录提交复测并保留关联 |
 | `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。与网页共用桌面权限，可设为仅观察、按输入类型限次或允许全部桌面输入。更新需要用例编号和当前版本 |
 | `get_visual_login_account` / `save_visual_login_account` / `set_visual_login_access` / `remove_visual_login_account` | 主访问客户端可查看、保存或轮换图形登录专用账号，调整运行权限或移除工位记录。保存新口令使用当前连接和 `revision`，首次配置用空版本。单板维护者可用 `get_visual_login_account` 查看授权板卡的账号就绪状态和运行许可。回执不含口令，板端账号由板端维护 |

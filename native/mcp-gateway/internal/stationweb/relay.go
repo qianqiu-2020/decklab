@@ -103,7 +103,7 @@ func (c *invocation) directory(m object) (object, error) {
 			if item["serial"] == g.Serial && !one(str(link, "state"), "mismatch", "ambiguous") {
 				keep = append(keep, item)
 			}
-		} else if g.Scope == "device" {
+		} else if g.Scope == "device" || g.DebugBinding() != nil {
 			if item["serial"] == g.Serial {
 				keep = append(keep, item)
 			}

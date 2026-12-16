@@ -549,7 +549,14 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await evaluate("q('#team-ai-access').click()");
   await ready("q('.team-ai-access')?.textContent.includes('不能评审、提交脚本或操作设备')",'case grant scope');
   assert.equal(await evaluate("!!q('#team-ai-grant')"),await evaluate("location.protocol==='https:'"));
-  await evaluate("q('#team-ai-access').click(); q('#team-new').click()");
+  await evaluate("fill('#team-ai-mode','debugger')");
+  await ready("q('.team-ai-access')?.open && q('#team-ai-board')?.options.length>1",'online boards for case debugging');
+  assert.equal(await evaluate("q('#team-ai-board').value==='' && q('#team-ai-confirm').disabled && q('#team-ai-script').disabled"),true);
+  assert.equal(await evaluate("q('.team-ai-access').scrollWidth<=q('.team-ai-access').clientWidth+1"),true);
+  await snap('case-debug');
+  await evaluate("q('#team-ai-close').click();q('#team-ai-access').click()");
+  assert.equal(await evaluate("q('#team-ai-mode').value"),'author','reopening defaults to definitions only');
+  await evaluate("q('#team-ai-close').click();q('#team-new').click()");
   await ready("!!q('#team-author [name=name]')",'author form');
   await evaluate(`fill('#team-author [name=name]','检查终端输出');
     fill('[name=code_prefix]','os_ui');fill('#team-author [name=level]','系统');

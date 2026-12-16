@@ -1477,7 +1477,7 @@ print(json.dumps(dict(event='result', result=result)))
             payload = {'jsonrpc':'2.0', 'id':1, 'method':'tools/list', 'params':{}}
             tools = {t['name'] for t in request('/mcp', payload)['result']['tools']}
             self.assertTrue({'list_devices','list_tasks','enter_bound_board_download','prepare_direct_upload'} <= tools)
-            authoring = {'get_team_test_case_authoring', 'create_team_test_case',
+            authoring = {'get_team_test_case_authoring', 'create_team_test_case', 'update_team_test_case',
                          'submit_team_test_case_review', 'self_review_team_test_case',
                          'submit_team_test_case_script'}
             self.assertTrue(authoring <= tools)

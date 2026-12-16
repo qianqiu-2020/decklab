@@ -102,6 +102,8 @@ func serveCatalog(c catalog) (http.Handler, error) {
 		p := c.FlashPrompt
 		if scope == stationaccess.CaseMCP {
 			instructions = "Team case definitions only. Search by name and read options before creation. Present the steps and expected results for confirmation. A definition may take effect immediately. Scripts, reviews and devices are not authorized. For ambiguous writes query the original receipt, never resubmit."
+		} else if scope == stationaccess.CaseDebugMCP {
+			instructions = "Single personal board for TitanX case development. Start with list_devices. Read options and search by name before creating. Keep the create request_id as creation_request_id for editing or submitting that case. You may also edit the existing case authorized by the owner. Read the current revision before updates. Confirm changes, reboots and automatic merges with the user. Check verification using the submit request_id and verify_id, then check the merge and run a separate plan. Host scripts require an exact owner-approved code and digest. Query original receipts after ambiguous writes. Never repeat an uncertain submission."
 		} else if p != nil && p.Name == "decklab-flash" && p.Text != "" && canFlash &&
 			!slices.Contains(c.ToolExclusions[scope], "start_flash") &&
 			(scope == "owner" || !slices.Contains(c.OwnerTools, "start_flash")) {
@@ -122,6 +124,7 @@ func serveCatalog(c catalog) (http.Handler, error) {
 	}
 	scoped, owner := newServer(""), newServer("owner")
 	authors := newServer(stationaccess.CaseMCP)
+	debuggers := newServer(stationaccess.CaseDebugMCP)
 	serversByGrant := make(map[string]*mcp.Server)
 	for scope, excluded := range c.ToolExclusions {
 		if scope != "owner" && len(excluded) > 0 {
@@ -143,6 +146,9 @@ func serveCatalog(c catalog) (http.Handler, error) {
 		if stationaccess.CaseTool(tool.Name) {
 			authors.AddTool(tool, handler)
 		}
+		if stationaccess.CaseDebugTool(tool.Name) {
+			debuggers.AddTool(tool, handler)
+		}
 		if !restricted[tool.Name] {
 			scoped.AddTool(tool, handler)
 			for scope, server := range serversByGrant {
@@ -158,6 +164,9 @@ func serveCatalog(c catalog) (http.Handler, error) {
 		}
 		if r.Header.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseMCP {
 			return authors
+		}
+		if r.Header.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseDebugMCP {
+			return debuggers
 		}
 		if server := serversByGrant[r.Header.Get("X-DeckLab-MCP-Grant-Scope")]; server != nil {
 			return server
@@ -175,7 +184,7 @@ func serveCatalog(c catalog) (http.Handler, error) {
 			return
 		}
 		limit := int64(65536)
-		if r.Header.Get("X-DeckLab-MCP-Owner") == "1" {
+		if r.Header.Get("X-DeckLab-MCP-Owner") == "1" || r.Header.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseDebugMCP || r.Header.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseMCP {
 			// The authenticated Web proxy has already checked the tool name.
 			limit = 512 << 10
 		}

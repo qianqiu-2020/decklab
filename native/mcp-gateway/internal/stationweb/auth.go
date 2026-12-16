@@ -235,13 +235,24 @@ func (p principal) maintainer() bool {
 func (p principal) recovery() bool {
 	return p.member != nil && p.member.Role == "maintainer" || p.grant != nil && p.grant.Role == "maintainer" && p.grant.Scope != "connection"
 }
+func caseEndpoint(g *stationaccess.Grant, method, path string) bool {
+	if g.Role == stationaccess.CaseRole {
+		return path == "/api/team-test-cases" && one(method, "GET", "POST")
+	}
+	if g.Role != stationaccess.CaseDebugRole {
+		return false
+	}
+	return method == "GET" && one(path, "/api/devices", "/api/capabilities", "/api/team-test-cases", "/api/task") ||
+		method == "POST" && one(path, "/api/team-test-cases", "/api/task-start")
+}
+
 func (p principal) allows(method, path string, data object) bool {
 	if p.member != nil {
 		return p.member.Allows(method, path, data, false)
 	}
 	if g := p.grant; g != nil && g.Role != "" {
 		if g.Scope == stationaccess.CaseScope {
-			return g.Role == stationaccess.CaseRole && path == "/api/team-test-cases" && one(method, "GET", "POST")
+			return caseEndpoint(g, method, path)
 		}
 		return (stationaccess.Member{Role: g.Role}).Allows(method, path, data, true)
 	}
@@ -269,8 +280,8 @@ func (s *Server) resolve(r *http.Request) principal {
 			// Only MCP may use this grant. Re-check the bearer when the
 			// in-process MCP handler calls back into the shared API.
 			mcp := r.URL.Path == "/mcp" && s.secure(r)
-			api := r.URL.Path == "/api/team-test-cases" && ctx.Value(verifiedOrigin{}) == s
-			if password == "" || g.Role != stationaccess.CaseRole || !mcp && !api {
+			api := caseEndpoint(&g, r.Method, r.URL.Path) && ctx.Value(verifiedOrigin{}) == s
+			if password == "" || !one(g.Role, stationaccess.CaseRole, stationaccess.CaseDebugRole) || !mcp && !api {
 				return principal{}
 			}
 		}

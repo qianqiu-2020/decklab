@@ -285,3 +285,51 @@ func TestRedeemOnceAcrossConcurrentStores(t *testing.T) {
 		t.Fatal("lost allocation accepted")
 	}
 }
+
+func TestCaseDebugGrantBinding(t *testing.T) {
+	s := openFixture(t, filepath.Join(t.TempDir(), "grants"))
+	ctx := t.Context()
+	now := time.Unix(200, 0)
+	s.now = func() time.Time { return now }
+	ttl := int64(CaseTTL)
+	digest := strings.Repeat("d", 64)
+	valid := GrantRequest{Scope: CaseScope, Role: CaseDebugRole, Serial: "board", CaseCode: "DEMO_1", PCScriptSHA256: digest, TTL: &ttl}
+	for _, change := range []func(*GrantRequest){
+		func(r *GrantRequest) { r.Serial = "" }, func(r *GrantRequest) { r.Serial = "  " }, func(r *GrantRequest) { r.Issuer = "other" }, func(r *GrantRequest) { r.Key = "port" },
+		func(r *GrantRequest) { r.CaseCode = "" }, func(r *GrantRequest) { r.CaseCode = "other/case" }, func(r *GrantRequest) { r.PCScriptSHA256 = "short" },
+		func(r *GrantRequest) { r.Scope = "device"; r.Role = "maintainer" }, func(r *GrantRequest) { r.Role = CaseRole; r.Serial = "" }, func(r *GrantRequest) { r.TTL = nil },
+	} {
+		bad := valid
+		change(&bad)
+		if _, _, err := s.Issue(ctx, bad); err == nil {
+			t.Fatal("issued invalid debugger", bad)
+		}
+	}
+	token, g, err := s.Issue(ctx, valid)
+	if err != nil || !g.DebugBinding().AllowsPC("DEMO_1", digest) {
+		t.Fatal(err, g)
+	}
+	got, err := s.Lookup(ctx, token, "mcp", nil)
+	if err != nil || got.Actor != g.Actor || (got.Serial != "board" || got.CaseCode != "DEMO_1" || got.PCScriptSHA256 != digest || got.Role != CaseDebugRole) {
+		t.Fatal(err, got)
+	}
+	list, err := s.List(ctx, nil)
+	if err != nil || len(list) != 1 || list[0].DebugBinding() == nil || list[0].CaseCode != "DEMO_1" || list[0].PCScriptSHA256 != digest {
+		t.Fatal(err, list)
+	}
+	if _, err := s.Revoke(ctx, g.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Lookup(ctx, token, "mcp", nil); err == nil {
+		t.Fatal("revoked debugger allowed")
+	}
+	valid.CaseCode, valid.PCScriptSHA256 = "", ""
+	other, _, err := s.Issue(ctx, valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	if _, err := s.Lookup(ctx, other, "mcp", nil); err == nil {
+		t.Fatal("expired debugger allowed")
+	}
+}

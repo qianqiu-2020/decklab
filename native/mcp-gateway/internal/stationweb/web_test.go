@@ -518,3 +518,39 @@ func TestRetiredClientDownloads(t *testing.T) {
 		})
 	}
 }
+
+func TestCaseDebugGrantRequiresLiveIdentifiedBoard(t *testing.T) {
+	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/devices" {
+			t.Error(r.URL)
+		}
+		reply(w, 200, object{"devices": []object{
+			{"key": "port", "serial": "ok", "connection_id": "live", "alive": true},
+			{"key": "loose", "serial": "unverified", "connection_id": "live", "management_mode": "port", "alive": true},
+			{"key": "unplugged", "serial": "gone", "connection_id": "live", "alive": false},
+		}})
+	}, nil)
+	owner, err := s.cfg.Store.OpenAdmin(t.Context(), s.admin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const body = `{"scope":"team-cases","role":"debugger","key":"port","serial":"ok","connection_id":"live","confirmed":true,"case_code":"CASE_1","ttl":99999}`
+	issue := func(data string, status int) object {
+		t.Helper()
+		r := request("/api/agent-share", data)
+		r.TLS = &tls.ConnectionState{}
+		r.Header.Set("Origin", "https://"+r.Host)
+		r.AddCookie(&http.Cookie{Name: s.cookieName(r, "admin"), Value: owner})
+		return output(t, call(t, s, r, status))
+	}
+	issue(strings.Replace(body, "true", "false", 1), 400)
+	issue(strings.Replace(body, "live", "old", 1), 409)
+	issue(strings.Replace(body, "ok", "missing", 1), 409)
+	issue(strings.NewReplacer("port", "loose", "ok", "unverified").Replace(body), 409)
+	issue(strings.NewReplacer("port", "unplugged", "ok", "gone").Replace(body), 409)
+	result := issue(body, 200)
+	g, err := s.cfg.Store.Lookup(t.Context(), str(result, "token"), "mcp", nil)
+	if err != nil || g.Scope != stationaccess.CaseScope || g.Role != stationaccess.CaseDebugRole || g.Serial != "ok" || g.Connection != "" || g.Key != "" || g.CaseCode != "CASE_1" || g.Expires == nil || *g.Expires-g.Created != stationaccess.CaseTTL {
+		t.Fatal(err, g)
+	}
+}

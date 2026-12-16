@@ -25,7 +25,9 @@ import (
 )
 
 const (
-	grantFields      = "id,actor,scope,serial,created,expires,revoked,key,connection_id,revocation_generation,backend_confirmed_generation,name,issuer,role"
+	grantFields = "id,actor,scope,serial,created,expires,revoked,key,connection_id,revocation_generation,backend_confirmed_generation,name,issuer,role," +
+		"coalesce((SELECT case_code FROM case_debug_grants WHERE grant_id=grants.id),'')," +
+		"coalesce((SELECT pc_script_sha256 FROM case_debug_grants WHERE grant_id=grants.id),'')"
 	agentPrefix      = "decklab-ag-"
 	fleetPrefix      = "decklab-fleet-ag-"
 	allocationPrefix = "decklab-allocation-ag-"
@@ -38,21 +40,23 @@ var (
 )
 
 type Grant struct {
-	ID         string       `json:"id"`
-	Actor      string       `json:"actor"`
-	Scope      string       `json:"scope"`
-	Serial     string       `json:"serial"`
-	Created    int64        `json:"created"`
-	Expires    *int64       `json:"expires"`
-	Revoked    *int64       `json:"revoked"`
-	Key        string       `json:"key"`
-	Connection string       `json:"connection_id"`
-	Generation int64        `json:"revocation_generation"`
-	Confirmed  int64        `json:"backend_confirmed_generation"`
-	Name       string       `json:"name"`
-	Issuer     string       `json:"issuer"`
-	Role       string       `json:"role"`
-	Fleet      *Maintenance `json:"fleet_maintenance,omitempty"`
+	ID             string       `json:"id"`
+	Actor          string       `json:"actor"`
+	Scope          string       `json:"scope"`
+	Serial         string       `json:"serial"`
+	Created        int64        `json:"created"`
+	Expires        *int64       `json:"expires"`
+	Revoked        *int64       `json:"revoked"`
+	Key            string       `json:"key"`
+	Connection     string       `json:"connection_id"`
+	Generation     int64        `json:"revocation_generation"`
+	Confirmed      int64        `json:"backend_confirmed_generation"`
+	Name           string       `json:"name"`
+	Issuer         string       `json:"issuer"`
+	Role           string       `json:"role"`
+	CaseCode       string       `json:"case_code,omitempty"`
+	PCScriptSHA256 string       `json:"pc_script_sha256,omitempty"`
+	Fleet          *Maintenance `json:"fleet_maintenance,omitempty"`
 }
 
 type ListedGrant struct {
@@ -77,6 +81,7 @@ type Ticket struct {
 type GrantRequest struct {
 	Scope, Serial, Key, Connection string
 	Name, Issuer, Role             string
+	CaseCode, PCScriptSHA256       string
 	TTL                            *int64
 	Fleet                          *Ticket
 }
@@ -137,14 +142,38 @@ func name(value string, required bool) (string, error) {
 }
 
 func (g *Grant) destinations() []any {
-	return []any{&g.ID, &g.Actor, &g.Scope, &g.Serial, &g.Created, &g.Expires, &g.Revoked, &g.Key, &g.Connection, &g.Generation, &g.Confirmed, &g.Name, &g.Issuer, &g.Role}
+	return []any{&g.ID, &g.Actor, &g.Scope, &g.Serial, &g.Created, &g.Expires, &g.Revoked, &g.Key, &g.Connection, &g.Generation, &g.Confirmed, &g.Name, &g.Issuer, &g.Role, &g.CaseCode, &g.PCScriptSHA256}
+}
+
+func (g Grant) DebugBinding() *CaseDebug {
+	if g.Scope != CaseScope || g.Role != CaseDebugRole {
+		return nil
+	}
+	return &CaseDebug{Serial: g.Serial, CaseCode: g.CaseCode, PCScriptSHA256: g.PCScriptSHA256}
 }
 
 func (s *Store) Issue(ctx context.Context, req GrantRequest) (string, Grant, error) {
 	var g Grant
+	if (req.CaseCode != "" || req.PCScriptSHA256 != "") && (req.Scope != CaseScope || req.Role != CaseDebugRole) {
+		return "", Grant{}, ErrDenied
+	}
 	switch req.Scope {
 	case CaseScope:
-		if req.Role != CaseRole || req.Serial != "" || req.Connection != "" || req.Key != "" || req.Issuer != "" || req.Fleet != nil || req.TTL == nil || *req.TTL < 1 || *req.TTL > CaseTTL {
+		if req.Connection != "" || req.Key != "" || req.Issuer != "" || req.Fleet != nil || req.TTL == nil || *req.TTL < 1 || *req.TTL > CaseTTL {
+			return "", Grant{}, ErrDenied
+		}
+		switch req.Role {
+		case CaseRole:
+			if req.Serial != "" {
+				return "", Grant{}, ErrDenied
+			}
+		case CaseDebugRole:
+			binding := CaseDebug{Serial: req.Serial, CaseCode: req.CaseCode, PCScriptSHA256: req.PCScriptSHA256}
+			if !binding.Valid() {
+				return "", Grant{}, ErrDenied
+			}
+			g.Serial, g.CaseCode, g.PCScriptSHA256 = binding.Serial, binding.CaseCode, binding.PCScriptSHA256
+		default:
 			return "", Grant{}, ErrDenied
 		}
 	case "all":
@@ -223,6 +252,11 @@ func (s *Store) Issue(ctx context.Context, req GrantRequest) (string, Grant, err
  VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?)`, g.ID, hash(token), g.Actor, g.Scope, g.Serial, now, g.Expires, g.Key, g.Connection, g.Name, g.Issuer, g.Role)
 	if err != nil {
 		return "", Grant{}, err
+	}
+	if g.Scope == CaseScope && g.Role == CaseDebugRole {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO case_debug_grants (grant_id,case_code,pc_script_sha256) VALUES(?,?,?)", g.ID, g.CaseCode, g.PCScriptSHA256); err != nil {
+			return "", Grant{}, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return "", Grant{}, err

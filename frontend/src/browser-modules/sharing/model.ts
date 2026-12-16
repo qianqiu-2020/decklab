@@ -45,7 +45,9 @@ export interface Grant {
   name?: string;
   issuer?: string;
   issuer_name?: string | null;
-  role?: Role | 'author' | '';
+  role?: Role | 'author' | 'debugger' | '';
+  case_code?: string;
+  pc_script_sha256?: string;
   created: number;
   expires?: number | null;
   revoked?: number | null;

@@ -41,7 +41,7 @@ interface Options {
 }
 type Item = Details['case'];
 
-function targets(devices:readonly StationDevice[], ports = false):Target[] {
+export function targets(devices:readonly StationDevice[], ports = false):Target[] {
   // A port alias describes an attachment, not a stable board identity.
   const seen = devices.filter(b => b.alive && !b.registry_degraded && !b.needs_provisioning &&
     b.key?.trim() && b.connection_id?.trim() && (ports ?
@@ -85,7 +85,7 @@ function confirmLocal(item:Case, selected:Target[], ports:boolean, rounds:number
     selected.length + (en ? ' boards × ' : ' 块板卡 × ') + rounds + (en ? ' rounds' : ' 轮'),
     ...selected.map(b => (b.label || b.key) + ' · ' + b.serial)].join('\n');
 }
-function same(board:Target, list:Target[]) {
+export function same(board:Target, list:Target[]) {
   return list.some(b => b.key === board.key && b.serial === board.serial && b.connection_id === board.connection_id &&
     b.by_path === board.by_path);
 }

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationaccess"
 )
 
 type verifiedOrigin struct{}
@@ -135,7 +137,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnos
 		return
 	}
 	limit := int64(mcpBodyLimit)
-	if owner && r.Method == "POST" {
+	if (owner || p.grant != nil && p.grant.Scope == stationaccess.CaseScope) && r.Method == "POST" {
 		limit = teamAuthorLimit
 	}
 	if r.ContentLength > limit {
@@ -151,7 +153,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnos
 	method = str(request, "method")
 	if len(b) > mcpBodyLimit {
 		params, _ := request["params"].(object)
-		if method != "tools/call" || !one(str(params, "name"), "create_team_test_case", "submit_team_test_case_script") {
+		if method != "tools/call" || !one(str(params, "name"), "create_team_test_case", "update_team_test_case", "submit_team_test_case_script") {
 			reject(413, "MCP request body too large", "")
 			return
 		}
