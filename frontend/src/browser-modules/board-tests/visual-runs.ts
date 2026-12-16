@@ -10,10 +10,10 @@ function verdictSummary(counts: Record<string, number>) {
     .map(([key, label]) => label + ' ' + counts[key]);
 }
 
-function resultSummary(run: VisualRun) {
+function resultCounts(run: VisualRun) {
   const counts: Record<string, number> = {};
   for (const {verdict} of run.results) counts[verdict] = (counts[verdict] || 0) + 1;
-  return verdictSummary(counts).join(' · ');
+  return counts;
 }
 
 interface TeamReceipt {
@@ -36,12 +36,15 @@ function teamSummary(run: TeamReceipt, running: boolean, completed: number, tota
     !running && total > completed && (stoppedAt ? '未执行 ' : '未完成 ') + (total - completed) + ' 步'].filter(Boolean).join(' · ');
 }
 
+function teamCompleted(run: VisualRun) {
+  return run.results.filter(row => row.id.startsWith(run.case_id + '-')).length;
+}
+
 export function progress(run: VisualRun, running: boolean) {
   if (run.team_case) {
-    const completed = run.results.filter(row => row.id.startsWith(run.case_id + '-')).length;
-    return teamSummary(run, running, completed, run.team_case.steps.length);
+    return teamSummary(run, running, teamCompleted(run), run.team_case.steps.length);
   }
-  return [run.results.length + ' / ' + run.cases.length, !running && resultSummary(run)].filter(Boolean).join(' · ');
+  return [run.results.length + ' / ' + run.cases.length, !running && verdictSummary(resultCounts(run)).join(' · ')].filter(Boolean).join(' · ');
 }
 
 export interface VisualCase extends VisualInputPolicy {
@@ -94,6 +97,24 @@ export interface VisualHistory extends TeamReceipt {
   team_total?: number;
   team_completed?: number;
   verdicts: Record<string, number>;
+}
+
+// A page and a polled receipt can cross in flight. Never roll a newer row
+// back to queued, or let a late page undo a terminal result.
+export function syncHistory(rows: VisualHistory[], run?: VisualRun) {
+  if (!run) return;
+  const row = rows.find(item => item.run_id === run.run_id);
+  if (!row || !['queued', 'running'].includes(row.state) || row.completed > run.results.length ||
+    row.state === 'running' && run.state === 'queued') return;
+  row.state = run.state;
+  row.completed = run.results.length;
+  row.verdicts = resultCounts(run);
+  if (run.team_case) {
+    row.team_completed = teamCompleted(run);
+    row.team_total = run.team_case.steps.length;
+    row.team_verdict = run.team_verdict;
+    row.team_stopped_at = run.team_stopped_at;
+  }
 }
 
 function caseScreenshots(runId: string, caseId: string, result?: VisualResult) {

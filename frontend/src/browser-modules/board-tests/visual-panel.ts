@@ -412,6 +412,8 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       const seen = new Map(visualHistory.rows.map(run => [run.run_id, run]));
       for (const run of data.runs) seen.set(run.run_id, run);
       visualHistory.rows = [...seen.values()];
+      visualRuns.syncHistory(visualHistory.rows, visualLatest?.data);
+      if (visualFocus !== visualLatest) visualRuns.syncHistory(visualHistory.rows, visualFocus?.data);
       visualHistory.status = visualHistory.rows.length ? '' : '这块板还没有图形用例执行记录。';
       visualHistory.next = data.next === before ? '' : data.next;
     } catch (error) {
@@ -498,6 +500,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       throw new Error('任务响应与请求不匹配');
     }
     observation.data = run;
+    visualRuns.syncHistory(visualHistory.rows, run);
     observation.problem = '';
     observation.uncertain = false;
     observation.busy = run.state === 'running' || run.state === 'queued';

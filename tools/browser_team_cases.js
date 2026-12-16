@@ -116,7 +116,8 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
           local.team_stopped_at = signIn ? 'TX-1-1' : undefined;
         }
         if (url.searchParams.has('serial')) return Promise.resolve(Response.json({runs:[{...local, team_case:undefined,
-          created:1, title:visual.name, team_completed:1, team_total:3, completed:2, total:4, verdicts:{PASS:1, FAIL:1}}]}));
+          created:1, title:visual.name, team_completed:local.state === 'running' ? 0 : 1, team_total:3,
+          completed:local.results.length, total:4, verdicts:{}}]}));
         return Promise.resolve(Response.json(local));
       }
       if (url.pathname === '/api/task-start') {
@@ -354,14 +355,15 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   assert.match(localId, /^[a-f0-9]{32}$/);
   assert.deepEqual(localRequest, {key:boardKey,serial,connection_id:connection, stage:'team-login-desktop',case_id:'TX-1',
     visual_sha256:'b'.repeat(64),login_account_revision:'c'.repeat(64),revision:'fixture-catalogue',camera_test_card:false});
+  await evaluate(`localNode('history').click()`);
+  await until(() => evaluate(`localNode('history-list').textContent.includes('步骤 0 / 3')`), 'history while running');
   await evaluate(`teamFixture.finished=true`);
   await until(() => evaluate(`localNode('status').textContent.includes('步骤 1 / 3 · 用例失败') &&
     localNode('status').textContent.includes('未执行 2 步') && !localNode('run').disabled`), 'login cannot inflate the step count');
   assert.deepEqual(await evaluate(`Array.from(localNode('results').querySelectorAll('summary'), row=>row.textContent)`),
     ['登录桌面 · 通过','打开画板 · 失败','选择画笔 · 未执行','画一条线 · 未执行']);
-  await evaluate(`localNode('history').click()`);
-  await until(() => evaluate(`localNode('history-list').textContent.includes('步骤 1 / 3 · 用例失败') &&
-    localNode('history-list').textContent.includes('b'.repeat(12))`), 'history retains the team version and verdict');
+  assert.ok(await evaluate(`localNode('history-list').textContent.includes('步骤 1 / 3 · 用例失败') &&
+    localNode('history-list').textContent.includes('b'.repeat(12))`), 'the open history row must follow the live step count and final verdict');
   if (saveScreenshot) await saveScreenshot('team-visual-stopped.png');
   assert.equal(await evaluate("localNode('browser').value"), '');
   await evaluate(`teamFixture.loseReply=false;localNode('history').click();
