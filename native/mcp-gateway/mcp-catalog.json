@@ -713,7 +713,7 @@
     },
     {
       "name": "start_visual_case_run",
-      "description": "Start a registered graphical case or stage. Use post-setup without a case_id for login and desktop together. Supply the current attachment, catalogue revision and a fresh 32-character lowercase hex run_id. Poll get_visual_case_run with the same ID after a lost receipt. A device grant can reuse its execution lease for one selected desktop case. Set camera_test_card only after confirming a connected camera aimed solely at the test card.",
+      "description": "Start a registered graphical case or stage. Supply the current attachment, local catalogue revision and a fresh 32-character lowercase hex run_id. Use desktop with a case_id for one case, post-setup without a case_id for login and desktop together. Owners can run one reviewed team case locally on an already signed-in desktop with team-desktop, case_id TX-<id> and visual_sha256 from get_team_test_case. No remote plan is created. Owners may name a preferred_app for a selected desktop case if unspecified in the definition. Poll get_visual_case_run with the same ID after a lost receipt. A device grant can reuse its execution lease for one selected desktop case. Set camera_test_card only after confirming a connected camera aimed solely at the test card.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -745,9 +745,21 @@
               "setup",
               "desktop",
               "login",
-              "post-setup"
+              "post-setup",
+              "team-desktop"
             ],
             "title": "Stage"
+          },
+          "visual_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Reviewed Team Case Digest"
+          },
+          "preferred_app": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "title": "Preferred Application Name"
           },
           "case_id": {
             "anyOf": [

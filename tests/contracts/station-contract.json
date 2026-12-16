@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "43a979f5cef19fce4b72bb4a58c798ed898a4b8be9be8dd8cdae91cbb6cb8aa4",
+ "catalog_sha256": "2dff36cc3ff15bdd421c47063712f59cad4b8af05e0b759e9008d9380860e5e8",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -9061,9 +9061,21 @@
         "setup",
         "desktop",
         "login",
-        "post-setup"
+        "post-setup",
+        "team-desktop"
        ],
        "title": "Stage"
+      },
+      "visual_sha256": {
+       "type": "string",
+       "pattern": "^[a-f0-9]{64}$",
+       "title": "Reviewed Team Case Digest"
+      },
+      "preferred_app": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 80,
+       "title": "Preferred Application Name"
       },
       "case_id": {
        "anyOf": [

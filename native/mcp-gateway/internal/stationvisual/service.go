@@ -57,6 +57,7 @@ func problem(status int, message string) error { return &Error{Status: status, M
 
 var runPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 var casePattern = regexp.MustCompile(`^[A-Z0-9_-]{1,40}$`)
+var appNamePattern = regexp.MustCompile(`^[\pL\pN][\pL\pM\pN ._+()（）-]{0,79}$`)
 var accountPattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 var bootPattern = regexp.MustCompile(`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)

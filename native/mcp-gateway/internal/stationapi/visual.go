@@ -23,6 +23,7 @@ func VisualTool(name string) bool {
 }
 
 var visualRevision = regexp.MustCompile("^[a-f0-9]{64}$")
+var visualTeamCase = regexp.MustCompile(`^TX-[1-9][0-9]*$`)
 
 // The public tool schema has a flat object root for MCP clients. Require
 // one complete form here, and pass both through when supplied so the Web
@@ -153,6 +154,22 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		}
 		return result, err
 	}
+	if name == "start_visual_case_run" {
+		team := args["stage"] == "team-desktop"
+		if (team || args["preferred_app"] != nil || args["visual_sha256"] != nil) && s.actor != "web" {
+			return nil, errOwner
+		}
+		if team {
+			if !visualTeamCase.MatchString(str(args, "case_id")) || !visualRevision.MatchString(str(args, "visual_sha256")) {
+				return nil, errors.New("For team-desktop, supply TX-<id> and visual_sha256 from get_team_test_case")
+			}
+		} else if args["visual_sha256"] != nil {
+			return nil, errors.New("Only team-desktop accepts visual_sha256")
+		}
+		if args["preferred_app"] != nil && ((!team && args["stage"] != "desktop") || str(args, "case_id") == "" || strings.TrimSpace(str(args, "preferred_app")) == "") {
+			return nil, errors.New("Supply preferred_app only for a selected desktop case")
+		}
+	}
 	client, unlock, e := s.Write(a, args)
 	if e != nil {
 		return nil, e
@@ -174,7 +191,7 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		}
 		return result, err
 	}
-	d := fields("run_id", "revision", "stage", "camera_test_card")
+	d := fields("run_id", "revision", "stage", "camera_test_card", "preferred_app", "visual_sha256")
 	d["case_id"] = args["case_id"]
 	if d["camera_test_card"] == nil {
 		d["camera_test_card"] = false

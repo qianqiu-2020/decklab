@@ -2159,8 +2159,9 @@ dialog :is(button,input,textarea,select){max-width:100%}
 #board-tests-visual-list>.ft-field:first-child select{flex:1}
 .visual-login-first{margin-top:10px}
 .visual-login-first .log-note{font-size:12px}
-.visual-login-first select{color:var(--ink);background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;
-  padding:6px 9px;font:inherit;font-size:13px}
+.case-app-option{font-size:13px;color:var(--ink-2)}
+.case-app-option input{color:var(--ink);background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;
+  padding:7px 9px;font:inherit;max-width:100%;min-width:0}
 #board-tests-visual-feedback>.ft-check{margin-top:12px}
 #board-tests-visual-login[open] summary{font-weight:600}
 #board-tests-visual-login p{color:var(--ink-2)}

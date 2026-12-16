@@ -55,6 +55,18 @@ class ContractSnapshotTest(unittest.TestCase):
         for field in item['properties'].values():
             self.assertEqual((field['type'], field['minLength']), ('string', 1))
 
+    def test_visual_case_run_accepts_a_reviewed_team_reference(self):
+        tools = {t['name']: t for t in tool_catalog()['tools']}
+        schema = tools['start_visual_case_run']['inputSchema']
+        self.assertFalse(schema['additionalProperties'])
+        fields = schema['properties']
+        self.assertEqual(set(fields['stage']['enum']), {'setup', 'desktop', 'login', 'post-setup', 'team-desktop'})
+        self.assertEqual(fields['visual_sha256']['pattern'], '^[a-f0-9]{64}$')
+        self.assertEqual(fields['preferred_app']['maxLength'], 80)
+        self.assertNotIn('team_case', fields)
+        for name in ('preferred_app', 'visual_sha256'):
+            self.assertNotIn(name, schema['required'])
+
     def test_flash_guide_hints_are_optional_and_limited_to_planning_tools(self):
         catalog = tool_catalog()
         uri = 'decklab://guides/flash'

@@ -99,8 +99,8 @@ func TestVisualTeamBrowserPreference(t *testing.T) {
 		t.Fatal("preference changed the reviewed snapshot or was not recorded")
 	}
 	for _, c := range rows(run["cases"]) {
-		if !strings.Contains(str(c, "steps"), "Firefox") {
-			t.Fatal("preference missing from execution instructions")
+		if strings.Contains(str(c, "steps"), "Firefox") {
+			t.Fatal("run preferences must not be copied into the archived steps")
 		}
 	}
 	req["preferred_browser"] = "Chromium"

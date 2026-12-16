@@ -49,7 +49,7 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 ```
 
 1. 保存返回的 `id` 和 `version`。调用 `list_visual_cases` 确认保存内容并读取目录 `revision`。单步沿用 `steps` 和 `assertion`。多步传 2 至 16 组操作和预期，整条用例共用输入次数，得到一个总判定。
-2. 核对桌面已登录且允许 Agent 访问。调用 `start_visual_case_run`，传入 `device`、`connection_id`、新的 32 位小写十六进制 `run_id`、目录 `revision`、`stage="desktop"` 和刚保存的 `case_id`。漏填用例编号会选择整个内置阶段。
+2. 核对桌面已登录且允许 Agent 访问。调用 `start_visual_case_run`，传入 `device`、`connection_id`、新的 32 位小写十六进制 `run_id`、目录 `revision`、`stage="desktop"` 和刚保存的 `case_id`。漏填用例编号会选择整个内置阶段。主用户可用 `preferred_app` 补充用例未指定的应用名称，只影响本次单项运行。
 3. 用原 `run_id` 调用 `get_visual_case_run`，即使提交响应丢失也先查这个编号。任务完成后还要看 `results` 中的 `verdict`、输入回执、桌面清理及板卡释放情况。`completed` 表示执行结束，判定可能为失败或无结论。
 4. 用 `get_visual_case_replay(run_id, case_id)` 查步骤，再传入对应 `frame_id` 看原图。核对操作前后画面，分清是预期写错、执行器点错，还是产品行为异常。保留失败记录。
 5. 要修改时，把原 `case_id`、最新 `version` 和完整定义交给 `save_visual_case`。只传单步文本会把多步替换为单步。遇到版本冲突先读回并核对差异。确认上轮结束后，使用新目录版本和新运行编号复测。
@@ -68,7 +68,15 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
    用同一授权调用 `get_team_test_round(device, task_id, round_number)` 查看本轮记录。脚本用例结束后可以查看命令、标准输出和同期串口。个人图形用例在执行中就能查看已到达的日志和 `plan_url`。首条日志到达前可能返回 404。`pending=true` 表示仍在等待最终回执，日志中的文字不决定通过与否。
 4. 用相同的板卡和 `get_task(device, task_id)` 查看进度。若提交回执丢失，用 `get_task(device=device, request_id=request_id)` 找回原任务。完成后可读取 `result.platform_task_id` 和 `result.recent_rounds` 核对 TitanX 计划和逐轮结果。
 
-本地 Shell 和内置用例的历史轮次由主访问工具 `get_local_test_round(device, task_id, round_number)` 读取。工具与网页使用同一个归档查询。若返回 `serial_artifact`，用 `read_download_artifact` 从 `offset` 开始读取，最多读取该轮的 `size` 个字节。`sha256` 对应串口归档整个文件。
+**在 DeckLab 复测同一条团队图形用例**。主用户先用 `get_team_test_case` 指定板卡、当前连接和用例编号，核对评审状态、操作和预期。确认个人接入、已登录的桌面和图形权限可用。再通过 `list_visual_cases` 读取本地目录版本。以编号 42 为例，调用 `start_visual_case_run` 时传入以下参数。
+
+- `device`、`connection_id`、新的 `run_id` 和本地目录 `revision`。
+- `stage="team-desktop"`、`case_id="TX-42"` 和刚读到的 `case.visual_sha256` 作为 `visual_sha256`。
+- 用例未指定应用时可填写 `preferred_app`。比较两次运行前确认使用同一款应用和相同的初始状态。
+
+工位重新读取已评审的版本，核对摘要后在本地逐步执行，不创建 TitanX 计划。要对比两次结果，先确认两边的定义摘要一致。用 `get_visual_case_run` 读取本地的 `results` 和 `team_verdict`，用结果中的步骤编号作为 `get_visual_case_replay` 的 `case_id`。登录和桌面清理单独核对。
+
+本地 Shell 和内置用例的历史轮次由 `get_local_test_round(device, task_id, round_number)` 读取。工具与网页使用同一个归档查询。若返回 `serial_artifact`，用 `read_download_artifact` 从 `offset` 开始读取，最多读取该轮的 `size` 个字节。`sha256` 对应串口归档整个文件。
 
 工位主访问凭据可以用 `list_team_test_groups` 查看网页用例库中的用例组，再用
 `list_team_test_group_members(group_id)` 读取组内用例、执行顺序和各自配置的轮次。

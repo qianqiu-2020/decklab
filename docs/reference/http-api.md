@@ -1454,12 +1454,14 @@ the original digest, a separate result per step, and the final
 and `lease_released`. History counts `team_completed` and `team_total`
 exclude the optional login.
 
-Both team stages accept an optional `preferred_browser` (`Firefox`,
-`Chromium` or `GNOME Web`). Omit it to follow the case as written.
-This preference guides the local model only where the case leaves the
-browser unspecified. It is recorded in the receipt and history, belongs
-to the run identity and leaves the reviewed case digest unchanged.
-Check the screenshots to confirm which application actually ran.
+The station owner can set `preferred_app` for a single desktop case
+with or without login, including either team stage. Use an application
+name of up to 80 characters. Omit it to follow the case as written.
+The local model uses the name only when the definition leaves the
+application unspecified. The name belongs to the run identity, receipt
+and history. It leaves the case definition and digest unchanged.
+Check screenshots to confirm which application actually ran.
+Older team clients may still send `preferred_browser` on its own.
 
 An existing device-granted scheduler can pass its `execution_lease` for one
 desktop case. The runner verifies and reuses that proof. The scheduler owns release
@@ -1549,7 +1551,10 @@ The board-command task IDs let the caller retrieve both original readbacks.
 The run records an identity error when a readback fails or the values change.
 
 The matching MCP tools are `list_visual_cases`, `start_visual_case_run`,
-and `get_visual_case_run`.
+and `get_visual_case_run`. On an already signed-in desktop the owner
+can select `team-desktop` through MCP. The single-case login variants
+require the Web workflow. [Authoring and replay](../modules/mcp.md#让开发者的-ai-编写调试和运行用例)
+covers editing, version checks and original screenshots.
 
 ## Web sharing and Agent grants
 

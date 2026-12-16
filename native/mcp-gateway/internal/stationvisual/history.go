@@ -101,6 +101,9 @@ func (s *Service) History(serial, before string) (Object, error) {
 		for _, k := range []string{"run_id", "title", "stage", "state", "created"} {
 			row[k] = m[k]
 		}
+		if app := str(m, "preferred_app"); app != "" {
+			row["preferred_app"] = app
+		}
 		cases, results := rows(m["cases"]), rows(m["results"])
 		if obj(m, "team_case") != nil {
 			for _, k := range []string{"case_id", "visual_sha256", "preferred_browser", "team_verdict", "team_stopped_at"} {

@@ -4,6 +4,7 @@ package stationvisual
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strings"
 	"time"
@@ -270,9 +271,20 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 			}
 			continue
 		}
-		if name != "" {
+		// Add run-specific context only to the model input. Archived steps
+		// and the reviewed definition remain directly comparable.
+		app := str(w.record, "preferred_app")
+		if app == "" {
+			app = str(w.record, "preferred_browser")
+		}
+		if name != "" || app != "" {
 			c = maps.Clone(c)
+		}
+		if name != "" {
 			c["steps"] = strings.ReplaceAll(str(c, "steps"), "{sample}", paths[name])
+		}
+		if app != "" && c["session"] == "desktop" {
+			c["steps"] = fmt.Sprintf("本轮目标应用名称为 %q，仅在用例未点名应用且类型匹配时使用。不得改变用例的步骤或预期结果。目标应用不可用时报告 INCONCLUSIVE，不要安装或更改系统默认应用。\n%s", app, str(c, "steps"))
 		}
 		if err = b.lease(ctx, "renew"); err != nil {
 			return err

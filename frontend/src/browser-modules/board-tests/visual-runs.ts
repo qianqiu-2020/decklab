@@ -20,9 +20,15 @@ function resultCounts(run: VisualRun) {
 interface TeamReceipt {
   case_id?: string | null;
   visual_sha256?: string;
+  preferred_app?: string;
   preferred_browser?: string;
   team_verdict?: string;
   team_stopped_at?: string;
+}
+
+export function appDescription(run: TeamReceipt) {
+  const name = run.preferred_app || run.preferred_browser;
+  return name && '目标应用 ' + name;
 }
 
 function teamSummary(run: TeamReceipt, running: boolean, completed: number, total: number) {
@@ -32,7 +38,6 @@ function teamSummary(run: TeamReceipt, running: boolean, completed: number, tota
   const verdict = run.team_verdict && verdicts[run.team_verdict];
   const outcome = verdict && (run.team_verdict !== 'PASS' || completed === total && total > 0) ? verdict : '无结论';
   return ['DeckLab 运行 TitanX #' + run.case_id?.slice(3), run.visual_sha256?.slice(0, 12),
-    run.preferred_browser && '偏好浏览器 ' + run.preferred_browser,
     '步骤 ' + completed + ' / ' + total, !running && '用例' + outcome, stopped,
     !running && total > completed && (stoppedAt ? '未执行 ' : '未完成 ') + (total - completed) + ' 步'].filter(Boolean).join(' · ');
 }
@@ -250,7 +255,7 @@ export function History({open, busy, rows, next, status, focusedId, liveId, task
       rows.map(run => h('li', {key:run.run_id},
         h('button', {type:'button', 'aria-current':focusedId === run.run_id ? 'true' : undefined,
           onClick:() => select(run.run_id)}, run.title),
-        h('p', {title:run.visual_sha256, 'data-state':run.state}, [historyDate.format(run.created * 1000), taskStates[run.state],
+        h('p', {title:run.visual_sha256, 'data-state':run.state}, [historyDate.format(run.created * 1000), taskStates[run.state], appDescription(run),
           run.visual_sha256 && run.team_total !== undefined && run.team_completed !== undefined
             ? teamSummary(run, run.state === 'running' || run.state === 'queued', run.team_completed, run.team_total)
             : [run.completed + ' / ' + run.total, ...verdictSummary(run.verdicts)].join(' · ')].filter(Boolean).join(' · '))))),

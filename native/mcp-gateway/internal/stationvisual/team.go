@@ -51,10 +51,6 @@ func teamSteps(payload Object, load LoadTeam) (Object, []Object, error) {
 	if len(steps) > 100 || !fits(name, 120) || strings.ContainsRune(name, 0) {
 		return nil, nil, problem(400, "团队用例超过本地执行范围（名称 120 字，最多 100 步）")
 	}
-	instructions := teamStepInstructions
-	if browser := str(payload, "preferred_browser"); browser != "" {
-		instructions += fmt.Sprintf("本轮未指定浏览器名称的操作统一使用 %s。用例明确指定的应用优先。若无法使用所选浏览器，请报告 INCONCLUSIVE，不要安装软件或更改系统默认浏览器。\n", browser)
-	}
 	business := make([]Object, 0, len(steps))
 	for i, step := range steps {
 		command, expected := str(step, "command"), str(step, "expected")
@@ -65,7 +61,7 @@ func teamSteps(payload Object, load LoadTeam) (Object, []Object, error) {
 		}
 		business = append(business, Object{
 			"id": fmt.Sprintf("%s-%d", ref, i+1), "title": title, "session": "desktop", "desktop": "interact",
-			"steps": instructions + message, "assertion": expected, "required_inputs": []any{},
+			"steps": teamStepInstructions + message, "assertion": expected, "required_inputs": []any{},
 		})
 	}
 	return def, business, nil

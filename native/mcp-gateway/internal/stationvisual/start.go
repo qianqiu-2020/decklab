@@ -81,9 +81,23 @@ func (s *Service) beginWithTeam(payload Object, principal string, board Object, 
 	if has(payload, "team_case") || !team && has(payload, "visual_sha256") {
 		return nil, nil, problem(400, "请从团队用例详情选择本地执行")
 	}
-	if browser, present := payload["preferred_browser"]; present {
-		if !team || browser != "Firefox" && browser != "Chromium" && browser != "GNOME Web" {
-			return nil, nil, problem(400, "请为团队图形用例选择支持的浏览器")
+	// A run can name an application, never an executable path or a command.
+	// Preserve the original field on requests from earlier workstation clients.
+	appKey := "preferred_app"
+	if has(payload, "preferred_browser") {
+		if !team || has(payload, appKey) {
+			return nil, nil, problem(400, "请只指定一个目标应用")
+		}
+		appKey = "preferred_browser"
+	}
+	app := str(payload, appKey)
+	if has(payload, appKey) {
+		if principal != "web" || fromAgent {
+			return nil, nil, problem(403, "仅工位主用户可以指定目标应用")
+		}
+		if !team && stage != "desktop" && stage != "login-desktop" || !casePattern.MatchString(str(payload, "case_id")) ||
+			app != strings.TrimSpace(app) || !appNamePattern.MatchString(app) {
+			return nil, nil, problem(400, "请为单项桌面用例填写应用名称，最多 80 字，不要填写路径或命令")
 		}
 	}
 	if team {
@@ -110,6 +124,7 @@ func (s *Service) beginWithTeam(payload Object, principal string, board Object, 
 		if previous["principal"] != principal || !maps.Equal(obj(previous, "board"), target) ||
 			previous["stage"] != stage || previous["case_id"] != selection || previous["revision"] != payload["revision"] ||
 			previous["visual_sha256"] != payload["visual_sha256"] || previous["preferred_browser"] != payload["preferred_browser"] ||
+			previous["preferred_app"] != payload["preferred_app"] ||
 			(previous["camera_test_card"] == true) != camera || !reflect.DeepEqual(publicProof(obj(previous, "external_lease")), publicProof(external)) ||
 			single && previous["account_binding"] != digest([]byte(id+accountRevision)) {
 			return nil, nil, problem(409, "运行编号已用于另一份图形测试")
@@ -228,9 +243,9 @@ func (s *Service) beginWithTeam(payload Object, principal string, board Object, 
 	if team {
 		record["team_case"], record["visual_sha256"] = definition, definition["visual_sha256"]
 		record["title"] = titles[stage] + " · " + str(definition, "name")
-		if browser := str(payload, "preferred_browser"); browser != "" {
-			record["preferred_browser"] = browser
-		}
+	}
+	if app != "" {
+		record[appKey] = app
 	}
 	if external != nil {
 		record["external_lease"] = publicProof(external)

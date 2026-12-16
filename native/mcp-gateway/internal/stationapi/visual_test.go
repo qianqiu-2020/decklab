@@ -56,6 +56,76 @@ func TestVisualNativeMCPSubmission(t *testing.T) {
 	}
 }
 
+func TestVisualNativeMCPOwnerDesktopCase(t *testing.T) {
+	var posts, reads atomic.Int32
+	hash, id := strings.Repeat("c", 64), strings.Repeat("a", 32)
+	const app = "示例应用 2.0"
+	args := Object{"device": serial, "connection_id": generation, "stage": "team-desktop", "revision": "first",
+		"case_id": "TX-42", "run_id": id, "visual_sha256": hash, "preferred_app": app}
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		enc := json.NewEncoder(w)
+		switch r.URL.Path {
+		case "/api/devices":
+			enc.Encode(Object{"devices": []Object{{"key": "demo", "alive": true, "connection_id": generation, "serial": serial}}})
+		case visualRunPath:
+			if r.Method == "POST" {
+				posts.Add(1)
+				var data Object
+				if json.NewDecoder(r.Body).Decode(&data) != nil || data["stage"] != "team-desktop" ||
+					data["case_id"] != "TX-42" || data["preferred_app"] != app || data["visual_sha256"] != hash || data["actor"] != "web" {
+					t.Error("missing team case, version, target application or owner")
+				}
+				w.WriteHeader(503)
+				return
+			}
+			receipt := Object{"run_id": id, "stage": "team-desktop", "revision": "first", "case_id": "TX-42", "camera_test_card": false,
+				"visual_sha256": hash, "preferred_app": app, "board": Object{"key": "demo", "serial": serial, "connection_id": generation}}
+			switch reads.Add(1) {
+			case 2:
+				receipt["preferred_app"] = "Other"
+			case 3:
+				receipt["visual_sha256"] = strings.Repeat("d", 64)
+			}
+			enc.Encode(receipt)
+		default:
+			t.Error("unexpected request")
+			w.WriteHeader(404)
+		}
+	})
+	s.actor = "decklab-mcp"
+	if _, e := s.Visual(t.Context(), "start_visual_case_run", args); !errors.Is(e, errOwner) {
+		t.Fatal("device grant unexpectedly accepted for local team execution")
+	}
+	s.actor = "web"
+	for _, fields := range []Object{
+		{"visual_sha256": nil}, {"visual_sha256": "bad"}, {"case_id": "42"}, {"case_id": "TX-0"},
+		{"stage": "desktop"}, {"stage": "login", "visual_sha256": nil}, {"preferred_app": " "},
+		{"stage": "desktop", "case_id": nil, "visual_sha256": nil},
+	} {
+		bad := maps.Clone(args)
+		maps.Copy(bad, fields)
+		if _, e := s.Visual(t.Context(), "start_visual_case_run", bad); e == nil {
+			t.Fatal("invalid team selection accepted", fields)
+		}
+	}
+	if posts.Load() != 0 || reads.Load() != 0 {
+		t.Fatal("attempted to submit an invalid case")
+	}
+	if receipt, e := s.Visual(t.Context(), "start_visual_case_run", args); e != nil || receipt["visual_sha256"] != hash {
+		t.Fatal("could not recover the matching owner receipt", e)
+	}
+	for i := 0; i < 2; i++ {
+		_, e := s.Visual(t.Context(), "start_visual_case_run", args)
+		var f *Failure
+		if !errors.As(e, &f) || f.Detail["code"] != "visual-run-unconfirmed" {
+			t.Fatal("accepted a different application or team definition")
+		}
+	}
+	if posts.Load() != 3 || reads.Load() != 3 {
+		t.Fatal("submission was retried")
+	}
+}
+
 func TestVisualNativeMCPScope(t *testing.T) {
 	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/visual-case-replay" || r.URL.Query().Get("before") != "3" || r.URL.Query().Get("recorded") != "1" || r.URL.Query().Has("frame_id") {

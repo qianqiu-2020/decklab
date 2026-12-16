@@ -57,7 +57,7 @@ func TestVisualNativeTeamSequence(t *testing.T) {
 			id := uid()
 			req := Object{"stage": "team-desktop", "run_id": id, "case_id": "TX-7", "visual_sha256": hash, "revision": catalogue["revision"]}
 			if test.name == "resume-login" {
-				req["preferred_browser"] = "Firefox"
+				req["preferred_app"] = "Document Viewer"
 			}
 			loginCount := 0
 			if test.name == "resume-login" || test.name == "login-frame-unavailable" {
@@ -110,6 +110,9 @@ func TestVisualNativeTeamSequence(t *testing.T) {
 			var calls int
 			model := &Model{Name: "test", Run: func(ctx context.Context, message, assertion string, d *stationagent.DesktopTurn, chats *stationagent.Chats, turn string) (Object, error) {
 				calls++
+				if strings.Contains(message, "Document Viewer") != (req["preferred_app"] != nil) {
+					return nil, errors.New("run-specific application was lost or leaked")
+				}
 				if calls > len(steps) || !strings.Contains(message, str(steps[calls-1], "command")) || !strings.Contains(assertion, str(steps[calls-1], "expected")) ||
 					d.SessionID == "" || d.SessionID != f.session || d.Mode != "interact" || f.opens != 1 || f.closed || f.released ||
 					d.Screenshot != nil || !d.CompareFirstInput || len(d.IntermediateScreenshots) != 0 {
@@ -170,8 +173,8 @@ func TestVisualNativeTeamSequence(t *testing.T) {
 			if err != nil || len(runs) != 1 || runs[0]["run_id"] != id || runs[0]["team_verdict"] != test.verdict || runs[0]["team_total"] != len(steps) || runs[0]["team_completed"] != calls {
 				t.Fatal("missing history or login counted as business step", err, runs)
 			}
-			if run["preferred_browser"] != req["preferred_browser"] || runs[0]["preferred_browser"] != req["preferred_browser"] {
-				t.Fatal("browser preference lost or leaked into another run")
+			if run["preferred_app"] != req["preferred_app"] || runs[0]["preferred_app"] != req["preferred_app"] {
+				t.Fatal("target application lost or leaked into another run")
 			}
 			if calls == 0 {
 				if run["state"] != "failed" || f.inputs != 0 || test.name == "preflight" && f.claimed || loginCount == 1 && (!f.closed || !f.released || !f.revoked) {

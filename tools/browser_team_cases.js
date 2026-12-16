@@ -12,7 +12,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     const fixture = window.teamFixture = {queries:[], starts:[], confirmations:[], denied:[], access:false, localRuns:[]};
     const previous = '9'.repeat(32);
     if (!scoped) sessionStorage.setItem('decklab-visual-run:' + scope.serial, previous);
-    const visual = {...members[0], name:'浏览器画板图形操作', personal:true, execution_mode:'ai_visual',
+    const visual = {...members[0], name:'画板绘制直线', personal:true, execution_mode:'ai_visual',
       review_status:2, reviewed:true, target:'desktop', desktop_access:'allowed', visual_sha256:'b'.repeat(64),
       steps:[{command:'打开画板',expected:'画板已打开'},{command:'选择画笔',expected:'画笔可用'},
         {command:'画一条线',expected:'出现直线'}]};
@@ -329,7 +329,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await evaluate(`teamFixture.override={};teamNode('list').querySelector('button').click()`);
   await until(() => evaluate(`teamNode('local-visual')?.checkVisibility()`), 'both visual executors');
   assert.ok(await evaluate(`!document.querySelector('.tx-personal-logs[open]') &&
-    teamNode('list').querySelector('[aria-current=true]').textContent.includes('浏览器画板图形操作') &&
+    teamNode('list').querySelector('[aria-current=true]').textContent.includes('画板绘制直线') &&
     teamNode('detail').querySelectorAll('.case-steps li').length === 3`), 'the selected case shows all steps above the fold without old logs');
   if (saveScreenshot) await saveScreenshot('team-visual-definition.png');
   const previousStarts = await evaluate('teamFixture.starts.length');
@@ -370,16 +370,16 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   assert.ok(await evaluate(`localNode('history-list').textContent.includes('步骤 1 / 3 · 用例失败') &&
     localNode('history-list').textContent.includes('b'.repeat(12))`), 'the open history row must follow the live step count and final verdict');
   if (saveScreenshot) await saveScreenshot('team-visual-stopped.png');
-  assert.equal(await evaluate("localNode('browser').value"), '');
+  assert.equal(await evaluate("localNode('app').value"), '');
   await evaluate(`teamFixture.loseReply=false;localNode('history').click();
-    localNode('browser').value='Firefox';localNode('browser').dispatchEvent(new Event('change',{bubbles:true}));
+    localNode('app').value=' 画板示例 2.0 ';localNode('app').dispatchEvent(new Event('input',{bubbles:true}));
     localNode('run').click();localNode('run').click()`);
   await until(() => evaluate(`localNode('status').textContent.includes('步骤 3 / 3 · 用例通过')`), 'same definition without login');
   const localRuns = await evaluate('teamFixture.localRuns');
   assert.equal(localRuns.length,2);
   assert.equal(localRuns[1].stage,'team-desktop');
-  assert.equal(localRuns[1].preferred_browser,'Firefox');
-  assert.ok(await evaluate(`localNode('status').textContent.includes('偏好浏览器 Firefox')`));
+  assert.equal(localRuns[1].preferred_app,'画板示例 2.0');
+  assert.ok(await evaluate(`localNode('status').textContent.includes('目标应用 画板示例 2.0')`));
   assert.equal(localRuns[1].visual_sha256,localRuns[0].visual_sha256);
   assert.ok(!('login_account_revision' in localRuns[1]));
   assert.equal(await evaluate('teamFixture.starts.length'),previousStarts);

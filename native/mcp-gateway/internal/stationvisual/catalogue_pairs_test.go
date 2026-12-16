@@ -51,11 +51,26 @@ func TestVisualNativeCustomStepPairs(t *testing.T) {
 	_, _, err = reloaded.begin(req, "web", testBoard(), false)
 	wantStatus(t, err, 409)
 	req["revision"] = catalogue["revision"]
+	req["preferred_app"] = "示例应用 2.0"
+	_, _, err = reloaded.begin(req, "shared-agent/demo", testBoard(), false)
+	wantStatus(t, err, 403)
+	_, _, err = reloaded.begin(req, "web", testBoard(), true)
+	wantStatus(t, err, 403)
+	for _, bad := range []any{"", " 任务", "a\nb", "app;foo", "bin/app", strings.Repeat("长", 81), nil, []any{"app"}} {
+		invalid := maps.Clone(req)
+		invalid["preferred_app"] = bad
+		_, _, err = reloaded.begin(invalid, "web", testBoard(), false)
+		wantStatus(t, err, 400)
+	}
+	group := maps.Clone(req)
+	delete(group, "case_id")
+	_, _, err = reloaded.begin(group, "web", testBoard(), false)
+	wantStatus(t, err, 400)
 	f := simulate(t)
 	calls := 0
 	model := &Model{Name: "test", Run: func(ctx context.Context, message, expected string, d *stationagent.DesktopTurn, _ *stationagent.Chats, _ string) (Object, error) {
 		calls++
-		if message != steps || expected != assertion || d.Mode != "interact" || integer(d.InputLimits["click_desktop"]) != 1 {
+		if !strings.Contains(message, "示例应用 2.0") || !strings.HasSuffix(message, steps) || expected != assertion || d.Mode != "interact" || integer(d.InputLimits["click_desktop"]) != 1 {
 			return nil, errors.New("wrong runner payload")
 		}
 		for i := 0; i < 2; i++ {
@@ -75,6 +90,13 @@ func TestVisualNativeCustomStepPairs(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := completion(t, reloaded, str(req, "run_id"))
+	if run["preferred_app"] != req["preferred_app"] || rows(run["cases"])[0]["steps"] != steps {
+		t.Fatal("app name must be separate from the saved steps")
+	}
+	other := maps.Clone(req)
+	other["preferred_app"] = "Another application"
+	_, _, err = reloaded.begin(other, "web", testBoard(), false)
+	wantStatus(t, err, 409)
 	if calls != 1 || f.inputs != 1 || !f.released || len(rows(run["results"])) != 1 || rows(run["results"])[0]["verdict"] != "PASS" ||
 		len(rows(run["cases"])) != 1 || len(rows(rows(run["cases"])[0]["step_pairs"])) != 2 {
 		t.Fatal("expected one case, one budget and one final verdict", run["error"])
