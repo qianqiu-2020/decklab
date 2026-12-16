@@ -556,6 +556,11 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   assert.equal(await evaluate("q('#team-ai-board').value==='' && q('#team-ai-confirm').disabled && q('#team-ai-script').disabled"),true);
   assert.equal(await evaluate("q('.team-ai-access').scrollWidth<=q('.team-ai-access').clientWidth+1"),true);
   await snap('case-debug');
+  await evaluate(`fill('#team-ai-board',q('#team-ai-board').options[1].value);
+    fill('#team-ai-code','OS_HOST_001');
+    q('#team-ai-script').dispatchEvent(new Event('cancel',{bubbles:true}))`);
+  assert.equal(await evaluate("q('.team-ai-access')?.open && q('#team-ai-code').value==='OS_HOST_001' && !!q('#team-ai-board').value"),
+    true,'cancelling a file picker keeps the debug grant editor and its target');
   await evaluate("q('#team-ai-close').click();q('#team-ai-access').click()");
   assert.equal(await evaluate("q('#team-ai-mode').value"),'author','reopening defaults to definitions only');
   await evaluate("q('#team-ai-close').click();q('#team-new').click()");
@@ -631,6 +636,8 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await ready("q('#team-author [name=target]').value==='pc' && !!q('.ta-boards input') && !q('#team-author fieldset').disabled",'host script imported');
   assert.equal(await evaluate("q('#team-author [name=script]').value"),shell);
   assert.equal(await evaluate("!!q('.ta-boards input:checked')"),false,'import drops old selection');
+  await evaluate("q('#team-author [name=script_file]').dispatchEvent(new Event('cancel',{bubbles:true}))");
+  assert.equal(await evaluate("q('#team-author [name=script]')?.value"),shell,'cancelled import keeps the editor and previous script');
   assert.equal(await evaluate('authorFixture.writes.length'),2,'import does not submit');
   await evaluate("q('.ta-boards input').click()");
   await fits();

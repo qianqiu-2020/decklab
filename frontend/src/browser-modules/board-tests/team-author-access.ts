@@ -143,7 +143,12 @@ export function caseAuthorAccess(request:Request, allowed:()=>boolean, paint:()=
       h('button',{type:'button',id:'team-ai-access','aria-expanded':expanded,'aria-haspopup':'dialog',
         disabled:busy,onClick:open},'AI 编写与调试'),
       expanded && h('dialog',{class:'team-ai-access','aria-labelledby':'team-ai-title',ref:(node:HTMLDialogElement | null) => { modal = node; },
-        onCancel:(e:Event) => {e.preventDefault(); dismiss();}},
+        onCancel:(e:Event) => {
+          // A file input also emits a bubbling cancel when the chooser closes.
+          if (e.target !== e.currentTarget) return;
+          e.preventDefault();
+          dismiss();
+        }},
         h('header',{class:'agent-share-head'},
           h('strong',{id:'team-ai-title'},'授权 AI 编写与调试用例'),
           h('button',{type:'button',id:'team-ai-close',onClick:dismiss},'关闭')),

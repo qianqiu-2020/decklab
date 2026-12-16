@@ -62,7 +62,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
     previous?.focus();
   }
   dialog.addEventListener('cancel', event => {
-    if (openView) { event.preventDefault(); close(); }
+    if (event.target === dialog && openView) { event.preventDefault(); close(); }
   });
   function open(code = '', lookup = false) {
     if (!allowed() || openView) return;
