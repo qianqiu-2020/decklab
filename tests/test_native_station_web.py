@@ -945,7 +945,7 @@ if sys.argv[1] == 'prepare-image':
     print(json.dumps(dict(event='result',result=dict(receipt_path=str(report)))))
     sys.exit()
 if sys.argv[1] == 'image-plan':
-    assert q['mode'] == 'full' and q['verify'] == 'required'
+    assert q['mode'] == 'full' and q['verify'] in ('none', 'required')
     print(json.dumps(dict(event='result',result=dict(plan=dict(mode='full',artifact=q['artifact'],verify=q['verify'])))))
     sys.exit()
 if sys.argv[1] == 'check-plan':
@@ -963,14 +963,16 @@ if sys.argv[1] == 'execute':
     with (root / 'executions').open('a') as record:
         record.write('1')
     print(json.dumps(dict(event='progress',phase='writing',done=6,total=6)),flush=True)
-    print(json.dumps(dict(event='progress',phase='verifying',done=1,total=6)),flush=True)
-    signal = Path(sys.argv[3]+'.skip-verification')
-    if (root / 'ask-stop').exists():
-        for _ in range(300):
-            if signal.exists():
-                break
-            time.sleep(.02)
-    verified = 'skipped' if signal.exists() else 'verified'
+    verified = 'not-requested'
+    if q['plan']['verify'] == 'required':
+        print(json.dumps(dict(event='progress',phase='verifying',done=1,total=6)),flush=True)
+        signal = Path(sys.argv[3]+'.skip-verification')
+        if (root / 'ask-stop').exists():
+            for _ in range(300):
+                if signal.exists():
+                    break
+                time.sleep(.02)
+        verified = 'skipped' if signal.exists() else 'verified'
     print(json.dumps(dict(event='result', result=dict(ok=True, write_result='completed', written_bytes=6,
                                                        verify_result=verified, boot_result='not-requested'))))
     sys.exit()
@@ -1101,21 +1103,24 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             self.assertNotIn('path', done['result']['artifact'])
             self.assertEqual(request('/api/image-prepare', dict(id=image, request_id=prepare_id))['task']['id'],
                              prep['id'])
-            preview = dict(target=target,request_id=secrets.token_hex(12),artifact_id=image,
-                           mode='full',binding_revision=caps['binding_revision'])
-            planned = rpc('preview_flash',**preview)['task']
-            for _ in range(80):
-                receipt = request('/api/task?id=' + planned['id'])['task']
-                if receipt['state'] in ('completed','failed','cancelled'):
-                    break
-                time.sleep(.05)
-            self.assertEqual(receipt['state'],'completed',receipt.get('error'))
-            plan = receipt['result']['plan']
-            self.assertEqual(plan['target_generation'],target['target_generation'])
-            self.assertNotIn('path',plan['writes'][0])
-            self.assertEqual(rpc('preview_flash',**preview)['task']['id'],planned['id'])
-            self.assertEqual((base / 'previews').read_text(),'1')
-            for skip in (False,True):
+            def preview_full(**options):
+                preview = dict(target=target, request_id=secrets.token_hex(12), artifact_id=image,
+                               mode='full', binding_revision=caps['binding_revision'], **options)
+                planned = rpc('preview_flash', **preview)['task']
+                for _ in range(80):
+                    receipt = request('/api/task?id=' + planned['id'])['task']
+                    if receipt['state'] in ('completed', 'failed', 'cancelled'):
+                        break
+                    time.sleep(.05)
+                self.assertEqual(receipt['state'], 'completed', receipt.get('error'))
+                plan = receipt['result']['plan']
+                self.assertEqual(plan['target_generation'], target['target_generation'])
+                self.assertNotIn('path', plan['writes'][0])
+                self.assertEqual(rpc('preview_flash', **preview)['task']['id'], planned['id'])
+                return plan
+
+            def run_plan(plan, expected):
+                skip = expected == 'skipped'
                 execute = dict(target=target,plan_id=plan['plan_id'],binding_revision=plan['binding_revision'],
                                request_id=secrets.token_hex(12))
                 if skip:
@@ -1133,9 +1138,20 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
                     time.sleep(.05)
                 self.assertEqual(job['state'],'completed',job.get('error'))
                 self.assertEqual(job['result']['plan_digest'],plan['digest'])
-                self.assertEqual(job['result']['verify_result'],'skipped' if skip else 'verified')
+                self.assertEqual(job['result']['verify_result'], expected)
+                if expected == 'not-requested':
+                    self.assertEqual(job['outcome'], 'acknowledged')
                 self.assertEqual(rpc('start_flash',**execute)['task']['id'],job['id'])
-            self.assertEqual((base / 'executions').read_text(),'11')
+
+            default = preview_full()
+            self.assertEqual(default['verify'], 'none')
+            run_plan(default, 'not-requested')
+            checked = preview_full(verify='required')
+            self.assertEqual(checked['verify'], 'required')
+            run_plan(checked, 'verified')
+            run_plan(checked, 'skipped')
+            self.assertEqual((base / 'previews').read_text(), '11')
+            self.assertEqual((base / 'executions').read_text(),'111')
             self.assertFalse(list((base/'flashing'/'requests').glob('*.skip-verification')))
             (base / 'ask-stop').unlink()
             inspect = dict(target=target, binding_revision=caps['binding_revision'], request_id=secrets.token_hex(12),
@@ -1156,7 +1172,7 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             selection = dict(target=target, task_id=workspace, layout_digest=before['layout_digest'])
             selected = rpc('preview_flash_selection', **selection, artifact_id=prepared, selections=[],
                            mode='full', verify='required')['plan']
-            self.assertEqual((base / 'executions').read_text(),'11')
+            self.assertEqual((base / 'executions').read_text(),'111')
             confirm = dict(**selection, request_id=secrets.token_hex(12), plan_id=selected['plan_id'], retain_backup=True)
             self.assertEqual(rpc('confirm_flash_selection', **confirm)['task']['id'],workspace)
             for _ in range(100):
@@ -1167,7 +1183,7 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             self.assertEqual(closed['state'],'completed',closed.get('error'))
             self.assertEqual(closed['result']['plan_digest'],selected['digest'])
             self.assertEqual(rpc('confirm_flash_selection', **confirm)['task']['id'],workspace)
-            self.assertEqual((base / 'executions').read_text(),'111')
+            self.assertEqual((base / 'executions').read_text(),'1111')
             stream = dict(target=target, url='https://images.example.test/k3/test.tar', reset_after=False,
                           request_id=secrets.token_hex(12))
             wrong = dict(stream, request_id=secrets.token_hex(12), system_storage='usb:0')
