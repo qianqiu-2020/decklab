@@ -74,6 +74,25 @@ func TestVisualTeamReviewedStepsOnly(t *testing.T) {
 	}
 }
 
+func TestVisualTeamCompoundStep(t *testing.T) {
+	req, detail := visualTeamFixture(t, fixture(t))
+	item := obj(detail, "case")
+	step := Object{"command": "新建文档，再从最近使用列表打开它", "expected": "打开的是刚才保存的文档"}
+	item["steps"] = []any{step}
+	hash := stationcases.VisualDigest("DOC", "阅读文档", "桌面已登录", []Object{step})
+	item["visual_sha256"], req["visual_sha256"] = hash, hash
+	def, steps, err := teamSteps(req, func(int64) (Object, error) { return detail, nil })
+	if err != nil || len(steps) != 1 {
+		t.Fatalf("compound step lost: %v", err)
+	}
+	message := str(steps[0], "steps")
+	if !strings.HasPrefix(message, teamStepInstructions) || !strings.HasSuffix(message, str(step, "command")) ||
+		steps[0]["assertion"] != step["expected"] || def["visual_sha256"] != hash ||
+		rows(def["steps"])[0]["command"] != step["command"] {
+		t.Fatal("execution guidance must not alter a reviewed command or its expectation")
+	}
+}
+
 func TestVisualTeamRejectsStaleOrMalformedSource(t *testing.T) {
 	s := fixture(t)
 	cases := []struct {

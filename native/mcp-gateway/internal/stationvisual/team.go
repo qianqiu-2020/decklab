@@ -14,6 +14,14 @@ import (
 // The caller supplies a reference and a reviewed digest, never executable steps.
 type LoadTeam func(id int64) (Object, error)
 
+// One reviewed step can require several inputs. Keep this guidance out of
+// the source definition and its digest. The model sees a frame after each
+// confirmed input, even when the requested action is not yet complete.
+const teamStepInstructions = `按顺序完成本步的全部动作。每轮只调用一个工具，核对输入回执和新画面。还有动作可以完成时，直接调用工具继续，不要只描述下一步。不要重复未确认的输入。
+如果需要通过指定入口打开目标，必须操作该入口并核对跳转后的画面。仅看到入口或目标已经打开，不能证明跳转成功。
+最后调用 report_test_result，说明哪些画面和操作支持判定。证据不足时报告 INCONCLUSIVE。
+`
+
 func teamSteps(payload Object, load LoadTeam) (Object, []Object, error) {
 	ref, hash := str(payload, "case_id"), str(payload, "visual_sha256")
 	id, e := strconv.ParseInt(strings.TrimPrefix(ref, "TX-"), 10, 54)
@@ -53,7 +61,7 @@ func teamSteps(payload Object, load LoadTeam) (Object, []Object, error) {
 		}
 		business = append(business, Object{
 			"id": fmt.Sprintf("%s-%d", ref, i+1), "title": title, "session": "desktop", "desktop": "interact",
-			"steps": message, "assertion": expected, "required_inputs": []any{},
+			"steps": teamStepInstructions + message, "assertion": expected, "required_inputs": []any{},
 		})
 	}
 	return def, business, nil
