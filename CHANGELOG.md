@@ -6,6 +6,26 @@
 
 ## [Unreleased]
 
+## [1.19.196] - 2026-12-17
+
+### Added
+
+- 工位主用户可以在「用例库 → TitanX 团队用例 → AI 编写与调试」签发一小时的 MCP 授权。可以只让 AI 编写用例，也可以选一块个人板，让 AI 修改指定用例、送验脚本、运行和查看每轮结果。上位机脚本可以直接载入主分支版本，也可以选择本地文件。核对后，授权仅对该脚本版本生效。
+- 新增 `update_team_test_case`。AI 可以在原用例编号下更新名称、前置条件、执行步骤和预期结果，提交前核对版本。旧版本和已有待评审草稿会提示重新核对。
+- 可为每块板单独配置 SSH 免密登录。配置后，工位默认在系统刷机重启后恢复公钥并实际登录验证。可在「SSH 设置」中关闭自动恢复或查看结果。
+
+### Changed
+
+- 团队用例会显示定义是否已生效，支持从本地导入脚本、跟踪送验和合入进度。脚本合入后，工位会核对 TitanX 当前提供的版本。若版本不同，页面会提示等待或核对后续提交。
+- MCP 精简任务和逐轮回执会给出用例库编号。逐轮回执还可区分板端和上位机，核对执行版本，打开图形计划观看实时画面或回放。
+- 普通整包刷机默认跳过写后回读。需要逐字节校验时在网页勾选，或在 MCP 预览时指定 `verify="required"`。分区刷机保留原有校验策略。
+
+### Fixed
+
+- 取消选取脚本文件后，保留调试板卡、用例编号和正在编辑的脚本。
+- 工位登录过期时保留正在编辑的用例。提交结果不确定时，可以按原请求查询回执，避免重复创建或送验。
+- 修正刷机后 ADB 就绪和 SSH 免密恢复的状态判断。没有重启时，页面不再沿用上次启动的验证结果。
+
 ## [1.19.195] - 2026-12-16
 
 ### Added
@@ -1207,7 +1227,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.195...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.196...HEAD
+[1.19.196]: https://github.com/qianqiu-2020/decklab/compare/v1.19.195...v1.19.196
 [1.19.195]: https://github.com/qianqiu-2020/decklab/compare/v1.19.194...v1.19.195
 [1.19.194]: https://github.com/qianqiu-2020/decklab/compare/v1.19.193...v1.19.194
 [1.19.193]: https://github.com/qianqiu-2020/decklab/compare/v1.19.192...v1.19.193
