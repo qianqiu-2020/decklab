@@ -3,6 +3,8 @@ package stationapi
 import (
 	"context"
 	"errors"
+
+	"decklab/mcp-gateway/internal/stationaccess"
 )
 
 func CaseTool(name string) bool {
@@ -16,6 +18,9 @@ func CaseTool(name string) bool {
 }
 
 func (s *Session) Case(ctx context.Context, a Attachment, name string, args Object) (Object, error) {
+	if s.actor == stationaccess.CaseMCP && (!stationaccess.CaseTool(name) || a.Key != "" || a.Connection != "" || a.Serial != "" || s.proof != nil || has(args, "device") || has(args, "connection_id")) {
+		return nil, errOwner
+	}
 	if action, ok := teamAuthorTools[name]; ok {
 		return s.teamAuthor(ctx, a, action, args)
 	}
@@ -25,7 +30,7 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 		if err := a.Current(args); err != nil {
 			return nil, err
 		}
-	} else if s.actor != "web" {
+	} else if s.actor != "web" && s.actor != stationaccess.CaseMCP {
 		return nil, errOwner
 	}
 	switch name {

@@ -151,7 +151,7 @@ func (s *Station) cases(r request) (int, object, error) {
 		return 403, nil, problem(403, "用例库需要主访问身份或已登记板卡的授权")
 	}
 	if r.path == "team-test-cases" && (r.data != nil || r.q.Get("view") == "authoring") {
-		if !r.owner {
+		if !r.owner && !r.caseAuthor {
 			return 403, nil, problem(403, "创建和发布团队用例需要工位主用户权限")
 		}
 		if r.data != nil && s.degrading() {
@@ -169,7 +169,9 @@ func (s *Station) cases(r request) (int, object, error) {
 			return 409, nil, problem(409, "请在 TitanX 工位接入中启用个人设备并配置 MCP 个人密钥")
 		}
 		var reply object
-		if r.data != nil {
+		if r.caseAuthor {
+			reply, err = s.teamAuthoring.ByAgent(r.ctx, p, s.config.workbench, r.actor, r.q, r.data)
+		} else if r.data != nil {
 			after, finish := s.pcCases.submitting(p, r.data, pin)
 			defer finish()
 			reply, err = s.teamAuthoring.Submit(r.ctx, p, s.config.workbench, r.data, after)

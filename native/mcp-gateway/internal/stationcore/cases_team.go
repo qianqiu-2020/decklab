@@ -20,7 +20,7 @@ var caseChannels = []string{"adb-command", "ssh-command", "serial-command"}
 
 func (r request) teamDeviceScope() bool {
 	view := r.q.Get("view")
-	return !r.owner || view == "personal-logs" || view == "retry" || view == "detail" && r.q.Has("key") ||
+	return !r.owner && !r.caseAuthor || view == "personal-logs" || view == "retry" || view == "detail" && r.q.Has("key") ||
 		view == "cases" && r.q.Has("key") && r.q.Has("connection_id")
 }
 
@@ -36,6 +36,9 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 	}
 	if p == nil {
 		return object{"configured": false}, nil
+	}
+	if r.caseAuthor && !p.Personal() {
+		return nil, problem(403, "编写授权仅适用于个人接入的团队库")
 	}
 	if !r.teamDeviceScope() {
 		return p.Browse(r.ctx, q)

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationapi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -111,6 +112,11 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 	actor := "decklab-mcp"
 	if h.Get("X-DeckLab-MCP-Owner") == "1" {
 		actor = "web"
+	} else if h.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseMCP {
+		if !stationaccess.CaseTool(name) {
+			return toolError("Case definition grant required for this operation")
+		}
+		actor = stationaccess.CaseMCP
 	}
 	session := server.Session(h.Get("Authorization"), actor, caller)
 	var data stationapi.Object

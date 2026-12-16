@@ -13,6 +13,7 @@ import (
 
 	"decklab/mcp-gateway/internal/hostnetwork"
 	"decklab/mcp-gateway/internal/logscan"
+	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/visualframe"
 
@@ -99,7 +100,9 @@ func serveCatalog(c catalog) (http.Handler, error) {
 		caps := &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}, Logging: &mcp.LoggingCapabilities{}}
 		instructions := c.Instructions
 		p := c.FlashPrompt
-		if p != nil && p.Name == "decklab-flash" && p.Text != "" && canFlash &&
+		if scope == stationaccess.CaseMCP {
+			instructions = "Team case definitions only. Search by name and read options before creation. Present the steps and expected results for confirmation. A definition may take effect immediately. Scripts, reviews and devices are not authorized. For ambiguous writes query the original receipt, never resubmit."
+		} else if p != nil && p.Name == "decklab-flash" && p.Text != "" && canFlash &&
 			!slices.Contains(c.ToolExclusions[scope], "start_flash") &&
 			(scope == "owner" || !slices.Contains(c.OwnerTools, "start_flash")) {
 			caps.Prompts = &mcp.PromptCapabilities{}
@@ -118,6 +121,7 @@ func serveCatalog(c catalog) (http.Handler, error) {
 		return server
 	}
 	scoped, owner := newServer(""), newServer("owner")
+	authors := newServer(stationaccess.CaseMCP)
 	serversByGrant := make(map[string]*mcp.Server)
 	for scope, excluded := range c.ToolExclusions {
 		if scope != "owner" && len(excluded) > 0 {
@@ -136,6 +140,9 @@ func serveCatalog(c catalog) (http.Handler, error) {
 		if !slices.Contains(c.ToolExclusions["owner"], tool.Name) {
 			owner.AddTool(tool, handler)
 		}
+		if stationaccess.CaseTool(tool.Name) {
+			authors.AddTool(tool, handler)
+		}
 		if !restricted[tool.Name] {
 			scoped.AddTool(tool, handler)
 			for scope, server := range serversByGrant {
@@ -148,6 +155,9 @@ func serveCatalog(c catalog) (http.Handler, error) {
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		if r.Header.Get("X-DeckLab-MCP-Owner") == "1" {
 			return owner
+		}
+		if r.Header.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseMCP {
+			return authors
 		}
 		if server := serversByGrant[r.Header.Get("X-DeckLab-MCP-Grant-Scope")]; server != nil {
 			return server

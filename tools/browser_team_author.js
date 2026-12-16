@@ -126,7 +126,8 @@ function fixture() {
       if (action === 'submit_script' && f.staleBoard) return Response.json({error:'板卡已更换，请重新选择'},{status:409});
       const receipt = results[request_id] = {action,request_id,state:'accepted',case_code:code};
       if (action === 'create') {
-        Object.assign(item,{steps:body.steps,name:body.name,execution_mode:body.execution_mode,review_status:0});
+        receipt.effective = body.execution_mode === 'ai_visual';
+        Object.assign(item,{steps:body.steps,name:body.name,execution_mode:body.execution_mode,review_status:receipt.effective ? 2 : 0});
         receipt.case_id = item.case_id;
         throw new TypeError('lost reply');
       }
@@ -388,7 +389,11 @@ async function stationRuns({evaluate,ready,rpc,snap,digest}) {
   assert.equal(await evaluate('authorFixture.batchStarts.length'),6);
   await evaluate("authorFixture.rewired=false;q('#serial-case-run').click();q('#serial-case-run').click()");
   await ready("!!q('.serial-case-steps') && authorFixture.batchStarts.length===8 && q('#team-batch-boards').textContent.includes('失败')",
-    'independent serial results with one recovered reply');
+    'independent serial results with one recovered reply').catch(async error=>{
+      const state=await evaluate(`({count:authorFixture.batchStarts.length,serial:authorFixture.batchStarts.slice(6),lookups:authorFixture.lookups.slice(-2),result:q('#team-batch-result')?.textContent.slice(0,360),active:q('#board-tests-local')?.textContent.slice(0,380)})`);
+      console.error('serial fixture', state);
+      throw error;
+    });
   const serial = await evaluate('authorFixture.batchStarts.slice(6)');
   for (const [index,task] of serial.entries()) {
     assert.equal(task.kind,'serial-command');
@@ -475,7 +480,10 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await evaluate(`q(${board}).click(); q('#b-board-tests').click()`);
   await ready("q('#team-new')?.checkVisibility() && !!q('#board-tests-team-list button')",'default team tab');
   await snap('home');
-  await evaluate("q('#team-new').click()");
+  await evaluate("q('#team-ai-access').click()");
+  await ready("q('.team-ai-access')?.textContent.includes('不能评审、提交脚本或操作设备')",'case grant scope');
+  assert.equal(await evaluate("!!q('#team-ai-grant')"),await evaluate("location.protocol==='https:'"));
+  await evaluate("q('#team-ai-access').click(); q('#team-new').click()");
   await ready("!!q('#team-author [name=name]')",'author form');
   await evaluate(`fill('#team-author [name=name]','检查终端输出');
     fill('[name=code_prefix]','os_ui');fill('#team-author [name=level]','系统');
@@ -530,7 +538,22 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await ready(radios + '.length===4','personal devices');
   assert.deepEqual(await evaluate(radios + '.map(d=>d.disabled)'),[false,true,true,true]);
   assert.equal(await evaluate("q('.ta-bottom .pri').disabled"),true,'no default board');
-  await evaluate(`q('.ta-boards input').click();fill('#team-author [name=script]',${JSON.stringify(shell)})`);
+  await evaluate(`window.importScriptFixture = text => {
+    const files = new DataTransfer();
+    files.items.add(new File([text],'case.sh'));
+    const input=q('#team-author [name=script_file]');
+    input.files=files.files;
+    input.dispatchEvent(new Event('change',{bubbles:true}));
+  }; importScriptFixture('bad script')`);
+  await ready("q('.ta-bottom [role=alert]')?.textContent.includes('#!/bin/sh')",'invalid local file');
+  await evaluate(`fill('#team-author [name=target]','board')`);
+  await ready("!!q('.ta-boards input')",'choose a different board target');
+  await evaluate(`q('.ta-boards input').click();importScriptFixture(${JSON.stringify(shell.replaceAll('\n','\r\n'))})`);
+  await ready("q('#team-author [name=target]').value==='pc' && !!q('.ta-boards input') && !q('#team-author fieldset').disabled",'host script imported');
+  assert.equal(await evaluate("q('#team-author [name=script]').value"),shell);
+  assert.equal(await evaluate("!!q('.ta-boards input:checked')"),false,'import drops old selection');
+  assert.equal(await evaluate('authorFixture.writes.length'),2,'import does not submit');
+  await evaluate("q('.ta-boards input').click()");
   await fits();
   await snap('personal-verify');
   await evaluate("fill('#team-author [name=target]','board')");
@@ -623,7 +646,9 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await ready("q('.ta-bottom [role=alert]')?.textContent.includes('原提交结果待核对')",'uncertain submission');
   assert.equal(await evaluate("q('#team-author fieldset').disabled"),true);
   await evaluate("authorFixture.unknown=false;press('查询原回执')");
-  await ready("!!q('[name=review_name]') && !q('#team-author fieldset').disabled",'visual case receipt');
+  await ready("q('.ta-bottom')?.textContent.includes('图形用例已生效') && !q('#team-author fieldset').disabled",'effective visual receipt');
+  assert.equal(await evaluate("!!q('#team-author [name=review_name]')"),false);
+  assert.equal(await evaluate("q('.ta-bottom .pri').textContent"),'查看团队用例');
   assert.equal(await evaluate('authorFixture.writes.length'),4);
   assert.equal(await evaluate('authorFixture.writes[3].execution_mode'),'ai_visual');
   assert.equal(await evaluate('JSON.stringify(authorFixture.writes).includes("private-")'),false);

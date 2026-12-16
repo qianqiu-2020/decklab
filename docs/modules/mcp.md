@@ -36,11 +36,21 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 ### 创建和发布 TitanX 团队用例
 
-使用工位主用户的 HTTPS MCP 连接。工位用已保存的 TitanX 个人密钥操作团队库，AI 无需读取这份密钥。设备授权用于板卡操作，不包含代表个人创建或发布用例的权限。可以从[网页](titanx-integration.md#在网页创建和发布团队用例)按用例编号接着处理。
+**用 Claude Code 编写用例**时，主用户登录工位 HTTPS 页面，打开「用例库 → TitanX 团队用例 → AI 编写」，点击「授权 1 小时并下载配置」。下载的 JSON 含临时密钥，请保存在个人目录。终端切换到可信的工作目录后运行以下命令，把路径换成刚下载的文件。
+
+```sh
+claude --strict-mcp-config --mcp-config /path/to/decklab-cases.json
+```
+
+模型沿用 Claude Code 的配置。可以直接说「查找团队库中是否已有 Debian 的软件包一致性检查。若没有，先给我看前置条件、操作和每步预期。我确认后再创建板端用例，返回用例编号、生效状态和脚本草案。」
+
+这份授权只开放 `list_team_test_cases`、`create_team_test_case` 和 `get_team_test_case_authoring` 的 `options`、`case`、`guide`、本授权的 `receipt`。工位用已保存的 TitanX 个人密钥操作团队库。请勿将配置粘贴进对话。用完点「撤销此次授权」并删除下载文件，也可以从 AI 接入的授权列表撤销。设备授权不包含编写权限。
+
+评审、提交脚本和查询验证进度需使用工位主用户的 HTTPS MCP 连接，也可以从[网页](titanx-integration.md#在网页创建和发布团队用例)按用例编号接着处理。
 
 1. 调用 `get_team_test_case_authoring(view="options")` 读取当前分类、一级模块下的子模块和项目。让 AI 根据需求拟定名称、前置条件、成对的执行步骤和预期结果。用 `list_team_test_cases` 查找是否已有同名用例。
-2. 确认内容后调用 `create_team_test_case`，传 `code_prefix`、`name`、`level`、`domain`、`module`、`submodule`、`execution_mode`、`steps` 和新的 `request_id`。每步填 `command` 与 `expected`。可传 `projects` 项目标识列表。图形用例填 `ai_visual` 并写明 `prerequisite`，板端和上位机脚本均填 `script`。保存返回的 `case_code`。
-3. 调用 `get_team_test_case_authoring(view="case", case_code=用例编号)`。核对当前版本 `case`、草稿 `draft` 和 `revision`。有草稿时以草稿为评审对象。图形用例无需提交脚本。
+2. 确认内容后调用 `create_team_test_case`，传 `code_prefix`、`name`、`level`、`domain`、`module`、`submodule`、`execution_mode`、`steps` 和新的 `request_id`。每步填 `command` 与 `expected`。可传 `projects` 项目标识列表。图形用例填 `ai_visual` 并写明 `prerequisite`，板端和上位机脚本均填 `script`。保存返回的 `case_code`。`effective=true` 表示定义已直接生效，`false` 表示还需评审。旧版可能没有此字段，按编号查询实际状态。
+3. 调用 `get_team_test_case_authoring(view="case", case_code=用例编号)`。核对当前版本 `case`、草稿 `draft` 和 `revision`。当前版本的 `review_status=2` 且没有草稿时跳过评审。图形用例可直接运行，脚本用例继续第 4 步。有草稿时以草稿为评审对象。
    - **自评**只在 `self_review.available=true` 时可用。当前 TitanX 账号必须拥有用例评审权限，并负责这条用例及其草稿。展示评审内容、结论和意见，由用户确认后调用 `self_review_team_test_case`，传 `case_code`、原 `revision`、`decision` 和新的 `request_id`。`pass` 通过并应用草稿，`reject` 不通过并保留草稿。意见 `comment` 最多 256 个 UTF-16 代码单元，不通过时必填。
    - **送审**先读 `view="reviewers"`。确认通知对象后调用 `submit_team_test_case_review`，传 `case_code`、原 `revision`、`review_name`、`reviewers` 和新请求编号。已送审的用例由指定评审人在 TitanX 投票。
    - 自评回执的 `state=accepted` 表示平台已记录结论。检查 `review_id`、`decision`、`reviewed_draft` 和 `review_status`。`decision=reject` 表示用例未通过，`state=rejected` 表示请求被拒绝。再读 `view="case"` 核对草稿和 `case.review_status`（0 待送审，1 评审中，2 通过，3 未通过）。内容或版本变化时重新核对并确认。
@@ -447,7 +457,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `list_local_test_cases` | 查询内置和自定义 Shell 用例及可用的测试连接。单板维护者须指定授权设备，可读取用例名称和版本。工位管理员也可读取命令定义 |
 | `save_local_test_case` / `delete_local_test_case` | 创建 Shell 用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |
 | `run_local_test_case` / `get_local_test_round` | 在当前连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号。单板维护者可通过原凭证读取任务轮次和该轮串口输出 |
-| `get_team_test_case_authoring` | 主用户查询 TitanX 用例、草稿、分类、评审人、规范、脚本、机房设备、验证与提交回执 |
+| `get_team_test_case_authoring` | 临时作者可读取分类、定义、脚本规范和自己的回执。主用户可查询 TitanX 用例、草稿、分类、评审人、规范、脚本、机房设备、验证与提交回执 |
 | `create_team_test_case` / `submit_team_test_case_review` | 在 TitanX 创建团队用例，按当前版本送审并通知评审人 |
 | `self_review_team_test_case` | 工位主用户确认后，对本人负责的一条用例或草稿执行快速评审 |
 | `submit_team_test_case_script` | 提交完整 Shell 脚本，启动机房验证。有效脚本可自动合入 GitLab |

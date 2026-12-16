@@ -37,7 +37,7 @@ export type Scope = 'device' | 'all';
 export type LocationMode = 'local' | 'lan';
 export interface Grant {
   id: string;
-  scope: 'all' | 'device' | 'connection';
+  scope: 'all' | 'device' | 'connection' | 'team-cases';
   serial?: string;
   key?: string;
   connection_id?: string;
@@ -45,7 +45,7 @@ export interface Grant {
   name?: string;
   issuer?: string;
   issuer_name?: string | null;
-  role?: Role | '';
+  role?: Role | 'author' | '';
   created: number;
   expires?: number | null;
   revoked?: number | null;

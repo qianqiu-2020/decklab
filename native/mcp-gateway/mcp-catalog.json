@@ -3153,7 +3153,7 @@
     },
     {
       "name": "list_team_test_cases",
-      "description": "Search the TitanX case catalogue by name. A station owner can browse without selecting a device. A board grant requires device. Supply connection_id to pin the query to the observed attachment.",
+      "description": "Search the TitanX case catalogue by name. A station owner or temporary case author can browse without selecting a device. A board grant requires device. Supply connection_id to pin the query to the observed attachment.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -3284,7 +3284,7 @@
     },
     {
       "name": "get_team_test_case_authoring",
-      "description": "Station owner only. Read TitanX authoring data. Use options for labels and projects, case for the published definition, draft, review revision and self_review availability, reviewers for eligible recipients, guide for shell rules and commit, script for the current script, devices for lab boards or local personal boards, verification for script progress and merge status, or receipt for an earlier write. Only merge_status=merged confirms a merge. Keep reviewer data private.",
+      "description": "Read TitanX authoring data. Temporary case authors may only use options, case, guide and their own receipt. Other views require the station owner. Use options for labels and projects, case for the published definition, draft, review revision and self_review availability, reviewers for eligible recipients, guide for shell rules and commit, script for the current script, devices for lab boards or local personal boards, verification for script progress and merge status, or receipt for an earlier write. Only merge_status=merged confirms a merge. Keep reviewer data private.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -3357,7 +3357,7 @@
     },
     {
       "name": "create_team_test_case",
-      "description": "Station owner only. After explicit user confirmation, create one shared TitanX case awaiting review. Read get_team_test_case_authoring with view=options first. Use the current labels and ordered operations with expected results. Creating the case does not submit a review or start a test. If the reply is lost or uncertain, query get_team_test_case_authoring with view=receipt and the same request_id. Never repeat an uncertain write.",
+      "description": "Station owner or temporary case author. After explicit user confirmation, create one shared TitanX case. effective=true means the definition is active without review. If missing, check view=case. Script verification is separate. Read get_team_test_case_authoring with view=options first. Use the current labels and ordered operations with expected results. Creating the case does not submit a review or start a test. If the reply is lost or uncertain, query get_team_test_case_authoring with view=receipt and the same request_id. Never repeat an uncertain write.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,

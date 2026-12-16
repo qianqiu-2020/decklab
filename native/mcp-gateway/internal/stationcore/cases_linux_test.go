@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,39 @@ import (
 
 	"decklab/mcp-gateway/internal/stationadb"
 )
+
+func TestCaseAuthorCollectorIdentity(t *testing.T) {
+	const path = "/api/team-test-cases"
+	for _, tc := range []struct {
+		path, body string
+		allowed    bool
+	}{
+		{path + "?view=cases&name=demo", "", true},
+		{path + "?view=authoring&action=guide", "", true},
+		{path, `{"action":"create"}`, true},
+		{path + "?view=authoring&action=reviewers", "", false},
+		{path + "?view=cases&key=other", "", false},
+		{path, `{"action":"submit_script"}`, false},
+		{path, `{"action":"submit_review"}`, false},
+		{path, `{"action":"self_review"}`, false},
+		{"/api/devices", "", false},
+		{"/api/task-start", `{"action":"create"}`, false},
+	} {
+		method := "GET"
+		if tc.body != "" {
+			method = "POST"
+		}
+		req := httptest.NewRequest(method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("X-DeckLab-Actor", "shared-agent/1234567890abcdef")
+		req.Header.Set("X-DeckLab-Owner", "0")
+		req.Header.Set("X-DeckLab-Case-Author", "1")
+		req.Header.Set("X-DeckLab-Grant-Generation", "0")
+		got, err := parseRequest(req)
+		if (err == nil) != tc.allowed || err == nil && (!got.caseAuthor || got.owner || got.teamDeviceScope()) {
+			t.Fatal(tc, err)
+		}
+	}
+}
 
 func TestBuiltinCaseSteps(t *testing.T) {
 	legacy := builtins(false)

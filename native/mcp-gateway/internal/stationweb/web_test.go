@@ -135,6 +135,38 @@ func issue(t *testing.T, s *Server, scope, role string) string {
 	return token
 }
 
+func TestCaseAuthorRequiresOwnerSession(t *testing.T) {
+	s := fixture(t, nil, nil)
+	const body = `{"scope":"team-cases","role":"author","name":"case author","ttl":999999}`
+	owner, err := s.cfg.Store.OpenAdmin(t.Context(), s.admin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := func(tlsOn bool) *http.Request {
+		r := request("/api/agent-share", body)
+		scheme := "http"
+		if tlsOn {
+			r.TLS = &tls.ConnectionState{}
+			scheme = "https"
+		}
+		r.Header.Set("Origin", scheme+"://"+r.Host)
+		r.AddCookie(&http.Cookie{Name: s.cookieName(r, "admin"), Value: owner})
+		return r
+	}
+	call(t, s, issue(false), 403)
+	call(t, s, bearer(issue(true), s.admin()), 403)
+	foreign := issue(true)
+	foreign.Header.Set("Sec-Fetch-Site", "cross-site")
+	call(t, s, foreign, 403)
+	result := output(t, call(t, s, issue(true), 200))
+	token := str(result, "token")
+	g, err := s.cfg.Store.Lookup(t.Context(), token, "mcp", nil)
+	if err != nil || g.Scope != stationaccess.CaseScope || g.Expires == nil || *g.Expires-g.Created != stationaccess.CaseTTL {
+		t.Fatal("unexpected case grant", err)
+	}
+	call(t, s, bearer(issue(true), token), 401)
+}
+
 func TestSetupLoginLogoutAndCookieBoundaries(t *testing.T) {
 	var saved string
 	s := fixture(t, nil, func(c *Config) { c.Password = ""; c.SavePassword = func(v string) error { saved = v; return nil } })

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"decklab/mcp-gateway/internal/stationaccess"
 )
 
 type problem struct {
@@ -64,6 +66,18 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 	}
 	if one(n, "backend-settings", "settings-health", "settings-activate", "local-update-lease", "agent-revoke", "agent-grants", "agent-share", "collaborators", "access-password", "share-link") || strings.HasPrefix(n, "desktop/reserved-") {
 		return nil, missing
+	}
+	if g := p.grant; g != nil && g.Scope == stationaccess.CaseScope {
+		if n != "team-test-cases" || g.Role != stationaccess.CaseRole || r.Context().Value(verifiedOrigin{}) != s ||
+			!one(r.Method, "GET", "POST") || c.post != (m != nil) || c.post && !mediaJSON(r) || !stationaccess.CaseRequest(q, m) {
+			return nil, forbidden
+		}
+		if c.post {
+			m["actor"] = g.Actor
+		}
+		c.deriveHeaders(r)
+		c.headers.Set("X-DeckLab-Case-Author", "1")
+		return c, nil
 	}
 	if !p.allows(r.Method, r.URL.Path, m) {
 		return nil, &problem{403, "此操作超出当前角色权限", "collaboration-permission-required"}

@@ -360,7 +360,20 @@ func (p *Platform) createDefinition(ctx context.Context, d object) (object, erro
 	if result["success"] != true || number(result["caseId"]) < 1 || !match || len(code) > 100 || !definitionSeq.MatchString(seq) {
 		return nil, invalid
 	}
-	return object{"case_id": definitionID(result["caseId"]), "case_code": code, "message": "用例已创建，等待提交评审"}, nil
+	// A committed definition can be effective immediately. Older servers
+	// don't report this policy. Preserve the case number in either case.
+	out := object{"case_id": definitionID(result["caseId"]), "case_code": code, "message": "用例已创建，请按用例编号查询评审状态"}
+	if effective, known := result["effective"].(bool); known {
+		out["effective"] = effective
+		out["message"] = "用例已创建，等待提交评审"
+		if effective {
+			out["message"] = "用例已生效，无需送审"
+			if mode == "script" {
+				out["message"] = "用例已生效，无需送审。脚本仍需单独验证"
+			}
+		}
+	}
+	return out, nil
 }
 
 func (p *Platform) sendDefinitionReview(ctx context.Context, d object) (object, error) {

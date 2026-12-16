@@ -52,7 +52,7 @@ export interface Verification {
 export interface Submission {
   request_id:string; action:'create' | 'submit_review' | 'self_review' | 'submit_script';
   case_code?:string; state:'accepted'|'rejected'|'pending'|'unknown'; message?:string;
-  case_id?:number|string; revision?:string; decision?:Decision; review_status?:number; reviewed_draft?:boolean;
+  case_id?:number|string; effective?:boolean; revision?:string; decision?:Decision; review_status?:number; reviewed_draft?:boolean;
   review_id?:string; review_url?:string; verify_id?:string; status?:string; receipt_warning?:string;
 }
 export interface Author {
@@ -78,6 +78,7 @@ export interface AuthorControls {
   tab(name:'review'|'script'):void;
   reviewers():void;
   loadScript():void;
+  importScript(file:File):void;
   target(value:Target):void;
   source(value:Source):void;
   search(value:string):void;

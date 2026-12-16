@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/stationaccess"
 )
 
 const teamAuthorPath = "/api/team-test-cases"
@@ -203,7 +205,8 @@ func teamAuthorReceipt(reply Object, action string, args Object) bool {
 }
 
 func (s *Session) teamAuthor(ctx context.Context, a Attachment, action string, args Object) (Object, error) {
-	if s.actor != "web" || s.proof != nil || a.Key != "" || a.Connection != "" || a.Serial != "" {
+	authorized := s.actor == "web" || s.actor == stationaccess.CaseMCP && (action == "create" || action == "" && stationaccess.CaseView(str(args, "view")))
+	if !authorized || s.proof != nil || a.Key != "" || a.Connection != "" || a.Serial != "" {
 		return nil, errOwner
 	}
 	request := str(args, "request_id")

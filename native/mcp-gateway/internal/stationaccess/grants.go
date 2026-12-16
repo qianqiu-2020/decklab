@@ -143,6 +143,10 @@ func (g *Grant) destinations() []any {
 func (s *Store) Issue(ctx context.Context, req GrantRequest) (string, Grant, error) {
 	var g Grant
 	switch req.Scope {
+	case CaseScope:
+		if req.Role != CaseRole || req.Serial != "" || req.Connection != "" || req.Key != "" || req.Issuer != "" || req.Fleet != nil || req.TTL == nil || *req.TTL < 1 || *req.TTL > CaseTTL {
+			return "", Grant{}, ErrDenied
+		}
 	case "all":
 	case "device":
 		if req.Serial == "" {
@@ -161,7 +165,7 @@ func (s *Store) Issue(ctx context.Context, req GrantRequest) (string, Grant, err
 	if err != nil {
 		return "", Grant{}, err
 	}
-	if req.Role != "" && rank(req.Role) == 0 {
+	if req.Scope != CaseScope && req.Role != "" && rank(req.Role) == 0 {
 		return "", Grant{}, errors.New("请选择有效的 Agent 角色")
 	}
 	g.ID = id()

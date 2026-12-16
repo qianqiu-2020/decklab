@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -14,6 +15,108 @@ import (
 	"decklab/mcp-gateway/internal/stationagent"
 	"decklab/mcp-gateway/internal/stationweb"
 )
+
+func TestDefinitionGrantNativeMCP(t *testing.T) {
+	type object = map[string]any
+	base := t.TempDir()
+	store, err := stationaccess.Open(t.Context(), filepath.Join(base, "access"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ttl := int64(3600)
+	token, g, err := store.Issue(t.Context(), stationaccess.GrantRequest{Scope: stationaccess.CaseScope, Role: stationaccess.CaseRole, TTL: &ttl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("b", 32)
+	var reads, writes atomic.Int32
+	link, stop := stationweb.DemoLink(t.Context(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/team-test-cases" || r.Header.Get("X-DeckLab-Owner") != "0" || r.Header.Get("X-DeckLab-Case-Author") != "1" || r.Header.Get("X-DeckLab-Actor") != g.Actor || r.Header.Get("X-DeckLab-Grant-Generation") == "" || r.Header.Get("Authorization") != "" {
+			t.Error("invalid collector identity", r.URL.Path)
+			w.WriteHeader(403)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == "GET" {
+			reads.Add(1)
+			if !stationaccess.CaseRequest(r.URL.Query(), nil) {
+				t.Error("invalid view")
+			}
+			json.NewEncoder(w).Encode(object{"ok": true, "name": "fixture"})
+			return
+		}
+		writes.Add(1)
+		var d object
+		if json.NewDecoder(r.Body).Decode(&d) != nil || d["action"] != "create" || d["request_id"] != id || d["actor"] != g.Actor {
+			t.Error("invalid creation payload")
+		}
+		json.NewEncoder(w).Encode(object{"ok": true, "request_id": id, "action": "create", "state": "accepted", "case_code": "TEST_0001", "case_id": 1, "effective": true})
+	}))
+	defer stop()
+	owner := stationagent.NewID()
+	cfg := stationweb.Config{Store: store, Password: owner, RequireLogin: true, Backend: link, StaticRoot: base, PublicOrigin: "https://example.test"}
+	cat, err := nativeCatalog("mcp-catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	web, err := nativeWeb(cfg, cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer web.CloseAgent()
+	invoke := checkedMCP(t, web, owner, stationagent.NewID())
+	var listing struct {
+		Result struct{ Tools []struct{ Name string } }
+	}
+	if json.Unmarshal([]byte(invoke(token, "", nil, true)), &listing) != nil || len(listing.Result.Tools) != 3 {
+		t.Fatal("wrong tool count")
+	}
+	for _, tool := range listing.Result.Tools {
+		if !stationaccess.CaseTool(tool.Name) {
+			t.Fatal(tool.Name)
+		}
+	}
+	read := "get_team_test_case_authoring"
+	invoke(token, "list_team_test_cases", object{"name": "fixture"}, true)
+	invoke(token, read, object{"view": "options"}, true)
+	invoke(token, read, object{"view": "case", "case_code": "TEST_0001"}, true)
+	invoke(token, read, object{"view": "guide"}, true)
+	create := object{"request_id": id, "code_prefix": "TEST", "name": "fixture", "level": "L", "domain": "D", "module": "M", "submodule": "S", "execution_mode": "script", "steps": []object{{"command": "open", "expected": "shown"}}}
+	if reply := invoke(token, "create_team_test_case", create, true); !strings.Contains(reply, "effective") {
+		t.Error("missing activation state")
+	}
+	for _, view := range []string{"script", "reviewers", "devices", "verification"} {
+		invoke(token, read, object{"view": view}, false)
+	}
+	for _, tool := range []string{"list_devices", "run_team_test_case", "submit_team_test_case_script", "submit_team_test_case_review", "self_review_team_test_case", "start_flash"} {
+		invoke(token, tool, object{}, false)
+	}
+	for _, path := range []string{"https://example.test/api/devices", "https://example.test/api/team-test-cases?view=authoring&action=options", "http://example.test/mcp"} {
+		r := httptest.NewRequest("GET", path, nil)
+		r.URL.Host, r.URL.Scheme = "", ""
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		web.ServeHTTP(w, r)
+		if w.Code != 401 {
+			t.Errorf("unexpected %d at %s", w.Code, path)
+		}
+	}
+	if reads.Load() != 4 || writes.Load() != 1 {
+		t.Errorf("unexpected calls %d/%d", reads.Load(), writes.Load())
+	}
+	if _, err := store.Revoke(t.Context(), g.ID, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "https://example.test/mcp", strings.NewReader("{}"))
+	r.URL.Host, r.URL.Scheme = "", ""
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	web.ServeHTTP(w, r)
+	if w.Code != 401 {
+		t.Fatalf("revoked grant returned %d", w.Code)
+	}
+}
 
 // The authoring tools must take the same path as the Web editor. In
 // particular, an escaped 60 KiB source can exceed the normal MCP body cap.

@@ -161,6 +161,14 @@ func (s *Server) share(w http.ResponseWriter, r *http.Request, p principal, path
 			failure(w, 400, "无效的授权请求", "")
 			return
 		}
+		if req.Scope == stationaccess.CaseScope {
+			if !p.owner || !p.session || s.admin() == "" || !s.secure(r) || r.Header.Get("Sec-Fetch-Site") != "" && r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+				failure(w, 403, "请用主用户登录工位 HTTPS 页面后授权编写用例", "")
+				return
+			}
+			ttl := int64(stationaccess.CaseTTL)
+			req.TTL = &ttl
+		}
 		if req.Scope == "connection" {
 			if req.Key == "" || req.Connection == "" || !strField(m, "key", 256) || !strField(m, "connection_id", 80) {
 				failure(w, 400, "当前连接需要有效的 key 和 connection_id", "")

@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "938f55df6eaa69e04a9d765a884b3ede7fc349207d667286ac1b6a7ea4432383",
+ "catalog_sha256": "907dbbb348d0b91440651e75675f902ec035a4c8e6c4f728e4334ce8e7677c5e",
  "api_routes": [
   "/api/access",
   "/api/access-password",

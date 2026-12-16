@@ -54,11 +54,11 @@ type AddressChange = import('preact').TargetedEvent<HTMLInputElement>;
 const {h, Fragment} = window.preact;
 
 function grantLabel(grant: Grant) {
-  const identify = grant.scope === 'all' ? '全部设备' : grant.scope === 'connection'
+  const identify = grant.scope === 'team-cases' ? '仅编写团队用例' : grant.scope === 'all' ? '全部设备' : grant.scope === 'connection'
     ? '串口连接 ' + (grant.key || '') + ' · ' + (grant.connection_id || '').slice(0, 12) : 'SN ' + (grant.serial || '');
   const lifetime = grant.revoked ? ' · 已撤销' : grant.expires
     ? ' · 有效期至 ' + new Date(grant.expires * 1000).toLocaleString('zh-CN') : ' · 不限期';
-  return [grant.name, identify, grant.role && roles[grant.role], grant.issuer_name, grant.actor, new Date(grant.created * 1000).toLocaleString('zh-CN')]
+  return [grant.name, identify, grant.role && grant.role !== 'author' && roles[grant.role], grant.issuer_name, grant.actor, new Date(grant.created * 1000).toLocaleString('zh-CN')]
     .filter(Boolean).join(' · ') + lifetime;
 }
 

@@ -23,6 +23,38 @@ func openFixture(t *testing.T, p string) *Store {
 	return s
 }
 
+func TestCaseGrantLifetimeAndSeparation(t *testing.T) {
+	s := openFixture(t, filepath.Join(t.TempDir(), "grants"))
+	ctx := t.Context()
+	now := time.Unix(1234, 0)
+	s.now = func() time.Time { return now }
+	ttl, over := int64(CaseTTL), int64(CaseTTL+1)
+	for _, req := range []GrantRequest{
+		{Scope: CaseScope, Role: CaseRole}, {Scope: CaseScope, Role: CaseRole, TTL: &over},
+		{Scope: CaseScope, Role: CaseRole, TTL: &ttl, Issuer: "delegate"}, {Scope: CaseScope, Role: CaseRole, TTL: &ttl, Fleet: &Ticket{}},
+		{Scope: CaseScope, Role: CaseRole, TTL: &ttl, Serial: "board"}, {Scope: CaseScope, Role: CaseRole, TTL: &ttl, Connection: "port"},
+		{Scope: CaseScope, Role: "maintainer", TTL: &ttl}, {Scope: "all", Role: CaseRole, TTL: &ttl},
+	} {
+		if _, _, err := s.Issue(ctx, req); err == nil {
+			t.Fatalf("issued disallowed grant %+v", req)
+		}
+	}
+	token, g, err := s.Issue(ctx, GrantRequest{Scope: CaseScope, Role: CaseRole, TTL: &ttl})
+	if err != nil || g.Expires == nil || *g.Expires != now.Unix()+ttl {
+		t.Fatal("missing expiry", err)
+	}
+	if _, err := s.Lookup(ctx, token, "web", nil); err == nil {
+		t.Fatal("unexpected web grant")
+	}
+	if _, err := s.Lookup(ctx, token, "mcp", nil); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second * CaseTTL)
+	if _, err := s.Lookup(ctx, token, "mcp", nil); !errors.Is(err, ErrDenied) {
+		t.Fatal("grant did not expire", err)
+	}
+}
+
 func TestDelegationAndRevocation(t *testing.T) {
 	s := openFixture(t, filepath.Join(t.TempDir(), "grants.sqlite3"))
 	ctx := t.Context()

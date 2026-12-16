@@ -33,7 +33,7 @@ type request struct {
 	path, actor, client, connection               string
 	generation                                    int64
 	owner, scoped, maintainLabel, flashMaintainer bool
-	allFlash, desktopMaintainer                   bool
+	allFlash, desktopMaintainer, caseAuthor       bool
 	q                                             url.Values
 	data                                          object
 	ctx                                           context.Context
@@ -105,7 +105,7 @@ func parseRequest(r *http.Request) (request, error) {
 	bad := problem(400, "invalid collector request")
 	// The local Web service supplies exactly one identity. Reject ambiguous
 	// headers rather than falling back to a default principal.
-	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin", "Owner"} {
+	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin", "Owner", "Case-Author"} {
 		if len(r.Header.Values("X-DeckLab-"+key)) > 1 || len(r.Header.Values("X-Seriald-"+key)) != 0 {
 			return request{}, bad
 		}
@@ -183,6 +183,14 @@ func parseRequest(r *http.Request) (request, error) {
 	req.allFlash = req.flashMaintainer && !req.maintainLabel && req.connection == "" && r.Header.Get("X-DeckLab-Flash-All") == "1"
 	req.scoped = r.Header.Get("X-DeckLab-Owner") == "0"
 	req.owner = req.member == nil && req.share == "" && req.actor == "web" && req.connection == "" && r.Header.Get("X-DeckLab-Grant-Generation") == "" && r.Header.Get("X-DeckLab-Owner") == "1"
+	if value := r.Header.Get("X-DeckLab-Case-Author"); value != "" {
+		if value != "1" || req.path != "team-test-cases" || !req.scoped || !caseAgent.MatchString(req.actor) || req.connection != "" ||
+			r.Header.Get("X-DeckLab-Grant-Generation") == "" || req.member != nil || req.share != "" || req.flashMaintainer || req.desktopMaintainer || req.maintainLabel ||
+			!stationaccess.CaseRequest(req.q, req.data) {
+			return req, bad
+		}
+		req.caseAuthor = true
+	}
 	if e = req.readPrincipal(r.Header.Get("X-DeckLab-Recovery-Maintainer")); e != nil {
 		return req, e
 	}

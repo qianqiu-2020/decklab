@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/strictjson"
 )
@@ -45,7 +46,41 @@ func authorDigest(p *Platform, value any) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
+// ByAgent binds writes and receipt recovery to a single temporary author.
+// The owner can still reconcile the original request after the grant expires.
+func (a *Authoring) ByAgent(ctx context.Context, p *Platform, w Workbench, actor string, q url.Values, body object) (object, error) {
+	if actor == "" || !stationaccess.CaseRequest(q, body) {
+		return nil, invalidAuthorInput
+	}
+	if body != nil {
+		return a.submit(ctx, p, w, body, nil, actor)
+	}
+	if q.Get("view") != "authoring" {
+		return nil, invalidAuthorInput
+	}
+	data, err := a.read(ctx, p, w, q, actor)
+	if err != nil {
+		return nil, err
+	}
+	// The client only needs the current definition, not another user's
+	// draft, reviewer details, or private navigation links.
+	switch q.Get("action") {
+	case "options":
+		delete(data, "library_url")
+		delete(data, "verification_url")
+	case "case":
+		item, _ := data["case"].(object)
+		delete(item, "owner")
+		delete(item, "review_comment")
+		return object{"case": item, "has_draft": data["draft"] != nil}, nil
+	}
+	return data, nil
+}
+
 func (a *Authoring) Read(ctx context.Context, p *Platform, w Workbench, q url.Values) (object, error) {
+	return a.read(ctx, p, w, q, "")
+}
+func (a *Authoring) read(ctx context.Context, p *Platform, w Workbench, q url.Values, actor string) (object, error) {
 	if p == nil || !p.personal {
 		return nil, configError
 	}
@@ -77,7 +112,7 @@ func (a *Authoring) Read(ctx context.Context, p *Platform, w Workbench, q url.Va
 		if !authorFields(d, "request_id") || !authorRequestID.MatchString(q.Get("request_id")) {
 			return nil, invalidAuthorInput
 		}
-		return a.receipt(p, w.Base, q.Get("request_id"), "")
+		return a.receipt(p, w.Base, q.Get("request_id"), "", actor)
 	}
 	return nil, invalidAuthorInput
 }
@@ -107,7 +142,7 @@ func authorFields(d object, names string) bool {
 	return true
 }
 
-func (a *Authoring) receipt(p *Platform, base, id, signature string) (object, error) {
+func (a *Authoring) receipt(p *Platform, base, id, signature, actor string) (object, error) {
 	raw, err := stationowner.ReadPrivate(authorPath(base, id), 16<<10)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, &Error{404, "找不到原请求，请先在 TitanX 核对记录，勿重复提交"}
@@ -121,7 +156,7 @@ func (a *Authoring) receipt(p *Platform, base, id, signature string) (object, er
 	if e != nil || result["request_id"] != id || str(result["action"]) == "" || str(record["digest"]) == "" {
 		return nil, authorStorage
 	}
-	if record["scope"] != authorDigest(p, id) || signature != "" && record["digest"] != signature {
+	if actor != "" && record["author"] != actor || record["scope"] != authorDigest(p, id) || signature != "" && record["digest"] != signature {
 		return nil, authorConflict
 	}
 	if result["state"] == "unknown" {
@@ -154,6 +189,9 @@ func reserveAuthor(path string, data []byte) error {
 }
 
 func (a *Authoring) Submit(ctx context.Context, p *Platform, w Workbench, body object, after func(object)) (object, error) {
+	return a.submit(ctx, p, w, body, after, "")
+}
+func (a *Authoring) submit(ctx context.Context, p *Platform, w Workbench, body object, after func(object), actor string) (object, error) {
 	if p == nil || !p.personal {
 		return nil, configError
 	}
@@ -181,12 +219,15 @@ func (a *Authoring) Submit(ctx context.Context, p *Platform, w Workbench, body o
 	signature := authorDigest(p, []any{action, d})
 	result := object{"request_id": id, "action": action, "state": "unknown", "message": "未能确认 TitanX 的提交结果，请核对原用例、评审或验证记录，勿重复提交"}
 	record := object{"digest": signature, "scope": authorDigest(p, id), "receipt": result}
+	if actor != "" {
+		record["author"] = actor
+	}
 	initial, _ := json.Marshal(record)
 	if err := reserveAuthor(path, initial); err != nil {
 		if !errors.Is(err, os.ErrExist) {
 			return nil, authorStorage
 		}
-		original, e := a.receipt(p, w.Base, id, signature)
+		original, e := a.receipt(p, w.Base, id, signature, actor)
 		if e != nil {
 			return nil, e
 		}
@@ -220,7 +261,7 @@ func (a *Authoring) Submit(ctx context.Context, p *Platform, w Workbench, body o
 		// Store only public identifiers needed for recovery. Neither the request
 		// nor arbitrary upstream responses are written to the receipt.
 		for _, key := range []string{
-			"case_code", "case_id", "review_id", "review_url", "verify_id", "content_sha", "status", "accepted", "message",
+			"case_code", "case_id", "effective", "review_id", "review_url", "verify_id", "content_sha", "status", "accepted", "message",
 			"revision", "decision", "review_status", "reviewed_draft",
 		} {
 			if v, ok := out[key]; ok {

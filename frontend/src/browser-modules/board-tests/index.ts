@@ -4,6 +4,7 @@ import {ChoiceList, icon, revealChoice} from './case-components';
 import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
 import {createTeamAuthor} from './team-author';
+import {caseAuthorAccess} from './team-author-access';
 import {hostWarning, type Script} from './team-author-model';
 import {createStationRuns,localRunPayload,requestID,teamRunPayload,type StationDevice} from './station-runs';
 import {createStationResults} from './station-results';
@@ -307,9 +308,12 @@ export const boardTestsUI = (function (browser: Window) {
     const teamControlsHost = $('board-tests-team-controls');
     const teamResultsHost = $('board-tests-team-results');
     const teamCaseHost = $('board-tests-team-case');
+    const canAuthor = () => !scoped && !!getBoards?.() && !results && !runs.choices?.checking &&
+      personal && teamView() && editorBoardCurrent();
+    const AuthorAccess = caseAuthorAccess(catalog.request, canAuthor, renderTeamActions);
     const author = createTeamAuthor({
       dialog, host:$('team-author'), request:catalog.request, copyText,
-      allowed:() => !scoped && !!getBoards?.() && !results && !runs.choices?.checking && personal && teamView() && editorBoardCurrent(),
+      allowed:canAuthor,
       changed(name, code) {
         team.group = '';
         team.query = team.draft = name;
@@ -388,11 +392,16 @@ export const boardTestsUI = (function (browser: Window) {
       }
     }
 
-    function renderTeamBrowser() {
+    function renderTeamActions() {
       mount(personal && !scoped && getBoards?.() ? h('div', {class:'team-add'},
         h('button', {type:'button', class:'pri', id:'team-new', onClick:() => author.open()}, '新建 TitanX 用例'),
-        h('button', {type:'button', id:'team-lookup', onClick:() => author.open('', true)}, '查编号')) : null,
+        h('button', {type:'button', id:'team-lookup', onClick:() => author.open('', true)}, '查编号'),
+        h(AuthorAccess,null)) : null,
       $('board-tests-team-create'));
+    }
+
+    function renderTeamBrowser() {
+      renderTeamActions();
       mount(h(teamCatalogue.Search, {
         group:team.group, groups:scoped || personal ? undefined : team.groups || [], draft:team.draft,
         changeGroup(group) { team.group = group; loadTeam(1); },

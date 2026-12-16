@@ -19,6 +19,111 @@ func authorCreateBody() object {
 	return d
 }
 
+func TestCaseAuthorReadsOnlyCurrentDefinition(t *testing.T) {
+	p := personalFixture(t, func(name string, args object) any {
+		if name != "getCase" {
+			t.Error("unexpected tool")
+		}
+		return definitionDetail(2, true)
+	})
+	var a Authoring
+	q := url.Values{"view": {"authoring"}, "action": {"case"}, "case_code": {definitionCode}}
+	d, e := a.ByAgent(t.Context(), p, LocalPaths(t.TempDir()), "fixture", q, nil)
+	item, _ := d["case"].(object)
+	if e != nil || item["case_code"] != definitionCode || item["owner"] != nil || item["review_comment"] != nil || d["has_draft"] != true || d["draft"] != nil || d["self_review"] != nil || d["revision"] != nil {
+		t.Fatal("unexpected public definition", e, d)
+	}
+}
+
+func TestAgentDefinitionReceiptsArePrivate(t *testing.T) {
+	var calls atomic.Int32
+	p := personalFixture(t, func(name string, args object) any {
+		if name == "listCaseLabelDictionary" {
+			return definitionDictionary()
+		}
+		if name != "createCase" || calls.Add(1) != 1 {
+			t.Error("unexpected upstream call", name)
+		}
+		return object{"success": true, "caseId": 42, "caseCode": definitionCode, "effective": true}
+	})
+	var a Authoring
+	ctx, w, d := t.Context(), LocalPaths(t.TempDir()), authorCreateBody()
+	q := url.Values{"view": {"authoring"}, "action": {"receipt"}, "request_id": {str(d["request_id"])}}
+	if reply, e := a.ByAgent(ctx, p, w, "agent-one", nil, d); e != nil || reply["effective"] != true {
+		t.Fatal(reply, e)
+	}
+	if _, e := a.ByAgent(ctx, p, w, "agent-one", q, nil); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := a.Read(ctx, p, w, q); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := a.ByAgent(ctx, p, w, "agent-two", q, nil); e == nil {
+		t.Fatal("read another grant's receipt")
+	}
+	if _, e := a.ByAgent(ctx, p, w, "agent-two", nil, d); e == nil {
+		t.Fatal("replayed another grant's creation")
+	}
+	for _, action := range []string{"submit_review", "self_review", "submit_script"} {
+		if _, e := a.ByAgent(ctx, p, w, "agent-one", nil, object{"action": action}); e == nil {
+			t.Fatal(action)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatal("definition replayed")
+	}
+}
+
+func TestCreatedDefinitionReviewPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		wire, want any
+		message    string
+	}{
+		{"effective", true, true, "无需送审"},
+		{"pending", false, false, "等待提交评审"},
+		{"legacy", nil, nil, "查询评审状态"},
+		{"malformed", "false", nil, "查询评审状态"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			p := personalFixture(t, func(name string, args object) any {
+				if name == "listCaseLabelDictionary" {
+					return definitionDictionary()
+				}
+				if name != "createCase" || calls.Add(1) != 1 {
+					t.Error("unexpected call", name)
+				}
+				out := object{"success": true, "caseId": 42, "caseCode": definitionCode}
+				if tc.wire != nil {
+					out["effective"] = tc.wire
+				}
+				return out
+			})
+			var a Authoring
+			ctx, w, d := t.Context(), LocalPaths(t.TempDir()), authorCreateBody()
+			first, err := a.Submit(ctx, p, w, d, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := url.Values{"view": {"authoring"}, "action": {"receipt"}, "request_id": {str(d["request_id"])}}
+			saved, err := a.Read(ctx, p, w, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range []object{first, saved} {
+				value, known := r["effective"]
+				if known != (tc.want != nil) || value != tc.want || r["state"] != "accepted" || r["case_code"] != definitionCode || !strings.Contains(str(r["message"]), tc.message) {
+					t.Fatal(r)
+				}
+			}
+			if calls.Load() != 1 {
+				t.Fatal("must create exactly once")
+			}
+		})
+	}
+}
+
 func TestAuthoringRecovery(t *testing.T) {
 	for _, state := range []string{"accepted", "rejected", "unknown"} {
 		t.Run(state, func(t *testing.T) {

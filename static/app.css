@@ -2458,7 +2458,11 @@ dialog :is(button,input,textarea,select){max-width:100%}
 /* TitanX owns the shared definition, review and script verification. */
 .team-add,.ta-top,.ta-bottom,.ta-assistant,.ta-state,.ta-row,.ta-chosen,.ta-modes{
   display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.team-add .pri{flex:1}
+.team-add>.pri{flex:1 1 auto}
+.team-ai-access{flex:1 0 100%;padding:12px;border:1px solid var(--line);border-radius:8px;
+  font-size:13px;line-height:1.55;max-height:min(32vh,280px);overflow:auto}
+.team-ai-access p{margin:6px 0 10px}
+.team-ai-access small{display:block;margin-top:6px}
 .case-meta #board-tests-team-publish{margin-inline-start:auto;color:var(--accent);border-color:var(--accent-line)}
 .team-project select{max-width:min(235px,55vw);min-width:0;text-overflow:ellipsis}
 #board-tests-dialog.is-authoring>.board-tests-head,#board-tests-dialog.is-authoring>.board-tests-body{display:none}

@@ -200,11 +200,22 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
             : (result.reviewed_draft ? '自评不通过，草稿已保留。' : '自评不通过，已记录评审结果。');
         } else {
           a.target = a.draft.mode === 'pc' ? 'pc' : 'board';
-          a.notice = '已创建 ' + a.code + '。请核对用例内容后再评审。';
+          a.notice = '已创建 ' + a.code + '。';
         }
       }
       draw(true);
-      if (openView === a) await refresh();
+      if (openView !== a) return;
+      await refresh();
+      if (result.action === 'create' && a.snapshot) {
+        // A receipt is a point-in-time result. A fresh definition may
+        // already have been reviewed or edited by another client.
+        if (a.snapshot.case.review_status === 2 && !a.snapshot.draft) {
+          a.notice = a.snapshot.case.execution_mode === 'script'
+            ? '用例已生效。下一步准备脚本并送验。' : '图形用例已生效，可返回团队用例库运行。';
+        } else if (result.effective === true) {
+          a.warning = '创建回执与当前用例状态不同，请刷新核对。';
+        }
+      }
     }
     async function receipt() {
       const expected = unresolved(a) ? a.submission : undefined;
@@ -245,7 +256,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
       if (a.tab === 'new') {
         const data = caseInput(a.draft);
         const imported = a.imported ? '请确认已检查带入的本地内容，移除了敏感信息。\n' : '';
-        if (window.confirm(imported + '在 TitanX 团队库创建「' + data.name + '」？创建后会分配用例编号，送审需另行确认。'))
+        if (window.confirm(imported + '在 TitanX 团队库创建「' + data.name + '」？按团队设置，用例可能立即生效。脚本需另行提交验证。'))
           void work('正在创建用例…',() => send('create',data));
       } else if (a.tab === 'review' && a.snapshot && a.reviewMode === 'self') {
         if (!selfReviewReady(a)) return;
@@ -338,6 +349,25 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
       reviewers:() => work('正在查询评审人…',async () => {
         a.reviewers = (await read<{reviewers:Reviewer[]}>('reviewers')).reviewers;
         a.chosen = [];
+      }),
+      importScript:file => work('正在读取脚本文件…',async () => {
+        if (a.tab !== 'script' || verifying(a) || unresolved(a)) return;
+        if (!file.size || file.size > 60 * 1024) throw new Error('请选择不超过 60 KiB 的非空 Shell 脚本。');
+        let script:string;
+        try {
+          script = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()).replace(/\r\n/g,'\n');
+        } catch (_) { throw new Error('请使用 UTF-8 编码的脚本文件。'); }
+        if (!script.startsWith('#!/bin/sh\n') || /[\r\0]/.test(script) || !script.includes('##CASE_RESULT##'))
+          throw new Error('首行须为 #!/bin/sh，脚本须输出 ##CASE_RESULT##。');
+        if (openView !== a || !allowed() || a.script && !window.confirm('使用本地文件覆盖编辑区的脚本？')) return;
+        // Mirror the first marker in the first 20 lines. The server checks it
+        // again. A new file always needs an explicit device selection.
+        const marker = script.split('\n',20).map(line => /^\s*#\s*@case\.target\s+(\S+)\s*$/.exec(line)).find(Boolean);
+        a.target = marker?.[1].toLowerCase() === 'pc' ? 'pc' : 'board';
+        a.script = script;
+        a.scriptDirty = true;
+        a.notice = '文件已载入，尚未提交。请核对脚本、执行位置和验证设备。';
+        void devices(1);
       }),
       loadScript:() => work('正在读取主分支脚本…',async () => {
         const script = await read<Script>('script',{case_code:a.code});

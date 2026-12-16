@@ -80,7 +80,15 @@ export function ScriptEditor({a,actions}:Panel) {
           onChange:(e:import('preact').TargetedEvent<HTMLSelectElement>) => {
             actions.target(e.currentTarget.value === 'pc' ? 'pc' : 'board');
           }},h('option',{value:'board'},'板端 Shell'),h('option',{value:'pc'},'上位机 Shell'))),
-        h('button',{type:'button',onClick:actions.loadScript},'载入主分支脚本')),
+        h('button',{type:'button',onClick:actions.loadScript},'载入主分支脚本'),
+        h('button',{type:'button',disabled:!!waiting,onClick:(e:import('preact').TargetedMouseEvent<HTMLButtonElement>) =>
+          e.currentTarget.parentElement?.querySelector<HTMLInputElement>('[name=script_file]')?.click()},'导入脚本文件'),
+        h('input',{type:'file',name:'script_file',accept:'.sh,text/x-shellscript',hidden:true,
+          onChange:(e:import('preact').TargetedEvent<HTMLInputElement>) => {
+            const file = e.currentTarget.files?.[0];
+            e.currentTarget.value = '';
+            if (file) actions.importScript(file);
+          }})),
       main && h('p',{class:'ta-hint'},!main.found ? main.message || '尚无主分支脚本。'
         : main.engine !== 'shell' ? '此用例使用 Titan 引擎，请在 TitanX 平台维护脚本。' : '主分支版本 ' + (main.commit || '').slice(0,12)),
       h('label',null,'完整脚本',h('small',null,'LF 换行，最多 60 KiB'),

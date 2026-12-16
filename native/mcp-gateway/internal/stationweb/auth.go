@@ -240,6 +240,9 @@ func (p principal) allows(method, path string, data object) bool {
 		return p.member.Allows(method, path, data, false)
 	}
 	if g := p.grant; g != nil && g.Role != "" {
+		if g.Scope == stationaccess.CaseScope {
+			return g.Role == stationaccess.CaseRole && path == "/api/team-test-cases" && one(method, "GET", "POST")
+		}
 		return (stationaccess.Member{Role: g.Role}).Allows(method, path, data, true)
 	}
 	return p.valid()
@@ -261,6 +264,15 @@ func (s *Server) resolve(r *http.Request) principal {
 		g, e := store.Lookup(ctx, supplied, "mcp", s.cfg.Allowed)
 		if e != nil || g.Fleet != nil && !s.secure(r) && !direct(r) {
 			return principal{}
+		}
+		if g.Scope == stationaccess.CaseScope {
+			// Only MCP may use this grant. Re-check the bearer when the
+			// in-process MCP handler calls back into the shared API.
+			mcp := r.URL.Path == "/mcp" && s.secure(r)
+			api := r.URL.Path == "/api/team-test-cases" && ctx.Value(verifiedOrigin{}) == s
+			if password == "" || g.Role != stationaccess.CaseRole || !mcp && !api {
+				return principal{}
+			}
 		}
 		return principal{actor: g.Actor, grant: &g}
 	}

@@ -156,7 +156,8 @@ function Review({a,actions}:Panel) {
       h('div',{class:'ta-state'},draft && status === 2 ? '当前版本' : '用例评审',
         h('strong',{'data-review':status},reviews[status] || '待核对')),
       draft && status === 2 && h('div',{class:'ta-state'},'待评审草稿',h('strong',null,'待送审')),
-      visual && h('p',{class:'ta-hint'},'图形用例通过评审后，可在团队库选择已开放桌面的板卡运行。'),
+      visual && h('p',{class:'ta-hint'},status === 2 && !draft
+        ? '运行时请选择已开放桌面的板卡。' : '图形用例通过评审后，可在团队库选择已开放桌面的板卡运行。'),
       item.review_comment && h('p',{'data-i18n-ignore':''},item.review_comment),
       (status === 1 || a.submittedReview) && h('p',{class:'ta-hint'},'送审后，由指定评审人在 TitanX 投票。'),
       a.submittedReview && external(a.submittedReview.review_url,'查看评审详情'),
@@ -199,6 +200,7 @@ function Lookup({a,actions}:Panel) {
 
 export function AuthorView({a,actions}:Panel) {
   const creating = a.tab === 'new', lookup = a.tab === 'lookup', script = a.tab === 'script';
+  const effective = a.tab === 'review' && a.snapshot?.case.review_status === 2 && !a.snapshot.draft;
   const scripted = a.snapshot?.case.execution_mode === 'script';
   const self = a.tab === 'review' && canReview(a) && a.reviewMode === 'self';
   const blocked = !!a.busy || !!unresolved(a);
@@ -229,13 +231,14 @@ export function AuthorView({a,actions}:Panel) {
           a.warning && h('div',{role:'alert'},a.warning),
           s?.receipt_warning && h('div',{role:'alert'},s.receipt_warning),
           !a.warning && !a.notice && !lookup && h('span',{class:'ta-hint'},script && merged(a)
-            ? '脚本已合入。回到团队用例库查看可运行状态。' : creating ? '创建后可送审。脚本用例需再提交脚本验证。'
+            ? '脚本已合入。回到团队用例库查看可运行状态。' : creating ? '按团队设置，用例可能立即生效。脚本需另行提交验证。'
             : script ? '验证可能重启所选设备，脚本有效后可自动合入 GitLab。' :
+            effective ? (scripted ? '用例已生效。脚本验证和合入状态请在「脚本与发布」查看。' : '图形用例已生效，可返回团队用例库运行。') :
             self ? (scripted ? '自评只决定用例内容，脚本仍需单独验证。' : '请核对步骤和预期结果，再选择评审结论。') :
             canReview(a) ? '送审会通知所选评审人。' : '完成评审后请刷新状态。')),
         s && h('small',null,'请求编号 ',h('code',{'data-i18n-ignore':''},s.request_id))),
       unresolved(a) ? h('button',{type:'button',disabled:!!a.busy,onClick:actions.receipt},'查询原回执') :
-        script && merged(a) ? h('button',{type:'button',class:'pri',onClick:actions.close},'查看团队用例') :
+        (script && merged(a) || effective && !scripted) ? h('button',{type:'button',class:'pri',onClick:actions.close},'查看团队用例') :
         script && verifying(a) ? h('button',{type:'button',class:'pri',disabled:blocked,onClick:actions.check},'刷新本次验证') :
         !lookup && (creating || script || canReview(a)) && h('button',{type:'submit',class:'pri',
           disabled:blocked || (creating ? !a.options : script ? !canVerify(a) : self ? !selfReviewReady(a) : !a.chosen.length)},
