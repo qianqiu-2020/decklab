@@ -341,6 +341,9 @@ func (r request) deviceReplyKey() string {
 }
 
 func (s *Station) handle(r request) (int, object, error) {
+	if r.path == "team-pc-worker" && r.data != nil {
+		return 200, nil, s.reportPCWorker(r)
+	}
 	if r.path == "team-pc-script" && r.data != nil {
 		reply, err := s.personalPCScript(r)
 		return 200, reply, caseError(err)

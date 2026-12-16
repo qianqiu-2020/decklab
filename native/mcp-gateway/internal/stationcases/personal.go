@@ -119,7 +119,8 @@ func (p *Platform) personalMapping(ctx context.Context, w object, serial string)
 		return nil, e
 	}
 	selected.model = strings.TrimSpace(str(row["model"]))
-	selected.pcShell = personalPCShell(row)
+	_, selected.pcFromList = row["capabilities"]
+	selected.pcShell = p.personalPCShell(ctx, row)
 	selected.DeviceState = personalDeviceState(row)
 	return selected, nil
 }
@@ -139,9 +140,18 @@ func personalDeviceState(row object) string {
 	return "unknown"
 }
 
-func personalPCShell(row object) bool {
-	caps, _ := row["capabilities"].([]any)
-	return row["present"] == true && slices.Contains(caps, any("decklab-pc-shell-v1"))
+func (p *Platform) personalPCShell(ctx context.Context, row object) bool {
+	// An explicit capability list (even empty) is authoritative. Older
+	// services omit both capabilities and presence on the personal list.
+	if raw, supplied := row["capabilities"]; supplied {
+		caps, _ := raw.([]any)
+		return row["present"] == true && slices.Contains(caps, any("decklab-pc-shell-v1"))
+	}
+	if present, supplied := row["present"]; supplied && present != true {
+		return false
+	}
+	return p.LocalPCShell != nil && personalDeviceState(row) == "idle" &&
+		p.LocalPCShell(ctx, str(row["boardSn"]), str(row["deviceCode"]))
 }
 
 func (p *Platform) personalBoard(ctx context.Context, m *Mapping) (object, error) {

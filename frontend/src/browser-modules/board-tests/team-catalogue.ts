@@ -143,7 +143,7 @@ export type HostPreview = {pending:true} | {error:string} | {content:string; dig
 export function hostIssue(item:Details['case'], owner:boolean, station = false) {
   if (!owner || item.pc_shell_access === 'owner_required') return '只有工位主用户可以在本机启动上位机脚本。';
   if (item.review_status !== 2) return '上位机脚本需要用例通过评审后才能运行。';
-  if (!station && item.pc_shell_access !== 'allowed') return '请更新 TitanX 服务和本机 Edge，并确认工位支持上位机脚本。';
+  if (!station && item.pc_shell_access !== 'allowed') return '暂时无法确认上位机脚本支持。请检查本机 Edge 和板卡是否在线、空闲，等工位上报后再刷新。';
   if (!item.personal || item.execution_mode !== 'script' || item.target !== 'pc' || !item.code || !item.runnable ||
       item.script_engine === 'titan' || !station && !personalCode(item.device_code) ||
       !/^[a-f0-9]{64}$/.test(item.script_sha256 || '')) return '无法核对工位或脚本版本，请重新打开用例。';

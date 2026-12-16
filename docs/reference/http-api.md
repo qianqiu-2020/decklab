@@ -368,10 +368,24 @@ ID per board. The per-board details include `case.device_code` and
 For a personal PC Shell case, the owner must check `case.pc_shell_access`
 is `allowed`, confirm the full script and supply `case.script_sha256` as
 `script_sha256` on task start. The script runs directly on the host with
-the worker's privileges. The local Edge uses `POST /api/team-pc-script`
+the worker's privileges. If the personal device list omits `capabilities`,
+the collector can confirm PC Shell support from a current local Edge report.
+An explicit empty or incompatible list, or `present=false`, still blocks PC
+execution. Pre-merge verification also requires `scriptVerificationSupported=true`
+and `present=true` from TitanX.
+
+The provisioned personal Edge posts `POST /api/team-pc-worker` over loopback
+with `node_id`, `capability="pc-shell-compat-v1"` and a `devices` array.
+Each row contains `key`, `serial`, `connection_id` and `device_code` for one
+connected board. A valid report replaces the whole set and returns
+`{"ok":true}`. An empty array clears it. Reports expire after 75 seconds
+and are never persisted. Only the current local worker grant may report.
+A report grants no permission to run a case.
+
+The local Edge uses `POST /api/team-pc-script`
 over loopback to redeem the approved version once for each round.
 The collector checks the worker's own grant, connection, execution lease,
-job, case, round and digest. This internal endpoint has no MCP tool.
+job, case, round and digest. Neither internal endpoint has an MCP tool.
 The three new optional MCP arguments keep the default room and board
 workflows and all existing tool visibility rules intact.
 

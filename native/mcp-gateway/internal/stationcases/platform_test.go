@@ -283,11 +283,11 @@ func TestCasePlatformMappingAndRetry(t *testing.T) {
 	if e != nil || !known || m == nil {
 		t.Fatal("mapping", e)
 	}
-	if _, delegated, e := p.Match(ctx, m, "board", "2-3"); e != nil || !delegated {
+	if _, delegated, e := p.Match(ctx, m, "board", "2-3", false); e != nil || !delegated {
 		t.Fatal("missing Edge reservation", e)
 	}
 	changed.Store(true)
-	if _, _, e = p.Match(ctx, m, "board", "2-3"); e == nil {
+	if _, _, e = p.Match(ctx, m, "board", "2-3", false); e == nil {
 		t.Fatal("changed COM accepted")
 	}
 	w["paused_slots"] = []any{"1"}

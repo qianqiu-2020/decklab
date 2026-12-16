@@ -150,10 +150,10 @@ func TestPersonalPlanAndLog(t *testing.T) {
 	if e != nil || m.Code != personalCode || m.DeviceState != "idle" {
 		t.Fatal(e)
 	}
-	if _, delegated, e := p.Match(ctx, m, "SAMPLE", "1-1"); e != nil || !delegated {
+	if _, delegated, e := p.Match(ctx, m, "SAMPLE", "1-1", false); e != nil || !delegated {
 		t.Fatal(e)
 	}
-	if _, _, e := p.Match(ctx, m, "OTHER", "1-1"); e == nil {
+	if _, _, e := p.Match(ctx, m, "OTHER", "1-1", false); e == nil {
 		t.Fatal("wrong board")
 	}
 	cfg["paused_slots"] = []any{"3"}

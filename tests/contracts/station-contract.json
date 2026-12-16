@@ -133,6 +133,7 @@
   "/api/task-start",
   "/api/tasks",
   "/api/team-pc-script",
+  "/api/team-pc-worker",
   "/api/team-test-cases",
   "/api/update-check",
   "/api/update-install",

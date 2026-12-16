@@ -157,7 +157,11 @@ func (s *Station) cases(r request) (int, object, error) {
 		if r.data != nil && s.degrading() {
 			return 503, nil, stationtask.ErrRegistryLost
 		}
-		p, err := s.config.workbench.Configured(s.settingsPath())
+		var pin *pcBinding
+		if r.data["target"] == "pc" {
+			pin = new(pcBinding)
+		}
+		p, err := s.casePlatform(pin)
 		if err != nil {
 			return 0, nil, caseError(err)
 		}
@@ -166,7 +170,7 @@ func (s *Station) cases(r request) (int, object, error) {
 		}
 		var reply object
 		if r.data != nil {
-			after, finish := s.pcCases.submitting(p, r.data)
+			after, finish := s.pcCases.submitting(p, r.data, pin)
 			defer finish()
 			reply, err = s.teamAuthoring.Submit(r.ctx, p, s.config.workbench, r.data, after)
 		} else {

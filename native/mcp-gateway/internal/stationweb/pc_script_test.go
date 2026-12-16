@@ -10,21 +10,39 @@ import (
 )
 
 func TestLocalPCScriptRoute(t *testing.T) {
-	const path = "/api/team-pc-script"
+	for _, path := range []string{"/api/team-pc-script", "/api/team-pc-worker"} {
+		t.Run(path, func(t *testing.T) { testLocalPCRoute(t, path) })
+	}
+}
+
+func testLocalPCRoute(t *testing.T, path string) {
+	script := path == "/api/team-pc-script"
 	count := 0
 	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 		count++
 		var d object
 		if err := json.NewDecoder(r.Body).Decode(&d); err != nil || !strings.HasPrefix(str(d, "actor"), "shared-agent/") ||
-			r.Header.Get("X-DeckLab-Actor") != d["actor"] || r.Header.Get("X-DeckLab-Grant-Generation") == "" ||
-			d["key"] != "port" || d["serial"] != "ok" || d["connection_id"] != "link" {
+			r.Header.Get("X-DeckLab-Actor") != d["actor"] || r.Header.Get("X-DeckLab-Grant-Generation") == "" {
 			t.Error("lost worker attribution or board identity")
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		w.Write([]byte(`{"ok":true,"script":"fixture"}`))
+		if script {
+			if d["key"] != "port" || d["serial"] != "ok" || d["connection_id"] != "link" {
+				t.Error("lost board identity")
+			}
+			w.Write([]byte(`{"ok":true,"script":"fixture"}`))
+		} else {
+			if d["node_id"] != "pc-example" || d["capability"] != "pc-shell-compat-v1" || d["devices"] == nil {
+				t.Error("lost worker report")
+			}
+			w.Write([]byte(`{"ok":true}`))
+		}
 	}, nil)
-	const body = `{"key":"port","serial":"ok","connection_id":"link","actor":"web"}`
+	body := `{"key":"port","serial":"ok","connection_id":"link","actor":"web"}`
+	if !script {
+		body = `{"node_id":"pc-example","capability":"pc-shell-compat-v1","devices":[],"actor":"web"}`
+	}
 	token := issue(t, s, "all", "maintainer")
 	for _, denied := range []string{issue(t, s, "all", "operator"), issue(t, s, "device", "maintainer"), issue(t, s, "connection", "operator")} {
 		call(t, s, bearer(request(path, body), denied), 403)
@@ -43,7 +61,8 @@ func TestLocalPCScriptRoute(t *testing.T) {
 		t.Fatal("owner cannot redeem a script directly")
 	}
 	w := call(t, s, bearer(request(path, body), token), 200)
-	if count != 1 || output(t, w)["script"] != "fixture" || w.Header().Get("Cache-Control") != "no-store" {
-		t.Fatal("unexpected script response")
+	out := output(t, w)
+	if count != 1 || out["ok"] != true || script != (out["script"] == "fixture") || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("unexpected local worker response")
 	}
 }

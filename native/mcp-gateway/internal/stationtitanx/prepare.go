@@ -153,35 +153,50 @@ func (s Station) RevokeWorker(ctx context.Context, grants *stationaccess.Store, 
 	return e
 }
 
-// PersonalWorker matches the actual grant and the provisioned slot. Other
-// all-device maintainers must never be identified by their display name.
-func (s Station) PersonalWorker(ctx context.Context, grants *stationaccess.Store, actor, serial, device, origin string) bool {
-	if grants == nil || serial == "" || device == "" {
-		return false
+// WorkerProfile contains only the currently provisioned, active personal
+// slots. Revision also changes when either credential is replaced.
+type WorkerProfile struct {
+	Node, Origin, Revision string
+	Devices                map[string]string // serial -> node:slot
+}
+
+// Match the actual local grant, never a maintainer's display name.
+func (s Station) WorkerProfile(ctx context.Context, grants *stationaccess.Store, actor string) *WorkerProfile {
+	if grants == nil || actor == "" {
+		return nil
 	}
 	cfg, _, err := s.Read()
 	if err != nil || !personal(cfg) {
-		return false
+		return nil
 	}
 	site, err := stationcases.NewPersonal(str(cfg["api_url"]), str(cfg["mcp_token"]))
-	if err != nil || site.Fingerprint() != origin {
-		return false
+	if err != nil {
+		return nil
 	}
 	state, err := load(s.personalState())
 	if err != nil || state == nil || state["node_id"] != cfg["node_id"] {
-		return false
+		return nil
 	}
 	slots, applied, err := current(cfg, state)
 	if err != nil {
-		return false
+		return nil
 	}
+	g, err := grants.Lookup(ctx, str(state["station_token"]), "", nil)
+	if err != nil || g.Actor != actor || g.Scope != "all" || g.Role != "maintainer" || g.Issuer != "" || g.Serial != "" || g.Fleet != nil {
+		return nil
+	}
+	profile := &WorkerProfile{Node: str(cfg["node_id"]), Origin: site.Fingerprint(), Revision: revision(cfg), Devices: map[string]string{}}
 	for k, sn := range active(cfg, slots) {
-		if sn == serial && applied[k] == serial && code(cfg, k) == device {
-			g, err := grants.Lookup(ctx, str(state["station_token"]), "", nil)
-			return err == nil && g.Actor == actor && g.Scope == "all" && g.Role == "maintainer" && g.Issuer == "" && g.Serial == ""
+		if applied[k] == sn {
+			profile.Devices[str(sn)] = code(cfg, k)
 		}
 	}
-	return false
+	return profile
+}
+
+func (s Station) PersonalWorker(ctx context.Context, grants *stationaccess.Store, actor, serial, device, origin string) bool {
+	profile := s.WorkerProfile(ctx, grants, actor)
+	return profile != nil && serial != "" && device != "" && profile.Origin == origin && profile.Devices[serial] == device
 }
 
 // The personal worker is a local workstation component. It shares one grant

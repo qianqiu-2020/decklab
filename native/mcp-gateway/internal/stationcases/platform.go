@@ -37,6 +37,9 @@ type Platform struct {
 	personal                   bool
 	origin, token, fingerprint string
 	client                     http.Client
+	// LocalPCShell checks the collector's live worker for older catalogues
+	// that omit the node capabilities. Only called for an owned board.
+	LocalPCShell func(ctx context.Context, serial, device string) bool
 }
 
 func NewPlatform(origin, token string) (*Platform, error) {

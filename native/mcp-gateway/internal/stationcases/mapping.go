@@ -86,6 +86,7 @@ type Mapping struct {
 	com, slot     int64
 	require       bool
 	pcShell       bool
+	pcFromList    bool
 }
 
 // SupportsPCShell is advertised by the Edge for this particular mapping.
@@ -269,7 +270,7 @@ func (p *Platform) Mapping(ctx context.Context, paths Workbench, serial string) 
 
 // A catalogue mapping alone does not authorize execution. Check the actual
 // USB port and current remote claim again directly before starting the plan.
-func (p *Platform) Match(ctx context.Context, m *Mapping, serial, port string) (string, bool, error) {
+func (p *Platform) Match(ctx context.Context, m *Mapping, serial, port string, requirePC bool) (string, bool, error) {
 	if p.personal {
 		if port == "" || m.Device != m.Code || m.serial != serial {
 			return "", false, badPlan
@@ -280,6 +281,12 @@ func (p *Platform) Match(ctx context.Context, m *Mapping, serial, port string) (
 		}
 		if personalDeviceState(row) != "idle" {
 			return "", false, &Error{409, "TitanX 个人设备不在线或已被占用"}
+		}
+		// Do not switch from a platform claim to a different local worker
+		// (or vice versa) between confirmation and dispatch.
+		_, fromList := row["capabilities"]
+		if requirePC && (!m.pcShell || fromList != m.pcFromList || !p.personalPCShell(ctx, row)) {
+			return "", false, &Error{409, "暂时无法确认上位机脚本支持。请检查本机 Edge 和板卡是否在线、空闲，等工位上报后再刷新"}
 		}
 		return "", true, nil
 	}

@@ -49,7 +49,7 @@ func (p *Platform) personalVerifyDevices(ctx context.Context, w Workbench, query
 		reason := personalVerifyReason(row)
 		devices = append(devices, object{
 			"code": m.Code, "board_sn": m.serial, "board_model": model, "name": name, "state": str(row["state"]),
-			"pc_shell": personalPCShell(row), "reason": reason, "available": reason == "",
+			"pc_shell": p.personalPCShell(ctx, row), "reason": reason, "available": reason == "",
 		})
 	}
 	slices.SortFunc(devices, func(a, b object) int {
@@ -74,7 +74,7 @@ func (p *Platform) verifyPersonalDevice(ctx context.Context, w Workbench, device
 	if reason := personalVerifyReason(row); reason != "" {
 		return &Error{409, reason}
 	}
-	if pc && !personalPCShell(row) {
+	if pc && !p.personalPCShell(ctx, row) {
 		return &Error{409, "本机 Edge 暂不支持个人上位机脚本，请升级工位或选择机房设备"}
 	}
 	// The user can pause or replace this slot while the remote read waits.

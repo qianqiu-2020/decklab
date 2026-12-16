@@ -20,6 +20,7 @@ import (
 // memory, never in a task receipt or a message sent by the scheduler.
 type pcApproval struct {
 	platform                             *stationcases.Platform
+	binding                              pcBinding
 	serial, device, code, digest, script string
 	plan                                 int64  // zero for a pre-merge verification
 	ref                                  string // task-case ID for a plan, verification UUID otherwise
@@ -30,6 +31,7 @@ type pcApproval struct {
 
 type pcApprovals struct {
 	mu      sync.Mutex
+	worker  pcReport
 	active  map[*pcApproval]bool
 	pending map[*pcApproval]chan struct{}
 }
@@ -77,7 +79,7 @@ func (a *pcApprovals) remove(p *pcApproval) {
 
 // The Edge can be dispatched just before the MCP submission response
 // arrives. It may wait for that submission, but cannot use a pending entry.
-func (a *pcApprovals) submitting(site *stationcases.Platform, body object) (func(object), func()) {
+func (a *pcApprovals) submitting(site *stationcases.Platform, body object, pin *pcBinding) (func(object), func()) {
 	if body["action"] != "submit_script" || body["target"] != "pc" || text(body, "board_sn") == "" {
 		return nil, func() {}
 	}
@@ -101,6 +103,9 @@ func (a *pcApprovals) submitting(site *stationcases.Platform, body object) (func
 		defer finish()
 		if receipt["accepted"] == true && receipt["case_code"] == p.code && receipt["content_sha"] == p.digest {
 			p.ref = text(receipt, "verify_id")
+			if pin != nil {
+				p.binding = *pin
+			}
 			// Failure to authorize a callback cannot undo a remote submission.
 			// Keep the original receipt and let the worker report the refusal.
 			_ = a.add(p)
@@ -146,6 +151,9 @@ func (a *pcApprovals) lookup(ctx context.Context, d object, ref string, plan boo
 func (a *pcApprovals) redeem(p *pcApproval, round int, run string) (object, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if p.binding.actor != "" && !a.worker.confirms(p.serial, p.binding) {
+		return nil, problem(409, "当前工位配置或板卡槽位已变化")
+	}
 	if !a.active[p] || round < 1 || round > p.rounds || p.issued[round] != "" {
 		return nil, problem(409, "本轮上位机脚本授权已失效或已使用")
 	}
@@ -201,6 +209,12 @@ func (s *Station) personalPCScript(r request) (object, error) {
 	if plan {
 		if err := p.platform.MatchesPCJob(r.ctx, p.plan, job, mapping); err != nil {
 			return nil, problem(409, "无法确认本次上位机作业和原计划的对应关系")
+		}
+	}
+	if p.binding.actor != "" {
+		b, valid := s.currentPCWorker(r.ctx, p.platform, p.serial, p.device)
+		if !valid || b != p.binding || b.actor != r.actor || b.connection != v.connection() {
+			return nil, problem(409, "当前工位配置或板卡槽位已变化")
 		}
 	}
 	worker := stationtitanx.Station{Workbench: s.config.workbench}

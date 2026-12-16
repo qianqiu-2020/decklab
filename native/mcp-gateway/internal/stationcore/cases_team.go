@@ -30,7 +30,7 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 	if !r.owner && view != "cases" && view != "detail" {
 		return nil, problem(403, "Agent 可查询团队用例列表和详情")
 	}
-	p, e := s.config.workbench.Configured(s.settingsPath())
+	p, e := s.casePlatform(nil)
 	if e != nil {
 		return nil, e
 	}
@@ -161,6 +161,7 @@ type teamCase struct {
 	ref, origin, item object
 	delegated         bool
 	approvedSHA       string
+	pcWorker          pcBinding
 }
 
 func (j *job) teamCase() (*string, error) {
@@ -236,9 +237,16 @@ func (c *teamCase) check(ctx context.Context, j *job) (string, bool, error) {
 	if e != nil || d.Serial != j.target.serial() || stationusb.ValidPath(d.Port) && !d.Generation.Known() || !j.s.config.ADB.Verify(d) {
 		return "", false, problem(409, "无法确认团队任务当前的板卡 USB 接线")
 	}
-	project, delegated, e := c.platform.Match(ctx, c.mapping, d.Serial, d.Port)
+	requirePC := c.approvedSHA != ""
+	project, delegated, e := c.platform.Match(ctx, c.mapping, d.Serial, d.Port, requirePC)
 	if e != nil {
 		return "", false, e
+	}
+	if requirePC {
+		current, err := c.platform.LocalPersonalMapping(j.s.config.workbench, d.Serial)
+		if err != nil || current == nil || current.Code != c.mapping.Code {
+			return "", false, problem(409, "当前工位配置或板卡槽位已变化")
+		}
 	}
 	if e := j.s.checkADBBoard(ctx, j.target); e != nil {
 		return "", false, e
@@ -268,7 +276,7 @@ func (s *Station) checkTeamDesktop(serial string) error {
 func (c *teamCase) verifyDefinition() error {
 	if c.platform.Personal() && c.item["target"] == "pc" {
 		if !c.mapping.SupportsPCShell() {
-			return problem(409, "请更新 TitanX 服务和本机 Edge，并确认工位支持上位机脚本")
+			return problem(409, "暂时无法确认上位机脚本支持。请检查本机 Edge 和板卡是否在线、空闲，等工位上报后再刷新")
 		}
 		if c.item["runnable"] != true || c.item["reviewed"] != true || c.item["execution_mode"] != "script" ||
 			c.approvedSHA == "" || c.approvedSHA != c.item["script_sha256"] || c.ref != nil || c.plan.VisualSHA256 != "" {
@@ -302,7 +310,7 @@ func (c *teamCase) verifyDefinition() error {
 
 func (c *teamCase) prepare(j *job) error {
 	ctx, serial := j.r.ctx, j.target.serial()
-	p, e := j.s.config.workbench.Configured(j.s.settingsPath())
+	p, e := j.s.casePlatform(&c.pcWorker)
 	if e != nil {
 		return e
 	}
@@ -488,7 +496,7 @@ func (c *teamCase) execute(j *job, progress *teamProgress) (object, error) {
 		if err != nil {
 			return nil, err
 		}
-		permit := &pcApproval{platform: p, serial: j.target.serial(), device: plan.Code, code: plan.CaseCode,
+		permit := &pcApproval{platform: p, binding: c.pcWorker, serial: j.target.serial(), device: plan.Code, code: plan.CaseCode,
 			plan: plan.ID, ref: strconv.FormatInt(remote, 10), rounds: plan.Rounds, digest: c.approvedSHA, script: script}
 		if err := j.s.pcCases.add(permit); err != nil {
 			return nil, err

@@ -45,7 +45,7 @@ func TestPCApprovalConcurrentSubmissionAndRedemption(t *testing.T) {
 	}
 	var approvals pcApprovals
 	body, receipt, d := pcSubmission()
-	after, finish := approvals.submitting(site, body)
+	after, finish := approvals.submitting(site, body, nil)
 	defer finish()
 	found := make(chan *pcApproval, 1)
 	go func() { found <- approvals.lookup(t.Context(), d, pcTestVerify, false) }()
@@ -81,7 +81,7 @@ func TestPCApprovalConcurrentSubmissionAndRedemption(t *testing.T) {
 		t.Fatal("verification approval reused")
 	}
 	for _, mismatch := range []object{nil, {"accepted": true, "case_code": "PC_1", "content_sha": "bad", "verify_id": pcTestVerify}} {
-		callback, end := approvals.submitting(site, body)
+		callback, end := approvals.submitting(site, body, nil)
 		if mismatch != nil {
 			callback(mismatch)
 		}
@@ -133,7 +133,8 @@ func TestPCPlanOneAuthorizationPerRound(t *testing.T) {
 	}
 }
 
-func TestPCWorkerRequiresBoundLeaseAndOriginalConnection(t *testing.T) {
+func pcWorkerFixture(t *testing.T) (*apiFixture, stationaccess.Grant, stationaccess.Grant, func(stationaccess.Grant, string, object, bool) object) {
+	t.Helper()
 	f := apiStation(t, false)
 	st := stationtitanx.Station{Workbench: f.s.config.workbench}
 	ctx := t.Context()
@@ -185,9 +186,15 @@ func TestPCWorkerRequiresBoundLeaseAndOriginalConnection(t *testing.T) {
 		}
 		return reply
 	}
+	return f, worker, other, call
+}
+
+func TestPCWorkerRequiresBoundLeaseAndOriginalConnection(t *testing.T) {
+	ctx := t.Context()
+	f, worker, other, call := pcWorkerFixture(t)
 	site, _ := stationcases.NewPersonal("https://example.test", "example-mcp")
 	body, receipt, d := pcSubmission()
-	after, finish := f.s.pcCases.submitting(site, body)
+	after, finish := f.s.pcCases.submitting(site, body, nil)
 	after(receipt)
 	finish()
 	claim := object{"key": "demo", "serial": f.a.serial(), "connection_id": f.a.id, "scope": "board"}
@@ -206,7 +213,7 @@ func TestPCWorkerRequiresBoundLeaseAndOriginalConnection(t *testing.T) {
 	}
 	call(worker, route, d, false)
 	call(worker, "input-release", claim, true)
-	after, finish = f.s.pcCases.submitting(site, body)
+	after, finish = f.s.pcCases.submitting(site, body, nil)
 	receipt["verify_id"], d["job_id"] = pcTestRun, pcTestRun
 	after(receipt)
 	finish()
@@ -217,6 +224,141 @@ func TestPCWorkerRequiresBoundLeaseAndOriginalConnection(t *testing.T) {
 		t.Fatal("missing approval before lease check")
 	}
 	f.expect(t, "")
+}
+
+func TestPCWorkerCapabilityBoundToLiveGrantAndConnection(t *testing.T) {
+	const route, device = "team-pc-worker", "pc-example:1"
+	ctx := t.Context()
+	f, worker, other, call := pcWorkerFixture(t)
+	row := object{"key": "demo", "serial": f.a.serial(), "device_code": device, "connection_id": f.a.id}
+	report := func(rows ...object) object {
+		return object{"node_id": "pc-example", "capability": "pc-shell-compat-v1", "devices": rows}
+	}
+	profile := f.s.config.workbench.PersonalPath()
+	original, err := os.ReadFile(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pin pcBinding
+	site, err := f.s.casePlatform(&pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := func(want bool) {
+		t.Helper()
+		if site.LocalPCShell(ctx, f.a.serial(), device) != want {
+			t.Fatalf("unexpected PC readiness, want %v", want)
+		}
+	}
+	ready(false)
+	f.call(t, route, report(row), 403)
+	call(other, route, report(row), false)
+	for _, field := range []string{"node_id", "capability", "devices", "script"} {
+		invalid := report(row)
+		invalid[field] = "unknown"
+		call(worker, route, invalid, false)
+	}
+	for _, field := range []string{"key", "serial", "connection_id", "device_code", "script"} {
+		invalid := maps.Clone(row)
+		invalid[field] = "other"
+		call(worker, route, report(invalid), false)
+	}
+	call(worker, route, report(row, row), false)
+	ready(false)
+	full, empty := report(row), report([]object{}...)
+	if result := call(worker, route, full, true); len(result) != 1 || result["ok"] != true {
+		t.Fatal("non-minimal report receipt", result)
+	}
+	ready(true)
+	if pin.actor != worker.Actor || pin.connection != f.a.id || site.LocalPCShell(ctx, f.a.serial(), "pc-example:2") {
+		t.Fatal("confirmation not pinned to the worker and slot")
+	}
+	call(other, route, empty, false)
+	ready(true)
+	call(worker, route, empty, true)
+	ready(false)
+	call(worker, route, full, true)
+	f.s.pcCases.mu.Lock()
+	f.s.pcCases.worker.expires = time.Now().Add(-time.Second)
+	f.s.pcCases.mu.Unlock()
+	ready(false)
+	call(worker, route, full, true)
+	ready(true)
+	for field, value := range (object{"mcp_token": "other-example", "agent_key": "other-node", "paused_slots": []string{"1"}}) {
+		var changed object
+		if err := json.Unmarshal(original, &changed); err != nil {
+			t.Fatal(err)
+		}
+		changed[field] = value
+		raw, _ := json.Marshal(changed)
+		if err := os.WriteFile(profile, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		ready(false)
+		if err := os.WriteFile(profile, original, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ready(true)
+	// A report alone can never authorize a script. An approved version
+	// needs this same live worker again when it redeems the board lease.
+	claim := object{"key": "demo", "serial": f.a.serial(), "connection_id": f.a.id, "scope": "board"}
+	claim["execution_lease"] = call(worker, "input-claim", claim, true)["execution_lease"]
+	body, receipt, d := pcSubmission()
+	d["key"], d["connection_id"], d["execution_lease"] = "demo", f.a.id, claim["execution_lease"]
+	call(worker, "team-pc-script", d, false)
+	after, finish := f.s.pcCases.submitting(site, body, &pin)
+	after(receipt)
+	finish()
+	call(worker, route, empty, true)
+	call(worker, "team-pc-script", d, false)
+	call(worker, route, full, true)
+	call(worker, "team-pc-script", d, true)
+	call(worker, "team-pc-script", d, false)
+	call(worker, "input-release", claim, true)
+	if _, err := f.s.grants.Revoke(ctx, worker.ID, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	ready(false)
+	f.expect(t, "")
+}
+
+func TestPCWorkerReattachedBoardNeedsNewConfirmation(t *testing.T) {
+	f, worker, _, call := pcWorkerFixture(t)
+	const route, device = "team-pc-worker", "pc-example:1"
+	serial := f.a.serial()
+	row := object{"key": f.a.key(), "serial": serial, "device_code": device, "connection_id": f.a.id}
+	report := object{"node_id": "pc-example", "capability": "pc-shell-compat-v1", "devices": []object{row}}
+	call(worker, route, report, true)
+	ctx := t.Context()
+	old, err := f.s.casePlatform(new(pcBinding))
+	if err != nil || !old.LocalPCShell(ctx, serial, device) {
+		t.Fatal("missing initial connection", err)
+	}
+	failReader(t, f.s, f.a)
+	if err = f.s.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now := f.s.ports[f.a.port.Key]
+	if now == nil || now.serial() != serial || now.id == f.a.id {
+		t.Fatal("expected the same serial on a new connection")
+	}
+	call(worker, route, report, false)
+	current, err := f.s.casePlatform(nil)
+	if err != nil || current.LocalPCShell(ctx, serial, device) {
+		t.Fatal("reused report after reconnection", err)
+	}
+	row["connection_id"] = now.id
+	call(worker, route, report, true)
+	if !current.LocalPCShell(ctx, serial, device) || old.LocalPCShell(ctx, serial, device) {
+		t.Fatal("an old plan followed a new attachment")
+	}
+	port := f.changeMode(t, now, "port")
+	row["connection_id"], row["key"] = port.id, port.key()
+	call(worker, route, report, false)
+	if current.LocalPCShell(ctx, serial, device) {
+		t.Fatal("port-only execution inherited board permission")
+	}
 }
 
 func TestPCOnlyOwnerCanApproveExactScript(t *testing.T) {

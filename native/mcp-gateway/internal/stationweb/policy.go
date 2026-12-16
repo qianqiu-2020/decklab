@@ -69,9 +69,9 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 		return nil, &problem{403, "此操作超出当前角色权限", "collaboration-permission-required"}
 	}
 	g := p.grant
-	// Only the local Edge can redeem a script. The collector additionally
-	// matches the provisioned worker, board lease and one approved round.
-	if n == "team-pc-script" && (!c.post || g == nil || g.Scope != "all" || g.Role != "maintainer" ||
+	// Only the local Edge can report PC support or redeem a script. The
+	// collector additionally matches the actual provisioned worker.
+	if one(n, "team-pc-script", "team-pc-worker") && (!c.post || g == nil || g.Scope != "all" || g.Role != "maintainer" ||
 		g.Issuer != "" || g.Fleet != nil || !direct(r) || !mediaJSON(r)) {
 		return nil, forbidden
 	}

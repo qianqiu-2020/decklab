@@ -1,6 +1,7 @@
 package stationcases
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
 	"os"
@@ -100,6 +101,121 @@ func personalScriptBody() object {
 	d["device_code"], d["board_sn"] = personalCode, "SAMPLE"
 	d["target"], d["script"] = "pc", pcContent+"\n"
 	return d
+}
+
+func TestPersonalPCWorkerFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fields object
+		plan   bool
+		verify bool
+	}{
+		{"old catalogue", nil, true, false},
+		{"no verification", object{"present": true}, true, false},
+		{"missing presence", object{"scriptVerificationSupported": true}, true, false},
+		{"can verify", object{"present": true, "scriptVerificationSupported": true}, true, true},
+		{"absent", object{"present": false, "scriptVerificationSupported": true}, false, false},
+		{"invalid presence", object{"present": nil}, false, false},
+		{"busy", object{"state": "busy"}, false, false},
+		{"offline", object{"online": false}, false, false},
+		{"no worker", object{"present": true, "scriptVerificationSupported": true}, false, false},
+		{"other worker", object{"present": true, "capabilities": []string{"other"}}, false, false},
+		{"empty capabilities", object{"present": true, "capabilities": []string{}}, false, false},
+		{"null capabilities", object{"present": true, "capabilities": nil}, false, false},
+		{"unknown owner", object{"boardSn": "DIFFERENT"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := authorPersonalRow()
+			delete(row, "capabilities")
+			delete(row, "present")
+			delete(row, "scriptVerificationSupported")
+			for name, value := range tc.fields {
+				row[name] = value
+			}
+			var writes atomic.Int32
+			p := personalFixture(t, func(name string, args object) any {
+				switch name {
+				case "listPersonalDevices":
+					return []object{row}
+				case "readCaseShellGuide", "getCase":
+					return authorScriptFixture(name)
+				case "submitCaseScript":
+					writes.Add(1)
+					reply := authorScriptFixture(name)
+					reply["contentSha"] = scriptFixture(pcContent)["contentSha"]
+					return reply
+				}
+				t.Error("unexpected lookup", name)
+				return nil
+			})
+			ctx, w := t.Context(), authorWorkbench(t, p)
+			active := tc.name != "no worker"
+			p.LocalPCShell = func(_ context.Context, serial, device string) bool {
+				if serial != "SAMPLE" || device != personalCode {
+					t.Error("trusted an unconfirmed personal board")
+				}
+				return active
+			}
+			m, err := p.Mapping(ctx, w, "SAMPLE")
+			if m.SupportsPCShell() != tc.plan || tc.plan && err != nil {
+				t.Fatal("unexpected initial readiness", err)
+			}
+			if m != nil {
+				if _, _, err = p.Match(ctx, m, "SAMPLE", "1-1", true); (err == nil) != tc.plan {
+					t.Fatal("unexpected plan recheck", err)
+				}
+			}
+			a := new(Authoring)
+			result, err := a.Read(ctx, p, w, url.Values{"action": {"devices"}, "source": {"personal"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := result["devices"].([]object)
+			if (len(rows) == 1 && rows[0]["pc_shell"] == true && rows[0]["available"] == true) != tc.verify {
+				t.Fatal("wrong verification availability", rows)
+			}
+			_, err = a.Submit(ctx, p, w, personalScriptBody(), nil)
+			if (err == nil) != tc.verify || (writes.Load() == 1) != tc.verify {
+				t.Fatal("wrong verification result", err, writes.Load())
+			}
+			if tc.plan {
+				active = false
+				if _, _, err = p.Match(ctx, m, "SAMPLE", "1-1", true); err == nil {
+					t.Fatal("PC plan used an expired report")
+				}
+				if _, _, err = p.Match(ctx, m, "SAMPLE", "1-1", false); err != nil {
+					t.Fatal("PC capability affected board plans", err)
+				}
+			}
+		})
+	}
+}
+
+func TestPersonalPCPlanKeepsCapabilitySource(t *testing.T) {
+	var native atomic.Bool
+	p := personalFixture(t, func(name string, args object) any {
+		row := authorPersonalRow()
+		if !native.Load() {
+			delete(row, "capabilities")
+		}
+		return []object{row}
+	})
+	ctx, w := t.Context(), authorWorkbench(t, p)
+	p.LocalPCShell = func(context.Context, string, string) bool { return true }
+	for _, initial := range []bool{true, false} {
+		native.Store(initial)
+		m, err := p.Mapping(ctx, w, "SAMPLE")
+		if err != nil || !m.SupportsPCShell() {
+			t.Fatal("missing PC confirmation", err)
+		}
+		if _, _, err = p.Match(ctx, m, "SAMPLE", "1-1", true); err != nil {
+			t.Fatal("unchanged capability source", err)
+		}
+		native.Store(!initial)
+		if _, _, err = p.Match(ctx, m, "SAMPLE", "1-1", true); err == nil {
+			t.Fatal("switched PC capability source after confirmation")
+		}
+	}
 }
 
 func TestAuthorPersonalReceipt(t *testing.T) {

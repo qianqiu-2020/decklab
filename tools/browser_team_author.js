@@ -682,7 +682,8 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await evaluate(`authorFixture.host={target:'pc',pc_shell_access:'owner_required',script_sha256:'${digest}',device_code:'pc-demo:2'};${selectCase}`);
   await ready("q('.team-execution')?.textContent.includes('主用户')",'owner required');
   await evaluate("authorFixture.host.pc_shell_access='unavailable';" + selectCase);
-  await ready("q('.team-execution')?.textContent.includes('更新 TitanX')",'upgrade hint');
+  await ready("q('.team-execution')?.textContent.includes('等工位上报后再刷新')",'worker status hint');
+  assert.equal(await evaluate("!!q('#team-view-host-script')"),false,'unconfirmed workstation cannot preview and run');
   await evaluate("authorFixture.host.pc_shell_access='allowed';authorFixture.host.script_sha256='invalid';" + selectCase);
   await ready("q('.team-execution')?.textContent.includes('无法核对')",'invalid digest blocked');
   await evaluate("authorFixture.host.script_sha256=authorFixture.main.content_sha;" + selectCase);

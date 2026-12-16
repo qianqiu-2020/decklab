@@ -147,7 +147,7 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
         field('本机节点令牌', {name:'agent_key', ...secret})),
       plain && h('label', null, h('input', {type:'checkbox', name:'allow_plain_mqtt', required:true,
         defaultChecked:!!connection?.allow_plain_mqtt && (view.personalBroker ?? broker) === broker}),
-        ' 仅限可信隔离网络，允许 tcp:// 明文传输节点令牌、终端输入、串口日志和用例输出'),
+        ' 仅限可信隔离网络，允许 tcp:// 明文传输节点令牌、终端输入、串口日志和用例输出。用例下发还可能包含脚本和板卡登录信息。'),
       h(MqttCredentials, {connection}));
   }
 
