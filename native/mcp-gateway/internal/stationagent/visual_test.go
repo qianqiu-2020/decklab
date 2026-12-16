@@ -13,6 +13,51 @@ import (
 	"testing"
 )
 
+func TestVisualStepBeforeAndCurrentFrames(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		compare, current, reportOnly bool
+		count                        int
+	}{
+		{"standard", false, true, false, 1},
+		{"team", true, true, false, 2},
+		{"team-report", true, true, true, 2},
+		{"missing-current", true, false, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, other, latest := NewID(), NewID(), NewID()
+			m := simulatedModel(t, func(w http.ResponseWriter, body Object) {
+				s := jsonText(body["messages"])
+				if strings.Count(s, "data:image/png;base64,") != tc.count || strings.Contains(s, other) ||
+					strings.Contains(s, "old-frame") || strings.Contains(s, latest) != tc.current ||
+					strings.Contains(s, before) != (tc.count == 2) ||
+					tc.count == 2 && strings.Index(s, before) > strings.Index(s, latest) {
+					t.Error("wrong original or current frame in model request")
+				}
+				_ = json.NewEncoder(w).Encode(Object{"choices": []Object{{"message": Object{"content": ""}}}})
+			})
+			d := &DesktopTurn{Mode: "interact", CompareFirstInput: tc.compare, IntermediateScreenshots: []Object{
+				{"frame": Object{"id": "old-frame"}, "png_base64": before}, {"png_base64": other},
+			}}
+			turn, err := m.Start(t.Context(), TurnOptions{Desktop: d, Assertion: "original items remain"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer turn.Close()
+			if tc.current {
+				turn.frame, turn.image = "current-frame", latest
+				d.frame = Object{"id": turn.frame, "width": 100, "height": 100}
+			}
+			if _, _, _, err := turn.request(t.Context(), turn.messages, tc.reportOnly); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.Input(t.Context(), "click_desktop", Object{"frame_id": "old-frame", "x": 1, "y": 1}); err == nil {
+				t.Fatal("comparison image became a valid input target")
+			}
+		})
+	}
+}
+
 func TestAgentVisualProbeFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, finish, want string

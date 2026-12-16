@@ -214,6 +214,14 @@ func (t *Turn) request(ctx context.Context, conversation []Object, reportOnly bo
 		messages = append(messages, Object{"role": "user", "content": "Use only the existing observations and receipts. Call report_test_result once now. No new actions or captures are allowed. Report INCONCLUSIVE if a prerequisite or evidence is missing."})
 	}
 	if t.image != "" {
+		// A reviewed step may add an item and then remove only that item.
+		// Reuse its first input observation, never a prior step or the login.
+		// Only the current frame supplies a target ID for desktop input.
+		if d := t.Desktop; t.Assertion != "" && d != nil && d.CompareFirstInput && len(d.IntermediateScreenshots) != 0 {
+			if before := str(d.IntermediateScreenshots[0]["png_base64"]); before != "" {
+				messages = append(messages, imageMessage("Before the first input of this step, for comparison only. Compare the original count, selection and state with the latest screenshot. Do not target this earlier image.", before))
+			}
+		}
 		messages = append(messages, imageMessage("Latest screenshot for frame ID "+t.frame+". Use original pixel dimensions.", t.image))
 	}
 	body := Object{"model": t.model.Name, "messages": messages, "tools": definitions, "max_tokens": 1200, "parallel_tool_calls": false}

@@ -24,6 +24,7 @@ var terminalStates = []string{"completed", "failed", "cancelled", "interrupted"}
 type DesktopTurn struct {
 	Mode, SessionID, Serial         string
 	IncludeScreenshot               bool
+	CompareFirstInput               bool
 	InputLimits                     Object
 	Check                           func(context.Context) error
 	Request                         func(context.Context, string, Object, bool) (Object, error)

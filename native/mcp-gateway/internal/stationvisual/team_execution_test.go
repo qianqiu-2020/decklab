@@ -108,7 +108,8 @@ func TestVisualNativeTeamSequence(t *testing.T) {
 			model := &Model{Name: "test", Run: func(ctx context.Context, message, assertion string, d *stationagent.DesktopTurn, chats *stationagent.Chats, turn string) (Object, error) {
 				calls++
 				if calls > len(steps) || !strings.Contains(message, str(steps[calls-1], "command")) || !strings.Contains(assertion, str(steps[calls-1], "expected")) ||
-					d.SessionID == "" || d.SessionID != f.session || d.Mode != "interact" || f.opens != 1 || f.closed || f.released || d.Screenshot != nil {
+					d.SessionID == "" || d.SessionID != f.session || d.Mode != "interact" || f.opens != 1 || f.closed || f.released ||
+					d.Screenshot != nil || !d.CompareFirstInput || len(d.IntermediateScreenshots) != 0 {
 					return nil, errors.New("wrong step, session or initial frame")
 				}
 				if priorFrame != "" {
