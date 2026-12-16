@@ -534,6 +534,11 @@ async function caseAuthorGrant() {
       };
     };
     async function request(url, body) {
+      if (url === '/api/team-test-cases?view=authoring&action=script&case_code=OS_TEST_0001') {
+        assert.equal(body,undefined);
+        if (options.read) await options.read.promise;
+        return options.main;
+      }
       if (url === '/api/agent-share') {
         assert.equal(body.scope, 'team-cases');
         assert.equal(body.role, options.boards ? 'debugger' : 'author');
@@ -637,6 +642,48 @@ async function caseAuthorGrant() {
     await tick();
     if (hashing) { await hashing; await tick(); }
   }
+  const main = {case_code:'OS_TEST_0001',engine:'shell',target:'pc',content,found:true,content_sha:digest};
+  const published = {boards,main};
+  const remote = await mount(published);
+  assert.equal(remote.byId('team-ai-main').disabled,true);
+  remote.change('team-ai-board','SN-A');
+  remote.change('team-ai-code',main.case_code,'input');
+  let hashing;
+  remote.context.crypto = {subtle:{digest(...args) {
+    hashing = webcrypto.subtle.digest(...args);
+    return hashing;
+  }}};
+  async function readMain(overrides = {}) {
+    hashing = undefined;
+    published.main = {...main,...overrides};
+    await remote.click('team-ai-main');
+    if (hashing) { await hashing; await tick(); }
+  }
+  for (const error of [{found:false},{target:'board'},{case_code:'OTHER'},{engine:'titan'},{content:content+' '}]) {
+    await readMain(error);
+    assert.equal(remote.byId('team-ai-confirm').disabled,true);
+    assert.equal(remote.host.textContent.includes(content),false);
+    assert.equal(remote.byId('team-ai-grant').disabled,true);
+  }
+  published.read = deferred();
+  await readMain();
+  remote.change('team-ai-code','OTHER','input');
+  published.read.resolve();
+  await tick();
+  assert.equal(remote.host.textContent.includes(digest),false);
+  remote.change('team-ai-code',main.case_code,'input');
+  confirm(remote);
+  await readMain();
+  assert.equal(remote.byId('team-ai-preview').textContent,content);
+  assert.equal(remote.byId('team-ai-grant').disabled,true,'a new script must be confirmed again');
+  confirm(remote);
+  await remote.click('team-ai-grant');
+  assert.deepEqual(remote.log,['pick','issue','write','close']);
+  assert.equal(published.body.pc_script_sha256,digest);
+  assert.equal(published.body.case_code,main.case_code);
+  assert.equal(JSON.stringify(published.body).includes('##CASE_RESULT##'),false);
+  assert.equal(remote.host.textContent.includes(content),false);
+
   const host = await mount(opts);
   host.change('team-ai-board','SN-A');
   host.change('team-ai-code','bad.code','input');

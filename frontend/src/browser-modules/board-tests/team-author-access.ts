@@ -1,5 +1,6 @@
 import type {Grant} from '../sharing/model';
 import type {StationDevice} from './station-runs';
+import type {Script} from './team-author-model';
 import {debugAccess} from './team-author-debug';
 
 const {h, Fragment} = window.preact;
@@ -128,7 +129,8 @@ export function caseAuthorAccess(request:Request, allowed:()=>boolean, paint:()=
         h('select',{id:'team-ai-mode',disabled:busy,value:debug ? 'debugger' : 'author',
           onChange:(e:import('preact').TargetedEvent<HTMLSelectElement>) => {
             debug?.clearScript();
-            debug = e.currentTarget.value === 'debugger' ? debugAccess(getBoards,paint) : undefined;
+            debug = e.currentTarget.value === 'debugger' ? debugAccess(getBoards,paint,code =>
+              request<Script>('/api/team-test-cases?view=authoring&action=script&case_code=' + encodeURIComponent(code))) : undefined;
             status = '';
             paint();
           }},h('option',{value:'author'},'仅编写团队用例'),h('option',{value:'debugger'},'单板调试'))),

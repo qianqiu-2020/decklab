@@ -1,26 +1,24 @@
 import {same, targets, type StationDevice, type Target} from './station-runs';
-import {readTeamScript} from './team-author-model';
+import {readTeamScript, type Script} from './team-author-model';
 
 const {h, Fragment} = window.preact;
 type Change<T extends HTMLElement> = import('preact').TargetedEvent<T>;
 const validCode = /^[A-Za-z0-9_-]{1,100}$/;
 
-async function hostDigest(file:File) {
-  const {script,target} = await readTeamScript(file);
-  if (target !== 'pc') throw new Error('上位机脚本须在前 20 行声明 # @case.target pc。');
-  // TitanX stores exactly one final LF. Quoted spaces and heredocs matter.
-  const bytes = new TextEncoder().encode(script.replace(/\n+$/,'') + '\n');
-  if (bytes.length > 60 * 1024) throw new Error('请选择不超过 60 KiB 的非空 Shell 脚本。');
+async function hostDigest(script:string) {
+  const bytes = new TextEncoder().encode(script);
+  if (!bytes.length || bytes.length > 60 * 1024) throw new Error('请选择不超过 60 KiB 的非空 Shell 脚本。');
   try {
     return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
       byte => byte.toString(16).padStart(2,'0')).join('');
   } catch (_) { throw new Error('无法核对脚本摘要，请重新选择文件。'); }
 }
 
-export function debugAccess(getBoards:()=>readonly StationDevice[] | undefined, paint:()=>void) {
+export function debugAccess(getBoards:()=>readonly StationDevice[] | undefined, paint:()=>void,
+    readMain:(code:string) => Promise<Script>) {
   const boards = () => targets(getBoards() || []);
   let board:Target | undefined, code = '', confirmed = false;
-  let digest = '', warning = '', reading = false, selection = 0, fileKey = 0;
+  let digest = '', preview = '', warning = '', reading = false, selection = 0, fileKey = 0;
   const live = () => !!board && same(board,boards());
   const valid = () => live() && (!code || validCode.test(code)) && !reading && !warning && (!digest || !!code);
   const ready = () => confirmed && valid();
@@ -29,20 +27,38 @@ export function debugAccess(getBoards:()=>readonly StationDevice[] | undefined, 
     selection++;
     if (resetFile) fileKey++;
     reading = confirmed = false;
-    digest = warning = '';
+    digest = preview = warning = '';
   }
 
-  async function choose(file?:File) {
-    clearScript(false);
+  async function choose(file?:File | 'main') {
+    clearScript(file === 'main');
     if (!file) { paint(); return; }
     const id = selection;
     reading = true;
     paint();
     try {
-      const hash = await hostDigest(file);
-      if (id === selection) digest = hash;
+      if (file === 'main') {
+        const item = await readMain(code);
+        if (id !== selection) return;
+        if (!item.found) throw new Error('尚无主分支脚本。');
+        if (item.case_code !== code || item.engine !== 'shell' || item.target !== 'pc' || !item.content?.trim())
+          throw new Error('请核对用例编号，主分支须为上位机 Shell 脚本。');
+        // Hash the exact text shown, including trailing whitespace. The server
+        // checks the published version again when a run starts.
+        const hash = await hostDigest(item.content);
+        if (id !== selection) return;
+        if (hash !== item.content_sha) throw new Error('脚本摘要不符，请重新载入。');
+        preview = item.content;
+        digest = hash;
+      } else {
+        const {script,target} = await readTeamScript(file);
+        if (target !== 'pc') throw new Error('上位机脚本须在前 20 行声明 # @case.target pc。');
+        // TitanX stores exactly one final LF for new submissions.
+        const hash = await hostDigest(script.replace(/\n+$/,'') + '\n');
+        if (id === selection) digest = hash;
+      }
     } catch (error) {
-      if (id === selection) warning = (error as Error).message;
+      if (id === selection) warning = (error as Error)?.message || '未能读取脚本，请重试。';
     } finally {
       if (id === selection) { reading = false; paint(); }
     }
@@ -76,13 +92,18 @@ export function debugAccess(getBoards:()=>readonly StationDevice[] | undefined, 
         h('input',{id:'team-ai-code',value:code,maxLength:100,disabled:busy,autoComplete:'off',spellcheck:false,
           onInput:(e:Change<HTMLInputElement>) => {code = e.currentTarget.value; clearScript(); paint();}})),
       code && !validCode.test(code) && h('p',{role:'alert'},'用例编号只能包含英文字母、数字、下划线和短横线。'),
-      h('label',{class:'ft-field'},'上位机脚本（可选，不选则不授权）',
-        h('input',{id:'team-ai-script',key:fileKey,type:'file',accept:'.sh',disabled:busy || !validCode.test(code),
-          onChange:(e:Change<HTMLInputElement>) => {void choose(e.currentTarget.files?.[0]);}})),
-      h('small',null,'先填已有用例编号，再选择已审核的 .sh 文件。浏览器只提交摘要，不上传文件。'),
+      h('div',{class:'ft-field'},
+        h('label',{htmlFor:'team-ai-script'},'上位机脚本（可选，不选则不授权）'),
+        h('div',{class:'team-ai-sources'},
+          h('button',{type:'button',id:'team-ai-main',disabled:busy || reading || !validCode.test(code),
+            onClick:() => {void choose('main');}},'载入主分支脚本'),
+          h('input',{id:'team-ai-script',key:fileKey,type:'file',accept:'.sh',disabled:busy || !validCode.test(code),
+            onChange:(e:Change<HTMLInputElement>) => {void choose(e.currentTarget.files?.[0]);}}))),
+      h('small',null,'先填用例编号，再核对主分支脚本或选择本地 .sh 文件。授权只提交摘要。'),
       reading && h('p',{role:'status'},'正在读取脚本文件…'),
       warning && h('p',{role:'alert'},warning),
       digest && h(Fragment,null,
+        preview && h('pre',{id:'team-ai-preview',tabIndex:0,'data-i18n-ignore':'',dir:'ltr'},preview),
         h('code',{'data-i18n-ignore':''},'SHA-256 ' + digest),
         h('p',null,'仅授权该编号的这份脚本在本工位送验和运行。脚本直接在工位执行，没有沙箱隔离。')),
       (reading || warning || digest) && h('button',{type:'button',disabled:busy,onClick:() => {

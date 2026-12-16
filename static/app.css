@@ -2470,7 +2470,12 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .team-ai-access .ft-check{align-items:flex-start;padding:10px;border-radius:6px;background:var(--ground);color:var(--ink);font-size:13px}
 .team-ai-access .ft-check input{margin-top:4px;accent-color:var(--accent)}
 .team-ai-access [role=alert]{color:var(--dead)}
-.team-ai-access code{font:12px/1.5 var(--font-mono)}
+.team-ai-access code{font:12px/1.5 var(--font-mono);overflow-wrap:anywhere}
+.team-ai-sources{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.team-ai-sources input[type=file]{flex:1 1 200px;min-width:0}
+.team-ai-sources button{white-space:normal}
+#team-ai-preview{margin:0;max-height:30dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;
+  padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--ground);color:var(--ink);font:12px/1.5 var(--font-mono)}
 .team-ai-target{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
 .team-ai-target select{text-overflow:ellipsis}
 .team-ai-access>button{justify-self:end;white-space:normal}

@@ -561,6 +561,21 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
     q('#team-ai-script').dispatchEvent(new Event('cancel',{bubbles:true}))`);
   assert.equal(await evaluate("q('.team-ai-access')?.open && q('#team-ai-code').value==='OS_HOST_001' && !!q('#team-ai-board').value"),
     true,'cancelling a file picker keeps the debug grant editor and its target');
+  if (await evaluate("location.protocol==='https:'")) {
+    const content = '#!/bin/sh\\n# @case.target pc\\necho "##CASE_RESULT##"\\n# <b>text</b> ' + 'x'.repeat(160) + '\\n';
+    const hash = require('node:crypto').createHash('sha256').update(content).digest('hex');
+    await evaluate(`authorFixture.main=${JSON.stringify({case_code:'OS_HOST_001',found:true,content,content_sha:hash,engine:'shell',target:'pc'})};
+      q('#team-ai-main').click()`);
+    await ready("!!q('#team-ai-preview')",'host script on main');
+    assert.equal(await evaluate("q('#team-ai-preview').textContent"),content);
+    assert.equal(await evaluate("!!q('#team-ai-preview b') || !q('#team-ai-grant').disabled"),false);
+    assert.equal(await evaluate("q('.team-ai-access').scrollWidth<=q('.team-ai-access').clientWidth+1"),true);
+    await snap('case-debug-main');
+    await evaluate("authorFixture.main=null;fill('#team-ai-code','OS_HOST_002')");
+    assert.equal(await evaluate("!!q('#team-ai-preview')"),false);
+  } else {
+    assert.equal(await evaluate("q('#team-ai-main').disabled && q('#team-ai-script').disabled"),true);
+  }
   await evaluate("q('#team-ai-close').click();q('#team-ai-access').click()");
   assert.equal(await evaluate("q('#team-ai-mode').value"),'author','reopening defaults to definitions only');
   await evaluate("q('#team-ai-close').click();q('#team-new').click()");
