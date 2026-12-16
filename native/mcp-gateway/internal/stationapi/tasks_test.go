@@ -142,6 +142,22 @@ func TestTaskFilterAndInputValidation(t *testing.T) {
 	}
 }
 
+func TestCompactTeamTaskIdentifiesOriginalCase(t *testing.T) {
+	for _, kind := range []string{"team-plan", "board-test"} {
+		data := Object{"source": "titanx", "case_id": 37, "case_code": "DEMO_1", "platform_task_id": 76,
+			"completed_rounds": 1, "execution_mode": "ai_visual", "visual_sha256": strings.Repeat("c", 64),
+			"platform_origin": "internal", "recent_rounds": []any{Object{"task_case_id": 52}}}
+		task := Object{"kind": kind, "state": "failed", "result": data}
+		got := taskView(Object{"task": task}, true)
+		summary := obj(got, "result")
+		if got["state"] != "failed" || summary["case_id"] != 37 || summary["case_code"] != "DEMO_1" ||
+			summary["platform_task_id"] != 76 || summary["completed_rounds"] != 1 || summary["visual_sha256"] != data["visual_sha256"] ||
+			summary["recent_rounds"] != nil || summary["platform_origin"] != nil {
+			t.Fatal("unexpected compact team receipt", got)
+		}
+	}
+}
+
 func TestTaskCancellationProjection(t *testing.T) {
 	task := Object{"id": taskID, "state": "running", "cancel_requested": true, "cancel_requested_at": json.Number("102"), "elapsed_seconds": 10, "cancel_wait_seconds": 8, "cancel_effective": false, "cancel_hint": "pending",
 		"flash": Object{"verify_result": "not-completed", "write_result": "partial-or-unknown", "prepared_target_generation": "new"}}

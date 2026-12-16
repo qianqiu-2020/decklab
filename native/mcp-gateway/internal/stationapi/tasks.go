@@ -89,6 +89,9 @@ func taskView(result Object, compact bool) Object {
 	}
 	data := obj(task, "result")
 	summary := fields(data, []string{"flash_target", "target_generation", "write_result", "verify_result", "serial_evidence", "steps_completed", "download_error"})
+	if (task["kind"] == "team-plan" || task["kind"] == "board-test") && data["source"] == "titanx" {
+		summary = fields(data, []string{"source", "case_id", "case_code", "platform_task_id", "completed_rounds", "target", "execution_mode", "script_sha256", "visual_sha256"})
+	}
 	if observation, found := obj(data, "control")["observation"]; found {
 		summary["control"] = Object{"observation": observation}
 	} else if observation, ok := data["observation"].(string); ok {

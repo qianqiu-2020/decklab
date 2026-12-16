@@ -232,6 +232,14 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 		}
 	}
 	out := object{"round": row, "script_url": script, "script": object{}}
+	// The platform assigns a separate task_case_id for each plan. Only the
+	// recorded catalogue ID can be used to look up or rerun the same case.
+	if id, _ := intField(result, "case_id", 0, 1, math.MaxInt64); id > 0 {
+		out["case_id"] = id
+	}
+	if code != "" {
+		out["case_code"] = code
+	}
 	if p != nil {
 		if link := p.PersonalPlanURL(result); link != "" {
 			out["plan_url"] = link

@@ -3246,7 +3246,7 @@
     },
     {
       "name": "get_team_test_case",
-      "description": "Read prerequisites, steps and review status. Supply device and connection_id to check the board mapping and desktop access. For a personal ai_visual case review every step and the expected outcomes before passing visual_sha256 to run_team_test_case. For personal pc scripts, review the approved script in the authoring tools (view=script) and check content_sha against script_sha256.",
+      "description": "Read prerequisites, steps and review status. Use the catalogue case_id from list_team_test_cases or get_team_test_round, never a plan-specific task_case_id. Supply device and connection_id to check the board mapping and desktop access. For a personal ai_visual case review every step and the expected outcomes before passing visual_sha256 to run_team_test_case. For personal pc scripts, review the approved script in the authoring tools (view=script) and check content_sha against script_sha256.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -3935,7 +3935,7 @@
     },
     {
       "name": "get_team_test_round",
-      "description": "Read one round of your TitanX task on this board. Personal visual plans provide live logs and a plan link once logs arrive. Wait for a final receipt when pending is true. Completed rounds can include serial logs and, for scripts, commands and output. Personal plans can include plan_url. For personal scripts use the recorded target (board or pc) and script_sha256 when present. Older receipts can lack target.",
+      "description": "Read one round of your TitanX task on this board. Use top-level case_id for case details and reruns, and case_code for authoring. Never use round.task_case_id as a catalogue ID. Older receipts can lack case_id. Visual plans may only log a start until the run ends. Use plan_url for live viewing and replay when available. Wait for a final receipt when pending is true. Completed rounds can include serial logs and, for scripts, commands and output. Personal plans can include plan_url. For personal scripts use the recorded target (board or pc) and script_sha256 when present. Older receipts can lack target.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -4844,7 +4844,7 @@
     },
     {
       "name": "get_task",
-      "description": "Look up task_id or the original caller's request_id. Poll with wait_seconds (0–60, capped at 45). Default 0 returns immediately. A wait returns on an update unless until=\"terminal\". If timed_out, continue with the same ID. Check task.cancel_requested, cancel_requested_at (Unix seconds), cancel_wait_seconds, cancel_effective and elapsed_seconds since creation. Check write_result and verify_result separately even on completion. compact=true summarizes phase, generation and results. Use the full receipt for plans and disk inventory.",
+      "description": "Look up task_id or the original caller's request_id. Poll with wait_seconds (0–60, capped at 45). Default 0 returns immediately. A wait returns on an update unless until=\"terminal\". If timed_out, continue with the same ID. Check task.cancel_requested, cancel_requested_at (Unix seconds), cancel_wait_seconds, cancel_effective and elapsed_seconds since creation. Check write_result and verify_result separately even on completion. compact=true summarizes phase, generation and results. For TitanX, result.case_id identifies the catalogue entry and result.platform_task_id identifies the plan. Use get_team_test_round for individual rounds. Use the full receipt for plans and disk inventory.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,

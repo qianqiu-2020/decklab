@@ -20,6 +20,7 @@ func TestPersonalScriptRoundUsesOriginalReceipt(t *testing.T) {
 	for _, target := range []string{"pc", "board", ""} {
 		result := object{"case_code": "DEMO_1", "personal": true, "script_sha256": digest}
 		if target != "" {
+			result["case_id"] = json.Number("37")
 			result["target"] = target
 		}
 		got, err := f.s.teamRound(request{ctx: t.Context(), owner: true, actor: "web"}, v,
@@ -27,6 +28,10 @@ func TestPersonalScriptRoundUsesOriginalReceipt(t *testing.T) {
 		if err != nil || got["script_sha256"] != digest || got["target"] != result["target"] ||
 			got["execution_mode"] != nil || got["plan_url"] != nil {
 			t.Fatalf("personal script round: %v, %v", got, err)
+		}
+		if got["case_code"] != "DEMO_1" || target != "" && got["case_id"] != int64(37) ||
+			target == "" && got["case_id"] != nil || child(got, "round")["task_case_id"] != 52 {
+			t.Fatal("catalogue and plan case IDs must remain distinct", got)
 		}
 	}
 }
