@@ -16,6 +16,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationtask"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -71,7 +72,11 @@ func TestBoardKeyRestorePreference(t *testing.T) {
 }
 
 func TestFlashRestoreBoardKey(t *testing.T) {
-	for _, mode := range []string{"legacy", "stream", "stream-no-reset", "leased", "uart", "disabled", "unverified", "no-key", "no-reset", "different-board", "earlier-boot", "missing-user", "ssh-rejected", "unconfirmed", "write-failed", "cancel"} {
+	for _, mode := range []string{
+		"legacy", "stream", "stream-no-reset", "leased", "uart", "disabled", "unverified", "no-key", "no-reset",
+		"different-board", "earlier-boot", "missing-user", "ssh-rejected", "unconfirmed", "write-failed",
+		"edit-channel-lost", "reboot-after-probe", "previous-unconfirmed", "cancel",
+	} {
 		t.Run(mode, func(t *testing.T) {
 			f := apiStation(t, false)
 			f.ip()
@@ -85,19 +90,41 @@ func TestFlashRestoreBoardKey(t *testing.T) {
 			if mode == "unverified" {
 				key.Pins = ""
 			}
+			if mode == "previous-unconfirmed" {
+				key.Pins, key.VerifiedBefore = "", true
+				key.Restore = &keyRestoreResult{TaskID: randomID(), Status: "unconfirmed", Message: stationtask.SSHKeyUnconfirmed}
+			}
 			if mode == "earlier-boot" {
 				key.BootID = sampleBoot
 			}
 			if mode != "no-key" {
 				f.seedFlashKey(t, key)
 			}
-			var writes, logins, flashes atomic.Int32
+			var writes, logins, flashes, channels atomic.Int32
 			waiting := make(chan struct{}, 1)
 			if mode == "uart" {
 				f.s.config.ADB.Listing = func(context.Context) (string, error) { return "", nil }
 			}
+			if mode == "reboot-after-probe" {
+				identify := f.s.config.ADB.Identify
+				f.s.config.ADB.Identify = func(ctx context.Context, id string) (stationadb.Device, error) {
+					d, err := identify(ctx, id)
+					if channels.Load() != 0 {
+						d.BootID = "11234567-0123-4567-8901-0123456789ab"
+					}
+					return d, err
+				}
+			}
 			f.s.config.ADB.Prepare = func(context.Context, stationadb.Device) (stationadb.Channel, error) {
+				if channels.Add(1) == 2 && mode == "edit-channel-lost" {
+					return nil, stationadb.ErrListing
+				}
+				// A real stationadb.Channel can execute exactly one command.
+				var used atomic.Bool
 				return remoteSample{func(script string, out io.Writer) error {
+					if used.Swap(true) {
+						return stationadb.ErrDispatch
+					}
 					if script == restoreProbe {
 						if mode == "cancel" {
 							select {
@@ -251,7 +278,7 @@ func TestFlashRestoreBoardKey(t *testing.T) {
 				status, edits, attempts = "", 0, 0
 			case "disabled", "no-reset", "stream-no-reset":
 				status, edits, attempts = "skipped", 0, 0
-			case "different-board", "earlier-boot":
+			case "different-board", "earlier-boot", "edit-channel-lost", "reboot-after-probe":
 				status, edits, attempts = "failed", 0, 0
 			case "missing-user":
 				status, attempts = "failed", 0
@@ -262,6 +289,12 @@ func TestFlashRestoreBoardKey(t *testing.T) {
 			}
 			if text(got, "status") != status || writes.Load() != edits || logins.Load() != attempts || status != "" && (got["task_id"] != id || got["finished_at"] == nil || text(got, "message") == "") {
 				t.Fatalf("unexpected restoration %v edits=%d logins=%d", got, writes.Load(), logins.Load())
+			}
+			if mode == "reboot-after-probe" && channels.Load() != 1 {
+				t.Fatal("prepared an edit channel for a different boot")
+			}
+			if (edits == 1 && mode != "uart" || mode == "edit-channel-lost") && channels.Load() != 2 {
+				t.Fatalf("expected a probe and one independent edit channel, got %d", channels.Load())
 			}
 			if status == "" {
 				return

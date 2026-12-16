@@ -218,7 +218,6 @@ func (j *job) waitForRestoration(key *boardKey, r *keyRestoreResult) *restoredSS
 // is issued, return a final result even when its response is lost.
 func (j *job) tryRestore(op *sshKeySetup, key *boardKey, r *keyRestoreResult, ready *restoreReadiness) (*restoredSSHLink, bool) {
 	a, link := j.target.a, &op.link
-	var ch stationadb.Channel
 	var term console
 	var raw string
 	var err error
@@ -242,17 +241,17 @@ func (j *job) tryRestore(op *sshKeySetup, key *boardKey, r *keyRestoreResult, re
 		term.verifyProbe = true
 		raw, err = term.run(restoreProbe, 15*time.Second, false, nil, nil)
 	} else {
-		ch, err = link.open(j)
-		if err != nil {
+		probe, openErr := link.open(j)
+		if openErr != nil {
 			ready.reason = "无法通过原 USB 连接核实新系统"
 			return nil, false
 		}
-		defer ch.Close()
 		ctx, cancel := context.WithTimeout(j.ctx, 10*time.Second)
-		defer cancel()
 		var out commandOutput
 		var code int
-		code, err = ch.Run(ctx, restoreProbe, nil, &out, io.Discard)
+		code, err = probe.Run(ctx, restoreProbe, nil, &out, io.Discard)
+		cancel()
+		probe.Close()
 		if code == 0 && out.size == int64(len(out.head)) {
 			raw = string(out.head)
 		}
@@ -290,13 +289,24 @@ func (j *job) tryRestore(op *sshKeySetup, key *boardKey, r *keyRestoreResult, re
 		ready.reason = "新系统未取得可用的 SSH 地址，请检查网络"
 		return nil, false
 	}
+	// ADB channels are single-use. Opening a separate edit channel also
+	// rechecks the USB path, board and boot against the readiness probe.
+	var edit stationadb.Channel
+	if !link.uart {
+		edit, err = link.open(j)
+		if err != nil {
+			r.Status, r.Channel, r.Message = "failed", channel, "无法重新确认原 USB 调试连接和本次启动，未发送公钥"
+			return nil, true
+		}
+		defer edit.Close()
+	}
 	r.Status, r.Channel, r.Message = "restoring", channel, "恢复原公钥并验证 SSH 登录"
 	if j.afterFlash.restoreProgress(j, "restoring-ssh-key", r) != nil || j.checkRestore(j.ctx, link.device.Port) != nil || link.current(j) != nil {
 		r.Status, r.Message = "failed", "无法确认原刷机任务和板卡连接，未发送公钥"
 		return nil, true
 	}
 	marker := "DECKLAB-KEY-" + randomID()
-	code, confirmed := sendBoardKey(j, term, ch, op.script(key, marker), marker)
+	code, confirmed := sendBoardKey(j, term, edit, op.script(key, marker), marker)
 	if !confirmed {
 		r.Status, r.Message = "unconfirmed", stationtask.SSHKeyUnconfirmed
 		return nil, true

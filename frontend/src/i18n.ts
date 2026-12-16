@@ -1392,6 +1392,8 @@
       'USB debugging on the new OS was not verified. Check the board serial number and ADB authorization.',
     '板卡连接或占用已变化，未发送公钥': 'The board connection or lock changed. The public key was not sent.',
     '无法通过原 USB 连接核实新系统': 'Could not verify the new OS over the original USB connection.',
+    '无法重新确认原 USB 调试连接和本次启动，未发送公钥':
+      'Could not confirm the original ADB connection and boot ID again. The public key was not sent.',
     '无法读取新系统的 SSH 服务状态': 'Could not read SSH service status on the new OS.',
     '无法核实原板卡的新启动编号，未发送公钥': 'Could not verify the new boot ID on the original board. The public key was not sent.',
     'SSH 服务未启动或未生成主机公钥，请检查新系统的 SSH 服务':
