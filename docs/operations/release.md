@@ -38,6 +38,8 @@ python3 tools/publish_release.py "$VERSION" --commit "$CORE_COMMIT" \
 
 省略 `--publish` 只校验候选，回执中的 `candidates_verified` 表示可继续发布。校验包括两渠道成品、压缩大小差异、Windows 安装及升级回执、Linux 包内的依赖和文件。Windows 回执须记录同渠道上一受支持正式版安装器的版本与 SHA-256。两渠道进度不同时，分别以各自的正式发布记录为准。发现 Python 运行依赖或关键回执缺失时停止。
 
+内部完整包随附 TitanX 时，配对报告会记录该组件的文件摘要、原始大小、LZMA 压缩估算值及安装包摘要。Ubuntu 从 deb 解包后核对，Windows 从实装文件核对。压缩大小比较先扣除对应平台的组件估算值，再对其余内容执行相同的 15% 上限。缺少计量时按整包比较，安装包摘要不匹配时停止。
+
 正式执行时，工具核对提交已进入 GitHub 的 `main`，推送并回读注解标签，上传 Nexus 版本附件并核对 SHA-256，再核对或创建 GitHub 草稿，公开并设为 Latest，最后更新 Nexus 的 `latest.json`。加 `--verify-github-downloads` 可从 GitHub 下载复核。检查回执中的版本、提交、附件和 `both_current` 结果。资源中心是否已部署另行确认。
 
 若中断，先查两端当前记录。用同一提交和成品重跑可复用已核对的附件。同名附件内容不同或渠道已指向更新版本时，先查明原因。

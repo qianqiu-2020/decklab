@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import lzma
 from pathlib import Path
 import re
 import subprocess
@@ -243,6 +244,40 @@ def inspect_station_dependency(addon, version, edition):
         raise ValueError('Component must depend on its matching station and release channel')
 
 
+def measure_titanx(directory, names):
+    """Estimate solid LZMA size from the verified, edition-specific runtime only."""
+    compressor = lzma.LZMACompressor(preset=6)
+    total = packed = 0
+    digests = {}
+    for name in sorted(names):
+        path = directory / name
+        if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(directory.resolve()):
+            raise ValueError('Unexpected TitanX runtime file: ' + name)
+        digest = hashlib.sha256()
+        with path.open('rb') as source:
+            for block in iter(lambda: source.read(1024 * 1024), b''):
+                total += len(block)
+                packed += len(compressor.compress(block))
+                digest.update(block)
+        digests[name] = digest.hexdigest()
+    return {'bytes': total, 'xz_bytes': packed + len(compressor.flush()), 'files': len(digests),
+            'files_sha256': source_digest(digests)}
+
+
+def verify_linux_titanx_files(root):
+    directory = root / 'usr/libexec/decklab/titanx'
+    manifest = json.loads((root / 'usr/share/doc/decklab/titanx-components.json').read_text())
+    if (not isinstance(manifest, dict) or set(manifest) != {'edge', 'case-cli'}
+            or directory.is_symlink() or {path.name for path in directory.iterdir()} != set(manifest)):
+        raise ValueError('TitanX addon must contain exactly Edge and case-cli')
+    for name, digest in manifest.items():
+        worker = directory / name
+        if (worker.is_symlink() or executor_metadata(worker, 'linux-amd64')['sha256'] != digest
+                or worker.stat().st_mode & 0o111 != 0o111):
+            raise ValueError('TitanX component executable does not match its manifest: ' + name)
+    return directory, manifest
+
+
 def inspect_linux_titanx(addon, version, edition):
     if edition != 'internal':
         raise ValueError('TitanX component requires an internal station')
@@ -251,15 +286,7 @@ def inspect_linux_titanx(addon, version, edition):
     with tempfile.TemporaryDirectory(prefix='decklab-titanx-inspection-') as temporary:
         root = Path(temporary)
         subprocess.run(['dpkg-deb', '--extract', str(addon), str(root)], check=True)
-        directory = root / 'usr/libexec/decklab/titanx'
-        manifest = json.loads((root / 'usr/share/doc/decklab/titanx-components.json').read_text())
-        if (not isinstance(manifest, dict) or set(manifest) != {'edge', 'case-cli'}
-                or {path.name for path in directory.iterdir()} != set(manifest)):
-            raise ValueError('TitanX addon must contain exactly Edge and case-cli')
-        for name, digest in manifest.items():
-            worker = directory / name
-            if executor_metadata(worker, 'linux-amd64')['sha256'] != digest or worker.stat().st_mode & 0o111 != 0o111:
-                raise ValueError('TitanX component executable does not match its manifest: ' + name)
+        directory, manifest = verify_linux_titanx_files(root)
         unit_root = root / 'lib/systemd/system'
         units = {unit_root / name for name in TITANX_UNITS}
         if any(not unit.is_file() or unit.is_symlink() for unit in units):
@@ -298,7 +325,7 @@ def debian_feature_version(version):
 def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False, native_sources=None,
                            terminal_sources=None, terminal_manifests=None, station_registry=PACKAGE_STATION_REGISTRY,
                            hermes_inputs=None, verify_flash_executor=False,
-                           require_visual_runner=False, visual_sources=None):
+                           require_visual_runner=False, visual_sources=None, embedded_titanx=None):
     profile = 'station' if addon else 'complete'
     inspect_debian_metadata(package, 'decklab-station' if addon else 'decklab', version, edition)
     with tempfile.TemporaryDirectory(prefix='decklab-debian-inspection-') as temporary:
@@ -349,6 +376,10 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
                     or (delivery == 'separate' and (edition != 'internal' or profile != 'station'))
                     or (bundled_units and (edition != 'internal' or profile != 'complete'))):
                 raise ValueError('Debian TitanX payload differs from its delivery profile')
+            if delivery == 'embedded':
+                directory, files = verify_linux_titanx_files(root)
+                if embedded_titanx is not None:
+                    embedded_titanx['linux'] = measure_titanx(directory, files)
         if addon:
             inspect_debian_metadata(addon, 'decklab-desktop', version, edition)
             inspect_station_dependency(addon, version, edition)

@@ -15,7 +15,7 @@ from tools.check_native_install import inventory
 from tools.native_station_assets import SCRIPTS, resource_digests
 from tools import build_desktop_worker, stage_windows_native
 from tools.verify_release import inspect_complete_install, inspect_edition, verify_frontend_components
-from tools.verify_release import browser_source_files, source_digest
+from tools.verify_release import browser_source_files, measure_titanx, source_digest
 from tools.build_visual_runner import binary_name as visual_runner_binary
 from tools.installed_desktop_check import check_pixel_executable
 from tools.install_components import verify_internal_flash_executor
@@ -76,6 +76,12 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
               'web_host_sha256': manifest['files']['decklab.exe']['sha256'],
               'manifest_file_bytes': sum(item['size'] for item in manifest['files'].values()),
               'bundle_files': len(manifest['files'])}
+    if bundled_titanx:
+        from tools.release_inputs.titanx_component import EDGE, validate_files
+        files = {name.removeprefix('titanx/') for name in manifest['files'] if name.startswith('titanx/')}
+        if files != {EDGE}:
+            validate_files(files)
+        report['embedded_titanx'] = measure_titanx(installation / 'titanx', files)
     runner = receipts['visual_runner']
     visual_tests = dict(os.environ, PYTHONPATH=str(source_root / 'tests'),
                         DECKLAB_TEST_VISUAL_RUNNER=str(installation.resolve() / visual_runner_binary('windows-amd64')))

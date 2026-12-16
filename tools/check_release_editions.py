@@ -252,15 +252,25 @@ def inspect_candidate(directory, version, edition, public_center, *,
     linux_workers = {}
     windows_workers = {}
     verify_flash_executor = edition == 'internal'
+    embedded = {}
     complete = inspect_linux_packages(linux, version, edition, collect_sources=True, native_sources=native,
                                       terminal_sources=terminal_sources, terminal_manifests=linux_workers,
                                       station_registry=station_registry, verify_flash_executor=verify_flash_executor,
-                                      visual_sources=visual_sources)
+                                      visual_sources=visual_sources, embedded_titanx=embedded)
     station = {}
     complete_name = WINDOWS_COMPLETE_RECEIPT
     complete_receipt = check_windows_receipt(directory / complete_name, version, assets['windows']['sha256'],
                                              edition, station_registry=station_registry, visual_sources=visual_sources)
     complete_receipt_file = release_file(directory / complete_name)
+    if 'embedded_titanx' in complete_receipt:
+        if (edition != 'internal' or complete_receipt.get('titanx_worker') is not True
+                or complete_receipt['profile'] != 'complete'):
+            raise ValueError('Unexpected TitanX installation receipt')
+        embedded['windows'] = complete_receipt['embedded_titanx']
+    for platform, measurement in embedded.items():
+        if not isinstance(measurement, dict):
+            raise ValueError('Invalid TitanX size measurement')
+        embedded[platform] = {**measurement, 'installer_sha256': assets[platform]['sha256']}
     split_artifacts = ('linux-station', 'linux-desktop', 'windows-station', 'windows-desktop')
     split = any((directory / component_name(kind, version)).exists() for kind in split_artifacts)
     if split:
@@ -302,7 +312,7 @@ def inspect_candidate(directory, version, edition, public_center, *,
     if split:
         linux_sources['station'] = station
     return {'assets': assets, 'linux': linux_sources, 'windows': receipts,
-            'windows_complete_receipt': complete_receipt_file,
+            'windows_complete_receipt': complete_receipt_file, 'embedded_titanx': embedded,
             'native': native, 'windows_rows': rows, 'terminal_workers': {'linux': linux_workers, 'windows': windows_workers}}
 
 
@@ -489,6 +499,8 @@ def compare(version, candidates, commit, reference, public_native, terminal_sour
         'linux_application': {'compared_files': len(names), 'different_paths': differences},
         'source_digests': fingerprints, 'missing_or_different_digests': mismatched,
     }
+    if candidates['internal'].get('embedded_titanx'):
+        report['embedded_titanx'] = candidates['internal']['embedded_titanx']
     rows = source_rows(candidates, reference, windows_rows, community_checkout)
     report['installed_source_rows'] = rows
     report['application_matches'] = report['application_matches'] and not rows['different_paths']

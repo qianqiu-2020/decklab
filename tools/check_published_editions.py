@@ -379,7 +379,10 @@ def read_candidate(path, version):
         raise ValueError('Candidate report must contain the same two ESPHome board driver archives in both editions')
     if shared_ubuntu_offline_differences(report['assets']):
         raise ValueError('Candidate report must contain complete Ubuntu offline kits with matching shared assets')
-    return {'assets': report['assets'], 'public_commit': commit, 'sha256': sha256(raw).hexdigest()}
+    pair = {'assets': report['assets'], 'public_commit': commit, 'sha256': sha256(raw).hexdigest()}
+    if 'embedded_titanx' in report:
+        pair['embedded_titanx'] = report['embedded_titanx']
+    return pair
 
 
 def main():

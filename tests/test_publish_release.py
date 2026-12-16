@@ -27,6 +27,36 @@ class PublishReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'windows installer is 150%.*-FastCompression'):
             release.check_compression_parity(pair(54500000, 85063442))
 
+    def test_only_the_matching_embedded_runtime_is_accounted_for(self):
+        from tools.verify_release import measure_titanx
+
+        with TemporaryDirectory() as temp:
+            runtime = Path(temp)
+            (runtime / 'edge').write_bytes(b'edge' * 8192)
+            (runtime / 'unrelated').write_bytes(b'unrelated' * 1024)
+            row = measure_titanx(runtime, ['edge'])
+            self.assertEqual((row['files'], row['bytes']), (1, 32768))
+            self.assertLess(row['xz_bytes'], row['bytes'])
+            self.assertEqual(row, measure_titanx(runtime, ['edge']))
+
+        for platform in ('linux', 'windows'):
+            package = {'size': 110 + row['xz_bytes'], 'sha256': '2' * 64}
+            pair = {'assets': {'community': {platform: {'size': 100}}, 'internal': {platform: package}}}
+            with self.assertRaisesRegex(ValueError, 'compression'):
+                release.check_compression_parity(pair)
+            pair['embedded_titanx'] = {platform: dict(row, installer_sha256=package['sha256'])}
+            release.check_compression_parity(pair)
+            package['size'] += 10
+            with self.assertRaisesRegex(ValueError, 'compression'):
+                release.check_compression_parity(pair)
+            package['sha256'] = '3' * 64
+            with self.assertRaisesRegex(ValueError, 'measurement'):
+                release.check_compression_parity(pair)
+            package['sha256'] = '2' * 64
+            pair['embedded_titanx'][platform]['xz_bytes'] = package['size']
+            with self.assertRaisesRegex(ValueError, 'measurement'):
+                release.check_compression_parity(pair)
+
     def test_nexus_reuses_an_attachment_using_server_sha_without_downloading(self):
         nexus = object.__new__(release.Nexus)
         nexus.base = release.urlsplit('https://example.test/repository/releases/decklab')
