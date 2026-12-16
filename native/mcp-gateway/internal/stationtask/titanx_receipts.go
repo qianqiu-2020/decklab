@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 )
 
@@ -14,6 +15,47 @@ const titanxTaskTarget = `(EXISTS (SELECT 1 FROM task_board_targets b WHERE b.ta
 	EXISTS (SELECT 1 FROM task_targets d WHERE d.task_id=t.id AND d.serial=?))`
 
 var titanxScriptPath = regexp.MustCompile(`^/tmp/shell-cases/[A-Za-z0-9_.-]+\.sh$`)
+
+// PCRound is an internal receipt for a published host script started on
+// TitanX. A different execution UUID or a new board lease is not a new round.
+type PCRound struct {
+	Origin   string `json:"origin"`
+	PlanID   int64  `json:"plan_id"`
+	JobID    string `json:"job_id"`
+	CaseRef  string `json:"case_ref"`
+	CaseCode string `json:"case_code"`
+	Round    int    `json:"round"`
+	Digest   string `json:"digest"`
+}
+
+func (r *PCRound) valid() bool {
+	return r != nil && desktopDigest.MatchString(r.Origin) && desktopDigest.MatchString(r.Digest) &&
+		r.PlanID > 0 && serialCaseIdentifier.MatchString(r.JobID) && serialCaseIdentifier.MatchString(r.CaseRef) &&
+		serialCaseIdentifier.MatchString(r.CaseCode) && r.Round >= 1 && r.Round <= 100
+}
+
+// Store the single-use receipt in the same transaction as the lease check.
+// Keep DeckLab-created plans on their exact, owner-approved path even after
+// cancellation, a worker restart, or a change to the published script.
+func claimPCRound(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, now float64) error {
+	if err := boardValidateTarget(ctx, tx, req.Serial, req.ConnectionID); err != nil {
+		return err
+	}
+	r := req.PCRound
+	key := fmt.Sprintf("%s/%s/%s/%d ", r.Origin, r.JobID, r.CaseRef, r.Round)
+	var used bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE kind='team-plan'
+		AND json_extract(result,'$.platform_task_id')=? AND json_extract(result,'$.platform_origin')=?)
+		OR EXISTS(SELECT 1 FROM events WHERE action='titanx-pc-round' AND instr(detail,?)=1)`,
+		r.PlanID, r.Origin, key).Scan(&used)
+	if err != nil {
+		return err
+	}
+	if used {
+		return &QueueFailure{409, "请核对 DeckLab 原计划或已领取的上位机轮次"}
+	}
+	return boardLeaseEvent(ctx, tx, req, now, "titanx-pc-round", key+r.CaseCode+" "+r.Digest)
+}
 
 type titanxReservation struct {
 	Lease string  `json:"lease"`

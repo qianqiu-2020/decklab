@@ -226,6 +226,24 @@ func TestPCWorkerRequiresBoundLeaseAndOriginalConnection(t *testing.T) {
 	f.expect(t, "")
 }
 
+func TestPCWebDispatchRequiresBoundWorkerAndLeaseBeforeLookup(t *testing.T) {
+	f, worker, other, call := pcWorkerFixture(t)
+	_, _, d := pcSubmission()
+	d["job_id"], d["case_only_id"] = "42_123", "17"
+	claim := object{"key": "demo", "serial": f.a.serial(), "connection_id": f.a.id, "scope": "board"}
+	proof := call(worker, "input-claim", claim, true)["execution_lease"]
+	claim["execution_lease"] = proof
+	d["key"], d["connection_id"], d["execution_lease"] = "demo", f.a.id, proof
+	const route = "team-pc-script"
+	call(worker, route, d, false)
+	row := object{"key": "demo", "serial": f.a.serial(), "device_code": d["device_code"], "connection_id": f.a.id}
+	call(worker, "team-pc-worker", object{"node_id": "pc-example", "capability": "pc-shell-compat-v1", "devices": []object{row}}, true)
+	call(other, route, d, false)
+	call(worker, "input-release", claim, true)
+	call(worker, route, d, false)
+	f.expect(t, "")
+}
+
 func TestPCWorkerCapabilityBoundToLiveGrantAndConnection(t *testing.T) {
 	const route, device = "team-pc-worker", "pc-example:1"
 	ctx := t.Context()

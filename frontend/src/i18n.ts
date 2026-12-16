@@ -2203,6 +2203,7 @@
     "平台暂未返回匹配的板卡。请到 ": "TitanX has not returned any matching boards yet. Open ",
     " 核对上方节点 ID。若已绑定，请在「连接设置」填写原记录的节点令牌，并确认两种令牌属于同一账号。": " to check the node ID above. If the node is already linked, enter its original node token in Connection settings and make sure both tokens belong to the same account.",
     "接入中的板卡会持续上报新增串口输出。要停止上报，请暂停接入。": "Connected boards continuously stream new serial output. Pause the connection to stop streaming.",
+    "从当前账号的 TitanX 计划下发已评审、已发布的上位机脚本时，脚本会直接在这台电脑上运行，可访问执行器账号的文件。": "Reviewed and published host scripts dispatched by this account’s TitanX plans run directly on this computer with the worker account’s file access.",
     "工位配置已变化，请刷新状态。": "The station settings have changed. Refresh the status.",
     "请先接入板卡并在 DeckLab 确认硬件身份。": "Connect a board and verify its hardware identity in DeckLab first.",
     "切换后本机将停止实验室接单，保留原配置和历史。确认接入个人设备？": "This station will stop accepting lab jobs and keep its existing settings and history. Switch to personal devices?",

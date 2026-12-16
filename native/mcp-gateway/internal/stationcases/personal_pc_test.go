@@ -1,0 +1,112 @@
+package stationcases
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"strconv"
+	"sync/atomic"
+	"testing"
+)
+
+func TestPublishedPCScriptFromPlatform(t *testing.T) {
+	const script = "#!/bin/sh\n# @case.target pc\necho ok\n"
+	d := PCDispatch{Job: "91_1", Ref: strconv.FormatInt(remoteCase, 10), Code: "TC-1", Round: 1, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(script)))}
+	for _, mode := range []string{"web", "delayed", "unbound", "offline", "unsupported", "different owner", "ended", "unreviewed", "unfinished", "visual", "modified", "board script", "other job board", "wrong case", "wrong ref", "finished job", "next round", "cancelled", "duplicate job"} {
+		t.Run(mode, func(t *testing.T) {
+			var reads atomic.Int32
+			p := personalFixture(t, func(name string, args object) any {
+				switch name {
+				case "listPersonalDevices":
+					b := object{"deviceCode": personalCode, "boardSn": "SAMPLE", "online": mode != "offline", "state": "busy"}
+					if mode == "unbound" {
+						b["boardSn"] = "another"
+					}
+					if mode == "unsupported" {
+						b["capabilities"] = []string{}
+					}
+					return []object{b}
+				case "listTestPlans":
+					if args["mineOnly"] != true || number(args["status"]) != 1 {
+						t.Error("unscoped plan lookup")
+					}
+					id := 91
+					if mode == "different owner" {
+						id = 99
+					}
+					return object{"list": []object{{"taskId": id, "name": "User plan", "status": 1}}, "pageNo": 1, "total": 1}
+				case "getCase":
+					if args["caseCode"] != d.Code {
+						t.Error("case mismatch")
+					}
+					c := object{"caseCode": d.Code, "caseId": 1, "executionMode": "script", "reviewStatus": 2, "isAutomated": true, "isAutomationCompleted": mode != "unfinished"}
+					if mode == "unreviewed" {
+						c["reviewStatus"] = 1
+					}
+					if mode == "visual" {
+						c["executionMode"] = "ai_visual"
+					}
+					return object{"caseInfo": c}
+				case "getCaseScript":
+					s := script
+					if mode == "modified" {
+						s += "echo changed\n"
+					}
+					if mode == "board script" {
+						s = "echo board\n"
+					}
+					return object{"caseCode": d.Code, "engine": "shell", "found": true, "content": s, "contentSha": fmt.Sprintf("%x", sha256.Sum256([]byte(s)))}
+				case "getTaskOverview":
+					if number(args["taskId"]) != 91 {
+						t.Error("wrong plan")
+					}
+					n := reads.Add(1)
+					row := exampleOverview(1)
+					row["taskName"] = "User plan"
+					j := row["jobs"].([]object)[0]
+					j["status"] = 1
+					c := j["cases"].([]object)[0]
+					c["status"], c["totalRounds"] = 2, 1
+					switch mode {
+					case "ended":
+						row["status"] = 2
+					case "delayed":
+						if n == 1 {
+							c["status"], c["totalRounds"] = 5, 0
+						}
+					case "other job board":
+						j["deviceCode"] = "pc-example:9"
+					case "wrong case":
+						c["caseCode"] = "TC-2"
+					case "wrong ref":
+						c["caseOnlyId"] = 17
+					case "finished job":
+						j["status"] = 2
+					case "next round":
+						c["totalRounds"] = 2
+					case "cancelled":
+						c["status"] = -6
+					case "duplicate job":
+						row["jobs"] = []object{j, j}
+						row["jobTotal"] = 2
+					}
+					return row
+				default:
+					t.Error("unexpected MCP write or tool", name)
+					return nil
+				}
+			})
+			m, err := p.LocalPersonalMapping(authorWorkbench(t, p), "SAMPLE")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := p.PublishedPCScript(t.Context(), m, d)
+			if mode == "web" || mode == "delayed" {
+				if err != nil || s != script || mode == "delayed" && reads.Load() != 2 {
+					t.Fatal("valid web plan", err, reads.Load())
+				}
+			} else if err == nil || s != "" {
+				t.Fatal("unexpected script release")
+			}
+		})
+	}
+}

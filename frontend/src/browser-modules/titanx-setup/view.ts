@@ -135,6 +135,7 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
       h('h3', null, '个人设备空间'),
       h('p', {className:'log-note'}, '在同一账号的 ', link('/mcp', 'MCP 服务'), ' 获取个人密钥，在 ',
         link('/personal', '个人设备空间'), ' 查找本机。节点 ID 一致时沿用原节点令牌，新节点需要新令牌。'),
+      h(HostPlanNotice, null),
       preview && h('p', {className:'log-note', id:'titanx-node-preview'}, '本机节点 ID ',
         h('span', {className:'mono', 'data-i18n-ignore':''}, preview)),
       h('div', {className:'settings-grid'},
@@ -149,6 +150,10 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
         defaultChecked:!!connection?.allow_plain_mqtt && (view.personalBroker ?? broker) === broker}),
         ' 仅限可信隔离网络，允许 tcp:// 明文传输节点令牌、终端输入、串口日志和用例输出。用例下发还可能包含脚本和板卡登录信息。'),
       h(MqttCredentials, {connection}));
+  }
+
+  function HostPlanNotice() {
+    return h('p', {className:'log-note'}, '从当前账号的 TitanX 计划下发已评审、已发布的上位机脚本时，脚本会直接在这台电脑上运行，可访问执行器账号的文件。');
   }
 
   function InitializeForm({view, status}: {view: View; status: InitializeStatus}) {
@@ -390,6 +395,7 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
             '请在 DeckLab 确认硬件板号后刷新。仅凭串口名称无法接入或恢复板卡。'),
           choices.length > 0 && !station.next_slot && h('p', {className:'log-note'}, '暂无可用槽位，请刷新工位状态。'),
           station.personal && h('p', {className:'log-note'}, '接入中的板卡会持续上报新增串口输出。要停止上报，请暂停接入。'),
+          station.personal && h(HostPlanNotice, null),
           station.personal && h(DesktopHelp, null))),
       h(Maintenance, {view, station}));
   }

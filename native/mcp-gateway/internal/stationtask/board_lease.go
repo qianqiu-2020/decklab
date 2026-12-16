@@ -32,6 +32,7 @@ type boardLeaseRequest struct {
 	ExpectedGeneration int64                    `json:"expected_generation"`
 	LocalBusy          bool                     `json:"local_busy"`
 	CenterHold         bool                     `json:"center_hold,omitempty"`
+	PCRound            *PCRound                 `json:"pc_round,omitempty"`
 }
 
 type boardLeasePublic struct {
@@ -139,10 +140,14 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 		utf8.RuneCountInString(req.ClientID) > 80 || utf8.RuneCountInString(req.ConnectionID) > 80 {
 		return &QueueFailure{400, "invalid execution lease target"}
 	}
-	if req.CenterHold && req.Action != "status" {
+	if req.CenterHold && req.Action != "status" || req.PCRound != nil && req.Action != "titanx-pc-round" {
 		return &QueueFailure{400, "invalid execution lease action"}
 	}
 	switch req.Action {
+	case "titanx-pc-round":
+		if !boardGrantActor.MatchString(req.Actor) || req.ConnectionID == "" || req.Proof == nil || !req.PCRound.valid() {
+			return &QueueFailure{400, "invalid TitanX PC round"}
+		}
 	case "claim", "renew":
 		if req.TTL < 30 || req.TTL > 3600 {
 			return &QueueFailure{400, "ttl must be an integer from 30 to 3600"}
@@ -601,7 +606,13 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 		if err != nil {
 			return boardLeaseReply{}, err
 		}
+		if req.Action == "titanx-pc-round" {
+			req.Action, req.Required = "check", true
+		}
 		reply, err := applyBoardLease(ctx, tx, req, row, now)
+		if err == nil && req.PCRound != nil {
+			err = claimPCRound(ctx, tx, req, now)
+		}
 		var failure *QueueFailure
 		if expired && errors.As(err, &failure) {
 			// Policy and idle checks deny before any claim/release mutation.

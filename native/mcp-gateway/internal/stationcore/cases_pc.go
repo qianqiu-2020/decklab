@@ -199,6 +199,12 @@ func (s *Station) personalPCScript(r request) (object, error) {
 		return nil, problem(409, "请核对本次上位机任务的板卡连接和整板预约")
 	}
 	p := s.pcCases.lookup(r.ctx, d, ref, plan)
+	lease := stationtask.LeaseRequest{Action: "check", Required: true, Serial: v.serial(), Actor: r.actor, ClientID: r.client, Proof: proof}
+	if p == nil && plan {
+		return s.publishedPCScript(r, v, lease, stationcases.PCDispatch{
+			Job: job, Ref: ref, Code: text(d, "case_code"), Digest: text(d, "script_sha256"), Round: int(round),
+		})
+	}
 	if p == nil {
 		return nil, problem(403, "请在 DeckLab 确认本次上位机脚本和目标板卡")
 	}
@@ -221,9 +227,49 @@ func (s *Station) personalPCScript(r request) (object, error) {
 	if !worker.PersonalWorker(r.ctx, s.grants, r.actor, p.serial, p.device, p.platform.Fingerprint()) || !s.current(v) {
 		return nil, problem(403, "当前执行器与个人工位或板卡不匹配")
 	}
-	if _, err := s.registry.Lease(r.ctx, stationtask.LeaseRequest{Action: "check", Required: true,
-		Serial: v.serial(), Actor: r.actor, ClientID: r.client, Proof: proof}); err != nil {
+	if _, err := s.registry.Lease(r.ctx, lease); err != nil {
 		return nil, err
 	}
 	return s.pcCases.redeem(p, int(round), run)
+}
+
+// A published plan may start at the platform UI with no local approval.
+// Only the configured Edge, using its own current reservation, can redeem
+// the exact reviewed version. Generic maintainer grants are insufficient.
+func (s *Station) publishedPCScript(r request, v view, lease stationtask.LeaseRequest, d stationcases.PCDispatch) (object, error) {
+	site, err := s.casePlatform(nil)
+	denied := problem(403, "当前执行器与个人工位或板卡不匹配")
+	if err != nil || site == nil || !site.Personal() || v.byPort() {
+		return nil, denied
+	}
+	device := text(r.data, "device_code")
+	b, ok := s.currentPCWorker(r.ctx, site, v.serial(), device)
+	if !ok || b.actor != r.actor || b.key != text(r.data, "key") || b.connection != v.connection() {
+		return nil, denied
+	}
+	m, err := site.LocalPersonalMapping(s.config.workbench, v.serial())
+	if err != nil || m == nil || m.Code != device {
+		return nil, denied
+	}
+	if _, err := s.registry.Lease(r.ctx, lease); err != nil {
+		return nil, err
+	}
+
+	script, err := site.PublishedPCScript(r.ctx, m, d)
+	if err != nil {
+		return nil, caseError(err)
+	}
+	if script == "" || len(script) > 60*1024 || strings.ContainsAny(script, "\r\x00") {
+		return nil, problem(409, "上位机脚本格式或大小不受支持")
+	}
+	current, ok := s.currentPCWorker(r.ctx, site, v.serial(), device)
+	if !ok || current != b || !s.current(v) {
+		return nil, denied
+	}
+	lease.Action, lease.ConnectionID = "titanx-pc-round", b.connection
+	lease.PCRound = &stationtask.PCRound{Origin: site.Fingerprint(), PlanID: d.PlanID(), JobID: d.Job, CaseRef: d.Ref, CaseCode: d.Code, Round: d.Round, Digest: d.Digest}
+	if _, err = s.registry.Lease(r.ctx, lease); err != nil {
+		return nil, err
+	}
+	return object{"ok": true, "run_id": text(r.data, "run_id"), "script_sha256": d.Digest, "script": script}, nil
 }
