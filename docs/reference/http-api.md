@@ -1048,6 +1048,11 @@ human `client_id` and the current `connection_id`. They return HTTP 200 plus
 | `finish` | `id`; requires complete data, verifies integrity and commits an upload; returns `path`, `size`, `sha256`, `direction` |
 | `abort` | `id`; releases the operation and attempts remote temporary-file cleanup; returns `aborted=true` |
 
+Use the chunk and batch sizes from each `start` response. A minimal serial
+shell may require smaller uploads using `printf`. If `sha256sum` is missing,
+the workstation verifies SHA-256 by reading back the file over the same serial
+connection. This adds transfer time. The API still uses `data_b64`.
+
 Offsets advance only on successful responses. Do not blindly replay a chunk
 whose response was lost; this protocol is not the host artifact append protocol.
 An idle low-level transfer expires after ten minutes. Compressed data and framed

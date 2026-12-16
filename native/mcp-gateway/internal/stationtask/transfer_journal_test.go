@@ -24,6 +24,19 @@ func TestTransferReceiptPreservesSafeSSHLoginFailures(t *testing.T) {
 	}
 }
 
+func TestTransferReceiptKeepsOnlyKnownSerialDiagnostics(t *testing.T) {
+	for _, message := range []string{
+		"板端缺少可用的 wc -c，无法核对文件大小",
+		"板端无法回读文件，请提供 base64、od、hexdump 或支持逐字节读取的 ash",
+		"板端暂存文件回读校验失败，未发布目标文件",
+	} {
+		if transferRecordedError(message, false) != message ||
+			transferRecordedError(message+"\nboard output", false) != "file transfer failed" {
+			t.Fatal("unexpected handling of serial diagnostic", message)
+		}
+	}
+}
+
 func TestTransferAdmissionChecksBothAttachmentsBeforeDispatch(t *testing.T) {
 	conn, board := boardJournalFixture(t)
 	ctx := t.Context()

@@ -155,6 +155,54 @@ func TestFileTask(t *testing.T) {
 	}
 }
 
+func TestSmallSerialUploadOnMinimalShell(t *testing.T) {
+	for _, mode := range []string{"minimal", "missing-count", "no-byte-reader"} {
+		t.Run(mode, func(t *testing.T) {
+			f := apiStation(t, false)
+			prefix := `head(){ return 127; }; sha256sum(){ return 127; }; base64(){ return 127; }
+od(){ return 127; }; hexdump(){ return 127; }; dd(){ return 127; }
+`
+			switch mode {
+			case "missing-count":
+				prefix += "wc(){ return 127; }\n"
+			case "no-byte-reader":
+				prefix += "read(){ return 1; }\n"
+			}
+			busybox, _ := exec.LookPath("busybox")
+			f.transferShell(t, func(ctx context.Context, script string) *exec.Cmd {
+				if busybox != "" {
+					return exec.CommandContext(ctx, busybox, "ash", "-c", prefix+script)
+				}
+				return exec.CommandContext(ctx, "/bin/bash", "-c", prefix+script)
+			})
+			data := make([]byte, 659)
+			rand.Read(data)
+			a := f.stageFile(t, data)
+			path := filepath.Join(t.TempDir(), "sample.bat")
+			id := f.submitFile(t, object{"kind": "file-upload", "client_id": "first", "connection_id": f.a.id,
+				"serial": "BOARD-1", "path": path, "channel": "serial", "request_id": randomID(), "artifact_id": a["id"]})
+			if mode == "minimal" {
+				result := f.fileResult(t, id)
+				if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, data) || result["sha256"] != a["sha256"] {
+					t.Fatal("unverified serial upload", err)
+				}
+			} else {
+				task := f.waitJob(t, id)
+				want := map[string]string{"missing-count": "wc -c", "no-byte-reader": "无法回读文件"}[mode]
+				tr := child(child(task, "progress"), "transfer")
+				if task["state"] != "failed" || !strings.Contains(text(task, "error"), want) ||
+					tr["failed_operation"] != "preparing" || child(tr, "destination")["attempted_bytes"] != float64(0) {
+					t.Fatalf("unexpected preflight: %v %v %v", task["state"], task["error"], tr)
+				}
+			}
+			files, err := os.ReadDir(filepath.Dir(path))
+			if err != nil || len(files) > 0 && (mode != "minimal" || len(files) != 1) {
+				t.Fatal("unexpected files after upload", err, files)
+			}
+		})
+	}
+}
+
 func TestFileTaskCopy(t *testing.T) {
 	opts := Options{Base: t.TempDir(), Directory: t.TempDir(), TerminalWorker: os.Getenv("DECKLAB_TEST_TERMINAL_WORKER")}
 	v1, v2 := virtualPort(t, opts.Directory, "a"), virtualPort(t, opts.Directory, "b")

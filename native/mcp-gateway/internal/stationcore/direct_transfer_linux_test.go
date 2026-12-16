@@ -25,6 +25,12 @@ import (
 // protocol. Never open a physical port. Echo frames and split diagnostics
 // across reads, just as a UART peer would do.
 func (f *apiFixture) transferPeer(t *testing.T) *atomic.Int32 {
+	return f.transferShell(t, func(ctx context.Context, script string) *exec.Cmd {
+		return exec.CommandContext(ctx, "/bin/sh", "-c", script)
+	})
+}
+
+func (f *apiFixture) transferShell(t *testing.T, shell func(context.Context, string) *exec.Cmd) *atomic.Int32 {
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	count := new(atomic.Int32)
@@ -71,11 +77,11 @@ func (f *apiFixture) transferPeer(t *testing.T) *atomic.Int32 {
 				return
 			}
 			count.Add(1)
-			cmd := exec.CommandContext(ctx, "/bin/sh", "-c", strings.ReplaceAll(line, "\r", "\n"))
+			cmd := shell(ctx, strings.ReplaceAll(line, "\r", "\n"))
 			out, e := cmd.CombinedOutput()
 			if e != nil {
 				if ctx.Err() == nil {
-					t.Error("fixture shell", e)
+					t.Errorf("fixture shell frame %d: %v", count.Load(), e)
 				}
 				return
 			}

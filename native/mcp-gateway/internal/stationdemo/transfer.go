@@ -26,7 +26,7 @@ type upload struct {
 
 const maxFile = 64 << 20
 
-var owner = regexp.MustCompile("\\)\" = ([a-f0-9]{24}) \\]")
+var owner = regexp.MustCompile(`"\$owner" = ([a-f0-9]{24}) \]`)
 var offset = regexp.MustCompile("\\)\" = ([0-9]+) \\]; then printf %s '([A-Za-z0-9+/=]+)'")
 var digest = regexp.MustCompile("\"\\$size\" = ([0-9]+) \\] && \\[ .* = ([0-9a-f]{64}) \\]")
 var skip = regexp.MustCompile(" bs=10240 skip=([0-9]+) count=1")
@@ -40,6 +40,12 @@ func (b *Board) stage(script string) (string, *upload) {
 func (b *Board) transfer(script string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// The simulator supports the full serial toolset. Only decode the
+	// operation following the capability probe, never evaluate a script.
+	if strings.HasPrefix(script, "(\nexport LC_ALL=C\n") {
+		script = strings.TrimSuffix(script, "\n) 2>/dev/null")
+		script = script[strings.LastIndexByte(script, '\n')+1:]
+	}
 	w, valid := split(script)
 	if !valid || len(w) < 6 {
 		return "SD_ERROR=unsupported\n"
@@ -51,13 +57,13 @@ func (b *Board) transfer(script string) string {
 		if _, ok := b.files[path]; ok && !replace {
 			return "SD_ERROR=exists\n"
 		}
-		_, tail, _ := strings.Cut(script, "; printf %s ")
+		_, tail, _ := strings.Cut(script, `; printf '%s\n' `)
 		id, _, _ := strings.Cut(tail, " > ")
 		if len(id) != 24 || len(b.staged) >= 64 {
 			return "SD_ERROR=create\n"
 		}
 		b.staged[id] = &upload{target: path, replace: replace}
-		return "SD_OK=1\nSD_GZIP=1\n"
+		return "SD_OK=1\nSD_GZIP=1\nSD_WRITE=base64\nSD_HASH=board\n"
 	case strings.HasPrefix(script, "if [ -f ") || strings.HasPrefix(script, "size=$(wc -c < "):
 		data, ok := b.files[w[3]]
 		if strings.HasPrefix(script, "size=") {
@@ -82,7 +88,7 @@ func (b *Board) transfer(script string) string {
 			}
 			return "SD_DATA=" + base64.StdEncoding.EncodeToString(data) + "\n"
 		}
-		return fmt.Sprintf("SD_SIZE=%d\nSD_SHA=%x\nSD_GZIP=1\n", len(data), sha256.Sum256(data))
+		return fmt.Sprintf("SD_SIZE=%d\nSD_SHA=%x\nSD_GZIP=1\nSD_READ=base64\nSD_HASH=board\n", len(data), sha256.Sum256(data))
 	}
 	id, u := b.stage(script)
 	if u == nil {

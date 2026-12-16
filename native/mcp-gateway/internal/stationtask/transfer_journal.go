@@ -350,6 +350,8 @@ func changeTransfer(ctx context.Context, conn *sql.Conn, req transferTransition)
 	})
 }
 
+// Transfer output may contain board data. Only fixed diagnostics, never a
+// prefix followed by arbitrary output, can be copied into a task receipt.
 func transferRecordedError(message string, cancelled bool) string {
 	switch message {
 	case "worker could not start", "device connection or identity changed", "peer transfer failed",
@@ -360,6 +362,19 @@ func transferRecordedError(message string, cancelled bool) string {
 		"source transfer offset mismatch", "destination transfer offset mismatch", "destination SHA-256 mismatch",
 		"source file changed during transfer", "文件传输 I/O 失败", "下载产物缺失或与传输回执不匹配", "artifact is owned by an active task",
 		"artifact not found", "artifact quota exceeded", "insufficient free space for artifact",
+		"板端缺少可用的 wc -c，无法核对文件大小", "板端需要 mkdir、rm 和 rmdir 管理临时文件",
+		"板端缺少 ln，无法保证不覆盖已有文件", "板端缺少 mv，无法替换目标文件",
+		"板端不支持 base64 -d 或 printf %b，无法解码串口数据",
+		"板端无法回读文件，请提供 base64、od、hexdump 或支持逐字节读取的 ash",
+		"串口传输工具检测回执不完整", "板端文件回读失败，请核对文件和串口连接",
+		"板端暂存文件回读校验失败，未发布目标文件", "板端文件不可读或无法核实校验值",
+		"板端暂存文件或写入位置已变化，已停止传输", "板端写入结果不确定，校验未通过",
+		"无法准备板端上传目录：目标已存在 (exists)", "无法准备板端上传目录：无法创建暂存文件 (create)",
+		"板端校验或落盘失败：暂存文件不可用 (stage)", "板端校验或落盘失败：目标已存在 (exists)",
+		"板端校验或落盘失败：无法发布目标文件 (promote)", "板端校验或落盘失败：内容校验失败 (checksum)",
+		"板端校验或落盘失败：未确认", "板端文件在传输期间发生变化", "传输内容的 SHA-256 校验失败",
+		"板端返回的分块损坏", "板端返回的 gzip 分块损坏", "板端文件已变化，分块长度不匹配",
+		"serial transfer acknowledgement timed out", "incomplete serial frame", "serial delivery unconfirmed",
 		"原 USB 调试连接不可用，未执行文件操作", "原板卡连接已变化，未执行文件操作",
 		"板卡或启动编号已变化，未执行文件操作", "无法经本板串口核实 SSH 主机身份和启动编号",
 		"请先在本板的 SSH 设置保存登录信息", "本板 SSH 登录信息无效", "本板暂无可用的 SSH 地址",

@@ -45,6 +45,7 @@ type Transfer struct {
 	target, parent, dir, file, proof, cookie string
 	digest                                   hash.Hash
 	binary                                   *stream
+	serial                                   serialTools
 }
 
 func newID() string { var b [12]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
@@ -86,8 +87,6 @@ func peerError(reply string) string {
 	return "未确认"
 }
 
-const compressionProbe = `if command -v gzip >/dev/null 2>&1; then g=1; else g=0; fi; printf 'SD_GZIP=%s\n' "$g"`
-
 var sha = regexp.MustCompile("^[a-f0-9]{64}$")
 
 func stats(name string) string {
@@ -106,7 +105,10 @@ func (t *Transfer) conflict() string {
 	return "[ -e " + p + " ] || [ -L " + p + " ]"
 }
 func (t *Transfer) owns() string {
-	return "[ -d " + t.dir + " ] && [ ! -L " + t.dir + " ] && [ -f " + t.proof + " ] && [ ! -L " + t.proof + ` ] && [ "$(head -c 25 < ` + t.proof + `)" = ` + t.cookie + " ]"
+	// One 24-byte nonce and a newline. Check length before reading, including
+	// for cleanup, so a truncated or extended marker never grants ownership.
+	return "[ -d " + t.dir + " ] && [ ! -L " + t.dir + " ] && [ -f " + t.proof + " ] && [ ! -L " + t.proof +
+		` ] && [ "$(wc -c < ` + t.proof + `)" = 25 ] && (IFS= read -r owner < ` + t.proof + ` && [ "$owner" = ` + t.cookie + " ])"
 }
 
 func Start(ctx context.Context, link Link, direction, path string, size int64, overwrite bool) (*Transfer, error) {
@@ -125,17 +127,30 @@ func Start(ctx context.Context, link Link, direction, path string, size int64, o
 		t.ChunkSize, t.BatchSize = Block, Block
 	}
 	if direction == "download" {
-		command := "if [ -f " + t.target + " ] && [ -r " + t.target + " ]; then " + stats(t.target) + "; " + compressionProbe + "; else echo SD_ERROR=unreadable; fi"
-		out, e := link.Eval(ctx, command, 300*time.Second)
+		info := stats(t.target)
+		if link.Pipe == nil {
+			info = `if [ "$sd_hash" = board ]; then ` + info + `; else size=$(wc -c < ` + t.target + `) && echo SD_SIZE="$size"; fi`
+		}
+		command := "if [ -f " + t.target + " ] && [ -r " + t.target + " ]; then " + info + "; else echo SD_ERROR=unreadable; fi"
+		out, e := t.prepare(ctx, command, 300*time.Second)
 		if e != nil {
 			return nil, e
 		}
 		var valid bool
 		t.Size, t.SHA256, valid = fingerprint(out)
+		if t.serial.hostHash {
+			t.Size, e = strconv.ParseInt(field(out, "SD_SIZE"), 10, 64)
+			valid = e == nil && t.Size >= 0
+		}
 		if !valid {
 			return nil, fail(409, "板端文件不可读或无法核实校验值")
 		}
-		t.Gzip = link.Pipe == nil && field(out, "SD_GZIP") == "1"
+		if t.serial.hostHash {
+			t.SHA256, e = t.readback(ctx, t.target, "", t.Size)
+			if e != nil {
+				return nil, e
+			}
+		}
 		return t, nil
 	}
 	if size < 0 {
@@ -152,17 +167,23 @@ func Start(ctx context.Context, link Link, direction, path string, size int64, o
 		proof = ".owner-proof"
 	}
 	t.parent, t.dir, t.file, t.proof, t.cookie = q(parent), q(dir), q(dir+"/"+name), q(dir+"/"+proof), newID()
-	cmd := "umask 077; if " + t.conflict() + "; then echo SD_ERROR=exists; elif mkdir -- " + t.dir + "; then if (set -C; printf %s " + t.cookie + " > " + t.proof + " && : > " + t.file + "); then echo SD_OK=1; " + compressionProbe + "; fi; else echo SD_ERROR=create; fi"
-	out, e := link.Eval(ctx, cmd, 45*time.Second)
+	cmd := "umask 077; if " + t.conflict() + "; then echo SD_ERROR=exists; elif mkdir -- " + t.dir + `; then if (set -C; printf '%s\n' ` + t.cookie + " > " + t.proof + " && : > " + t.file + "); then echo SD_OK=1; else echo SD_ERROR=create; fi; else echo SD_ERROR=create; fi"
+	out, e := t.prepare(ctx, cmd, 45*time.Second)
 	if e != nil || field(out, "SD_OK") != "1" {
+		if e != nil && field(out, "SD_MISSING") != "" {
+			// The probe exited before mkdir. There is no stage to clean up.
+			return nil, e
+		}
 		if e == nil {
 			e = fail(409, "无法准备板端上传目录："+peerError(out))
+			if field(out, "SD_ERROR") == "exists" {
+				return nil, e
+			}
 		}
 		// Preserve the candidate for checked cleanup if the acknowledgement was lost.
 		t.failed = true
 		return t, e
 	}
-	t.Gzip = link.Pipe == nil && field(out, "SD_GZIP") == "1"
 	return t, nil
 }
 
@@ -175,9 +196,17 @@ func (t *Transfer) active(direction string, offset int64) error {
 	}
 	return nil
 }
-func (t *Transfer) verify(ctx context.Context, command string, size int64, want string) bool {
+func (t *Transfer) verify(ctx context.Context, name, guard string, size int64, want string) bool {
 	if ctx.Err() != nil {
 		return false
+	}
+	if t.serial.hostHash {
+		got, e := t.readback(ctx, name, guard, size)
+		return e == nil && got == want
+	}
+	command := stats(name)
+	if guard != "" {
+		command = "if " + guard + "; then " + command + "; fi"
 	}
 	out, e := t.link.Eval(ctx, command, 120*time.Second)
 	total, digest, ok := fingerprint(out)
@@ -239,7 +268,7 @@ func (t *Transfer) Finish(ctx context.Context, expected string) error {
 		return fail(502, "传输内容的 SHA-256 校验失败")
 	}
 	if t.Direction == "download" {
-		if t.SHA256 != digest || !t.verify(ctx, stats(t.target), t.Size, digest) {
+		if t.SHA256 != digest || !t.verify(ctx, t.target, "", t.Size, digest) {
 			return fail(409, "板端文件在传输期间发生变化")
 		}
 	} else if e := t.publish(ctx, digest); e != nil {
@@ -255,19 +284,34 @@ func (t *Transfer) publish(ctx context.Context, digest string) error {
 	if t.overwrite {
 		move = "mv -f -- " + tmp + " " + t.parent
 	}
-	check := ` && [ "$size" = ` + strconv.FormatInt(t.Size, 10) + ` ] && [ "${checksum%% *}" = ` + digest + " ]"
-	command := "if ! { " + t.owns() + " && [ -f " + tmp + " ] && [ ! -L " + tmp + " ]; }; then echo SD_ERROR=stage; elif " + t.conflict() + "; then echo SD_ERROR=exists; elif " + stats(tmp) + check + "; then if " + move + "; then rm -f -- " + t.proof + "; rmdir -- " + t.dir + " 2>/dev/null; echo SD_OK=1; else echo SD_ERROR=promote; fi; else echo SD_ERROR=checksum; fi"
+	size := strconv.FormatInt(t.Size, 10)
+	check := stats(tmp) + ` && [ "$size" = ` + size + ` ] && [ "${checksum%% *}" = ` + digest + " ]"
+	if t.serial.hostHash {
+		got, err := t.readback(ctx, tmp, t.staged(), t.Size)
+		if err != nil {
+			return err
+		}
+		if got != digest {
+			return fail(502, "板端暂存文件回读校验失败，未发布目标文件")
+		}
+		check = `[ "$(wc -c < ` + tmp + `)" = ` + size + " ]"
+	}
+	command := "if ! { " + t.staged() + "; }; then echo SD_ERROR=stage; elif " + t.conflict() + "; then echo SD_ERROR=exists; elif " + check + "; then if " + move + "; then rm -f -- " + t.proof + "; rmdir -- " + t.dir + " 2>/dev/null; echo SD_OK=1; else echo SD_ERROR=promote; fi; else echo SD_ERROR=checksum; fi"
 	out, e := t.link.Eval(ctx, command, 300*time.Second)
 	if e != nil && !uncertain(e) {
 		return e
 	}
 	if e != nil || field(out, "SD_OK") != "1" {
 		// Read back one time. Never replay an append or rename.
-		if field(out, "SD_ERROR") != "" || !t.verify(ctx, "if [ ! -e "+tmp+" ] && [ ! -L "+tmp+" ] && [ -f "+t.target+" ] && [ ! -L "+t.target+" ]; then "+stats(t.target)+"; fi", t.Size, digest) {
+		if field(out, "SD_ERROR") != "" || !t.verify(ctx, t.target, "[ ! -e "+tmp+" ] && [ ! -L "+tmp+" ] && [ -f "+t.target+" ] && [ ! -L "+t.target+" ]", t.Size, digest) {
 			return fail(502, "板端校验或落盘失败："+peerError(out))
 		}
 	}
 	return nil
+}
+
+func (t *Transfer) staged() string {
+	return t.owns() + " && [ -f " + t.file + " ] && [ ! -L " + t.file + " ]"
 }
 
 // Stop abandons a transport locally without touching a replacement board.
