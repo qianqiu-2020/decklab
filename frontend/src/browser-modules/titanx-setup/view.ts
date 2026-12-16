@@ -33,7 +33,6 @@ export interface View {
   picks: Set<string>;
   addSerial: string;
   addCom: string;
-  openedAddFor?: number;
 }
 
 export type Draft = Partial<Pick<View, 'personal' | 'personalAddress' | 'personalBroker' | 'picks' | 'pickedLab' | 'firstCom' | 'addSerial' | 'addCom' | 'tab'>>;
@@ -45,7 +44,6 @@ interface Actions {
   initialize(view: View, status: InitializeStatus, event: FormSubmit): void;
   switchProfile(view: View, station: StationStatus): void;
   setParticipation(view: View, station: StationStatus, slot: string, serial: string, paused: boolean): void;
-  openAddPanel(view: View, panel: HTMLDetailsElement): void;
   apply(view: View, station: StationStatus, change: StationChange, message: string): void;
   changeConnection(view: View, station: StationStatus, event: FormSubmit): void;
   refresh(view: View): void;
@@ -220,73 +218,87 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
         disabled:!count || (!view.personal && (!view.pickedLab || !validCom(firstCom, count)))}, view.personal ? '接入个人设备' : '初始化并登记')));
   }
 
+  function BoardIdentity({serial, board, label, unknown}: {
+    serial: string; board?: Candidate; label?: string; unknown?: boolean;
+  }) {
+    const name = board?.label || label || serial;
+    return h('div', {className:'tx-identity', id:'tx-board-' + serial}, h('strong', {'data-i18n-ignore':''}, name),
+      name !== serial && h('small', {className:'mono', 'data-i18n-ignore':''}, serial),
+      unknown ? h('small', {className:'tx-channel-warning'}, '本机未确认板号') : board &&
+        h('small', {className:'tx-local', 'data-state':!board.online ? 'offline' : board.busy ? 'busy' : 'online'},
+          !board.online ? '本机离线' : board.busy ? '本机占用中' : '本机在线'));
+  }
+
   function Registration({view, station, slot, serial}: {view: View; station: StationStatus; slot: string; serial: string}) {
-    const label = view.board?.label || view.board?.key || serial;
+    const board = station.boards?.find(item => item.serial === serial);
+    const unknown = !!station.boards && !board;
     const registered = station.registered?.includes(serial);
     const pending = station.enrollment?.slot === slot ? station.enrollment.state : null;
     const local = station.local_board_states?.[serial];
-    const text = station.personal ? station.paused_slots?.includes(slot) ? '暂停接入'
+    const paused = (station.paused_slots || []).includes(slot), applied = station.applied_slots?.[slot] === serial;
+    const pauseState = applied ? '正在暂停' : '已暂停';
+    const text = station.personal ? paused ? pauseState
       : registered ? '平台已匹配' : !station.registered || station.platform_error ? '待回查' : '平台未匹配'
       : registered ? '已登记' : pending === 'permission-denied' ? '登记权限不足'
       : pending === 'awaiting-readback' ? '登记结果待确认' : !station.registered || station.platform_error ? '待回查'
       : station.reported_slots?.includes(slot) ? '已上报，待建档' : station.reported_slots ? '等待 TitanX 上报' : '待登记';
-    const paused = (station.paused_slots || []).includes(slot), applied = station.applied_slots?.[slot] === serial;
     const remote = station.board_states?.[serial] || '';
     const channels = station.personal && !paused && applied ? station.reported_channels?.[serial] : undefined;
     const missingSerial = channels && !channels.includes('uart') && (local === 'serial_connected' || local === 'serial_adb');
-    const activity = paused ? applied ? '正在暂停' : '已暂停'
+    const activity = paused ? station.personal ? '' : pauseState
       : !applied ? '等待执行器应用' : boardStates[remote] || remote || (local ? localStates[local] : '');
+    const tone = paused ? 'paused' : remote === 'offline' || remote === 'error' ? 'offline'
+      : registered && applied ? 'active' : 'pending';
     return h('li', null,
-      h('div', {className:'tx-identity'}, h('strong', {'data-i18n-ignore':''}, label),
-        label !== serial && h('small', {'data-i18n-ignore':''}, serial)),
+      h(BoardIdentity, {board, serial, unknown, label:view.board?.label || view.board?.key}),
       h('div', {className:'tx-mapping'}, '槽位 ' + slot + (station.personal ? '' : ' · COM ' + (station.first_com + Number(slot) - 1)),
         channels && h('div', {className:'tx-channels'}, channels.map(item => channelNames[item]).join(' · ') || '暂无通道'),
         station.personal && h(DesktopPolicy, {access:station.desktop_access?.[serial]}),
         missingSerial && h('div', {className:'tx-channel-warning'}, '平台未收到串口地址')),
-      h('div', {className:'tx-states'}, h('span', {'data-state':registered ? 'active' : 'pending'}, text),
+      h('div', {className:'tx-states'}, h('span', {'data-state':tone}, text),
         station.revision && activity && h('small', null, activity)),
-      station.revision && h('button', {type:'button', onClick:() => {
+      station.revision && h('button', {type:'button', disabled:paused && unknown, 'aria-describedby':'tx-board-' + serial, onClick:() => {
         actions.setParticipation(view, station, slot, serial, paused);
       }}, paused ? '恢复接入' : '暂停接入'));
   }
 
-  function AddBoard({view, station}: {view: View; station: StationStatus}) {
-    const choices = availableBoards(view, station);
+  function AddBoard({view, station, board}: {view: View; station: StationStatus; board: Candidate}) {
     const next = station.next_slot || 0, minimum = station.first_com + next - 1;
-    const selected = choices.find(item => item.serial === view.addSerial);
     const com = Number(view.addCom), slot = com - station.first_com + 1;
-    const valid = !!selected && !!next && slot >= next && validCom(com, 1);
-    const hidden = view.loading || !choices.length || !next;
-    return h('details', {id:'titanx-add-panel', className:'tx-section', hidden,
-      ref:(node: HTMLDetailsElement | null) => {
-        if (node && view.board && !hidden && view.openedAddFor !== view.formId) {
-          view.openedAddFor = view.formId;
-          node.open = true;
-        }
-      }}, h('summary', null, '添加板卡'),
-    h('form', {key:view.formId, id:'titanx-add-form', hidden, onSubmit:(event: FormSubmit) => {
-      event.preventDefault();
-      if (!valid || hidden) return;
-      const project = value(new FormData(event.currentTarget), 'project').trim();
-      actions.apply(view, station, {action:'add-board', node_id:station.node_id, lab_id:station.lab_id,
-        serial:selected.serial, project, slot, com}, '板卡配置已保存。执行器重新连接后自动登记，离线板将在上线后登记。');
-    }},
-    h('div', {className:'settings-grid'},
-      h('label', {className:'ft-field'}, '板卡',
-        h('select', {id:'titanx-add-serial', required:true, value:view.addSerial, onChange:(event: SelectEvent) => {
-          actions.updateDraft(view, {addSerial:event.currentTarget.value});
-        }}, h('option', {value:''}, '选择要接入的板卡'), choices.map(item =>
-          h('option', {key:item.serial, value:item.serial}, candidateLabel(item))))),
-      !station.personal && h('label', {className:'ft-field'}, '项目类型',
-        h('input', {key:view.addSerial, name:'project', id:'titanx-add-project', maxLength:80, required:true,
-          defaultValue:selected ? selected.project || station.default_project || '' : ''}))),
-    !station.personal && h('details', null, h('summary', null, '自定义 COM'),
-      field('服务器 100 的 COM', {id:'titanx-add-com', type:'number', min:minimum, max:65535, required:true,
-        value:view.addCom, onInput:(event: InputEvent) => { actions.updateDraft(view, {addCom:event.currentTarget.value}); }})),
-    h('p', {id:'titanx-add-preview'}, valid ? '槽位 ' + slot + (station.personal ? '' : ' · COM ' + com + ' · 服务器 100') : '',
-      station.personal && selected && h(DesktopPolicy, {access:selected.desktop_access})),
-    h('p', {className:'log-note'}, station.personal && '接入后可远程操作这块板，关闭网页后仍会持续上报新增串口输出。', '添加时会重新连接工位执行器。请在工位空闲时操作。'),
-    h('button', {className:'pri', type:'submit', id:'titanx-add-submit', disabled:!valid}, station.personal ? '接入个人设备' : '接入当前实验室')));
+    const canAdd = !!station.revision && !!next && !view.loading && !!station.available_boards;
+    const expanded = canAdd && view.addSerial === board.serial;
+    const valid = expanded && slot >= next && validCom(com, 1);
+    return h('li', {className:'tx-candidate'},
+      h(BoardIdentity, {board, serial:board.serial}),
+      h('div', {className:'tx-mapping'}, station.personal ? h(DesktopPolicy, {access:board.desktop_access}) : '—'),
+      h('div', {className:'tx-states'}, h('span', {'data-state':'available'}, '未接入')),
+      h('button', {type:'button', disabled:!canAdd, 'aria-expanded':expanded, 'aria-describedby':'tx-board-' + board.serial,
+        'aria-controls':expanded ? 'titanx-add-panel' : undefined,
+        onClick:(event: ButtonClick) => {
+          actions.updateDraft(view, {addSerial:expanded ? '' : board.serial, addCom:String(minimum)});
+          if (!expanded) event.currentTarget.closest('li')?.scrollIntoView({block:'nearest'});
+        }},
+        expanded ? '取消添加' : '添加板卡'),
+      expanded && h('div', {id:'titanx-add-panel'},
+        h('form', {key:view.formId, id:'titanx-add-form', onSubmit:(event: FormSubmit) => {
+          event.preventDefault();
+          if (!valid || view.addSerial !== board.serial) return;
+          const project = value(new FormData(event.currentTarget), 'project').trim();
+          actions.apply(view, station, {action:'add-board', node_id:station.node_id, lab_id:station.lab_id,
+            serial:board.serial, project, slot, com}, station.personal ? '配置已保存，正在核对平台上的板卡。'
+            : '板卡配置已保存。执行器重新连接后自动登记，离线板将在上线后登记。');
+        }},
+        !station.personal && h('div', {className:'settings-grid'},
+          field('项目类型', {name:'project', id:'titanx-add-project', maxLength:80, required:true,
+            defaultValue:board.project || station.default_project || ''}),
+          field('服务器 100 的 COM', {id:'titanx-add-com', type:'number', min:minimum, max:65535, required:true,
+            value:view.addCom, onInput:(event: InputEvent) => actions.updateDraft(view, {addCom:event.currentTarget.value})})),
+        h('div', {className:'tx-heading'},
+          h('strong', {id:'titanx-add-preview'}, valid ? '槽位 ' + slot + (station.personal ? '' : ' · COM ' + com + ' · 服务器 100') : '请调整起始 COM'),
+          h('button', {className:'pri', type:'submit', id:'titanx-add-submit', disabled:!valid,
+            'aria-describedby':'tx-board-' + board.serial + ' titanx-add-preview'}, station.personal ? '接入个人设备' : '接入当前实验室')),
+        h('p', {className:'log-note'}, station.personal && '接入后可远程操作这块板，关闭网页后仍会持续上报新增串口输出。',
+          '添加时会重新连接工位执行器。请在工位空闲时操作。'))));
   }
 
   function Maintenance({view, station}: {view:View; station:StationStatus}) {
@@ -319,20 +331,30 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
   function Readback({view, station}: {view: View; station: StationStatus}) {
     const slots = Object.entries(station.slots);
     const visible = view.board ? slots.filter(([, serial]) => serial === view.board?.serial) : slots;
+    // A lab without platform readback may still have a confirmed local
+    // inventory. Display it without granting the ability to assign a slot.
+    const choices = station.available_boards ? availableBoards(view, station)
+      : (station.boards || []).filter(board => (!view.board || board.serial === view.board.serial)
+        && !slots.some(([, serial]) => serial === board.serial));
+    const unconfirmed = station.boards && visible.some(([, serial]) => !station.boards?.some(board => board.serial === serial));
+    const enabled = slots.filter(([slot]) => !station.paused_slots?.includes(slot));
+    const online = enabled.filter(([slot]) => station.reported_slots?.includes(slot));
     const scoped = view.board ? '当前板卡 · ' + (view.board.label || view.board.key || view.board.serial || '')
-      + (visible.length ? '' : station.personal ? ' · 尚未接入' : ' · 尚未分配 TitanX 槽位和 COM') : '本工位已配置板卡数 · ' + slots.length;
+      + (visible.length ? '' : station.personal ? ' · 尚未接入' : ' · 尚未分配 TitanX 槽位和 COM')
+      : h(Fragment, null, h('span', null, '已启用', ' ', enabled.length),
+        enabled.length !== slots.length && h('span', null, '已暂停', ' ', slots.length - enabled.length),
+        (station.available_boards || station.boards) && h('span', null, '未接入', ' ', choices.length));
     const worker = station.worker_state || '', platform = (station.platform_state || '').toLowerCase();
-    const enabled = slots.length - (station.paused_slots?.length || 0);
-    const platformLabel = station.personal && platform === 'online' && enabled > 1
-      ? (station.reported_slots?.length || 0) + '/' + enabled + ' 在线'
+    const platformLabel = station.personal && platform === 'online' && enabled.length > 1
+      ? online.length + '/' + enabled.length + ' 在线'
       : platformStates[platform] || station.platform_state || '待回查';
-    const local = visible.filter(([slot]) => !station.paused_slots?.includes(slot))
+    const local = visible.filter(([slot, serial]) => !station.paused_slots?.includes(slot) && !station.registered?.includes(serial))
       .map(([, serial]) => station.local_board_states?.[serial]);
+    const checkCables = local.length > 0 && local.every(state => state === 'adb_unverified' || state === 'disconnected');
     const waiting = station.personal && !station.platform_error && worker === 'active'
-      && (platform === 'unconfirmed' || (view.board && platform === 'online' && local[0] === 'adb_unverified'
-        && !station.registered?.includes(view.board.serial || '')));
+      && local.length > 0 && (platform === 'unconfirmed' || (platform === 'online' && checkCables));
     function showTab(tab: View['tab']) { actions.updateDraft(view, {tab}); }
-    return h('section', {id:'titanx-readback', inert:view.saving || view.loading},
+    return h('section', {id:'titanx-readback', inert:view.saving || view.loading || view.reload},
       h('div', {className:'is-tabs tx-tabs', role:'group', 'aria-label':'TitanX 工位设置'},
         h('button', {type:'button', id:'titanx-boards-tab', 'aria-pressed':view.tab === 'boards',
           'aria-controls':'titanx-board-panel', onClick:() => showTab('boards')}, '板卡接入'),
@@ -351,17 +373,24 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
             h('div', null, h('dt', null, station.personal ? 'TitanX 板卡' : 'TitanX 节点'), h('dd', {id:'titanx-platform-state', 'data-state':platform},
               platformLabel))),
           waiting && h('p', {className:'log-note', id:'titanx-match-help'},
-            local.length > 0 && local.every(state => state === 'adb_unverified' || state === 'disconnected')
+            checkCables
               ? '请检查串口接线或 USB 数据线，在 DeckLab 确认板卡身份后刷新。'
               : ['平台暂未返回匹配的板卡。请到 ', h(SiteLink, {address:station.connection?.api_url, path:'/personal', label:'个人设备空间'}),
                 ' 核对上方节点 ID。若已绑定，请在「连接设置」填写原记录的节点令牌，并确认两种令牌属于同一账号。'])),
-        h('section', {className:'tx-section'},
-          h('div', {className:'tx-heading'}, h('h3', null, '已配置板卡'), h('span', {id:'titanx-scope'}, scoped)),
-          station.personal && h('p', {className:'log-note'}, '接入中的板卡会持续上报新增串口输出。要停止上报，请暂停接入。'),
+        h('section', {className:'tx-section tx-inventory'},
+          h('div', {className:'tx-heading'}, h('h3', null, '板卡管理'), h('span', {id:'titanx-scope'}, scoped)),
+          (visible.length > 0 || choices.length > 0) && h('div', {className:'tx-columns', 'aria-hidden':'true'},
+            h('span', null, '板卡与本机连接'), h('span', null, station.personal ? '槽位与远程访问' : '槽位与 COM'),
+            h('span', null, 'TitanX 状态'), h('span', null, '操作')),
           h('ul', {id:'titanx-registered', className:'tx-board-list'},
             visible.map(([slot, serial]) => h(Registration, {key:slot, view, station, slot, serial}))),
-          station.personal && h(DesktopHelp, null)),
-        h(AddBoard, {view, station})),
+          choices.length > 0 && h('ul', {id:'titanx-available', className:'tx-board-list'},
+            choices.map(board => h(AddBoard, {key:board.serial, view, station, board}))),
+          (!visible.length && !choices.length || unconfirmed) && h('p', {id:'titanx-identity-help', className:'log-note'},
+            '请在 DeckLab 确认硬件板号后刷新。仅凭串口名称无法接入或恢复板卡。'),
+          choices.length > 0 && !station.next_slot && h('p', {className:'log-note'}, '暂无可用槽位，请刷新工位状态。'),
+          station.personal && h('p', {className:'log-note'}, '接入中的板卡会持续上报新增串口输出。要停止上报，请暂停接入。'),
+          station.personal && h(DesktopHelp, null))),
       h(Maintenance, {view, station}));
   }
 

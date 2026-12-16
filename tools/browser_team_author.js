@@ -9,6 +9,12 @@ function fixture() {
   const projects = [{name:'研发板',code:'dev'},{name:'验证板',code:'test'}];
   const uuid = 'ace00000-0000-4000-8000-0000000000ab';
   const code = 'OS_UI_0012';
+  const board = {code:'pc-demo:2',board_sn:'DEMO-0002',board_model:'K3',name:'开发工位',state:'idle',available:true,pc_shell:true};
+  const boards = [board,
+    {...board,code:'pc-demo:3',board_sn:'DEMO-0003',state:'busy',available:false,reason:'个人设备当前不空闲'},
+    {...board,code:'pc-demo:4',board_sn:'DEMO-0004',pc_shell:false},
+    {...board,code:'pc-demo:5',board_sn:'DEMO-0005',available:false,
+      reason:'当前 TitanX 服务尚未支持个人设备验证，请升级服务或选择机房设备'}];
   const item = {case_code:code,case_id:81,name:'检查终端输出',execution_mode:'script',is_automated:true,
     automation_completed:false,level:'系统',domain:'基础功能',module:'桌面',submodule:'终端',
     prerequisite:'已安装终端',steps:[{command:'打印内容',expected:'内容正确'}],projects:['研发板'],review_status:0};
@@ -16,11 +22,31 @@ function fixture() {
     case_types:['功能'],priorities:['高'],projects,library_url:'https://example.test/case/caseinfo',
     verification_url:'https://example.test/case/aiscriptverify'};
   const results = {};
-  const f = window.authorFixture = {writes:[],reads:[],starts:[],confirmations:[],item,options,uuid,code,accept:true};
+  const f = window.authorFixture = {writes:[],reads:[],starts:[],confirmations:[],item,options,uuid,code,accept:true,
+    empty:true,batchStarts:[],checks:[],lookups:[]};
   window.confirm = text => { f.confirmations.push(text); return f.accept; };
   window.fetch = async (input, init) => {
     const u = new URL(input instanceof Request ? input.url : input,location.href);
-    if (u.pathname === '/api/tasks' && u.searchParams.get('limit') === '100') return reply({tasks:[]});
+    // Demo mode suppresses the owner flag. Give only this isolated UI fixture
+    // an owner response, keeping all case submissions and board tasks mocked.
+    if (u.pathname === '/api/access') return reply({...await (await raw(input,init)).json(),
+      board_recovery_authorized:!f.restricted,maintenance_browser_session:!!f.restricted});
+    if (u.pathname === '/api/devices' && (f.empty || f.batch)) {
+      const response = await raw(input,init);
+      const data = await response.json();
+      if (f.empty) data.devices = [];
+      else {
+        const sample = data.devices.find(d => d.alive);
+        data.devices.push(
+          {...sample,key:'port-alias',serial:'PORT-0001',connection_id:'port-only',management_mode:'port'},
+          {...sample,key:'no-connection',serial:'PORT-0002',connection_id:''},
+          {...sample,key:'no-serial',serial:'',connection_id:'port-no-serial'});
+        f.inventory = data.devices.filter(d => d.alive && d.serial && d.connection_id && d.management_mode !== 'port');
+      }
+      return reply(data);
+    }
+    if (u.pathname === '/api/tasks' && u.searchParams.get('limit') === '100') return reply({tasks:
+      f.busy === u.searchParams.get('target_serial') ? [{kind:'team-plan',state:'running'}] : []});
     if (u.pathname === '/api/board-test-cases') return reply({prefer_team:true,cases:[
       {kind:'shell',id:'one',name:'本地 Shell',script:'private-wrapper',commands:[{command:'echo ok',expected:'ok'}]},
       {kind:'builtin',id:'two',name:'本地内置',step_pairs:[{command:'观察输出',expected:'内容完整'}]}]});
@@ -28,15 +54,42 @@ function fixture() {
       {title:'本地桌面',id:'three',session:'desktop',steps:'打开图形终端',assertion:'出现终端',login_action:'private-login'}]});
     if (u.pathname === '/api/hardware' && u.searchParams.has('test_cases')) return reply({test_cases:[]});
     if (u.pathname === '/api/task-start') {
+      if (f.batch) {
+        const body = JSON.parse(init.body);
+        f.batchStarts.push(body);
+        if (body.serial === f.refuse) return Response.json({ok:false,error:'板卡正在维护'},{status:409});
+        const task = {id:'run-' + f.batchStarts.length,kind:'team-plan',request_id:body.request_id,state:f.finished ? 'completed' : 'running',
+          targets:[{serial:body.serial,connection_id:body.connection_id}],
+          result:{source:'titanx',personal:true,platform_task_id:72,
+            platform_device:'pc-demo:' + (f.inventory.findIndex(b => b.serial === body.serial) + 1),
+            completed_rounds:f.finished ? body.rounds : 0}};
+        results[body.request_id] = task;
+        if (body.serial === f.lost) throw new TypeError('lost batch receipt');
+        return reply({task});
+      }
       f.starts.push(JSON.parse(init.body));
       return Response.json({ok:false,error:'模拟结束'},{status:409});
     }
+    if (f.batch && u.pathname === '/api/task') {
+      const q = Object.fromEntries(u.searchParams);
+      f.lookups.push(q);
+      const task = results[q.request_id] || Object.values(results).find(row => row.id === q.id);
+      if (!task || task.targets[0].serial !== q.serial || task.targets[0].connection_id !== q.connection_id)
+        return Response.json({error:'原请求与设备不匹配'},{status:409});
+      if (f.finished) {
+        task.state = 'completed';
+        task.result.completed_rounds = 2;
+      }
+      return reply({task});
+    }
+    if (f.batch && u.pathname === '/api/visual-case-run') return reply({runs:[{state:'completed'}]});
     if (u.pathname !== '/api/team-test-cases') return raw(input,init);
     const params = Object.fromEntries(u.searchParams);
     if (init?.method === 'POST') {
       const body = JSON.parse(init.body);
       f.writes.push(body);
       const {action,request_id} = body;
+      if (action === 'submit_script' && f.staleBoard) return Response.json({error:'板卡已更换，请重新选择'},{status:409});
       const receipt = results[request_id] = {action,request_id,state:'accepted',case_code:code};
       if (action === 'create') {
         Object.assign(item,{steps:body.steps,name:body.name,execution_mode:body.execution_mode,review_status:0});
@@ -54,7 +107,31 @@ function fixture() {
     if (params.view === 'groups') return reply({...base,groups:[]});
     const entry = {...base,...item,id:item.case_id,code,target:'board',automated:true,runnable:true,
       projects:f.oneProject ? projects.slice(1) : projects,project:f.oneProject ? 'test' : ''};
-    if (params.view === 'detail') return reply({...base,mapped:true,case:entry});
+    if (params.view === 'detail') {
+      const detail = {...base,mapped:true,case:{...entry,...f.host}};
+      if (f.batch) {
+        if (params.key) {
+          f.checks.push(params);
+          const slot = f.inventory.findIndex(b => b.serial === params.serial) + 1;
+          detail.case.device_code = 'pc-demo:' + slot;
+          detail.case.device_state = params.serial === f.remoteBusy ? 'busy' : 'idle';
+          if (detail.case.execution_mode === 'ai_visual')
+            detail.case.desktop_access = f.noDesktop === params.serial ? 'disabled' : 'allowed';
+          if (params.serial === f.mismatch) detail.case.script_sha256 = '0'.repeat(64);
+          if (params.serial === f.unmapped) detail.mapped = false;
+          if (params.serial === f.delayCheck) return new Promise(resolve => { f.finishCheck = () => resolve(reply(detail)); });
+        } else {
+          delete detail.mapped;
+          delete detail.case.device_code;
+          delete detail.case.pc_shell_access;
+        }
+      }
+      return reply(detail);
+    }
+    if (params.view === 'personal-logs' && f.batch) {
+      f.logQuery = params;
+      return reply({plan_id:params.plan_id,job_id:'run-1',cases:[],running:false,logs:['demo log ' + params.serial]});
+    }
     if (params.view !== 'authoring') return reply({...base,cases:[entry],total:1,page:1,page_size:20});
     f.reads.push(params);
     switch (params.action) {
@@ -69,10 +146,21 @@ function fixture() {
       }
       case 'case': return reply({case:item,draft:f.draft,revision:'c'.repeat(64)});
       case 'reviewers': return reply({reviewers:[{username:'评审员',email:'demo@example.test'}]});
-      case 'script': return reply({case_code:code,found:false,message:'尚无脚本'});
+      case 'script':
+        if (f.delayScript) return new Promise(resolve => { f.releaseScript = () => resolve(reply(f.main)); });
+        return reply(f.main || {case_code:code,found:false,message:'尚无脚本'});
       case 'guide': return reply({guide:'输出结果标记和 JSON',commit:'b'.repeat(40)});
-      case 'devices': return reply({page:1,page_size:20,total:2,devices:[
-        {code:'room-01',name:'忙碌',available:false},{code:'room-02',name:'空闲',available:true}]});
+      case 'devices': {
+        if (params.source === 'personal' && !f.legacy) {
+          const devices = boards.filter(d => d.board_sn.includes(params.query));
+          const page = Number(params.page), size = f.paginate ? 2 : 20;
+          const result = {source:'personal',page,page_size:size,total:devices.length,devices:devices.slice((page-1)*size,page*size)};
+          if (f.delayBoards) return new Promise(resolve => { f.releaseBoards = () => resolve(reply(result)); });
+          return reply(result);
+        }
+        return reply({page:1,page_size:20,total:2,devices:[
+          {code:'room-01',name:'忙碌',available:false},{code:'room-02',name:'空闲',available:true}]});
+      }
       case 'verification': return reply({case_code:code,verify_id:uuid,terminal:true,status:'passed',
         merge_status:f.merge || 'pending',output:'验证输出 <test>',merge_commit:f.merge === 'merged' ? 'a'.repeat(40) : ''});
     }
@@ -91,7 +179,99 @@ function fixture() {
   };
 }
 
-module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, saveScreenshot}) {
+async function stationRuns({evaluate,ready,rpc,snap,digest}) {
+  await evaluate("authorFixture.batch=true;q('#board-tests-team-tab').click()");
+  await ready('!!authorFixture.inventory','fresh station board list');
+  await ready("!!q('#team-open-station')",'switch from current board to workstation');
+  await evaluate("q('#team-open-station').click()");
+  await ready("!!q('#board-tests-team-list button')",'all team cases');
+  const open = async () => {
+    await evaluate("q('#board-tests-team-list button').click()");
+    await ready("!!q('#team-view-host-script') && !!q('.team-targets')",'workstation host test');
+    await evaluate("q('#team-view-host-script').click()");
+    await ready("!!q('.team-host-script pre')",'matching host script');
+  };
+  await open();
+  const input = '.team-targets input';
+  const selected = await evaluate(`Array.from(document.querySelectorAll('${input}'),n=>n.value)`);
+  assert.equal(selected.length,2,'only registered live boards');
+  assert.deepEqual(selected,await evaluate('authorFixture.inventory.map(b=>b.serial)'));
+  assert.equal(await evaluate("q('.team-run-actions .pri').disabled"),true,'no implicit target');
+  const all = "q('.team-targets .ta-state:last-of-type button').click();fill('.team-run-actions [name=rounds]','2');";
+  const submit = "q('.team-run-actions').requestSubmit();";
+  await evaluate(all + "authorFixture.delayCheck=authorFixture.inventory[0].serial;" + submit + submit);
+  await ready("!!authorFixture.finishCheck && authorFixture.checks.length===2",'exactly one preflight');
+  await open();
+  await evaluate("authorFixture.delayCheck='';authorFixture.finishCheck()");
+  assert.equal(await evaluate("authorFixture.batchStarts.length"),0,'stale preflight cannot dispatch');
+  await evaluate(all + "authorFixture.mismatch=authorFixture.inventory[1].serial;authorFixture.busy=authorFixture.inventory[0].serial;" + submit);
+  await ready("q('.team-targets')?.textContent.includes('未下发任何任务')",'all-or-nothing preflight');
+  assert.equal(await evaluate("q('.team-targets').textContent.includes('版本已变化') && q('.team-targets').textContent.includes('正在执行')"),true);
+  assert.equal(await evaluate('authorFixture.batchStarts.length'),0);
+  await snap('batch-blocked');
+  await evaluate("authorFixture.mismatch=authorFixture.busy='';authorFixture.remoteBusy=authorFixture.inventory[0].serial;" + submit);
+  await ready("q('.team-targets')?.textContent.includes('正被占用')",'remote board busy');
+  assert.equal(await evaluate("authorFixture.batchStarts.length"),0,'busy TitanX board blocks batch');
+  await evaluate("authorFixture.remoteBusy='';authorFixture.accept=false;sessionStorage.setItem('decklab-visual-run:' + " +
+    "authorFixture.inventory[0].serial,'previous-visual-run');" + submit);
+  await ready("!q('.team-targets').disabled",'cancel preflight');
+  const prompt = await evaluate("authorFixture.confirmations.at(-1)");
+  for (const value of [digest,...selected,'pc-demo:1','pc-demo:2','2 轮','不在沙箱内']) assert.ok(prompt.includes(value),value);
+  assert.equal(await evaluate("authorFixture.batchStarts.length"),0,'cancelled batch');
+  await snap('batch-host');
+  await evaluate("authorFixture.accept=true;authorFixture.refuse=authorFixture.inventory[1].serial;" +
+    "authorFixture.lost=authorFixture.inventory[0].serial;" + submit + submit);
+  await ready("q('#team-batch-boards')?.textContent.includes('未下发') && q('#team-batch-boards').textContent.includes('执行中')",'mixed results');
+  const sent = await evaluate('authorFixture.batchStarts');
+  assert.equal(sent.length,2);
+  assert.equal(new Set(sent.map(item => item.request_id)).size,2);
+  const inventory = await evaluate('authorFixture.inventory');
+  for (const body of sent) {
+    const b = inventory.find(row => row.serial === body.serial);
+    assert.deepEqual([body.key,body.connection_id,body.script_sha256,body.project,body.rounds],
+      [b.key,b.connection_id,digest,'test',2]);
+  }
+  assert.ok(await evaluate('authorFixture.lookups.some(q=>q.request_id===authorFixture.batchStarts[0].request_id)'));
+  await evaluate("q('#team-batch-boards li:nth-child(2) button').click()");
+  assert.ok(await evaluate("q('#team-batch-result').textContent.includes('板卡正在维护')"));
+  await snap('batch-results');
+  await evaluate("authorFixture.finished=true;q('#team-batch-boards li:first-child button').click()");
+  await ready("q('#team-batch-result')?.textContent.includes('2 / 2')",'per-board progress');
+  await evaluate("q('#team-batch-result .ta-row button:last-child').click()");
+  await ready("q('#team-batch-logs')?.textContent.includes('demo log')",'scoped batch log');
+  assert.deepEqual(await evaluate('[authorFixture.logQuery.serial,authorFixture.logQuery.task_id]'),[selected[0],'run-1']);
+  await snap('batch-log');
+  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await evaluate("window.DeckLabI18n.setLocale('en')");
+  await ready("q('#team-batch-boards').textContent.includes('Not dispatched')",'translated batch status');
+  assert.equal(await evaluate("q('#board-tests-dialog').scrollWidth <= q('#board-tests-dialog').clientWidth + 1"),true,'batch fits screen');
+  await snap('batch-mobile');
+  await evaluate("q('#team-batch-boards li:nth-child(2) button').click()");
+  assert.equal(await evaluate("q('#team-batch-logs').textContent"),'','switching boards resets logs');
+  assert.equal(await evaluate("authorFixture.batchStarts.length"),2,'lost replies never reissued');
+  await evaluate("window.DeckLabI18n.setLocale('zh-CN')");
+  await rpc('Emulation.setDeviceMetricsOverride',{width:1440,height:960,deviceScaleFactor:1,mobile:false});
+  await evaluate("authorFixture.refuse=authorFixture.lost='';authorFixture.host={target:'board',script_sha256:'e'.repeat(64)};" +
+    "q('#board-tests-team-tab').click();q('#board-tests-team-list button').click()");
+  await ready("!!q('.team-targets input') && !q('#team-view-host-script')",'board script batch');
+  await evaluate(all + submit);
+  await ready("authorFixture.batchStarts.length===4 && q('#team-batch-result').textContent.includes('已完成')",'board dispatch');
+  assert.equal(await evaluate("authorFixture.batchStarts.slice(2).every(b=>!('script_sha256' in b || 'visual_sha256' in b))"),true);
+  await evaluate("authorFixture.noDesktop=authorFixture.inventory[0].serial;authorFixture.host={target:'desktop'," +
+    "execution_mode:'ai_visual',reviewed:true,visual_sha256:'f'.repeat(64)};" +
+    "q('#board-tests-team-tab').click();q('#board-tests-team-list button').click()");
+  await ready("!!q('.team-targets input')",'graphical test batch');
+  await evaluate(all + submit);
+  await ready("q('.team-targets')?.textContent.includes('允许 Agent 使用桌面')",'every board must authorize desktop');
+  assert.equal(await evaluate('authorFixture.batchStarts.length'),4);
+  await evaluate("authorFixture.noDesktop='';" + submit);
+  await ready("authorFixture.batchStarts.length===6 && q('#team-batch-result').textContent.includes('已完成')",'visual dispatch');
+  assert.equal(await evaluate("authorFixture.batchStarts.slice(4).every(b=>b.visual_sha256==='f'.repeat(64) && !('script_sha256' in b))"),true);
+  await evaluate("authorFixture.restricted=true;document.dispatchEvent(new Event('visibilitychange'))");
+  await ready("!q('#b-station-cases') && !q('#board-tests-dialog').open",'permission change clears station workspace');
+}
+
+module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, serial, saveScreenshot}) {
   await rpc('Page.addScriptToEvaluateOnNewDocument',{source:'(' + fixture.toString() + ')()'});
   await rpc('Page.reload');
   const board = JSON.stringify('[data-key="' + boardKey + '"]');
@@ -99,7 +279,13 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, save
   const snap = async name => { if (saveScreenshot) await saveScreenshot('author-' + name + '.png'); };
   const fits = async () => assert.equal(await evaluate(`['#team-author','.ta-content','.ta-top','.ta-bottom']
     .every(s => q(s).scrollWidth <= q(s).clientWidth+1)`),true,'window fits screen');
-  await ready(`!!window.q && !!q(${board})`,'demo station');
+  await ready("!!window.q && !!q('#b-station-cases')",'station owner entry');
+  await evaluate("q('#b-station-cases').click()");
+  await ready("!!q('#board-tests-team-list button') && !!q('#team-new')",'station catalogue without a board');
+  await evaluate("q('#board-tests-team-list button').click()");
+  await ready("q('.team-targets')?.textContent.includes('没有在线')",'read-only browsing without a board');
+  await evaluate("q('#board-tests-close').click();authorFixture.empty=false");
+  await ready(`!!q(${board})`,'demo station');
   await evaluate(`q(${board}).click(); q('#b-board-tests').click()`);
   await ready("q('#team-new')?.checkVisibility() && !!q('#board-tests-team-list button')",'default team tab');
   await snap('home');
@@ -138,6 +324,7 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, save
   assert.deepEqual(first.writes[0].projects,['dev']);
   assert.equal(first.writes[0].steps[0].expected,'出现命令提示符');
   assert.equal(first.writes[0].code_prefix,'OS_UI');
+  assert.equal(await evaluate("q('.ta-grid aside').textContent.includes('批量评审')"),true);
   await evaluate("press('选择评审人')");
   await ready("!!q('[name=reviewers]')",'reviewer choices');
   await evaluate("fill('[name=reviewers]','demo@example.test')");
@@ -145,16 +332,44 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, save
   await evaluate("press('提交评审')");
   await ready("!!q('[href*=casereview]') && !q('#team-author fieldset').disabled",'review submitted');
   assert.equal(await evaluate("q('[href*=casereview]').pathname.split('/').pop()"),'9007199254740994');
+  assert.equal(await evaluate("q('.ta-grid aside').textContent.includes('指定评审人')"),true);
   await evaluate("authorFixture.item.review_status=2;press('刷新状态')");
   await ready("q('#team-author').textContent.includes('评审通过')",'approved');
   await evaluate("press('脚本与发布')");
   await ready("!!q('#team-author [name=script]') && !q('#team-author fieldset').disabled",'script editor');
   assert.equal(await evaluate("q('#team-author [name=target]').value"),'pc');
-  await evaluate("press('查设备')");
-  await ready("!!q('option[value=room-01]')",'room devices');
-  assert.equal(await evaluate("q('option[value=room-01]').disabled"),true);
   const shell = '#!/bin/sh\n# @case.target pc\n# ##CASE_RESULT## fixture\n';
-  await evaluate(`fill('[name=device_code]','room-02');fill('#team-author [name=script]',${JSON.stringify(shell)})`);
+  const radios = "Array.from(document.querySelectorAll('.ta-boards input'))";
+  await ready(radios + '.length===4','personal devices');
+  assert.deepEqual(await evaluate(radios + '.map(d=>d.disabled)'),[false,true,true,true]);
+  assert.equal(await evaluate("q('.ta-bottom .pri').disabled"),true,'no default board');
+  await evaluate(`q('.ta-boards input').click();fill('#team-author [name=script]',${JSON.stringify(shell)})`);
+  await fits();
+  await snap('personal-verify');
+  await evaluate("fill('#team-author [name=target]','board')");
+  await ready(radios + '.length===4','change to board script');
+  assert.deepEqual(await evaluate(radios + '.map(d=>d.disabled)'),[false,true,false,true]);
+  assert.equal(await evaluate("q('.ta-bottom .pri').disabled"),true,'switching target drops selection');
+  await evaluate("q('.ta-boards input').click();fill('.ta-row input[type=search]','0002')");
+  assert.equal(await evaluate("q('.ta-bottom .pri').disabled"),true,'search drops selection');
+  await evaluate("press('查设备')");
+  await ready(radios + '.length===1','filtered personal board');
+  await evaluate("authorFixture.paginate=true;fill('.ta-row input[type=search]','');press('查设备')");
+  await ready(radios + '.length===2','first personal page');
+  await evaluate("q('.ta-boards input').click();press('下一页')");
+  await ready("q('.ta-boards input')?.value==='pc-demo:4'",'second personal page');
+  assert.equal(await evaluate("q('.ta-bottom .pri').disabled"),true,'paging clears the choice');
+  await evaluate("authorFixture.legacy=true;press('查设备')");
+  await ready("q('.ta-grid [role=alert]')?.textContent.includes('版本')",'older platform does not fall back to room');
+  assert.equal(await evaluate("!!q('#team-author [name=device_code]')"),false);
+  await evaluate("authorFixture.legacy=authorFixture.paginate=false;authorFixture.delayBoards=true;fill('#team-author [name=target]','pc')");
+  await ready('!!authorFixture.releaseBoards','old search pending');
+  await evaluate("authorFixture.delayBoards=false;press('机房设备')");
+  await ready("!!q('option[value=room-01]')",'room devices');
+  await evaluate("authorFixture.releaseBoards()");
+  assert.equal(await evaluate("q('option[value=room-01]').disabled"),true);
+  assert.equal(await evaluate("q('#team-author [name=device_code]').value"),'','no automatic assignment by default');
+  await evaluate("fill('[name=device_code]','room-02')");
   await snap('script');
   await evaluate("press('提交脚本并验证')");
   await ready("!!q('.ta-result') && !q('#team-author fieldset').disabled",'script submitted');
@@ -175,6 +390,8 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, save
   assert.equal(after.writes[2].guide_commit,'b'.repeat(40));
   assert.equal(after.writes[2].script,shell);
   assert.equal(after.writes[2].device_code,'room-02');
+  assert.equal('board_sn' in after.writes[2],false);
+  assert.equal(after.reads.filter(r => r.action === 'devices').at(-1).source,undefined);
   assert.deepEqual(after.reads.filter(r => r.action === 'verification').map(r => r.verify_id),[after.uuid,after.uuid]);
   assert.equal(await evaluate('JSON.stringify(sessionStorage).includes("##CASE_RESULT##")'),false);
   assert.equal(await evaluate("q('.ta-bottom .pri').textContent"),'查看团队用例');
@@ -232,9 +449,84 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, save
   await evaluate("authorFixture.oneProject=true;q('#board-tests-team-list button').click()");
   await ready("q('.team-run-actions select')?.length===2",'single applicable project');
   assert.equal(await evaluate("q('.team-run-actions select').value"),'test');
+  await evaluate("q('#board-tests-team-publish').click()");
+  await ready("!!q('.ta-grid') && !q('#team-author fieldset').disabled",'reopen author');
+  await evaluate("press('脚本与发布')");
+  await ready("!!q('.ta-boards input') && !q('#team-author fieldset').disabled",'board verification');
+  const digest = require('node:crypto').createHash('sha256').update(shell).digest('hex');
+  await evaluate(`q('.ta-boards input').click();
+    authorFixture.main={found:true,case_code:authorFixture.code,target:'pc',engine:'shell',
+      content:${JSON.stringify(shell)},content_sha:'${digest}',commit:'d'.repeat(40)};
+    press('载入主分支脚本')`);
+  await ready("q('#team-author [name=target]').value==='pc' && !!q('.ta-boards input')",'main selected host script');
+  assert.equal(await evaluate("q('.ta-bottom .pri').disabled"),true,'loading another target requires a new choice');
+  await evaluate("press('机房设备');fill('[name=device_code]','auto');press('个人板卡')");
+  await ready("!!q('.ta-boards input')",'return from automatic scheduling');
+  assert.equal(await evaluate("q('.ta-bottom .pri').disabled"),true,'room auto cannot select a personal board');
+  await evaluate("q('.ta-boards input').click();authorFixture.accept=false;press('提交脚本并验证')");
+  assert.equal(await evaluate('authorFixture.writes.length'),4,'declined verification did not submit');
+  assert.match(await evaluate('authorFixture.confirmations.at(-1)'),/上位机 Shell.*DEMO-0002.*pc-demo:2.*不在沙箱内/s);
+  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
+  await evaluate("window.DeckLabI18n.setLocale('en')");
+  await ready("q('.ta-grid aside').textContent.includes('Personal board busy')",'translated board status');
+  await evaluate("q('.ta-grid aside').scrollIntoView({block:'start'})");
+  await fits();
+  await snap('personal-mobile-en');
+  await evaluate("window.DeckLabI18n.setLocale('zh-CN')");
+  await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
+  await rpc('Emulation.setDeviceMetricsOverride',{width:1440,height:960,deviceScaleFactor:1,mobile:false});
+  await evaluate("authorFixture.accept=authorFixture.staleBoard=true;press('提交脚本并验证')");
+  await ready("q('.ta-bottom [role=alert]')?.textContent.includes('板卡已更换') && !!q('.ta-boards input')",
+    'refresh stale board list without resubmitting');
+  assert.equal(await evaluate("q('.ta-bottom .pri').disabled && authorFixture.writes.length===5"),true,
+    'rejected personal selection needs a new explicit choice');
+  await evaluate("authorFixture.staleBoard=false;q('.ta-boards input').click();press('提交脚本并验证')");
+  await ready("!!q('.ta-result') && !q('#team-author fieldset').disabled",'personal verification submitted');
+  const sent = await evaluate('authorFixture.writes.at(-1)');
+  assert.deepEqual([sent.action,sent.target,sent.device_code,sent.board_sn,sent.script],
+    ['submit_script','pc','pc-demo:2','DEMO-0002',shell]);
+  await evaluate("press('← 返回用例库')");
+  await ready("!!q('.team-run-actions select')",'published board plan');
+  await evaluate("authorFixture.accept=false;q('.team-run-actions').requestSubmit()");
+  assert.equal(await evaluate('authorFixture.starts.length'),0,'cancel board plan');
+  const selectCase = "q('#board-tests-team-list button').click()";
+  await evaluate(`authorFixture.host={target:'pc',pc_shell_access:'owner_required',script_sha256:'${digest}',device_code:'pc-demo:2'};${selectCase}`);
+  await ready("q('.team-execution')?.textContent.includes('主用户')",'owner required');
+  await evaluate("authorFixture.host.pc_shell_access='unavailable';" + selectCase);
+  await ready("q('.team-execution')?.textContent.includes('更新 TitanX')",'upgrade hint');
+  await evaluate("authorFixture.host.pc_shell_access='allowed';authorFixture.host.script_sha256='invalid';" + selectCase);
+  await ready("q('.team-execution')?.textContent.includes('无法核对')",'invalid digest blocked');
+  await evaluate("authorFixture.host.script_sha256=authorFixture.main.content_sha;" + selectCase);
+  await ready("!!q('#team-view-host-script')",'host script preview');
+  assert.equal(await evaluate("q('.team-run-actions .pri').disabled"),true,'preview required before execution');
+  await evaluate("authorFixture.delayScript=true;q('#team-view-host-script').click()");
+  await ready('!!authorFixture.releaseScript','preview in flight');
+  await evaluate("authorFixture.delayScript=false;" + selectCase);
+  await ready("!!q('#team-view-host-script') && !q('#team-view-host-script').disabled",'another detail');
+  await evaluate("authorFixture.releaseScript()");
+  assert.equal(await evaluate("!!q('.team-host-script pre')"),false,'stale preview ignored');
+  await evaluate("authorFixture.main.content_sha='0'.repeat(64);q('#team-view-host-script').click()");
+  await ready("q('.team-host-script [role=alert]')?.textContent.includes('版本不符')",'digest mismatch');
+  await evaluate("q('.team-run-actions').requestSubmit()");
+  assert.equal(await evaluate('authorFixture.starts.length'),0,'mismatched script cannot run');
+  await evaluate("authorFixture.main.content_sha=authorFixture.host.script_sha256;q('#team-view-host-script').click()");
+  await ready("!!q('.team-host-script pre') && !q('.team-run-actions .pri').disabled",'checked host preview');
+  assert.equal(await evaluate("q('.team-host-script pre').textContent"),shell);
+  await snap('personal-host');
+  await evaluate("q('.team-run-actions').requestSubmit()");
+  const confirmation = await evaluate('authorFixture.confirmations.at(-1)');
+  for (const value of [digest,boardKey,serial,'pc-demo:2','OS_UI_0012','验证板']) assert.ok(confirmation.includes(value),value);
+  assert.equal(await evaluate('authorFixture.starts.length'),0,'cancel host plan');
+  await evaluate('authorFixture.accept=true');
   await evaluate("q('.team-run-actions').requestSubmit()");
   await ready('authorFixture.starts.length===1','run via TitanX');
-  assert.equal(await evaluate('authorFixture.starts[0].project'),'test');
+  const plan = await evaluate('authorFixture.starts[0]');
+  assert.deepEqual([plan.serial,plan.project,plan.case,plan.script_sha256,plan.source],[serial,'test',81,digest,'titanx']);
+  assert.equal('script' in plan || 'visual_sha256' in plan,false);
+  await stationRuns({evaluate,ready,rpc,snap,digest});
   return {titanx_author:true, lost_response_recovered:true, review:true, verify_merge:true, project:true,
+    workstation_catalogue:true, batch_preflight:true, batch_receipts:true, no_boards:true,
+    personal_verification:true, host_version_confirmation:true, stale_board_search:true, stale_host_preview:true,
     visual_author:true, uncertain_result:true, stale_editor_guard:true, draft_review:true, local_templates:true};
 };

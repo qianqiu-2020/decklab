@@ -1,5 +1,5 @@
 import {icon, Steps} from './case-components';
-import {canReview, merged, unresolved, verifying, type Author, type AuthorControls, type Definition} from './team-author-model';
+import {canReview, canVerify, merged, unresolved, verifying, type Author, type AuthorControls, type Definition} from './team-author-model';
 import {ScriptEditor} from './team-script-editor';
 
 const {h, Fragment} = window.preact;
@@ -46,7 +46,7 @@ function NewCase({a,actions}:Panel) {
           'aria-pressed':d.mode === mode,onClick:() => { d.mode = mode; actions.paint(); }},
           ['板端 Shell','上位机 Shell','图形 AI'][i]))),
       h('p',{class:'ta-hint'},d.mode === 'ai_visual' ? '由 TitanX 按步骤操作桌面并判断画面。无需另交脚本。'
-        : d.mode === 'pc' ? '脚本在机房上位机执行，通过 case-cli 操作板卡。个人工位暂不执行上位机脚本。'
+        : d.mode === 'pc' ? '脚本在工位或机房上位机执行，通过 case-cli 操作板卡。'
           : '脚本在板上执行。先创建用例，再提交完整 Shell 脚本。'),
       h('label',null,'前置条件',d.mode !== 'ai_visual' && h('small',null,'可选'),
         h('textarea',{name:'prerequisite',required:d.mode === 'ai_visual',rows:2,maxLength:500,value:d.prerequisite,
@@ -120,8 +120,10 @@ function Review({a,actions}:Panel) {
         item.automation_completed ? '平台已标记完成' : '待完成')),
       visual && h('p',{class:'ta-hint'},'图形用例通过评审后，可在团队库选择已开放桌面的板卡运行。'),
       item.review_comment && h('p',{'data-i18n-ignore':''},item.review_comment),
+      (status === 1 || a.submittedReview) && h('p',{class:'ta-hint'},'送审后，由指定评审人在 TitanX 投票。'),
       a.submittedReview && external(a.submittedReview.review_url,'查看评审详情'),
       canReview(a) && h(Fragment,null,
+        h('p',{class:'ta-hint'},'有用例评审权限时，送审前可在 TitanX 用例库勾选自己的用例，点「批量评审」。'),
         h('label',null,'评审名称',h('input',{required:true,value:a.reviewName,name:'review_name',maxLength:100,
           onInput:e => { a.reviewName = e.currentTarget.value; a.dirty = true; }})),
         list ? h('label',null,'评审人',h('small',null,'可多选'),
@@ -186,14 +188,14 @@ export function AuthorView({a,actions}:Panel) {
           s?.receipt_warning && h('div',{role:'alert'},s.receipt_warning),
           !a.warning && !a.notice && !lookup && h('span',{class:'ta-hint'},script && merged(a)
             ? '脚本已合入。回到团队用例库查看可运行状态。' : creating ? '创建后可送审。脚本用例需再提交脚本验证。'
-            : script ? '验证可能重启机房设备，脚本有效后可自动合入 GitLab。' :
+            : script ? '验证可能重启所选设备，脚本有效后可自动合入 GitLab。' :
             canReview(a) ? '送审会通知所选评审人。' : '完成评审后请刷新状态。')),
         s && h('small',null,'请求编号 ',h('code',{'data-i18n-ignore':''},s.request_id))),
       unresolved(a) ? h('button',{type:'button',disabled:!!a.busy,onClick:actions.receipt},'查询原回执') :
         script && merged(a) ? h('button',{type:'button',class:'pri',onClick:actions.close},'查看团队用例') :
         script && verifying(a) ? h('button',{type:'button',class:'pri',disabled:blocked,onClick:actions.check},'刷新本次验证') :
         !lookup && (creating || script || canReview(a)) && h('button',{type:'submit',class:'pri',
-          disabled:blocked || (creating ? !a.options : script ? !a.guide || !a.device || a.current?.engine === 'titan' : !a.chosen.length)},
+          disabled:blocked || (creating ? !a.options : script ? !canVerify(a) : !a.chosen.length)},
         creating ? '在 TitanX 创建用例' : script ? '提交脚本并验证' : '提交评审'),
       !blocked && scripted && !script && !canReview(a) && h('button',{type:'button',class:'pri',
         onClick:() => actions.tab('script')},'准备脚本'))));

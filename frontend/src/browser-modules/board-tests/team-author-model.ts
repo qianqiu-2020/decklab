@@ -6,6 +6,14 @@ export interface Options {
   library_url: string; verification_url: string;
 }
 type Target = 'board' | 'pc';
+type Source = 'personal' | 'room';
+export function hostWarning(en:boolean) {
+  return en ? 'The script runs directly on this DeckLab host once per board per round, outside a sandbox. Only run scripts you trust.'
+    : '上位机脚本会直接在当前 DeckLab 工位执行，每块板每轮各执行一次，不在沙箱内。请仅运行可信脚本。';
+}
+export function personalCode(value?:string) {
+  return !!value && /^pc-[^:\s]+:[1-9]\d{0,4}$/.test(value) && Number(value.split(':')[1]) <= 65535;
+}
 export interface Step {command:string; expected:string}
 interface Fields {
   name:string; level:string; domain:string; module:string; submodule:string; case_type:string;
@@ -21,11 +29,15 @@ export interface Reviewer {username:string; email:string}
 export interface Guide {guide:string; commit:string}
 export interface Script {
   found:boolean; case_code:string; content?:string; engine?:string; commit?:string;
-  target?:Target | 'unverified'; message?:string;
+  target?:Target | 'unverified'; message?:string; content_sha?:string;
 }
-export interface Room {
-  page:number; page_size:number; total:number;
-  devices:{code:string; name:string; chip:string; board_model:string; available:boolean; state:string}[];
+export interface VerificationDevice {
+  code:string; name:string; chip:string; board_model:string; available:boolean; state:string;
+  board_sn?:string; pc_shell?:boolean; reason?:string;
+}
+export interface DevicePage {
+  source?:Source; page:number; page_size:number; total:number;
+  devices:VerificationDevice[];
 }
 export interface Verification {
   case_code:string; verify_id?:string; status:string; stage?:string; terminal?:boolean;
@@ -44,7 +56,7 @@ export interface Author {
   reviewers?:Reviewer[]; chosen:string[]; reviewName:string; remark:string;
   submission?:Submission; lookup:string; submittedReview?:Submission;
   guide?:Guide; current?:Script; target:Target; script:string;
-  device:string; query:string; room?:Room;
+  source:Source; device:string; query:string; devices?:DevicePage; deviceError?:string; loadingDevices?:boolean;
   verification?:Verification; verifyID:string; copiedPrompt?:string; fromLatest?:boolean;
   templates?:Template[]; imported?:boolean;
 }
@@ -59,6 +71,9 @@ export interface AuthorControls {
   tab(name:'review'|'script'):void;
   reviewers():void;
   loadScript():void;
+  target(value:Target):void;
+  source(value:Source):void;
+  search(value:string):void;
   devices(page:number):void;
   check():void;
   receipt():void;
@@ -70,7 +85,7 @@ export function freshAuthor(code:string): Author {
     tab:code ? 'review' : 'new', busy:'', notice:'', warning:'', dirty:false, scriptDirty:false, code,
     draft:{name:'',code_prefix:'',mode:'board',level:'',domain:'',module:'',submodule:'',
       case_type:'',priority:'',prerequisite:'',steps:[{command:'',expected:''}],projects:[]},
-    lookup:'', chosen:[],reviewName:'', remark:'', target:'board', script:'', device:'', query:'', verifyID:'',
+    lookup:'', chosen:[],reviewName:'', remark:'', target:'board', script:'', source:'personal', device:'', query:'', verifyID:'',
   };
 }
 
@@ -104,6 +119,20 @@ export function verifying(state:Author) {
 }
 export function merged(state:Author) {
   return state.verification?.merge_status === 'merged' && !state.scriptDirty;
+}
+export function personalIssue(device:VerificationDevice, target:Target) {
+  if (!personalCode(device.code) || !device.board_sn?.trim()) return '未识别板号，请检查工位接入。';
+  if (device.available !== true || device.state !== 'idle') return device.reason || '板卡未空闲或未连接。';
+  if (target === 'pc' && device.pc_shell !== true) return device.reason || '本机 Edge 暂不支持个人上位机脚本，请升级工位或选择机房设备';
+  return '';
+}
+export function canVerify(a:Author) {
+  if (!a.guide || !a.device || a.current?.engine === 'titan' || verifying(a) || merged(a)) return false;
+  if (a.device === 'auto') return a.source === 'room';
+  const selected = a.devices?.devices.find(d => d.code === a.device);
+  if (!selected) return false;
+  return a.source === 'personal' ? a.devices?.source === 'personal' && !personalIssue(selected,a.target)
+    : a.devices?.source !== 'personal' && selected.available === true;
 }
 export function canReview(state:Author) {
   const snapshot = state.snapshot;

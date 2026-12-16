@@ -4,6 +4,8 @@ const {byId} = window.DeckLabUI;
 
 interface Actions {
   openImages(): void;
+  stationCases(): boolean;
+  openCases(): void;
   openShortcuts(): void;
   openSettings(): Promise<void> | void;
 }
@@ -18,6 +20,8 @@ function Launchers({actions, settingsOpening, settings}: {
   return h(Fragment, null,
     h('button', {id:'b-image-store', type:'button', 'aria-haspopup':'dialog', onClick:actions.openImages},
       icon('building-store'), '镜像商店'),
+    actions.stationCases() && h('button', {id:'b-station-cases', type:'button', 'aria-haspopup':'dialog',
+      onClick:actions.openCases}, icon('test-pipe'), '用例库'),
     h('button', {type:'button', class:'menu-trigger', popovertarget:'platform-menu',
       'aria-controls':'platform-menu', 'aria-expanded':'false'}, icon('share'), '协作与授权'),
     h('button', {id:'b-shortcuts', type:'button', 'aria-haspopup':'dialog', 'aria-controls':'device-shortcuts',
@@ -58,4 +62,5 @@ export function mountWorkbenchToolbar(actions: Actions) {
   window.addEventListener('decklab-language-change', paintLanguage);
   paintActions();
   paintLanguage();
+  return paintActions;
 }

@@ -2,9 +2,9 @@ import {AuthorView} from './team-author-view';
 import {templates} from './team-case-template';
 import type {Case} from './local-definition';
 import type {VisualCase} from './visual-runs';
-import {aiRequest, canReview, caseInput, freshAuthor, merged, unresolved, verifying,
+import {aiRequest, canReview, canVerify, caseInput, freshAuthor, hostWarning, merged, unresolved, verifying,
   type Author, type AuthorControls, type Submission, type Guide, type Options, type Reviewer,
-  type Room, type Script, type Snapshot, type Verification} from './team-author-model';
+  type DevicePage, type Script, type Snapshot, type Verification} from './team-author-model';
 
 const {h, render} = window.preact;
 const endpoint = '/api/team-test-cases';
@@ -84,6 +84,42 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
     function read<T>(action:string, fields:Record<string,string> = {}) {
       return request<T>(endpoint + '?' + new URLSearchParams({view:'authoring',action,...fields}));
     }
+    // Device search stays independent from the editor. A slow response must
+    // never restore the previous board after switching target or source.
+    let searchID = 0;
+    function clearDevices() {
+      searchID++;
+      a.device = '';
+      a.devices = undefined;
+      a.deviceError = '';
+      a.loadingDevices = false;
+    }
+    async function devices(page:number) {
+      clearDevices();
+      if (openView !== a || !allowed() || a.tab !== 'script' || verifying(a) || merged(a) || a.current?.engine === 'titan') return;
+      const id = searchID;
+      a.loadingDevices = true;
+      draw();
+      try {
+        const data = await read<DevicePage>('devices',{query:a.query.trim(),page:String(page),
+          ...(a.source === 'personal' && {source:a.source})});
+        if (id !== searchID || openView !== a || !allowed()) return;
+        if ((data.source ?? 'room') !== a.source || !Array.isArray(data.devices) || data.page !== page ||
+            new Set(data.devices.map(d => d.code)).size !== data.devices.length) {
+          a.deviceError = '设备列表与查询不符，请检查 TitanX 版本并重新查询。';
+        } else a.devices = data;
+      } catch (error) {
+        if (id === searchID && openView === a) a.deviceError = error instanceof Error ? error.message : String(error);
+      } finally {
+        if (id === searchID) { a.loadingDevices = false; draw(); }
+      }
+    }
+    function target(value:Author['target']) {
+      if (a.target === value) return;
+      a.target = value;
+      void devices(1);
+      draw();
+    }
     async function definition() {
       const data = await read<Snapshot>('case',{case_code:a.code});
       if (data.case.case_code !== a.code) throw new Error('用例编号不匹配，请重新查询。');
@@ -100,13 +136,17 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
       // Reviewing and verifying an existing submission must keep working
       // even when the independent project directory is unavailable.
       if (a.code) await definition();
-      if (a.tab === 'script') a.guide = await read<Guide>('guide');
+      if (a.tab === 'script') {
+        void devices(1);
+        a.guide = await read<Guide>('guide');
+      }
       if (!a.options || !a.code) a.options = await read<Options>('options');
     }
     async function restore(result:Submission) {
       a.submission = result;
       if (result.state !== 'accepted' || !result.case_code) {
         a.warning = result.message || '未确认提交结果，请先查询原请求。';
+        if (result.action === 'submit_script' && result.state === 'rejected' && a.source === 'personal') void devices(1);
         return;
       }
       a.code = result.case_code;
@@ -114,8 +154,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
         a.scriptDirty = false;
         a.fromLatest = false;
         a.tab = 'script';
-        a.device = '';
-        a.room = undefined;
+        clearDevices();
         a.verifyID = result.verify_id!;
         a.verification = {case_code:a.code,verify_id:a.verifyID,status:result.status || 'queued'};
         a.notice = '脚本已提交。稍后按原验证编号刷新进度。';
@@ -155,6 +194,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
         const status = (error as {status?:number})?.status;
         if (status && status >= 400 && status < 500 && status !== 408) {
           a.submission = {...pending,state:'rejected'};
+          if (action === 'submit_script' && status === 409 && a.source === 'personal') void devices(1);
           throw error;
         }
       }
@@ -175,13 +215,18 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
           reviewers:a.chosen.slice(),remark:a.remark.trim()};
         if (window.confirm('将 ' + a.code + (a.snapshot.draft ? ' 的草稿' : '') + ' 提交评审并通知 ' + fields.reviewers.join('、') + '？'))
           void work('正在提交评审…',() => send('submit_review',fields));
-      } else if (a.tab === 'script' && a.guide && a.snapshot?.case.execution_mode === 'script' &&
-          !verifying(a) && !merged(a) && a.current?.engine !== 'titan' && a.device && a.script.trim()) {
-        const location = a.target === 'pc' ? '上位机' : '板端';
-        const device = a.device === 'auto' ? '由 TitanX 自动选择机房设备' : '使用机房设备 ' + a.device;
-        const fields = {case_code:a.code,guide_commit:a.guide.commit,target:a.target,device_code:a.device,script:a.script};
-        if (window.confirm('将 ' + a.code + ' 的完整' + location + '脚本提交给 TitanX，' + device +
-            ' 验证？设备可能重启。脚本有效后平台可自动合入 GitLab 并供团队使用。'))
+      } else if (a.tab === 'script' && a.guide && a.snapshot?.case.execution_mode === 'script' && canVerify(a) && a.script.trim()) {
+        const en = window.DeckLabI18n?.locale === 'en';
+        const sn = a.source === 'personal' && a.devices?.devices.find(d => d.code === a.device)?.board_sn;
+        const location = a.target === 'pc' ? (en ? 'Host Shell' : '上位机 Shell') : (en ? 'Board Shell' : '板端 Shell');
+        const device = sn ? (en ? 'Personal board ' : '个人板卡 ') + sn + '\n' + a.device :
+          a.device === 'auto' ? (en ? 'Automatic lab assignment' : '由 TitanX 自动选择机房设备') :
+            (en ? 'Lab device ' : '机房设备 ') + a.device;
+        const fields = {case_code:a.code,guide_commit:a.guide.commit,target:a.target,device_code:a.device,script:a.script,
+          ...(sn && {board_sn:sn})};
+        if (window.confirm([a.code + ' · ' + a.snapshot.case.name + ' · ' + location,device,sn && a.target === 'pc' && hostWarning(en),en
+          ? 'Submit this script to TitanX for verification? The device may reboot. A valid script may merge into GitLab for the team.'
+          : '将完整脚本提交给 TitanX 验证？设备可能重启。脚本有效后平台可自动合入 GitLab 并供团队使用。'].filter(Boolean).join('\n')))
           void work('正在提交脚本…',() => send('submit_script',fields));
       }
     }
@@ -230,11 +275,15 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
       receipt:() => work('正在核对原请求…',receipt),
       tab(name) {
         if (a.busy || !a.snapshot || a.tab === name) return;
+        clearDevices();
         a.tab = name;
         a.copiedPrompt = undefined;
         a.notice = a.warning = '';
         if (name === 'script' && !a.guide) void work('正在读取脚本规范…',refresh,true);
-        else draw(true);
+        else {
+          draw(true);
+          if (name === 'script') void devices(1);
+        }
       },
       reviewers:() => work('正在查询评审人…',async () => {
         a.reviewers = (await read<{reviewers:Reviewer[]}>('reviewers')).reviewers;
@@ -247,15 +296,22 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
         if (script.found && script.engine === 'shell' && script.content && openView === a &&
             (!a.script || window.confirm('使用主分支脚本覆盖编辑区的内容？'))) {
           a.script = script.content;
-          if (script.target && script.target !== 'unverified') a.target = script.target;
+          if (script.target && script.target !== 'unverified') target(script.target);
           a.scriptDirty = false;
         }
       }),
-      devices:page => work('正在查询机房设备…',async () => {
-        a.device = '';
-        a.room = undefined;
-        a.room = await read<Room>('devices',{query:a.query.trim(),page:String(page)});
-      }),
+      target, devices,
+      source(value) {
+        if (a.source === value) return;
+        a.source = value;
+        a.query = '';
+        void devices(1);
+      },
+      search(value) {
+        a.query = value;
+        clearDevices();
+        draw();
+      },
       check:() => work('正在查询验证结果…',async () => {
         const id = a.verifyID.trim();
         const v = await read<Verification>('verification',{case_code:a.code,...(id && {verify_id:id})});
@@ -264,6 +320,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
         a.verification = v;
         if (v.verify_id) a.verifyID = v.verify_id;
         if (v.merge_status === 'merged') await definition();
+        if (!a.devices) void devices(1);
       }),
     };
     if (lookup) draw(true);

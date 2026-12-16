@@ -1,4 +1,4 @@
-import {merged, verifying, type Verification} from './team-author-model';
+import {merged, personalIssue, verifying, type Verification} from './team-author-model';
 import type {Panel} from './team-author-view';
 
 const {h, Fragment} = window.preact;
@@ -20,27 +20,47 @@ function VerificationResult({result:v}:{result:Verification}) {
     v.output && h('details',null,h('summary',null,'查看验证输出'),h('pre',{'data-i18n-ignore':''},v.output)));
 }
 
-function RoomDevices({a,actions}:Panel) {
-  const room = a.room;
+function VerificationDevices({a,actions}:Panel) {
+  const page = a.devices;
+  const personal = a.source === 'personal';
+  const placeholder = personal ? '板号、型号或节点名称' : '机房设备编号';
   return h(Fragment,null,
     h('h3',null,'验证设备'),
-    h('p',{class:'ta-hint'},'合入前验证使用机房设备。个人板可运行已发布的板端用例。'),
+    h('div',{class:'ta-modes',role:'group','aria-label':'设备来源'},
+      h('button',{type:'button','aria-pressed':personal,onClick:() => actions.source('personal')},'个人板卡'),
+      h('button',{type:'button','aria-pressed':!personal,onClick:() => actions.source('room')},'机房设备')),
+    h('p',{class:'ta-hint'},personal ? (a.target === 'pc'
+      ? '脚本将在当前 DeckLab 工位执行，通过 case-cli 操作所选板卡。' : '脚本将在所选个人板卡上执行。')
+      : '自动调度只会使用机房设备。'),
     h('div',{class:'ta-row'},
-      h('input',{type:'search',maxLength:200,value:a.query,placeholder:'机房设备编号','aria-label':'机房设备编号',
-        onInput:e => { a.query = e.currentTarget.value; },
-        onKeyDown:e => { if (e.key === 'Enter') { e.preventDefault(); actions.devices(1); } }}),
+      h('input',{type:'search',maxLength:200,value:a.query,placeholder,'aria-label':placeholder,
+        onInput:e => actions.search(e.currentTarget.value),
+        onKeyDown:e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); actions.devices(1); } }}),
       h('button',{type:'button',onClick:() => actions.devices(1)},'查设备')),
+    a.loadingDevices && h('p',{role:'status'},'正在查询设备…'),
+    a.deviceError && h('p',{role:'alert'},a.deviceError),
+    personal ? page && (page.devices.length ? h('div',{class:'ta-boards',role:'radiogroup','aria-label':'个人板卡'},
+      page.devices.map(d => {
+        const issue = personalIssue(d,a.target);
+        return h('label',{key:d.code,'data-selected':a.device === d.code,'data-unavailable':!!issue},
+          h('input',{type:'radio',name:'device_code',value:d.code,required:true,disabled:!!issue,checked:a.device === d.code,
+            onChange:() => { a.device = d.code; actions.paint(); }}),
+          h('span',null,
+            h('strong',{'data-i18n-ignore':''},['#' + d.code.split(':').pop(),d.board_model || d.chip,d.name].filter(Boolean).join(' · ')),
+            d.board_sn && h('code',{'data-i18n-ignore':''},'SN ' + d.board_sn),
+            issue && h('small',null,issue)));
+      })) : h('p',{role:'status'},a.query.trim() ? '未找到设备' : '请在 TitanX 工位接入中添加个人板卡并确认节点在线。')) :
     h('label',null,'调度方式',
       h('select',{name:'device_code',value:a.device,required:true,
         onChange:(e:import('preact').TargetedEvent<HTMLSelectElement>) => { a.device = e.currentTarget.value; actions.paint(); }},
         h('option',{value:''},'选择机房设备或自动调度'),
         h('option',{value:'auto'},'由 TitanX 自动调度'),
-        room?.devices.map(d => h('option',{key:d.code,value:d.code,disabled:!d.available,'data-i18n-ignore':''},
+        page?.devices.map(d => h('option',{key:d.code,value:d.code,disabled:!d.available,'data-i18n-ignore':''},
           [d.code,d.name,d.chip,d.board_model,!d.available && '不可用'].filter(Boolean).join(' · '))))),
-    room && h('div',{class:'ta-row'},
-      h('button',{type:'button',disabled:room.page <= 1,onClick:() => actions.devices(room.page - 1)},'上一页'),
-      h('small',null,room.total ? '第 ' + room.page + ' 页 · ' + room.total + ' 台' : '未找到设备'),
-      h('button',{type:'button',disabled:room.page * room.page_size >= room.total,onClick:() => actions.devices(room.page + 1)},'下一页')));
+    page && (!personal || page.total > page.page_size) && h('div',{class:'ta-row'},
+      h('button',{type:'button',disabled:page.page <= 1,onClick:() => actions.devices(page.page - 1)},'上一页'),
+      h('small',null,page.total ? '第 ' + page.page + ' 页 · ' + page.total + ' 台' : '未找到设备'),
+      h('button',{type:'button',disabled:page.page * page.page_size >= page.total,onClick:() => actions.devices(page.page + 1)},'下一页')));
 }
 
 export function ScriptEditor({a,actions}:Panel) {
@@ -57,7 +77,7 @@ export function ScriptEditor({a,actions}:Panel) {
       h('div',{class:'ta-row'},
         h('label',null,'执行位置',h('select',{name:'target',value:a.target,
           onChange:(e:import('preact').TargetedEvent<HTMLSelectElement>) => {
-            a.target = e.currentTarget.value === 'pc' ? 'pc' : 'board'; actions.paint();
+            actions.target(e.currentTarget.value === 'pc' ? 'pc' : 'board');
           }},h('option',{value:'board'},'板端 Shell'),h('option',{value:'pc'},'上位机 Shell'))),
         h('button',{type:'button',onClick:actions.loadScript},'载入主分支脚本')),
       main && h('p',{class:'ta-hint'},!main.found ? main.message || '尚无主分支脚本。'
@@ -68,15 +88,20 @@ export function ScriptEditor({a,actions}:Panel) {
           placeholder:a.target === 'pc' ? '#!/bin/sh\n# @case.target pc\n' : '#!/bin/sh\n',
           onInput:(e:import('preact').TargetedEvent<HTMLTextAreaElement>) => {
             a.script = e.currentTarget.value;
-            if (!a.scriptDirty) { a.scriptDirty = true; actions.paint(); }
+            if (!a.scriptDirty) {
+              const published = merged(a);
+              a.scriptDirty = true;
+              if (published) actions.devices(1);
+              else actions.paint();
+            }
           }})),
       h('p',{class:'ta-hint'},a.target === 'pc'
-        ? '前 20 行须声明 # @case.target pc。通过 case-cli 操作板卡，个人工位暂不执行此类脚本。'
+        ? '前 20 行须声明 # @case.target pc。通过 case-cli 操作板卡。'
         : '在板上直接执行。请输出 ##CASE_RESULT## 结果标记和规范要求的 JSON。'),
       a.guide ? h('details',null,h('summary',null,'TitanX 脚本规范 · ' + a.guide.commit.slice(0,12)),
         h('pre',{'data-i18n-ignore':''},a.guide.guide)) : h('p',null,'读取脚本规范后方可提交。')),
     h('aside',null,
-      !waiting && !merged(a) && main?.engine !== 'titan' && h(RoomDevices,{a,actions}),
+      !waiting && !merged(a) && main?.engine !== 'titan' && h(VerificationDevices,{a,actions}),
       h('h3',null,'验证与合入'),
       a.fromLatest && v?.verify_id && h('p',{class:'ta-hint'},'按用例查询的最近一次验证，请核对验证编号。'),
       a.scriptDirty && v?.verify_id && h('p',{class:'ta-hint'},'编辑区内容已变化，以下结果对应先前提交的脚本。'),

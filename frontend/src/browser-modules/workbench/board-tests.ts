@@ -19,13 +19,18 @@ export function createUseCaseLibraryEntry(options: Parameters<typeof boardTestsU
     return loading;
   }
 
-  async function open(task?: {id: string}) {
+  async function open(task?: {id: string}, station = false) {
     const board = options.getView();
-    if (!board) return;
+    if (station && !options.getBoards?.()) return;
+    if (!station && !board) {
+      notify('请选择有板号且连接正常的已登记板卡。');
+      return;
+    }
     const attempt = ++latestOpen;
     const current = () => {
+      if (station) return attempt === latestOpen && !!options.getBoards?.();
       const view = options.getView();
-      return attempt === latestOpen && view?.key === board.key && view.serial === board.serial &&
+      return attempt === latestOpen && !!board && view?.key === board.key && view.serial === board.serial &&
         view.connectionId === board.connectionId;
     };
     if (!controller) {
@@ -40,9 +45,11 @@ export function createUseCaseLibraryEntry(options: Parameters<typeof boardTestsU
       }
       clear();
     }
-    if (current()) void controller?.open(task);
+    if (!current()) return;
+    if (station) controller?.openStation();
+    else void controller?.open(task);
   }
 
   options.byId('b-board-tests').addEventListener('click', () => { void open(); });
-  return {open};
+  return {open, openStation:() => open(undefined,true), revokeStation:() => { latestOpen++; controller?.revokeStation(); }};
 }

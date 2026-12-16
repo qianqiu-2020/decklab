@@ -26,7 +26,7 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
 
   function boardDefaults(view: View, station: StationStatus) {
     const choices = availableBoards(view, station);
-    view.addSerial = view.board || choices.length === 1 ? choices[0]?.serial || '' : '';
+    view.addSerial = view.board ? choices[0]?.serial || '' : '';
     view.addCom = station.next_slot ? String(station.first_com + station.next_slot - 1) : '';
   }
 
@@ -53,14 +53,19 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
         if (!valid()) return;
         if (!('configured' in next) || !next.configured || !next.personal
           || next.node_id !== station.node_id || next.revision !== station.revision) {
+          view.reload = true;
           show(view, '工位配置已变化，请刷新状态。', true);
           return;
         }
-        // The initial save has no candidate list or next slot. Later reads
-        // must preserve the user's current selection in the add-board form.
-        if (!station.available_boards) boardDefaults(view, next);
+        // A refreshed inventory must never redirect an open confirmation
+        // to a replacement board or silently change the proposed slot.
+        const lost = view.addSerial && (station.next_slot !== next.next_slot
+          || !availableBoards(view, next).some(board => board.serial === view.addSerial));
+        if (!station.available_boards || lost) boardDefaults(view, next);
+        if (lost) view.addSerial = '';
         view.status = next;
-        show(view, next.platform_error || '', !!next.platform_error);
+        const notice = next.platform_error || (lost ? '板卡或槽位已变化，请重新选择。' : '');
+        show(view, notice, !!notice);
         followRegistration(view, next, attempt + 1);
       } catch (error) {
         if (valid()) show(view, errorText(error), true);
@@ -128,6 +133,7 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
       view.loading = false;
       view.reload = true;
       show(view, errorText(error), true);
+      return false;
     } finally {
       if (statusRequest === request) statusRequest = undefined;
     }
@@ -210,7 +216,7 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
   }
 
   async function apply(view: View, station: StationStatus, change: stationApi.StationChange, success: string) {
-    if (!live(view) || view.status !== station || view.saving || view.loading) return;
+    if (!live(view) || view.status !== station || view.saving || view.loading || view.reload) return;
     browser.clearTimeout(view.poll);
     statusRequest?.abort();
     const generation = view.loadId;
@@ -247,7 +253,7 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
       }
       if (draft.personal !== undefined && draft.personal !== view.personal) {
         resetLabs(view);
-        if (view.status && 'boards' in view.status) {
+        if (view.status && 'configured' in view.status && !view.status.configured) {
           view.personalAddress = undefined;
           view.personalBroker = undefined;
           view.picks = new Set(view.status.boards.filter(item => !view.board || item.serial === view.board.serial)
@@ -271,12 +277,6 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
           + 'TitanX 保留节点绑定、令牌和历史记录。再次接入时，节点 ID 一致请沿用原节点令牌，节点 ID 改变请生成新令牌。'))) {
         view.tab = 'boards';
         void apply(view, station, {action:'maintain', operation:'disconnect'}, '本机个人接入已清空，工位正在应用变更。');
-      }
-    },
-    openAddPanel(view, panel) {
-      if (view.board && view.openedAddFor !== view.formId) {
-        view.openedAddFor = view.formId;
-        panel.open = true;
       }
     },
     setParticipation(view, station, slot, serial, paused) {

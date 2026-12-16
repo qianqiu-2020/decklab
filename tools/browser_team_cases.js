@@ -151,6 +151,13 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     [true,true,true,'本地用例与记录']);
     assert.equal(await evaluate(`document.getElementById('board-tests-personal-logs').childElementCount`), 0,
       'owner plan log lookup is unavailable in a scoped session');
+    assert.equal(await evaluate(`!!document.querySelector('#b-station-cases,#team-open-station')`),false,
+      'a board grant cannot launch station-wide tests');
+    await evaluate(`teamFixture.override={execution_mode:'script',target:'pc',pc_shell_access:'allowed',
+      script_sha256:'a'.repeat(64),device_code:'pc-demo:2'}; teamNode('list').querySelector('button').click()`);
+    await until(() => evaluate(`teamNode('detail').textContent.includes('只有工位主用户')`), 'host scripts require owner');
+    assert.equal(await evaluate(`!!teamNode('detail').querySelector('form,#team-view-host-script')`),false);
+    await evaluate('delete teamFixture.override');
     await evaluate(`teamNode('list').querySelector('button').click()`);
     await until(() => evaluate(`teamNode('detail').querySelector('form')?.checkVisibility()`), 'scoped launch form');
     assert.equal(await evaluate(`!!teamNode('local-visual')`), false, 'the local team runner needs the station owner');
@@ -163,7 +170,8 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     const {queries, starts, denied} = await evaluate('teamFixture');
     assert.deepEqual(denied, []);
     assert.deepEqual(queries.filter(item => item.view !== 'round').map(({view, key, serial, connection_id}) =>
-      [view,key,serial,connection_id]), [['cases',boardKey,serial,connection],['detail',boardKey,serial,connection]]);
+      [view,key,serial,connection_id]), [['cases',boardKey,serial,connection],['detail',boardKey,serial,connection],
+        ['detail',boardKey,serial,connection]]);
     assert.equal(starts.length,1);
     const {key, serial: submittedSerial, connection_id, source, kind, rounds} = starts[0];
     assert.deepEqual([key,submittedSerial,connection_id,source,kind,rounds],

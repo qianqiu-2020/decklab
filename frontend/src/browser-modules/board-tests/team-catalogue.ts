@@ -1,4 +1,6 @@
 import {icon, Steps} from './case-components';
+import {personalCode} from './team-author-model';
+import type {BoardChoices} from './station-runs';
 
 const {h, Fragment} = window.preact;
 
@@ -24,6 +26,10 @@ export interface Entry {
   personal?: boolean;
   target?: string;
   script_engine?: string;
+  script_sha256?: string;
+  device_code?: string;
+  device_state?: string;
+  pc_shell_access?: 'allowed' | 'owner_required' | 'unavailable';
   review_status?: number | null;
   projects?: {code:string; name:string}[];
   project?: string;
@@ -132,6 +138,18 @@ export function Results({group, page, pages, items, picked, busy, status, select
         onClick:() => loadPage(page + 1)}, '下一页')));
 }
 
+export type HostPreview = {pending:true} | {error:string} | {content:string; digest:string};
+
+export function hostIssue(item:Details['case'], owner:boolean, station = false) {
+  if (!owner || item.pc_shell_access === 'owner_required') return '只有工位主用户可以在本机启动上位机脚本。';
+  if (item.review_status !== 2) return '上位机脚本需要用例通过评审后才能运行。';
+  if (!station && item.pc_shell_access !== 'allowed') return '请更新 TitanX 服务和本机 Edge，并确认工位支持上位机脚本。';
+  if (!item.personal || item.execution_mode !== 'script' || item.target !== 'pc' || !item.code || !item.runnable ||
+      item.script_engine === 'titan' || !station && !personalCode(item.device_code) ||
+      !/^[a-f0-9]{64}$/.test(item.script_sha256 || '')) return '无法核对工位或脚本版本，请重新打开用例。';
+  return '';
+}
+
 interface DetailProps {
   open: boolean;
   data?: Details;
@@ -141,6 +159,9 @@ interface DetailProps {
   blocked: boolean;
   taskStates: Record<string, string>;
   bind?(): void;
+  hostPreview?: HostPreview;
+  loadHostScript?(): void;
+  choices?: BoardChoices;
   run(rounds: number, project?: string): void;
   publish?(code: string): void;
   showLocalRun?(): void;
@@ -148,9 +169,42 @@ interface DetailProps {
   openReceipt?(id: string, kind: ReceiptKind, button: HTMLButtonElement): void;
 }
 
-function Execution({data, retry, blocked, bind, run, prepareLocal}:
-  Pick<DetailProps, 'retry' | 'blocked' | 'bind' | 'run' | 'prepareLocal'> & {data: Details}) {
-  if (!data.mapped) {
+function HostScript({item, target, hostPreview:preview, loadHostScript}:
+  Pick<DetailProps, 'target' | 'hostPreview' | 'loadHostScript'> & {item:Details['case']}) {
+  return h('div',{class:'team-host-script'},
+    h('strong',null,'上位机 Shell · 当前 DeckLab 工位'),
+    item.device_code && h('p',{'data-i18n-ignore':''},target + ' · ' + item.device_code),
+    h('p',null,'脚本将在本机直接执行，不在沙箱内。请先核对脚本来源和内容。'),
+    preview && 'content' in preview ? h(Fragment,null,
+      h('pre',{'data-i18n-ignore':'',tabIndex:0},preview.content),
+      h('code',{'data-i18n-ignore':''},'SHA-256 ' + preview.digest)) :
+      h(Fragment,null,
+        preview && 'error' in preview && h('p',{role:'alert'},preview.error),
+        h('button',{id:'team-view-host-script',type:'button',disabled:!!preview && 'pending' in preview,
+          onClick:loadHostScript},preview && 'pending' in preview ? '正在读取主分支脚本…' : '查看主分支脚本')));
+}
+
+function Targets({choices:c}:{choices:BoardChoices}) {
+  return h('fieldset',{class:'team-targets',disabled:c.checking},
+    h('div',{class:'ta-state'},h('strong',null,'执行板卡'),
+      h('button',{type:'button',onClick:c.refresh},icon('refresh'),'刷新板卡')),
+    c.boards.length ? h(Fragment,null,
+      h('div',{class:'team-target-list'},c.boards.map(b => h('label',{key:b.serial,'data-selected':c.selected.has(b.serial)},
+        h('input',{type:'checkbox',name:'target_serial',value:b.serial,checked:c.selected.has(b.serial),
+          onChange:e=>c.choose(b.serial,e.currentTarget.checked)}),
+        h('span',null,h('strong',{'data-i18n-ignore':''},b.label || b.key), h('code',{'data-i18n-ignore':''},'SN ' + b.serial),
+          c.errors.has(b.serial) && h('small',{role:'alert'},c.errors.get(b.serial)))))),
+      h('div',{class:'ta-state'},h('span',null,'已选 ',c.selected.size,' / ',c.boards.length),
+        h('button',{type:'button',onClick:()=>c.choose('',c.selected.size !== c.boards.length)},
+          c.selected.size === c.boards.length ? '取消全选' : '全选在线板卡'))) :
+      h('p',null,'当前没有在线且已登记的板卡。仍可浏览或创建用例。'),
+    c.checking ? h('p',{role:'status'},'正在逐板核对连接、用例版本和任务状态…') :
+      c.warning && h('p',{role:'alert'},c.warning));
+}
+
+function Execution({data, retry, blocked, bind, run, prepareLocal, target, hostPreview, loadHostScript, choices}:
+  DetailProps & {data: Details}) {
+  if (!choices && !data.mapped) {
     return h(Fragment, null, h('p', null, '此板尚未关联 TitanX 工位，可查看用例。'),
       bind && h('button', {type:'button', onClick:bind}, '接入当前板卡'));
   }
@@ -158,7 +212,7 @@ function Execution({data, retry, blocked, bind, run, prepareLocal}:
   if (visual) {
     if (data.case.review_status !== 2) return h('p', null, '此图形用例尚未通过评审。');
     if (!data.case.visual_sha256) return h('p', null, '请在 TitanX 补齐图形用例的执行条件、操作步骤和每步预期结果。');
-    if (data.case.desktop_access !== 'allowed') {
+    if (!choices && data.case.desktop_access !== 'allowed') {
       return h('p', null, data.case.desktop_access === 'unconfigured'
         ? '请先在本板的「远程桌面」中配置连接，并按需开启「允许 Agent 使用桌面」。'
         : '本板未向 Agent 开放桌面。可在本板的「远程桌面」中开启「允许 Agent 使用桌面」后重新查看用例。');
@@ -166,8 +220,11 @@ function Execution({data, retry, blocked, bind, run, prepareLocal}:
   } else if (data.case.personal && data.case.execution_mode !== 'script') {
     return h('p', null, '个人工位无法识别此用例的执行方式。');
   }
-  if (data.case.personal && data.case.target === 'pc') {
-    return h('p', null, '上位机脚本请在 TitanX 选择机房设备运行。个人工位可运行板端脚本和图形用例。');
+  const host = data.case.personal && data.case.target === 'pc';
+  if (host) {
+    const issue = hostIssue(data.case, !!loadHostScript, !!choices);
+    if (issue) return h('p', null, issue);
+    blocked ||= !hostPreview || !('content' in hostPreview) || hostPreview.digest !== data.case.script_sha256;
   }
   if (data.case.personal && data.case.script_engine === 'titan') {
     return h('p', null, '这是 Titan 引擎用例，请在 TitanX 平台维护和运行。');
@@ -175,11 +232,14 @@ function Execution({data, retry, blocked, bind, run, prepareLocal}:
   if (data.case.personal && data.case.target === 'unverified') {
     return h('p', null, '无法核对板端 Shell 脚本，请在 TitanX 检查脚本和权限。');
   }
+  if (!choices && data.case.personal && data.case.device_state !== undefined && data.case.device_state !== 'idle')
+    return h('p',null,'TitanX 板卡离线、未就绪或正被占用。');
   if (!data.case.runnable) {
     return h('p', null, !data.case.automated ? '此用例尚未自动化。'
       : data.case.review_status === 3 ? '此用例评审未通过。' : '无法确认用例的评审状态。');
   }
   const local = prepareLocal && reviewedVisual(data.case) ? data.case : undefined;
+  if (choices) blocked ||= choices.checking || !choices.selected.size;
   const {project, projects} = data.case;
   if (projects && !projects.length) return h('p', null, '没有可用的适用项目，请在 TitanX 核对项目设置。');
   return h('form', {class:'team-run-actions',
@@ -190,17 +250,20 @@ function Execution({data, retry, blocked, bind, run, prepareLocal}:
       const choice = event.currentTarget.elements.namedItem('project') as HTMLSelectElement | null;
       if (event.currentTarget.reportValidity() && Number.isInteger(count.valueAsNumber)) run(count.valueAsNumber, choice?.value);
     }},
+    choices && h(Targets,{choices}),
+    host ? h(HostScript,{item:data.case,target,hostPreview,loadHostScript}) :
     data.case.personal && h('p', {class:'log-note'}, visual
       ? 'TitanX 将操作本板桌面，可能完成首次启动、创建测试账户或修改桌面设置。请关闭现有桌面会话。可在 TitanX 取消计划并查看步骤回放。'
       : '板端 Shell 脚本。启动后请在 TitanX 上取消计划。'),
     projects && h('label', {class:'ft-field team-project'}, '项目',
-      h('select', {name:'project', required:true},
+      h('select', {name:'project', required:true,disabled:choices?.checking},
         h('option', {value:''}, '选择项目'),
         projects.map(p => h('option', {key:p.code, value:p.code, selected:p.code === project,
           'data-i18n-ignore':''}, p.name || p.code)))),
     h('label', {class:'ft-field'}, '轮数',
-      h('input', {name:'rounds', type:'number', defaultValue:'1', min:'1', max:'100'})),
-    h('button', {class:'pri', type:'submit', disabled:blocked}, retry ? '在 TitanX 复测' : '在 TitanX 运行'),
+      h('input', {name:'rounds', type:'number', defaultValue:'1', min:'1', max:'100',disabled:choices?.checking})),
+    h('button', {class:'pri', type:'submit', disabled:blocked}, choices ? '核对并运行' : host ? retry ? '在本工位复测' : '在本工位运行' :
+      retry ? '在 TitanX 复测' : '在 TitanX 运行'),
     local && h('details', {class:'team-debug'},h('summary',null,'本地调试'),
       h('p',null,'用同一份图形步骤排查问题。调试记录仅保存在本机。'),
       h('button', {id:'board-tests-team-local-visual', type:'button', disabled:blocked,
@@ -224,7 +287,7 @@ export function ReceiptList({rows, kind, taskStates, openReceipt}: {
 }
 
 export function Detail(props: DetailProps) {
-  const {open, data, status, target, taskStates, openReceipt, retry, blocked, bind, run} = props;
+  const {open, data, status, target, taskStates, openReceipt} = props;
   const item = data?.case;
   return h(Fragment, null,
     h('div', {id:'team-detail-prompt', class:'case-empty', hidden:open}, icon('list-check'),
@@ -241,7 +304,7 @@ export function Detail(props: DetailProps) {
         h('div', {class:'team-execution', 'aria-label':'执行板卡 ' + target},
           props.showLocalRun ? h(Fragment, null, h('p', null, '本板的本地图形任务尚未确认结束。'),
             h('button', {type:'button', onClick:props.showLocalRun}, '查看本地运行'))
-            : h(Execution, {data, retry, blocked, bind, run, prepareLocal:props.prepareLocal})),
+            : h(Execution, {...props, data})),
         h(Definition, {item}),
         h(ReceiptList, {rows:data.adb_receipts, kind:'adb-command', taskStates, openReceipt}),
         h(ReceiptList, {rows:data.ssh_receipts, kind:'ssh-command', taskStates, openReceipt}),
