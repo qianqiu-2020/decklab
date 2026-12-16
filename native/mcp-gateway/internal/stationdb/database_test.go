@@ -273,7 +273,7 @@ func TestBackupFailureCannotAdoptOrSkipForeignKeyCheck(t *testing.T) {
 // independently check every input schema as well as the upgraded database.
 // This covers the unversioned case, both audit policies and old grants without
 // importing or executing any code from an old release.
-func checkSchema(t *testing.T, db *sql.DB, want string, withExtensions bool) {
+func checkSchema(t *testing.T, db *sql.DB, want, upgradedGroup string) {
 	t.Helper()
 	rows, err := db.Query("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type,name")
 	if err != nil {
@@ -281,7 +281,7 @@ func checkSchema(t *testing.T, db *sql.DB, want string, withExtensions bool) {
 	}
 	defer rows.Close()
 	h := sha256.New()
-	var foundCancellations, foundPorts bool
+	var foundCancellations, foundPorts, foundCaseDebugGrants bool
 	for rows.Next() {
 		var kind, name, ddl string
 		if err = rows.Scan(&kind, &name, &ddl); err != nil {
@@ -290,6 +290,13 @@ func checkSchema(t *testing.T, db *sql.DB, want string, withExtensions bool) {
 		normalized := strings.Join(strings.Fields(strings.ToLower(ddl)), " ")
 		// Preserve every historical digest. Verify new additive tables
 		// separately on both fresh upgrades and reopens of current files.
+		if name == "case_debug_grants" {
+			if kind != "table" || normalized != "create table case_debug_grants (grant_id text primary key, case_code text not null, pc_script_sha256 text not null)" {
+				t.Fatal(ddl)
+			}
+			foundCaseDebugGrants = true
+			continue
+		}
 		if name == "managed_ports" {
 			if kind != "table" || normalized != "create table managed_ports(path text primary key, id text unique not null, connection_id text unique not null)" {
 				t.Fatal(ddl)
@@ -309,6 +316,10 @@ func checkSchema(t *testing.T, db *sql.DB, want string, withExtensions bool) {
 	if err = rows.Err(); err != nil {
 		t.Fatal(err)
 	}
+	if wantGrants := upgradedGroup == "access"; foundCaseDebugGrants != wantGrants {
+		t.Fatalf("case_debug_grants present=%t, wanted %t", foundCaseDebugGrants, wantGrants)
+	}
+	withExtensions := upgradedGroup == "boards" || upgradedGroup == "audit"
 	if foundCancellations != withExtensions || foundPorts != withExtensions {
 		t.Fatalf("task_cancellations present=%t, managed_ports present=%t, wanted both %t", foundCancellations, foundPorts, withExtensions)
 	}
@@ -346,7 +357,7 @@ func TestCrossVersionSchemas(t *testing.T) {
 				for _, step := range l.revisions[:max(version, 1)] {
 					execTest(t, old, step...)
 				}
-				checkSchema(t, old, hist[max(version, 1)-1], false)
+				checkSchema(t, old, hist[max(version, 1)-1], "")
 				if version > 0 {
 					execTest(t, old, fmt.Sprintf("PRAGMA application_id=%d", fixtures[group].Application))
 				}
@@ -373,7 +384,7 @@ func TestCrossVersionSchemas(t *testing.T) {
 						t.Fatal(err)
 					}
 					db := rawTest(t, p)
-					checkSchema(t, db, fixtures[group].Active, group != "access")
+					checkSchema(t, db, fixtures[group].Active, group)
 					for q, want := range map[string]int{"PRAGMA user_version": n, "PRAGMA application_id": fixtures[group].Application, verify: 1} {
 						var v int
 						if err = db.QueryRow(q).Scan(&v); err != nil || v != want {
