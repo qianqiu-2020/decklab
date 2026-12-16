@@ -31,6 +31,8 @@ module.exports = async function checkKeys({evaluate, rpc, out, board, beforeKey}
       }
       if (u.pathname === '/api/task' && f.task && u.searchParams.get('id') === f.task.id)
         return Promise.resolve(Response.json({task:f.task}));
+      if (u.pathname === '/api/task' && f.flash && u.searchParams.get('id') === f.flash.id)
+        return Promise.resolve(Response.json({task:f.flash}));
       if (u.pathname !== '/api/task-start') return previous(url, options);
       const input = JSON.parse(options.body);
       const task = {id:'key-task-' + f.requests.length, kind:input.kind, request_id:input.request_id,
@@ -42,10 +44,12 @@ module.exports = async function checkKeys({evaluate, rpc, out, board, beforeKey}
       }
       f.requests.push(input);
       return new Promise((resolve, reject) => {
-        f.finish = (status, lose = false) => {
+        f.finish = (status, lose = false, includeSetting = false) => {
           const failed = status === 'verification-failed';
+          const station = input.ssh_key_action === 'preference';
           f.task = {...task, state:failed ? 'failed' : 'completed', error:failed ? 'fixture verification error' : '',
-            result:{ok:!failed, ssh_enable_receipt:{state:'exited', channel:'adb', key_action:input.ssh_key_action,
+            result:{ok:!failed, ssh_enable_receipt:{state:'exited', channel:station ? 'station' : 'adb', key_action:input.ssh_key_action,
+              ...(station || includeSetting ? {key_auto_restore:input.ssh_key_auto_restore} : {}),
               key_user:input.ssh_user, key_fingerprint:fingerprint, key_status:status}}};
           if (lose) reject(new TypeError('fixture dropped reply'));
           else resolve(Response.json({task:f.task}));
@@ -61,6 +65,7 @@ module.exports = async function checkKeys({evaluate, rpc, out, board, beforeKey}
     f.openSettings();
   }) + ')(' + JSON.stringify(board.key) + ',' + JSON.stringify(fingerprint) + ')');
   await wait('keyFixture.byId("key-user")?.value === "root"');
+  assert.equal(await evaluate('keyFixture.byId("key-auto-restore").checked'), true, 'new keys opt in by default');
   assert.ok((await evaluate('keyFixture.byId("credentials-target").textContent')).endsWith(' · SN ' + board.serial));
   await capture('ui-ssh-key-setup');
   await evaluate(`keyFixture.setUser('bad user');keyFixture.byId('key-install').click();`);
@@ -72,7 +77,7 @@ module.exports = async function checkKeys({evaluate, rpc, out, board, beforeKey}
   const [first] = await evaluate('keyFixture.requests');
   assert.match(first.request_id, /^[0-9a-f]{32}$/);
   assert.deepEqual(first, {key:board.key, serial:board.serial, connection_id:board.connection_id, actor:'web',
-    request_id:first.request_id, kind:'ssh-enable', ssh_key_action:'install', ssh_user:'tester', ssh_key_fingerprint:''});
+    request_id:first.request_id, kind:'ssh-enable', ssh_key_action:'install', ssh_user:'tester', ssh_key_fingerprint:'', ssh_key_auto_restore:true});
   assert.deepEqual(await evaluate('[keyFixture.requests.length, keyFixture.byId("credentials-password").value, keyFixture.byId("key-install").disabled]'),
     [1,'',true], 'the key task must not send a password or repeat a pending write');
   board.ssh_settings = {...original, key_user:'tester', key_status:'pending', key_fingerprint:fingerprint};
@@ -92,6 +97,7 @@ module.exports = async function checkKeys({evaluate, rpc, out, board, beforeKey}
   board.ssh_settings = {...board.ssh_settings, saved:true, user:'tester', needs_credentials:false, key_status:'ready'};
   await evaluate('keyFixture.finish("verified", true)');
   await wait('keyFixture.byId("key-state")?.textContent === "已验证"');
+  assert.equal(await evaluate('keyFixture.byId("key-auto-restore").checked'), true, 'a legacy key defaults to automatic restore');
   assert.ok(await evaluate('document.querySelector("#d-tabs").textContent.includes("SSH 设置 · 免密")'));
   assert.equal(await evaluate('keyFixture.requests.length'), 2);
   assert.deepEqual(await evaluate('keyFixture.lookups'), [{serial:board.serial, connection_id:board.connection_id,
@@ -100,6 +106,7 @@ module.exports = async function checkKeys({evaluate, rpc, out, board, beforeKey}
   await rpc('Emulation.setDeviceMetricsOverride', {width:390, height:844, deviceScaleFactor:1, mobile:true});
   await evaluate('DeckLabI18n.setLocale("en")');
   await wait('keyFixture.byId("key-title")?.textContent === "Passwordless SSH"');
+  await wait('keyFixture.byId("key-auto-restore").parentElement.textContent.includes("Restore passwordless SSH")');
   assert.ok(await evaluate(`(() => {
     const d = keyFixture.byId('credentials-dialog'), r = d.getBoundingClientRect();
     const c = keyFixture.byId('key-connect').getBoundingClientRect();
@@ -108,23 +115,79 @@ module.exports = async function checkKeys({evaluate, rpc, out, board, beforeKey}
   })()`), 'the key fingerprint and English actions must fit on mobile');
   await capture('ui-ssh-key-mobile-en');
   await rpc('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
-  await evaluate('DeckLabI18n.setLocale("zh-CN");keyFixture.byId("key-connect").click()');
+  await evaluate('DeckLabI18n.setLocale("zh-CN");keyFixture.byId("key-auto-restore").click();keyFixture.byId("key-auto-restore").click()');
+  const preference = await evaluate('keyFixture.requests.at(-1)');
+  assert.deepEqual(preference, {...first, request_id:preference.request_id, ssh_key_action:'preference',
+    ssh_key_auto_restore:false, ssh_key_fingerprint:fingerprint});
+  assert.notEqual(preference.request_id, first.request_id);
+  assert.deepEqual(await evaluate('[keyFixture.requests.length,keyFixture.byId("key-auto-restore").disabled]'),[3,true]);
+  board.ssh_settings = {...board.ssh_settings, key_auto_restore:false};
+  await evaluate('keyFixture.finish("saved",true)');
+  await wait('keyFixture.byId("key-preference-notice")?.textContent.includes("已关闭自动恢复")');
+  assert.equal(await evaluate('keyFixture.lookups.at(-1).request_id'), preference.request_id);
+  await evaluate('keyFixture.byId("credentials-close").click();keyFixture.openSettings()');
+  assert.equal(await evaluate('keyFixture.byId("key-auto-restore").checked'), false);
+  // A completed flash can have a failed SSH restore. Preserve both outcomes.
+  const restore = {status:'failed', message:'新系统未取得可用的 SSH 地址，请检查网络', channel:'uart', task_id:'flash-restore-fixture'};
+  await evaluate('keyFixture.byId("key-auto-restore").click()');
+  board.ssh_settings = {...board.ssh_settings, key_auto_restore:true, key_restore:restore,
+    saved:false, user:'', key_status:'pending', needs_credentials:true};
+  await evaluate('keyFixture.finish("saved")');
+  await wait('keyFixture.byId("key-restore")?.textContent.includes("恢复失败")');
+  assert.equal(await evaluate('keyFixture.byId("key-state").textContent'), '待验证');
+  assert.ok((await evaluate('keyFixture.byId("key-restore").textContent')).includes(restore.message));
+  await evaluate('DeckLabI18n.setLocale("en")');
+  await wait('keyFixture.byId("key-restore").textContent.includes("Check the network.")');
+  await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  await capture('ui-ssh-restore-failed');
+  const flash = {id:restore.task_id, kind:'flash', state:'completed', result:{write_result:'completed'},
+    flash:{ssh_key_restore:restore}, progress:{phase:'restoring-ssh-key', stages:[{phase:'waiting-ssh-restore'}]}};
+  await evaluate('keyFixture.flash=' + JSON.stringify(flash) + ';keyFixture.byId("key-restore-task").click()');
+  await wait('document.querySelector("#diagnostics-task-name")?.textContent === "刷机"');
+  const flashReport = await evaluate('document.querySelector("#diagnostics-dialog").textContent');
+  for (const expected of ['写入完成','恢复失败','串口',restore.message,'正在恢复 SSH 免密登录','等待新系统启动后恢复 SSH 免密登录'])
+    assert.ok(flashReport.includes(expected), 'missing SSH restore detail: ' + expected);
+  await capture('ui-ssh-restore-task');
+  await evaluate('document.querySelector("#diagnostics-close").click();keyFixture.openSettings();keyFixture.byId("key-auto-restore").click()');
+  assert.equal(await evaluate('keyFixture.requests.at(-1).ssh_key_action'), 'preference', 'a pending key still has a station preference');
+  board.ssh_settings = {...board.ssh_settings, key_auto_restore:false};
+  await evaluate('keyFixture.finish("saved")');
+  await wait('keyFixture.byId("key-preference-notice")?.textContent.includes("已关闭自动恢复")');
+  await evaluate('keyFixture.byId("key-install").click()');
+  assert.equal(await evaluate('keyFixture.requests.at(-1).ssh_key_auto_restore'), false, 'reconfiguration preserves the opt-out');
+  board.ssh_settings = {...board.ssh_settings, saved:true, user:'tester', needs_credentials:false, key_status:'ready', key_restore:undefined};
+  await evaluate('keyFixture.finish("verified",false,true)');
+  await wait('keyFixture.byId("key-state")?.textContent === "已验证"');
+  await evaluate('keyFixture.byId("key-auto-restore").click();keyFixture.finish("saved")');
+  await wait('keyFixture.byId("key-state")?.textContent === "结果待核对"');
+  assert.deepEqual(await evaluate('[keyFixture.byId("key-auto-restore").disabled,keyFixture.byId("key-auto-restore").checked]'),
+    [true,false], 'a saved receipt cannot overrule unchanged station metadata');
+  await evaluate('keyFixture.byId("credentials-close").click();keyFixture.openSettings();keyFixture.byId("key-connect").click()');
   await wait('keyFixture.byId("key-status")?.textContent === "fixture key refused"');
   const [connection] = await evaluate('keyFixture.opens');
   assert.ok(!Object.hasOwn(connection, 'ssh_user') && !Object.hasOwn(connection, 'ssh_password'));
+  await evaluate('keyFixture.byId("key-auto-restore").click()');
+  board.ssh_settings = {...board.ssh_settings, key_auto_restore:true};
+  await evaluate('keyFixture.finish("saved")');
+  await wait('keyFixture.byId("key-preference-notice")?.textContent.includes("已开启")');
+  assert.equal(await evaluate('keyFixture.byId("key-status").textContent'), 'fixture key refused',
+    'a preference-only receipt must not clear a failed SSH login');
+  const beforeRemoval = await evaluate('keyFixture.requests.length');
   await evaluate('keyFixture.byId("key-remove").click();keyFixture.byId("key-cancel").click();keyFixture.byId("key-remove").click()');
-  assert.equal(await evaluate('keyFixture.requests.length'), 2);
+  assert.equal(await evaluate('keyFixture.requests.length'), beforeRemoval);
   await evaluate('keyFixture.byId("key-confirm").click()');
-  const third = await evaluate('keyFixture.requests[2]');
-  assert.equal(third.ssh_key_action, 'remove');
-  assert.equal(third.ssh_key_fingerprint, fingerprint);
+  const removal = await evaluate('keyFixture.requests.at(-1)');
+  assert.equal(removal.ssh_key_action, 'remove');
+  assert.equal(removal.ssh_key_fingerprint, fingerprint);
+  assert.ok(!Object.hasOwn(removal, 'ssh_key_auto_restore'));
   board.ssh_settings = original;
   await evaluate('keyFixture.finish("removed")');
   await wait('keyFixture.byId("key-status")?.textContent === "已移除此工位的公钥。"');
-  await evaluate('keyFixture.byId("key-install").click();keyFixture.finish("removed")');
+  await evaluate('keyFixture.byId("key-auto-restore").click();keyFixture.byId("key-install").click();keyFixture.finish("removed")');
+  assert.equal(await evaluate('keyFixture.requests.at(-1).ssh_key_auto_restore'), false, 'first setup can opt out before writing');
   await wait('keyFixture.byId("key-state")?.textContent === "结果待核对"');
   assert.deepEqual(await evaluate('[keyFixture.byId("key-install").disabled, !!keyFixture.byId("key-tasks"), keyFixture.requests.length]'),
-    [true,true,4], 'a mismatched receipt cannot enable another write or claim success');
+    [true,true,beforeRemoval + 2], 'a mismatched receipt cannot enable another write or claim success');
   await evaluate('keyFixture.byId("credentials-close").click();keyFixture.openSettings()');
   board.ssh_settings = beforeKey;
   await evaluate(`keyFixture.byId('key-install').click();
@@ -132,6 +195,6 @@ module.exports = async function checkKeys({evaluate, rpc, out, board, beforeKey}
     keyFixture.finish('verified');`);
   await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   assert.deepEqual(await evaluate('[keyFixture.requests.length,keyFixture.opens.length,keyFixture.byId("credentials-dialog").open]'),
-    [5,1,false], 'a late key task cannot open a terminal or a prompt on another board');
+    [beforeRemoval + 3,1,false], 'a late key task cannot open a terminal or a prompt on another board');
   await evaluate('window.fetch = keyFixture.previous; delete window.keyFixture');
 };

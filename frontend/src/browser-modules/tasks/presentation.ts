@@ -1,7 +1,8 @@
 import {lookup} from './client';
+import {sshRestorePhases} from './ssh-restore';
 import type {ControlRoute, Task, TransferRoute, TransportTask} from './model';
 
-const stages = {'checking-probe-settings':'检查探测设置', 'acquiring-console':'获取串口输入权限',
+const stages = {...sshRestorePhases, 'checking-probe-settings':'检查探测设置', 'acquiring-console':'获取串口输入权限',
   'sending-slot-reset':'通过串口控制器发送复位', 'waiting-slot-boot':'复位已确认，等待原串口启动',
   'checking-shell':'确认 shell 提示符或自动登录', 'sending-probe':'发送探测命令',
   'waiting-probe-response':'等待探测命令完整响应', 'reading-probe-result':'解析探测结果',
@@ -122,7 +123,7 @@ export function taskTransportRoute(task: TransportTask) {
   const setup = coveredCommand(result.ssh_enable_receipt) ? result.ssh_enable_receipt : undefined;
   const recorded = [
     taskControlTransport(task),
-    setup ? setup.channel === 'adb' ? 'USB ADB' : '串口' : '',
+    setup ? setup.channel === 'station' ? '本工位' : setup.channel === 'adb' ? 'USB ADB' : '串口' : '',
     setup?.key_status === 'verified' || setup?.key_status === 'verification-failed' ? 'SSH' : '',
     coveredCommand(result.adb_receipt) || (result.sid && task.kind === 'adb-connect') ? 'USB ADB' : '',
     coveredCommand(result.ssh_receipt) || (result.sid && task.kind === 'ssh-connect') ? 'SSH' : '',
@@ -151,5 +152,6 @@ export function taskName(task: {kind: string; result?: {action?: string; operati
   if (task.result?.operation === 'identify-batch') return '批量识别';
   if (task.result?.ssh_enable_receipt?.key_action === 'install') return '配置 SSH 免密登录';
   if (task.result?.ssh_enable_receipt?.key_action === 'remove') return '移除 SSH 公钥';
+  if (task.result?.ssh_enable_receipt?.key_action === 'preference') return '保存免密登录自动恢复设置';
   return lookup(transferNames, task.kind) || desktopActionLabel(task) || lookup(taskNames, task.kind) || task.kind;
 }

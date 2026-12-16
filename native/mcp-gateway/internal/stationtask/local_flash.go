@@ -98,6 +98,72 @@ func (r *LocalRegistry) CheckDownloadBoard(ctx context.Context, sn string) error
 	return e
 }
 
+// CheckFlashRestore guards the collector's post-boot work. Reset has already
+// disconnected the loader, so its USB address cannot prove the new Linux
+// connection. Keep the original actor, board hold and any lease, then check
+// the live station attachment separately. This is not a client operation.
+func (r *LocalRegistry) CheckFlashRestore(ctx context.Context, q FlashPrepare, connection, path, port string) error {
+	_, err := useLocal(ctx, r, false, func(ctx context.Context, db *sql.Conn) (struct{}, error) {
+		return boardTransaction(ctx, db, func(tx *sql.Tx) (struct{}, error) {
+			var zero struct{}
+			var binding flashProbeRequest
+			var resources []string
+			if q.Actor == "" || q.Serial == "" || connection == "" {
+				return zero, flashExecuteStale
+			}
+			switch q.Action {
+			case "execute-restore":
+				d, _, state, client, cancelled, e := readFlashExecute(ctx, tx, q.TaskID, q.Actor)
+				if e != nil {
+					return zero, e
+				}
+				if !d.Issued || state != "running" || cancelled || d.Generation != q.Generation {
+					return zero, flashExecuteStale
+				}
+				binding, resources = d.attachment(q, client), d.resources()
+			case "stream-restore":
+				d, _, state, client, cancelled, e := readFlashStream(ctx, tx, q.TaskID, q.Actor)
+				if e != nil {
+					return zero, e
+				}
+				if !d.Issued || !d.Reset || state != "running" || cancelled || d.Generation != q.Generation {
+					return zero, flashStreamStale
+				}
+				binding, resources = d.attachment(q, client), d.resources()
+			default:
+				return zero, flashExecuteInvalid
+			}
+			if binding.Serial != q.Serial {
+				return zero, flashExecuteStale
+			}
+			if err := requireFlashTaskHolds(ctx, tx, q.TaskID, "active", resources, flashExecuteStale); err != nil {
+				return zero, err
+			}
+			if err := boardValidateTarget(ctx, tx, q.Serial, connection); err != nil {
+				return zero, err
+			}
+			if err := permitProbeBoard(ctx, tx, binding, desktopJournalTime()); err != nil {
+				return zero, err
+			}
+			if err := checkPendingSlotUART(ctx, tx, connection, q.TaskID, path); err != nil {
+				return zero, err
+			}
+			if port != "" {
+				var busy bool
+				if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM flash_resource_holds WHERE task_id<>? AND resource IN (?,?))",
+					q.TaskID, "board-test-usb:"+port, "flash-usb:local:"+strings.Replace(port, "-", ".", 1)).Scan(&busy); err != nil {
+					return zero, err
+				}
+				if busy {
+					return zero, flashProbeHeld
+				}
+			}
+			return zero, checkBoardHoldsIgnoring(ctx, tx, q.Serial, "", connection, q.TaskID)
+		})
+	})
+	return err
+}
+
 type FlashPrepare = flashPrepareRequest
 type StreamOptions = flashStreamOptions
 

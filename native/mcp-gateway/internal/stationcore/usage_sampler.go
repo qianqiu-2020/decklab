@@ -20,7 +20,7 @@ type usagePin struct {
 }
 
 func (p usagePin) matches(v view) bool {
-	return p.keys != "" && p.address != "" && v.live() && v.b != nil && p.connection == v.connection() && p.address == sshAddress(v.b.info)
+	return p.keys != "" && p.address != "" && v.live() && v.b != nil && p.connection == v.connection() && p.address == sshAddress(v.sshInfo())
 }
 
 type usageReading struct {
@@ -60,7 +60,7 @@ func (b *usageBatch) accept(v view, d stationadb.Device) {
 	if !ok || reading.pin.boot != d.BootID {
 		return
 	}
-	reading.pin.connection, reading.pin.address = v.connection(), sshAddress(v.b.info)
+	reading.pin.connection, reading.pin.address = v.connection(), sshAddress(v.sshInfo())
 	b.accepted[v.serial()] = reading
 }
 
@@ -227,7 +227,7 @@ func (s *Station) usageSerial(ctx context.Context, v view) usageReading {
 		return usageReading{}
 	}
 	defer s.config.Settings.EndWrite()
-	address := sshAddress(v.b.info)
+	address := sshAddress(v.sshInfo())
 	// Reuse the existing reader and idle-shell gate. No newline discovery,
 	// login, ownership claim, interrupt, or retry is permitted here.
 	j := job{s: s, r: request{ctx: ctx, actor: "service"}, ctx: ctx, target: v, kind: "board-usage"}

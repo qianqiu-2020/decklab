@@ -1351,6 +1351,56 @@
     '管理本板的 SSH 登录方式': 'Manage SSH sign-in methods for this board',
     'SSH 设置 · 免密': 'SSH settings · key', 'SSH 设置 · 待验证': 'SSH settings · unverified',
     'SSH 免密登录': 'Passwordless SSH', '密码登录': 'Password sign-in', '使用密码连接': 'Connect with password',
+    '刷机后自动恢复免密登录': 'Restore passwordless SSH after flashing',
+    '本板刷写系统后，工位会把已验证的公钥写回原账号，并验证登录。':
+      'After an OS flash, DeckLab reinstalls this board’s verified public key for the original account and tests sign-in. ',
+    '随本次配置保存。': 'This choice is saved during setup.',
+    '切换开关只更新工位设置。': 'This switch only updates station settings.',
+    '请核对刷机后自动恢复免密登录的设置': 'Check the automatic SSH key restore setting.',
+    '请先核对刷机任务和板上公钥，再继续操作。': 'Check the flash task and the public key on the board before continuing.',
+    '请核对新系统的账号和 SSH 服务，再点「重新配置并验证」。':
+      'Check the account and SSH service on the new OS, then select Set up and verify again.',
+    '刷机后免密登录': 'SSH key after flashing', '查看刷机任务': 'View flash task',
+    '等待新系统启动': 'Waiting for the new OS to start', '正在恢复': 'Restoring',
+    '等待新系统启动后恢复 SSH 免密登录': 'Waiting for the new OS before restoring passwordless SSH',
+    '正在恢复 SSH 免密登录': 'Restoring passwordless SSH',
+    '已恢复并验证': 'Restored and verified', '恢复失败': 'Restore failed', '恢复结果待核对': 'Restore unconfirmed',
+    '本工位': 'This station', '已开启': 'Enabled', '保存免密登录自动恢复设置': 'Save SSH key restore settings',
+    '正在保存自动恢复设置…': 'Saving restore settings…',
+    '已开启刷机后自动恢复。': 'Automatic restore after flashing is on.',
+    '已关闭自动恢复。下次刷写系统后，请重新配置并验证。':
+      'Automatic restore is off. Set up and verify the key again after flashing the OS.',
+    '刷机任务的原板卡连接已变化': 'The board connection for the flash task changed.',
+    '其他用户正在操作串口': 'Another user is operating the serial console.',
+    '刷机时的板卡连接已变化，请核对板号后重新配置免密登录':
+      'The board connection changed during flashing. Check the serial number before setting up passwordless SSH again.',
+    '原刷机预约或板卡连接失效，未恢复免密登录':
+      'The flash reservation or board connection expired. Passwordless SSH was not restored.',
+    '已关闭刷机后自动恢复免密登录': 'Automatic SSH key restore after flashing is off.',
+    '未确认刷机后重启，请在新系统启动后重新配置免密登录':
+      'Reboot after flashing was not confirmed. Set up passwordless SSH when the new OS starts.',
+    '等待新系统启动和 SSH 服务就绪': 'Waiting for the new OS and SSH service',
+    '无法记录恢复进度，未发送公钥': 'Could not record restore progress. The public key was not sent.',
+    '恢复任务已中断，请核对原刷机任务和免密登录结果':
+      'Restore was interrupted. Check the original flash task and the SSH sign-in result.',
+    '板卡连接或预约已变化，请核对原任务的免密登录结果':
+      'The board connection or reservation changed. Check the SSH result in the original flash task.',
+    '新系统未就绪，请检查 USB ADB 或串口登录状态': 'The new OS is not ready. Check USB ADB or console sign-in.',
+    '原板卡连接、接线或预约已变化，未恢复公钥': 'The connection, wiring or reservation changed. The public key was not restored.',
+    '发现重复的 USB 调试连接，请核对接线和板号': 'Duplicate USB debugging connections. Check wiring and the board serial number.',
+    '未核实新系统的 USB 调试连接，请检查板号和 ADB 授权':
+      'USB debugging on the new OS was not verified. Check the board serial number and ADB authorization.',
+    '板卡连接或占用已变化，未发送公钥': 'The board connection or lock changed. The public key was not sent.',
+    '无法通过原 USB 连接核实新系统': 'Could not verify the new OS over the original USB connection.',
+    '无法读取新系统的 SSH 服务状态': 'Could not read SSH service status on the new OS.',
+    '无法核实原板卡的新启动编号，未发送公钥': 'Could not verify the new boot ID on the original board. The public key was not sent.',
+    'SSH 服务未启动或未生成主机公钥，请检查新系统的 SSH 服务':
+      'SSH is not running or has no host key. Check the SSH service on the new OS.',
+    '新系统未取得可用的 SSH 地址，请检查网络': 'The new OS has no usable SSH address. Check the network.',
+    '恢复原公钥并验证 SSH 登录': 'Restoring the original public key and verifying SSH sign-in',
+    '无法确认原刷机任务和板卡连接，未发送公钥':
+      'Could not confirm the original flash task and board connection. The public key was not sent.',
+    '已恢复免密登录并通过 SSH 验证': 'Passwordless SSH was restored and verified.',
     '免密连接': 'Connect with key', '配置并验证': 'Set up and verify', '重新配置并验证': 'Set up and verify again',
     '移除公钥': 'Remove public key', '确认移除公钥': 'Confirm removal', '板上账号': 'Board account',
     '公钥指纹': 'Public key fingerprint', '配置通道': 'Setup channel', '密钥状态': 'Key status',

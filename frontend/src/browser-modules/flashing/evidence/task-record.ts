@@ -1,4 +1,6 @@
 /* Flash task records and protocol history for all three flashing workflows. */
+import {sshRestoreText} from '../../tasks/ssh-restore';
+
 export const {mountFlashTaskRecord} = (function (global: Window) {
   'use strict';
 
@@ -197,6 +199,7 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
     const result = task.result || {}, details = task.flash || {};
     const write = task.state === 'failed' && details.operation === 'stream' && task.progress?.stream?.write;
     const ram = result.ram_boot || details.ram_boot;
+    const restore = result.ssh_key_restore || details.ssh_key_restore;
     const fields: [string, Outcome | undefined][] = [
       ['EC 更新', result.ec_result || details.ec_result], ['写入结果', result.write_result || details.write_result],
       ['校验结果', result.verify_result || details.verify_result], ['启动结果', result.boot_result || details.boot_result],
@@ -216,6 +219,8 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
         return h(Fragment, {key:label}, h('dt', null, label),
           h('dd', {'data-result':typeof value === 'string' ? value : ''}, reportedOutcome(value)));
       }),
+      restore && h(Fragment, null, h('dt', null, '刷机后免密登录'),
+        h('dd', {'data-result':restore.status}, sshRestoreText(restore))),
       write && write.partition && write.done && write.total && write.done > 0 && write.done <= write.total
         ? h(Fragment, null, h('dt', null, '最近写入进度'),
           h('dd', {'data-i18n-ignore':''}, write.partition + ' · ' + format(write.done) + ' / ' + format(write.total))) : null,
@@ -265,6 +270,7 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
 
   function HistoryRow({entry, actions}: {entry: HistoryEntry; actions: HistoryActions}) {
     const record = entry.record;
+    const restore = record.result?.ssh_key_restore || record.flash?.ssh_key_restore;
     const title = [finiteTime(record.created), translate(record.flash?.operation === 'fastboot-sequence' ? '自定义 Fastboot' : historyKinds[record.kind] || ''),
       translate(entry.awaitingLayout ? '等待确认分区表' : historyStates[record.state] || record.state),
       boardSerials(record)].filter(Boolean).join(' · ');
@@ -273,6 +279,7 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
     }},
     h('summary', null, title), h('small', {'data-i18n-ignore':''}, record.id),
     record.error ? h('p', null, entry.problem) : null,
+    restore && h('p', null, translate('刷机后免密登录') + ' · ' + sshRestoreText(restore)),
     entry.awaitingLayout ? h('button', {type:'button', disabled:entry.resuming, onClick:() => actions.resume(entry)}, '继续确认分区表') : null,
     h('pre', {'data-i18n-ignore':''}, entry.trace),
     h('div', {className:'ft-actions'},

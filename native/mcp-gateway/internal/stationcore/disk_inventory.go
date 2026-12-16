@@ -31,6 +31,9 @@ type diskAttempt struct {
 	k1LoaderIdentity  object
 	k1Disks           bool
 	settled           chan error
+	restoreTarget     view
+	previousBoot      string
+	issuedAt          float64
 }
 
 func (s *Station) startStorage(r request) (int, object, error) {
@@ -176,6 +179,17 @@ func (a *diskAttempt) issue(j *job) error {
 	}
 	if e := j.s.checkBoardInput(j.r, a.q.Serial); e != nil {
 		return e
+	}
+	if a.prefix == "execute-" || a.prefix == "stream-" {
+		// Remember the *original* serial attachment before the USB reset.
+		// A reattached or reassigned port must never inherit a key.
+		a.restoreTarget, _ = j.s.selectView("", a.q.Serial, "")
+		a.issuedAt = epoch()
+		if v := a.restoreTarget; v.live() {
+			if known := v.a.verifiedADB.Load(); known != nil && known.Serial == v.serial() {
+				a.previousBoot = known.BootID
+			}
+		}
 	}
 	return a.persist(j, a.record("issue"))
 }

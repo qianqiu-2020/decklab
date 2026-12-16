@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -142,6 +143,12 @@ func (a *diskAttempt) stream(j *job, payload object, inspectSystem bool) error {
 		} else {
 			out := stationtask.StreamResult(result)
 			out["flash_configuration"] = tuningReceipt(config)
+			media, specified := payload["media"].([]string)
+			if !specified || slices.Contains(media, "system") {
+				if status := a.restoreSSH(j, result, payload["reset_after"] == true); status != nil {
+					out["ssh_key_restore"] = status
+				}
+			}
 			q.Result, e = flashDocument(stationflash.Public(out), 48<<10)
 			if e != nil {
 				delete(out, "device_timing")

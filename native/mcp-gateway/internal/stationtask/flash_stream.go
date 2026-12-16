@@ -431,7 +431,9 @@ func recordFlashStreamProgress(ctx context.Context, tx *sql.Tx, d flashStreamBin
 func finishFlashStream(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashStreamBinding,
 	details map[string]json.RawMessage, state string, now float64) error {
 	result := make(map[string]json.RawMessage)
-	if !mergeFlashExecuteFields(req.Result, result, flashStreamResultKeys+" builtin_layout") {
+	// Only the collector can add ssh_key_restore. StreamResult deliberately
+	// excludes it from fields copied from the external executor.
+	if !mergeFlashExecuteFields(req.Result, result, flashStreamResultKeys+" builtin_layout ssh_key_restore") {
 		return flashStreamInvalid
 	}
 	outcome := "not-issued"

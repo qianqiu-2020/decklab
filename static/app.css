@@ -125,6 +125,9 @@
   .task-report-facts>div{display:flex;flex-wrap:wrap;gap:0 6px;min-width:0}
   .task-report-facts span{color:var(--ink-2)}
   .task-report-facts strong{font-weight:500}
+  .task-report-facts>[data-tone]{flex-basis:100%;overflow-wrap:anywhere}
+  .task-report-facts>[data-tone="error"] strong{color:var(--dead)}
+  .task-report-facts>[data-tone="warning"] strong{color:var(--idle)}
   #diagnostics-body .task-report-actions{justify-content:flex-start;flex-wrap:wrap;margin-top:10px}
   .task-report-timeline ol{list-style:none;margin:0;padding:0 0 0 5px}
   .task-report-timeline li{position:relative;margin:0;padding:0 0 12px 15px;overflow-wrap:anywhere}
@@ -201,6 +204,16 @@
   .ssh-key-fingerprint{display:flex;gap:10px;margin:8px 0;align-items:baseline}
   .ssh-key-fingerprint span{flex:none}
   .ssh-key-fingerprint code{overflow-wrap:anywhere;font:12px/1.6 var(--font-mono)}
+  .ssh-key-restore-option{margin-top:12px}
+  .ssh-key-restore-option label{display:flex;gap:8px;align-items:center;cursor:pointer;font-size:13px;font-weight:600}
+  #ssh-key-auto-restore{accent-color:var(--accent);margin:0;flex:none;width:16px;height:16px}
+  #ssh-key-restore-help,#ssh-key-preference-notice{font-size:12px;margin:5px 0 0 24px}
+  #ssh-key-preference-notice{color:var(--accent)}
+  #ssh-key-restore{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;margin-top:12px;font-size:13px;line-height:1.6}
+  #ssh-key-restore span{flex-basis:100%;overflow-wrap:anywhere}
+  #ssh-key-restore[data-status="verified"] span{color:var(--live)}
+  #ssh-key-restore:is([data-status="failed"],[data-status="unconfirmed"]) span{color:var(--dead)}
+  #ssh-key-restore-task{margin-left:auto;color:var(--accent);padding:3px 0}
   .ssh-key-actions{margin-top:10px;justify-content:flex-end}
   .ssh-key-actions button,.ssh-password-title~form #ssh-credentials-connect{border-color:var(--line-strong)}
   .ssh-key-actions:empty,#ssh-key-status:empty,#ssh-credentials-saved-status:empty,#ssh-credentials-status:empty,#ssh-root-copy-status:empty{display:none}

@@ -127,15 +127,21 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
           void connect(state.view);
         },
         configure:action => { void manageKey(state, key, action); },
+        toggleRestore:enabled => {
+          if (!currentKey(state, key) || key.confirm) return;
+          key.requestedRestore = enabled;
+          if (key.fingerprint) void manageKey(state, key, 'preference');
+          else paintPrompt();
+        },
         confirm:remove => {
           if (!currentKey(state, key)) return;
           key.confirm = remove;
           paintPrompt();
         },
-        tasks:() => {
-          if (!isOpen(state)) return;
+        tasks:id => {
+          if (!isOpen(state) || key !== state.key) return;
           close();
-          options.showTasks(state.view, key.taskId);
+          options.showTasks(state.view, id);
         },
       }),
       key && h('strong', {className:'ssh-password-title'}, '密码登录'),
@@ -198,7 +204,7 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
       : config.saved ? '服务端已保存此设备的 SSH 账号；如需更改，请重新填写账号和密码。密码不会回传到页面。'
         : '此设备尚未保存 SSH 账号；首次连接成功后自动保存。';
     const key = readKey(view);
-    if (key && keyError) { key.error = message; message = ''; }
+    if (key && keyError) { key.loginError = message; message = ''; }
     const title = (board.label || board.dev || view.key) + (key ? ' · SN ' + view.serial : '');
     prompt = {view, connectionId:view.connectionId, serial:view.serial, title, savedStatus, key, message, guideOpen:false, guideNotice:''};
     paintPrompt();
@@ -218,11 +224,16 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
     return keyPrompt(board.ssh_settings);
   }
 
+  function settingsChanged(key: KeyPrompt, live: KeyPrompt) {
+    return key.status !== live.status || key.fingerprint !== live.fingerprint
+      || key.autoRestore !== live.autoRestore || !!key.status && key.user !== live.user;
+  }
+
   function currentKey(state: Prompt, key: KeyPrompt) {
     if (!isOpen(state) || key !== state.key || key.busy || key.unknown || state.view.connecting
         || connecting.has(state.connectionId)) return false;
     const live = readKey(state.view);
-    if (!live || key.status !== live.status || key.fingerprint !== live.fingerprint || key.status && key.user !== live.user) {
+    if (!live || settingsChanged(key, live)) {
       check();
       return false;
     }
@@ -231,17 +242,19 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
 
   async function manageKey(state: Prompt, key: KeyPrompt, action: SshKeyRequest['ssh_key_action']) {
     if (!currentKey(state, key) || action === 'remove' && (!key.confirm || !key.fingerprint)) return;
+    if (action === 'preference' && (!key.fingerprint || key.requestedRestore === undefined)) return;
     if (!validKeyUser(key.user)) {
       key.error = '请输入有效的 Linux 用户名，最多 64 个字符，不能包含空格。';
       paintPrompt();
       $('ssh-key-user').focus();
       return;
     }
-    const request = {ssh_key_action:action, ssh_user:key.user, ssh_key_fingerprint:key.fingerprint};
+    const request: SshKeyRequest = {ssh_key_action:action, ssh_user:key.user, ssh_key_fingerprint:key.fingerprint};
+    if (action !== 'remove') request.ssh_key_auto_restore = key.requestedRestore ?? key.autoRestore;
     key.confirm = false;
     key.busy = action;
-    key.error = key.notice = key.taskId = undefined;
-    if (password.current) password.current.value = '';
+    key.error = key.notice = key.taskId = key.preferenceNotice = undefined;
+    if (password.current && action !== 'preference') password.current.value = '';
     connecting.set(state.connectionId, {view:state.view});
     state.view.connecting = true;
     options.refreshTabs();
@@ -267,9 +280,16 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
         const live = readKey(state.view);
         if (!live) { close(); return; }
         if (!live.status) live.user = key.user;
+        // A station preference update never tests the SSH login.
+        if (action === 'preference' && key.fingerprint === live.fingerprint && key.user === live.user)
+          live.loginError = key.loginError;
         if (receipt) {
-          if (action === 'install' && live.status === 'ready' && live.fingerprint === receipt.key_fingerprint && live.user === key.user)
+          const matches = live.fingerprint === receipt.key_fingerprint && live.user === key.user
+            && live.autoRestore === request.ssh_key_auto_restore;
+          if (action === 'install' && live.status === 'ready' && matches)
             live.notice = 'SSH 登录验证通过，后续连接将优先使用密钥。';
+          else if (action === 'preference' && matches && (live.status === 'ready' || live.status === 'pending'))
+            live.preferenceNotice = live.autoRestore ? '已开启刷机后自动恢复。' : '已关闭自动恢复。下次刷写系统后，请重新配置并验证。';
           else if (action === 'remove' && !live.status)
             live.notice = '已移除此工位的公钥。';
           else {
@@ -277,6 +297,7 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
             live.error = '任务已完成，当前设置与回执不一致，请刷新核对。';
           }
         } else {
+          if (!live.status && action === 'install') live.requestedRestore = key.requestedRestore;
           live.error = key.error;
           live.taskId = key.taskId;
           live.unknown = key.unknown;
@@ -294,12 +315,20 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
     if (!state.key || state.key.busy) return;
     const live = readKey(state.view);
     if (!live) { close(); return; }
-    if (state.key.status !== live.status || state.key.fingerprint !== live.fingerprint || live.status && state.key.user !== live.user) {
+    if (settingsChanged(state.key, live)) {
       live.unknown = state.key.unknown;
       live.taskId = state.key.taskId;
       live.error = state.key.error;
+      if (state.key.fingerprint === live.fingerprint && state.key.user === live.user)
+        live.loginError = state.key.loginError;
       live.notice = '工位的 SSH 配置已更新，请核对当前账号和指纹。';
       state.key = live;
+      paintPrompt();
+    } else {
+      const old = state.key.restore, next = live.restore;
+      if (old?.task_id === next?.task_id && old?.status === next?.status
+          && old?.channel === next?.channel && old?.message === next?.message) return;
+      state.key.restore = next;
       paintPrompt();
     }
   }

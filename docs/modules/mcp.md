@@ -533,6 +533,8 @@ Windows 只有 COM 名时，默认 `port_addressable=false`。管理员明确启
 U-Boot、RTOS 以及自定义终端；服务不会给这些终端添加 shell 语法。
 `execute_command` 的命令帧需要 POSIX shell 和可用 SSH 配置，缺少 IP 时可能先探测。
 新建 SSH 连接优先使用工位主用户为本板[配置并验证的密钥](serial-and-ssh.md#配置-ssh-免密登录)。密钥被拒时停止连接，请主用户核对账号或重新验证。Agent 不能配置、读取或删除工位私钥。
+
+系统刷机后，查询原任务的 `result.ssh_key_restore` 可核对[免密恢复](serial-and-ssh.md#刷机后自动恢复免密登录)。只有 `status=verified` 表示新系统已通过实际登录验证。未返回该字段时没有本次恢复的证据。若为 `unconfirmed`，先检查原任务和板卡，避免重复操作。
 没有已验证密钥时，优先复用服务端按该设备序列号保存的账号和密码，只尝试一次。没有保存值时，依次尝试
 配置密码、`bianbu`、`debian` 并去重，仅认证拒绝才继续。Agent 可以复用保存值，但连接尝试不会
 覆盖持久凭据，API 也不会返回密码；失败不会自动重设 root 密码或修改 SSH 登录策略。

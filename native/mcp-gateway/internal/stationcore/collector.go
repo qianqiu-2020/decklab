@@ -172,6 +172,7 @@ type attachment struct {
 	roundTrip            serialRoundTrip
 	captures             *captureHistory
 	rescueNote           atomic.Pointer[string]
+	restoredSSH          atomic.Pointer[restoredSSHLink]
 	pause                boardPause
 	echo                 *echoWatch
 	controller           *controllerProbe

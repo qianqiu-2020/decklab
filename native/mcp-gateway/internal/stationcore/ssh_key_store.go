@@ -27,6 +27,12 @@ type boardKey struct {
 	User   string `json:"user"`
 	Seed   []byte `json:"seed"`
 	Pins   string `json:"host_keys,omitempty"`
+	// Older records with pins are verified and default to restoring. A
+	// first-time setup which never passed verification is not eligible.
+	DisableRestore bool              `json:"disable_auto_restore,omitempty"`
+	VerifiedBefore bool              `json:"verified_before,omitempty"`
+	BootID         string            `json:"verified_boot_id,omitempty"`
+	Restore        *keyRestoreResult `json:"restore,omitempty"`
 }
 
 func newBoardKey(serial, user string) *boardKey {
@@ -82,7 +88,7 @@ func (s *Station) readBoardKey(serial string) (*boardKey, error) {
 	var key boardKey
 	if err != nil || json.Unmarshal(raw, &key) != nil || key.Serial != serial ||
 		!stationtask.SSHKeyUser(key.User) || len(key.Seed) != ed25519.SeedSize ||
-		key.Pins != stationadb.HostKeyPins(key.Pins) {
+		key.Pins != stationadb.HostKeyPins(key.Pins) || key.BootID != "" && !stationadb.ValidBoot(key.BootID) {
 		return nil, problem(409, stationtask.SSHKeyStorageError)
 	}
 	return &key, nil

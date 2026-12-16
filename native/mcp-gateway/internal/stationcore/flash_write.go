@@ -128,6 +128,7 @@ func (w *writeAttempt) write(j *job, baseline object) (object, error) {
 		// OS. Non-issued attempts are excluded by lookupLatestFlashOS.
 		details["system_os"] = ""
 		w.systemOS = family
+		w.systemWritten = true
 	}
 	if e = w.details(j, details); e != nil {
 		return nil, e

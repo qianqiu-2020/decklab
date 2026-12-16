@@ -1020,9 +1020,9 @@ the same web actor still needs explicit takeover. Resize/close/takeover select a
 
 The primary station user may submit `POST /api/task-start` with `kind=ssh-enable`,
 `actor=web`, the current board `key`, `serial`, `connection_id`, a unique
-`request_id`, `ssh_key_action` (`install` or `remove`), `ssh_user` and
+`request_id`, `ssh_key_action` (`install`, `remove` or `preference`), `ssh_user` and
 `ssh_key_fingerprint`. Use an empty fingerprint only for the first install.
-For a retry or removal, copy the current fingerprint from `ssh_settings`.
+For a retry, preference change or removal, copy the current fingerprint from `ssh_settings`.
 Reuse an existing execution lease when held. Otherwise the collector requests
 a temporary board lease and refuses a conflicting operation. The direct
 `/api/ssh-enable` action retains its separate service setup behavior.
@@ -1033,6 +1033,19 @@ channel (`adb` or `uart`) and serial window. Only a completed task with
 `key_status=verified` or `removed` confirms success. A failed verification
 leaves a pending key for re-verification or removal. An unconfirmed dispatch
 keeps the resource hold for recovery. No arbitrary key or command is accepted.
+
+Set the boolean `ssh_key_auto_restore` on install or submit it with `preference`
+to change only the saved setting for this board. New and existing keys default
+to enabled. A preference change returns `channel=station`, `key_status=saved`
+and `key_auto_restore`. It does not test the login. The board's `ssh_settings`
+includes `key_auto_restore` and the most recent `key_restore` when available.
+
+After an OS flash and reset, the collector can restore a previously verified
+public key for the same board and account under the flash task's reservation.
+Check `result.ssh_key_restore` separately from write and readback results.
+The receipt contains the task ID, status, message, timestamps and, when used,
+the setup channel. Final statuses are `verified`, `skipped`, `failed` and
+`unconfirmed`. Only `verified` confirms an actual key login to the new boot.
 
 ### SSH connection selection
 

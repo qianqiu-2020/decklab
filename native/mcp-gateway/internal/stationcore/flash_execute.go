@@ -109,10 +109,11 @@ func (s *Station) executeFlash(r request) (int, object, error) {
 
 type writeAttempt struct {
 	*diskAttempt
-	recorded object
-	claimed  []string
-	progress *stationflash.WriteProgress
-	systemOS string
+	recorded      object
+	claimed       []string
+	progress      *stationflash.WriteProgress
+	systemOS      string
+	systemWritten bool
 }
 
 func (w *writeAttempt) run(j *job) error {
@@ -141,6 +142,11 @@ func (w *writeAttempt) complete(j *job, result object, err error) error {
 			allowed["ok"] = true
 			if w.systemOS != "" {
 				allowed["system_os"] = w.systemOS
+			}
+			if w.systemWritten {
+				if status := w.restoreSSH(j, result, child(w.recorded, "intent")["reset_after"] == true); status != nil {
+					allowed["ssh_key_restore"] = status
+				}
 			}
 		}
 		var e error

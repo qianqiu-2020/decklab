@@ -1,4 +1,5 @@
-import type {SshEnableReceipt, SshKeyRequest} from '../tasks/model';
+import type {SshEnableReceipt, SshKeyRequest, SshKeyRestore} from '../tasks/model';
+import {sshRestoreText} from '../tasks/ssh-restore';
 
 const {h} = window.preact;
 
@@ -11,16 +12,23 @@ export interface SshSettings {
   key_status?: 'ready' | 'pending' | 'error';
   key_user?: string;
   key_fingerprint?: string;
+  key_auto_restore?: boolean;
+  key_restore?: SshKeyRestore;
 }
 
 export interface KeyPrompt {
   user: string;
   fingerprint: string;
   status: SshSettings['key_status'];
+  autoRestore: boolean;
+  requestedRestore?: boolean;
+  preferenceNotice?: string;
+  restore?: SshKeyRestore;
   confirm?: boolean;
   busy?: SshKeyRequest['ssh_key_action'];
   notice?: string;
   error?: string;
+  loginError?: string;
   unknown?: boolean;
   taskId?: string;
 }
@@ -35,28 +43,40 @@ export function keyPrompt(config: SshSettings): KeyPrompt {
   const invalid = recorded ? !fingerprintPattern.test(fingerprint) || !config.key_user || !validKeyUser(user)
       || config.key_status === 'ready' && (!config.saved || config.user !== user || config.needs_credentials)
     : !!(fingerprint || config.key_user || config.key_status);
-  return {user, fingerprint, status:invalid ? 'error' : config.key_status};
+  return {user, fingerprint, status:invalid ? 'error' : config.key_status,
+    autoRestore:config.key_auto_restore !== false, restore:config.key_restore};
 }
 
 export function keyConfirmed(request: SshKeyRequest, result?: {ok?: boolean; ssh_enable_receipt?: SshEnableReceipt} | null) {
   const receipt = result?.ssh_enable_receipt;
-  return result?.ok === true && receipt?.state === 'exited' && (receipt.channel === 'adb' || receipt.channel === 'uart')
-    && receipt.key_action === request.ssh_key_action && receipt.key_user === request.ssh_user
-    && receipt.key_status === (request.ssh_key_action === 'install' ? 'verified' : 'removed')
-    && fingerprintPattern.test(receipt.key_fingerprint || '')
-    && (!request.ssh_key_fingerprint || receipt.key_fingerprint === request.ssh_key_fingerprint);
+  if (result?.ok !== true || receipt?.state !== 'exited' || receipt.key_action !== request.ssh_key_action
+      || receipt.key_user !== request.ssh_user || !fingerprintPattern.test(receipt.key_fingerprint || '')
+      || request.ssh_key_fingerprint && receipt.key_fingerprint !== request.ssh_key_fingerprint) return false;
+  if (request.ssh_key_action === 'preference')
+    return receipt.channel === 'station' && receipt.key_status === 'saved'
+      && typeof receipt.key_auto_restore === 'boolean' && receipt.key_auto_restore === request.ssh_key_auto_restore;
+  if (receipt.channel !== 'adb' && receipt.channel !== 'uart') return false;
+  if (request.ssh_key_action === 'remove') return receipt.key_status === 'removed';
+  return receipt.key_status === 'verified'
+    && (receipt.key_auto_restore === undefined || receipt.key_auto_restore === request.ssh_key_auto_restore);
 }
 
-export function KeyPanel({model, connect, configure, confirm, tasks}: {
+export function KeyPanel({model, connect, configure, toggleRestore, confirm, tasks}: {
   model: KeyPrompt;
   connect(): void;
   configure(action: SshKeyRequest['ssh_key_action']): void;
+  toggleRestore(enabled: boolean): void;
   confirm(remove: boolean): void;
-  tasks(): void;
+  tasks(id?: string): void;
 }) {
-  const {status, busy, unknown, error} = model;
+  const {status, busy, unknown, restore} = model;
+  const error = model.error || model.loginError;
   const ready = status === 'ready', saved = ready || status === 'pending';
   const blocked = !!(busy || unknown);
+  const pending = restore?.status === 'waiting' || restore?.status === 'restoring' ? ''
+    : restore?.status === 'unconfirmed' ? '请先核对刷机任务和板上公钥，再继续操作。'
+    : restore ? '请核对新系统的账号和 SSH 服务，再点「重新配置并验证」。'
+    : '公钥尚未验证。请核对 SSH 服务和账号权限，再重新配置或移除。';
   const state = busy ? '处理中' : unknown ? '结果待核对' : status === 'error' ? '配置异常' : ready && error ? '需要检查'
     : ready ? '已验证' : status === 'pending' ? '待验证' : '未配置';
   return h('section', {id:'ssh-key-setup', 'aria-labelledby':'ssh-key-title'},
@@ -80,13 +100,28 @@ export function KeyPanel({model, connect, configure, confirm, tasks}: {
           onClick:() => configure('install')}, saved ? '重新配置并验证' : '配置并验证')),
       saved && h('div', {className:'ssh-key-fingerprint'}, h('span', null, '公钥指纹'),
         h('code', {'data-i18n-ignore':''}, model.fingerprint)),
+      h('div', {className:'ssh-key-restore-option'},
+        h('label', null,
+          h('input', {id:'ssh-key-auto-restore', type:'checkbox', disabled:blocked || !!model.confirm,
+            checked:model.requestedRestore ?? model.autoRestore, 'aria-describedby':'ssh-key-restore-help',
+            onChange:(event: import('preact').TargetedEvent<HTMLInputElement>) => toggleRestore(event.currentTarget.checked)}),
+          '刷机后自动恢复免密登录'),
+        h('p', {id:'ssh-key-restore-help'}, '本板刷写系统后，工位会把已验证的公钥写回原账号，并验证登录。',
+          saved ? '切换开关只更新工位设置。' : '随本次配置保存。'),
+        model.preferenceNotice && h('p', {id:'ssh-key-preference-notice', role:'status'}, model.preferenceNotice)),
+      restore && h('div', {id:'ssh-key-restore', role:'status', 'data-status':restore.status},
+        h('strong', null, '刷机后免密登录'),
+        restore.task_id && h('button', {type:'button', id:'ssh-key-restore-task',
+          disabled:!!busy, onClick:() => tasks(restore.task_id)}, '查看刷机任务'),
+        h('span', null, sshRestoreText(restore))),
       model.confirm && h('p', {role:'alert'}, '只移除此工位在该账号下的公钥。已建立的会话保持连接，后续连接恢复使用原有登录设置。'),
       h('p', {id:'ssh-key-status', role:'status', className:error || unknown ? 'ssh-key-warning' : model.notice ? 'ssh-key-notice' : ''},
         busy === 'install' ? '正在配置公钥并验证 SSH 登录…' : busy === 'remove' ? '正在移除本工位的公钥…'
-          : error || model.notice || (status === 'pending' ? '公钥尚未验证。请核对 SSH 服务和账号权限，再重新配置或移除。' : '')),
+          : busy === 'preference' ? '正在保存自动恢复设置…' : error || model.notice
+          || (status === 'pending' && !unknown ? pending : '')),
       unknown && h('p', null, '请先查看原任务并确认板端操作已停止，避免重复提交。'),
       h('div', {className:'ssh-key-actions'},
-        (model.taskId || unknown) && h('button', {type:'button', id:'ssh-key-tasks', onClick:tasks}, model.taskId ? '任务详情' : '查看任务记录'),
+        (model.taskId || unknown) && h('button', {type:'button', id:'ssh-key-tasks', onClick:() => tasks(model.taskId)}, model.taskId ? '任务详情' : '查看任务记录'),
         ready && !model.confirm && h('button', {type:'button', id:'ssh-key-install', disabled:blocked,
           onClick:() => configure('install')}, '重新配置并验证'),
         saved && !model.confirm && h('button', {type:'button', id:'ssh-key-remove', disabled:blocked,

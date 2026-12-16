@@ -37,6 +37,7 @@ type job struct {
 	transfer       *stationtask.TransferAdmission
 	commandLog     *commandLog
 	automatic      bool
+	afterFlash     *diskAttempt
 	temporaryLease bool
 	prepare        func(*job) error
 	s              *Station

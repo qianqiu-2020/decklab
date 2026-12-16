@@ -325,7 +325,7 @@ func (s *Station) snapshotWithSSH(v view, owner, restricted bool, ssh object) ob
 	label, path, dev, lastPath, lastDev, attachmentLabel := "", "", "", "", "", ""
 	var seen float64
 	if b != nil {
-		label, lastPath, lastDev, seen, info = key, b.record.LastPath, b.record.LastDev, b.record.LastSeen, b.info
+		label, lastPath, lastDev, seen, info = key, b.record.LastPath, b.record.LastDev, b.record.LastSeen, v.sshInfo()
 		if s.serialHidden(lastPath) || s.serialHidden(lastDev) {
 			lastPath, lastDev = "", ""
 		}

@@ -188,6 +188,7 @@ interface FlashWrittenMedium {
   writes?: {partition: string; extents?: FlashWriteExtent[]}[];
 }
 interface FlashRunReceipt {
+  ssh_key_restore?: import('../tasks/model').SshKeyRestore;
   layout_source?: string;
   handoff?: string;
   ram_boot?: {limitations?: string[]};

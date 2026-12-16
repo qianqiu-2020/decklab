@@ -123,6 +123,9 @@ func (j *job) console() (console, error) {
 		return login.console, err
 	}}
 	return console{ctx: j.ctx, a: v.a, settings: settings, guard: func(ctx context.Context) error {
+		if j.afterFlash != nil {
+			return j.checkRestore(ctx, "")
+		}
 		if j.automatic {
 			if err := j.checkAuto(); err != nil {
 				return err

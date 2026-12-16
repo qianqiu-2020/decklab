@@ -1,4 +1,7 @@
+import {sshRestorePhases} from '../../tasks/ssh-restore';
+
 export const flashPhaseLabels: Record<string, string> = {
+  ...sshRestorePhases,
   'checking-upload':'核对上传文件 SHA-256', 'checking-image-sha256':'核对镜像 SHA-256',
   'expanding-image':'解压镜像（压缩包读取）', 'checking-payloads':'核对包内载荷', 'checking-layout':'核对现场布局',
   'reading-payload-metadata':'读取分区文件系统信息', 'sealing-preview':'DeckLab 保存预览',

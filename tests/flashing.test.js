@@ -1599,6 +1599,26 @@ test('lost flash submission locks start and queries original request rather than
   assert.equal(h.get('fl-recover').hidden, true);
 });
 
+test('SSH restore progress and receipts stay separate from successful disk writes', async () => {
+  for (const [status, phase, label] of [
+    ['waiting','waiting-ssh-restore','等待新系统启动'], ['restoring','restoring-ssh-key','正在恢复'],
+    ['verified','','已恢复并验证'], ['failed','','恢复失败'], ['unconfirmed','','恢复结果待核对'], ['skipped','','已跳过'],
+  ]) {
+    const h = harness();
+    const restore = {status, message:'fixture-' + status, channel:'adb'};
+    const task = {id:'ssh-after-flash', kind:'flash', state:phase ? 'running' : 'completed', progress:{phase},
+      flash:{ssh_key_restore:phase ? restore : {status:'waiting'}}, result:{write_result:'written', verify_result:'verified',
+        ssh_key_restore:phase ? undefined : restore}};
+    h.api.open(board, task);
+    h.take('/api/flash-capabilities').resolve(capabilities); await drain();
+    if (phase) assert.ok(h.get('fl-progress-text').textContent.includes(label));
+    const results = h.get('fl-results').textContent;
+    assert.match(results, /写入完成.*校验通过.*刷机后免密登录/);
+    assert.ok(results.includes(label + ' · USB ADB · fixture-' + status), results);
+    assert.equal(h.requests.some(item => item.url === '/api/task-start'), false);
+  }
+});
+
 test('ordinary flash rejects a mismatched admission receipt and keeps the original request recoverable', async () => {
   const h = harness(new Map()); await open(h); h.get('fl-plan').click();
   h.take('/api/flash-plan').resolve({plan:{id:'original-plan', writes:[{storage:'disk-a', size:32}]}}); await drain();
@@ -5950,6 +5970,15 @@ test('a completed EEPROM boot change without verified readback remains locked fo
   assert.match(h.get('fl-boot-status').textContent,/未确认/);
   assert.equal(h.get('fl-boot-priority').disabled,true);
   h.get('fl-boot-save').click(); assert.equal(h.requests.some(r=>r.url==='/api/flash-selection'),false);
+});
+
+test('flash history includes SSH restore failures for a completed flash', async () => {
+  const h = harness();
+  h.get('fl-history').click();
+  h.take('/api/tasks?category=flashing').resolve({tasks:[{id:'ssh-restore',kind:'flash',state:'completed',created:1,
+    flash:{ssh_key_restore:{status:'failed',channel:'uart',message:'fixture reason'}}}]});
+  await drain();
+  assert.match(h.get('fl-history-list').textContent, /刷机后免密登录.*恢复失败.*串口.*fixture reason/);
 });
 
 test('flash history shows a disconnected target and its recorded commands without opening the device', async () => {

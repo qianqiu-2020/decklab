@@ -33,13 +33,16 @@ export function createTaskDrawer(options: TaskUIOptions) {
       kind: kind, actor: 'web' };
     if (kind === 'ssh-enable') {
       const {serial, connectionId} = ctx;
-      if (!serial || !connectionId || !extra?.ssh_key_action || !extra.ssh_user || typeof extra.ssh_key_fingerprint !== 'string')
+      if (!serial || !connectionId || !extra?.ssh_key_action || !extra.ssh_user || typeof extra.ssh_key_fingerprint !== 'string'
+          || extra.ssh_key_action === 'preference' && (!extra.ssh_key_fingerprint || typeof extra.ssh_key_auto_restore !== 'boolean'))
         throw new Error('请重新打开本板的 SSH 设置');
       // Never send password drafts or allow a missing action to become a service setup.
       payload.request_id = taskRequestId();
       payload.ssh_key_action = extra.ssh_key_action;
       payload.ssh_user = extra.ssh_user;
       payload.ssh_key_fingerprint = extra.ssh_key_fingerprint;
+      if (extra.ssh_key_action !== 'remove' && typeof extra.ssh_key_auto_restore === 'boolean')
+        payload.ssh_key_auto_restore = extra.ssh_key_auto_restore;
       const matches = (task: Task) => task.targets?.length === 1 && task.targets[0].connection_id === connectionId
         && (task.targets[0].resolved_serial || task.targets[0].serial) === serial;
       return client.start<Task>(payload, task => {

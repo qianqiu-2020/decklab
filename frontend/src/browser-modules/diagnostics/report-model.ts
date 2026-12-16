@@ -2,7 +2,7 @@
 export const translate = (value: string) => window.DeckLabI18n?.translate(value) ?? value;
 
 type Value = string | number | boolean | null | undefined;
-export type Field = readonly [label: string | undefined, value: Value];
+export type Field = readonly [label: string | undefined, value: Value, tone?: 'warning' | 'error'];
 export type Section = {title: string; fields: Field[]};
 export interface WindowLog {from?: number; to?: number; data?: string; limited?: boolean}
 export interface TaskStep {label: string; at?: number; transport?: string; endpoint?: string}

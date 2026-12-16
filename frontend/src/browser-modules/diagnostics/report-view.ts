@@ -35,7 +35,7 @@ function TaskOverview({task}: {task: TaskReport}) {
       h('progress', {value:Math.min(progress.done, progress.total), max:progress.total, 'aria-label':'任务进度'}),
       h('span', null, Math.min(100, Math.floor(progress.done / progress.total * 100)) + '%')) : null,
     h('div', {className:'task-report-facts'}, task.facts.filter(([, value]) => value != null && value !== '')
-      .map(([label, value]) => h('div', {key:label},
+      .map(([label, value, tone]) => h('div', {key:label, 'data-tone':tone},
         h('span', null, label), h('strong', null, value)))));
 }
 

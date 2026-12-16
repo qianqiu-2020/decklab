@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/netip"
 	"strings"
 	"time"
@@ -24,6 +25,25 @@ func parseLogin(m object, user, password string) (*credentials, error) {
 		return nil, problem(400, "SSH 作业登录参数无效")
 	}
 	return &c, nil
+}
+
+// Only prefer the freshly verified addresses for this exact board and
+// attachment. The new system may have received a different DHCP lease.
+type restoredSSHLink struct {
+	board *board
+	ips   []string
+}
+
+func (v view) sshInfo() object {
+	if v.a != nil {
+		if live := v.a.restoredSSH.Load(); live != nil && live.board == v.b && v.b != nil {
+			info := object{}
+			maps.Copy(info, v.b.info)
+			info["ips"], info["sshd"] = live.ips, "active"
+			return info
+		}
+	}
+	return v.b.info
 }
 
 func sshAddress(info object) string {
@@ -66,7 +86,7 @@ func (s *Station) boardLogin(ctx context.Context, v view, custom *credentials) (
 	if v.b == nil || !v.live() {
 		return cfg, problem(409, "请先识别本板")
 	}
-	cfg.Address, cfg.Port = sshAddress(v.b.info), 22
+	cfg.Address, cfg.Port = sshAddress(v.sshInfo()), 22
 	if cfg.Address == "" {
 		return cfg, problem(409, "本板暂无可用的 SSH 地址")
 	}
@@ -114,6 +134,9 @@ func (s *Station) sshMetadata(ctx context.Context, v view) (object, error) {
 		return nil, e
 	}
 	m := object{"user": p.ssh.user, "saved": false}
+	if v.live() && v.b != nil && !v.byPort() {
+		m["key_auto_restore"] = true
+	}
 	if family != "" {
 		m["os_family"] = family
 	}
@@ -123,6 +146,20 @@ func (s *Station) sshMetadata(ctx context.Context, v view) (object, error) {
 			m["key_status"] = "error"
 		} else if key != nil {
 			m["key_user"], m["key_fingerprint"] = key.User, key.fingerprint()
+			m["key_auto_restore"] = !key.DisableRestore
+			if last := key.Restore; last != nil {
+				// A previous process may have stopped before saving the final
+				// receipt. Do not leave a permanent spinner or issue another edit.
+				if last.Status == "waiting" || last.Status == "restoring" {
+					s.jobs.mu.Lock()
+					running := s.jobs.active[last.TaskID] != nil
+					s.jobs.mu.Unlock()
+					if !running {
+						last.Status, last.Message = "unconfirmed", "恢复任务已中断，请核对原刷机任务和免密登录结果"
+					}
+				}
+				m["key_restore"] = last
+			}
 			if key.Pins != "" {
 				m["key_status"], m["saved"], m["user"] = "ready", true, key.User
 				return m, nil

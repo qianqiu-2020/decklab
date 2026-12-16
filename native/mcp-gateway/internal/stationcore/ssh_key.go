@@ -24,6 +24,8 @@ var editAuthorizedKeys string
 type sshKeySetup struct {
 	action, user, expected string
 	link                   remoteCommand
+	autoRestore            *bool
+	address                string
 }
 
 // Use the existing owner-only ssh-enable admission, including its execution
@@ -33,17 +35,24 @@ func (j *job) configureBoardKey() error {
 	if !r.owner || r.actor != "web" || r.member != nil || r.share != "" || r.connection != "" {
 		return problem(403, "只有工位主用户可以配置 SSH 免密登录")
 	}
-	if r.path != "task-start" || !r.only("ssh_key_action", "ssh_user", "ssh_key_fingerprint") ||
+	if r.path != "task-start" || !r.only("ssh_key_action", "ssh_user", "ssh_key_fingerprint", "ssh_key_auto_restore") ||
 		j.target.byPort() || j.target.b == nil || text(r.data, "connection_id") == "" {
 		return problem(400, "请在已识别板卡的 SSH 设置中配置免密登录")
 	}
 	action, user := text(r.data, "ssh_key_action"), text(r.data, "ssh_user")
 	expected, ok := r.data["ssh_key_fingerprint"].(string)
 	if !ok || expected != "" && !stationtask.SSHKeyFingerprint(expected) || !stationtask.SSHKeyUser(user) ||
-		(action != "install" && action != "remove") || action == "remove" && expected == "" {
+		(action != "install" && action != "remove" && action != "preference") || action != "install" && expected == "" {
 		return problem(400, "请核对 SSH 用户名和密钥状态")
 	}
 	setup := &sshKeySetup{action: action, user: user, expected: expected}
+	if raw, supplied := r.data["ssh_key_auto_restore"]; supplied || action == "preference" {
+		enabled, valid := raw.(bool)
+		if !valid || action == "remove" {
+			return problem(400, "请核对刷机后自动恢复免密登录的设置")
+		}
+		setup.autoRestore = &enabled
+	}
 	j.prepare, j.run = setup.prepare, setup.run
 	return nil
 }
@@ -52,7 +61,12 @@ func (op *sshKeySetup) prepare(j *job) error {
 	if err := j.requireExecution(); err != nil {
 		return err
 	}
-	if op.action == "install" && sshAddress(j.target.b.info) == "" {
+	if op.action == "preference" {
+		// Local setting only. A board without a network or shell must
+		// still allow the owner to turn off automatic restoration.
+		return nil
+	}
+	if op.action == "install" && sshAddress(j.target.sshInfo()) == "" {
 		return problem(409, "本板暂无可用的 SSH 地址")
 	}
 	// Discovery is read-only. Once the job is admitted the selected
@@ -110,7 +124,11 @@ func (op *sshKeySetup) verify(j *job, key *boardKey, pins string) bool {
 	}
 	ctx, cancel := context.WithTimeout(j.ctx, 15*time.Second)
 	defer cancel()
-	login := key.login(sshAddress(j.target.b.info))
+	address := op.address
+	if address == "" {
+		address = sshAddress(j.target.sshInfo())
+	}
+	login := key.login(address)
 	login.HostKeys = pins
 	ch, err := j.s.config.OpenSSH(ctx, login, pins)
 	if err != nil {
@@ -136,6 +154,12 @@ func (op *sshKeySetup) run(j *job) error {
 	}
 	if key == nil {
 		key = newBoardKey(j.target.serial(), op.user)
+	}
+	if op.autoRestore != nil {
+		key.DisableRestore = !*op.autoRestore
+	}
+	if op.action == "preference" {
+		return op.savePreference(j, key)
 	}
 	link := &op.link
 	var ch stationadb.Channel
@@ -196,6 +220,9 @@ func (op *sshKeySetup) run(j *job) error {
 	receipt := object{"state": "running", "started_at": start,
 		"serial_window": object{"connection_id": a.id, "start_off": a.stream.cursor()},
 		"channel":       channel, "usb_port": link.device.Port, "key_action": op.action, "key_user": key.User, "key_fingerprint": key.fingerprint()}
+	if op.action == "install" {
+		receipt["key_auto_restore"] = !key.DisableRestore
+	}
 	result := object{"ssh_enable_receipt": receipt, "cleanup_confirmed": false}
 	if err = j.change("issue", result, ""); err != nil {
 		if op.expected == "" {
@@ -205,8 +232,41 @@ func (op *sshKeySetup) run(j *job) error {
 		}
 		return err
 	}
+	code, found := sendBoardKey(j, term, ch, script, marker)
+	receipt["end_off"] = a.stream.cursor()
+	if !found {
+		receipt["state"], receipt["finished_at"] = "unconfirmed", max(start, epoch())
+		if e := j.change("retain", result, ""); e != nil {
+			return e
+		}
+		return problem(502, stationtask.SSHKeyUnconfirmed)
+	}
+	status, message := op.finish(j, key, pins, code)
+	return closeKeyReceipt(j, result, receipt, start, status, message)
+}
+
+func (op *sshKeySetup) savePreference(j *job, key *boardKey) error {
+	start := epoch()
+	a := j.target.a
+	receipt := object{"state": "running", "started_at": start, "channel": "station", "key_action": op.action,
+		"key_user": key.User, "key_fingerprint": key.fingerprint(), "key_auto_restore": !key.DisableRestore,
+		"serial_window": object{"connection_id": a.id, "start_off": a.stream.cursor()}}
+	result := object{"ssh_enable_receipt": receipt, "cleanup_confirmed": false}
+	if err := j.change("issue", result, ""); err != nil {
+		return err
+	}
+	status, message := "saved", ""
+	if err := j.writeBoardKey(key); err != nil {
+		status, message = "storage-error", stationtask.SSHKeyStorageError
+	}
+	receipt["end_off"] = a.stream.cursor()
+	return closeKeyReceipt(j, result, receipt, start, status, message)
+}
+
+func sendBoardKey(j *job, term console, ch stationadb.Channel, script, marker string) (uint64, bool) {
 	var raw string
-	if link.uart {
+	var err error
+	if ch == nil {
 		raw, err = term.run(script, 20*time.Second, false, nil, nil)
 	} else {
 		ctx, cancel := context.WithTimeout(j.ctx, 20*time.Second)
@@ -217,20 +277,15 @@ func (op *sshKeySetup) run(j *job) error {
 			raw = string(out.head)
 		}
 	}
-	receipt["end_off"] = a.stream.cursor()
 	response, found := strings.CutPrefix(strings.TrimSpace(raw), marker+":")
 	code, parseErr := strconv.ParseUint(response, 10, 8)
-	if err != nil || !found || parseErr != nil {
-		receipt["state"], receipt["finished_at"] = "unconfirmed", max(start, epoch())
-		if e := j.change("retain", result, ""); e != nil {
-			return e
-		}
-		return problem(502, stationtask.SSHKeyUnconfirmed)
-	}
-	status, message := op.finish(j, key, pins, code)
+	return code, err == nil && found && parseErr == nil
+}
+
+func closeKeyReceipt(j *job, result, receipt object, start float64, status, message string) error {
 	receipt["state"], receipt["key_status"], receipt["finished_at"] = "exited", status, max(start, epoch())
 	result["cleanup_confirmed"] = true
-	if err = j.change("update", result, "observed"); err != nil {
+	if err := j.change("update", result, "observed"); err != nil {
 		return err
 	}
 	if message != "" {
@@ -278,7 +333,7 @@ func (op *sshKeySetup) finish(j *job, key *boardKey, pins string, code uint64) (
 		}
 		return "verification-failed", stationtask.SSHKeyVerifyFailed
 	}
-	key.Pins = pins
+	key.Pins, key.Restore, key.VerifiedBefore, key.BootID = pins, nil, true, op.link.device.BootID
 	if err := j.writeBoardKey(key); err != nil {
 		return "storage-error", stationtask.SSHKeyStorageError
 	}

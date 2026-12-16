@@ -603,7 +603,7 @@ func finishFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	details map[string]json.RawMessage, state string, now float64) error {
 	outcome := "not-issued"
 	result := make(map[string]json.RawMessage)
-	const resultKeys = "ok plan_id plan_digest write_result ec_result verify_result boot_result written_bytes verified_bytes readback_bytes verification_scope system_os"
+	const resultKeys = "ok plan_id plan_digest write_result ec_result verify_result boot_result written_bytes verified_bytes readback_bytes verification_scope system_os ssh_key_restore"
 	if !mergeFlashExecuteFields(req.Result, result, resultKeys+" recovery_required") {
 		return flashExecuteInvalid
 	}

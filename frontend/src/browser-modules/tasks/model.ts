@@ -7,14 +7,26 @@ export interface TransferRates {effective_kib_s?: number; source_kib_s?: number;
 interface TransferLeg {channel?: string; started_at?: number}
 interface TransferProgress extends TransferRoute {transfer?: {source?: TransferLeg; destination?: TransferLeg}}
 export interface ControlRoute {provider?: string; transport?: string; acknowledged?: boolean; serial_written?: boolean; observation?: string}
-export interface SshKeyRequest {ssh_key_action: 'install' | 'remove'; ssh_user: string; ssh_key_fingerprint: string}
+export interface SshKeyRequest {
+  ssh_key_action: 'install' | 'remove' | 'preference';
+  ssh_user: string;
+  ssh_key_fingerprint: string;
+  ssh_key_auto_restore?: boolean;
+}
 export interface SshEnableReceipt {
   state?: string;
-  channel?: 'adb' | 'uart';
-  key_action?: 'install' | 'remove';
+  channel?: 'adb' | 'uart' | 'station';
+  key_action?: SshKeyRequest['ssh_key_action'];
   key_user?: string;
   key_fingerprint?: string;
   key_status?: string;
+  key_auto_restore?: boolean;
+}
+export interface SshKeyRestore {
+  status: 'waiting' | 'restoring' | 'verified' | 'failed' | 'unconfirmed' | 'skipped';
+  message?: string;
+  channel?: 'adb' | 'uart';
+  task_id?: string;
 }
 interface TransportStage {phase: string; endpoint?: string}
 export interface TransportTask {

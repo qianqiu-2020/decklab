@@ -1,7 +1,8 @@
 import {flashPhaseLabels} from '../flashing/evidence/phase-labels';
 import {active, errorMessage, lookup, stateLabel} from '../tasks/client';
 import {taskName, phaseLabel, taskStageTransport, taskTransportRoute} from '../tasks/presentation';
-import type {SshEnableReceipt, TaskContext} from '../tasks/model';
+import type {SshEnableReceipt, SshKeyRestore, TaskContext} from '../tasks/model';
+import {sshRestoreText} from '../tasks/ssh-restore';
 import {diagnosisCode} from '../control-slots/model';
 import {batchReceiptLine, batchStatusLabel, batchSummaryText,
   type BatchProgressSlot, type BatchReceipt, type BatchSummary} from '../control-slots/batch';
@@ -25,7 +26,7 @@ export interface Task {
     transfer?: {source?: {channel?: string; started_at?: number}; destination?: {channel?: string; started_at?: number}}};
   targets?: {resolved_serial?: string; serial?: string; connection_id?: string}[];
   flash_targets?: {target_id?: string; generation?: string}[];
-  flash?: {slot_control?: object; identify_attachment?: object; identify_batch?: object;
+  flash?: {slot_control?: object; identify_attachment?: object; identify_batch?: object; ssh_key_restore?: SshKeyRestore;
     write_result?: FlashOperationOutcome; verify_result?: FlashOperationOutcome};
   result?: {
     code?: string;
@@ -50,6 +51,7 @@ export interface Task {
     adb_receipt?: {state?: string};
     ssh_receipt?: {state?: string};
     ssh_enable_receipt?: SshEnableReceipt;
+    ssh_key_restore?: SshKeyRestore;
     artifact?: {name?: string; size?: number; sha256?: string};
     download?: {name?: string; transport?: string; http_status?: number; redirects?: number;
       declared_bytes?: number; cache_reservation_bytes?: number; checksum?: string};
@@ -98,6 +100,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   const boards = [...new Set((t.targets || []).map(target => target.resolved_serial || target.serial).filter(Boolean))];
   const writeResult = outcomeStatus(result.write_result) || outcomeStatus(t.flash?.write_result);
   const verifyResult = outcomeStatus(result.verify_result) || outcomeStatus(t.flash?.verify_result);
+  const restore = result.ssh_key_restore || t.flash?.ssh_key_restore;
   const observation = known({'not-checked':'板卡响应未核对', waiting:'尚未核实刷机 USB 与串口的关联',
     'usb-identity-verified':'已确认刷机 USB 属于当前板卡'}, result.control?.observation);
   const facts: Field[] = [
@@ -110,6 +113,8 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
     ['最近一次恢复', t.kind === 'serial-rescue' ? result.note : ''],
     ['写入结果', running && writeResult === 'not-started' ? '' : known(writes, writeResult)],
     ['校验结果', running && verifyResult === 'not-started' ? '' : known(verification, verifyResult)],
+    ['刷机后免密登录', restore ? sshRestoreText(restore) : '',
+      restore?.status === 'failed' ? 'error' : restore?.status === 'unconfirmed' ? 'warning' : undefined],
     ['文件名', artifact.name || dl.name || result.image?.name],
   ];
   const uncertainGuidance = t.targets?.length || t.flash_targets?.length || t.kind.startsWith('hardware-')
@@ -130,19 +135,23 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   section('任务目标', targets);
   const setup = result.ssh_enable_receipt;
   if (setup?.key_action) {
-    const keyState = known({verified:'已验证', removed:'已移除', 'verification-failed':'登录验证失败',
+    const keyState = known({verified:'已验证', removed:'已移除', saved:'已保存', 'verification-failed':'登录验证失败',
       'identity-changed':'板卡身份已变化', 'write-failed':'写入失败', 'permission-denied':'权限不足',
       'unknown-user':'板上账号不存在', unsupported:'缺少系统工具', 'storage-error':'工位存储异常', modified:'公钥记录已变化'}, setup.key_status);
     facts.push(['板上账号', setup.key_user], ['密钥状态', keyState]);
+    const savedSetting = setup.key_action === 'preference' ? setup.key_status === 'saved' : setup.key_status === 'verified';
+    const autoRestore = savedSetting && typeof setup.key_auto_restore === 'boolean' ? translate(setup.key_auto_restore ? '已开启' : '已关闭') : '';
+    if (autoRestore) facts.push(['刷机后自动恢复免密登录', autoRestore]);
     section('SSH 免密登录', [['板上账号', setup.key_user], ['公钥指纹', setup.key_fingerprint],
-      ['配置通道', known({adb:'USB ADB', uart:'串口'}, setup.channel)], ['密钥状态', keyState]]);
+      ['配置通道', known({adb:'USB ADB', uart:'串口', station:'本工位'}, setup.channel)], ['密钥状态', keyState],
+      ['刷机后自动恢复免密登录', autoRestore]]);
   }
   const confirmation = result.recovery_confirmation;
   const updated = t.updated;
   const slotIdentification = t.kind === 'hardware-enter-download' && !!t.flash?.slot_control;
   const uartIdentification = t.kind === 'identify' && !!t.flash?.identify_attachment;
   const serialRescue = t.kind === 'serial-rescue' && t.outcome === 'unknown';
-  const keySetup = t.kind === 'ssh-enable' && setup?.key_action && t.outcome === 'unknown';
+  const keySetup = t.kind === 'ssh-enable' && (setup?.key_action === 'install' || setup?.key_action === 'remove') && t.outcome === 'unknown';
   const canRecover = (slotIdentification || uartIdentification || serialRescue || keySetup) && result.cleanup_confirmed === false
     && !confirmation && ['failed', 'cancelled', 'interrupted', 'completed'].includes(t.state || '')
     && updated != null && Number.isFinite(updated) && allowRecovery();

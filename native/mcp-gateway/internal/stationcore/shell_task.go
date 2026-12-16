@@ -214,7 +214,7 @@ func (t *terminalJob) ssh(j *job, result object) (*shell, bool, error) {
 	address := ""
 	verify := false
 	if !pending {
-		address = sshAddress(j.target.b.info)
+		address = sshAddress(j.target.sshInfo())
 		if t.login != nil && j.r.owner {
 			known, e := s.registry.Terminal(j.ctx, stationtask.TerminalRequest{Action: "identified", Serial: j.target.serial(), ConnectionID: j.target.connection()})
 			if e != nil {

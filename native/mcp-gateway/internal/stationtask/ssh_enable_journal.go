@@ -38,6 +38,7 @@ type sshEnableReceipt struct {
 	KeyAction      string             `json:"key_action,omitempty"`
 	KeyUser        string             `json:"key_user,omitempty"`
 	KeyFingerprint string             `json:"key_fingerprint,omitempty"`
+	KeyAutoRestore *bool              `json:"key_auto_restore,omitempty"`
 	KeyStatus      string             `json:"key_status,omitempty"`
 	Channel        string             `json:"channel,omitempty"`
 	USBPort        string             `json:"usb_port,omitempty"`
@@ -45,15 +46,23 @@ type sshEnableReceipt struct {
 
 func (r sshEnableReceipt) sameOperation(other sshEnableReceipt) bool {
 	return *r.StartedAt == *other.StartedAt && r.KeyAction == other.KeyAction && r.KeyUser == other.KeyUser &&
+		(r.KeyAutoRestore == nil && other.KeyAutoRestore == nil ||
+			r.KeyAutoRestore != nil && other.KeyAutoRestore != nil && *r.KeyAutoRestore == *other.KeyAutoRestore) &&
 		r.KeyFingerprint == other.KeyFingerprint && r.Channel == other.Channel && r.USBPort == other.USBPort
 }
 
 func (r sshEnableReceipt) keyValid() bool {
 	if r.KeyAction == "" {
-		return r.KeyUser == "" && r.KeyFingerprint == "" && r.KeyStatus == "" && r.Channel == "" && r.USBPort == ""
+		return r.KeyUser == "" && r.KeyFingerprint == "" && r.KeyStatus == "" && r.Channel == "" && r.USBPort == "" && r.KeyAutoRestore == nil
 	}
-	if (r.KeyAction != "install" && r.KeyAction != "remove") || !SSHKeyUser(r.KeyUser) ||
-		!SSHKeyFingerprint(r.KeyFingerprint) || r.Service != "" ||
+	if !SSHKeyUser(r.KeyUser) || !SSHKeyFingerprint(r.KeyFingerprint) || r.Service != "" {
+		return false
+	}
+	if r.KeyAction == "preference" {
+		return r.Channel == "station" && r.USBPort == "" && r.KeyAutoRestore != nil &&
+			(r.State != "exited" && r.KeyStatus == "" || r.State == "exited" && (r.KeyStatus == "saved" || r.KeyStatus == "storage-error"))
+	}
+	if (r.KeyAction != "install" && r.KeyAction != "remove") || r.KeyAction == "remove" && r.KeyAutoRestore != nil ||
 		!(r.Channel == "adb" && r.USBPort != "" || r.Channel == "uart" && r.USBPort == "") {
 		return false
 	}
@@ -87,7 +96,7 @@ func parseSSHEnableReceipt(raw json.RawMessage) (sshEnableReceipt, bool) {
 		saved.EndOff != nil && *saved.EndOff >= *saved.SerialWindow.StartOff
 	if saved.KeyAction != "" {
 		return saved, closed && (saved.State == "unconfirmed" ||
-			saved.State == "exited" && (saved.Channel == "adb" || *saved.EndOff > *saved.SerialWindow.StartOff))
+			saved.State == "exited" && (saved.Channel != "uart" || *saved.EndOff > *saved.SerialWindow.StartOff))
 	}
 	return saved, closed && (saved.State == "unconfirmed" && saved.Service == "" ||
 		saved.State == "exited" && *saved.EndOff > *saved.SerialWindow.StartOff && SSHEnableServiceState(saved.Service))
@@ -106,7 +115,7 @@ func SSHEnableServiceState(service string) bool {
 
 func (r sshEnableReceipt) successful() bool {
 	if r.KeyAction != "" {
-		return r.KeyStatus == "verified" || r.KeyStatus == "removed"
+		return r.KeyStatus == "verified" || r.KeyStatus == "removed" || r.KeyStatus == "saved"
 	}
 	return r.Service == "active" || r.Service == "activating"
 }

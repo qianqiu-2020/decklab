@@ -295,8 +295,8 @@ func checkBoardHoldsExcept(ctx context.Context, tx *sql.Tx, serial, serialTaskID
 	return checkBoardHoldsIgnoring(ctx, tx, serial, serialTaskID, connection, "")
 }
 
-// checkBoardHoldsIgnoring also skips every hold of ignoredTask. Only an
-// identification batch passes one, for its own slot and board holds.
+// checkBoardHoldsIgnoring skips the caller's own verified batch or flash
+// holds. No external request supplies the ignored task.
 func checkBoardHoldsIgnoring(ctx context.Context, tx *sql.Tx, serial, serialTaskID, connection, ignoredTask string) error {
 	var holder string
 	// An unbound download target with a hold cannot prove it belongs to a
