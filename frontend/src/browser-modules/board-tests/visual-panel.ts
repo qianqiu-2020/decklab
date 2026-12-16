@@ -53,7 +53,7 @@ interface VisualHistoryView {
 }
 interface VisualObservation {
   id: string;
-  team?: {stage: string; case_id: string; visual_sha256: string};
+  team?: {stage: string; case_id: string; visual_sha256: string; preferred_browser?: string};
   busy: boolean;
   starting?: boolean;
   uncertain?: boolean;
@@ -86,6 +86,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
   let visualStage: VisualStage = 'desktop', visualCaseId = '', visualCamera = false;
   // Keep the reviewed team entry separate from the editable catalogue and group runs.
   let teamEntry: teamCatalogue.VisualDefinition | undefined;
+  let preferredBrowser = '';
   const teamChoice = () => visualStage === 'team' ? teamEntry : undefined;
   let loginFirst: {revision?: string; status: string} | null = null;
   let visualStatus = '', visualCopyId = '', visualCopyLabel = '复制运行编号', definitionOpen = false;
@@ -206,6 +207,14 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
         loginFirst || runningLogin ? '登录后运行' : team ? '用 DeckLab 运行' : '运行图形用例'),
       h('button', {type:'button', id:'board-tests-visual-archive', hidden:!visualArchive || scopedVisual(), onClick:openVisualArchive},
         visualArchive?.live ? '查看实时步骤' : '查看会话归档'),
+      team && !scopedVisual() && /浏览器|\bbrowser\b/i.test([team.name, ...team.steps.map(step => step.command)].join(' ')) &&
+        h('div', {class:'visual-login-first'},
+          h('label', {for:'board-tests-visual-browser'}, '测试浏览器'),
+          h('select', {id:'board-tests-visual-browser', value:preferredBrowser, disabled:visualBusy,
+            onChange:(event: ControlEvent<HTMLSelectElement>) => { preferredBrowser = event.currentTarget.value; }},
+            h('option', {value:''}, '按用例执行'),
+            ['Firefox', 'Chromium', 'GNOME Web'].map(name => h('option', {key:name, value:name}, name))),
+          h('span', {class:'log-note'}, '仅用于本次运行中未指定浏览器的步骤，不更改系统默认浏览器。')),
       team && h('p', {class:'visual-login-first log-note'}, scopedVisual()
         ? '仅主访问用户可以在本地运行团队图形用例。'
         : 'DeckLab 将按下方定义操作本板桌面，执行 1 轮，共 ' + team.steps.length + ' 步。结果保存在本机，不创建 TitanX 计划。'),
@@ -485,7 +494,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const team = observation.team;
     if (run.run_id !== observation.id || (run.board && run.board.serial !== selected.serial) ||
       team && (run.stage !== team.stage || run.case_id !== team.case_id || run.visual_sha256 !== team.visual_sha256 ||
-        run.board?.key !== selected.key || run.board.connection_id !== selected.connectionId)) {
+        run.preferred_browser !== team.preferred_browser || run.board?.key !== selected.key || run.board.connection_id !== selected.connectionId)) {
       throw new Error('任务响应与请求不匹配');
     }
     observation.data = run;
@@ -551,7 +560,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
     const entry = teamChoice();
     const team = entry && {stage:loginFirst ? 'team-login-desktop' : 'team-desktop',
-      case_id:'TX-' + entry.id, visual_sha256:entry.visual_sha256};
+      case_id:'TX-' + entry.id, visual_sha256:entry.visual_sha256, ...(preferredBrowser && {preferred_browser:preferredBrowser})};
     const request = {...scope(), run_id:id, revision:visualCatalog.revision, camera_test_card:visualCamera,
       ...(team || {stage:loginFirst ? 'login-desktop' : visualStage, case_id:visualCaseId || null}),
       ...(loginFirst && {login_account_revision:loginFirst.revision})};
@@ -590,6 +599,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     loginFirst = null;
     selected = board;
     teamEntry = undefined;
+    preferredBrowser = '';
     if (visualStage === 'team') {
       visualStage = 'desktop';
       visualCaseId = '';
@@ -619,6 +629,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     shown = true;
     if (team) {
       teamEntry = team;
+      preferredBrowser = '';
       visualStage = 'team';
       visualCatalog = null;
       definitionOpen = true;

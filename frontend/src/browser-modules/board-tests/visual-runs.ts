@@ -19,6 +19,7 @@ function resultSummary(run: VisualRun) {
 interface TeamReceipt {
   case_id?: string | null;
   visual_sha256?: string;
+  preferred_browser?: string;
   team_verdict?: string;
   team_stopped_at?: string;
 }
@@ -30,6 +31,7 @@ function teamSummary(run: TeamReceipt, running: boolean, completed: number, tota
   const verdict = run.team_verdict && verdicts[run.team_verdict];
   const outcome = verdict && (run.team_verdict !== 'PASS' || completed === total && total > 0) ? verdict : '无结论';
   return ['DeckLab 运行 TitanX #' + run.case_id?.slice(3), run.visual_sha256?.slice(0, 12),
+    run.preferred_browser && '偏好浏览器 ' + run.preferred_browser,
     '步骤 ' + completed + ' / ' + total, !running && '用例' + outcome, stopped,
     !running && total > completed && (stoppedAt ? '未执行 ' : '未完成 ') + (total - completed) + ' 步'].filter(Boolean).join(' · ');
 }

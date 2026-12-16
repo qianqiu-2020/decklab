@@ -56,6 +56,9 @@ func TestVisualNativeTeamSequence(t *testing.T) {
 			}
 			id := uid()
 			req := Object{"stage": "team-desktop", "run_id": id, "case_id": "TX-7", "visual_sha256": hash, "revision": catalogue["revision"]}
+			if test.name == "resume-login" {
+				req["preferred_browser"] = "Firefox"
+			}
 			loginCount := 0
 			if test.name == "resume-login" || test.name == "login-frame-unavailable" {
 				f.lockedSession = true
@@ -166,6 +169,9 @@ func TestVisualNativeTeamSequence(t *testing.T) {
 			runs := rows(history["runs"])
 			if err != nil || len(runs) != 1 || runs[0]["run_id"] != id || runs[0]["team_verdict"] != test.verdict || runs[0]["team_total"] != len(steps) || runs[0]["team_completed"] != calls {
 				t.Fatal("missing history or login counted as business step", err, runs)
+			}
+			if run["preferred_browser"] != req["preferred_browser"] || runs[0]["preferred_browser"] != req["preferred_browser"] {
+				t.Fatal("browser preference lost or leaked into another run")
 			}
 			if calls == 0 {
 				if run["state"] != "failed" || f.inputs != 0 || test.name == "preflight" && f.claimed || loginCount == 1 && (!f.closed || !f.released || !f.revoked) {

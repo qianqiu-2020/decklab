@@ -1444,6 +1444,13 @@ the original digest, a separate result per step, and the final
 and `lease_released`. History counts `team_completed` and `team_total`
 exclude the optional login.
 
+Both team stages accept an optional `preferred_browser` (`Firefox`,
+`Chromium` or `GNOME Web`). Omit it to follow the case as written.
+This preference guides the local model only where the case leaves the
+browser unspecified. It is recorded in the receipt and history, belongs
+to the run identity and leaves the reviewed case digest unchanged.
+Check the screenshots to confirm which application actually ran.
+
 An existing device-granted scheduler can pass its `execution_lease` for one
 desktop case. The runner verifies and reuses that proof. The scheduler owns release
 and can resume it after a terminal response with `lease_reusable=true`.

@@ -81,6 +81,11 @@ func (s *Service) beginWithTeam(payload Object, principal string, board Object, 
 	if has(payload, "team_case") || !team && has(payload, "visual_sha256") {
 		return nil, nil, problem(400, "请从团队用例详情选择本地执行")
 	}
+	if browser, present := payload["preferred_browser"]; present {
+		if !team || browser != "Firefox" && browser != "Chromium" && browser != "GNOME Web" {
+			return nil, nil, problem(400, "请为团队图形用例选择支持的浏览器")
+		}
+	}
 	if team {
 		if principal != "web" || fromAgent || loadTeam == nil {
 			return nil, nil, problem(403, "仅工位主用户可在本地运行团队图形用例")
@@ -104,7 +109,7 @@ func (s *Service) beginWithTeam(payload Object, principal string, board Object, 
 	if err == nil {
 		if previous["principal"] != principal || !maps.Equal(obj(previous, "board"), target) ||
 			previous["stage"] != stage || previous["case_id"] != selection || previous["revision"] != payload["revision"] ||
-			previous["visual_sha256"] != payload["visual_sha256"] ||
+			previous["visual_sha256"] != payload["visual_sha256"] || previous["preferred_browser"] != payload["preferred_browser"] ||
 			(previous["camera_test_card"] == true) != camera || !reflect.DeepEqual(publicProof(obj(previous, "external_lease")), publicProof(external)) ||
 			single && previous["account_binding"] != digest([]byte(id+accountRevision)) {
 			return nil, nil, problem(409, "运行编号已用于另一份图形测试")
@@ -223,6 +228,9 @@ func (s *Service) beginWithTeam(payload Object, principal string, board Object, 
 	if team {
 		record["team_case"], record["visual_sha256"] = definition, definition["visual_sha256"]
 		record["title"] = titles[stage] + " · " + str(definition, "name")
+		if browser := str(payload, "preferred_browser"); browser != "" {
+			record["preferred_browser"] = browser
+		}
 	}
 	if external != nil {
 		record["external_lease"] = publicProof(external)

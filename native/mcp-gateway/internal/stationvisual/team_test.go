@@ -74,6 +74,40 @@ func TestVisualTeamReviewedStepsOnly(t *testing.T) {
 	}
 }
 
+func TestVisualTeamBrowserPreference(t *testing.T) {
+	s := fixture(t)
+	req, detail := visualTeamFixture(t, s)
+	fetch := func(int64) (Object, error) { return detail, nil }
+	for _, bad := range []any{nil, "", "Firefox\n额外操作", []any{"Firefox"}} {
+		req["preferred_browser"] = bad
+		_, _, err := s.beginWithTeam(req, "web", testBoard(), false, fetch)
+		wantStatus(t, err, 400)
+	}
+	req["preferred_browser"] = "Firefox"
+	plain := maps.Clone(req)
+	plain["stage"] = "desktop"
+	delete(plain, "visual_sha256")
+	_, _, err := s.begin(plain, "web", testBoard(), false)
+	wantStatus(t, err, 400)
+	r, run, err := s.beginWithTeam(req, "web", testBoard(), false, fetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.finish()
+	if run["preferred_browser"] != "Firefox" || obj(run, "team_case")["visual_sha256"] != req["visual_sha256"] ||
+		obj(run, "team_case")["preferred_browser"] != nil || rows(obj(run, "team_case")["steps"])[0]["command"] != "点击文档" {
+		t.Fatal("preference changed the reviewed snapshot or was not recorded")
+	}
+	for _, c := range rows(run["cases"]) {
+		if !strings.Contains(str(c, "steps"), "Firefox") {
+			t.Fatal("preference missing from execution instructions")
+		}
+	}
+	req["preferred_browser"] = "Chromium"
+	_, _, err = s.beginWithTeam(req, "web", testBoard(), false, fetch)
+	wantStatus(t, err, 409)
+}
+
 func TestVisualTeamCompoundStep(t *testing.T) {
 	req, detail := visualTeamFixture(t, fixture(t))
 	item := obj(detail, "case")

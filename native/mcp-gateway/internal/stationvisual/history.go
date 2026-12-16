@@ -103,7 +103,7 @@ func (s *Service) History(serial, before string) (Object, error) {
 		}
 		cases, results := rows(m["cases"]), rows(m["results"])
 		if obj(m, "team_case") != nil {
-			for _, k := range []string{"case_id", "visual_sha256", "team_verdict", "team_stopped_at"} {
+			for _, k := range []string{"case_id", "visual_sha256", "preferred_browser", "team_verdict", "team_stopped_at"} {
 				if m[k] != nil {
 					row[k] = m[k]
 				}
