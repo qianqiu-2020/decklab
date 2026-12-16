@@ -3,7 +3,6 @@ package stationapi
 import (
 	"context"
 	"errors"
-	"net/url"
 	"slices"
 )
 
@@ -23,7 +22,7 @@ func (s *Session) streamFields(ctx context.Context, v flashScope, args, fields O
 		if !receiptID.MatchString(id) {
 			return "", invalidPreparation
 		}
-		reply, e := s.read(ctx, "/api/task", url.Values{"id": {id}, "target_id": {v.ID}})
+		reply, e := s.flashTask(ctx, v, id, "")
 		if e != nil {
 			return "", e
 		}

@@ -997,7 +997,7 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             self.assertEqual(task['result']['flash_target'], result['flash_target'])
             self.assertEqual(rpc('reboot_to_bootrom', **args)['task_id'], result['task_id'])
             self.assertEqual(rpc('get_board_stage', device=serial)['stage'], 'uboot-download')
-            target = {k:result['flash_target'][k] for k in ('target_id','target_generation')}
+            target = result['flash_target']
             caps = rpc('flash_capabilities', target=target)
             self.assertTrue(caps['storage_inventory_supported'])
             inspection = dict(target=target, request_id=secrets.token_hex(12), binding_revision=caps['binding_revision'])

@@ -7,6 +7,40 @@ import (
 	"testing"
 )
 
+func TestUSBImageDownloadRecoversByBoard(t *testing.T) {
+	var posts, reads atomic.Int32
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/flash-capabilities":
+			json.NewEncoder(w).Encode(Object{"board_serial": serial})
+		case "/api/image-download":
+			posts.Add(1)
+			var body Object
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil ||
+				body["serial"] != serial || body["target_id"] != taskID || body["target_generation"] != generation {
+				t.Error("download lost the selected USB target")
+			}
+			http.Error(w, "lost response", http.StatusBadGateway)
+		case "/api/task":
+			reads.Add(1)
+			q := r.URL.Query()
+			if r.Method != "GET" || q.Get("serial") != serial || q.Get("request_id") != request ||
+				q.Has("target_id") || q.Has("target_generation") {
+				t.Error("download receipt must use the original board and request")
+			}
+			json.NewEncoder(w).Encode(Object{"task": Object{"id": taskID, "kind": "image-download", "request_id": request,
+				"targets": []Object{{"connection_id": "image-downloads", "serial": serial}}}})
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	target := Object{"target_id": taskID, "target_generation": generation, "serial": serial}
+	_, err := s.Flash(t.Context(), "download_image", Object{"target": target, "request_id": request, "url": "https://images.example.test/test.bin"})
+	if err != nil || posts.Load() != 1 || reads.Load() != 1 {
+		t.Fatalf("posts=%d reads=%d err=%v", posts.Load(), reads.Load(), err)
+	}
+}
+
 func TestImageLookupAndAliases(t *testing.T) {
 	for _, mode := range []string{"direct", "cache", "lost", "lookup", "wrong", "read"} {
 		t.Run(mode, func(t *testing.T) {

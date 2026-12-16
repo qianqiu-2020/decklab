@@ -72,7 +72,7 @@ func TestFlashToolGuidance(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, gen := strings.Repeat("a", 24), strings.Repeat("b", 24)
-	var requests, streams atomic.Int32
+	var requests, streams, capabilities, probes atomic.Int32
 	c.api = stationapi.InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		write := func(v doc) {
@@ -85,6 +85,22 @@ func TestFlashToolGuidance(t *testing.T) {
 			write(doc{"devices": []any{doc{"key": "board", "serial": "BOARD-1", "connection_id": "here", "alive": true}}})
 		case "/api/input-owner":
 			write(doc{"input_owner": doc{"generation": 5, "scope": "board"}})
+		case "/api/flash-capabilities":
+			capabilities.Add(1)
+			q := r.URL.Query()
+			if r.Method != "GET" || q.Get("target_id") != id || q.Get("target_generation") != gen || q.Get("serial") != "BOARD-1" {
+				w.WriteHeader(http.StatusForbidden)
+				write(doc{"error": "USB flash target board identity changed"})
+				return
+			}
+			write(doc{"board_serial": "BOARD-1", "binding_revision": 1})
+		case "/api/flash-target":
+			probes.Add(1)
+			var q doc
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&q) != nil || q["target_id"] != id || q["target_generation"] != gen || q["serial"] != "BOARD-1" {
+				t.Error("probe lost the verified USB target")
+			}
+			write(doc{"ok": true, "target": doc{"serial": "BOARD-1"}})
 		case "/api/flash-stream":
 			streams.Add(1)
 			var q doc
@@ -150,6 +166,16 @@ func TestFlashToolGuidance(t *testing.T) {
 		if result["isError"] != true || content["ok"] != false || content["field"] != tc.field || content["code"] != "invalid-arguments" || !strings.Contains(text, tc.field) || requests.Load() != 0 {
 			t.Errorf("%s: %+v", tc.name, result)
 		}
+	}
+	verified := doc{"target_id": id, "target_generation": gen, "serial": "BOARD-1"}
+	for _, name := range []string{"flash_capabilities", "probe_flash_target"} {
+		result := call("tools/call", doc{"name": name, "arguments": doc{"target": verified}})
+		if result["isError"] == true || result["structuredContent"] == nil {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+	if capabilities.Load() != 2 || probes.Load() != 1 {
+		t.Errorf("capability queries=%d probes=%d", capabilities.Load(), probes.Load())
 	}
 	for _, name := range []string{"claim_board", "release_board"} {
 		result := call("tools/call", doc{"name": name, "arguments": doc{"device": "board"}})

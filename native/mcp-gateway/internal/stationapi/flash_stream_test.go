@@ -16,12 +16,28 @@ func TestStreamConfirmation(t *testing.T) {
 			old := strings.Repeat("2", 24)
 			var gets, posts atomic.Int32
 			s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+				if reason == "lost" && r.Method == "GET" {
+					q := r.URL.Query()
+					if q.Get("serial") != serial || q.Get("target_id") != taskID {
+						t.Error("stream query lost its verified board")
+					}
+					if r.URL.Path == "/api/flash-capabilities" {
+						_ = json.NewEncoder(w).Encode(Object{"board_serial": serial})
+						return
+					}
+					if q.Has("target_generation") {
+						t.Error("receipt lookup requires the original task, not a live generation")
+					}
+				}
 				if r.Method == "GET" && r.URL.Query().Get("id") == id {
 					gets.Add(1)
 					p := Object{"target_id": taskID, "target_generation": generation, "source_url": link, "source_sha256": "", "system_storage": "mmc:1", "memory_budget": 1 << 30, "reset_after": false, "verify_archive": true, "media": []string{"system"}}
 					d := Object{"operation": "stream-prepare", "prepared_loader_observed": true, "prepared_target_generation": generation, "target_generation": old}
 					if reason == "wrong-generation" {
 						p["target_generation"] = old
+					}
+					if reason == "lost" {
+						p["serial"] = serial
 					}
 					if reason == "original" {
 						d["target_generation"] = generation
@@ -51,6 +67,9 @@ func TestStreamConfirmation(t *testing.T) {
 						t.Error("unexpected layout input")
 					}
 					if reason == "lost" {
+						if m["serial"] != serial {
+							t.Error("stream confirmation lost its verified board")
+						}
 						http.Error(w, "no reply", 502)
 						return
 					}
@@ -79,6 +98,8 @@ func TestStreamConfirmation(t *testing.T) {
 			m := Object{"task_id": id, "request_id": request, "target": Object{"target_id": taskID, "target_generation": generation}}
 			name := "confirm_prepared_stream_flash"
 			switch reason {
+			case "lost":
+				obj(m, "target")["serial"] = serial
 			case "prepared":
 				name = "prepare_stream_flash"
 				m["url"], m["binding_revision"], m["reset_after"], m["system_storage"], m["verify_archive"] = link, 1, false, "mmc:1", true

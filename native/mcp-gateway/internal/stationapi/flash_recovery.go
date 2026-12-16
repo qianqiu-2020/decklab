@@ -16,13 +16,10 @@ func (s *Session) confirmWorker(ctx context.Context, args Object, image bool) (O
 	if args["confirm_stopped"] != true || !receiptID.MatchString(id) || attempt == "" || reason == "" || len(reason) > 2048 || strings.ContainsFunc(reason, func(c rune) bool { return c < 32 || c >= 127 && c <= 159 }) {
 		return nil, errors.New("Review the task, attempt ID and operator's reason before confirming that the original worker stopped")
 	}
-	target := obj(args, "target")
 	var v flashScope
-	if image {
-		target = nil
-	} else {
+	if !image {
 		var e error
-		v, e = s.flashScope(ctx, target, false, true)
+		v, e = s.flashScope(ctx, obj(args, "target"), false, true)
 		if e != nil {
 			return nil, e
 		}
@@ -34,9 +31,6 @@ func (s *Session) confirmWorker(ctx context.Context, args Object, image bool) (O
 	defer unlock()
 	fields := v.fields()
 	fields["id"] = id
-	if sn := str(target, "serial"); sn != "" {
-		fields["serial"] = sn
-	}
 	valid := func(t Object) bool {
 		f := obj(t, "flash")
 		if t["id"] != id || f["attempt_id"] != attempt {
@@ -57,13 +51,7 @@ func (s *Session) confirmWorker(ctx context.Context, args Object, image bool) (O
 		return false
 	}
 	read := func() (Object, error) {
-		query := v.fields()
-		query["id"] = id
-		delete(query, "target_generation")
-		if sn := str(target, "serial"); sn != "" {
-			query["serial"] = sn
-		}
-		resp, e := s.Get(ctx, Attachment{}, "/api/task", query)
+		resp, e := s.flashTask(ctx, v, id, "")
 		if e != nil {
 			return nil, e
 		}

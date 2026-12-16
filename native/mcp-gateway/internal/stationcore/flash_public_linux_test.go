@@ -6,8 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -73,11 +73,7 @@ func TestFlashPublicReceipts(t *testing.T) {
 	}
 
 	// Use the MCP adapter through the actual Web handler and collector.
-	store, e := stationaccess.Open(t.Context(), filepath.Join(t.TempDir(), "access"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer store.Close()
+	store := f.s.grants
 	link, closeLink := stationweb.DemoLink(t.Context(), f.s)
 	defer closeLink()
 	secret := randomID()
@@ -109,6 +105,41 @@ func TestFlashPublicReceipts(t *testing.T) {
 		t.Fatal(e)
 	}
 	check(child(reply, "details"))
+
+	t.Run("serial-bound capability query keeps the original role", func(t *testing.T) {
+		// An older all-devices grant has no maintainer role. Only the caller
+		// can supply the expected serial because the grant has no fixed board.
+		token, grant, err := store.Issue(t.Context(), stationaccess.GrantRequest{Scope: "all"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := api.Session("Bearer "+token, grant.Actor, "")
+		target := object{"target_id": d["target_id"], "target_generation": d["target_generation"]}
+		args := object{"target": target}
+		for _, sn := range []string{"", "OTHER", "BOARD-1"} {
+			if sn != "" {
+				target["serial"] = sn
+			}
+			caps, err := client.Flash(t.Context(), "flash_capabilities", args)
+			var failure *stationapi.Failure
+			if sn != "BOARD-1" {
+				if !errors.As(err, &failure) || failure.Status != 403 {
+					t.Fatalf("unverified target accepted: %v", err)
+				}
+			} else if err != nil || caps["board_serial"] != sn || caps["supported"] != false {
+				t.Fatalf("unexpected capabilities for original role: %v", err)
+			}
+		}
+		probe, err := client.Flash(t.Context(), "probe_flash_target", args)
+		if err != nil || child(probe, "target")["serial"] != "BOARD-1" {
+			t.Fatalf("probe with the verified target: %v", err)
+		}
+		_, err = client.Flash(t.Context(), "preview_flash", object{"target": target, "request_id": randomID(), "artifact_id": file["id"], "mode": "full", "binding_revision": 1})
+		var failure *stationapi.Failure
+		if !errors.As(err, &failure) || failure.Status != 403 || calls.Load() != 1 {
+			t.Fatalf("capability lookup must not enable preview: %v", err)
+		}
+	})
 
 	for _, query := range []stationtask.ReceiptQuery{{Actor: "web", TaskID: &id}, {Actor: "web", RequestID: &requestID}, {Actor: "web", Limit: 20, FlashHistory: true}} {
 		res, e := f.s.registry.Receipt(t.Context(), query)

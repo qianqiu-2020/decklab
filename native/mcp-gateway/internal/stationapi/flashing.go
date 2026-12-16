@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,22 +25,52 @@ func FlashTool(name string) bool {
 type flashScope struct {
 	Attachment
 	ID, Generation string
+	// Only send the caller's serial constraint. Attachment.Serial may also
+	// be learned during preflight solely to look up a cached board lease.
+	expectedSerial string
 }
 
 func (v flashScope) fields() Object {
 	if v.ID != "" {
-		return Object{"target_id": v.ID, "target_generation": v.Generation}
+		fields := Object{"target_id": v.ID, "target_generation": v.Generation}
+		if v.expectedSerial != "" {
+			fields["serial"] = v.expectedSerial
+		}
+		return fields
 	}
 	if v.Key != "" {
 		return Object{"key": v.Key, "serial": v.Serial}
 	}
 	return Object{}
 }
+
+func (s *Session) flashCapabilities(ctx context.Context, v flashScope) (Object, error) {
+	status, err := s.Get(ctx, Attachment{}, "/api/flash-capabilities", v.fields())
+	if err != nil {
+		return nil, err
+	}
+	if v.expectedSerial != "" && str(status, "board_serial") != v.expectedSerial {
+		return nil, failure("usb-target-serial-mismatch", "USB target does not match the selected board serial")
+	}
+	return status, nil
+}
+
+func (s *Session) flashTask(ctx context.Context, v flashScope, id, request string) (Object, error) {
+	// A loader handoff may change the live generation. Look up the original
+	// task with the same board constraint and check its recorded target.
+	query := v.fields()
+	delete(query, "target_generation")
+	if id != "" {
+		query["id"] = id
+	} else {
+		query["request_id"] = request
+	}
+	return s.Get(ctx, Attachment{}, "/api/task", query)
+}
+
 func (s *Session) flashScope(ctx context.Context, t Object, check, board bool) (flashScope, error) {
-	v := flashScope{ID: str(t, "target_id"), Generation: str(t, "target_generation")}
-	device, serial := str(t, "device"), str(t, "serial")
-	mismatch := failure("usb-target-serial-mismatch", "USB target does not match the selected board serial")
-	if device != "" {
+	v := flashScope{ID: str(t, "target_id"), Generation: str(t, "target_generation"), expectedSerial: str(t, "serial")}
+	if device := str(t, "device"); device != "" {
 		if !board || v.ID != "" || v.Generation != "" {
 			invalid := failure("invalid-arguments", "Use target.device only for a board selector, or target.target_id and target.target_generation together for USB")
 			invalid.Detail["field"] = "target"
@@ -51,8 +80,8 @@ func (s *Session) flashScope(ctx context.Context, t Object, check, board bool) (
 		if e != nil {
 			return v, e
 		}
-		if a.Serial == "" || serial != "" && serial != a.Serial {
-			return v, mismatch
+		if a.Serial == "" || v.expectedSerial != "" && v.expectedSerial != a.Serial {
+			return v, failure("usb-target-serial-mismatch", "USB target does not match the selected board serial")
 		}
 		v.Attachment = a
 		return v, nil
@@ -64,15 +93,12 @@ func (s *Session) flashScope(ctx context.Context, t Object, check, board bool) (
 			return v, invalid
 		}
 	}
-	if check && (serial != "" || s.hasCachedLease()) {
-		status, e := s.Get(ctx, Attachment{}, "/api/flash-capabilities", v.fields())
+	if check && (v.expectedSerial != "" || s.hasCachedLease()) {
+		status, e := s.flashCapabilities(ctx, v)
 		if e != nil {
 			return v, e
 		}
 		v.Serial = str(status, "board_serial")
-		if serial != "" && v.Serial != serial {
-			return v, mismatch
-		}
 	}
 	return v, nil
 }
@@ -128,6 +154,9 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 			return nil, e
 		}
 	}
+	if name == "flash_capabilities" {
+		return s.flashCapabilities(ctx, v)
+	}
 	fields := v.fields()
 	switch name {
 	case "create_flash_artifact":
@@ -149,14 +178,6 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 		}
 		result["direct_upload"] = uploadInstructions()
 		return result, nil
-	case "flash_capabilities":
-		response, e := s.Get(ctx, Attachment{}, "/api/flash-capabilities", fields)
-		if e == nil {
-			if serial := str(obj(args, "target"), "serial"); serial != "" && serial != str(response, "board_serial") {
-				return nil, failure("usb-target-serial-mismatch", "USB target serial changed")
-			}
-		}
-		return response, e
 	case "get_flash_events":
 		return s.getFlashEvents(ctx, v, args)
 	case "preview_flash_selection", "confirm_flash_selection":
@@ -363,7 +384,7 @@ func (s *Session) submitUSB(ctx context.Context, scope flashScope, op string, in
 	}
 	// An accepted command can outlive the HTTP reply. This is the only
 	// recovery path and it is read-only, pinned to the same request and USB.
-	result, read := s.read(ctx, "/api/task", url.Values{"request_id": {id}, "target_id": {scope.ID}})
+	result, read := s.flashTask(ctx, scope, "", id)
 	if read != nil || !matches(result) {
 		return nil, fmt.Errorf("USB submission unconfirmed; query the original request_id %s before doing anything else", id)
 	}
@@ -397,7 +418,7 @@ func (s *Session) getFlashEvents(ctx context.Context, v flashScope, args Object)
 		if len(list(out, "events")) != 0 || wait == 0 || !time.Now().Before(until) {
 			return out, nil
 		}
-		state, e := s.Get(ctx, Attachment{}, "/api/task", Object{"id": id})
+		state, e := s.flashTask(ctx, v, id, "")
 		if e != nil {
 			return nil, e
 		}
@@ -441,7 +462,7 @@ func (s *Session) waitSequence(ctx context.Context, v flashScope, submitted Obje
 		if e := collect(); e != nil {
 			return nil, e
 		}
-		out, e := s.Get(ctx, Attachment{}, "/api/task", Object{"id": id})
+		out, e := s.flashTask(ctx, v, id, "")
 		if e != nil {
 			return nil, e
 		}

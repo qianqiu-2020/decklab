@@ -16,7 +16,9 @@ func TestFlashRecoveryNeverRepeatsConfirmation(t *testing.T) {
 			s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == "POST" {
 					var p Object
-					if r.URL.Path != "/api/flash-recovery" || json.NewDecoder(r.Body).Decode(&p) != nil || p["id"] != id || p["attempt_id"] != attempt || p["target_generation"] != final || p["target_id"] != target || p["confirm_stopped"] != true {
+					if r.URL.Path != "/api/flash-recovery" || json.NewDecoder(r.Body).Decode(&p) != nil || p["id"] != id ||
+						p["attempt_id"] != attempt || p["target_generation"] != final || p["target_id"] != target ||
+						p["serial"] != serial || p["confirm_stopped"] != true {
 						t.Error("unexpected update")
 					}
 					posts.Add(1)
@@ -28,7 +30,9 @@ func TestFlashRecoveryNeverRepeatsConfirmation(t *testing.T) {
 					c.Close()
 					return
 				}
-				if r.URL.Path != "/api/task" || r.URL.Query().Get("id") != id || r.URL.Query().Get("target_id") != target {
+				q := r.URL.Query()
+				if r.URL.Path != "/api/task" || q.Get("id") != id || q.Get("target_id") != target ||
+					q.Get("serial") != serial || q.Has("target_generation") {
 					t.Error("unexpected read")
 				}
 				f := Object{"attempt_id": attempt, "prepared_target_generation": final, "recovery_required": true}
@@ -51,7 +55,9 @@ func TestFlashRecoveryNeverRepeatsConfirmation(t *testing.T) {
 				}
 				json.NewEncoder(w).Encode(Object{"ok": true, "task": task})
 			})
-			reply, e := s.Flash(t.Context(), "confirm_flash_recovery", Object{"task_id": id, "attempt_id": attempt, "confirm_stopped": mode != "not-confirmed", "reason": " stopped ", "target": Object{"target_id": target, "target_generation": final}})
+			reply, e := s.Flash(t.Context(), "confirm_flash_recovery", Object{"task_id": id, "attempt_id": attempt,
+				"confirm_stopped": mode != "not-confirmed", "reason": " stopped ",
+				"target": Object{"target_id": target, "target_generation": final, "serial": serial}})
 			expected := int32(0)
 			if mode == "lost" || mode == "changed" || mode == "wrong-actor" {
 				expected = 1

@@ -1,9 +1,6 @@
 package stationapi
 
-import (
-	"context"
-	"net/url"
-)
+import "context"
 
 // User confirmations update an existing task. Reconcile a missing response
 // only by reading that task. Never retry a write or accept a sibling device.
@@ -27,7 +24,7 @@ func (s *Session) updateUSB(ctx context.Context, v flashScope, fields Object, id
 	if f != nil && (f.Rejected || !f.Attempted) {
 		return nil, f
 	}
-	m, e := s.read(ctx, "/api/task", url.Values{"id": {id}, "target_id": {v.ID}})
+	m, e := s.flashTask(ctx, v, id, "")
 	if e == nil && matches(m) {
 		return m, nil
 	}

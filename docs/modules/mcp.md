@@ -259,9 +259,9 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `capture_desktop` | 直接返回 MCP 图片内容及设备、显示器、尺寸、缩放和采集时间 |
 | `desktop_input` | 基于观察画面点击、拖动、按键、输入文本或滚动，可附带操作后截图 |
 | `list_flash_targets` / `probe_flash_target` / `flash_capabilities` | 发现 USB 下载模式设备，读取物理 EEPROM 身份和刷机能力 |
-| `inspect_flash_disks` | 读取已核实目标的磁盘列表，按需附带分区和系统版本，完成后释放设备占用 |
-| `read_device_storage` | 后台读取 NOR 整片备份、系统盘分区与版本信息。可沿用网页工作区的临时快照策略 |
-| `preview_flash` / `start_flash` | 预览并启动整包或指定分区刷写 |
+| `inspect_flash_disks` | 无需镜像，查系统盘 ID、容量和分区，可选读系统版本。当前仅支持 K3，完成后释放本次占用 |
+| `read_device_storage` | 备份整片 NOR 并打开分区选择工作区，等待选择期间持续占用设备。K1 BootROM 仅支持 NOR |
+| `preview_flash` / `start_flash` | 用指定镜像生成写入计划，核对范围并获准后再单独启动写入 |
 | `stream_flash` / `confirm_stream_flash_layout` | 从 URL 边下载边写入选定介质。原任务未写入且提供内置分区表时，可审核后明确选择继续 |
 | `boot_ram` | 使用已上传或下载的原始系统镜像启动 RAM 系统 |
 | `preview_flash_selection` / `confirm_flash_selection` | 在已有任务中预览并确认替换分区 |
@@ -304,7 +304,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 
 工位级 USB 枚举占用也会返回 423，消息是 `station USB enumeration is in use by another identification or flash task`，有权查看占用任务时可能带 `blocking_task_id`。会让 USB 重新枚举的任务各持一把共享锁，共享锁之间不冲突。持共享锁的任务包括板控任务（包括 `reboot_to_bootrom`）、`run_fastboot_sequence`、RAM 启动、带 `reset_after` 的刷机，以及需要在 BootROM 上加载临时 RAM 环境的预览、工作区、EEPROM、磁盘盘点和校准。不带 `reset_after` 且不需要临时加载器的刷机不参与这把锁。单槽识别和批量识别持独占锁。识别期间，上面这些任务的提交会被拒绝。反过来，有任务持共享锁时，识别会被拒绝。普通 `adb`、SSH 和串口命令不受影响。完整的参与者列表见[工位级 USB 枚举占用](flashing.md#工位级-usb-枚举占用)。确认请求因占用被拒绝、原任务已结束且目标未变化后，才可用原请求号重试。
 
-从 `reboot_to_bootrom` 原样复制的 `flash_target` 带着 `serial`，工具只在提交新操作时核对它；读取已提交任务的事件、跳过回读和确认恢复时不再核对，因为 `wait-usb` 会把任务移到新的 `target_generation`。
+用 `reboot_to_bootrom` 返回的 `flash_target` 作为 `target`。查询能力、提交操作和追查原任务时都保留其中的 `serial`。`wait-usb` 可能让设备以新的 `target_generation` 重新连接。查原任务时按回执核对目标，无需旧连接仍然在线。
 
 `get_task(compact=true)` 返回任务标识、状态、结果、错误、阶段和更新时间。紧凑回执的 `result` 按实际情况包含 `flash_target`、`serial_evidence`、`steps_completed`、`control.observation`、`download_error`、`storage_writes`、`failure`、`write_result`、`last_step`、`steps_truncated` 和 `script_truncated`。查完整任务时省略 `compact`，在 `task.flash.step_receipts` 中查看已保留的步骤回执，在 `task.result.diagnosis` 中查看接线诊断。
 
@@ -603,7 +603,7 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 
 `wiring_revision` 和 `resolve_flash_target` 只用于 `hardware-*` 任务。其它任务传这些参数会明确报错，不会提示成接线版本不匹配。
 
-通过 `get_task(request_id=…)` 查看执行状态和 USB 核对结果。后续操作使用 `result.flash_target` 中的 `target_id` 和 `target_generation`，再调用 `flash_capabilities` 核对当前连接。`flash_target` 也可以原样传给 `target` 参数；其中的 `serial` 会与该连接代次核实的板号比对，不一致时返回 `usb-target-serial-mismatch`。判断是不是新目标只看 `target_generation`：板子每次重新枚举都会得到新的代次，而同一个 USB 端口上的 `target_id` 往往保持不变。只进入下载模式和核对 USB 时，磁盘数据保持原样。想知道板子当前大致在哪个启动阶段，可调用只读的 `get_board_stage`。
+通过 `get_task(request_id=…)` 查看执行状态和 USB 核对结果。将 `result.flash_target` 原样传给 `flash_capabilities` 的 `target` 参数。工位核对当前连接和板号。遇到 403 或 `usb-target-serial-mismatch` 时，核对授权和目标，不要删掉板号重试。板子每次重新枚举都会得到新的 `target_generation`，同一个 USB 端口上的 `target_id` 往往保持不变。只进入下载模式和核对 USB 时，磁盘数据保持原样。想知道板子当前大致在哪个启动阶段，可调用只读的 `get_board_stage`。
 
 刷机进入支持跳过的回读阶段后，主访问客户端可在操作者明确确认时调用 `skip_flash_verification`。传入原任务编号、当前任务的 USB 目标与代次，以及 `confirm_skip=true`。任务若已切换到临时加载器，使用回执中的 `prepared_target_generation`。旧版固定板卡绑定使用已登记板卡目标。提交应答丢失时按原任务查询。回执中的 `verify_skip_requested` 表示已接受请求，最终的 `verify_result` 表示实际校验结果。
 
@@ -612,16 +612,17 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 探盘、预览和提交写入都需要以下 USB 目标。直接使用已核实的 `flash_target`，不要根据接口位置或 IP 猜测。
 
 ```json
-{"target_id":"0123456789abcdef01234567","target_generation":"实际返回的连接代次"}
+{"target_id":"0123456789abcdef01234567","target_generation":"89abcdef0123456789abcdef","serial":"BOARD-1"}
 ```
 
 通常按以下顺序调用：
 
 1. `list_flash_targets` → `probe_flash_target` → `flash_capabilities`，保留目标和 `binding_revision`。
-   已通过 `reboot_to_bootrom` 取得核实目标时可直接读能力。若 `storage_inventory_supported=true`，
-   用 `inspect_flash_disks(target, binding_revision, request_id)` 查盘号和容量。任务完成后读取
-   `result.storage_inventory.default_storage`、`storages[].id` 和容量，使用 `result.target_generation` 更新目标并刷新能力。
-   备份 NOR 或交互选分区才需要 `read_device_storage` 工作区。
+   已通过 `reboot_to_bootrom` 取得核实目标时可直接读能力。仅当 `storage_inventory_supported=true`（当前为 K3）时，
+   用 `inspect_flash_disks(target, binding_revision, request_id)` 查盘号、容量和分区。需要系统版本时加 `include_versions=true`。
+   盘点可能加载临时 RAM 固件，无需镜像，不备份 NOR。任务完成后读取 `result.storage_inventory.default_storage`
+   和 `storages[].id`，保留板号，使用 `result.target_generation` 更新连接代次并刷新能力。
+   K1 当前没有独立的系统盘盘点入口。`read_device_storage` 仅用于 NOR 备份和交互选分区。
 2. 使用 `list_images` 返回的 URL 调用 `download_image`，或创建上传、按返回的 `received`
    字节位置追加 Base64 数据（每次最多 60000 字符）、再 `seal_artifact`。
    下载返回任务 ID，用 `get_task` 等待完成，从 `result.artifact.id` 取得镜像 ID。
@@ -634,7 +635,8 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
    查看原任务，完成后读 `result.plan`。若提交应答丢失，同样按原请求编号查询。
    在启动只读存储工作区后，也可用 `preview_flash_selection` 提供镜像编号、整包模式及上述固件选择。
    若工位报告 `bootrom_preview_supported`，提交预览时可从 `loader_sources` 选择 `loader_source`。
-   预览阶段只读取板上存储，可向 RAM 加载临时固件。
+   预览阶段只读取板上存储，可向 RAM 加载临时固件。K1 的 `active` 指加载器选中的活动盘，单凭这个名称无法确认是 eMMC。
+   整包预览可在读不到原分区表时生成重建 GPT 的计划。`result.plan` 描述拟写入的内容，不能据此推断现有分区。
 5. 检查返回的写入范围、`write_layout`、擦除范围和校验要求，取得用户对具体范围的授权，
    再用原授予的 Agent 身份、该 `plan.id`、绑定版本和唯一 `request_id` 调用 `start_flash`。任务记录保留 Agent 身份。
    任务核实了新加载器后，确认时使用 `flash.prepared_target_generation`。有备份能力的计划可按需传入
@@ -662,9 +664,9 @@ USB 目标、绑定版本、镜像 URL、介质，以及本次准备的 `request
 `layout_sha256`，并使用新的 `request_id`。不要沿用更早的 BootROM 代次。
 提交结果未知时，按该请求编号查回执。
 
-用 `read_device_storage` 备份或替换 NOR 分区。默认先备份完整 NOR，再读取系统盘分区和版本。
-管理员和目标板维护者都可以在已核实的 USB 连接上打开工作区。维护者使用发起任务时的身份查看备份、上传内容、预览和确认分区写入。
-`read_system=false` 可只备份 NOR。任务进入 `awaiting-selection` 后，备份信息位于
+当 `nor_workspace_supported=true` 时，管理员和目标板维护者可以用 `read_device_storage` 打开工作区。
+默认先备份完整 NOR，再读取系统盘分区。只备份 NOR 时传 `read_system=false`。K1 仅在 BootROM 下支持此工作区，必须显式传 `read_system=false`，无法通过它读取 eMMC。
+维护者使用发起任务时的身份查看备份、上传内容、预览和确认分区写入。任务进入 `awaiting-selection` 后，备份信息位于
 `task.flash.nor_before`，系统盘信息位于 `task.flash.storage_inventory`。
 调用 `get_artifact` 获得备份的 `download_path` 和 SHA-256，从 `/mcp` 的同一站点使用同一 Bearer 授权通过 HTTP 下载。
 只读取时可用 `cancel_task` 请求关闭工作区，等原任务进入终态并核对占用释放。默认备份继续保留。使用 `temporary_snapshot=true` 时，工作区结束后可回收快照。

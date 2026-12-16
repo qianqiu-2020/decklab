@@ -92,7 +92,10 @@ func TestFlashBootCapabilities(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			caps := f.call(t, "flash-capabilities?target_id="+text(d, "id")+"&target_generation="+text(d, "generation"), nil, 200)
+			caps := f.call(t, "flash-capabilities?target_id="+text(d, "id")+"&target_generation="+text(d, "generation")+"&serial=BOARD-1", nil, 200)
+			if tt.name == "nor-only" && (caps["nor_workspace_supported"] != true || caps["storage_inventory_supported"] != false) {
+				t.Fatal("a K1 NOR loader alone cannot inspect system disks")
+			}
 			sources, _ := caps["loader_sources"].([]any)
 			modes, _ := caps["modes"].([]any)
 			wantSources := []any{"image"}

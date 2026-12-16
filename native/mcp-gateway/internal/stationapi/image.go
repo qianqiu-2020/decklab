@@ -100,7 +100,12 @@ func (s *Session) imageTool(ctx context.Context, name string, args Object) (Obje
 		data["lookup_only"] = true
 		reply, _, f = s.command(ctx, "/api/image-download", data)
 	} else {
-		reply, f = s.read(ctx, "/api/task", url.Values{"request_id": {id}})
+		// Downloads belong to a board, not to a particular USB generation.
+		query := url.Values{"request_id": {id}}
+		if sn := str(data, "serial"); sn != "" {
+			query.Set("serial", sn)
+		}
+		reply, f = s.read(ctx, "/api/task", query)
 	}
 	if f == nil && check(reply) {
 		return reply, nil
