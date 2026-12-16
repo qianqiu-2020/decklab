@@ -1417,7 +1417,7 @@ Organizations can keep their existing case IDs when adding `login_action` to the
 The catalogue includes station-managed custom desktop cases. `POST /api/visual-case-definition`
 is private Web access. `action=draft` accepts `description` and optional current
 `title`, `steps` and `assertion` in a `current` object. `action=save` saves the three
-reviewed fields. For a multi-step custom case the Web editor submits `title`
+reviewed fields. For a multi-step custom case the Web editor or MCP client submits `title`
 and `step_pairs` in place of the two text fields. Each of the 2–16 entries
 requires a non-empty `command` and `expected`. The catalogue preserves the
 pairs and supplies numbered `steps` and `assertion` text for the runner
@@ -1430,7 +1430,9 @@ null `input_limits` grants all desktop inputs. With no policy fields, creation
 defaults to `observe` and editing keeps the saved policy. A registered
 interactive case can declare limits in `visual-cases.json` that cover any
 declared `required_inputs`. The owner-only
-Streamable HTTP tool `save_visual_case` accepts the same policies.
+Streamable HTTP tool `save_visual_case` accepts the same definitions and policies.
+Edits replace the whole definition. Sending only the legacy text fields with the
+title replaces a structured definition with a single unstructured case.
 Include `case_id` and `version` to update a custom case. Custom cases
 run by exact ID and do not alter the bundled release groups.
 `POST /api/visual-case-run` starts a background run under a board occupation.

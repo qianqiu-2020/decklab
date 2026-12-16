@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "29a619e928ee9b48ef9925e88c660b048f30bc100d7a2f41e5e58a62654d3fa2",
+ "catalog_sha256": "43a979f5cef19fce4b72bb4a58c798ed898a4b8be9be8dd8cdae91cbb6cb8aa4",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -7943,6 +7943,31 @@
        "type": "string",
        "title": "Assertion"
       },
+      "step_pairs": {
+       "type": "array",
+       "title": "Ordered steps and expected results",
+       "description": "Each item needs a nonblank command and expected result. Each numbered list is limited to 2000 characters including numbering and line breaks. Omit steps and assertion unless they exactly match the generated numbered text.",
+       "minItems": 2,
+       "maxItems": 16,
+       "items": {
+        "type": "object",
+        "properties": {
+         "command": {
+          "type": "string",
+          "minLength": 1
+         },
+         "expected": {
+          "type": "string",
+          "minLength": 1
+         }
+        },
+        "required": [
+         "command",
+         "expected"
+        ],
+        "additionalProperties": false
+       }
+      },
       "case_id": {
        "anyOf": [
         {
@@ -8002,9 +8027,7 @@
      "additionalProperties": false,
      "title": "save_visual_caseArguments",
      "required": [
-      "title",
-      "steps",
-      "assertion"
+      "title"
      ]
     },
     "outputSchema": {

@@ -963,7 +963,7 @@
     },
     {
       "name": "save_visual_case",
-      "description": "Owner only. Save a reviewed custom graphical case. Use the catalogue case_id and version to update. New cases default to screenshot-only execution. Set desktop=interact with input_limits to grant specific inputs and counts. Explicit desktop=interact without input_limits grants desktop input without per-tool limits. Omit both policy fields to keep the saved policy on an edit.",
+      "description": "Owner only. Save a reviewed custom graphical case. Supply title with either steps and assertion or 2–16 ordered step_pairs. Updates require the catalogue case_id and version and replace the entire definition. Sending only steps and assertion replaces any saved pairs with plain text. All steps share one input budget and one final verdict. New cases default to screenshot-only execution. Set desktop=interact with input_limits to grant specific inputs and counts. Explicit desktop=interact without input_limits grants desktop input without per-tool limits. Omit both policy fields to keep the saved policy on an edit.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -984,6 +984,31 @@
           "assertion": {
             "type": "string",
             "title": "Assertion"
+          },
+          "step_pairs": {
+            "type": "array",
+            "title": "Ordered steps and expected results",
+            "description": "Each item needs a nonblank command and expected result. Each numbered list is limited to 2000 characters including numbering and line breaks. Omit steps and assertion unless they exactly match the generated numbered text.",
+            "minItems": 2,
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "expected": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "command",
+                "expected"
+              ],
+              "additionalProperties": false
+            }
           },
           "case_id": {
             "anyOf": [
@@ -1044,9 +1069,7 @@
         "additionalProperties": false,
         "title": "save_visual_caseArguments",
         "required": [
-          "title",
-          "steps",
-          "assertion"
+          "title"
         ]
       },
       "outputSchema": {

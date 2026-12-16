@@ -34,6 +34,27 @@ class ContractSnapshotTest(unittest.TestCase):
         self.assertIn('\n\n        Category file-transfer', tools['list_tasks']['description'])
         self.assertIn('\n        Select media system', tools['stream_flash']['description'])
 
+    def test_visual_case_save_accepts_legacy_text_and_ordered_pairs(self):
+        catalog = tool_catalog()
+        self.assertIn('save_visual_case', catalog['ownerTools'])
+        tool = next(tool for tool in catalog['tools'] if tool['name'] == 'save_visual_case')
+        schema = tool['inputSchema']
+        self.assertEqual(schema['type'], 'object')
+        self.assertFalse({'oneOf', 'anyOf', 'allOf'} & schema.keys())
+        self.assertFalse(schema['additionalProperties'])
+        self.assertEqual(schema['required'], ['title'])
+        for field in ('title', 'steps', 'assertion'):
+            self.assertEqual(schema['properties'][field]['type'], 'string')
+        pairs = schema['properties']['step_pairs']
+        self.assertEqual((pairs['type'], pairs['minItems'], pairs['maxItems']), ('array', 2, 16))
+        item = pairs['items']
+        self.assertEqual(item['type'], 'object')
+        self.assertFalse(item['additionalProperties'])
+        self.assertEqual(set(item['required']), {'command', 'expected'})
+        self.assertEqual(set(item['properties']), set(item['required']))
+        for field in item['properties'].values():
+            self.assertEqual((field['type'], field['minLength']), ('string', 1))
+
     def test_flash_guide_hints_are_optional_and_limited_to_planning_tools(self):
         catalog = tool_catalog()
         uri = 'decklab://guides/flash'

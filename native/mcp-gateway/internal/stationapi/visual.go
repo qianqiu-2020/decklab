@@ -24,6 +24,44 @@ func VisualTool(name string) bool {
 
 var visualRevision = regexp.MustCompile("^[a-f0-9]{64}$")
 
+// The public tool schema has a flat object root for MCP clients. Require
+// one complete form here, and pass both through when supplied so the Web
+// catalogue can compare them using its own numbering and length rules.
+func visualCaseDefinition(args Object) (Object, error) {
+	d := Object{"action": "save"}
+	for k, v := range args {
+		switch k {
+		case "title", "steps", "assertion":
+			if strings.TrimSpace(str(args, k)) == "" {
+				return nil, errors.New("Provide nonblank text for " + k)
+			}
+		case "step_pairs":
+			if len(list(args, k)) == 0 {
+				return nil, errors.New("Provide step_pairs as an array of operations and expected results")
+			}
+		case "case_id", "version", "desktop", "input_limits":
+			if v == nil {
+				continue
+			}
+		default:
+			return nil, errors.New("Unexpected field for save_visual_case")
+		}
+		d[k] = v
+	}
+	if !has(d, "title") || !has(d, "step_pairs") && (!has(d, "steps") || !has(d, "assertion")) {
+		return nil, errors.New("Provide a title and either step_pairs or both steps and assertion")
+	}
+	if d["case_id"] != nil {
+		n, e := integer(d, "version", 0, 1, 1<<31-1)
+		if e != nil || n < 1 || strings.TrimSpace(str(d, "case_id")) == "" {
+			return nil, errors.New("Provide the custom case ID and its current version when updating")
+		}
+	} else if d["version"] != nil {
+		return nil, errors.New("A version requires a custom case ID")
+	}
+	return d, nil
+}
+
 func (s *Session) Visual(ctx context.Context, name string, args Object) (Object, error) {
 	if !VisualTool(name) {
 		return nil, errors.New("unknown visual case tool")
@@ -64,22 +102,15 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 			q["before"] = n
 		}
 		return s.Get(ctx, none, "/api/visual-case-replay", q)
-	case "draft_visual_case", "save_visual_case":
-		if name == "draft_visual_case" {
-			d := fields("description", "current")
-			d["action"] = "draft"
-			return s.Post(ctx, none, visualDefinitionPath, d)
+	case "draft_visual_case":
+		d := fields("description", "current")
+		d["action"] = "draft"
+		return s.Post(ctx, none, visualDefinitionPath, d)
+	case "save_visual_case":
+		d, err := visualCaseDefinition(args)
+		if err != nil {
+			return nil, err
 		}
-		d := fields("title", "steps", "assertion", "case_id", "version", "desktop", "input_limits")
-		if d["case_id"] != nil {
-			n, e := integer(d, "version", 0, 1, 1<<31-1)
-			if e != nil || n < 1 || str(d, "case_id") == "" {
-				return nil, errors.New("Provide the custom case ID and its current version when updating")
-			}
-		} else if d["version"] != nil {
-			return nil, errors.New("A version requires a custom case ID")
-		}
-		d["action"] = "save"
 		return s.Post(ctx, none, visualDefinitionPath, d)
 	}
 	a, e := s.Select(ctx, str(args, "device"))

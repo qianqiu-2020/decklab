@@ -23,6 +23,41 @@ DeckLab 在工位通过 Streamable HTTP 提供 Model Context Protocol（MCP，�
 跨机器的分享和 MCP 配置默认使用工位已启动的 HTTPS 入口。反向代理部署时，管理员在「系统配置 → 访问与共享 → 网页登录 → 工位对外地址」保存代理的 HTTPS 地址，网页会在所有分享入口使用该地址。本机 MCP 连接仍可选择本机 HTTP 地址。可信客户端需要主访问工具时，使用文中的「主访问工具」配置。
 Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访问这个地址。
 
+### 让开发者的 AI 编写、调试和运行用例
+
+先看客户端的 `tools/list`，然后调用 `list_devices` 核对板号和当前连接。授权决定能操作哪些板，也决定能否修改共享用例库。
+
+| 已连接的 MCP 身份 | 可做的用例工作 |
+|---|---|
+| 工位主用户 | 新建、修改本地 Shell 和图形用例，执行并读取结果。可以派发已评审的 TitanX 团队用例 |
+| 单板维护者 | 在授权板上运行已保存的本地和团队用例，读取允许查看的日志与回放。还可以临时试跑图形操作 |
+| 全设备维护者 | 通过团队用例工具查找、派发和跟踪 TitanX 任务 |
+| 操作员、观察者、仅限当前连接的授权 | 没有上述用例工具 |
+
+**图形用例**。开发者的 AI 可以直接写定义，也可以用 `draft_visual_case` 生成单步草稿。保存和执行分开进行。下面是传给 `save_visual_case` 的多步示例。
+
+```json
+{
+  "title": "打开和关闭应用菜单",
+  "step_pairs": [
+    {"command": "点击当前窗口的菜单按钮。", "expected": "菜单展开，能看到菜单项。"},
+    {"command": "按 Esc。", "expected": "菜单关闭，原窗口仍可见。"}
+  ],
+  "desktop": "interact",
+  "input_limits": {"click_desktop": 1, "press_desktop_key": 1}
+}
+```
+
+1. 保存返回的 `id` 和 `version`。调用 `list_visual_cases` 确认保存内容并读取目录 `revision`。单步沿用 `steps` 和 `assertion`。多步传 2 至 16 组操作和预期，整条用例共用输入次数，得到一个总判定。
+2. 核对桌面已登录且允许 Agent 访问。调用 `start_visual_case_run`，传入 `device`、`connection_id`、新的 32 位小写十六进制 `run_id`、目录 `revision`、`stage="desktop"` 和刚保存的 `case_id`。漏填用例编号会选择整个内置阶段。
+3. 用原 `run_id` 调用 `get_visual_case_run`，即使提交响应丢失也先查这个编号。任务完成后还要看 `results` 中的 `verdict`、输入回执、桌面清理及板卡释放情况。`completed` 表示执行结束，判定可能为失败或无结论。
+4. 用 `get_visual_case_replay(run_id, case_id)` 查步骤，再传入对应 `frame_id` 看原图。核对操作前后画面，分清是预期写错、执行器点错，还是产品行为异常。保留失败记录。
+5. 要修改时，把原 `case_id`、最新 `version` 和完整定义交给 `save_visual_case`。只传单步文本会把多步替换为单步。遇到版本冲突先读回并核对差异。确认上轮结束后，使用新目录版本和新运行编号复测。
+
+**临时试跑**。单板维护者可先 `claim_board`，在同一授权和 MCP 进程中调用 `run_board_visual_test`，填写操作 `message`、预期 `assertion`、`chat_id` 和 `request_id`，按需明确桌面输入权限。用 `get_board_visual_test` 查原对话，`turn_id` 使用前面的 `request_id`。确认执行结束后释放自己的占用。试跑不会写入共享库。
+
+**Shell 用例**。用 `save_local_test_case` 保存名称、命令列表 `commands` 和超时秒数 `timeout`。每项包含 `command` 和可选的串口预期文本 `expected`。用 `run_local_test_case` 启动指定 `case_id` 和 `case_revision`，保留 `request_id`。用 `get_task` 查询任务，按任务编号和轮次调用 `get_local_test_round` 查命令回执与串口输出。修订时传原用例编号和当前 `revision`。
+
 ### 在板卡上运行 TitanX 团队用例
 
 使用已登记板卡或全部设备范围的 Agent 令牌，按下面的顺序调用。工位负责取得执行占用，板卡应处于空闲状态。

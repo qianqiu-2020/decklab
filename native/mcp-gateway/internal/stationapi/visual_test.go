@@ -3,7 +3,9 @@ package stationapi
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -74,5 +76,79 @@ func TestVisualNativeMCPScope(t *testing.T) {
 	args["frame_id"] = "conflict"
 	if _, e := s.Visual(t.Context(), "get_visual_case_replay", args); e == nil {
 		t.Fatal("accepted ambiguous image selector")
+	}
+}
+
+func TestVisualNativeMCPSaveCase(t *testing.T) {
+	var posts atomic.Int32
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		var body Object
+		if r.Method != "POST" || r.URL.Path != visualDefinitionPath || json.NewDecoder(r.Body).Decode(&body) != nil {
+			t.Error("unexpected request when saving a case")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if body["steps"] == "out of sync" && has(body, "step_pairs") {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(Object{"error": "conflicting text"})
+			return
+		}
+		json.NewEncoder(w).Encode(body)
+	})
+	pairs := []any{Object{"command": "打开菜单", "expected": "菜单出现"}, Object{"command": "关闭菜单", "expected": "菜单消失"}}
+	version := json.Number("3")
+	cases := []Object{
+		{"title": "Menu", "steps": "Open", "assertion": "Visible"},
+		{"title": "Menu", "step_pairs": pairs, "desktop": "interact", "input_limits": Object{"click_desktop": json.Number("2")}},
+		{"title": "Menu", "step_pairs": pairs, "case_id": "CASE-A", "version": version, "desktop": nil, "input_limits": nil},
+		{"title": "Menu", "step_pairs": pairs, "steps": "1. 打开菜单\n2. 关闭菜单", "assertion": "1. 菜单出现\n2. 菜单消失"},
+		{"title": "Menu", "steps": "Open", "assertion": "Visible", "case_id": "CASE-A", "version": version},
+	}
+	for i, args := range cases {
+		want := maps.Clone(args)
+		maps.DeleteFunc(want, func(_ string, v any) bool { return v == nil })
+		want["actor"], want["action"] = "web", "save"
+		got, err := s.Visual(t.Context(), "save_visual_case", args)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("case %d: unexpected save payload %#v, error %v", i, got, err)
+		}
+	}
+	// Keep duplicate text intact so the catalogue can reject a conflicting edit.
+	_, err := s.Visual(t.Context(), "save_visual_case", Object{"title": "Menu", "step_pairs": pairs, "steps": "out of sync"})
+	var f *Failure
+	if !errors.As(err, &f) || !f.Rejected || f.Detail["error"] != "conflicting text" || int(posts.Load()) != len(cases)+1 {
+		t.Fatal("did not preserve the catalogue rejection in one request", err)
+	}
+}
+
+func TestVisualNativeMCPSavePreflight(t *testing.T) {
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("invalid or unauthorized save reached the server")
+		w.WriteHeader(http.StatusForbidden)
+	})
+	pairs := []any{Object{"command": "Open", "expected": "Visible"}, Object{"command": "Close", "expected": "Gone"}}
+	for i, args := range []Object{
+		{"step_pairs": pairs},
+		{"title": "Menu"},
+		{"title": "Menu", "steps": "Open"},
+		{"title": "Menu", "assertion": "Visible"},
+		{"title": "Menu", "steps": "Open", "assertion": "Visible", "step_pairs": nil},
+		{"title": "Menu", "steps": "Open", "assertion": "Visible", "step_pairs": []any{}},
+		{"title": "Menu", "steps": nil, "step_pairs": pairs},
+		{"title": "Menu", "assertion": "  ", "step_pairs": pairs},
+		{"title": "Menu", "step_pairs": pairs, "case_id": "CASE-A"},
+		{"title": "Menu", "step_pairs": pairs, "version": json.Number("1")},
+		{"title": "Menu", "step_pairs": pairs, "case_id": " ", "version": json.Number("1")},
+		{"title": "Menu", "step_pairs": pairs, "case_id": "CASE-A", "version": json.Number("0")},
+		{"title": "Menu", "steps": "Open", "assertion": "Visible", "step_pair": pairs},
+	} {
+		if _, err := s.Visual(t.Context(), "save_visual_case", args); err == nil {
+			t.Fatalf("accepted invalid case %d", i)
+		}
+	}
+	s.actor = "decklab-mcp"
+	if _, err := s.Visual(t.Context(), "save_visual_case", Object{"title": "Menu", "step_pairs": pairs}); !errors.Is(err, errOwner) {
+		t.Fatal("non-owner can save structured cases", err)
 	}
 }
