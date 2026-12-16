@@ -82,14 +82,26 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
         host.querySelector<HTMLElement>('h2')?.focus({preventScroll:true});
       }
     }
+    function failure(error:unknown) {
+      const http = error as {status?:number; result?:{code?:string}};
+      if (http?.status === 401 && http.result?.code === 'unauthorized') {
+        // Keep drafts in memory. After signing in, refresh only the metadata
+        // or the original receipt. Never replay a write or reuse a target.
+        a.loginRequired = true;
+        clearDevices();
+        return '';
+      }
+      return error instanceof Error ? error.message : String(error);
+    }
     async function work(label:string, doWork:()=>Promise<void>, top = false) {
       if (a.busy || openView !== a) return;
       if (!allowed()) { a.warning = '工位连接已变化，请返回用例库重新打开。'; draw(); return; }
       a.warning = a.notice = '';
+      a.loginRequired = false;
       a.busy = label;
       draw(top);
       try { await doWork(); }
-      catch (error) { a.warning = error instanceof Error ? error.message : String(error); }
+      catch (error) { a.warning = failure(error); }
       finally { a.busy = ''; draw(); }
     }
     function read<T>(action:string, fields:Record<string,string> = {}) {
@@ -120,7 +132,10 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
           a.deviceError = '设备列表与查询不符，请检查 TitanX 版本并重新查询。';
         } else a.devices = data;
       } catch (error) {
-        if (id === searchID && openView === a) a.deviceError = error instanceof Error ? error.message : String(error);
+        if (id === searchID && openView === a) {
+          a.deviceError = failure(error);
+          if (a.loginRequired) draw();
+        }
       } finally {
         if (id === searchID) { a.loadingDevices = false; draw(); }
       }
@@ -252,7 +267,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
       await receipt();
     }
     function submit() {
-      if (openView !== a || a.busy || unresolved(a) || !allowed()) return;
+      if (openView !== a || a.busy || a.loginRequired || unresolved(a) || !allowed()) return;
       if (a.tab === 'new') {
         const data = caseInput(a.draft);
         const imported = a.imported ? '请确认已检查带入的本地内容，移除了敏感信息。\n' : '';

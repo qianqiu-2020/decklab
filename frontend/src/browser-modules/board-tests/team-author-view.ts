@@ -203,7 +203,7 @@ export function AuthorView({a,actions}:Panel) {
   const effective = a.tab === 'review' && a.snapshot?.case.review_status === 2 && !a.snapshot.draft;
   const scripted = a.snapshot?.case.execution_mode === 'script';
   const self = a.tab === 'review' && canReview(a) && a.reviewMode === 'self';
-  const blocked = !!a.busy || !!unresolved(a);
+  const blocked = !!a.busy || !!unresolved(a) || !!a.loginRequired;
   const s = a.submission;
   return h(Fragment,null,
     h('header',{class:'ta-top'},
@@ -228,16 +228,20 @@ export function AuthorView({a,actions}:Panel) {
       h('div',{'aria-live':'polite'},
         a.busy ? h('strong',{role:'status'},a.busy) : h(Fragment,null,
           a.notice && h('div',{role:'status'},a.notice),
+          a.loginRequired && h('div',{role:'alert'},
+            '工位登录已过期。请保留此页，在新标签页登录后回来继续。',' ',
+            h('a',{href:'/login',target:'_blank',rel:'noopener noreferrer'},'重新登录工位 ↗')),
           a.warning && h('div',{role:'alert'},a.warning),
           s?.receipt_warning && h('div',{role:'alert'},s.receipt_warning),
-          !a.warning && !a.notice && !lookup && h('span',{class:'ta-hint'},script && merged(a)
+          !a.loginRequired && !a.warning && !a.notice && !lookup && h('span',{class:'ta-hint'},script && merged(a)
             ? '脚本已合入。回到团队用例库查看可运行状态。' : creating ? '按团队设置，用例可能立即生效。脚本需另行提交验证。'
             : script ? '验证可能重启所选设备，脚本有效后可自动合入 GitLab。' :
             effective ? (scripted ? '用例已生效。脚本验证和合入状态请在「脚本与发布」查看。' : '图形用例已生效，可返回团队用例库运行。') :
             self ? (scripted ? '自评只决定用例内容，脚本仍需单独验证。' : '请核对步骤和预期结果，再选择评审结论。') :
             canReview(a) ? '送审会通知所选评审人。' : '完成评审后请刷新状态。')),
         s && h('small',null,'请求编号 ',h('code',{'data-i18n-ignore':''},s.request_id))),
-      unresolved(a) ? h('button',{type:'button',disabled:!!a.busy,onClick:actions.receipt},'查询原回执') :
+      unresolved(a) || (a.loginRequired && lookup) ? h('button',{type:'button',disabled:!!a.busy,onClick:actions.receipt},'查询原回执') :
+        a.loginRequired ? h('button',{type:'button',class:'pri',onClick:actions.reload},'已登录，刷新状态') :
         (script && merged(a) || effective && !scripted) ? h('button',{type:'button',class:'pri',onClick:actions.close},'查看团队用例') :
         script && verifying(a) ? h('button',{type:'button',class:'pri',disabled:blocked,onClick:actions.check},'刷新本次验证') :
         !lookup && (creating || script || canReview(a)) && h('button',{type:'submit',class:'pri',

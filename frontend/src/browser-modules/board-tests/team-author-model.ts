@@ -57,7 +57,7 @@ export interface Submission {
 }
 export interface Author {
   tab:'new' | 'lookup' | 'review' | 'script';
-  busy:string; notice:string; warning:string; dirty:boolean; scriptDirty:boolean;
+  busy:string; notice:string; warning:string; dirty:boolean; scriptDirty:boolean; loginRequired?:boolean;
   options?:Options; draft:Draft; code:string; snapshot?:Snapshot;
   reviewers?:Reviewer[]; chosen:string[]; reviewName:string; remark:string;
   reviewMode:'self'|'request'; decision?:Decision; reviewComment:string;

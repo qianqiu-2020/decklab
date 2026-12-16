@@ -182,6 +182,9 @@ function fixture() {
     }
     if (params.view !== 'authoring') return reply({...base,cases:[entry],total:1,page:1,page_size:20});
     f.reads.push(params);
+    if (f.expireRead === params.action) {
+      return Response.json({error:'authentication required',code:'unauthorized'},{status:401});
+    }
     switch (params.action) {
       case 'options':
         if (f.slow) return new Promise(resolve => {
@@ -510,11 +513,15 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await rpc('Emulation.setDeviceMetricsOverride',{width:1440,height:960,deviceScaleFactor:1,mobile:false});
   await evaluate("press('复制需求给 TitanX AI');authorFixture.accept=false;press('在 TitanX 创建用例')");
   assert.equal(await evaluate('authorFixture.writes.length'),0);
-  await evaluate("authorFixture.accept=true;press('在 TitanX 创建用例')");
+  await evaluate("authorFixture.expireRead='receipt';authorFixture.accept=true;press('在 TitanX 创建用例')");
+  await ready("!!q('.ta-bottom [href=\"/login\"]') && q('.ta-bottom').textContent.includes('查询原回执')",
+    'session expired during recovery of a lost creation response');
+  assert.equal(await evaluate("q('#team-author fieldset').disabled"),true);
+  await evaluate("authorFixture.expireRead='';press('查询原回执')");
   await ready("!!q('[name=review_name]') && !q('#team-author fieldset').disabled",'restored creation receipt');
   const first = await evaluate('authorFixture');
   assert.equal(first.writes.length,1);
-  assert.equal(first.reads.filter(r => r.action === 'receipt' && r.request_id === first.writes[0].request_id).length,1);
+  assert.equal(first.reads.filter(r => r.action === 'receipt' && r.request_id === first.writes[0].request_id).length,2);
   assert.deepEqual(first.writes[0].projects,['dev']);
   assert.equal(first.writes[0].steps[0].expected,'出现命令提示符');
   assert.equal(first.writes[0].code_prefix,'OS_UI');
@@ -556,6 +563,18 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await evaluate("q('.ta-boards input').click()");
   await fits();
   await snap('personal-verify');
+  await evaluate("authorFixture.expireRead='devices';press('查设备')");
+  await ready("!!q('.ta-bottom [href=\"/login\"]') && q('#team-author fieldset').disabled",'show login for expired owner');
+  assert.equal(await evaluate("q('.ta-bottom a').target"),'_blank');
+  assert.equal(await evaluate("q('#team-author [name=script]').value"),shell);
+  assert.equal(await evaluate("!!q('.ta-boards input:checked')"),false);
+  await fits();
+  await snap('login-required');
+  await evaluate("authorFixture.expireRead='';press('已登录，刷新状态')");
+  await ready("!!q('.ta-boards input') && !q('#team-author fieldset').disabled",'restore script editor after login');
+  assert.equal(await evaluate("q('#team-author [name=script]').value"),shell);
+  assert.equal(await evaluate("!!q('.ta-boards input:checked')"),false);
+  assert.equal(await evaluate('authorFixture.writes.length'),2,'sign-in never submits a script');
   await evaluate("fill('#team-author [name=target]','board')");
   await ready(radios + '.length===4','change to board script');
   assert.deepEqual(await evaluate(radios + '.map(d=>d.disabled)'),[false,true,false,true]);
