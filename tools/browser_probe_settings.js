@@ -54,11 +54,13 @@ module.exports = async function probeSettings({evaluate, rpc, out, posts, fixtur
   await oldGet.received();
   const currentGet = defer('GET');
   await evaluate(close + '; ' + open); // native close event is queued after reopening.
-  await currentGet({result:{mode:'linux', default_command:literal, login_os_family:'buildroot'}});
+  await currentGet({result:{mode:'linux', default_command:literal, login_os_family:'buildroot', console_login_source:'os'}});
   await waitReady();
   assert.equal(await evaluate(id('default-command') + '.textContent'), literal);
   assert.equal(await evaluate(id('default-command') + ".querySelector('img')"), null);
   assert.match(await evaluate(id('os') + '.textContent'), /Buildroot/);
+  assert.match(await evaluate(id('login-policy') + '.textContent'), /工位为该系统配置/);
+  fs.writeFileSync(path.join(out, 'ui-probe-login-source.png'), Buffer.from((await rpc('Page.captureScreenshot', {format:'png'})).data, 'base64'));
   await setMode('custom');
   await setDraft(draft);
   await oldGet({result:{mode:'manual', default_command:'retired dialog'}});

@@ -185,7 +185,7 @@ let station, chrome, ws;
   const output = process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'build','settings-ui'); fs.mkdirSync(output,{recursive:true});
   const serialShot = await rpc('Page.captureScreenshot',{format:'png'});
   fs.writeFileSync(path.join(output, 'settings-serial-exclusions.png'), Buffer.from(serialShot.data, 'base64'));
-  await evaluate(`document.querySelector('.settings-login-defaults').closest('details').open = true`);
+  assert.ok(await evaluate(`!!document.querySelector('.settings-os-login-heading').getClientRects().length`));
   await clickAction('添加系统登录配置');
   assert.equal(await evaluate('document.activeElement.dataset.login'), 'os');
   await enter('.settings-os-login [data-login=os]', 'ubuntu');
@@ -197,9 +197,45 @@ let station, chrome, ws;
     {ubuntu:{ssh_user:'fixture', ssh_password:{$redacted:true}}});
   assert.equal(await sizeValue('.settings-os-login [data-login=ssh_password]'), '');
   assert.match(await evaluate('document.querySelector(".settings-os-login [data-login=ssh_password]").placeholder'), /已设置/);
+  for (const id of ['Bianbu', 'Debian']) {
+    await clickAction('添加系统登录配置');
+    const row = '.settings-os-login:last-child ';
+    await enter(row + '[data-login=os]', id);
+    await enter(row + '[data-login=console_user]', 'fixture');
+    await enter(row + '[data-login=console_password]', 'fixture-' + id);
+  }
+  await clickAction('保存配置');
+  await wait('document.querySelectorAll(".settings-os-login [data-login=os][readonly]").length === 3');
+  const savedLogins = (await (await fetch(address + '/api/settings')).json()).configuration.documents.profiles.login_defaults;
+  assert.deepEqual(savedLogins, {
+    bianbu:{console_user:'fixture', console_password:{$redacted:true}},
+    debian:{console_user:'fixture', console_password:{$redacted:true}},
+    ubuntu:{ssh_user:'fixture', ssh_password:{$redacted:true}},
+  });
+  assert.ok(await evaluate(`[...document.querySelectorAll('.settings-os-login input[type=password]')].every(input => !input.value)`));
+  await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.settings-os-login')].find(el => el.querySelector('[data-login=os]').value === 'bianbu');
+    row.scrollIntoView({block:'center'});
+  })()`);
+  const loginShot = await rpc('Page.captureScreenshot',{format:'png'});
+  fs.writeFileSync(path.join(output,'settings-login-defaults.png'), Buffer.from(loginShot.data,'base64'));
+  await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.settings-os-login')].find(el => el.querySelector('[data-login=os]').value === 'bianbu');
+    const input = row.querySelector('[data-login=console_password]');
+    input.value = 'fixture-updated';
+    input.dispatchEvent(new Event('input'));
+  })()`);
+  await clickAction('保存配置');
+  await wait(`[...document.querySelectorAll('.settings-os-login input[type=password]')].every(input => !input.value)`);
+  const updated = readSaved().documents.profiles.login_defaults;
+  assert.equal(updated.bianbu.console_password, 'fixture-updated');
+  assert.equal(updated.debian.console_password, 'fixture-Debian');
+  assert.equal(updated.ubuntu.ssh_password, 'fixture-password');
   await click('#settings-tab-access');
   await evaluate('DeckLabI18n.setLocale("en")');
   await wait('document.querySelector("#settings-tab-access").textContent === "Access & sharing"');
+  await wait('document.querySelector("#settings-tab-advanced").textContent === "Advanced"');
+  await wait('document.querySelector(".settings-os-login-heading").textContent.includes("Add OS credentials")');
   await wait('document.querySelector("[data-field=SERIAL_EXCLUDE_PORTS]").textContent.includes("Excluded serial ports")');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   for (const [name,width,height] of [['desktop',1360,1000],['mobile',390,844]]) {

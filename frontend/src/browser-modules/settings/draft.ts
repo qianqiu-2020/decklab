@@ -103,7 +103,7 @@ function loginValues(rows: LoginRow[]): [string, ProfileDefaults[string]][] {
         entry[password] = secret || (row.masked[password] ? maskedValue : '');
       }
     }
-    return [row.os.trim(), entry];
+    return [row.os.trim().toLowerCase(), entry];
   });
 }
 

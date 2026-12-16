@@ -341,8 +341,11 @@ func (s *Station) probeSettings(r request) (object, error) {
 	if e != nil {
 		return nil, e
 	}
-	c := login.console
-	return object{"mode": base.probe, "command": base.command, "connection_id": v.a.id, "default_command": stationshell.Probe, "login_os_family": family, "console_login_override": c.override || c.user != "root" || c.password != "bianbu"}, nil
+	return object{
+		"mode": base.probe, "command": base.command, "connection_id": v.a.id,
+		"default_command": stationshell.Probe, "login_os_family": family,
+		"console_login_source": login.consoleSource, "console_login_override": login.console.override,
+	}, nil
 }
 
 func (s *Station) rename(r request) (object, error) {

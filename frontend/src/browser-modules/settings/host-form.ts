@@ -65,10 +65,10 @@ const loginDefaultsTable = [
     ['在设备页填写', '使用镜像实际开通的 SSH 账号。']],
   ['Bianbu', ['root', '使用 DeckLab 的 Bianbu 默认密码。'],
     ['root', '使用 DeckLab 的 Bianbu 默认密码。']],
-  ['Buildroot', ['root', '镜像要求密码时，使用控制机的串口默认密码。'],
+  ['Buildroot', ['工位通用账号', '使用下方的串口账号和密码。'],
     ['取决于镜像', '确认 SSH 服务运行后才尝试默认账号。']],
-  ['系统未识别', ['控制机默认值', '使用下方的串口账号和密码。'],
-    ['控制机默认值', '优先尝试下方的 SSH 账号和密码。']],
+  ['系统未识别', ['工位通用账号', '使用下方的串口账号和密码。'],
+    ['工位通用账号', '优先尝试下方的 SSH 账号和密码。']],
 ] as const;
 
 function LoginEntry({view, row, onChange}: DraftProps & {row: LoginRow}) {
@@ -87,7 +87,7 @@ function LoginEntry({view, row, onChange}: DraftProps & {row: LoginRow}) {
           h('label', null, passLabel, h('input', {'data-login':password, type:'password', autocomplete:'new-password',
             value:row.values[password], placeholder:row.masked[password] ? '已设置 · 留空保留' : '',
             onInput:event => { row.values[password] = event.currentTarget.value; onChange(); }})),
-          h('button', {type:'button', onClick:() => {
+          h('button', {type:'button', hidden:!row.values[password] && !row.masked[password], onClick:() => {
             row.values[password] = ''; delete row.masked[password]; onChange();
           }}, '清空'))))));
 }
@@ -95,23 +95,27 @@ function LoginEntry({view, row, onChange}: DraftProps & {row: LoginRow}) {
 function LoginDefaults({view, controls, onChange}: DraftProps & {controls: ComponentChildren}) {
   const entries = view.draft.login;
   return h(Fragment, null,
-    h('p', null, '下表是内置登录规则。可在下方覆盖控制机默认值。单块板已保存的 SSH 账号优先。'),
-    h('table', {className:'settings-login-defaults'},
-      h('thead', null, h('tr', null, ['板端系统','串口登录','SSH 登录'].map(label => h('th', {key:label, scope:'col'}, label)))),
-      h('tbody', null, loginDefaultsTable.map(([title, serial, ssh]) => h('tr', {key:title},
-        h('th', {scope:'row'}, title), h('td', null, h('strong', null, serial[0]), h('small', null, serial[1])),
-        h('td', null, h('strong', null, ssh[0]), h('small', null, ssh[1])))))),
+    h('p', null, '可分别为 Bianbu、Debian 等系统设置串口和 SSH 账号。单板或接口的专用账号优先。'),
+    h('details', null, h('summary', null, '查看内置登录规则'),
+      h('table', {className:'settings-login-defaults'},
+        h('thead', null, h('tr', null, ['板端系统','串口登录','SSH 登录'].map(label => h('th', {key:label, scope:'col'}, label)))),
+        h('tbody', null, loginDefaultsTable.map(([title, serial, ssh]) => h('tr', {key:title},
+          h('th', {scope:'row'}, title), h('td', null, h('strong', null, serial[0]), h('small', null, serial[1])),
+          h('td', null, h('strong', null, ssh[0]), h('small', null, ssh[1]))))))),
     entries ? h(Fragment, null,
-      h('h4', {className:'settings-os-login-heading'}, '按系统配置账号'),
+      h('div', {className:'settings-os-login-heading settings-os-login-title'},
+        h('h4', null, '按系统配置账号'),
+        h('button', {type:'button', onClick:() => {
+          const row = loginRow(++view.nextLoginId, '', {});
+          entries.push(row); onChange();
+          document.getElementById('settings-login-os-' + row.id)?.focus();
+        }}, '添加系统登录配置')),
       h('p', null, '选择或填写 /etc/os-release 中的 ID。账号留空时沿用该通道的默认规则。'),
       h('datalist', {id:'settings-login-os-ids'}, ['debian','bianbu','buildroot','ubuntu'].map(value => h('option', {key:value, value}))),
-      h('div', null, entries.map(row => h(LoginEntry, {key:row.id, view, row, onChange}))),
-      h('button', {type:'button', onClick:() => {
-        const row = loginRow(++view.nextLoginId, '', {});
-        entries.push(row); onChange();
-        document.getElementById('settings-login-os-' + row.id)?.focus();
-      }}, '添加系统登录配置')) : null,
-    h('details', {className:'settings-login-overrides'}, h('summary', null, '控制机登录默认值'), controls));
+      h('div', null, entries.map(row => h(LoginEntry, {key:row.id, view, row, onChange})))) : null,
+    h('details', {className:'settings-login-overrides'}, h('summary', null, '工位通用账号'),
+      h('p', null, '仅当系统未识别，或该系统没有配置和内置串口账号时，才使用这里的串口账号。'),
+      controls));
 }
 
 function GroupPart({view, group, part, onChange, onOpenTitanX, onCopyPassword}: DraftProps & {

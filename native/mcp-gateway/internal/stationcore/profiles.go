@@ -33,6 +33,7 @@ type profile struct {
 	probe, command string
 	automatic      bool
 	console, ssh   credentials
+	consoleSource  string
 }
 type Profiles struct {
 	named       map[string]profile
@@ -164,7 +165,6 @@ func loadProfiles(lookup func(string) (string, bool)) (*Profiles, error) {
 	p := defaultProfile(Settings{n("BAUD", 115200), n("DATA_BITS", 8), n("STOP_BITS", 1), get("PARITY", "N"), get("FLOW_CONTROL", "none")})
 	p.ssh.user, p.ssh.password = get("SSH_USER", p.ssh.user), get("SSH_PASSWORD", p.ssh.password)
 	p.console.user, p.console.password = get("CONSOLE_USER", p.ssh.user), get("CONSOLE_PASSWORD", p.ssh.password)
-	_, p.console.override = lookup("DECKLAB_CONSOLE_PASSWORD")
 	p.probe, p.command = get("PROBE", "linux"), get("PROBE_COMMAND", "")
 	switch get("AUTO_CONFIGURE_SSH", strconv.FormatBool(p.probe == "linux")) {
 	case "1", "true":
@@ -273,28 +273,43 @@ func (b *Profiles) resolve(serial, port string) profile {
 	if b == nil {
 		return defaultProfile(DefaultSettings())
 	}
-	name := b.board[serial]
+	name, source := b.board[serial], "board"
 	if name == "" {
-		name = b.port[port]
+		name, source = b.port[port], "port"
 	}
 	if name == "" {
-		name = b.fallback
+		return b.named[b.fallback]
 	}
-	return b.named[name]
+	p := b.named[name]
+	if p.console.override {
+		p.consoleSource = source
+	}
+	return p
 }
 func (b *Profiles) login(p profile, family string) profile {
+	var defaults map[string]credentials
 	if b != nil {
-		for name, c := range b.logins[family] {
-			if name == "console" && !p.console.override {
-				p.console = c
-			}
-			if name == "ssh" && !p.ssh.override {
-				p.ssh = c
-			}
-		}
+		defaults = b.logins[family]
 	}
-	if family == "debian" && p.console == (credentials{"root", "bianbu", false}) {
-		p.console.password = "debian"
+	if c, ok := defaults["ssh"]; ok && !p.ssh.override {
+		p.ssh = c
+	}
+	// An explicitly bound board or port wins. Station-wide credentials
+	// (including the fallback profile) only cover systems without a default.
+	if p.consoleSource != "" {
+		return p
+	}
+	if c, ok := defaults["console"]; ok {
+		p.console, p.consoleSource = c, "os"
+	} else {
+		switch family {
+		case "bianbu":
+			p.console, p.consoleSource = credentials{user: "root", password: "bianbu"}, "builtin"
+		case "debian":
+			p.console, p.consoleSource = credentials{user: "root", password: "debian"}, "builtin"
+		default:
+			p.consoleSource = "station"
+		}
 	}
 	return p
 }

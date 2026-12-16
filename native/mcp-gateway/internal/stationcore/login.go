@@ -4,19 +4,20 @@ package stationcore
 
 import (
 	"context"
-	"decklab/mcp-gateway/internal/stationshell"
-	"decklab/mcp-gateway/internal/stationtask"
 	"encoding/json"
 	"regexp"
 	"strings"
 	"sync/atomic"
+
+	"decklab/mcp-gateway/internal/stationshell"
+	"decklab/mcp-gateway/internal/stationtask"
 )
 
-// Only the existing capture loop writes the banner. Login and display read an
-// immutable sample. A reboot discards the old family before another attempt.
+// The reader publishes an immutable observation. A verified reader handoff
+// can retain it, but never the prompt, terminal input or login credentials.
 type banner struct {
-	family   string
-	observed float64
+	Family   string  `json:"family"`
+	Observed float64 `json:"observed"`
 }
 type banners struct {
 	last atomic.Pointer[banner]
@@ -94,8 +95,8 @@ func (s *Station) loginProfile(ctx context.Context, v view, p profile) (profile,
 	if v.a != nil {
 		recent = v.a.banners.last.Load()
 	}
-	if recent != nil && recent.observed >= written {
-		family = recent.family
+	if recent != nil && recent.Observed >= written {
+		family = recent.Family
 	} else if v.b != nil {
 		ts, ok := v.b.info["ts"].(float64)
 		if ok && ts >= written && text(v.b.info, "os_id") != "" {
@@ -104,7 +105,7 @@ func (s *Station) loginProfile(ctx context.Context, v view, p profile) (profile,
 	}
 	family = strings.ToLower(strings.Trim(strings.TrimSpace(family), "'\""))
 	book := s.config.Profiles
-	if family != "bianbu" && family != "debian" && family != "buildroot" && (book == nil || book.logins[family] == nil) {
+	if family != "bianbu" && family != "debian" && family != "buildroot" && family != "ubuntu" && (book == nil || book.logins[family] == nil) {
 		family = ""
 	}
 	return book.login(p, family), family, nil
@@ -115,11 +116,13 @@ func (j *job) console() (console, error) {
 	if e != nil {
 		return console{}, e
 	}
-	login, _, e := j.s.loginProfile(j.ctx, v, p)
-	if e != nil {
-		return console{}, e
-	}
-	return console{ctx: j.ctx, a: v.a, settings: consoleSettings{login.ending, login.console.user, login.console.password, login.probe == "manual"}, guard: func(ctx context.Context) error {
+	// The OS banner may arrive while the job waits for the login prompt.
+	// Resolve once at that prompt and use the same pair for the whole exchange.
+	settings := consoleSettings{ending: p.ending, manual: p.probe == "manual", login: func(ctx context.Context) (credentials, error) {
+		login, _, err := j.s.loginProfile(ctx, v, p)
+		return login.console, err
+	}}
+	return console{ctx: j.ctx, a: v.a, settings: settings, guard: func(ctx context.Context) error {
 		if j.automatic {
 			if err := j.checkAuto(); err != nil {
 				return err

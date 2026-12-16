@@ -35,6 +35,7 @@ type readerRetry struct {
 	port   stationuart.Port
 	board  *board
 	until  time.Time
+	banner *banner
 	screen json.RawMessage
 	grid   json.RawMessage
 }
@@ -53,7 +54,10 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port) {
 	if s.retries == nil {
 		s.retries = make(map[string]readerRetry)
 	}
-	s.retries[a.port.Key] = readerRetry{a.port, a.board, a.readFailedAt.Add(adoptionSeconds * time.Second), a.snapshot, a.snapshotGeometry()}
+	s.retries[a.port.Key] = readerRetry{
+		port: a.port, board: a.board, until: a.readFailedAt.Add(adoptionSeconds * time.Second),
+		banner: a.banners.last.Load(), screen: a.snapshot, grid: a.snapshotGeometry(),
+	}
 }
 
 // Only an observed connection can select a board profile before opening.
@@ -66,7 +70,7 @@ func (s *Station) readerBoard(ctx context.Context, p stationuart.Port) (*board, 
 	eligible := func() bool { return s.prior.eligible(epoch(), uptime()) }
 	if r, retry := s.retries[p.Key]; retry {
 		eligible = func() bool { return r.matches(p, time.Now()) }
-		v.Serial, v.Screen, v.Geometry = r.board.record.Serial, r.screen, r.grid
+		v.Serial, v.Banner, v.Screen, v.Geometry = r.board.record.Serial, r.banner, r.screen, r.grid
 		ok = eligible() && s.boards[v.Serial] == r.board
 	}
 	b := s.boards[v.Serial]

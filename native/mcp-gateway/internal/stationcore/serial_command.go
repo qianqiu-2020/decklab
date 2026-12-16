@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/stationshell"
+	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
@@ -55,8 +56,9 @@ type console struct {
 	settings    consoleSettings
 }
 type consoleSettings struct {
-	ending, user, password string
-	manual                 bool
+	ending string
+	manual bool
+	login  func(context.Context) (credentials, error)
 }
 
 func (c console) write(line string) error {
@@ -214,11 +216,18 @@ func (c console) ensure() error {
 			break
 		}
 	}
-	if !login || c.settings.user == "" {
+	if !login || c.settings.login == nil {
 		return problem(409, "serial shell not ready")
 	}
+	account, e := c.settings.login(c.ctx)
+	if e != nil {
+		return e
+	}
 	start := a.stream.cursor()
-	if e := c.write(c.settings.user + a.newline); e != nil {
+	if account.user == "" || !loginPrompt.MatchString(stationshell.Clean(a.stream.read(c.ctx, 0, "tail", 2048, 0).Data)) {
+		return problem(409, "serial shell not ready")
+	}
+	if e := c.write(account.user + a.newline); e != nil {
 		return e
 	}
 	i, e := c.prompt(start, 12*time.Second, deniedPrompt, shellPrompt, secretPrompt)
@@ -229,10 +238,10 @@ func (c console) ensure() error {
 		return nil
 	}
 	if i != 2 {
-		return problem(409, "serial login refused")
+		return problem(409, stationtask.SerialLoginRefused)
 	}
 	start = a.stream.cursor()
-	if e := c.write(c.settings.password + a.newline); e != nil {
+	if e := c.write(account.password + a.newline); e != nil {
 		return e
 	}
 	i, e = c.prompt(start, 20*time.Second, deniedPrompt, shellPrompt)
@@ -240,7 +249,7 @@ func (c console) ensure() error {
 		return e
 	}
 	if i != 1 {
-		return problem(409, "serial login refused")
+		return problem(409, stationtask.SerialLoginRefused)
 	}
 	return nil
 }

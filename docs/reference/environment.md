@@ -183,11 +183,18 @@ source setup, see the [MCP guide](../modules/mcp.md#启动故障与日志).
 | `DECKLAB_FLOW_CONTROL` | none | none, rtscts, xonxoff |
 | `DECKLAB_NEWLINE` | auto | auto, cr, lf, crlf; generated shell command endings |
 | `DECKLAB_SSH_USER` / `DECKLAB_SSH_PASSWORD` | root / development default | SSH credentials |
-| `DECKLAB_CONSOLE_USER` / `DECKLAB_CONSOLE_PASSWORD` | SSH credentials | Separate serial login credentials |
+| `DECKLAB_CONSOLE_USER` / `DECKLAB_CONSOLE_PASSWORD` | SSH credentials | Serial fallback for an unknown OS or one without a serial login rule |
 | `DECKLAB_PROBE` | linux | linux, custom or manual |
 | `DECKLAB_PROBE_COMMAND` | empty | POSIX script when `DECKLAB_PROBE=custom`; at most 16 KiB |
 | `DECKLAB_AUTO_CONFIGURE_SSH` | 1 for linux; 0 otherwise | Legacy serial root-provisioning permission; 0, 1, false, true. Normal SSH opens never change board credentials or policy |
 | `DECKLAB_PROFILES` | unset | UTF-8 JSON profile file path; at most 64 KiB |
+
+For serial identification, an explicit login in the selected board or port
+profile takes priority over the station's `login_defaults` entry for the OS.
+Without either, Bianbu and Debian use their respective built-in accounts.
+The fallback profile and environment supply the remaining cases. A rejection
+ends the login attempt. Set custom accounts for individual systems under
+**System settings → Serial & login → Login defaults**.
 
 A normal SSH connection first uses
 the account and password saved on the server for that board's serial. Saved

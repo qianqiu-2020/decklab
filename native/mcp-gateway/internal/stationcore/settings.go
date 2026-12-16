@@ -24,13 +24,13 @@ func NewSettings(base, node string) *stationsettings.Service {
 // collector code as startup. Never write files or change the process env.
 func ValidateProfiles(env map[string]string, docs object) error {
 	var opts Options
-	return opts.loadProposed(env, docs, true)
+	return opts.loadProposed(env, docs)
 }
 
-func (o *Options) loadProposed(env map[string]string, docs object, consoleOverride bool) error {
+func (o *Options) loadProposed(env map[string]string, docs object) error {
 	lookup := func(name string) (string, bool) {
 		key := strings.TrimPrefix(name, "DECKLAB_")
-		if key == "PROFILES" || key == "CONSOLE_PASSWORD" && !consoleOverride {
+		if key == "PROFILES" {
 			return "", false
 		}
 		value, ok := env[key]
@@ -78,8 +78,7 @@ func (o *Options) LoadSettings() error {
 	if worker := os.Getenv("DECKLAB_TERMINAL_GO_WORKER"); worker != "" {
 		o.TerminalWorker = worker
 	}
-	_, override := os.LookupEnv("DECKLAB_CONSOLE_PASSWORD")
-	return o.loadProposed(env, o.Settings.Documents(), override || o.Settings.Saved("CONSOLE_PASSWORD"))
+	return o.loadProposed(env, o.Settings.Documents())
 }
 
 func (s *Station) serveSettings(w http.ResponseWriter, raw *http.Request, r request) bool {

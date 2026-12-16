@@ -27,6 +27,7 @@ type priorConnection struct {
 	Device   string          `json:"dev"`
 	Serial   string          `json:"serial"`
 	Identity []uint64        `json:"identity"`
+	Banner   *banner         `json:"login_banner,omitempty"`
 	Screen   json.RawMessage `json:"terminal_snapshot,omitempty"`
 	Geometry json.RawMessage `json:"terminal_geometry,omitempty"`
 }
@@ -123,6 +124,19 @@ func readHandoff(path string, now, tick float64, boot string) (handoff, error) {
 	for _, v := range record.Connections {
 		if v.Key == "" || v.Serial == "" || v.Device == "" || len(v.Identity) != 3 || h.byPath[v.Key].Key != "" || serials[v.Serial] {
 			return empty, nil
+		}
+		// Only the families recognized by the serial parser are observations.
+		// Never let a saved hint select an arbitrary custom login profile or
+		// give old evidence a new timestamp when restarting the collector.
+		if b := v.Banner; b != nil {
+			switch b.Family {
+			case "bianbu", "debian", "buildroot", "ubuntu":
+				if b.Observed <= 0 || b.Observed > h.created {
+					v.Banner = nil
+				}
+			default:
+				v.Banner = nil
+			}
 		}
 		serials[v.Serial] = true
 		h.byPath[v.Key] = v

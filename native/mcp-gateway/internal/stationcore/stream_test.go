@@ -94,6 +94,20 @@ func TestDiskLogEncodingAndPrivacy(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+func TestHandoffRejectsInvalidLoginBanner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "handoff.json")
+	for _, hint := range []string{`{"family":"bianbu","observed":101}`, `{"family":"debian","observed":0}`, `{"family":"custom","observed":99}`} {
+		raw := fmt.Sprintf(`{"version":1,"boot_id":"boot","created":100,"connections":[{"by_path":"usb-a","dev":"demo","serial":"demo","identity":[4,5,6],"login_banner":%s}]}`, hint)
+		if e := os.WriteFile(path, []byte(raw), 0600); e != nil {
+			t.Fatal(e)
+		}
+		h, e := readHandoff(path, 105, 90, "boot")
+		if e != nil || h.byPath["usb-a"].Serial != "demo" || h.byPath["usb-a"].Banner != nil {
+			t.Fatal("invalid observation changed the handoff or was accepted")
+		}
+	}
+}
+
 func TestHandoffPreviousFormatAndRollback(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "handoff.json")
 	p := stationuart.Port{Key: "usb-a", Device: "demo", Identity: [3]uint64{4, 5, 6}}

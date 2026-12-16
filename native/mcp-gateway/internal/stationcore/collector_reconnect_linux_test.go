@@ -57,6 +57,9 @@ func TestCollectorHandoffProfile(t *testing.T) {
 	for _, state := range []string{"confirmed", "expired", "conflict", "unknown", "replaced"} {
 		t.Run(state, func(t *testing.T) {
 			s, p := readerFixture(t)
+			prior := s.prior.byPath["slot"]
+			prior.Banner = &banner{Family: "bianbu", Observed: 10}
+			s.prior.byPath["slot"] = prior
 			want := ""
 			switch state {
 			case "confirmed":
@@ -76,6 +79,9 @@ func TestCollectorHandoffProfile(t *testing.T) {
 				p = virtualPort(t, s.config.Directory, "slot")
 			}
 			a := assertReader(t, s, p, want)
+			if got := a.banners.last.Load(); want != "" && got != prior.Banner || want == "" && got != nil {
+				t.Fatal("unexpected OS observation after handoff")
+			}
 			p.feed(t, "first\r\n")
 			awaitBytes(t, a, "first\r\n")
 		})
@@ -123,6 +129,8 @@ func TestCollectorReadFailure(t *testing.T) {
 			} else {
 				old = failReader(t, s, old)
 			}
+			hint := &banner{Family: "debian", Observed: 20}
+			old.banners.last.Store(hint)
 			want := ""
 			switch state {
 			case "same":
@@ -168,6 +176,9 @@ func TestCollectorReadFailure(t *testing.T) {
 				}
 			}
 			next := assertReader(t, s, p, want)
+			if got := next.banners.last.Load(); want != "" && got != hint || want == "" && got != nil {
+				t.Fatal("unexpected OS observation after reader replacement")
+			}
 			if next.id == old.id || s.current(view{old, old.board}) || len(s.retries) != 0 {
 				t.Fatal("stale reader or authority retained")
 			}

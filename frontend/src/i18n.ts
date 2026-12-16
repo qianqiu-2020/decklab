@@ -776,9 +776,19 @@
     '内置 Linux 探测': 'Built-in Linux probe', '查看内置探测命令': 'Show built-in probe command',
     '当前识别为 Debian': 'Detected system: Debian', '当前识别为 Bianbu': 'Detected system: Bianbu',
     '当前识别为 Buildroot': 'Detected system: Buildroot', '当前系统类型待识别': 'System type pending',
-    '自动登录按 Debian 的默认账号处理。': 'Automatic serial login uses Debian defaults.',
-    '自动登录按 Bianbu 的默认账号处理。': 'Automatic serial login uses Bianbu defaults.',
-    '自动登录按 Buildroot 的默认账号处理。': 'Automatic serial login uses Buildroot defaults.',
+    '当前识别为 Ubuntu': 'Detected system: Ubuntu',
+    '自动登录使用 Debian 内置串口账号。': 'Automatic login uses the built-in Debian serial account.',
+    '自动登录使用 Bianbu 内置串口账号。': 'Automatic login uses the built-in Bianbu serial account.',
+    '自动登录使用这块板的专用串口账号。': 'Automatic login uses the serial account configured for this board.',
+    '自动登录使用这个接口的专用串口账号。': 'Automatic login uses the serial account configured for this port.',
+    '自动登录使用工位为该系统配置的串口账号。': 'Automatic login uses the serial account configured for this OS on the station.',
+    '自动登录使用工位通用串口账号。': 'Automatic login uses the station fallback serial account.',
+    '可在「系统配置 → 串口与登录 → 登录默认值」为不同系统设置账号。':
+      'Set accounts for each OS under System settings → Serial & login → Login defaults.',
+    '专用账号优先于系统默认值。请在「系统配置 → 高级 → 板卡配置与图形接入」核对。':
+      'This account takes priority over OS defaults. Check System settings → Advanced → Board profiles & remote desktop.',
+    '板卡拒绝串口登录。请在「设备 → 探测设置」核对账号来源，或手动登录后再识别。':
+      'The board rejected serial login. Check the account source under Device → Probe settings, or sign in manually and identify the board again.',
     '自动登录使用已配置的串口凭据。': 'Automatic serial login uses the configured serial credentials.',
     '自动登录会先根据启动输出判断系统。': 'Automatic serial login identifies the system from boot output first.',
     '内置探测在登录后读取设备身份和系统信息。': 'The built-in probe reads device identity and system information after login.',
@@ -2009,7 +2019,7 @@
     '导出包含设备标签与端口探测覆盖': 'Include labels and port probes in export',
     '系统配置': 'System settings', '访问与 MCP': 'Access and MCP',
     '访问与共享': 'Access & sharing', '网页登录': 'Web access', 'AI 接入（MCP）': 'AI access (MCP)',
-    '高级访问设置': 'Advanced access settings', '串口与登录': 'Serial & login', '串口连接': 'Serial connection',
+    '高级': 'Advanced', '高级访问设置': 'Advanced access settings', '串口与登录': 'Serial & login', '串口连接': 'Serial connection',
     '日志与文件': 'Logs & files', '日志保留': 'Log retention', '传输与会话限额': 'Transfer & session limits',
     '刷机与接线': 'Flashing & wiring', '高级刷机设置': 'Advanced flashing settings', '管理接线': 'Manage wiring',
     '本地镜像导入': 'Local image import', '使用 rapidgzip 加速解压': 'Speed up decompression with rapidgzip',
@@ -2078,15 +2088,16 @@
     '允许从串口设置 root SSH': 'Allow root SSH setup over serial',
     '仅在内置 Linux 探测模式下可用。手动触发后会设置板端 root 密码和 SSH 服务策略。':
       'Available with the built-in Linux probe. Starting setup manually sets the board root password and SSH policy.',
-    '下表是内置登录规则。可在下方覆盖控制机默认值。单块板已保存的 SSH 账号优先。':
-      'These are the built-in login rules. Override controller defaults below. Saved SSH credentials for the board take priority.',
-    '板端系统': 'Board OS', '串口登录': 'Serial login', 'SSH 登录': 'SSH login', '控制机登录默认值': 'Controller login defaults',
+    '可分别为 Bianbu、Debian 等系统设置串口和 SSH 账号。单板或接口的专用账号优先。':
+      'Set serial and SSH accounts for each OS, such as Bianbu or Debian. Board and port accounts take priority.',
+    '查看内置登录规则': 'View built-in login rules',
+    '板端系统': 'Board OS', '串口登录': 'Serial login', 'SSH 登录': 'SSH login', '工位通用账号': 'Station fallback accounts',
+    '仅当系统未识别，或该系统没有配置和内置串口账号时，才使用这里的串口账号。':
+      'This serial account applies only when the OS is unknown or has neither a configured nor a built-in serial account.',
     '在设备页填写': 'Enter on the device page', '取决于镜像': 'Depends on the image', '系统未识别': 'Unidentified OS',
-    '控制机默认值': 'Controller defaults',
     '使用 DeckLab 的 Debian 串口默认密码。': 'Uses the DeckLab default Debian serial password.',
     '使用镜像实际开通的 SSH 账号。': 'Use an SSH account enabled by the image.',
     '使用 DeckLab 的 Bianbu 默认密码。': 'Uses the DeckLab default Bianbu password.',
-    '镜像要求密码时，使用控制机的串口默认密码。': 'Uses the controller serial password if the image requests one.',
     '确认 SSH 服务运行后才尝试默认账号。': 'Tries the default account after confirming the SSH service is running.',
     '使用下方的串口账号和密码。': 'Uses the serial credentials below.',
     '优先尝试下方的 SSH 账号和密码。': 'Tries the SSH credentials below first.',

@@ -903,6 +903,21 @@ test('serial identification rechecks every queued connection and keeps independe
   assert.equal(h.sends().length, 0);
 });
 
+test('batch identification surfaces a rejected login on its own row without retrying', async () => {
+  const {dialog, button, receipt, submissions} = await serialIdentifyFixture(2);
+  button('选择全部待识别串口').click();
+  button('开始识别').click();
+  const [first, second] = submissions();
+  const error = '板卡拒绝串口登录。请在「设备 → 探测设置」核对账号来源，或手动登录后再识别。';
+  first.resolve({task:{...receipt(first, 'failed'), error, result:{code:'serial-login-refused', cleanup_confirmed:true}}});
+  second.resolve({task:receipt(second)});
+  await drain();
+  assert.equal(submissions().length, 2);
+  assert.ok(dialog.textContent.includes(error));
+  assert.match(dialog.textContent, /识别成功/);
+  assert.match(englishI18n().translate(error), /rejected serial login/);
+});
+
 test('serial identification only queries the original request after a lost reply and never adopts another connection', async () => {
   const {h, dialog, button, receipt, submissions} = await serialIdentifyFixture(2);
   button('选择全部待识别串口').click();
@@ -9326,6 +9341,19 @@ test('custom probe settings work before identification and save without running 
   h.get('probe-settings-save').click();
   const manual = h.take('/api/probe-settings', request => request.options.method === 'POST');
   assert.equal(manual.body.mode, 'manual'); assert.equal(manual.body.command, '');
+});
+
+test('probe settings show where the selected serial login comes from', async () => {
+  const h = await associationFixture();
+  for (const [source, rule] of [['os', /工位为该系统配置/], ['board', /这块板/], ['port', /这个接口/],
+    ['builtin', /Bianbu 内置/], ['station', /工位通用/]]) {
+    h.get('b-probe-settings').click();
+    h.take('/api/probe-settings').resolve({mode:'linux', login_os_family:source === 'station' ? 'ubuntu' : 'bianbu',
+      console_login_source:source, console_login_override:!['builtin', 'station'].includes(source)});
+    await drain();
+    assert.match(h.get('probe-settings-login-policy').textContent, rule);
+    h.get('probe-settings-close').click();
+  }
 });
 
 test('stale probe settings cannot alter another connection and saved commands remain literal', async () => {

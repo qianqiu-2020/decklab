@@ -441,8 +441,9 @@ async function until(check, description) {
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".settings-login-defaults tbody th"), x => x.textContent)'),
       ['Debian', 'Bianbu', 'Buildroot', '系统未识别']);
     assert.ok(await evaluate(`(() => { const table = document.querySelector('.settings-login-defaults');
-      table.closest('.settings-group').open = true;
-      return table.getBoundingClientRect().right <= innerWidth; })()`));
+      table.closest('details').open = true;
+      const rect = table.getBoundingClientRect();
+      return rect.width > 0 && rect.right <= innerWidth; })()`));
     assert.equal(await evaluate('document.querySelector("#setting-ssh-password").value'), '');
     await evaluate('document.querySelector("#settings-tab-storage").click()');
     assert.equal(await evaluate('document.querySelector("#setting-log-retention-days").value'), '0');

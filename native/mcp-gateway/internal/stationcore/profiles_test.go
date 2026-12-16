@@ -55,15 +55,65 @@ func TestProfileInvalidSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileConsoleDefaultsBySystem(t *testing.T) {
+	env := map[string]string{
+		"DECKLAB_CONSOLE_USER": "station", "DECKLAB_CONSOLE_PASSWORD": "fixture-common",
+		"DECKLAB_SSH_USER": "remote", "DECKLAB_SSH_PASSWORD": "fixture-remote",
+	}
+	base, err := loadProfiles(func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := parseProfiles(base.named["default"], []byte(`{
+		"profiles":{"fixed":{"console_user":"fixed"},"socket":{"console_user":"socket"}},
+		"boards":{"sample":"fixed"},"ports":{"slot":"socket"},
+		"login_defaults":{
+			"bianbu":{"console_user":"first","console_password":"fixture-one"},
+			"debian":{"console_user":"second","console_password":"fixture-two"},
+			"ubuntu":{"ssh_user":"custom","ssh_password":"fixture-ssh"}
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		book                                         *Profiles
+		serial, port, family, source, user, password string
+	}{
+		{book, "sample", "slot", "bianbu", "board", "fixed", "fixture-common"},
+		{book, "", "slot", "bianbu", "port", "socket", "fixture-common"},
+		{book, "", "other", "bianbu", "os", "first", "fixture-one"},
+		{book, "", "other", "debian", "os", "second", "fixture-two"},
+		{book, "", "other", "ubuntu", "station", "station", "fixture-common"},
+		{book, "", "other", "", "station", "station", "fixture-common"},
+		{base, "", "", "bianbu", "builtin", "root", "bianbu"},
+		{base, "", "", "debian", "builtin", "root", "debian"},
+		{base, "", "", "buildroot", "station", "station", "fixture-common"},
+	} {
+		p := tc.book.login(tc.book.resolve(tc.serial, tc.port), tc.family)
+		if p.console.user != tc.user || p.console.password != tc.password || p.consoleSource != tc.source {
+			t.Errorf("%q did not select the %s serial login", tc.family, tc.source)
+		}
+		wantSSH := "remote"
+		if tc.family == "ubuntu" {
+			wantSSH = "custom"
+		}
+		if p.ssh.user != wantSSH {
+			t.Errorf("%q changed SSH selection", tc.family)
+		}
+	}
+}
+
 func TestLoginRecentOSOnly(t *testing.T) {
 	b := banners{}
 	b.observe([]byte("Welcome to Deb"))
 	b.observe([]byte("ian GNU/Linux 13 demo\r\n"))
-	if b.last.Load() == nil || b.last.Load().family != "debian" {
+	if b.last.Load() == nil || b.last.Load().Family != "debian" {
 		t.Fatal("banner split")
 	}
 	b.observe([]byte("ordinary session\r\n"))
-	if b.last.Load().family != "debian" {
+	if b.last.Load().Family != "debian" {
 		t.Fatal("lost banner")
 	}
 	b.observe([]byte("U-Boot 2024.10\r\n"))
@@ -71,7 +121,7 @@ func TestLoginRecentOSOnly(t *testing.T) {
 		t.Fatal("stale banner survived reset")
 	}
 	b.observe([]byte("Welcome to Buildroot\r\n"))
-	if b.last.Load().family != "buildroot" {
+	if b.last.Load() == nil || b.last.Load().Family != "buildroot" {
 		t.Fatal("missing banner")
 	}
 }

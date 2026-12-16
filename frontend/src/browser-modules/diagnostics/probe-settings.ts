@@ -13,6 +13,7 @@ interface Settings {
   default_command?: string;
   login_os_family?: string;
   console_login_override?: boolean;
+  console_login_source?: string;
 }
 interface Editor {
   view: DeviceView; connectionId: string; target: string;
@@ -29,9 +30,16 @@ const {h, Fragment, render} = window.preact;
 const ui = window.DeckLabUI;
 const literal = {'data-i18n-ignore':''};
 const families = new Map([
-  ['debian', ['当前识别为 Debian', '自动登录按 Debian 的默认账号处理。']],
-  ['bianbu', ['当前识别为 Bianbu', '自动登录按 Bianbu 的默认账号处理。']],
-  ['buildroot', ['当前识别为 Buildroot', '自动登录按 Buildroot 的默认账号处理。']],
+  ['debian', ['当前识别为 Debian', '自动登录使用 Debian 内置串口账号。']],
+  ['bianbu', ['当前识别为 Bianbu', '自动登录使用 Bianbu 内置串口账号。']],
+  ['buildroot', ['当前识别为 Buildroot']],
+  ['ubuntu', ['当前识别为 Ubuntu']],
+]);
+const loginSources = new Map([
+  ['board', '自动登录使用这块板的专用串口账号。'],
+  ['port', '自动登录使用这个接口的专用串口账号。'],
+  ['os', '自动登录使用工位为该系统配置的串口账号。'],
+  ['station', '自动登录使用工位通用串口账号。'],
 ]);
 
 function canSave(state: Editor) {
@@ -42,7 +50,11 @@ function ProbeForm({state, actions}: {state: Editor; actions: Actions}) {
   const settings = state.settings;
   const builtin = state.mode === 'linux', custom = state.mode === 'custom';
   const locked = !settings || state.saving;
-  const [os, login] = families.get(settings?.login_os_family || '') || [];
+  const family = settings?.login_os_family || '';
+  const [os, login] = families.get(family) || [];
+  const source = settings?.console_login_source || '';
+  const policy = loginSources.get(source) ||
+    (settings?.console_login_override ? '自动登录使用已配置的串口凭据。' : login);
   return h(Fragment, null,
     h('div', {class:'agent-share-head'}, h('strong', {id:'probe-settings-title'}, '探测设置'),
       h('button', {id:'probe-settings-close', type:'button', onClick:() => actions.close(state)}, '关闭')),
@@ -53,9 +65,11 @@ function ProbeForm({state, actions}: {state: Editor; actions: Actions}) {
       h('option', {value:'linux'}, '内置 Linux 探测'), h('option', {value:'custom'}, '自定义 shell 命令'),
       h('option', {value:'manual'}, '仅使用终端，不自动探测'))),
     h('section', {id:'probe-settings-login', hidden:!settings || state.mode === 'manual'},
-      h('p', {id:'probe-settings-os'}, os || '当前系统类型待识别'),
-      h('p', {id:'probe-settings-login-policy'}, settings?.console_login_override
-        ? '自动登录使用已配置的串口凭据。' : login || '自动登录会先根据启动输出判断系统。')),
+      h('p', {id:'probe-settings-os'}, os || (family ? h('span', literal, family) : '当前系统类型待识别')),
+      h('p', {id:'probe-settings-login-policy'}, policy || '自动登录会先根据启动输出判断系统。'),
+      h('p', null, source === 'board' || source === 'port'
+        ? '专用账号优先于系统默认值。请在「系统配置 → 高级 → 板卡配置与图形接入」核对。'
+        : '可在「系统配置 → 串口与登录 → 登录默认值」为不同系统设置账号。')),
     h('div', {id:'probe-settings-default', hidden:!settings || !builtin},
       h('p', null, '内置探测在登录后读取设备身份和系统信息。'),
       h('details', null, h('summary', null, '查看内置探测命令'),

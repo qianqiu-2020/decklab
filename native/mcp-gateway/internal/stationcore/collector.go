@@ -651,6 +651,7 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 	if b := a.board; b != nil {
 		b.offline.Store(nil)
 		a.log.directory = b.archive
+		a.banners.last.Store(screen.Banner)
 		if off, ok := a.screen.Restore(screen.Screen); ok {
 			a.stream.head = off
 			a.display.restoreGeometry(screen.Geometry, off)
@@ -725,6 +726,7 @@ func (s *Station) close(publish bool) error {
 		s.workers.Wait()
 		s.terminal.Close()
 		for i, r := range records {
+			records[i].Banner = s.ports[r.Key].banners.last.Load()
 			records[i].Screen = s.ports[r.Key].snapshot
 			records[i].Geometry = s.ports[r.Key].snapshotGeometry()
 		}
