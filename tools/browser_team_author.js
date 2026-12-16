@@ -33,6 +33,9 @@ function fixture() {
     if (u.pathname === '/api/access') return reply({...await (await raw(input,init)).json(),
       board_recovery_authorized:!f.restricted,maintenance_browser_session:!!f.restricted});
     if (u.pathname === '/api/devices' && (f.empty || f.batch)) {
+      // The preflight uses its own abort signal. Keep the simulated mismatch
+      // out of the periodic directory refresh, including responses in flight.
+      const rewired = f.rewired && !!init?.signal;
       const response = await raw(input,init);
       const data = await response.json();
       if (f.empty) data.devices = [];
@@ -40,7 +43,7 @@ function fixture() {
         const sample = data.devices.find(d => d.alive);
         data.devices.push(
           ...[1,2].map(n=>({...sample,key:'interface-'+n,serial:'',busy:false,by_path:'port-'+n,port_alias:'DUT '+n,
-            connection_id:f.rewired && n===1 ? 'changed' : 'wire-'+n,management_mode:'port'})),
+            connection_id:rewired && n===1 ? 'changed' : 'wire-'+n,management_mode:'port'})),
           {...sample,key:'port-alias',serial:'PORT-0001',connection_id:'port-only',management_mode:'port'},
           {...sample,key:'no-connection',serial:'PORT-0002',connection_id:''},
           {...sample,key:'no-serial',serial:'',connection_id:'port-no-serial'});
@@ -214,7 +217,7 @@ function fixture() {
         return reply({page:1,page_size:20,total:2,devices:[
           {code:'room-01',name:'忙碌',available:false},{code:'room-02',name:'空闲',available:true}]});
       }
-      case 'verification': return reply({case_code:code,verify_id:uuid,terminal:true,status:'passed',
+      case 'verification': return reply({case_code:code,verify_id:f.wrongRun ? 'different' : uuid,terminal:true,status:'passed',
         merge_status:f.merge || 'pending',output:'验证输出 <test>',merge_commit:f.merge === 'merged' ? 'a'.repeat(40) : ''});
     }
     throw new Error(params.action);
@@ -307,7 +310,15 @@ async function stationRuns({evaluate,ready,rpc,snap,digest}) {
     await evaluate("q('#team-view-host-script').click()");
     await ready("!!q('.team-host-script pre')",'matching host script');
   };
-  await open();
+  await evaluate("authorFixture.host.target='unverified';q('#board-tests-team-list button').click()");
+  await ready("!!q('#team-refresh-script')",'pending script index');
+  assert.equal(await evaluate("!!q('.team-run-actions') || !!q('#team-view-host-script')"),false);
+  await evaluate("authorFixture.host.target='pc';q('#team-refresh-script').click()");
+  await ready("!!q('#team-view-host-script') && !!q('.team-targets')",'published script becomes available');
+  assert.equal(await evaluate("authorFixture.batchStarts.length"),0,'recheck is read-only');
+  assert.equal(await evaluate("!!q('.team-targets input:checked')"),false,'recheck has no implicit targets');
+  await evaluate("q('#team-view-host-script').click()");
+  await ready("!!q('.team-host-script pre')",'matching host script after recheck');
   const input = '.team-targets input';
   const selected = await evaluate(`Array.from(document.querySelectorAll('${input}'),n=>n.value)`);
   assert.equal(selected.length,2,'only registered live boards');
@@ -605,8 +616,10 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await evaluate("press('刷新本次验证')");
   await ready("q('.ta-result').textContent.includes('待合入')",'pending merge');
   assert.equal(await evaluate("q('.ta-result').textContent.includes('已合入')"),false);
-  await evaluate("authorFixture.merge='merged';authorFixture.item.automation_completed=true;press('刷新本次验证')");
-  await ready("q('.ta-result').textContent.includes('已合入') && !q('#team-author fieldset').disabled",'merge confirmed');
+  assert.equal(await evaluate("q('.ta-grid aside').textContent.includes('自动刷新验证与合入进度')"),true);
+  await evaluate("authorFixture.merge='merged';authorFixture.item.automation_completed=true");
+  await ready("q('.ta-result').textContent.includes('已合入') && !q('#team-author fieldset').disabled",'automatic merge check');
+  assert.equal(await evaluate("q('.ta-grid aside').textContent.includes('自动刷新验证与合入进度')"),false);
   await snap('merged');
   await rpc('Emulation.setDeviceMetricsOverride',{width:360,height:780,deviceScaleFactor:1,mobile:true});
   await evaluate("q('.ta-content').scrollTop=q('.ta-content').scrollHeight");
@@ -638,6 +651,13 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await ready("q('.ta-result')?.textContent.includes(authorFixture.uuid) && !q('#team-author fieldset').disabled",
     'recovered original verification ID');
   assert.equal(await evaluate("q('#team-author [name=script]').value"),'','receipt must not restore submitted source');
+  await evaluate("authorFixture.wrongRun=true");
+  await ready("q('.ta-bottom [role=alert]')?.textContent.includes('验证记录不匹配')",'reject unrelated merge result');
+  assert.equal(await evaluate("q('.ta-grid aside').textContent.includes('自动刷新已暂停') && !q('.ta-result').textContent.includes('已合入')"),true);
+  await evaluate("authorFixture.wrongRun=false;press('刷新本次验证')");
+  await ready("q('.ta-result').textContent.includes('已合入') && !q('#team-author fieldset').disabled",'manual check recovers original verification');
+  assert.deepEqual(await evaluate("authorFixture.reads.filter(r=>r.action==='verification').slice(-2).map(r=>r.verify_id)"),
+    [after.uuid,after.uuid]);
   await evaluate("press('← 返回用例库')");
   await ready("!!q('.team-run-actions select')",'back to the selected case');
   await evaluate("authorFixture.slow=true;q('#team-new').click()");

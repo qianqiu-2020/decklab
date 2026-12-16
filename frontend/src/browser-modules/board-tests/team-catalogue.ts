@@ -161,6 +161,7 @@ interface DetailProps {
   bind?(): void;
   hostPreview?: HostPreview;
   loadHostScript?(): void;
+  refreshScript?(): void;
   choices?: BoardChoices;
   run(rounds: number, project?: string): void;
   publish?(code: string): void;
@@ -206,7 +207,7 @@ export function Targets({choices:c}:{choices:BoardChoices}) {
       c.warning && h('p',{role:'alert'},c.warning));
 }
 
-function Execution({data, retry, blocked, bind, run, prepareLocal, target, hostPreview, loadHostScript, choices}:
+function Execution({data, retry, blocked, bind, run, prepareLocal, target, hostPreview, loadHostScript, refreshScript, choices}:
   DetailProps & {data: Details}) {
   if (!choices && !data.mapped) {
     return h(Fragment, null, h('p', null, '此板尚未关联 TitanX 工位，可查看用例。'),
@@ -234,7 +235,10 @@ function Execution({data, retry, blocked, bind, run, prepareLocal, target, hostP
     return h('p', null, '这是 Titan 引擎用例，请在 TitanX 平台维护和运行。');
   }
   if (data.case.personal && data.case.target === 'unverified') {
-    return h('p', null, '无法核对板端 Shell 脚本，请在 TitanX 检查脚本和权限。');
+    return h(Fragment, null,
+      h('p', {role:'status'}, '暂时无法核对主分支脚本。刚合入的脚本可能还在同步，请稍后刷新。若仍不可用，请在 TitanX 检查脚本和权限。'),
+      refreshScript && h('button', {type:'button', id:'team-refresh-script', disabled:blocked || choices?.checking,
+        onClick:refreshScript}, icon('refresh'), '刷新脚本状态'));
   }
   if (!choices && data.case.personal && data.case.device_state !== undefined && data.case.device_state !== 'idle')
     return h('p',null,'TitanX 板卡离线、未就绪或正被占用。');

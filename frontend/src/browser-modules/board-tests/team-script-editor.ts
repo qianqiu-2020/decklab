@@ -118,7 +118,9 @@ export function ScriptEditor({a,actions}:Panel) {
       !waiting && h('label',null,'验证编号',h('input',{value:a.verifyID,placeholder:'留空查询本用例最近一次验证',name:'verify_id',
         onInput:e => { a.verifyID = e.currentTarget.value; }})),
       !waiting && h('button',{type:'button',onClick:actions.check},'查询验证结果'),
-      waiting && h('p',{class:'ta-hint'},'验证可能需要几分钟，请稍后刷新。'),
+      waiting && !a.loginRequired && h('p',{class:'ta-hint'},a.warning || a.scriptDirty
+        ? '自动刷新已暂停，可手动刷新本次验证。'
+        : '查看本页时自动刷新验证与合入进度。'),
       a.options?.verification_url && /^https:\/\/[^@/?#\\\s]+\/case\//.test(a.options.verification_url) &&
         h('a',{href:a.options.verification_url,target:'_blank',rel:'noopener noreferrer'},'在 TitanX 查看验证记录 ↗')));
 }

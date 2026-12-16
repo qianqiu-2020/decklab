@@ -263,6 +263,11 @@ export const boardTestsUI = (function (browser: Window) {
         choices:station ? runs.choices : undefined,
         hostPreview:view?.hostPreview, loadHostScript:!scoped && getBoards?.() && view ? () => loadHostScript(view) : undefined,
         bind:scoped ? undefined : setupTitanX,
+        refreshScript:() => {
+          if (!view?.data || view !== teamCase || !current(view.generation) || !editorBoardCurrent() ||
+              !teamView() || runs.choices?.checking || view.data.case.target !== 'unverified') return;
+          void showTeamCase(view.retry ? null : view.data.case.id,view.retry);
+        },
         publish:!scoped && getBoards?.() && !runs.choices?.checking && !view?.retry && view?.data?.case.personal ? code => {
           if (view === teamCase) author.open(code);
         } : undefined,

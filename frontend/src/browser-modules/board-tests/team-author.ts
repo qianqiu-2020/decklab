@@ -40,8 +40,10 @@ function matches(result:Submission, id:string, expected?:Submission) {
 export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:Context) {
   let openView:Author | null = null;
   let previous:HTMLElement | null = null;
+  let verifyTimer:number | undefined;
   function reset() {
     if (!openView) return;
+    window.clearTimeout(verifyTimer);
     openView = null;
     render(null, host);
     host.hidden = true;
@@ -74,9 +76,23 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
     dialog.classList.add('is-authoring');
     dialog.setAttribute('aria-labelledby','team-author-title');
 
+    // Follow only the acknowledged verification. Manual checks, tab changes
+    // and closing the editor cancel the timer, never resubmit the script.
+    function scheduleCheck() {
+      window.clearTimeout(verifyTimer);
+      const id = a.verifyID;
+      if (a.tab !== 'script' || !id || a.verification?.verify_id !== id || !verifying(a) ||
+          a.busy || a.loginRequired || a.warning || a.scriptDirty || unresolved(a)) return;
+      verifyTimer = window.setTimeout(() => {
+        if (openView !== a || a.verifyID !== id) return;
+        if (document.hidden || host.querySelector('textarea:focus,select:focus')) scheduleCheck();
+        else void actions.check();
+      }, 5000);
+    }
     function draw(top = false) {
       if (openView !== a) return;
       render(h(AuthorView,{a,actions}),host);
+      scheduleCheck();
       if (top) {
         host.querySelector('.ta-content')?.scrollTo({top:0});
         host.querySelector<HTMLElement>('h2')?.focus({preventScroll:true});
@@ -201,7 +217,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
         clearDevices();
         a.verifyID = result.verify_id!;
         a.verification = {case_code:a.code,verify_id:a.verifyID,status:result.status || 'queued'};
-        a.notice = '脚本已提交。稍后按原验证编号刷新进度。';
+        a.notice = '脚本已提交，请保留验证编号。';
       } else {
         a.dirty = false;
         a.tab = 'review';
@@ -410,6 +426,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
       check:() => work('正在查询验证结果…',async () => {
         const id = a.verifyID.trim();
         const v = await read<Verification>('verification',{case_code:a.code,...(id && {verify_id:id})});
+        if (openView !== a || !allowed()) return;
         if (v.case_code !== a.code || id && v.verify_id !== id) throw new Error('验证记录不匹配。');
         a.fromLatest = !id || !!a.fromLatest && id === a.verification?.verify_id;
         a.verification = v;
