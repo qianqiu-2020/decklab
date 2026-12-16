@@ -1,4 +1,5 @@
 import type {VisualInputPolicy} from './visual-input';
+import type {VisualDefinition} from './team-catalogue';
 import {stepFrame, TraceRows, type ReplayStep} from '../device-agent/turn-trace';
 
 const {h, Fragment, Component} = window.preact;
@@ -9,10 +10,36 @@ function verdictSummary(counts: Record<string, number>) {
     .map(([key, label]) => label + ' ' + counts[key]);
 }
 
-export function resultSummary(run: VisualRun) {
+function resultSummary(run: VisualRun) {
   const counts: Record<string, number> = {};
   for (const {verdict} of run.results) counts[verdict] = (counts[verdict] || 0) + 1;
   return verdictSummary(counts).join(' · ');
+}
+
+interface TeamReceipt {
+  case_id?: string | null;
+  visual_sha256?: string;
+  team_verdict?: string;
+  team_stopped_at?: string;
+}
+
+function teamSummary(run: TeamReceipt, running: boolean, completed: number, total: number) {
+  const stoppedAt = run.team_stopped_at;
+  const prefix = run.case_id + '-';
+  const stopped = stoppedAt && (stoppedAt.startsWith(prefix) ? '停止于第 ' + stoppedAt.slice(prefix.length) + ' 步' : '登录未通过');
+  const verdict = run.team_verdict && verdicts[run.team_verdict];
+  const outcome = verdict && (run.team_verdict !== 'PASS' || completed === total && total > 0) ? verdict : '无结论';
+  return ['DeckLab 运行 TitanX #' + run.case_id?.slice(3), run.visual_sha256?.slice(0, 12),
+    '步骤 ' + completed + ' / ' + total, !running && '用例' + outcome, stopped,
+    !running && total > completed && (stoppedAt ? '未执行 ' : '未完成 ') + (total - completed) + ' 步'].filter(Boolean).join(' · ');
+}
+
+export function progress(run: VisualRun, running: boolean) {
+  if (run.team_case) {
+    const completed = run.results.filter(row => row.id.startsWith(run.case_id + '-')).length;
+    return teamSummary(run, running, completed, run.team_case.steps.length);
+  }
+  return [run.results.length + ' / ' + run.cases.length, !running && resultSummary(run)].filter(Boolean).join(' · ');
 }
 
 export interface VisualCase extends VisualInputPolicy {
@@ -37,14 +64,15 @@ interface VisualResult {
   input_observations?: {frame?: {id?: string}}[];
   desktop_connection?: {provider: string; transport?: string};
 }
-export interface VisualRun {
+export interface VisualRun extends TeamReceipt {
   run_id: string;
   state: string;
-  board?: {serial: string};
+  board?: {serial: string; key?: string; connection_id?: string};
   cases: VisualCase[];
   results: VisualResult[];
   stage?: string;
-  case_id?: string | null;
+  team_case?: VisualDefinition;
+  desktop_cleanup_confirmed?: boolean;
   agent_runtime?: {model: string; engine: string};
   login?: {desktop_handoff?: {boot_id: string; session: string}};
   media?: {state?: string};
@@ -54,13 +82,15 @@ export interface VisualRun {
   current_case?: string;
   stopped_at?: string;
 }
-export interface VisualHistory {
+export interface VisualHistory extends TeamReceipt {
   run_id: string;
   state: string;
   title: string;
   created: number;
   completed: number;
   total: number;
+  team_total?: number;
+  team_completed?: number;
   verdicts: Record<string, number>;
 }
 
@@ -145,9 +175,12 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
       const canReplay = row?.turn_id || row?.screenshot || row?.input_observations?.length
         || interruptedReplay === item.id || live?.steps.some(stepFrame);
       const pending = pendingCase === item.id;
+      const showExpected = run.team_case && item.session !== 'login';
+      const explanation = row?.answer || item.requirement || (!showExpected && item.assertion);
       return h('li', {key:item.id}, h('details', null,
         h('summary', null, item.title + ' · ' + state),
-        h('p', null, row?.answer || item.requirement || item.assertion),
+        showExpected && h('p', {'data-i18n-ignore':''}, '预期结果 · ', item.assertion),
+        explanation && h('p', null, explanation),
         provider && h('p', null, [provider.toUpperCase(),
           transport === 'usb' ? 'USB' : transport === 'network' ? '网络' : ''].filter(Boolean).join(' · ')),
         live && h('section', {'aria-label':'实时步骤'},
@@ -186,8 +219,10 @@ export function History({open, busy, rows, next, status, focusedId, liveId, task
       rows.map(run => h('li', {key:run.run_id},
         h('button', {type:'button', 'aria-current':focusedId === run.run_id ? 'true' : undefined,
           onClick:() => select(run.run_id)}, run.title),
-        h('p', null, [historyDate.format(run.created * 1000), taskStates[run.state], run.completed + ' / ' + run.total,
-          ...verdictSummary(run.verdicts)].filter(Boolean).join(' · '))))),
+        h('p', {title:run.visual_sha256}, [historyDate.format(run.created * 1000), taskStates[run.state],
+          run.visual_sha256 && run.team_total !== undefined && run.team_completed !== undefined
+            ? teamSummary(run, run.state === 'running' || run.state === 'queued', run.team_completed, run.team_total)
+            : [run.completed + ' / ' + run.total, ...verdictSummary(run.verdicts)].join(' · ')].filter(Boolean).join(' · '))))),
     h('button', {id:'board-tests-visual-history-more', type:'button', value:next,
       hidden:!next, disabled:busy, onClick:() => loadMore(next)}, '更早的记录'));
 }

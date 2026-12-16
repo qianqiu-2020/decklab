@@ -102,7 +102,18 @@ func (s *Service) History(serial, before string) (Object, error) {
 			row[k] = m[k]
 		}
 		cases, results := rows(m["cases"]), rows(m["results"])
-		if len(cases) == 1 {
+		if obj(m, "team_case") != nil {
+			for _, k := range []string{"case_id", "visual_sha256", "team_verdict", "team_stopped_at"} {
+				if m[k] != nil {
+					row[k] = m[k]
+				}
+			}
+			login := 0
+			if m["stage"] == "team-login-desktop" {
+				login = 1
+			}
+			row["team_total"], row["team_completed"] = len(cases)-login, max(0, len(results)-login)
+		} else if len(cases) == 1 {
 			row["title"] = cases[0]["title"]
 		}
 		ids := []string{}

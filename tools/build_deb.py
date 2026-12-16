@@ -63,7 +63,7 @@ def agent_build_id(root=ROOT, *, visual_runner=None):
     sources = [root / 'packaging/decklab-agent-runner.service']
     sources.extend(gateway / n for n in ('main.go', 'agent_station.go', *REGISTRY_MODULE_FILES)
                    if (gateway / n).is_file())
-    sources.extend(module_sources(gateway, ('stationapi', 'stationagent', 'stationweb', 'stationvisual',
+    sources.extend(module_sources(gateway, ('stationapi', 'stationagent', 'stationweb', 'stationvisual', 'stationcases',
                                              'stationaccess', 'stationconfig', 'stationsettings', 'strictjson',
                                              'hostnetwork', 'visualframe')))
     digest = hashlib.sha256()

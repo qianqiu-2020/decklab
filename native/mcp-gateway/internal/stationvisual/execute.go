@@ -13,16 +13,21 @@ import (
 
 type execution struct {
 	*registration
-	backend *Backend
-	login   *loginRun
-	store   *stationagent.Chats
-	safe    bool
+	backend     *Backend
+	login       *loginRun
+	teamDesktop *stationagent.DesktopTurn
+	store       *stationagent.Chats
+	safe        bool
 }
 
 // Register durably before launching the worker. The browser may leave
 // immediately after the POST. Reusing the same run ID only reads the receipt.
 func (s *Service) Start(payload Object, principal string, board Object, fromAgent bool, bind Bind, load LoadModel) (Object, error) {
-	registration, response, e := s.begin(payload, principal, board, fromAgent)
+	return s.StartWithTeam(payload, principal, board, fromAgent, bind, load, nil)
+}
+
+func (s *Service) StartWithTeam(payload Object, principal string, board Object, fromAgent bool, bind Bind, load LoadModel, team LoadTeam) (Object, error) {
+	registration, response, e := s.beginWithTeam(payload, principal, board, fromAgent, team)
 	if registration == nil || e != nil {
 		return response, e
 	}
@@ -58,6 +63,16 @@ func (w *execution) cleanup() {
 		if l.boot != "" {
 			l.backend.record["boot_id"] = l.boot
 		}
+		if w.teamSequence() {
+			w.record["desktop_cleanup_confirmed"] = e == nil
+		}
+	} else if w.teamDesktop != nil {
+		closed := closeDesktop(context.Background(), w.teamDesktop)
+		w.record["desktop_cleanup_confirmed"] = closed
+		w.safe = w.safe && closed
+		if !closed && w.record["error"] == nil {
+			w.record["error"] = "团队用例的桌面会话未确认关闭，请核对原板卡占用"
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
@@ -77,10 +92,44 @@ func (w *execution) cleanup() {
 			}
 		}
 	}
+	if w.teamSequence() {
+		w.summarizeTeam()
+	}
 	// A failed final write leaves the last durable record in "running". Once
 	// removed from active, the status reader reports that record as interrupted.
 	_ = w.finish()
 }
+
+func (w *execution) teamSequence() bool {
+	return w.record["stage"] == "team-desktop" || w.record["stage"] == "team-login-desktop"
+}
+
+// A completed worker can have a failing test, and cleanup can still fail
+// after the last assertion. Preserve each step verdict independently.
+func (w *execution) summarizeTeam() {
+	w.record["team_verdict"] = "INCONCLUSIVE"
+	cases, results := rows(w.record["cases"]), rows(w.record["results"])
+	for i, c := range cases {
+		if i >= len(results) || results[i]["id"] != c["id"] {
+			if w.record["current_case"] == c["id"] {
+				w.record["team_stopped_at"] = c["id"]
+			}
+			return
+		}
+		if results[i]["verdict"] != "PASS" {
+			w.record["team_stopped_at"] = c["id"]
+			if results[i]["verdict"] == "FAIL" {
+				w.record["team_verdict"] = "FAIL"
+			}
+			return
+		}
+	}
+	if len(cases) > 0 && len(results) == len(cases) && w.record["desktop_cleanup_confirmed"] == true &&
+		w.record["lease_released"] == true && w.record["error"] == nil {
+		w.record["team_verdict"] = "PASS"
+	}
+}
+
 func (w *execution) fixture(name string) *fixtureBoard {
 	m := Object{"tasks": []Object{}}
 	w.record[name] = m
@@ -151,7 +200,7 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		f := w.fixture("login")
 		f.record["executor"] = "GNOME"
 		l := &loginRun{ctx: ctx, user: str(w.account, "username"), password: str(w.account, "password"), backend: f, chats: w.store, desktop: b.newDesktop(str(w.board, "serial"), "interact", "", false, nil)}
-		l.singleDesktop = w.record["stage"] == "login-desktop"
+		l.singleDesktop = w.record["stage"] == "login-desktop" || w.record["stage"] == "team-login-desktop"
 		w.login = l
 		for _, c := range cases {
 			if c["session"] == "login" {
@@ -216,6 +265,9 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		}
 		if missing != "" {
 			w.record["results"] = append(rows(w.record["results"]), Object{"id": c["id"], "verdict": "INCONCLUSIVE", "answer": missing})
+			if w.teamSequence() {
+				return nil
+			}
 			continue
 		}
 		if name != "" {
@@ -229,6 +281,14 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 			if err = w.login.current("no"); err != nil {
 				return err
 			}
+		} else if w.teamSequence() && session == "" {
+			// Share only the authenticated desktop. runCase starts a fresh
+			// turn with no previous frame, pending input or model history.
+			w.teamDesktop = b.newDesktop(str(w.board, "serial"), str(c, "desktop"), "", false, nil)
+			if err = w.teamDesktop.OpenReserved(ctx, false, false); err != nil {
+				return err
+			}
+			session = w.teamDesktop.SessionID
 		}
 		w.safe = false
 		result, e := w.runCase(ctx, b, w.store, model, c, session)
@@ -247,6 +307,12 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		}
 		if result["model_error"] != nil {
 			return problem(503, "模型服务失败，已停止后续用例")
+		}
+		if w.teamSequence() {
+			if result["verdict"] != "PASS" {
+				return nil
+			}
+			delete(w.record, "current_case")
 		}
 	}
 	if release != nil && release.record["before"] != nil {

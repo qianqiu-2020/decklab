@@ -1429,6 +1429,21 @@ run by exact ID and do not alter the bundled release groups.
 Send the board `key` and current `connection_id`, the catalogue `revision`,
 the `stage` (`setup`, `desktop`, `login`, `login-desktop`, or `post-setup`), and a new lowercase hexadecimal
 32-character `run_id`. Omit `case_id` to select the entire stage except for `login-desktop`.
+
+The station owner can also select `team-desktop` or `team-login-desktop`
+to run a reviewed personal TitanX graphical case locally. Both require the
+current local catalogue `revision`, `case_id` in the form `TX-42` (the
+decimal team case ID with a `TX-` prefix), and `visual_sha256` from the
+board-scoped team detail. The login variant also requires
+`login_account_revision`. The station re-reads the case on that attachment,
+checks its digest and runs one round without creating a remote plan or
+editing the local catalogue. The receipt includes the snapshot in `team_case`,
+the original digest, a separate result per step, and the final
+`team_verdict`. An unsuccessful step stops later steps. Use
+`team_stopped_at` when present and check both `desktop_cleanup_confirmed`
+and `lease_released`. History counts `team_completed` and `team_total`
+exclude the optional login.
+
 An existing device-granted scheduler can pass its `execution_lease` for one
 desktop case. The runner verifies and reuses that proof. The scheduler owns release
 and can resume it after a terminal response with `lease_reusable=true`.

@@ -18,6 +18,7 @@ import (
 var titles = map[string]string{
 	"setup": "首次设置图形自测", "login": "登录与锁屏自测", "desktop": "桌面图形自测",
 	"post-setup": "登录与桌面图形自测", "login-desktop": "登录后运行",
+	"team-desktop": "本地运行团队用例", "team-login-desktop": "登录后本地运行团队用例",
 }
 
 type registration struct {
@@ -30,6 +31,10 @@ func identity(board Object) Object {
 }
 
 func (s *Service) begin(payload Object, principal string, board Object, fromAgent bool) (*registration, Object, error) {
+	return s.beginWithTeam(payload, principal, board, fromAgent, nil)
+}
+
+func (s *Service) beginWithTeam(payload Object, principal string, board Object, fromAgent bool, loadTeam LoadTeam) (*registration, Object, error) {
 	id, stage, selection := str(payload, "run_id"), str(payload, "stage"), payload["case_id"]
 	if !runPattern.MatchString(id) {
 		return nil, nil, problem(400, "无效的会话或消息编号")
@@ -39,7 +44,8 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 	}
 	// Keep single-case login distinct from the release group. Older runners
 	// must reject it rather than start a group or skip the requested sign-in.
-	single := stage == "login-desktop"
+	team := stage == "team-desktop" || stage == "team-login-desktop"
+	single := stage == "login-desktop" || stage == "team-login-desktop"
 	combined := stage == "post-setup" || single
 	_, selected := selection.(string)
 	if titles[stage] == "" || selection != nil && (!selected || stage == "post-setup") {
@@ -57,7 +63,7 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 		return nil, nil, problem(400, "只有登录后运行单项桌面用例需要账号版本")
 	}
 	camera, ok := payload["camera_test_card"].(bool)
-	if has(payload, "camera_test_card") && !ok || camera && stage != "desktop" && !combined {
+	if has(payload, "camera_test_card") && !ok || camera && (team || stage != "desktop" && !combined) {
 		return nil, nil, problem(400, "相机用例需要在已登录桌面确认测试卡")
 	}
 	external := obj(payload, "execution_lease")
@@ -70,6 +76,25 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 		}
 	}
 	target := identity(board)
+	var definition Object
+	var business []Object
+	if has(payload, "team_case") || !team && has(payload, "visual_sha256") {
+		return nil, nil, problem(400, "请从团队用例详情选择本地执行")
+	}
+	if team {
+		if principal != "web" || fromAgent || loadTeam == nil {
+			return nil, nil, problem(403, "仅工位主用户可在本地运行团队图形用例")
+		}
+		// Fetch outside the mutex. Existing requests must remain readable even
+		// when the remote definition has changed or the platform is offline.
+		if _, statErr := os.Stat(filepath.Join(s.runs, id, "run.json")); errors.Is(statErr, os.ErrNotExist) {
+			var err error
+			definition, business, err = teamSteps(payload, loadTeam)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous, err := s.readLocked(id, "web", "")
@@ -79,6 +104,7 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 	if err == nil {
 		if previous["principal"] != principal || !maps.Equal(obj(previous, "board"), target) ||
 			previous["stage"] != stage || previous["case_id"] != selection || previous["revision"] != payload["revision"] ||
+			previous["visual_sha256"] != payload["visual_sha256"] ||
 			(previous["camera_test_card"] == true) != camera || !reflect.DeepEqual(publicProof(obj(previous, "external_lease")), publicProof(external)) ||
 			single && previous["account_binding"] != digest([]byte(id+accountRevision)) {
 			return nil, nil, problem(409, "运行编号已用于另一份图形测试")
@@ -98,6 +124,9 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 	canSignIn, needsMedia := false, false
 	for _, c := range rows(catalogue["cases"]) {
 		session := str(c, "session")
+		if team && (!single || session != "login") {
+			continue
+		}
 		if session != stage && (!combined || session != "login" && session != "desktop") {
 			continue
 		}
@@ -117,10 +146,22 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 			needsMedia = true
 		}
 	}
-	if !combined && !stages[stage] || combined && (!stages["login"] || !stages["desktop"]) || catalogue["revision"] != payload["revision"] {
+	if team {
+		if len(business) == 0 {
+			return nil, nil, problem(409, "请核对原图形测试运行记录")
+		}
+		for _, login := range cases {
+			if find(business, str(login, "id")) != nil {
+				return nil, nil, problem(409, "登录步骤与团队用例步骤编号重复")
+			}
+		}
+		cases = append(cases, business...)
+		stages["desktop"] = true
+	}
+	if !combined && !team && !stages[stage] || combined && (!stages["login"] || !stages["desktop"]) || catalogue["revision"] != payload["revision"] {
 		return nil, nil, problem(409, "图形用例已变更，请重新读取目录")
 	}
-	if single && len(cases) != 2 {
+	if single && len(cases) != 1+max(1, len(business)) {
 		return nil, nil, problem(409, "目录须包含唯一的正常登录步骤和所选桌面用例")
 	}
 	var account Object
@@ -178,6 +219,10 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 	if single {
 		record["account_binding"] = digest([]byte(id + accountRevision))
 		record["title"] = titles[stage] + " · " + str(cases[1], "title")
+	}
+	if team {
+		record["team_case"], record["visual_sha256"] = definition, definition["visual_sha256"]
+		record["title"] = titles[stage] + " · " + str(definition, "name")
 	}
 	if external != nil {
 		record["external_lease"] = publicProof(external)

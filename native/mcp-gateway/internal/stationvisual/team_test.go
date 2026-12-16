@@ -1,0 +1,155 @@
+//go:build decklab_registry_slice
+
+package stationvisual
+
+import (
+	"encoding/json"
+	"maps"
+	"strings"
+	"sync"
+	"testing"
+
+	"decklab/mcp-gateway/internal/stationcases"
+)
+
+func visualTeamFixture(t *testing.T, s *Service) (Object, Object) {
+	t.Helper()
+	steps := []Object{
+		{"command": "点击文档", "expected": "内容可见"},
+		{"command": "关闭文档", "expected": "显示桌面"},
+	}
+	hash := stationcases.VisualDigest("DOC", "阅读文档", "桌面已登录", steps)
+	catalogue, err := s.Catalogue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := Object{"stage": "team-desktop", "case_id": "TX-8", "visual_sha256": hash, "run_id": uid(), "revision": catalogue["revision"]}
+	item := Object{"id": json.Number("8"), "code": "DOC", "name": "阅读文档", "execution_mode": "ai_visual", "personal": true, "target": "desktop", "review_status": json.Number("2"), "reviewed": true, "runnable": true,
+		"desktop_access": "allowed", "visual_sha256": hash, "prerequisite": "桌面已登录", "steps": []any{steps[0], steps[1]}}
+	return req, Object{"configured": true, "key": "demo", "mapped": true, "case": item}
+}
+
+func TestVisualTeamReviewedStepsOnly(t *testing.T) {
+	s := fixture(t)
+	req, detail := visualTeamFixture(t, s)
+	lookups := 0
+	fetch := func(id int64) (Object, error) {
+		if id != 8 {
+			t.Fatalf("unexpected ID %v", id)
+		}
+		lookups++
+		return detail, nil
+	}
+	r, run, err := s.beginWithTeam(req, "web", testBoard(), false, fetch)
+	if err != nil || r == nil {
+		t.Fatalf("team registration: %v", err)
+	}
+	if len(rows(run["cases"])) != 2 || obj(run, "team_case")["code"] != "DOC" || run["visual_sha256"] != req["visual_sha256"] {
+		t.Fatal("lost team reference")
+	}
+	for i, c := range rows(run["cases"]) {
+		step := rows(obj(detail, "case")["steps"])[i]
+		if !strings.Contains(str(c, "steps"), "桌面已登录") || !strings.HasSuffix(str(c, "steps"), str(step, "command")) ||
+			c["assertion"] != step["expected"] || c["session"] != "desktop" || c["desktop"] != "interact" {
+			t.Errorf("wrong step %d: %v", i, c)
+		}
+	}
+	catalogue, _ := s.Catalogue()
+	if catalogue["revision"] != req["revision"] || len(rows(catalogue["cases"])) != 1 {
+		t.Fatal("mutated local catalogue")
+	}
+	second, receipt, err := s.beginWithTeam(req, "web", testBoard(), false, fetch)
+	if err != nil || second != nil || receipt["run_id"] != req["run_id"] || lookups != 1 {
+		t.Fatalf("failed duplicate lookup: %v", err)
+	}
+	other := maps.Clone(req)
+	other["visual_sha256"] = strings.Repeat("a", 64)
+	_, _, err = s.beginWithTeam(other, "web", testBoard(), false, fetch)
+	wantStatus(t, err, 409)
+	if lookups != 1 {
+		t.Fatal("contacted platform for an existing run")
+	}
+	if err := r.finish(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVisualTeamRejectsStaleOrMalformedSource(t *testing.T) {
+	s := fixture(t)
+	cases := []struct {
+		name   string
+		change func(Object, Object, Object)
+		status int
+	}{
+		{"wrong-id", func(_, _, c Object) { c["id"] = 9 }, 409},
+		{"unreviewed", func(_, _, c Object) { c["reviewed"] = false }, 409},
+		{"script", func(_, _, c Object) { c["execution_mode"] = "script" }, 409},
+		{"unmapped", func(_, d, _ Object) { d["mapped"] = false }, 409},
+		{"denied", func(_, _, c Object) { c["desktop_access"] = "disabled" }, 409},
+		{"new-prerequisite", func(_, _, c Object) { c["prerequisite"] = "已注销" }, 409},
+		{"new-expected", func(_, _, c Object) { rows(c["steps"])[1]["expected"] = "其他" }, 409},
+		{"reordered", func(_, _, c Object) { v := c["steps"].([]any); v[0], v[1] = v[1], v[0] }, 409},
+		{"malformed-step", func(_, _, c Object) { c["steps"] = append(c["steps"].([]any), nil) }, 409},
+		{"bad-reference", func(p, _, _ Object) { p["case_id"] = "TX-08" }, 400},
+		{"missing-hash", func(p, _, _ Object) { delete(p, "visual_sha256") }, 400},
+		{"local-injection", func(p, _, c Object) { p["team_case"] = c }, 400},
+		{"wrong-stage", func(p, _, _ Object) { p["stage"] = "desktop" }, 400},
+		{"stale-catalogue", func(p, _, _ Object) { p["revision"] = uid() }, 409},
+		{"oversized", func(p, _, c Object) {
+			rows(c["steps"])[0]["command"] = strings.Repeat("看", 2001)
+			digest := stationcases.VisualDigest("DOC", "阅读文档", "桌面已登录", rows(c["steps"]))
+			c["visual_sha256"], p["visual_sha256"] = digest, digest
+		}, 400},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, d := visualTeamFixture(t, s)
+			tc.change(p, d, obj(d, "case"))
+			r, _, err := s.beginWithTeam(p, "web", testBoard(), false, func(int64) (Object, error) { return d, nil })
+			wantStatus(t, err, tc.status)
+			if r != nil || !s.Idle() {
+				t.Fatal("invalid run started")
+			}
+		})
+	}
+	req, _ := visualTeamFixture(t, s)
+	for _, a := range []struct {
+		user  string
+		agent bool
+	}{{"maintainer", false}, {"web", true}} {
+		_, _, err := s.beginWithTeam(req, a.user, testBoard(), a.agent, func(int64) (Object, error) { t.Fatal("unauthorized lookup"); return nil, nil })
+		wantStatus(t, err, 403)
+	}
+}
+
+func TestVisualTeamConcurrentReference(t *testing.T) {
+	s := fixture(t)
+	req, detail := visualTeamFixture(t, s)
+	started, proceed := make(chan struct{}, 2), make(chan struct{})
+	fetch := func(int64) (Object, error) { started <- struct{}{}; <-proceed; return detail, nil }
+	var wg sync.WaitGroup
+	owners := make(chan *registration, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, reply, err := s.beginWithTeam(req, "web", testBoard(), false, fetch)
+			if err != nil || reply["run_id"] != req["run_id"] {
+				t.Errorf("unexpected duplicate: %v", err)
+			}
+			if r != nil {
+				owners <- r
+			}
+		}()
+	}
+	<-started
+	<-started
+	close(proceed)
+	wg.Wait()
+	if len(owners) != 1 {
+		t.Fatalf("started %d workers", len(owners))
+	}
+	if err := (<-owners).finish(); err != nil {
+		t.Fatal(err)
+	}
+}

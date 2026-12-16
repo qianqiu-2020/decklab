@@ -162,10 +162,10 @@ export const boardTestsUI = (function (browser: Window) {
       }
     }
     async function startTeamCase(item: TeamDetails['case'], rounds: number, gen: number, retry?: RetryTarget) {
-      if (!current(gen) || !editorBoardCurrent() || taskSubmissionBlocked()) return;
+      if (!current(gen) || !editorBoardCurrent() || !teamView() || taskSubmissionBlocked() || visual.teamPending()) return;
       const action = retry ? '复测' : '执行';
-      const visual = item.personal && item.execution_mode === 'ai_visual';
-      const warning = visual ? 'TitanX 将操作桌面，可能完成首次启动并创建测试账户。\n' : '';
+      const nativeVisual = item.personal && item.execution_mode === 'ai_visual';
+      const warning = nativeVisual ? 'TitanX 将操作桌面，可能完成首次启动并创建测试账户。\n' : '';
       if (!browser.confirm(warning + '在 ' + selected.key + ' 上' + action + ' ' + item.name + '，共 ' + rounds + ' 轮？')) return;
       const rid = browser.crypto.randomUUID?.() || Array.from(browser.crypto.getRandomValues(new Uint8Array(16)),
         n => n.toString(16).padStart(2,'0')).join('');
@@ -176,7 +176,7 @@ export const boardTestsUI = (function (browser: Window) {
       try {
         const receipt = await client.request<TaskReply>('/api/task-start',
           {...scope(), kind:'board-test', source:'titanx', case:item.id, rounds, request_id:rid,
-            ...(visual && {visual_sha256:item.visual_sha256}), ...(retry && {retry})});
+            ...(nativeVisual && {visual_sha256:item.visual_sha256}), ...(retry && {retry})});
         if (current(gen)) await acknowledgeRun(receipt.task);
       } catch (cause) {
         if (!current(gen)) return;
@@ -196,6 +196,12 @@ export const boardTestsUI = (function (browser: Window) {
         run(rounds) {
           if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, view.retry);
         },
+        showLocalRun:visual.teamPending() ? () => selectSource('visual') : undefined,
+        prepareLocal:!scoped && view && !view.retry ? item => {
+          if (teamCase !== view || !current(view.generation) || !editorBoardCurrent() || !teamView() ||
+            view.data?.case !== item || taskSubmissionBlocked()) return;
+          selectSource('visual', {teamCase:item});
+        } : undefined,
         openReceipt: openCommandReceipt && view ? (id, kind, button) =>
           openOriginalReceipt(id, kind, button, view.generation, view.request) : undefined,
       }), teamCaseHost);
@@ -234,7 +240,8 @@ export const boardTestsUI = (function (browser: Window) {
     const visual = createVisualPanel({byId:$, dialog, getView, copyText, requestJSON:client.request, states, replayAgent});
 
     type PlanLink = {planId: number; taskId: string};
-    function selectSource(next: LibrarySource, link?: PlanLink) {
+    function selectSource(next: LibrarySource, target?: PlanLink | {teamCase:teamCatalogue.VisualDefinition}) {
+      const link = target && 'planId' in target ? target : undefined;
       logs.reset();
       source = next;
       if (next !== 'visual') visual.hide();
@@ -244,7 +251,7 @@ export const boardTestsUI = (function (browser: Window) {
       if (link) team.group = '';
       if (teamView()) void loadTeam(link ? 1 : team.page, link);
       else teamRequest++;
-      if (next === 'visual') visual.show();
+      if (next === 'visual') visual.show(target && 'teamCase' in target ? target.teamCase : undefined);
     }
 
     function renderTeamBrowser() {

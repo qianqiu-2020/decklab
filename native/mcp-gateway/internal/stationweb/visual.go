@@ -149,7 +149,15 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 			if err != nil {
 				return nil, nil, 409, err
 			}
-			data, e = service.Start(d, actor, board, false, s.visualBind(r, p, board), s.visualModel(true))
+			load := func(id int64) (object, error) {
+				if !p.owner || !s.agentCurrent(ctx, r, p) {
+					return nil, visualError(403, "主访问授权已过期或撤销")
+				}
+				return s.cfg.Backend.agentCall(ctx, "/api/team-test-cases", object{
+					"view": "detail", "id": id, "key": board["key"], "connection_id": board["connection_id"],
+				}, false, nil)
+			}
+			data, e = service.StartWithTeam(d, actor, board, false, s.visualBind(r, p, board), s.visualModel(true), load)
 			return data, nil, 202, e
 		}
 		if has(d, "serial") {

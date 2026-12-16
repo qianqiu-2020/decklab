@@ -214,21 +214,14 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 		// stepInfo is a UI instruction, never a shell command or a local case ID.
 		item["target"] = "desktop"
 		item["runnable"] = false
-		if item["reviewed"] != true || strings.TrimSpace(str(item["prerequisite"])) == "" || len(steps) == 0 {
+		if item["reviewed"] != true {
 			return item, nil
 		}
-		for _, step := range steps {
-			if strings.TrimSpace(str(step["command"])) == "" || strings.TrimSpace(str(step["expected"])) == "" {
-				return item, nil
-			}
+		hash := VisualDigest(code, str(item["name"]), str(item["prerequisite"]), steps)
+		if hash == "" {
+			return item, nil
 		}
-		// Bind the exact ordered instructions, including the precondition and
-		// expected outcomes, to the definition the caller reviewed.
-		definition, err := json.Marshal([]any{code, item["name"], item["prerequisite"], steps})
-		if err != nil {
-			return nil, invalid
-		}
-		item["visual_sha256"] = fmt.Sprintf("%x", sha256.Sum256(definition))
+		item["visual_sha256"] = hash
 		item["runnable"] = true
 	case "script":
 		if item["runnable"] != true {
@@ -245,6 +238,25 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 		item["runnable"] = false
 	}
 	return item, nil
+}
+
+// VisualDigest binds both executors to the same reviewed business steps.
+// Preserve whitespace and the original ordering, including each assertion.
+// Don't hash execution settings, e.g. a local sign-in or the selected model.
+func VisualDigest(code, name, prerequisite string, steps []map[string]any) string {
+	if strings.TrimSpace(code) == "" || strings.TrimSpace(name) == "" || strings.TrimSpace(prerequisite) == "" || len(steps) == 0 {
+		return ""
+	}
+	for _, step := range steps {
+		if len(step) != 2 || strings.TrimSpace(str(step["command"])) == "" || strings.TrimSpace(str(step["expected"])) == "" {
+			return ""
+		}
+	}
+	definition, err := json.Marshal([]any{code, name, prerequisite, steps})
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(definition))
 }
 
 // Follow TitanX's ShellScriptHeader rule. Only the first declaration in
