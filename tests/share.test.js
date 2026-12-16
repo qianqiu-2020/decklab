@@ -508,7 +508,88 @@ async function namedCollaborator() {
   assert.doesNotMatch(h.copied.at(-1), /SN-A/);
 }
 
+async function caseAuthorGrant() {
+  const id = '0123456789abcdef';
+  async function mount(options = {}) {
+    const f = await fixture({}, station);
+    const {context, document} = f;
+    const log = [];
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    if (!options.clipboard) context.showSaveFilePicker = async () => {
+      log.push('pick');
+      if (options.cancel) throw {name:'AbortError'};
+      return {
+        getFile:async () => ({size:options.size || 0}),
+        createWritable:async () => ({
+          async write(data) { log.push('write'); options.data = data; },
+          async close() {
+            if (options.fail) throw new Error('storage unavailable');
+            log.push('close');
+          },
+          async abort() { log.push('abort'); },
+        }),
+      };
+    };
+    async function request(url, body) {
+      if (url === '/api/agent-share') {
+        assert.equal(body.scope, 'team-cases');
+        assert.equal(body.role, 'author');
+        log.push('issue');
+        if (options.pending) await options.pending.promise;
+        return {grant:{...body,id,created:100,expires:3700},token:token(id)};
+      }
+      assert.equal(url, '/api/agent-revoke');
+      assert.equal(body.id, id);
+      log.push('revoke');
+      if (options.lost) throw new Error('lost response');
+      return {id,ok:true};
+    }
+    const paint = () => context.preact.render(view(),host);
+    const view = context.caseAuthorAccess(request, () => !options.closed, paint);
+    paint();
+    await f.click('team-ai-access');
+    await f.click('team-ai-grant');
+    return {...f,log,host};
+  }
+
+  for (const opts of [{cancel:true}, {size:40}]) {
+    const f = await mount(opts);
+    assert.deepEqual(f.log, ['pick']);
+    assert.match(f.host.textContent, /未签发/);
+  }
+  const options = {};
+  const saved = await mount(options);
+  assert.deepEqual(saved.log, ['pick','issue','write','close']);
+  assert.equal(saved.copied.length, 0);
+  assert.equal(saved.host.textContent.includes(token(id)), false);
+  const server = JSON.parse(options.data).mcpServers.decklab_cases;
+  assert.deepEqual(server, {type:'http',url:station+'/mcp',headers:{Authorization:'Bearer '+token(id)}});
+  await saved.click('team-ai-grant');
+  assert.equal(saved.log.at(-1), 'revoke');
+  assert.match(saved.host.textContent, /已撤销/);
+
+  for (const lost of [false,true]) {
+    const f = await mount({fail:true,lost});
+    assert.deepEqual(f.log, ['pick','issue','write','abort','revoke']);
+    assert.match(f.host.textContent, lost ? /操作未确认/ : /已撤销/);
+    assert.equal(f.copied.length, 0);
+  }
+  const delayed = {pending:deferred()};
+  const closed = await mount(delayed);
+  delayed.closed = true;
+  delayed.pending.resolve();
+  await tick();
+  assert.deepEqual(closed.log, ['pick','issue','revoke']);
+
+  const copied = await mount({clipboard:true});
+  assert.deepEqual(copied.log, ['issue']);
+  assert.equal(copied.copied[0], options.data);
+  assert.equal(copied.host.textContent.includes(token(id)), false);
+}
+
 async function main() {
+  await caseAuthorGrant();
   await grantLifecycle();
   await stationGrantInstructions();
   await grantRaces();
