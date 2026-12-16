@@ -14,6 +14,7 @@ import {createBootComparison} from '../boot-compare/controller';
 import {navigation, records as terminalRecords, workspace as terminalWorkspace} from '../terminal-navigation';
 import {adbRecoverable} from '../tasks/recovery';
 import {deviceDirectory as deviceDirectoryModule} from '../device-directory';
+import {mountSerialIdentify} from '../device-directory/serial-identify';
 import {renderDeviceInfo} from '../board-links/device-info';
 import {bindUsbTopology} from '../board-links/usb-topology';
 import {terminalSessions as sessionModules} from '../terminal-sessions';
@@ -94,6 +95,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     const recovery = result.board_recovery_authorized === true;
     maintainerRecoveryAuthorized = result.maintainer_recovery_authorized === true;
     wiringEntry.authorize(recovery);
+    serialIdentify.authorize(recovery);
     const preview = result.desktop_preview_enabled === true;
     fastbootSequenceAuthorized = recovery || result.collaborator?.role === 'maintainer';
     desktopQuickConnect = result.desktop_quick_connect_enabled ?? recovery;
@@ -206,6 +208,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       if (deviceDirectory.degraded()) flashing.invalidateUSB();
       controlSlots.setDegraded(deviceDirectory.degraded());
       wiringEntry.devices(boards);
+      serialIdentify.refresh();
     },
     getView: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
@@ -348,6 +351,11 @@ import {mountWorkbenchToolbar} from './toolbar';
     openBoardTest:task => { void boardTests.open(task); }, openTransfer:fileTransfer.review,
     openDetails:(ctx, id) => diagnostics.task(ctx, id), openLogs:() => { records.open('logs'); },
     canRecover:canRecoverHolds,
+  });
+  const serialIdentify = mountSerialIdentify({
+    button:$('b-serial-identify'), dialog:$('serial-identify-dialog') as HTMLDialogElement,
+    directory:deviceDirectory, fetch, details:id => diagnostics.task(null, id),
+    finished:() => { taskUI.refresh(); void pollDevices(); },
   });
   const titanxDialog = browser.document.getElementById('titanx-setup') as HTMLDialogElement | null;
   const titanx = titanxDialog ? mountTitanXSetup(titanxDialog, browser) : undefined;

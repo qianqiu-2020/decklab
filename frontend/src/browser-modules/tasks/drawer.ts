@@ -1,4 +1,4 @@
-import {active, createClient, errorMessage, opensTerminal, stateLabel, taskError} from './client';
+import {active, createClient, errorMessage, opensTerminal, stateLabel, taskError, taskRequestId} from './client';
 import {adbRecoverable} from './recovery';
 import type {ConnectionOptions, Task, TaskContext, TaskStart} from './model';
 import {phaseLabel, fileTransferName, fileTransferRoute, taskTransportRoute, taskName} from './presentation';
@@ -36,8 +36,7 @@ export function createTaskDrawer(options: TaskUIOptions) {
       payload.recover_from = extra.recover_from;
       payload.request_id = 'adb-recovery-' + extra.recover_from;
     } else if (opensTerminal(kind)) {
-      payload.request_id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)),
-        value => value.toString(16).padStart(2, '0')).join('');
+      payload.request_id = taskRequestId();
     }
     if (kind === 'ssh-connect' && extra) {
       (['ssh_user', 'ssh_password'] as const).forEach(function (name) {

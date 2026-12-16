@@ -632,6 +632,145 @@ test('header shows the running Web version from the existing access response', a
   assert.equal(unknown.get('decklab-version').textContent,'版本未知');
 });
 
+async function serialIdentifyFixture(count, extras = [], owner = true) {
+  const h = harness();
+  const devices = Array.from({length:count}, (_, i) => ({
+    key:'pending-' + i, dev:'COM' + (10 + i), alive:true, state:'pending', connection_id:'uart-' + i,
+    probe_mode:'linux', port_addressable:false, port_alias:'Test ' + i,
+  })).concat(extras);
+  h.take('/api/access').resolve({board_recovery_authorized:owner});
+  h.take('/api/devices').resolve({devices});
+  await drain();
+  const open = h.get('b-serial-identify'), dialog = h.get('serial-identify-dialog');
+  const nodes = (tag, root = dialog) => (root.children || []).flatMap(child =>
+    (child.tagName === tag ? [child] : []).concat(nodes(tag, child)));
+  const button = text => {
+    const match = nodes('button').find(child => child.textContent === text);
+    assert.ok(match, 'missing ' + text + ' in ' + dialog.textContent);
+    return match;
+  };
+  function receipt(req, state = 'completed') {
+    return {id:'job-' + req.body.connection_id, kind:'identify', request_id:req.body.request_id, state,
+      targets:[{connection_id:req.body.connection_id}], result:{serial:'SN-' + req.body.connection_id}};
+  }
+  const submissions = () => h.requests.filter(req => req.url === '/api/task-start');
+  open.click();
+  return {h, open, dialog, devices, nodes, button, receipt, submissions};
+}
+
+test('serial identification uses the filtered list and clears checked rows when the registry degrades', async () => {
+  const {h, open, dialog, devices, nodes, button, submissions} = await serialIdentifyFixture(20);
+  button('关闭').click();
+  h.get('device-search').value = 'COM17';
+  h.get('device-search').emit('input');
+  open.click();
+  assert.deepEqual(nodes('strong').map(node => node.textContent), ['COM17']);
+  const checkbox = nodes('input')[0];
+  checkbox.checked = true;
+  checkbox.emit('change');
+  assert.equal(button('开始识别').disabled, false);
+  h.intervals.find(item => item.delay === 3000).fn();
+  h.take('/api/devices').resolve({devices, registry_degraded:true});
+  await drain();
+  assert.match(dialog.textContent, /注册库响应慢/);
+  assert.ok(nodes('input').every(e => !e.checked && e.disabled));
+  button('开始识别').click();
+  assert.equal(submissions().length, 0);
+});
+
+test('serial identification rechecks every queued connection and keeps independent results', async () => {
+  const extras = [{controller:{provider:'esphome'}}, {alive:false}, {busy:true}, {input_owner:{id:'held'}},
+    {capture_paused:true}, {probe_mode:'manual'}, {probe_mode:'custom'}, {state:'online', serial:'SN-1'}]
+    .map((extra, i) => ({key:'x'+i, connection_id:'x'+i, alive:true, state:'pending', dev:'extra'+i, ...extra}));
+  const {h, open, dialog, devices, nodes, button, receipt, submissions} = await serialIdentifyFixture(6, extras);
+  assert.equal(open.hidden, false);
+  assert.equal(dialog.open, true);
+  assert.doesNotMatch(dialog.textContent, /extra0|extra1/);
+  assert.equal(nodes('input').filter(e => e.disabled).length, 5);
+  assert.ok(nodes('input').every(e => !e.checked));
+  assert.equal(button('开始识别').disabled, true);
+  button('选择全部待识别串口').click();
+  assert.equal(nodes('input').filter(e => e.checked).length, 6);
+  const start = button('开始识别');
+  start.click();
+  assert.equal(submissions().length, 4);
+  const launched = submissions().map(req => req.body.connection_id);
+  for (const req of submissions()) {
+    const {key, serial, connection_id, kind, actor, request_id, ...rest} = req.body;
+    assert.equal(kind, 'identify');
+    assert.equal(actor, 'web');
+    assert.equal(serial, '');
+    assert.equal(devices.find(d => d.key === key).connection_id, connection_id);
+    assert.match(request_id, /^[a-f0-9]{32}$/);
+    assert.deepEqual(rest, {});
+  }
+  assert.equal(new Set(submissions().map(req => req.body.request_id)).size, 4);
+  button('关闭').click();
+  h.intervals.find(item => item.delay === 3000).fn();
+  const waiting = devices.slice(0, 6).filter(d => !launched.includes(d.connection_id));
+  waiting[0].connection_id = 'replaced';
+  waiting[1].busy = true;
+  h.take('/api/devices').resolve({devices});
+  await drain();
+  open.click();
+  const [a,b,c,d] = submissions();
+  b.resolve({task:{...receipt(b, 'failed'), error:'duplicate serial'}});
+  a.resolve({task:receipt(a)});
+  c.resolve({task:{...receipt(c), result:{identified:false}}});
+  d.resolve({error:'console in use'}, 423);
+  await drain();
+  assert.equal(submissions().length, 4);
+  assert.match(dialog.textContent, /已结束 6 \/ 6/);
+  for (const label of ['串口连接已变化', '串口已占用或暂停采集', '识别成功', 'duplicate serial', '未确认板号', 'console in use']) {
+    assert.ok(dialog.textContent.includes(label), label);
+  }
+  assert.equal(nodes('button').filter(el => el.textContent === '任务详情').length, 3);
+  assert.equal(h.sends().length, 0);
+});
+
+test('serial identification only queries the original request after a lost reply and never adopts another connection', async () => {
+  const {h, dialog, button, receipt, submissions} = await serialIdentifyFixture(2);
+  button('选择全部待识别串口').click();
+  button('开始识别').click();
+  const [a,b] = submissions();
+  a.reject(new Error('lost'));
+  b.resolve({task:receipt(b, 'running')});
+  await drain();
+  const query = h.take('/api/task', req => req.url.includes('request_id='));
+  assert.ok(query.url.includes('request_id=' + a.body.request_id));
+  assert.ok(query.url.includes('connection_id=' + a.body.connection_id));
+  query.resolve({task:receipt(a)});
+  h.take('/api/task').resolve({task:{...receipt(b), targets:[{connection_id:'other'}]}});
+  await drain();
+  assert.equal(submissions().length, 2);
+  assert.ok(dialog.textContent.includes(receipt(a).result.serial));
+  assert.ok(!dialog.textContent.includes(receipt(b).result.serial));
+  assert.ok(dialog.textContent.includes(b.body.request_id));
+  assert.match(dialog.textContent, /结果未知/);
+});
+
+test('serial identification stops only queued work and requires primary access', async () => {
+  const denied = await serialIdentifyFixture(1, [], false);
+  assert.equal(denied.open.hidden, true);
+  assert.ok(!denied.dialog.open);
+  const {h, dialog, button, receipt, submissions} = await serialIdentifyFixture(6);
+  button('选择全部待识别串口').click();
+  button('开始识别').click();
+  button('停止排队').click();
+  assert.equal(dialog.textContent.match(/已跳过/g)?.length, 2);
+  assert.ok(button('等待已提交的任务结束').disabled);
+  for (const req of submissions()) req.resolve({task:receipt(req)});
+  await drain();
+  assert.equal(submissions().length, 4);
+  assert.equal(dialog.textContent.match(/已跳过/g)?.length, 2);
+  assert.equal(dialog.textContent.match(/识别成功/g)?.length, 4);
+  h.intervals.find(item => item.delay === 20000).fn();
+  h.take('/api/access').resolve({board_recovery_authorized:false});
+  await drain();
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.textContent, '');
+});
+
 test('the USB topology entry follows the latest successful station access response', async () => {
   const h = harness();
   const refresh = h.intervals.find(item => item.delay === 20000).fn;

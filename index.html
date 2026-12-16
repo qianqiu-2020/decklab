@@ -38,6 +38,7 @@
   <h2 class="pane-head">设备列表</h2>
   <div class="toolbar">
     <div id="device-filters"></div>
+    <button id="b-serial-identify" type="button" aria-haspopup="dialog" aria-controls="serial-identify-dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-scan"/></svg>批量识别串口</button>
     <button id="b-usb-topology" type="button" aria-haspopup="dialog" aria-controls="usb-topology-dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-plug-connected"/></svg>USB 拓扑</button>
     <span id="directory-flash-actions" style="display:contents"></span>
   </div>
@@ -110,6 +111,7 @@
 <dialog id="device-agent-replay" class="identity-association-dialog device-agent-replay" aria-labelledby="device-agent-replay-title"></dialog>
 <dialog id="adb-command-dialog" class="identity-association-dialog adb-command-dialog" aria-labelledby="adb-command-title"></dialog>
 <dialog id="usb-topology-dialog" class="board-tests-dialog usb-topology-dialog" aria-labelledby="usb-topology-title"></dialog>
+<dialog id="serial-identify-dialog" class="board-tests-dialog serial-identify-dialog" aria-labelledby="serial-identify-title"></dialog>
 <dialog id="device-shortcuts" class="identity-association-dialog" aria-labelledby="shortcuts-title"></dialog>
 <dialog id="titanx-setup" class="board-tests-dialog" aria-labelledby="titanx-title"></dialog>
 <dialog id="board-tests-dialog" class="board-tests-dialog" aria-labelledby="board-tests-title"></dialog>

@@ -594,6 +594,7 @@ function create(options: Options) {
     renderUsageHistory, describeWiring,
     advanceOwnership() { ownershipRevision++; },
     find(key: string | null) { return lastDevices.find(board => board.key === key); },
+    visible: () => Array.from(visibleDevices.values()),
     get items() { return lastDevices; },
     get selected() { return selKey; },
   };

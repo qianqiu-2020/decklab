@@ -101,6 +101,10 @@ func (f *apiFixture) sendProbe(t *testing.T, id, serial string) {
 		t.Fatal("expected initial newline", len(wire))
 	}
 	f.v.feed(t, "root@fixture:~# ")
+	f.answerIdentityProbe(t, id, serial)
+}
+func (f *apiFixture) answerIdentityProbe(t *testing.T, id, serial string) {
+	t.Helper()
 	wire := f.stagedProbe(t, id, false)
 	m := regexp.MustCompile(`[0-9a-f]{24}__`).FindString(wire)
 	if m == "" || !strings.Contains(wire, "HOST=") || strings.Contains(wire, "BOOT_MARKER_STATUS=") {
@@ -108,6 +112,62 @@ func (f *apiFixture) sendProbe(t *testing.T, id, serial string) {
 	}
 	f.v.feed(t, fmt.Sprintf("\r\n__SD_B_%s\r\nHOST=demo\r\nSERIAL=%s\r\nMODEL=fixture\r\nSSHD=inactive\r\nIP=eth0 192.0.2.1/24\r\n__SD_E_%s\r\n# ", m, serial, m))
 }
+
+func TestIndependentSerialIdentificationQueue(t *testing.T) {
+	for _, other := range []string{"BOARD-2", "BOARD-1"} {
+		t.Run(other, func(t *testing.T) {
+			f := pendingStation(t)
+			v := virtualPort(t, f.s.config.Directory, "peer")
+			if err := f.s.Scan(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			ports := []*apiFixture{f, {f.s, v, f.s.ports["peer"], f.server, f.client}}
+			var ids, requests []string
+			check := func(task object, port *apiFixture, request string) {
+				t.Helper()
+				targets, _ := task["targets"].([]any)
+				if task["kind"] != "identify" || task["request_id"] != request || len(targets) != 1 ||
+					targets[0].(object)["connection_id"] != port.a.id {
+					t.Fatal("identification receipt lost its original UART or request", task)
+				}
+			}
+			// Both consoles must receive the prompt probe before either answers.
+			for _, port := range ports {
+				args := port.identifyParams()
+				args["actor"] = "web"
+				task := port.call(t, "task-start", args, 202)["task"].(object)
+				check(task, port, text(args, "request_id"))
+				ids = append(ids, text(task, "id"))
+				requests = append(requests, text(args, "request_id"))
+				if port.readWire(t, text(task, "id"), "\r") != "\r" {
+					t.Fatal("unexpected serial operation")
+				}
+			}
+			for _, port := range ports {
+				port.v.feed(t, "root@fixture:~# ")
+			}
+			for i, serial := range []string{"BOARD-1", other} {
+				port := ports[i]
+				port.answerIdentityProbe(t, ids[i], serial)
+				row := port.waitJob(t, ids[i])
+				check(row, port, requests[i])
+				recovered := port.call(t, "task?request_id="+requests[i]+"&connection_id="+port.a.id, nil, 200)["task"].(object)
+				if recovered["id"] != ids[i] {
+					t.Fatal("lookup returned another task")
+				}
+				if i == 1 && other == "BOARD-1" {
+					if row["state"] != "failed" || port.a.serial() != "" || f.a.serial() != serial {
+						t.Fatal("duplicated serial changed board ownership", row)
+					}
+				} else if row["state"] != "completed" || row["result"].(object)["serial"] != serial || port.a.serial() != serial {
+					t.Fatal("identification failed", row)
+				}
+				port.expect(t, "")
+			}
+		})
+	}
+}
+
 func TestIdentifyDamagedProbeHeldUntilExplicitRecovery(t *testing.T) {
 	f := pendingStation(t)
 	args := f.identifyParams()

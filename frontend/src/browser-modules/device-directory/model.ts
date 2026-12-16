@@ -28,6 +28,9 @@ export interface Board {
   serial?: string;
   state?: string;
   alive?: boolean;
+  probe_mode?: string;
+  busy?: boolean;
+  capture_paused?: boolean;
   connection_id?: string;
   by_path?: string;
   last_path?: string;

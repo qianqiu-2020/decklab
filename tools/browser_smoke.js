@@ -9,6 +9,7 @@ const {launchBrowser, stopBrowser} = require('./browser_launch');
 const root = path.resolve(__dirname, '..');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-browser-'));
 const archivePreviewOwner = process.argv.includes('--archive-preview-only');
+const serialIdentify = process.argv.includes('--serial-identify-only');
 const posts = [], errors = [];
 const identifyPosts = [], identifyReplies = [];
 const probeSettingsReplies = {GET:[], POST:[]};
@@ -68,6 +69,8 @@ const fixtures = [
   info: ['milkv2', 'milkv'].includes(d.key) ? { serial: d.serial, reported_serial: '0123456789ABCDEF',
     serial_source: d.key === 'milkv' ? 'boot-marker' : 'soc-sysfs', identity_status: 'provisional' } : {} }));
 if (commandHistory) commandHistory.attach(fixtures[0]);
+if (serialIdentify) Object.assign(fixtures[1], {key:'pending-com', label:'Bench A', serial:'',
+  state:'pending', alive:true, dev:'COM17', connection_id:'com-17', attachment_label:'Bench A'});
 const log = '<script>globalThis.injected = true</script>\n'
   + '2026-09-19 command: uname -a\nLinux bianbu 6.6.63 riscv64\n'
   + '2026-09-19 10:00:00  root@bianbu:~# uname -a\nLinux riscv64\n'
@@ -311,7 +314,7 @@ const server = http.createServer((req, res) => {
   }
   if (u.pathname === '/api/access') return json({ share_enabled: false, agent_share_enabled: true, lan_hosts: ['127.0.0.1'],
     mcp_enabled: true, mcp_url: '/mcp', mcp_error: '',
-    ...(archivePreviewOwner || eeprom ? {board_recovery_authorized:true} : {}) });
+    ...(archivePreviewOwner || eeprom || serialIdentify ? {board_recovery_authorized:true} : {}) });
   if (u.pathname === '/api/agent-grants') return json({grants: []});
   if (u.pathname === '/api/probe-settings') return sendProbeSettings(() => probeSettings);
   if (u.pathname === '/api/flash-discover') return json({available:true,targets:flashUsbTargets});
@@ -367,6 +370,12 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (serialIdentify) {
+    await require('./browser_serial_identify')({evaluate, rpc, out, identifyPosts, identifyReplies, hardwarePosts});
+    assert.deepEqual(errors, []);
+    console.log('Serial identification browser checks passed.');
+    return;
+  }
   if (imageDeleteFixture) {
     await require('./browser_flash_image_delete')({evaluate, rpc, flashArtifact, alternateFlashArtifact, posts});
     assert.deepEqual(errors, []);

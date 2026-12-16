@@ -1,6 +1,17 @@
 // UI-only translation. Never translate board output, commands or log contents.
 (function (global: Window) {
   const dictionary: Record<string, string> = {
+    '批量识别串口':'Identify serial ports',
+    '无需控制器或刷机 USB，不复位板卡。会发送探测命令并尝试登录，请只选择开发板串口。':
+      'No controller or flashing USB is needed. Boards will not reset. Select only board consoles. DeckLab sends probe commands and may sign in.',
+    '选择全部待识别串口':'Select all unidentified ports', '清空选择':'Clear selection',
+    '当前筛选范围内没有在线开发板串口。':'No connected board consoles match your filters.',
+    '串口已占用或暂停采集':'Port in use or capture paused', '串口连接已变化':'Serial connection changed',
+    '仅支持标准 Linux 探测':'Requires the standard Linux probe', '正在识别':'Identifying',
+    '已识别':'Identified', '识别成功':'Identified', '识别失败':'Identification failed',
+    '未确认板号':'Serial number unconfirmed', '结果未知，请按原请求编号核对':'Outcome unknown. Check the original request ID.',
+    '已选择':'Selected', '已结束':'Finished', '开始识别':'Start identification',
+    '停止排队':'Stop queue', '等待已提交的任务结束':'Waiting for submitted tasks', '重新选择':'Select again',
     '上次是':'Previously', '见于':'seen at', '请重新识别串口以核对板号':'Identify the serial port again to verify the board serial.',
     '注册库响应慢，暂时无法写入，请等待恢复':'The registry is slow. Wait for it to recover before writing.',
     '设备链路':'Device connections', '已探测':'Detected', '已配置':'Configured', '绑定冲突':'Binding conflict',

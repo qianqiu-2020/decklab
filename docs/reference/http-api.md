@@ -721,6 +721,15 @@ POST device requests use `key`, expected `serial`, `actor` and optional human
 | `/api/switch-mode` | Prepare this physical attachment for another board |
 | `/api/rescue` | Explicit host USB recovery where supported |
 
+For [serial-only identification](../modules/device-identity.md#批量识别串口),
+the primary operator's browser queues up to four independent `POST /api/task-start`
+requests at a time. Each uses `kind="identify"`, `actor="web"`, the original
+`key`, `connection_id`, `serial` (empty for pending ports) and a distinct
+`request_id`. A probe can sign in to Linux and send commands. It needs no
+controller or reset. To reconcile a lost response, query `GET /api/task` with
+that request ID and connection ID. Check the individual terminal states and
+confirmed serials. `/api/identify-batch` is reserved for controller slots.
+
 `GET /api/input-owner` returns public ownership including scope, board identity,
 integer generation, state and expiry; it never returns the proof token. Board
 claim/renew additionally return `execution_lease={id,generation,token}` once to

@@ -1,5 +1,10 @@
 import type {BoardContext, RequestResponse, Task, TaskContext, TaskFailure, TaskResult, TaskStart, WatchedTask} from './model';
 
+export function taskRequestId() {
+  return Array.from(window.crypto.getRandomValues(new Uint8Array(16)),
+    value => value.toString(16).padStart(2, '0')).join('');
+}
+
 export function taskError(error: unknown): TaskFailure {
   if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') {
     return error as TaskFailure;
