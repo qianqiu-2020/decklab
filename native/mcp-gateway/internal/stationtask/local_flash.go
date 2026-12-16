@@ -98,11 +98,11 @@ func (r *LocalRegistry) CheckDownloadBoard(ctx context.Context, sn string) error
 	return e
 }
 
-// CheckFlashRestore guards the collector's post-boot work. Reset has already
-// disconnected the loader, so its USB address cannot prove the new Linux
-// connection. Keep the original actor, board hold and any lease, then check
-// the live station attachment separately. This is not a client operation.
-func (r *LocalRegistry) CheckFlashRestore(ctx context.Context, q FlashPrepare, connection, path, port string) error {
+// CheckFlashRestore guards the collector's post-write work. The loader's
+// USB address cannot prove the new Linux connection. Keep the original
+// actor, board hold, reset choice and any lease, then check the live
+// station attachment separately. This is not a client operation.
+func (r *LocalRegistry) CheckFlashRestore(ctx context.Context, q FlashPrepare, connection, path, port string, reset bool) error {
 	_, err := useLocal(ctx, r, false, func(ctx context.Context, db *sql.Conn) (struct{}, error) {
 		return boardTransaction(ctx, db, func(tx *sql.Tx) (struct{}, error) {
 			var zero struct{}
@@ -126,7 +126,7 @@ func (r *LocalRegistry) CheckFlashRestore(ctx context.Context, q FlashPrepare, c
 				if e != nil {
 					return zero, e
 				}
-				if !d.Issued || !d.Reset || state != "running" || cancelled || d.Generation != q.Generation {
+				if !d.Issued || d.Reset != reset || state != "running" || cancelled || d.Generation != q.Generation {
 					return zero, flashStreamStale
 				}
 				binding, resources = d.attachment(q, client), d.resources()

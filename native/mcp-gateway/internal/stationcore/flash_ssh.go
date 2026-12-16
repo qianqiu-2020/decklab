@@ -29,6 +29,12 @@ type keyRestoreResult struct {
 // The flash owns the board through this phase. No owner credential, SSH
 // grant or new task is issued on behalf of the flash caller.
 func (j *job) checkRestore(ctx context.Context, port string) error {
+	return j.checkRestoreBinding(ctx, port, true)
+}
+
+// A system write without a reset must retire the previous host pins, but
+// only a reset-enabled task may go on to probe or update the board.
+func (j *job) checkRestoreBinding(ctx context.Context, port string, reset bool) error {
 	v := j.target
 	if err := j.terminalCheck(); err != nil {
 		return err
@@ -42,7 +48,7 @@ func (j *job) checkRestore(ctx context.Context, port string) error {
 	}
 	q := j.afterFlash.record("restore")
 	q.Serial = v.serial()
-	return j.s.registry.CheckFlashRestore(ctx, q, v.connection(), v.a.port.Key, port)
+	return j.s.registry.CheckFlashRestore(ctx, q, v.connection(), v.a.port.Key, port, reset)
 }
 
 func (a *diskAttempt) restoreProgress(j *job, phase string, status *keyRestoreResult) error {
@@ -84,7 +90,7 @@ func (a *diskAttempt) restoreSSH(parent *job, result object, reset bool) *keyRes
 	// a browser does not cancel verification. No command survives shutdown.
 	j := &job{s: parent.s, r: parent.r, id: parent.id, kind: parent.kind, target: v, afterFlash: a, ctx: parent.ctx}
 	j.r.ctx = parent.ctx
-	if j.checkRestore(j.ctx, "") != nil {
+	if j.checkRestoreBinding(j.ctx, "", reset) != nil {
 		r.Message = "原刷机预约或板卡连接失效，未恢复免密登录"
 		return r
 	}

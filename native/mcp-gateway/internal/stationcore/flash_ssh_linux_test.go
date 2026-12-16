@@ -71,7 +71,7 @@ func TestBoardKeyRestorePreference(t *testing.T) {
 }
 
 func TestFlashRestoreBoardKey(t *testing.T) {
-	for _, mode := range []string{"legacy", "stream", "leased", "uart", "disabled", "unverified", "no-key", "no-reset", "different-board", "earlier-boot", "missing-user", "ssh-rejected", "unconfirmed", "write-failed", "cancel"} {
+	for _, mode := range []string{"legacy", "stream", "stream-no-reset", "leased", "uart", "disabled", "unverified", "no-key", "no-reset", "different-board", "earlier-boot", "missing-user", "ssh-rejected", "unconfirmed", "write-failed", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			f := apiStation(t, false)
 			f.ip()
@@ -172,7 +172,12 @@ func TestFlashRestoreBoardKey(t *testing.T) {
 				m["client_id"], m["execution_lease"] = lease["client_id"], lease["execution_lease"]
 			}
 			endpoint := "task-start"
-			if mode == "stream" {
+			if mode == "stream" || mode == "stream-no-reset" {
+				if mode == "stream-no-reset" {
+					// Even a spurious reset acknowledgment must not authorize
+					// board access when the user chose to stay in the loader.
+					m["reset_after"] = false
+				}
 				for _, k := range []string{"kind", "binding_revision", "inventory_only", "read_system"} {
 					delete(m, k)
 				}
@@ -244,7 +249,7 @@ func TestFlashRestoreBoardKey(t *testing.T) {
 			switch mode {
 			case "unverified", "no-key":
 				status, edits, attempts = "", 0, 0
-			case "disabled", "no-reset":
+			case "disabled", "no-reset", "stream-no-reset":
 				status, edits, attempts = "skipped", 0, 0
 			case "different-board", "earlier-boot":
 				status, edits, attempts = "failed", 0, 0
@@ -264,6 +269,9 @@ func TestFlashRestoreBoardKey(t *testing.T) {
 			stored, err := f.s.readBoardKey(f.a.serial())
 			if err != nil || stored.fingerprint() != key.fingerprint() || stored.Restore == nil || stored.Restore.Status != status || (status == "verified") != (stored.Pins == newHost) || stored.Pins == oldHost {
 				t.Fatalf("stale verification state for %s", mode)
+			}
+			if status == "skipped" && (!stored.VerifiedBefore || stored.Pins != "" || got["channel"] != nil) {
+				t.Fatalf("skipped restoration must retire the old verification without contacting the board: %v", got)
 			}
 			if status == "verified" {
 				opts, err := f.s.boardLogin(t.Context(), view{f.a, f.a.board}, nil)
