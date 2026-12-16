@@ -5,6 +5,7 @@ It does not replace the licenses of the following components.
 
 | Component | Files / distribution | License and attribution |
 | --- | --- | --- |
+| Three.js 0.178.0 and meshoptimizer 0.24.0 | `static/station-3d.js` | MIT. The on-demand workstation preview includes both license notices, credited to the three.js authors and Arseny Kapoulkine. |
 | Preact 10.29.8 | `vendor/preact/` | MIT. The unmodified browser bundle and original license come from the pinned npm release. Archive integrity and file hashes are in `vendor/preact/source.json`. https://github.com/preactjs/preact |
 | xterm.js and fit addon | `vendor/xterm.js`, `vendor/xterm.css`, `vendor/addon-fit.js` | MIT. xterm.js authors, Christopher Jeffrey. Full notice retained in `vendor/xterm.css`. The browser viewport skips queued scroll callbacks after disposal. https://github.com/xtermjs/xterm.js |
 | xterm headless 5.5.0 and serialize addon 0.13.0 | `vendor/terminal/` | MIT. Exact upstream notices and package integrity in the adjacent LICENSE/source files. Same xterm version as the browser. |

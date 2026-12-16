@@ -6,8 +6,14 @@
 
 ## [Unreleased]
 
+## [1.19.195] - 2026-12-16
+
 ### Added
 
+- 用例库移到工位入口。可向多块已识别的板卡并行下发同一版本的本地用例，分别查看每轮进度、日志和报告。只接串口时，可在已登录的终端批量运行本地 Shell 用例。
+- 配备 TitanX 组件的工位可统一查看个人设备接入状态、下发团队用例，并通过网页或 MCP 编写、送审和复测用例。图形用例支持按步骤填写操作和预期结果。
+- 工位可按系统分别设置串口与 SSH 默认登录账号。探测设置会标明当前生效的方式，禁用识别后仍可使用终端。
+- 接线向导增加四层机架预览、线长估算和按层查看线路。三维视图按需加载。
 - K1 可在普通刷机、URL 极速刷机和 MCP 中直接列出磁盘、容量与可读的 GPT 分区。BootROM 复用随包临时加载器，无需选择镜像。查盘不改变刷写目标。
 - 每个串口可单独选择板卡模式或接口模式。按接口管理时，无需板号，换板保留接口名和固定控制槽位，按连接分别记录日志。
 - 设备列表和终端支持向多台设备发送一行命令，可选串口、SSH 或 ADB，逐台核对发送结果。
@@ -16,6 +22,8 @@
 
 ### Fixed
 
+- MCP 查盘和刷机请求保留 USB 回执中的板号，临时加载器启动后重新核对身份。整包预览会分别核对系统盘、启动固件和控制器固件的写入范围。
+- 串口重新连接后保留原连接上的系统信息。单台和批量识别均按系统选择登录配置，登录被拒时停止自动尝试。
 - 精简系统缺少 `head`、`base64` 或 `sha256sum` 时，串口文件传输可按板端能力改用 `printf` 和控制机回读校验。缺少必要工具时显示具体原因。
 
 ## [1.19.194] - 2026-12-16
@@ -1199,7 +1207,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.194...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.195...HEAD
+[1.19.195]: https://github.com/qianqiu-2020/decklab/compare/v1.19.194...v1.19.195
 [1.19.194]: https://github.com/qianqiu-2020/decklab/compare/v1.19.193...v1.19.194
 [1.19.193]: https://github.com/qianqiu-2020/decklab/compare/v1.19.192...v1.19.193
 [1.19.192]: https://github.com/qianqiu-2020/decklab/compare/v1.19.191...v1.19.192
