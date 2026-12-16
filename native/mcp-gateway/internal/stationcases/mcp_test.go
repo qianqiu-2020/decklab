@@ -297,8 +297,13 @@ func TestPersonalVisualInconclusiveAndEvidence(t *testing.T) {
 	if got := p.VisualPlanURL(result); got != p.origin+"/task/taskdetail?id=91" {
 		t.Fatalf("unexpected plan link %s", got)
 	}
+	delete(result, "execution_mode")
+	if p.PersonalPlanURL(result) != p.origin+"/task/taskdetail?id=91" || p.VisualPlanURL(result) != "" {
+		t.Error("a script needs a plan link without visual access")
+	}
+	result["execution_mode"] = "ai_visual"
 	result["platform_origin"] = "other"
-	if p.VisualPlanURL(result) != "" {
+	if p.VisualPlanURL(result) != "" || p.PersonalPlanURL(result) != "" {
 		t.Error("sent an old plan ID to another site")
 	}
 }

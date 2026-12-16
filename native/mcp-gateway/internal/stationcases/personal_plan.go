@@ -9,13 +9,19 @@ import (
 
 // Link only to the configured site, never to a URL supplied by a case or
 // an AI response. The browser uses its own platform login to view evidence.
-func (p *Platform) VisualPlanURL(result object) string {
+func (p *Platform) PersonalPlanURL(result object) string {
 	id := number(result["platform_task_id"])
-	if !p.personal || id <= 0 || result["platform_origin"] != p.fingerprint ||
-		result["personal"] != true || result["execution_mode"] != "ai_visual" {
+	if !p.personal || id <= 0 || result["platform_origin"] != p.fingerprint || result["personal"] != true {
 		return ""
 	}
 	return p.planURL(id)
+}
+
+func (p *Platform) VisualPlanURL(result object) string {
+	if result["execution_mode"] != "ai_visual" {
+		return ""
+	}
+	return p.PersonalPlanURL(result)
 }
 
 func (p *Platform) planURL(id int64) string {

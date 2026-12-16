@@ -12,7 +12,8 @@ function VerificationResult({result:v}:{result:Verification}) {
     h('div',{class:'ta-state'},'GitLab',h('strong',{'data-state':v.merge_status === 'merged' ? 'completed' :
       ['failed','conflict'].includes(v.merge_status || '') ? 'failed' : undefined},
       v.merge_status ? merges[v.merge_status] || v.merge_status : '未确认合入')),
-    h('p',{'data-i18n-ignore':''},[v.stage,v.device_id,v.runner].filter(Boolean).join(' · ')),
+    h('p',{'data-i18n-ignore':''},[v.stage,v.device_id].filter(Boolean).join(' · ')),
+    v.runner && h('small',null,'平台默认通道 ',h('code',{'data-i18n-ignore':''},v.runner)),
     h('small',null,'验证编号 ',h('code',{'data-i18n-ignore':''},v.verify_id)),
     v.merge_commit && h('small',null,'合入提交 ',h('code',{'data-i18n-ignore':''},v.merge_commit)),
     v.status === 'passed' && h('p',{class:'ta-hint'},'脚本有效表示符合 TitanX 的脚本验证条件。实际测试是否通过，请查看执行日志。'),

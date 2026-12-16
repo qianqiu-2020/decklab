@@ -1823,8 +1823,8 @@
 #board-tests-mechanisms summary{cursor:pointer}
 #board-tests-case-mechanisms{padding-inline-start:22px}
 #board-tests-case-steps pre{margin:4px 0}
-#board-tests-case-steps p,#board-tests-command-results{margin:4px 0}
-#board-tests-command-results:empty{display:none}
+#board-tests-case-steps p,#board-tests-command-results,#batch-tests-command-results{margin:4px 0;overflow-wrap:anywhere}
+#board-tests-command-results:empty,#batch-tests-command-results:empty{display:none}
 #board-tests-edit-status{color:var(--ink-2);font-size:13px;margin-inline-start:8px}
 .board-tests-form{display:grid;grid-template-columns:minmax(0,1fr) 6rem 6rem auto;align-items:end;gap:8px 12px}
 .visual-login-first{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
@@ -1851,9 +1851,9 @@
 .board-tests-dialog [data-state="failed"],.board-tests-dialog [data-state="uncertain"]{color:var(--dead)}
 .board-tests-log-head,.board-tests-log-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .board-tests-log-head{justify-content:space-between;margin-bottom:6px}
-#board-tests-command-results details{padding:6px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
-#board-tests-command-results summary{cursor:pointer}
-#board-tests-command-results pre{white-space:pre-wrap;max-height:18rem;overflow:auto;font:13px/1.5 var(--font-mono)}
+:is(#board-tests-command-results,#batch-tests-command-results) details{padding:6px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+:is(#board-tests-command-results,#batch-tests-command-results) summary{cursor:pointer}
+:is(#board-tests-command-results,#batch-tests-command-results) pre{white-space:pre-wrap;max-height:18rem;overflow:auto;font:13px/1.5 var(--font-mono)}
 #board-tests-log,#batch-tests-log{margin:9px 0 0;max-height:365px;min-height:140px;overflow:auto;padding:12px;border-radius:7px;
   background:var(--term);color:var(--term-ink,#dce5f0);font:12px/1.5 var(--font-mono);white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:630px){

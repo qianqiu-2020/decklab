@@ -232,11 +232,18 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 		}
 	}
 	out := object{"round": row, "script_url": script, "script": object{}}
+	if p != nil {
+		if link := p.PersonalPlanURL(result); link != "" {
+			out["plan_url"] = link
+		}
+	}
 	if visual {
 		out["execution_mode"] = "ai_visual"
 		out["visual_sha256"] = result["visual_sha256"]
-		if p != nil {
-			out["plan_url"] = p.VisualPlanURL(result)
+	} else if result["personal"] == true && stationtask.ValidDigest(text(result, "script_sha256")) {
+		out["script_sha256"] = result["script_sha256"]
+		if target := text(result, "target"); target == "board" || target == "pc" {
+			out["target"] = target
 		}
 	}
 	warnings := []string{}

@@ -53,14 +53,14 @@ export function createStationResults(byId:(id:string)=>HTMLElement, request:Retu
     visible:()=>boolean, states:Record<string,string>, refresh:(row:BoardRun)=>void, fetch:typeof window.fetch,
     copyText?: (text:string,silent:boolean)=>unknown) {
   const rowsHost = byId('team-batch-boards'), resultHost = byId('team-batch-result');
-  const local = byId('batch-tests-local'), jump = byId('batch-tests-jump');
+  const detail = byId('batch-tests-local'), jump = byId('batch-tests-jump');
   let selected:BoardRun | undefined;
   const scope = () => {
     const {key,serial,connection_id} = selected!.board;
     return {key,serial,connection_id};
   };
   const inspector = createRoundInspector({prefix:'batch-tests-',byId,fetch,scope,states,
-    visible:() => !!selected && visible() && !local.hidden,
+    visible:() => !!selected && visible() && !detail.hidden,
     artifactURL:id => '/api/artifact-download?' + new URLSearchParams({id,key:scope().key,serial:scope().serial}),
     copyText,copied:()=>{ byId('batch-tests-log-note').textContent = '已复制串口日志'; }});
   const logs = personalLogs(byId('team-batch-logs'),{
@@ -75,7 +75,7 @@ export function createStationResults(byId:(id:string)=>HTMLElement, request:Retu
     selected = undefined;
     logs.reset();
     inspector.clear();
-    local.hidden = true;
+    detail.hidden = true;
     render(null,jump);
     render(null,rowsHost);
     render(null,resultHost);
@@ -88,11 +88,12 @@ export function createStationResults(byId:(id:string)=>HTMLElement, request:Retu
       inspector.clear();
     }
     selected = current;
-    local.hidden = !batch.boardCase || !current.task;
-    if (batch.boardCase && current.task) {
+    const result = current.task?.result;
+    const team = batch.code && result?.source === 'titanx' && (result.first_issue || result.recent_rounds?.length);
+    detail.hidden = !current.task || !(batch.boardCase || team);
+    if (current.task && !detail.hidden) {
       inspector.render(current.task);
-      const result = current.task.result;
-      render(result?.report_artifact_id && (result.completed_rounds || 0) > 20 ?
+      render(batch.boardCase && result?.report_artifact_id && (result.completed_rounds || 0) > 20 ?
         h('form',{key:current.task.id,onSubmit:(e:import('preact').TargetedSubmitEvent<HTMLFormElement>)=>{
           e.preventDefault();
           if (selected === current) void inspector.jump(Number(new FormData(e.currentTarget).get('round')));

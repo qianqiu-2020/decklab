@@ -429,6 +429,16 @@ func updateTeamResult(row *teamRunRow, raw json.RawMessage, creating bool) error
 			return staleTeamRun
 		}
 	}
+	// Old plans did not record the script target. Never infer one from
+	// the currently published case or from the board command channel.
+	if raw, ok := next["target"]; ok {
+		var target, digest string
+		if json.Unmarshal(raw, &target) != nil || target != "board" && target != "pc" ||
+			string(next["personal"]) != "true" || next["visual_sha256"] != nil || next["execution_mode"] != nil ||
+			json.Unmarshal(next["script_sha256"], &digest) != nil || !desktopDigest.MatchString(digest) {
+			return invalidTeamRun
+		}
+	}
 	id, hasID := next["platform_task_id"]
 	if p.PlatformID > 0 && (!hasID || json.Unmarshal(id, &platformID) != nil || platformID != p.PlatformID) ||
 		p.PlatformID == 0 && hasID {
@@ -436,7 +446,7 @@ func updateTeamResult(row *teamRunRow, raw json.RawMessage, creating bool) error
 	}
 	for key, value := range next {
 		switch key {
-		case "source", "case_id", "case_code", "case_name", "script_url", "script_sha256", "execution_mode", "visual_sha256", "personal", "project", "platform_origin", "platform_device", "platform_plan", "platform_task_id", "retry_of":
+		case "source", "case_id", "case_code", "case_name", "script_url", "script_sha256", "target", "execution_mode", "visual_sha256", "personal", "project", "platform_origin", "platform_device", "platform_plan", "platform_task_id", "retry_of":
 			if !creating && !sameTeamJSON(row.Result[key], value) {
 				return staleTeamRun
 			}

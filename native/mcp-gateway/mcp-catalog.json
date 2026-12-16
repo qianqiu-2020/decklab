@@ -3816,7 +3816,7 @@
     },
     {
       "name": "get_team_test_round",
-      "description": "Read one round of your TitanX task on this board. Personal visual plans provide live logs and a plan link once logs arrive. Wait for a final receipt when pending is true. Completed rounds can include serial logs and, for scripts, commands and output.",
+      "description": "Read one round of your TitanX task on this board. Personal visual plans provide live logs and a plan link once logs arrive. Wait for a final receipt when pending is true. Completed rounds can include serial logs and, for scripts, commands and output. Personal plans can include plan_url. For personal scripts use the recorded target (board or pc) and script_sha256 when present. Older receipts can lack target.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,

@@ -12,6 +12,25 @@ import (
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
+func TestPersonalScriptRoundUsesOriginalReceipt(t *testing.T) {
+	f := apiStation(t, false)
+	digest := strings.Repeat("e", 64)
+	row := object{"round": 1, "job_id": "91_234", "task_case_id": 52}
+	v := view{f.a, f.a.board}
+	for _, target := range []string{"pc", "board", ""} {
+		result := object{"case_code": "DEMO_1", "personal": true, "script_sha256": digest}
+		if target != "" {
+			result["target"] = target
+		}
+		got, err := f.s.teamRound(request{ctx: t.Context(), owner: true, actor: "web"}, v,
+			&stationtask.TaskReceipt{ID: strings.Repeat("f", 24)}, result, row, 1)
+		if err != nil || got["script_sha256"] != digest || got["target"] != result["target"] ||
+			got["execution_mode"] != nil || got["plan_url"] != nil {
+			t.Fatalf("personal script round: %v, %v", got, err)
+		}
+	}
+}
+
 func TestTeamProjectRequestDigest(t *testing.T) {
 	f := apiStation(t, false)
 	attempt := func(project any) (string, error) {

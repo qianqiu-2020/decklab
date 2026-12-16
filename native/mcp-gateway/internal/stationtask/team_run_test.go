@@ -276,6 +276,48 @@ func TestTeamRunRestartDoesNotResendAndRecoveryNeedsTheOriginalRemotePlan(t *tes
 	}
 }
 
+func TestTeamRunKeepsPersonalScriptTarget(t *testing.T) {
+	conn, req, _ := teamFixture(t)
+	req.PlatformDevice = "pc-example:4"
+	if _, err := teamRunJournal(t.Context(), conn, req); err != nil {
+		t.Fatal(err)
+	}
+	teamAction(t, conn, req, "claim", nil)
+	digest := strings.Repeat("e", 64)
+	extras := fmt.Sprintf(`,"personal":true,"target":"pc","script_sha256":%q`, digest)
+	for _, bad := range []string{
+		strings.Replace(extras, "pc", "desktop", 1),
+		strings.Replace(extras, "true", "false", 1),
+		strings.Replace(extras, digest, "unknown", 1),
+		extras + `,"execution_mode":"ai_visual"`,
+	} {
+		q := teamRunRequest{Action: "creating", TaskID: req.TaskID, Actor: req.Actor, Result: teamStartResult(req, bad)}
+		if _, err := teamRunJournal(t.Context(), conn, q); err != invalidTeamRun {
+			t.Fatalf("invalid personal target accepted: %v", err)
+		}
+	}
+	teamAction(t, conn, req, "creating", func(v *teamRunRequest) { v.Result = teamStartResult(req, extras) })
+	platform := func(v *teamRunRequest) { v.PlatformID = 42 }
+	teamAction(t, conn, req, "created", platform)
+	teamAction(t, conn, req, "issue", platform)
+	status := 2
+	teamAction(t, conn, req, "terminal", func(v *teamRunRequest) { platform(v); v.PlatformStatus = &status })
+	finish := extras + `,"platform_task_id":42,"completed_rounds":2,"recent_rounds":[
+		{"round":1,"status":"passed"},{"round":2,"status":"passed"}]`
+	for _, changed := range []string{strings.Replace(finish, "pc", "board", 1), strings.Replace(finish, digest, strings.Repeat("f", 64), 1)} {
+		q := teamRunRequest{Action: "finish", TaskID: req.TaskID, Actor: req.Actor, Result: teamStartResult(req, changed)}
+		if _, err := teamRunJournal(t.Context(), conn, q); err != staleTeamRun {
+			t.Fatalf("script identity changed: %v", err)
+		}
+	}
+	teamAction(t, conn, req, "finish", func(v *teamRunRequest) { v.Result = teamStartResult(req, finish) })
+	var target, saved string
+	if err := conn.QueryRowContext(t.Context(), `SELECT json_extract(result,'$.target'),json_extract(result,'$.script_sha256')
+		FROM tasks WHERE id=?`, req.TaskID).Scan(&target, &saved); err != nil || target != "pc" || saved != digest {
+		t.Fatalf("lost script receipt: %s, %s, %v", target, saved, err)
+	}
+}
+
 func TestTeamRunKeepsReviewedVisualDefinition(t *testing.T) {
 	conn, req, lease := teamFixture(t)
 	req.PlatformDevice = "pc-example:4"

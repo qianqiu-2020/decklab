@@ -25,6 +25,20 @@ function fixture() {
   const f = window.authorFixture = {writes:[],reads:[],starts:[],confirmations:[],item,options,uuid,code,accept:true,
     selfReview:{available:false,reason:'当前 TitanX 版本尚未开放自评。'},
     empty:true,batchStarts:[],checks:[],lookups:[]};
+  function finishTeam(task, body) {
+    const failed = body.serial === f.failFirst;
+    task.state = failed ? 'failed' : 'completed';
+    task.result.completed_rounds = body.rounds - Number(failed);
+    task.result.recent_rounds = Array.from({length:body.rounds},(_,i) =>
+      ({round:i+1,status:failed && !i ? 'failed' : 'passed',task_case_id:51}));
+    if (body.visual_sha256) {
+      task.result.execution_mode = 'ai_visual';
+      task.result.visual_sha256 = body.visual_sha256;
+    } else {
+      task.result.script_sha256 = body.script_sha256 || f.host.script_sha256;
+      task.result.target = body.script_sha256 ? 'pc' : 'board';
+    }
+  }
   window.confirm = text => { f.confirmations.push(text); return f.accept; };
   window.fetch = async (input, init) => {
     const u = new URL(input instanceof Request ? input.url : input,location.href);
@@ -100,6 +114,7 @@ function fixture() {
           result:{source:'titanx',personal:true,platform_task_id:72,
             platform_device:'pc-demo:' + (f.inventory.findIndex(b => b.serial === body.serial) + 1),
             completed_rounds:f.finished ? body.rounds : 0}};
+        if (f.finished) finishTeam(task,body);
         results[body.request_id] = task;
         if (body.serial === f.lost) throw new TypeError('lost batch receipt');
         return reply({task});
@@ -114,8 +129,7 @@ function fixture() {
       if (!task || task.targets[0].serial !== q.serial || task.targets[0].connection_id !== q.connection_id)
         return Response.json({error:'原请求与设备不匹配'},{status:409});
       if (f.finished && task.kind === 'team-plan') {
-        task.state = 'completed';
-        task.result.completed_rounds = 2;
+        finishTeam(task,f.batchStarts.find(b=>b.request_id===task.request_id));
       }
       return reply({task});
     }
@@ -179,6 +193,19 @@ function fixture() {
       }
       return reply(detail);
     }
+    if (params.view === 'round' && f.batch) {
+      const task = Object.values(results).find(row => row.id === params.task_id);
+      const board = f.inventory.find(b => b.serial === params.serial);
+      const round = task?.result.recent_rounds.find(row => row.round === Number(params.round));
+      if (!board || !round || task.targets[0].serial !== board.serial || params.key !== board.key ||
+        params.connection_id !== board.connection_id) return Response.json({error:'轮次或板卡不符'},{status:409});
+      const details = {round,logs:[params.serial + ' · run ' + round.round],plan_url:'https://example.test/task/taskdetail?id=72',
+        commands:[{id:'one',kind:'ssh-command',command:'echo demo',exit_code:0,round:round.round}]};
+      if (task.result.execution_mode) Object.assign(details,{execution_mode:'ai_visual',visual_sha256:task.result.visual_sha256});
+      else Object.assign(details,{script_sha256:task.result.script_sha256,target:f.legacyTarget ? undefined : task.result.target});
+      if (f.holdRound) return new Promise(resolve => { f.releaseRound = () => resolve(reply(details)); });
+      return reply(details);
+    }
     if (params.view === 'personal-logs' && f.batch) {
       f.logQuery = params;
       return reply({plan_id:params.plan_id,job_id:'run-1',cases:[],running:false,logs:['demo log ' + params.serial]});
@@ -218,7 +245,7 @@ function fixture() {
           {code:'room-01',name:'忙碌',available:false},{code:'room-02',name:'空闲',available:true}]});
       }
       case 'verification': return reply({case_code:code,verify_id:f.wrongRun ? 'different' : uuid,terminal:true,status:'passed',
-        merge_status:f.merge || 'pending',output:'验证输出 <test>',merge_commit:f.merge === 'merged' ? 'a'.repeat(40) : ''});
+        runner:'adb',merge_status:f.merge || 'pending',output:'验证输出 <test>',merge_commit:f.merge === 'merged' ? 'a'.repeat(40) : ''});
     }
     throw new Error(params.action);
   };
@@ -364,6 +391,16 @@ async function stationRuns({evaluate,ready,rpc,snap,digest}) {
   await snap('batch-results');
   await evaluate("authorFixture.finished=true;q('#team-batch-boards li:first-child button').click()");
   await ready("q('#team-batch-result')?.textContent.includes('2 / 2')",'per-board progress');
+  const roundLog = "q('#batch-tests-inspector')?.textContent";
+  await ready(roundLog + ".includes(authorFixture.inventory[0].serial+' · run 2')",'latest host round by default');
+  assert.equal(await evaluate(roundLog + ".includes('上传脚本 · 无匹配回执')"),false);
+  assert.equal(await evaluate(roundLog + ".includes('上位机 Shell · SHA-256 " + digest + "')"),true);
+  assert.ok(await evaluate("q('#batch-tests-command-results a')?.href.endsWith('id=72&taskCaseId=51')"));
+  assert.equal(await evaluate("q('#batch-tests-rounds [aria-pressed=true]').dataset.round"),'2');
+  await evaluate("q('#batch-tests-rounds [data-round=\"1\"]').click()");
+  await ready(roundLog + ".includes(authorFixture.inventory[0].serial+' · run 1')",'select first host round');
+  assert.equal(await evaluate("q('#batch-tests-rounds [aria-pressed=true]').dataset.round"),'1');
+  await snap('batch-round');
   await evaluate("q('#team-batch-result .ta-row button:last-child').click()");
   await ready("q('#team-batch-logs')?.textContent.includes('demo log')",'scoped batch log');
   assert.deepEqual(await evaluate('[authorFixture.logQuery.serial,authorFixture.logQuery.task_id]'),[selected[0],'run-1']);
@@ -373,16 +410,28 @@ async function stationRuns({evaluate,ready,rpc,snap,digest}) {
   await ready("q('#team-batch-boards').textContent.includes('Not dispatched')",'translated batch status');
   assert.equal(await evaluate("q('#board-tests-dialog').scrollWidth <= q('#board-tests-dialog').clientWidth + 1"),true,'batch fits screen');
   await snap('batch-mobile');
-  await evaluate("q('#team-batch-boards li:nth-child(2) button').click()");
+  await evaluate("authorFixture.holdRound=true;q('#batch-tests-rounds [data-round=\"2\"]').click()");
+  await ready('!!authorFixture.releaseRound','delayed round');
+  await evaluate("q('#team-batch-boards li:nth-child(2) button').click();authorFixture.holdRound=false;authorFixture.releaseRound()");
   assert.equal(await evaluate("q('#team-batch-logs').textContent"),'','switching boards resets logs');
+  assert.equal(await evaluate("q('#batch-tests-local').hidden && !q('#batch-tests-command-results').textContent"),true,
+    'late round cannot replace another board');
   assert.equal(await evaluate("authorFixture.batchStarts.length"),2,'lost replies never reissued');
   await evaluate("window.DeckLabI18n.setLocale('zh-CN')");
   await rpc('Emulation.setDeviceMetricsOverride',{width:1440,height:960,deviceScaleFactor:1,mobile:false});
   await evaluate("authorFixture.refuse=authorFixture.lost='';authorFixture.host={target:'board',script_sha256:'e'.repeat(64)};" +
     "q('#board-tests-team-tab').click();q('#board-tests-team-list button').click()");
   await ready("!!q('.team-targets input') && !q('#team-view-host-script')",'board script batch');
-  await evaluate(all + submit);
-  await ready("authorFixture.batchStarts.length===4 && q('#team-batch-result').textContent.includes('已完成')",'board dispatch');
+  await evaluate("authorFixture.failFirst=authorFixture.inventory[0].serial;" + all + submit);
+  await ready("authorFixture.batchStarts.length===4 && q('#team-batch-result').textContent.includes('失败')",'board dispatch');
+  await ready(roundLog + ".includes(authorFixture.inventory[0].serial+' · run 1')",'earliest problem first');
+  assert.equal(await evaluate(roundLog + ".includes('板端 Shell · SHA-256')"),true);
+  assert.equal(await evaluate(roundLog + ".includes('上传脚本 · 无匹配回执')"),true);
+  await evaluate("authorFixture.failFirst='';authorFixture.legacyTarget=true;q('#team-batch-boards li:nth-child(2) button').click()");
+  await ready(roundLog + ".includes(authorFixture.inventory[1].serial+' · run 2')",'switch to passed board round');
+  assert.equal(await evaluate(roundLog + ".includes('未记录执行位置')"),true);
+  assert.equal(await evaluate(roundLog + ".includes('上传脚本 · 无匹配回执')"),false);
+  await evaluate("authorFixture.legacyTarget=false");
   assert.equal(await evaluate("authorFixture.batchStarts.slice(2).every(b=>!('script_sha256' in b || 'visual_sha256' in b))"),true);
   await evaluate("authorFixture.noDesktop=authorFixture.inventory[0].serial;authorFixture.host={target:'desktop'," +
     "execution_mode:'ai_visual',reviewed:true,visual_sha256:'f'.repeat(64)};" +
@@ -394,6 +443,9 @@ async function stationRuns({evaluate,ready,rpc,snap,digest}) {
   await evaluate("authorFixture.noDesktop='';" + submit);
   await ready("authorFixture.batchStarts.length===6 && q('#team-batch-result').textContent.includes('已完成')",'visual dispatch');
   assert.equal(await evaluate("authorFixture.batchStarts.slice(4).every(b=>b.visual_sha256==='f'.repeat(64) && !('script_sha256' in b))"),true);
+  await ready(roundLog + ".includes('图形用例执行日志')",'graphical round with replay link');
+  assert.ok(await evaluate("q('#batch-tests-command-results a')?.href.endsWith('id=72&taskCaseId=51')"));
+  await snap('batch-visual');
   await evaluate("q('#board-tests-serial-tab').click()");
   await ready("!!q('#serial-case-run') && document.querySelectorAll('[name=target_connection]').length === 2",'select serial interfaces');
   assert.equal(await evaluate("q('#board-tests-case').options.length"),1,'only user-defined Shell cases');
@@ -616,6 +668,7 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await evaluate("press('刷新本次验证')");
   await ready("q('.ta-result').textContent.includes('待合入')",'pending merge');
   assert.equal(await evaluate("q('.ta-result').textContent.includes('已合入')"),false);
+  assert.equal(await evaluate("q('.ta-result').textContent.includes('平台默认通道 adb')"),true);
   assert.equal(await evaluate("q('.ta-grid aside').textContent.includes('自动刷新验证与合入进度')"),true);
   await evaluate("authorFixture.merge='merged';authorFixture.item.automation_completed=true");
   await ready("q('.ta-result').textContent.includes('已合入') && !q('#team-author fieldset').disabled",'automatic merge check');

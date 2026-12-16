@@ -418,6 +418,12 @@ job, case, round and digest. Neither internal endpoint has an MCP tool.
 The three new optional MCP arguments keep the default room and board
 workflows and all existing tool visibility rules intact.
 
+For completed personal script runs, `view=round` reports the recorded
+`script_sha256` and execution `target` (`pc` or `board`) when available.
+Older receipts may omit `target`. The board command channel alone does
+not identify where the script ran. The response can include `plan_url`
+when the workstation still points at the original personal platform.
+
 For visual cases,
 include the board identity and connection in the detail query, verify
 `case.desktop_access` is `allowed` and `case.runnable` is true, and send

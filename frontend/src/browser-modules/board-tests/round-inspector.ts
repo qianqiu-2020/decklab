@@ -63,7 +63,8 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
 
   function recentRounds(result: BoardResult) {
     const rows = [...(result.recent_rounds || [])].reverse();
-    const issue = result.first_issue;
+    const issue = result.first_issue || (result.source === 'titanx'
+      ? result.recent_rounds?.find(row => row.status !== 'passed') : undefined);
     return issue ? [issue, ...rows.filter(row => row.round !== issue.round)] : rows;
   }
 

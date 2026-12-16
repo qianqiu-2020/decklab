@@ -6,7 +6,33 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationaccess"
 )
+
+func TestCaseMCPPersonalRoundReceipt(t *testing.T) {
+	id, digest := strings.Repeat("a", 24), strings.Repeat("b", 64)
+	a := Attachment{Serial: "board", Key: "demo", Connection: "live"}
+	calls := 0
+	server := InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		q := r.URL.Query()
+		if r.Method != "GET" || r.URL.Path != "/api/team-test-cases" || q.Get("view") != "round" ||
+			q.Get("task_id") != id || q.Get("serial") != a.Serial || q.Get("round") != "1" {
+			t.Error("wrong round lookup", r.URL)
+		}
+		json.NewEncoder(w).Encode(Object{"target": "pc", "script_sha256": digest, "plan_url": "https://example.test/task/taskdetail?id=72",
+			"round": Object{"round": 1, "status": "passed"}})
+	}))
+	args := Object{"device": a.Key, "task_id": id, "round_number": json.Number("1")}
+	result, err := server.Session("Bearer sample", "web", "").Case(t.Context(), a, "get_team_test_round", args)
+	if err != nil || result["target"] != "pc" || result["script_sha256"] != digest || result["plan_url"] != "https://example.test/task/taskdetail?id=72" {
+		t.Fatal("missing execution evidence", result, err)
+	}
+	if _, err := server.Session("Bearer sample", stationaccess.CaseMCP, "").Case(t.Context(), a, "get_team_test_round", args); err == nil || calls != 1 {
+		t.Fatal("authoring grant reached execution receipts")
+	}
+}
 
 func TestCaseMCPSubmit(t *testing.T) {
 	for _, mode := range []string{"local", "delegated", "visual", "pc", "other-board", "wrong-kind", "stale"} {

@@ -448,6 +448,9 @@ func (c *teamCase) execute(j *job, progress *teamProgress) (object, error) {
 			result["execution_mode"] = "ai_visual"
 			result["visual_sha256"] = plan.VisualSHA256
 		} else {
+			// Pin the execution site with the reviewed bytes. The main branch
+			// may have moved by the time a user opens this receipt.
+			result["target"] = c.item["target"]
 			result["script_sha256"] = plan.ScriptSHA256
 		}
 		result["personal"] = true

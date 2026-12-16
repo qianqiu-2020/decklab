@@ -98,7 +98,7 @@ claude --strict-mcp-config --mcp-config /path/to/decklab-cases.json
 1. 用 `list_devices` 取得目标板的 `key` 和当前 `connection_id`。
 2. 用 `list_team_test_cases(name="apt")` 查用例，再用 `get_team_test_case(case_id=42)` 查看执行条件、步骤和 `runnable`。主访问用户可以直接浏览。持板卡分享令牌时，两个工具都需要填 `device`，可附上 `connection_id` 固定到刚观察到的板卡连接。
 3. 调用 `run_team_test_case(device, connection_id, case_id, request_id, rounds=1)`。每次新运行生成一个唯一的 `request_id`，可选 1–100 轮。个人设备的 `ai_visual` 用例还要传入刚核对的 `case.visual_sha256` 作为 `visual_sha256`，并确认 `desktop_access=allowed` 和 `runnable=true`。平台会操作桌面，可能完成首次设置并创建测试账户。步骤有变化时先重新查看详情。
-   用同一授权调用 `get_team_test_round(device, task_id, round_number)` 查看本轮记录。脚本用例结束后可以查看命令、标准输出和同期串口。个人图形用例在执行中就能查看已到达的日志和 `plan_url`。首条日志到达前可能返回 404。`pending=true` 表示仍在等待最终回执，日志中的文字不决定通过与否。
+   用同一授权调用 `get_team_test_round(device, task_id, round_number)` 查看本轮记录。脚本用例结束后可以查看命令、标准输出和同期串口。个人脚本回执的 `target` 表示本轮执行位置（`board` 为板端，`pc` 为上位机），`script_sha256` 标识当时的脚本版本。旧任务可能没有 `target`，不可从 SSH、ADB 等命令通道推断执行位置。在原平台配置下可用 `plan_url` 打开个人计划。个人图形用例在执行中就能查看已到达的日志和 `plan_url`。首条日志到达前可能返回 404。`pending=true` 表示仍在等待最终回执，日志中的文字不决定通过与否。
 4. 用相同的板卡和 `get_task(device, task_id)` 查看进度。若提交回执丢失，用 `get_task(device=device, request_id=request_id)` 找回原任务。完成后可读取 `result.platform_task_id` 和 `result.recent_rounds` 核对 TitanX 计划和逐轮结果。
 
 **在 DeckLab 复测同一条团队图形用例**。主用户先用 `get_team_test_case` 指定板卡、当前连接和用例编号，核对评审状态、操作和预期。确认个人接入、已登录的桌面和图形权限可用。再通过 `list_visual_cases` 读取本地目录版本。以编号 42 为例，调用 `start_visual_case_run` 时传入以下参数。

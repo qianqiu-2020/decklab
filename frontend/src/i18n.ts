@@ -2620,6 +2620,7 @@
     "验证可能重启所选设备，脚本有效后可自动合入 GitLab。": "Verification may reboot the selected device and automatically merge a valid script into GitLab.",
     "没有验证记录。": "No verification record.",
     "脚本验证": "Script verification",
+    "平台默认通道": "Default platform channel",
     "未确认合入": "Merge unconfirmed",
     "合入提交": "Merge commit",
     "脚本有效表示符合 TitanX 的脚本验证条件。实际测试是否通过，请查看执行日志。": "The script met the verification criteria. Check the execution log for the test verdict.",

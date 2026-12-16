@@ -63,6 +63,7 @@ function TeamEvidence({data, states, plan}: {data: TeamRound; states: Record<str
     (phases[step.phase || ''] || '板端命令') + ' · ' + (channelNames[step.kind] || '通道未知') + ' · ' +
     (Number.isInteger(step.exit_code) ? '退出码 ' + step.exit_code : states[step.state] || step.state);
   const script = data.script || {};
+  const target = data.target === 'pc' ? '上位机 Shell' : data.target === 'board' ? '板端 Shell' : '未记录执行位置';
   let source: string | undefined;
   if (data.script_url) {
     try {
@@ -71,8 +72,11 @@ function TeamEvidence({data, states, plan}: {data: TeamRound; states: Record<str
     } catch (_) { /* An invalid script source does not affect the archived transcript. */ }
   }
   return h(Fragment, null,
+    data.script_sha256 && h('p', null, target + ' · SHA-256 ', h('code', null, data.script_sha256)),
+    h(PlanDetails, {url:data.plan_url, plan, taskCase:data.round.task_case_id}),
+    data.logs?.length ? logSection('platform', '用例执行输出（' + data.logs.length + ' 条平台日志）', data.logs.join('\n'), true) : null,
     commands.length ? logSection('process', '本轮执行过程', commands.map(label).join('\n') +
-      (commands.some(step => step.phase === 'upload') ? '' : '\n上传脚本 · 无匹配回执'), true) : null,
+      ((data.target === 'board' || !data.script_sha256) && !commands.some(step => step.phase === 'upload') ? '\n上传脚本 · 无匹配回执' : ''), true) : null,
     ...commands.map(step => logSection(step.id, label(step), [
       step.identity_channel && '板号核对通道 · ' + (identityChannels[step.identity_channel] || step.identity_channel),
       step.kind === 'ssh-command' && sshLoginLabel(step.login_source),
@@ -82,8 +86,7 @@ function TeamEvidence({data, states, plan}: {data: TeamRound; states: Record<str
       step.stdout_truncated_bytes && '输出省略 ' + step.stdout_truncated_bytes + ' 字节',
       step.stderr_truncated_bytes && '标准错误省略 ' + step.stderr_truncated_bytes + ' 字节',
       step.error, 'DeckLab 任务 ' + step.id].filter(Boolean).join('\n\n'))),
-    data.logs?.length ? logSection('platform', '用例执行输出（' + data.logs.length + ' 条平台日志）', data.logs.join('\n')) : null,
-    logSection('script', '用例脚本' + (script.stdin_size ? '（' + script.stdin_size + ' 字节）' : ''),
+    data.target !== 'pc' && logSection('script', '用例脚本' + (script.stdin_size ? '（' + script.stdin_size + ' 字节）' : ''),
       [script.script_preview || '此执行记录未保存脚本正文。', (script.stdin_size || 0) > 65536 && '仅显示前 64 KiB。',
         script.matched_digest && '正文来自本板另一份上传回执，已核对本轮上传的 SHA-256。',
         script.stdin_sha256 && '上传时的 SHA-256 · ' + script.stdin_sha256].filter(Boolean).join('\n'), false, source),
