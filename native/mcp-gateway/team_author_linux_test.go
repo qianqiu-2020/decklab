@@ -27,6 +27,7 @@ func TestTeamAuthorNativeMCP(t *testing.T) {
 	defer store.Close()
 	owner := stationagent.NewID()
 	id := strings.Repeat("a", 32)
+	reviewID, revision := strings.Repeat("b", 32), strings.Repeat("c", 64)
 	source := strings.Repeat("<", 60*1024)
 	var reads, writes atomic.Int32
 	link, stop := stationweb.DemoLink(t.Context(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,10 +47,25 @@ func TestTeamAuthorNativeMCP(t *testing.T) {
 			return
 		}
 		var d object
-		if json.NewDecoder(r.Body).Decode(&d) != nil || d["script"] != source || d["action"] != "submit_script" || d["request_id"] != id || d["device_code"] != "auto" {
-			t.Error("script submission changed in transit")
+		if json.NewDecoder(r.Body).Decode(&d) != nil {
+			t.Error("invalid authoring payload")
+			w.WriteHeader(400)
+			return
 		}
 		writes.Add(1)
+		if d["action"] == "self_review" {
+			if d["request_id"] != reviewID || d["case_code"] != "DEMO_0001" || d["revision"] != revision ||
+				d["decision"] != "reject" || d["comment"] != "缺少预期结果" {
+				t.Error("self-review changed in transit")
+			}
+			json.NewEncoder(w).Encode(object{"ok": true, "request_id": reviewID, "action": "self_review", "case_code": "DEMO_0001",
+				"state": "accepted", "case_id": 1, "revision": revision, "decision": "reject", "review_status": 3,
+				"review_id": "42", "review_url": "https://example.test/case/casereview/review/42?caseCode=DEMO_0001", "reviewed_draft": true})
+			return
+		}
+		if d["script"] != source || d["action"] != "submit_script" || d["request_id"] != id || d["device_code"] != "auto" {
+			t.Error("script submission changed in transit")
+		}
 		json.NewEncoder(w).Encode(object{"ok": true, "request_id": id, "action": "submit_script", "case_code": "DEMO_0001", "state": "accepted", "verify_id": "aa000000-0000-4000-8000-000000000001"})
 	}))
 	defer stop()
@@ -77,14 +93,22 @@ func TestTeamAuthorNativeMCP(t *testing.T) {
 		t.Error("missing verification number")
 	}
 	args["script"] = "fixture"
-	for _, name := range []string{read, write, "create_team_test_case", "submit_team_test_case_review"} {
+	const self = "self_review_team_test_case"
+	decision := object{"case_code": "DEMO_0001", "revision": revision, "request_id": reviewID, "decision": "reject"}
+	invoke(owner, self, decision, false)
+	decision["comment"] = "缺少预期结果"
+	if reply := invoke(owner, self, decision, true); !strings.Contains(reply, "reviewed_draft") || !strings.Contains(reply, "reject") {
+		t.Error("missing self-review result")
+	}
+	for _, name := range []string{read, write, self, "create_team_test_case", "submit_team_test_case_review"} {
 		if strings.Contains(invoke(token, "", nil, true), name) {
 			t.Fatalf("maintainer can see %s", name)
 		}
 	}
 	invoke(token, read, object{"view": "guide"}, false)
 	invoke(token, write, args, false)
-	if reads.Load() != 1 || writes.Load() != 1 {
+	invoke(token, self, decision, false)
+	if reads.Load() != 1 || writes.Load() != 2 {
 		t.Fatal("unexpected platform dispatch", reads.Load(), writes.Load())
 	}
 }

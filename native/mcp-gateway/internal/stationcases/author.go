@@ -168,6 +168,7 @@ func (a *Authoring) Submit(ctx context.Context, p *Platform, w Workbench, body o
 	fields := map[string]string{
 		"create":        "code_prefix name level domain module submodule case_type priority prerequisite steps projects execution_mode",
 		"submit_review": "case_code revision review_name reviewers remark",
+		"self_review":   "case_code revision decision comment",
 		"submit_script": "case_code script guide_commit target device_code board_sn",
 	}[action]
 	if fields == "" || !authorFields(d, fields) {
@@ -218,7 +219,10 @@ func (a *Authoring) Submit(ctx context.Context, p *Platform, w Workbench, body o
 		delete(result, "message")
 		// Store only public identifiers needed for recovery. Neither the request
 		// nor arbitrary upstream responses are written to the receipt.
-		for _, key := range []string{"case_code", "case_id", "review_id", "review_url", "verify_id", "content_sha", "status", "accepted", "message"} {
+		for _, key := range []string{
+			"case_code", "case_id", "review_id", "review_url", "verify_id", "content_sha", "status", "accepted", "message",
+			"revision", "decision", "review_status", "reviewed_draft",
+		} {
 			if v, ok := out[key]; ok {
 				result[key] = v
 			}

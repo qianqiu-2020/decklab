@@ -23,6 +23,7 @@ function fixture() {
     verification_url:'https://example.test/case/aiscriptverify'};
   const results = {};
   const f = window.authorFixture = {writes:[],reads:[],starts:[],confirmations:[],item,options,uuid,code,accept:true,
+    selfReview:{available:false,reason:'当前 TitanX 版本尚未开放自评。'},
     empty:true,batchStarts:[],checks:[],lookups:[]};
   window.confirm = text => { f.confirmations.push(text); return f.accept; };
   window.fetch = async (input, init) => {
@@ -134,6 +135,19 @@ function fixture() {
         return reply(Object.assign(receipt,{review_id:'9007199254740994',
           review_url:'https://example.test/case/casereview/review/9007199254740994'}));
       }
+      if (action === 'self_review') {
+        if (body.revision !== f.revision) return Response.json({error:'用例或草稿已变化'},{status:409});
+        const id = String(9000 + f.writes.length);
+        Object.assign(receipt,{case_id:item.case_id,revision:body.revision,decision:body.decision,
+          reviewed_draft:!!f.draft,review_status:body.decision === 'pass' ? 2 : 3,
+          review_id:id,review_url:'https://example.test/case/casereview/review/' + id});
+        if (body.decision === 'pass' && f.draft) { Object.assign(item,f.draft); delete f.draft; }
+        item.review_status = receipt.review_status;
+        item.review_comment = body.comment || '';
+        f.revision = (body.decision === 'pass' ? 'e' : 'd').repeat(64);
+        if (f.lostReview) throw new TypeError('lost self-review reply');
+        return reply(receipt);
+      }
       if (action === 'submit_script') return reply(Object.assign(receipt,{verify_id:uuid,status:'queued'}));
       throw new Error(action);
     }
@@ -175,9 +189,11 @@ function fixture() {
         return reply(options);
       case 'receipt': {
         const saved = results[params.request_id];
+        if (f.pendingReview) return reply({action:saved.action,request_id:saved.request_id,state:'pending'});
+        if (f.mismatchedReview) return reply({...saved,revision:'f'.repeat(64)});
         return reply(f.unknown ? {...saved,state:'unknown',message:'原提交结果待核对'} : saved);
       }
-      case 'case': return reply({case:item,draft:f.draft,revision:'c'.repeat(64)});
+      case 'case': return reply({case:item,draft:f.draft,revision:f.revision || 'c'.repeat(64),self_review:f.selfReview});
       case 'reviewers': return reply({reviewers:[{username:'评审员',email:'demo@example.test'}]});
       case 'script':
         if (f.delayScript) return new Promise(resolve => { f.releaseScript = () => resolve(reply(f.main)); });
@@ -210,6 +226,69 @@ function fixture() {
     if (!button || button.disabled) throw new Error('button unavailable ' + text);
     button.click();
   };
+}
+
+async function selfReviews({evaluate,ready,rpc,snap,fits}) {
+  const sent = "authorFixture.writes.filter(w=>w.action==='self_review')";
+  const idle = "!q('#team-author fieldset').disabled";
+  await evaluate(`authorFixture.draft={...authorFixture.item,name:'终端启动和命令回显',device_labels:['显示器'],
+    test_environment:'桌面会话',special_firmware:true,remark:'使用默认配置',
+    steps:[{command:'打开终端',expected:'可见命令提示符'},{command:'运行 echo ready',expected:'出现 ready'}]};
+    authorFixture.revision='a'.repeat(64);authorFixture.selfReview={available:false,reason:'只能自评本人负责的用例和草稿。'};
+    q('#board-tests-team-publish').click()`);
+  await ready("q('.ta-grid aside')?.textContent.includes('只能自评本人') && " + idle,'ineligible case');
+  assert.equal(await evaluate("!!q('[name=decision]') || !q('[name=review_name]')"),false);
+  await evaluate("authorFixture.selfReview={available:true};press('刷新状态')");
+  await ready("!!q('[name=decision]') && " + idle,'owner self-review');
+  assert.match(await evaluate("q('.ta-definition').textContent"),/需要特殊固件.*显示器.*桌面会话.*使用默认配置/);
+  assert.equal(await evaluate("q('.ta-bottom .pri').disabled && !q('[name=decision]:checked')"),true,'no automatic decision');
+  await evaluate("press('请他人评审');press('选择评审人')");
+  await ready("!!q('[name=reviewers]') && " + idle,'formal review still available');
+  await evaluate("fill('[name=reviewers]','demo@example.test');press('自己评审');q('[value=reject]').click();fill('[name=review_comment]','  ')");
+  assert.equal(await evaluate("q('.ta-bottom .pri').disabled && !q('[name=reviewers]')"),true,'reject needs reason');
+  await evaluate("fill('[name=review_comment]','补充异常输出的预期');authorFixture.accept=false;press('提交自评')");
+  assert.equal(await evaluate(sent + '.length'),0,'cancel did not review');
+  assert.match(await evaluate('authorFixture.confirmations.at(-1)'),/OS_UI_0012.*待评审草稿.*不通过.*补充异常输出的预期.*保留/s);
+  await fits();
+  await snap('self-review');
+  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
+  await evaluate("window.DeckLabI18n.setLocale('en')");
+  await ready("q('.ta-grid aside').textContent.includes('Reason for rejection')",'English self-review');
+  await evaluate("q('.ta-grid aside').scrollIntoView({block:'end'})");
+  await fits();
+  await snap('self-review-mobile-en');
+  await evaluate("window.DeckLabI18n.setLocale('zh-CN')");
+  await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
+  await rpc('Emulation.setDeviceMetricsOverride',{width:1440,height:960,deviceScaleFactor:1,mobile:false});
+  await evaluate("authorFixture.accept=true;authorFixture.revision='b'.repeat(64);press('提交自评')");
+  await ready("q('.ta-bottom [role=alert]')?.textContent.includes('用例或草稿已变化') && " + idle,'stale draft');
+  assert.equal(await evaluate("!!q('[name=decision]')"),false,'stale decision removed');
+  await evaluate("press('刷新状态')");
+  await ready("!!q('[name=decision]') && " + idle,'new draft revision');
+  assert.equal(await evaluate("q('.ta-bottom .pri').disabled && !q('[name=review_comment]').value"),true);
+  await evaluate("q('[value=reject]').click();fill('[name=review_comment]','补充异常输出的预期');press('提交自评')");
+  await ready("q('.ta-bottom')?.textContent.includes('自评不通过，草稿已保留') && " + idle,'rejection recorded');
+  assert.equal(await evaluate("!!q('.ta-grid main details') && !!q('[href*=casereview]') && !q('[name=decision]:checked')"),true);
+  await evaluate("authorFixture.lostReview=authorFixture.pendingReview=true;q('[value=pass]').click();press('提交自评')");
+  await ready("q('.ta-bottom button')?.textContent==='查询原回执' && !q('.ta-bottom button').disabled",'pending after lost reply');
+  assert.match(await evaluate('authorFixture.confirmations.at(-1)'),/待评审草稿.*通过.*替换当前版本/s);
+  await evaluate("authorFixture.pendingReview=false;authorFixture.mismatchedReview=true;press('查询原回执')");
+  await ready("q('.ta-bottom [role=alert]')?.textContent.includes('回执不匹配')",'mismatched revision');
+  assert.equal(await evaluate("q('#team-author fieldset').disabled"),true,'block duplicate after mismatch');
+  await evaluate("authorFixture.mismatchedReview=false;press('查询原回执')");
+  await ready("q('.ta-bottom')?.textContent.includes('自评通过，草稿已生效') && " + idle,'applied draft');
+  assert.equal(await evaluate("q('.ta-grid main h3').textContent==='终端启动和命令回显' && !q('.ta-grid main details') && !q('[name=decision]')"),true);
+  const writes = await evaluate(sent);
+  assert.deepEqual(writes.map(w=>[w.revision,w.decision,w.comment]),[
+    ['a'.repeat(64),'reject','补充异常输出的预期'],['b'.repeat(64),'reject','补充异常输出的预期'],['d'.repeat(64),'pass',undefined]]);
+  assert.equal(writes.some(w=>'reviewers' in w || 'review_name' in w),false);
+  assert.equal(await evaluate("JSON.stringify(sessionStorage).includes('补充异常输出的预期')"),false);
+  await evaluate("press('← 返回用例库');q('#team-lookup').click();press('查询回执')");
+  await ready("q('.ta-bottom')?.textContent.includes('自评通过，草稿已生效') && " + idle,'reopened self-review receipt');
+  assert.equal(await evaluate(sent + '.length'),3,'receipt lookup never repeats writes');
+  await evaluate("press('← 返回用例库')");
+  await ready("!!q('.team-run-actions select')",'return after self-review');
 }
 
 async function stationRuns({evaluate,ready,rpc,snap,digest}) {
@@ -432,6 +511,7 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   assert.equal(first.writes[0].steps[0].expected,'出现命令提示符');
   assert.equal(first.writes[0].code_prefix,'OS_UI');
   assert.equal(await evaluate("q('.ta-grid aside').textContent.includes('批量评审')"),true);
+  assert.equal(await evaluate("q('.ta-grid aside').textContent.includes('尚未开放自评') && !q('[name=decision]')"),true);
   await evaluate("press('选择评审人')");
   await ready("!!q('[name=reviewers]')",'reviewer choices');
   await evaluate("fill('[name=reviewers]','demo@example.test')");
@@ -595,6 +675,7 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
     ['submit_script','pc','pc-demo:2','DEMO-0002',shell]);
   await evaluate("press('← 返回用例库')");
   await ready("!!q('.team-run-actions select')",'published board plan');
+  await selfReviews({evaluate,ready,rpc,snap,fits});
   await evaluate("authorFixture.accept=false;q('.team-run-actions').requestSubmit()");
   assert.equal(await evaluate('authorFixture.starts.length'),0,'cancel board plan');
   const selectCase = "q('#board-tests-team-list button').click()";
@@ -632,7 +713,7 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   assert.deepEqual([plan.serial,plan.project,plan.case,plan.script_sha256,plan.source],[serial,'test',81,digest,'titanx']);
   assert.equal('script' in plan || 'visual_sha256' in plan,false);
   await stationRuns({evaluate,ready,rpc,snap,digest});
-  return {titanx_author:true, lost_response_recovered:true, review:true, verify_merge:true, project:true,
+  return {titanx_author:true, lost_response_recovered:true, review:true, self_review:true, verify_merge:true, project:true,
     workstation_catalogue:true, batch_preflight:true, batch_receipts:true, serial_ports:true, local_boards:true, no_boards:true,
     personal_verification:true, host_version_confirmation:true, stale_board_search:true, stale_host_preview:true,
     visual_author:true, uncertain_result:true, stale_editor_guard:true, draft_review:true, local_templates:true};

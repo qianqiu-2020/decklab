@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -15,6 +17,7 @@ var teamAuthorTools = map[string]string{
 	"get_team_test_case_authoring": "",
 	"create_team_test_case":        "create",
 	"submit_team_test_case_review": "submit_review",
+	"self_review_team_test_case":   "self_review",
 	"submit_team_test_case_script": "submit_script",
 }
 
@@ -69,6 +72,20 @@ func teamAuthorQuery(args Object) (Object, error) {
 	return q, nil
 }
 
+// The browser and TitanX count UTF-16 units. JSON Schema counts code points.
+func authorTextFits(value string, limit int) bool {
+	if !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+		return false
+	}
+	for _, r := range value {
+		limit -= utf16.RuneLen(r)
+		if limit < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // Keep the public schema flat for MCP clients. The station validates live
 // labels, revisions, reviewers and devices before any platform write.
 func teamAuthorBody(action string, args Object) (Object, error) {
@@ -97,6 +114,17 @@ func teamAuthorBody(action string, args Object) (Object, error) {
 			strings.TrimSpace(str(body, "review_name")) == "" || len(list(body, "reviewers")) == 0 {
 			return nil, errors.New("Provide case_code, the current revision, review_name and reviewers")
 		}
+	case "self_review":
+		body = pick(args, "case_code", "revision", "decision", "comment")
+		code, decision := str(body, "case_code"), str(body, "decision")
+		if code == "" || strings.TrimSpace(code) != code || strings.ContainsAny(code, "\r\n") || !authorTextFits(code, 100) ||
+			!revisionHash.MatchString(str(body, "revision")) || decision != "pass" && decision != "reject" {
+			return nil, errors.New("Provide the exact case_code, current revision and an explicit pass or reject decision")
+		}
+		comment, ok := body["comment"].(string)
+		if has(body, "comment") && (!ok || !authorTextFits(comment, 256)) || decision == "reject" && strings.TrimSpace(comment) == "" {
+			return nil, errors.New("Use a comment of at most 256 UTF-16 units and explain a rejection")
+		}
 	case "submit_script":
 		body = pick(args, "case_code", "script", "guide_commit", "target", "device_code", "board_sn")
 		script, target := str(body, "script"), str(body, "target")
@@ -122,6 +150,27 @@ func teamAuthorBody(action string, args Object) (Object, error) {
 	return body, nil
 }
 
+func positiveReviewID(id string) bool {
+	n, err := strconv.ParseInt(id, 10, 64)
+	return err == nil && n > 0 && strconv.FormatInt(n, 10) == id
+}
+
+func selfReviewReceipt(reply, args Object) bool {
+	decision, revision := str(reply, "decision"), str(reply, "revision")
+	if !revisionHash.MatchString(revision) || has(args, "revision") && args["revision"] != revision ||
+		has(args, "decision") && args["decision"] != decision {
+		return false
+	}
+	// TitanX IDs above the browser's safe integer range use decimal strings.
+	caseID, numeric := number64(reply, "case_id")
+	validCaseID := numeric && caseID > 0 && caseID <= 1<<53-1 || positiveReviewID(str(reply, "case_id"))
+	_, hasDraftFlag := reply["reviewed_draft"].(bool)
+	status, validStatus := number64(reply, "review_status")
+	return validCaseID && positiveReviewID(str(reply, "review_id")) &&
+		strings.TrimSpace(str(reply, "review_url")) != "" && hasDraftFlag && validStatus &&
+		(decision == "pass" && status == 2 || decision == "reject" && status == 3)
+}
+
 func teamAuthorReceipt(reply Object, action string, args Object) bool {
 	actual := str(reply, "action")
 	if reply["request_id"] != str(args, "request_id") || action != "" && action != actual {
@@ -131,7 +180,7 @@ func teamAuthorReceipt(reply Object, action string, args Object) bool {
 		return false
 	}
 	switch actual {
-	case "create", "submit_review", "submit_script":
+	case "create", "submit_review", "self_review", "submit_script":
 		switch str(reply, "state") {
 		case "accepted":
 			if strings.TrimSpace(str(reply, "case_code")) == "" {
@@ -140,6 +189,8 @@ func teamAuthorReceipt(reply Object, action string, args Object) bool {
 			switch actual {
 			case "submit_review":
 				return str(reply, "review_id") != ""
+			case "self_review":
+				return selfReviewReceipt(reply, args)
 			case "submit_script":
 				return teamVerifyID.MatchString(str(reply, "verify_id"))
 			}

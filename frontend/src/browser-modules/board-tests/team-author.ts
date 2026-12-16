@@ -2,7 +2,7 @@ import {AuthorView} from './team-author-view';
 import {templates} from './team-case-template';
 import type {Case} from './local-definition';
 import type {VisualCase} from './visual-runs';
-import {aiRequest, canReview, canVerify, caseInput, freshAuthor, hostWarning, merged, unresolved, verifying,
+import {aiRequest, canReview, canSelfReview, canVerify, caseInput, freshAuthor, hostWarning, merged, selfReviewReady, unresolved, verifying,
   type Author, type AuthorControls, type Submission, type Guide, type Options, type Reviewer,
   type DevicePage, type Script, type Snapshot, type Verification} from './team-author-model';
 
@@ -10,6 +10,10 @@ const {h, render} = window.preact;
 const endpoint = '/api/team-test-cases';
 const lastRequest = 'decklab-team-case-request';
 const requestID = /^[0-9a-f]{32}$/;
+const revisionID = /^[0-9a-f]{64}$/;
+function positiveID(id:unknown) {
+  return typeof id === 'number' ? Number.isSafeInteger(id) && id > 0 : typeof id === 'string' && /^[1-9]\d*$/.test(id);
+}
 
 interface Context {
   dialog:HTMLDialogElement; host:HTMLElement; allowed():boolean;
@@ -19,11 +23,18 @@ interface Context {
 }
 
 function matches(result:Submission, id:string, expected?:Submission) {
-  if (result.request_id !== id || !['create','submit_review','submit_script'].includes(result.action) ||
+  if (result.request_id !== id || !['create','submit_review','self_review','submit_script'].includes(result.action) ||
       expected && result.action !== expected.action) return false;
   if (result.state !== 'accepted') return ['rejected','unknown','pending'].includes(result.state);
-  return result.case_code && (!expected?.case_code || expected.case_code === result.case_code) &&
-    (result.action === 'create' || (result.action === 'submit_review' ? result.review_id : result.verify_id));
+  if (!result.case_code || expected?.case_code && expected.case_code !== result.case_code) return false;
+  if (result.action === 'self_review') {
+    return positiveID(result.case_id) && typeof result.review_id === 'string' && positiveID(result.review_id) &&
+      revisionID.test(result.revision || '') && typeof result.reviewed_draft === 'boolean' &&
+      (result.decision === 'pass' && result.review_status === 2 || result.decision === 'reject' && result.review_status === 3) &&
+      (!expected || expected.case_id === result.case_id && expected.revision === result.revision &&
+       expected.decision === result.decision && expected.reviewed_draft === result.reviewed_draft);
+  }
+  return result.action === 'create' || (result.action === 'submit_review' ? result.review_id : result.verify_id);
 }
 
 export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:Context) {
@@ -122,13 +133,21 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
     }
     async function definition() {
       const data = await read<Snapshot>('case',{case_code:a.code});
-      if (data.case.case_code !== a.code) throw new Error('用例编号不匹配，请重新查询。');
-      const same = data.revision === a.snapshot?.revision;
+      if (data.case.case_code !== a.code || !positiveID(data.case.case_id) || !revisionID.test(data.revision) ||
+          ![0,1,2,3].includes(data.case.review_status) ||
+          data.draft && (data.draft.case_code !== a.code || data.draft.case_id !== data.case.case_id))
+        throw new Error('用例编号或版本不匹配，请重新查询。');
+      const same = data.revision === a.snapshot?.revision &&
+        data.self_review?.available === a.snapshot?.self_review?.available;
       a.snapshot = data;
       if (!same) {
         a.chosen = [];
+        a.remark = a.reviewComment = '';
+        a.decision = undefined;
+        a.dirty = false;
         a.reviewName = (data.draft || data.case).name.slice(0,100);
-        if (data.case.review_status === 3) a.submittedReview = undefined;
+        if (data.case.review_status >= 2) a.submittedReview = undefined;
+        a.reviewMode = canSelfReview(a) ? 'self' : 'request';
       }
       if (data.case.execution_mode !== 'script') a.tab = 'review';
     }
@@ -142,10 +161,20 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
       }
       if (!a.options || !a.code) a.options = await read<Options>('options');
     }
+    function resetReview() {
+      a.snapshot = undefined;
+      a.decision = undefined;
+      a.reviewComment = '';
+      a.dirty = false;
+    }
     async function restore(result:Submission) {
-      a.submission = result;
+      // Pending receipts contain no definition fields. Keep the initial
+      // expectations for matching a later reply to this exact decision.
+      a.submission = a.submission && unresolved(a) && (result.state === 'unknown' || result.state === 'pending')
+        ? {...a.submission,state:result.state,message:result.message} : result;
       if (result.state !== 'accepted' || !result.case_code) {
         a.warning = result.message || '未确认提交结果，请先查询原请求。';
+        if (result.action === 'self_review' && result.state === 'rejected') resetReview();
         if (result.action === 'submit_script' && result.state === 'rejected' && a.source === 'personal') void devices(1);
         return;
       }
@@ -164,9 +193,14 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
         if (result.action === 'submit_review') {
           a.submittedReview = result;
           a.notice = '已发送评审通知。';
+        } else if (result.action === 'self_review') {
+          resetReview();
+          a.notice = result.decision === 'pass'
+            ? (result.reviewed_draft ? '自评通过，草稿已生效。' : '自评通过，已记录评审结果。')
+            : (result.reviewed_draft ? '自评不通过，草稿已保留。' : '自评不通过，已记录评审结果。');
         } else {
           a.target = a.draft.mode === 'pc' ? 'pc' : 'board';
-          a.notice = '已创建 ' + a.code + '。核对内容后可选择评审人。';
+          a.notice = '已创建 ' + a.code + '。请核对用例内容后再评审。';
         }
       }
       draw(true);
@@ -182,7 +216,9 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
     }
     async function send(action:Submission['action'], fields:object) {
       const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2,'0')).join('');
-      const pending:Submission = {action,request_id:id,case_code:a.code,state:'pending'};
+      const pending:Submission = {action,request_id:id,case_code:a.code,state:'pending',
+        ...(action === 'self_review' && {case_id:a.snapshot?.case.case_id,revision:a.snapshot?.revision,
+          decision:a.decision,reviewed_draft:!!a.snapshot?.draft})};
       a.lookup = id;
       a.submission = pending;
       try { sessionStorage.setItem(lastRequest,id); } catch (_) {}
@@ -194,6 +230,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
         const status = (error as {status?:number})?.status;
         if (status && status >= 400 && status < 500 && status !== 408) {
           a.submission = {...pending,state:'rejected'};
+          if (action === 'self_review') resetReview();
           if (action === 'submit_script' && status === 409 && a.source === 'personal') void devices(1);
           throw error;
         }
@@ -210,6 +247,19 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
         const imported = a.imported ? '请确认已检查带入的本地内容，移除了敏感信息。\n' : '';
         if (window.confirm(imported + '在 TitanX 团队库创建「' + data.name + '」？创建后会分配用例编号，送审需另行确认。'))
           void work('正在创建用例…',() => send('create',data));
+      } else if (a.tab === 'review' && a.snapshot && a.reviewMode === 'self') {
+        if (!selfReviewReady(a)) return;
+        const {draft,case:item,revision} = a.snapshot;
+        const en = window.DeckLabI18n?.locale === 'en';
+        const pass = a.decision === 'pass';
+        const comment = a.reviewComment.trim();
+        const target = draft ? (en ? 'Pending draft' : '待评审草稿') : (en ? 'Current version' : '当前版本');
+        const effect = draft && (pass ? (en ? 'This will replace the current version.' : '草稿将立即替换当前版本。')
+          : (en ? 'The draft will be kept.' : '草稿会保留，当前用例内容不变。'));
+        const decision = pass ? (en ? 'Approve' : '通过') : (en ? 'Reject' : '不通过');
+        if (window.confirm([a.code + ' · ' + (draft || item).name, target + ' · ' + decision, comment, effect,
+          en ? 'Record this decision under your TitanX account?' : '确认用当前 TitanX 账号提交这次自评？'].filter(Boolean).join('\n')))
+          void work('正在提交自评…',() => send('self_review',{case_code:a.code,revision,decision:a.decision,...(comment && {comment})}));
       } else if (a.tab === 'review' && a.snapshot && canReview(a) && a.chosen.length) {
         const fields = {case_code:a.code,revision:a.snapshot.revision,review_name:a.reviewName.trim(),
           reviewers:a.chosen.slice(),remark:a.remark.trim()};

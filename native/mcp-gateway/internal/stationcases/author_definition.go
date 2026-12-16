@@ -19,6 +19,7 @@ var (
 	definitionPrefix   = regexp.MustCompile("^[A-Za-z0-9_-]{1,95}$")
 	definitionSeq      = regexp.MustCompile("^[0-9]{4,}$")
 	definitionRevision = regexp.MustCompile("^[a-f0-9]{64}$")
+	changedDefinition  = &Error{409, "用例或草稿已变化，或无法核对当前版本。请重新读取用例再提交评审"}
 )
 
 // The platform can spend the usual ten-second read timeout on code
@@ -56,11 +57,14 @@ func (p *Platform) authorDefinition(ctx context.Context, action string, d object
 		}
 		return object{"reviewers": users}, nil
 	case "case":
-		return p.definitionByCode(ctx, str(d["case_code"]))
+		snapshot, _, err := p.definitionByCode(ctx, str(d["case_code"]))
+		return snapshot, err
 	case "create":
 		return p.createDefinition(ctx, d)
 	case "submit_review":
 		return p.sendDefinitionReview(ctx, d)
+	case "self_review":
+		return p.sendSelfReview(ctx, d)
 	}
 	return nil, &Error{400, "未知的团队用例操作"}
 }
@@ -178,6 +182,13 @@ func definitionFields(code string, data object, rawLabels any) (object, error) {
 			return nil, err
 		}
 	}
+	deviceLabels := []string{}
+	if labels["deviceLabels"] != nil {
+		var err error
+		if deviceLabels, err = definitionStrings(labels["deviceLabels"]); err != nil {
+			return nil, invalid
+		}
+	}
 	status := number(data["reviewStatus"])
 	if status < 0 || status > 3 {
 		return nil, invalid
@@ -185,6 +196,8 @@ func definitionFields(code string, data object, rawLabels any) (object, error) {
 	return object{
 		"case_id": definitionID(data["caseId"]), "case_code": code, "name": data["caseName"], "owner": str(data["ownerName"]),
 		"execution_mode": str(data["executionMode"]), "prerequisite": str(data["testPreCondition"]), "steps": steps,
+		"test_environment": str(data["testEnvDesc"]), "remark": str(data["remark"]),
+		"special_firmware": data["dependsOnSpecialFirmware"] == true, "device_labels": deviceLabels,
 		"level": str(labels["level"]), "domain": str(labels["functionalDomain"]), "case_type": str(labels["caseType"]),
 		"module": str(labels["systemModule1"]), "submodule": str(labels["systemModule2"]), "priority": str(labels["priorityLevel"]),
 		"projects": projects, "review_status": status, "review_comment": str(data["reviewComment"]),
@@ -192,18 +205,18 @@ func definitionFields(code string, data object, rawLabels any) (object, error) {
 	}, nil
 }
 
-func (p *Platform) definitionByCode(ctx context.Context, code string) (object, error) {
+func (p *Platform) definitionByCode(ctx context.Context, code string) (object, selfReviewGate, error) {
 	if !validDefinitionCode(code) {
-		return nil, &Error{400, "请填写完整用例编号"}
+		return nil, selfReviewGate{}, &Error{400, "请填写完整用例编号"}
 	}
 	raw, err := p.tool(ctx, "getCase", object{"caseCode": code})
 	if err != nil {
-		return nil, err
+		return nil, selfReviewGate{}, err
 	}
 	main, _ := raw["caseInfo"].(object)
 	item, err := definitionFields(code, main, raw["caseLabels"])
 	if err != nil {
-		return nil, err
+		return nil, selfReviewGate{}, err
 	}
 	out := object{"case": item}
 	// TitanX snapshots an outstanding draft before considering the main row.
@@ -212,18 +225,29 @@ func (p *Platform) definitionByCode(ctx context.Context, code string) (object, e
 		draft, _ := raw["pendingDraft"].(object)
 		entry, err := definitionFields(code, draft, raw["pendingDraftLabels"])
 		if err != nil || entry["case_id"] != item["case_id"] {
-			return nil, invalid
+			return nil, selfReviewGate{}, invalid
 		}
 		out["draft"] = entry
 	}
-	// Bind review to both full snapshots, including metadata the simplified
-	// editor does not write. Never send platform-only URLs or fields back.
-	payload, err := json.Marshal([]any{main, raw["caseLabels"], raw["pendingDraft"], raw["pendingDraftLabels"]})
+	gate := selfReviewAccess(raw["selfReview"], item["review_status"].(int64), out["draft"] != nil)
+	access := object{"available": gate.denied == nil}
+	if gate.denied != nil {
+		access["reason"] = gate.denied.Message
+	}
+	out["self_review"] = access
+	// Preserve earlier revisions when self-review is unavailable. Bind the
+	// station revision to both snapshots and the server's private version
+	// without accepting that version from a browser or an agent.
+	parts := []any{main, raw["caseLabels"], raw["pendingDraft"], raw["pendingDraftLabels"]}
+	if gate.denied == nil {
+		parts = append(parts, gate.revision)
+	}
+	payload, err := json.Marshal(parts)
 	if err != nil {
-		return nil, invalid
+		return nil, selfReviewGate{}, invalid
 	}
 	out["revision"] = fmt.Sprintf("%x", sha256.Sum256(payload))
-	return out, nil
+	return out, gate, nil
 }
 
 func definitionSteps(raw any) ([]object, error) {
@@ -369,9 +393,9 @@ func (p *Platform) sendDefinitionReview(ctx context.Context, d object) (object, 
 			return nil, &Error{409, "评审人不存在或重名，请从当前列表选择，重名请填写邮箱"}
 		}
 	}
-	snapshot, err := p.definitionByCode(ctx, code)
+	snapshot, _, err := p.definitionByCode(ctx, code)
 	if err != nil || snapshot["revision"] != revision {
-		return nil, &Error{409, "用例或草稿已变化，或无法核对当前版本。请重新读取用例再提交评审"}
+		return nil, changedDefinition
 	}
 	status := snapshot["case"].(object)["review_status"]
 	if status == int64(1) || status == int64(2) && snapshot["draft"] == nil {
@@ -389,6 +413,9 @@ func (p *Platform) sendDefinitionReview(ctx context.Context, d object) (object, 
 		return nil, invalid
 	}
 	reviewID := strconv.FormatInt(number(id), 10)
-	path := "/case/casereview/review/" + reviewID + "?caseCode=" + url.QueryEscape(code)
-	return object{"case_code": code, "review_id": reviewID, "review_url": p.origin + path}, nil
+	return object{"case_code": code, "review_id": reviewID, "review_url": p.reviewURL(code, reviewID)}, nil
+}
+
+func (p *Platform) reviewURL(code, id string) string {
+	return p.origin + "/case/casereview/review/" + id + "?caseCode=" + url.QueryEscape(code)
 }

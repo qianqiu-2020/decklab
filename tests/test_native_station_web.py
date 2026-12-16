@@ -1462,7 +1462,8 @@ print(json.dumps(dict(event='result', result=result)))
             tools = {t['name'] for t in request('/mcp', payload)['result']['tools']}
             self.assertTrue({'list_devices','list_tasks','enter_bound_board_download','prepare_direct_upload'} <= tools)
             authoring = {'get_team_test_case_authoring', 'create_team_test_case',
-                         'submit_team_test_case_review', 'submit_team_test_case_script'}
+                         'submit_team_test_case_review', 'self_review_team_test_case',
+                         'submit_team_test_case_script'}
             self.assertTrue(authoring <= tools)
             # Diagnostics issued by the built-in agent are specific to its
             # scoped grant. They are intentionally absent from the owner view.

@@ -32,6 +32,7 @@ function VerificationDevices({a,actions}:Panel) {
     h('p',{class:'ta-hint'},personal ? (a.target === 'pc'
       ? '脚本将在当前 DeckLab 工位执行，通过 case-cli 操作所选板卡。' : '脚本将在所选个人板卡上执行。')
       : '自动调度只会使用机房设备。'),
+    personal && a.target === 'pc' && h('p',{class:'ta-hint'},'请使用 POSIX sh 语法。Windows 工位需安装带有 sh 的 TitanX 组件。'),
     h('div',{class:'ta-row'},
       h('input',{type:'search',maxLength:200,value:a.query,placeholder,'aria-label':placeholder,
         onInput:e => actions.search(e.currentTarget.value),

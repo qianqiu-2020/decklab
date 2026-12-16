@@ -42,8 +42,9 @@ func definitionDetail(state int, draft bool) object {
 	if draft {
 		next := maps.Clone(main)
 		next["caseName"] = "检查窗口"
+		next["testEnvDesc"], next["remark"], next["dependsOnSpecialFirmware"] = "桌面会话", "检查弹窗", true
 		next["steps"] = []object{{"stepInfo": "打开窗口", "expectedResult": "窗口可见"}}
-		out["pendingDraft"], out["pendingDraftLabels"] = next, object{"functionalDomain": "显示", "priorityLevel": "B"}
+		out["pendingDraft"], out["pendingDraftLabels"] = next, object{"functionalDomain": "显示", "priorityLevel": "B", "deviceLabels": []string{"显示器"}}
 	}
 	return out
 }
@@ -199,6 +200,10 @@ func TestAuthorDefinitionReview(t *testing.T) {
 		t.Fatal("missing case snapshot", err)
 	}
 	main, draft := snapshot["case"].(object), snapshot["draft"].(object)
+	if draft["test_environment"] != "桌面会话" || draft["remark"] != "检查弹窗" || draft["special_firmware"] != true ||
+		!reflect.DeepEqual(draft["device_labels"], []string{"显示器"}) || main["special_firmware"] != false || main["remark"] != "" {
+		t.Fatal("the review must include draft environment and hardware changes")
+	}
 	if main["name"] != "检查设置" || main["priority"] != "A" || main["projects"].([]string)[0] != "演示项目" ||
 		draft["name"] != "检查窗口" || draft["priority"] != "B" || draft["domain"] != "显示" || draft["steps"].([]object)[0]["expected"] != "窗口可见" {
 		t.Fatal("draft and main were mixed")

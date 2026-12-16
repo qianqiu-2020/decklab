@@ -318,16 +318,32 @@ selecting a board. Use `GET /api/team-test-cases?view=authoring&action=…`.
 | Read action | Parameters | Result |
 | --- | --- | --- |
 | `options`, `reviewers`, `guide` | None | Current taxonomy and projects, eligible reviewers, or Shell guide and commit |
-| `case`, `script` | `case_code` | Definition, optional draft and revision, or main-branch script |
+| `case`, `script` | `case_code` | Definition, optional draft, revision and self-review eligibility, or main-branch script |
 | `devices` | Optional `source`, `query` and `page` | Verification targets. Omit `source` for `room` or use `personal` for the current workstation's boards |
 | `verification` | `case_code`, optional `verify_id` | Exact run when an ID is provided, otherwise the latest run for this case |
 | `receipt` | `request_id` | Original submission outcome on this station |
 
 Use `POST /api/team-test-cases` with JSON `action` set to `create`,
-`submit_review` or `submit_script`. The other fields match the corresponding
+`submit_review`, `self_review` or `submit_script`. The other fields match the corresponding
 [MCP tools](../modules/mcp.md#创建和发布-titanx-团队用例). Use a fresh
 32-character lowercase hex `request_id` for each distinct submission.
-Submitting a review notifies reviewers. A script submission can reboot
+
+`submit_review` notifies reviewers. For `self_review`, first read `action=case`
+and check `self_review.available`. Only the connected TitanX account with
+review permission and ownership of both the case and any draft can proceed.
+Confirm the displayed draft or current definition. Submit `case_code`, the
+original `revision`, `decision` (`pass` or `reject`) and optional `comment`
+(up to 256 UTF-16 code units, required for rejection). A case in formal
+review requires its assigned reviewers. A changed revision requires a fresh
+read and confirmation.
+
+An accepted self-review receipt includes `review_id`, `review_url`,
+`reviewed_draft`, `decision`, `review_status` and the submitted `revision`.
+Approval (2) applies the draft. Rejection (3) keeps it. Both have
+`state=accepted` when recorded. Read the case again to check its current
+state. Self-review does not validate or merge a script.
+
+A script submission can reboot
 the selected device and may merge into GitLab automatically. For a personal
 board, copy `devices[].code` to `device_code` and `board_sn` from that same available row.
 A PC script also requires `pc_shell=true`. Omit `board_sn` for a room device.

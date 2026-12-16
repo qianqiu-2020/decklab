@@ -2381,6 +2381,17 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .ta-modes{gap:6px}
 .ta-modes button[aria-pressed=true]{color:var(--accent);border-color:var(--accent-line);background:var(--accent-soft);font-weight:620}
 #team-author .ta-modes+.ta-hint{margin-top:-9px}
+.ta-review-modes{padding-top:14px;border-top:1px solid var(--line)}
+.ta-review-modes button{flex:1 1 auto;transition:border-color .15s}
+#team-author .ta-review-modes button[aria-pressed=true]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.ta-definition{display:grid;gap:9px}
+.ta-definition .case-prerequisite{margin:0}
+.ta-definition .case-prerequisite strong{min-width:4em}
+.ta-metadata{display:flex;gap:6px 16px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--ink-2)}
+.ta-metadata strong{color:var(--ink)}
+.ta-decision legend{padding:0;font-size:13px;font-weight:580}
+#team-author .ta-decision label{display:inline-flex;align-items:center;gap:7px;min-height:34px;margin-inline-end:24px;cursor:pointer}
+#team-author .ta-decision input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
 .ta-pair{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
 .ta-pair label{min-width:0}
 .ta-chosen{gap:5px}

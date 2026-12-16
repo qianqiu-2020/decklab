@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "24a7dedc83ffc85bdb9f95eb009c76f570401d764e512288a90c2e6f666e9de5",
+ "catalog_sha256": "d4d53f2fc8a049147bd8baf72d170721310473e76f8a841e7d13d52ec3c20cbb",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -8542,6 +8542,133 @@
      "title": "select_image_partition_tableDictOutput"
     }
    },
+   "self_review_team_test_case": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "request_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$",
+       "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+      },
+      "case_code": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 100,
+       "description": "Exact TitanX case code, distinct from the numeric case ID."
+      },
+      "revision": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$",
+       "description": "Revision from the case view."
+      },
+      "decision": {
+       "type": "string",
+       "enum": [
+        "pass",
+        "reject"
+       ],
+       "description": "Explicitly pass or reject the displayed version."
+      },
+      "comment": {
+       "type": "string",
+       "maxLength": 256,
+       "description": "Required and nonblank when rejecting. Up to 256 UTF-16 code units."
+      }
+     },
+     "required": [
+      "request_id",
+      "case_code",
+      "revision",
+      "decision"
+     ],
+     "additionalProperties": false,
+     "title": "self_review_team_test_caseArguments"
+    },
+    "outputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "self_review"
+       ]
+      },
+      "request_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$",
+       "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+      },
+      "state": {
+       "type": "string",
+       "enum": [
+        "accepted",
+        "rejected",
+        "pending",
+        "unknown"
+       ]
+      },
+      "case_code": {
+       "type": "string"
+      },
+      "case_id": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "minimum": 1
+        },
+        {
+         "type": "string",
+         "pattern": "^[1-9][0-9]*$"
+        }
+       ]
+      },
+      "revision": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$",
+       "description": "Original reviewed revision."
+      },
+      "review_id": {
+       "type": "string",
+       "pattern": "^[1-9][0-9]*$"
+      },
+      "review_url": {
+       "type": "string"
+      },
+      "reviewed_draft": {
+       "type": "boolean"
+      },
+      "decision": {
+       "type": "string",
+       "enum": [
+        "pass",
+        "reject"
+       ]
+      },
+      "review_status": {
+       "type": "integer",
+       "enum": [
+        2,
+        3
+       ],
+       "description": "2 for pass and 3 for reject. Check state first. An accepted rejection records a negative decision."
+      }
+     },
+     "required": [
+      "action",
+      "request_id",
+      "state"
+     ],
+     "additionalProperties": true,
+     "title": "self_review_team_test_caseDictOutput"
+    }
+   },
    "send_device_agent_message": {
     "annotations": {
      "readOnlyHint": false,
@@ -10013,6 +10140,7 @@
    "save_visual_case",
    "save_visual_login_account",
    "scan_home_assistant_slots",
+   "self_review_team_test_case",
    "send_device_agent_message",
    "set_probe_settings",
    "set_titanx_board_participation",
@@ -10158,6 +10286,7 @@
     "save_visual_login_account",
     "scan_home_assistant_slots",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "set_log_alias",
     "set_probe_settings",
@@ -10318,6 +10447,7 @@
     "scan_home_assistant_slots",
     "seal_artifact",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "send_input",
     "set_boot_priority",
@@ -10462,6 +10592,7 @@
     "save_visual_login_account",
     "scan_home_assistant_slots",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "set_boot_priority",
     "set_log_alias",
@@ -10693,6 +10824,7 @@
     "save_visual_login_account",
     "scan_home_assistant_slots",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "set_boot_priority",
     "set_log_alias",
@@ -10862,6 +10994,7 @@
     "scan_home_assistant_slots",
     "seal_artifact",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "send_input",
     "set_boot_priority",
@@ -11020,6 +11153,7 @@
     "save_visual_login_account",
     "scan_home_assistant_slots",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "set_boot_priority",
     "set_log_alias",
@@ -11145,6 +11279,7 @@
     "save_visual_case",
     "save_visual_login_account",
     "scan_home_assistant_slots",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "set_probe_settings",
     "set_titanx_board_participation",
@@ -11299,6 +11434,7 @@
     "scan_home_assistant_slots",
     "seal_artifact",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "send_input",
     "set_boot_priority",
@@ -11444,6 +11580,7 @@
     "save_visual_login_account",
     "scan_home_assistant_slots",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "set_boot_priority",
     "set_log_alias",

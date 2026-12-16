@@ -22,9 +22,14 @@ interface Fields {
 export interface Draft extends Fields {code_prefix:string; mode:Target | 'ai_visual'}
 export interface Definition extends Fields {
   case_id:number | string; case_code:string; execution_mode:string; owner:string;
+  test_environment?:string; remark?:string; special_firmware?:boolean; device_labels?:string[];
   review_status:number; review_comment:string; is_automated:boolean; automation_completed:boolean;
 }
-export interface Snapshot {case:Definition; draft?:Definition; revision:string}
+export interface Snapshot {
+  case:Definition; draft?:Definition; revision:string;
+  self_review?:{available:boolean; reason?:string};
+}
+type Decision = 'pass' | 'reject';
 export interface Reviewer {username:string; email:string}
 export interface Guide {guide:string; commit:string}
 export interface Script {
@@ -45,8 +50,9 @@ export interface Verification {
   merge_status?:string; merge_commit?:string; merge_error?:string;
 }
 export interface Submission {
-  request_id:string; action:'create' | 'submit_review' | 'submit_script';
+  request_id:string; action:'create' | 'submit_review' | 'self_review' | 'submit_script';
   case_code?:string; state:'accepted'|'rejected'|'pending'|'unknown'; message?:string;
+  case_id?:number|string; revision?:string; decision?:Decision; review_status?:number; reviewed_draft?:boolean;
   review_id?:string; review_url?:string; verify_id?:string; status?:string; receipt_warning?:string;
 }
 export interface Author {
@@ -54,6 +60,7 @@ export interface Author {
   busy:string; notice:string; warning:string; dirty:boolean; scriptDirty:boolean;
   options?:Options; draft:Draft; code:string; snapshot?:Snapshot;
   reviewers?:Reviewer[]; chosen:string[]; reviewName:string; remark:string;
+  reviewMode:'self'|'request'; decision?:Decision; reviewComment:string;
   submission?:Submission; lookup:string; submittedReview?:Submission;
   guide?:Guide; current?:Script; target:Target; script:string;
   source:Source; device:string; query:string; devices?:DevicePage; deviceError?:string; loadingDevices?:boolean;
@@ -85,7 +92,8 @@ export function freshAuthor(code:string): Author {
     tab:code ? 'review' : 'new', busy:'', notice:'', warning:'', dirty:false, scriptDirty:false, code,
     draft:{name:'',code_prefix:'',mode:'board',level:'',domain:'',module:'',submodule:'',
       case_type:'',priority:'',prerequisite:'',steps:[{command:'',expected:''}],projects:[]},
-    lookup:'', chosen:[],reviewName:'', remark:'', target:'board', script:'', source:'personal', device:'', query:'', verifyID:'',
+    lookup:'', chosen:[],reviewName:'', remark:'', reviewMode:'request', reviewComment:'',
+    target:'board', script:'', source:'personal', device:'', query:'', verifyID:'',
   };
 }
 
@@ -99,11 +107,11 @@ export function caseInput(draft:Draft) {
 export function aiRequest(state:Author) {
   if (state.code) {
     const where = state.target === 'pc' ? '上位机（# @case.target pc）' : '板端';
-    return '请为已有用例 ' + state.code + ' 生成' + where + ' Shell 脚本。读取当前用例和脚本规范，按步骤检查预期结果，输出完整脚本供我审核。请勿创建用例、提交验证或发布。';
+    return '请为已有用例 ' + state.code + ' 生成' + where + ' Shell 脚本。读取当前用例和脚本规范，按步骤检查预期结果，输出完整脚本供我审核。请勿创建、评审、提交验证或发布。';
   }
   const d = state.draft;
   const kind = d.mode === 'ai_visual' ? '图形 AI' : d.mode === 'pc' ? '上位机 Shell' : '板端 Shell';
-  return ['请根据以下需求设计一条 TitanX ' + kind + ' 用例。补全可执行步骤和每步可检查的预期结果，先给出草稿，未经确认请勿创建或送审。',
+  return ['请根据以下需求设计一条 TitanX ' + kind + ' 用例。补全可执行步骤和每步可检查的预期结果，先给出草稿，未经确认请勿创建、自评或送审。',
     '用例名称 ' + d.name, d.prerequisite && '前置条件 ' + d.prerequisite,
     [d.code_prefix,d.level,d.domain,d.module,d.submodule,d.case_type,d.priority,...d.projects].filter(Boolean).join(' / '),
     ...d.steps.map((step,i) => step.command || step.expected ? (i+1) + '. ' + step.command + '\n预期结果 ' + step.expected : ''),
@@ -138,4 +146,11 @@ export function canReview(state:Author) {
   const snapshot = state.snapshot;
   return snapshot && !state.submittedReview && snapshot.case.review_status !== 1 &&
     (snapshot.case.review_status !== 2 || !!snapshot.draft);
+}
+export function canSelfReview(a:Author) {
+  return canReview(a) && a.snapshot?.self_review?.available === true;
+}
+export function selfReviewReady(a:Author) {
+  return canSelfReview(a) && a.reviewMode === 'self' && a.reviewComment.length <= 256 &&
+    (a.decision === 'pass' || a.decision === 'reject' && !!a.reviewComment.trim());
 }

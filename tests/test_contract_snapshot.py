@@ -74,6 +74,7 @@ class ContractSnapshotTest(unittest.TestCase):
         writes = {
             'create_team_test_case': 'create',
             'submit_team_test_case_review': 'submit_review',
+            'self_review_team_test_case': 'self_review',
             'submit_team_test_case_script': 'submit_script',
         }
         names = {read, *writes}
@@ -105,6 +106,16 @@ class ContractSnapshotTest(unittest.TestCase):
             self.assertEqual(set(output['required']), {'request_id', 'action', 'state'})
             self.assertEqual(output['properties']['action']['enum'], [writes[name]])
             self.assertEqual(set(output['properties']['state']['enum']), {'accepted', 'rejected', 'pending', 'unknown'})
+        self_review = tools['self_review_team_test_case']
+        schema = self_review['inputSchema']
+        self.assertEqual(set(schema['required']), {'request_id', 'case_code', 'revision', 'decision'})
+        self.assertEqual(set(schema['properties']), {*schema['required'], 'comment'})
+        self.assertEqual(schema['properties']['revision']['pattern'], '^[0-9a-f]{64}$')
+        self.assertEqual(schema['properties']['decision']['enum'], ['pass', 'reject'])
+        self.assertNotIn('default', schema['properties']['decision'])
+        self.assertEqual(schema['properties']['comment']['maxLength'], 256)
+        self.assertTrue(self_review['annotations']['destructiveHint'])
+        self.assertEqual(self_review['outputSchema']['properties']['review_status']['enum'], [2, 3])
         steps = tools['create_team_test_case']['inputSchema']['properties']['steps']
         self.assertEqual(steps['minItems'], 1)
         self.assertFalse(steps['items']['additionalProperties'])

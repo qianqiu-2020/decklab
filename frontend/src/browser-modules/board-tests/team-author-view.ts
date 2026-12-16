@@ -1,5 +1,5 @@
 import {icon, Steps} from './case-components';
-import {canReview, canVerify, merged, unresolved, verifying, type Author, type AuthorControls, type Definition} from './team-author-model';
+import {canReview, canSelfReview, canVerify, merged, selfReviewReady, unresolved, verifying, type Author, type AuthorControls, type Definition} from './team-author-model';
 import {ScriptEditor} from './team-script-editor';
 
 const {h, Fragment} = window.preact;
@@ -93,11 +93,52 @@ function NewCase({a,actions}:Panel) {
 const reviews = ['待送审','评审中','评审通过','评审未通过'];
 function DefinitionText({item}: {item:Definition}) {
   const categories = [item.level,item.domain,item.module,item.submodule,item.case_type,item.priority,...item.projects].filter(Boolean);
+  const field = (label:string,value?:string) => value && h('div',{class:'case-prerequisite'},
+    h('strong',null,label),h('p',{'data-i18n-ignore':''},value));
   return h(Fragment,null,h('h3',{'data-i18n-ignore':''},item.name),
     h('p',{class:'ta-hint','data-i18n-ignore':''},[item.owner,...categories].filter(Boolean).join(' / ')),
-    item.prerequisite && h('div',{class:'case-prerequisite'},h('strong',null,'前置条件'),
-      h('p',{'data-i18n-ignore':''},item.prerequisite)),
+    h('div',{class:'ta-definition'},
+      h('div',{class:'ta-metadata'},
+        h('strong',null,item.execution_mode === 'ai_visual' ? '图形 AI' : '脚本用例'),
+        h('span',null,!item.is_automated ? '未启用自动化' : item.automation_completed ? '已自动化' : '待自动化'),
+        item.special_firmware && h('strong',null,'需要特殊固件')),
+      field('设备标签',item.device_labels?.join(' / ')),field('测试环境',item.test_environment),
+      field('前置条件',item.prerequisite),field('备注',item.remark)),
     h(Steps,{items:item.steps}));
+}
+
+function ReviewMode({a,actions}:Panel) {
+  if (!canSelfReview(a)) {
+    const reason = a.snapshot?.self_review?.reason;
+    return h('p',{class:'ta-hint'},reason && h('span',null,reason),
+      (!reason || reason === '当前 TitanX 版本尚未开放自评。') &&
+        h('span',null,'有用例评审权限时，送审前可在 TitanX 用例库勾选自己的用例，点「批量评审」。'));
+  }
+  return h('div',{class:'ta-modes ta-review-modes',role:'group','aria-label':'评审方式'},
+    (['self','request'] as const).map(mode => h('button',{type:'button',key:mode,'aria-pressed':a.reviewMode === mode,
+      onClick:() => {
+        if (mode === a.reviewMode) return;
+        a.reviewMode = mode;
+        a.decision = undefined;
+        actions.paint();
+      }},mode === 'self' ? '自己评审' : '请他人评审')));
+}
+
+function SelfReview({a,actions}:Panel) {
+  const reject = a.decision === 'reject';
+  return h(Fragment,null,
+    h('p',{class:'ta-hint'},a.snapshot?.draft ? '通过后，草稿将立即替换当前版本。不通过会保留草稿。'
+      : '自评会直接记录在你的 TitanX 账号下。'),
+    h('fieldset',{class:'ta-decision'},
+      h('legend',null,'评审结论'),
+      (['pass','reject'] as const).map(value => h('label',{key:value},
+        h('input',{type:'radio',name:'decision',value,required:true,checked:a.decision === value,
+          onChange:() => { a.decision = value; a.dirty = true; actions.paint(); }}),value === 'pass' ? '通过' : '不通过'))),
+    h('label',null,reject ? '不通过的原因' : '评审意见',!reject && h('small',null,'可选'),
+      h('textarea',{name:'review_comment',rows:3,maxLength:256,value:a.reviewComment,required:reject,
+        onInput:(e:import('preact').TargetedEvent<HTMLTextAreaElement>) => {
+          a.reviewComment = e.currentTarget.value; a.dirty = true; actions.paint();
+        }})));
 }
 
 function Review({a,actions}:Panel) {
@@ -115,15 +156,15 @@ function Review({a,actions}:Panel) {
       h('div',{class:'ta-state'},draft && status === 2 ? '当前版本' : '用例评审',
         h('strong',{'data-review':status},reviews[status] || '待核对')),
       draft && status === 2 && h('div',{class:'ta-state'},'待评审草稿',h('strong',null,'待送审')),
-      draft && canReview(a) && h('p',{class:'ta-hint'},'当前版本和草稿内容不同。送审将使用上方草稿。'),
-      h('div',{class:'ta-state'},'自动化',h('strong',null,!item.is_automated ? '未启用' :
-        item.automation_completed ? '平台已标记完成' : '待完成')),
       visual && h('p',{class:'ta-hint'},'图形用例通过评审后，可在团队库选择已开放桌面的板卡运行。'),
       item.review_comment && h('p',{'data-i18n-ignore':''},item.review_comment),
       (status === 1 || a.submittedReview) && h('p',{class:'ta-hint'},'送审后，由指定评审人在 TitanX 投票。'),
       a.submittedReview && external(a.submittedReview.review_url,'查看评审详情'),
-      canReview(a) && h(Fragment,null,
-        h('p',{class:'ta-hint'},'有用例评审权限时，送审前可在 TitanX 用例库勾选自己的用例，点「批量评审」。'),
+      a.submission?.action === 'self_review' && a.submission.state === 'accepted' &&
+        external(a.submission.review_url,'查看自评记录'),
+      canReview(a) && h(ReviewMode,{a,actions}),
+      canReview(a) && (a.reviewMode === 'self' ? h(SelfReview,{a,actions}) : h(Fragment,null,
+        draft && h('p',{class:'ta-hint'},'当前版本和草稿内容不同。送审将使用上方草稿。'),
         h('label',null,'评审名称',h('input',{required:true,value:a.reviewName,name:'review_name',maxLength:100,
           onInput:e => { a.reviewName = e.currentTarget.value; a.dirty = true; }})),
         list ? h('label',null,'评审人',h('small',null,'可多选'),
@@ -141,7 +182,7 @@ function Review({a,actions}:Panel) {
           key:value,'aria-label':'移除 ' + value,onClick:() => { a.chosen = a.chosen.filter(v => v !== value); actions.paint(); }},
           h('span',{'data-i18n-ignore':''},value),icon('close')))),
         h('label',null,'评审说明',h('small',null,'可选'),h('textarea',{rows:2,value:a.remark,maxLength:1024,
-          onInput:(e:import('preact').TargetedEvent<HTMLTextAreaElement>) => { a.remark = e.currentTarget.value; a.dirty = true; }}))),
+          onInput:(e:import('preact').TargetedEvent<HTMLTextAreaElement>) => { a.remark = e.currentTarget.value; a.dirty = true; }})))),
       external(a.options?.library_url,'在 TitanX 修改用例')));
 }
 
@@ -159,6 +200,7 @@ function Lookup({a,actions}:Panel) {
 export function AuthorView({a,actions}:Panel) {
   const creating = a.tab === 'new', lookup = a.tab === 'lookup', script = a.tab === 'script';
   const scripted = a.snapshot?.case.execution_mode === 'script';
+  const self = a.tab === 'review' && canReview(a) && a.reviewMode === 'self';
   const blocked = !!a.busy || !!unresolved(a);
   const s = a.submission;
   return h(Fragment,null,
@@ -189,14 +231,15 @@ export function AuthorView({a,actions}:Panel) {
           !a.warning && !a.notice && !lookup && h('span',{class:'ta-hint'},script && merged(a)
             ? '脚本已合入。回到团队用例库查看可运行状态。' : creating ? '创建后可送审。脚本用例需再提交脚本验证。'
             : script ? '验证可能重启所选设备，脚本有效后可自动合入 GitLab。' :
+            self ? (scripted ? '自评只决定用例内容，脚本仍需单独验证。' : '请核对步骤和预期结果，再选择评审结论。') :
             canReview(a) ? '送审会通知所选评审人。' : '完成评审后请刷新状态。')),
         s && h('small',null,'请求编号 ',h('code',{'data-i18n-ignore':''},s.request_id))),
       unresolved(a) ? h('button',{type:'button',disabled:!!a.busy,onClick:actions.receipt},'查询原回执') :
         script && merged(a) ? h('button',{type:'button',class:'pri',onClick:actions.close},'查看团队用例') :
         script && verifying(a) ? h('button',{type:'button',class:'pri',disabled:blocked,onClick:actions.check},'刷新本次验证') :
         !lookup && (creating || script || canReview(a)) && h('button',{type:'submit',class:'pri',
-          disabled:blocked || (creating ? !a.options : script ? !canVerify(a) : !a.chosen.length)},
-        creating ? '在 TitanX 创建用例' : script ? '提交脚本并验证' : '提交评审'),
+          disabled:blocked || (creating ? !a.options : script ? !canVerify(a) : self ? !selfReviewReady(a) : !a.chosen.length)},
+        creating ? '在 TitanX 创建用例' : script ? '提交脚本并验证' : self ? '提交自评' : '提交评审'),
       !blocked && scripted && !script && !canReview(a) && h('button',{type:'button',class:'pri',
         onClick:() => actions.tab('script')},'准备脚本'))));
 }
