@@ -1,3 +1,4 @@
+import {StationGuide} from './station-planner';
 import {wiringMode, type WiringActions, type WiringBoard, type WiringMode, type WiringState} from './model';
 
 const {h, Fragment} = window.preact;
@@ -142,6 +143,7 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
     h('p', null, '线色沿用 CoM260 接线示例。不同转串口线请按转接器上的 TX、RX、GND 标识接线，VCC 留空。'));
 
   return h('section', {className:'wiring-diagram'},
+    h(StationGuide, {}),
     h('div', {className:'wiring-guide-picker'},
       h('label', {className:'ft-field'}, '接线图板型',
         h('select', {id:'wiring-diagram-board', value:board, onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) =>
@@ -168,7 +170,8 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
       h(LeadList, {leads})),
     power ? h('p', null, board === 'muse-pi-pro'
       ? '槽位 0 使用与板卡匹配的 USB-C PD 供电。'
-      : '槽位 0 的 DC 口接配套 DC 转 DC 线，再接开发板电源输入。') : null,
+      : board === 'com260' ? '槽位 0 使用受控供电时，适配器接控制板 DC IN。DC OUT 用配套 DC 转 DC 线接 CoM260 的 DC IN。'
+      : '槽位 0 使用受控供电时，适配器接控制板 DC IN。Pico 端需要 DC 转 ATX 线，请核对与 DC OUT 的转接方式。') : null,
     board === 'muse-pi-pro' ? h(Fragment, null,
       h('p', null, '网口和 USB-A 朝左，从上到下为 PWR、RST、FDL。'),
       h('p', {className:'wiring-polarity'},

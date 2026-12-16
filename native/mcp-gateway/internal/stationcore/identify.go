@@ -96,7 +96,7 @@ func (j *job) runIdentify() error {
 		return err
 	}
 	if p.probe == "manual" {
-		return problem(409, "manual console")
+		return problem(409, stationtask.ProbeDisabled)
 	}
 	marker := j.admission.Identify.BootMarker
 	if marker == "" {

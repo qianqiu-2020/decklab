@@ -8,7 +8,8 @@ interface Options {
   refreshDevices(): void;
 }
 interface Settings {
-  mode?: Mode;
+  mode: Mode;
+  connection_id?: string;
   command?: string;
   default_command?: string;
   login_os_family?: string;
@@ -17,11 +18,13 @@ interface Settings {
 }
 interface Editor {
   view: DeviceView; connectionId: string; target: string;
-  settings?: Settings; mode: Mode; custom: string; saving: boolean; status: string;
+  settings?: Settings; mode: Mode | ''; custom: string;
+  retry?: boolean; reader?: AbortController; saving: boolean; status: string;
 }
 interface Actions {
   close(state: Editor): void;
   save(state: Editor): void;
+  reload(): void;
   mode(state: Editor, value: string): void;
   command(state: Editor, value: string): void;
 }
@@ -42,14 +45,16 @@ const loginSources = new Map([
   ['station', '自动登录使用工位通用串口账号。'],
 ]);
 
+const modes = {linux:'内置 Linux 探测', custom:'自定义 shell 命令', manual:'仅使用终端，禁用设备识别'};
+
 function canSave(state: Editor) {
-  return !!state.settings && !state.saving && (state.mode !== 'custom' || !!state.custom.trim());
+  return !!state.settings && !state.retry && !state.saving && (state.mode !== 'custom' || !!state.custom.trim());
 }
 
 function ProbeForm({state, actions}: {state: Editor; actions: Actions}) {
   const settings = state.settings;
   const builtin = state.mode === 'linux', custom = state.mode === 'custom';
-  const locked = !settings || state.saving;
+  const locked = !settings || state.retry || state.saving;
   const family = settings?.login_os_family || '';
   const [os, login] = families.get(family) || [];
   const source = settings?.console_login_source || '';
@@ -58,20 +63,27 @@ function ProbeForm({state, actions}: {state: Editor; actions: Actions}) {
   return h(Fragment, null,
     h('div', {class:'agent-share-head'}, h('strong', {id:'probe-settings-title'}, '探测设置'),
       h('button', {id:'probe-settings-close', type:'button', onClick:() => actions.close(state)}, '关闭')),
-    h('p', {id:'probe-settings-target', ...literal}, state.target),
-    h('p', null, '设置保存在当前串口位置，换板后仍沿用。识别不是终端访问或分享给 AI 的前提。'),
-    h('label', {class:'probe-settings-field'}, '探测方式', h('select', {id:'probe-settings-mode',
+    h('div', {class:'probe-port'}, h('strong', {id:'probe-settings-target', ...literal}, state.target),
+      h('span', null, '设置跟随串口位置，换板后仍生效。')),
+    settings && !state.retry && h('div', {class:'probe-current'}, h('span', null, '当前生效'),
+      h('strong', {id:'probe-settings-current'}, modes[settings.mode]),
+      (settings.mode !== state.mode || (custom && settings.command !== state.custom)) && h('span', {class:'probe-draft'}, '修改尚未保存')),
+    h('label', {class:'probe-settings-field', hidden:!settings}, '探测方式', h('select', {id:'probe-settings-mode',
       value:state.mode, disabled:locked, onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => actions.mode(state, event.currentTarget.value)},
-      h('option', {value:'linux'}, '内置 Linux 探测'), h('option', {value:'custom'}, '自定义 shell 命令'),
-      h('option', {value:'manual'}, '仅使用终端，不自动探测'))),
+      !settings && h('option', {value:''}, '尚未读取'),
+      ...Object.entries(modes).map(([value, label]) => h('option', {value}, label)))),
+    settings && h('p', {class:'probe-effect'}, state.mode === 'manual'
+      ? '手动点击「识别设备」也不会执行。仍可使用串口终端或分享给 AI。'
+      : builtin ? '点击「识别设备」后，工位通过串口登录，读取设备身份和系统信息。'
+        : '点击「识别设备」后，工位通过串口登录，在板上执行下方命令。'),
     h('section', {id:'probe-settings-login', hidden:!settings || state.mode === 'manual'},
+      h('strong', null, '串口登录'),
       h('p', {id:'probe-settings-os'}, os || (family ? h('span', literal, family) : '当前系统类型待识别')),
       h('p', {id:'probe-settings-login-policy'}, policy || '自动登录会先根据启动输出判断系统。'),
       h('p', null, source === 'board' || source === 'port'
         ? '专用账号优先于系统默认值。请在「系统配置 → 高级 → 板卡配置与图形接入」核对。'
         : '可在「系统配置 → 串口与登录 → 登录默认值」为不同系统设置账号。')),
     h('div', {id:'probe-settings-default', hidden:!settings || !builtin},
-      h('p', null, '内置探测在登录后读取设备身份和系统信息。'),
       h('details', null, h('summary', null, '查看内置探测命令'),
         h('pre', {id:'probe-settings-default-command', ...literal}, settings?.default_command || ''))),
     h('label', {id:'probe-settings-command-field', class:'probe-settings-field', hidden:!settings || !custom},
@@ -81,10 +93,12 @@ function ProbeForm({state, actions}: {state: Editor; actions: Actions}) {
         onInput:(event: import('preact').TargetedEvent<HTMLTextAreaElement>) => actions.command(state, event.currentTarget.value)})),
     h('p', {id:'probe-settings-custom-help', hidden:!settings || !custom},
       '自定义命令在板端 POSIX shell 中执行，可输出 HOST=、SERIAL=、MODEL=、SSHD= 和 IP= 字段。不输出序列号也能保留探测结果；不会据此合并设备档案。'),
-    h('div', {class:'agent-share-actions'}, h('button', {class:'pri', id:'probe-settings-save', type:'button',
-      disabled:!canSave(state), onClick:() => actions.save(state)}, '保存设置'),
-      h('span', {id:'probe-settings-status', role:'status'}, state.status)),
-    h('p', null, '保存不会发送命令；点击“识别设备”时执行。其他控制台可选择仅使用终端。'));
+    h('div', {class:'agent-share-actions probe-actions'},
+      h('button', {class:'pri', id:'probe-settings-save', type:'button', hidden:!settings || !!state.retry,
+        disabled:!canSave(state), onClick:() => actions.save(state)}, '保存设置'),
+      state.retry && h('button', {id:'probe-settings-reload', type:'button', onClick:actions.reload}, '重新读取设置'),
+      h('span', {id:'probe-settings-status', role:'status'}, state.status),
+      !state.status && settings && h('span', null, '保存只更新设置，不向串口发送命令。')));
 }
 
 function create(options: Options) {
@@ -100,6 +114,7 @@ function create(options: Options) {
     render(h(ProbeForm, {state, actions}), dialog);
   }
   function clear() {
+    active?.reader?.abort();
     active = null;
     render(null, dialog);
   }
@@ -116,23 +131,32 @@ function create(options: Options) {
       return;
     }
     const state: Editor = {view, connectionId, target:options.portLabel(view.key),
-      mode:'linux', custom:'', saving:false, status:'正在读取探测设置…'};
+      mode:'', custom:'', saving:false, status:'正在读取探测设置…'};
+    active?.reader?.abort();
+    const reader = state.reader = new AbortController();
+    const timeout = setTimeout(() => reader.abort(), 5000);
     active = state;
     draw(state);
     if (!dialog.open) dialog.showModal();
     try {
       const query = new URLSearchParams({key:view.key, connection_id:connectionId});
-      const response = await ui.fetch('/api/probe-settings?' + query, {cache:'no-store'});
+      const response = await ui.fetch('/api/probe-settings?' + query, {cache:'no-store', signal:reader.signal});
       const data: Settings & {error?: string} = await response.json();
       if (!response.ok) throw new Error(data.error || '读取探测设置失败');
       if (!current(state)) return;
+      if (reader.signal.aborted || !Object.prototype.hasOwnProperty.call(modes, data.mode) ||
+          (data.connection_id && data.connection_id !== connectionId)) throw new Error('读取探测设置失败');
       state.settings = data;
-      state.mode = data.mode || 'linux';
+      state.mode = data.mode;
       state.custom = typeof data.command === 'string' ? data.command : '';
       state.status = '';
     } catch (error) {
       if (!current(state)) return;
-      state.status = error instanceof Error ? error.message : String(error);
+      state.retry = true;
+      state.status = reader.signal.aborted ? '读取超时，尚未获取当前设置。' : error instanceof Error ? error.message : String(error);
+    } finally {
+      clearTimeout(timeout);
+      state.reader = undefined;
     }
     draw(state);
   }
@@ -141,33 +165,53 @@ function create(options: Options) {
     state.saving = true;
     state.status = '正在保存探测设置…';
     draw(state);
+    const writer = new AbortController();
+    const timeout = setTimeout(() => writer.abort(), 10000);
+    let rejected = false;
+    let detail = '';
     try {
-      const response = await ui.fetch('/api/probe-settings', {method:'POST', headers:{'Content-Type':'application/json'},
+      const response = await ui.fetch('/api/probe-settings', {method:'POST', signal:writer.signal, headers:{'Content-Type':'application/json'},
         body:JSON.stringify({key:state.view.key, connection_id:state.connectionId, mode:state.mode,
           command:state.mode === 'custom' ? state.custom : ''})});
-      const receipt: {ok?: boolean; error?: string} = await response.json();
-      if (!response.ok || receipt.ok === false) throw new Error(receipt.error || '保存探测设置失败');
+      const receipt: Partial<Settings> & {ok?: boolean; error?: string} = await response.json();
       if (!current(state)) return;
-      state.status = '已保存；识别设备时使用此设置';
-      options.refreshDevices();
-    } catch (error) {
+      if (!response.ok || receipt.ok === false) {
+        rejected = response.status < 500;
+        detail = receipt.error || '保存探测设置失败';
+        throw new Error(detail);
+      }
+      if (writer.signal.aborted || !state.mode || (receipt.connection_id && receipt.connection_id !== state.connectionId) ||
+          (receipt.mode ? receipt.mode !== state.mode : receipt.ok !== true) ||
+          (state.mode === 'custom' && receipt.command !== undefined && receipt.command !== state.custom)) {
+        throw new Error('保存探测设置失败');
+      }
+      state.settings = {...state.settings, ...receipt, mode:state.mode, command:state.mode === 'custom' ? state.custom : ''};
+      state.status = '设置已保存，未发送串口命令。';
+    } catch {
       if (!current(state)) return;
-      state.status = error instanceof Error ? error.message : String(error);
+      state.retry = !rejected;
+      state.status = rejected ? detail : '保存结果未确认，请重新读取设置后核对。';
+      if (!rejected && detail) state.status += ' ' + detail;
+    } finally {
+      clearTimeout(timeout);
     }
     state.saving = false;
     draw(state);
+    if (!state.retry && !rejected) options.refreshDevices();
   }
   const actions: Actions = {
     close(state) { if (active === state) close(); },
-    save,
+    save, reload:open,
     mode(state, value) {
-      if (!current(state) || !state.settings || state.saving) return;
+      if (!current(state) || !state.settings || state.saving || state.retry) return;
       if (value !== 'linux' && value !== 'custom' && value !== 'manual') return;
+      state.status = '';
       state.mode = value;
       draw(state);
     },
     command(state, value) {
-      if (!current(state) || !state.settings || state.mode !== 'custom' || state.saving) return;
+      if (!current(state) || !state.settings || state.mode !== 'custom' || state.saving || state.retry) return;
+      state.status = '';
       state.custom = value;
       draw(state);
     },

@@ -3,9 +3,12 @@
 package stationcore
 
 import (
+	"context"
 	"decklab/mcp-gateway/internal/stationtask"
 	"encoding/json"
+	"net/url"
 	"testing"
+	"time"
 )
 
 func TestPreferenceCompatibility(t *testing.T) {
@@ -115,5 +118,30 @@ func TestPreferenceRename(t *testing.T) {
 		} else if f.a.key() != "Next" || reply["device_key"] != "Next" || reply["attachment_label"] != "" || reply["serial"] != before {
 			t.Fatal(reply)
 		}
+	}
+}
+
+func TestProbeSettingsDuringScan(t *testing.T) {
+	f := apiStation(t, false)
+	data := object{"serial": f.a.serial(), "connection_id": f.a.id, "mode": "manual"}
+	f.call(t, "probe-settings", data, 200)
+	f.s.scan.Lock()
+	defer f.s.scan.Unlock()
+	data["mode"] = "linux"
+	f.call(t, "probe-settings", data, 423)
+	got := f.call(t, "probe-settings?connection_id="+f.a.id, nil, 200)
+	if got["mode"] != "manual" || got["connection_id"] != f.a.id {
+		t.Fatal("read must return the last committed settings for the same connection")
+	}
+}
+
+func TestProbeSettingsReadDeadline(t *testing.T) {
+	f := apiStation(t, false)
+	ctx, cancel := context.WithTimeout(t.Context(), -time.Second)
+	defer cancel()
+	data, err := f.s.preferences(request{ctx: ctx, actor: "web", path: "probe-settings", q: url.Values{"connection_id": {f.a.id}}})
+	failure, ok := err.(*stationtask.QueueFailure)
+	if data != nil || !ok || failure.Status != 503 || failure.Detail != "工位读取探测设置超时，请稍后重新读取。" {
+		t.Fatalf("expected read timeout, got %v", err)
 	}
 }

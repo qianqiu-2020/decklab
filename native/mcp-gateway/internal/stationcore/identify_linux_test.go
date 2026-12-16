@@ -364,3 +364,16 @@ func TestIdentifyMarkerNoReplay(t *testing.T) {
 	}
 	f.expect(t, "")
 }
+
+func TestIdentifyDisabledProbe(t *testing.T) {
+	f := pendingStation(t)
+	f.call(t, "probe-settings", object{"key": f.a.key(), "connection_id": f.a.id, "mode": "manual"}, 200)
+	id := text(f.call(t, "task-start", f.identifyParams(), 202)["task"].(object), "id")
+	job := f.waitJob(t, id)
+	result, _ := job["result"].(object)
+	if job["state"] != "failed" || job["outcome"] != "not-issued" || result["code"] != "probe-disabled" ||
+		result["cleanup_confirmed"] != true || !strings.Contains(text(job, "error"), "已禁用设备识别") {
+		t.Fatal(job)
+	}
+	f.expect(t, "")
+}

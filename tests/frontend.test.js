@@ -7823,6 +7823,43 @@ test('the initialization guide registers by name and shows board-specific pin po
   assert.match(dialog.textContent, /正在登记工位/);
   children(dialog).find(node => node.tagName === 'button' && node.textContent === '先接线').click();
   assert.ok(field('wiring-diagram-board'));
+  // Desk planning is local to the guide, even while registration is in progress.
+  const beforePlan = h.requests.length;
+  const margins = () => children(dialog).map(node => node.getAttribute?.('data-margin')).filter(v => v != null).map(Number);
+  field('wiring-station-toggle').click();
+  await drain();
+  assert.equal(field('station-flat').getAttribute('aria-pressed'), 'true');
+  assert.match(dialog.textContent, /STEP \/ STP.*GLB.*OBJ \/ MTL/);
+  // This browser fixture has no WebGL. The cable planner still works after fallback.
+  field('station-3d').click();
+  await drain();
+  assert.match(dialog.textContent, /3D 预览不可用/);
+  assert.equal(field('station-flat').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(field('station-usb-length').children.map(item => Number(item.value)), [20, 50, 100, 150, 200, 300, 500]);
+  assert.deepEqual(margins(), [2, -4, -13, -22]);
+  const lanLengths = () => children(dialog).filter(node => node.getAttribute?.('data-lan'))
+    .map(node => node.children.at(-1).textContent);
+  assert.deepEqual(lanLengths(), ['44 cm', '58 cm', '63 cm', '73 cm', '124 cm']);
+  assert.match(dialog.textContent, /第 2 层 · slot0（Board0）.*PCB1 DC IN 39 cm → DC OUT → CoM260 DC IN 59 cm/);
+  const switchGap = children(dialog).find(node => node.getAttribute?.('data-spacing') === 'switchGap');
+  switchGap.value = '40';
+  switchGap.emit('input');
+  await drain();
+  assert.deepEqual(lanLengths(), ['79 cm', '93 cm', '98 cm', '108 cm', '159 cm']);
+  assert.deepEqual(margins(), [2, -4, -13, -22]);
+  field('station-usb-length').value = '100';
+  field('station-usb-length').emit('change');
+  await drain();
+  assert.deepEqual(margins(), [52, 46, 37, 28]);
+  const gap = children(dialog).find(node => node.getAttribute?.('data-spacing') === 'gap');
+  gap.value = '60';
+  gap.emit('input');
+  await drain();
+  assert.equal(margins()[3], -22);
+  field('wiring-station-toggle').click();
+  await drain();
+  assert.equal(field('station-usb-length'), undefined);
+  assert.equal(h.requests.length, beforePlan);
   enroll.resolve({enrolled:true});
   await drain();
   oldAccess.resolve({managed_https_origins:[]});
@@ -7839,10 +7876,10 @@ test('the initialization guide registers by name and shows board-specific pin po
   }
   field('wiring-diagram-slot').value = '0';
   field('wiring-diagram-slot').emit('change');
-  assert.match(dialog.textContent, /PWR 左脚 · POWERKEY.*DC 转 DC/);
+  assert.match(dialog.textContent, /PWR 左脚 · POWERKEY.*DC 转 ATX/);
   field('wiring-diagram-board').value = 'com260';
   field('wiring-diagram-board').emit('change');
-  assert.match(dialog.textContent, /第 3 针 · FC_REC.*第 1 针 · PWR_BTN/);
+  assert.match(dialog.textContent, /第 3 针 · FC_REC.*第 1 针 · PWR_BTN.*DC OUT 用配套 DC 转 DC 线接 CoM260 的 DC IN/);
   assert.match(dialog.textContent, /黑线第 6 针 GND → 转串口 GND.*白线第 9 针 UART_TXD.*绿线第 10 针 UART_RXD/);
   field('wiring-diagram-slot').value = '1-3';
   field('wiring-diagram-slot').emit('change');
@@ -9341,6 +9378,33 @@ test('custom probe settings work before identification and save without running 
   h.get('probe-settings-save').click();
   const manual = h.take('/api/probe-settings', request => request.options.method === 'POST');
   assert.equal(manual.body.mode, 'manual'); assert.equal(manual.body.command, '');
+});
+
+test('probe settings never present a default during loading or an unconfirmed save', async () => {
+  const h = await associationFixture();
+  h.get('b-probe-settings').click();
+  const load = h.take('/api/probe-settings');
+  assert.equal(h.get('probe-settings-mode').value, '');
+  assert.equal(h.get('probe-settings-save').disabled, true);
+  const abort = request => request.options.signal.addEventListener('abort', () => request.reject(new Error('aborted')));
+  abort(load);
+  h.fire(h.timer(5000)[0]); await drain();
+  assert.match(h.get('probe-settings-status').textContent, /读取超时/);
+  h.get('probe-settings-reload').click();
+  h.take('/api/probe-settings').resolve({mode:'manual'}); await drain();
+  h.get('probe-settings-mode').value = 'linux';
+  h.get('probe-settings-mode').emit('change');
+  assert.match(h.get('probe-settings-current').textContent, /禁用设备识别/);
+  h.get('probe-settings-save').click();
+  const save = h.take('/api/probe-settings', r => r.options.method === 'POST');
+  abort(save);
+  h.fire(h.timer(10000)[0]); await drain();
+  assert.match(h.get('probe-settings-status').textContent, /保存结果未确认/);
+  assert.equal(h.get('probe-settings-save').disabled, true);
+  h.get('probe-settings-reload').click();
+  h.take('/api/probe-settings').resolve({mode:'linux', connection_id:'connection-A'}); await drain();
+  assert.match(h.get('probe-settings-current').textContent, /Linux/);
+  assert.equal(h.requests.filter(r => r.url === '/api/probe-settings' && r.options.method === 'POST').length, 1);
 });
 
 test('probe settings show where the selected serial login comes from', async () => {

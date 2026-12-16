@@ -54,7 +54,8 @@ const norFixturePlan = {id:'nor-final-fixture',ready:true,confirm_after_prepare:
     {storage:'active',partition:'fsbl',kind:'partition',offset:131072,size:465504}],
   erase_ranges:[{storage:'active',offset:0,size:8388608}],
   warnings:['浏览器模拟：NOR 固件恢复会擦除 env；包内 EC 升级不执行。']};
-let probeSettings = {mode: 'linux', command: '', default_command: "printf 'HOST=%s\\n' \"$(hostname)\""};
+const probeByKey = new Map();
+const probeSettings = {mode: 'linux', command: '', default_command: "printf 'HOST=%s\\n' \"$(hostname)\""};
 const terminalWorkspaceMode = process.argv.includes('--terminal-workspace-only');
 let serialPayload = null;
 const serialLiveChunks = [];
@@ -221,7 +222,10 @@ const server = http.createServer((req, res) => {
         const payload = JSON.parse(body);
         if (u.pathname === '/api/probe-settings') {
           probeSettingsPosts.push({payload, clientId:req.headers['x-decklab-client-id']});
-          return sendProbeSettings(() => { probeSettings = {...probeSettings, ...payload}; return {ok:true, ...probeSettings}; });
+          return sendProbeSettings(() => {
+            probeByKey.set(payload.key, {mode:payload.mode, command:payload.command});
+            return {ok:true, ...probeSettings, ...payload};
+          });
         }
         if (u.pathname === '/api/task-start') {
           if (payload.kind === 'identify') {
@@ -339,7 +343,9 @@ const server = http.createServer((req, res) => {
     mcp_enabled: true, mcp_url: '/mcp', mcp_error: '',
     ...(archivePreviewOwner || eeprom || serialIdentify ? {board_recovery_authorized:true} : {}) });
   if (u.pathname === '/api/agent-grants') return json({grants: []});
-  if (u.pathname === '/api/probe-settings') return sendProbeSettings(() => probeSettings);
+  if (u.pathname === '/api/probe-settings') return sendProbeSettings(() => ({
+    ...probeSettings, ...probeByKey.get(u.searchParams.get('key')), connection_id:u.searchParams.get('connection_id')
+  }));
   if (u.pathname === '/api/flash-discover') return json({available:true,targets:flashUsbTargets});
   if (u.pathname === '/api/image-catalog') {
     if(u.searchParams.get('source') === 'internal') {res.statusCode=502;return json({error:'内部镜像源暂不可访问（模拟）'});}

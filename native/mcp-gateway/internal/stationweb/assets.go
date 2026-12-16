@@ -42,6 +42,8 @@ func (a *assetCache) init(root string) {
 		"/static/decklab.png":                    true,
 		"/static/icons.svg":                      true,
 		"/static/icons-LICENSE.txt":              true,
+		"/static/station-3d.js":                  true,
+		"/static/wiring/u4-rack.glb":             true,
 		"/static/wiring/com260-header.png":       true,
 		"/static/wiring/pico-overview.png":       true,
 		"/static/wiring/pico-uart.png":           true,

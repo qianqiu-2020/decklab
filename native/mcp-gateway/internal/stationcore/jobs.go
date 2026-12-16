@@ -435,7 +435,7 @@ func (j *job) configure(q *stationtask.Transition) {
 	if j.kind == "identify" || q.Event == "slot-binding" {
 		q.TerminalOpen = false
 		q.Identify = true
-		if q.Event != "fail" || q.Error != stationtask.SerialLoginRefused {
+		if q.Event != "fail" || q.Error != stationtask.SerialLoginRefused && q.Error != stationtask.ProbeDisabled {
 			q.Error = ""
 		}
 	}

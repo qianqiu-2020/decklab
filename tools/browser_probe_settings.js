@@ -51,6 +51,8 @@ module.exports = async function probeSettings({evaluate, rpc, out, posts, fixtur
   const oldGet = defer('GET');
   await evaluate(open);
   assert.ok(await locked());
+  assert.equal(await evaluate(mode + '.value'), '');
+  assert.equal(await evaluate(mode + '.closest("label").hidden'), true);
   await oldGet.received();
   const currentGet = defer('GET');
   await evaluate(close + '; ' + open); // native close event is queued after reopening.
@@ -66,6 +68,8 @@ module.exports = async function probeSettings({evaluate, rpc, out, posts, fixtur
   await oldGet({result:{mode:'manual', default_command:'retired dialog'}});
   assert.equal(await evaluate(mode + '.value'), 'custom');
   await setMode('manual');
+  assert.match(await evaluate(dialog + '.innerText'), /手动点击.*也不会执行/);
+  assert.match(await evaluate(id('current') + '.textContent'), /Linux/);
   assert.equal(await evaluate(id('command-field') + '.hidden'), true);
   await setMode('linux');
   assert.equal(await evaluate(id('default') + '.hidden'), false);

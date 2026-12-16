@@ -4,6 +4,7 @@ package stationcore
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationshell"
@@ -186,11 +188,27 @@ func (s *Station) preferences(r request) (object, error) {
 	if value, exists := r.data["client_id"]; exists && value != r.client {
 		return nil, problem(400, "invalid client_id")
 	}
-	s.scan.Lock()
-	defer s.scan.Unlock()
 	if r.path == "probe-settings" {
+		// Read the snapshot without waiting for unrelated serial readers to
+		// retire. Bound both registry lookups together, never a dispatched write.
+		if r.data == nil || r.data["read"] == true {
+			ctx, cancel := context.WithTimeout(r.ctx, 3*time.Second)
+			defer cancel()
+			r.ctx = ctx
+			data, err := s.probeSettings(r)
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, problem(503, "工位读取探测设置超时，请稍后重新读取。")
+			}
+			return data, err
+		}
+		if !s.scan.TryLock() {
+			return nil, problem(423, "工位正在更新设备，未保存探测设置。请稍后重试。")
+		}
+		defer s.scan.Unlock()
 		return s.probeSettings(r)
 	}
+	s.scan.Lock()
+	defer s.scan.Unlock()
 	p, e := s.loadPreferences(r)
 	if e != nil {
 		return nil, e
@@ -340,6 +358,9 @@ func (s *Station) probeSettings(r request) (object, error) {
 	login, family, e := s.loginProfile(r.ctx, v, base)
 	if e != nil {
 		return nil, e
+	}
+	if !s.current(v) {
+		return nil, problem(409, "连接已变化，请刷新后重试")
 	}
 	return object{
 		"mode": base.probe, "command": base.command, "connection_id": v.a.id,

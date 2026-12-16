@@ -16,8 +16,9 @@ import (
 
 const uartIdentifyKind = "identify"
 
-// The collector can report a rejected login, but never the raw terminal
+// The collector can report a disabled probe or rejected login, never the raw terminal
 // response, account or command in an identification failure.
+const ProbeDisabled = "probe disabled"
 const SerialLoginRefused = "serial login refused"
 
 // Share the public explanations with the pending device card. Never copy
@@ -499,7 +500,7 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 		req.Proof != nil && req.Event != "issue" || req.Outcome != "" ||
 		req.Result != nil && req.Event != "complete" && req.Event != "association-offer" && req.Event != "identity-blocked" &&
 			req.Event != "boot-marker-observed" && req.Event != "boot-marker-refused" && req.Event != "slot-binding" ||
-		req.Error != "" && (req.Event != "fail" || req.Error != SerialLoginRefused) ||
+		req.Error != "" && (req.Event != "fail" || req.Error != SerialLoginRefused && req.Error != ProbeDisabled) ||
 		req.Event != "fail" && (req.Cancelled || req.Entered) || (req.Event == "update") != (req.Progress != nil) {
 		return false, invalidUARTIdentify
 	}
@@ -723,6 +724,10 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 				outcome = "observed"
 			}
 			message = "识别设备失败，请核对原串口连接和执行步骤"
+			if !rowState.Cancelled && !binding.Issued && progress.Phase == "checking-probe-settings" && req.Error == ProbeDisabled {
+				row.Result["code"] = json.RawMessage(`"probe-disabled"`)
+				message = "此串口已禁用设备识别。请在「设备 → 探测设置」选择内置 Linux 探测或自定义命令，保存后再识别。"
+			}
 			if !rowState.Cancelled && progress.Phase == "checking-shell" && req.Error == SerialLoginRefused {
 				row.Result["code"] = json.RawMessage(`"serial-login-refused"`)
 				message = "板卡拒绝串口登录。请在「设备 → 探测设置」核对账号来源，或手动登录后再识别。"
