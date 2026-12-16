@@ -277,7 +277,7 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 				item := object{"id": entry.ID, "state": entry.State, "created": entry.Created, "exit_code": entry.ExitCode,
 					"command_id": entry.CommandID, "case_code": entry.CaseCode, "round": entry.Round, "kind": kind, "command": displayed, "phase": caseCommandPhase(cmd),
 					"scope": "job", "outcome": task.Outcome, "error": task.Error, "identity_channel": receipt["identity_channel"]}
-				for _, key := range []string{"stdout", "stderr", "stdout_truncated_bytes", "stderr_truncated_bytes", "serial_window", "end_off", "stdin_transfer"} {
+				for _, key := range []string{"login_source", "stdout", "stderr", "stdout_truncated_bytes", "stderr_truncated_bytes", "serial_window", "end_off", "stdin_transfer"} {
 					if value, ok := receipt[key]; ok {
 						item[key] = value
 					}

@@ -26,6 +26,7 @@ type remoteCommand struct {
 	transport, registered string
 	device                stationadb.Device
 	login                 *credentials
+	loginSource           string
 	uart                  bool
 	serialPublic          string
 }
@@ -249,6 +250,9 @@ func (c *remoteCommand) run(j *job) (err error) {
 		return e
 	}
 	channel, e := c.open(j)
+	if c.loginSource != "" {
+		receipt["login_source"] = c.loginSource
+	}
 	if e != nil {
 		receipt["state"], receipt["finished_at"] = "unavailable", epoch()
 		if c.authFailed {

@@ -34,9 +34,28 @@ func (f *apiFixture) ip() {
 	f.s.mu.Unlock()
 }
 func TestRemoteSSHProof(t *testing.T) {
-	for _, mode := range []string{"adb", "uart", "changed", "login", "denied", "saved", "wrong-board", "unknown"} {
+	for _, mode := range []string{"adb", "uart", "changed", "login", "denied", "saved", "profile", "profile-denied", "profile-only", "wrong-board", "unknown"} {
 		t.Run(mode, func(t *testing.T) {
-			f := apiStation(t, false)
+			opts, port := prepareAPIStation(t, false, 0)
+			jobPassword, profilePassword := randomID(), randomID()
+			user, password, source := "fixture", jobPassword, "job"
+			if strings.HasPrefix(mode, "profile") || mode == "saved" {
+				user, password, source = "local", profilePassword, "profile"
+				if mode == "profile-denied" {
+					user = "root"
+				}
+				raw := fmt.Sprintf(`{"login_defaults":{"debian":{"ssh_user":%q,"ssh_password":%q}}}`, user, password)
+				var err error
+				opts.Profiles, err = parseProfiles(defaultProfile(DefaultSettings()), []byte(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			f := openAPIStation(t, opts, port)
+			// Debian without a local SSH profile requires an account: only
+			// then can a job supply one instead of a DeckLab default.
+			f.v.feed(t, "Debian GNU/Linux 13 fixture\r\n")
+			awaitBytes(t, f.a, "Debian GNU/Linux 13 fixture\r\n")
 			f.ip()
 			m := &simulatedCommand{}
 			adb := m.client()
@@ -66,21 +85,20 @@ func TestRemoteSSHProof(t *testing.T) {
 				}, "native-adb-shell-v2"}, nil
 			}
 			f.s.config.ADB = adb
-			user, password := "fixture", randomID()
 			if mode == "saved" {
+				user, password, source = "prior", randomID(), "saved"
 				rev := int64(0)
-				reply, e := f.s.registry.Terminal(t.Context(), stationtask.TerminalRequest{Action: "save-login", Serial: "BOARD-1", ConnectionID: f.a.id, User: "prior", Password: password, Revision: &rev})
+				reply, e := f.s.registry.Terminal(t.Context(), stationtask.TerminalRequest{Action: "save-login", Serial: "BOARD-1", ConnectionID: f.a.id, User: user, Password: password, Revision: &rev})
 				if e != nil || reply.Changed == nil || !*reply.Changed {
 					t.Fatal("save", e)
 				}
-				user = "prior"
 			}
 			f.s.config.OpenSSH = func(ctx context.Context, o stationadb.SSHOptions, host string) (stationadb.Channel, error) {
 				offers.Add(1)
 				if o.Address != "192.0.2.12" || o.Port != 22 || o.User != user || o.Password != password || !strings.Contains(host, "ssh-ed25519 synthetic") {
 					return nil, errors.New("wrong target or login")
 				}
-				if mode == "denied" {
+				if mode == "denied" || mode == "profile-denied" {
 					return nil, stationadb.ErrSSHLogin
 				}
 				if mode == "login" {
@@ -98,11 +116,13 @@ func TestRemoteSSHProof(t *testing.T) {
 			}
 			args := f.serialArgs(t)
 			args["kind"] = "ssh-command"
-			login := object{"user": "fixture", "password": password}
-			if mode == "saved" {
-				login["password"] = randomID()
+			login := object{"user": "fixture", "password": jobPassword}
+			if mode == "profile-denied" {
+				login["user"] = "root"
 			}
-			args["ssh_login"] = login
+			if mode != "profile-only" {
+				args["ssh_login"] = login
+			}
 			if mode == "unknown" {
 				f.call(t, "task-start", args, 409)
 				f.expect(t, "")
@@ -136,12 +156,19 @@ func TestRemoteSSHProof(t *testing.T) {
 			// The original UART transcript includes the board's public key.
 			// It must not be duplicated into command results or saved login fields.
 			taskRaw, _ := json.Marshal(task)
-			if strings.Contains(string(raw), password) || strings.Contains(string(taskRaw), "ssh-ed25519 synthetic") {
+			if strings.Contains(string(raw), password) || strings.Contains(string(raw), jobPassword) || strings.Contains(string(raw), profilePassword) || strings.Contains(string(taskRaw), "ssh-ed25519 synthetic") {
 				t.Fatal("private fields in response")
 			}
+			if offers.Load() > 0 && receipt["login_source"] != source || offers.Load() == 0 && receipt["login_source"] != nil {
+				t.Fatal("wrong SSH login source", receipt["login_source"], offers.Load())
+			}
 			switch mode {
-			case "denied":
-				if receipt["state"] != "auth-failed" || sent.Load() != 0 || offers.Load() != 1 || !strings.Contains(text(task, "error"), "本次 SSH 登录") {
+			case "denied", "profile-denied":
+				hint := "本次 SSH 登录"
+				if mode == "profile-denied" {
+					hint = "root 密码登录"
+				}
+				if receipt["state"] != "auth-failed" || task["outcome"] != "not-issued" || sent.Load() != 0 || offers.Load() != 1 || !strings.Contains(text(task, "error"), hint) {
 					t.Fatal("missing denial", receipt["state"], task["error"])
 				}
 			case "wrong-board", "changed", "login":
@@ -157,6 +184,7 @@ func TestRemoteSSHProof(t *testing.T) {
 					t.Fatal("repeated login")
 				}
 				login["user"] = "different"
+				args["ssh_login"] = login
 				f.call(t, "task-start", args, 409)
 			}
 		})

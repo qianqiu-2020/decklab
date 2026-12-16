@@ -43,6 +43,19 @@ func claimBoardJournalTask(t *testing.T, conn *sql.Conn, admission boardAdmissio
 const runningBoardResult = `{"cleanup_confirmed":false,"adb_receipt":{"command":"printf fixture","state":"running","usb_port":"1-2.3","stdout":"","stderr":"","exit_code":null}}`
 const exitedBoardResult = `{"cleanup_confirmed":true,"adb_receipt":{"command":"printf fixture","state":"exited","usb_port":"1-2.3","stdout":"fixture","stderr":"","exit_code":0,"stdout_truncated_bytes":9007199254740993}}`
 
+func TestBoardLoginSource(t *testing.T) {
+	for _, source := range []string{"saved", "profile", "job", "other"} {
+		for _, kind := range []string{"ssh_receipt", "adb_receipt"} {
+			raw := fmt.Sprintf(`{%q:{"command":"true","state":"auth-failed","login_source":%q}}`, kind, source)
+			result, err := readBoardResult(json.RawMessage(raw))
+			valid := kind == "ssh_receipt" && source != "other"
+			if (err == nil) != valid || valid && result.receipt.LoginSource != source {
+				t.Fatalf("unexpected %s source %q: %v", kind, source, err)
+			}
+		}
+	}
+}
+
 func TestSSHBoardJournalBindsIdentityAndPreservesOriginalDispatch(t *testing.T) {
 	for _, link := range []struct{ name, port, transport string }{
 		{"adb", "1-2.3", `"42"`}, {"uart", "", `null`},
@@ -57,7 +70,7 @@ func TestSSHBoardJournalBindsIdentityAndPreservesOriginalDispatch(t *testing.T) 
 					exit = "7"
 				}
 				return json.RawMessage(fmt.Sprintf(`{"cleanup_confirmed":%t,"ssh_receipt":{
-					"command":"printf fixture","state":%q,"usb_port":%q,"identity_channel":%q,
+					"command":"printf fixture","state":%q,"usb_port":%q,"identity_channel":%q,"login_source":"profile",
 					"transport_id":%s,"serial_window":{"connection_id":%q,"start_off":%d},
 					"stdout":"fixture","stderr":"stderr","exit_code":%s,"ssh_exit_code":%s}}`,
 					clean, state, link.port, channel, receiptTransport, admission.ConnectionID, offset, exit, exit))
@@ -77,6 +90,10 @@ func TestSSHBoardJournalBindsIdentityAndPreservesOriginalDispatch(t *testing.T) 
 			_, err = changeBoard(t.Context(), conn, update)
 			checkDesktopFailure(t, err, 409)
 			update.Result = result("exited", link.name, link.transport, 12, true)
+			wrongLogin := update
+			wrongLogin.Result = bytes.Replace(update.Result, []byte(`"profile"`), []byte(`"job"`), 1)
+			_, err = changeBoard(t.Context(), conn, wrongLogin)
+			checkDesktopFailure(t, err, 409)
 			if changed, err := changeBoard(t.Context(), conn, update); err != nil || !changed {
 				t.Fatalf("verified SSH exit was refused: %t %v", changed, err)
 			}
