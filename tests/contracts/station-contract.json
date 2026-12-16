@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "ec877424f6e98c697b95f4708f78e189e133e17917f2453a00749d4ad786d5dc",
+ "catalog_sha256": "1d2ecc38d851b967fa5c7a795096f2ba39e3676c1187c9dfe843adcf5865c75a",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -4465,7 +4465,7 @@
       "include_versions": {
        "type": "boolean",
        "title": "Include Versions",
-       "description": "Request OS versions when storage_inventory_versions_supported is true. K1 returns GPT only.",
+       "description": "Request OS versions when storage_inventory_versions_supported is true. K1 does not read OS versions.",
        "default": false
       }
      },
@@ -5739,7 +5739,7 @@
        "type": "string",
        "title": "Target Storage",
        "default": "",
-       "description": "System disk ID from the current inventory (e.g. nvme:0), not a USB port or a host device path."
+       "description": "K3 system disk ID from the current inventory (e.g. nvme:0). For a K1 full image leave unset or use active after confirming its identity."
       },
       "execution_lease": {
        "anyOf": [
@@ -9126,7 +9126,7 @@
       "system_storage": {
        "type": "string",
        "title": "System Storage",
-       "description": "Optional. Use result.storage_inventory.default_storage or storages[].id from inspect_flash_disks (e.g. nvme:0 or scsi:0). Omit for automatic selection or NOR alone. Use usb:0 only for a listed board-side USB disk."
+       "description": "Optional. For K1 use active only after confirming the current disk. Physical disk IDs require extended streaming support. For K3 use result.storage_inventory.default_storage or storages[].id from inspect_flash_disks (e.g. nvme:0 or scsi:0). Omit for automatic selection or NOR alone. Use usb:0 only for a listed board-side USB disk."
       },
       "request_id": {
        "type": "string",

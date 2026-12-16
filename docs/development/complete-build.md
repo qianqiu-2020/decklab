@@ -129,7 +129,7 @@ python3 tools/verify_release.py dist --version "$VERSION" --edition "$EDITION" -
 
 `files` 必须包含相应目录全部文件的实际长度和摘要，可由 `tools.install_components.tree_inventory` 生成。Windows 增加 `driver` 同样结构，要求包含 `spacemit_usb.inf`、`WinUSB/spacemit_amd64.cat`、`driverinstall.exe` 和该驱动依赖的其他文件。构建离线核对精确清单、CPU 架构和 RAM 清单；缺少或改变材料立即失败。
 
-新刷机执行器通过 `--capabilities` 上报 `stream_flash_v2`、`eeprom_identity` 和 `k3_usb_speed`。登录用例在目录中以 `login_action` 指定动作，可选 `reject-password`、`sign-in`、`lock-unlock`、`logout-login`。两种发行版使用同一套运行代码。
+新刷机执行器通过 `--capabilities` 上报 `stream_flash_v2`、`eeprom_identity`、`k3_usb_speed` 和 `k1_disk_inventory`。登录用例在目录中以 `login_action` 指定动作，可选 `reject-password`、`sign-in`、`lock-unlock`、`logout-login`。两种发行版使用同一套运行代码。
 
 内部构建可为旧组件提供 `--legacy-components <JSON>`（Linux）或 `-LegacyComponents <JSON>`（Windows）。其中 `stream_v2_executors` 列出已经核实支持该协议、但还未声明该能力的旧执行器 SHA-256，`login_actions` 按旧用例 ID 对应登录动作。私有构建目录根下的 `legacy-components.json` 可以作为默认输入。升级后仍显示原有用例 ID 和执行历史。新执行器明确上报的能力、用例自身明确填写的动作始终优先。社区构建只采用组件声明和用例自身描述。
 
@@ -206,7 +206,7 @@ Windows 可单独更新经过审核的桌面 SDK。公开构建用 `WINDOWS_DESK
 
 公开构建使用本标签提供的执行器和平台清单。若更换执行器，需查明新二进制的再分发许可，更新同平台清单，并对新包重新执行实板回归。查看当前工件的扩展能力可执行 `decklab-flash --capabilities`。适用范围见[刷机工作区](../modules/flashing.md)。
 
-公开执行器基于可逐字节复现原组件的源码构建。按顺序用 `git apply --unidiff-zero <补丁路径>` 应用 [Fastboot 序列补丁](../../packaging/flash-components/fastboot-sequence.patch) 和 [K3 选速补丁](../../packaging/flash-components/k3-usb-speed.patch)。用 Go 1.25.0、`CGO_ENABLED=0` 和 `go build -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w" ./cmd/decklab-flash` 依次构建 `linux/amd64` 和 `windows/amd64`。配套执行器的 `--capabilities` 应包含 `"k3_usb_speed": true`。不发送选速命令的旧执行器使用统一加载器时，K3 下载速率上限为 480 Mbit/s。
+公开执行器基于可逐字节复现原组件的源码构建。按顺序用 `git apply --unidiff-zero <补丁路径>` 应用 [Fastboot 序列补丁](../../packaging/flash-components/fastboot-sequence.patch)、[K3 选速补丁](../../packaging/flash-components/k3-usb-speed.patch) 和 [K1 查盘补丁](../../packaging/flash-components/k1-disk-inventory.patch)。用 Go 1.25.0、`CGO_ENABLED=0` 和 `go build -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w" ./cmd/decklab-flash` 依次构建 `linux/amd64` 和 `windows/amd64`。配套执行器的 `--capabilities` 应包含 `"k3_usb_speed": true` 和 `"k1_disk_inventory": true`。不发送选速命令的旧执行器使用统一加载器时，K3 下载速率上限为 480 Mbit/s。
 
 干净构建时，使用新的输出目录重建工位程序与桌面组件。Windows 默认检查 MCP、远程桌面与命令行入口。`-LocalFast` 跳过部分回归，搭配 `-ValidateRuntime` 可保留上述入口检查。
 

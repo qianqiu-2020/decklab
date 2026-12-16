@@ -3,7 +3,7 @@
   "platform": "linux-amd64",
   "executor": {
     "path": "decklab-flash",
-    "sha256": "f35cbc92dcdfe814eed5415f010f96d53bb6aac745aa533d3b5536a630729f39"
+    "sha256": "98d97e0e2b60b9a4d13ba8273163d777758c11017c62629951c1327ca973045f"
   },
   "loaders": {
     "path": "flash-loaders",

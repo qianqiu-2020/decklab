@@ -4,7 +4,7 @@ import type {FlashImageArtifact, FlashImageInputView} from './image-inputs';
 import type {FlashTransferView} from './progress';
 import type {FlashStreamSourceView} from './stream-source';
 import type {FlashStorageView} from './targets';
-import {activeGPT} from './storage-inventory';
+import {k1Readout} from './storage-inventory';
 import type {FlashRecoveryBinding, FlashWorkspaceFlow, FlashWorkspaceView} from './workspace';
 
 /* Project the current flash workflow into its existing Preact controls. */
@@ -111,7 +111,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
     }
 
     function diskSelectionMessage(board: Board | null, artifact?: Artifact) {
-      if (!artifact || !board?.diskInventory || activeGPT(board.diskInventory) || image.mode() !== 'full' || options.isNorOnly(artifact) || options.destination()) return '';
+      if (!artifact || !board?.diskInventory || k1Readout(board.diskInventory) || image.mode() !== 'full' || options.isNorOnly(artifact) || options.destination()) return '';
       return board.diskInventory.storages.length ? '请选择目标系统盘' : '未发现可读取的系统盘。';
     }
 
@@ -176,6 +176,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
       options.storageView({flow, devicePage:!!pageBoard, targetPresent:!!board?.target_id, canResolve, enterDownload:canResolve && state.wired,
         preparing:preparingBoard, targetMissing, probeReason:capabilities?.reason, preparable, partitionSetup, readPartitions:canReadPartitions,
         inventorySupported:!!capabilities?.storage_inventory_supported, preferBackup:readNorWorkspace, k1, norUnavailable:k1NorUnavailable,
+        k1List:k1 && capabilities?.storage_inventory_scope === 'physical',
         normal:{available:storageReadAction, reading:readingStorage,
           prepareLocked:busy || transfer.active || preparingBoard || submissionUnknown || active || state.unresolvedControl || !!previewTask
             || observing || !!details?.recovery_required,

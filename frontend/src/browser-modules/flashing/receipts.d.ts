@@ -77,6 +77,7 @@ interface FlashPayloadCandidate {
 
 interface FlashInspectionDiskReceipt {
   id: string;
+  media_type?: string;
   label?: string;
   name?: string;
   component?: string;
@@ -90,6 +91,9 @@ interface FlashInspectionDiskReceipt {
 
 interface FlashStorageInventoryReceipt {
   storages: FlashInspectionDiskReceipt[];
+  inventory_scope?: 'active' | 'physical';
+  unresponsive_slots?: string[];
+  read_only?: boolean;
   versions_supported?: boolean;
   boot_priority_editable?: boolean;
   default_storage?: string;

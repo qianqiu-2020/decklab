@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -147,6 +148,17 @@ func K1Inventory(inspection Document) (Document, error) {
 	if len(parts) == 0 {
 		return nil, invalidStorage("K1 active system disk has no readable GPT partitions")
 	}
+	entries, err := k1Partitions(parts)
+	if err != nil {
+		return nil, err
+	}
+	disk := Document{"id": "active", "state": "ready", "read_only": true, "verify": false, "partitions": entries,
+		"size": count64(store["size"]), "sector_size": count64(store["sector_size"]),
+		"capacity_verified": false, "capacity_source": "gpt-header", "layout_source_digest": store["layout_source_digest"]}
+	return k1Readout("active", "active", []Document{disk}), nil
+}
+
+func k1Partitions(parts []partition) ([]Document, error) {
 	entries := make([]Document, 0, len(parts))
 	seen := make(map[string]bool, len(parts))
 	for _, p := range parts {
@@ -156,11 +168,81 @@ func K1Inventory(inspection Document) (Document, error) {
 		seen[p.name] = true
 		entries = append(entries, Document{"name": p.name, "offset": p.start, "size": p.size})
 	}
-	disk := Document{"id": "active", "state": "ready", "read_only": true, "verify": false, "partitions": entries,
-		"size": count64(store["size"]), "sector_size": count64(store["sector_size"]),
-		"capacity_verified": false, "capacity_source": "gpt-header", "layout_source_digest": store["layout_source_digest"]}
-	return Document{"storages": []Document{disk}, "default_storage": "active", "read_only": true,
-		"full_backup": false, "boot_priority_editable": false, "versions_supported": false, "metadata_bytes_read": 0}, nil
+	return entries, nil
+}
+
+func k1Readout(scope, selected string, disks []Document) Document {
+	return Document{"storages": disks, "default_storage": selected, "inventory_scope": scope, "read_only": true,
+		"full_backup": false, "boot_priority_editable": false, "versions_supported": false, "metadata_bytes_read": 0}
+}
+
+// The maintenance loader reports physical devices independently of its
+// Fastboot write target. Even a single reported disk is not an alias for active.
+func K1PhysicalInventory(doc Document) (Document, error) {
+	stores, ok := doc["storages"].([]any)
+	if !ok || len(stores) > 12 || doc["inventory_scope"] != "physical" || doc["read_only"] != true ||
+		doc["full_backup"] != false || doc["default_storage"] != "" || doc["boot_priority_editable"] == true {
+		return nil, invalidStorage("invalid K1 physical disk inventory")
+	}
+	disks := make([]Document, 0, len(stores))
+	seen := make(map[string]bool)
+	for _, value := range stores {
+		row, _ := value.(Document)
+		id, media := str(row, "id"), str(row, "media_type")
+		bus, _, _ := strings.Cut(id, ":")
+		size, sector := count64(row["size"]), count64(row["sector_size"])
+		if !diskName.MatchString(id) || seen[id] || row["read_only"] != true || size <= 0 || size > maxDisk ||
+			sector != 512 && sector != 4096 || size%sector != 0 {
+			return nil, invalidStorage("invalid K1 disk identity or capacity")
+		}
+		seen[id] = true
+		if bus == "mmc" {
+			if media != "emmc" && media != "sd" || row["capacity_source"] != "mmc-info" || row["capacity_verified"] != false {
+				return nil, invalidStorage("invalid K1 MMC disk")
+			}
+			// U-Boot print_size rounds to the nearest tenth of a binary
+			// unit. A final partition can extend just past the display value.
+			unit := int64(1)
+			for unit*1024 <= size {
+				unit *= 1024
+			}
+			row = maps.Clone(row)
+			row["size"] = min(maxDisk, size+(unit/20/sector+1)*sector)
+		} else if bus != "nvme" && bus != "usb" || media != bus || row["capacity_source"] != "block-count" || row["capacity_verified"] != true {
+			return nil, invalidStorage("invalid K1 block device")
+		}
+		parts, err := layout(row)
+		if err != nil {
+			return nil, err
+		}
+		if len(parts) == 0 && row["state"] != "layout-unavailable" || len(parts) > 0 && row["state"] != "ready" {
+			return nil, invalidStorage("invalid K1 disk layout state")
+		}
+		entries, err := k1Partitions(parts)
+		if err != nil {
+			return nil, err
+		}
+		disks = append(disks, Document{"id": id, "media_type": media, "state": row["state"], "read_only": true, "verify": false,
+			"size": size, "sector_size": sector, "capacity_verified": row["capacity_verified"], "capacity_source": row["capacity_source"], "partitions": entries})
+	}
+	out := k1Readout("physical", "", disks)
+	if raw, present := doc["unresponsive_slots"]; present {
+		slots, ok := raw.([]any)
+		if !ok || len(slots) == 0 || len(slots) > 4 {
+			return nil, invalidStorage("invalid K1 slot report")
+		}
+		missing := make([]string, 0, len(slots))
+		for _, slot := range slots {
+			id, _ := slot.(string)
+			if !strings.HasPrefix(id, "mmc:") || !diskName.MatchString(id) || seen[id] {
+				return nil, invalidStorage("invalid K1 unresponsive slot")
+			}
+			seen[id] = true
+			missing = append(missing, id)
+		}
+		out["unresponsive_slots"] = missing
+	}
+	return out, nil
 }
 
 // The journal accepts only the read-only projection. In particular an active
@@ -171,7 +253,11 @@ func ValidK1Inventory(raw json.RawMessage) bool {
 	if err != nil || !ok {
 		return false
 	}
-	checked, err := K1Inventory(doc)
+	project := K1Inventory
+	if doc["inventory_scope"] == "physical" {
+		project = K1PhysicalInventory
+	}
+	checked, err := project(doc)
 	return err == nil && identical(checked, doc)
 }
 

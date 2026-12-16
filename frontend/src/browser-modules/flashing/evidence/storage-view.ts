@@ -1,7 +1,7 @@
 import {requireFlashImageArtifact} from './image-inputs';
 import type {FlashImageArtifact, FlashImageStoreOpen} from './image-inputs';
 import {DeckLabFlashStorageLayout} from './storage-layout';
-import {activeGPT} from './storage-inventory';
+import {activeGPT, k1Readout} from './storage-inventory';
 
 /* Present observed storage and collect disk and partition selections. */
 export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorkspace} = (function (global: Window) {
@@ -38,7 +38,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
     task?: {state?: string; flash?: FlashReadout & {storage_inventory?: StorageInventory}} | null;
     board?: {serial?: string; diskDetails?: StorageInventory | null; diskInventory?: StorageInventory;
       recoveryStorage?: string} | null;
-    capabilities?: StorageLayout | null;
+    capabilities?: StorageLayout & Pick<FlashCapabilities, 'chip' | 'storage_inventory_scope'> | null;
     inspection?: StorageLayout | null;
     packageInspection?: {storages: Disk[]} | null;
   }
@@ -86,19 +86,23 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
   const diskMedia: Record<string, string> = {nvme:'SSD / NVMe', scsi:'UFS / SCSI', mmc:'eMMC / SD', usb:'USB'};
   const eepromMedia: Record<string, string> = {'eeprom:UFS':'scsi', 'eeprom:SSD':'nvme', 'eeprom:MMC':'mmc', 'eeprom:USB':'usb'};
 
-  function diskReadout(disk: Storage, preferred: string, boot: boolean, fastSelection: string | undefined, format: Bytes) {
+  function diskReadout(disk: Storage, preferred: string, boot: boolean, fastSelection: string | undefined, format: Bytes, layoutOnly: boolean) {
     const id = disk.id || '', medium = id.split(':')[0], partitions = disk.partitions || [];
     if (id === 'active' && disk.capacity_source === 'gpt-header') return observedMap(disk, format);
     const versions = fastSelection === undefined ? [] : [...new Set(partitions.flatMap(part =>
       (part.content?.versions || []).filter(item => item.source === 'os-release').map(item => item.value)))];
-    const heading = [diskMedia[medium] || medium, id, disk.size ? format(disk.size) : '容量未知',
+    const media = disk.media_type === 'emmc' ? 'eMMC' : disk.media_type === 'sd' ? 'SD' : diskMedia[medium] || medium;
+    const approximate = disk.capacity_source === 'mmc-info' ? '≈ ' : '';
+    const heading = [media, id, disk.size ? approximate + format(disk.size) : '容量未知',
       versions.join(' / '), boot ? '优先启动' : ''].filter(Boolean).join(' · ');
+    // The K1 map already includes partition names, offsets and sizes.
+    // Only show the content rows for inventories that can inspect payloads.
+    let details: Child = null;
+    if (!disk.size) details = h('p', null, disk.error || '未能读取容量');
+    else if (!partitions.length) details = h('p', null, disk.error || '未读取到有效的系统盘分区表。');
+    else if (!layoutOnly) details = partitions.map((part, index) => h(ObservedPartition, {key:part.id || index, part, format}));
     return h('details', {class:'fl-details fl-disk', key:id, open:preferred === id || fastSelection === id},
-      h('summary', null, heading),
-      disk.size ? [observedMap(disk, format), partitions.length
-        ? partitions.map((part, index) => h(ObservedPartition, {key:part.id || index, part, format}))
-        : h('p', null, disk.error || '未读取到有效的系统盘分区表。')]
-        : h('p', null, disk.error || '未能读取容量'));
+      h('summary', null, heading), disk.size ? observedMap(disk, format) : null, details);
   }
 
   function mountReadout(options: ReadoutOptions) {
@@ -142,17 +146,20 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
       const disks = inventory?.storages || [], source = inventory?.priority_source || '';
       const kind = eepromMedia[source], matches = disks.filter(disk => disk.id?.split(':')[0] === kind);
       const preferred = inventory?.default_storage || (kind && matches.length === 1 ? matches[0].id || '' : '');
-      render(!inventory ? null : !disks.length ? '未发现可读取的系统盘。'
+      const layoutOnly = k1Readout(inventory);
+      const origin = !inventory ? null : !disks.length ? translate('未发现可读取的系统盘。')
         : activeGPT(inventory) ? translate('容量来自 GPT 分区表，未核实物理介质和实际容量。')
+        : layoutOnly ? translate('磁盘列表仅供查看，不会更改刷写目标。≈ 表示容量约数。')
         : preferred && kind ? translate('EEPROM 优先启动介质') + ' · ' + source.slice(7)
-        : !kind ? '未能确认默认介质。' : matches.length > 1 ? '有多个匹配的系统盘。' : '未发现与优先启动介质匹配的系统盘。',
-      byId('fl-system-origin'));
+        : !kind ? '未能确认默认介质。' : matches.length > 1 ? '有多个匹配的系统盘。' : '未发现与优先启动介质匹配的系统盘。';
+      const slots = inventory?.unresponsive_slots;
+      render(slots?.length ? [origin, ' ', translate('未响应的槽位'), ' · ', slots.join(', ')] : origin, byId('fl-system-origin'));
       const ec = inventory?.ec, ecHost = byId('fl-ec-running');
       ecHost.hidden = !ec || ec.state === 'not-applicable';
       render(!ec ? null : ec.state === 'ready' ? 'EC · 控制器固件 · ' + ec.version + ' · ' + ec.copy
         : 'EC · 控制器固件 · 版本未知', ecHost);
       render(disks.map(disk => diskReadout(disk, preferred, preferred === disk.id && matches.length === 1
-        && matches[0].id === disk.id, fastSelection, format)), byId('fl-system-parts'));
+        && matches[0].id === disk.id, fastSelection, format, layoutOnly)), byId('fl-system-parts'));
     }
 
     function renderSystemInventory() {
@@ -176,6 +183,10 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
     function renderStorages() {
       const {task, board, inspection, capabilities, packageInspection} = options.view();
       const inventory = (options.workspaceSelection() && task?.flash?.storage_inventory) || board?.diskInventory;
+      if (k1Readout(inventory) || capabilities?.chip === 'k1' && capabilities.storage_inventory_scope === 'physical') {
+        options.showDestinations([], false, true);
+        return;
+      }
       const disks = ((inventory || inspection || capabilities)?.storages || []).slice();
       const actual = packageInspection?.storages.find(disk => disk.physical_device);
       if (!inventory && actual && !disks.some(disk => (disk.physical_device || disk.id) === actual.physical_device)) disks.push(actual);

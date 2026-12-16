@@ -101,6 +101,7 @@ interface FlashCapabilities extends FlashTargetSnapshot {
   storage_inventory_only?: boolean;
   storage_inventory_supported?: boolean;
   storage_inventory_versions_supported?: boolean;
+  storage_inventory_scope?: 'active' | 'physical';
   storage_inventory_preferred?: boolean;
   storages?: FlashTargetStorage[];
   artifacts?: FlashCapabilityArtifact[];

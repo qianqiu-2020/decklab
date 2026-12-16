@@ -11,7 +11,8 @@ export type FlashProbeResults = Map<string, FlashTargetProbe | {error: Discovery
 export interface FlashStorageView {
   flow: FlashWorkspaceView['flow']; devicePage: boolean; targetPresent: boolean; canResolve: boolean; enterDownload: boolean;
   preparing: boolean; targetMissing: boolean; probeReason?: string; preparable: boolean;
-  partitionSetup: boolean; readPartitions: boolean; inventorySupported: boolean; preferBackup: boolean; k1: boolean; norUnavailable: boolean;
+  partitionSetup: boolean; readPartitions: boolean; inventorySupported: boolean; preferBackup: boolean;
+  k1: boolean; k1List: boolean; norUnavailable: boolean;
   normal: {available: boolean; prepareLocked: boolean; readLocked: boolean; reading: boolean; readout: boolean};
   fast: {system: boolean; locked: boolean; ready: boolean; manualSupported: boolean; manualOpen: boolean; readout: boolean};
 }
@@ -561,14 +562,15 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     function show(v: StorageView) {
       latest = v;
       const normal = v.flow === 'normal', fast = v.flow === 'fast';
-      const readGPT = v.k1 && v.inventorySupported;
+      const k1Read = v.k1 && v.inventorySupported;
+      const k1Label = v.k1List ? '读取磁盘列表' : '读取当前系统盘分区表';
       const label = v.enterDownload ? '进入下载模式' : v.preferBackup ? '读取并备份 NOR'
-        : readGPT ? '读取当前系统盘分区表' : '读取设备存储';
-      const listHidden = v.k1 && !v.inventorySupported, listLocked = v.fast.locked || !(v.canResolve || v.fast.ready || readGPT);
+        : k1Read ? k1Label : '读取设备存储';
+      const listHidden = v.k1 && !v.inventorySupported, listLocked = v.fast.locked || !(v.canResolve || v.fast.ready || k1Read);
       const readHidden = !normal || v.devicePage || !v.normal.available || v.readPartitions;
       const disksHidden = !fast || !v.fast.system;
       const includeVersions = !v.k1 && versions.checked;
-      const readLabel = readGPT ? '读取当前系统盘分区表' : includeVersions ? '读取分区与系统版本' : '读取磁盘列表';
+      const readLabel = k1Read ? k1Label : includeVersions ? '读取分区与系统版本' : '读取磁盘列表';
       const fastLabel = v.enterDownload ? (includeVersions ? '进入下载模式并读取版本' : '进入下载模式并读盘')
         : v.canResolve ? '检测 USB 并读取设备存储' : readLabel;
       action('fl-prepare-board', label, !normal || !v.devicePage || !(v.enterDownload || v.normal.available && !v.readPartitions),
@@ -589,9 +591,10 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       options.hidden = !fast || v.k1;
       versions.disabled = listLocked || v.k1;
       details.hidden = fast ? !v.fast.readout : readHidden && !v.normal.readout;
-      render(tr(readGPT && (fast || !v.preferBackup) ? '当前系统盘分区表' : fast ? '板上分区与系统版本' : '板上已有内容与备份'), summary);
-      limit.hidden = !normal || !v.norUnavailable || readGPT && !v.partitionSetup;
-      render(tr(readGPT ? '当前 K1 加载器不支持 NOR 备份和单分区替换。'
+      const k1Title = v.k1List ? '磁盘列表与分区' : '当前系统盘分区表';
+      render(tr(k1Read && (fast || !v.preferBackup) ? k1Title : fast ? '板上分区与系统版本' : '板上已有内容与备份'), summary);
+      limit.hidden = !normal || !v.norUnavailable || k1Read && !v.partitionSetup;
+      render(tr(k1Read ? '当前 K1 加载器不支持 NOR 备份和单分区替换。'
         : '当前 K1 加载器不支持此处的设备存储读取和 NOR 单分区替换。'), limit);
       partition.hidden = !v.partitionSetup;
       $('fl-partition-list').hidden = v.partitionSetup;

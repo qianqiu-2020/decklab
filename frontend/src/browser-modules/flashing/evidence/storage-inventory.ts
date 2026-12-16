@@ -1,8 +1,12 @@
 /* Read the attached storage and restore only receipts for the same USB attachment. */
-// K1 exposes a GPT snapshot, not a list of independently verified physical disks.
 export function activeGPT(inventory?: Partial<FlashStorageInventoryReceipt> | null) {
   return inventory?.default_storage === 'active' && inventory.storages?.length === 1
     && inventory.storages[0].id === 'active' && inventory.storages[0].capacity_source === 'gpt-header';
+}
+
+// K1 can list physical media but its write protocol still addresses the active disk.
+export function k1Readout(inventory?: Partial<FlashStorageInventoryReceipt> | null) {
+  return activeGPT(inventory) || inventory?.inventory_scope === 'physical' && inventory.read_only === true;
 }
 
 export function matchesDiskRead(task: FlashTaskReceipt, board: FlashBoard, requestId: string) {
@@ -60,7 +64,7 @@ export const {createStorageInventory} = (function (browser: Window) {
     renderSystemInventory(): void;
     adoptNormal(target: Attachment, generation: string, capabilities: Capabilities, task: Task, inventory: Inventory): void;
     reopenFast(target: Attachment, cached: {target: Attachment; capabilities: Capabilities} | null): Promise<void>;
-    showDetails(versions: boolean): void;
+    showDetails(inventory: Inventory): void;
     fastDisk(): string;
     streamDiskSupported(id: string): boolean;
     showFastDisks(disks: Disk[], usable: Disk[], source: 'physical' | 'active' | 'unknown', manual: boolean, choice: string, pending?: string): void;
@@ -114,7 +118,7 @@ export const {createStorageInventory} = (function (browser: Window) {
     }
 
     function setFastDisks(inventory?: Inventory | null, previous = '', expected?: Board['fastDiskCheck']) {
-      const source = activeGPT(inventory) ? 'active' : inventory ? 'physical' : 'unknown';
+      const source = k1Readout(inventory) ? 'active' : inventory ? 'physical' : 'unknown';
       const disks = source === 'physical' ? inventory?.storages || [] : [];
       const manual = options.streamDiskSupported('usb:0') && options.view().board?.fastManualDisks === true;
       const usable = disks.filter(disk => disk.capacity_verified === true && Number(disk.size) > 0 && options.streamDiskSupported(disk.id));
@@ -144,7 +148,7 @@ export const {createStorageInventory} = (function (browser: Window) {
       if (!inventory || !receipt?.result?.target_generation || receipt.result.target_generation !== board.target_generation) return;
       board.fastInventory = inventory;
       setFastDisks(inventory, '', board.fastDiskCheck);
-      if (activeGPT(inventory)) {
+      if (k1Readout(inventory)) {
         board.diskDetails = inventory;
         options.renderSystemInventory();
       }
@@ -261,7 +265,7 @@ export const {createStorageInventory} = (function (browser: Window) {
           const next = afterInventory?.taskId === task.id ? afterInventory.run : undefined;
           afterInventory = undefined;
           options.adoptNormal(target, generation, refreshed, task, inventory);
-          if (activeGPT(inventory)) options.showDetails(false);
+          if (k1Readout(inventory)) options.showDetails(inventory);
           else options.status(editablePriority(task) ? '已回读校验，下次启动生效。' : inventory.storages.length > 1
             ? '已读取磁盘列表，请选择本次要写入的目标系统盘。'
             : inventory.storages.length ? '已读取磁盘列表。' : '未发现可读取的系统盘。');
@@ -288,8 +292,8 @@ export const {createStorageInventory} = (function (browser: Window) {
               || board.target_generation !== generation || !ready.capabilities) return;
           board.fastInventory = inventory;
           const choice = setFastDisks(inventory, previousDisk, selected.fastDiskCheck);
-          board.diskDetails = activeGPT(inventory) || task.flash?.include_versions === true ? inventory : null;
-          if (board.diskDetails) options.showDetails(inventory.versions_supported !== false);
+          board.diskDetails = k1Readout(inventory) || task.flash?.include_versions === true ? inventory : null;
+          if (board.diskDetails) options.showDetails(inventory);
           if (selected.fastDiskCheck) {
             if (choice) options.status('已核对系统盘的盘位和容量，请确认后再刷写。');
             else {

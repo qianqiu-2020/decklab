@@ -331,9 +331,11 @@ function create(options: FlashingOptions) {
     busy:function (value) { busy = value; }, paint:updateControls, reset:resetDiscovery,
     renderSystemInventory:renderSystemInventory, adoptNormal:adoptNormalInventory,
     reopenFast:function (target, cached) { return selectTarget(target, true, cached); },
-    showDetails:function (versions) {
+    showDetails:function (inventory) {
       $('fl-storage-details').open = true;
-      status(versions ? '已读取板上分区和系统版本。' : '已读取当前系统盘的 GPT 分区表。');
+      status(inventory.inventory_scope === 'physical'
+        ? inventory.storages.length ? '已读取磁盘列表。' : '未发现可读取的系统盘。'
+        : inventory.versions_supported === false ? '已读取当前系统盘的 GPT 分区表。' : '已读取板上分区和系统版本。');
     },
     fastDisk:selectors.fastDisk, streamDiskSupported:streamDiskSupported, showFastDisks:selectors.showFastDisks
   });
@@ -979,7 +981,7 @@ function create(options: FlashingOptions) {
   }
   function beginStorageRead() {
     if (capabilities?.chip === 'k1') {
-      // A previous discover may carry the same GPT. Don't fall back to it if this read fails.
+      // Never show old disks or GPT data if a new read fails.
       clearStorageReceipts();
       capabilities = {...capabilities, storages:[]};
       renderSystemInventory();

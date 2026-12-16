@@ -91,10 +91,18 @@ a POST to `/api/task-start` with the verified
 `request_id`, `kind: "nor-backup"`, `read_system: true` and `inventory_only: true`.
 No image or NOR backup is needed. BootROM may load temporary U-Boot into RAM.
 Poll the original task and use `result.target_generation` for the next query.
-On K1, `result.storage_inventory` reports the loader's current disk (`active`)
-and its visible GPT partitions with byte offsets and sizes. The list omits
-reserved firmware aliases. The GPT supplies the size (`capacity_verified: false`).
-The physical medium is unconfirmed.
+On K1, check `storage_inventory_scope` in capabilities and `inventory_scope` in
+`result.storage_inventory`. The bundled maintenance loader supports `physical`.
+Each entry in `storages` carries its `id`, `media_type`, byte size and available
+GPT partitions with byte offsets and sizes. A disk without a readable GPT has
+`state: "layout-unavailable"` and an empty partition list. Only USB disks already
+enumerated by the loader are included. MMC sizes are approximate
+(`capacity_source: "mmc-info"`, `capacity_verified: false`). Block counts supply
+NVMe and USB sizes. Slots where card initialization failed appear separately in
+`unresponsive_slots`. The list is read-only and `default_storage` is empty.
+With scope `active`, only the current Fastboot disk's visible GPT is available.
+Its size is GPT-derived and the medium is unconfirmed. A disk list alone
+cannot identify the active write target.
 Request `include_versions: true` only when `storage_inventory_versions_supported` is true.
 
 Linux collectors that support a durable USB serial reconnect expose

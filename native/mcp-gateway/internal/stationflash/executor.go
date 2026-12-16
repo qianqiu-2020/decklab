@@ -218,7 +218,7 @@ func Features(program, bundleRoot string) Capabilities {
 			result["stream_flash_v2"] = true
 		}
 		previous, flags = info, map[string]bool{}
-		for _, key := range []string{"ram_boot", "ram_boot_k1", "ram_boot_k3_stock", "k3_usb_speed", "eeprom_identity", "stream_flash_v2", "custom_fastboot_sequence"} {
+		for _, key := range []string{"ram_boot", "ram_boot_k1", "ram_boot_k3_stock", "k3_usb_speed", "k1_disk_inventory", "eeprom_identity", "stream_flash_v2", "custom_fastboot_sequence"} {
 			flags[key] = result[key] == true
 		}
 		return flags

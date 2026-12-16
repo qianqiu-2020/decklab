@@ -1,0 +1,420 @@
+diff --git a/cmd/decklab-flash/main.go b/cmd/decklab-flash/main.go
+index 5a5fa50..eba1aca 100644
+--- a/cmd/decklab-flash/main.go
++++ b/cmd/decklab-flash/main.go
+@@ -66 +66 @@ func run(args []string, stdout, stderr io.Writer) int {
+-		if err := json.NewEncoder(stdout).Encode(map[string]bool{"ram_boot": true, "ram_boot_k1": true, "custom_fastboot_sequence": true, "k3_usb_speed": true}); err != nil {
++		if err := json.NewEncoder(stdout).Encode(map[string]bool{"ram_boot": true, "ram_boot_k1": true, "custom_fastboot_sequence": true, "k3_usb_speed": true, "k1_disk_inventory": true}); err != nil {
+diff --git a/internal/flashplan/block_metadata.go b/internal/flashplan/block_metadata.go
+index d4cbe91..a62674e 100644
+--- a/internal/flashplan/block_metadata.go
++++ b/internal/flashplan/block_metadata.go
+@@ -48,0 +49,3 @@ func StorageInventory(req Request, device Device) (map[string]any, error) {
++	if req.Profile.ChipFamily == "k1" {
++		return k1StorageInventory(req, device)
++	}
+diff --git a/internal/flashplan/k1_disks.go b/internal/flashplan/k1_disks.go
+new file mode 100644
+index 0000000..ab78b38
+--- /dev/null
++++ b/internal/flashplan/k1_disks.go
+@@ -0,0 +1,233 @@
++package flashplan
++
++import (
++	"errors"
++	"regexp"
++	"strconv"
++	"strings"
++)
++
++// This K1 U-Boot has oem read:console but no K3 memory upload command.
++// Use its own validated EFI partition listing. Do not select a flash target,
++// start a USB host controller, change the boot priority or run a media write.
++type k1Console interface{ NativeCommand(string) (string, error) }
++type k1Disk struct {
++	kind         string
++	number       string
++	medium       string
++	size, sector int64
++}
++
++const k1SizeLimit = 16 << 40
++
++var (
++	k1Slot       = regexp.MustCompile(`(?m)^[ \t]*[^:\r\n]+: ([0-3])(?: \((?:eMMC|SD)\))?[ \t]*$`)
++	k1Version    = regexp.MustCompile(`(?m)^(MMC|SD) version [0-9.]+`)
++	k1Capacity   = regexp.MustCompile(`(?m)^Capacity: ([0-9]{1,8})(?:\.([0-9]))? ([KMGT])iB[ \t]*$`)
++	k1BlockSize  = regexp.MustCompile(`(?m)^Rd Block Len: (512|4096)[ \t]*$`)
++	k1PCIInfo    = regexp.MustCompile(`^(?:PCIE-[0-9]+: Link (?:down|up \(Gen[0-9]+-x[0-9]+, Bus[0-9]+\))|PCI Link already up before configuration!)$`)
++	k1DeviceLine = regexp.MustCompile(`(?m)^[ \t]*Device ([0-9]+):`)
++	k1Map        = regexp.MustCompile(`(?mi)^Partition Map for (MMC|NVMe|USB) device ([0-9]+)\s+--\s+Partition Type: (\w+)`)
++	k1Entry      = regexp.MustCompile(`^([0-9]{1,3})\s+0x([a-fA-F0-9]+)\s+0x([a-fA-F0-9]+)\s+"([^"\r\n]+)"$`)
++	errK1Report  = errors.New("invalid K1 disk inventory report")
++)
++
++func k1StorageInventory(req Request, device Device) (map[string]any, error) {
++	p := req.Profile
++	console, ok := device.(k1Console)
++	if !ok || p.ID != "auto-spacemit-gpt-v1" || req.Mode != "partitions" || p.RAMLoaderProtocol != "" || len(p.BootROMIdentity) != 0 || p.DownloadDevice != nil ||
++		req.BoardSerial == "" || p.Identity["serialno"] != req.BoardSerial || chipFamily(p.Identity["version-IC"]) != "k1" ||
++		!strings.HasSuffix(p.Identity["version-bootloader"], k1NORLoaderVersion) {
++		return nil, errors.New("K1 disk inventory requires the verified maintenance loader")
++	}
++	verify := func() error {
++		return checkIdentity(map[string]string{"serialno": req.BoardSerial, "version-IC": p.Identity["version-IC"],
++			"version-bootloader": p.Identity["version-bootloader"]}, device)
++	}
++	if err := verify(); err != nil {
++		return nil, err
++	}
++	disks, err := k1MMCDisks(console)
++	if err != nil {
++		return nil, err
++	}
++	if _, err = console.NativeCommand("nvme scan"); err != nil {
++		return nil, err
++	}
++	for _, bus := range []struct{ kind, command string }{{"nvme", "nvme info"}, {"usb", "usb storage"}} {
++		text, err := console.NativeCommand(bus.command)
++		if err != nil {
++			if bus.kind == "usb" && optionalUnsupported(err) && (strings.Contains(text, "USB is stopped") || strings.Contains(text, "No storage devices")) {
++				continue
++			}
++			return nil, err
++		}
++		rows := k1DeviceLine.FindAllStringSubmatchIndex(text, -1)
++		// The K1 PCI driver can print link status on every invocation,
++		// including "nvme info" when no namespace is present.
++		if len(rows) == 0 {
++			for _, line := range strings.Split(text, "\n") {
++				if s := strings.TrimSpace(line); s != "" && (bus.kind != "nvme" || !k1PCIInfo.MatchString(s)) {
++					return nil, errK1Report
++				}
++			}
++		}
++		for i, r := range rows {
++			number := text[r[2]:r[3]]
++			end := len(text)
++			if i+1 < len(rows) {
++				end = rows[i+1][0]
++			}
++			size := nativeCapacity.FindAllStringSubmatch(text[r[0]:end], -1)
++			if len(number) != 1 || number[0] > '3' || len(size) != 1 {
++				return nil, errK1Report
++			}
++			blocks, e1 := strconv.ParseInt(size[0][1], 10, 64)
++			sector, e2 := strconv.ParseInt(size[0][2], 10, 64)
++			if e1 != nil || e2 != nil || (sector != 512 && sector != 4096) || blocks < 1 || blocks > k1SizeLimit/sector {
++				return nil, errK1Report
++			}
++			disks = append(disks, k1Disk{bus.kind, number, bus.kind, blocks * sector, sector})
++		}
++	}
++	var unresponsive []string
++	stores := make([]map[string]any, 0, len(disks))
++	seen := map[string]bool{}
++	for _, d := range disks {
++		id := d.kind + ":" + d.number
++		if seen[id] {
++			return nil, errK1Report
++		}
++		seen[id] = true
++		if d.size == 0 {
++			unresponsive = append(unresponsive, id)
++			continue
++		}
++		text, err := console.NativeCommand("part list " + d.kind + " " + d.number)
++		if err != nil {
++			return nil, err
++		}
++		parts, err := d.partitions(text)
++		if err != nil {
++			return nil, err
++		}
++		state := "ready"
++		if len(parts) == 0 {
++			state = "layout-unavailable"
++		}
++		source := "block-count"
++		if d.kind == "mmc" {
++			source = "mmc-info"
++		}
++		stores = append(stores, map[string]any{"id": id, "media_type": d.medium, "size": d.size, "sector_size": d.sector, "state": state,
++			"capacity_source": source, "capacity_verified": d.kind != "mmc", "read_only": true, "partitions": parts})
++	}
++	if err = verify(); err != nil {
++		return nil, err
++	}
++	out := map[string]any{"storages": stores, "inventory_scope": "physical", "read_only": true, "default_storage": "", "full_backup": false}
++	if len(unresponsive) > 0 {
++		out["unresponsive_slots"] = unresponsive
++	}
++	return out, nil
++}
++
++func k1MMCDisks(c k1Console) ([]k1Disk, error) {
++	text, err := c.NativeCommand("mmc list")
++	if err != nil {
++		if optionalUnsupported(err) && strings.Contains(text, "No MMC device available") {
++			return nil, nil
++		}
++		return nil, err
++	}
++	slots := k1Slot.FindAllStringSubmatch(text, -1)
++	if len(slots) == 0 && strings.TrimSpace(text) != "" {
++		return nil, errK1Report
++	}
++	seen := map[string]bool{}
++	var disks []k1Disk
++	for _, slot := range slots {
++		n := slot[1]
++		if seen[n] {
++			return nil, errK1Report
++		}
++		seen[n] = true
++		// mmc list includes empty slots. Select only the volatile user area and
++		// require a matching controller echo and a responding SD or MMC card.
++		text, err := c.NativeCommand("mmc dev " + n + " 0 && mmc info")
++		if err != nil {
++			if optionalUnsupported(err) {
++				switch {
++				case strings.Contains(strings.ToLower(text), "no card present"):
++					continue
++				case strings.Contains(strings.ToLower(text), "card did not respond to voltage select!"):
++					// Preserve the controller warning without inventing a disk.
++					disks = append(disks, k1Disk{kind: "mmc", number: n})
++					continue
++				}
++			}
++			return nil, err
++		}
++		if !strings.Contains(text, "mmc"+n+"(part 0) is current device") && !strings.Contains(text, "mmc"+n+" is current device") {
++			return nil, errK1Report
++		}
++		v, size, bs := k1Version.FindStringSubmatch(text), k1Capacity.FindStringSubmatch(text), k1BlockSize.FindStringSubmatch(text)
++		if v == nil || size == nil || bs == nil {
++			return nil, errK1Report
++		}
++		medium := "emmc"
++		if v[1] == "SD" {
++			medium = "sd"
++		}
++		sector, _ := strconv.ParseInt(bs[1], 10, 64)
++		unit := int64(1) << (10 * (1 + strings.Index("KMGT", size[3])))
++		whole, _ := strconv.ParseInt(size[1], 10, 64)
++		frac, _ := strconv.ParseInt(size[2], 10, 64)
++		if whole < 1 || whole > k1SizeLimit/unit {
++			return nil, errK1Report
++		}
++		// print_size rounds to tenths of a binary unit. This is display-only.
++		reported := ((whole*10+frac)*unit + 5*sector) / (10 * sector) * sector
++		if reported > k1SizeLimit {
++			return nil, errK1Report
++		}
++		disks = append(disks, k1Disk{"mmc", n, medium, reported, sector})
++	}
++	return disks, nil
++}
++
++func (d k1Disk) partitions(text string) ([]Partition, error) {
++	parts := []Partition{}
++	header := k1Map.FindStringSubmatch(text)
++	if header == nil {
++		if strings.Contains(text, "Unknown partition table type") {
++			return parts, nil
++		}
++		return nil, errK1Report
++	}
++	if !strings.EqualFold(header[1], d.kind) || header[2] != d.number {
++		return nil, errK1Report
++	}
++	if header[3] != "EFI" {
++		return parts, nil
++	}
++	seen := map[string]bool{}
++	for _, line := range strings.Split(text, "\n") {
++		line = strings.TrimSpace(line)
++		if len(line) == 0 || line[0] < '0' || line[0] > '9' {
++			continue
++		}
++		match := k1Entry.FindStringSubmatch(line)
++		if match == nil || len(parts) >= 128 || seen[match[1]] {
++			return nil, errK1Report
++		}
++		seen[match[1]] = true
++		start, e1 := strconv.ParseInt(match[2], 16, 64)
++		last, e2 := strconv.ParseInt(match[3], 16, 64)
++		if e1 != nil || e2 != nil || start < 1 || start > last || last >= k1SizeLimit/d.sector {
++			return nil, errK1Report
++		}
++		parts = append(parts, Partition{Name: match[4], Offset: start * d.sector, Size: (last - start + 1) * d.sector})
++	}
++	return parts, nil
++}
+diff --git a/internal/flashplan/k1_disks_test.go b/internal/flashplan/k1_disks_test.go
+new file mode 100644
+index 0000000..919ad83
+--- /dev/null
++++ b/internal/flashplan/k1_disks_test.go
+@@ -0,0 +1,160 @@
++package flashplan
++
++import (
++	"errors"
++	"fmt"
++	"strings"
++	"testing"
++)
++
++type k1DiskFixture struct {
++	Device
++	serial, version string
++	swap            bool
++	calls           []string
++	replies         map[string]string
++	fail            map[string]error
++}
++
++func (d *k1DiskFixture) GetVar(key string) (string, error) {
++	switch key {
++	case "serialno":
++		if d.swap && len(d.calls) != 0 {
++			return "BOARD-2", nil
++		}
++		return d.serial, nil
++	case "version-IC":
++		return "SPA3607", nil
++	case "version-bootloader":
++		return d.version, nil
++	}
++	return "", fmt.Errorf("unexpected identity check %s", key)
++}
++
++func (d *k1DiskFixture) NativeCommand(cmd string) (string, error) {
++	d.calls = append(d.calls, cmd)
++	v, ok := d.replies[cmd]
++	if !ok {
++		panic("unexpected K1 command " + cmd)
++	}
++	return v, d.fail[cmd]
++}
++
++func diskK1Fixture() (Request, *k1DiskFixture) {
++	version := "U-Boot 2022.10" + k1NORLoaderVersion
++	r := Request{BoardSerial: "BOARD-1", Mode: "partitions", Profile: Profile{ID: "auto-spacemit-gpt-v1", ChipFamily: "k1",
++		Identity: map[string]string{"serialno": "BOARD-1", "version-IC": "SPA3607", "version-bootloader": version}}}
++	fail := errors.New("FAIL: ")
++	return r, &k1DiskFixture{serial: r.BoardSerial, version: version, replies: map[string]string{
++		"mmc list":                "sdh@d4280000: 0\nsdh@d4281000: 2 (eMMC)\n",
++		"mmc dev 0 0 && mmc info": "MMC: no card present\n",
++		"mmc dev 2 0 && mmc info": "switch to partitions #0, OK\nmmc2(part 0) is current device\nRd Block Len: 512\nMMC version 5.1\nCapacity: 29.1 GiB\nBoot Capacity: 4 MiB\n",
++		"part list mmc 2":         "Partition Map for MMC device 2  --   Partition Type: EFI\nPart\tStart LBA\tEnd LBA\t\tName\n  1\t0x00000800\t0x00000fff\t\"ESP\"\n  2\t0x00001000\t0x00001fff\t\"rootfs\"\n",
++		"nvme scan":               "", "nvme info": "Device 0: Vendor: Example\n Capacity: 1024.0 MB = 1.0 GB (262144 x 4096)\n",
++		"part list nvme 0": "## Unknown partition table type 0\n",
++		"usb storage":      "USB is stopped. Please issue 'usb start' first.\n",
++	}, fail: map[string]error{"mmc dev 0 0 && mmc info": fail, "usb storage": fail}}
++}
++
++func TestK1ListPhysicalDisks(t *testing.T) {
++	req, d := diskK1Fixture()
++	inv, err := StorageInventory(req, d)
++	if err != nil {
++		t.Fatal(err)
++	}
++	disks, ok := inv["storages"].([]map[string]any)
++	if !ok || len(disks) != 2 || inv["default_storage"] != "" || inv["read_only"] != true {
++		t.Fatal(inv)
++	}
++	byID := map[any]map[string]any{}
++	for _, disk := range disks {
++		byID[disk["id"]] = disk
++	}
++	mmc, nvme := byID["mmc:2"], byID["nvme:0"]
++	if mmc["media_type"] != "emmc" || mmc["capacity_verified"] != false || mmc["size"].(int64) < 29<<30 || nvme["size"] != int64(1<<30) || nvme["capacity_verified"] != true || nvme["state"] != "layout-unavailable" {
++		t.Fatal(inv)
++	}
++	parts := mmc["partitions"].([]Partition)
++	if len(parts) != 2 || parts[1].Name != "rootfs" || parts[1].Offset != 2<<20 || parts[1].Size != 2<<20 {
++		t.Fatal(parts)
++	}
++	if _, err := ReadStorageMetadata(req, d); err == nil {
++		t.Fatal("K1 metadata read enabled")
++	}
++}
++
++func TestK1DiskListEmptyAndRemovable(t *testing.T) {
++	req, d := diskK1Fixture()
++	d.replies["mmc list"] = "sdh@d4280000: 0\n"
++	d.replies["nvme info"] = ""
++	inv, err := StorageInventory(req, d)
++	if err != nil || len(inv["storages"].([]map[string]any)) != 0 {
++		t.Fatal(inv, err)
++	}
++	delete(d.fail, "mmc dev 0 0 && mmc info")
++	d.replies["mmc dev 0 0 && mmc info"] = "mmc0 is current device\nRd Block Len: 512\nSD version 3.0\nCapacity: 16 GiB\n"
++	d.replies["part list mmc 0"] = "## Unknown partition table type 0"
++	delete(d.fail, "usb storage")
++	d.replies["usb storage"] = "  Device 1: Bus: example\n Capacity: 128.0 MB = 0.1 GB (262144 x 512)\n"
++	d.replies["part list usb 1"] = "## Unknown partition table type 0"
++	inv, err = StorageInventory(req, d)
++	if err != nil {
++		t.Fatal(err)
++	}
++	rows := inv["storages"].([]map[string]any)
++	if len(rows) != 2 || rows[0]["media_type"] != "sd" || rows[1]["id"] != "usb:1" {
++		t.Fatal(rows)
++	}
++}
++
++func TestK1UnresponsiveMMCIsNotADisk(t *testing.T) {
++	req, d := diskK1Fixture()
++	d.replies["mmc dev 0 0 && mmc info"] = "Card did not respond to voltage select! : -110\n"
++	d.replies["nvme info"] = "PCIE-0: Link down\n"
++	inv, err := StorageInventory(req, d)
++	if err != nil {
++		t.Fatal(err)
++	}
++	rows := inv["storages"].([]map[string]any)
++	slots := inv["unresponsive_slots"].([]string)
++	if len(rows) != 1 || rows[0]["id"] != "mmc:2" || len(slots) != 1 || slots[0] != "mmc:0" {
++		t.Fatal(inv)
++	}
++}
++
++func TestK1DiskRejectsUnexpectedReplies(t *testing.T) {
++	for _, issue := range []string{"serial", "loader", "disconnect", "duplicate", "geometry", "wrong-map", "bad-range", "wrong-mmc", "changed-ic", "wrong-serial-after"} {
++		t.Run(issue, func(t *testing.T) {
++			req, d := diskK1Fixture()
++			switch issue {
++			case "serial":
++				d.serial = "BOARD-2"
++			case "loader":
++				d.version = "U-Boot 2022.10"
++			case "disconnect":
++				d.fail["nvme info"] = errors.New("USB interrupted")
++			case "duplicate":
++				d.replies["nvme info"] += d.replies["nvme info"]
++			case "geometry":
++				d.replies["nvme info"] = "Device 0: Capacity: unknown"
++			case "wrong-map":
++				d.replies["part list mmc 2"] = strings.Replace(d.replies["part list mmc 2"], "device 2", "device 1", 1)
++			case "bad-range":
++				d.replies["part list mmc 2"] = strings.Replace(d.replies["part list mmc 2"], "00001fff", "000001ff", 1)
++			case "wrong-mmc":
++				d.replies["mmc dev 2 0 && mmc info"] = strings.Replace(d.replies["mmc dev 2 0 && mmc info"], "mmc2", "mmc1", 1)
++			case "changed-ic":
++				req.Profile.Identity["version-IC"] = "SPA3607-REV2"
++			case "wrong-serial-after":
++				d.swap = true
++			}
++			if _, err := StorageInventory(req, d); err == nil {
++				t.Fatal("unexpected success")
++			}
++			if (issue == "serial" || issue == "loader" || issue == "changed-ic") && len(d.calls) > 0 ||
++				issue == "wrong-serial-after" && len(d.calls) == 0 {
++				t.Fatal(d.calls)
++			}
++		})
++	}
++}

@@ -11,6 +11,85 @@ import (
 	"testing"
 )
 
+func TestK1PhysicalInventory(t *testing.T) {
+	for _, scenario := range []string{"mixed", "empty", "single", "unresponsive", "slot-conflict", "invalid-slot", "duplicate", "default", "unverified", "writable", "bad-source",
+		"bad-media", "bad-state", "outside-rounding", "unaligned", "unsupported-bus", "missing-size", "outside-nvme"} {
+		t.Run(scenario, func(t *testing.T) {
+			// The MMC report rounds capacity to 0.1 GiB. The last partition can extend
+			// slightly beyond this display value, unlike an exact block count.
+			last := Document{"name": "rootfs", "offset": 1 << 20, "size": 32 << 30}
+			mmc := Document{"id": "mmc:2", "media_type": "emmc", "read_only": true, "state": "ready", "capacity_source": "mmc-info",
+				"capacity_verified": false, "size": 32 << 30, "sector_size": 512, "partitions": []any{last}}
+			nvme := Document{"id": "nvme:0", "media_type": "nvme", "read_only": true, "state": "layout-unavailable", "capacity_source": "block-count",
+				"capacity_verified": true, "size": 32 << 30, "sector_size": 4096, "partitions": []any{}}
+			doc := Document{"inventory_scope": "physical", "read_only": true, "default_storage": "", "full_backup": false, "storages": []any{mmc, nvme}}
+			want := -1
+			switch scenario {
+			case "mixed":
+				want = 2
+			case "single":
+				doc["storages"], want = []any{nvme}, 1
+			case "empty":
+				doc["storages"], want = []any{}, 0
+			case "unresponsive":
+				doc["unresponsive_slots"], want = []any{"mmc:0"}, 2
+			case "slot-conflict":
+				doc["unresponsive_slots"] = []any{"mmc:2"}
+			case "invalid-slot":
+				doc["unresponsive_slots"] = []any{"nvme:2"}
+			case "duplicate":
+				doc["storages"] = []any{nvme, nvme}
+			case "default":
+				doc["default_storage"] = "nvme:0"
+			case "unverified":
+				nvme["capacity_verified"] = false
+			case "writable":
+				mmc["read_only"] = false
+			case "bad-source":
+				mmc["capacity_source"] = "gpt-header"
+			case "bad-media":
+				nvme["media_type"] = "emmc"
+			case "bad-state":
+				nvme["state"] = "ready"
+			case "outside-rounding":
+				last["offset"] = 60 << 20
+			case "unaligned":
+				last["size"] = 123
+			case "unsupported-bus":
+				nvme["id"], nvme["media_type"] = "scsi:0", "scsi"
+			case "missing-size":
+				delete(mmc, "size")
+			case "outside-nvme":
+				nvme["state"], nvme["partitions"] = "ready", []any{last}
+			}
+			out, err := K1PhysicalInventory(doc)
+			if want < 0 {
+				if err == nil || out != nil {
+					t.Fatal("invalid disk list accepted", out)
+				}
+				return
+			}
+			if err != nil || out["default_storage"] != "" || len(out["storages"].([]Document)) != want {
+				t.Fatal(out, err)
+			}
+			raw, _ := json.Marshal(out)
+			if !ValidK1Inventory(raw) {
+				t.Fatal(string(raw))
+			}
+			if scenario == "unresponsive" && !strings.Contains(string(raw), `"unresponsive_slots":["mmc:0"]`) {
+				t.Fatal("missing controller warning")
+			}
+			if want > 0 {
+				out["storages"].([]Document)[0]["verify"] = true
+				raw, _ = json.Marshal(out)
+				if ValidK1Inventory(raw) {
+					t.Fatal("journal accepted a write capability")
+				}
+			}
+		})
+	}
+}
+
 func TestK1InventoryRequiresCheckedActiveGPT(t *testing.T) {
 	for _, scenario := range []string{"checked", "multiple", "physical", "nor", "unchecked", "bad-size", "empty", "overlap", "misaligned", "outside", "empty-name", "duplicate-name"} {
 		t.Run(scenario, func(t *testing.T) {

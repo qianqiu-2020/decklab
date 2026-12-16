@@ -5653,17 +5653,34 @@ test('a new read on the same board supersedes the previous inventory reattachmen
 const k1BootInventory = {...capabilities, chip:'k1', storages:[], preparable:true, bootrom_preview_supported:true,
   storage_inventory_supported:true, storage_inventory_versions_supported:false, nor_workspace_supported:true};
 
-test('K1 reads the active GPT without an image and keeps the prepared attachment for preview and URL flash', async () => {
+const k1List = {inventory_scope:'physical', default_storage:'', read_only:true, versions_supported:false, storages:[
+  {id:'mmc:2', media_type:'emmc', capacity_verified:false, capacity_source:'mmc-info', size:31245885440,
+    partitions:[{name:'emmc-esp', offset:1048576, size:67108864}]},
+  {id:'nvme:0', media_type:'nvme', capacity_verified:true, capacity_source:'block-count', size:128 * 2 ** 30,
+    partitions:[]}]};
+const k1Active = {inventory_scope:'active', default_storage:'active', read_only:true, versions_supported:false, storages:[
+  {id:'active', capacity_verified:false, capacity_source:'gpt-header', size:1073741824,
+    partitions:[{name:'rootfs', offset:1048576, size:67108864}]}]};
+
+for (const inventory of [k1Active, k1List, {...k1List, storages:k1List.storages.slice(1), unresponsive_slots:['mmc:2']}, {...k1List, storages:[]}]) {
+  const count = inventory.storages.length;
+  const label = inventory.inventory_scope === 'active' ? 'the active GPT' : count + (count === 1 ? ' physical disk' : ' physical disks');
+  test('K1 reads ' + label + ' without an image or a change of write target', () => checkK1Disks(inventory));
+}
+
+async function checkK1Disks(inventory) {
+  const physical = inventory.inventory_scope === 'physical';
   for (const flow of ['normal', 'fast']) {
     const h = harness();
     const target = {...norTarget, serial:'SIM-K1', chip:'k1', mode:'bootrom', supported:true};
     h.api.open(target, null, false, flow);
     h.take('/api/tasks').resolve({tasks:[]}); await drain();
-    h.take('/api/flash-capabilities?target_id=').resolve({...k1BootInventory, ...target}); await drain();
+    const scope = {storage_inventory_scope:inventory.inventory_scope};
+    h.take('/api/flash-capabilities?target_id=').resolve({...k1BootInventory, ...target, ...scope}); await drain();
     const read = h.get(flow === 'normal' ? 'fl-read-nor' : 'fl-fast-read-disks');
     assert.equal(read.hidden, false);
     assert.equal(read.disabled, false);
-    assert.equal(read.textContent, '读取当前系统盘分区表');
+    assert.equal(read.textContent, physical ? '读取磁盘列表' : '读取当前系统盘分区表');
     if (flow === 'fast') {
       assert.equal(h.get('fl-fast-disk-tools').open, true);
       assert.match(h.get('fl-status').textContent, /加载临时 U-Boot/);
@@ -5681,9 +5698,6 @@ test('K1 reads the active GPT without an image and keeps the prepared attachment
     assert.equal(payload.target_generation, target.target_generation);
     assert.equal(h.get('fl-mode').value, 'full');
     const loader = {...target, mode:'loader', target_generation:'fresh-k1-loader'};
-    const inventory = {default_storage:'active', read_only:true, versions_supported:false, storages:[
-      {id:'active', capacity_verified:false, capacity_source:'gpt-header', size:1073741824,
-        partitions:[{name:'rootfs', offset:1048576, size:67108864}]}]};
     const receipt = {id:'k1-gpt', state:'completed', kind:'flash', request_id:payload.request_id,
       result:{target_generation:loader.target_generation}, flash:{operation:'storage-inventory',
         storage_inventory_only:true, write_result:'not-started', storage_inventory:inventory}};
@@ -5693,15 +5707,34 @@ test('K1 reads the active GPT without an image and keeps the prepared attachment
     if (flow === 'fast') { h.take('/api/tasks').resolve({tasks:[receipt]}); await drain(); }
     const lookup = h.take('/api/flash-capabilities?target_id=');
     assert.match(lookup.url, /target_generation=fresh-k1-loader/);
-    lookup.resolve({...capabilities, ...loader, storage_inventory_supported:true, storage_inventory_only:true,
+    lookup.resolve({...capabilities, ...loader, ...scope, storage_inventory_supported:true, storage_inventory_only:true,
       storage_inventory_versions_supported:false, stream_flash_supported:true, nor_workspace_supported:false, storages:inventory.storages});
     await drain();
     assert.equal(h.get('fl-storage-details').open, true);
     assert.equal(h.get('fl-system').hidden, false);
-    assert.match(h.get('fl-system-origin').textContent, /未核实物理介质和实际容量/);
-    assert.match(h.get('fl-system-parts').textContent, /rootfs/);
+    const parts = h.get('fl-system-parts').textContent;
+    if (physical) {
+      assert.match(h.get('fl-system-origin').textContent, inventory.storages.length ? /仅供查看/ : /未发现可读取/);
+      if (inventory.unresponsive_slots) {
+        assert.match(h.get('fl-system-origin').textContent, /未响应的槽位 · mmc:2/);
+        assert.doesNotMatch(parts, /mmc:2/);
+      }
+      if (inventory.storages.length) {
+        assert.match(parts, /NVMe · nvme:0/);
+        assert.match(parts, /未读取到有效的系统盘分区表/);
+      }
+      if (inventory.storages.length > 1) {
+        assert.match(parts, /eMMC · mmc:2 · ≈/);
+        assert.match(parts, /emmc-esp/);
+      }
+      for (const selector of ['fl-target-storage', 'fl-fast-storage'])
+        assert.doesNotMatch(h.get(selector).textContent, /nvme:0|mmc:2/);
+    } else {
+      assert.match(h.get('fl-system-origin').textContent, /未核实物理介质和实际容量/);
+      assert.match(parts, /rootfs/);
+    }
     assert.doesNotMatch(h.get('fl-system-parts').textContent, /尚未读取/);
-    assert.equal(h.get('fl-storage-summary').textContent, '当前系统盘分区表');
+    assert.equal(h.get('fl-storage-summary').textContent, physical ? '磁盘列表与分区' : '当前系统盘分区表');
     assert.equal(h.get('fl-boot-config').hidden, true);
     if (flow === 'normal') {
       h.get('fl-artifact').value = artifact.id;
@@ -5720,11 +5753,11 @@ test('K1 reads the active GPT without an image and keeps the prepared attachment
       h.take('/api/tasks').resolve({tasks:[]}); await drain();
       h.take('/api/flash-capabilities?target_id=').resolve({...capabilities, ...next, stream_flash_supported:true}); await drain();
       assert.doesNotMatch(h.get('fl-fast-storage').textContent, /当前系统盘（active）/);
-      assert.doesNotMatch(h.get('fl-system-parts').textContent, /rootfs/);
+      assert.doesNotMatch(h.get('fl-system-parts').textContent, /rootfs|emmc-esp|nvme:0/);
     }
     assert.equal(h.requests.some(r => r.url === '/api/task-start'), false);
   }
-});
+}
 
 test('K1 does not show a previous GPT after a failed read on the same loader', async () => {
   const target = {...norTarget, serial:'SIM-K1', chip:'k1', mode:'loader', supported:true};

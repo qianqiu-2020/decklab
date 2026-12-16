@@ -101,6 +101,12 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	caps["storage_inventory_supported"], caps["storage_inventory_only"] = inventory, inventory
 	if inventory {
 		caps["storage_inventory_versions_supported"] = k3
+		if !k3 {
+			caps["storage_inventory_scope"] = "active"
+			if k1DiskListSupported(doc, flags) {
+				caps["storage_inventory_scope"] = "physical"
+			}
+		}
 	}
 	if !r.canFlash() {
 		return caps, nil

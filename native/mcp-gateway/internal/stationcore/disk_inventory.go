@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"strings"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationartifact"
@@ -28,6 +29,7 @@ type diskAttempt struct {
 	workspace, prefix string
 	storage           bool
 	k1LoaderIdentity  object
+	k1Disks           bool
 	settled           chan error
 }
 
@@ -110,8 +112,18 @@ func (s *Station) newDiskAttempt(r request, q stationtask.FlashPrepare) (*diskAt
 	}
 	q.Selector = selected.Selector
 	q.TaskID, q.ClientID, q.TargetID, q.Generation = randomID(), r.client, row.ID, row.Generation
-	return &diskAttempt{q: q, profile: p, device: d}, nil
+	a := &diskAttempt{q: q, profile: p, device: d}
+	if q.Action == "match" && p["chip_family"] == "k1" {
+		a.k1Disks = k1DiskListSupported(doc, s.flashFeatures(r.ctx))
+	}
+	return a, nil
 }
+
+func k1DiskListSupported(doc object, flags map[string]bool) bool {
+	return flags["k1_disk_inventory"] && (doc["mode"] == "bootrom" ||
+		strings.HasSuffix(text(child(doc, "identity"), "version-bootloader"), "-decklab-k1-nor"))
+}
+
 func (a *diskAttempt) canReadNOR(s *Station) bool {
 	if len(child(a.profile, "bootrom_identity")) != 0 {
 		return s.loaderAvailable(text(a.profile, "chip_family"), "nor", false)
@@ -119,8 +131,8 @@ func (a *diskAttempt) canReadNOR(s *Station) bool {
 	return a.profile["chip_family"] == "k3" && a.profile["ram_loader_protocol"] == stationflash.K3RAM
 }
 
-// A running K1 U-Boot exposes the active GPT through discovery. Only
-// BootROM needs the pinned maintenance loader for this read.
+// A running K1 U-Boot needs no handoff. The maintenance build can also
+// enumerate disks independently of the active GPT returned by discovery.
 func (a *diskAttempt) liveK1() bool {
 	return a.profile["chip_family"] == "k1" && len(child(a.profile, "bootrom_identity")) == 0 &&
 		text(a.profile, "ram_loader_protocol") == ""
@@ -282,10 +294,6 @@ func (a *diskAttempt) k1Inventory(j *job) (object, json.RawMessage, error) {
 		facts.doc["chip"] != "k1" || p["id"] != "auto-spacemit-gpt-v1" || p["chip_family"] != "k1" || len(child(p, "bootrom_identity")) != 0 {
 		return nil, nil, problem(409, "K1 disk inspection did not confirm the original board and loader")
 	}
-	inventory, e := stationflash.K1Inventory(child(facts.doc, "inspection"))
-	if e != nil {
-		return nil, nil, e
-	}
 	var observation json.RawMessage
 	if proof := a.k1LoaderIdentity; proof != nil {
 		// A fresh discover on this loader returns Fastboot serialno, while
@@ -296,16 +304,47 @@ func (a *diskAttempt) k1Inventory(j *job) (object, json.RawMessage, error) {
 			return nil, nil, problem(409, "K1 maintenance loader changed during disk inspection")
 		}
 		id["eeprom-serial"] = proof["eeprom-serial"]
-		delete(facts.doc, "inspection")
-		observation, e = flashDocument(facts.doc, 64<<10)
+		loader := maps.Clone(facts.doc)
+		delete(loader, "inspection")
+		observation, e = flashDocument(loader, 64<<10)
 		if e != nil {
 			return nil, nil, e
 		}
+	}
+	var inventory object
+	if a.k1Disks {
+		inventory, e = a.k1PhysicalDisks(j, facts)
+	} else {
+		inventory, e = stationflash.K1Inventory(child(facts.doc, "inspection"))
+	}
+	if e != nil {
+		return nil, nil, e
 	}
 	if e := a.check(j); e != nil {
 		return nil, nil, e
 	}
 	return inventory, observation, nil
+}
+
+func (a *diskAttempt) k1PhysicalDisks(j *job, facts probeFacts) (object, error) {
+	if err := a.check(j); err != nil {
+		return nil, err
+	}
+	id := child(facts.doc, "identity")
+	if !k1DiskListSupported(facts.doc, j.s.flashFeatures(j.ctx)) || id["serialno"] != a.q.Serial {
+		return nil, problem(409, "K1 disk list requires the same verified maintenance loader")
+	}
+	// Bind the fixed console queries to this enumeration. Do not substitute
+	// an active GPT if the physical probe fails or returns no disks.
+	p := maps.Clone(child(facts.doc, "profile"))
+	p["identity"] = object{"serialno": a.q.Serial, "version-IC": id["version-IC"], "version-bootloader": id["version-bootloader"]}
+	req := flashBinding(a.q.TargetID, a.q.Generation, a.q.Serial, child(facts.doc, "device"), p)
+	req["mode"] = "partitions"
+	raw, err := j.flashCall("storage-inventory", req, time.Minute, j.flashCheck, a.events(j))
+	if err != nil {
+		return nil, err
+	}
+	return stationflash.K1PhysicalInventory(raw)
 }
 
 func (a *diskAttempt) inventoryAtLoader(j *job) (object, error) {

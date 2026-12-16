@@ -4,7 +4,9 @@ import {query} from '../target-scope';
 export function streamTargetHint(capabilities: FlashCapabilities | null) {
   if (capabilities?.stream_flash_supported) return '';
   return capabilities?.chip === 'k1' && capabilities.storage_inventory_supported && capabilities.preparable
-    ? '点击「读取当前系统盘分区表」可加载临时 U-Boot，不会写盘。'
+    ? capabilities.storage_inventory_scope === 'physical'
+      ? '点击「读取磁盘列表」可加载临时 U-Boot，不会写盘。'
+      : '点击「读取当前系统盘分区表」可加载临时 U-Boot，不会写盘。'
     : '当前设备不支持 URL 极速刷机。';
 }
 

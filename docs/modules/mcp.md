@@ -259,7 +259,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `capture_desktop` | 直接返回 MCP 图片内容及设备、显示器、尺寸、缩放和采集时间 |
 | `desktop_input` | 基于观察画面点击、拖动、按键、输入文本或滚动，可附带操作后截图 |
 | `list_flash_targets` / `probe_flash_target` / `flash_capabilities` | 发现 USB 下载模式设备，读取物理 EEPROM 身份和刷机能力 |
-| `inspect_flash_disks` | 无需镜像，K1 读取当前盘 GPT，K3 列出物理磁盘并可选读系统版本。完成后释放本次占用 |
+| `inspect_flash_disks` | 无需镜像，列出磁盘、容量和分区。K1 需随包临时加载器才能列出物理盘，K3 可选读系统版本。完成后释放本次占用 |
 | `read_device_storage` | 备份整片 NOR 并打开分区选择工作区，等待选择期间持续占用设备。K1 BootROM 仅支持 NOR |
 | `preview_flash` / `start_flash` | 用指定镜像生成写入计划，核对范围并获准后再单独启动写入 |
 | `stream_flash` / `confirm_stream_flash_layout` | 从 URL 边下载边写入选定介质。原任务未写入且提供内置分区表时，可审核后明确选择继续 |
@@ -622,15 +622,16 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
    用 `inspect_flash_disks(target, binding_revision, request_id)` 查盘号、容量和分区。K3 支持 `storage_inventory_versions_supported=true` 时可加 `include_versions=true` 读取系统版本。
    盘点可能加载临时 RAM 固件，无需镜像，不备份 NOR。任务完成后读取 `result.storage_inventory.default_storage`
    和 `storages[].id`，保留板号，使用 `result.target_generation` 更新连接代次并刷新能力。
-   K1 在 BootROM 时复用随包的临时 U-Boot，在已有兼容加载器时直接重读当前盘 GPT。
-   `result.storage_inventory.storages[0].partitions` 返回可见系统分区的名称、字节偏移和长度。列表会省略加载器保留的固件名称。
-   `active` 仅表示 Fastboot 当前盘，`size` 由 GPT 推算（`capacity_source="gpt-header"`、`capacity_verified=false`），无法证明介质是 eMMC。
-   K1 不读取系统版本，不修改启动优先级。读不到有效 GPT 时任务失败，不用旧布局推测。仅需查盘时到此结束。
+   K1 的 `flash_capabilities.storage_inventory_scope` 表明可查范围。BootROM 会复用随包的临时 U-Boot，已在运行时直接读取。
+   - `physical` 按实际设备返回 `result.storage_inventory.storages[]`。每项含盘号、介质类型、容量和可读的 GPT 分区。没有有效 GPT 时仍列出该盘，`state="layout-unavailable"`。eMMC 和 SD 容量为约数（`capacity_verified=false`）。只列出加载器已识别的 USB 存储。没有默认写入盘，`default_storage` 为空。
+   - `active` 只能读取 Fastboot 当前盘的可见 GPT，容量由 GPT 推算，不能确认介质。读不到有效 GPT 时任务失败。
+
+   以回执的 `inventory_scope` 为准。K1 查盘不读系统版本，不修改启动顺序。仅需查盘时到此结束。
 2. 使用 `list_images` 返回的 URL 调用 `download_image`，或创建上传、按返回的 `received`
    字节位置追加 Base64 数据（每次最多 60000 字符）、再 `seal_artifact`。
    下载返回任务 ID，用 `get_task` 等待完成，从 `result.artifact.id` 取得镜像 ID。
 3. 需要换分区表时，从 `list_downloaded_images` 的镜像准备回执查看 `result.preparation.catalogue`。需要生成准备回执时，调用 `prepare_cached_image` 并查询原任务。用 `select_image_partition_table` 指定目标镜像、来源镜像、分区表名称和要替换的默认表。从任务结果取得新镜像 ID 后再预览，原镜像仍可选。
-4. `preview_flash` 指定 `mode="full"` 预览整包，`target_storage` 传入获准系统盘的 ID。
+4. `preview_flash` 指定 `mode="full"` 预览整包。K3 用 `target_storage` 传入获准的系统盘 ID。K1 核实 Fastboot 当前盘后省略该参数或使用 `active`，不要传入查到的物理盘号。
    若 `result.plan.warnings` 提示保留 NOR，请核对原固件与新系统的兼容性。不能仅根据发行版推断是否需要更新固件。
    `mode="partitions"` 则传入 `selections`，每项含 `storage`、`partition` 和可选 `artifact_id`。
    整包可用 `firmware_artifact_id` 选择独立固件包，也可用 `firmware_table` 选择系统镜像包内的 NOR 分区表。
