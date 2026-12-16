@@ -150,6 +150,71 @@ def native_process(test, root, directory, *extra):
 
 @unittest.skipUnless(BINARY and sys.platform == 'linux', 'requires native gateway and Unix sockets')
 class NativeWebTests(unittest.TestCase):
+    def test_mixed_modes_and_pinned_terminal_input_through_web_and_mcp(self):
+        import select
+
+        board, slave = os.openpty()
+        port, other = os.openpty()
+        for fd in (board, slave, port, other):
+            self.addCleanup(os.close, fd)
+
+        @contextmanager
+        def collector(root):
+            directory = seed_terminal(root, 'BOARD-A', 'fixture-a', slave, 'first')
+            (directory / 'COM17').symlink_to(os.ttyname(other))
+            with native_process(self, root, directory):
+                yield
+
+        def check_input(fd, line):
+            data = bytearray()
+            expected = line.encode()
+            while len(data) < len(expected):
+                self.assertTrue(select.select([fd], [], [], 2)[0])
+                part = os.read(fd, 1024)
+                self.assertTrue(part)
+                data.extend(part)
+            self.assertEqual(data, expected)
+
+        with standalone(collector) as (request, rpc):
+            rows = {d['by_path']: d for d in request('/api/devices')['devices']}
+            original = rows['COM17']
+            self.assertEqual(original['management_mode'], 'board')
+            change = dict(actor='web', client_id='fixture-tab', key=original['key'], by_path='COM17',
+                          connection_id=original['connection_id'], serial='')
+            port_mode = request('/api/switch-mode', dict(change, management_mode='port'))
+            current = dict(change, key=port_mode['device_key'], connection_id=port_mode['connection_id'])
+            aliases = request('/api/port-aliases')
+            request('/api/port-aliases', dict(port='COM17', alias='DUT6', revision=aliases['revision'],
+                                              connection_id=current['connection_id']))
+            row, = rpc('list_devices', device='port:DUT6', compact=True)['devices']
+            self.assertEqual((row['management_mode'], row['serial'], row['connection_id']),
+                             ('port', '', current['connection_id']))
+            live = {d['by_path']: d for d in request('/api/devices')['devices']}
+            self.assertEqual(live['fixture-a']['connection_id'], rows['fixture-a']['connection_id'])
+            for key in ('fixture-a', 'COM17'):
+                d = live[key]
+                receipt = request('/api/session-send', dict(client_id='fixture-tab', sid='serial', data='date\r',
+                                  key=d['key'], serial=d['serial'], connection_id=d['connection_id']))
+                self.assertEqual(receipt['written'], 5)
+            check_input(board, 'date\r')
+            check_input(port, 'date\r')
+            reply = rpc('send_input', device='port:DUT6', data='uptime', enter=True, connection_id=row['connection_id'])
+            self.assertEqual(reply['resolved_device']['connection_id'], row['connection_id'])
+            check_input(port, 'uptime\r')
+            swapped = request('/api/switch-mode', current)
+            self.assertEqual(swapped['device_key'], current['key'])
+            self.assertNotEqual(swapped['connection_id'], current['connection_id'])
+            with self.assertRaises(HTTPError) as stale:
+                request('/api/session-send', dict(current, sid='serial', data='old\r'))
+            with stale.exception as response:
+                self.assertIn(response.code, (404, 409))
+            for fields in ({}, {'connection_id': row['connection_id']}):
+                args = dict(device='port:DUT6', data='old', enter=True, **fields)
+                result = request('/mcp', dict(jsonrpc='2.0', id=2, method='tools/call',
+                                             params=dict(name='send_input', arguments=args)))['result']
+                self.assertTrue(result.get('isError'))
+            self.assertFalse(select.select([board, port], [], [], 0.1)[0])
+
     def test_private_collector_and_web_share_the_same_terminal_and_lease(self):
         import re
         import select

@@ -182,6 +182,7 @@ function harness(options = {}) {
     const boardActionHosts = {'d-name':'terminal-board-identity', 'd-dev':'terminal-board-identity',
       'd-key':'terminal-board-identity', 'b-switch':'terminal-board-switch', 'b-rescue':'terminal-device-actions',
       'b-info':'terminal-device-actions', 'b-identify':'terminal-device-actions', 'b-probe-settings':'terminal-device-actions',
+      'b-management-mode':'terminal-device-actions',
       'b-device-diagnostics':'terminal-device-actions', 'device-menu':'terminal-device-actions',
       'b-device-menu':'terminal-device-actions', 'terminal-board-reconnect':'terminal-device-actions'};
     if (boardActionHosts[id]) {
@@ -318,7 +319,7 @@ function harness(options = {}) {
       proposeDimensions() { return { cols: 140, rows: 42 }; }
     } },
     performance: { now: options.performanceNow || (() => Date.now()) },
-    Uint8Array, AbortController, Event, TextDecoder, URL, URLSearchParams, Headers, crypto: require('node:crypto').webcrypto,
+    Uint8Array, AbortController, Event, TextDecoder, TextEncoder, URL, URLSearchParams, Headers, crypto: require('node:crypto').webcrypto,
     navigator: options.clipboard ? {clipboard: options.clipboard} : undefined,
     localStorage: options.storage ? {getItem:key=>options.storage.get(key) ?? null,
       setItem:(key,value)=>options.storage.set(key,String(value))} : undefined,
@@ -657,6 +658,180 @@ async function serialIdentifyFixture(count, extras = [], owner = true) {
   open.click();
   return {h, open, dialog, devices, nodes, button, receipt, submissions};
 }
+
+function portRow(n, changes = {}) {
+  return {key:'interface-' + n, connection_id:'uart-' + n, label:'DUT' + n, by_path:'COM' + n, dev:'COM' + n,
+    state:'online', serial:'', alive:true, management_mode:'port', port_alias:'DUT' + n, ...changes};
+}
+
+test('interface mode is per port, skips identification and rotates the selected terminal even with the same key', async () => {
+  const h = harness({confirm:true});
+  const other = portRow(8, {serial:'BOARD8', key:'other', management_mode:'board'});
+  const board = portRow(17, {key:'pending', state:'pending', port_addressable:false, management_mode:'board'});
+  h.take('/api/access').resolve({board_recovery_authorized:true});
+  h.take('/api/devices').resolve({devices:[board,other]});
+  await drain();
+  h.select(board.key);
+  h.get('b-management-mode').click();
+  const change = h.take('/api/switch-mode');
+  assert.equal(change.body.management_mode, 'port');
+  assert.equal(change.body.by_path, 'COM17');
+  assert.equal(change.body.connection_id, board.connection_id);
+  assert.match(h.dialogs.at(-1).text, /复用/);
+  const first = portRow(17, {connection_id:'fresh'});
+  change.resolve({ok:true, device_key:first.key, connection_id:'fresh', by_path:first.by_path, management_mode:'port'});
+  await drain();
+  h.take('/api/devices').resolve({devices:[first,other]});
+  await drain();
+  assert.equal(h.get('b-identify').hidden,true);
+  assert.equal(h.get('b-probe-settings').disabled,true);
+  assert.equal(h.get('d-name').textContent,'DUT17');
+  assert.doesNotMatch(h.get('d-tabs').textContent, /SSH|ADB/);
+  assert.equal(h.get('b-management-mode').textContent,'切换为板卡模式');
+  const previous = h.terminals.at(-1);
+  h.get('b-switch').click();
+  const swap = h.take('/api/switch-mode');
+  assert.equal(swap.body.connection_id,'fresh');
+  assert.equal(swap.body.management_mode,undefined);
+  swap.resolve({ok:true, device_key:first.key, connection_id:'again', by_path:first.by_path, management_mode:'port'});
+  await drain();
+  h.take('/api/devices').resolve({devices:[{...first,connection_id:'again'},other]});
+  await drain();
+  assert.notEqual(h.terminals.at(-1),previous);
+  h.get('b-management-mode').click();
+  const exit = h.take('/api/switch-mode');
+  assert.equal(exit.body.management_mode,'board');
+  assert.equal(exit.body.connection_id,'again');
+  h.select('other');
+  exit.resolve({ok:true,device_key:'pending',by_path:'COM17',connection_id:'next',management_mode:'board'});
+  await drain();
+  assert.equal(h.get('b-identify').hidden,false);
+  assert.equal(h.get('d-key').textContent,'SN BOARD8');
+  assert.match(h.get('d-tabs').textContent, /SSH/);
+});
+
+test('batch input pins each UART, limits concurrency, skips swapped boards and never retries a missing receipt', async () => {
+  const h=harness();
+  const devices=Array.from({length:6},(_,i)=>portRow(i));
+  devices.push(portRow(10,{controller:{provider:'esphome-board'}}),portRow(11,{busy:true}));
+  h.take('/api/access').resolve({board_recovery_authorized:true});
+  h.take('/api/devices').resolve({devices});
+  await drain();
+  h.get('b-batch-input').click();
+  const dialog=h.get('batch-input-dialog');
+  const button=(label,root=dialog)=>root.children?.reduce((match,node) =>
+    match || (node.tagName==='button' && node.textContent===label ? node : button(label,node)),null);
+  assert.doesNotMatch(dialog.textContent,/DUT10/);
+  const input=h.findId(dialog,'batch-command');
+  input.value='echo 你好';
+  input.emit('input');
+  button('选择当前列表可用终端').click();
+  button('核对发送').click();
+  const sends=()=>h.requests.filter(r=>r.url==='/api/session-send');
+  assert.equal(sends().length,0);
+  button('确认发送').click();
+  assert.equal(sends().length,4);
+  h.intervals.find(i=>i.delay===3000).fn();
+  h.take('/api/devices').resolve({devices:devices.map((d,i)=>i===4 ? {...d,connection_id:'new-board'}:d)});
+  await drain();
+  sends()[0].reject(new Error('missing reply'));
+  sends()[1].resolve({ok:false,error:'locked'},423);
+  sends()[2].resolve({ok:true,written:1});
+  sends()[3].resolve({ok:true,written:Buffer.byteLength('echo 你好\r')});
+  await drain();
+  assert.equal(sends().length,5);
+  sends()[4].resolve({ok:true,written:Buffer.byteLength('echo 你好\r')});
+  await drain();
+  for (const {body} of sends()) {
+    assert.equal(body.sid,'serial');
+    assert.equal(body.data,'echo 你好\r');
+    assert.equal(body.connection_id,body.key.replace('interface-','uart-'));
+  }
+  assert.equal(new Set(sends().map(r=>r.body.key)).size,5);
+  assert.ok(!sends().some(r=>r.body.key==='interface-4'));
+  assert.match(dialog.textContent,/已发送 2 \/ 6/);
+  assert.match(dialog.textContent,/已跳过/);
+  assert.match(dialog.textContent,/locked/);
+  assert.match(dialog.textContent,/结果未知/);
+});
+
+test('batch input only offers active SSH or ADB sessions controlled by this page', async () => {
+  const h = harness();
+  const devices = [portRow(1, {serial:'BOARD-1', management_mode:'board'}),
+    portRow(2, {serial:'BOARD-2', management_mode:'board'}), portRow(3)];
+  h.take('/api/access').resolve({collaborator:{role:'operator'}});
+  h.take('/api/devices').resolve({devices});
+  await drain();
+  h.get('b-batch-input').click();
+  const dialog = h.get('batch-input-dialog');
+  const all = node => (node.children || []).flatMap(child => [child, ...all(child)]);
+  const selects = () => all(dialog).filter(n => n.tagName === 'select');
+  const click = label => all(dialog).find(n => n.tagName === 'button' && n.textContent === label).click();
+  const session = (sid, kind='ssh', client_id=h.clientId) =>
+    ({sid,kind,alive:true,terminal_state:{controller:{actor:'web',client_id}}});
+  const load = kind => {
+    const picker = selects()[0];
+    picker.value = kind;
+    picker.emit('change');
+    return devices.slice(0,2).map(d => h.take('/api/sessions',r => r.url.includes(d.connection_id)));
+  };
+  const stale = load('adb');
+  const [first, second] = load('ssh');
+  second.resolve({sessions:[session('another','ssh','other'),session('adb','adb'),{...session('gone'),alive:false}]});
+  first.resolve({sessions:[session('ssh-one'),session('ssh-two')]});
+  await drain();
+  stale.forEach(req => req.resolve({sessions:[session('stale','adb')]}));
+  await drain();
+  assert.doesNotMatch(dialog.textContent,/DUT3|another|stale/);
+  assert.match(dialog.textContent,/没有当前网页控制的会话/);
+  assert.equal(selects().length,2);
+  const target = selects()[1];
+  target.value = 'ssh-two';
+  target.emit('change');
+  const input = h.findId(dialog,'batch-command');
+  input.value = 'date';
+  input.emit('input');
+  click('选择当前列表可用终端');
+  click('核对发送');
+  click('确认发送');
+  const sent = h.take('/api/session-send');
+  assert.equal(sent.body.sid,'ssh-two');
+  assert.equal(sent.body.connection_id,devices[0].connection_id);
+  sent.resolve({ok:false,error:'unconfirmed'},503);
+  await drain();
+  assert.match(dialog.textContent,/结果未知/);
+  assert.equal(h.requests.filter(r => r.url === '/api/session-send').length,1);
+  assert.ok(!h.requests.some(r => /session-takeover|input-claim|ssh-connect/.test(r.url)));
+});
+
+test('port wiring uses the original connection with no board identifier or inherited agent permission', async () => {
+  const h = harness();
+  const d = portRow(17), ref = '@port:' + 'a'.repeat(24);
+  h.take('/api/access').resolve({board_recovery_authorized:true});
+  h.take('/api/devices').resolve({devices:[d]});
+  await drain();
+  h.select(d.key);
+  h.take('/api/hardware').resolve({supported:true,actions:['reset']});
+  await drain();
+  h.get('board-slot-launcher').children[0].click();
+  h.take('/api/control-slots', r => r.body.serial === '').resolve({revision:'rev',boards:[],controllers:[],bindings:[],connections:[],
+    managed_ports:[{key:d.key,connection_id:d.connection_id,uart:d.dev,label:d.label,port_ref:ref}],
+    serial_controllers:[{key:'controller',connection_id:'control',port:'COM8',slots:[0],power_slots:[]}]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  assert.match(dialog.textContent,/DUT17/);
+  assert.doesNotMatch(dialog.textContent,/@port:|进入下载模式并识别/);
+  const slot = h.findId(dialog,'wiring-local-slot');
+  slot.value = '0';
+  slot.emit('change');
+  const all = node => (node.children || []).flatMap(child => [child, ...all(child)]);
+  all(dialog).find(n => n.tagName === 'button' && n.textContent === '保存串口接线').click();
+  const saved = h.take('/api/control-slots',r => r.body.action === 'save-serial').body;
+  assert.equal(saved.serial,ref);
+  assert.equal(saved.connection_id,'control');
+  assert.equal(saved.port_connections[ref],d.connection_id);
+  assert.equal(saved.allow_agent,false);
+});
 
 test('serial identification uses the filtered list and clears checked rows when the registry degrades', async () => {
   const {h, open, dialog, devices, nodes, button, submissions} = await serialIdentifyFixture(20);

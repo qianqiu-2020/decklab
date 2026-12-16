@@ -145,6 +145,9 @@ type board struct {
 }
 
 func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
+	if stationtask.IsPortControlKey(v.Serial) {
+		return nil, errors.New("reserved port wiring reference cannot identify a board")
+	}
 	var info object
 	if e := json.Unmarshal(v.Info, &info); e != nil || info == nil {
 		return nil, errors.New("invalid stored board metadata")
@@ -158,6 +161,7 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 }
 
 type attachment struct {
+	portID               string // immutable for this reader, empty in board mode
 	failCount            int
 	retryAt              time.Time
 	readFailedAt         time.Time // read only after done closes
@@ -217,6 +221,12 @@ func (a *attachment) key() string {
 	if a.board != nil {
 		return a.board.name()
 	}
+	return a.consoleKey()
+}
+func (a *attachment) consoleKey() string {
+	if a.portID != "" {
+		return "interface-" + a.temporary
+	}
 	return "unprovisioned-" + a.temporary
 }
 func (a *attachment) serial() string {
@@ -256,12 +266,25 @@ func (a *attachment) readGeneration() *attachment {
 		next := a.successor
 		recipient := a
 		if next != nil {
+			// A second switch may have completed while this read was
+			// blocked. Traverse forwards, pinning the actual recipient
+			// until the bytes have been assigned to its log and screen.
 			recipient = next
+			recipient.dispatch.Lock()
+			for recipient.successor != nil {
+				newer := recipient.successor
+				recipient.dispatch.Unlock()
+				recipient = newer
+				recipient.dispatch.Lock()
+			}
 		}
 		if n > 0 {
 			recipient.consume(buf[:n])
 		} else if healthy {
 			recipient.health.Store(time.Now().UnixNano())
+		}
+		if recipient != a {
+			recipient.dispatch.Unlock()
 		}
 		if err != nil && next == nil && !a.stopping.Load() {
 			a.readFailedAt = time.Now()
@@ -584,7 +607,7 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 	}
 	if !s.degrading() {
 		for _, a := range s.ports {
-			if !a.stopping.Load() && a.roundTrip.claim(time.Now()) {
+			if a.portID == "" && !a.stopping.Load() && a.roundTrip.claim(time.Now()) {
 				v := view{a, a.board}
 				s.workers.Go(func() { s.checkSerialHealth(v) })
 			}
@@ -604,7 +627,10 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 	}
 	hash := sha256.Sum256([]byte(p.Key))
 	a := &attachment{echo: &s.echo, port: p, id: randomID(), temporary: hex.EncodeToString(hash[:8]), label: *alias.Label, started: epoch()}
-	line, screen, e := s.openReader(ctx, a, pending.SwitchPending != nil)
+	if a.portID, e = s.registry.OpenPort(ctx, p.Key, a.id); e != nil {
+		return e
+	}
+	line, screen, e := s.openReader(ctx, a, pending.SwitchPending != nil || a.portID != "")
 	if e != nil {
 		return e
 	}
@@ -619,7 +645,7 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 	a.screen = s.terminal.Screen("serial", 80, 24, s.config.Scrollback)
 	a.log.root = s.logs
 	a.log.directory = filepath.Join("_unprovisioned", a.temporary, a.id)
-	if pending.SwitchPending != nil {
+	if pending.SwitchPending != nil && a.portID == "" {
 		a.armedUntil = autoDeadline(*pending.SwitchPending, time.Now())
 	}
 	if b := a.board; b != nil {
@@ -638,7 +664,7 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 	a.profile.Store(&selected)
 	a.newline = selected.ending
 	s.armProbe(a)
-	if a.board == nil && pending.SwitchPending == nil {
+	if a.portID == "" && a.board == nil && pending.SwitchPending == nil {
 		if id, ok := stationuart.ControllerCandidate(a.port.Device); ok {
 			s.setControllerCandidate(a, id)
 		}

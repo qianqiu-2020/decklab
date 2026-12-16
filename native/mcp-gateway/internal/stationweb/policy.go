@@ -333,7 +333,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 	// The collector can identify a blocking pending-UART task only for
 	// the authenticated owner. Never trust a client-supplied owner flag.
 	serialInput := one(n, "session-send", "send", "probe") && one(str(c.payload, "sid"), "", "serial")
-	if c.task || flash || serialInput || strings.HasPrefix(n, "desktop/") || one(n, "plugins/board-control", "board-test-cases", "team-test-cases", "devices", "task-start", "ssh-connect", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "control-slots", "hardware", "usb-topology", "usb-throughput") {
+	if c.task || flash || serialInput || strings.HasPrefix(n, "desktop/") || one(n, "plugins/board-control", "board-test-cases", "team-test-cases", "devices", "task-start", "ssh-connect", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "switch-mode", "control-slots", "hardware", "usb-topology", "usb-throughput") {
 		bit := "0"
 		if c.owner {
 			bit = "1"

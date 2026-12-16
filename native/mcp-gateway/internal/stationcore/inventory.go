@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
@@ -23,9 +24,26 @@ func (v view) key() string {
 		return v.b.name()
 	}
 	if v.a != nil {
-		return "unprovisioned-" + v.a.temporary
+		return v.a.consoleKey()
 	}
 	return ""
+}
+func (v view) byPort() bool { return v.a != nil && v.a.portID != "" }
+func (v view) portTarget() *stationtask.PortTarget {
+	if !v.byPort() {
+		return nil
+	}
+	return &stationtask.PortTarget{Path: v.a.port.Key, ID: v.a.portID}
+}
+
+// Wires can belong to a fixed laboratory position. Never use this key as
+// evidence of board identity, a credential lookup or a grant.
+func portControlKey(id string) string { return stationtask.PortControlPrefix + id }
+func (v view) controlKey() string {
+	if v.byPort() {
+		return portControlKey(v.a.portID)
+	}
+	return v.serial()
 }
 func (v view) serial() string {
 	if v.b != nil {
@@ -194,7 +212,7 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 			}
 		}
 		ssh := object{}
-		if !degraded && !restricted && (v.live() || owner && v.b != nil) {
+		if !degraded && !restricted && !v.byPort() && (v.live() || owner && v.b != nil) {
 			if settings, err := s.sshMetadata(ctx, v); err == nil {
 				ssh = settings
 			} else {
@@ -205,15 +223,15 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 		if v.b != nil {
 			r["input_owner"] = inputOwner
 		}
-		if !restricted {
+		if !restricted && !v.byPort() {
 			s.applyUSB(v, r, presence[v.serial()])
 		}
-		if v.b != nil && !restricted {
+		if (v.b != nil || v.byPort()) && !restricted {
 			actor := "agent"
 			if owner {
 				actor = "web"
 			}
-			if routes := s.boardControls(v.serial(), actor); len(routes) > 0 {
+			if routes := s.boardControls(v.controlKey(), actor); len(routes) > 0 {
 				links := r["links"].(stationuart.BoardLinks)
 				ev := stationuart.LinkEvidence{ControlRoutes: map[string][]string{}}
 				for _, route := range routes {
@@ -226,7 +244,7 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 			}
 			s.managementLinks(v, r)
 		}
-		if owner && !restricted && v.a != nil && v.b == nil && v.live() {
+		if owner && !restricted && v.a != nil && v.b == nil && !v.byPort() && v.live() {
 			if hint := s.candidate(v, rows, history); hint != nil {
 				r["port_candidate"] = hint
 			}
@@ -235,7 +253,10 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 		if path == "" {
 			path = text(r, "last_path")
 		}
-		r["port_alias"], r["port_addressable"] = aliases[path], path != "" && !transientCOM.MatchString(path)
+		r["port_alias"], r["port_addressable"] = aliases[path], path != "" && (v.byPort() || !transientCOM.MatchString(path))
+		if v.byPort() && aliases[path] != "" {
+			r["label"] = aliases[path]
+		}
 		devices = append(devices, r)
 	}
 	degraded = degraded || s.degrading()
@@ -370,13 +391,25 @@ func (s *Station) snapshotWithSSH(v view, owner, restricted bool, ssh object) ob
 			rescueNote = *p
 		}
 	}
+	mode := "board"
+	if v.byPort() {
+		mode, p.probe = "port", "manual"
+		label = attachmentLabel
+		if label == "" {
+			label = a.port.Device
+		}
+		if live {
+			state = "online"
+		}
+	}
 	return object{
-		"operation": op, "input_owner": input, "profile": p.name, "probe_mode": p.probe, "ssh_settings": ssh, "serial_settings": settings, "settings_pending": a != nil && p.line != settings,
+		"management_mode": mode,
+		"operation":       op, "input_owner": input, "profile": p.name, "probe_mode": p.probe, "ssh_settings": ssh, "serial_settings": settings, "settings_pending": a != nil && p.line != settings,
 		"key": key, "serial": serial, "connection_id": conn, "dev": dev, "by_path": path, "last_dev": lastDev, "last_path": lastPath, "last_seen": seen,
 		"state": state, "controller": controller, "label": label, "attachment_label": attachmentLabel, "hostname": text(info, "hostname"), "alive": live,
 		"bytes": count, "last_rx": rx, "last_health_check": health, "capture_started": started, "serial_health": a.serialHealth(), "capture_events": v.captureEvents(),
 		"capture_paused": a.capturePaused(), "last_line": lastLine, "recent_output": recent, "system_usage": s.usageSnapshot(v, restricted), "log": log, "log_error": logError,
-		"probes": probes, "fail_count": failCount, "rescue_note": rescueNote, "busy": op != nil, "identity_error": note, "reported_serial": reported, "needs_provisioning": !a.controllerReady() && (serial == "" || info["needs_provisioning"] == true), "info": info,
+		"probes": probes, "fail_count": failCount, "rescue_note": rescueNote, "busy": op != nil, "identity_error": note, "reported_serial": reported, "needs_provisioning": !v.byPort() && !a.controllerReady() && (serial == "" || info["needs_provisioning"] == true), "info": info,
 		"links": links, "usb_wiring": object{}, "flash_mode_current": "", "flash_target": nil,
 	}
 }

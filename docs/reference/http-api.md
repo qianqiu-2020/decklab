@@ -688,11 +688,17 @@ characters are rejected.
 Optional fields are `timeout` (1–3600 seconds, default 60, or up to the advertised reserved_command_max_seconds with a current board lease) and `titanx`
 with the original `job_id`, `command_id`, optional `case_code`, and optional `round`.
 
+For a local Shell command on a managed port (`management_mode="port"`), the
+owner uses its `key`, `serial=""` and current `connection_id`. Omit
+`execution_lease`. The task reserves the UART and its physical path and uses
+the task ID as `reservation_id`. Log in on that console first. DeckLab will
+not log in automatically or reuse credentials from a previous board.
+
 The shared collector verifies the shell response and records
 `result.serial_receipt` with the command, combined console output, confirmed exit code
 and the byte range in the original serial connection. Query the same request
 after transport errors. A task with an unconfirmed exit keeps the original
-board protected for human recovery via `/api/task-recovery`.
+board or port protected for human recovery via `/api/task-recovery`.
 
 ## Input and sessions
 
@@ -718,8 +724,29 @@ POST device requests use `key`, expected `serial`, `actor` and optional human
 | `/api/probe` | Sends CR to request a prompt; this writes to the shared console |
 | `/api/ssh-enable` | Explicitly install/start SSH from an already-root serial shell; requires authorization for board changes |
 | `/api/label` | `label`. The owner or the board's scoped maintainer can rename without moving archives. A maintainer must provide the confirmed board `serial` and its current `connection_id`. Owners can also rename pending serial attachments with expected `serial=""` and `connection_id`. The display label for a pending attachment leaves the API key and board registry intact. |
-| `/api/switch-mode` | Prepare this physical attachment for another board |
+| `/api/switch-mode` | Prepare this physical attachment for another board or change how this interface is managed |
 | `/api/rescue` | Explicit host USB recovery where supported |
+
+Each `GET /api/devices` row has a `management_mode`. The default is `board`.
+In `port` mode an active UART has an empty `serial`, a stable key and a fresh
+`connection_id` after each reconnect or explicit swap. A COM-only port supports
+alias addressing in this mode. The owner changes mode with `POST /api/switch-mode`,
+using `actor="web"`, `management_mode="port"` or `"board"` and the observed
+`key`, `serial`, `connection_id` and `by_path`. Omit `management_mode` to swap
+the board while retaining the current mode. Read `device_key` and `connection_id`
+from the reply and refresh the inventory before writing again.
+
+The owner wiring inventory (`POST /api/control-slots` with `action="list"`)
+keeps `managed_ports` separate from `boards`. To bind a fixed port, use its
+opaque `port_ref` in the wiring selection field (`serial`) and include
+`port_connections` mapping every affected reference to the observed
+`connection_id`. These references are only valid for wiring. They never
+identify boards or grant access to a replacement.
+
+The browser's multi-terminal send uses up to four concurrent `POST /api/session-send`
+requests. Each request pins the selected key, serial, connection and session.
+A full byte count confirms input delivery. It does not report a command exit code.
+If delivery is uncertain, check that session before sending anything else.
 
 For [serial-only identification](../modules/device-identity.md#批量识别串口),
 the primary operator's browser queues up to four independent `POST /api/task-start`

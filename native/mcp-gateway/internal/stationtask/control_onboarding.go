@@ -165,12 +165,15 @@ func checkPendingSlotUART(ctx context.Context, tx *sql.Tx, connection, taskID, u
 		FROM flash_resource_holds h
 		WHERE (h.resource=? OR h.resource=? AND EXISTS(
 			SELECT 1 FROM tasks owner WHERE owner.id=h.task_id AND
-				(owner.kind=? OR owner.kind=? AND EXISTS(SELECT 1 FROM flash_details d
+				(owner.kind=? OR EXISTS(SELECT 1 FROM flash_details d WHERE d.task_id=owner.id AND json_type(d.document,'$.managed_port')='object')
+					OR owner.kind=? AND EXISTS(SELECT 1 FROM flash_details d
 					WHERE d.task_id=owner.id AND json_type(d.document,'$.identify_attachment.boot_marker')='text'))))
 		AND NOT (h.task_id=? AND h.state='active' AND EXISTS(
 			SELECT 1 FROM tasks t JOIN flash_details d ON d.task_id=t.id
 			WHERE t.id=h.task_id AND t.state='running' AND
 			((t.kind=? AND json_type(d.document,'$.slot_control')='object') OR
+			 (json_type(d.document,'$.managed_port')='object' AND json_extract(d.document,'$.managed_port.path')=?
+				AND EXISTS(SELECT 1 FROM task_targets x WHERE x.task_id=t.id AND x.connection_id=?)) OR
 			 (t.kind IN (?,?) AND json_type(d.document,'$.identify_attachment')='object' AND
 				(json_type(d.document,'$.identify_attachment.boot_marker') IS NULL OR
 					((?='' OR json_extract(d.document,'$.identify_attachment.path')=?) AND
@@ -179,7 +182,7 @@ func checkPendingSlotUART(ctx context.Context, tx *sql.Tx, connection, taskID, u
 				(?='' OR json_extract(d.document,'$.serial_rescue.path')=?) AND
 				EXISTS(SELECT 1 FROM task_targets x WHERE x.task_id=t.id AND x.connection_id=?)))
 		)) LIMIT 1`, "control-uart:"+connection, uartIdentifyKind, "control-uart:"+connection, pathResource,
-		serialRescueKind, uartIdentifyKind, taskID, controlDownloadKind, uartIdentifyKind, sshOpenTask, uartPath,
+		serialRescueKind, uartIdentifyKind, taskID, controlDownloadKind, uartPath, connection, uartIdentifyKind, sshOpenTask, uartPath,
 		uartPath, connection, serialRescueKind, uartPath, uartPath, connection).Scan(&id, &state, &identify)
 	if err == sql.ErrNoRows {
 		return nil

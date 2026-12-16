@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-module.exports = async function ({evaluate, rpc, out, identifyPosts, identifyReplies, hardwarePosts}) {
+module.exports = async function ({evaluate, rpc, out, identifyPosts, identifyReplies, hardwarePosts, serialInputs}) {
   const shot = async name => {
     const image = await rpc('Page.captureScreenshot', {format:'png'});
     fs.writeFileSync(path.join(out, 'serial-identify-' + name + '.png'), Buffer.from(image.data, 'base64'));
@@ -43,4 +43,45 @@ module.exports = async function ({evaluate, rpc, out, identifyPosts, identifyRep
     dialog.scrollWidth <= dialog.clientWidth && [...dialog.querySelectorAll('li')].every(row =>
       row.scrollWidth <= row.clientWidth);`));
   await shot('en-small');
+  await inDialog('dialog.close()');
+  await rpc('Emulation.setDeviceMetricsOverride', {width:1440, height:930, deviceScaleFactor:1, mobile:false});
+  await evaluate(`DeckLabI18n.setLocale('zh-CN'); document.querySelector('#grid [data-key="pending-com"]').click()`);
+  const waitFor = async expr => {
+    for (let i = 0; i < 80; ++i) {
+      if (await evaluate(expr)) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail('Not visible in simulated station: ' + expr);
+  };
+  await waitFor('document.querySelector("#b-management-mode")?.hidden === false');
+  await evaluate(`window.confirm = text => text.includes("COM17"); document.querySelector('#b-management-mode').click()`);
+  await waitFor('document.querySelector("#d-name")?.textContent === "DUT17"');
+  assert.ok(await evaluate('document.querySelector("#b-identify").hidden'));
+  assert.doesNotMatch(await evaluate('document.querySelector("#d-tabs").innerText'), /SSH|ADB/);
+  await evaluate('document.querySelector("#b-terminal-batch").click()');
+  const batch = source => evaluate(`(() => {
+    const dialog = document.getElementById('batch-input-dialog');
+    const press = label => [...dialog.querySelectorAll('button')].find(b => b.innerText === label).click();
+    ${source}
+  })()`);
+  assert.ok(await batch(`return dialog.open && dialog.innerText.includes('DUT17') && !dialog.querySelector('input:checked');`));
+  await batch(`const input = dialog.querySelector('#batch-command');
+    input.value = 'uname -r'; input.dispatchEvent(new InputEvent('input', {bubbles:true}));
+    for (const item of dialog.querySelectorAll('li')) {
+      if (/DUT17|musepi2/.test(item.innerText)) item.querySelector('input').click();
+    }`);
+  await shot('batch-selection');
+  assert.equal(await batch(`return dialog.querySelectorAll('input:checked').length`), 2);
+  await batch("press('核对发送')");
+  assert.equal(serialInputs.length, 0);
+  await batch("press('确认发送')");
+  await waitFor('document.querySelector("#batch-input-dialog").innerText.includes("已发送 2 / 2")');
+  assert.deepEqual(serialInputs.map(x => x.connection_id).sort(), ['fixed-17', 'test-musepi2']);
+  assert.ok(serialInputs.every(x => x.data === 'uname -r\r' && x.sid === 'serial'));
+  await shot('batch-results');
+  await rpc('Emulation.setDeviceMetricsOverride', {width:390, height:760, deviceScaleFactor:1, mobile:false});
+  await evaluate("DeckLabI18n.setLocale('en')");
+  assert.ok(await batch(`return dialog.scrollWidth <= dialog.clientWidth && [...dialog.querySelectorAll('li')].every(row =>
+    row.scrollWidth <= row.clientWidth);`));
+  await shot('batch-small');
 };

@@ -29,9 +29,10 @@ func (j *job) serialCommand() (object, error) {
 	if !r.only("command", "timeout", "titanx", "stdin_artifact") || e != nil || len(command) > 2048 || strings.TrimSpace(command) == "" || !utf8.ValidString(command) || strings.ContainsFunc(command, func(c rune) bool { return c != '\n' && c < 32 || c == 127 }) {
 		return nil, problem(400, "invalid serial command parameters")
 	}
-	if v.serial() == "" || text(r.data, "serial") != v.serial() {
+	if v.serial() == "" && !v.byPort() || text(r.data, "serial") != v.serial() {
 		return nil, problem(409, "an identified board is required")
 	}
+	j.admission.Port = v.portTarget()
 	doc := object{"kind": j.kind, "serial": v.serial(), "connection_id": r.data["connection_id"], "command": command, "timeout": timeout, "titanx": nil}
 	input, e := j.commandInput(doc, false)
 	if e != nil {
@@ -165,6 +166,14 @@ func (c console) prompt(base int64, timeout time.Duration, patterns ...*regexp.R
 func (c console) ensure() error {
 	a := c.a
 	if c.settings.manual {
+		// An explicit command or file transfer can use an already open
+		// shell. Never send login details or a probe to an unknown board.
+		if a.portID != "" && shellPrompt.MatchString(stationshell.Clean(a.stream.read(c.ctx, 0, "tail", 2048, 0).Data)) {
+			if a.newline == "" {
+				a.newline = "\r"
+			}
+			return nil
+		}
 		return problem(409, "manual terminal; complete login before retrying")
 	}
 	tail := stationshell.Clean(a.stream.read(c.ctx, 0, "tail", 2048, 0).Data)
@@ -291,11 +300,15 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 	}
 	defer a.write.Unlock()
 	defer a.begin(j.ctx, j.stop, j.kind, j.r.actor, timeout)()
-	proof := j.admission.Proof
-	if proof == nil {
+	var reservationID string
+	if j.admission.Port != nil {
+		reservationID = j.id
+	} else if proof := j.admission.Proof; proof != nil {
+		reservationID = proof.ID
+	} else {
 		return problem(423, "current execution lease required")
 	}
-	receipt := object{"command": command, "state": "checking", "stdout": "", "exit_code": nil, "reservation_id": proof.ID}
+	receipt := object{"command": command, "state": "checking", "stdout": "", "exit_code": nil, "reservation_id": reservationID}
 	input.annotate(receipt, false)
 	result := object{"serial_receipt": receipt}
 	if e := j.change("update", result, ""); e != nil {

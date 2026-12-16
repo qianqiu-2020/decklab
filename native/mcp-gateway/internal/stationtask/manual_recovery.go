@@ -97,6 +97,7 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 		operation.Download = binding.ResolveDownload && binding.Download != nil
 		operation.SlotControl = binding.SlotControl != nil
 		operation.PendingIdentify = binding.Identify != nil
+		operation.ManagedPort = binding.Port != nil
 		operation.SerialRescue = binding.SerialRescue != nil && binding.Issued
 		if (operation.SlotControl || operation.SerialRescue) && !taskReceiptID.MatchString(connection.String) {
 			return false, missing

@@ -82,7 +82,8 @@ export function cardContent(d: Board, props: CardOptions): CardProps {
   } else if (observation && !d.alive) {
     status = managementStatuses[availability] || managementStatuses.unknown;
     tone = availability === 'online' ? 'live' : 'dead';
-  } else if (d.state === 'pending') { status = 'USB 临时身份'; tone = 'pending'; }
+  } else if (d.management_mode === 'port') { status = '接口模式'; tone = d.alive ? 'live' : 'dead'; }
+  else if (d.state === 'pending') { status = 'USB 临时身份'; tone = 'pending'; }
   else { status = d.alive ? '在线' : '历史设备'; tone = d.alive ? 'live' : 'dead'; }
 
   var connection = d.dev || ('上次连接 ' + (d.last_dev || '—'));

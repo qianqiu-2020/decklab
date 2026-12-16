@@ -292,6 +292,9 @@ func (s *Station) savePreferences(r request, p preferences, q stationtask.Prefer
 					profile.automatic = profile.automatic && probe.Mode == "linux"
 				}
 			}
+			if a.portID != "" {
+				profile.probe, profile.command, profile.automatic = "manual", "", false
+			}
 			a.profile.Store(&profile)
 		}
 	}
@@ -307,6 +310,9 @@ func (s *Station) probeSettings(r request) (object, error) {
 		return nil, problem(409, "连接已变化，请刷新后重试")
 	}
 	if r.data != nil && r.data["read"] != true {
+		if v.byPort() {
+			return nil, portModeIdentityError()
+		}
 		if text(r.data, "connection_id") != v.a.id {
 			return nil, problem(409, "连接已变化，请刷新后重试")
 		}

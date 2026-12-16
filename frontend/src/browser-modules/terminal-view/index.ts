@@ -697,7 +697,7 @@ function create(options: Options) {
     isCurrent: isCurrent, create: createView, dispose: disposeView,
     resize: resizeTerm, redraw: redrawTerminal, syncSerialSize: syncSerialSize, setFontSize: setFontSize,
     write: writeTerminalPayload, start: startStream, send: send, updateState: updateTerminalState,
-    setComposerReadonly, stageCommand
+    setComposerReadonly, stageCommand, draft:composer.draft, clearDraft:composer.clear
   };
 }
 

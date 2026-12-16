@@ -285,7 +285,7 @@ func (s *Station) saveSlots(r request, tx *stationconfig.Transaction, w *wiring)
 			delete(slots, k)
 			continue
 		}
-		if assigned[serial] || w.boards[serial].b == nil {
+		if assigned[serial] || w.boards[serial].b == nil && !w.ports[serial].live() {
 			return nil, problem(409, "请先确认板卡身份或解决重复绑定")
 		}
 		if item == nil {

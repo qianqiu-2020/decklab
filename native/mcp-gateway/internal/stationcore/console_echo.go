@@ -97,6 +97,9 @@ func (s *Station) finishEcho(ctx context.Context, p *echoProbe, serial string) (
 		if !current {
 			return nil, problem(409, "serial attachment changed during USB probe")
 		}
+		if a.portID != "" {
+			return nil, nil // USB may be observed independently, never bind this UART.
+		}
 		link := object{"connection_id": a.id, "by_path": a.port.Key, "serial": uart, "seen": epoch()}
 		switch {
 		case serial != "" && uart != "" && serial != uart:

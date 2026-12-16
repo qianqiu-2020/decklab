@@ -2,6 +2,7 @@ import {active as running, createClient, taskError} from '../tasks/client';
 import type {Hardware} from '../board-control/model';
 import type {DeviceReply} from '../device-directory/model';
 import {controllerId, number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots, wiringMode,
+  fixedPort, portConnections, wiringLabel,
   localSlotKey, type Binding, type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions,
   type SlotDiagnosis, type WiringDiagnosis, type Pairing} from './model';
 import {requestWiring} from './client';
@@ -11,7 +12,7 @@ import {WiringDialog} from './view';
 
 /* A draft belongs to a single scan and controller origin. */
 export function createControlSlots(browser: Window, onSaved: () => void) {
-  interface PendingDevice {key: string; connection_id: string}
+  interface PendingDevice {key: string; connection_id: string; managed?: boolean}
   interface TaskRecord {
     id: string;
     kind?: string;
@@ -59,12 +60,14 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
     dialog.className = guided ? 'wiring-dialog wiring-onboarding' : 'wiring-dialog';
     dialog.setAttribute('aria-labelledby', 'wiring-title');
     document.body.appendChild(dialog);
-    const title = guided ? '工位初始化向导' : serial ? '绑定控制槽位 · ' + serial : '工位接线';
+    const fixed = unrecognized?.managed ? unrecognized : null;
+    let title = guided ? '工位初始化向导' : serial ? '绑定控制槽位 · ' + serial : '工位接线';
     const state: WiringState = {get degraded() { return degraded; }, inventory:null, serial:serial || '', origin:'', token:'', scanId:'',
       groups:null, changes:new Map(), controller:'', controllers:[], query:'', handoff:null, busy:false, status:'',
       local:localDraft(null, serial || ''), networkOpen:true, stationOverview:!serial && !unrecognized,
       diagnoses:new Map(), pairings:new Map()};
     if (guideStep) state.guide = {autoSecure:secureAutomatically, step:guideStep, accessStatus:'正在查询中心登记和 HTTPS…', httpsOrigin:'', pendingKey:''};
+    if (fixed) unrecognized = null;
     let sequence = 0, revisionRequest = 0, historyRequest = 0;
     let accessTimer = 0, checkingAccess = false, accessGeneration = 0;
     const present = () => active === dialog && dialog.open;
@@ -533,7 +536,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         if (other.serial === state.serial) pending(other, '', false);
         else if (state.changes.get(other.key)?.serial === state.serial) state.changes.delete(other.key);
       }
-      pending(row, state.serial, row.serial === state.serial ? row.allow_agent : true);
+      pending(row, state.serial, row.serial === state.serial ? row.allow_agent : !fixedPort(state.serial));
     }
 
     async function scan(action: ScanSource) {
@@ -825,14 +828,14 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         if (!change) return [];
         const prior = inventory.bindings.find(binding => binding.serial === change.serial
           && (binding.origin !== state.origin || binding.key !== row.key));
-        const line = row.name + ' / ' + number(row) + ': ' + (row.serial || tr('未绑定')) + ' → ' + (change.serial || tr('未绑定'));
+        const line = row.name + ' / ' + number(row) + ': ' + (wiringLabel(inventory, row.serial) || tr('未绑定')) + ' → ' + (wiringLabel(inventory, change.serial) || tr('未绑定'));
         const priorChange = prior?.origin === state.origin && changes.get(prior.key);
         if (!prior || priorChange && priorChange.serial !== change.serial) return [line];
         const controller = inventory.controllers.find(item => item.origin === prior.origin
           && item.id === prior.key.split('/')[0]);
         changes.set(row.key, {...change, move_from:{origin:prior.origin, key:prior.key}});
         return [line, tr('解除旧接线 · ') + (controller?.name || prior.key.split('/')[0])
-          + ' / ' + prior.key.split('/')[1] + ' · ' + change.serial];
+          + ' / ' + prior.key.split('/')[1] + ' · ' + wiringLabel(inventory, change.serial)];
       });
       const moving = [...changes.values()].some(change => change.move_from);
       if (lines.length && (moving || !(confirmingHandoff(state) && changes.size === 1))
@@ -840,7 +843,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       state.busy = true;
       draw();
       try {
-        await api({action:'save', revision:inventory.revision, scan:state.scanId, changes:Object.fromEntries(changes)});
+        await api({action:'save', revision:inventory.revision, scan:state.scanId, changes:Object.fromEntries(changes), ...portConnections(inventory)});
         onSaved();
         if (!writable(inventory)) return;
         if (state.guide) {
@@ -861,7 +864,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       let payload: object;
       if (remove) {
         if (!savedLocal(inventory, draft.serial)
-          || !global.confirm(tr('移除开发板 ') + draft.serial + tr(' 的串口接线？'))) return;
+          || !global.confirm(tr('移除开发板 ') + wiringLabel(inventory, draft.serial) + tr(' 的串口接线？'))) return;
         payload = {action:'remove-serial', revision:inventory.revision, serial:draft.serial};
       } else {
         if (!canSaveLocal(inventory, draft)) return;
@@ -875,7 +878,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       state.status = '';
       draw();
       try {
-        await api(payload);
+        await api({...payload, ...portConnections(inventory)});
         onSaved();
         if (!writable(inventory)) return;
         if (state.guide) await nextBoard(remove ? '已移除接线。' : '已保存接线，可选择下一块板。');
@@ -1188,6 +1191,16 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       try {
         const inventory = await api<Inventory>({action:'list', serial:state.serial});
         if (!present() || generation !== sequence) return;
+        if (fixed) {
+          const port = inventory.managed_ports?.find(item => item.key === fixed.key && item.connection_id === fixed.connection_id);
+          if (!port) {
+            state.status = '设备连接已变化，请重新选择设备';
+            draw();
+            return;
+          }
+          state.serial = port.port_ref;
+          title = tr('绑定控制槽位') + ' · ' + wiringLabel(inventory, port.port_ref);
+        }
         const attachedController = inventory.serial_controllers?.find(item => item.key === unrecognized?.key
           && item.connection_id === unrecognized?.connection_id);
         if (recovering && unrecognized && !attachedController && !inventory.pending_uarts?.some(item =>

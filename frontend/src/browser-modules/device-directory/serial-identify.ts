@@ -37,6 +37,7 @@ export function mountSerialIdentify({button, dialog, directory, fetch, details, 
     if (!board?.alive || board.controller || board.dev !== port.dev ||
         board.connection_id !== port.connection_id || (board.serial || '') !== port.serial) return '串口连接已变化';
     if (board.busy || board.input_owner || board.capture_paused) return '串口已占用或暂停采集';
+    if (board.management_mode === 'port') return '接口模式不识别板号';
     if (board.probe_mode && board.probe_mode !== 'linux') return '仅支持标准 Linux 探测';
     return '';
   }
@@ -47,7 +48,7 @@ export function mountSerialIdentify({button, dialog, directory, fetch, details, 
     rows = [];
     for (const board of directory.visible()) {
       const {key, dev, connection_id, controller, alive, serial} = board;
-      if (!alive || !dev || controller || !key || !connection_id) continue;
+      if (!alive || !dev || controller || !key || !connection_id || board.management_mode === 'port') continue;
       rows.push({port:{key, dev, connection_id, serial:serial || ''}, selected:false,
         name:board.port_alias || board.attachment_label || (serial ? board.label || serial : '')});
     }

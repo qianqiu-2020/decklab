@@ -19,7 +19,7 @@ func (f *apiFixture) stageFile(t *testing.T, content []byte) object {
 }
 func (f *apiFixture) stageNamed(t *testing.T, name string, content []byte) object {
 	t.Helper()
-	init := object{"serial": "BOARD-1", "connection_id": f.a.id, "name": name, "size": len(content)}
+	init := object{"serial": f.a.serial(), "connection_id": f.a.id, "name": name, "size": len(content)}
 	info := f.call(t, "artifact-create", init, 200)["artifact"].(object)
 	id := text(info, "id")
 	if id == "" || info["state"] != "receiving" {
@@ -27,7 +27,7 @@ func (f *apiFixture) stageNamed(t *testing.T, name string, content []byte) objec
 	}
 	for i := 0; i < len(content); {
 		end := min(len(content), i+1<<20)
-		payload := object{"id": id, "serial": "BOARD-1", "offset": i, "data_b64": base64.StdEncoding.EncodeToString(content[i:end])}
+		payload := object{"id": id, "serial": f.a.serial(), "offset": i, "data_b64": base64.StdEncoding.EncodeToString(content[i:end])}
 		for range 2 {
 			if f.call(t, "artifact-append", payload, 200)["artifact"].(object)["received"] != float64(end) {
 				t.Fatal("wrong upload offset")
@@ -35,7 +35,7 @@ func (f *apiFixture) stageNamed(t *testing.T, name string, content []byte) objec
 		}
 		i = end
 	}
-	return f.call(t, "artifact-seal", object{"id": id, "serial": "BOARD-1"}, 200)["artifact"].(object)
+	return f.call(t, "artifact-seal", object{"id": id, "serial": f.a.serial()}, 200)["artifact"].(object)
 }
 func TestArtifactRequests(t *testing.T) {
 	f := apiStation(t, false)

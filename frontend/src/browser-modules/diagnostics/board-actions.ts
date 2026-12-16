@@ -2,18 +2,22 @@
 interface View {key: string; serial?: string; connectionId?: string}
 interface Board {
   registry_degraded?: boolean;
+  management_mode?: 'port' | 'board'; by_path?: string; controller?: unknown; port_alias?: string;
   key: string; serial?: string; connection_id?: string; label?: string; dev?: string; attachment_label?: string; alive?: boolean;
 }
 type Action = 'label' | 'switch-mode' | 'rescue';
 interface Heading extends View {missing: boolean; degraded?: boolean; label: string; port: string; alive: boolean}
 
 interface Options {
+  managePorts(): boolean;
+  setPortMode(enabled: boolean): void;
+  renamePort(path: string, connection: string, alias: string): Promise<void>;
   current(): View | null;
   isCurrent(view: View): boolean;
   board(key: string): Board | undefined;
   adopt(view: View, key: string, serial?: string, connectionId?: string): void;
   select(key: string): void;
-  refreshDevices(): void;
+  refreshDevices(): void | Promise<void>;
 }
 interface DeviceMenuOptions {
   current(): View | null;
@@ -24,6 +28,7 @@ interface DeviceMenuOptions {
   diagnostics(view: View): void;
 }
 interface Receipt {
+  management_mode?: string; by_path?: string;
   ok?: boolean; error?: string; label?: string; attachment_label?: string; device_key?: string;
   serial?: string; old_serial?: string; connection_id?: string; recovered?: boolean; note?: string; hint?: string;
 }
@@ -71,8 +76,8 @@ function actionKey(action: Action, view: View) {
 const icon = (name: string) => h('svg', {className:'icon', 'aria-hidden':'true'},
   h('use', {href:'/static/icons.svg#i-' + name}));
 
-function DeviceMenu({options, infoAvailable, infoExpanded, degraded}: {
-  degraded: boolean;
+function DeviceMenu({options, infoAvailable, infoExpanded, degraded, portMode}: {
+  degraded: boolean; portMode: boolean;
   options: DeviceMenuOptions; infoAvailable: boolean; infoExpanded: boolean;
 }) {
   return h(Fragment, null,
@@ -85,11 +90,11 @@ function DeviceMenu({options, infoAvailable, infoExpanded, degraded}: {
       }},
       h('button', {id:'b-info', type:'button', disabled:!infoAvailable,
         'aria-controls':'d-info', 'aria-expanded':String(infoExpanded), onClick:options.toggleInfo}, icon('info'), '设备信息'),
-      h('button', {id:'b-identify', type:'button', disabled:degraded, title:'自动登录并读取板子序列号 / IP / sshd',
+      h('button', {id:'b-identify', type:'button', hidden:portMode, disabled:degraded || portMode, title:'自动登录并读取板子序列号 / IP / sshd',
         onClick:options.identify}, icon('scan'), '识别设备'),
       h('span', {id:'web-share-device-control', style:'display:contents'}),
       h('hr', null),
-      h('button', {id:'b-probe-settings', type:'button', disabled:degraded, onClick:options.probeSettings}, icon('adjustments-horizontal'), '探测设置'),
+      h('button', {id:'b-probe-settings', type:'button', hidden:portMode, disabled:degraded || portMode, onClick:options.probeSettings}, icon('adjustments-horizontal'), '探测设置'),
       h('span', {id:'terminal-board-reconnect', style:'display:contents'}),
       h('button', {id:'b-device-diagnostics', type:'button', 'aria-haspopup':'dialog', onClick:() => {
         const view = options.current();
@@ -100,10 +105,15 @@ function DeviceMenu({options, infoAvailable, infoExpanded, degraded}: {
 function mountMenu(options: DeviceMenuOptions) {
   const host = byId('terminal-device-actions');
   const panel = byId('d-info');
-  let infoAvailable = false, infoExpanded = false, degraded = false;
-  const paint = () => render(h(DeviceMenu, {options, infoAvailable, infoExpanded, degraded}), host);
+  let infoAvailable = false, infoExpanded = false, degraded = false, portMode = false;
+  const paint = () => render(h(DeviceMenu, {options, infoAvailable, infoExpanded, degraded, portMode}), host);
   paint();
   return {
+    setPortMode(value: boolean) {
+      if (value === portMode) return;
+      portMode = value;
+      paint();
+    },
     setDegraded(value: boolean) {
       if (value === degraded) return;
       degraded = value;
@@ -135,18 +145,28 @@ function bind(options: Options) {
 
   function paint() {
     const board = heading;
+    const current = board && options.board(board.key);
+    const managed = current?.management_mode === 'port';
+    const canManage = !!(options.managePorts() && current?.management_mode && current.by_path && current.alive
+      && !current.controller && current.connection_id && current.connection_id === board?.connectionId);
+    options.setPortMode(managed);
     const busy = (action: Action) => !board || !!board.missing || !!board.degraded || pending.has(actionKey(action, board));
     render(h(Fragment, null,
       h('button', {id:'d-name', className:'nm', type:'button', title:'点击修改设备名称',
-        disabled:busy('label'), onClick:rename}, board?.label || '—'),
+        disabled:busy('label') || managed && !canManage, onClick:rename}, board?.label || '—'),
       h('span', {id:'d-dev', className:'k'}, board?.degraded ? translate('注册库响应慢，暂时无法写入，请等待恢复') : board ? board.port : '—'),
-      h('span', {id:'d-key', className:'k'}, board ? board.serial ? 'SN ' + board.serial : board.key : '—')), identityHost);
-    render(h('button', {id:'b-switch', type:'button', hidden:!board?.serial || !board.alive, disabled:busy('switch-mode'),
-      title:'在同一串口位置更换开发板前点击；旧身份立即离线，新日志先进入待识别目录', onClick:switchBoard},
+      h('span', {id:'d-key', className:'k'}, managed ? '接口模式' : board ? board.serial ? 'SN ' + board.serial : board.key : '—')), identityHost);
+    render(h('button', {id:'b-switch', type:'button', hidden:managed ? !canManage : !board?.serial || !board.alive, disabled:busy('switch-mode'),
+      title:managed ? '在同一接口上换板并开始新的连接记录' : '在同一串口位置更换开发板前点击；旧身份立即离线，新日志先进入待识别目录',
+      onClick:() => switchBoard()},
       icon('switch'), '换板'), switchHost);
-    render(h('button', {id:'b-rescue', type:'button', disabled:busy('rescue'),
-      title:'执行 USB 软解绑与重新绑定，会暂时中断该设备连接', onClick:rescueSerial},
-      icon('plug-connected'), '重新连接串口'), reconnectHost);
+    render(h(Fragment, null,
+      h('button', {id:'b-management-mode', type:'button', hidden:!canManage, disabled:!canManage || busy('switch-mode'),
+        onClick:() => switchBoard(managed ? 'board' : 'port')},
+        icon('switch'), managed ? '切换为板卡模式' : '切换为接口模式'),
+      h('button', {id:'b-rescue', type:'button', disabled:busy('rescue'),
+        title:'执行 USB 软解绑与重新绑定，会暂时中断该设备连接', onClick:rescueSerial},
+        icon('plug-connected'), '重新连接串口')), reconnectHost);
   }
 
   function show(view: View, board?: Board) {
@@ -206,13 +226,21 @@ function bind(options: Options) {
     const target = snapshot('label');
     if (!target) return;
     const {view, key, serial, connectionId, lock} = target;
-    const question = serial ? '修改设备标签（日志目录仍为设备序列号）'
+    const board = options.board(key);
+    const managed = board?.management_mode === 'port';
+    const question = managed ? '修改接口别名，换板后仍沿用' : serial ? '修改设备标签（日志目录仍为设备序列号）'
       : '修改串口标签（1–64 位字母、数字、点、下划线或连字符，不改变设备身份）';
-    const label = window.prompt(translate(question), heading?.label || options.board(key)?.label || '');
-    if (!label || !target.matches()) return;
+    const label = window.prompt(translate(question), managed ? board.port_alias || '' : heading?.label || board?.label || '');
+    if (label === null || !label && !managed || !target.matches()) return;
     pending.add(lock);
     paint();
     try {
+      if (managed) {
+        if (!options.managePorts() || !board.by_path || !connectionId) return;
+        await options.renamePort(board.by_path, connectionId, label.trim());
+        options.refreshDevices();
+        return;
+      }
       const result = await post('/api/label', {key, serial, connection_id:connectionId, label});
       if (!target.matches()) return;
       if (!result.ok) { showTerminalStatus(' 改名失败：' + (result.error || '')); return; }
@@ -235,20 +263,51 @@ function bind(options: Options) {
     }
   }
 
-  async function switchBoard() {
+  async function switchBoard(mode?: 'port' | 'board') {
     const target = snapshot('switch-mode');
-    if (!target?.serial) return;
+    if (!target) return;
     const {view, key, serial, connectionId, lock} = target;
-    const question = translate('确认换板？当前板卡的串口和刷机关联将解除。');
-    if (!window.confirm(question + '\n' + (heading?.label || options.board(key)?.label || key) + ' · SN ' + serial) || !target.matches()) return;
+    const board = options.board(key);
+    const managed = board?.management_mode === 'port';
+    const portAction = !!mode || managed;
+    const path = board?.by_path;
+    if (portAction ? !options.managePorts() || !path || board.controller || !connectionId : !serial) return;
+    const message = mode === 'port'
+      ? '切换为接口模式？此接口将停止识别板号，按连接分开记录日志。原板卡离线，固定控制槽位跟随接口，需重新授权自动控制。'
+      : mode === 'board' ? '切换为板卡模式？将解除接口的控制槽位绑定。请重新识别当前板卡。'
+      : managed ? '确认此接口已换板？将保留别名和固定接线，开始新的连接记录。'
+      : '确认换板？当前板卡的串口和刷机关联将解除。';
+    let question = translate(message) + '\n' + (heading?.label || board?.label || key);
+    if (serial) question += ' · SN ' + serial;
+    if (portAction) question += '\n' + path;
+    if (mode === 'port' && /^COM\d+$/i.test(path || '')) question += '\n' + translate('此工位仅提供 COM 号，系统复用该号码时设置也会沿用。');
+    if (!window.confirm(question) || !target.matches()) return;
+    if (portAction && (!options.managePorts() || options.board(key)?.by_path !== path)) return;
     pending.add(lock);
     paint();
-    const waiting = showTerminalStatus(' 正在解除串口和刷机关联…');
+    const waiting = showTerminalStatus(portAction ? translate('正在更新接口…') : ' 正在解除串口和刷机关联…');
     try {
-      const result = await post('/api/switch-mode', {key, serial, connection_id:connectionId, actor:'web'});
+      const result = await post('/api/switch-mode', {key, serial, connection_id:connectionId, actor:'web',
+        ...(portAction ? {by_path:path, management_mode:mode} : {})});
       if (!options.isCurrent(view)) return;
       if (!result.ok || !result.device_key) {
         if (target.matches()) showTerminalStatus(' 进入换板模式失败：' + (result.error || ''));
+        return;
+      }
+      if (portAction) {
+        // A rotation can keep the same key. Reopen only the exact new
+        // connection returned by the collector, never the old terminal.
+        await options.refreshDevices();
+        const next = options.board(result.device_key);
+        if (!options.isCurrent(view)) return;
+        if (result.by_path !== path || result.management_mode !== (mode || 'port') ||
+            !next?.alive || next.by_path !== path || !result.connection_id || result.connection_id === connectionId ||
+            next.connection_id !== result.connection_id || next.management_mode !== result.management_mode) {
+          showTerminalStatus(changed);
+          return;
+        }
+        options.select(next.key);
+        showTerminalStatus(translate(mode === 'board' ? '已切换为板卡模式，请识别设备' : '已按接口管理，新的连接记录已开始'));
         return;
       }
       if (result.old_serial && result.old_serial !== serial) {
@@ -338,7 +397,7 @@ function bind(options: Options) {
     }
   }
   paint();
-  return {show, updateBoard, updatePort, clear};
+  return {show, updateBoard, updatePort, clear, refreshAccess:paint};
 }
 
 export const boardActions = {bind, mountMenu};

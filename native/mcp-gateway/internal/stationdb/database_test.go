@@ -273,7 +273,7 @@ func TestBackupFailureCannotAdoptOrSkipForeignKeyCheck(t *testing.T) {
 // independently check every input schema as well as the upgraded database.
 // This covers the unversioned case, both audit policies and old grants without
 // importing or executing any code from an old release.
-func checkSchema(t *testing.T, db *sql.DB, want string, withCancellations bool) {
+func checkSchema(t *testing.T, db *sql.DB, want string, withExtensions bool) {
 	t.Helper()
 	rows, err := db.Query("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type,name")
 	if err != nil {
@@ -281,15 +281,22 @@ func checkSchema(t *testing.T, db *sql.DB, want string, withCancellations bool) 
 	}
 	defer rows.Close()
 	h := sha256.New()
-	var foundCancellations bool
+	var foundCancellations, foundPorts bool
 	for rows.Next() {
 		var kind, name, ddl string
 		if err = rows.Scan(&kind, &name, &ddl); err != nil {
 			t.Fatal(err)
 		}
 		normalized := strings.Join(strings.Fields(strings.ToLower(ddl)), " ")
-		// Preserve every historical digest. Verify the new additive table
+		// Preserve every historical digest. Verify new additive tables
 		// separately on both fresh upgrades and reopens of current files.
+		if name == "managed_ports" {
+			if kind != "table" || normalized != "create table managed_ports(path text primary key, id text unique not null, connection_id text unique not null)" {
+				t.Fatal(ddl)
+			}
+			foundPorts = true
+			continue
+		}
 		if name == "task_cancellations" {
 			if kind != "table" || normalized != "create table task_cancellations(task_id text primary key references tasks(id) on delete cascade, requested_at real not null)" {
 				t.Fatal(ddl)
@@ -302,8 +309,8 @@ func checkSchema(t *testing.T, db *sql.DB, want string, withCancellations bool) 
 	if err = rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if foundCancellations != withCancellations {
-		t.Fatalf("cancellation table present=%t, wanted %t", foundCancellations, withCancellations)
+	if foundCancellations != withExtensions || foundPorts != withExtensions {
+		t.Fatalf("task_cancellations present=%t, managed_ports present=%t, wanted both %t", foundCancellations, foundPorts, withExtensions)
 	}
 	if got := fmt.Sprintf("%x", h.Sum(nil)); got != want {
 		t.Fatalf("schema digest %s, expected %s", got, want)

@@ -129,7 +129,8 @@ func parseSerialBoardReceipt(raw json.RawMessage) (adbBoardReceipt, *serialBoard
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if !canonicalBoardReceiptFields(raw) || decoder.Decode(&value) != nil ||
-		len(value.Command) == 0 || len(value.Command) > 2048 || !boardLeaseID.MatchString(value.ReservationID) ||
+		len(value.Command) == 0 || len(value.Command) > 2048 ||
+		!boardLeaseID.MatchString(value.ReservationID) && !taskReceiptID.MatchString(value.ReservationID) ||
 		len(value.Stdout) > 3*4096 || !value.validInput() {
 		return adbBoardReceipt{}, nil, false
 	}

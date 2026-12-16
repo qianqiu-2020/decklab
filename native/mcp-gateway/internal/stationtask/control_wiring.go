@@ -48,7 +48,7 @@ func checkControlWiring(ctx context.Context, conn *sql.Conn, targets map[string]
 	for serial, assigning := range targets {
 		// Permit removal of a stale configured identifier that is no longer
 		// a registered serial. New bindings require a confirmed board.
-		if len(serial) == 0 || len(serial) > 100 || assigning && !validRegistrySerial(serial) {
+		if len(serial) == 0 || len(serial) > 100 || assigning && !validRegistrySerial(serial) && !IsPortControlKey(serial) {
 			return &QueueFailure{400, "请选择清单中的槽位和板卡"}
 		}
 	}
@@ -70,6 +70,12 @@ func checkControlWiring(ctx context.Context, conn *sql.Conn, targets map[string]
 			}
 		}
 		for _, serial := range slices.Sorted(maps.Keys(targets)) {
+			if IsPortControlKey(serial) {
+				if err := checkPortWiring(ctx, tx, serial); err != nil {
+					return false, err
+				}
+				continue
+			}
 			if targets[serial] {
 				var known bool
 				err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM boards WHERE serial=?

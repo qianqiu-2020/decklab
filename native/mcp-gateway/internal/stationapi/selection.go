@@ -62,7 +62,8 @@ func Select(directory Object, selector string) (Attachment, error) {
 				return Attachment{}, selectorError(409, "port-ambiguous", "More than one board is attached to port %s in this grant", alias)
 			}
 			chosen, _ = matches[0].(Object)
-			if chosen["port_addressable"] == false || comName.MatchString(str(chosen, "by_path")) {
+			if chosen["port_addressable"] == false || comName.MatchString(str(chosen, "by_path")) &&
+				(chosen["management_mode"] != "port" || chosen["port_addressable"] != true) {
 				return Attachment{}, selectorError(400, "port-not-addressable", "Port %s is only identified by a Windows COM name; it cannot be addressed by alias", alias)
 			}
 			byPort = true

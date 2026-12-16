@@ -156,9 +156,14 @@ func TestFileTask(t *testing.T) {
 }
 
 func TestSmallSerialUploadOnMinimalShell(t *testing.T) {
-	for _, mode := range []string{"minimal", "missing-count", "no-byte-reader"} {
+	for _, mode := range []string{"minimal", "managed-port", "missing-count", "no-byte-reader"} {
 		t.Run(mode, func(t *testing.T) {
 			f := apiStation(t, false)
+			if mode == "managed-port" {
+				f.a = f.changeMode(t, f.a, "port")
+				f.v.feed(t, "~ # ")
+				awaitBytes(t, f.a, "~ # ")
+			}
 			prefix := `head(){ return 127; }; sha256sum(){ return 127; }; base64(){ return 127; }
 od(){ return 127; }; hexdump(){ return 127; }; dd(){ return 127; }
 `
@@ -180,8 +185,9 @@ od(){ return 127; }; hexdump(){ return 127; }; dd(){ return 127; }
 			a := f.stageFile(t, data)
 			path := filepath.Join(t.TempDir(), "sample.bat")
 			id := f.submitFile(t, object{"kind": "file-upload", "client_id": "first", "connection_id": f.a.id,
-				"serial": "BOARD-1", "path": path, "channel": "serial", "request_id": randomID(), "artifact_id": a["id"]})
-			if mode == "minimal" {
+				"serial": f.a.serial(), "path": path, "channel": "serial", "request_id": randomID(), "artifact_id": a["id"]})
+			success := mode == "minimal" || mode == "managed-port"
+			if success {
 				result := f.fileResult(t, id)
 				if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, data) || result["sha256"] != a["sha256"] {
 					t.Fatal("unverified serial upload", err)
@@ -196,7 +202,7 @@ od(){ return 127; }; hexdump(){ return 127; }; dd(){ return 127; }
 				}
 			}
 			files, err := os.ReadDir(filepath.Dir(path))
-			if err != nil || len(files) > 0 && (mode != "minimal" || len(files) != 1) {
+			if err != nil || len(files) > 0 && (!success || len(files) != 1) {
 				t.Fatal("unexpected files after upload", err, files)
 			}
 		})

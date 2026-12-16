@@ -55,6 +55,7 @@ var boardUSBPort = regexp.MustCompile(`^(?:[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9
 
 type boardAdmission struct {
 	desktopAdmission
+	Port               *PortTarget             `json:"managed_port,omitempty"`
 	Kind               string                  `json:"kind"`
 	USBPort            string                  `json:"usb_port"`
 	Proof              *boardLeaseProof        `json:"proof"`
@@ -90,6 +91,7 @@ type boardTransition struct {
 }
 
 type boardTaskBinding struct {
+	Port                 *PortTarget             `json:"managed_port,omitempty"`
 	Attempt              string                  `json:"attempt_id"`
 	LeaseID              string                  `json:"board_lease_id"`
 	LeaseRevision        int64                   `json:"board_lease_generation"`
@@ -138,6 +140,16 @@ func validBoardCommandPort(kind, port, serial string) bool {
 }
 
 func (binding boardTaskBinding) valid(serial, kind string) bool {
+	if binding.Port != nil {
+		return binding.Port.valid(kind) && serial == "" && requestIDPattern.MatchString(binding.Attempt) &&
+			binding.LeaseID == "" && binding.LeaseRevision == 0 && binding.USBPort == "" && !binding.Offline &&
+			binding.Batch == nil && binding.Identify == nil && binding.IdentifiedSerial == "" && binding.Association == nil &&
+			binding.AssociationSnapshot == "" && binding.SlotControl == nil && binding.SlotEvidence == nil &&
+			binding.SerialRescue == nil && binding.Remote == nil && binding.CaseRun == nil &&
+			!binding.ResolveDownload && !binding.USBOnly && binding.Download == nil &&
+			(!binding.ControlCleanupFailed || controlTaskKind(kind)) &&
+			(binding.InputArtifact == "" || kind == serialBoardTask && artifactID.MatchString(binding.InputArtifact))
+	}
 	if binding.Batch != nil && (binding.SlotControl == nil || kind != controlDownloadKind || serial != "" ||
 		binding.Issued || binding.SlotEvidence != nil || !binding.Batch.valid()) {
 		return false
@@ -283,6 +295,16 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 	}
 	admission := req.desktopAdmission
+	if req.Port != nil {
+		if !req.Port.valid(req.Kind) || req.Serial != "" || req.Proof != nil || req.Offline ||
+			req.ResolveDownload || req.DownloadUSBOnly || req.USBPort != "" || req.Remote != nil ||
+			req.SlotControl != nil || req.Identify != nil || req.Association != nil || req.SerialRescue != nil || req.CaseRun != nil {
+			return desktopAdmissionResult{}, &QueueFailure{400, "invalid port task target"}
+		}
+		// Only the generic admission validator needs a nonempty serial.
+		// Persist the live connection and leave the board serial empty.
+		admission.Serial = req.ConnectionID
+	}
 	if req.DownloadUSBOnly {
 		// A USB-only download is owner-only, requires no console connection.
 		if req.Kind != controlDownloadKind || !req.ResolveDownload || req.Actor != "web" || req.DownloadMaintainer ||
@@ -402,7 +424,11 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		case "busy":
 			return reply, &QueueFailure{429, "too many active tasks"}
 		}
-		if (req.Identify != nil || req.SerialRescue != nil) && req.Serial == "" {
+		if req.Port != nil {
+			if err := req.Port.validate(ctx, tx, req.ConnectionID, ""); err != nil {
+				return reply, err
+			}
+		} else if (req.Identify != nil || req.SerialRescue != nil) && req.Serial == "" {
 			if err := validateUnboundUART(ctx, tx, req.ConnectionID, ""); err != nil {
 				return reply, err
 			}
@@ -452,13 +478,16 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		var pendingTask string
 		if err := tx.QueryRowContext(ctx, `SELECT t.id FROM tasks t JOIN task_targets x ON x.task_id=t.id
 			WHERE t.kind IN (?,'file-upload','file-download','file-copy') AND t.state IN ('queued','running') AND x.serial=?
-			ORDER BY t.created,t.id LIMIT 1`, desktopTaskKind, req.Serial).Scan(&pendingTask); err == nil {
+			AND (?=0 OR x.connection_id=?)
+			ORDER BY t.created,t.id LIMIT 1`, desktopTaskKind, req.Serial, req.Port != nil, req.ConnectionID).Scan(&pendingTask); err == nil {
 			return reply, &resourceTaskConflict{QueueFailure: &QueueFailure{423, "board task is still active"}, TaskID: pendingTask}
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return reply, err
 		}
 		resources := boardResources(req.Serial, req.USBPort)
-		if req.SerialRescue != nil {
+		if req.Port != nil {
+			resources = req.Port.resources(req.ConnectionID)
+		} else if req.SerialRescue != nil {
 			if req.Serial != "" {
 				if err := checkBoardHolds(ctx, tx, req.Serial); err != nil {
 					return reply, err
@@ -516,7 +545,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 		accepted := boardTaskBinding{Attempt: req.RequestID, USBPort: req.USBPort, Offline: req.Offline, Remote: req.Remote, Identify: req.Identify,
 			ResolveDownload: req.ResolveDownload, CaseRun: caseRun, SlotControl: req.SlotControl,
-			Association: association, SerialRescue: req.SerialRescue, USBOnly: req.DownloadUSBOnly}
+			Association: association, SerialRescue: req.SerialRescue, USBOnly: req.DownloadUSBOnly, Port: req.Port}
 		if req.Proof != nil {
 			accepted.LeaseID, accepted.LeaseRevision = req.Proof.ID, req.Proof.Generation
 		}
@@ -837,7 +866,11 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 		row.Outcome = journalOutcome(previous)
 		row.CleanupConfirmed = boardCleanup(previous)
 		now := desktopJournalTime()
-		resources := boardResources(serial, binding.USBPort)
+		resources := binding.controlResources(serial, connection)
+		reservationID := binding.LeaseID
+		if binding.Port != nil {
+			reservationID = req.TaskID // the UART reservation belongs to this task
+		}
 		staged := binding.InputArtifact != ""
 		if req.Event == "issue" || req.Event == "stage-input" || req.Event == "discard-input" {
 			// Discard is allowed after cancellation, but can only attest cleanup
@@ -850,13 +883,18 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 				(req.Event == "stage-input" && staged || req.Event == "discard-input" && !staged) {
 				return false, &QueueFailure{409, "task changed before dispatch"}
 			}
-			if req.Proof == nil || req.Proof.ID != binding.LeaseID || req.Proof.Generation != binding.LeaseRevision {
+			if binding.Port != nil {
+				if req.Proof != nil {
+					return false, invalid
+				}
+				if err := binding.Port.validate(ctx, tx, connection, req.TaskID); err != nil {
+					return false, err
+				}
+			} else if req.Proof == nil || req.Proof.ID != binding.LeaseID || req.Proof.Generation != binding.LeaseRevision {
 				return false, &QueueFailure{423, "board execution lease no longer matches the accepted task"}
-			}
-			if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
+			} else if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
 				return false, err
-			}
-			if err := requireBoardLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
+			} else if err := requireBoardLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
 				return false, err
 			}
 			for _, name := range resources {
@@ -892,12 +930,12 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 				(parsed.receipt.SerialWindow.ConnectionID != connection || parsed.receipt.SerialWindow.StartOff == nil)) {
 				return false, &QueueFailure{409, "board receipt target changed"}
 			}
-			if parsed.receipt.ReservationID != nil && *parsed.receipt.ReservationID != binding.LeaseID {
+			if parsed.receipt.ReservationID != nil && *parsed.receipt.ReservationID != reservationID {
 				return false, &QueueFailure{409, "board receipt lease changed"}
 			}
 			if raw := parsed.values["reservation_id"]; raw != nil {
 				var reservation string
-				if json.Unmarshal(raw, &reservation) != nil || reservation != binding.LeaseID {
+				if json.Unmarshal(raw, &reservation) != nil || reservation != reservationID {
 					return false, &QueueFailure{409, "board receipt lease changed"}
 				}
 			}
@@ -1005,7 +1043,7 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 				outcome = "observed"
 			}
 		}
-		value["reservation_id"] = json.RawMessage(strconv.Quote(binding.LeaseID))
+		value["reservation_id"] = json.RawMessage(strconv.Quote(reservationID))
 		value["_task_outcome"] = json.RawMessage(strconv.Quote(outcome))
 		encoded, err := json.Marshal(value)
 		if err != nil {

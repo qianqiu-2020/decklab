@@ -9,7 +9,7 @@ import {draw as drawControls, launchers} from './view';
 
 const browser: Window = window;
 
-export type OpenControlSlots = (serial?: string, pending?: {key: string; connection_id: string} | null,
+export type OpenControlSlots = (serial?: string, pending?: {key: string; connection_id: string; managed?: boolean} | null,
   details?: ((id: string) => void) | null, targetPort?: string) => void;
 
 export interface BoardControlOptions<CurrentView extends View> {
@@ -19,6 +19,7 @@ export interface BoardControlOptions<CurrentView extends View> {
   canBind?(): boolean;
   openSlots: OpenControlSlots;
   portName?(key: string): string | undefined;
+  managedPort?(key: string, connectionId: string): boolean;
   onTask?(): void;
   notice?(message: string, view: CurrentView | null, taskId: string): void;
   openTaskDetails?(view: CurrentView | null, id: string): void;
@@ -71,7 +72,7 @@ function create<CurrentView extends View>(options: BoardControlOptions<CurrentVi
     observed = capability;
     retryCapabilities = false;
     drawLaunchers(capability);
-    if (!view?.serial || !view.connectionId || view.registryDegraded) return;
+    if (!view?.connectionId || view.registryDegraded || (!view.serial && !options.managedPort?.(view.key, view.connectionId))) return;
     readHardware(view).then(data => {
       if (!current(capability)) return;
       capability.wiring = data.wiring;
@@ -104,7 +105,8 @@ function create<CurrentView extends View>(options: BoardControlOptions<CurrentVi
     const currentView = options.getView();
     if (!view?.connectionId || scope(currentView) !== scope(view) || !owner()) return;
     const details = options.openTaskDetails;
-    options.openSlots(view.serial, view.serial ? null : {key:view.key, connection_id:view.connectionId},
+    const managed = options.managedPort?.(view.key, view.connectionId);
+    options.openSlots(view.serial, view.serial ? null : {key:view.key, connection_id:view.connectionId, ...(managed ? {managed} : {})},
       details ? id => details(null, id) : null, options.portName?.(view.key));
   }
   async function submit(selection: Selection, action: Action) {
@@ -120,7 +122,7 @@ function create<CurrentView extends View>(options: BoardControlOptions<CurrentVi
     const query = new URLSearchParams({key:view.key, serial:view.serial || '', connection_id:view.connectionId});
     const resolve = action === 'enter-download' && capability.verifyUSB && selection.verifyUSB;
     const kind = 'hardware-' + action;
-    const matches = (task: Task) => task.targets?.length === 1 && task.targets[0]?.serial === view.serial
+    const matches = (task: Task) => task.targets?.length === 1 && (task.targets[0]?.serial || '') === (view.serial || '')
       && task.targets[0]?.connection_id === view.connectionId;
     try {
       const receipt = await client.start({key:view.key, serial:view.serial, connection_id:view.connectionId,

@@ -159,6 +159,7 @@ func (s *Station) editAliases(ports map[string]string, d object) error {
 	_, one := d["connection_id"]
 	guarded := rev || remove || multi || one
 	live, history := map[string]string{}, map[string]bool{}
+	managed := map[string]bool{}
 	if guarded {
 		if text(d, "revision") == "" {
 			return problem(400, "缺少接口别名版本")
@@ -170,6 +171,7 @@ func (s *Station) editAliases(ports map[string]string, d object) error {
 		for _, v := range rows {
 			if v.live() {
 				live[v.a.port.Key] = v.connection()
+				managed[v.a.port.Key] = v.byPort()
 			} else if v.b != nil {
 				history[v.b.record.LastPath] = true
 			}
@@ -194,7 +196,7 @@ func (s *Station) editAliases(ports map[string]string, d object) error {
 			}
 			for i, key := range keys {
 				id, _ := ids[i].(string)
-				if id == "" || transientCOM.MatchString(key) {
+				if id == "" || transientCOM.MatchString(key) && !managed[key] {
 					return problem(400, "接口编号需要当前可寻址的连接")
 				}
 				if live[key] != id {

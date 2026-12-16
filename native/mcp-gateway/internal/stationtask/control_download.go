@@ -115,6 +115,9 @@ func (d controlDownloadBinding) valid() bool {
 }
 
 func (binding boardTaskBinding) controlResources(serial, connection string) []string {
+	if binding.Port != nil {
+		return binding.Port.resources(connection)
+	}
 	if binding.SerialRescue != nil {
 		return binding.SerialRescue.resources(serial, connection)
 	}

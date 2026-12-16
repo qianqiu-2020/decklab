@@ -251,6 +251,9 @@ func (j *job) bindIdentity(info object, ev stationuart.IdentityEvidence, pairing
 }
 
 func (s *Station) installBoard(ctx context.Context, v view, old *board, serial, source string, valid func() bool, commit func() (*stationtask.BoardRecord, error)) error {
+	if v.byPort() {
+		return portModeIdentityError()
+	}
 	a := v.a
 	path, e := ArchiveComponent(serial, source)
 	if e != nil {

@@ -43,6 +43,8 @@ type wiring struct {
 	revision          string
 	hardware, network object
 	boards            map[string]view
+	ports             map[string]view
+	aliases           map[string]string
 	controllers       map[string]*attachment
 	pending           []object
 }
@@ -53,6 +55,7 @@ func (s *Station) wiringSnapshot(cfg *stationconfig.Snapshot) (*wiring, error) {
 		return nil, e
 	}
 	w := &wiring{revision: cfg.Revision, hardware: doc, network: child(doc, "home_assistant"), boards: map[string]view{}, controllers: map[string]*attachment{}, pending: []object{}}
+	w.ports, w.aliases = map[string]view{}, s.portAliases()
 	byID := map[string]int{}
 	rows, _ := s.views()
 	for _, v := range rows {
@@ -70,6 +73,8 @@ func (s *Station) wiringSnapshot(cfg *stationconfig.Snapshot) (*wiring, error) {
 				w.controllers[v.key()] = a
 				byID[id]++
 			}
+		} else if v.byPort() {
+			w.ports[v.controlKey()] = v
 		} else {
 			w.pending = append(w.pending, object{"key": v.key(), "connection_id": v.connection(), "port": a.port.Device})
 		}
@@ -82,7 +87,7 @@ func (s *Station) wiringSnapshot(cfg *stationconfig.Snapshot) (*wiring, error) {
 	slices.SortFunc(w.pending, func(a, b object) int { return strings.Compare(text(a, "port"), text(b, "port")) })
 	return w, nil
 }
-func (w *wiring) online(serial string) bool { return w.boards[serial].live() }
+func (w *wiring) online(serial string) bool { return w.boards[serial].live() || w.ports[serial].live() }
 func (w *wiring) summary() object {
 	boards := []object{}
 	for serial, v := range w.boards {
@@ -104,7 +109,21 @@ func (w *wiring) summary() object {
 		}
 		return strings.Compare(text(a, "serial"), text(b, "serial"))
 	})
-	return object{"revision": w.revision, "connections": append([]string{}, keys(w.network)...), "boards": boards}
+	out := object{"revision": w.revision, "connections": append([]string{}, keys(w.network)...), "boards": boards}
+	if len(w.ports) > 0 {
+		ports := []object{}
+		for _, ref := range slices.Sorted(maps.Keys(w.ports)) {
+			v := w.ports[ref]
+			label := w.aliases[v.a.port.Key]
+			if label == "" {
+				label = v.a.port.Device
+			}
+			ports = append(ports, object{"port_ref": ref, "key": v.key(), "connection_id": v.connection(),
+				"label": label, "uart": v.a.port.Device, "by_path": v.a.port.Key})
+		}
+		out["managed_ports"] = ports
+	}
+	return out
 }
 func (s *Station) listSlots(w *wiring, serial string) object {
 	out := w.summary()
@@ -238,6 +257,20 @@ func (s *Station) commitWiring(r request, tx *stationconfig.Transaction, edited 
 	if e := validateWiring(edited); e != nil {
 		return nil, e
 	}
+	// The hardware revision alone does not change on unplug or board swap.
+	// Tie each affected physical connection to the operator's original list.
+	var ports []view
+	for ref := range targets {
+		if !stationtask.IsPortControlKey(ref) {
+			continue
+		}
+		id := text(child(r.data, "port_connections"), ref)
+		v, err := s.selectView("", "", id)
+		if err != nil || !v.byPort() || v.controlKey() != ref {
+			return nil, staleWiring()
+		}
+		ports = append(ports, v)
+	}
 	saved := stationconfig.Clone(tx.Saved)
 	ensure(saved, "documents")["hardware"] = edited
 	check := func() error {
@@ -246,6 +279,14 @@ func (s *Station) commitWiring(r request, tx *stationconfig.Transaction, edited 
 		}
 		if e := r.ctx.Err(); e != nil {
 			return e
+		}
+		for _, v := range ports {
+			if !v.live() || !s.current(v) || !stationuart.Attached(s.config.Directory, v.a.port) {
+				return staleWiring()
+			}
+			if v.a.operation.Load() != nil || v.a.transfer.Load() != nil || v.a.input.owner() != nil {
+				return problem(423, "所选接口仍在使用，请释放后再改接线")
+			}
 		}
 		if guard != nil {
 			return guard()
@@ -334,7 +375,7 @@ func (s *Station) editController(r request, tx *stationconfig.Transaction, w *wi
 	edited := stationconfig.Clone(w.hardware)
 	boards := ensure(edited, "boards")
 	old := serialBinding(edited, serial)
-	fields := []string{"action", "actor", "client_id", "revision", "serial"}
+	fields := []string{"action", "actor", "client_id", "revision", "serial", "port_connections"}
 	if assigning {
 		fields = append(fields, "controller_key", "connection_id", "slot", "allow_agent", "fallback")
 	}
@@ -353,6 +394,9 @@ func (s *Station) editController(r request, tx *stationconfig.Transaction, w *wi
 			return nil, problem(404, "这块板没有已保存的串口接线")
 		}
 		delete(child(boards, serial), "control")
+		if stationtask.IsPortControlKey(serial) && len(child(boards, serial)) == 0 {
+			delete(boards, serial)
+		}
 	} else {
 		if !w.online(serial) {
 			return nil, problem(409, "请先连接要绑定的开发板")

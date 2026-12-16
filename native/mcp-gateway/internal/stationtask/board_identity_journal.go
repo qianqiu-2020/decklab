@@ -59,7 +59,7 @@ func validRegistryLabel(label string) bool {
 }
 
 func validRegistrySerial(serial string) bool {
-	return serial != "" && len(serial) <= 100 && strings.TrimSpace(serial) == serial &&
+	return serial != "" && len(serial) <= 100 && !IsPortControlKey(serial) && strings.TrimSpace(serial) == serial &&
 		!strings.ContainsFunc(serial, func(ch rune) bool { return ch < 32 })
 }
 

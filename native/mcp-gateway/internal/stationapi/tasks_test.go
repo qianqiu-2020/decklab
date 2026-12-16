@@ -38,6 +38,33 @@ func TestSelectUsesKeyThenOneLiveAlias(t *testing.T) {
 	}
 }
 
+func TestPortSelectorRequiresExplicitCOMManagementAndPinsTheConnection(t *testing.T) {
+	row := Object{"key": "interface-17", "label": "DUT6", "by_path": "COM17", "port_alias": "DUT6", "serial": "",
+		"management_mode": "board", "connection_id": "first", "alive": true, "port_addressable": true}
+	dir := Object{"devices": []any{row}}
+	if _, err := Select(dir, "port:DUT6"); err == nil {
+		t.Fatal("ordinary COM alias accepted")
+	}
+	row["management_mode"] = "port"
+	first, err := Select(dir, "port:dut6")
+	if err != nil || first.Serial != "" || first.Connection != "first" {
+		t.Fatal(first, err)
+	}
+	row["connection_id"] = "second"
+	second, err := Select(dir, "port:DUT6")
+	if err != nil || second.Connection != "second" || first.Alias["connection_id"] != "first" {
+		t.Fatal(first, second, err)
+	}
+	out, err := Directory(dir, DirectoryOptions{Device: "port:DUT6", Compact: true})
+	if err != nil || list(out, "devices")[0].(Object)["management_mode"] != "port" {
+		t.Fatal(out, err)
+	}
+	row["alive"] = false
+	if _, err := Select(dir, "port:DUT6"); err == nil {
+		t.Fatal("detached port remained addressable")
+	}
+}
+
 func TestTaskProjection(t *testing.T) {
 	for _, tc := range []struct{ script, writes string }{
 		{"stage boot\ncontinue", "none"}, {"# omitted\nfastboot erase:boot", "possible"}, {"vendor-operation", "unknown"},

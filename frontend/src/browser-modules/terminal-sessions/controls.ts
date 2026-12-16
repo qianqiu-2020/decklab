@@ -21,6 +21,7 @@ interface ControlButtons {
 }
 interface Options {
   current(): View | null;
+  managedPort(key: string, connectionId?: string): boolean;
   isCurrent(view: View | null): view is View;
   sessions(): Session[];
   setSessions(list: Session[]): void;
@@ -166,11 +167,15 @@ export function create(options: Options) {
   function renderTabs() {
     const view = options.current();
     if (!options.isCurrent(view)) return;
-    const sessions = options.sessions();
+    const serialOnly = options.managedPort(view.key, view.connectionId);
+    // A port never inherits a board's remote sessions, even if the last
+    // directory update and the session list arrive in different orders.
+    const sessions = options.sessions().filter(session => !serialOnly || !shared(session.kind));
     const closable = sessions.filter(session => canClose(view, session));
     const adbEnabled = !!(view.serial && view.connectionId);
     render(h(Tabs, {
       tabs:sessions.map(session => describeTab(view, session)), closing, closable:closable.length,
+      serialOnly,
       adbEnabled:adbEnabled || !!view.adbConnecting,
       adbAvailable:options.canConnectAdb?.(view) ?? (adbEnabled && !view.adbConnecting),
       sshSaved:options.sshSaved(view), sshBusy:!!view.connecting,

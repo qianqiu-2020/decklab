@@ -163,7 +163,7 @@ func (a *slotAttempt) bind(j *job) error {
 	if e := a.plan.check(s, j.r); e != nil {
 		return e
 	}
-	if !v.live() || !s.current(v) || v.b != nil || v.a.operation.Load() != nil || !v.a.write.TryLock() {
+	if !v.live() || !s.current(v) || v.b != nil || v.byPort() || v.a.operation.Load() != nil || !v.a.write.TryLock() {
 		return problem(409, "回显串口已变化，无法核对接线")
 	}
 	defer v.a.write.Unlock()

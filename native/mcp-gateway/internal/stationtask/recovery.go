@@ -16,6 +16,7 @@ type operationRecovery struct {
 	Download        bool     `json:"controlled_download,omitempty"`
 	SlotControl     bool     `json:"slot_control"`
 	PendingIdentify bool     `json:"pending_identify,omitempty"`
+	ManagedPort     bool     `json:"managed_port,omitempty"`
 	SerialRescue    bool     `json:"serial_rescue,omitempty"`
 }
 
@@ -84,7 +85,7 @@ func planRecovery(row recoverySnapshot) recoveryPlan {
 			slot := row.Kind == controlDownloadKind && operation.SlotControl &&
 				(strings.HasPrefix(hold.Resource, "control-slot:") || strings.HasPrefix(hold.Resource, "control-uart:") ||
 					strings.HasPrefix(hold.Resource, "flash-target:") || strings.HasPrefix(hold.Resource, "flash-usb:local:"))
-			probe := pendingUARTTaskKind(row.Kind) && operation.PendingIdentify &&
+			probe := (pendingUARTTaskKind(row.Kind) && operation.PendingIdentify || operation.ManagedPort && (row.Kind == serialBoardTask || controlTaskKind(row.Kind))) &&
 				(strings.HasPrefix(hold.Resource, "control-uart:") || strings.HasPrefix(hold.Resource, "probe-uart:"))
 			slotReset := row.Kind == uartIdentifyKind && operation.PendingIdentify &&
 				strings.HasPrefix(hold.Resource, "control-slot:")

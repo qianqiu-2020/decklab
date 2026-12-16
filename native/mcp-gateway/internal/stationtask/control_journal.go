@@ -341,7 +341,14 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				(req.Proof == nil || req.Proof.ID != binding.LeaseID || req.Proof.Generation != binding.LeaseRevision) {
 				return false, deniedBoardLease("stale-lease")
 			}
-			if binding.SlotControl != nil {
+			if binding.Port != nil {
+				if err := binding.Port.validate(ctx, tx, connection, req.TaskID); err != nil {
+					return false, err
+				}
+				if err := validateControlDownloadHolds(ctx, tx, req.TaskID, serial, connection, binding); err != nil {
+					return false, err
+				}
+			} else if binding.SlotControl != nil {
 				if err := binding.SlotControl.validateTarget(ctx, tx, connection, req.TaskID); err != nil {
 					return false, err
 				}

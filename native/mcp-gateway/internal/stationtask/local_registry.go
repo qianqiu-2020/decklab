@@ -207,6 +207,20 @@ func (r *LocalRegistry) Preferences(ctx context.Context, q PreferenceRequest) (P
 type SwitchRequest = boardSwitchRequest
 type SwitchReply = boardSwitchReply
 
+// OpenPort rotates only the connection. Every scan that keeps a reader
+// leaves the previous connection alone. A failed lookup must stop attachment,
+// since treating a configured console as a new board could start a probe.
+func (r *LocalRegistry) OpenPort(ctx context.Context, path, connection string) (string, error) {
+	return useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (string, error) {
+		id, _, err := managedPort(ctx, c, path)
+		if err != nil || id == "" {
+			return "", err
+		}
+		_, err = c.ExecContext(ctx, "UPDATE managed_ports SET connection_id=? WHERE path=?", connection, path)
+		return id, err
+	})
+}
+
 func (r *LocalRegistry) Switch(ctx context.Context, q SwitchRequest) (SwitchReply, error) {
 	return useLocal(ctx, r, q.Action == "apply", func(ctx context.Context, c *sql.Conn) (SwitchReply, error) { return boardSwitch(ctx, c, q) })
 }

@@ -38,6 +38,9 @@ func newMarker() string {
 }
 func (j *job) identify() error {
 	r, v := j.r, j.target
+	if v.byPort() {
+		return portModeIdentityError()
+	}
 	if v.a.controllerReady() {
 		return problem(409, "串口控制器不作为开发板识别")
 	}
@@ -79,6 +82,10 @@ func (j *job) identify() error {
 	j.admission.Identify = a
 	j.run = (*job).runIdentify
 	return nil
+}
+
+func portModeIdentityError() error {
+	return problem(409, "接口模式不读取或绑定板号。需要识别时请先切回板卡模式。")
 }
 func (j *job) runIdentify() error {
 	if e := j.stage("checking-probe-settings"); e != nil {

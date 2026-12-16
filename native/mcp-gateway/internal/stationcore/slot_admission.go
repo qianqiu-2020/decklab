@@ -83,6 +83,9 @@ func networkSlot(w *wiring, scan *controlScan, key string, doc *object) (*slotPl
 	if existing == nil {
 		existing = child(scan.legacy, key)
 	}
+	if stationtask.IsPortControlKey(text(existing, "serial")) {
+		return nil, problem(409, "该槽位已绑定固定接口，请先解除接线")
+	}
 	target := homeassistant.Target{Origin: scan.origin, Key: key, Token: scan.token, Action: "enter-download", Entity: text(child(item, "entities"), "enter-download")}
 	n := int(key[len(key)-1] - '0')
 	p := &slotPlan{slotSave: slotSave{slotRef: slotRef{scan.origin, key}, revision: w.revision, inventory: item},
@@ -169,7 +172,7 @@ func (s *Station) startSlot(r request, cfg *stationconfig.Snapshot) (object, err
 		connection = hex.EncodeToString(d[:12])
 	} else {
 		v, e := r.target(s)
-		if e != nil || v.b != nil || !v.live() || v.connection() != connection || v.a == plan.port {
+		if e != nil || v.b != nil || v.byPort() || !v.live() || v.connection() != connection || v.a == plan.port {
 			return nil, staleWiring()
 		}
 		plan.selected = v

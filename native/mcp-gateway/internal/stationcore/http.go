@@ -207,7 +207,13 @@ func (r request) target(s *Station) (view, error) {
 		}
 		id = r.connection
 	}
-	return s.selectView(key, serial, id)
+	v, err := s.selectView(key, serial, id)
+	// A managed interface keeps its name when the operator changes boards.
+	// A write prepared before that change must never follow the name alone.
+	if err == nil && v.byPort() && r.data != nil && id == "" {
+		return view{}, problem(409, "请刷新并确认当前接口连接后再操作")
+	}
+	return v, err
 }
 
 func (s *Station) ServeHTTP(w http.ResponseWriter, raw *http.Request) {
@@ -530,7 +536,7 @@ func (s *Station) health() object {
 	failures := []object{}
 	for _, v := range rows {
 		if v.live() {
-			if v.b != nil {
+			if v.b != nil || v.byPort() {
 				online++
 			} else {
 				pending++

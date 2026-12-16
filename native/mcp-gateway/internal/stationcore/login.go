@@ -61,6 +61,10 @@ func (s *Station) localProfile(serial, port string) profile {
 func (s *Station) readProfile(ctx context.Context, v view) (profile, error) {
 	a := v.a
 	p := s.localProfile(v.serial(), a.port.Key)
+	if v.byPort() {
+		p.probe, p.command, p.automatic = "manual", "", false
+		return p, nil
+	}
 	saved, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "probe-settings", Port: &a.port.Key})
 	if e != nil {
 		return p, e

@@ -10,6 +10,7 @@ import (
 	"decklab/mcp-gateway/internal/modbusrtu"
 	"decklab/mcp-gateway/internal/redfish"
 	"decklab/mcp-gateway/internal/stationboard"
+	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
@@ -22,6 +23,9 @@ type managedControl struct {
 }
 
 func (s *Station) managedRoute(doc *object, serial, action string) *managedControl {
+	if stationtask.IsPortControlKey(serial) {
+		return nil
+	}
 	b := s.managementBook(doc)
 	if b == nil {
 		return nil

@@ -84,6 +84,7 @@ var registry = layout{application: 0x444c5247, root: "boards", revisions: [][]st
 		`CREATE TABLE IF NOT EXISTS terminal_audit_routes (serial TEXT PRIMARY KEY REFERENCES boards(serial) ON UPDATE CASCADE, audit_key TEXT NOT NULL UNIQUE)`,
 	},
 }, additions: []string{
+	`CREATE TABLE IF NOT EXISTS managed_ports(path TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, connection_id TEXT UNIQUE NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS task_cancellations(task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, requested_at REAL NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS port_intervals(id INTEGER PRIMARY KEY, port TEXT NOT NULL, alias TEXT NOT NULL DEFAULT '', serial TEXT NOT NULL REFERENCES boards(serial) ON UPDATE CASCADE, connection_id TEXT NOT NULL DEFAULT '', from_ts REAL NOT NULL, to_ts REAL, source TEXT NOT NULL, CHECK (to_ts IS NULL OR to_ts >= from_ts))`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS port_intervals_open_port ON port_intervals(port) WHERE to_ts IS NULL`,
@@ -98,6 +99,7 @@ var registry = layout{application: 0x444c5247, root: "boards", revisions: [][]st
 	"identity_conflicts":      "serial detected",
 	"commands":                "serial command first_used last_used use_count",
 	"tasks":                   "id kind actor client_id state progress result error created updated cancel_requested",
+	"managed_ports":           "path id connection_id",
 	"task_cancellations":      "task_id requested_at",
 	"task_targets":            "task_id serial connection_id",
 	"transfer_artifacts":      "id actor serial direction name size received sha256 state task_id created updated",

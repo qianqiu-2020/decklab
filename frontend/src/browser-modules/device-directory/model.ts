@@ -20,6 +20,7 @@ export interface Overview extends Filters {online: number; offline: number; pend
 type InputOwner = TerminalInputLease;
 interface PreviousBoard {serial: string; label: string; observed_at: number}
 export interface Board {
+  management_mode?: 'board' | 'port';
   registry_degraded?: boolean;
   port_candidate?: PreviousBoard & {others: PreviousBoard[]};
   key: string;

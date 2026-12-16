@@ -1,4 +1,4 @@
-import {number, savedLocal, networkFallback, localSlotAvailable, canUseLocalSlot, canSaveLocal,
+import {number, savedLocal, networkFallback, localSlotAvailable, canUseLocalSlot, canSaveLocal, wiringOptions, wiringLabel, fixedPort,
   confirmingHandoff, wiringMode, localSlotKey, type Slot, type Inventory, type WiringGuide, type WiringState, type WiringActions} from './model';
 import {WiringDiagram} from './wiring-diagram';
 import {WiringDiagnosisPanel} from './diagnosis';
@@ -86,9 +86,9 @@ function SerialSource({state, actions, unrecognized}: {
             h('select', {id:'wiring-local-board', value:draft.serial,
               onChange:(event: SelectChange) => actions.local({serial:event.currentTarget.value})},
             h('option', {value:''}, '请选择开发板'),
-            inventory.boards.filter(board => board.uart || board.flash_usb || savedLocal(inventory, board.serial))
+            wiringOptions(inventory).filter(board => board.uart || board.flash_usb || savedLocal(inventory, board.serial))
               .map(board => h('option', {key:board.serial, value:board.serial, 'data-i18n-ignore':''},
-                [board.label, board.serial, board.uart].filter(Boolean).join(' · '))))) : null,
+                fixedPort(board.serial) ? wiringLabel(inventory, board.serial) : [board.label, board.serial, board.uart].filter(Boolean).join(' · '))))) : null,
           h('label', {className:'ft-field'}, '槽位',
             h('select', {id:'wiring-local-slot', value:draft.slot === null ? '' : String(draft.slot), disabled:!controller,
               onChange:(event: SelectChange) => {
@@ -158,29 +158,30 @@ function SlotRow({row, inventory, state, actions, unrecognized}: {
   } else if (!identifying && (row.suspended || row.legacy)) {
     action = h('button', {type:'button', disabled:state.degraded, onClick:() => actions.pending(row, selected, allowed)},
       row.suspended ? '确认当前板' : '接管旧接线');
-  } else if (!unrecognized && !state.serial && !delta && row.serial && row.present && row.entities['enter-download']) {
+  } else if (!unrecognized && !state.serial && !delta && row.serial && !fixedPort(row.serial) && row.present && row.entities['enter-download']) {
     // A saved slot of the station wiring: reset it and check its bound board.
     action = h('button', {type:'button', disabled:state.degraded || state.busy || state.changes.size > 0, onClick:() => actions.verify(row)},
       '复位核对');
   }
 
-  const choices = inventory.boards.map(board => ({serial:board.serial,
-    label:[board.label, board.serial, board.uart, board.flash_usb && 'USB ' + board.flash_usb].filter(Boolean).join(' · ')}))
+  const choices = wiringOptions(inventory).map(board => ({serial:board.serial,
+    label:fixedPort(board.serial) ? wiringLabel(inventory, board.serial)
+      : [board.label, board.serial, board.uart, board.flash_usb && 'USB ' + board.flash_usb].filter(Boolean).join(' · ')}))
     .filter(board => (!state.query || board.serial === selected || board.label.toLowerCase().includes(state.query))
       && (row.present || board.serial === row.serial));
-  if (selected && !choices.some(board => board.serial === selected)) choices.push({serial:selected, label:selected});
+  if (selected && !choices.some(board => board.serial === selected)) choices.push({serial:selected, label:wiringLabel(inventory, selected)});
   return h(Fragment, null,
     h('div', {className:'wiring-row', 'data-current':current ? '' : undefined},
     h('div', null,
       h('strong', null, title),
       h('small', null, slotCaption(row, inventory)),
-      current && !delta && !row.suspended ? h('small', null, '当前板卡') : null,
+      current && !delta && !row.suspended ? h('small', null, fixedPort(selected) ? '接口模式' : '当前板卡') : null,
       pairing ? h('small', {className:'wiring-pairing'}, '板号待定') : null,
       identifying && row.occupied_online ? h('small', null, '原板卡在线，换板请先在原设备页操作') : null),
     h('select', {'aria-label':title + ' 的板卡', value:selected, disabled:state.degraded || identifying || !!state.serial,
       onChange:(event: SelectChange) => {
         const serial = event.currentTarget.value;
-        actions.pending(row, serial, !!serial && (serial === row.serial ? row.allow_agent : true));
+        actions.pending(row, serial, !!serial && (serial === row.serial ? row.allow_agent : !fixedPort(serial)));
       }},
     h('option', {value:''}, '未绑定板卡'),
     choices.map(board => h('option', {key:board.serial, value:board.serial, 'data-i18n-ignore':''}, board.label))),
@@ -213,7 +214,7 @@ function SlotInventory({state, actions, unrecognized}: {
 function SavedWiring({state, actions}: {state: WiringState; actions: WiringActions}) {
   const inventory = state.inventory;
   if (!inventory) return null;
-  const bySerial = new Map(inventory.boards.map(board => [board.serial, board]));
+  const bySerial = new Map(wiringOptions(inventory).map(board => [board.serial, board]));
   const serials = new Set([...(inventory.serial_bindings || []).map(row => row.serial),
     ...inventory.bindings.map(row => row.serial)]);
   serials.delete('');
@@ -226,8 +227,8 @@ function SavedWiring({state, actions}: {state: WiringState; actions: WiringActio
       const networks = inventory.bindings.filter(item => item.serial === serial);
       return h('li', {key:serial},
         h('div', {className:'wiring-overview-board', 'data-i18n-ignore':''},
-          h('strong', null, board?.label || serial),
-          h('small', null, [board?.label && board.label !== serial ? serial : '', board?.uart, board?.flash_usb].filter(Boolean).join(' · '))),
+          h('strong', null, board?.label || wiringLabel(inventory, serial)),
+          h('small', null, [fixedPort(serial) ? (window.DeckLabI18n?.translate('接口模式') ?? '接口模式') : board?.label && board.label !== serial ? serial : '', board?.uart, board?.flash_usb].filter(Boolean).join(' · '))),
         h('div', {className:'wiring-overview-links'},
           local ? h('div', {className:'wiring-overview-link'},
             h('span', null, 'USB 串口', ' · ', h('span', {'data-i18n-ignore':''}, controller?.label || local.controller_key),

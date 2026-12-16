@@ -52,6 +52,9 @@ func (j *job) terminalJob() error {
 		t.title = string([]rune(t.title)[:2048])
 	}
 	if j.kind == "ssh-connect" {
+		if v.byPort() {
+			return portModeIdentityError()
+		}
 		if !r.only("ssh_user", "ssh_password", "title") {
 			return problem(400, "invalid SSH connection parameters")
 		}

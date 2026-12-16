@@ -104,7 +104,7 @@ func (s *Station) boardWiring(doc *object, serial string) object {
 func (s *Station) hardware(r request, v view) (object, error) {
 	actions, providers, routes := []string{}, object{}, object{}
 	doc := s.wiring.Load()
-	for _, h := range s.boardControls(v.serial(), r.actor) {
+	for _, h := range s.boardControls(v.controlKey(), r.actor) {
 		actions = append(actions, h.action)
 		providers[h.action] = h.provider
 		routes[h.action] = h.providers()
@@ -116,7 +116,7 @@ func (s *Station) hardware(r request, v view) (object, error) {
 	if runtime.GOOS == "windows" {
 		adapter = "windows-job-object"
 	}
-	out := object{"actions": actions, "supported": true, "adapter": adapter, "providers": providers, "routes": routes, "wiring": s.boardWiring(doc, v.serial())}
+	out := object{"actions": actions, "supported": true, "adapter": adapter, "providers": providers, "routes": routes, "wiring": s.boardWiring(doc, v.controlKey())}
 	// Advertising the option does not enumerate USB or claim the console.
 	out["controlled_download_supported"] = slices.Contains(actions, "enter-download") && s.canResolveDownload(r, v)
 	s.managementCapabilities(v.serial(), out)
@@ -216,14 +216,14 @@ func (s *Station) submitHardware(r request) (object, error) {
 	if e != nil {
 		return nil, e
 	}
-	if v.b == nil || m["connection_id"] != v.connection() || m["serial"] != nil && m["serial"] != v.serial() || !s.current(v) {
+	if v.b == nil && !v.byPort() || m["connection_id"] != v.connection() || m["serial"] != nil && m["serial"] != v.serial() || !s.current(v) {
 		return nil, staleWiring()
 	}
-	h, e := s.route(v.serial(), r.actor, strings.TrimPrefix(kind, "hardware-"))
+	h, e := s.route(v.controlKey(), r.actor, strings.TrimPrefix(kind, "hardware-"))
 	if e != nil {
 		return nil, e
 	}
-	if revision, ok := m["wiring_revision"]; ok && revision != text(s.boardWiring(h.wiring, v.serial()), "revision") {
+	if revision, ok := m["wiring_revision"]; ok && revision != text(s.boardWiring(h.wiring, v.controlKey()), "revision") {
 		return nil, staleWiring()
 	}
 	if e := r.checkControlInput(v); e != nil {
@@ -233,8 +233,9 @@ func (s *Station) submitHardware(r request) (object, error) {
 	a := &j.admission
 	a.Serial, a.ConnectionID, a.Actor, a.ClientID, a.RequestID, a.Kind, a.InputDigest = v.serial(), v.connection(), r.actor, r.client, id, kind, digest
 	a.Offline = !v.live()
+	a.Port = v.portTarget()
 	if m["resolve_flash_target"] == true {
-		if !v.live() || s.config.Flash == nil {
+		if !v.live() || v.byPort() || s.config.Flash == nil {
 			return nil, problem(409, "进入下载模式需要当前已识别的物理串口和 USB 探测器")
 		}
 		a.ResolveDownload, a.DownloadMaintainer = true, r.actor != "web" && r.flashMaintainer

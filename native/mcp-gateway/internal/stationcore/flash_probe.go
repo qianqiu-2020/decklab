@@ -237,7 +237,7 @@ func (s *Station) commitProbe(ctx context.Context, q stationtask.FlashProbe, p p
 				if v.serial() == sn {
 					live = append(live, v.connection())
 				}
-				if v.b == nil && v.connection() == link["connection_id"] && v.a.port.Key == link["by_path"] {
+				if v.b == nil && !v.byPort() && v.connection() == link["connection_id"] && v.a.port.Key == link["by_path"] {
 					echo = v
 				}
 			}

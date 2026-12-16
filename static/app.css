@@ -1234,7 +1234,9 @@
     .workspace.selected>.device-pane{padding:12px 8px;border:0;border-right:1px solid var(--line-strong);border-radius:0}
     body.detail-open .workspace.selected .pane-head{display:block;padding:0 6px;margin:0 0 8px;font-size:14px}
     .workspace.selected .device-pane>.toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px}
-    .workspace.selected .toolbar input,.workspace.selected #device-clear-filters{grid-column:1/-1}
+    .workspace.selected .toolbar input,.workspace.selected #device-clear-filters,.workspace.selected #device-number-ports{grid-column:1/-1}
+    .workspace.selected .toolbar :is(#b-batch-input,#b-serial-identify,#b-usb-topology){
+      grid-column:1/-1;justify-content:flex-start;padding:3px 8px}
     .workspace.selected .device-pane>.grid{gap:2px}
     .workspace.selected .dev{padding:7px 8px;gap:2px;border-bottom-color:var(--line)}
     .workspace.selected .dev>.device-activity{display:none}
@@ -1568,11 +1570,18 @@
 .board-tests-head h2{margin:0;font-size:19px}
 .board-tests-head small{display:block;margin-top:4px;color:var(--ink-2);overflow-wrap:anywhere}
 .serial-identify-dialog{width:min(680px,calc(100vw - 28px))}
+.batch-input-command{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px;margin-bottom:16px}
+.batch-input-command :is(input,code){font:14px/1.5 var(--mono,monospace);min-width:0}
+.batch-input-command code{padding:8px 10px;background:var(--ground);border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:25vh;overflow:auto}
+.batch-input-dialog li>div{text-align:right}
+.batch-input-dialog li select{max-width:100%}
+.batch-input-dialog li label{min-width:0;cursor:pointer}
 .serial-identify-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .serial-identify-dialog footer{padding:12px 20px;justify-content:space-between;background:var(--surface);border-top:1px solid var(--line)}
 .serial-identify-dialog ul{margin:12px 0 0;padding:0;list-style:none}
 .serial-identify-dialog li{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr) auto;gap:10px;
   align-items:center;padding:9px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.batch-input-dialog li{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
 .serial-identify-dialog label{display:flex;align-items:center;gap:8px}
 .serial-identify-dialog small{display:block;color:var(--ink-2)}
 .serial-identify-status{color:var(--ink-2)}

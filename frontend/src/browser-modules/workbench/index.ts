@@ -15,6 +15,7 @@ import {navigation, records as terminalRecords, workspace as terminalWorkspace} 
 import {adbRecoverable} from '../tasks/recovery';
 import {deviceDirectory as deviceDirectoryModule} from '../device-directory';
 import {mountSerialIdentify} from '../device-directory/serial-identify';
+import {mountBatchInput} from '../terminal-view/batch-input';
 import {renderDeviceInfo} from '../board-links/device-info';
 import {bindUsbTopology} from '../board-links/usb-topology';
 import {terminalSessions as sessionModules} from '../terminal-sessions';
@@ -96,6 +97,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     maintainerRecoveryAuthorized = result.maintainer_recovery_authorized === true;
     wiringEntry.authorize(recovery);
     serialIdentify.authorize(recovery);
+    batchInput.authorize(recovery || result.collaborator?.role === 'operator' || result.collaborator?.role === 'maintainer');
     const preview = result.desktop_preview_enabled === true;
     fastbootSequenceAuthorized = recovery || result.collaborator?.role === 'maintainer';
     desktopQuickConnect = result.desktop_quick_connect_enabled ?? recovery;
@@ -113,6 +115,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     $('b-usb-topology').hidden = result.usb_topology_enabled !== true;
     if (recovery !== boardRecoveryAuthorized || preview !== desktopPreviewAuthorized) {
       boardRecoveryAuthorized = recovery;
+      boardHeading.refreshAccess();
       desktopPreviewAuthorized = preview;
       boardControl.refresh(terminalView.current);
       desktop.refresh(terminalView.current);
@@ -179,8 +182,13 @@ import {mountWorkbenchToolbar} from './toolbar';
     sessions: sessionList.sessions, open: switchSession,
     refreshTabs: function () { renderTabs(); }, showStatus: showTaskStatus
   });
+  function managedPort(key: string, connectionId?: string) {
+    const d = deviceDirectory.find(key);
+    return d?.management_mode === 'port' && d.connection_id === connectionId;
+  }
   const terminalSessions: Sessions = sessionModules.create({
     current: function () { return terminalView.current; },
+    managedPort,
     isCurrent: function (ctx) { return isCurrent(ctx); },
     sessions: sessionList.sessions, setSessions: sessionList.setSessions,
     owns: ownsInput,
@@ -209,6 +217,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       controlSlots.setDegraded(deviceDirectory.degraded());
       wiringEntry.devices(boards);
       serialIdentify.refresh();
+      batchInput.refresh();
     },
     getView: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
@@ -357,6 +366,10 @@ import {mountWorkbenchToolbar} from './toolbar';
     directory:deviceDirectory, fetch, details:id => diagnostics.task(null, id),
     finished:() => { taskUI.refresh(); void pollDevices(); },
   });
+  const batchInput = mountBatchInput({
+    directory:deviceDirectory, fetch, ownsInput, terminal:terminalView,
+    dialog:$('batch-input-dialog') as HTMLDialogElement, directoryButton:$('b-batch-input'), terminalButton:$('b-terminal-batch'),
+  });
   const titanxDialog = browser.document.getElementById('titanx-setup') as HTMLDialogElement | null;
   const titanx = titanxDialog ? mountTitanXSetup(titanxDialog, browser) : undefined;
   const boardTests = createUseCaseLibraryEntry({
@@ -417,6 +430,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const boardControl = boardControlModule.create({
     byId: $, fetch: fetch, getView: function () { return terminalView.current; },
     portName: function (key) { return deviceDirectory.find(key)?.dev; },
+    managedPort,
     canBind: function () { return boardRecoveryAuthorized; },
     openSlots: controlSlots.open,
     notice: function (message, ctx, taskId) { showTaskStatus(ctx, message, taskId); },
@@ -486,6 +500,8 @@ import {mountWorkbenchToolbar} from './toolbar';
   /* ---------- 动作 ---------- */
   const boardHeading = boardActions.bind({
     current: function () { return terminalView.current; }, isCurrent: isCurrent,
+    managePorts: () => boardRecoveryAuthorized, renamePort: deviceDirectory.renamePort,
+    setPortMode:deviceMenu.setPortMode,
     board: deviceDirectory.find, adopt: adoptKey, select: select, refreshDevices: pollDevices
   });
 

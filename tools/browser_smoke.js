@@ -10,6 +10,7 @@ const root = path.resolve(__dirname, '..');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-browser-'));
 const archivePreviewOwner = process.argv.includes('--archive-preview-only');
 const serialIdentify = process.argv.includes('--serial-identify-only');
+const serialInputs = [];
 const posts = [], errors = [];
 const identifyPosts = [], identifyReplies = [];
 const probeSettingsReplies = {GET:[], POST:[]};
@@ -69,7 +70,7 @@ const fixtures = [
   info: ['milkv2', 'milkv'].includes(d.key) ? { serial: d.serial, reported_serial: '0123456789ABCDEF',
     serial_source: d.key === 'milkv' ? 'boot-marker' : 'soc-sysfs', identity_status: 'provisional' } : {} }));
 if (commandHistory) commandHistory.attach(fixtures[0]);
-if (serialIdentify) Object.assign(fixtures[1], {key:'pending-com', label:'Bench A', serial:'',
+if (serialIdentify) Object.assign(fixtures[1], {key:'pending-com', label:'Bench A', serial:'', by_path:'COM17', management_mode:'board',
   state:'pending', alive:true, dev:'COM17', connection_id:'com-17', attachment_label:'Bench A'});
 const log = '<script>globalThis.injected = true</script>\n'
   + '2026-09-19 command: uname -a\nLinux bianbu 6.6.63 riscv64\n'
@@ -100,6 +101,28 @@ const server = http.createServer((req, res) => {
   if (boardControlFixture?.serve(req, res, u, json) || catalogue?.serve(req, res, u, json) || fastSource?.serve(req, res, u, json)) return;
   if (req.method === 'POST') {
     posts.push(u.pathname);
+    if (serialIdentify && ['/api/switch-mode', '/api/session-send'].includes(u.pathname)) {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        const data = JSON.parse(body);
+        if (u.pathname === '/api/session-send') {
+          serialInputs.push(data);
+          return json({ok:true, written:Buffer.byteLength(data.data)});
+        }
+        const port = fixtures[1];
+        if (port.connection_id !== data.connection_id || port.key !== data.key ||
+            port.by_path !== data.by_path || data.management_mode !== 'port') {
+          res.statusCode = 409;
+          return json({ok:false, error:'connection changed'});
+        }
+        Object.assign(port, {key:'interface-example', connection_id:'fixed-17', management_mode:'port',
+          state:'online', port_alias:'DUT17', label:'DUT17'});
+        json({ok:true, device_key:port.key, connection_id:port.connection_id, by_path:port.by_path, management_mode:'port'});
+      });
+      return;
+    }
     if (clipboardWrites && u.pathname === '/api/session-send') {
       let body = '';
       req.on('data', chunk => { body += chunk; });
@@ -371,7 +394,7 @@ let chrome, ws;
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
   if (serialIdentify) {
-    await require('./browser_serial_identify')({evaluate, rpc, out, identifyPosts, identifyReplies, hardwarePosts});
+    await require('./browser_serial_identify')({evaluate, rpc, out, identifyPosts, identifyReplies, hardwarePosts, serialInputs});
     assert.deepEqual(errors, []);
     console.log('Serial identification browser checks passed.');
     return;

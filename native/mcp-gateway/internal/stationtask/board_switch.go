@@ -15,6 +15,8 @@ type boardSwitchRequest struct {
 	Path       string `json:"path"`
 	Connection string `json:"connection_id"`
 	Pending    string `json:"pending_connection_id"`
+	Mode       string `json:"management_mode,omitempty"`
+	PortID     string `json:"port_id,omitempty"`
 }
 
 type boardSwitchReply struct {
@@ -50,8 +52,8 @@ func validateBoardSwitch(ctx context.Context, tx *sql.Tx, req boardSwitchRequest
 
 func switchUSBTargets(ctx context.Context, tx *sql.Tx, req boardSwitchRequest) ([]flashObservationRow, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT "+flashObservedColumns+` FROM flash_targets f
-		WHERE f.serial=? OR json_extract(f.document,'$.uart_link.connection_id')=? OR
-		json_extract(f.document,'$.uart_link.serial')=?`, req.Serial, req.Connection, req.Serial)
+		WHERE f.serial=NULLIF(?,'') OR json_extract(f.document,'$.uart_link.connection_id')=? OR
+		json_extract(f.document,'$.uart_link.serial')=NULLIF(?,'')`, req.Serial, req.Connection, req.Serial)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +126,7 @@ func forgetSwitchUSB(ctx context.Context, tx *sql.Tx, serial string, row flashOb
 // The prior connection identity is deliberately retained. Only live routing
 // is invalidated, so historical tasks and archives keep their old targets.
 func boardSwitch(ctx context.Context, db *sql.Conn, req boardSwitchRequest) (boardSwitchReply, error) {
-	if req.Action != "check" && req.Action != "apply" || !validRegistrySerial(req.Serial) ||
+	if req.Action != "check" && req.Action != "apply" || !validRegistrySerial(req.Serial) && (req.Mode == "" || req.Serial != "") ||
 		!validIdentityPath(req.Path) || req.Path == "" || len(req.Path) > 2048 ||
 		!taskReceiptID.MatchString(req.Connection) || !taskReceiptID.MatchString(req.Pending) || req.Connection == req.Pending {
 		return boardSwitchReply{}, &QueueFailure{400, "invalid board replacement request"}
@@ -133,14 +135,23 @@ func boardSwitch(ctx context.Context, db *sql.Conn, req boardSwitchRequest) (boa
 		if err := ensurePortIntervals(ctx, tx); err != nil {
 			return boardSwitchReply{}, err
 		}
-		if err := validateBoardSwitch(ctx, tx, req); err != nil {
+		if req.Mode != "" {
+			if err := checkPortChange(ctx, tx, req); err != nil {
+				return boardSwitchReply{}, err
+			}
+		}
+		if req.Serial != "" {
+			if err := validateBoardSwitch(ctx, tx, req); err != nil {
+				return boardSwitchReply{}, err
+			}
+		} else if err := validateUnboundUART(ctx, tx, req.Connection, ""); err != nil {
 			return boardSwitchReply{}, err
 		}
 		pending, err := readPendingBoardSwitch(ctx, tx, req.Path)
 		if err != nil {
 			return boardSwitchReply{}, err
 		}
-		if pending != nil {
+		if pending != nil && req.Mode == "" {
 			return boardSwitchReply{}, boardSwitchStale
 		}
 		rows, err := switchUSBTargets(ctx, tx, req)
@@ -161,6 +172,16 @@ func boardSwitch(ctx context.Context, db *sql.Conn, req boardSwitchRequest) (boa
 			}
 		}
 		now := desktopJournalTime()
+		event := "switch-armed"
+		if req.Mode != "" {
+			if err := applyPortChange(ctx, tx, req, now, pending != nil); err != nil {
+				return boardSwitchReply{}, err
+			}
+			if req.Serial == "" {
+				return boardSwitchReply{Pending: req.Pending, Switched: now}, nil
+			}
+			event = "switch-port"
+		}
 		if err := closePortInterval(ctx, tx, req.Serial, now); err != nil {
 			return boardSwitchReply{}, err
 		}
@@ -168,8 +189,8 @@ func boardSwitch(ctx context.Context, db *sql.Conn, req boardSwitchRequest) (boa
 			return boardSwitchReply{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
-			VALUES(?,?,'web','switch-armed',?), (?,?,'web','adb-usb-path',''), (?,?,'web','serial-attachment-retired',?)`,
-			req.Serial, now, req.Path, req.Serial, now, req.Serial, now, req.Connection); err != nil {
+			VALUES(?,?,'web',?,?), (?,?,'web','adb-usb-path',''), (?,?,'web','serial-attachment-retired',?)`,
+			req.Serial, now, event, req.Path, req.Serial, now, req.Serial, now, req.Connection); err != nil {
 			return boardSwitchReply{}, err
 		}
 		return boardSwitchReply{Pending: req.Pending, Switched: now}, nil
@@ -189,7 +210,7 @@ func readPendingBoardSwitch(ctx context.Context, db boardSwitchReader, path stri
 	var seen float64
 	var action string
 	err := db.QueryRowContext(ctx, `SELECT ts,action FROM events WHERE detail=?
-		AND action IN ('switch-armed','attachment-bound','identified','identified-usb-link') ORDER BY id DESC LIMIT 1`,
+		AND action IN ('switch-armed','switch-port','attachment-bound','identified','identified-usb-link') ORDER BY id DESC LIMIT 1`,
 		path).Scan(&seen, &action)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && action != "switch-armed" {
 		return nil, nil

@@ -355,7 +355,7 @@ function create(options: Options) {
     const flashAge = device.serial && !device.alive && !flashOnly && device.flash_last_seen ? ago(device.flash_last_seen) : '';
     const portAlias = portAliases[portOf(device)] || '';
     const identity = JSON.stringify([language, portAlias, device.key, device.label, device.attachment_label, device.hostname,
-      device.state, device.alive, device.serial, device.dev, device.last_dev, device.by_path,
+      device.state, device.management_mode, device.alive, device.serial, device.dev, device.last_dev, device.by_path,
       !!device.management, device.management?.reachable, device.management?.power_state, flashOnly, flashAge,
       device.management_observation?.reachable, device.management_observation?.identity_verified,
       device.management_observation?.availability,
@@ -367,9 +367,11 @@ function create(options: Options) {
     if (!content || view.identity !== identity) {
       view.identity = identity;
       const pending = device.state === 'pending' && !device.attachment_label;
-      const name = (pending ? device.hostname || (device.dev || '').split('/').pop() : device.attachment_label || device.label) ?? '';
+      const managed = device.management_mode === 'port';
+      const name = (managed ? portAlias || device.label || device.dev
+        : pending ? device.hostname || (device.dev || '').split('/').pop() : device.attachment_label || device.label) ?? '';
       dragLabel = pending ? translate('待识别 · ') + name : name;
-      content = cardContent(device, {name, pending, healthFailed, flashOnly, flashAge, portAlias, translate});
+      content = cardContent(device, {name, pending, healthFailed, flashOnly, flashAge, portAlias:managed ? '' : portAlias, translate});
     }
     const telemetry = cardTelemetry(device, view.props?.telemetry, {
       now, language, lightTheme, ambiguous, onHistory: view.showUsage, translate,
@@ -478,7 +480,7 @@ function create(options: Options) {
     if (periodic && polling >= 2) return;
     polling++;
     const seq = ++pollSeq, ownerRevision = ownershipRevision;
-    void fetch('/api/devices', {cache: 'no-store'}).then(response => {
+    return fetch('/api/devices', {cache: 'no-store'}).then(response => {
       if (!response.ok) throw new Error('inventory unavailable');
       return response.json();
     }).then((reply: DeviceReply) => {
@@ -583,6 +585,13 @@ function create(options: Options) {
   }
 
   const controller = {
+    async renamePort(port: string, connection: string, alias: string) {
+      if (!aliasRevision) {
+        loadPortAliases(true);
+        throw new Error('请刷新接口别名后重试');
+      }
+      await saveAliases(aliasRevision, {port, connection_id: connection, alias});
+    },
     jump, degraded: () => registryDegraded, poll: pollDevices, markSelected, adopt: adoptKey,
     showPending() {
       requestedDevice = searchText = '';

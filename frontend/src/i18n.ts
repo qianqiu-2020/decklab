@@ -1,6 +1,43 @@
 // UI-only translation. Never translate board output, commands or log contents.
 (function (global: Window) {
   const dictionary: Record<string, string> = {
+    '批量发送':'Batch send', '核对批量发送':'Review terminal input',
+    '每台终端发送一行并回车。已发送仅表示输入已写入，请在各终端核对执行结果。':
+      'Each terminal receives one line and a carriage return. Sent confirms delivery. Check each terminal for command results.',
+    '选择当前列表可用终端':'Select available terminals in this list',
+    '当前筛选范围内没有可选终端。':'No terminals match the current filters.',
+    '请输入一行有效命令，不超过 32767 字节':'Enter a single line of up to 32767 bytes.',
+    '无法读取会话':'Could not load sessions', '正在读取会话':'Loading sessions',
+    '没有当前网页控制的会话':'No session controlled by this browser', '请选择会话':'Choose a session',
+    '当前终端只读或正在发送':'Terminal is read-only or busy sending',
+    '终端类型':'Terminal type', '输入一行命令':'Enter one line of input',
+    '核对发送':'Review input', '确认发送':'Confirm and send', '已发送':'Sent', '发送失败':'Send failed',
+    '暂时无法写入':'Input temporarily unavailable', '已停止排队':'Queue stopped', '正在发送':'Sending',
+    '请核对原终端，未自动重发':'Check the original terminal. Input was not retried.',
+    '接口模式':'Port mode', '板卡模式':'Board mode',
+    '离线接口':'Offline port',
+    '所选接口仍在使用，请释放后再改接线':'Release the port before changing its wiring.',
+    '该槽位已绑定固定接口，请先解除接线':'Unlink the fixed port before identifying a board in this slot.',
+    '接口管理模式已变化，请重新打开接线':'Port mode changed. Reopen the wiring settings.',
+    '接口仍有待核对的控制接线，请先在工位接线中解除':'Remove the pending controller binding from Station wiring first.',
+    '切换为接口模式':'Switch to port mode', '切换为板卡模式':'Switch to board mode',
+    '修改接口别名，换板后仍沿用':'Edit the port alias. This name stays with the port.',
+    '在同一接口上换板并开始新的连接记录':'Replace the board on this port and start a new connection log',
+    '切换为接口模式？此接口将停止识别板号，按连接分开记录日志。原板卡离线，固定控制槽位跟随接口，需重新授权自动控制。':
+      'Switch to port mode? The port will skip board identification and log each connection separately. The previous board will go offline. Fixed controller slots stay with this port. Authorize agent control again if needed.',
+    '切换为板卡模式？将解除接口的控制槽位绑定。请重新识别当前板卡。':
+      'Switch to board mode? This unlinks the controller slots from the port. Identify the connected board again.',
+    '确认此接口已换板？将保留别名和固定接线，开始新的连接记录。':
+      'Changed the board on this port? Start a new log and keep the port alias and fixed wiring.',
+    '此工位仅提供 COM 号，系统复用该号码时设置也会沿用。':
+      'Only a COM number is available. Its settings also apply when Windows reuses the number.',
+    '正在更新接口…':'Updating port…', '接口模式不识别板号':'Board identification is off in port mode',
+    '已切换为板卡模式，请识别设备':'Board mode enabled. Identify the device.',
+    '已按接口管理，新的连接记录已开始':'Port mode enabled. Started a new connection log.',
+    '接口模式不读取或绑定板号。需要识别时请先切回板卡模式。':'Switch back to board mode to identify or bind this device.',
+    '请刷新并确认当前接口连接后再操作':'Refresh and check the current port connection before continuing.',
+    '仅主访问身份可更改接口管理模式':'Only the workstation owner can change port mode.',
+    '管理模式已变化，请刷新后重试':'The mode changed. Refresh and try again.',
     '批量识别串口':'Identify serial ports',
     '排除串口':'Excluded serial ports',
     '填写传感器等外设使用的端口，如 COM1,COM8 或 /dev/ttyUSB0。应用后整个工位停止采集这些端口，移除条目可恢复。端口号被复用时仍会排除。':

@@ -85,7 +85,7 @@ func (a *slotAttempt) linkedDevice(j *job, device object, selector string, allow
 	} else if verify {
 		eligible = v.serial() == a.plan.admission.PriorSerial
 	}
-	if a.plan.selected.a != nil && a.plan.selected.a != v.a || v.a.controllerReady() || !s.current(v) || !v.live() || !eligible {
+	if a.plan.selected.a != nil && a.plan.selected.a != v.a || v.byPort() || v.a.controllerReady() || !s.current(v) || !v.live() || !eligible {
 		evidence["status"] = "other"
 		return nil, problem(409, "回显来自其他串口，未绑定")
 	}

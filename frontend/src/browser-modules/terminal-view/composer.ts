@@ -56,5 +56,5 @@ export function mountComposer(host: HTMLElement, send: (text: string) => void) {
         onClick:() => send('\x03')}, 'Ctrl-C')), host);
   }
   paint();
-  return {setReadonly, clear, stage};
+  return {setReadonly, clear, stage, draft:() => !disabled && !composing && input?.value === draft ? draft : ''};
 }

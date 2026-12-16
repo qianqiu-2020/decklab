@@ -436,7 +436,9 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 空接口、范围外接口和接有范围外板卡的接口都返回同一个 `port-not-found`，不会说明具体是哪种情况。解析成功后，
 结果是字典时会在原有字段旁带上 `resolved_device`（例如 `copy_file` 的源和目标则带 `resolved_devices`），
 记录解析到的 `key`、`serial` 和 `connection_id`；任务类工具原有的 `task.targets` 不变，可互相核对。
-Windows 只有 COM 名的接口以 `port_addressable=false` 返回，列表里仍能看到别名，但不能作为 `port:` 目标。
+`management_mode=port` 表示工位按接口管理。`serial` 留空是预期行为，无需尝试读号。先查 `list_devices`，
+例如用 `device="port:DUT6"` 读取当前终端，再用相同选择器和刚取得的 `connection_id` 调用 `send_input`。
+Windows 只有 COM 名时，默认 `port_addressable=false`。管理员明确启用接口模式后才可按别名选择该 COM 口。
 未识别连接的写操作必须带上刚读取的 `connection_id`；连接变化后旧请求会失败，不能凭相同 USB 端口继续写入。
 设备范围授权按正式序列号固定；当前连接授权按连接代次固定，不会扩展到替换开发板。
 

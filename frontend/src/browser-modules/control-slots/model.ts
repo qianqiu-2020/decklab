@@ -42,6 +42,7 @@ interface SerialBinding {
   allow_agent: boolean;
 }
 export interface PendingUART {key: string; connection_id: string; port: string}
+interface ManagedPort {key: string; connection_id: string; port_ref: string; label: string; uart: string}
 export interface Inventory {
   revision: string;
   connections: string[];
@@ -51,7 +52,27 @@ export interface Inventory {
   serial_controllers?: SerialController[];
   serial_bindings?: SerialBinding[];
   pending_uarts?: PendingUART[];
+  managed_ports?: ManagedPort[];
   handoff?: {origin: string; key: string};
+}
+// Only the wiring form uses the opaque reference as an option value.
+// Keep it out of the board inventory used by identification and USB.
+export function wiringOptions(inventory: Inventory): Board[] {
+  return [...inventory.boards, ...(inventory.managed_ports || []).map(port =>
+    ({serial:port.port_ref, label:port.label, uart:port.uart}))];
+}
+export function fixedPort(ref: string) {
+  return /^@port:[0-9a-f]{24}$/.test(ref);
+}
+export function wiringLabel(inventory: Inventory, ref: string) {
+  if (!fixedPort(ref)) return ref;
+  const port = inventory.managed_ports?.find(item => item.port_ref === ref);
+  return port ? [...new Set([port.label, port.uart])].join(' · ') :
+    (window.DeckLabI18n?.translate('离线接口') ?? '离线接口');
+}
+export function portConnections(inventory: Inventory) {
+  return inventory.managed_ports?.length ? {port_connections:Object.fromEntries(
+    inventory.managed_ports.map(port => [port.port_ref, port.connection_id]))} : {};
 }
 interface SerialDraft {
   serial: string;
@@ -313,7 +334,7 @@ export function canUseLocalSlot(inventory: Inventory, draft: SerialDraft) {
 }
 
 export function canSaveLocal(inventory: Inventory, draft: SerialDraft) {
-  const board = inventory.boards.find(item => item.serial === draft.serial);
+  const board = wiringOptions(inventory).find(item => item.serial === draft.serial);
   return !!(board && (board.uart || board.flash_usb) && canUseLocalSlot(inventory, draft));
 }
 

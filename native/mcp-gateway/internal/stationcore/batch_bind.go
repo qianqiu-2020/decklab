@@ -192,7 +192,7 @@ func (b *identificationBatch) attach(row *batchRow) error {
 	s.boards[v.serial()] = previous
 	delete(s.prior.byPath, q.Path)
 	s.mu.Unlock()
-	next, e := s.replaceAttachment(v.a, q.Pending, board, 0)
+	next, e := s.replaceAttachment(v.a, q.Pending, board, 0, "")
 	if e != nil {
 		return e
 	}
