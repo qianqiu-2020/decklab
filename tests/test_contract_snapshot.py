@@ -86,6 +86,9 @@ class ContractSnapshotTest(unittest.TestCase):
         views = tools[read]['inputSchema']['properties']['view']['enum']
         self.assertEqual(set(views), {'options', 'case', 'reviewers', 'guide', 'script',
                                       'devices', 'verification', 'receipt'})
+        devices = tools[read]['inputSchema']
+        self.assertEqual(set(devices['properties']['source']['enum']), {'room', 'personal'})
+        self.assertNotIn('source', devices['required'])
         for name in names:
             tool = tools[name]
             schema = tool['inputSchema']
@@ -109,7 +112,11 @@ class ContractSnapshotTest(unittest.TestCase):
         script = tools['submit_team_test_case_script']['inputSchema']
         self.assertTrue({'script', 'guide_commit', 'device_code', 'target', 'case_code'} <= set(script['required']))
         self.assertEqual(script['properties']['script']['maxLength'], 61440)
+        self.assertEqual(script['properties']['board_sn']['maxLength'], 128)
+        self.assertNotIn('board_sn', script['required'])
         run = tools['run_team_test_case']['inputSchema']
+        self.assertNotIn('script_sha256', run['required'])
+        self.assertEqual(run['properties']['script_sha256']['pattern'], '^[0-9a-f]{64}$')
         self.assertNotIn('project', run['required'])
         self.assertEqual(run['properties']['project']['pattern'], '^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$')
 

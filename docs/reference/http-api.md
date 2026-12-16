@@ -319,7 +319,7 @@ selecting a board. Use `GET /api/team-test-cases?view=authoring&action=…`.
 | --- | --- | --- |
 | `options`, `reviewers`, `guide` | None | Current taxonomy and projects, eligible reviewers, or Shell guide and commit |
 | `case`, `script` | `case_code` | Definition, optional draft and revision, or main-branch script |
-| `devices` | Optional `query` and `page` | Room inventory for script verification |
+| `devices` | Optional `source`, `query` and `page` | Verification targets. Omit `source` for `room` or use `personal` for the current workstation's boards |
 | `verification` | `case_code`, optional `verify_id` | Exact run when an ID is provided, otherwise the latest run for this case |
 | `receipt` | `request_id` | Original submission outcome on this station |
 
@@ -327,8 +327,11 @@ Use `POST /api/team-test-cases` with JSON `action` set to `create`,
 `submit_review` or `submit_script`. The other fields match the corresponding
 [MCP tools](../modules/mcp.md#创建和发布-titanx-团队用例). Use a fresh
 32-character lowercase hex `request_id` for each distinct submission.
-Submitting a review notifies reviewers. A script submission runs on a
-room device, may reboot it and may merge into GitLab automatically.
+Submitting a review notifies reviewers. A script submission can reboot
+the selected device and may merge into GitLab automatically. For a personal
+board, copy `devices[].code` to `device_code` and `board_sn` from that same available row.
+A PC script also requires `pc_shell=true`. Omit `board_sn` for a room device.
+Automatic selection uses only room devices.
 Use LF and at most 60 KiB of UTF-8 Shell source. For a lost reply or
 `pending` or `unknown` state, read the original receipt before taking
 further action. Check `verification_error`, `output` and `merge_error`
@@ -341,8 +344,22 @@ default for this case or board. Older servers omit the project fields.
 In [personal mode](../modules/titanx-workbench.md#接入个人设备) this API uses
 the station's MCP credential. Query `view=cases` before `view=detail` to
 resolve a numeric case ID to its platform code. Personal mode supports
-individual board Shell cases and reviewed `ai_visual` cases. The collector
-checks the script target and digest for Shell cases. For visual cases,
+board Shell cases, reviewed PC Shell cases and reviewed `ai_visual` cases.
+For multiple boards, preflight each connection, then submit a separate request
+ID per board. The per-board details include `case.device_code` and
+`case.device_state`. The collector rechecks the connected device and task.
+
+For a personal PC Shell case, the owner must check `case.pc_shell_access`
+is `allowed`, confirm the full script and supply `case.script_sha256` as
+`script_sha256` on task start. The script runs directly on the host with
+the worker's privileges. The local Edge uses `POST /api/team-pc-script`
+over loopback to redeem the approved version once for each round.
+The collector checks the worker's own grant, connection, execution lease,
+job, case, round and digest. This internal endpoint has no MCP tool.
+The three new optional MCP arguments keep the default room and board
+workflows and all existing tool visibility rules intact.
+
+For visual cases,
 include the board identity and connection in the detail query, verify
 `case.desktop_access` is `allowed` and `case.runnable` is true, and send
 the returned `case.visual_sha256` in the task body as `visual_sha256`.

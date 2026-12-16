@@ -147,7 +147,7 @@ func TestPersonalPlanAndLog(t *testing.T) {
 	})
 	cfg := object{"mode": "personal", "mcp_token": p.token, "api_url": p.origin, "node_id": "pc-example", "slots": object{"3": "SAMPLE"}}
 	m, e := p.personalMapping(ctx, cfg, "SAMPLE")
-	if e != nil || m.Code != personalCode {
+	if e != nil || m.Code != personalCode || m.DeviceState != "idle" {
 		t.Fatal(e)
 	}
 	if _, delegated, e := p.Match(ctx, m, "SAMPLE", "1-1"); e != nil || !delegated {

@@ -123,7 +123,8 @@ func (s Station) inspectPersonal(ctx context.Context, cfg, slots, result object)
 	}
 	result["local_board_states"] = local
 	result["desktop_access"] = desktop
-	result["available_boards"] = slices.DeleteFunc(boards, func(b object) bool { return contains(slots, str(b["serial"])) })
+	result["boards"] = boards
+	result["available_boards"] = slices.DeleteFunc(slices.Clone(boards), func(b object) bool { return contains(slots, str(b["serial"])) })
 	result["next_slot"] = nextPersonalSlot(slots)
 	if len(enabled) == 0 {
 		result["platform_state"] = "paused"

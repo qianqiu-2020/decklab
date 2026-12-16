@@ -240,7 +240,7 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 			item["script_engine"] = "titan"
 		}
 		item["target"], item["script_sha256"] = target, digest
-		item["runnable"] = target == "board"
+		item["runnable"] = target == "board" || target == "pc" && item["reviewed"] == true
 	default:
 		item["runnable"] = false
 	}

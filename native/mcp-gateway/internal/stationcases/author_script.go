@@ -17,7 +17,7 @@ var (
 // authorScript is called only by the station owner's authoring route. Use
 // the platform's public MCP tools for all operations, including validation.
 // Submission starts a real verification and can cause an automatic merge.
-func (p *Platform) authorScript(ctx context.Context, action string, d object) (object, error) {
+func (p *Platform) authorScript(ctx context.Context, w Workbench, action string, d object) (object, error) {
 	if p == nil || !p.personal {
 		return nil, &Error{409, "请先配置 TitanX 个人 MCP 接入"}
 	}
@@ -31,7 +31,13 @@ func (p *Platform) authorScript(ctx context.Context, action string, d object) (o
 		}
 		query, ok := d["query"].(string)
 		if page == 0 || !ok && d["query"] != nil || utf8.RuneCountInString(query) > 200 {
-			return nil, &Error{400, "机房设备查询参数无效"}
+			return nil, &Error{400, "验证设备查询参数无效"}
+		}
+		if d["source"] == "personal" {
+			return p.personalVerifyDevices(ctx, w, strings.TrimSpace(query), page, 20)
+		}
+		if _, supplied := d["source"]; supplied && d["source"] != "room" {
+			return nil, invalidAuthorInput
 		}
 		return p.roomDevices(ctx, strings.TrimSpace(query), page, 20)
 	}
@@ -43,7 +49,7 @@ func (p *Platform) authorScript(ctx context.Context, action string, d object) (o
 	case "script":
 		return p.currentScript(ctx, code)
 	case "submit_script":
-		return p.submitScript(ctx, code, d)
+		return p.submitScript(ctx, w, code, d)
 	case "verification":
 		id := str(d["verify_id"])
 		if _, supplied := d["verify_id"]; supplied && !scriptVerificationID.MatchString(id) {
@@ -91,8 +97,22 @@ func (p *Platform) currentScript(ctx context.Context, code string) (object, erro
 		"content_sha": row["contentSha"], "commit": str(row["commit"]), "target": target}, nil
 }
 
-// Script verification uses the room inventory. A personal node/slot from
-// listPersonalDevices is a plan target, not a script verification target.
+// PCScript re-reads the published script and requires the approved host
+// revision. A changed script, a board target or a legacy engine cannot run.
+func (p *Platform) PCScript(ctx context.Context, code, digest string) (string, error) {
+	if p == nil || !p.personal || !validDefinitionCode(code) || len(digest) != 64 {
+		return "", invalidAuthorInput
+	}
+	script, err := p.authorResponse(p.currentScript(ctx, code))
+	if err != nil {
+		return "", err
+	}
+	if script["target"] != "pc" || script["content_sha"] != digest {
+		return "", &Error{409, "上位机脚本已更改或不可用，请重新核对主分支内容"}
+	}
+	return str(script["content"]), nil
+}
+
 func (p *Platform) roomDevices(ctx context.Context, query string, page, size int64) (object, error) {
 	args := object{"pageNo": page, "pageSize": size}
 	if query != "" {
@@ -119,7 +139,7 @@ func (p *Platform) roomDevices(ctx context.Context, query string, page, size int
 		devices = append(devices, object{"code": code, "name": str(row["name"]), "chip": str(row["chip"]),
 			"board_model": str(row["boardModel"]), "state": str(row["state"]), "claimed_by_me": mine, "available": available})
 	}
-	return object{"devices": devices, "page": page, "page_size": size, "total": data["total"]}, nil
+	return object{"source": "room", "devices": devices, "page": page, "page_size": size, "total": data["total"]}, nil
 }
 
 func (p *Platform) verifyRoomDevice(ctx context.Context, code string) error {
@@ -145,18 +165,27 @@ func (p *Platform) verifyRoomDevice(ctx context.Context, code string) error {
 			return &Error{409, "机房设备匹配过多，无法核对指定设备，未提交脚本"}
 		}
 	}
-	return &Error{409, "未找到指定的机房设备。个人设备可以运行计划，合入前验证需要机房设备"}
+	return &Error{409, "未找到指定的机房设备，请核对设备编号或切换到个人设备"}
 }
 
-func (p *Platform) submitScript(ctx context.Context, code string, d object) (object, error) {
+// NormalizeShellScript matches the bytes TitanX stores and hashes. Preserve
+// quoted text, heredocs and trailing spaces. Input must already use LF.
+func NormalizeShellScript(content string) string {
+	return strings.TrimRight(content, "\n") + "\n"
+}
+
+func (p *Platform) submitScript(ctx context.Context, w Workbench, code string, d object) (object, error) {
 	device := str(d["device_code"])
 	if !definitionText(device, 200) || device != strings.TrimSpace(device) || strings.ContainsAny(device, "\r\n") {
-		return nil, &Error{400, "请选择机房验证设备，或明确选择自动调度"}
+		return nil, &Error{400, "请选择验证设备，或明确选择机房自动调度"}
+	}
+	serial, supplied := d["board_sn"]
+	personal := strings.HasPrefix(device, "pc-") && strings.Contains(device, ":")
+	if personal != supplied || personal && (!slotPattern.MatchString(device) || !definitionText(str(serial), 128)) {
+		return nil, &Error{400, "仅个人设备需同时提供节点槽位编号和本机板卡序列号"}
 	}
 	content := str(d["script"])
-	// TitanX hashes the normalized bytes. Preserve quoted text and heredocs,
-	// including trailing spaces. Reject CRs instead of changing the user's input.
-	normalized := strings.TrimRight(content, "\n") + "\n"
+	normalized := NormalizeShellScript(content)
 	if !utf8.ValidString(content) || len(content) > 60*1024 || len(normalized) > 60*1024 ||
 		strings.ContainsAny(content, "\x00\r") || !strings.HasPrefix(content, "#!/bin/sh\n") ||
 		!strings.Contains(content, "##CASE_RESULT##") {
@@ -180,7 +209,12 @@ func (p *Platform) submitScript(ctx context.Context, code string, d object) (obj
 	}
 	args := object{"caseCode": code, "scriptContent": content}
 	if device != "auto" {
-		if err := p.verifyRoomDevice(ctx, device); err != nil {
+		if personal {
+			err = p.verifyPersonalDevice(ctx, w, device, str(serial), d["target"] == "pc")
+		} else {
+			err = p.verifyRoomDevice(ctx, device)
+		}
+		if err != nil {
 			return nil, err
 		}
 		args["deviceCode"] = device

@@ -123,6 +123,20 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 		if item["projects"] != nil && p.Personal() {
 			item["project"] = p.DefaultProject(r.ctx, m, item)
 		}
+		if p.Personal() && item != nil && m != nil {
+			item["device_code"], item["device_state"] = m.Code, m.DeviceState
+		}
+		if p.Personal() && item["target"] == "pc" {
+			switch {
+			case !r.owner:
+				item["pc_shell_access"] = "owner_required"
+			case !m.SupportsPCShell():
+				item["pc_shell_access"] = "unavailable"
+			default:
+				item["pc_shell_access"] = "allowed"
+			}
+			item["runnable"] = item["runnable"] == true && item["pc_shell_access"] == "allowed"
+		}
 		if p.Personal() && item["execution_mode"] == "ai_visual" {
 			config, _, err := s.desktopConfig(v.serial())
 			if err != nil {
@@ -146,6 +160,7 @@ type teamCase struct {
 	plan              stationcases.Plan
 	ref, origin, item object
 	delegated         bool
+	approvedSHA       string
 }
 
 func (j *job) teamCase() (*string, error) {
@@ -154,7 +169,7 @@ func (j *job) teamCase() (*string, error) {
 	if !r.owner && (!caseAgent.MatchString(r.actor) || retry) {
 		return nil, problem(403, "运行团队用例需要主访问身份或已登记板卡的授权")
 	}
-	if !r.only("source", "case", "rounds", "retry", "visual_sha256", "project") || a.Proof != nil {
+	if !r.only("source", "case", "rounds", "retry", "visual_sha256", "script_sha256", "project") || a.Proof != nil {
 		return nil, problem(400, "未知团队用例参数或已持有板卡执行占用")
 	}
 	id, ei := intField(r.data, "case", 0, 1, 999999999999999999)
@@ -177,6 +192,16 @@ func (j *job) teamCase() (*string, error) {
 			return nil, problem(400, "请重新查看图形用例并提交其中的 visual_sha256")
 		}
 		doc["visual_sha256"] = c.plan.VisualSHA256
+	}
+	if _, supplied := r.data["script_sha256"]; supplied {
+		if !r.owner {
+			return nil, problem(403, "只有工位主用户可以在本机启动上位机脚本")
+		}
+		c.approvedSHA = text(r.data, "script_sha256")
+		if retry || c.plan.VisualSHA256 != "" || !stationtask.ValidDigest(c.approvedSHA) {
+			return nil, problem(400, "请查看并确认新的上位机脚本计划及 script_sha256")
+		}
+		doc["script_sha256"] = c.approvedSHA
 	}
 	if retry {
 		c.ref = child(r.data, "retry")
@@ -241,6 +266,19 @@ func (s *Station) checkTeamDesktop(serial string) error {
 }
 
 func (c *teamCase) verifyDefinition() error {
+	if c.platform.Personal() && c.item["target"] == "pc" {
+		if !c.mapping.SupportsPCShell() {
+			return problem(409, "请更新 TitanX 服务和本机 Edge，并确认工位支持上位机脚本")
+		}
+		if c.item["runnable"] != true || c.item["reviewed"] != true || c.item["execution_mode"] != "script" ||
+			c.approvedSHA == "" || c.approvedSHA != c.item["script_sha256"] || c.ref != nil || c.plan.VisualSHA256 != "" {
+			return problem(409, "请由工位主用户核对评审通过的上位机脚本，并确认最新的 script_sha256")
+		}
+		return nil
+	}
+	if c.approvedSHA != "" {
+		return problem(409, "所选用例已不是个人设备上位机脚本，请重新查看")
+	}
 	if c.platform.Personal() && c.item["execution_mode"] == "ai_visual" {
 		if c.item["runnable"] != true {
 			return problem(409, "图形用例需要通过评审并填写前提、操作步骤和每步预期结果")
@@ -444,6 +482,18 @@ func (c *teamCase) execute(j *job, progress *teamProgress) (object, error) {
 	remote, _, e := p.Verify(j.ctx, *plan, false)
 	if e != nil {
 		return nil, e
+	}
+	if c.approvedSHA != "" {
+		script, err := p.PCScript(j.ctx, plan.CaseCode, c.approvedSHA)
+		if err != nil {
+			return nil, err
+		}
+		permit := &pcApproval{platform: p, serial: j.target.serial(), device: plan.Code, code: plan.CaseCode,
+			plan: plan.ID, ref: strconv.FormatInt(remote, 10), rounds: plan.Rounds, digest: c.approvedSHA, script: script}
+		if err := j.s.pcCases.add(permit); err != nil {
+			return nil, err
+		}
+		defer j.s.pcCases.remove(permit)
 	}
 	if _, e = check(); e != nil {
 		return nil, e

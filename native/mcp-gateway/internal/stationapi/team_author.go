@@ -44,7 +44,10 @@ func teamAuthorQuery(args Object) (Object, error) {
 			q["verify_id"] = args["verify_id"]
 		}
 	case "devices":
-		q = pick(args, "query", "page")
+		q = pick(args, "query", "page", "source")
+		if has(q, "source") && q["source"] != "room" && q["source"] != "personal" {
+			return nil, errors.New("Use personal for local slots or room for lab boards")
+		}
 		if _, err := integer(q, "page", 1, 1, 999999); err != nil {
 			return nil, err
 		}
@@ -67,7 +70,7 @@ func teamAuthorQuery(args Object) (Object, error) {
 }
 
 // Keep the public schema flat for MCP clients. The station validates live
-// labels, revisions, reviewers and lab devices before any platform write.
+// labels, revisions, reviewers and devices before any platform write.
 func teamAuthorBody(action string, args Object) (Object, error) {
 	if !teamWriteID.MatchString(str(args, "request_id")) {
 		return nil, errors.New("Use a fresh 32-character lowercase hex request_id")
@@ -95,11 +98,16 @@ func teamAuthorBody(action string, args Object) (Object, error) {
 			return nil, errors.New("Provide case_code, the current revision, review_name and reviewers")
 		}
 	case "submit_script":
-		body = pick(args, "case_code", "script", "guide_commit", "target", "device_code")
+		body = pick(args, "case_code", "script", "guide_commit", "target", "device_code", "board_sn")
 		script, target := str(body, "script"), str(body, "target")
+		device, serial := str(body, "device_code"), str(body, "board_sn")
 		if strings.TrimSpace(str(body, "case_code")) == "" || !teamGuideCommit.MatchString(str(body, "guide_commit")) ||
-			target != "board" && target != "pc" || strings.TrimSpace(str(body, "device_code")) == "" {
-			return nil, errors.New("Provide case_code, the current guide_commit, target and a lab device_code or auto")
+			target != "board" && target != "pc" || strings.TrimSpace(device) == "" {
+			return nil, errors.New("Provide case_code, the current guide_commit, target and a device_code or auto")
+		}
+		personal := strings.HasPrefix(device, "pc-") && strings.Contains(device, ":")
+		if personal != has(body, "board_sn") || personal && (strings.TrimSpace(serial) == "" || utf8.RuneCountInString(serial) > 128) {
+			return nil, errors.New("Include the original board_sn only for a personal slot")
 		}
 		if strings.TrimSpace(script) == "" || len(script) > 61440 || !utf8.ValidString(script) {
 			return nil, errors.New("Supply a complete script of at most 61440 UTF-8 bytes")

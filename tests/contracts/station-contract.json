@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "1d4499d512818b6e7d6db70be7e316e1fff3a67ffe17f4dff310ac2acd851198",
+ "catalog_sha256": "24a7dedc83ffc85bdb9f95eb009c76f570401d764e512288a90c2e6f666e9de5",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -132,6 +132,7 @@
   "/api/task-recovery",
   "/api/task-start",
   "/api/tasks",
+  "/api/team-pc-script",
   "/api/team-test-cases",
   "/api/update-check",
   "/api/update-install",
@@ -4089,6 +4090,14 @@
        "type": "string",
        "pattern": "^[0-9a-f]{32}$",
        "description": "Required for receipt only. Use the original write request ID."
+      },
+      "source": {
+       "type": "string",
+       "enum": [
+        "room",
+        "personal"
+       ],
+       "description": "Devices only. Omit for lab boards. Use personal for matching active slots at this workstation. Select an available board and check pc_shell for pc scripts."
       }
      },
      "required": [
@@ -7833,6 +7842,11 @@
        "type": "string",
        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
        "description": "Choose a code from case.projects in get_team_test_case."
+      },
+      "script_sha256": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$",
+       "description": "Station owner only. For personal pc cases review the full script in the owner's authoring tools (view=script), verify content_sha matches case.script_sha256 and supply that digest."
       }
      },
      "additionalProperties": false,
@@ -9568,7 +9582,13 @@
        "type": "string",
        "minLength": 1,
        "maxLength": 200,
-       "description": "Choose a lab device code from view=devices or explicitly pass auto for platform scheduling. Personal boards cannot be selected."
+       "description": "Choose a device code from view=devices. For a personal slot include its exact board_sn. Use auto for lab scheduling only."
+      },
+      "board_sn": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 128,
+       "description": "Required only for personal slots. Copy board_sn from the selected row with source=personal."
       }
      },
      "required": [

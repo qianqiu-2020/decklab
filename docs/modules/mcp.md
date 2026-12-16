@@ -41,7 +41,7 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 1. 调用 `get_team_test_case_authoring(view="options")` 读取当前分类、一级模块下的子模块和项目。让 AI 根据需求拟定名称、前置条件、成对的执行步骤和预期结果。用 `list_team_test_cases` 查找是否已有同名用例。
 2. 确认内容后调用 `create_team_test_case`，传 `code_prefix`、`name`、`level`、`domain`、`module`、`submodule`、`execution_mode`、`steps` 和新的 `request_id`。每步填 `command` 与 `expected`。可传 `projects` 项目标识列表。图形用例填 `ai_visual` 并写明 `prerequisite`，板端和上位机脚本均填 `script`。保存返回的 `case_code`。
 3. 用查询工具读 `view="case"` 和 `view="reviewers"`。核对 `case` 和可能存在的 `draft`，有草稿时评审草稿。确认通知对象后调用 `submit_team_test_case_review`，传 `case_code`、原 `revision`、`review_name`、`reviewers` 和新请求编号。评审人在 TitanX 审核。查 `case.review_status`，0 待送审，1 评审中，2 通过，3 未通过。若有新草稿，先核对版本。图形用例无需提交脚本。
-4. 脚本用例先读 `view="guide"`。用 `view="script"` 按编号读取主分支脚本，用 `view="devices"` 查可用机房设备。确认内容、设备、可能重启和自动合入后，调用 `submit_team_test_case_script`，传 `case_code`、`script` 全文、规范的 `guide_commit`、`target`、`device_code` 和新请求编号。`target` 选 `board` 或 `pc`，上位机脚本头须声明 `# @case.target pc`。设备选具体机房编号或明确选 `auto`。
+4. 脚本用例先读 `view="guide"`。用 `view="script"` 按编号读取主分支脚本。用 `get_team_test_case_authoring(view="devices", source="personal")` 查本工位的个人板，选 `available=true` 的设备。确认内容、设备、可能重启和自动合入后，调用 `submit_team_test_case_script`，传 `case_code`、`script` 全文、规范的 `guide_commit`、`target` 和新请求编号。把所选行的 `code` 填入 `device_code`，同时传同一行的 `board_sn`。`target` 选 `board` 或 `pc`，后者要求 `pc_shell=true`，脚本头声明 `# @case.target pc`。机房设备查询省略 `source`，送验只传机房编号或明确选 `auto`，省略 `board_sn`。
 5. 保存 `verify_id`，几分钟后用 `view="verification"` 和原 `case_code`、`verify_id` 读取输出、验证错误和合入状态。省略验证编号只能查到该用例最近一次验证。`status=passed` 表示脚本有效，只有 `merge_status=merged` 能确认已合入。核对 `merge_commit`、评审和自动化状态，再用下方的团队执行工具跑用例。
 
 每次独立提交生成 32 位小写十六进制 `request_id`。断线或结果为 `pending`、`unknown` 时，用 `get_team_test_case_authoring(view="receipt", request_id=原编号)` 查回执。若仍不确定，先在平台确认原请求，勿换编号重发。不要把脚本中的敏感输入、密钥或评审人资料写到日志。
@@ -77,6 +77,8 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 ### 在板卡上运行 TitanX 团队用例
 
 个人接入下先检查详情的 `case.projects`。有多个适用项目且未返回默认 `case.project` 时，选定其中的 `code` 作为 `run_team_test_case` 的 `project` 参数。旧版平台未返回项目列表时省略该参数。
+
+个人板的上位机脚本会直接在工位运行。使用主用户的 HTTPS MCP 连接，传板卡和连接编号读取详情，检查 `case.pc_shell_access="allowed"` 且 `case.runnable=true`。再用 `get_team_test_case_authoring(view="script", case_code=原编号)` 读取完整脚本，确认 `content_sha` 和 `case.script_sha256` 相同。核对内容和目标后把该摘要作为 `script_sha256` 传给 `run_team_test_case`。普通板卡授权不能批准上位机脚本。多板运行时每板独立核对并分配一个请求编号，分别查询原任务。
 
 使用已登记板卡或全部设备范围的 Agent 令牌，按下面的顺序调用。工位负责取得执行占用，板卡应处于空闲状态。
 

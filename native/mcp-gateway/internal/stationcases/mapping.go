@@ -80,11 +80,17 @@ func (paths Workbench) Configured(settingsPath string) (*Platform, error) {
 
 type Mapping struct {
 	Code, Device  string
+	DeviceState   string
 	serial, model string
 	lab, node     any
 	com, slot     int64
 	require       bool
+	pcShell       bool
 }
+
+// SupportsPCShell is advertised by the Edge for this particular mapping.
+// A local slot assignment alone cannot establish the host's capabilities.
+func (m *Mapping) SupportsPCShell() bool { return m != nil && m.pcShell }
 
 var slotPattern = regexp.MustCompile("^[A-Za-z0-9_.-]+:[0-9]+$")
 
@@ -272,7 +278,7 @@ func (p *Platform) Match(ctx context.Context, m *Mapping, serial, port string) (
 		if e != nil {
 			return "", false, e
 		}
-		if row["state"] != "idle" || row["online"] != true {
+		if personalDeviceState(row) != "idle" {
 			return "", false, &Error{409, "TitanX 个人设备不在线或已被占用"}
 		}
 		return "", true, nil

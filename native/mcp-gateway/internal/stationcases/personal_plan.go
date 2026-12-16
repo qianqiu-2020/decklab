@@ -126,19 +126,48 @@ func (p *Platform) startPersonal(ctx context.Context, id int64) error {
 	return badPlan
 }
 
+func singlePersonalJob(row object, code string) (object, error) {
+	jobs, err := objects(row["jobs"])
+	if err != nil || number(row["jobTotal"]) != 1 || len(jobs) != 1 || jobs[0]["deviceCode"] != code ||
+		!jobID.MatchString(str(jobs[0]["jobId"])) {
+		return nil, badPlan
+	}
+	return jobs[0], nil
+}
+
+// MatchesPCJob checks the dispatched job against the original running plan.
+// An Edge job ID alone does not establish its board or plan membership.
+func (p *Platform) MatchesPCJob(ctx context.Context, planID int64, job string, m *Mapping) error {
+	if p == nil || !p.personal || planID <= 0 || !jobID.MatchString(job) || m == nil || m.serial == "" || m.Code != m.Device || !slotPattern.MatchString(m.Code) {
+		return badPlan
+	}
+	row, err := p.overview(ctx, planID)
+	if err != nil {
+		return err
+	}
+	cfg, _ := row["config"].(object)
+	devices, _ := cfg["deviceCodes"].([]any)
+	selected, err := singlePersonalJob(row, m.Code)
+	state := number(selected["status"])
+	if err != nil || number(row["status"]) != 1 || len(devices) != 1 || devices[0] != m.Code ||
+		selected["jobId"] != job || state != 0 && state != 1 {
+		return badPlan
+	}
+	return nil
+}
+
 func (plan Plan) personalJob(row object, remote int64) (string, object, error) {
 	id, e := plan.checkOverview(row)
-	jobs, err := objects(row["jobs"])
-	if e != nil || err != nil || id != remote || number(row["jobTotal"]) != 1 || len(jobs) != 1 || jobs[0]["deviceCode"] != plan.Code {
+	selected, err := singlePersonalJob(row, plan.Code)
+	if e != nil || err != nil || id != remote {
 		return "", nil, badPlan
 	}
-	job := str(jobs[0]["jobId"])
-	items, e := objects(jobs[0]["cases"])
-	if !jobID.MatchString(job) || e != nil || len(items) != 1 || items[0]["caseCode"] != plan.CaseCode ||
+	items, e := objects(selected["cases"])
+	if e != nil || len(items) != 1 || items[0]["caseCode"] != plan.CaseCode ||
 		number(items[0]["caseOnlyId"]) != remote || number(items[0]["times"]) != int64(plan.Rounds) {
 		return "", nil, badPlan
 	}
-	return job, items[0], nil
+	return str(selected["jobId"]), items[0], nil
 }
 
 func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64) ([]object, error) {

@@ -166,9 +166,11 @@ func (s *Station) cases(r request) (int, object, error) {
 		}
 		var reply object
 		if r.data != nil {
-			reply, err = s.teamAuthoring.Submit(r.ctx, p, s.config.Base, r.data)
+			after, finish := s.pcCases.submitting(p, r.data)
+			defer finish()
+			reply, err = s.teamAuthoring.Submit(r.ctx, p, s.config.workbench, r.data, after)
 		} else {
-			reply, err = s.teamAuthoring.Read(r.ctx, p, s.config.Base, r.q)
+			reply, err = s.teamAuthoring.Read(r.ctx, p, s.config.workbench, r.q)
 		}
 		return 200, reply, caseError(err)
 	}

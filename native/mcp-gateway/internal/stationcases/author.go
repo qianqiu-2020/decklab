@@ -45,7 +45,7 @@ func authorDigest(p *Platform, value any) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-func (a *Authoring) Read(ctx context.Context, p *Platform, base string, q url.Values) (object, error) {
+func (a *Authoring) Read(ctx context.Context, p *Platform, w Workbench, q url.Values) (object, error) {
 	if p == nil || !p.personal {
 		return nil, configError
 	}
@@ -69,15 +69,15 @@ func (a *Authoring) Read(ctx context.Context, p *Platform, base string, q url.Va
 		}
 		return p.authorResponse(p.authorDefinition(ctx, action, d))
 	case "guide", "script", "devices", "verification":
-		if !authorFields(d, map[string]string{"script": "case_code", "devices": "query page", "verification": "case_code verify_id"}[action]) {
+		if !authorFields(d, map[string]string{"script": "case_code", "devices": "source query page", "verification": "case_code verify_id"}[action]) {
 			return nil, invalidAuthorInput
 		}
-		return p.authorResponse(p.authorScript(ctx, action, d))
+		return p.authorResponse(p.authorScript(ctx, w, action, d))
 	case "receipt":
 		if !authorFields(d, "request_id") || !authorRequestID.MatchString(q.Get("request_id")) {
 			return nil, invalidAuthorInput
 		}
-		return a.receipt(p, base, q.Get("request_id"), "")
+		return a.receipt(p, w.Base, q.Get("request_id"), "")
 	}
 	return nil, invalidAuthorInput
 }
@@ -153,7 +153,7 @@ func reserveAuthor(path string, data []byte) error {
 	return closeErr
 }
 
-func (a *Authoring) Submit(ctx context.Context, p *Platform, base string, body object) (object, error) {
+func (a *Authoring) Submit(ctx context.Context, p *Platform, w Workbench, body object, after func(object)) (object, error) {
 	if p == nil || !p.personal {
 		return nil, configError
 	}
@@ -168,7 +168,7 @@ func (a *Authoring) Submit(ctx context.Context, p *Platform, base string, body o
 	fields := map[string]string{
 		"create":        "code_prefix name level domain module submodule case_type priority prerequisite steps projects execution_mode",
 		"submit_review": "case_code revision review_name reviewers remark",
-		"submit_script": "case_code script guide_commit target device_code",
+		"submit_script": "case_code script guide_commit target device_code board_sn",
 	}[action]
 	if fields == "" || !authorFields(d, fields) {
 		return nil, invalidAuthorInput
@@ -176,7 +176,7 @@ func (a *Authoring) Submit(ctx context.Context, p *Platform, base string, body o
 	if _, err := p.authorResponse(d, nil); err != nil {
 		return nil, invalidAuthorInput
 	}
-	path := authorPath(base, id)
+	path := authorPath(w.Base, id)
 	signature := authorDigest(p, []any{action, d})
 	result := object{"request_id": id, "action": action, "state": "unknown", "message": "未能确认 TitanX 的提交结果，请核对原用例、评审或验证记录，勿重复提交"}
 	record := object{"digest": signature, "scope": authorDigest(p, id), "receipt": result}
@@ -185,7 +185,7 @@ func (a *Authoring) Submit(ctx context.Context, p *Platform, base string, body o
 		if !errors.Is(err, os.ErrExist) {
 			return nil, authorStorage
 		}
-		original, e := a.receipt(p, base, id, signature)
+		original, e := a.receipt(p, w.Base, id, signature)
 		if e != nil {
 			return nil, e
 		}
@@ -203,7 +203,7 @@ func (a *Authoring) Submit(ctx context.Context, p *Platform, base string, body o
 	var out object
 	var err error
 	if action == "submit_script" {
-		out, err = p.authorResponse(p.authorScript(ctx, action, d))
+		out, err = p.authorResponse(p.authorScript(ctx, w, action, d))
 	} else {
 		out, err = p.authorResponse(p.authorDefinition(ctx, action, d))
 	}
@@ -222,6 +222,13 @@ func (a *Authoring) Submit(ctx context.Context, p *Platform, base string, body o
 			if v, ok := out[key]; ok {
 				result[key] = v
 			}
+		}
+		// Only this fresh, accepted submission can authorize the exact
+		// personal host script. A finished run or a receipt lookup cannot
+		// create another opportunity to execute it.
+		if after != nil && action == "submit_script" && d["target"] == "pc" && str(d["board_sn"]) != "" &&
+			(result["status"] == "queued" || result["status"] == "running") {
+			after(maps.Clone(result))
 		}
 	}
 	final, e := json.Marshal(record)

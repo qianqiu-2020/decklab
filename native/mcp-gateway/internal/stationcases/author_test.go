@@ -44,11 +44,11 @@ func TestAuthoringRecovery(t *testing.T) {
 				}
 			})
 			var author Authoring
-			ctx, base, d := t.Context(), t.TempDir(), authorCreateBody()
+			ctx, w, d := t.Context(), LocalPaths(t.TempDir()), authorCreateBody()
 			id := str(d["request_id"])
 			q := url.Values{"view": {"authoring"}, "action": {"receipt"}, "request_id": {id}}
 			done := make(chan error, 1)
-			go func() { _, e := author.Submit(ctx, p, base, d); done <- e }()
+			go func() { _, e := author.Submit(ctx, p, w, d, nil); done <- e }()
 			select {
 			case e := <-done:
 				t.Fatal("stopped before creating", e)
@@ -56,8 +56,8 @@ func TestAuthoringRecovery(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
-			during, err := author.Read(ctx, p, base, q)
-			duplicate, conflict := author.Submit(ctx, p, base, d)
+			during, err := author.Read(ctx, p, w, q)
+			duplicate, conflict := author.Submit(ctx, p, w, d, nil)
 			close(finish)
 			e := <-done
 			if err != nil || during["state"] != "pending" || conflict == nil || duplicate["state"] != "pending" {
@@ -69,29 +69,29 @@ func TestAuthoringRecovery(t *testing.T) {
 			// Reopen on a new collector, including a request whose remote write
 			// returned no usable ID. Re-reading it must never issue another POST.
 			var other Authoring
-			reply, err := other.Read(ctx, p, base, q)
+			reply, err := other.Read(ctx, p, w, q)
 			if err != nil || reply["state"] != state || reply["request_id"] != id || reply["action"] != "create" {
 				t.Fatal("missing original state", reply, err)
 			}
 			if state == "accepted" && reply["case_code"] != definitionCode {
 				t.Fatal("lost case code")
 			}
-			if got, e := other.Submit(ctx, p, base, d); got["state"] != state || (e == nil) != (state == "accepted") {
+			if got, e := other.Submit(ctx, p, w, d, nil); got["state"] != state || (e == nil) != (state == "accepted") {
 				t.Fatal("lost original receipt", e)
 			}
 			d["name"] = "different"
-			if _, e := other.Submit(ctx, p, base, d); !errors.Is(e, authorConflict) {
+			if _, e := other.Submit(ctx, p, w, d, nil); !errors.Is(e, authorConflict) {
 				t.Fatal("changed request was not rejected")
 			}
 			rotated := *p
 			rotated.token = "other-example"
-			if _, e := other.Read(ctx, &rotated, base, q); !errors.Is(e, authorConflict) {
+			if _, e := other.Read(ctx, &rotated, w, q); !errors.Is(e, authorConflict) {
 				t.Fatal("wrong account read another receipt")
 			}
-			if _, e := other.Submit(ctx, &rotated, base, d); !errors.Is(e, authorConflict) {
+			if _, e := other.Submit(ctx, &rotated, w, d, nil); !errors.Is(e, authorConflict) {
 				t.Fatal("token change repeated a submission")
 			}
-			raw, e := os.ReadFile(authorPath(base, id))
+			raw, e := os.ReadFile(authorPath(w.Base, id))
 			if e != nil || calls.Load() != 1 {
 				t.Fatal("wrong number of upstream calls")
 			}
@@ -106,7 +106,7 @@ func TestAuthoringRecovery(t *testing.T) {
 
 func TestAuthoringBoundaries(t *testing.T) {
 	var a Authoring
-	base := t.TempDir()
+	w := LocalPaths(t.TempDir())
 	ctx := context.Background()
 	p := personalFixture(t, func(name string, _ object) any {
 		if name != "listReviewers" {
@@ -122,18 +122,18 @@ func TestAuthoringBoundaries(t *testing.T) {
 		{"action": {"script"}, "case_code": {p.token}},
 		{"action": {"devices", "devices"}},
 	} {
-		if _, e := a.Read(ctx, p, base, q); e == nil {
+		if _, e := a.Read(ctx, p, w, q); e == nil {
 			t.Fatal("invalid author query accepted")
 		}
 	}
 	for _, field := range []string{"url", "mcp_token", "name", "action", "request_id"} {
 		d := authorCreateBody()
 		d[field] = p.token
-		if _, err := a.Submit(ctx, p, base, d); err == nil {
+		if _, err := a.Submit(ctx, p, w, d, nil); err == nil {
 			t.Fatal("invalid argument accepted", field)
 		}
 	}
-	if _, e := os.Stat(authorPath(base, str(authorCreateBody()["request_id"]))); !errors.Is(e, os.ErrNotExist) {
+	if _, e := os.Stat(authorPath(w.Base, str(authorCreateBody()["request_id"]))); !errors.Is(e, os.ErrNotExist) {
 		t.Fatal("wrote a receipt before checking fields")
 	}
 }

@@ -114,7 +114,7 @@ func (m Member) Allows(method, route string, p map[string]any, agent bool) bool 
 	if !op {
 		return false
 	}
-	if maint && (assistantWrite[name] || agent && (boardVisualWrite[name] || boardMetadataWrites[name])) {
+	if maint && (assistantWrite[name] || agent && (boardVisualWrite[name] || boardMetadataWrites[name] || name == "team-pc-script")) {
 		return true
 	}
 	switch name {

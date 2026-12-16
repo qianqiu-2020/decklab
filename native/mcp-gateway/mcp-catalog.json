@@ -3244,7 +3244,7 @@
     },
     {
       "name": "get_team_test_case",
-      "description": "Read prerequisites, steps and review status. Supply device and connection_id to check the board mapping and desktop access. For a personal ai_visual case review every step and the expected outcomes before passing visual_sha256 to run_team_test_case.",
+      "description": "Read prerequisites, steps and review status. Supply device and connection_id to check the board mapping and desktop access. For a personal ai_visual case review every step and the expected outcomes before passing visual_sha256 to run_team_test_case. For personal pc scripts, station owners must review the published script in the owner's authoring tools (view=script) and check content_sha against script_sha256.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -3283,7 +3283,7 @@
     },
     {
       "name": "get_team_test_case_authoring",
-      "description": "Station owner only. Read TitanX authoring data. Use options for labels and projects, case for the published definition, draft and review revision, reviewers for eligible recipients, guide for shell rules and commit, script for the current script, devices for lab boards, verification for script progress and merge status, or receipt for an earlier write. Only merge_status=merged confirms a merge. Keep reviewer data private.",
+      "description": "Station owner only. Read TitanX authoring data. Use options for labels and projects, case for the published definition, draft and review revision, reviewers for eligible recipients, guide for shell rules and commit, script for the current script, devices for lab boards or local personal boards, verification for script progress and merge status, or receipt for an earlier write. Only merge_status=merged confirms a merge. Keep reviewer data private.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -3332,6 +3332,14 @@
             "type": "string",
             "pattern": "^[0-9a-f]{32}$",
             "description": "Required for receipt only. Use the original write request ID."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "room",
+              "personal"
+            ],
+            "description": "Devices only. Omit for lab boards. Use personal for matching active slots at this workstation. Select an available board and check pc_shell for pc scripts."
           }
         },
         "required": [
@@ -3579,7 +3587,7 @@
     },
     {
       "name": "submit_team_test_case_script",
-      "description": "Station owner only. Read get_team_test_case_authoring with view=guide before preparing the script. Obtain explicit user confirmation of the script, target, lab device selection, possible reboots and automatic merge. TitanX starts validation on a real lab board and automatically merges a valid script. This does not create a test plan. Follow the returned verify_id with view=verification and check merge_status. If the reply is lost or uncertain, query get_team_test_case_authoring with view=receipt and the same request_id. Never repeat an uncertain write.",
+      "description": "Station owner only. Read get_team_test_case_authoring with view=guide before preparing the script. Obtain explicit user confirmation of the script, target, device selection, possible reboots and automatic merge. For personal pc verification the script runs on this workstation. TitanX starts validation on a real device and automatically merges a valid script. This does not create a test plan. Follow the returned verify_id with view=verification and check merge_status. If the reply is lost or uncertain, query get_team_test_case_authoring with view=receipt and the same request_id. Never repeat an uncertain write.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -3623,7 +3631,13 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200,
-            "description": "Choose a lab device code from view=devices or explicitly pass auto for platform scheduling. Personal boards cannot be selected."
+            "description": "Choose a device code from view=devices. For a personal slot include its exact board_sn. Use auto for lab scheduling only."
+          },
+          "board_sn": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Required only for personal slots. Copy board_sn from the selected row with source=personal."
           }
         },
         "required": [
@@ -3760,7 +3774,7 @@
     },
     {
       "name": "run_team_test_case",
-      "description": "Dispatch one TitanX case for 1–100 rounds on this board. Select a project code from case.projects in get_team_test_case. Use connection_id from list_devices. For a personal ai_visual case supply visual_sha256 from get_team_test_case. TitanX controls the desktop and can complete initial setup and create a test account. Confirm the intended changes first. Query get_task with the same request_id after a lost reply.",
+      "description": "Dispatch one TitanX case for 1–100 rounds on this board. Select a project code from case.projects in get_team_test_case. Use connection_id from list_devices. For a personal ai_visual case supply visual_sha256 from get_team_test_case. TitanX controls the desktop and can complete initial setup and create a test account. For personal pc cases only a station owner can approve a script to run on this workstation. Confirm the intended changes first. Query get_task with the same request_id after a lost reply.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -3800,6 +3814,11 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
             "description": "Choose a code from case.projects in get_team_test_case."
+          },
+          "script_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Station owner only. For personal pc cases review the full script in the owner's authoring tools (view=script), verify content_sha matches case.script_sha256 and supply that digest."
           }
         },
         "additionalProperties": false,

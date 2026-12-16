@@ -39,6 +39,7 @@ func TestTeamAuthorMCPRead(t *testing.T) {
 		{"view": "options"}, {"view": "reviewers"}, {"view": "guide"},
 		{"view": "case", "case_code": "P-1"}, {"view": "script", "case_code": "P-2"},
 		{"view": "devices"}, {"view": "devices", "query": "板卡 + &filter=1", "page": json.Number("2")},
+		{"view": "devices", "source": "room"}, {"view": "devices", "source": "personal", "query": "pc-demo:2"},
 		{"view": "verification", "case_code": "P-1"}, {"view": "verification", "case_code": "P-1", "verify_id": verifyID},
 		{"view": "receipt", "request_id": authorRequest},
 	} {
@@ -72,6 +73,8 @@ func TestTeamAuthorMCPWrite(t *testing.T) {
 	start := "#!/bin/sh\n# @case.target pc\n#"
 	end := "\necho '##CASE_RESULT## PASS'\n"
 	script["script"] = start + strings.Repeat("<", 61440-len(start)-len(end)) + end
+	personal := maps.Clone(script)
+	personal["device_code"], personal["board_sn"] = "pc-demo:2", "SAMPLE"
 	for _, tc := range []struct {
 		name, action string
 		args         Object
@@ -80,6 +83,7 @@ func TestTeamAuthorMCPWrite(t *testing.T) {
 		{"submit_team_test_case_review", "submit_review", authorReview()},
 		{"submit_team_test_case_script", "submit_script", authorScript()},
 		{"submit_team_test_case_script", "submit_script", script},
+		{"submit_team_test_case_script", "submit_script", personal},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			want := maps.Clone(tc.args)
@@ -244,6 +248,7 @@ func TestTeamAuthorMCPOwnerAndPreflight(t *testing.T) {
 		{"view": "unknown"}, {"view": "receipt"}, {"view": "case"}, {"view": "script"},
 		{"view": "verification"}, {"view": "verification", "case_code": "P-1", "verify_id": "invalid"},
 		{"view": "guide", "query": "sample"}, {"view": "devices", "page": json.Number("0")},
+		{"view": "guide", "source": "personal"}, {"view": "devices", "source": "other"},
 		{"view": "devices", "query": strings.Repeat("x", 201)}, {"view": "case", "case_code": "P-1", "verify_id": "unused"},
 	} {
 		if _, err := owner.Case(t.Context(), Attachment{}, "get_team_test_case_authoring", args); err == nil {
@@ -262,6 +267,8 @@ func TestTeamAuthorMCPOwnerAndPreflight(t *testing.T) {
 		{"submit_team_test_case_review", authorReview(), "revision", "stale"},
 		{"submit_team_test_case_review", authorReview(), "reviewers", []any{}},
 		{"submit_team_test_case_script", authorScript(), "device_code", ""},
+		{"submit_team_test_case_script", authorScript(), "device_code", "pc-demo:2"},
+		{"submit_team_test_case_script", authorScript(), "board_sn", "SAMPLE"},
 		{"submit_team_test_case_script", authorScript(), "guide_commit", strings.Repeat("a", 41)},
 		{"submit_team_test_case_script", authorScript(), "script", strings.Repeat("字", 20480) + "\n"},
 	} {

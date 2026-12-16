@@ -253,7 +253,7 @@ func affected(cfg, slots, applied object) map[string]bool {
 }
 func busy(v any) bool { return v != nil && v != false && v != "" && v != json.Number("0") }
 func confirmed(row object) bool {
-	return str(row["serial"]) != "" && obj(row["info"])["identity_status"] == "confirmed"
+	return row["management_mode"] != "port" && str(row["serial"]) != "" && obj(row["info"])["identity_status"] == "confirmed"
 }
 func (s Station) inventory(ctx context.Context) ([]object, error) {
 	rows, e := s.Devices(ctx)

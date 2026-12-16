@@ -70,6 +70,14 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 		q = pick(args, "plan_id", "job_id", "record_id")
 		q["view"] = "retry"
 	case "run_team_test_case", "retry_team_test_case", "run_local_test_case":
+		if has(args, "script_sha256") {
+			if s.actor != "web" || s.proof != nil || has(args, "execution_lease") {
+				return nil, errOwner
+			}
+			if name != "run_team_test_case" || has(args, "visual_sha256") || !revisionHash.MatchString(str(args, "script_sha256")) {
+				return nil, errors.New("Use script_sha256 only for a reviewed personal pc script")
+			}
+		}
 		if str(args, "connection_id") == "" || a.Serial == "" {
 			return nil, errors.New(staleConnection)
 		}
@@ -91,7 +99,7 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 		} else {
 			body["source"] = "titanx"
 			if name == "run_team_test_case" {
-				for _, key := range []string{"visual_sha256", "project"} {
+				for _, key := range []string{"visual_sha256", "script_sha256", "project"} {
 					if args[key] != nil {
 						body[key] = args[key]
 					}

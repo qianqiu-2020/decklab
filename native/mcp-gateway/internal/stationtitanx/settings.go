@@ -253,6 +253,9 @@ func (s Station) update(ctx context.Context, payload, cfg, extra object) error {
 		if slots[k] != sn || sn == "" {
 			return conflict("板卡分配已变化，请刷新后重新选择")
 		}
+		if op == "resume" && !slices.ContainsFunc(boards, func(b object) bool { return b["serial"] == sn }) {
+			return conflict("尚未核实该板卡的身份，请确认板号后再恢复接入")
+		}
 		set[sn] = true
 		paused := object{}
 		for _, v := range pausedSlots(cfg) {
@@ -408,6 +411,7 @@ func (s Station) status(ctx context.Context, cfg object, check bool) (object, er
 				initial["broker"] = cfg["broker"]
 			}
 			result["personal_setup"] = initial
+			result["boards"] = initial["boards"]
 		}
 	}
 	if str(cfg["api_url"]) != "" {
@@ -450,11 +454,11 @@ func (s Station) inspect(ctx context.Context, cfg, slots, result object) error {
 	if len(slots) > 0 {
 		result["next_slot"] = a.next(cfg, slots, 1)
 		result["default_project"] = cfg["project"]
-		boards, e := s.inventory(ctx)
-		if e != nil {
-			return e
+		boards, ok := result["boards"].([]object)
+		if !ok {
+			return unavailable
 		}
-		result["available_boards"] = slices.DeleteFunc(boards, func(b object) bool { return contains(slots, str(b["serial"])) })
+		result["available_boards"] = slices.DeleteFunc(slices.Clone(boards), func(b object) bool { return contains(slots, str(b["serial"])) })
 	}
 	pending := obj(result["enrollment"])
 	if pending["node"] == true {

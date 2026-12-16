@@ -75,23 +75,23 @@ func TestAuthorScriptCatalogue(t *testing.T) {
 		t.Error("unexpected write or lookup", name)
 		return nil
 	})
-	guide, err := p.authorScript(ctx, "guide", nil)
+	guide, err := p.authorScript(ctx, Workbench{}, "guide", nil)
 	if err != nil || guide["commit"] != guideRevision || guide["guide"] != "example" {
 		t.Fatal("guide", err)
 	}
-	devices, err := p.authorScript(ctx, "devices", object{"query": "room", "page": json.Number("2")})
+	devices, err := p.authorScript(ctx, Workbench{}, "devices", object{"query": "room", "page": json.Number("2")})
 	list, _ := devices["devices"].([]object)
-	if err != nil || len(list) != 2 || list[0]["available"] != false || list[1]["available"] != true ||
+	if err != nil || devices["source"] != "room" || len(list) != 2 || list[0]["available"] != false || list[1]["available"] != true ||
 		list[1]["claimed_by_me"] != true || strings.Contains(fmt.Sprint(devices), "hidden") {
 		t.Fatal("room list", err)
 	}
 	for code, want := range map[string]string{"TC-1": "pc", "TC-2": "", "TC-3": "unverified"} {
-		row, err := p.authorScript(ctx, "script", object{"case_code": code})
+		row, err := p.authorScript(ctx, Workbench{}, "script", object{"case_code": code})
 		if err != nil || row["found"] != (want != "") || str(row["target"]) != want || row["case_code"] != code || row["private"] != nil {
 			t.Fatal("script", code, err)
 		}
 	}
-	if _, err := p.authorScript(ctx, "script", object{"case_code": "TC-4"}); err == nil {
+	if _, err := p.authorScript(ctx, Workbench{}, "script", object{"case_code": "TC-4"}); err == nil {
 		t.Fatal("script digest mismatch")
 	}
 }
@@ -141,7 +141,7 @@ func TestAuthorScriptSubmit(t *testing.T) {
 					return nil
 				}
 			})
-			out, err := p.authorScript(t.Context(), "submit_script", d)
+			out, err := p.authorScript(t.Context(), Workbench{}, "submit_script", d)
 			if posts.Load() != 1 || (mode != "auto") != (checked.Load() == 1) {
 				t.Fatal("wrong number of writes or verification target selection")
 			}
@@ -208,7 +208,7 @@ func TestAuthorScriptPreflight(t *testing.T) {
 				args := authorScriptArgs()
 				maps.Copy(args, changes)
 				var failure *Error
-				if _, err := p.authorScript(t.Context(), "submit_script", args); !errors.As(err, &failure) || failure.Status >= 500 {
+				if _, err := p.authorScript(t.Context(), Workbench{}, "submit_script", args); !errors.As(err, &failure) || failure.Status >= 500 {
 					t.Fatal("did not report a definite rejection", err)
 				}
 			}
@@ -251,7 +251,7 @@ func TestAuthorScriptVerification(t *testing.T) {
 				}
 				return row
 			})
-			row, err := p.authorScript(t.Context(), "verification", args)
+			row, err := p.authorScript(t.Context(), Workbench{}, "verification", args)
 			switch mode {
 			case "invalid-id", "changed-id", "wrong-case", "invalid-state":
 				if err == nil {

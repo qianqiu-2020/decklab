@@ -327,7 +327,7 @@ func (r request) deviceReplyKey() string {
 		return ""
 	}
 	switch r.path {
-	case "input-claim", "input-release", "input-renew", "session-send", "send", "probe", "session-resize", "session-close",
+	case "input-claim", "input-release", "input-renew", "team-pc-script", "session-send", "send", "probe", "session-resize", "session-close",
 		"session-release", "session-result", "session-takeover", "ssh-connect", "adb-connect", "ssh-enable",
 		"probe-settings", "operation-cancel", "switch-mode", "label", "log-alias",
 		"task-start", "image-download", "artifact-create", "flash-plan", "flash-selection", "flash-recovery",
@@ -341,6 +341,10 @@ func (r request) deviceReplyKey() string {
 }
 
 func (s *Station) handle(r request) (int, object, error) {
+	if r.path == "team-pc-script" && r.data != nil {
+		reply, err := s.personalPCScript(r)
+		return 200, reply, caseError(err)
+	}
 	if r.path == "board-test-cases" || r.path == "team-test-cases" {
 		return s.cases(r)
 	}
