@@ -223,7 +223,7 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 		}
 	case "preview_flash":
 		operation = "flash-preview"
-		fields["verify"], fields["target_storage"], fields["selections"] = "required", "", []any{}
+		fields["verify"], fields["target_storage"], fields["selections"] = stationflash.DefaultVerification(str(args, "mode"), "required"), "", []any{}
 		maps.Copy(fields, pick(args, "artifact_id", "binding_revision", "mode", "verify", "target_storage"))
 		if args["selections"] != nil {
 			fields["selections"] = args["selections"]

@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "a2b78555f5dd733a97b7717419f8ad46bbe00ae336fbee68f03dccb0a2dcf86d",
+ "catalog_sha256": "938f55df6eaa69e04a9d765a884b3ede7fc349207d667286ac1b6a7ea4432383",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -5944,7 +5944,7 @@
         "none"
        ],
        "title": "Verify",
-       "default": "required"
+       "description": "Full images default to none. Partition previews default to required. Specify required for readback."
       },
       "target_storage": {
        "type": "string",
@@ -6104,7 +6104,7 @@
         "none"
        ],
        "title": "Verify",
-       "default": "if-supported"
+       "description": "Full images default to none. Partition previews keep the existing workspace verification policy."
       },
       "reset_after": {
        "type": "boolean",

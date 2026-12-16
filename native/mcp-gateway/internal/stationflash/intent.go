@@ -23,6 +23,15 @@ func invalidIntent(msg string) error { return &Failure{Status: 400, Message: msg
 
 func IsPhysicalDisk(storage string) bool { return physicalDisk.MatchString(storage) }
 
+// DefaultVerification applies only to fresh full-image previews. Partition
+// and recovery workflows retain their own verification requirements.
+func DefaultVerification(mode, partitionPolicy string) string {
+	if mode == "full" {
+		return "none"
+	}
+	return partitionPolicy
+}
+
 // Intent normalizes the shared, untrusted part of preview and selection.
 // Execution never accepts replacement paths, layouts or a client-supplied plan.
 func Intent(in Document) (Document, error) {
@@ -30,7 +39,8 @@ func Intent(in Document) (Document, error) {
 	if !imageID.MatchString(id) {
 		return nil, invalidIntent("invalid flash artifact")
 	}
-	mode, verify := option(in, "mode", "full"), option(in, "verify", "if-supported")
+	mode := option(in, "mode", "full")
+	verify := option(in, "verify", DefaultVerification(mode, "if-supported"))
 	if mode != "full" && mode != "partitions" || verify != "if-supported" && verify != "none" && verify != "required" {
 		return nil, invalidIntent("invalid flash mode or verification policy")
 	}

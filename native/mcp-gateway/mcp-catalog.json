@@ -6070,7 +6070,7 @@
               "none"
             ],
             "title": "Verify",
-            "default": "required"
+            "description": "Full images default to none. Partition previews default to required. Specify required for readback."
           },
           "target_storage": {
             "type": "string",
@@ -6738,7 +6738,7 @@
               "none"
             ],
             "title": "Verify",
-            "default": "if-supported"
+            "description": "Full images default to none. Partition previews keep the existing workspace verification policy."
           },
           "reset_after": {
             "type": "boolean",

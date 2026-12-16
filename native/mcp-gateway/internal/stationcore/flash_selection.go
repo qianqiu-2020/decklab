@@ -124,7 +124,7 @@ func (ws *storageWorkspace) confirm(ctx context.Context, q stationtask.FlashPrep
 
 func (ws *storageWorkspace) selectionIntent(r request) (object, error) {
 	m := r.data
-	d := object{"mode": "partitions", "verify": "required", "selections": []any{}}
+	d := object{"mode": "partitions", "verify": stationflash.DefaultVerification(text(m, "mode"), "required"), "selections": []any{}}
 	for _, k := range []string{"selections", "verify", "reset_after", "skip_ec", "mode", "artifact_id", "target_storage", "firmware_artifact_id", "firmware_table"} {
 		if v, ok := m[k]; ok {
 			d[k] = v

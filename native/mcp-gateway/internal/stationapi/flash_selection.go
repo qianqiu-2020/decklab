@@ -3,6 +3,8 @@ package stationapi
 import (
 	"context"
 	"errors"
+
+	"decklab/mcp-gateway/internal/stationflash"
 )
 
 func (s *Session) selectFlash(ctx context.Context, v flashScope, args Object, preview bool) (Object, error) {
@@ -27,7 +29,7 @@ func (s *Session) selectFlash(ctx context.Context, v flashScope, args Object, pr
 			mode = "partitions"
 		}
 		if verify == "" {
-			verify = "if-supported"
+			verify = stationflash.DefaultVerification(mode, "if-supported")
 		}
 		if verify != "if-supported" {
 			m["verify"] = verify

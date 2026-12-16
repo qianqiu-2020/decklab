@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationapi"
+	"decklab/mcp-gateway/internal/stationflash"
 )
 
 type fields = stationapi.Object
@@ -202,6 +203,9 @@ func (c *invocation) parse(args []string) error {
 		if opt.required && !c.has(key(opt.name)) && !(opt.kind == "partition" && len(c.partitions) > 0) {
 			return fmt.Errorf("%s is required", opt.name)
 		}
+	}
+	if c.action == "flash-plan" && !c.has("verify") {
+		c.options["verify"] = stationflash.DefaultVerification(c.options["mode"], "if-supported")
 	}
 	if c.action == "send" && c.has("file") == c.has("text") {
 		return errors.New("use exactly one of --text or --file")

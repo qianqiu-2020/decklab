@@ -214,6 +214,8 @@ Edge 刷机沿用 TitanX 的 `flash/request` 和 `flash/<task_id>/status`。受�
 
 个人设备空间只给出整包 URL 时，Edge 从准备回执的 `result.preparation.catalogue` 核对镜像配置引用并选中的系统分区表与 NOR 分区表。两者同时存在时，用同包的 `firmware_table` 联合预览。Edge 核对两个组件的镜像编号、整包摘要、NOR 各分区和系统盘写入项的载荷摘要后才提交，不请求保留写前备份。准备回执缺失、分区表有歧义、载荷缺失或联合预览丢失任一介质时停止。实验室请求和独立固件包沿用各自的写入范围。
 
+个人设备的普通整包刷机默认不做写后回读。需要逐字节校验时可由调用端明确传入 `attach.verify=required`，或在 DeckLab 刷机页选择「必须通过」。校验选项随预览固定。未要求回读的成功回执为 `outcome=acknowledged`、`write_result=completed` 和 `verify_result=not-requested`，另需核对复位与适用的 EC 应答。启用强制回读时须收到 `verified`。实验室接入保留原有回读要求。
+
 个人整包刷机默认传 `target_storage=auto`。K3 在临时加载器确认板号后读取 EEPROM 第二级启动介质和当前磁盘清单。SSD、UFS、MMC 和 USB 分别对应 `nvme`、`scsi`、`mmc` 和 `usb`。只有唯一匹配、容量已核实且与加载器默认盘一致时才生成写入计划。未取得 EEPROM 优先级时，只有一块已确认的默认系统盘才可继续。K1 使用加载器当前介质。Edge 对照预览的 `storage_selection`、目标盘和实际物理盘，把选盘依据写入平台日志。若个人整包请求明确指定物理盘，Edge 核对该盘号，保留整包的 NOR 和适用 EC 更新。
 
 联合预览沿用工位的 EC 判定。工位核对镜像的 EC 更新步骤与发布记录。对于没有独立发布记录的 K3 系统整包，工位从根文件系统读取配套固件清单，核对适用项目、版本、长度、SHA-256 和包内两份固件。准备回执中 `ec_checked=true` 表示已检查配方，`ec_unavailable=true` 表示声明的 EC 无法核实，Edge 会在进入下载模式前停止。只附带文件且配方没选用时不会写 EC。

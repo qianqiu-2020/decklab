@@ -30,7 +30,7 @@ var commands = map[string]command{
 	"flash-plan": {"preview exact image/partition writes; does not reset or flash", []option{{"--artifact", "text", false, "", "", "sealed image artifact returned by flash-upload"},
 		{"--mode", "text", false, "full", "full partitions", ""},
 		{"--partition", "partition", false, "", "", "explicit storage/partition and sealed payload; omit to prepare partition selection"},
-		{"--verify", "text", false, "if-supported", "required if-supported", ""},
+		{"--verify", "text", false, "", "none required if-supported", "full images default to none, partitions to if-supported"},
 		{"--target-storage", "text", false, "", "", "explicit storage ID for a complete disk image"}}},
 	"flash-start": {"start one previewed flash; assumes download mode is ready", []option{{"plan_id", "text", true, "", "", ""},
 		{"--binding-revision", "nonnegative", true, "", "", ""},

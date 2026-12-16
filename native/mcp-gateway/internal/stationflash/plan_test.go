@@ -21,6 +21,24 @@ func TestCompatibleBindingDigest(t *testing.T) {
 		t.Fatal("digest lost generation")
 	}
 }
+func TestFullImageReadbackIsOptIn(t *testing.T) {
+	for _, tc := range []struct{ mode, explicit, want string }{
+		{"", "", "none"}, {"full", "", "none"}, {"full", "required", "required"}, {"full", "if-supported", "if-supported"}, {"partitions", "", "if-supported"}, {"partitions", "required", "required"},
+	} {
+		in := Document{"artifact_id": strings.Repeat("2", 24)}
+		if tc.mode != "" {
+			in["mode"] = tc.mode
+		}
+		if tc.explicit != "" {
+			in["verify"] = tc.explicit
+		}
+		got, err := Intent(in)
+		if err != nil || got["verify"] != tc.want {
+			t.Fatal(tc, got, err)
+		}
+	}
+}
+
 func TestIntentLimits(t *testing.T) {
 	id, other := strings.Repeat("1", 24), strings.Repeat("2", 24)
 	base := Document{"artifact_id": id}

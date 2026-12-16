@@ -704,7 +704,7 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
    字节位置追加 Base64 数据（每次最多 60000 字符）、再 `seal_artifact`。
    下载返回任务 ID，用 `get_task` 等待完成，从 `result.artifact.id` 取得镜像 ID。
 3. 需要换分区表时，从 `list_downloaded_images` 的镜像准备回执查看 `result.preparation.catalogue`。需要生成准备回执时，调用 `prepare_cached_image` 并查询原任务。用 `select_image_partition_table` 指定目标镜像、来源镜像、分区表名称和要替换的默认表。从任务结果取得新镜像 ID 后再预览，原镜像仍可选。
-4. `preview_flash` 指定 `mode="full"` 预览整包。K3 用 `target_storage` 传入获准的系统盘 ID。K1 核实 Fastboot 当前盘后省略该参数或使用 `active`，不要传入查到的物理盘号。
+4. `preview_flash` 指定 `mode="full"` 预览整包。普通整包默认 `verify="none"`，需要写后回读时显式选择 `verify="required"`。分区写入保留各自的校验要求。K3 用 `target_storage` 传入获准的系统盘 ID。K1 核实 Fastboot 当前盘后省略该参数或使用 `active`，不要传入查到的物理盘号。
    若 `result.plan.warnings` 提示保留 NOR，请核对原固件与新系统的兼容性。不能仅根据发行版推断是否需要更新固件。
    `mode="partitions"` 则传入 `selections`，每项含 `storage`、`partition` 和可选 `artifact_id`。
    整包可用 `firmware_artifact_id` 选择独立固件包，也可用 `firmware_table` 选择系统镜像包内的 NOR 分区表。
@@ -784,7 +784,7 @@ test -x "$DECKLAB_TEST_NATIVE_GATEWAY" && PYTHONPATH=tests python3 -m unittest -
 
 | 流程 | MCP 操作 | 实板验收 |
 | --- | --- | --- |
-| 普通整包刷机 | `preview_flash(mode="full", verify="required")` → `start_flash`。K3 在预览中传入 `target_storage`。如果任务停在 `awaiting-selection`，核对原任务的最终范围后用 `preview_flash_selection`、`confirm_flash_selection` 继续。 | 预览范围命中所选系统盘的 GPT 和系统分区。写入与回读通过，复位后确认实际启动盘与系统版本。 |
+| 普通整包刷机 | `preview_flash(mode="full")` → `start_flash`。K3 在预览中传入 `target_storage`。如果任务停在 `awaiting-selection`，核对原任务的最终范围后用 `preview_flash_selection`、`confirm_flash_selection` 继续。 | 预览范围命中所选系统盘的 GPT 和系统分区。确认写入完成。选择了回读时还需核对校验结果。复位后确认实际启动盘与系统版本。 |
 | URL 极速刷机 | `stream_flash` 指定同一系统包 URL、SHA-256 和目标盘。 | 事件经过下载、GPT 与分区写入。检查任务的写入结果和包内摘要校验结果，按需要独立回读。复位后确认实际启动盘。 |
 | 内存启动 | `boot_ram` 指定已封存的原始镜像 ID、检测到的 USB 目标和 `binding_revision`。对尚无序列号的 BootROM 目标，使用全部设备授权，由临时加载器核实 EEPROM。 | `handoff=acknowledged`、`write_result=not-started`。串口确认内核和 RAM 根系统启动，复位后原系统可启动；对照 GPT、启动分区及 NOR 的只读采样。 |
 
