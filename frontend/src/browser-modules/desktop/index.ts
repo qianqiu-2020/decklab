@@ -33,6 +33,7 @@ interface Options {
   copyText?(text: string, silent: boolean, container?: HTMLElement): boolean;
   stageSerialCommand?(command: string): string;
   prepareSetup?(): void;
+  showSerial?(): void;
   libraryLoader?(): Promise<Libraries>;
   websocketFactory?(url: string, protocol: string): WebSocket;
   requestAnimationFrame?: typeof requestAnimationFrame;
@@ -77,6 +78,23 @@ function identified(view: View | null): view is View & Target {
   return !!view?.serial;
 }
 
+function desktopRecovery(code: string, stage: string, usb: boolean) {
+  if (stage === 'lxqt-not-installed') {
+    return {title:'当前系统未检测到图形桌面', usb:false,
+      message:'板上没有可用的图形登录服务或桌面会话。Bianbu Minimal 默认不带桌面，可通过串口终端继续操作。'};
+  }
+  if (stage === 'lxqt-unavailable') {
+    return {title:'Bianbu 桌面尚未就绪', usb:false,
+      message:'请在串口终端检查图形登录服务、Wayland 会话和 WayVNC，待桌面就绪后重新连接。'};
+  }
+  if (!usb) return;
+  if (['desktop-network-failed', 'desktop-connection-failed', 'desktop-connection-refused',
+      'desktop-connection-timeout'].includes(code) && stage !== 'usb-unavailable') {
+    return {title:'无法连接已保存的桌面', usb,
+      message:'可通过 USB 重新识别当前系统的桌面并连接。本次连接不会修改已保存的设置。'};
+  }
+}
+
 let libraryPromise: Promise<Libraries> | null = null;
 function libraries(options: Options): Promise<Libraries> {
   if (options.libraryLoader) return options.libraryLoader();
@@ -103,12 +121,22 @@ function create(options: Options) {
   let releaseBarrier: '' | 'queued' | 'sent' | 'awaiting-frame' = '';
   let pendingIntent: {version: number; socket: WebSocket; intent: Intent} | null = null;
   let sessionStage = '', seatRetry: Timer | undefined, seatRetried = false, reconnecting = false;
+  let sessionAutoUSB = false;
   let handoverAttempts = 0, sessionConnection = '', sessionDimensions = '';
   const ackTimeout = options.ackTimeout || 8000;
   const updateVisibility = mountPanel($('desktop-panel'));
   const chrome = mountControls($, {
     open: openFromEntry, observe: startPreview, settings: function () { configuration.openSettings(); },
     reconnect: reconnectFromToolbar, replace: replaceSession, disconnect: disconnect,
+    connectUSB: function () {
+      if (!canRecover() || !configuration.setup()?.usb_recovery) return;
+      open(true, false, true);
+    },
+    openSerial: function () {
+      if (!canRecover()) return;
+      closePanel();
+      options.showSerial?.();
+    },
     fullscreen: toggleFullscreen, scale: function (value) { if (surface) surface.scale(value); },
     moveWizard: function () { toolbarIntent({codes: ['MetaLeft', 'ShiftLeft', 'ArrowRight']}); },
     install: function () { void desktopComponent.install(); }, reconnectComponent: function () { open(true); },
@@ -123,6 +151,10 @@ function create(options: Options) {
   function attachment(ctx: View | null) { return ctx && ctx.serial ? JSON.stringify([ctx.key, ctx.serial, ctx.connectionId || '']) : ''; }
   function current(ctx: View | null, generation: number) { return version === generation && selected === attachment(ctx) && selected === attachment(options.getView()); }
   function panelVisible() { return visible && !(global.document && global.document.hidden); }
+  function canRecover() {
+    return target && current(target, version) && panelVisible() && !sid && !configuration.isOpening()
+      && !$('desktop-recovery').hidden;
+  }
   const setupProgress = createSetupProgress({
     request, visible:panelVisible, interval:options.stageCheckDelay || 5000,
     onFinishing() { sessionStage = 'finishing'; loginGuide(sessionStage); },
@@ -182,18 +214,27 @@ function create(options: Options) {
     chrome.login(text, !viewOnly && canMove !== false && (stage === 'initial' || stage === 'finishing'));
     return text;
   }
-  function connectionError(error: DesktopError) {
+  function connectionError(error: DesktopError, autoUSB: boolean) {
     const result = error.result || {};
-    if (result.login_stage) loginGuide(result.login_stage, false);
     const saved = configuration.setup()?.connection;
+    const recovery = desktopRecovery(result.code || '', result.login_stage || '',
+      !!(target?.connectionId && configuration.setup()?.usb_recovery && !autoUSB && saved?.transport !== 'usb'));
+    if (recovery) {
+      presentation.screen(false); presentation.inputTools(false);
+      chrome.controls({actions:false});
+    } else if (result.login_stage === 'usb-unavailable' || result.login_stage === 'no-user') {
+      loginGuide(result.login_stage, false);
+    }
     chrome.error({
+      recovery,
       details: result.details ? JSON.stringify(result.details, null, 2) : error.message,
-      canReconnectWithoutPin: !!(result.code === 'desktop-certificate-rejected'
+      canReconnectWithoutPin: !!(!autoUSB && result.code === 'desktop-certificate-rejected'
         && saved && saved.provider === 'rdp' && saved.host && saved.password_saved && saved.certificate_policy !== 'accept')
     });
     const summaries: Record<string, string> = {'desktop-certificate-rejected':'远程桌面证书与连接设置不符。请核对板卡，或在连接设置中更新指纹。',
       'desktop-authentication-failed':'远程桌面拒绝了入口凭据，请在连接设置中更新账号和密码。'};
     overlay(summaries[result.code || ''] || error.message); status('');
+    return !!recovery;
   }
   function fullscreenLabel() {
     chrome.controls({fullscreen:!!(global.document && global.document.fullscreenElement === $('desktop-panel'))});
@@ -358,7 +399,7 @@ function create(options: Options) {
     if (presentation.observing() && (!presentation.matches(ctx) || !canPreview)) hidePanel();
     if (attachment(ctx) === selected) return;
     chrome.error(null);
-    selected = attachment(ctx); sessionStage = ''; seatRetried = false; reconnecting = false; loginGuide(''); closePanel(); target = null; sid = ''; previousSession = null;
+    selected = attachment(ctx); sessionStage = ''; sessionAutoUSB = false; seatRetried = false; reconnecting = false; loginGuide(''); closePanel(); target = null; sid = ''; previousSession = null;
     chrome.controls({settings:false, replace:false});
     configuration.reset();
   }
@@ -532,10 +573,11 @@ function create(options: Options) {
     $('desktop-panel').scrollTop = 0; desktopMeta(scope(options.getView()));
     chrome.controls({actions:false, settings:true});
   }
-  function open(force?: boolean, manual?: boolean) {
+  function open(force?: boolean, manual?: boolean, autoUSB = false) {
     const ctx = options.getView(); if (!identified(ctx)) return;
     if (attachment(ctx) !== selected) refresh(ctx);
-    const route = configuration.openRoute(manual === true);
+    if (autoUSB && (!ctx.connectionId || !configuration.setup()?.usb_recovery)) return;
+    const route = autoUSB ? 'quick-open' : configuration.openRoute(manual === true);
     if (route === 'read') {
       showPanel(); overlay('正在读取桌面连接设置…');
       configuration.read(ctx, function () { open(force, manual); }, function (message) {
@@ -559,7 +601,8 @@ function create(options: Options) {
     previousSession = null;
     chrome.controls({replace:false});
     if (sid && force !== true) { connect(target, generation); return; }
-    overlay('正在连接远程桌面…'); status('正在连接…');
+    sessionAutoUSB = autoUSB;
+    overlay(autoUSB ? '正在通过 USB 识别并连接桌面…' : '正在连接远程桌面…'); status('正在连接…');
     chrome.error(null);
     loginGuide('');
     configuration.openSession(ctx, generation, route, {
@@ -570,6 +613,7 @@ function create(options: Options) {
         chrome.connection.message(loginGuide(stage, false) || '暂未能自动取得桌面入口，请选择服务并填写入口凭据。');
       },
       connected:function (session) {
+        sessionAutoUSB = session.auto_usb === true;
         sessionStage = session.login_stage || ''; loginGuide(sessionStage);
         sid = session.id;
         if (chrome.connection.isOpen()) { chrome.connection.setSession(true); return; }
@@ -579,12 +623,13 @@ function create(options: Options) {
         const transient = ['desktop-connection-failed', 'desktop-connection-timeout', 'desktop-connection-refused',
           'desktop-network-failed', 'desktop-tls-failed'];
         if (handoverAttempts && transient.includes(error.result?.code || '') && scheduleHandover()) return true;
-        handoverAttempts = 0; connectionError(error);
+        handoverAttempts = 0;
+        if (connectionError(error, autoUSB)) return true;
         if ((error.result || {}).code === 'desktop-component-missing') void desktopComponent.show();
         return false;
       },
       previous:function (session) { previousSession = session ?? null; chrome.controls({replace:!!session}); }
-    });
+    }, autoUSB);
   }
   function openFromEntry() {
     if (presentation.observing()) hidePanel();
@@ -600,14 +645,14 @@ function create(options: Options) {
   function reconnect() {
     clearTimeout(seatRetry); seatRetry = undefined;
     if (reconnecting || configuration.isOpening()) return;
-    if (!sid || !target) { open(true); return; }
+    if (!sid || !target) { open(true, false, sessionAutoUSB); return; }
     const ctx = target, generation = version, closing = sid;
     reconnecting = true;
     detach();
     configuration.closeSession(ctx, closing)
       .then(function () {
         if (!current(ctx, generation) || sid !== closing) return;
-        sid = ''; if (panelVisible()) open(true);
+        sid = ''; if (panelVisible()) open(true, false, sessionAutoUSB);
       }).catch(function (error) { if (current(ctx, generation)) stop(failure(error).message); })
       .finally(function () { if (selected === attachment(ctx)) reconnecting = false; });
   }
@@ -645,7 +690,7 @@ function create(options: Options) {
     detach();
     function closed() {
       if (!current(ctx, generation)) return;
-      sid = ''; overlay('桌面连接已断开'); status('点击“重新连接画面”可重新连接');
+      sid = ''; sessionAutoUSB = false; overlay('桌面连接已断开'); status('点击“重新连接画面”可重新连接');
     }
     configuration.closeSession(ctx, closing).then(closed, function (error) {
       if (current(ctx, generation)) stop(failure(error).message);

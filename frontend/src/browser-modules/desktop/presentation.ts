@@ -19,6 +19,7 @@ function DesktopPanelLayout({observing, screen, input}: PanelVisibility) {
       h('div', {id:'desktop-controls', className:'desktop-actions'})),
     h('div', {id:'desktop-login-guide', className:'log-note', hidden:true}),
     h('section', {id:'desktop-component', className:'desktop-component', 'aria-label':'桌面组件', hidden:true}),
+    h('section', {id:'desktop-recovery', className:'desktop-recovery', hidden:true, 'aria-labelledby':'desktop-recovery-title'}),
     h('details', {id:'desktop-error', className:'desktop-error', hidden:true}),
     h('div', {id:'desktop-screen', className:'desktop-screen', hidden:observing || !screen}),
     h('div', {id:'desktop-preview', className:'desktop-preview', hidden:!observing}),

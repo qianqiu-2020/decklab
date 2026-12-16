@@ -83,7 +83,14 @@ func (a *diskAttempt) makeLoader(j *job, mode string) error {
 }
 
 func (a *diskAttempt) prepareLoader(j *job) error {
+	return a.loadRAM(j, false)
+}
+
+func (a *diskAttempt) loadRAM(j *job, identityOnly bool) error {
 	base := a.binding()
+	if identityOnly {
+		base["identity_only"] = true
+	}
 	if a.usb2(j.s) {
 		if !j.s.flashFeatures(j.ctx)["k3_usb_speed"] {
 			return problem(503, "USB 2 transfer requires an updated executor")
@@ -111,9 +118,9 @@ func (a *diskAttempt) prepareLoader(j *job) error {
 		return e
 	}
 	k1Inventory := a.q.Action == "match" && a.profile["chip_family"] == "k1"
-	if a.profile["chip_family"] == "k1" && (a.prefix == "ram-" || a.storage || k1Inventory) &&
-		(prepared["prepared"] != true || prepared["final_checked"] != true || prepared["write_result"] != "not-started") {
-		return problem(409, "K1 临时加载器未确认准备完成")
+	k1Loader := (a.prefix == "ram-" || a.storage || k1Inventory) && a.profile["chip_family"] == "k1"
+	if (identityOnly || k1Loader) && (prepared["prepared"] != true || prepared["final_checked"] != true || prepared["write_result"] != "not-started") {
+		return problem(409, "临时加载器未确认准备完成")
 	}
 	identity := child(prepared, "final_identity")
 	if identity["serialno"] != a.q.Serial || identity["eeprom-serial"] != a.q.Serial {

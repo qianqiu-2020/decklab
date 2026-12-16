@@ -598,7 +598,42 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 	})
 }
 
+type commandFiles struct {
+	StdoutID         string `json:"stdout_artifact_id"`
+	StderrID         string `json:"stderr_artifact_id"`
+	StdoutIncomplete bool   `json:"stdout_incomplete"`
+	StderrIncomplete bool   `json:"stderr_incomplete"`
+}
+
+func (c commandFiles) validate(ctx context.Context, tx *sql.Tx, task, actor, serial string, linked, uart bool) error {
+	if c == (commandFiles{}) {
+		return nil
+	}
+	invalid := &QueueFailure{409, "invalid command output archive"}
+	if !linked || uart && (c.StderrID != "" || c.StderrIncomplete) || c.StdoutID != "" && c.StdoutIncomplete || c.StderrID != "" && c.StderrIncomplete {
+		return invalid
+	}
+	for name, id := range map[string]string{"stdout": c.StdoutID, "stderr": c.StderrID} {
+		if id == "" {
+			continue
+		}
+		if !artifactID.MatchString(id) {
+			return invalid
+		}
+		a, err := readArtifact(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if a.Actor != actor || a.Serial != serial || a.TaskID == nil || *a.TaskID != task || a.Name != task+"-"+name+".log" ||
+			a.Direction != "download" || a.State != "available" || a.Received != a.Size || a.SHA256 == "" {
+			return invalid
+		}
+	}
+	return nil
+}
+
 type adbBoardReceipt struct {
+	commandFiles
 	remoteBoardEvidence
 	Command              string             `json:"command"`
 	State                string             `json:"state"`
@@ -616,6 +651,7 @@ type adbBoardReceipt struct {
 	StderrTruncatedBytes *uint64            `json:"stderr_truncated_bytes"`
 	ADBExitCode          *int               `json:"adb_exit_code"`
 	SSHExitCode          *int               `json:"ssh_exit_code"`
+	LoginSource          string             `json:"login_source,omitempty"`
 	SerialWindow         *boardSerialWindow `json:"serial_window"`
 }
 
@@ -701,9 +737,14 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 	if !canonicalBoardReceiptFields(remote) || decoder.Decode(&parsed.receipt) != nil ||
 		!parsed.receipt.remoteBoardEvidence.valid() || len(raw) > maxBoardResultBytes && parsed.receipt.InputSize == nil ||
 		parsed.kind == sshBoardTask && parsed.receipt.ADBExitCode != nil ||
-		parsed.kind == adbBoardTask && parsed.receipt.SSHExitCode != nil ||
+		parsed.kind == adbBoardTask && (parsed.receipt.SSHExitCode != nil || parsed.receipt.LoginSource != "") ||
 		parsed.receipt.Command == "" || len(parsed.receipt.Command) > 2048 ||
 		len(parsed.receipt.Stdout) > 3*4096 || len(parsed.receipt.Stderr) > 3*4096 {
+		return parsed, invalid
+	}
+	switch parsed.receipt.LoginSource {
+	case "", "saved", "profile", "job":
+	default:
 		return parsed, invalid
 	}
 	switch parsed.receipt.State {
@@ -727,11 +768,15 @@ func canonicalBoardReceiptFields(raw json.RawMessage) bool {
 	return true
 }
 
+const SSHRootLoginDenied = "板卡拒绝了 root 的 SSH 登录，请检查是否允许 root 密码登录，或在本板的 SSH 设置中保存可登录的普通账号"
+
 func boardRecordedError(value string, cancelled bool) string {
 	if state, ok := strings.CutPrefix(value, "sshd 未能启动: "); ok && SSHEnableServiceState(state) {
 		return value
 	}
 	switch value {
+	case "串口用例命令退出码非零", "串口用例未找到预期输出", "请先在接口串口终端手动登录 Shell", "用例已更新，重新选择后再运行":
+		return value
 	case "SSH 服务状态回执未确认", "串口未进入可用 Shell，SSH 启用命令未执行":
 		return value
 	case "板卡串口连接已变化，命令未执行", "USB 调试接线配置已变化，命令未执行", "原 USB 调试连接不可用，命令未执行",
@@ -740,7 +785,7 @@ func boardRecordedError(value string, cancelled bool) string {
 		"控制机无法启动 SSH，命令未执行", "SSH 未收到退出回执，请从串口核对原命令", "SSH 已停止等待，板端结果未知",
 		"无法通过已绑定的 USB 连接核对 SSH 主机公钥", "未读到与本板身份匹配的 SSH 主机公钥",
 		"本板暂无可用的 SSH 地址", "无法建立经主机公钥验证的 SSH 连接", "请先在本板的 SSH 设置保存登录信息",
-		"命令输入文件校验失败",
+		"命令输入文件校验失败", SSHRootLoginDenied,
 		"板卡拒绝了 DeckLab 已保存的 SSH 账号，请在本板的 SSH 设置中重新连接并保存", "板卡拒绝了本次 SSH 登录，请检查账号及 sshd 的登录策略",
 		"板卡串口连接或身份已变化", "串口未收到板端退出回执，请从原串口核对",
 		"等待板子完整响应超时", "板子不在 shell 提示符,且自动登录失败(可能需要手动处理)",
@@ -968,10 +1013,16 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 				if row.Kind == sshBoardTask && binding.Issued && !reflect.DeepEqual(savedReceipt.TransportID, parsed.receipt.TransportID) {
 					return false, &QueueFailure{409, "SSH receipt identity channel changed"}
 				}
+				if row.Kind == sshBoardTask && (binding.Issued || savedReceipt.LoginSource != "") && savedReceipt.LoginSource != parsed.receipt.LoginSource {
+					return false, &QueueFailure{409, "SSH receipt login source changed"}
+				}
 			}
 			if parsed.sshEnable != nil && parsed.sshEnable.State == "exited" {
 				parsed.values["sshd"] = json.RawMessage(strconv.Quote(parsed.sshEnable.Service))
 				parsed.values["ok"] = json.RawMessage(strconv.FormatBool(parsed.sshEnable.successful()))
+			}
+			if err := parsed.receipt.commandFiles.validate(ctx, tx, req.TaskID, actor, serial, parsed.receipt.TitanX != nil, parsed.serial != nil); err != nil {
+				return false, err
 			}
 			if parsed.serial != nil {
 				if err := checkSerialInput(ctx, tx, req, *parsed.serial, previous[receiptKey], binding, actor, serial, connection); err != nil {

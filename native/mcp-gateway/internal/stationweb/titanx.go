@@ -27,9 +27,11 @@ func titanXStation(base string, link *Link) stationtitanx.Station {
 		if link == nil {
 			return nil, unavailable
 		}
-		data, status, e := link.query(ctx, "/api/devices", nil, ownerHeaders())
+		data, status, e := link.query(ctx, "/api/devices", url.Values{"desktop_access": {"1"}, "session_activity": {"1"}}, ownerHeaders())
 		rows, ok := data["devices"].([]any)
-		if e != nil || status != 200 || !ok {
+		// A degraded directory omits leases and operations. It cannot prove
+		// that replacing the running worker is safe.
+		if e != nil || status != 200 || !ok || data["registry_degraded"] == true {
 			return nil, unavailable
 		}
 		out := make([]object, 0, len(rows))
@@ -78,13 +80,19 @@ func titanXStation(base string, link *Link) stationtitanx.Station {
 	}
 	return s
 }
-func titanXInstalled(w stationcases.Workbench, version string) bool {
+func titanXInstalledWorker(w stationcases.Workbench, version string) string {
 	if runtime.GOOS == "windows" {
 		executable, e := os.Executable()
-		return e == nil && stationtitanx.WindowsWorker(filepath.Dir(executable), version) != ""
+		if e != nil {
+			return ""
+		}
+		return stationtitanx.WindowsWorker(filepath.Dir(executable), version)
 	}
 	dir, e := os.Lstat(w.GUI)
-	return e == nil && dir.IsDir() && stationtitanx.LinuxWorker("/") != ""
+	if e != nil || !dir.IsDir() {
+		return ""
+	}
+	return stationtitanx.LinuxWorker("/")
 }
 func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body object) bool {
 	action := str(body, "action")
@@ -97,7 +105,8 @@ func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body obj
 	}
 	base := s.cfg.Settings.Environment()["BASE"]
 	station := titanXStation(base, s.cfg.Backend)
-	if base == "" || !titanXInstalled(station.Workbench, s.cfg.Version) {
+	worker := titanXInstalledWorker(station.Workbench, s.cfg.Version)
+	if base == "" || worker == "" {
 		if action == "titanx-status" {
 			if status := s.titanxInstallStatus(r); status != nil {
 				reply(w, 200, object{"component": status})
@@ -107,12 +116,23 @@ func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body obj
 		failure(w, 409, "此入口需要在单机 DeckLab 上安装含 TitanX 组件的工位包", "")
 		return true
 	}
+	if cfg, ok := body["configuration"].(object); action == "titanx-initialize" && ok && cfg["mode"] == "personal" && !stationtitanx.SupportsPersonal(worker) {
+		failure(w, 409, "请先更新支持个人设备的 TitanX 组件", "")
+		return true
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
+	station.RevokePersonal = func(ctx context.Context, node string) error {
+		return station.RevokeWorker(ctx, s.cfg.Store, node)
+	}
 	data, e := station.Request(ctx, body)
 	var invalid *stationtitanx.Error
 	switch {
 	case e == nil:
+		if action == "titanx-status" && data["personal"] != true && !stationtitanx.SupportsPersonal(worker) {
+			delete(data, "personal_setup")
+			data["personal_supported"] = false
+		}
 		reply(w, 200, data)
 	case errors.As(e, &invalid):
 		failure(w, invalid.Status, invalid.Message, "")

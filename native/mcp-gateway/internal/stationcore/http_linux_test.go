@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -106,6 +107,39 @@ func (f *apiFixture) expect(t *testing.T, data string) {
 		t.Errorf("physical write mismatch: %d, %v", n, e)
 	}
 }
+func TestTerminalFrameInput(t *testing.T) {
+	f := apiStation(t, false)
+	raw := "\x00\xff\xc3"
+	encode := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	args := object{"serial": "BOARD-1", "client_id": "first", "connection_id": f.a.id, "sid": "serial", "data_b64": encode(raw)}
+	f.call(t, "session-send", args, 200)
+	f.expect(t, raw)
+	args["data"] = "must not be written"
+	f.call(t, "session-send", args, 400)
+	delete(args, "data")
+	for _, invalid := range []any{nil, true, "", "!", "AB==", "YQ==\n", encode(strings.Repeat("q", 32769))} {
+		args["data_b64"] = invalid
+		f.call(t, "session-send", args, 400)
+	}
+	f.expect(t, "")
+	args["data_b64"] = encode(raw)
+	args["connection_id"] = randomID()
+	f.call(t, "session-send", args, 404)
+	f.expect(t, "")
+	args["connection_id"] = f.a.id
+	pty := f.interactive()
+	args["sid"] = f.openShell(t, f.openArgs("adb"))
+	f.call(t, "session-send", args, 200)
+	select {
+	case got := <-pty.input:
+		if got != raw {
+			t.Fatal("binary frame changed")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing ADB input")
+	}
+}
+
 func TestCoreSerialInputAndAudit(t *testing.T) {
 	for _, shard := range []bool{false, true} {
 		t.Run(fmt.Sprint("perBoard=", shard), func(t *testing.T) {

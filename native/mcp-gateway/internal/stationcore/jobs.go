@@ -35,6 +35,7 @@ type job struct {
 	boardControl   *hardwareRoute
 	download       *controlledDownload
 	transfer       *stationtask.TransferAdmission
+	commandLog     *commandLog
 	automatic      bool
 	temporaryLease bool
 	prepare        func(*job) error

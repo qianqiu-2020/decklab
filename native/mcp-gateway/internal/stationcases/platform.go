@@ -34,8 +34,15 @@ var (
 )
 
 type Platform struct {
+	personal                   bool
 	origin, token, fingerprint string
 	client                     http.Client
+	// A current physical attachment can confirm presence if the personal
+	// catalogue omits that field. It does not grant PC Shell capability.
+	LocalBoardPresent func(serial string) bool
+	// LocalPCShell checks the collector's live worker for older catalogues
+	// that omit the node capabilities. Only called for an owned board.
+	LocalPCShell func(ctx context.Context, serial, device string) bool
 }
 
 func NewPlatform(origin, token string) (*Platform, error) {
@@ -65,6 +72,9 @@ func (p *Platform) Fingerprint() string { return p.fingerprint }
 // Disable automatic retries, including for the platform's state-changing
 // GET /taskInfo/start. An ambiguous reply is resolved by reading that plan.
 func (p *Platform) request(ctx context.Context, path string, body object) (any, error) {
+	if p.personal {
+		return nil, configError
+	}
 	method := http.MethodGet
 	var input io.Reader
 	if body != nil {
@@ -167,6 +177,9 @@ func summary(row object) (object, error) {
 	return result, nil
 }
 func (p *Platform) Detail(ctx context.Context, id int64) (object, error) {
+	if p.personal {
+		return p.personalDetail(ctx, id, "")
+	}
 	key := strconv.FormatInt(id, 10)
 	row, e := p.one(ctx, "/caseInfo/"+key, nil)
 	if e != nil {
@@ -219,6 +232,9 @@ func (p *Platform) Browse(ctx context.Context, q url.Values) (object, error) {
 		if page < 1 || utf8.RuneCountInString(name) > 200 {
 			return nil, &Error{400, "用例查询参数无效"}
 		}
+		if p.personal {
+			return p.listPersonalCases(ctx, page, name)
+		}
 		data, e := p.one(ctx, "/caseInfo/page", object{"pageNo": page, "pageSize": 20, "caseName": name})
 		if e != nil {
 			return nil, e
@@ -236,6 +252,9 @@ func (p *Platform) Browse(ctx context.Context, q url.Values) (object, error) {
 		}
 		out["page"], out["page_size"], out["total"], out["cases"] = page, 20, data["total"], list
 	case "groups":
+		if p.personal {
+			return object{"configured": true, "personal": true, "groups": list}, nil
+		}
 		rows, e := p.many(ctx, "/caseGroup/list", nil)
 		if e != nil {
 			return nil, e

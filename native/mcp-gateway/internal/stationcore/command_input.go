@@ -51,6 +51,7 @@ func (j *job) commandInput(doc object, remote bool) (*commandInput, error) {
 			return nil, problem(400, "无效的 TitanX 作业、命令或用例编号")
 		}
 		in.jobInfo = m
+		j.commandLog = &commandLog{}
 		doc["titanx"] = m
 		a.TitanX = t
 	}

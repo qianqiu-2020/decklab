@@ -103,7 +103,7 @@ export function createTaskDrawer(options: TaskUIOptions) {
 
   function TaskCard({task, ctx, selected}: TaskCardProps) {
     const transferName = fileTransferName(task);
-    const title = taskName(task) + ' · ' + (stateLabel(task.state) || task.state);
+    const title = (task.result?.serial_receipt?.local_case?.name || taskName(task)) + ' · ' + (stateLabel(task.state) || task.state);
     const reported = task.progress || {};
     const result = task.result || {};
     const route = taskTransportRoute(task);
@@ -131,6 +131,9 @@ export function createTaskDrawer(options: TaskUIOptions) {
     }
 
     function primaryAction() {
+      if (running && result.personal && result.platform_task_id && ['issued', 'observed'].includes(task.outcome || '')) {
+        return h('span', null, '请在 TitanX 停止计划 ' + result.platform_task_id);
+      }
       if (running) return action(task.cancel_requested ? '已请求取消' : '取消',
         () => { void cancelTask(task, ctx, selected); }, !!task.cancel_requested || pendingCancels.has(task.id));
       if (options.retryADB && adbRecoverable(task, ctx)) {

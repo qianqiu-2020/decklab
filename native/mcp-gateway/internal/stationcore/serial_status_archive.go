@@ -24,6 +24,12 @@ type archivePreview struct {
 // requests never read a board archive to fill a device-directory preview.
 func (s *Station) serialDirectory(r request) object {
 	result := s.inventory(r.ctx, r.owner, r.connection != "")
+	if r.owner && r.q.Get("desktop_access") == "1" {
+		s.describeDesktopAccess(result["devices"].([]object))
+	}
+	if r.owner && r.q.Get("session_activity") == "1" {
+		s.describeSessionActivity(result["devices"].([]object))
+	}
 	if r.actor != "web" || r.connection != "" || s.logs == nil {
 		return result
 	}

@@ -32,7 +32,8 @@ func syntheticPNG(value byte) []byte {
 type simulation struct {
 	session, actor, secret             string
 	proof                              Object
-	frames, inputs                     int
+	frames, inputs, opens, secrets     int
+	lockedSession                      bool
 	claimed, released, revoked, closed bool
 }
 
@@ -57,6 +58,7 @@ func (f *simulation) request(ctx context.Context, path string, d Object, post bo
 		f.released = true
 		return Object{"ok": true}, nil
 	case "/api/desktop/reserved-open":
+		f.opens++
 		f.session = str(d, "sid")
 		return Object{"session": Object{"serial": "example-board", "id": f.session, "provider": "rdp", "login_stage": "login"}}, nil
 	case "/api/desktop/reserved-close":
@@ -76,6 +78,9 @@ func (f *simulation) request(ctx context.Context, path string, d Object, post bo
 			return nil, problem(409, "missing original frame or credential")
 		}
 		f.inputs++
+		if d["action"] == "secret" {
+			f.secrets++
+		}
 		return Object{"task": Object{"state": "completed", "request_id": d["request_id"], "kind": "desktop-input", "id": uid(), "outcome": "acknowledged"}}, nil
 	case "/api/task-start":
 		command := str(d, "command")
@@ -83,6 +88,9 @@ func (f *simulation) request(ctx context.Context, path string, d Object, post bo
 			return nil, problem(409, "unexpected operation")
 		}
 		session := "Id=g1\nClass=greeter\nType=wayland\nActive=yes\nRemote=yes\n"
+		if f.lockedSession {
+			session += "\nId=g2\nClass=user\nName=demo\nLockedHint=yes\nType=wayland\nActive=yes\nRemote=yes\n"
+		}
 		if f.inputs == 3 {
 			session = "Id=g2\nClass=user\nName=demo\nLockedHint=no\nType=wayland\nActive=yes\nRemote=yes\n"
 		}
@@ -258,6 +266,110 @@ func TestVisualNativeDeterministicLogin(t *testing.T) {
 	if bytes.Contains(serialized, []byte(f.secret)) {
 		t.Fatal("login password leaked into evidence")
 	}
+}
+
+func TestVisualNativeSingleDesktopLogin(t *testing.T) {
+	t.Run("fresh", func(t *testing.T) { singleDesktopLogin(t, false) })
+	t.Run("resume", func(t *testing.T) { singleDesktopLogin(t, true) })
+}
+
+func singleDesktopLogin(t *testing.T, locked bool) {
+	signIn := Object{"id": "LOGIN", "title": "登录", "steps": "登录", "assertion": "会话就绪", "desktop": "interact", "session": "login", "login_action": "sign-in"}
+	check := Object{"id": "UI", "title": "检查桌面", "steps": "看桌面", "assertion": "桌面可见", "desktop": "observe", "session": "desktop"}
+	negative := maps.Clone(signIn)
+	negative["id"], negative["login_action"] = "NEGATIVE", "reject-password"
+	camera := maps.Clone(check)
+	camera["id"], camera["camera_test_card"] = "CAMERA", true
+	s := fixture(t, check, negative, camera, signIn)
+	f, board := simulate(t), testBoard()
+	f.lockedSession = locked
+	account, err := s.Account(str(board, "serial"), true, Object{"action": "save", "username": "demo", "password": f.secret, "allow_mcp": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := s.Catalogue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := uid()
+	request := Object{"stage": "login-desktop", "run_id": id, "case_id": "UI", "revision": catalog["revision"], "login_account_revision": account["revision"]}
+	reject := func(principal string, agent bool, changes Object, status int) {
+		t.Helper()
+		req := maps.Clone(request)
+		maps.Copy(req, changes)
+		_, _, err := s.begin(req, principal, board, agent)
+		wantStatus(t, err, status)
+	}
+	reject("web", true, nil, 403)
+	reject(f.actor, false, nil, 403)
+	reject("web", false, Object{"case_id": nil}, 400)
+	reject("web", false, Object{"case_id": "NEGATIVE"}, 409)
+	reject("web", false, Object{"case_id": "CAMERA"}, 409)
+	reject("web", false, Object{"stage": "desktop"}, 400)
+	reject("web", false, Object{"stage": "post-setup"}, 400)
+	reject("web", false, Object{"execution_lease": f.proof}, 403)
+	reject("web", false, Object{"login_account_revision": nil}, 400)
+	reject("web", false, Object{"login_account_revision": strings.Repeat("a", 64)}, 409)
+	load := func(context.Context) (*Model, error) {
+		return &Model{Name: "test", Run: func(ctx context.Context, msg, assertion string, d *stationagent.DesktopTurn, c *stationagent.Chats, turn string) (Object, error) {
+			if msg != check["steps"] || d.Mode != "observe" || d.SessionID == "" || d.SessionID != f.session || f.closed || f.released || f.secrets != 1 {
+				return nil, errors.New("desktop did not inherit the authenticated session and selected case policy")
+			}
+			if _, e := d.Capture(ctx); e != nil {
+				return nil, e
+			}
+			return Object{"verdict": "PASS", "answer": "已看到桌面"}, nil
+		}}, nil
+	}
+	accepted, e := s.Start(request, "web", board, false, f.bind, load)
+	if e != nil {
+		t.Fatal(e)
+	}
+	cases := rows(accepted["cases"])
+	if len(cases) != 2 || cases[0]["id"] != "LOGIN" || cases[1]["id"] != "UI" || accepted["title"] != "登录后运行 · 检查桌面" {
+		t.Fatal("wrong selection")
+	}
+	status := completion(t, s, id)
+	if (obj(status, "login")["resumed"] == true) != locked {
+		t.Fatal("incorrect session handoff", status["error"])
+	}
+	if status["state"] != "completed" || obj(status, "login")["desktop_handoff"] == nil || find(status["results"], "LOGIN")["verdict"] != "PASS" || find(status["results"], "UI")["verdict"] != "PASS" {
+		t.Fatal("login handoff failed", status["error"], find(status["results"], "UI")["answer"])
+	}
+	if !f.claimed || !f.released || !f.closed || !f.revoked || f.inputs != 3 || f.opens != 1 || f.secrets != 1 {
+		t.Fatal("expected a single login and desktop under one lease")
+	}
+	if _, e = s.Account(str(board, "serial"), true, Object{"action": "remove", "expected_revision": account["revision"]}); e != nil {
+		t.Fatal(e)
+	}
+	previous, e := s.Start(request, "web", board, false, f.bind, load)
+	if e != nil || previous["state"] != "completed" || f.opens != 1 {
+		t.Fatal("duplicate submission did not read original run", e)
+	}
+	reject("web", false, Object{"login_account_revision": strings.Repeat("b", 64)}, 409)
+	for _, row := range []Object{accepted, status, previous} {
+		raw, _ := json.Marshal(row)
+		if has(row, "account_binding") || bytes.Contains(raw, []byte(f.secret)) || bytes.Contains(raw, []byte(str(account, "revision"))) {
+			t.Fatal("private account state in response")
+		}
+	}
+}
+
+func TestVisualNativeRejectOtherDesktops(t *testing.T) {
+	locked := map[string]string{"Id": "r1", "Name": "demo", "Class": "user", "Type": "wayland", "Remote": "yes", "Active": "yes", "LockedHint": "yes"}
+	l := &loginRun{user: "demo", singleDesktop: true, priorSession: "r1"}
+	if err := l.verifyLoginTarget(sessions{locked}); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{"Id": "r2", "Name": "other", "Type": "x11", "Remote": "no", "Active": "no", "LockedHint": "no"} {
+		s := maps.Clone(locked)
+		s[key] = value
+		wantStatus(t, l.verifyLoginTarget(sessions{s}), 409)
+	}
+	wantStatus(t, l.verifyLoginTarget(nil), 409)
+	wantStatus(t, l.verifyLoginTarget(sessions{locked, locked}), 409)
+	l.singleDesktop = false
+	wantStatus(t, l.verifyLoginTarget(sessions{locked}), 409)
 }
 
 func TestVisualNativeAdHocAndFencing(t *testing.T) {

@@ -32,6 +32,7 @@ type boardLeaseRequest struct {
 	ExpectedGeneration int64                    `json:"expected_generation"`
 	LocalBusy          bool                     `json:"local_busy"`
 	CenterHold         bool                     `json:"center_hold,omitempty"`
+	PCRound            *PCRound                 `json:"pc_round,omitempty"`
 }
 
 type boardLeasePublic struct {
@@ -49,6 +50,10 @@ type boardLeasePublic struct {
 type boardLeaseReply struct {
 	InputOwner     *boardLeasePublic `json:"input_owner"`
 	ExecutionLease *boardLeaseProof  `json:"execution_lease,omitempty"`
+	// Internal only. The collector checks the station's current Edge grant
+	// before disclosing a visual plan's device code to its execution worker.
+	VisualDevice string `json:"-"`
+	VisualOrigin string `json:"-"`
 	// CenterHold answers a status request: a center allocation holds the
 	// board, or the named task ran under one, so only the center recovers it.
 	CenterHold bool `json:"center_hold,omitempty"`
@@ -135,10 +140,14 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 		utf8.RuneCountInString(req.ClientID) > 80 || utf8.RuneCountInString(req.ConnectionID) > 80 {
 		return &QueueFailure{400, "invalid execution lease target"}
 	}
-	if req.CenterHold && req.Action != "status" {
+	if req.CenterHold && req.Action != "status" || req.PCRound != nil && req.Action != "titanx-pc-round" {
 		return &QueueFailure{400, "invalid execution lease action"}
 	}
 	switch req.Action {
+	case "titanx-pc-round":
+		if !boardGrantActor.MatchString(req.Actor) || req.ConnectionID == "" || req.Proof == nil || !req.PCRound.valid() {
+			return &QueueFailure{400, "invalid TitanX PC round"}
+		}
 	case "claim", "renew":
 		if req.TTL < 30 || req.TTL > 3600 {
 			return &QueueFailure{400, "ttl must be an integer from 30 to 3600"}
@@ -416,6 +425,9 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 			return boardLeaseReply{}, err
 		}
 		reply = boardLeaseReply{InputOwner: publicBoardLease(req.Serial, row), ExecutionLease: proof}
+		if req.FleetClaim == nil && strings.HasPrefix(req.Actor, "shared-agent/") {
+			reply.VisualDevice, reply.VisualOrigin = issuedVisualTarget(ctx, tx, req.Serial, req.ConnectionID)
+		}
 	case "renew":
 		if _, err := tx.ExecContext(ctx, `UPDATE board_input_owners SET expires=?,updated=? WHERE serial=?`,
 			decision.Expires, now, req.Serial); err != nil {
@@ -594,7 +606,13 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 		if err != nil {
 			return boardLeaseReply{}, err
 		}
+		if req.Action == "titanx-pc-round" {
+			req.Action, req.Required = "check", true
+		}
 		reply, err := applyBoardLease(ctx, tx, req, row, now)
+		if err == nil && req.PCRound != nil {
+			err = claimPCRound(ctx, tx, req, now)
+		}
 		var failure *QueueFailure
 		if expired && errors.As(err, &failure) {
 			// Policy and idle checks deny before any claim/release mutation.

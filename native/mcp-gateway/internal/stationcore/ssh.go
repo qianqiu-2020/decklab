@@ -74,20 +74,23 @@ func (s *Station) boardLogin(ctx context.Context, v view, custom *credentials) (
 	if e != nil {
 		return cfg, e
 	}
+	if saved != nil {
+		cfg.User, cfg.Password, cfg.LoginSource = saved.User, saved.Password, "saved"
+		return cfg, nil
+	}
+	// TitanX may populate a job account even when none was selected. Use
+	// the same local profile as the terminal and case-cli before considering it.
+	p, family, e := s.loginProfile(ctx, v, s.localProfile(v.serial(), v.a.port.Key))
+	if e != nil {
+		return cfg, e
+	}
 	switch {
-	case saved != nil:
-		cfg.User, cfg.Password, cfg.Saved = saved.User, saved.Password, true
+	case !needsLogin(v, p, family):
+		cfg.User, cfg.Password, cfg.LoginSource = p.ssh.user, p.ssh.password, "profile"
 	case custom != nil:
-		cfg.User, cfg.Password = custom.user, custom.password
+		cfg.User, cfg.Password, cfg.LoginSource = custom.user, custom.password, "job"
 	default:
-		p, family, e := s.loginProfile(ctx, v, s.localProfile(v.serial(), v.a.port.Key))
-		if e != nil {
-			return cfg, e
-		}
-		if needsLogin(v, p, family) {
-			return cfg, problem(409, "请先在本板的 SSH 设置保存登录信息")
-		}
-		cfg.User, cfg.Password = p.ssh.user, p.ssh.password
+		return cfg, problem(409, "请先在本板的 SSH 设置保存登录信息")
 	}
 	return cfg, nil
 }
@@ -192,11 +195,15 @@ func (c *remoteCommand) openSSH(j *job) (stationadb.Channel, error) {
 	if e = j.s.grants.CheckActor(j.ctx, j.r.actor, j.r.generation); e != nil {
 		return nil, e
 	}
+	c.loginSource = cfg.LoginSource
 	ch, e := j.s.config.OpenSSH(j.ctx, cfg, keys)
 	if e != nil {
 		if errors.Is(e, stationadb.ErrSSHLogin) {
 			c.authFailed = true
-			if cfg.Saved {
+			if cfg.User == "root" {
+				return nil, problem(409, stationtask.SSHRootLoginDenied)
+			}
+			if cfg.LoginSource == "saved" {
 				return nil, problem(409, "板卡拒绝了 DeckLab 已保存的 SSH 账号，请在本板的 SSH 设置中重新连接并保存")
 			}
 			return nil, problem(409, "板卡拒绝了本次 SSH 登录，请检查账号及 sshd 的登录策略")

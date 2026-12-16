@@ -264,3 +264,40 @@ func TestInventoryValidateAllFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoSystemDisk(t *testing.T) {
+	disk := func(id string, verified bool) Document {
+		return Document{"id": id, "capacity_verified": verified, "size": 32 << 20, "sector_size": 512, "partitions": []any{}}
+	}
+	ssd, ufs := disk("nvme:0", true), disk("scsi:0", true)
+	for _, tc := range []struct {
+		name, source, def, want, why string
+		disks                        []any
+	}{
+		{"ssd second", "eeprom:SSD", "nvme:0", "nvme:0", "eeprom:SSD", []any{ufs, ssd}},
+		{"ufs second", "eeprom:UFS", "scsi:0", "scsi:0", "eeprom:UFS", []any{ssd, ufs}},
+		{"mmc", "eeprom:MMC", "mmc:1", "mmc:1", "eeprom:MMC", []any{disk("mmc:1", true), ufs}},
+		{"usb", "eeprom:USB", "usb:2", "usb:2", "eeprom:USB", []any{disk("usb:2", true), ssd}},
+		{"single", "ram-policy", "scsi:0", "scsi:0", "single", []any{ufs}},
+		{"single without eeprom", "eeprom-unavailable", "nvme:0", "nvme:0", "single", []any{ssd}},
+		{"different single disk", "eeprom:SSD", "scsi:0", "", "", []any{ufs}},
+		{"unavailable", "eeprom-unavailable", "nvme:0", "", "", []any{ssd, ufs}},
+		{"multiple ssds", "eeprom:SSD", "nvme:0", "", "", []any{ssd, disk("nvme:1", true)}},
+		{"default conflicts", "eeprom:UFS", "nvme:0", "", "", []any{ssd, ufs}},
+		{"missing default", "eeprom:UFS", "", "", "", []any{ssd, ufs}},
+		{"unknown priority", "eeprom:OTHER", "nvme:0", "", "", []any{ssd}},
+		{"unverified capacity", "eeprom:UFS", "scsi:0", "", "", []any{disk("scsi:0", false), ssd}},
+		{"empty", "ram-policy", "", "", "", []any{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inv, err := Inventory(Document{"ok": true, "default_storage": tc.def, "priority_source": tc.source, "storages": tc.disks}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, why, err := AutoSystemDisk(inv)
+			if got != tc.want || why != tc.why || (err != nil) != (tc.want == "") {
+				t.Fatalf("disk %q source %q err %v", got, why, err)
+			}
+		})
+	}
+}

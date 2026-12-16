@@ -1,0 +1,178 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationaccess"
+	"decklab/mcp-gateway/internal/stationcli"
+	"golang.org/x/sys/unix"
+)
+
+func TestCLIVirtualPort(t *testing.T) {
+	for _, kind := range []string{"serial", "monitor", "adb", "ssh", "local-echo", "new-attachment"} {
+		t.Run(kind, func(t *testing.T) {
+			f := apiStation(t, false)
+			f.ip()
+			remote := f.interactive()
+			store, web, _, _ := taskWeb(t, f)
+			token, _, err := store.Issue(t.Context(), stationaccess.GrantRequest{Name: "fixture-terminal", Role: "maintainer", Scope: "device", Serial: f.a.serial(), Key: f.a.key(), Connection: f.a.id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--url", web.URL, "--device", f.a.key(), "--token", token}
+			run := func(cmd ...string) object {
+				t.Helper()
+				var out, diag bytes.Buffer
+				var result object
+				code := stationcli.Run(t.Context(), append(args, cmd...), strings.NewReader(""), &out, &diag)
+				if code != 0 || json.Unmarshal(out.Bytes(), &result) != nil {
+					t.Fatalf("CLI %s: %s %s", cmd[0], diag.String(), out.String())
+				}
+				return result
+			}
+			sid := "serial"
+			if kind == "ssh" || kind == "adb" {
+				r := run(kind + "-open")
+				sid = text(r, "sid")
+				if sid == "" {
+					sid = text(child(child(r, "task"), "result"), "sid")
+				}
+				if !strings.HasPrefix(sid, kind) {
+					t.Fatalf("missing session ID: %v", r)
+				}
+			} else {
+				f.v.feed(t, "history")
+				awaitBytes(t, f.a, "history")
+			}
+			flags := []string{"pty", "--sid", sid}
+			if kind != "monitor" {
+				flags = append(flags, "--write")
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r, w := io.Pipe()
+			defer r.Close()
+			done := make(chan int, 1)
+			var diag bytes.Buffer
+			go func() {
+				code := stationcli.Run(ctx, append(args, flags...), strings.NewReader(""), w, &diag)
+				w.Close()
+				done <- code
+			}()
+			var ready object
+			if err := json.NewDecoder(r).Decode(&ready); err != nil {
+				t.Fatal(<-done, diag.String(), err)
+			}
+			path := text(ready, "path")
+			if !strings.HasPrefix(path, "/dev/pts/") || ready["sid"] != sid || ready["forward_input"] != (kind != "monitor") {
+				t.Fatal("invalid path or mode")
+			}
+			port, err := os.OpenFile(path, os.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer port.Close()
+			if meta, err := port.Stat(); err != nil || meta.Mode().Perm() != 0600 {
+				t.Fatal("port permission")
+			}
+			if kind == "local-echo" || kind == "new-attachment" {
+				if kind == "local-echo" {
+					fd := int(port.Fd())
+					tc, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+					if err != nil {
+						t.Fatal(err)
+					}
+					tc.Lflag |= unix.ECHO
+					if err := unix.IoctlSetTermios(fd, unix.TCSETS, tc); err != nil {
+						t.Fatal(err)
+					}
+					f.v.feed(t, "do not echo\r\n")
+				} else {
+					if err := os.Remove(f.s.config.Directory + "/" + f.v.port.Key); err != nil {
+						t.Fatal(err)
+					}
+					if err := f.s.Scan(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				select {
+				case code := <-done:
+					if code == 0 || kind == "local-echo" && !strings.Contains(diag.String(), "echo") {
+						t.Fatal("unexpected PTY status", code, diag.String())
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("PTY continued after terminal became unsafe")
+				}
+				if kind == "local-echo" {
+					f.expect(t, "")
+				}
+				return
+			}
+			const out = "next\r\n\x00\xff中文"
+			if sid == "serial" {
+				f.v.feed(t, out)
+			} else {
+				remote.out <- out
+			}
+			if err := port.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			got := make([]byte, len(out))
+			if _, err := io.ReadFull(port, got); err != nil || string(got) != out {
+				t.Fatalf("bad output %q: %v", got, err)
+			}
+			const raw = "x\r\x00\xff"
+			if _, err = port.WriteString(raw); err != nil {
+				t.Fatal(err)
+			}
+			if sid == "serial" {
+				n, err := unix.Poll([]unix.PollFd{{Fd: int32(f.v.fd), Events: unix.POLLIN}}, 500)
+				if err != nil || (n > 0) != (kind == "serial") {
+					t.Fatal("unexpected serial input", n, err)
+				}
+				if kind == "serial" {
+					f.expect(t, raw)
+				}
+			} else {
+				select {
+				case data := <-remote.input:
+					if data != raw {
+						t.Fatal("raw terminal input changed")
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("missing terminal input")
+				}
+			}
+			port.Close()
+			cancel()
+			select {
+			case code := <-done:
+				if code != 0 {
+					t.Fatal(code, diag.String())
+				}
+			case <-time.After(4 * time.Second):
+				t.Fatal("virtual port did not stop")
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatal("leaked local port")
+			}
+			if sid != "serial" {
+				select {
+				case <-remote.closed:
+					t.Fatal("closed someone else's shell")
+				default:
+				}
+				run(kind+"-close", "--sid", sid)
+			}
+		})
+	}
+}

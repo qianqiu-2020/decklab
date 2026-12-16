@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "1d2ecc38d851b967fa5c7a795096f2ba39e3676c1187c9dfe843adcf5865c75a",
+ "catalog_sha256": "a2b78555f5dd733a97b7717419f8ad46bbe00ae336fbee68f03dccb0a2dcf86d",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -132,6 +132,8 @@
   "/api/task-recovery",
   "/api/task-start",
   "/api/tasks",
+  "/api/team-pc-script",
+  "/api/team-pc-worker",
   "/api/team-test-cases",
   "/api/update-check",
   "/api/update-install",
@@ -2052,6 +2054,144 @@
      "title": "create_log_line_linkDictOutput"
     }
    },
+   "create_team_test_case": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "request_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$",
+       "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+      },
+      "code_prefix": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9_-]{1,95}$",
+       "description": "TitanX appends the sequence number."
+      },
+      "name": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 200
+      },
+      "level": {
+       "type": "string",
+       "minLength": 1
+      },
+      "domain": {
+       "type": "string",
+       "minLength": 1
+      },
+      "module": {
+       "type": "string",
+       "minLength": 1
+      },
+      "submodule": {
+       "type": "string",
+       "minLength": 1
+      },
+      "case_type": {
+       "type": "string"
+      },
+      "priority": {
+       "type": "string"
+      },
+      "prerequisite": {
+       "type": "string",
+       "maxLength": 500,
+       "description": "Required and nonblank for ai_visual."
+      },
+      "steps": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "type": "object",
+        "properties": {
+         "command": {
+          "type": "string",
+          "minLength": 1
+         },
+         "expected": {
+          "type": "string",
+          "minLength": 1
+         }
+        },
+        "required": [
+         "command",
+         "expected"
+        ],
+        "additionalProperties": false
+       }
+      },
+      "projects": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "minLength": 1
+       },
+       "uniqueItems": true,
+       "description": "Project codes or unambiguous project names from options."
+      },
+      "execution_mode": {
+       "type": "string",
+       "enum": [
+        "script",
+        "ai_visual"
+       ]
+      }
+     },
+     "required": [
+      "request_id",
+      "code_prefix",
+      "name",
+      "level",
+      "domain",
+      "module",
+      "submodule",
+      "steps",
+      "execution_mode"
+     ],
+     "additionalProperties": false,
+     "title": "create_team_test_caseArguments"
+    },
+    "outputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "create"
+       ]
+      },
+      "request_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$",
+       "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+      },
+      "state": {
+       "type": "string",
+       "enum": [
+        "accepted",
+        "rejected",
+        "pending",
+        "unknown"
+       ]
+      }
+     },
+     "required": [
+      "action",
+      "request_id",
+      "state"
+     ],
+     "additionalProperties": true,
+     "title": "create_team_test_caseDictOutput"
+    }
+   },
    "create_web_share_link": {
     "annotations": {
      "readOnlyHint": false,
@@ -3900,6 +4040,77 @@
      "type": "object",
      "additionalProperties": true,
      "title": "get_team_test_caseDictOutput"
+    }
+   },
+   "get_team_test_case_authoring": {
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "view": {
+       "type": "string",
+       "enum": [
+        "options",
+        "case",
+        "reviewers",
+        "guide",
+        "script",
+        "devices",
+        "verification",
+        "receipt"
+       ]
+      },
+      "case_code": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 100,
+       "description": "Required for case, script and verification. Use the exact TitanX case code."
+      },
+      "verify_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+       "description": "Verification only. Use the original verification UUID to follow that run. Omit for the latest run."
+      },
+      "query": {
+       "type": "string",
+       "maxLength": 200,
+       "description": "Optional filter for devices only."
+      },
+      "page": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 999999,
+       "description": "Devices only. The first page is 1."
+      },
+      "request_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$",
+       "description": "Required for receipt only. Use the original write request ID."
+      },
+      "source": {
+       "type": "string",
+       "enum": [
+        "room",
+        "personal"
+       ],
+       "description": "Devices only. Omit for lab boards. Use personal for matching active slots at this workstation. Select an available board and check pc_shell for pc scripts."
+      }
+     },
+     "required": [
+      "view"
+     ],
+     "additionalProperties": false,
+     "title": "get_team_test_case_authoringArguments"
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "get_team_test_case_authoringDictOutput"
     }
    },
    "get_team_test_round": {
@@ -7623,6 +7834,21 @@
        "type": "integer",
        "title": "Rounds",
        "default": 1
+      },
+      "visual_sha256": {
+       "type": "string",
+       "title": "Reviewed personal visual case SHA-256",
+       "pattern": "^[0-9a-f]{64}$"
+      },
+      "project": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
+       "description": "Choose a code from case.projects in get_team_test_case."
+      },
+      "script_sha256": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$",
+       "description": "Station owner only. For personal pc cases review the full script in the owner's authoring tools (view=script), verify content_sha matches case.script_sha256 and supply that digest."
       }
      },
      "additionalProperties": false,
@@ -7939,6 +8165,31 @@
        "type": "string",
        "title": "Assertion"
       },
+      "step_pairs": {
+       "type": "array",
+       "title": "Ordered steps and expected results",
+       "description": "Each item needs a nonblank command and expected result. Each numbered list is limited to 2000 characters including numbering and line breaks. Omit steps and assertion unless they exactly match the generated numbered text.",
+       "minItems": 2,
+       "maxItems": 16,
+       "items": {
+        "type": "object",
+        "properties": {
+         "command": {
+          "type": "string",
+          "minLength": 1
+         },
+         "expected": {
+          "type": "string",
+          "minLength": 1
+         }
+        },
+        "required": [
+         "command",
+         "expected"
+        ],
+        "additionalProperties": false
+       }
+      },
       "case_id": {
        "anyOf": [
         {
@@ -7998,9 +8249,7 @@
      "additionalProperties": false,
      "title": "save_visual_caseArguments",
      "required": [
-      "title",
-      "steps",
-      "assertion"
+      "title"
      ]
     },
     "outputSchema": {
@@ -8293,6 +8542,133 @@
      "type": "object",
      "additionalProperties": true,
      "title": "select_image_partition_tableDictOutput"
+    }
+   },
+   "self_review_team_test_case": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "request_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$",
+       "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+      },
+      "case_code": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 100,
+       "description": "Exact TitanX case code, distinct from the numeric case ID."
+      },
+      "revision": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$",
+       "description": "Revision from the case view."
+      },
+      "decision": {
+       "type": "string",
+       "enum": [
+        "pass",
+        "reject"
+       ],
+       "description": "Explicitly pass or reject the displayed version."
+      },
+      "comment": {
+       "type": "string",
+       "maxLength": 256,
+       "description": "Required and nonblank when rejecting. Up to 256 UTF-16 code units."
+      }
+     },
+     "required": [
+      "request_id",
+      "case_code",
+      "revision",
+      "decision"
+     ],
+     "additionalProperties": false,
+     "title": "self_review_team_test_caseArguments"
+    },
+    "outputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "self_review"
+       ]
+      },
+      "request_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$",
+       "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+      },
+      "state": {
+       "type": "string",
+       "enum": [
+        "accepted",
+        "rejected",
+        "pending",
+        "unknown"
+       ]
+      },
+      "case_code": {
+       "type": "string"
+      },
+      "case_id": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "minimum": 1
+        },
+        {
+         "type": "string",
+         "pattern": "^[1-9][0-9]*$"
+        }
+       ]
+      },
+      "revision": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$",
+       "description": "Original reviewed revision."
+      },
+      "review_id": {
+       "type": "string",
+       "pattern": "^[1-9][0-9]*$"
+      },
+      "review_url": {
+       "type": "string"
+      },
+      "reviewed_draft": {
+       "type": "boolean"
+      },
+      "decision": {
+       "type": "string",
+       "enum": [
+        "pass",
+        "reject"
+       ]
+      },
+      "review_status": {
+       "type": "integer",
+       "enum": [
+        2,
+        3
+       ],
+       "description": "2 for pass and 3 for reject. Check state first. An accepted rejection records a negative decision."
+      }
+     },
+     "required": [
+      "action",
+      "request_id",
+      "state"
+     ],
+     "additionalProperties": true,
+     "title": "self_review_team_test_caseDictOutput"
     }
    },
    "send_device_agent_message": {
@@ -9034,9 +9410,21 @@
         "setup",
         "desktop",
         "login",
-        "post-setup"
+        "post-setup",
+        "team-desktop"
        ],
        "title": "Stage"
+      },
+      "visual_sha256": {
+       "type": "string",
+       "pattern": "^[a-f0-9]{64}$",
+       "title": "Reviewed Team Case Digest"
+      },
+      "preferred_app": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 80,
+       "title": "Preferred Application Name"
       },
       "case_id": {
        "anyOf": [
@@ -9188,6 +9576,192 @@
      "type": "object",
      "additionalProperties": true,
      "title": "stream_flashDictOutput"
+    }
+   },
+   "submit_team_test_case_review": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "request_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$",
+       "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+      },
+      "case_code": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 100,
+       "description": "Exact TitanX case code, distinct from the numeric case ID."
+      },
+      "revision": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$",
+       "description": "Revision from the case view."
+      },
+      "review_name": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 100
+      },
+      "reviewers": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "minLength": 1
+       },
+       "minItems": 1,
+       "uniqueItems": true,
+       "description": "Reviewer usernames. Use an email address to resolve an ambiguous username."
+      },
+      "remark": {
+       "type": "string",
+       "maxLength": 1024
+      }
+     },
+     "required": [
+      "request_id",
+      "case_code",
+      "revision",
+      "review_name",
+      "reviewers"
+     ],
+     "additionalProperties": false,
+     "title": "submit_team_test_case_reviewArguments"
+    },
+    "outputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "submit_review"
+       ]
+      },
+      "request_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$",
+       "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+      },
+      "state": {
+       "type": "string",
+       "enum": [
+        "accepted",
+        "rejected",
+        "pending",
+        "unknown"
+       ]
+      }
+     },
+     "required": [
+      "action",
+      "request_id",
+      "state"
+     ],
+     "additionalProperties": true,
+     "title": "submit_team_test_case_reviewDictOutput"
+    }
+   },
+   "submit_team_test_case_script": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "request_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$",
+       "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+      },
+      "case_code": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 100,
+       "description": "Exact TitanX case code, distinct from the numeric case ID."
+      },
+      "script": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 61440,
+       "description": "Complete shell script, at most 61440 UTF-8 bytes including the final newline. Use LF, start with #!/bin/sh and include ##CASE_RESULT##. Do not include credentials."
+      },
+      "guide_commit": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+       "description": "Copy the current commit from view=guide."
+      },
+      "target": {
+       "type": "string",
+       "enum": [
+        "board",
+        "pc"
+       ],
+       "description": "For pc, declare # @case.target pc in the first 20 lines."
+      },
+      "device_code": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 200,
+       "description": "Choose a device code from view=devices. For a personal slot include its exact board_sn. Use auto for lab scheduling only."
+      },
+      "board_sn": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 128,
+       "description": "Required only for personal slots. Copy board_sn from the selected row with source=personal."
+      }
+     },
+     "required": [
+      "request_id",
+      "case_code",
+      "script",
+      "guide_commit",
+      "target",
+      "device_code"
+     ],
+     "additionalProperties": false,
+     "title": "submit_team_test_case_scriptArguments"
+    },
+    "outputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "submit_script"
+       ]
+      },
+      "request_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$",
+       "description": "Use a fresh ID for each confirmed operation. For receipt lookup use the original ID."
+      },
+      "state": {
+       "type": "string",
+       "enum": [
+        "accepted",
+        "rejected",
+        "pending",
+        "unknown"
+       ]
+      }
+     },
+     "required": [
+      "action",
+      "request_id",
+      "state"
+     ],
+     "additionalProperties": true,
+     "title": "submit_team_test_case_scriptDictOutput"
     }
    },
    "unbind_serial_control_slot": {
@@ -9514,6 +10088,7 @@
    "configure_titanx_station",
    "confirm_device_archive_association",
    "create_agent_grant",
+   "create_team_test_case",
    "create_web_share_link",
    "delete_local_test_case",
    "disconnect_previous_desktop",
@@ -9532,6 +10107,7 @@
    "get_station_diagnostics",
    "get_station_settings",
    "get_station_update_status",
+   "get_team_test_case_authoring",
    "get_titanx_station",
    "get_usb_diagnostics",
    "identify_board_at_control_slot",
@@ -9566,10 +10142,13 @@
    "save_visual_case",
    "save_visual_login_account",
    "scan_home_assistant_slots",
+   "self_review_team_test_case",
    "send_device_agent_message",
    "set_probe_settings",
    "set_titanx_board_participation",
    "set_visual_login_access",
+   "submit_team_test_case_review",
+   "submit_team_test_case_script",
    "unbind_serial_control_slot",
    "unenroll_fleet_station",
    "verify_control_slot"
@@ -9633,6 +10212,7 @@
     "configure_titanx_station",
     "confirm_device_archive_association",
     "create_agent_grant",
+    "create_team_test_case",
     "create_web_share_link",
     "delete_local_test_case",
     "diagnose_board",
@@ -9656,6 +10236,7 @@
     "get_station_diagnostics",
     "get_station_settings",
     "get_station_update_status",
+    "get_team_test_case_authoring",
     "get_titanx_station",
     "get_usb_diagnostics",
     "get_visual_case_replay",
@@ -9707,6 +10288,7 @@
     "save_visual_login_account",
     "scan_home_assistant_slots",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "set_log_alias",
     "set_probe_settings",
@@ -9715,6 +10297,8 @@
     "skip_flash_verification",
     "stage_image_workspace_file",
     "start_visual_case_run",
+    "submit_team_test_case_review",
+    "submit_team_test_case_script",
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "verify_control_slot",
@@ -9752,6 +10336,7 @@
     "create_agent_grant",
     "create_file_artifact",
     "create_flash_artifact",
+    "create_team_test_case",
     "create_web_share_link",
     "delete_artifact",
     "delete_fastboot_sequence",
@@ -9788,6 +10373,7 @@
     "get_station_settings",
     "get_station_update_status",
     "get_team_test_case",
+    "get_team_test_case_authoring",
     "get_team_test_round",
     "get_titanx_station",
     "get_usb_diagnostics",
@@ -9863,6 +10449,7 @@
     "scan_home_assistant_slots",
     "seal_artifact",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "send_input",
     "set_boot_priority",
@@ -9876,6 +10463,8 @@
     "start_task",
     "start_visual_case_run",
     "stream_flash",
+    "submit_team_test_case_review",
+    "submit_team_test_case_script",
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "upload_file",
@@ -9906,6 +10495,7 @@
     "confirm_task_recovery",
     "create_agent_grant",
     "create_flash_artifact",
+    "create_team_test_case",
     "create_web_share_link",
     "delete_fastboot_sequence",
     "delete_local_test_case",
@@ -9935,6 +10525,7 @@
     "get_station_settings",
     "get_station_update_status",
     "get_team_test_case",
+    "get_team_test_case_authoring",
     "get_team_test_round",
     "get_titanx_station",
     "get_usb_diagnostics",
@@ -10003,6 +10594,7 @@
     "save_visual_login_account",
     "scan_home_assistant_slots",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "set_boot_priority",
     "set_log_alias",
@@ -10014,6 +10606,8 @@
     "start_flash",
     "start_visual_case_run",
     "stream_flash",
+    "submit_team_test_case_review",
+    "submit_team_test_case_script",
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "verify_adb_wiring",
@@ -10125,6 +10719,7 @@
     "confirm_task_recovery",
     "copy_file",
     "create_agent_grant",
+    "create_team_test_case",
     "create_web_share_link",
     "delete_fastboot_sequence",
     "delete_local_test_case",
@@ -10158,6 +10753,7 @@
     "get_station_settings",
     "get_station_update_status",
     "get_team_test_case",
+    "get_team_test_case_authoring",
     "get_team_test_round",
     "get_titanx_station",
     "get_usb_diagnostics",
@@ -10230,6 +10826,7 @@
     "save_visual_login_account",
     "scan_home_assistant_slots",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "set_boot_priority",
     "set_log_alias",
@@ -10241,6 +10838,8 @@
     "start_flash",
     "start_visual_case_run",
     "stream_flash",
+    "submit_team_test_case_review",
+    "submit_team_test_case_script",
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "verify_adb_wiring",
@@ -10281,6 +10880,7 @@
     "create_agent_grant",
     "create_file_artifact",
     "create_flash_artifact",
+    "create_team_test_case",
     "create_web_share_link",
     "delete_artifact",
     "delete_fastboot_sequence",
@@ -10318,6 +10918,7 @@
     "get_station_settings",
     "get_station_update_status",
     "get_team_test_case",
+    "get_team_test_case_authoring",
     "get_team_test_round",
     "get_titanx_station",
     "get_usb_diagnostics",
@@ -10395,6 +10996,7 @@
     "scan_home_assistant_slots",
     "seal_artifact",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "send_input",
     "set_boot_priority",
@@ -10408,6 +11010,8 @@
     "start_task",
     "start_visual_case_run",
     "stream_flash",
+    "submit_team_test_case_review",
+    "submit_team_test_case_script",
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "upload_file",
@@ -10443,6 +11047,7 @@
     "copy_file",
     "create_agent_grant",
     "create_flash_artifact",
+    "create_team_test_case",
     "create_web_share_link",
     "delete_fastboot_sequence",
     "delete_local_test_case",
@@ -10477,6 +11082,7 @@
     "get_station_settings",
     "get_station_update_status",
     "get_team_test_case",
+    "get_team_test_case_authoring",
     "get_team_test_round",
     "get_titanx_station",
     "get_usb_diagnostics",
@@ -10549,6 +11155,7 @@
     "save_visual_login_account",
     "scan_home_assistant_slots",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "set_boot_priority",
     "set_log_alias",
@@ -10560,6 +11167,8 @@
     "start_flash",
     "start_visual_case_run",
     "stream_flash",
+    "submit_team_test_case_review",
+    "submit_team_test_case_script",
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "verify_adb_wiring",
@@ -10618,6 +11227,7 @@
     "confirm_device_archive_association",
     "copy_file",
     "create_agent_grant",
+    "create_team_test_case",
     "create_web_share_link",
     "delete_local_test_case",
     "disconnect_previous_desktop",
@@ -10636,6 +11246,7 @@
     "get_station_diagnostics",
     "get_station_settings",
     "get_station_update_status",
+    "get_team_test_case_authoring",
     "get_titanx_station",
     "get_usb_diagnostics",
     "identify_board_at_control_slot",
@@ -10670,10 +11281,13 @@
     "save_visual_case",
     "save_visual_login_account",
     "scan_home_assistant_slots",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "set_probe_settings",
     "set_titanx_board_participation",
     "set_visual_login_access",
+    "submit_team_test_case_review",
+    "submit_team_test_case_script",
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "verify_control_slot"
@@ -10709,6 +11323,7 @@
     "create_agent_grant",
     "create_file_artifact",
     "create_flash_artifact",
+    "create_team_test_case",
     "create_web_share_link",
     "delete_artifact",
     "delete_fastboot_sequence",
@@ -10745,6 +11360,7 @@
     "get_station_settings",
     "get_station_update_status",
     "get_team_test_case",
+    "get_team_test_case_authoring",
     "get_team_test_round",
     "get_titanx_station",
     "get_usb_diagnostics",
@@ -10820,6 +11436,7 @@
     "scan_home_assistant_slots",
     "seal_artifact",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "send_input",
     "set_boot_priority",
@@ -10833,6 +11450,8 @@
     "start_task",
     "start_visual_case_run",
     "stream_flash",
+    "submit_team_test_case_review",
+    "submit_team_test_case_script",
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "upload_file",
@@ -10864,6 +11483,7 @@
     "copy_file",
     "create_agent_grant",
     "create_flash_artifact",
+    "create_team_test_case",
     "create_web_share_link",
     "delete_fastboot_sequence",
     "delete_local_test_case",
@@ -10893,6 +11513,7 @@
     "get_station_settings",
     "get_station_update_status",
     "get_team_test_case",
+    "get_team_test_case_authoring",
     "get_team_test_round",
     "get_titanx_station",
     "get_usb_diagnostics",
@@ -10961,6 +11582,7 @@
     "save_visual_login_account",
     "scan_home_assistant_slots",
     "select_image_partition_table",
+    "self_review_team_test_case",
     "send_device_agent_message",
     "set_boot_priority",
     "set_log_alias",
@@ -10972,6 +11594,8 @@
     "start_flash",
     "start_visual_case_run",
     "stream_flash",
+    "submit_team_test_case_review",
+    "submit_team_test_case_script",
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "verify_adb_wiring",

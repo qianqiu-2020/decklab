@@ -1,9 +1,42 @@
 package stationimage
 
 import (
+	"io"
 	"path"
 	"strings"
 )
+
+// ExtFiles reads small named files directly from a raw or sparse ext image.
+// Directory traversal and file contents share a single read budget.
+func ExtFiles(src io.ReaderAt, size int64, limits map[string]int64) (map[string][]byte, error) {
+	d := &device{src, size, &budget{left: 16 << 20}}
+	if h := d.load(0, 4); h != nil && u32(h, 0) == 0xed26ff3a {
+		expanded, e := expand(d)
+		if e != nil {
+			return nil, e
+		}
+		d = expanded
+	}
+	f := extFilesystem(d)
+	if f == nil {
+		return nil, errImage
+	}
+	out := map[string][]byte{}
+	for name, limit := range limits {
+		if limit <= 0 || limit > SmallFile {
+			return nil, errImage
+		}
+		b := f.read(name, limit)
+		if d.budget.err != nil {
+			return nil, d.budget.err
+		}
+		if f.bad || len(b) == 0 {
+			return nil, errImage
+		}
+		out[name] = b
+	}
+	return out, nil
+}
 
 const (
 	extInline  = 0x10000000

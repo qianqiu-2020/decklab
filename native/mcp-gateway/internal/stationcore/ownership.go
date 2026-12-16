@@ -13,6 +13,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationlease"
 	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/stationtitanx"
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
@@ -194,6 +195,12 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 	}
 	if result.ExecutionLease != nil {
 		data["execution_lease"] = result.ExecutionLease
+		if q.Action == "claim" && result.VisualDevice != "" {
+			station := stationtitanx.Station{Workbench: s.config.workbench}
+			if station.PersonalWorker(r.ctx, s.grants, r.actor, v.serial(), result.VisualDevice, result.VisualOrigin) {
+				data["titanx_visual_device"] = result.VisualDevice
+			}
+		}
 	}
 	return data, nil
 }
@@ -264,6 +271,9 @@ func (s *Station) control(r request, v view) (object, error) {
 		return s.resizeSerial(r, v)
 	}
 	data, ok := r.data["data"].(string)
+	if r.path == "session-send" {
+		data, ok = terminalInput(r.data, 32768)
+	}
 	if r.path == "probe" {
 		data, ok = "\r", true
 	}

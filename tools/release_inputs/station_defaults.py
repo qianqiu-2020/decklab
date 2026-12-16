@@ -9,7 +9,9 @@ from .request_json import load_object
 FILENAME = 'station-defaults.json'
 MODEL_URL = 'DECKLAB_DEVICE_AGENT_URL'
 IMAGE_BROWSE = 'DECKLAB_IMAGE_INTERNAL_BROWSE'
-ALLOWED = {MODEL_URL, IMAGE_BROWSE}
+TITANX_URL = 'DECKLAB_TITANX_API_URL'
+TITANX_BROKER = 'DECKLAB_TITANX_BROKER'
+ALLOWED = {MODEL_URL, IMAGE_BROWSE, TITANX_URL, TITANX_BROKER}
 MAX_BYTES = 32 * 1024
 
 
@@ -44,6 +46,17 @@ def _validate(path):
         model_url(defaults[MODEL_URL])
     if IMAGE_BROWSE in defaults:
         _image_repository(defaults[IMAGE_BROWSE].strip())
+    for key in (TITANX_URL, TITANX_BROKER):
+        if key not in defaults:
+            continue
+        value = defaults[key]
+        url = urlsplit(value)
+        if (len(value) > 2048 or re.search(r'[\x00-\x20\x7f\\?#%]', value)
+                or not url.hostname or url.username is not None or url.password is not None
+                or url.port == 0 or url.netloc.endswith(':')
+                or key == TITANX_URL and (url.scheme != 'https' or url.path not in ('', '/'))
+                or key == TITANX_BROKER and (url.scheme not in ('ssl', 'tcp') or not url.port or url.path)):
+            raise ValueError('Invalid TitanX endpoint')
     return defaults
 
 

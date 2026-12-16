@@ -26,12 +26,21 @@ export interface TransportTask {
   };
 }
 export interface SerialWindow {connection_id: string; start_off: number}
+export interface SerialStep {
+  command:string; expected?:string; started_at?:number; finished_at?:number;
+  exit_code?:number; expected_matched?:boolean; stdout?:string; stdout_truncated_bytes?:number;
+}
 export interface CommandReceipt {
+  local_case?:{id:string; revision:number; name:string; steps:SerialStep[]};
   command?: string;
   stdout?: string;
   stderr?: string;
   stdout_truncated_bytes?: number;
   stderr_truncated_bytes?: number;
+  stdout_artifact_id?: string;
+  stderr_artifact_id?: string;
+  stdout_incomplete?: boolean;
+  stderr_incomplete?: boolean;
   state?: string;
   started_at?: number;
   round?: number;
@@ -41,6 +50,8 @@ export interface CommandReceipt {
   serial_window?: SerialWindow;
 }
 export interface TaskResult extends TransferRoute {
+  personal?: boolean;
+  platform_task_id?: number;
   collaborator?: {id: string; name: string};
   action?: string;
   artifact?: {name: string; size: number};

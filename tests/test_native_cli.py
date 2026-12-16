@@ -5,7 +5,9 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -133,7 +135,9 @@ class ClientParity(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
         env['NO_PROXY'] = env['no_proxy'] = '127.0.0.1'
         help_text = subprocess.check_output([GATEWAY, 'station-cli', '--help'], text=True, env=env)
-        self.assertEqual(set(command_set), set(re.findall(r'^  ([a-z][a-z-]*) +', help_text, re.M)))
+        # The original snapshot contains only one-shot JSON commands.
+        streams = {'pty'} if sys.platform == 'linux' else set()
+        self.assertEqual(set(command_set) | streams, set(re.findall(r'^  ([a-z][a-z-]*) +', help_text, re.M)))
         for command in command_set:
             with self.subTest(command=command):
                 request = base + [command] + args.get(command, [])
@@ -146,3 +150,85 @@ class ClientParity(unittest.TestCase):
                 if command in ('file-fetch', 'file-get'):
                     self.assertEqual(dest.read_bytes(), FILE)
                     dest.unlink()
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux pseudo-terminal')
+    def test_pty_stream_keeps_the_selected_connection(self):
+        class TerminalHandler(Handler):
+            def do_GET(self):
+                url = urlsplit(self.path)
+                if url.path == '/api/devices':
+                    return self.reply(dict(devices=BOARDS))
+                if url.path != '/api/session':
+                    return self.send_error(404)
+                args = dict(parse_qsl(url.query))
+                requests.append(args)
+                # Offset zero starts with existing history. Only the bytes
+                # following the first tail read should reach the new port.
+                offset = int(args['off'])
+                data = b'x' if args['window'] == 'tail' else b'\xff\x00hi' if offset == 1 else b''
+                if not data:
+                    stopped.wait(0.05)
+                self.reply(dict(key=BOARDS[0]['key'], sid='serial', off=offset + len(data),
+                                alive=not stopped.is_set(), data_b64=base64.b64encode(data).decode()))
+
+            def do_POST(self):
+                if self.path != '/api/session-send':
+                    return self.send_error(404)
+                data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                requests.append(data)
+                chunk = base64.b64decode(data['data_b64'], validate=True) if 'data_b64' in data else data['data'].encode()
+                received.extend(chunk)
+                self.reply(dict(written=len(chunk)))
+                if len(received) >= 3:
+                    stopped.set()
+
+            def reply(self, packet):
+                body = json.dumps(dict(packet, ok=True)).encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        received, requests = bytearray(), []
+        stopped = threading.Event()
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
+        env['NO_PROXY'] = env['no_proxy'] = '127.0.0.1'
+        with HTTPServer(('127.0.0.1', 0), TerminalHandler) as server:
+            thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02})
+            thread.start()
+            try:
+                args = [GATEWAY, 'station-cli', '--url', 'http://127.0.0.1:%d' % server.server_port,
+                        '--device', 'Port:LAB1', 'pty', '--write']
+                with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+                    try:
+                        self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+                        line = process.stdout.readline()
+                        if not line:
+                            self.fail(process.communicate(timeout=5)[1].decode())
+                        event = json.loads(line)
+                        self.assertTrue(event['forward_input'])
+                        path = event['path']
+                        self.assertRegex(path, r'^/dev/pts/[0-9]+$')
+                        fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+                        try:
+                            self.assertTrue(select.select([fd], [], [], 5)[0])
+                            self.assertEqual(os.read(fd, 64), b'\xff\x00hi')
+                            self.assertEqual(os.write(fd, b'\xff\x00\r'), 3)
+                        finally:
+                            os.close(fd)
+                        stdout, stderr = process.communicate(timeout=5)
+                        self.assertEqual((process.returncode, stdout), (1, b''))
+                        self.assertIn('disconnected', json.loads(stderr)['error'])
+                        self.assertFalse(Path(path).exists())
+                    finally:
+                        if process.poll() is None:
+                            process.kill()
+            finally:
+                stopped.set()
+                server.shutdown()
+                thread.join(3)
+        self.assertEqual(received, b'\xff\x00\r')
+        for request in requests:
+            self.assertEqual(request['sid'], 'serial')
+            for key in ('key', 'serial', 'connection_id'):
+                self.assertEqual(request[key], BOARDS[0][key])

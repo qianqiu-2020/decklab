@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -22,6 +23,8 @@ var samples = []string{"release-image.png", "release-document.pdf", "release-vid
 var inputTools = []string{"click_desktop", "press_desktop_key", "drag_desktop", "scroll_desktop", "type_desktop_text"}
 var fields = []string{"title", "steps", "assertion"}
 
+const customCatalogueBytes = 4 << 20
+
 func definition(payload Object) (Object, error) {
 	d := Object{}
 	for _, k := range fields {
@@ -35,6 +38,40 @@ func definition(payload Object) (Object, error) {
 		}
 		d[k] = v
 	}
+	return d, nil
+}
+
+// Custom steps are paired for editing, but the runner still receives one
+// case with one input budget and one verdict. Never infer pairs from text.
+func customDefinition(payload Object) (Object, error) {
+	raw, paired := payload["step_pairs"]
+	if !paired {
+		return definition(payload)
+	}
+	items := rows(raw)
+	if a, ok := raw.([]any); len(items) < 2 || len(items) > 16 || ok && len(a) != len(items) {
+		return nil, problem(400, "多步图形用例需要 2 至 16 组操作和预期结果")
+	}
+	pairs := make([]Object, len(items))
+	steps, assertions := make([]string, len(items)), make([]string, len(items))
+	for i, item := range items {
+		command := strings.TrimSpace(str(item, "command"))
+		expected := strings.TrimSpace(str(item, "expected"))
+		if len(item) != 2 || command == "" || expected == "" {
+			return nil, problem(400, fmt.Sprintf("第 %d 步须填写操作和预期结果", i+1))
+		}
+		pairs[i] = Object{"command": command, "expected": expected}
+		steps[i] = fmt.Sprintf("%d. %s", i+1, command)
+		assertions[i] = fmt.Sprintf("%d. %s", i+1, expected)
+	}
+	d, err := definition(Object{"title": payload["title"], "steps": strings.Join(steps, "\n"), "assertion": strings.Join(assertions, "\n")})
+	if err != nil {
+		return nil, err
+	}
+	if has(payload, "steps") && payload["steps"] != d["steps"] || has(payload, "assertion") && payload["assertion"] != d["assertion"] {
+		return nil, problem(400, "分步操作和预期结果与编号文本不一致")
+	}
+	d["step_pairs"] = pairs
 	return d, nil
 }
 
@@ -144,7 +181,7 @@ func (s *Service) loadCatalogue(path string) (Object, error) {
 
 func (s *Service) custom() ([]Object, error) {
 	var cases []Object
-	err := readJSON(filepath.Join(s.base, "visual-custom-cases.json"), 4<<20, &cases)
+	err := readJSON(filepath.Join(s.base, "visual-custom-cases.json"), customCatalogueBytes, &cases)
 	if errors.Is(err, os.ErrNotExist) {
 		return []Object{}, nil
 	}
@@ -152,8 +189,12 @@ func (s *Service) custom() ([]Object, error) {
 		return nil, problem(503, "自定义图形用例目录格式无效")
 	}
 	for _, c := range cases {
-		if _, err := definition(c); err != nil || !casePattern.MatchString(str(c, "id")) || c["custom"] != true || c["session"] != "desktop" || c["desktop"] != "observe" && c["desktop"] != "interact" {
+		d, err := customDefinition(c)
+		if err != nil || !casePattern.MatchString(str(c, "id")) || c["custom"] != true || c["session"] != "desktop" || c["desktop"] != "observe" && c["desktop"] != "interact" {
 			return nil, problem(503, "自定义图形用例目录格式无效")
+		}
+		if has(d, "step_pairs") {
+			maps.Copy(c, d)
 		}
 		if _, err := inputs(c["input_limits"], str(c, "desktop")); err != nil {
 			return nil, err
@@ -201,7 +242,7 @@ func (s *Service) Catalogue() (Object, error) {
 }
 
 func (s *Service) SaveCase(payload Object) (Object, error) {
-	d, e := definition(payload)
+	d, e := customDefinition(payload)
 	if e != nil {
 		return nil, e
 	}
@@ -237,6 +278,7 @@ func (s *Service) SaveCase(payload Object) (Object, error) {
 			return nil, problem(409, "用例已修改，请刷新目录后重新编辑")
 		}
 	}
+	delete(c, "step_pairs")
 	maps.Copy(c, d)
 	if has(payload, "input_limits") || has(d, "desktop") {
 		limits, err := inputs(payload["input_limits"], str(c, "desktop"))
@@ -246,7 +288,16 @@ func (s *Service) SaveCase(payload Object) (Object, error) {
 		c["input_limits"] = limits
 	}
 	c["version"] = integer(c["version"]) + 1
-	if e = saveJSON(filepath.Join(s.base, "visual-custom-cases.json"), cases); e != nil {
+	// Pairs and numbered text both occupy space. Keep the previous catalogue
+	// readable if JSON escaping would exceed the on-disk limit.
+	encoded, e := json.Marshal(cases)
+	if e != nil {
+		return nil, e
+	}
+	if len(encoded)+1 > customCatalogueBytes {
+		return nil, problem(409, "自定义图形用例目录超过 4 MiB，请缩短用例内容")
+	}
+	if e = saveJSON(filepath.Join(s.base, "visual-custom-cases.json"), json.RawMessage(encoded)); e != nil {
 		return nil, e
 	}
 	return c, nil

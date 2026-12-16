@@ -83,6 +83,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     }
   });
   let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false, desktopQuickConnect = false;
+  let stationCases = false;
   let fastbootSequenceAuthorized = false;
   // Board maintainers recover holds on their boards; owner-only controls keep boardRecoveryAuthorized.
   let maintainerRecoveryAuthorized = false;
@@ -94,6 +95,12 @@ import {mountWorkbenchToolbar} from './toolbar';
     packageUpdate.observeAccess(result);
     if (typeof result.internal_image_catalog === 'boolean') imageStore.setOrganizationAvailable(result.internal_image_catalog);
     const recovery = result.board_recovery_authorized === true;
+    const owner = recovery && !result.maintenance_browser_session && !result.grant_actor;
+    if (stationCases !== owner) {
+      stationCases = owner;
+      refreshToolbar();
+      if (!owner) boardTests.revokeStation();
+    }
     maintainerRecoveryAuthorized = result.maintainer_recovery_authorized === true;
     wiringEntry.authorize(recovery);
     serialIdentify.authorize(recovery);
@@ -348,6 +355,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   $('b-system-diagnostics').addEventListener('click', diagnostics.system);
   const taskUI: TaskUI = mountWorkbenchTasks({
     byId:$, fetch, age:ago, current:() => terminalView.current,
+    managedPort,
     visible:() => records.visible('tasks'), notice:UI.showTerminalStatus,
     boardLabel:ctx => deviceDirectory.find(ctx.key)?.label || ctx.key,
     selectedFlashBoard:() => {
@@ -374,13 +382,17 @@ import {mountWorkbenchToolbar} from './toolbar';
   const titanx = titanxDialog ? mountTitanXSetup(titanxDialog, browser) : undefined;
   const boardTests = createUseCaseLibraryEntry({
     scopedMaintenance: () => !!maintenanceActor,
+    getBoards: () => stationCases ? deviceDirectory.degraded() ? [] : deviceDirectory.items : undefined,
     openTitanX: titanx?.open,
     replayAgent: deviceAgent,
     openCommandReceipt: taskUI.openCommandReceipt,
     byId:$, fetch:fetch, copyText:copyText, getView:function () {
       const ctx = terminalView.current;
-      return ctx?.serial ? {key:ctx.key, serial:ctx.serial, connectionId:ctx.connectionId,
-        label:deviceDirectory.find(ctx.key)?.label} : null;
+      if (!ctx?.serial || !ctx.connectionId) return null;
+      const board = deviceDirectory.find(ctx.key);
+      if (!board || board.serial !== ctx.serial || board.connection_id !== ctx.connectionId ||
+          'management_mode' in board && board.management_mode === 'port') return null;
+      return {key:ctx.key, serial:ctx.serial, connectionId:ctx.connectionId, label:board.label};
     }
   }, message => {
     const current = UI.showTerminalStatus(message);
@@ -443,7 +455,8 @@ import {mountWorkbenchToolbar} from './toolbar';
     maintenanceActor:function () { return maintenanceActor; },
     canPreview:function () { return desktopPreviewAuthorized; },
     clientId:UI.clientId,copyText:copyText,stageSerialCommand:stageSerialCommand,
-    prepareSetup:function () { ssh.close(); selectSetupSerial(); },getView:function () { return terminalView.current; }});
+    showSerial:selectSetupSerial, prepareSetup:function () { ssh.close(); selectSetupSerial(); },
+    getView:function () { return terminalView.current; }});
   const terminalClipboard = terminalViewModule.mountClipboard({
     byId:$, current:function () { return terminalView.current; },
     connection:function (key) { return deviceDirectory.find(key)?.connection_id; }, copyText:copyText,
@@ -566,8 +579,10 @@ import {mountWorkbenchToolbar} from './toolbar';
   const openWiring = () => controlSlots.open(null, null, id => diagnostics.task(null, id));
   const openSettings = () => openWorkbenchSettings({openWiring, openWiringGuide: () => openWiringGuide(), openTitanX: titanx?.open,
     showActivation: diagnostics.activation});
-  mountWorkbenchToolbar({
+  const refreshToolbar = mountWorkbenchToolbar({
     openImages: () => imageStore.open(),
+    stationCases: () => stationCases,
+    openCases: () => { void boardTests.openStation(); },
     openShortcuts,
     openSettings
   });

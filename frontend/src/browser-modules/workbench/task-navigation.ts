@@ -11,6 +11,7 @@ interface TaskNavigationOptions {
   fetch: typeof window.fetch;
   age(seconds?: number): string;
   current(): TaskContext | null;
+  managedPort?(key:string, connectionId:string):boolean;
   visible(): boolean;
   boardLabel(context: TaskContext): string;
   selectedFlashBoard(): {board: FlashBoard; current(): boolean} | null;
@@ -29,6 +30,7 @@ interface TaskNavigationOptions {
 export function mountWorkbenchTasks(options: TaskNavigationOptions) {
   const receipt = createCommandReceipt({
     byId:options.byId, fetch:options.fetch, getView:options.current,
+    managedPort:options.managedPort,
     boardLabel:options.boardLabel, notice:options.notice, refresh:() => drawer.refresh(),
     openLogs:options.openLogs, canRecover:options.canRecover,
   });

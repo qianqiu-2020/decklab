@@ -51,13 +51,18 @@ func (s *Service) readLocked(id, principal, serial string) (Object, error) {
 	return m, nil
 }
 
+func publicRun(m Object) Object {
+	delete(m, "principal")
+	delete(m, "case_turns")
+	delete(m, "account_binding")
+	return m
+}
+
 func (s *Service) Status(id, principal, serial string) (Object, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, e := s.readLocked(id, principal, serial)
-	delete(m, "principal")
-	delete(m, "case_turns")
-	return m, e
+	return publicRun(m), e
 }
 
 func (s *Service) History(serial, before string) (Object, error) {
@@ -96,8 +101,22 @@ func (s *Service) History(serial, before string) (Object, error) {
 		for _, k := range []string{"run_id", "title", "stage", "state", "created"} {
 			row[k] = m[k]
 		}
+		if app := str(m, "preferred_app"); app != "" {
+			row["preferred_app"] = app
+		}
 		cases, results := rows(m["cases"]), rows(m["results"])
-		if len(cases) == 1 {
+		if obj(m, "team_case") != nil {
+			for _, k := range []string{"case_id", "visual_sha256", "preferred_browser", "team_verdict", "team_stopped_at"} {
+				if m[k] != nil {
+					row[k] = m[k]
+				}
+			}
+			login := 0
+			if m["stage"] == "team-login-desktop" {
+				login = 1
+			}
+			row["team_total"], row["team_completed"] = len(cases)-login, max(0, len(results)-login)
+		} else if len(cases) == 1 {
 			row["title"] = cases[0]["title"]
 		}
 		ids := []string{}

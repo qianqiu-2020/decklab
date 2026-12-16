@@ -20,6 +20,22 @@ module.exports = async function commandReceipt({evaluate, rpc, until, boardKey, 
     window.prompt = () => '  confirmed original process stopped  ';
     window.fetch = (input, options) => {
       const url = new URL(input instanceof Request ? input.url : input, location.href);
+      if (sessionStorage.getItem('test-port-receipt') && url.pathname === '/api/devices')
+        return fetch(input,options).then(async response => {
+          const data = await response.json();
+          const row = data.devices.find(d => d.key === ${JSON.stringify(boardKey)});
+          if (row) Object.assign(row,{management_mode:'port',serial:'',needs_provisioning:false,port_alias:'DUT-A'});
+          return Response.json(data);
+        });
+      if (sessionStorage.getItem('test-port-receipt') && url.pathname === '/api/tasks' && url.searchParams.get('limit') === '11') {
+        const connection = url.searchParams.get('connection_id');
+        const tasks = [connection,'stale'].map((id,i)=>({
+          id:'port-case-' + i, kind:'serial-command',state:'completed',targets:[{serial:'',connection_id:id}],
+          result:{serial_receipt:{state:'exited',command:'Shell case',exit_code:0,local_case:{
+            id:'fixture',name:'接口检查',revision:2,steps:[{command:'echo ready',expected:'ready',
+              expected_matched:true,stdout:i ? 'wrong port' : 'ready',exit_code:0}]}}}}));
+        return Promise.resolve(Response.json({tasks}));
+      }
       if (url.pathname === '/api/access') return fetch(input, options).then(async response =>
         Response.json({...await response.json(),board_recovery_authorized:true}));
       if (url.pathname === '/api/tasks' && url.searchParams.get('limit') === '11')
@@ -101,6 +117,19 @@ module.exports = async function commandReceipt({evaluate, rpc, until, boardKey, 
     commandNode('stdout').textContent === 'Linux' && commandNode('read-serial').disabled`));
   await evaluate(`commandNode('open-logs').click()`);
   assert.ok(await evaluate(`!commandNode('dialog').open`));
+  await evaluate("sessionStorage.setItem('test-port-receipt','1')");
+  await rpc('Page.reload');
+  await until(() => evaluate(`!!document.querySelector(${JSON.stringify(board)}) && !!window.commandReceiptFixture`),'port fixture');
+  await evaluate(`window.portButtons=()=>Array.from(document.querySelectorAll('#d-tasks button')).filter(b=>b.textContent==='串口回执');
+    document.querySelector(${JSON.stringify(board)}).click(); document.getElementById('b-tasks').click();`);
+  await until(() => evaluate("portButtons().length===2"),'port task history');
+  await evaluate("portButtons()[1].click()");
+  assert.equal(await evaluate("document.getElementById('adb-command-dialog').open"),false,'stale port receipt cannot open');
+  await evaluate("portButtons()[0].click()");
+  await until(() => evaluate("document.getElementById('adb-command-dialog').open && document.querySelector('#adb-command-dialog .serial-case-steps')?.textContent.includes('ready')"),'current port receipt');
+  assert.equal(await evaluate("document.getElementById('adb-command-board').textContent.includes('SN ')"),false);
+  await evaluate("sessionStorage.removeItem('test-port-receipt')");
   return {all_three_transports:true, live_receipt_preserves_expansion:true, stale_serial_window_ignored:true,
-    correctly_scoped_serial_pages:true, split_utf8_decoded:true, recovery_deduplicated:true, original_log_entry:true};
+    correctly_scoped_serial_pages:true, split_utf8_decoded:true, recovery_deduplicated:true, original_log_entry:true,
+    pinned_serial_case_receipt:true};
 };

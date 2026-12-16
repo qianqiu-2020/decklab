@@ -199,7 +199,33 @@ body of at most 2 MiB. Supported actions:
   assignments, the next slot, and platform registration. `titanx-labs` accepts
   `use_saved:true` for the station's configured platform or the explicit
   `api_url` and `api_token` used during first setup.
-- `titanx-initialize` takes the first station `configuration` including
+- For a personal station, `titanx-status` offers `personal_supported` and optional
+  site and broker defaults. A configured lab offers the same fields in
+  `personal_setup` with a `replace_revision`. A primary Web client sends
+  `titanx-initialize` with `configuration.mode="personal"`, `api_url`, `broker`,
+  `mcp_token`, `agent_key` and a `slots` object mapping positive slot numbers
+  to confirmed board serials. For a switch, send `replace_revision` as the
+  top-level `revision`. Plain MQTT requires `allow_plain_mqtt:true`.
+  Credentials are independent. One all-device maintainer grant is issued
+  locally for the worker. A successful save still requires a status readback
+  to check applied slots, reported slots and matching board serials.
+  Before setup, optional `personal_node_id` previews the stable PC identity
+  for the suggested site. Reuse the existing node token for a bound PC.
+- Personal status separates `worker_state` from TitanX board availability.
+  `local_board_states` maps enabled serials with local evidence to
+  `adb_verified`, `adb_unverified` or `disconnected`. The aggregate
+  `platform_state` is `online` when at least one slot is online, `offline`
+  when all enabled boards are explicitly offline, `paused` when all slots
+  are paused, or `unconfirmed` when matching data is insufficient.
+  A failed lookup sets `platform_error`. Missing boards do not establish
+  whether the MQTT connection is live.
+- For a personal profile, `titanx-add-board` uses `revision`, `node_id`,
+  `serial` and `slot`. Maintenance supports pause, resume, individual
+  credential rotation via `connection` and `operation:"disconnect"`.
+  Disconnect revokes the worker grant and removes the local personal
+  profile. It restores any previous lab configuration, leaving platform
+  tokens and prior task history intact.
+- For lab mode, `titanx-initialize` takes the first station `configuration` including
   the lab, broker, board slots and platform credential. `titanx-add-board`
   takes the current `revision`, `node_id`, `lab_id`, `serial`, `project`,
   `slot` and `com`. `titanx-maintain` takes the current `revision` and an
@@ -272,8 +298,10 @@ commands, binding identities or migrating logs. Host and device sections are
 saved independently and have independent revisions. Control denies Agent and
 web-share credentials before proxying this API.
 
-`GET /api/board-test-cases` lists the built-in cases with their commands and
-criteria, plus saved Shell cases with their current revisions. `POST /api/board-test-cases`
+`GET /api/board-test-cases` lists the built-in cases and saved Shell cases with
+their current revisions. For owners, each built-in case includes ordered
+`step_pairs` of `{command, expected}` describing actions and checks. Legacy
+`steps` text is derived from the same pairs. `POST /api/board-test-cases`
 accepts `{name, commands, timeout}` to create a Shell case. A command entry is
 `{command, expected}` with optional literal UART text. Cases can have up to
 16 commands, with at most 256 UTF-8 bytes of expected text each. Original
@@ -304,6 +332,131 @@ An unconfigured collector returns `{"configured":false}`. To run one reviewed,
 automated case, send `kind:"board-test"`, `source:"titanx"`, its numeric `case`
 and `rounds` (1–100) through the task API for the mapped board.
 See [team workstation configuration](../modules/platform-integration.md#团队用例与测试工位).
+
+With a personal TitanX connection, the owner can author team cases without
+selecting a board. Use `GET /api/team-test-cases?view=authoring&action=…`.
+
+| Read action | Parameters | Result |
+| --- | --- | --- |
+| `options`, `reviewers`, `guide` | None | Current taxonomy and projects, eligible reviewers, or Shell guide and commit |
+| `case`, `script` | `case_code` | Definition, optional draft, revision and self-review eligibility, or main-branch script |
+| `devices` | Optional `source`, `query` and `page` | Verification targets. Omit `source` for `room` or use `personal` for the current workstation's boards |
+| `verification` | `case_code`, optional `verify_id` | Exact run when an ID is provided, otherwise the latest run for this case |
+| `receipt` | `request_id` | Original submission outcome on this station |
+
+Use `POST /api/team-test-cases` with JSON `action` set to `create`,
+`submit_review`, `self_review` or `submit_script`. The other fields match the corresponding
+[MCP tools](../modules/mcp.md#创建和发布-titanx-团队用例). Use a fresh
+32-character lowercase hex `request_id` for each distinct submission.
+
+`submit_review` notifies reviewers. For `self_review`, first read `action=case`
+and check `self_review.available`. Only the connected TitanX account with
+review permission and ownership of both the case and any draft can proceed.
+Confirm the displayed draft or current definition. Submit `case_code`, the
+original `revision`, `decision` (`pass` or `reject`) and optional `comment`
+(up to 256 UTF-16 code units, required for rejection). A case in formal
+review requires its assigned reviewers. A changed revision requires a fresh
+read and confirmation.
+
+An accepted self-review receipt includes `review_id`, `review_url`,
+`reviewed_draft`, `decision`, `review_status` and the submitted `revision`.
+Approval (2) applies the draft. Rejection (3) keeps it. Both have
+`state=accepted` when recorded. Read the case again to check its current
+state. Self-review does not validate or merge a script.
+
+A script submission can reboot
+the selected device and may merge into GitLab automatically. For a personal
+board, copy `devices[].code` to `device_code` and `board_sn` from that same available row.
+A PC script also requires `pc_shell=true`. Omit `board_sn` for a room device.
+Automatic selection uses only room devices.
+Use LF and at most 60 KiB of UTF-8 Shell source. For a lost reply or
+`pending` or `unknown` state, read the original receipt before taking
+further action. Check `verification_error`, `output` and `merge_error`
+separately. Only `merge_status=merged` confirms a merge.
+
+For a personal test plan, send the selected `case.projects[].code` as
+`project` on task start. When available, `case.project` identifies the
+default for this case or board. Older servers omit the project fields.
+
+In [personal mode](../modules/titanx-workbench.md#接入个人设备) this API uses
+the station's MCP credential. Query `view=cases` before `view=detail` to
+resolve a numeric case ID to its platform code. Personal mode supports
+board Shell cases, reviewed PC Shell cases and reviewed `ai_visual` cases.
+For multiple boards, preflight each connection, then submit a separate request
+ID per board. The per-board details include `case.device_code` and
+`case.device_state`. The collector rechecks the connected device and task.
+
+For a personal PC Shell case, the owner must check `case.pc_shell_access`
+is `allowed`, confirm the full script and supply `case.script_sha256` as
+`script_sha256` on task start. The script runs directly on the host with
+the worker's privileges. If the personal device list omits `capabilities`,
+the collector can confirm PC Shell support from a current local Edge report.
+An explicit empty or incompatible list, or `present=false`, still blocks PC
+execution.
+
+For personal Shell verification the collector checks the selected account,
+board serial, slot, online state and availability again before submission.
+When the service omits `scriptVerificationSupported`, the collector checks
+whether the MCP `submitCaseScript` tool names `listPersonalDevices` as a
+source for `deviceCode`. It reads `tools/list` without submitting a script.
+If `present` is omitted, the collector requires a live local board with
+the selected serial. Explicit negative values take precedence. A failed
+check stops submission without selecting another device.
+
+The provisioned personal Edge posts `POST /api/team-pc-worker` over loopback
+with `node_id`, `capability="pc-shell-compat-v1"` and a `devices` array.
+Each row contains `key`, `serial`, `connection_id` and `device_code` for one
+connected board. A valid report replaces the whole set and returns
+`{"ok":true}`. An empty array clears it. Reports expire after 75 seconds
+and are never persisted. Only the current local worker grant may report.
+A report grants no permission to run a case.
+
+The local Edge uses `POST /api/team-pc-script`
+over loopback to redeem the approved version once for each round.
+The collector checks the worker's own grant, connection, execution lease,
+job, case, round and digest. Neither internal endpoint has an MCP tool.
+The three new optional MCP arguments keep the default room and board
+workflows and all existing tool visibility rules intact.
+
+For visual cases,
+include the board identity and connection in the detail query, verify
+`case.desktop_access` is `allowed` and `case.runnable` is true, and send
+the returned `case.visual_sha256` in the task body as `visual_sha256`.
+This binds the ordered steps, prerequisites and expectations to the request.
+TitanX can complete desktop setup and create a test account. The round
+response includes the platform log and a `plan_url` on the original site.
+For a running visual plan, query `view=round` with the local task ID, board
+and round number. Once the job emits logs, the response has `pending:true`
+and `round.status=pending`. A 404 can mean that no lines are available yet.
+Only the final plan receipt establishes the verdict. When the platform
+supplies a complete pair of timestamps for this round, DeckLab can also
+show the matching local serial interval. Platform steps and video remain
+available through the plan link under the viewer's TitanX login.
+After dispatch, stop the plan in TitanX.
+Inspect the existing task and plan after an uncertain reply.
+
+The primary Web client can query `GET /api/team-test-cases` with
+`view=personal-logs`, `key`, `serial`, `connection_id` and `plan_id`. DeckLab
+locates a unique job for the current node and slot from the plan overview.
+A link from local run history also supplies `task_id` to verify the
+original site, board, slot and plan before requesting logs.
+The default view covers the job. Supply `task_case_id` from the returned
+`cases[].id` and a one-based `round` for case output and matching local
+command receipts. Preserve IDs and the optional paging `cursor` as decimal
+strings. Pages show up to 100 lines, newest first. A long line is marked
+after 8192 characters. Poll the first page while `running` is true.
+
+When `tasks.titanx_command_output` is available, the owner or the issuing
+actor can request `GET /api/task` for a TitanX board command with its
+`id` or `request_id` and `stdout_offset` or `stderr_offset`. Each stream
+in `command_output` has a byte `offset`, base64 `data`, `more` and
+`incomplete`. Read up to 64 KiB per stream per page. Advance each cursor
+by the decoded byte count, keeping partial UTF-8 characters across pages.
+A live stream can receive more bytes after `more:false`. Drain the final
+pages after completion. Beyond the 4 KiB receipt preview, a successful
+archive adds `stdout_artifact_id` or `stderr_artifact_id`. A stream over
+8 MiB or a failed archive is marked incomplete. The exit code still
+reports the board result.
 
 ## Requests, identity and errors
 
@@ -570,6 +723,12 @@ records `original-adb-still-enumerated` when the original physical ADB enumerati
 is still present at the deadline, or `no-matching-download-device` otherwise.
 The original control receipt remains available in `result.control`.
 
+The workstation owner can request `/api/devices?desktop_access=1` to see the
+active desktop policy on each identified board. The optional `desktop_access`
+field is `unconfigured`, `disabled` (configured with Agent access off), or
+`allowed`. A missing field means the policy was not returned. Reading the
+policy neither opens a session nor checks current availability.
+
 `/api/devices` reports a boolean `registry_degraded` even when the device
 list is empty. If it or any row reports degradation, suspend writes and refresh
 the directory and wiring after recovery. An owner may see `port_candidate`
@@ -700,7 +859,9 @@ fragment and use existing web authentication.
 
 ### Durable serial command receipt
 
-On a DeckLab-managed Linux station, submit `kind=ssh-command` with the board serial, connection ID, request ID, active board lease and shell command. TitanX can supply an optional per-command `ssh_login` with `user` and `password` over the authenticated connection. The collector prefers credentials verified and saved for this board in DeckLab. Only when none are saved does it use the job credentials for this command, followed by applicable profile defaults if neither is available. It verifies the server host key over the bound ADB connection or the reserved serial console when ADB is unavailable. Round evidence includes a phase and channel for each matched command and the receipt of the actual script upload. Read `result.ssh_receipt` on the original task for stdout, stderr and the board exit code. An SSH login failure occurs before the command is issued.
+On a DeckLab-managed Linux station, submit `kind=ssh-command` with the board serial, connection ID, request ID, active board lease and shell command. TitanX can supply an optional per-command `ssh_login` with `user` and `password` over the authenticated connection. The collector selects the board's saved login first, then an applicable DeckLab profile, and only uses the job login when neither is available. A rejected local login stops that SSH attempt without trying job credentials. The collector verifies the server host key over the bound ADB connection or the reserved serial console when ADB is unavailable.
+
+Round evidence includes a phase and channel for each matched command and the receipt of the actual script upload. Read `result.ssh_receipt` on the original task for stdout, stderr and the board exit code. The optional `login_source` field records the selected account source (`saved`, `profile` or `job`) once an SSH connection is attempted. Earlier receipts and failures before this point omit it. An SSH login failure occurs before the command is issued.
 
 Submit `kind=serial-command` to `POST /api/task-start` with the board identity
 `key`, `serial`, and `connection_id`, the current board `execution_lease`,
@@ -721,6 +882,24 @@ and the byte range in the original serial connection. Query the same request
 after transport errors. A task with an unconfirmed exit keeps the original
 board or port protected for human recovery via `/api/task-recovery`.
 
+### Saved Shell cases on managed serial ports
+
+The workstation owner can submit one `kind=serial-command` per managed port
+using its exact `key`, empty `serial`, current `connection_id`, and a unique
+`request_id`. Set `serial_case` to the saved Shell case ID and `revision` to
+the version from `GET /api/board-test-cases`. Omit `command`, `timeout`,
+`stdin_artifact`, `titanx` and `execution_lease`. Each task holds one UART for
+the entire case and runs one pass as the current console user. The saved
+timeout applies to all steps together. A nonzero exit or missing expected
+text stops the remaining steps on that port.
+
+Read `result.serial_receipt.local_case` for the ID, name, revision, timeout
+and ordered `steps`. Each observed step reports its command, expected text,
+timestamps, exit code, combined output preview (up to 4096 bytes), omitted
+byte count when truncated, and `expected_matched` when text was requested.
+The matcher uses the full received step output. If delivery is uncertain,
+look up the original request. A new connection cannot resume that task.
+
 ## Input and sessions
 
 POST device requests use `key`, expected `serial`, `actor` and optional human
@@ -729,7 +908,7 @@ POST device requests use `key`, expected `serial`, `actor` and optional human
 | POST route | Main additional fields |
 | --- | --- |
 | `/api/send` | `data`; literal serial input |
-| `/api/session-send` | `sid`, `data`; serial, SSH or ADB input |
+| `/api/session-send` | `sid` and exactly one of `data` (text) or `data_b64` (standard padded Base64) for serial, SSH or ADB input. The decoded limit is 32 KiB on serial and 1 MiB on SSH or ADB. The response field `written` counts bytes. Never replay unconfirmed input. |
 | `/api/adb-connect` | Open an interactive USB shell for the selected board and current connection. Returns its session ID in `sid`. |
 | `/api/ssh-connect` | Optional `title`, `ssh_user`, `ssh_password`; returns sid, session persistence policy and credential-save status; authentication rejection uses `code=ssh-authentication-failed` and nonsecret `ssh_user` |
 | `/api/session-resize` | `sid`, `cols`, `rows`; serial also requires `observed_off`, with optional `automatic` boolean, `presentation` boolean and per-page `client_id` |
@@ -1070,9 +1249,19 @@ partition name. A partition plan retains `write_layout=false`. Preview shows
 all writes, sizes and SHA-256 values. Missing reliable target layout, unsupported
 raw disk handling, capacity mismatch or required verification prevents writing.
 No request accepts an executable, command arguments or an arbitrary host path.
-For an original full disk image, `target_storage` fixes the exact storage ID;
-multiple eligible disks require an explicit selection. This parameter does not
-redirect package entries to another disk or apply to partition mode.
+For a full system image, `target_storage` can specify a physical disk ID.
+For a full package this selects the OS disk and leaves the firmware scope intact.
+A Go station also accepts `target_storage=auto` in a full preview. For K3 it
+matches the EEPROM second-stage boot medium to the live disk inventory and
+checks capacity and the loader's default disk. If the boot priority is unavailable,
+only a single verified default disk qualifies. K1 uses the loader's active medium.
+The preview returns `result.plan.storage_selection` with `storage` and `source`
+(for example `nvme:0` and `eeprom:SSD`). Other sources include `eeprom:UFS`,
+`eeprom:MMC`, `eeprom:USB`, `single` and `loader`. Omit `target_storage` to keep
+the existing interactive selection behavior. A failed preview can report
+`flash.error_code` on its task, with `system-disk-selection-required`,
+`system-disk-unavailable`, `capacity-mismatch`, `verify-unavailable` or
+`target-changed`. Check the original task before attempting recovery.
 When inspection requires a temporary loader, the preview marks preparation as
 pending; only the submitted task may load it. A partition task without a final
 selection waits for up to ten minutes after reading the real layout. Preview
@@ -1350,20 +1539,52 @@ Organizations can keep their existing case IDs when adding `login_action` to the
 The catalogue includes station-managed custom desktop cases. `POST /api/visual-case-definition`
 is private Web access. `action=draft` accepts `description` and optional current
 `title`, `steps` and `assertion` in a `current` object. `action=save` saves the three
-reviewed fields. Set `desktop` to `observe` for screenshot-only execution, or
+reviewed fields. For a multi-step custom case the Web editor or MCP client submits `title`
+and `step_pairs` in place of the two text fields. Each of the 2–16 entries
+requires a non-empty `command` and `expected`. The catalogue preserves the
+pairs and supplies numbered `steps` and `assertion` text for the runner
+(2,000 characters per field including numbering and newlines). Existing
+unstructured text stays intact. The whole case has one input budget and
+one verdict. Set `desktop` to `observe` for screenshot-only execution, or
 `interact` for desktop input. With `interact`, an `input_limits` object grants
 only its listed inputs with 1 to 20 uses each. Explicit `interact` with omitted or
 null `input_limits` grants all desktop inputs. With no policy fields, creation
 defaults to `observe` and editing keeps the saved policy. A registered
 interactive case can declare limits in `visual-cases.json` that cover any
 declared `required_inputs`. The owner-only
-Streamable HTTP tool `save_visual_case` accepts the same policies.
+Streamable HTTP tool `save_visual_case` accepts the same definitions and policies.
+Edits replace the whole definition. Sending only the legacy text fields with the
+title replaces a structured definition with a single unstructured case.
 Include `case_id` and `version` to update a custom case. Custom cases
 run by exact ID and do not alter the bundled release groups.
 `POST /api/visual-case-run` starts a background run under a board occupation.
 Send the board `key` and current `connection_id`, the catalogue `revision`,
-the `stage` (`setup`, `desktop`, `login`, or `post-setup`), and a new lowercase hexadecimal
-32-character `run_id`. Omit `case_id` to select the entire stage.
+the `stage` (`setup`, `desktop`, `login`, `login-desktop`, or `post-setup`), and a new lowercase hexadecimal
+32-character `run_id`. Omit `case_id` to select the entire stage except for `login-desktop`.
+
+The station owner can also select `team-desktop` or `team-login-desktop`
+to run a reviewed personal TitanX graphical case locally. Both require the
+current local catalogue `revision`, `case_id` in the form `TX-42` (the
+decimal team case ID with a `TX-` prefix), and `visual_sha256` from the
+board-scoped team detail. The login variant also requires
+`login_account_revision`. The station re-reads the case on that attachment,
+checks its digest and runs one round without creating a remote plan or
+editing the local catalogue. The receipt includes the snapshot in `team_case`,
+the original digest, a separate result per step, and the final
+`team_verdict`. An unsuccessful step stops later steps. Use
+`team_stopped_at` when present and check both `desktop_cleanup_confirmed`
+and `lease_released`. History counts `team_completed` and `team_total`
+exclude the optional login.
+
+The station owner can set `preferred_app` for a single desktop case
+with or without login, including either team stage. Use an application
+name of up to 80 characters. Omit it to follow the case as written.
+The local model uses the name only when the definition leaves the
+application unspecified. The name belongs to the run identity, receipt
+and history. It leaves the case definition and digest unchanged.
+Check screenshots to confirm which application actually ran.
+Older team clients may still send `preferred_browser` on its own.
+
 An existing device-granted scheduler can pass its `execution_lease` for one
 desktop case. The runner verifies and reuses that proof. The scheduler owns release
 and can resume it after a terminal response with `lease_reusable=true`.
@@ -1426,6 +1647,19 @@ state. The run retains screenshots and operation receipts. It keeps the
 password local to the board input path. The device assistant and device MCP
 grants can launch this stage when the owner enables `allow_mcp` for the board.
 
+The primary user can send `stage="login-desktop"` with one desktop `case_id`
+and `login_account_revision` from the current board's account response.
+The station runs just the catalogue's single `sign-in` action and that case
+under one reservation and RDP session. The dedicated account can be signed out
+or have one locked remote Wayland session. In the latter case the station
+authenticates through GDM, verifies the original session ID and records
+`login.resumed=true`. Other graphical user sessions prevent sign-in.
+The station checks the account revision and any camera or media prerequisites
+before signing in. Login input is local to the executor. The desktop case
+retains its original input policy, including observation-only mode. The two
+results share a run ID. A failed sign-in stops the desktop case. This stage
+does not accept a caller's lease, run lock or logout tests, or change MCP access.
+
 `stage="post-setup"` runs all registered login and desktop cases under the same
 board occupation and archive. Omit `case_id`. Start with the dedicated GNOME
 account signed out. The desktop cases reuse the RDP connection authenticated
@@ -1433,13 +1667,16 @@ by the login stage. `login.desktop_handoff` records its boot and session IDs.
 The runner checks the original GNOME session before each desktop case. Media
 preparation checks the same boot and session before writing. An unconfirmed
 desktop input stops the run and keeps the board occupation for reconciliation.
-Setup and combined runs record the installed package-set digest, kernel
+The `setup` and `post-setup` stages record the installed package-set digest, kernel
 release, and boot ID before and after the cases in `release_identity`.
 The board-command task IDs let the caller retrieve both original readbacks.
 The run records an identity error when a readback fails or the values change.
 
 The matching MCP tools are `list_visual_cases`, `start_visual_case_run`,
-and `get_visual_case_run`.
+and `get_visual_case_run`. On an already signed-in desktop the owner
+can select `team-desktop` through MCP. The single-case login variants
+require the Web workflow. [Authoring and replay](../modules/mcp.md#让开发者的-ai-编写调试和运行用例)
+covers editing, version checks and original screenshots.
 
 ## Web sharing and Agent grants
 
@@ -1612,7 +1849,7 @@ to Agent tokens. Downloading never prepares or writes a board.
 
 `GET /api/desktop/sessions?key=...&serial=...` reports configured support, display and managed sessions. Owner responses also include redacted connection metadata and the existing settings revision for the device connection form. `POST /api/desktop/discover` identifies VNC/RDP on at most four known board IPs and fixed ports, without authentication or graphical input. The human owner may instead supply an explicit `host`, `port`, and `provider`. An RDP request for 3389 or 3390 checks both ports on that host; custom RDP ports and VNC check only the supplied port. Agent grants cannot choose arbitrary targets. `POST /api/desktop/configure` is owner-only and saves the selected device into the existing private desktop settings document with revision checking, preserving other devices and original reservation constraints. It applies that binding without restarting the collector; an active graphical session must first be explicitly closed. Newly observed RDP pins are saved only by the owner configure action. New Web connections default to accepting the current certificate for the selected endpoint. Choosing fixed SHA-256 enables fingerprint checking on subsequent connections. Discovery alone never saves trust. Passwords and credential-bearing URLs are never returned. `POST /api/desktop/open` uses the same board selector and opens one server-managed native connection. `GET /api/desktop/frame` adds `sid` and the Web `client_id`, and returns PNG plus frame ID, dimensions, scale, display kind and capture time. Connection-scoped Agent grants are denied.
 
-`POST /api/desktop/configure` also accepts `transport: "usb"` with `provider: "rdp"` for Debian GNOME or `provider: "vnc"` for Bianbu LXQt. Omit host, port, credentials and certificate settings for USB. On open, DeckLab discovers the board-local service over a verified USB ADB connection. For USB RDP it pins the certificate read from the board for that session. Session metadata includes the actual `provider` and `transport`.
+`POST /api/desktop/configure` also accepts `transport: "usb"` with `provider: "rdp"` or `provider: "vnc"`. Omit host, port, credentials and certificate settings for USB. The stored USB provider is a compatibility hint. Both `open` and `quick-open` determine the protocol from the current board and boot over verified USB ADB on each new session. This works for existing USB settings without a configuration change. Bianbu LXQt uses WayVNC. Debian GNOME uses RDP with the certificate read from the board for that session. While a session is open, the session list reports the live provider and display. Use `session.provider` and `session.transport` for the actual route. The original configuration remains in `setup.connection`.
 
 If USB ADB is unavailable when the requested desktop requires it, the open request returns HTTP 409 with `code: "desktop-usb-unavailable"` and `login_stage: "usb-unavailable"`. The device's activity log records the ADB discovery failure.
 
@@ -1630,6 +1867,23 @@ Send `system_login: true` to require the verified system remote login entry,
 even when the saved desktop targets an already signed-in desktop. The setup
 still checks the board identity, connection, and reservation. An unavailable
 system login returns 409. The saved desktop remains available for later use.
+
+If `setup.usb_recovery` is true, the Web owner can send `auto_usb: true` with
+the current `connection_id` to `POST /api/desktop/quick-open`. This opens a
+temporary USB session using the verified board's current desktop protocol.
+It preserves the reservation, saved configuration and Agent access setting.
+Do not combine this option with `system_login: true`. The controlling client
+receives `session.auto_usb: true` and can request the same mode on reconnect.
+
+The Bianbu login stage `lxqt-not-installed` indicates no supported desktop
+components or active display. A direct USB attempt reports `desktop-not-installed`.
+The stage `lxqt-unavailable` means a usable Wayland session could not be
+confirmed. After a network connection failure, the Web owner or a device or
+all-device maintainer with Agent desktop access enabled for this board can
+receive a read-only USB diagnosis by including the current `connection_id`
+in `desktop/open`. The HTTP error retains the network code and protocol
+details alongside the observed `login_stage`. Only the Web owner can switch
+the session to USB with `auto_usb`.
 
 `POST /api/desktop/input` requires `sid`, `frame_id`, `request_id`, `action` and its parameters: click `{x,y,button}`, scroll `{x,y,steps}` (positive down), key `{keys}`, or text `{text}`. It returns 202 and the original task. Poll `/api/task`; input delivery does not prove application effect. Mode/attachment changes invalidate observations; uncertain input requires a new observation, never a new write request. Typed text/images are not stored in task history.
 
@@ -1649,6 +1903,13 @@ A continuous desktop attachment handles clipboard operations on its original str
 The text limit is 32 KiB, subject to the request envelope and the provider's native encoding.
 
 `POST /api/desktop/close` closes the attachment and releases its input ownership. Human Web access may explicitly set `takeover:true` to disconnect the exact old session after reviewing its board/display; Agent access cannot close another grant's session. Browser JSON POSTs use the common per-page `client_id`; frame GETs pass that ID explicitly.
+
+If a board reboot already ended a leased Agent desktop, the collector can
+confirm the last session with HTTP 200, `ok:true`, `already_closed:true`,
+`sid`, `serial` and `connection_id`. Check all three identifiers. This
+requires the original grant, live connection and current lease proof.
+Opening another session invalidates the confirmation. A 404 or missing
+response leaves closure unconfirmed.
 
 ### Continuous browser desktop
 

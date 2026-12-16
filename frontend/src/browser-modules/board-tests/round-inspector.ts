@@ -5,6 +5,7 @@ import {roundStates, type BoardResult, type BoardTask, type Round} from './run-m
 
 
 interface InspectorOptions {
+  prefix?:string;
   byId(id: string): HTMLElement;
   fetch: typeof window.fetch;
   scope(): {key: string; serial: string; connection_id: string};
@@ -17,8 +18,8 @@ interface InspectorOptions {
 
 const {h, render:mount} = window.preact;
 
-export function createRoundInspector({byId, fetch, scope, artifactURL, visible, states, copyText, copied}: InspectorOptions) {
-  const roundsHost = byId('board-tests-rounds'), inspectorHost = byId('board-tests-inspector');
+export function createRoundInspector({byId, fetch, scope, artifactURL, visible, states, copyText, copied, prefix = 'board-tests-'}: InspectorOptions) {
+  const roundsHost = byId(prefix+'rounds'), inspectorHost = byId(prefix+'inspector');
   let task: BoardTask | null = null;
   let round: Round | undefined;
   let archived: LocalRoundEvidence | undefined;
@@ -28,7 +29,7 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
 
   function paintInspector() {
     const view = inspection;
-    mount(h(RoundEvidence, {view, states, copy:copyText && (() => {
+    mount(h(RoundEvidence, {view, states, prefix, copy:copyText && (() => {
       if (view === inspection && view?.serial && copyText(view.serial.raw, true)) copied();
     }), retry:() => { if (view === inspection) void inspectRound(view?.row, true); }}), inspectorHost);
   }
@@ -82,7 +83,8 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
       const channels = [...new Set((data.commands || []).filter(step => step.round === row.round)
         .map(step => ({'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'}[step.kind])))];
       view.note = [summary, '计划 ' + view.platformTaskId,
-        channels.length ? '本轮命令通道 · ' + channels.join('、') : '没有匹配的本轮命令回执',
+        data.execution_mode === 'ai_visual' ? '图形用例 · 远程桌面' :
+          channels.length ? '本轮命令通道 · ' + channels.join('、') : '没有匹配的本轮命令回执',
         data.round.started_at, data.round.ended_at].filter(Boolean).join(' · ');
       view.evidence = data;
       paintInspector();

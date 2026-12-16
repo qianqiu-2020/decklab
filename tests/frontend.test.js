@@ -73,6 +73,7 @@ class Element {
   }
   click() { if (!this.disabled) this.emit('click', { type: 'click', target:this, currentTarget:this, stopPropagation() {} }); }
   focus() {}
+  scrollTo({top}) { this.scrollTop = top; }
   scrollIntoView(options) { this.scrolled = options || true; }
   select() {}
   remove() {
@@ -117,6 +118,10 @@ function harness(options = {}) {
     }
   }
   const get = id => {
+    if (id.startsWith('board-tests-') && id !== 'board-tests-dialog') {
+      const field = findId(elements.get('board-tests-dialog'), id);
+      if (field) return field;
+    }
     if (id === 'b-settings' || id === 'settings-activation-details') {
       const field = findId(id === 'b-settings' ? elements.get('workbench-actions') : document.body, id);
       if (field) return field;
@@ -358,6 +363,12 @@ function harness(options = {}) {
   const flashCalls = [], flashImports = [];
   // Stub browser module loading in the VM. Chromium exercises the real imports.
   sandbox.importBrowserModule = async url => {
+    if (options.boardTests && url === '/static/board-tests.js') {
+      const {transformSync} = require('../frontend/node_modules/esbuild');
+      const {code} = transformSync(readAsset('static/board-tests.js'), {format:'iife', globalName:'caseLibrary'});
+      vm.runInNewContext(code, sandbox);
+      return sandbox.caseLibrary;
+    }
     assert.ok(options.flashCapture && url.startsWith('/static/flashing.js'), url);
     flashImports.push(url);
     if (options.flashCapture === 'retry' && flashImports.length === 1) throw new Error('fixture unavailable');
@@ -5521,6 +5532,75 @@ test('task history recovers progress on a fresh page and cancels only the select
   cancel.click();
   assert.equal(h.requests.filter(r => r.url === '/api/task-cancel').length, 1);
   assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 0);
+});
+
+test('TitanX plans show the same acknowledged phase in task history and the case library', async () => {
+  const h = harness({boardTests:true});
+  h.take('/api/devices').resolve({devices:[{key:'A', label:'A', serial:'SN-A', connection_id:'uart-A', alive:true}]});
+  await drain(); h.select('A');
+  const task = {id:'a'.repeat(24), kind:'team-plan', state:'running', actor:'web', outcome:'issued', created:1,
+    progress:{phase:'waiting-team-plan', done:0, total:2}, result:{source:'titanx', personal:true,
+      execution_mode:'ai_visual', platform_task_id:42, platform_device:'pc-test:1', case_name:'桌面示例'}};
+  const phases = {
+    'creating-team-plan':'正在创建 TitanX 计划', 'verifying-team-plan':'正在核对 TitanX 计划、用例和板卡',
+    'starting-team-plan':'正在请求 TitanX 启动计划', 'waiting-team-plan':'已启动，等待 TitanX 返回原计划结果',
+    'reading-team-results':'正在读取 TitanX 各轮结果', 'team-test-completed':'TitanX 全部轮次通过',
+    'team-test-incomplete':'TitanX 存在失败、取消或未执行的轮次',
+  };
+  for (const [phase, label] of Object.entries(phases)) assert.equal(h.tasks.phaseLabel(phase), label);
+  h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+  const card = h.get('d-tasks').children[0];
+  assert.ok(card.textContent.includes(phases[task.progress.phase]));
+  assert.match(card.textContent, /请在 TitanX 停止计划 42/);
+  card.children[1].children.find(button => button.textContent === '查看轮次').click();
+  await drain();
+  h.take('/api/hardware', req => req.url.includes('test_cases=1')).resolve({test_cases:['shell']});
+  h.take('/api/board-test-cases').resolve({cases:[]});
+  h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+  h.take('/api/task').resolve({task}); await drain();
+  const summary = () => h.get('board-tests-result').textContent;
+  assert.ok(summary().includes(phases[task.progress.phase]));
+  assert.doesNotMatch(summary(), /通过|creating-team-plan/);
+  assert.equal(h.get('board-tests-cancel').hidden, true);
+  h.get('board-tests-plan-log').click(); await drain();
+  h.take('/api/team-test-cases', req => req.url.includes('view=groups')).resolve({personal:true}); await drain();
+  const history = () => h.take('/api/team-test-cases', req => req.url.includes('view=personal-logs'));
+  const first = history();
+  assert.ok(first.url.includes('plan_id=42') && first.url.includes('task_id=' + task.id));
+  const ready = {plan_id:'42', plan_url:'https://example.test/task/taskdetail?id=42',
+    job_id:'42_1', running:true, state:'执行中', logs:['开始图形测试'],
+    cases:[{id:'81', code:'UI-1', times:2, state:'执行中', name:'桌面示例'}]};
+  first.resolve(ready);
+  h.take('/api/team-test-cases').resolve({configured:true, personal:true, cases:[], page:1, total:0, page_size:20});
+  await drain();
+  const logs = h.get('board-tests-personal-logs');
+  assert.match(logs.textContent, /开始图形测试/);
+  assert.match(logs.textContent, /打开 TitanX 计划详情/);
+  const link = () => logs.children[0].children.find(el => el.tagName === 'section').children.find(el => el.tagName === 'a');
+  assert.equal(link().getAttribute('href'), ready.plan_url + '&taskCaseId=81');
+  h.fire(h.timer(5000)[0]);
+  history().resolve({...ready, cases:[{...ready.cases[0], id:'9007199254740993'}]});
+  await drain();
+  assert.equal(link().getAttribute('href'), ready.plan_url);
+  h.fire(h.timer(5000)[0]);
+  history().resolve({...ready, plan_url:'https://example.test/task/taskdetail?id=43', running:false});
+  await drain();
+  assert.doesNotMatch(logs.textContent, /打开 TitanX 计划详情/);
+  h.fire(h.timer(1000)[0]);
+  const reading = {...task, outcome:'observed', progress:{...task.progress, phase:'reading-team-results'}};
+  h.take('/api/task').resolve({task:reading}); await drain();
+  assert.ok(summary().includes(phases[reading.progress.phase]));
+  assert.doesNotMatch(summary(), /停止原计划|通过/);
+  h.fire(h.timer(1000)[0]);
+  const failed = {...reading, state:'failed', error:'团队测试包含失败、取消或未执行的轮次',
+    progress:{...task.progress, phase:'team-test-incomplete', done:1},
+    result:{...task.result, completed_rounds:1}};
+  h.take('/api/task').resolve({task:failed}); await drain();
+  assert.match(summary(), /通过 1 轮 \/ 2/);
+  assert.ok(summary().includes(failed.error));
+  assert.doesNotMatch(summary(), /全部轮次通过|等待 TitanX/);
+  assert.equal(h.timer(1000), undefined);
+  assert.equal(h.requests.some(r => r.url === '/api/task-start'), false);
 });
 
 test('assistant ADB shares the usual live terminal and there is no separate command form', async () => {

@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// StationDefaults reads only the two non-secret defaults shipped with an
+// StationDefaults reads only the non-secret defaults shipped with an
 // internal installation. Never search the working directory or user data.
 func StationDefaults(root string) map[string]string {
 	if root == "" {
@@ -26,7 +26,12 @@ func StationDefaults(root string) map[string]string {
 	defaults := make(map[string]string, len(values))
 	for k, v := range values {
 		str, ok := v.(string)
-		if k != "DECKLAB_DEVICE_AGENT_URL" && k != "DECKLAB_IMAGE_INTERNAL_BROWSE" || !ok || str == "" || strings.ContainsRune(str, 0) {
+		switch k {
+		case "DECKLAB_DEVICE_AGENT_URL", "DECKLAB_IMAGE_INTERNAL_BROWSE", "DECKLAB_TITANX_API_URL", "DECKLAB_TITANX_BROKER":
+		default:
+			return nil
+		}
+		if !ok || str == "" || strings.ContainsRune(str, 0) {
 			return nil
 		}
 		defaults[k] = str

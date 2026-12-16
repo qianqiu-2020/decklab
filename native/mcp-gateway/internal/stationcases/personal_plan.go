@@ -1,0 +1,303 @@
+package stationcases
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Link only to the configured site, never to a URL supplied by a case or
+// an AI response. The browser uses its own platform login to view evidence.
+func (p *Platform) VisualPlanURL(result object) string {
+	id := number(result["platform_task_id"])
+	if !p.personal || id <= 0 || result["platform_origin"] != p.fingerprint ||
+		result["personal"] != true || result["execution_mode"] != "ai_visual" {
+		return ""
+	}
+	return p.planURL(id)
+}
+
+func (p *Platform) planURL(id int64) string {
+	return fmt.Sprintf("%s/task/taskdetail?id=%d", p.origin, id)
+}
+
+// A plan always names exactly one personal device. An empty deviceCodes
+// array would authorize the scheduler to pick another board.
+func (p *Platform) createPersonal(ctx context.Context, plan Plan) (int64, error) {
+	if !slotPattern.MatchString(plan.Code) || plan.CaseCode == "" || plan.Rounds < 1 || plan.Rounds > 100 {
+		return 0, badPlan
+	}
+	args := object{
+		"name": plan.Name, "deviceCodes": []string{plan.Code}, "cases": []object{{"caseCode": plan.CaseCode, "times": plan.Rounds}},
+		"restartDeviceBeforeTest": false, "autoCommitBug": false, "timeoutMinutes": 60}
+	if plan.Project != "" {
+		if !planProjectCode.MatchString(plan.Project) {
+			return 0, badPlan
+		}
+		args["project"] = plan.Project
+	}
+	row, e := p.tool(ctx, "createTestPlan", args)
+	if e != nil {
+		return 0, e
+	}
+	if row["success"] != true || number(row["taskId"]) <= 0 || row["name"] != plan.Name || number(row["caseCount"]) != 1 {
+		return 0, badPlan
+	}
+	return number(row["taskId"]), nil
+}
+
+func (p *Platform) overview(ctx context.Context, id int64) (object, error) {
+	row, e := p.tool(ctx, "getTaskOverview", object{"taskId": id})
+	if e != nil {
+		return nil, e
+	}
+	status := int(number(row["status"]))
+	if number(row["taskId"]) != id || status != 0 && status != 1 && status != -1 && !Terminal(status) {
+		return nil, ErrPlanState
+	}
+	return row, nil
+}
+
+func (plan Plan) checkOverview(row object) (int64, error) {
+	cfg, _ := row["config"].(object)
+	if plan.Project != "" && cfg["projectCode"] != plan.Project {
+		return 0, &Error{409, "TitanX 计划项目与本次选择不一致，请核对原计划"}
+	}
+	devices, _ := cfg["deviceCodes"].([]any)
+	cases, e := objects(row["cases"])
+	if e != nil || number(row["taskId"]) != plan.ID || row["taskName"] != plan.Name ||
+		len(devices) != 1 || devices[0] != plan.Code || number(row["caseTotal"]) != 1 || len(cases) != 1 ||
+		plan.CaseCode == "" || cases[0]["caseCode"] != plan.CaseCode || number(cases[0]["times"]) != int64(plan.Rounds) ||
+		number(cases[0]["caseOnlyId"]) <= 0 || cfg["imageUrl"] != nil && cfg["imageUrl"] != "" ||
+		cfg["restartDeviceBeforeTest"] != false || cfg["autoCommitBug"] != false {
+		return 0, badPlan
+	}
+	return number(cases[0]["caseOnlyId"]), nil
+}
+
+func (p *Platform) verifyPersonal(ctx context.Context, plan Plan, recovering bool) (int64, int, error) {
+	row, e := p.overview(ctx, plan.ID)
+	if e != nil {
+		return 0, 0, e
+	}
+	status := int(number(row["status"]))
+	if recovering && !Terminal(status) || !recovering && (status != 0 || number(row["jobTotal"]) != 0) {
+		return 0, 0, badPlan
+	}
+	remote, e := plan.checkOverview(row)
+	if e != nil {
+		return 0, 0, e
+	}
+	if !recovering {
+		item, e := p.personalDetail(ctx, plan.CaseID, plan.CaseCode)
+		if e != nil {
+			return 0, 0, e
+		}
+		if item["runnable"] != true {
+			return 0, 0, badPlan
+		}
+		if err := plan.CheckProject(item); err != nil {
+			return 0, 0, err
+		}
+		if plan.VisualSHA256 != "" {
+			if plan.ScriptSHA256 != "" || item["execution_mode"] != "ai_visual" || item["visual_sha256"] != plan.VisualSHA256 {
+				return 0, 0, &Error{409, "图形用例已更改，计划未启动。请重新查看用例步骤和预期结果"}
+			}
+		} else if plan.ScriptSHA256 == "" || item["execution_mode"] != "script" || item["script_sha256"] != plan.ScriptSHA256 {
+			return 0, 0, badPlan
+		}
+	}
+	return remote, status, nil
+}
+
+func (p *Platform) startPersonal(ctx context.Context, id int64) error {
+	reply, e := p.tool(ctx, "startTestPlan", object{"taskId": id})
+	if e == nil && reply["success"] == true && number(reply["taskId"]) == id {
+		return nil
+	}
+	// Never resend startTestPlan, even when the connection died before the ack.
+	if status, err := p.State(ctx, id); err == nil && (status == 1 || Terminal(status)) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	return badPlan
+}
+
+func singlePersonalJob(row object, code string) (object, error) {
+	jobs, err := objects(row["jobs"])
+	if err != nil || number(row["jobTotal"]) != 1 || len(jobs) != 1 || jobs[0]["deviceCode"] != code ||
+		!jobID.MatchString(str(jobs[0]["jobId"])) {
+		return nil, badPlan
+	}
+	return jobs[0], nil
+}
+
+// MatchesPCJob checks the dispatched job against the original running plan.
+// An Edge job ID alone does not establish its board or plan membership.
+func (p *Platform) MatchesPCJob(ctx context.Context, planID int64, job string, m *Mapping) error {
+	if p == nil || !p.personal || planID <= 0 || !jobID.MatchString(job) || m == nil || m.serial == "" || m.Code != m.Device || !slotPattern.MatchString(m.Code) {
+		return badPlan
+	}
+	row, err := p.overview(ctx, planID)
+	if err != nil {
+		return err
+	}
+	cfg, _ := row["config"].(object)
+	devices, _ := cfg["deviceCodes"].([]any)
+	selected, err := singlePersonalJob(row, m.Code)
+	state := number(selected["status"])
+	if err != nil || number(row["status"]) != 1 || len(devices) != 1 || devices[0] != m.Code ||
+		selected["jobId"] != job || state != 0 && state != 1 {
+		return badPlan
+	}
+	return nil
+}
+
+func (plan Plan) personalJob(row object, remote int64) (string, object, error) {
+	id, e := plan.checkOverview(row)
+	selected, err := singlePersonalJob(row, plan.Code)
+	if e != nil || err != nil || id != remote {
+		return "", nil, badPlan
+	}
+	items, e := objects(selected["cases"])
+	if e != nil || len(items) != 1 || items[0]["caseCode"] != plan.CaseCode ||
+		number(items[0]["caseOnlyId"]) != remote || number(items[0]["times"]) != int64(plan.Rounds) {
+		return "", nil, badPlan
+	}
+	return str(selected["jobId"]), items[0], nil
+}
+
+func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64) ([]object, error) {
+	row, e := p.overview(ctx, plan.ID)
+	if e != nil {
+		return nil, e
+	}
+	job, item, e := plan.personalJob(row, remote)
+	if e != nil || number(row["status"]) != 2 || plan.Rounds < 1 || plan.Rounds > 100 {
+		return nil, badPlan
+	}
+	jobs, _ := objects(row["jobs"])
+	failed, ok := item["failedRounds"].([]any)
+	total := number(item["totalRounds"])
+	if !ok || total < 0 || total > int64(plan.Rounds) || int64(len(failed)) > total {
+		return nil, invalid
+	}
+	// The overview aggregates all statuses (including NT and cancelled). It
+	// identifies failed rounds only. Never turn an unlisted round into a pass
+	// solely because it is missing from failedRounds.
+	state := "uncertain"
+	if number(jobs[0]["status"]) == 2 && row["isPass"] == true && number(item["status"]) == 3 && total == int64(plan.Rounds) && len(failed) == 0 {
+		state = "passed"
+	}
+	rounds := make([]object, plan.Rounds)
+	for i := range rounds {
+		rounds[i] = object{"round": i + 1, "status": state, "job_id": job, "task_case_id": remote}
+	}
+	if plan.VisualSHA256 != "" && plan.Rounds == 1 && number(item["status"]) == 6 && len(failed) == 0 {
+		rounds[0]["reason"] = "TitanX 标记为 NA/NT，请在计划详情核对未执行原因"
+		// The free-form model response can include account details or input.
+		// Expose only the known failure category, never a copy of that text.
+		if strings.Contains(str(item["result"]), "等待板子重启后重连桌面超时") {
+			rounds[0]["reason"] = "TitanX 标记为 NA/NT，桌面重连超时。请检查登录状态、远程桌面和原预约"
+		}
+	}
+	for _, v := range failed {
+		n := number(v)
+		if n < 1 || n > int64(plan.Rounds) || rounds[n-1]["status"] == "failed" {
+			return nil, invalid
+		}
+		rounds[n-1]["status"] = "failed"
+	}
+	return rounds, nil
+}
+
+// LiveVisualRound identifies a running plan's job. Its final verdict still
+// comes exclusively from Records, even if a log line already claims success.
+func (p *Platform) LiveVisualRound(ctx context.Context, result object, taskID string, m *Mapping, rounds, n int) (object, error) {
+	if p.VisualPlanURL(result) == "" || m == nil || m.serial == "" || m.Code != result["platform_device"] ||
+		n < 1 || n > rounds || rounds > 100 || taskID == "" || result["platform_plan"] != "DeckLab-"+taskID {
+		return nil, badPlan
+	}
+	plan := Plan{ID: number(result["platform_task_id"]), Name: str(result["platform_plan"]),
+		Code: m.Code, CaseCode: str(result["case_code"]), Project: str(result["project"]), Rounds: rounds}
+	row, err := p.overview(ctx, plan.ID)
+	if err != nil {
+		return nil, err
+	}
+	remote, err := plan.checkOverview(row)
+	if err != nil || number(row["status"]) != 1 {
+		return nil, &Error{409, "请等待 TitanX 返回运行中的作业或最终轮次回执"}
+	}
+	job, _, err := plan.personalJob(row, remote)
+	if err != nil {
+		return nil, err
+	}
+	return object{"round": n, "status": "pending", "job_id": job, "task_case_id": remote}, nil
+}
+
+// VisualLogs also supplies the timestamps of the platform's round markers.
+// A partial page cannot establish the whole interval for serial log lookup.
+func (p *Platform) VisualLogs(ctx context.Context, row object, round int, code string) ([]string, bool, error) {
+	if !p.personal || positive(fmt.Sprint(row["round"]), 3) != int64(round) {
+		return nil, false, invalid
+	}
+	return p.personalLogs(ctx, row["job_id"], row["task_case_id"], round, code, row)
+}
+
+func (p *Platform) personalLogs(ctx context.Context, job, taskCase any, round int, code string, visual object) ([]string, bool, error) {
+	if !jobID.MatchString(str(job)) || positive(fmt.Sprint(taskCase), 19) == 0 || round < 1 || code == "" {
+		return nil, false, invalid
+	}
+	page, e := p.tool(ctx, "getTestJobLog", object{"jobId": job, "caseOnlyId": taskCase, "round": round, "logScope": "CASE", "size": 101, "order": 0})
+	if e != nil {
+		return nil, false, e
+	}
+	rows, e := objects(page["lines"])
+	more, ok := page["hasMore"].(bool)
+	if e != nil || !ok || len(rows) > 101 {
+		return nil, false, invalid
+	}
+	out := []string{}
+	var begin, end string
+	prefix := "[" + code + "] "
+	startLine := fmt.Sprintf("开始执行第 %d 轮", round)
+	endLine := fmt.Sprintf("第 %d 轮完成，result=", round)
+	ambiguous := false
+	for _, row := range rows {
+		line, ok := row["text"].(string)
+		if !ok || number(row["round"]) != int64(round) || row["caseCode"] != code {
+			return nil, false, invalid
+		}
+		if len(out) == 100 {
+			more = true
+			break
+		}
+		text := []rune(line)
+		more = more || len(text) > 8192
+		line = string(text[:min(len(text), 8192)])
+		if visual != nil {
+			stamp := str(row["time"])
+			parsed, err := time.Parse(time.DateTime, stamp)
+			valid := err == nil && parsed.Format(time.DateTime) == stamp
+			switch strings.TrimPrefix(line, prefix) {
+			case startLine:
+				ambiguous = ambiguous || !valid || begin != "" || end != ""
+				begin = stamp
+			case endLine + "PASS", endLine + "FAIL", endLine + "NA":
+				ambiguous = ambiguous || !valid || begin == "" || end != ""
+				end = stamp
+			}
+			if valid {
+				line = stamp + " " + line
+			}
+		}
+		out = append(out, line)
+	}
+	if visual != nil && !ambiguous && !more && begin != "" && end >= begin && visual["status"] != "pending" {
+		visual["started_at"], visual["ended_at"] = begin, end
+	}
+	return out, more, nil
+}

@@ -69,6 +69,12 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 		return nil, &problem{403, "此操作超出当前角色权限", "collaboration-permission-required"}
 	}
 	g := p.grant
+	// Only the local Edge can report PC support or redeem a script. The
+	// collector additionally matches the actual provisioned worker.
+	if one(n, "team-pc-script", "team-pc-worker") && (!c.post || g == nil || g.Scope != "all" || g.Role != "maintainer" ||
+		g.Issuer != "" || g.Fleet != nil || !direct(r) || !mediaJSON(r)) {
+		return nil, forbidden
+	}
 	device := p.maintainer()
 	desktop := strings.HasPrefix(n, "desktop/")
 	private := p.owner && (s.admin() != "" || direct(r))
@@ -82,7 +88,10 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 	}
 	named := p.member != nil
 	metadata := one(n, "label", "log-alias")
-	config := one(n, "plugins/board-control", "device-preferences", "control-slots", "port-aliases") || c.post && one(n, "identify-batch", "usb-download-resolve", "board-test-cases")
+	if n == "team-test-cases" && (c.post || q.Get("view") == "authoring") && (!p.owner || r.Header.Get("Sec-Fetch-Site") == "cross-site") {
+		return nil, forbidden
+	}
+	config := one(n, "plugins/board-control", "device-preferences", "control-slots", "port-aliases") || c.post && one(n, "identify-batch", "usb-download-resolve", "board-test-cases", "team-test-cases")
 	if !p.owner && (config || one(n, "usb-topology", "usb-throughput", "flash-calibrate", "desktop/configure") || metadata && !device || n == "board-test-cases" && !device || n == "team-test-cases" && (g == nil || g.Scope == "connection")) {
 		return nil, forbidden
 	}
@@ -351,12 +360,12 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 			h.Set("X-DeckLab-Connection", g.Connection)
 		} else if g.Role == "maintainer" {
 			h.Set("X-DeckLab-Flash-Maintainer", "1")
+			if n == "desktop/open" {
+				h.Set("X-DeckLab-Desktop-Maintainer", "1")
+			}
 		}
 		if c.maintainer() {
 			h.Set("X-DeckLab-Device-Maintainer", "1")
-			if strings.HasPrefix(n, "desktop/") {
-				h.Set("X-DeckLab-Desktop-Maintainer", "1")
-			}
 		}
 		if c.fleet && n != "task-start" && c.post {
 			h.Set("X-DeckLab-Collaborator", headerJSON(object{"id": g.ID, "name": g.Name}))

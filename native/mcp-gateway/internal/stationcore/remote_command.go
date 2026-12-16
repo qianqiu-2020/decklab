@@ -26,6 +26,7 @@ type remoteCommand struct {
 	transport, registered string
 	device                stationadb.Device
 	login                 *credentials
+	loginSource           string
 	uart                  bool
 	serialPublic          string
 }
@@ -182,10 +183,14 @@ func (c *remoteCommand) open(j *job) (stationadb.Channel, error) {
 
 type commandOutput struct {
 	head, tail []byte
+	stream     *commandStream
 	size       int64
 }
 
 func (o *commandOutput) Write(p []byte) (int, error) {
+	if o.stream != nil {
+		o.stream.append(p)
+	}
 	o.head = append(o.head, p[:min(len(p), 4096-len(o.head))]...)
 	if len(p) >= 128 {
 		o.tail = append(o.tail[:0], p[len(p)-128:]...)
@@ -212,6 +217,9 @@ func (o *commandOutput) receipt(marker string) (string, int64, string) {
 			if code == "rejected" || e == nil && strconv.FormatUint(exit, 10) == code {
 				n -= int64(len(o.tail) - offset)
 				outcome = code
+				if o.stream != nil {
+					o.stream.trim(n)
+				}
 			}
 		}
 	}
@@ -242,6 +250,9 @@ func (c *remoteCommand) run(j *job) (err error) {
 		return e
 	}
 	channel, e := c.open(j)
+	if c.loginSource != "" {
+		receipt["login_source"] = c.loginSource
+	}
 	if e != nil {
 		receipt["state"], receipt["finished_at"] = "unavailable", epoch()
 		if c.authFailed {
@@ -316,6 +327,9 @@ func (c *remoteCommand) run(j *job) (err error) {
 
 func (c *remoteCommand) dispatch(j *job, channel stationadb.Channel, input io.Reader, receipt, result object, reject func(error) error) error {
 	var stdout, stderr commandOutput
+	if j.commandLog != nil {
+		stdout.stream, stderr.stream = &j.commandLog.stdout, &j.commandLog.stderr
+	}
 	marker := "DECKLAB-" + strings.ToUpper(c.transport) + "-" + randomID()
 	ctx, stop := context.WithTimeout(j.ctx, c.timeout)
 	defer stop()
@@ -325,6 +339,9 @@ func (c *remoteCommand) dispatch(j *job, channel stationadb.Channel, input io.Re
 	receipt["finished_at"] = epoch()
 	receipt[c.transport+"_exit_code"] = exit
 	receipt["stdout"], receipt["stderr"], receipt["stdout_truncated_bytes"], receipt["stderr_truncated_bytes"] = out, errout, n, m
+	if j.commandLog != nil {
+		j.commandLog.seal(j, receipt)
+	}
 	if code == "rejected" {
 		return reject(problem(409, "板端身份或启动编号已变化，命令未执行"))
 	}

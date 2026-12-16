@@ -4,6 +4,7 @@ After=decklab.service
 Requires=decklab.service
 ConditionPathExists=|/etc/decklab/titanx.json
 ConditionPathExists=|/var/lib/decklab-workbench/titanx.json
+ConditionPathExists=|/var/lib/decklab-workbench/titanx-personal.json
 
 [Service]
 Type=oneshot

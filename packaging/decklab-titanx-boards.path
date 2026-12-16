@@ -4,6 +4,7 @@ After=decklab.service
 
 [Path]
 PathChanged=/var/lib/decklab-workbench/titanx-boards.json
+PathChanged=/var/lib/decklab-workbench/titanx-personal.json
 
 [Install]
 WantedBy=decklab.service

@@ -33,6 +33,49 @@ func norCapacity(n int64, protocol string) bool {
 	return n >= 8<<20 && n <= 256<<20
 }
 
+// NORPlan refers to the checked firmware component, even when the enclosing
+// plan also writes a system disk. A storage inspection has no writes yet.
+type NORPlan struct {
+	Profile, Inspection Document
+	Writes              []any
+}
+
+func (r norRegion) matches(part Document) bool {
+	return part["name"] == r.name && count64(part["offset"]) == r.start && count64(part["size"]) == r.size
+}
+
+func (p NORPlan) catalogue(raw Document) ([]norRegion, error) {
+	protocol, n := str(p.Profile, "ram_loader_protocol"), count64(raw["size"])
+	fill := p.Profile["nor_fill_tail"] == true
+	if !norCapacity(n, protocol) && !(fill && n == 4<<20) {
+		return nil, badPlan("invalid whole NOR snapshot capacity")
+	}
+	parts := regions(protocol)
+	if !fill {
+		return parts, nil
+	}
+	// Only the checked K3 RAM map may extend (or shorten) uboot to the
+	// end of the chip. Neither the file nor its receipt selects this map.
+	stores, _ := p.Inspection["storages"].([]any)
+	if protocol != K3RAM || len(stores) != 1 || p.Inspection["layout_digest"] != raw["layout_digest"] {
+		return nil, badPlan("NOR snapshot layout differs from checked firmware")
+	}
+	disk, _ := stores[0].(Document)
+	live, _ := disk["partitions"].([]any)
+	if disk["id"] != "active" || !empty(disk["physical_device"]) || disk["capacity_source"] != K3RAM || disk["capacity_verified"] != true || disk["verify"] != true || !SameCapacity(disk, raw) || len(live) != len(parts) {
+		return nil, badPlan("NOR snapshot does not cover the checked storage")
+	}
+	last := &parts[len(parts)-1]
+	last.size = n - last.start
+	for i, r := range parts {
+		part, _ := live[i].(Document)
+		if !r.matches(part) {
+			return nil, badPlan("checked NOR partition extent changed")
+		}
+	}
+	return parts, nil
+}
+
 // A whole NOR readback carries hashes over complete partitions. A prefix
 // comparison is meaningful only with the exact size of one confirmed write.
 type NORReadback struct {
@@ -41,9 +84,9 @@ type NORReadback struct {
 	Parts []any
 }
 
-func OpenNOR(ctx context.Context, dir, task, phase, protocol string, raw Document, writes []any) (*NORReadback, error) {
+func OpenNOR(ctx context.Context, dir, task, phase string, raw Document, plan NORPlan) (*NORReadback, error) {
 	n := count64(raw["size"])
-	if !targetID.MatchString(task) || phase != "before" && phase != "after" || !norCapacity(n, protocol) || !digestRE.MatchString(str(raw, "layout_digest")) || !digestRE.MatchString(str(raw, "sha256")) {
+	if !targetID.MatchString(task) || phase != "before" && phase != "after" || !digestRE.MatchString(str(raw, "layout_digest")) || !digestRE.MatchString(str(raw, "sha256")) {
 		return nil, badPlan("invalid whole NOR snapshot receipt")
 	}
 	base := filepath.Join(dir, "nor-"+task+"-"+task+"-")
@@ -51,7 +94,10 @@ func OpenNOR(ctx context.Context, dir, task, phase, protocol string, raw Documen
 	if path != base+phase+".bin" && !(phase == "before" && path == base+"prewrite.bin") {
 		return nil, badPlan("NOR snapshot escaped its managed workspace")
 	}
-	catalogue := regions(protocol)
+	catalogue, e := plan.catalogue(raw)
+	if e != nil {
+		return nil, e
+	}
 	parts, _ := raw["partitions"].([]any)
 	if len(parts) != len(catalogue) {
 		return nil, badPlan("NOR snapshot partition catalogue is incomplete")
@@ -76,20 +122,23 @@ func OpenNOR(ctx context.Context, dir, task, phase, protocol string, raw Documen
 			return nil, err
 		}
 		part, _ := parts[i].(Document)
-		if part["name"] != r.name || count64(part["offset"]) != r.start || count64(part["size"]) != r.size || r.start+r.size > n {
+		if !r.matches(part) || r.start+r.size > n {
 			return nil, badPlan("NOR snapshot partition extent changed")
 		}
-		b := make([]byte, r.size)
-		if _, e := f.ReadAt(b, r.start); e != nil {
-			return nil, badPlan("NOR snapshot partition is incomplete")
+		content, e := partitionContent(f, r)
+		if e != nil {
+			return nil, e
 		}
-		content := stationimage.Firmware(b, r.name)
 		if part["sha256"] != content["sha256"] {
 			return nil, badPlan("NOR snapshot partition checksum changed")
 		}
 		content["sha256_scope"] = "partition"
 		if phase == "after" {
-			if matched := payloadMatch(b, r, writes); matched != nil {
+			matched, e := payloadMatch(f, r, plan.Writes)
+			if e != nil {
+				return nil, e
+			}
+			if matched != nil {
 				content["payload_comparison"] = matched
 			}
 		}
@@ -98,7 +147,32 @@ func OpenNOR(ctx context.Context, dir, task, phase, protocol string, raw Documen
 	keep = true
 	return result, nil
 }
-func payloadMatch(b []byte, r norRegion, writes []any) Document {
+func norDigest(f *os.File, start, n int64) (string, error) {
+	h := sha256.New()
+	if _, e := io.CopyN(h, io.NewSectionReader(f, start, n), n); e != nil {
+		return "", badPlan("NOR snapshot partition is incomplete")
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+func partitionContent(f *os.File, r norRegion) (Document, error) {
+	if r.size <= firmwareMetadataLimit {
+		b := make([]byte, r.size)
+		if _, e := f.ReadAt(b, r.start); e != nil {
+			return nil, badPlan("NOR snapshot partition is incomplete")
+		}
+		return stationimage.Firmware(b, r.name), nil
+	}
+	// A fill-to-end partition can span most of a 256 MiB chip. Verify all
+	// bytes without treating its erased tail as a firmware image to parse.
+	sum, e := norDigest(f, r.start, r.size)
+	if e != nil {
+		return nil, e
+	}
+	return Document{"size": r.size, "sha256": sum, "format": "raw", "version": nil, "version_state": "unknown", "versions": []any{}}, nil
+}
+
+func payloadMatch(f *os.File, r norRegion, writes []any) (Document, error) {
 	var match Document
 	for _, raw := range writes {
 		w, _ := raw.(Document)
@@ -111,12 +185,19 @@ func payloadMatch(b []byte, r norRegion, writes []any) Document {
 			continue
 		}
 		if match != nil {
-			return nil
+			return nil, nil
 		}
-		actual := checksum(b[:n])
-		match = Document{"size": n, "sha256": actual, "expected_sha256": w["sha256"], "matches": w["sha256"] == actual}
+		match = w
 	}
-	return match
+	if match == nil {
+		return nil, nil
+	}
+	n := count64(match["size"])
+	actual, e := norDigest(f, r.start, n)
+	if e != nil {
+		return nil, e
+	}
+	return Document{"size": n, "sha256": actual, "expected_sha256": match["sha256"], "matches": match["sha256"] == actual}, nil
 }
 func CompareSnapshot(ctx context.Context, f *os.File, receipt Document, protocol string, metadata []any) error {
 	artifact := sub(receipt, "artifact")

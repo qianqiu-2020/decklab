@@ -1,5 +1,5 @@
 [Unit]
-Description=Apply updated DeckLab board assignments to the TitanX worker
+Description=Apply DeckLab board assignments and TitanX worker updates when idle
 
 [Service]
 Type=oneshot

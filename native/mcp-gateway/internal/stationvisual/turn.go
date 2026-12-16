@@ -314,6 +314,7 @@ func (r *registration) runCase(ctx context.Context, b *Backend, store *stationag
 		return nil, e
 	}
 	d := b.newDesktop(str(r.board, "serial"), str(c, "desktop"), session, true, obj(c, "input_limits"))
+	d.CompareFirstInput = obj(r.record, "team_case") != nil && c["session"] == "desktop"
 	if session == "" {
 		e = d.OpenReserved(ctx, c["session"] == "setup", false)
 	}

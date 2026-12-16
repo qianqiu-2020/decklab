@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -45,7 +46,7 @@ NATIVE_COLLECTOR_PACKAGES = (
     'esphomeboard', 'hostnetwork', 'logscan', 'stationaccess', 'stationartifact', 'stationboard',
     'stationcases', 'stationconfig', 'stationcore', 'stationdb', 'stationdemo', 'stationdesktop', 'stationimage',
     'stationlog', 'stationpath', 'stationram', 'stationrelease', 'stationsettings', 'stationshell', 'stationterm',
-    'stationtransfer', 'stationusb',
+    'stationtitanx', 'stationtransfer', 'stationusb',
 )
 
 
@@ -62,7 +63,7 @@ def agent_build_id(root=ROOT, *, visual_runner=None):
     sources = [root / 'packaging/decklab-agent-runner.service']
     sources.extend(gateway / n for n in ('main.go', 'agent_station.go', *REGISTRY_MODULE_FILES)
                    if (gateway / n).is_file())
-    sources.extend(module_sources(gateway, ('stationapi', 'stationagent', 'stationweb', 'stationvisual',
+    sources.extend(module_sources(gateway, ('stationapi', 'stationagent', 'stationweb', 'stationvisual', 'stationcases',
                                              'stationaccess', 'stationconfig', 'stationsettings', 'strictjson',
                                              'hostnetwork', 'visualframe')))
     digest = hashlib.sha256()
@@ -241,6 +242,17 @@ def stage_desktop_runtime(source, destination, inventory):
         target.chmod(mode)
 
 
+def postinst_script(*, ships_edge, addon=False):
+    name = 'titanx-postinst' if addon else 'postinst'
+    template = (ROOT / 'packaging' / name).read_text()
+    prefix = '    ' if addon else '      '
+    marker = prefix + '# @TITANX_REFRESH@\n'
+    if template.count(marker) != 1:
+        raise ValueError(f'missing TitanX refresh marker in {name}')
+    refresh = (ROOT / 'packaging/refresh-titanx.sh').read_text() if ships_edge else ''
+    return template.replace(marker, textwrap.indent(refresh, prefix))
+
+
 def stage_launchers(write, version, complete, flash):
     """Keep the installed command names and environment used by existing service files."""
     prefix = """#!/bin/sh
@@ -367,6 +379,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             stage_examples(update_dir, fastboot_examples)
         stage_legacy_components(update_dir, edition, legacy_components)
         titanx_as_addon = bool(titanx_tools and separate_desktop)
+        embeds_titanx = bool(titanx_tools and not titanx_as_addon)
         retains_titanx = edition == 'internal' and complete and not separate_desktop and not titanx_tools
         titanx_stage = Path(folder) / 'titanx' if titanx_as_addon else stage
         if titanx_tools:
@@ -439,7 +452,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         publish_docs(stage / 'usr/share/doc/decklab', 'linux')
         write('usr/lib/decklab/installation.json', json.dumps({
             'profile': ('station' if separate_desktop else 'complete') if complete else 'core',
-            'version': version, 'titanx_worker': bool(titanx_tools and not titanx_as_addon),
+            'version': version, 'titanx_worker': embeds_titanx,
             'web_runtime_mcp': True, 'web_runtime': 'go-v1',
             'hermes_image': 'decklab/hermes-agent:' + hashlib.sha256(
                 (ROOT / 'packaging/device-agent.Dockerfile').read_bytes() + b'\0' +
@@ -484,7 +497,8 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                    .replace('@TITANX_RETENTION_SOURCE@', (ROOT / 'packaging/retain-titanx.sh').read_text().rstrip()
                             if retains_titanx else ''))
         write('DEBIAN/preinst', preinst, 0o755)
-        for name in ('postinst', 'prerm', 'postrm'):
+        write('DEBIAN/postinst', postinst_script(ships_edge=embeds_titanx), 0o755)
+        for name in ('prerm', 'postrm'):
             put('packaging/' + name, 'DEBIAN/' + name, 0o755)
         conffiles = '/etc/decklab/decklab.env\n/etc/sudoers.d/decklab-rescue\n'
         if visual_cases is not None:
@@ -495,7 +509,6 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             flash_dependency = ', libusb-1.0-0, udev, e2fsprogs, device-tree-compiler, initramfs-tools-core, zstd, xz-utils, bzip2'
             if lz4 is None:
                 flash_dependency += ', lz4'
-        embeds_titanx = bool(titanx_tools and not titanx_as_addon)
         if embeds_titanx and not bundled_tools:
             flash_dependency += ', adb'
         has_importer = complete and architecture == 'amd64'
@@ -560,10 +573,10 @@ def build_titanx_addon(stage, package_dir, output, version, architecture, local_
         f'Replaces: decklab-station (<< {version})\nConflicts: decklab\n'
         'Description: TitanX execution worker for internal DeckLab stations\n'
         ' Adds Edge and case-cli to a matching station without replacing the collector.\n')
-    for operation in ('postinst', 'prerm'):
-        target = control / operation
-        shutil.copyfile(ROOT / 'packaging' / ('titanx-' + operation), target)
-        target.chmod(0o755)
+    (control / 'postinst').write_text(postinst_script(ships_edge=True, addon=True))
+    (control / 'postinst').chmod(0o755)
+    shutil.copyfile(ROOT / 'packaging/titanx-prerm', control / 'prerm')
+    (control / 'prerm').chmod(0o755)
     addon = package_dir / f'decklab-titanx_{version}_{architecture}.deb'
     build_archive(stage, addon, local_fast)
     addon.replace(output / addon.name)

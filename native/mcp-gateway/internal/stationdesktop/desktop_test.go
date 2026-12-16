@@ -137,6 +137,51 @@ func TestDesktopNativeVerifiedLogin(t *testing.T) {
 	}
 }
 
+func TestDesktopLoginAfterImageChange(t *testing.T) {
+	d := stationadb.Device{Serial: "BOARD", Transport: "17", BootID: "12345678-0000-0000-0000-000000000001"}
+	channel := &desktopChannel{reply: `{"stage":"lxqt-initial","headless":true}`}
+	hosts := []string{"192.0.2.11"}
+	rdp := Object{"provider": "rdp", "transport": "usb", "allow_agent": true, "engine": "freerdp",
+		"certificate_policy": "accept", "text_input": "clipboard", "scale": 2}
+	for _, saved := range []Object{rdp, nil} {
+		c, stage, err := Login(t.Context(), channel, d, "adb", hosts, saved, false, "")
+		if err != nil || stage != "lxqt-initial" || c["provider"] != "vnc" || c["transport"] != "usb" ||
+			c["display_kind"] != "virtual" || c["usb_vnc_argv"] == nil || c["secret_url"] != nil ||
+			c["engine"] != nil || c["certificate_policy"] != nil || c["text_input"] != nil {
+			t.Fatal("verified USB connection did not select the current Bianbu display")
+		}
+		if saved != nil && (c["allow_agent"] != true || c["scale"] != 2 || saved["provider"] != "rdp" || saved["engine"] != "freerdp") {
+			t.Fatal("protocol detection changed the saved configuration or dropped board settings")
+		}
+	}
+	share := Object{"provider": "rdp", "secret_url": secretURL("rdp", hosts[0], 3390, "rdp", "")}
+	if c, _, err := Login(t.Context(), channel, d, "adb", hosts, share, false, ""); err != nil || c != nil {
+		t.Fatal("a saved network desktop share unexpectedly switched to USB")
+	}
+	for _, name := range []string{"lxqt-not-installed", "lxqt-unavailable"} {
+		channel.reply = `{"stage":"` + name + `"}`
+		for _, inspect := range []bool{true, false} {
+			c, stage, err := Login(t.Context(), channel, d, "adb", hosts, rdp, inspect, "")
+			if err != nil || stage != name || c != nil || !strings.Contains(channel.script, "\nreport_lxqt()\n") {
+				t.Fatal("missing desktop was treated as an available seat")
+			}
+		}
+	}
+	channel.reply = `{"stage":"login","username":"rdp","password":"fixture","pin":"` + strings.Repeat("b", 64) + `","port":3389,"usb_handover_baseline":[]}`
+	vnc := Object{"provider": "vnc", "transport": "usb"}
+	c, stage, err := Login(t.Context(), channel, d, "adb", hosts, vnc, false, "")
+	if err != nil || stage != "login" || c["provider"] != "rdp" || c["transport"] != "usb" ||
+		c["usb_rdp_endpoint"] != d.Transport || c["usb_rdp_handover_argv"] == nil || !strings.Contains(channel.script, "--usb-rdp") ||
+		c["certificate_sha256"] != strings.Repeat("b", 64) || !strings.Contains(str(c, "secret_url"), "127.0.0.1:3389") ||
+		vnc["provider"] != "vnc" || vnc["secret_url"] != nil {
+		t.Fatal("verified USB connection did not use the current GNOME login over USB")
+	}
+	c, stage, err = Login(t.Context(), channel, d, "adb", nil, nil, false, "")
+	if err != nil || stage != "login" || c["provider"] != "rdp" || c["usb_rdp_endpoint"] != d.Transport || c["certificate_sha256"] != strings.Repeat("b", 64) {
+		t.Fatal("verified USB recovery did not use the current GNOME login")
+	}
+}
+
 func TestDesktopNativeReservation(t *testing.T) {
 	var writes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

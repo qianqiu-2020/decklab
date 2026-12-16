@@ -191,6 +191,30 @@ func (s *Station) degrading() bool {
 	return s.ctx.Err() != nil || s.degraded.Load() || s.registry.Degraded()
 }
 
+// A quiet terminal or desktop can outlive its opening task and hold no
+// input lease. Report only activity to the owner, never session details.
+func (s *Station) describeSessionActivity(rows []object) {
+	views, _ := s.views()
+	active := make(map[string]bool)
+	for _, v := range views {
+		if v.a == nil || v.b == nil {
+			continue
+		}
+		set := &v.a.shells
+		set.mu.Lock()
+		inUse := set.pending > 0 || len(set.active) > 0
+		set.mu.Unlock()
+		if inUse || v.a.transfer.Load() != nil {
+			active[v.serial()] = true
+		}
+	}
+	for _, row := range rows {
+		if sn := text(row, "serial"); sn != "" {
+			row["session_active"] = active[sn] || s.desktops.get(sn) != nil
+		}
+	}
+}
+
 func (s *Station) inventory(ctx context.Context, owner, restricted bool) object {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()

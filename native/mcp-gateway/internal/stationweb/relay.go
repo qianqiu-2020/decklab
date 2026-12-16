@@ -21,6 +21,8 @@ func bodyLimit(n string) int64 {
 	switch n {
 	case "artifact-upload-token":
 		return 4096
+	case "team-test-cases":
+		return teamAuthorLimit
 	case "settings", "image-workspace", "artifact-append":
 		return 2 << 20
 	case "update-install", "components/desktop/install", "components/titanx/install":
@@ -60,6 +62,10 @@ func (c *invocation) deadline(r *http.Request) (context.Context, context.CancelF
 		return context.WithCancel(r.Context())
 	}
 	d := 30 * time.Second
+	if c.post && c.name == "team-test-cases" {
+		// Includes authoring preflight and the platform's scheduler.
+		d = 120 * time.Second
+	}
 	if c.post && (strings.HasPrefix(c.name, "file-transfer/") || one(c.name, "identify", "ssh-enable", "ssh-connect", "rescue", "artifact-seal", "flash-plan", "flash-selection", "flash-target")) {
 		d = 300 * time.Second
 	}

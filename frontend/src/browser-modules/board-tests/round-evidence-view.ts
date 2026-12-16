@@ -1,27 +1,28 @@
 import type {RoundInspection, TeamCommand, TeamRound} from './round-evidence-model';
 import {roundStates, type Round} from './run-model';
-import type {ReceiptKind} from './team-catalogue';
+import {PlanDetails, type ReceiptKind} from './team-catalogue';
 
 const {h, Fragment} = window.preact;
 
-export function RoundEvidence({view, states, copy, retry}: {
+export function RoundEvidence({view, states, copy, retry, prefix = 'board-tests-'}: {
+  prefix?:string;
   view: RoundInspection | null; states: Record<string, string>; copy?: () => void; retry(): void;
 }) {
   const row = view?.row;
   const title = row ? '第 ' + row.round + ' 轮' + (view.team ? '执行详情' : '串口日志') : '本轮串口日志';
   return h(Fragment, null,
     h('div', {class:'board-tests-log-head'},
-      h('strong', {id:'board-tests-log-title'}, title),
+      h('strong', {id:prefix+'log-title'}, title),
       h('div', {class:'board-tests-log-actions'},
-        h('button', {id:'board-tests-copy', type:'button', hidden:!view?.serial || !copy, onClick:copy}, '复制日志'),
-        h('a', {id:'board-tests-log-download', class:'log-download', hidden:!view?.download,
+        h('button', {id:prefix+'copy', type:'button', hidden:!view?.serial || !copy, onClick:copy}, '复制日志'),
+        h('a', {id:prefix+'log-download', class:'log-download', hidden:!view?.download,
           href:view?.download?.url}, view?.download?.label || '下载串口'))),
-    h('p', {id:'board-tests-log-note', role:'status'}, view?.note || ''),
-    h('div', {id:'board-tests-command-results', class:'log-note', 'data-i18n-ignore':''},
-      view?.evidence ? h(TeamEvidence, {data:view.evidence, states}) : view?.retry
+    h('p', {id:prefix+'log-note', role:'status'}, view?.note || ''),
+    h('div', {id:prefix+'command-results', class:'log-note', 'data-i18n-ignore':''},
+      view?.evidence ? h(TeamEvidence, {data:view.evidence, states, plan:view.platformTaskId}) : view?.retry
         ? h('button', {type:'button', onClick:retry}, '重新读取本轮')
         : view?.commands?.join(' · ')),
-    h('pre', {id:'board-tests-log', 'aria-label':'本轮原始串口日志', tabIndex:0,
+    h('pre', {id:prefix+'log', 'aria-label':'本轮原始串口日志', tabIndex:0,
       'data-i18n-ignore':'', hidden:!view?.serial, key:view?.signature}, view?.serial?.preview || ''));
 }
 
@@ -37,7 +38,7 @@ export function RoundList({taskId, rows, selected, choose}: {
 }
 
 
-function TeamEvidence({data, states}: {data: TeamRound; states: Record<string, string>}) {
+function TeamEvidence({data, states, plan}: {data: TeamRound; states: Record<string, string>; plan?: number}) {
   const commands = data.commands || [];
   const logSection = (key: string, label: string, content: string, expanded = false, source?: string) =>
     h('details', {key, ...(expanded ? {open:true} : {})},
@@ -46,7 +47,18 @@ function TeamEvidence({data, states}: {data: TeamRound; states: Record<string, s
   const phases: Record<string, string> = {network:'网络准备与检查', probe:'探测执行通道', prepare:'创建目录', upload:'上传并校验脚本', syntax:'检查脚本语法',
     execute:'执行脚本', cleanup:'清理脚本', command:'板端命令'};
   const channelNames: Record<ReceiptKind, string> = {'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'};
+  if (data.execution_mode === 'ai_visual') {
+    return h(Fragment, null,
+      h('p', null, 'TitanX 图形用例 · 在计划详情中选择对应轮次，查看步骤、判定原因和可用的回放。'),
+      h(PlanDetails, {url:data.plan_url, plan, taskCase:data.round.task_case_id}),
+      logSection('platform', '图形用例执行日志', data.logs?.join('\n') || '当前轮次暂无平台日志。', true),
+      data.visual_sha256 && logSection('definition', '用例定义 SHA-256', data.visual_sha256),
+      data.serial?.data && logSection('serial', '同期板卡串口日志', data.serial.data),
+      data.serial?.limited && h('p', null, '串口归档预览已截断。'),
+      ...(data.warnings || []).map((warning, index) => h('p', {key:index}, warning)));
+  }
   const identityChannels: Record<string, string> = {uart:'UART 串口',adb:'ADB'};
+  const loginSources = {saved:'DeckLab 本板已保存账号', profile:'DeckLab 默认配置', job:'TitanX 作业账号'};
   const label = (step: TeamCommand) => (step.scope === 'reservation' ? '同次占用 · ' : step.round ? '' : '作业共用 · ') +
     (phases[step.phase || ''] || '板端命令') + ' · ' + (channelNames[step.kind] || '通道未知') + ' · ' +
     (Number.isInteger(step.exit_code) ? '退出码 ' + step.exit_code : states[step.state] || step.state);
@@ -63,6 +75,8 @@ function TeamEvidence({data, states}: {data: TeamRound; states: Record<string, s
       (commands.some(step => step.phase === 'upload') ? '' : '\n上传脚本 · 无匹配回执'), true) : null,
     ...commands.map(step => logSection(step.id, label(step), [
       step.identity_channel && '板号核对通道 · ' + (identityChannels[step.identity_channel] || step.identity_channel),
+      step.kind === 'ssh-command' && step.login_source && loginSources[step.login_source] &&
+        'SSH 登录来源 · ' + loginSources[step.login_source],
       '命令\n' + step.command,
       (step.kind === 'serial-command' ? '串口合并输出' : '标准输出') + '\n' + (step.stdout || '（空）'),
       step.kind !== 'serial-command' && '标准错误\n' + (step.stderr || '（空）'),

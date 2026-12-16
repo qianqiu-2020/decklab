@@ -1,11 +1,13 @@
 import {active, createClient, lookup, stateLabel, taskError} from './client';
 import type {BoardContext, CommandReceipt, SerialWindow, Task, TaskContext} from './model';
 import {confirm} from './recovery';
+import {SerialSteps} from './serial-steps';
 
 interface CommandUIOptions {
   byId: (id: string) => HTMLElement;
   fetch: typeof window.fetch;
   getView: () => TaskContext | null;
+  managedPort?(key:string, connectionId:string):boolean;
   boardLabel: (view: TaskContext) => string;
   canRecover: () => boolean;
   notice: (text: string) => void;
@@ -60,7 +62,8 @@ function formatCommandOutput(value: CommandReceipt, channel: 'stdout' | 'stderr'
 }
 function commandStatus(task: Task, latest: CommandReceipt, transport: string) {
   const state = task.state === 'interrupted' && latest.state === 'running' ? 'unconfirmed' : latest.state;
-  const receiptStatus = task.kind === 'serial-command' && state === 'checking' ? '正在核对串口和板卡身份'
+  const receiptStatus = task.kind === 'serial-command' && state === 'checking' ?
+    (task.targets?.[0]?.serial === '' ? '正在核对串口连接' : '正在核对串口和板卡身份')
     : state === 'running' ? '等待 ' + transport + ' 回执'
     : state === 'disconnected' ? transport + ' 已断开，板端结果未知' : lookup(commandStates, state);
   return [latest.started_at && new Date(latest.started_at * 1000).toLocaleString(),
@@ -80,8 +83,9 @@ export function createCommandReceipt(options: CommandUIOptions) {
 
   function current(view: CommandView) {
     const target = options.getView();
-    return view === receipt && dialog.open && target?.serial === view.context.serial
-      && target.key === view.context.key && target.connectionId === view.context.connectionId;
+    return view === receipt && dialog.open && !!target && (target.serial || '') === view.context.serial
+      && target.key === view.context.key && target.connectionId === view.context.connectionId &&
+      (!!target.serial || !!target.connectionId && !!options.managedPort?.(target.key,target.connectionId));
   }
   function paint(view: CommandView) {
     const task = view.task;
@@ -89,6 +93,13 @@ export function createCommandReceipt(options: CommandUIOptions) {
     const serial = view.serial;
     const fromSerial = task.kind === 'serial-command';
     const transport = fromSerial ? '串口' : task.kind === 'ssh-command' ? 'SSH' : 'ADB';
+    const archive = (stream: 'stdout' | 'stderr') => {
+      const id = latest[`${stream}_artifact_id`];
+      if (latest[`${stream}_incomplete`]) return h('p', {role:'status'}, '输出超限或归档失败，仅保留回执预览。');
+      if (!id) return null;
+      const params = new URLSearchParams({id, key:view.context.key, serial:view.context.serial});
+      return h('a', {href:'/api/artifact-download?' + params, download:''}, '下载完整' + (stream === 'stdout' ? '输出' : '标准错误'));
+    };
     render(h(Fragment, {key:view.generation},
       h('div', {className:'agent-share-head'},
         h('strong', {id:'adb-command-title'}, fromSerial ? '串口命令回执' : transport + ' 命令回执'),
@@ -99,10 +110,11 @@ export function createCommandReceipt(options: CommandUIOptions) {
         h('details', {id:'adb-command-original', open:view.originalOpen,
           onToggle:(event: import('preact').TargetedEvent<HTMLDetailsElement>) => { view.originalOpen = event.currentTarget.open; }},
           h('summary', null, '原命令'), h('pre', {id:'adb-command-text', 'data-i18n-ignore':''}, latest.command || '')),
+        latest.local_case ? h(SerialSteps,{steps:latest.local_case.steps,unconfirmed:!active(task) || latest.state === 'unconfirmed'}) :
         h('div', null, h('strong', {id:'adb-command-output-title'}, fromSerial ? '串口输出' : '标准输出'),
-          h('pre', {id:'adb-command-stdout', 'data-i18n-ignore':''}, formatCommandOutput(latest, 'stdout'))),
+          h('pre', {id:'adb-command-stdout', 'data-i18n-ignore':''}, formatCommandOutput(latest, 'stdout')), archive('stdout')),
         h('div', {id:'adb-command-error-output', hidden:fromSerial}, h('strong', null, '标准错误'),
-          h('pre', {id:'adb-command-stderr', 'data-i18n-ignore':''}, formatCommandOutput(latest, 'stderr'))),
+          h('pre', {id:'adb-command-stderr', 'data-i18n-ignore':''}, formatCommandOutput(latest, 'stderr')), archive('stderr')),
         h('div', {className:'adb-command-actions'},
           h('button', {id:'adb-command-read-serial', type:'button', disabled:!latest.serial_window || !!serial?.busy,
             onClick:() => readSerial(view)}, serial?.label || '查看本次串口'),
@@ -110,7 +122,7 @@ export function createCommandReceipt(options: CommandUIOptions) {
             if (current(view)) { dialog.close(); options.openLogs(); }
           }}, '打开串口归档'),
           h('button', {id:'adb-command-recover', type:'button', hidden:!canRecoverCommand(task, options.canRecover()),
-          disabled:!!view.recovery, onClick:() => recover(view)}, '确认停止并释放板卡')),
+          disabled:!!view.recovery, onClick:() => recover(view)},view.context.serial ? '确认停止并释放板卡' : '确认停止并释放接口')),
         h('section', {id:'adb-command-serial', hidden:!serial, 'aria-busy':!!serial?.busy},
           h('p', {id:'adb-command-serial-status', className:'log-note', role:'status'}, serial?.message),
           h('pre', {id:'adb-command-serial-output', 'data-i18n-ignore':''}, serial?.text)))), dialog);
@@ -123,14 +135,16 @@ export function createCommandReceipt(options: CommandUIOptions) {
   }
   function open(record: Task | null | undefined) {
     const target = options.getView();
-    if (!target?.serial || !record) {
+    const port = target && !target.serial && target.connectionId && options.managedPort?.(target.key,target.connectionId);
+    if (!target || !record || !target.serial && !(port && record.kind === 'serial-command' &&
+        record.targets?.length === 1 && record.targets[0].serial === '' && record.targets[0].connection_id === target.connectionId)) {
       options.notice('请先连接并识别板卡的串口');
       return;
     }
     const view: CommandView = {
       generation:++generation,
-      context:{key:target.key,serial:target.serial,connectionId:target.connectionId},
-      board:options.boardLabel(target) + ' · SN ' + target.serial,
+      context:{key:target.key,serial:target.serial || '',connectionId:target.connectionId},
+      board:options.boardLabel(target) + (port ? ' · ' + target.connectionId : ' · SN ' + target.serial),
       task:record, originalOpen:commandKinds.includes(record.kind), serial:null, watchError:'', recovery:'',
     };
     receipt = view;

@@ -16,6 +16,10 @@ import (
 
 var shellID = regexp.MustCompile(`^(adb|ssh)[a-f0-9]+$`)
 
+// Platform-specific, long-lived clients publish one ready event on stdout.
+// They keep diagnostics on stderr, separate from the device data stream.
+var streams = map[string]func(context.Context, options, *stationapi.Session, stationapi.Attachment, io.Writer) error{}
+
 func diagnostic(err error) fields {
 	r := fields{"ok": false, "error": err.Error()}
 	var f *stationapi.Failure
@@ -47,6 +51,25 @@ func Run(ctx context.Context, args []string, stdin io.Reader, output, stderr io.
 		c.usage(output)
 		return 0
 	}
+	if serve := streams[c.action]; serve != nil {
+		api, err := c.connect()
+		var a stationapi.Attachment
+		if err == nil {
+			if c.options["device"] == "" {
+				err = errors.New("--device is required")
+			} else {
+				a, err = api.Select(ctx, c.options["device"])
+			}
+		}
+		if err == nil {
+			err = serve(ctx, c.options, api, a, output)
+		}
+		if err != nil && ctx.Err() == nil {
+			_ = json.NewEncoder(stderr).Encode(diagnostic(err))
+			return 1
+		}
+		return 0
+	}
 	result, err := c.run(ctx, stdin)
 	if err != nil {
 		result = diagnostic(err)
@@ -59,9 +82,14 @@ func Run(ctx context.Context, args []string, stdin io.Reader, output, stderr io.
 	return 0
 }
 
+func (c *invocation) connect() (*stationapi.Session, error) {
+	o := c.options
+	return stationapi.Connect(o["url"], o["token"], o["actor"], o.timeout("http_timeout"))
+}
+
 func (c *invocation) run(ctx context.Context, stdin io.Reader) (fields, error) {
 	o := c.options
-	api, err := stationapi.Connect(o["url"], o["token"], o["actor"], o.timeout("http_timeout"))
+	api, err := c.connect()
 	if err != nil {
 		return nil, err
 	}

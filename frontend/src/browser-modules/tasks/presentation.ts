@@ -43,6 +43,12 @@ const stages = {'checking-probe-settings':'检查探测设置', 'acquiring-conso
   'committing-batch':'检查批内重复序列号', 'binding-batch-slot':'绑定板卡身份',
   'saving-batch-slot':'保存槽位接线', 'restoring-board-os':'正在复位并核对系统启动',
   'batch-finished':'批量识别结束',
+  'creating-team-plan':'正在创建 TitanX 计划', 'verifying-team-plan':'正在核对 TitanX 计划、用例和板卡',
+  'starting-team-plan':'正在请求 TitanX 启动计划', 'waiting-team-plan':'已启动，等待 TitanX 返回原计划结果',
+  'reading-team-results':'正在读取 TitanX 各轮结果', 'team-test-completed':'TitanX 全部轮次通过',
+  'team-test-incomplete':'TitanX 存在失败、取消或未执行的轮次', 'team-plan-not-started':'未启动 TitanX 计划',
+  'team-plan-unconfirmed':'尚未确认 TitanX 原计划是否结束', 'team-plan-stopped':'TitanX 计划已取消或中断',
+  'team-results-unconfirmed':'TitanX 计划已结束，轮次结果待核对',
   'board-test-round':'正在执行用例轮次', 'board-test-completed':'用例轮次已结束'};
 export function phaseLabel(phase?: string) { return lookup(stages, phase); }
 const transferNames = {'file-upload':'上传文件', 'file-download':'下载文件', 'file-copy':'板间复制'};

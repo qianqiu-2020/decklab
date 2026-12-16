@@ -93,6 +93,59 @@ func boardLeaseFixture(t *testing.T) (*sql.Conn, boardLeaseRequest) {
 		Actor: board.Actor, ClientID: board.ClientID, TTL: 30}
 }
 
+func TestTitanXPCRoundUsesOriginalBoardLeaseOnce(t *testing.T) {
+	conn, claim := boardLeaseFixture(t)
+	ctx := t.Context()
+	claim.Actor = "shared-agent/0123456789abcdef"
+	acquire := func() *boardLeaseProof {
+		got, err := mutateBoardLease(ctx, conn, claim)
+		if err != nil || got.ExecutionLease == nil {
+			t.Fatal("claim", err)
+		}
+		return got.ExecutionLease
+	}
+	round := &PCRound{Origin: strings.Repeat("f", 64), PlanID: 42, JobID: "42_1", CaseRef: "123", CaseCode: "TC-1", Round: 1, Digest: strings.Repeat("a", 64)}
+	req := boardLeaseRequest{Action: "titanx-pc-round", Serial: claim.Serial, ConnectionID: claim.ConnectionID, Actor: claim.Actor, Proof: acquire(), PCRound: round}
+	for _, change := range []func(*boardLeaseRequest){
+		func(q *boardLeaseRequest) { q.Actor = "shared-agent/ffffffffffffffff" },
+		func(q *boardLeaseRequest) { q.ConnectionID = "previous-attachment" },
+		func(q *boardLeaseRequest) { q.Proof = nil },
+		func(q *boardLeaseRequest) { q.PCRound = nil },
+		func(q *boardLeaseRequest) { q.Action = "check" },
+	} {
+		bad := req
+		change(&bad)
+		if _, err := mutateBoardLease(ctx, conn, bad); err == nil {
+			t.Fatal("unexpected PC round approval")
+		}
+	}
+	if _, err := mutateBoardLease(ctx, conn, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mutateBoardLease(ctx, conn, boardLeaseRequest{Action: "release", Serial: claim.Serial, Actor: claim.Actor, Proof: req.Proof}); err != nil {
+		t.Fatal(err)
+	}
+	req.Proof = acquire()
+	round.Digest = strings.Repeat("b", 64)
+	_, err := mutateBoardLease(ctx, conn, req)
+	checkDesktopFailure(t, err, 409)
+	round.Round++
+	if _, err := mutateBoardLease(ctx, conn, req); err != nil {
+		t.Fatal(err)
+	}
+	round.Round++
+	result, _ := json.Marshal(map[string]any{"platform_origin": round.Origin, "platform_task_id": round.PlanID})
+	if _, err := conn.ExecContext(ctx, "INSERT INTO tasks(id,kind,state,result) VALUES('local','team-plan','cancelled',?)", string(result)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = mutateBoardLease(ctx, conn, req)
+	checkDesktopFailure(t, err, 409)
+	var count int
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM events WHERE action='titanx-pc-round'").Scan(&count); err != nil || count != 2 {
+		t.Fatal(err, count)
+	}
+}
+
 func TestSerialWriteAccessChecksCurrentAttachmentHoldAndLease(t *testing.T) {
 	conn, claim := boardLeaseFixture(t)
 	ctx := t.Context()

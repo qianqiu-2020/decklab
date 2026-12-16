@@ -9,6 +9,7 @@ import (
 )
 
 type serialBoardReceipt struct {
+	commandFiles
 	Command              string             `json:"command"`
 	State                string             `json:"state"`
 	ReservationID        string             `json:"reservation_id"`
@@ -25,6 +26,7 @@ type serialBoardReceipt struct {
 	EndOff               *uint64            `json:"end_off"`
 	StdoutTruncatedBytes *uint64            `json:"stdout_truncated_bytes"`
 	TitanX               *serialCaseContext `json:"titanx"`
+	LocalCase            *SerialCaseReport  `json:"local_case,omitempty"`
 }
 
 type serialCaseContext struct {
@@ -81,6 +83,27 @@ func (value serialBoardReceipt) validInputProgress(raw json.RawMessage, serial, 
 func checkSerialInput(ctx context.Context, tx *sql.Tx, req boardTransition, value serialBoardReceipt,
 	saved json.RawMessage, binding boardTaskBinding, actor, serial, connection string) error {
 	invalid := &QueueFailure{409, "serial command input evidence changed"}
+	if !sameSerialCase(saved, value.LocalCase) {
+		return invalid
+	}
+	if report := value.LocalCase; report != nil {
+		if binding.Port == nil || serial != "" || actor != "web" || !report.valid(value) ||
+			req.Event == "complete" && !report.Steps[len(report.Steps)-1].Passed() {
+			return invalid
+		}
+		// An edit while the shell was being checked must invalidate the
+		// launch. Once issued the task keeps its immutable snapshot.
+		if req.Event == "issue" {
+			var current bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM board_test_cases WHERE id=? AND revision=?)",
+				report.ID, report.Revision).Scan(&current); err != nil {
+				return err
+			}
+			if !current {
+				return &QueueFailure{409, "用例已更新，重新选择后再运行"}
+			}
+		}
+	}
 	if binding.InputArtifact == "" && req.Event != "stage-input" {
 		if value.InputSize != nil {
 			return invalid
@@ -170,7 +193,7 @@ func parseSerialBoardReceipt(raw json.RawMessage) (adbBoardReceipt, *serialBoard
 	} else if value.ExitCode != nil || value.EndOff != nil || value.Stdout != "" || value.StdoutTruncatedBytes != nil {
 		return adbBoardReceipt{}, nil, false
 	}
-	return adbBoardReceipt{Command: value.Command, State: value.State, ReservationID: &value.ReservationID,
+	return adbBoardReceipt{commandFiles: value.commandFiles, remoteBoardEvidence: remoteBoardEvidence{TitanX: value.TitanX}, Command: value.Command, State: value.State, ReservationID: &value.ReservationID,
 		ExitCode: value.ExitCode, SerialWindow: window}, &value, true
 }
 

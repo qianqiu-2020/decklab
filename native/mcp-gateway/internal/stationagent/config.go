@@ -203,26 +203,32 @@ func (m *Model) Ready(ctx context.Context) error {
 	if e := png.Encode(&buf, img); e != nil {
 		return e
 	}
-	message := imageMessage("Call report_colors once. Give the four colors in reading order: top left, top right, bottom left, bottom right. Do not guess.", base64.StdEncoding.EncodeToString(buf.Bytes()))
+	message := imageMessage("Read the 2 by 2 grid. Call report_colors exactly once with the colors in this order: top left, top right, bottom left, bottom right. Use each lowercase color once. No explanation or guesses.", base64.StdEncoding.EncodeToString(buf.Bytes()))
 	params := Object{"type": "object", "properties": Object{"colors": Object{"type": "array", "minItems": 4, "maxItems": 4, "items": Object{"type": "string", "enum": names}}}, "required": []string{"colors"}}
-	body := Object{"model": m.Name, "max_tokens": 160, "parallel_tool_calls": false, "messages": []Object{message}, "tools": []Object{{"type": "function", "function": Object{"name": "report_colors", "description": "Report the colors visible in the image.", "parameters": params}}}}
+	// Reasoning and the tool call can share the completion budget. Use the
+	// same limit as a visual step and still require the exact random order.
+	body := Object{"model": m.Name, "max_tokens": 1200, "parallel_tool_calls": false, "messages": []Object{message}, "tools": []Object{{"type": "function", "function": Object{"name": "report_colors", "description": "Report the colors visible in the image.", "parameters": params}}}}
 	m.setThinking(body)
 	res, e := m.Request(ctx, body)
 	if e != nil {
 		return e
 	}
 	choices := objects(res["choices"])
-	if len(choices) > 0 {
-		calls := objects(obj(choices[0]["message"])["tool_calls"])
-		if len(calls) == 1 {
-			f := obj(calls[0]["function"])
-			args, e := strictjson.Decode([]byte(str(f["arguments"])))
-			if f["name"] == "report_colors" && e == nil && jsonText(args) == jsonText(Object{"colors": order}) {
-				return nil
-			}
-		}
+	if len(choices) == 0 {
+		return modelError("visual-contract", "视觉预检未收到模型答案，请检查模型服务")
 	}
-	return modelError("visual-contract", "模型未能读出样图并按要求调用工具")
+	calls := objects(obj(choices[0]["message"])["tool_calls"])
+	if len(calls) == 0 && choices[0]["finish_reason"] == "length" {
+		return modelError("visual-contract", "视觉预检的回复达到长度上限，未收到样图判定")
+	}
+	if len(calls) != 1 || obj(calls[0]["function"])["name"] != "report_colors" {
+		return modelError("visual-contract", "视觉预检未收到指定的工具调用，请核对模型是否同时支持图片和工具")
+	}
+	args, e := strictjson.Decode([]byte(str(obj(calls[0]["function"])["arguments"])))
+	if e != nil || jsonText(args) != jsonText(Object{"colors": order}) {
+		return modelError("visual-contract", "视觉预检未通过，模型返回的颜色与样图不符")
+	}
+	return nil
 }
 func modelError(code, message string) *Error { return &Error{502, message, Object{"code": code}} }
 func httpError(code int) *Error {

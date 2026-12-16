@@ -8,6 +8,34 @@ import (
 	"testing"
 )
 
+func TestDesktopDiagnosisGrant(t *testing.T) {
+	var sent http.Header
+	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sent = r.Header.Clone()
+		reply(w, 200, object{})
+	}, nil)
+	for _, scope := range []string{"device", "all", "connection"} {
+		for _, role := range []string{"operator", "maintainer"} {
+			sent = nil
+			r := bearer(request("/api/desktop/open", `{"key":"port","serial":"ok","connection_id":"link"}`), issue(t, s, scope, role))
+			r.Header.Set("X-DeckLab-Desktop-Maintainer", "1")
+			if scope == "connection" {
+				call(t, s, r, 403)
+				if sent != nil {
+					t.Fatal("connection grant reached the desktop worker")
+				}
+				continue
+			}
+			call(t, s, r, 200)
+			if (sent.Get("X-DeckLab-Desktop-Maintainer") == "1") != (role == "maintainer") ||
+				(sent.Get("X-DeckLab-Device-Maintainer") == "1") != (role == "maintainer" && scope == "device") ||
+				sent.Get("X-DeckLab-Owner") != "0" {
+				t.Fatal("incorrect desktop access", scope, role)
+			}
+		}
+	}
+}
+
 func TestCapabilitiesFlashBrowserRole(t *testing.T) {
 	var sent http.Header
 	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {

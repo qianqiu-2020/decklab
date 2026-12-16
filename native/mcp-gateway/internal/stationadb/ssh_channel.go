@@ -20,7 +20,7 @@ type SSHOptions struct {
 	Address        string
 	Port           int
 	User, Password string
-	Saved          bool
+	LoginSource    string
 }
 
 var (

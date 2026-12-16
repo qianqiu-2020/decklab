@@ -11,14 +11,14 @@ import (
 	"decklab/mcp-gateway/internal/stationflash"
 )
 
-func (w *writeAttempt) publishNOR(j *job, phase string, raw object) (object, error) {
+func (w *writeAttempt) publishNOR(j *job, phase string, raw, inspection, plan object) (object, error) {
 	dir := text(w.recorded, "workspace")
 	if !stationflash.OwnedWorkspace(j.s.flashRoot(), dir) {
 		return nil, problem(409, "NOR snapshot workspace changed")
 	}
-	writes, _ := child(w.recorded, "executor_plan")["writes"].([]any)
+	writes, _ := plan["writes"].([]any)
 	id := w.q.TaskID
-	snap, e := stationflash.OpenNOR(j.ctx, dir, id, phase, text(w.profile, "ram_loader_protocol"), raw, writes)
+	snap, e := stationflash.OpenNOR(j.ctx, dir, id, phase, raw, stationflash.NORPlan{Profile: w.profile, Inspection: inspection, Writes: writes})
 	if e != nil {
 		return nil, e
 	}
@@ -88,7 +88,7 @@ func (w *writeAttempt) backupBefore(j *job, inspection, snapshot object) (object
 	if disk == nil || !stationflash.SameCapacity(disk, raw) || text(raw, "layout_digest") != text(inspection, "layout_digest") {
 		return nil, problem(502, "NOR backup does not cover the checked live storage")
 	}
-	backup, e := w.publishNOR(j, "before", raw)
+	backup, e := w.publishNOR(j, "before", raw, inspection, nil)
 	if e != nil {
 		return nil, e
 	}

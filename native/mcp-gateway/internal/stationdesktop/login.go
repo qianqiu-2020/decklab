@@ -35,14 +35,14 @@ func guard(d stationadb.Device) string {
 
 func loginScript(d stationadb.Device, usb, stageOnly bool) string {
 	prefix := guard(d)
+	// report_lxqt only inspects the active seat. Starting a display or
+	// WayVNC is reserved for serve_lxqt, after the user opens a session.
+	prefix += "if grep -qx 'ID=bianbu' /etc/os-release; then\nexec python3 -I - <<'LXQT_SETUP_PY'\n" + lxqt + "\nreport_lxqt()\nLXQT_SETUP_PY\nfi\n"
 	args := ""
 	if stageOnly {
 		args = " --stage-only"
-	} else {
-		prefix += "if grep -qx 'ID=bianbu' /etc/os-release; then\nexec python3 -I - <<'LXQT_SETUP_PY'\n" + lxqt + "\nreport_lxqt()\nLXQT_SETUP_PY\nfi\n"
-		if usb {
-			args = " --usb-rdp"
-		}
+	} else if usb {
+		args = " --usb-rdp"
 	}
 	return prefix + "exec python3 -I -" + args + " <<'GNOME_SETUP_PY'\n" + gnome + "\nGNOME_SETUP_PY\n"
 }
@@ -61,7 +61,11 @@ func Login(ctx context.Context, channel stationadb.Channel, d stationadb.Device,
 	if !stationadb.ValidBoot(d.BootID) || d.Serial == "" || d.Transport == "" {
 		return nil, "", stationadb.ErrChanged
 	}
-	usb := saved["transport"] == "usb" && saved["provider"] == "rdp" || saved == nil && len(hosts) == 0
+	// USB bindings follow the board across image changes. The previous
+	// provider is a hint for older clients, never evidence of a live service.
+	// Even after switching from WayVNC, GNOME must use the verified USB
+	// transport and collect its handover baseline, regardless of known IPs.
+	usb := saved["transport"] == "usb" || saved == nil && len(hosts) == 0
 	var out loginOutput
 	code, e := channel.Run(ctx, "sh -s", strings.NewReader(loginScript(d, usb, stageOnly)), &out, io.Discard)
 	if e != nil || code != 0 {
@@ -73,10 +77,10 @@ func Login(ctx context.Context, channel stationadb.Channel, d stationadb.Device,
 		return nil, "", ErrWorker
 	}
 	stage := str(data, "stage")
-	if !one(stage, "initial", "finishing", "login", "no-user", "lxqt-initial", "lxqt-finishing", "lxqt-greeter", "lxqt-desktop", "lxqt-unavailable") {
+	if !one(stage, "initial", "finishing", "login", "no-user", "lxqt-initial", "lxqt-finishing", "lxqt-greeter", "lxqt-desktop", "lxqt-unavailable", "lxqt-not-installed") {
 		return nil, "", nil
 	}
-	if stageOnly || requiredStage != "" && stage != requiredStage || one(stage, "no-user", "lxqt-unavailable") {
+	if stageOnly || requiredStage != "" && stage != requiredStage || one(stage, "no-user", "lxqt-unavailable", "lxqt-not-installed") {
 		return nil, stage, nil
 	}
 	argv := func(script string) []string {
@@ -88,7 +92,7 @@ func Login(ctx context.Context, channel stationadb.Channel, d stationadb.Device,
 	}
 	c["display"] = "desktop"
 	if strings.HasPrefix(stage, "lxqt-") {
-		if adb == "" || usb && saved != nil || Fields(saved)["port"] == 3390 {
+		if adb == "" || Fields(saved)["port"] == 3390 {
 			return nil, stage, nil
 		}
 		for _, k := range []string{"engine", "secret_url", "text_input", "certificate_sha256", "certificate_policy"} {
@@ -100,9 +104,6 @@ func Login(ctx context.Context, channel stationadb.Channel, d stationadb.Device,
 		}
 		c["usb_vnc_argv"] = argv("exec python3 -I -c " + stationshell.Quote(lxqt+"\nserve_lxqt()"))
 		return c, stage, nil
-	}
-	if requiredStage == "" && saved["transport"] == "usb" && saved["provider"] == "vnc" {
-		return nil, stage, nil
 	}
 	pin, port := str(data, "pin"), integer(data["port"])
 	user, pw := str(data, "username"), str(data, "password")

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,7 +20,7 @@ var caseChannels = []string{"adb-command", "ssh-command", "serial-command"}
 
 func (r request) teamDeviceScope() bool {
 	view := r.q.Get("view")
-	return !r.owner || view == "retry" || view == "detail" && r.q.Has("key") ||
+	return !r.owner || view == "personal-logs" || view == "retry" || view == "detail" && r.q.Has("key") ||
 		view == "cases" && r.q.Has("key") && r.q.Has("connection_id")
 }
 
@@ -29,7 +30,7 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 	if !r.owner && view != "cases" && view != "detail" {
 		return nil, problem(403, "Agent 可查询团队用例列表和详情")
 	}
-	p, e := stationcases.Configured(s.config.Base, s.settingsPath())
+	p, e := s.casePlatform(nil)
 	if e != nil {
 		return nil, e
 	}
@@ -47,7 +48,7 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 		if v.serial() == "" {
 			return nil, problem(409, "请选择已登记板卡")
 		}
-		m, e := p.Mapping(r.ctx, s.config.Base, v.serial())
+		m, e := p.Mapping(r.ctx, s.config.workbench, v.serial())
 		if e != nil {
 			return nil, e
 		}
@@ -55,7 +56,46 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 			return nil, problem(403, "当前板卡尚未接入 TitanX 工位")
 		}
 		var out object
-		if view == "retry" {
+		if view == "personal-logs" {
+			if q.Get("serial") != v.serial() || !r.owner {
+				return nil, problem(403, "请使用主访问身份查看当前板卡日志")
+			}
+			if q.Has("task_id") {
+				// A link in a historical receipt must not send its plan
+				// number to another site or look it up under another slot.
+				id, serial := q.Get("task_id"), v.serial()
+				if !taskID.MatchString(id) || m == nil || !p.Personal() {
+					return nil, problem(409, "查看此计划需要原板卡和个人接入")
+				}
+				reply, err := s.registry.Receipt(r.ctx, stationtask.ReceiptQuery{Actor: r.actor, TaskID: &id, Serial: &serial})
+				if err != nil {
+					return nil, err
+				}
+				t := reply.Task
+				if t == nil || t.Kind != "team-plan" || len(t.BoardTargets) != 1 || t.BoardTargets[0] != serial {
+					return nil, problem(404, "该板卡没有此计划")
+				}
+				result := decodeCase(t.Result)
+				if result["personal"] != true || result["platform_origin"] != p.Fingerprint() || result["platform_device"] != m.Code ||
+					fmt.Sprint(result["platform_task_id"]) != q.Get("plan_id") {
+					return nil, problem(409, "原计划与当前平台、槽位或计划编号不匹配")
+				}
+			}
+			out, e = p.PersonalHistory(r.ctx, m, q)
+			if e != nil {
+				return nil, e
+			}
+			if code := text(out, "case_code"); code != "" {
+				round, _ := strconv.Atoi(q.Get("round"))
+				for _, kind := range caseChannels {
+					rows, err := s.registry.Evidence(r.ctx, stationtask.TeamEvidence{Action: "receipts", Serial: v.serial(), JobID: text(out, "job_id"), CaseCode: code, Round: round, Kind: kind})
+					if err != nil {
+						return nil, err
+					}
+					out[strings.TrimSuffix(kind, "-command")+"_receipts"] = rows.Receipts
+				}
+			}
+		} else if view == "retry" {
 			ref := object{"plan_id": q.Get("plan_id"), "job_id": q.Get("job_id"), "record_id": q.Get("record_id")}
 			origin, e := p.Retry(r.ctx, v.serial(), ref)
 			if e != nil {
@@ -79,6 +119,32 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 				return nil, e
 			}
 		}
+		item := child(out, "case")
+		if item["projects"] != nil && p.Personal() {
+			item["project"] = p.DefaultProject(r.ctx, m, item)
+		}
+		if p.Personal() && item != nil && m != nil {
+			item["device_code"], item["device_state"] = m.Code, m.DeviceState
+		}
+		if p.Personal() && item["target"] == "pc" {
+			switch {
+			case !r.owner:
+				item["pc_shell_access"] = "owner_required"
+			case !m.SupportsPCShell():
+				item["pc_shell_access"] = "unavailable"
+			default:
+				item["pc_shell_access"] = "allowed"
+			}
+			item["runnable"] = item["runnable"] == true && item["pc_shell_access"] == "allowed"
+		}
+		if p.Personal() && item["execution_mode"] == "ai_visual" {
+			config, _, err := s.desktopConfig(v.serial())
+			if err != nil {
+				return nil, err
+			}
+			item["desktop_access"] = desktopAccess(config)
+			item["runnable"] = item["runnable"] == true && item["desktop_access"] == "allowed" && m != nil
+		}
 		if !s.current(v) {
 			return nil, problem(409, "当前板卡连接已变化")
 		}
@@ -94,6 +160,8 @@ type teamCase struct {
 	plan              stationcases.Plan
 	ref, origin, item object
 	delegated         bool
+	approvedSHA       string
+	pcWorker          pcBinding
 }
 
 func (j *job) teamCase() (*string, error) {
@@ -102,7 +170,7 @@ func (j *job) teamCase() (*string, error) {
 	if !r.owner && (!caseAgent.MatchString(r.actor) || retry) {
 		return nil, problem(403, "运行团队用例需要主访问身份或已登记板卡的授权")
 	}
-	if !r.only("source", "case", "rounds", "retry") || a.Proof != nil {
+	if !r.only("source", "case", "rounds", "retry", "visual_sha256", "script_sha256", "project") || a.Proof != nil {
 		return nil, problem(400, "未知团队用例参数或已持有板卡执行占用")
 	}
 	id, ei := intField(r.data, "case", 0, 1, 999999999999999999)
@@ -112,6 +180,30 @@ func (j *job) teamCase() (*string, error) {
 	}
 	c := &teamCase{plan: stationcases.Plan{CaseID: id, Rounds: int(rounds)}}
 	doc := object{"source": "titanx", "serial": a.Serial, "generation": a.ConnectionID, "case": id, "rounds": rounds}
+	if _, present := r.data["project"]; present {
+		c.plan.Project = text(r.data, "project")
+		if retry || !stationcases.ValidProjectCode(c.plan.Project) {
+			return nil, problem(400, "请为新的团队计划填写有效的项目标识")
+		}
+		doc["project"] = c.plan.Project
+	}
+	if _, present := r.data["visual_sha256"]; present {
+		c.plan.VisualSHA256 = text(r.data, "visual_sha256")
+		if !stationtask.ValidDigest(c.plan.VisualSHA256) {
+			return nil, problem(400, "请重新查看图形用例并提交其中的 visual_sha256")
+		}
+		doc["visual_sha256"] = c.plan.VisualSHA256
+	}
+	if _, supplied := r.data["script_sha256"]; supplied {
+		if !r.owner {
+			return nil, problem(403, "只有工位主用户可以在本机启动上位机脚本")
+		}
+		c.approvedSHA = text(r.data, "script_sha256")
+		if retry || c.plan.VisualSHA256 != "" || !stationtask.ValidDigest(c.approvedSHA) {
+			return nil, problem(400, "请查看并确认新的上位机脚本计划及 script_sha256")
+		}
+		doc["script_sha256"] = c.approvedSHA
+	}
 	if retry {
 		c.ref = child(r.data, "retry")
 		if !stationcases.ValidReference(c.ref) {
@@ -130,6 +222,11 @@ func (j *job) teamCase() (*string, error) {
 }
 
 func (c *teamCase) check(ctx context.Context, j *job) (string, bool, error) {
+	if c.plan.VisualSHA256 != "" {
+		if err := j.s.checkTeamDesktop(j.target.serial()); err != nil {
+			return "", false, err
+		}
+	}
 	if j.s.config.ADB == nil {
 		return "", false, problem(503, "控制机缺少 adb")
 	}
@@ -140,9 +237,16 @@ func (c *teamCase) check(ctx context.Context, j *job) (string, bool, error) {
 	if e != nil || d.Serial != j.target.serial() || stationusb.ValidPath(d.Port) && !d.Generation.Known() || !j.s.config.ADB.Verify(d) {
 		return "", false, problem(409, "无法确认团队任务当前的板卡 USB 接线")
 	}
-	project, delegated, e := c.platform.Match(ctx, c.mapping, d.Serial, d.Port)
+	requirePC := c.approvedSHA != ""
+	project, delegated, e := c.platform.Match(ctx, c.mapping, d.Serial, d.Port, requirePC)
 	if e != nil {
 		return "", false, e
+	}
+	if requirePC {
+		current, err := c.platform.LocalPersonalMapping(j.s.config.workbench, d.Serial)
+		if err != nil || current == nil || current.Code != c.mapping.Code {
+			return "", false, problem(409, "当前工位配置或板卡槽位已变化")
+		}
 	}
 	if e := j.s.checkADBBoard(ctx, j.target); e != nil {
 		return "", false, e
@@ -152,15 +256,67 @@ func (c *teamCase) check(ctx context.Context, j *job) (string, bool, error) {
 	}
 	return project, delegated, nil
 }
+
+// The remote desktop always runs as the Edge agent, even when the station
+// owner submits the plan. Recheck the live setting before creating and issuing.
+func (s *Station) checkTeamDesktop(serial string) error {
+	config, _, err := s.desktopConfig(serial)
+	if err != nil {
+		return err
+	}
+	if desktopAccess(config) != "allowed" {
+		return problem(403, "请先在本板的远程桌面设置中启用「允许 Agent 使用桌面」")
+	}
+	if s.desktops.get(serial) != nil {
+		return problem(409, "该板桌面正在使用，请关闭原桌面会话后再启动图形用例")
+	}
+	return nil
+}
+
+func (c *teamCase) verifyDefinition() error {
+	if c.platform.Personal() && c.item["target"] == "pc" {
+		if !c.mapping.SupportsPCShell() {
+			return problem(409, "暂时无法确认上位机脚本支持。请检查本机 Edge 和板卡是否在线、空闲，等工位上报后再刷新")
+		}
+		if c.item["runnable"] != true || c.item["reviewed"] != true || c.item["execution_mode"] != "script" ||
+			c.approvedSHA == "" || c.approvedSHA != c.item["script_sha256"] || c.ref != nil || c.plan.VisualSHA256 != "" {
+			return problem(409, "请由工位主用户核对评审通过的上位机脚本，并确认最新的 script_sha256")
+		}
+		return nil
+	}
+	if c.approvedSHA != "" {
+		return problem(409, "所选用例已不是个人设备上位机脚本，请重新查看")
+	}
+	if c.platform.Personal() && c.item["execution_mode"] == "ai_visual" {
+		if c.item["runnable"] != true {
+			return problem(409, "图形用例需要通过评审并填写前提、操作步骤和每步预期结果")
+		}
+		if c.plan.VisualSHA256 == "" || c.item["visual_sha256"] != c.plan.VisualSHA256 {
+			return problem(409, "请重新查看图形用例，核对步骤并使用最新的 visual_sha256")
+		}
+		return nil
+	}
+	if c.plan.VisualSHA256 != "" {
+		return problem(409, "所选用例已不是个人设备图形用例，请重新查看")
+	}
+	if c.platform.Personal() && c.item["runnable"] != true {
+		return problem(409, "请检查个人工位的用例类型、评审状态和板端脚本")
+	}
+	if c.item["runnable"] != true {
+		return problem(409, "此用例尚未完成自动化或评审状态不允许运行")
+	}
+	return nil
+}
+
 func (c *teamCase) prepare(j *job) error {
 	ctx, serial := j.r.ctx, j.target.serial()
-	p, e := stationcases.Configured(j.s.config.Base, j.s.settingsPath())
+	p, e := j.s.casePlatform(&c.pcWorker)
 	if e != nil {
 		return e
 	}
 	c.platform = p
 	if p != nil {
-		c.mapping, e = p.Mapping(ctx, j.s.config.Base, serial)
+		c.mapping, e = p.Mapping(ctx, j.s.config.workbench, serial)
 		if e != nil {
 			return e
 		}
@@ -184,8 +340,16 @@ func (c *teamCase) prepare(j *job) error {
 	if e != nil {
 		return e
 	}
-	if c.item["runnable"] != true {
-		return problem(409, "此用例尚未完成自动化或评审状态不允许运行")
+	c.plan.CaseCode = text(c.item, "code")
+	c.plan.ScriptSHA256 = text(c.item, "script_sha256")
+	if e = c.verifyDefinition(); e != nil {
+		return e
+	}
+	if p.Personal() && c.plan.Project == "" {
+		c.plan.Project = p.DefaultProject(ctx, c.mapping, c.item)
+	}
+	if e = c.plan.CheckProject(c.item); e != nil {
+		return e
 	}
 	_, c.delegated, e = c.check(ctx, j)
 	return e
@@ -208,6 +372,35 @@ func (j *job) team(q stationtask.TeamRun) error {
 	_, e := j.s.registry.Team(context.WithoutCancel(j.ctx), q)
 	return e
 }
+
+// Progress is descriptive only. The durable issue and terminal receipts own
+// the plan. Losing a status update must never interrupt tracking or retry Start.
+type teamProgress struct {
+	total  int
+	stages []object
+	write  func(stationtask.TeamRun) error
+}
+
+func (p *teamProgress) report(phase string, passed int) {
+	p.stages = append(p.stages, object{"phase": phase, "at_ms": time.Now().UnixMilli()})
+	raw, _ := json.Marshal(object{"done": passed, "total": p.total, "phase": phase, "stages": p.stages})
+	_ = p.write(stationtask.TeamRun{Action: "progress", Progress: raw})
+}
+
+func (p *teamProgress) failed() {
+	if len(p.stages) == 0 {
+		return
+	}
+	switch p.stages[len(p.stages)-1]["phase"] {
+	case "creating-team-plan", "verifying-team-plan":
+		p.report("team-plan-not-started", 0)
+	case "starting-team-plan", "waiting-team-plan":
+		p.report("team-plan-unconfirmed", 0)
+	case "reading-team-results":
+		p.report("team-results-unconfirmed", 0)
+	}
+}
+
 func (c *teamCase) run(j *job) error {
 	reply, e := j.s.registry.Team(context.WithoutCancel(j.ctx), stationtask.TeamRun{Action: "claim", Actor: j.r.actor, TaskID: j.id})
 	if e != nil {
@@ -217,9 +410,11 @@ func (c *teamCase) run(j *job) error {
 	if reply.TaskID == nil {
 		return nil
 	}
-	result, e := c.execute(j)
+	progress := teamProgress{total: c.plan.Rounds, write: j.team}
+	result, e := c.execute(j, &progress)
 	finish := stationtask.TeamRun{Action: "finish"}
 	if e != nil {
+		progress.failed()
 		finish.Error = "无法核对团队用例平台回执"
 		var f *stationtask.QueueFailure
 		if errors.As(caseError(e), &f) {
@@ -237,10 +432,24 @@ func (c *teamCase) run(j *job) error {
 	return e
 }
 
-func (c *teamCase) execute(j *job) (object, error) {
+func (c *teamCase) execute(j *job, progress *teamProgress) (object, error) {
 	p, plan := c.platform, &c.plan
 	plan.Name = "DeckLab-" + j.id
 	result := object{"source": "titanx", "case_id": plan.CaseID, "case_code": c.item["code"], "script_url": c.item["script_url"], "case_name": c.item["name"], "platform_device": plan.Code, "platform_plan": plan.Name}
+	if p.Personal() {
+		delete(result, "script_url")
+		if plan.Project != "" {
+			result["project"] = plan.Project
+		}
+		if plan.VisualSHA256 != "" {
+			result["execution_mode"] = "ai_visual"
+			result["visual_sha256"] = plan.VisualSHA256
+		} else {
+			result["script_sha256"] = plan.ScriptSHA256
+		}
+		result["personal"] = true
+		result["platform_origin"] = p.Fingerprint()
+	}
 	if c.origin != nil {
 		result["retry_of"] = c.origin
 	}
@@ -257,15 +466,8 @@ func (c *teamCase) execute(j *job) (object, error) {
 		}
 		return project, j.ctx.Err()
 	}
-	progress := func(n int, phase string) error {
-		raw, _ := json.Marshal(object{"done": n, "total": plan.Rounds, "phase": phase})
-		return j.team(stationtask.TeamRun{Action: "progress", Progress: raw})
-	}
 	project, e := check()
 	if e != nil {
-		return nil, e
-	}
-	if e = progress(0, "creating-team-plan"); e != nil {
 		return nil, e
 	}
 	raw, _ := json.Marshal(result)
@@ -275,6 +477,7 @@ func (c *teamCase) execute(j *job) (object, error) {
 	if e = j.team(stationtask.TeamRun{Action: "creating", Result: raw}); e != nil {
 		return nil, e
 	}
+	progress.report("creating-team-plan", 0)
 	plan.ID, e = p.Create(j.ctx, *plan, project)
 	if e != nil {
 		return nil, e
@@ -283,9 +486,22 @@ func (c *teamCase) execute(j *job) (object, error) {
 	if e = j.team(stationtask.TeamRun{Action: "created", PlatformID: plan.ID}); e != nil {
 		return nil, e
 	}
+	progress.report("verifying-team-plan", 0)
 	remote, _, e := p.Verify(j.ctx, *plan, false)
 	if e != nil {
 		return nil, e
+	}
+	if c.approvedSHA != "" {
+		script, err := p.PCScript(j.ctx, plan.CaseCode, c.approvedSHA)
+		if err != nil {
+			return nil, err
+		}
+		permit := &pcApproval{platform: p, binding: c.pcWorker, serial: j.target.serial(), device: plan.Code, code: plan.CaseCode,
+			plan: plan.ID, ref: strconv.FormatInt(remote, 10), rounds: plan.Rounds, digest: c.approvedSHA, script: script}
+		if err := j.s.pcCases.add(permit); err != nil {
+			return nil, err
+		}
+		defer j.s.pcCases.remove(permit)
 	}
 	if _, e = check(); e != nil {
 		return nil, e
@@ -293,14 +509,10 @@ func (c *teamCase) execute(j *job) (object, error) {
 	if e = j.team(stationtask.TeamRun{Action: "issue", PlatformID: plan.ID}); e != nil {
 		return nil, e
 	}
-	// Once issued, a request cancellation must not prevent reading the original
-	// plan state. The station lifetime still bounds all follow-up requests.
-	if e = p.Start(j.s.ctx, plan.ID); e != nil {
+	if e = progress.startAndWait(j.s.ctx, j.ctx, p, plan.ID); e != nil {
 		return nil, e
 	}
-	if e = c.await(j); e != nil {
-		return nil, e
-	}
+	progress.report("reading-team-results", 0)
 	rounds, e := p.Records(j.s.ctx, *plan, remote)
 	if e != nil {
 		return nil, e
@@ -316,36 +528,56 @@ func (c *teamCase) execute(j *job) (object, error) {
 		return nil, problem(502, "平台轮次记录过大")
 	}
 	if done != plan.Rounds {
+		progress.report("team-test-incomplete", done)
 		return result, problem(409, "团队测试包含失败、取消或未执行的轮次")
 	}
-	return result, progress(done, "team-test-completed")
+	progress.report("team-test-completed", done)
+	return result, nil
 }
 
-func (c *teamCase) await(j *job) error {
-	ctx, stop := context.WithTimeout(j.s.ctx, 65*time.Minute)
+type teamPlanMonitor interface {
+	Start(context.Context, int64) error
+	State(context.Context, int64) (int, error)
+	Cancel(context.Context, int64) error
+	Personal() bool
+}
+
+// Once issued, a request cancellation must not prevent reading the original
+// plan state. The station lifetime still bounds all follow-up requests.
+func (p *teamProgress) startAndWait(station, request context.Context, platform teamPlanMonitor, tid int64) error {
+	p.report("starting-team-plan", 0)
+	if err := platform.Start(station, tid); err != nil {
+		return err
+	}
+	p.report("waiting-team-plan", 0)
+	ctx, stop := context.WithTimeout(station, 65*time.Minute)
 	defer stop()
-	tid := c.plan.ID
-	cancel := j.ctx.Done()
+	cancel := request.Done()
 	for ctx.Err() == nil {
-		if j.ctx.Err() != nil && cancel != nil {
-			if e := j.team(stationtask.TeamRun{Action: "cancel-sent", PlatformID: tid}); e != nil {
-				return e
+		if request.Err() != nil && cancel != nil {
+			if platform.Personal() {
+				cancel = nil
+			} else {
+				if e := p.write(stationtask.TeamRun{Action: "cancel-sent", PlatformID: tid}); e != nil {
+					return e
+				}
+				cancel = nil
+				_ = platform.Cancel(ctx, tid)
 			}
-			cancel = nil
-			_ = c.platform.Cancel(ctx, tid)
 		}
-		status, e := c.platform.State(ctx, tid)
+		status, e := platform.State(ctx, tid)
 		if errors.Is(e, stationcases.ErrPlanState) {
 			return e
 		}
 		if e == nil && stationcases.Terminal(status) {
-			if e = j.team(stationtask.TeamRun{Action: "terminal", PlatformID: tid, PlatformStatus: &status}); e != nil {
+			if e = p.write(stationtask.TeamRun{Action: "terminal", PlatformID: tid, PlatformStatus: &status}); e != nil {
 				return e
 			}
 			if status == 2 {
 				return nil
 			}
-			if cancel == nil {
+			p.report("team-plan-stopped", 0)
+			if status == -2 && cancel == nil {
 				return context.Canceled
 			}
 			return problem(409, "团队任务在平台端已取消或中断")
@@ -369,11 +601,12 @@ func (s *Station) recoverTeam(r request, task *stationtask.TaskReceipt) (object,
 		return nil, problem(409, "原 TitanX 计划编号未确认，暂不能释放该任务")
 	}
 	saved := details.NativeTeam
-	p, e := stationcases.Configured(s.config.Base, s.settingsPath())
+	p, e := s.config.workbench.Configured(s.settingsPath())
 	if e != nil || p == nil || p.Fingerprint() != saved.PlatformOrigin {
 		return nil, problem(409, "恢复需要连接原 TitanX 平台")
 	}
-	plan := stationcases.Plan{Name: "DeckLab-" + task.ID, ID: saved.PlatformID, CaseID: saved.CaseID, Rounds: saved.Rounds, Code: saved.PlatformDevice}
+	result := decodeCase(task.Result)
+	plan := stationcases.Plan{CaseCode: text(result, "case_code"), Project: text(result, "project"), Name: "DeckLab-" + task.ID, ID: saved.PlatformID, CaseID: saved.CaseID, Rounds: saved.Rounds, Code: saved.PlatformDevice}
 	_, status, e := p.Verify(r.ctx, plan, true)
 	if e != nil {
 		return nil, caseError(e)

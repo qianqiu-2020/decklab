@@ -55,6 +55,104 @@ func TestDesktopNativeConfigure(t *testing.T) {
 	}
 }
 
+func TestTitanXDesktopAccessUsesActiveSettings(t *testing.T) {
+	f := desktopFixture(t)
+	sn := f.a.serial()
+	check := func(path string, want any) {
+		t.Helper()
+		result := f.call(t, path, nil, 200)
+		raw, _ := json.Marshal(result)
+		for _, secret := range []string{"synthetic-value", "example.test", "secret_url", "allow_agent"} {
+			if bytes.Contains(raw, []byte(secret)) {
+				t.Fatal("desktop configuration escaped the access summary")
+			}
+		}
+		for _, r := range result["devices"].([]any) {
+			row := r.(object)
+			if row["serial"] == sn {
+				if row["desktop_access"] != want {
+					t.Fatalf("got access %v, want %v", row["desktop_access"], want)
+				}
+				return
+			}
+		}
+		t.Fatal("board missing")
+	}
+	const endpoint = "devices?desktop_access=1&session_activity=1"
+	check(endpoint, "unconfigured")
+	setup := f.call(t, "desktop/sessions?serial="+sn, nil, 200)["setup"].(object)
+	config := object{"serial": sn, "revision": setup["revision"], "provider": "rdp", "transport": "network",
+		"host": "example.test", "port": 3389, "username": "operator", "password": "synthetic-value", "allow_agent": false}
+	saved := f.call(t, "desktop/configure", config, 200)
+	check(endpoint, "disabled")
+	config["revision"], config["allow_agent"] = saved["setup"].(object)["revision"], true
+	f.call(t, "desktop/configure", config, 200)
+	check(endpoint, "allowed")
+	check("devices", nil)
+	for _, actor := range []string{"web", "fixture-agent"} {
+		req, err := http.NewRequest(http.MethodGet, f.server.URL+"/api/"+endpoint, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-DeckLab-Actor", actor)
+		req.Header.Set("X-DeckLab-Owner", "0")
+		resp, err := f.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || !bytes.Contains(raw, []byte(sn)) || bytes.Contains(raw, []byte("desktop_access")) || bytes.Contains(raw, []byte("session_active")) {
+			t.Fatalf("unexpected directory for non-owner %s, status %d", actor, resp.StatusCode)
+		}
+	}
+	if f.s.desktops.get(sn) != nil {
+		t.Fatal("reading the policy opened a desktop")
+	}
+}
+
+func TestTitanXActivityIncludesQuietSessions(t *testing.T) {
+	f := desktopFixture(t)
+	sn := f.a.serial()
+	check := func(path string, want any) {
+		t.Helper()
+		for _, r := range f.call(t, path, nil, 200)["devices"].([]any) {
+			row := r.(object)
+			if row["serial"] == sn {
+				if row["session_active"] != want {
+					t.Fatalf("got activity %v, want %v", row["session_active"], want)
+				}
+				return
+			}
+		}
+		t.Fatal("board missing")
+	}
+	const endpoint = "devices?session_activity=1"
+	check(endpoint, false)
+	if !f.a.shells.reserve(1) {
+		t.Fatal("failed to reserve a shell")
+	}
+	check(endpoint, true)
+	f.a.shells.release()
+	h := &shell{sid: "quiet", kind: "adb", v: view{a: f.a, b: f.a.board}}
+	f.a.shells.add(h)
+	defer f.a.shells.remove(h)
+	check(endpoint, true)
+	check("devices", nil)
+	f.a.shells.remove(h)
+	check(endpoint, false)
+	p := &f.s.desktops
+	p.mu.Lock()
+	p.boards = map[string]*desktopSession{sn: {serial: sn}}
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		delete(p.boards, sn)
+		p.mu.Unlock()
+	}()
+	check(endpoint, true)
+}
+
 // A tiny synthetic RFB endpoint for the actual native worker binary. The
 // service only accepts a single loopback connection and sends a 4 x 3 image.
 func desktopRFB(t *testing.T) (int, <-chan []byte) {
@@ -392,4 +490,70 @@ func TestDesktopNativeLeaseAndStaleConnection(t *testing.T) {
 	default:
 	}
 	f.call(t, "desktop/close", base, 200)
+}
+
+func TestDesktopNativeRebootCloseReceipt(t *testing.T) {
+	path := os.Getenv("DECKLAB_TEST_DESKTOP_WORKER")
+	if path == "" {
+		t.Skip("set DECKLAB_TEST_DESKTOP_WORKER to a locally built desktop-worker")
+	}
+	f := desktopFixture(t)
+	f.s.config.DesktopWorker = path
+	sn := f.a.serial()
+	claim := object{"serial": sn, "connection_id": f.a.id, "actor": "shared-agent/1234567890abcdef", "scope": "board"}
+	proof := f.call(t, "input-claim", claim, 200)["execution_lease"].(object)
+	open := func() object {
+		t.Helper()
+		port, _ := desktopRFB(t)
+		setup := f.call(t, "desktop/sessions?serial="+sn, nil, 200)["setup"].(object)
+		f.call(t, "desktop/configure", object{"serial": sn, "revision": setup["revision"],
+			"provider": "vnc", "host": "127.0.0.1", "port": port, "allow_agent": true}, 200)
+		body := maps.Clone(claim)
+		delete(body, "scope")
+		body["execution_lease"] = proof
+		body["sid"] = f.call(t, "desktop/open", body, 200)["session"].(object)["id"]
+		return body
+	}
+	first := open()
+	// Simulate the desktop process exiting before the Edge cleanup request.
+	d := f.s.desktops.get(sn)
+	d.worker.Close()
+	for deadline := time.Now().Add(3 * time.Second); f.s.desktops.get(sn) != nil; {
+		if time.Now().After(deadline) {
+			t.Fatal("worker exit did not remove the original desktop")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	badProof := maps.Clone(proof)
+	badProof["token"] = strings.Repeat("x", 43)
+	invalid := object{"sid": "desktop-" + randomID(), "actor": "shared-agent/abcdef1234567890",
+		"execution_lease": badProof, "connection_id": ""}
+	for key, value := range invalid {
+		other := maps.Clone(first)
+		other[key] = value
+		f.call(t, "desktop/close", other, 404)
+	}
+	unbound := maps.Clone(first)
+	delete(unbound, "execution_lease")
+	f.call(t, "desktop/close", unbound, 404)
+	closed := f.call(t, "desktop/close", first, 200)
+	if closed["ok"] != true || closed["already_closed"] != true || closed["sid"] != first["sid"] ||
+		closed["serial"] != sn || closed["connection_id"] != f.a.id || closed["execution_lease"] != nil {
+		t.Fatal("missing or incorrect close receipt after worker exit")
+	}
+	second := open()
+	f.call(t, "desktop/close", first, 404)
+	if current := f.s.desktops.get(sn); current == nil || current.id != second["sid"] {
+		t.Fatal("a stale close affected the new desktop")
+	}
+	f.call(t, "desktop/close", second, 200)
+	f.call(t, "desktop/close", first, 404)
+	claim["execution_lease"] = proof
+	f.call(t, "input-release", claim, 200)
+	f.call(t, "desktop/close", second, 404)
+	delete(claim, "execution_lease")
+	second["execution_lease"] = f.call(t, "input-claim", claim, 200)["execution_lease"]
+	f.call(t, "desktop/close", second, 404)
+	claim["execution_lease"] = second["execution_lease"]
+	f.call(t, "input-release", claim, 200)
 }

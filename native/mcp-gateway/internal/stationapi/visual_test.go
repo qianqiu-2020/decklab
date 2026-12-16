@@ -3,7 +3,9 @@ package stationapi
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -54,6 +56,76 @@ func TestVisualNativeMCPSubmission(t *testing.T) {
 	}
 }
 
+func TestVisualNativeMCPOwnerDesktopCase(t *testing.T) {
+	var posts, reads atomic.Int32
+	hash, id := strings.Repeat("c", 64), strings.Repeat("a", 32)
+	const app = "示例应用 2.0"
+	args := Object{"device": serial, "connection_id": generation, "stage": "team-desktop", "revision": "first",
+		"case_id": "TX-42", "run_id": id, "visual_sha256": hash, "preferred_app": app}
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		enc := json.NewEncoder(w)
+		switch r.URL.Path {
+		case "/api/devices":
+			enc.Encode(Object{"devices": []Object{{"key": "demo", "alive": true, "connection_id": generation, "serial": serial}}})
+		case visualRunPath:
+			if r.Method == "POST" {
+				posts.Add(1)
+				var data Object
+				if json.NewDecoder(r.Body).Decode(&data) != nil || data["stage"] != "team-desktop" ||
+					data["case_id"] != "TX-42" || data["preferred_app"] != app || data["visual_sha256"] != hash || data["actor"] != "web" {
+					t.Error("missing team case, version, target application or owner")
+				}
+				w.WriteHeader(503)
+				return
+			}
+			receipt := Object{"run_id": id, "stage": "team-desktop", "revision": "first", "case_id": "TX-42", "camera_test_card": false,
+				"visual_sha256": hash, "preferred_app": app, "board": Object{"key": "demo", "serial": serial, "connection_id": generation}}
+			switch reads.Add(1) {
+			case 2:
+				receipt["preferred_app"] = "Other"
+			case 3:
+				receipt["visual_sha256"] = strings.Repeat("d", 64)
+			}
+			enc.Encode(receipt)
+		default:
+			t.Error("unexpected request")
+			w.WriteHeader(404)
+		}
+	})
+	s.actor = "decklab-mcp"
+	if _, e := s.Visual(t.Context(), "start_visual_case_run", args); !errors.Is(e, errOwner) {
+		t.Fatal("device grant unexpectedly accepted for local team execution")
+	}
+	s.actor = "web"
+	for _, fields := range []Object{
+		{"visual_sha256": nil}, {"visual_sha256": "bad"}, {"case_id": "42"}, {"case_id": "TX-0"},
+		{"stage": "desktop"}, {"stage": "login", "visual_sha256": nil}, {"preferred_app": " "},
+		{"stage": "desktop", "case_id": nil, "visual_sha256": nil},
+	} {
+		bad := maps.Clone(args)
+		maps.Copy(bad, fields)
+		if _, e := s.Visual(t.Context(), "start_visual_case_run", bad); e == nil {
+			t.Fatal("invalid team selection accepted", fields)
+		}
+	}
+	if posts.Load() != 0 || reads.Load() != 0 {
+		t.Fatal("attempted to submit an invalid case")
+	}
+	if receipt, e := s.Visual(t.Context(), "start_visual_case_run", args); e != nil || receipt["visual_sha256"] != hash {
+		t.Fatal("could not recover the matching owner receipt", e)
+	}
+	for i := 0; i < 2; i++ {
+		_, e := s.Visual(t.Context(), "start_visual_case_run", args)
+		var f *Failure
+		if !errors.As(e, &f) || f.Detail["code"] != "visual-run-unconfirmed" {
+			t.Fatal("accepted a different application or team definition")
+		}
+	}
+	if posts.Load() != 3 || reads.Load() != 3 {
+		t.Fatal("submission was retried")
+	}
+}
+
 func TestVisualNativeMCPScope(t *testing.T) {
 	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/visual-case-replay" || r.URL.Query().Get("before") != "3" || r.URL.Query().Get("recorded") != "1" || r.URL.Query().Has("frame_id") {
@@ -74,5 +146,79 @@ func TestVisualNativeMCPScope(t *testing.T) {
 	args["frame_id"] = "conflict"
 	if _, e := s.Visual(t.Context(), "get_visual_case_replay", args); e == nil {
 		t.Fatal("accepted ambiguous image selector")
+	}
+}
+
+func TestVisualNativeMCPSaveCase(t *testing.T) {
+	var posts atomic.Int32
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		var body Object
+		if r.Method != "POST" || r.URL.Path != visualDefinitionPath || json.NewDecoder(r.Body).Decode(&body) != nil {
+			t.Error("unexpected request when saving a case")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if body["steps"] == "out of sync" && has(body, "step_pairs") {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(Object{"error": "conflicting text"})
+			return
+		}
+		json.NewEncoder(w).Encode(body)
+	})
+	pairs := []any{Object{"command": "打开菜单", "expected": "菜单出现"}, Object{"command": "关闭菜单", "expected": "菜单消失"}}
+	version := json.Number("3")
+	cases := []Object{
+		{"title": "Menu", "steps": "Open", "assertion": "Visible"},
+		{"title": "Menu", "step_pairs": pairs, "desktop": "interact", "input_limits": Object{"click_desktop": json.Number("2")}},
+		{"title": "Menu", "step_pairs": pairs, "case_id": "CASE-A", "version": version, "desktop": nil, "input_limits": nil},
+		{"title": "Menu", "step_pairs": pairs, "steps": "1. 打开菜单\n2. 关闭菜单", "assertion": "1. 菜单出现\n2. 菜单消失"},
+		{"title": "Menu", "steps": "Open", "assertion": "Visible", "case_id": "CASE-A", "version": version},
+	}
+	for i, args := range cases {
+		want := maps.Clone(args)
+		maps.DeleteFunc(want, func(_ string, v any) bool { return v == nil })
+		want["actor"], want["action"] = "web", "save"
+		got, err := s.Visual(t.Context(), "save_visual_case", args)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("case %d: unexpected save payload %#v, error %v", i, got, err)
+		}
+	}
+	// Keep duplicate text intact so the catalogue can reject a conflicting edit.
+	_, err := s.Visual(t.Context(), "save_visual_case", Object{"title": "Menu", "step_pairs": pairs, "steps": "out of sync"})
+	var f *Failure
+	if !errors.As(err, &f) || !f.Rejected || f.Detail["error"] != "conflicting text" || int(posts.Load()) != len(cases)+1 {
+		t.Fatal("did not preserve the catalogue rejection in one request", err)
+	}
+}
+
+func TestVisualNativeMCPSavePreflight(t *testing.T) {
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("invalid or unauthorized save reached the server")
+		w.WriteHeader(http.StatusForbidden)
+	})
+	pairs := []any{Object{"command": "Open", "expected": "Visible"}, Object{"command": "Close", "expected": "Gone"}}
+	for i, args := range []Object{
+		{"step_pairs": pairs},
+		{"title": "Menu"},
+		{"title": "Menu", "steps": "Open"},
+		{"title": "Menu", "assertion": "Visible"},
+		{"title": "Menu", "steps": "Open", "assertion": "Visible", "step_pairs": nil},
+		{"title": "Menu", "steps": "Open", "assertion": "Visible", "step_pairs": []any{}},
+		{"title": "Menu", "steps": nil, "step_pairs": pairs},
+		{"title": "Menu", "assertion": "  ", "step_pairs": pairs},
+		{"title": "Menu", "step_pairs": pairs, "case_id": "CASE-A"},
+		{"title": "Menu", "step_pairs": pairs, "version": json.Number("1")},
+		{"title": "Menu", "step_pairs": pairs, "case_id": " ", "version": json.Number("1")},
+		{"title": "Menu", "step_pairs": pairs, "case_id": "CASE-A", "version": json.Number("0")},
+		{"title": "Menu", "steps": "Open", "assertion": "Visible", "step_pair": pairs},
+	} {
+		if _, err := s.Visual(t.Context(), "save_visual_case", args); err == nil {
+			t.Fatalf("accepted invalid case %d", i)
+		}
+	}
+	s.actor = "decklab-mcp"
+	if _, err := s.Visual(t.Context(), "save_visual_case", Object{"title": "Menu", "step_pairs": pairs}); !errors.Is(err, errOwner) {
+		t.Fatal("non-owner can save structured cases", err)
 	}
 }

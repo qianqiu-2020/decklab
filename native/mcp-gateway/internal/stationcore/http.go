@@ -33,7 +33,7 @@ type request struct {
 	path, actor, client, connection               string
 	generation                                    int64
 	owner, scoped, maintainLabel, flashMaintainer bool
-	allFlash                                      bool
+	allFlash, desktopMaintainer                   bool
 	q                                             url.Values
 	data                                          object
 	ctx                                           context.Context
@@ -178,6 +178,7 @@ func parseRequest(r *http.Request) (request, error) {
 		req.client = ""
 	}
 	req.flashMaintainer = r.Header.Get("X-DeckLab-Flash-Maintainer") == "1"
+	req.desktopMaintainer = r.Header.Get("X-DeckLab-Desktop-Maintainer") == "1"
 	req.maintainLabel = r.Header.Get("X-DeckLab-Device-Maintainer") == "1"
 	req.allFlash = req.flashMaintainer && !req.maintainLabel && req.connection == "" && r.Header.Get("X-DeckLab-Flash-All") == "1"
 	req.scoped = r.Header.Get("X-DeckLab-Owner") == "0"
@@ -326,7 +327,7 @@ func (r request) deviceReplyKey() string {
 		return ""
 	}
 	switch r.path {
-	case "input-claim", "input-release", "input-renew", "session-send", "send", "probe", "session-resize", "session-close",
+	case "input-claim", "input-release", "input-renew", "team-pc-script", "session-send", "send", "probe", "session-resize", "session-close",
 		"session-release", "session-result", "session-takeover", "ssh-connect", "adb-connect", "ssh-enable",
 		"probe-settings", "operation-cancel", "switch-mode", "label", "log-alias",
 		"task-start", "image-download", "artifact-create", "flash-plan", "flash-selection", "flash-recovery",
@@ -340,6 +341,13 @@ func (r request) deviceReplyKey() string {
 }
 
 func (s *Station) handle(r request) (int, object, error) {
+	if r.path == "team-pc-worker" && r.data != nil {
+		return 200, nil, s.reportPCWorker(r)
+	}
+	if r.path == "team-pc-script" && r.data != nil {
+		reply, err := s.personalPCScript(r)
+		return 200, reply, caseError(err)
+	}
 	if r.path == "board-test-cases" || r.path == "team-test-cases" {
 		return s.cases(r)
 	}
@@ -669,7 +677,15 @@ func (s *Station) tasks(r request) (object, error) {
 		return object{"events": page.Events, "next_cursor": page.Next, "has_more": page.More, "gap": page.Gap, "details": details, "next_after": page.Next, "truncated_before": page.Gap}, nil
 	}
 	if q.TaskID != nil || q.RequestID != nil {
-		return object{"task": result.Task}, nil
+		reply := object{"task": result.Task}
+		if r.path == "task" && (r.q.Has("stdout_offset") || r.q.Has("stderr_offset")) {
+			output, err := s.taskOutput(r, result.Task)
+			if err != nil {
+				return nil, err
+			}
+			reply["command_output"] = output
+		}
+		return reply, nil
 	}
 	return object{"tasks": result.Tasks}, nil
 }

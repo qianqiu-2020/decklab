@@ -5,8 +5,7 @@ import type {Draft} from './settings-model';
 
 const {h, render, Fragment} = window.preact;
 const credentialsCommand = 'sudo grdctl --system status --show-credentials';
-const protocols = [['rdp', 'RDP（网络）'], ['rdp-usb', 'RDP（USB）'],
-  ['vnc', 'VNC（网络）'], ['wayvnc-usb', 'WayVNC（USB）']] as const;
+const protocols = [['usb', '自动识别（USB）'], ['rdp', 'RDP（网络）'], ['vnc', 'VNC（网络）']] as const;
 const policies = [['accept', '不校验（默认）'], ['system', '校验系统信任链'], ['pin', '固定证书指纹']] as const;
 const scales = [['fit', '适应窗口'], ['0.5', '50%'], ['0.75', '75%'], ['1', '100%'],
   ['1.5', '150%'], ['2', '200%']] as const;
@@ -35,12 +34,15 @@ interface ComponentState {
   download?: {url: string; name: string; sha256: string};
   command?: string;
 }
-interface ErrorDetails {details: string; canReconnectWithoutPin: boolean}
+interface Recovery {title: string; message: string; usb: boolean}
+interface ErrorDetails {details: string; canReconnectWithoutPin: boolean; recovery?: Recovery}
 interface Actions {
   open: () => void;
   observe: () => void;
   settings: () => void;
   reconnect: () => void;
+  connectUSB: () => void;
+  openSerial: () => void;
   replace: () => void;
   disconnect: () => void;
   fullscreen: () => void;
@@ -116,6 +118,17 @@ function DesktopError({error, actions}: {error: ErrorDetails | null; actions: Ac
       onClick:actions.reconnectWithoutPin}, '关闭证书校验并重连'));
 }
 
+function DesktopRecovery({state, actions}: {state: Recovery; actions: Actions}) {
+  return h('div', null,
+    h('strong', {id:'desktop-recovery-title'}, translate(state.title)),
+    h('p', {role:'status'}, translate(state.message)),
+    h('div', {className:'desktop-actions'},
+      state.usb && h('button', {id:'desktop-auto-usb', type:'button', className:'pri', onClick:actions.connectUSB},
+        '通过 USB 自动连接'),
+      h('button', {id:'desktop-open-serial', type:'button', className:state.usb ? '' : 'pri', onClick:actions.openSerial},
+        '打开串口终端')));
+}
+
 function credentialHelp(state: EditorState, actions: Actions, command: (reported: string) => void) {
   const family = state.setup?.os_family;
   return h('div', {id:'desktop-rdp-help', className:'desktop-connection-help',
@@ -136,9 +149,8 @@ function credentialHelp(state: EditorState, actions: Actions, command: (reported
 function stockHelp(state: EditorState) {
   const family = state.setup?.os_family;
   const method = state.draft.protocol;
-  if (method === 'rdp-usb')
-    return '通过 USB 连接 Debian GNOME 的远程登录或首次设置。DeckLab 自动读取入口，登录系统时仍需输入 Linux 账号。';
-  if (method === 'wayvnc-usb') return '连接时通过 USB 确认板上有可用的 Bianbu LXQt 桌面，无需开放 VNC 端口。';
+  if (settings.isUsb(method))
+    return '每次连接都会识别当前桌面。Bianbu LXQt 使用 WayVNC，Debian GNOME 使用 RDP。更换系统后无需重选协议。';
   if (state.setup?.connection?.provider) return '';
   if (family === 'buildroot') return 'Buildroot 默认不提供远程桌面；自行启用后可手动连接。';
   if (family === 'bianbu') return '已连接 USB 调试线的 Bianbu LXQt 可直接打开桌面。手动使用网络连接时，请先在板上启用 VNC 或 RDP。';
@@ -325,6 +337,7 @@ export function mountControls(byId: (id: string) => HTMLElement, actions: Action
   const entry = byId('desktop-entry'), guide = byId('desktop-login-guide');
   const controls = byId('desktop-controls');
   const componentRoot = byId('desktop-component'), errorRoot = byId('desktop-error') as HTMLDetailsElement;
+  const recoveryRoot = byId('desktop-recovery');
   const connection = editor(byId, actions);
   const entryState: Entry = {available:false, identified:false, previewAllowed:false, active:false, observing:false};
   const controlState: SessionControls = {settings:false, actions:true, replace:false, fullscreen:false, scale:'fit'};
@@ -352,6 +365,8 @@ export function mountControls(byId: (id: string) => HTMLElement, actions: Action
     render(h(DesktopComponent, {state:component, actions}), componentRoot);
   }
   function drawError() {
+    recoveryRoot.hidden = !error?.recovery;
+    render(error?.recovery ? h(DesktopRecovery, {state:error.recovery, actions}) : null, recoveryRoot);
     errorRoot.hidden = !error;
     render(h(DesktopError, {error, actions}), errorRoot);
   }

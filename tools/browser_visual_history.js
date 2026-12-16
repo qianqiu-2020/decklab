@@ -72,8 +72,12 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
         fixture.archiveAttempted = true;
         return Promise.resolve(Response.json({error:'模拟读取失败'},{status:503}));
       }
+      if (fixture.interrupted && id === 'archive-one') return Promise.resolve(Response.json({
+        run_id:id,state:'interrupted',cases:[screen],current_case:screen.id,results:[],error:'服务重启，核对原占用',
+      }));
       const saved = id === 'archive-one' ? {...result, screenshot:true, input_observations:[{image:'SCREEN-before-1.png'}]} : result;
-      return Promise.resolve(Response.json({run_id:id,state:'completed',cases:[screen],results:[saved],lease_released:true}));
+      const original = {...screen,step_pairs:[{command:'查看窗口',expected:'已打开'},{command:'核对标题',expected:'原始标题'}]};
+      return Promise.resolve(Response.json({run_id:id,state:'completed',cases:[original],results:[saved],lease_released:true}));
     };
   })()`});
   await rpc('Page.reload');
@@ -128,6 +132,9 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   await until(() => evaluate(`visualNode('status').textContent.includes('模拟读取失败')`), 'failed history receipt');
   await evaluate(`visualNode('history-list').querySelector('button').click();`);
   await until(() => evaluate(`visualNode('results').textContent.includes('该轮已归档')`), 'retried archive selected');
+  assert.ok(await evaluate(`visualNode('results').querySelectorAll('.case-steps li').length === 2 &&
+    visualNode('results').textContent.includes('原始标题') && !visualNode('results').textContent.includes('桌面正常')`),
+    'a historical result displays the submitted actions and expectations, not the current catalogue');
   assert.equal(await evaluate(`visualNode('run').disabled`), true, 'examining an archive cannot enable a second board run');
   assert.ok(await evaluate(`visualNode('history-list').querySelector('[aria-current="true"]') &&
     visualNode('history-live').checkVisibility()`));
@@ -148,7 +155,11 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
 
   await evaluate(`visualNode('history-more').click(); visualNode('history-more').click();`);
   assert.equal(await evaluate(`visualHistoryFixture.history.filter(item=>item.before === 'page-2').length`), 1);
-  await evaluate(`visualNode('history').click(); visualNode('history').click(); visualHistoryFixture.finishPage(true);`);
+  await evaluate(`visualNode('history').click()`);
+  assert.ok(await evaluate(`!visualNode('results').checkVisibility() && !visualNode('copy-run').checkVisibility() &&
+    visualNode('run').checkVisibility() && visualNode('run').disabled`), 'returning to the case keeps the archived receipt in history');
+  await evaluate(`visualNode('history').click(); visualHistoryFixture.finishPage(true);`);
+  assert.ok(await evaluate(`archivedCase.checkVisibility() && archivedCase.open`), 'returning to history restores the expanded result');
   await until(() => evaluate(`visualNode('history-list').querySelectorAll('li').length === 1 && !visualNode('history-more').disabled`),
     'reopened history ignores previous request');
   assert.ok(await evaluate(`!visualNode('history-list').textContent.includes('不应出现的旧页')`));
@@ -195,6 +206,11 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   await evaluate(`visualNode('history-live').click();`);
   await until(() => evaluate(`visualNode('copy-run').value === '${liveID}' &&
     visualNode('results').textContent.includes('本次图形执行已结束')`), 'jump back to latest run');
+  await evaluate(`visualHistoryFixture.interrupted = true; visualNode('history-list').querySelector('button').click();`);
+  await until(() => evaluate(`visualNode('copy-run').value === 'archive-one' &&
+    visualNode('status').textContent.includes('服务重启，核对原占用') &&
+    visualNode('results').textContent.includes('执行中断') && !visualNode('run').disabled`),
+    'interrupted archive keeps the original receipt and leaves no poll active');
   assert.equal(await evaluate(`visualHistoryFixture.starts.length`), 1);
   const queriedSerials = await evaluate(`[...new Set(visualHistoryFixture.history.map(item=>item.serial))]`);
   assert.deepEqual(queriedSerials,[serial]);
@@ -202,5 +218,5 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     blocked_duplicate_while_browsing:true, stale_history_pages_ignored:true, page_deduplication:true, history_read_retry:true,
     return_to_latest:true, keyboard_source_navigation:true, stale_run_progress_rejected:true,
     resume_with_catalogue_offline:true, stale_replay_rejected:true, replay_request_deduplication:true,
-    replay_failure_is_scoped_and_retryable:true};
+    replay_failure_is_scoped_and_retryable:true, interrupted_archive_receipt:true};
 };

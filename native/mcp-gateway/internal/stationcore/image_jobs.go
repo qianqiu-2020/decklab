@@ -25,13 +25,21 @@ func (s *Station) prepareAfterUpload(r request, row *stationartifact.Record, res
 	if s.config.Flash == nil || !imageExtension.MatchString(row.Name) {
 		return
 	}
-	r.data = object{"id": row.ID}
+	if task, e := s.prepareSealedImage(r, row.ID, row.Serial); e == nil {
+		result["preparation_task"] = task
+	}
+}
+
+func (s *Station) prepareSealedImage(r request, id, serial string) (*stationtask.TaskReceipt, error) {
+	r.data = object{"id": id}
 	if r.actor != "web" {
-		r.data["serial"] = row.Serial
+		r.data["serial"] = serial
 	}
-	if _, reply, e := s.startImagePreparation(r); e == nil {
-		result["preparation_task"] = reply["task"]
+	_, reply, e := s.startImagePreparation(r)
+	if e != nil {
+		return nil, e
 	}
+	return reply["task"].(*stationtask.TaskReceipt), nil
 }
 
 func (s *Station) startImagePreparation(r request) (int, object, error) {
@@ -116,6 +124,12 @@ func (s *Station) submitImage(r request, q stationtask.ImagePrepare, run func(*j
 	return 202, doc, e
 }
 
+// Older layout v2 receipts cannot distinguish a combined package without
+// controller firmware from one that has not been checked for it yet.
+func missingCombinedECCheck(summary object) bool {
+	return summary["ec_checked"] != true && stationflash.CombinedPackage(summary)
+}
+
 func (s *Station) preparedCurrent(ctx context.Context, row *stationartifact.Record, owner stationartifact.Owner, t *stationtask.TaskReceipt) bool {
 	var d, result object
 	_ = json.Unmarshal(t.Flash, &d)
@@ -126,7 +140,7 @@ func (s *Station) preparedCurrent(ctx context.Context, row *stationartifact.Reco
 		return false
 	}
 	summary := child(result, "preparation")
-	if tables, _ := summary["catalogue"].([]any); len(tables) > 0 && summary["layout_version"] != float64(2) {
+	if tables, _ := summary["catalogue"].([]any); len(tables) > 0 && (summary["layout_version"] != float64(2) || missingCombinedECCheck(summary)) {
 		return false
 	}
 	dir := s.imageDir(row.SHA256)

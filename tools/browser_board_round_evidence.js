@@ -70,7 +70,7 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
         return Promise.resolve(Response.json({
           round:{round:1,started_at:'2026-09-21 10:00:00',ended_at:'2026-09-21 10:00:04'},
           commands:[{id:'fixture-receipt',round:1,kind:'ssh-command',phase:'execute',
-            exit_code:0,command:'true',stdout:'fixture stdout',stderr:'fixture stderr',identity_channel:'uart'}],
+            exit_code:0,command:'true',stdout:'fixture stdout',stderr:'fixture stderr',identity_channel:'uart',login_source:'profile'}],
           script:{stdin_size:18, script_preview:'printf fixture',stdin_sha256:'a'.repeat(64)},
           script_url:'https://example.test/team/plan.sh',
           serial:{data:'fixture parallel UART',limited:true},
@@ -133,7 +133,8 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
     await show('#board-tests-log-note','本轮命令通道 · SSH');
     const details = await text('#board-tests-command-results');
     for (const marker of ['执行脚本','退出码 0','fixture-receipt','fixture stdout','fixture stderr','fixture parallel UART',
-      'fixture platform report','printf fixture','板号核对通道 · UART 串口','串口归档预览已截断']) assert.match(details, new RegExp(marker));
+      'fixture platform report','printf fixture','板号核对通道 · UART 串口','SSH 登录来源 · DeckLab 默认配置',
+      '串口归档预览已截断']) assert.match(details, new RegExp(marker));
     const links = await inPage(() => {
       const link = document.querySelector('#board-tests-command-results a');
       return [link.href, link.target, link.rel];

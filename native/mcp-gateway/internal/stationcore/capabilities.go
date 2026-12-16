@@ -158,6 +158,7 @@ func taskContract(demo bool, platform string) object {
 		}
 	}
 	if !demo {
+		tasks["titanx_command_output"] = true
 		cleanup := recoveryContract("/api/task-recovery")
 		cleanup["requires_expected_updated"], cleanup["preserves_original_outcome"] = true, true
 		tasks["cleanup_recovery"] = cleanup

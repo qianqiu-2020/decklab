@@ -14,6 +14,7 @@ export interface TeamCommand extends Receipt {
   phase?: string;
   kind: ReceiptKind;
   identity_channel?: string;
+  login_source?: 'saved' | 'profile' | 'job';
   command: string;
   stdout?: string;
   stderr?: string;
@@ -23,7 +24,10 @@ export interface TeamCommand extends Receipt {
 }
 export interface TeamRound {
   error?: string;
-  round: {round?: number; started_at?: string; ended_at?: string};
+  execution_mode?: string;
+  plan_url?: string;
+  visual_sha256?: string;
+  round: {round?: number; task_case_id?: number | string; started_at?: string; ended_at?: string};
   commands?: TeamCommand[];
   logs?: string[];
   script?: {stdin_size?: number; script_preview?: string; matched_digest?: boolean; stdin_sha256?: string};

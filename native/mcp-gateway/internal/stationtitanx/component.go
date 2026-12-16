@@ -1,5 +1,5 @@
 // Package stationtitanx integrates a standalone station with the optional
-// TitanX Edge worker. No channel credentials are supplied by a Web client.
+// TitanX Edge worker. DeckLab issues the local worker grants.
 package stationtitanx
 
 import (
@@ -282,4 +282,33 @@ func LinuxWorker(root string) string {
 		}
 	}
 	return ""
+}
+
+// SupportsPersonal checks the same backend identifier that the worker parser
+// accepts. Upgrades can retain an older lab-only component. Never run a second
+// worker or change the active profile to probe its capabilities.
+func SupportsPersonal(path string) bool {
+	const marker = "decklab-personal"
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxArchive {
+		return false
+	}
+	buf := make([]byte, 64<<10)
+	keep := 0
+	for {
+		n, err := io.ReadFull(file, buf[keep:])
+		block := buf[:keep+n]
+		if bytes.Contains(block, []byte(marker)) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		keep = copy(buf, block[len(block)-len(marker)+1:])
+	}
 }

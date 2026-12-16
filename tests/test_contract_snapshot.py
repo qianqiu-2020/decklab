@@ -34,6 +34,103 @@ class ContractSnapshotTest(unittest.TestCase):
         self.assertIn('\n\n        Category file-transfer', tools['list_tasks']['description'])
         self.assertIn('\n        Select media system', tools['stream_flash']['description'])
 
+    def test_visual_case_save_accepts_legacy_text_and_ordered_pairs(self):
+        catalog = tool_catalog()
+        self.assertIn('save_visual_case', catalog['ownerTools'])
+        tool = next(tool for tool in catalog['tools'] if tool['name'] == 'save_visual_case')
+        schema = tool['inputSchema']
+        self.assertEqual(schema['type'], 'object')
+        self.assertFalse({'oneOf', 'anyOf', 'allOf'} & schema.keys())
+        self.assertFalse(schema['additionalProperties'])
+        self.assertEqual(schema['required'], ['title'])
+        for field in ('title', 'steps', 'assertion'):
+            self.assertEqual(schema['properties'][field]['type'], 'string')
+        pairs = schema['properties']['step_pairs']
+        self.assertEqual((pairs['type'], pairs['minItems'], pairs['maxItems']), ('array', 2, 16))
+        item = pairs['items']
+        self.assertEqual(item['type'], 'object')
+        self.assertFalse(item['additionalProperties'])
+        self.assertEqual(set(item['required']), {'command', 'expected'})
+        self.assertEqual(set(item['properties']), set(item['required']))
+        for field in item['properties'].values():
+            self.assertEqual((field['type'], field['minLength']), ('string', 1))
+
+    def test_visual_case_run_accepts_a_reviewed_team_reference(self):
+        tools = {t['name']: t for t in tool_catalog()['tools']}
+        schema = tools['start_visual_case_run']['inputSchema']
+        self.assertFalse(schema['additionalProperties'])
+        fields = schema['properties']
+        self.assertEqual(set(fields['stage']['enum']), {'setup', 'desktop', 'login', 'post-setup', 'team-desktop'})
+        self.assertEqual(fields['visual_sha256']['pattern'], '^[a-f0-9]{64}$')
+        self.assertEqual(fields['preferred_app']['maxLength'], 80)
+        self.assertNotIn('team_case', fields)
+        for name in ('preferred_app', 'visual_sha256'):
+            self.assertNotIn(name, schema['required'])
+
+    def test_team_authoring_is_owner_only_and_separate_from_board_runs(self):
+        catalog = tool_catalog()
+        tools = {tool['name']: tool for tool in catalog['tools']}
+        read = 'get_team_test_case_authoring'
+        writes = {
+            'create_team_test_case': 'create',
+            'submit_team_test_case_review': 'submit_review',
+            'self_review_team_test_case': 'self_review',
+            'submit_team_test_case_script': 'submit_script',
+        }
+        names = {read, *writes}
+        self.assertTrue(names <= set(catalog['ownerTools']))
+        excluded = catalog['toolExclusions']
+        self.assertTrue(names.isdisjoint(excluded['owner']))
+        for scope in ('all', 'device', 'connection'):
+            for role in ('observer', 'operator', 'maintainer'):
+                self.assertTrue(names <= set(excluded[scope + ':' + role]))
+        views = tools[read]['inputSchema']['properties']['view']['enum']
+        self.assertEqual(set(views), {'options', 'case', 'reviewers', 'guide', 'script',
+                                      'devices', 'verification', 'receipt'})
+        devices = tools[read]['inputSchema']
+        self.assertEqual(set(devices['properties']['source']['enum']), {'room', 'personal'})
+        self.assertNotIn('source', devices['required'])
+        for name in names:
+            tool = tools[name]
+            schema = tool['inputSchema']
+            self.assertEqual(schema['type'], 'object')
+            self.assertFalse(schema['additionalProperties'])
+            self.assertTrue({'action', 'device', 'connection_id', 'execution_lease'}.isdisjoint(schema['properties']))
+            self.assertEqual(tool['annotations']['readOnlyHint'], name == read)
+            self.assertEqual(tool['annotations']['idempotentHint'], name == read)
+            if name == read:
+                continue
+            self.assertIn('request_id', schema['required'])
+            self.assertEqual(schema['properties']['request_id']['pattern'], '^[0-9a-f]{32}$')
+            output = tool['outputSchema']
+            self.assertEqual(set(output['required']), {'request_id', 'action', 'state'})
+            self.assertEqual(output['properties']['action']['enum'], [writes[name]])
+            self.assertEqual(set(output['properties']['state']['enum']), {'accepted', 'rejected', 'pending', 'unknown'})
+        self_review = tools['self_review_team_test_case']
+        schema = self_review['inputSchema']
+        self.assertEqual(set(schema['required']), {'request_id', 'case_code', 'revision', 'decision'})
+        self.assertEqual(set(schema['properties']), {*schema['required'], 'comment'})
+        self.assertEqual(schema['properties']['revision']['pattern'], '^[0-9a-f]{64}$')
+        self.assertEqual(schema['properties']['decision']['enum'], ['pass', 'reject'])
+        self.assertNotIn('default', schema['properties']['decision'])
+        self.assertEqual(schema['properties']['comment']['maxLength'], 256)
+        self.assertTrue(self_review['annotations']['destructiveHint'])
+        self.assertEqual(self_review['outputSchema']['properties']['review_status']['enum'], [2, 3])
+        steps = tools['create_team_test_case']['inputSchema']['properties']['steps']
+        self.assertEqual(steps['minItems'], 1)
+        self.assertFalse(steps['items']['additionalProperties'])
+        self.assertEqual(set(steps['items']['required']), {'command', 'expected'})
+        script = tools['submit_team_test_case_script']['inputSchema']
+        self.assertTrue({'script', 'guide_commit', 'device_code', 'target', 'case_code'} <= set(script['required']))
+        self.assertEqual(script['properties']['script']['maxLength'], 61440)
+        self.assertEqual(script['properties']['board_sn']['maxLength'], 128)
+        self.assertNotIn('board_sn', script['required'])
+        run = tools['run_team_test_case']['inputSchema']
+        self.assertNotIn('script_sha256', run['required'])
+        self.assertEqual(run['properties']['script_sha256']['pattern'], '^[0-9a-f]{64}$')
+        self.assertNotIn('project', run['required'])
+        self.assertEqual(run['properties']['project']['pattern'], '^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$')
+
     def test_flash_guide_hints_are_optional_and_limited_to_planning_tools(self):
         catalog = tool_catalog()
         uri = 'decklab://guides/flash'
