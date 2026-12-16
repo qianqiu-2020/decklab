@@ -193,7 +193,8 @@ async function until(check, description) {
     const {key, serial, connection_id:connection} = devices.find(device => device.key === 'demo-k3');
     const test = visualEditorOnly ? require('./browser_visual_editor') : visualHistoryOnly
       ? require('./browser_visual_history') : require('./browser_visual_launch');
-    const result = await test({evaluate, rpc, until, boardKey:key, serial, connection});
+    const result = await test({evaluate, rpc, until, boardKey:key, serial, connection,
+      saveScreenshot:optionPath('--screenshots-dir') ? saveScreenshot : undefined});
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;
@@ -297,6 +298,21 @@ async function until(check, description) {
   if (process.argv.includes('--board-case-editor-only')) {
     await evaluate(`document.querySelector('#grid [data-key="demo-k3"]').click(); document.querySelector('#b-board-tests').click()`);
     await until(() => evaluate('document.querySelector("#board-tests-new-case")?.disabled === false'), 'local case catalogue');
+    if (optionPath('--screenshots-dir')) await saveScreenshot('case-library.png');
+    assert.ok(await evaluate(`document.querySelectorAll('#board-tests-local-items button').length === 2 &&
+      document.querySelectorAll('#board-tests-case-steps .case-step-result').length === 3`),
+    'the local catalogue presents builtin steps and their expected results');
+    await evaluate(`window.filterLocal = value => {
+      const field = document.querySelector('#board-tests-local-list input[type=search]');
+      field.value = value;
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+    };
+    filterLocal('RTC'); document.querySelector('#board-tests-local-items button').click()`);
+    assert.ok(await evaluate(`document.querySelectorAll('#board-tests-local-items button').length === 1 &&
+      document.querySelector('#board-tests-local-controls h3').textContent.includes('RTC')`), 'filter then select a local case');
+    await evaluate(`filterLocal('no matches')`);
+    assert.ok(await evaluate(`document.querySelector('#board-tests-local-list .case-clear-filter').checkVisibility()`));
+    await evaluate(`document.querySelector('#board-tests-local-list .case-clear-filter').click()`);
     await evaluate(`(() => {
       const el = id => document.getElementById('board-tests-' + id);
       el('new-case').click();
@@ -304,10 +320,11 @@ async function until(check, description) {
       el('commands').querySelector('textarea').value = 'printf ready';
       el('commands').querySelector('input').value = 'ready';
       el('add-command').click();
-      el('commands').querySelector('section:last-child textarea').value = 'printf done';
+      el('commands').querySelector(':scope > section:last-child textarea').value = 'printf done';
       el('save-case').click();
     })()`);
     await until(() => evaluate('document.querySelector("#board-tests-definition-view")?.checkVisibility()'), 'saved case in SQLite');
+    if (optionPath('--screenshots-dir')) await saveScreenshot('shell-definition.png');
     const id = await evaluate('document.querySelector("#board-tests-case").value');
     const readCase = async () => (await (await fetch(address + 'api/board-test-cases')).json()).cases.find(item => item.id === id);
     const created = await readCase();
@@ -321,7 +338,7 @@ async function until(check, description) {
     assert.equal(updated.timeout, 45);
     assert.deepEqual(updated.commands, created.commands);
     assert.deepEqual(errors, []);
-    console.log('Browser saved two Shell commands through the station API and read back revisions 1 and 2.');
+    console.log('Browser checked the builtin steps, filtered the catalogue, saved two Shell commands and read back revisions 1 and 2.');
     return;
   }
   if (process.argv.includes('--share-only')) {

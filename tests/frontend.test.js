@@ -73,6 +73,7 @@ class Element {
   }
   click() { if (!this.disabled) this.emit('click', { type: 'click', target:this, currentTarget:this, stopPropagation() {} }); }
   focus() {}
+  scrollTo({top}) { this.scrollTop = top; }
   scrollIntoView(options) { this.scrolled = options || true; }
   select() {}
   remove() {

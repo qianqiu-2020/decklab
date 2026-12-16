@@ -1,3 +1,5 @@
+import {icon, Steps} from './case-components';
+
 const {h, Fragment} = window.preact;
 
 export function PlanDetails({url, plan, taskCase}: {url?: string; plan?: string | number; taskCase?: string | number}) {
@@ -62,13 +64,9 @@ export function Version({item}: {item: Entry | VisualDefinition}) {
 
 export function Definition({item}: {item: Details['case'] | VisualDefinition}) {
   return h(Fragment, null,
-    item.prerequisite && h(Fragment, null, h('h4', null, '执行条件'),
+    item.prerequisite && h('div', {class:'case-prerequisite'}, h('strong', null, '执行条件'),
       h('p', {'data-i18n-ignore':''}, item.prerequisite)),
-    item.steps.length ? h('h4', null, '执行步骤') : null,
-    h('ol', null, item.steps.map((step, index) => h('li', {key:index},
-      h('span', {'data-i18n-ignore':''}, step.command || ''),
-      step.expected && h('p', null, '预期结果 · ', h('span', {'data-i18n-ignore':''}, step.expected))))),
-    !item.steps.length && h('p', null, '该用例尚未填写步骤。'));
+    h(Steps, {items:item.steps}));
 }
 
 const reviewStates = ['待评审', '评审中', '已评审', '评审未通过'];
@@ -92,9 +90,9 @@ export function Search({group, groups, draft, changeGroup, changeDraft, search}:
     onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => changeGroup(event.currentTarget.value)},
     h('option', {value:''}, '全部用例'),
     groups.map(entry => h('option', {key:entry.id, value:String(entry.id)}, entry.name)))),
-  h('label', {class:'ft-field'}, '用例名称',
+  h('label', {class:'case-filter'}, icon('search'),
     h('input', {id:'board-tests-team-name', name:'name', type:'search', value:draft, maxLength:200,
-      placeholder:'输入用例名称', onInput:event => changeDraft(event.currentTarget.value)})),
+      'aria-label':'搜索团队用例名称', placeholder:'输入用例名称', onInput:event => changeDraft(event.currentTarget.value)})),
   h('button', {type:'submit'}, '搜索'));
 }
 
@@ -113,13 +111,16 @@ interface ResultsProps {
 export function Results({group, page, pages, items, picked, busy, status, select, loadPage}: ResultsProps) {
   return h(Fragment, null,
     h('p', {id:'board-tests-team-status', role:'status'}, status),
-    h('ul', {id:'board-tests-team-list', class:'board-tests-team-list', 'aria-busy':busy}, items.map(item => {
-      const subtitle = group ? item.code + ' · 顺序 ' + item.order + ' · ' + item.times + ' 次'
-        : [item.code, item.execution_mode === 'ai_visual' ? '图形用例' : item.automated ? '已自动化' : '待自动化',
-          reviewStates[item.review_status ?? -1] || '评审状态未知'].filter(Boolean).join(' · ');
+    h('ul', {id:'board-tests-team-list', class:'case-list', 'aria-busy':busy}, items.map(item => {
+      const subtitle = group ? '顺序 ' + item.order + ' · ' + item.times + ' 次'
+        : item.execution_mode === 'ai_visual' ? '图形用例' : item.automated ? '已自动化' : '待自动化';
+      const review = !group && reviewStates[item.review_status ?? -1];
       return h('li', {key:item.id}, h('button', {type:'button',
         'aria-current':picked === item.id ? 'true' : undefined, onClick:() => select(item.id)},
-        h('strong', {'data-i18n-ignore':''}, item.name), h('small', null, subtitle)));
+        h('strong', {'data-i18n-ignore':''}, item.name),
+        h('small', null, h('span', {class:'case-kind'}, subtitle),
+          review && h('span', {'data-review':item.review_status}, review)),
+        item.code && h('code', {'data-i18n-ignore':''}, item.code)));
     })),
     h('div', {class:'team-pagination'},
       h('button', {id:'board-tests-team-prev', type:'button', disabled:busy || page <= 1 || !pages,
@@ -184,9 +185,9 @@ function Execution({data, retry, blocked, bind, run, prepareLocal}:
       : '板端 Shell 脚本。启动后请在 TitanX 上取消计划。'),
     h('label', {class:'ft-field'}, '轮数',
       h('input', {name:'rounds', type:'number', defaultValue:'1', min:'1', max:'100'})),
-    h('button', {class:'pri', type:'submit', disabled:blocked}, retry ? '在当前板上复测' : visual ? '由 TitanX 执行' : '在当前板上执行'),
+    h('button', {class:'pri', type:'submit', disabled:blocked}, retry ? '在 TitanX 复测' : '在 TitanX 运行'),
     local && h('button', {id:'board-tests-team-local-visual', type:'button', disabled:blocked,
-      onClick:() => prepareLocal?.(local)}, '转到 DeckLab 运行'));
+      onClick:() => prepareLocal?.(local)}, '配置 DeckLab 本地运行'));
 }
 
 export function ReceiptList({rows, kind, taskStates, openReceipt}: {
@@ -209,19 +210,20 @@ export function Detail(props: DetailProps) {
   const {open, data, status, target, taskStates, openReceipt, retry, blocked, bind, run} = props;
   const item = data?.case;
   return h(Fragment, null,
-    h('p', {id:'team-detail-prompt', hidden:open}, '选择用例查看步骤和执行条件。'),
+    h('div', {id:'team-detail-prompt', class:'case-empty', hidden:open}, icon('list-check'),
+      h('strong', null, '选择一条团队用例'), h('p', null, '查看执行条件、每步操作和预期结果。')),
     h('section', {id:'board-tests-team-detail', hidden:!open, 'aria-busy':open && !data && !status},
       data && item ? h(Fragment, null,
-        h('h3', {'data-i18n-ignore':''}, item.name),
-        h('small', null, reviewStates[item.review_status ?? -1] || '评审状态未知'),
-        item.visual_sha256 && h(Fragment, null, ' · ', h(Version, {item})),
+        h('div', {class:'case-title'}, h('h3', {'data-i18n-ignore':''}, item.name),
+          h('span', {'data-review':item.review_status}, reviewStates[item.review_status ?? -1] || '评审状态未知')),
+        h('div', {class:'case-meta'}, item.code && h('code', {'data-i18n-ignore':''}, item.code),
+          h('span', null, item.steps.length + ' 步'), item.visual_sha256 && h(Version, {item})),
         data.retry_of && h('p', null, '原 TitanX 计划 ' + data.retry_of.plan_id + ' · 第 ' + data.retry_of.round + ' 轮失败'),
-        h(Definition, {item}),
-        h('div', {class:'team-execution'}, h('small', null, '执行板卡'),
-          h('strong', {'data-i18n-ignore':''}, target),
+        h('div', {class:'team-execution', 'aria-label':'执行板卡 ' + target},
           props.showLocalRun ? h(Fragment, null, h('p', null, '本板的本地图形任务尚未确认结束。'),
             h('button', {type:'button', onClick:props.showLocalRun}, '查看本地运行'))
             : h(Execution, {data, retry, blocked, bind, run, prepareLocal:props.prepareLocal})),
+        h(Definition, {item}),
         h(ReceiptList, {rows:data.adb_receipts, kind:'adb-command', taskStates, openReceipt}),
         h(ReceiptList, {rows:data.ssh_receipts, kind:'ssh-command', taskStates, openReceipt}),
         h(ReceiptList, {rows:data.serial_receipts, kind:'serial-command', taskStates, openReceipt}))

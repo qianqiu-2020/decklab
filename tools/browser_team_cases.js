@@ -78,7 +78,8 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
         }
         if (params.view === 'round') return Promise.resolve(Response.json({round:{},commands:[],logs:[]}));
         if (fixture.catalogueFailure) return Promise.resolve(Response.json({error:'用例列表读取失败'}, {status:502}));
-        const result = {configured:true,personal:fixture.personal,page:Number(params.page),page_size:2,total:4,cases:members.slice(0,2)};
+        const result = {configured:true,personal:fixture.personal,page:Number(params.page),page_size:2,total:4,
+          cases:fixture.visual ? [visual, members[1]] : members.slice(0,2)};
         if (params.name === '第一次') return new Promise(resolve => {
           fixture.finishPreviousSearch = () => resolve(Response.json({...result,cases:[members[7]]}));
         });
@@ -327,6 +328,10 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   assert.equal(await evaluate(`!!teamNode('local-visual')`), false);
   await evaluate(`teamFixture.override={};teamNode('list').querySelector('button').click()`);
   await until(() => evaluate(`teamNode('local-visual')?.checkVisibility()`), 'both visual executors');
+  assert.ok(await evaluate(`!document.querySelector('.tx-personal-logs[open]') &&
+    teamNode('list').querySelector('[aria-current=true]').textContent.includes('浏览器画板图形操作') &&
+    teamNode('detail').querySelectorAll('.case-steps li').length === 3`), 'the selected case shows all steps above the fold without old logs');
+  if (saveScreenshot) await saveScreenshot('team-visual-definition.png');
   const previousStarts = await evaluate('teamFixture.starts.length');
   await evaluate(`const body = teamNode('local-visual').closest('.board-tests-body');
     body.style.maxHeight='240px'; body.scrollTop=body.scrollHeight; teamNode('local-visual').click()`);

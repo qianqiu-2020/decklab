@@ -148,5 +148,10 @@ export function personalLogs(host: HTMLElement, options: Options) {
     }
   }
 
-  return {reset, paint, show};
+  function collapse() {
+    const details = host.querySelector('details');
+    if (details) details.open = false;
+  }
+
+  return {reset, paint, show, collapse};
 }

@@ -1,5 +1,6 @@
 import type {VisualInputPolicy} from './visual-input';
 import type {VisualDefinition} from './team-catalogue';
+import {Steps} from './case-components';
 import {stepFrame, TraceRows, type ReplayStep} from '../device-agent/turn-trace';
 
 const {h, Fragment, Component} = window.preact;
@@ -52,6 +53,7 @@ export interface VisualCase extends VisualInputPolicy {
   title: string;
   steps: string;
   assertion: string;
+  step_pairs?: {command: string; expected: string}[];
   requirement?: string;
   custom?: boolean;
   version?: number;
@@ -71,6 +73,7 @@ interface VisualResult {
 }
 export interface VisualRun extends TeamReceipt {
   run_id: string;
+  title?: string;
   state: string;
   board?: {serial: string; key?: string; connection_id?: string};
   cases: VisualCase[];
@@ -199,11 +202,16 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
         || interruptedReplay === item.id || live?.steps.some(stepFrame);
       const pending = pendingCase === item.id;
       const showExpected = run.team_case && item.session !== 'login';
-      const explanation = row?.answer || item.requirement || (!showExpected && item.assertion);
+      const explanation = row?.answer || item.requirement || (!showExpected && !item.step_pairs?.length && item.assertion);
       return h('li', {key:item.id}, h('details', null,
-        h('summary', null, item.title + ' · ' + state),
-        showExpected && h('p', {'data-i18n-ignore':''}, '预期结果 · ', item.assertion),
-        explanation && h('p', null, explanation),
+        h('summary', null, h('span', {'data-i18n-ignore':''}, item.title),
+          h('span', {class:'case-verdict', 'data-verdict':row?.verdict || state},
+            h('span', {hidden:true}, ' · '), state)),
+        item.step_pairs?.length ? h(Steps, {items:item.step_pairs})
+          : (showExpected || row?.answer && item.assertion) && h('p', null, h('strong', null, '预期结果 · '),
+            h('span', {'data-i18n-ignore':''}, item.assertion)),
+        explanation && h('p', null, row?.answer && h('strong', null, '判定依据 · '),
+          h('span', {'data-i18n-ignore':''}, explanation)),
         provider && h('p', null, [provider.toUpperCase(),
           transport === 'usb' ? 'USB' : transport === 'network' ? '网络' : ''].filter(Boolean).join(' · ')),
         live && h('section', {'aria-label':'实时步骤'},
@@ -242,7 +250,7 @@ export function History({open, busy, rows, next, status, focusedId, liveId, task
       rows.map(run => h('li', {key:run.run_id},
         h('button', {type:'button', 'aria-current':focusedId === run.run_id ? 'true' : undefined,
           onClick:() => select(run.run_id)}, run.title),
-        h('p', {title:run.visual_sha256}, [historyDate.format(run.created * 1000), taskStates[run.state],
+        h('p', {title:run.visual_sha256, 'data-state':run.state}, [historyDate.format(run.created * 1000), taskStates[run.state],
           run.visual_sha256 && run.team_total !== undefined && run.team_completed !== undefined
             ? teamSummary(run, run.state === 'running' || run.state === 'queued', run.team_completed, run.team_total)
             : [run.completed + ' / ' + run.total, ...verdictSummary(run.verdicts)].join(' · ')].filter(Boolean).join(' · '))))),

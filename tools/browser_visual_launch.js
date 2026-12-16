@@ -143,6 +143,10 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
   await until(() => evaluate(`Boolean(visualNode('history-list').querySelector('button'))`), 'visual history is accessible');
   await evaluate(`visualNode('history-list').querySelector('button').click()`);
   await until(() => evaluate(`!visualNode('archive').hidden && visualNode('results').textContent.includes('历史检查结果')`), 'stored visual run');
+  assert.ok(await evaluate(`!visualNode('run').checkVisibility() && visualNode('history').checkVisibility()`),
+    'a historical receipt must not offer to run a different selection');
+  await evaluate(`visualNode('history').click()`);
+  assert.ok(await evaluate(`visualNode('stage').checkVisibility()`), 'return from the run archive to the catalogue');
   await evaluate(`visualChoose('stage','desktop'); visualChoose('case','SCREEN')`);
   assert.ok(await evaluate(`!visualNode('login-first').checked && visualNode('login').hidden && !visualNode('run').disabled`));
   await evaluate(`visualFixture.delayRead=true; visualNode('login-first').click()`);

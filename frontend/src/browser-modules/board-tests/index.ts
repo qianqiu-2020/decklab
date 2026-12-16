@@ -1,5 +1,6 @@
 import {personalLogs} from './personal-logs';
 import {CaseLibrary, type BoardCaption, type LibrarySource} from './library-view';
+import {ChoiceList, icon, revealChoice} from './case-components';
 import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
 import {createVisualPanel, type ReplayAgent} from './visual-panel';
@@ -100,6 +101,7 @@ export const boardTestsUI = (function (browser: Window) {
     let blockingRun: BoardTask | undefined;
     let cases: LocalCase[] = [], allowedBuiltins: string[] = [];
     let localCaseId = '', runAmount = '1', runUnit = 'rounds', selectedRun = '', localStatus = '';
+    let localFilter = '', viewingRuns = false;
     let lookingUp = false;
     let canCreate = false;
     function editorBoardCurrent() {
@@ -108,6 +110,7 @@ export const boardTestsUI = (function (browser: Window) {
         && (view.connectionId || '') === (selected.connectionId || '');
     }
     const definition = localDefinition.create($('board-tests-definition'), {
+      selected:chosen,
       editScope: () => canCreate && editorBoardCurrent() ? sequence : null,
       save: async payload => (await catalog.request<{case: LocalCase}>('/api/board-test-cases', payload)).case,
       saved: (item, previousRevision, select) => {
@@ -117,7 +120,7 @@ export const boardTestsUI = (function (browser: Window) {
           populateCases(select ? item.id : localCaseId);
         }
       },
-      changed: render,
+      changed:() => {render(); revealChoice(localList);},
     });
     const active = () => !!task && isRunning(task);
     const blocksStart = (run: BoardTask) => isRunning(run) || !!run.flash?.recovery_required;
@@ -171,6 +174,7 @@ export const boardTestsUI = (function (browser: Window) {
         n => n.toString(16).padStart(2,'0')).join('');
       pending = true;
       trackRequest(rid);
+      viewingRuns = true;
       selectSource('local');
       render();
       try {
@@ -231,6 +235,8 @@ export const boardTestsUI = (function (browser: Window) {
     const teamResultsHost = $('board-tests-team-results');
     const teamCaseHost = $('board-tests-team-case');
     const localRuns = $('board-tests-runs');
+    const localList = $('board-tests-local-list');
+    const localDefinitionHost = $('board-tests-definition');
     const localControlsHost = $('board-tests-local-controls');
     const localHistoryHost = $('board-tests-local-history');
     const localJumpHost = $('board-tests-local-jump');
@@ -246,6 +252,7 @@ export const boardTestsUI = (function (browser: Window) {
       source = next;
       if (next !== 'visual') visual.hide();
       renderLibrary();
+      dialog.querySelector('.board-tests-body')?.scrollTo({top:0});
       detailRequest++;
       teamCase = null;
       if (link) team.group = '';
@@ -263,6 +270,8 @@ export const boardTestsUI = (function (browser: Window) {
       }), teamControlsHost);
       mount(h(teamCatalogue.Results, {...team, loadPage:loadTeam, select(id) {
         team.picked = id;
+        logs.collapse();
+        teamCaseHost.parentElement?.scrollTo({top:0});
         renderTeamBrowser();
         showTeamCase(id);
         if (browser.matchMedia('(max-width: 700px)').matches)
@@ -276,6 +285,7 @@ export const boardTestsUI = (function (browser: Window) {
       detailRequest++;
       teamCase = null;
       team.picked = null;
+      teamResultsHost.querySelector('ul')?.scrollTo({top:0});
       team.items = [];
       team.pages = 0;
       team.busy = true;
@@ -337,7 +347,9 @@ export const boardTestsUI = (function (browser: Window) {
     function usable(item?: LocalCase) { return item && (item.kind === 'shell' ? allowedBuiltins.length : allowedBuiltins.includes(item.id)); }
     function populateCases(selectedId?: string) {
       localCaseId = cases.find(item => item.id === selectedId)?.id || cases.find(usable)?.id || cases[0]?.id || '';
-      render();
+      if (selectedId) localFilter = '';
+      if (!scoped && !definition.editing && chosen()) definition.show(chosen());
+      else render();
     }
     function taskSubmissionBlocked() {
       return !selected || pending || active() || !!requestId || !!blockingRun || !!task?.flash?.recovery_required;
@@ -345,9 +357,12 @@ export const boardTestsUI = (function (browser: Window) {
     function blocked() {
       return taskSubmissionBlocked() || !usable(chosen()) || definition.editing;
     }
-    function changeLocalCase(event: ControlEvent<HTMLSelectElement>) {
-      localCaseId = event.currentTarget.value;
-      if (definition.viewing) definition.show(chosen());
+    function chooseLocal(id: string) {
+      if (definition.editing || !cases.some(item => item.id === id)) return;
+      localCaseId = id;
+      viewingRuns = false;
+      localControlsHost.parentElement?.scrollTo({top:0});
+      if (!scoped) definition.show(chosen());
       else render();
     }
     function changeRun(event: ControlEvent<HTMLSelectElement>) {
@@ -362,23 +377,48 @@ export const boardTestsUI = (function (browser: Window) {
     }
     function renderLocalControls() {
       const item = chosen();
-      const description = item ? (item.description || '在当前板卡运行 Shell 脚本，按退出码判定。')
+      const description = item ? (item.description || '在当前板卡依次运行 Shell 命令。')
         + (usable(item) ? '' : ' 当前板卡尚未配置此用例。') : '';
+      const editing = definition.editing && !viewingRuns;
+      const showRuns = (show: boolean) => {
+        viewingRuns = show;
+        renderLocalControls();
+        localControlsHost.parentElement?.scrollTo({top:0});
+      };
       mount(h(Fragment, null,
-        h('section', {class:'board-tests-form', 'aria-label':'运行用例'},
-          h('label', {class:'ft-field'}, '用例', h('select', {id:'board-tests-case', value:localCaseId, onChange:changeLocalCase},
-            cases.map(row => h('option', {key:row.id, value:row.id}, row.name)))),
-          h('label', {class:'ft-field'}, '测试量', h('input', {id:'board-tests-count', type:'number', min:1, max:10000, value:runAmount,
+        h('div', {class:'case-side-actions'},
+          !scoped && h('button', {id:'board-tests-new-case', type:'button', disabled:!canCreate || definition.editing,
+            onClick:() => {viewingRuns = false; definition.edit();}}, icon('command'), '新建 Shell 用例'),
+          h('button', {id:'board-tests-show-runs', type:'button', 'aria-pressed':viewingRuns, 'aria-controls':'board-tests-runs',
+            disabled:!viewingRuns && !runHistory.size, onClick:() => showRuns(!viewingRuns)},
+            icon('log'), viewingRuns ? definition.editing ? '继续编辑' : '返回用例' : '运行记录')),
+        h('label', {class:'ft-field case-compact-choice'}, '选择本地用例', h('select', {id:'board-tests-case',
+          value:localCaseId, disabled:definition.editing, onChange:(event: ControlEvent<HTMLSelectElement>) => chooseLocal(event.currentTarget.value)},
+          cases.map(row => h('option', {key:row.id, value:row.id}, row.name)))),
+        h(ChoiceList, {id:'board-tests-local-items', label:'本地用例', selected:viewingRuns || editing ? undefined : localCaseId,
+          items:cases.map(row => ({id:row.id, title:row.name, kind:row.kind === 'shell' ? 'Shell' : '内置',
+            note:!usable(row) ? '未配置连接' : row.kind === 'shell' ? '每轮 ' + row.timeout + ' 秒' :
+              row.id === 'rtc-wake' ? '挂起与唤醒' : '重启检查'})),
+          filter:localFilter, query:text => { localFilter = text; renderLocalControls(); if (!text) revealChoice(localList); },
+          disabled:definition.editing, choose:chooseLocal})), localList);
+      mount(h(Fragment, null,
+        viewingRuns && h('div', {class:'case-title'}, h('h3', null, '运行记录')),
+        h('section', {class:'case-run-settings', 'aria-label':'运行本地用例', hidden:editing || viewingRuns || !item},
+          h('div', {class:'case-title'}, h('h3', {'data-i18n-ignore':''}, item?.name),
+            h('button', {id:'board-tests-run', class:'pri', type:'button', disabled:blocked(), onClick:launchLocal},
+              item?.kind === 'shell' ? '运行 Shell 用例' : '开始本地测试')),
+          h('p', {id:'board-tests-description'}, description),
+          h('div', {class:'case-amount'},
+          h('label', {class:'ft-field'}, '运行', h('input', {id:'board-tests-count', type:'number', min:1, max:10000, value:runAmount,
+            'aria-label':runUnit === 'rounds' ? '运行轮数' : '运行时长（分钟）',
             onInput:event => { runAmount = event.currentTarget.value; }})),
-          h('label', {class:'ft-field'}, '单位', h('select', {id:'board-tests-unit', value:runUnit,
-            onChange:(event: ControlEvent<HTMLSelectElement>) => { runUnit = event.currentTarget.value; }},
-            h('option', {value:'rounds'}, '轮'), h('option', {value:'minutes'}, '分钟'))),
-          h('button', {id:'board-tests-run', class:'pri', type:'button', disabled:blocked(), onClick:launchLocal}, '开始用例'),
-          h('p', {id:'board-tests-description'}, description)),
+          h('label', {class:'ft-field'}, h('select', {id:'board-tests-unit', value:runUnit, 'aria-label':'运行单位',
+            onChange:(event: ControlEvent<HTMLSelectElement>) => { runUnit = event.currentTarget.value; renderLocalControls(); }},
+            h('option', {value:'rounds'}, '轮'), h('option', {value:'minutes'}, '分钟'))))),
         h('div', {class:'board-tests-actions'},
-          !scoped && h('button', {id:'board-tests-view-case', type:'button', disabled:!item, onClick:() => definition.show(item)}, '查看用例'),
-          !scoped && h('button', {id:'board-tests-new-case', type:'button', disabled:!canCreate, onClick:() => definition.edit()}, '新建 Shell 用例'),
-          h('button', {id:'board-tests-retry-connection', type:'button', hidden:(!canCreate && !scoped) || !!allowedBuiltins.length,
+          !scoped && h('button', {id:'board-tests-view-case', type:'button', hidden:editing || viewingRuns || definition.viewing || !item,
+            onClick:() => definition.show(item)}, '查看步骤与预期'),
+          h('button', {id:'board-tests-retry-connection', type:'button', hidden:editing || viewingRuns || (!canCreate && !scoped) || !!allowedBuiltins.length,
             onClick:() => open()}, '重新检测测试连接'),
           h('button', {id:'board-tests-cancel', type:'button', hidden:!active() || stopOnPlatform(), disabled:pending || !!task?.cancel_requested,
             onClick:cancelLocal}, '停止用例'),
@@ -386,8 +426,9 @@ export const boardTestsUI = (function (browser: Window) {
             onClick:lookupLocal}, '查询原任务'),
           h('button', {id:'board-tests-release', type:'button', hidden:!task?.flash?.recovery_required, disabled:pending,
             onClick:releaseLocal}, '确认结束并释放板卡'),
-          h('p', {id:'board-tests-status', role:'status'}, localStatus))), localControlsHost);
-      localRuns.hidden = !runHistory.size;
+          h('p', {id:'board-tests-status', role:'status', hidden:editing && !taskSubmissionBlocked()}, localStatus))), localControlsHost);
+      localRuns.hidden = !viewingRuns || !runHistory.size;
+      localDefinitionHost.hidden = viewingRuns || !definition.viewing && !definition.editing;
       mount(h('label', {class:'ft-field'}, '运行记录', h('select', {id:'board-tests-history', value:selectedRun, onChange:changeRun},
         [...runHistory].map(([id, title]) => h('option', {key:id, value:id}, title)))), localHistoryHost);
       mount(h('form', {id:'board-tests-jump', hidden:!task?.result?.report_artifact_id || (task.result.completed_rounds || 0) <= 20,
@@ -522,6 +563,8 @@ export const boardTestsUI = (function (browser: Window) {
       task=null; pending=false; lookingUp=false; requestId=null; blockingRun=undefined;
       cases=[];allowedBuiltins=[];canCreate=false;
       localCaseId = selectedRun = '';
+      localFilter = '';
+      viewingRuns = !!existing;
       definition.hide();
       inspector.clear();
       try { requestId=browser.sessionStorage.getItem('decklab-board-test:'+selected.serial); } catch (_) {}
@@ -551,6 +594,7 @@ export const boardTestsUI = (function (browser: Window) {
         blockingRun = runs.find(blocksStart);
         for(const run of runs) rememberRun(run);
         selectedRun = (existing || blockingRun || runs[0])?.id || '';
+        if (requestId || blockingRun) viewingRuns = true;
         render();
         if (requestId) await lookupLocal();
         else if (selectedRun) await follow(selectedRun);
@@ -585,6 +629,7 @@ export const boardTestsUI = (function (browser: Window) {
         n=>n.toString(16).padStart(2,'0')).join('');
       trackRequest(id);
       pending=true;
+      viewingRuns=true;
       render();
       try {
         const response=await client.request<TaskReply>('/api/task-start',{...scope(),kind:'board-test',case:item.id,request_id:id,

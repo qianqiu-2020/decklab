@@ -143,7 +143,8 @@ async function run({evaluate, rpc, out, mock, posts}) {
   await click('save-case');
   await until(() => visible('definition-view'), 'saved case readback');
   assert.deepEqual(mock.posts[1], {name:revisedName, commands:steps, timeout:45, id, revision:1});
-  assert.equal(await evaluate(el('definition-title') + '.textContent'), revisedName);
+  assert.equal(await evaluate('document.querySelector("#board-tests-local-controls h3").textContent'), revisedName);
+  assert.equal(await evaluate(el('definition-title') + '.textContent'), '步骤与预期');
   assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('#board-tests-case-steps pre'), n => n.textContent)`), steps.map(s => s.command));
   assert.equal(await evaluate(el('case-steps') + '.querySelector("simulated")'), null);
   await record('03-saved-definition');

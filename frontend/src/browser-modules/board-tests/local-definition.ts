@@ -1,9 +1,8 @@
+import {Steps, type CaseStep} from './case-components';
+
 const {h, render:mount, Fragment} = window.preact;
 type FormSubmit = import('preact').TargetedSubmitEvent<HTMLFormElement>;
-export interface Command {
-  command?: string;
-  expected?: string;
-}
+export type Command = CaseStep;
 interface Draft {
   id?: string;
   revision?: number;
@@ -18,6 +17,7 @@ export interface Case extends Draft {
   kind: string;
   description?: string;
   steps?: string[];
+  step_pairs?: CaseStep[];
   mechanisms?: string[];
 }
 
@@ -29,6 +29,7 @@ interface SaveFields {
   revision?: number;
 }
 interface EditorOptions {
+  selected(): Case | undefined;
   editScope(): number | null;
   save(payload: SaveFields): Promise<Case>;
   saved(item: Case, previousRevision: number | undefined, select: boolean): void;
@@ -49,15 +50,14 @@ function DefinitionView({item}: {item: Case}) {
   return h('div', {id:'board-tests-definition-view'},
     h('p', {id:'board-tests-case-rules', class:'log-note', hidden:!shell},
       shell && '以 root 依次执行，每轮超时 '+item.timeout+' 秒。退出码须为 0，并核对已配置的串口输出。'),
-    h('ol', {id:'board-tests-case-steps', hidden:shell && !item.commands?.length},
-      shell ? item.commands?.map((step, index) => h('li', {key:index},
-        h('pre', {'data-i18n-ignore':''}, step.command || ''),
-        step.expected && h('p', null, '预期串口输出 · ', h('span', {'data-i18n-ignore':''}, step.expected))))
-        : item.steps?.map((step, index) => h('li', {key:index}, step))),
-    h('h4', {id:'board-tests-trigger-title', hidden:!item.script}, shell ? 'Shell 脚本' : '主要触发命令'),
-    h('pre', {id:'board-tests-case-script', hidden:!item.script, 'data-i18n-ignore':''}, item.script),
+    shell || item.step_pairs ? h(Steps, {id:'board-tests-case-steps', shell,
+      items:shell ? item.commands?.length ? item.commands : [{command:item.script}] : item.step_pairs || []})
+      : h('ol', {id:'board-tests-case-steps'}, item.steps?.map((step, index) => h('li', {key:index}, step))),
+    h('details', {class:'case-extras', hidden:!item.script},
+      h('summary', {id:'board-tests-trigger-title'}, shell ? '查看完整 Shell 脚本' : '查看板端命令'),
+      h('pre', {id:'board-tests-case-script', 'data-i18n-ignore':''}, item.script)),
     h('details', {id:'board-tests-mechanisms', hidden:!item.mechanisms?.length},
-      h('summary', null, '运行与通过判定'), h('ul', {id:'board-tests-case-mechanisms'},
+      h('summary', null, '查看判定依据和超时限制'), h('ul', {id:'board-tests-case-mechanisms'},
         item.mechanisms?.map((detail, index) => h('li', {key:index}, detail)))));
 }
 
@@ -72,7 +72,7 @@ function CaseForm({editor, add, remove, submit}: CaseFormProps) {
   return h('form', {id:'board-tests-case-form', onInput:() => {editor.changes++;},
     onSubmit:(event: FormSubmit) => {event.preventDefault(); submit(event.currentTarget);}},
     h('div', {class:'board-tests-editor-fields'},
-      h('label', {class:'ft-field'}, '名称',
+      h('label', {class:'ft-field'}, '用例名称',
         h('input', {id:'board-tests-case-name', name:'name', defaultValue:item.name || '', maxLength:80, required:true})),
       h('label', {class:'ft-field'}, '每轮超时（秒）',
         h('input', {id:'board-tests-case-timeout', name:'timeout', type:'number', min:1, max:180,
@@ -81,13 +81,15 @@ function CaseForm({editor, add, remove, submit}: CaseFormProps) {
     h('div', {id:'board-tests-commands'}, commands.map((step, index) => h('section', {key:step.key, class:'board-tests-command'},
       h('div', {class:'board-tests-log-head'}, h('strong', null, '命令 '+(index+1)),
         h('button', {type:'button', hidden:commands.length < 2, onClick:() => remove(step)}, '移除此命令')),
-      h('label', {class:'ft-field'}, 'Shell 命令', h('textarea', {name:'command', rows:step.command?.includes('\n') ? 5 : 2,
+      h('div', {class:'case-pair-fields'},
+      h('label', {class:'ft-field'}, '执行命令', h('textarea', {name:'command', rows:step.command?.includes('\n') ? 5 : 2,
         spellcheck:false, required:true, defaultValue:step.command || ''})),
       h('label', {class:'ft-field'}, '预期串口输出（可选）', h('input', {name:'expected', maxLength:256, spellcheck:false,
-        defaultValue:step.expected || ''}))))),
-    h('button', {id:'board-tests-add-command', type:'button', disabled:commands.length >= 16, onClick:add}, '添加命令'),
-    h('button', {id:'board-tests-save-case', class:'pri', type:'submit', disabled:editor.saving}, '保存用例'),
-    h('span', {id:'board-tests-edit-status', role:'status'}, editor.status));
+        placeholder:'留空只检查退出码', defaultValue:step.expected || ''})))))),
+    h('div', {class:'case-save-actions'},
+      h('button', {id:'board-tests-add-command', type:'button', disabled:commands.length >= 16, onClick:add}, '添加命令'),
+      h('button', {id:'board-tests-save-case', class:'pri', type:'submit', disabled:editor.saving}, '保存 Shell 用例'),
+      h('span', {id:'board-tests-edit-status', role:'status'}, editor.status)));
 }
 
 export function create(host: HTMLElement, options: EditorOptions) {
@@ -99,13 +101,17 @@ export function create(host: HTMLElement, options: EditorOptions) {
     if (host.hidden) { mount(null, host); return; }
     const editor = draft;
     mount(h(Fragment, null,
-      h('div', {class:'board-tests-log-head'},
+      h('div', {class:'board-tests-log-head case-definition-head'},
         h('strong', {id:'board-tests-definition-title'}, editor
-          ? (editor.item.id ? '编辑 Shell 用例' : '新建 Shell 用例') : viewedCase?.name),
+          ? (editor.item.id ? '编辑 Shell 用例' : '新建 Shell 用例') : '步骤与预期'),
         h('div', {class:'board-tests-log-actions'},
           h('button', {id:'board-tests-edit-case', type:'button', hidden:!!editor || viewedCase?.kind !== 'shell',
             onClick:() => {if (viewedCase) editDefinition(viewedCase);}}, '编辑用例'),
-          h('button', {id:'board-tests-hide-case', type:'button', onClick:hideDefinition}, '关闭内容'))),
+          h('button', {id:'board-tests-hide-case', type:'button', onClick:() => {
+            const selected = editor && options.selected();
+            if (selected) showDefinition(selected);
+            else hideDefinition();
+          }}, editor ? '取消编辑' : '收起步骤'))),
       editor ? h(CaseForm, {key:definitionKey, editor,
         add:() => {
           if (editor !== draft || editor.commands.length >= 16) return;
@@ -130,6 +136,7 @@ export function create(host: HTMLElement, options: EditorOptions) {
     definitionKey++;
     paintDefinition();
     options.changed();
+    host.parentElement?.scrollTo({top:0});
   }
   function editDefinition(item: Draft = {}) {
     if (options.editScope() === null) return;
@@ -138,8 +145,9 @@ export function create(host: HTMLElement, options: EditorOptions) {
     const steps = item.commands?.length ? item.commands : [{command:item.script}];
     draft = {item, commands:steps.map(step => ({...step, key:++nextCommandKey})), changes:0, saving:false, status:''};
     paintDefinition();
-    host.querySelector<HTMLInputElement>('#board-tests-case-name')?.focus();
     options.changed();
+    host.parentElement?.scrollTo({top:0});
+    host.querySelector<HTMLInputElement>('#board-tests-case-name')?.focus();
   }
   function hideDefinition() {
     viewedCase = null;
