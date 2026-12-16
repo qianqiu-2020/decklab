@@ -583,7 +583,8 @@ class PackageTests(unittest.TestCase):
             gateway = root / 'native/mcp-gateway'
             collector = [root / 'packaging/decklab-collector.service', root / 'static/root-ssh-policy.sh',
                          root / 'ramboot/ramboot-root.sh', gateway / 'collector_station_linux.go',
-                         gateway / 'collector_config.go', gateway / 'go.sum']
+                         gateway / 'collector_config.go', gateway / 'go.sum',
+                         gateway / 'internal/stationcore/ssh_key_edit.sh', gateway / 'internal/stationflash/import.sha256']
             for package in ('stationentry', 'stationowner', 'stationdriver', 'stationflash', 'stationadb',
                             'stationcore', 'stationpath', 'stationtask', 'stationterm', 'redfish', 'spacemitbmc',
                             'modbusrtu'):

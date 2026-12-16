@@ -17,7 +17,7 @@ interface TabsProps {
   adbEnabled: boolean;
   adbAvailable: boolean;
   sshBusy: boolean;
-  sshSaved: boolean;
+  ssh: {saved: boolean; key?: string};
   open(id: string): void;
   close(id: string): void;
   closeAll(): void;
@@ -26,7 +26,7 @@ interface TabsProps {
   configureSsh(): void;
 }
 
-export function Tabs({tabs, closing, closable, serialOnly, adbEnabled, adbAvailable, sshBusy, sshSaved,
+export function Tabs({tabs, closing, closable, serialOnly, adbEnabled, adbAvailable, sshBusy, ssh,
     open, close, closeAll, connectAdb, connectSsh, configureSsh}: TabsProps) {
   return h(Fragment, null,
     tabs.map(tab => h(Fragment, {key:tab.id},
@@ -43,6 +43,7 @@ export function Tabs({tabs, closing, closable, serialOnly, adbEnabled, adbAvaila
       !serialOnly && h('button', {type:'button', disabled:sshBusy, onClick:connectSsh,
         title:'创建独立 SSH 会话；认证失败后可填写账号和密码'}, '+ SSH 会话'),
       !serialOnly && h('button', {type:'button', disabled:sshBusy, onClick:configureSsh,
-        title:sshSaved ? '修改服务端已保存的 SSH 账号和密码' : '填写 SSH 用户和密码'},
-      sshSaved ? 'SSH 设置 · 已保存' : 'SSH 设置')));
+        title:'管理本板的 SSH 登录方式'},
+      ssh.key === 'ready' ? 'SSH 设置 · 免密' : ssh.key === 'pending' ? 'SSH 设置 · 待验证'
+        : ssh.saved ? 'SSH 设置 · 已保存' : 'SSH 设置')));
 }

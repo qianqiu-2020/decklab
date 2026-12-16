@@ -134,7 +134,7 @@ func validBoardUSBPort(port, serial string) bool {
 }
 
 func validBoardCommandPort(kind, port, serial string) bool {
-	return (remoteBoardCommand(kind) || kind == shellBoardTask) && validBoardUSBPort(port, serial) ||
+	return (remoteBoardCommand(kind) || kind == shellBoardTask || kind == sshEnableKind) && validBoardUSBPort(port, serial) ||
 		(kind == serialBoardTask || kind == sshBoardTask || controlTaskKind(kind) || terminalOpenTaskKind(kind) ||
 			kind == uartIdentifyKind || kind == sshEnableKind || kind == serialRescueKind) && port == ""
 }
@@ -715,12 +715,18 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 		}
 	}
 	if parsed.kind == sshEnableKind {
+		if len(raw) > maxBoardResultBytes {
+			return parsed, invalid
+		}
+		if _, err := strictjson.Decode(raw); err != nil {
+			return parsed, invalid
+		}
 		receipt, ok := parseSSHEnableReceipt(parsed.values["ssh_enable_receipt"])
-		if !ok || len(raw) > maxBoardResultBytes {
+		if !ok {
 			return parsed, invalid
 		}
 		parsed.sshEnable = &receipt
-		parsed.receipt = adbBoardReceipt{Command: sshEnableKind, State: receipt.State, SerialWindow: receipt.SerialWindow}
+		parsed.receipt = adbBoardReceipt{Command: sshEnableKind, State: receipt.State, SerialWindow: receipt.SerialWindow, USBPort: receipt.USBPort}
 		return parsed, nil
 	}
 	if parsed.kind == serialBoardTask {
@@ -743,7 +749,7 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 		return parsed, invalid
 	}
 	switch parsed.receipt.LoginSource {
-	case "", "saved", "profile", "job":
+	case "", "key", "saved", "profile", "job":
 	default:
 		return parsed, invalid
 	}
@@ -777,7 +783,9 @@ func boardRecordedError(value string, cancelled bool) string {
 	switch value {
 	case "串口用例命令退出码非零", "串口用例未找到预期输出", "请先在接口串口终端手动登录 Shell", "用例已更新，重新选择后再运行":
 		return value
-	case "SSH 服务状态回执未确认", "串口未进入可用 Shell，SSH 启用命令未执行":
+	case "SSH 服务状态回执未确认", "串口未进入可用 Shell，SSH 启用命令未执行",
+		SSHKeyStorageError, SSHKeyLoginDenied, SSHKeyWriteFailed, SSHKeyPermissions, SSHKeyNoUser, SSHKeyChanged,
+		SSHKeyUnsupported, SSHKeyVerifyFailed, SSHKeyUnconfirmed, SSHKeyNoConsole:
 		return value
 	case "板卡串口连接已变化，命令未执行", "USB 调试接线配置已变化，命令未执行", "原 USB 调试连接不可用，命令未执行",
 		"板卡已重新启动，命令未执行", "控制机无法准备 ADB 原生命令通道，命令未执行", "控制机无法启动 ADB，命令未执行",
@@ -1000,7 +1008,7 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 				}
 				if row.Kind == sshEnableKind {
 					saved, ok := parseSSHEnableReceipt(raw)
-					if !ok || *saved.StartedAt != *parsed.sshEnable.StartedAt {
+					if !ok || !saved.sameOperation(*parsed.sshEnable) {
 						return false, &QueueFailure{409, "SSH enable receipt start changed"}
 					}
 				}
@@ -1018,7 +1026,9 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 				}
 			}
 			if parsed.sshEnable != nil && parsed.sshEnable.State == "exited" {
-				parsed.values["sshd"] = json.RawMessage(strconv.Quote(parsed.sshEnable.Service))
+				if parsed.sshEnable.KeyAction == "" {
+					parsed.values["sshd"] = json.RawMessage(strconv.Quote(parsed.sshEnable.Service))
+				}
 				parsed.values["ok"] = json.RawMessage(strconv.FormatBool(parsed.sshEnable.successful()))
 			}
 			if err := parsed.receipt.commandFiles.validate(ctx, tx, req.TaskID, actor, serial, parsed.receipt.TitanX != nil, parsed.serial != nil); err != nil {

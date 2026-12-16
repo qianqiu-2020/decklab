@@ -66,7 +66,11 @@ func TestIdentifyPacesWireAndRechecksAttachment(t *testing.T) {
 
 func (f *apiFixture) stagedProbe(t *testing.T, id string, damage bool) string {
 	t.Helper()
-	wire := f.readWireTimeout(t, id, "\"$__decklab_command\"\r", 9*time.Second)
+	return f.stagedProbeTimeout(t, id, damage, 9*time.Second)
+}
+func (f *apiFixture) stagedProbeTimeout(t *testing.T, id string, damage bool, timeout time.Duration) string {
+	t.Helper()
+	wire := f.readWireTimeout(t, id, "\"$__decklab_command\"\r", timeout)
 	lines := strings.Split(strings.TrimSuffix(wire, "\r"), "\r")
 	m := regexp.MustCompile(`'__SD_CHECK_' '([0-9a-f]{24}__)' `).FindStringSubmatch(lines[len(lines)-1])
 	if m == nil || strings.Contains(wire, "eval ") {

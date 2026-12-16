@@ -7,6 +7,15 @@ export interface TransferRates {effective_kib_s?: number; source_kib_s?: number;
 interface TransferLeg {channel?: string; started_at?: number}
 interface TransferProgress extends TransferRoute {transfer?: {source?: TransferLeg; destination?: TransferLeg}}
 export interface ControlRoute {provider?: string; transport?: string; acknowledged?: boolean; serial_written?: boolean; observation?: string}
+export interface SshKeyRequest {ssh_key_action: 'install' | 'remove'; ssh_user: string; ssh_key_fingerprint: string}
+export interface SshEnableReceipt {
+  state?: string;
+  channel?: 'adb' | 'uart';
+  key_action?: 'install' | 'remove';
+  key_user?: string;
+  key_fingerprint?: string;
+  key_status?: string;
+}
 interface TransportStage {phase: string; endpoint?: string}
 export interface TransportTask {
   kind: string;
@@ -20,7 +29,7 @@ export interface TransportTask {
     serial_receipt?: {state?: string};
     adb_receipt?: {state?: string};
     ssh_receipt?: {state?: string};
-    ssh_enable_receipt?: {state?: string};
+    ssh_enable_receipt?: SshEnableReceipt;
     sid?: string;
     desktop_route?: string;
   };
@@ -31,6 +40,7 @@ export interface SerialStep {
   exit_code?:number; expected_matched?:boolean; stdout?:string; stdout_truncated_bytes?:number;
 }
 export interface CommandReceipt {
+  login_source?: 'key' | 'saved' | 'profile' | 'job';
   local_case?:{id:string; revision:number; name:string; steps:SerialStep[]};
   command?: string;
   stdout?: string;
@@ -78,7 +88,7 @@ export interface TaskResult extends TransferRoute {
   adb_receipt?: CommandReceipt;
   ssh_receipt?: CommandReceipt;
   serial_receipt?: CommandReceipt;
-  ssh_enable_receipt?: CommandReceipt;
+  ssh_enable_receipt?: SshEnableReceipt;
   control?: ControlRoute;
   control_result?: string;
   flash_target?: {target_id?: string; target_generation?: string; serial?: string};
@@ -118,7 +128,7 @@ export interface TaskFailure extends Error {
   permanent?: boolean;
   submissionUnknown?: boolean;
 }
-export interface ConnectionOptions {association?: object; recover_from?: string; ssh_user?: string; ssh_password?: string}
+export interface ConnectionOptions extends Partial<SshKeyRequest> {association?: object; recover_from?: string; ssh_password?: string}
 export interface TaskStart extends ConnectionOptions {
   key?: string;
   kind: string;

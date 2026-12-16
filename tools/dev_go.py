@@ -10,14 +10,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 if __package__ is None:
     sys.path.insert(0, str(ROOT))
-from tools.build_native_gateway import REGISTRY_MODULE_FILES, REGISTRY_TAG, SOURCE
+from tools.build_native_gateway import REGISTRY_MODULE_FILES, REGISTRY_TAG, SOURCE, gateway_embedded_input
 
 
 def gateway_sources():
     """Return the gateway's source inputs for a development file watcher."""
     return tuple(sorted(
         path for path in SOURCE.rglob('*')
-        if path.suffix in ('.go', '.mod', '.sum')
+        if (path.suffix in ('.go', '.mod', '.sum') or gateway_embedded_input(SOURCE, path))
         and not path.name.endswith('_test.go')
         and path.relative_to(SOURCE).parts[0] != 'cmd'
     ))

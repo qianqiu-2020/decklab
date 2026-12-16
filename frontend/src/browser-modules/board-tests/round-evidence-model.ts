@@ -14,7 +14,7 @@ export interface TeamCommand extends Receipt {
   phase?: string;
   kind: ReceiptKind;
   identity_channel?: string;
-  login_source?: 'saved' | 'profile' | 'job';
+  login_source?: 'key' | 'saved' | 'profile' | 'job';
   command: string;
   stdout?: string;
   stderr?: string;

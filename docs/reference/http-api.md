@@ -807,10 +807,14 @@ On Windows, USB UCX tracing requires administrator or performance logging
 permissions. A connected endpoint without a verified trace mapping is marked
 `supported: false` and carries no rates.
 
-Device snapshots also include `ssh_settings={saved,user}`. `saved` indicates
+Device snapshots also include `ssh_settings`. `saved` indicates
 whether this device has reusable server-side SSH credentials; `user` is the
 saved username, or the configured profile username when no credentials are
-saved. The password is never returned. Credentials are bound to a known board
+saved. With an active verified key, `user` names the key account. Optional
+`key_status` is `ready`, `pending` or `error`. A readable key record includes
+`key_user` and `key_fingerprint`. The primary station user sees
+`key_management=true` on eligible live boards. No password or private key
+is returned. Credentials are bound to a known board
 serial, independently of its current label, IP address or serial-port name.
 
 ## Archives and history
@@ -859,9 +863,9 @@ fragment and use existing web authentication.
 
 ### Durable serial command receipt
 
-On a DeckLab-managed Linux station, submit `kind=ssh-command` with the board serial, connection ID, request ID, active board lease and shell command. TitanX can supply an optional per-command `ssh_login` with `user` and `password` over the authenticated connection. The collector selects the board's saved login first, then an applicable DeckLab profile, and only uses the job login when neither is available. A rejected local login stops that SSH attempt without trying job credentials. The collector verifies the server host key over the bound ADB connection or the reserved serial console when ADB is unavailable.
+On a DeckLab-managed Linux station, submit `kind=ssh-command` with the board serial, connection ID, request ID, active board lease and shell command. TitanX can supply an optional per-command `ssh_login` with `user` and `password` over the authenticated connection. The collector prefers the board's verified SSH key, then a saved password, then an applicable DeckLab profile. It uses the job login only when none of those are available. A rejected local login stops that SSH attempt without trying job credentials. The collector verifies the server host key over the bound ADB connection or the reserved serial console when ADB is unavailable.
 
-Round evidence includes a phase and channel for each matched command and the receipt of the actual script upload. Read `result.ssh_receipt` on the original task for stdout, stderr and the board exit code. The optional `login_source` field records the selected account source (`saved`, `profile` or `job`) once an SSH connection is attempted. Earlier receipts and failures before this point omit it. An SSH login failure occurs before the command is issued.
+Round evidence includes a phase and channel for each matched command and the receipt of the actual script upload. Read `result.ssh_receipt` on the original task for stdout, stderr and the board exit code. The optional `login_source` field records the selected account source (`key`, `saved`, `profile` or `job`) once an SSH connection is attempted. Earlier receipts and failures before this point omit it. An SSH login failure occurs before the command is issued.
 
 Submit `kind=serial-command` to `POST /api/task-start` with the board identity
 `key`, `serial`, and `connection_id`, the current board `execution_lease`,
@@ -1012,7 +1016,29 @@ session access and the current controlling actor/client. Another page using
 the same web actor still needs explicit takeover. Resize/close/takeover select an SSH
 `sid`; they do not close or resize the physical serial collector.
 
-Default SSH opens use the server-saved account and password for that board when
+### Board SSH key setup
+
+The primary station user may submit `POST /api/task-start` with `kind=ssh-enable`,
+`actor=web`, the current board `key`, `serial`, `connection_id`, a unique
+`request_id`, `ssh_key_action` (`install` or `remove`), `ssh_user` and
+`ssh_key_fingerprint`. Use an empty fingerprint only for the first install.
+For a retry or removal, copy the current fingerprint from `ssh_settings`.
+Reuse an existing execution lease when held. Otherwise the collector requests
+a temporary board lease and refuses a conflicting operation. The direct
+`/api/ssh-enable` action retains its separate service setup behavior.
+
+Read the original task by ID or request ID if the response is lost.
+`result.ssh_enable_receipt` identifies the action, account, public fingerprint,
+channel (`adb` or `uart`) and serial window. Only a completed task with
+`key_status=verified` or `removed` confirms success. A failed verification
+leaves a pending key for re-verification or removal. An unconfirmed dispatch
+keeps the resource hold for recovery. No arbitrary key or command is accepted.
+
+### SSH connection selection
+
+By default a verified board key takes priority. A rejected key or host-key
+mismatch returns `code=ssh-key-failed` on terminal opens and stops the attempt.
+Without a verified key, SSH opens use the server-saved account and password when
 available, with one authentication attempt. Without saved credentials, they try
 the profile password, then the built-in development defaults, skipping duplicates. Only authentication
 denial advances that list; network failures and timeouts stop. An explicit
@@ -1021,8 +1047,8 @@ Authentication failure returns HTTP 502 with `code=ssh-authentication-failed`
 and `ssh_user`, without a password. A failed durable SSH task preserves those
 nonsecret fields in its result so the web UI can offer credential entry.
 
-Successful web connections save the verified pair for an identified board;
-explicit web overrides replace the previous pair only on success. Non-web
+Successful web password connections save the verified pair for an identified board.
+Explicit web overrides replace the previous pair only on success. Non-web
 actors may use saved credentials, but do not update them. Unidentified targets
 do not persist credentials by IP address or COM/tty port. A successful response
 and durable task result include `ssh_credentials_saved` and may include a safe

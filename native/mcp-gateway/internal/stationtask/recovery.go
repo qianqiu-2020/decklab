@@ -92,7 +92,7 @@ func planRecovery(row recoverySnapshot) recoveryPlan {
 			serialRescue := row.Kind == serialRescueKind && operation.SerialRescue &&
 				(strings.HasPrefix(hold.Resource, "control-uart:") || strings.HasPrefix(hold.Resource, "probe-uart:") ||
 					strings.HasPrefix(hold.Resource, "flash-usb:local:"))
-			if hold.State != "recovery" || !(board || remote && strings.HasPrefix(hold.Resource, "board-test-usb:") || download || slot || probe || slotReset || serialRescue) {
+			if hold.State != "recovery" || !(board || (remote || row.Kind == sshEnableKind) && strings.HasPrefix(hold.Resource, "board-test-usb:") || download || slot || probe || slotReset || serialRescue) {
 				return recoveryPlan{Action: "unready"}
 			}
 			if board {

@@ -264,16 +264,31 @@ func (t *terminalJob) ssh(j *job, result object) (*shell, bool, error) {
 	if e := j.stage("reading-ssh-settings"); e != nil {
 		return nil, false, e
 	}
-	saved, e := s.registry.BoardLogin(j.ctx, v.serial())
-	if e != nil {
-		return nil, false, e
+	var key *boardKey
+	var saved *stationtask.BoardLogin
+	var e error
+	if t.login == nil {
+		key, e = s.readBoardKey(v.serial())
+		if e != nil {
+			t.fail["code"], t.fail["ssh_user"] = "ssh-key-failed", ""
+			return nil, false, e
+		}
+		if key != nil && key.Pins == "" {
+			key = nil
+		}
+	}
+	if key == nil {
+		saved, e = s.registry.BoardLogin(j.ctx, v.serial())
+		if e != nil {
+			return nil, false, e
+		}
 	}
 	var revision int64
 	p := s.localProfile(v.serial(), v.a.port.Key)
 	if saved != nil {
 		revision = int64(saved.Revision)
 		p.ssh = credentials{saved.User, saved.Password, true}
-	} else if t.login == nil {
+	} else if t.login == nil && key == nil {
 		var family string
 		p, family, e = s.loginProfile(j.ctx, v, p)
 		if e != nil {
@@ -296,6 +311,8 @@ func (t *terminalJob) ssh(j *job, result object) (*shell, bool, error) {
 		if t.explicitPassword {
 			p.ssh.password = t.login.password
 		}
+	} else if key != nil {
+		auth = "authenticating-ssh-key"
 	} else if saved != nil {
 		auth = "authenticating-ssh-saved"
 	}
@@ -306,6 +323,9 @@ func (t *terminalJob) ssh(j *job, result object) (*shell, bool, error) {
 		return nil, false, e
 	}
 	options := stationadb.SSHOptions{Address: address, Port: 22, User: p.ssh.user, Password: p.ssh.password}
+	if key != nil {
+		options = key.login(address)
+	}
 	wire, e := s.config.SSHTerminal(j.ctx, options, 32, 120, func() error {
 		if e := j.terminalCheck(); e != nil {
 			return e
@@ -313,7 +333,9 @@ func (t *terminalJob) ssh(j *job, result object) (*shell, bool, error) {
 		return j.terminalStage("opening-ssh-terminal", address)
 	})
 	if e != nil {
-		if errors.Is(e, stationadb.ErrSSHLogin) {
+		if key != nil && (errors.Is(e, stationadb.ErrSSHLogin) || errors.Is(e, stationadb.ErrSSHHost)) {
+			t.fail["code"], t.fail["ssh_user"] = "ssh-key-failed", key.User
+		} else if errors.Is(e, stationadb.ErrSSHLogin) {
 			t.fail["code"], t.fail["ssh_user"] = "ssh-authentication-failed", p.ssh.user
 		}
 		return nil, false, e
@@ -325,7 +347,10 @@ func (t *terminalJob) ssh(j *job, result object) (*shell, bool, error) {
 	}
 	result["auto_configured"] = false
 	confirmed, note := false, ""
-	if saved != nil && t.login == nil {
+	if key != nil {
+		// A successful key login must never overwrite the saved password.
+		confirmed = true
+	} else if saved != nil && t.login == nil {
 		current, e := s.registry.Terminal(j.ctx, stationtask.TerminalRequest{Action: "login-metadata", Serial: v.serial()})
 		confirmed = e == nil && current.Login != nil && current.Login.Saved && current.Login.Revision == revision
 		if e != nil {

@@ -377,7 +377,7 @@ func transferRecordedError(message string, cancelled bool) string {
 		"serial transfer acknowledgement timed out", "incomplete serial frame", "serial delivery unconfirmed",
 		"原 USB 调试连接不可用，未执行文件操作", "原板卡连接已变化，未执行文件操作",
 		"板卡或启动编号已变化，未执行文件操作", "无法经本板串口核实 SSH 主机身份和启动编号",
-		"请先在本板的 SSH 设置保存登录信息", "本板 SSH 登录信息无效", "本板暂无可用的 SSH 地址",
+		SSHKeyLoginDenied, SSHKeyStorageError, "请先在本板的 SSH 设置保存登录信息", "本板 SSH 登录信息无效", "本板暂无可用的 SSH 地址",
 		"未读到与本板身份匹配的 SSH 主机公钥", "无法建立经主机公钥验证的 SSH 连接",
 		"本板 SSH 连接或认证失败，请核对 SSH 设置与服务状态",
 		"板卡拒绝了 DeckLab 已保存的 SSH 账号，请在本板的 SSH 设置中重新连接并保存",

@@ -159,6 +159,9 @@ func (s *Station) submit(r request) (object, error) {
 	var digest string
 	if isTerminalJob(kind) || kind == "ssh-enable" {
 		if _, ok := r.data["request_id"]; !ok {
+			if _, keySetup := r.data["ssh_key_action"]; kind == "ssh-enable" && keySetup {
+				return nil, problem(400, "配置 SSH 免密登录需要请求编号")
+			}
 			id = randomID()
 			r.data["request_id"] = id
 		}
@@ -237,7 +240,8 @@ func (s *Station) submit(r request) (object, error) {
 		if !r.owner {
 			return nil, problem(403, "只有主访问身份可以启用 SSH")
 		}
-		if !r.only() {
+		_, keySetup := r.data["ssh_key_action"]
+		if !keySetup && !r.only() {
 			return nil, problem(400, "invalid SSH enable request")
 		}
 		if !v.live() || v.serial() == "" || text(r.data, "serial") != v.serial() {
@@ -245,7 +249,12 @@ func (s *Station) submit(r request) (object, error) {
 		}
 		doc = r.operationInput()
 		j.run = (*job).enableSSH
-		j.temporaryLease = r.path == "ssh-enable" && a.Proof == nil
+		if keySetup {
+			if err := j.configureBoardKey(); err != nil {
+				return nil, err
+			}
+		}
+		j.temporaryLease = (keySetup || r.path == "ssh-enable") && a.Proof == nil
 	case "ssh-connect", "adb-connect":
 		e = j.terminalJob()
 	default:
@@ -281,6 +290,18 @@ func (s *Station) submit(r request) (object, error) {
 	if own := v.a.input.owner(); own != nil && !r.owns(own) {
 		return nil, problem(423, "serial input already owned")
 	}
+	// Reserve before discovering the identity channel, without blocking the
+	// job pool. An accepted worker takes over the release in execute.
+	if j.temporaryLease {
+		if e = j.acquireTemporaryLease(); e != nil {
+			return nil, e
+		}
+		defer func() {
+			if j.id == "" {
+				j.releaseTemporaryLease()
+			}
+		}()
+	}
 	if j.prepare != nil {
 		if e = j.prepare(j); e != nil {
 			return nil, e
@@ -312,11 +333,6 @@ func (j *job) launch() (string, error) {
 	if err := j.s.grants.CheckActor(j.r.ctx, j.r.actor, j.r.generation); err != nil {
 		return "", err
 	}
-	if j.temporaryLease {
-		if e := j.acquireTemporaryLease(); e != nil {
-			return "", e
-		}
-	}
 	var result stationtask.Accepted
 	var e error
 	if j.accept != nil {
@@ -329,7 +345,6 @@ func (j *job) launch() (string, error) {
 		result, e = j.s.registry.Admit(j.r.ctx, j.admission)
 	}
 	if e != nil || result.Replayed {
-		j.releaseTemporaryLease()
 		return result.TaskID, e
 	}
 	j.id = result.TaskID

@@ -185,9 +185,25 @@
   .ssh-credentials-target{font-family:var(--font-mono);overflow-wrap:anywhere}
   .ssh-credentials-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0}
   .ssh-credentials-fields label{display:grid;gap:6px;color:var(--ink-2);font-size:12px}
-  .ssh-credentials-fields input{width:100%;padding:10px;border:1px solid var(--line-strong);border-radius:8px;
+  .ssh-credentials-fields input,#ssh-key-user{width:100%;min-width:0;padding:10px;border:1px solid var(--line-strong);border-radius:8px;
     background:var(--surface-2);color:var(--ink);font:13px var(--font-mono)}
-  #ssh-credentials-status:empty,#ssh-root-copy-status:empty{display:none}
+  #ssh-key-setup{padding-block:16px;margin-bottom:16px;border-block:1px solid var(--line)}
+  .ssh-key-head,.ssh-key-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+  .ssh-key-head,.ssh-password-title{font-size:14px}
+  #ssh-key-state{font-size:12px;color:var(--ink-2)}
+  #ssh-key-state[data-verified="true"],#ssh-key-status.ssh-key-notice{color:var(--live)}
+  #ssh-key-status.ssh-key-warning,#ssh-key-remove,#ssh-key-confirm{color:var(--dead)}
+  #ssh-key-status{margin-bottom:0;overflow-wrap:anywhere}
+  .ssh-key-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;margin-top:12px}
+  .ssh-key-row label,.ssh-key-fingerprint{font-size:12px;color:var(--ink-2)}
+  #ssh-key-user[readonly]{padding-inline:0;border-color:transparent;background:none}
+  .ssh-key-row button,.ssh-key-actions button,.ssh-credentials-dialog .ft-actions button{min-height:36px}
+  .ssh-key-fingerprint{display:flex;gap:10px;margin:8px 0;align-items:baseline}
+  .ssh-key-fingerprint span{flex:none}
+  .ssh-key-fingerprint code{overflow-wrap:anywhere;font:12px/1.6 var(--font-mono)}
+  .ssh-key-actions{margin-top:10px;justify-content:flex-end}
+  .ssh-key-actions button,.ssh-password-title~form #ssh-credentials-connect{border-color:var(--line-strong)}
+  .ssh-key-actions:empty,#ssh-key-status:empty,#ssh-credentials-saved-status:empty,#ssh-credentials-status:empty,#ssh-root-copy-status:empty{display:none}
   .ssh-root-guide{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
   .ssh-root-guide summary{cursor:pointer;color:var(--ink-2);font-size:13px}
   .ssh-root-step{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:18px;font-size:12px}
@@ -195,6 +211,11 @@
   .ssh-root-guide pre{max-width:100%;overflow:auto;padding:10px 12px;border:1px solid var(--line);border-radius:8px;
     background:var(--surface-2);color:var(--ink);font:11px/1.65 var(--font-mono);white-space:pre}
   @media(max-width:520px){.ssh-credentials-dialog{padding:18px}.ssh-credentials-fields{grid-template-columns:1fr}
+    .ssh-key-row{grid-template-columns:auto minmax(0,1fr)}
+    .ssh-key-row button{grid-column:1/-1}
+    .ssh-key-fingerprint{display:grid;gap:3px}
+    .ssh-key-fingerprint code{font-size:11px}
+    .ssh-credentials-dialog .ft-actions{flex-wrap:wrap}
     .ssh-root-step{flex-wrap:wrap}}
   .ia-details{padding:10px 12px;background:var(--ground);border:1px solid var(--line);border-radius:8px}
   .ia-details>div{display:grid;grid-template-columns:90px minmax(0,1fr);gap:10px;padding:5px 0;font-size:12px}
@@ -1925,6 +1946,9 @@ dialog :is(button,input,textarea,select){max-width:100%}
   .console-layout:has(>#ssh-credentials-dialog[open],>#desktop-connection:not([hidden])){
     grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,1fr)}
   .console-layout>.ssh-credentials-dialog,.console-layout>.desktop-connection{border-left:0;border-top:1px solid var(--line)}
+  /* Keep the serial input reachable when the step-by-step password guide is open. */
+  .console-layout>.ssh-credentials-dialog[open]:has(#ssh-key-setup):not(:has(#ssh-root-guide[open])){
+    position:fixed;inset:0;z-index:40;height:100dvh;border:0}
 }
 
 .wiring-dialog { width: min(52rem, 95vw); padding: 1rem; max-height: 88vh; }

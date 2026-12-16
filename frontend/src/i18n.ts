@@ -1348,6 +1348,66 @@
     '本机系统键未锁定，可点 Win / Super。': 'System keys are not captured. Use Win / Super.',
     '向远端发送 Windows 或 Super 键': 'Send the Windows or Super key to the remote desktop',
     'SSH 设置': 'SSH settings', '填写 SSH 用户和密码': 'Enter SSH username and password',
+    '管理本板的 SSH 登录方式': 'Manage SSH sign-in methods for this board',
+    'SSH 设置 · 免密': 'SSH settings · key', 'SSH 设置 · 待验证': 'SSH settings · unverified',
+    'SSH 免密登录': 'Passwordless SSH', '密码登录': 'Password sign-in', '使用密码连接': 'Connect with password',
+    '免密连接': 'Connect with key', '配置并验证': 'Set up and verify', '重新配置并验证': 'Set up and verify again',
+    '移除公钥': 'Remove public key', '确认移除公钥': 'Confirm removal', '板上账号': 'Board account',
+    '公钥指纹': 'Public key fingerprint', '配置通道': 'Setup channel', '密钥状态': 'Key status',
+    '配置 SSH 免密登录': 'Set up passwordless SSH', '移除 SSH 公钥': 'Remove SSH public key',
+    '使用工位密钥验证 SSH': 'Authenticate SSH with the station key', 'SSH 登录来源': 'SSH login source',
+    'DeckLab 工位密钥': 'DeckLab station key', 'DeckLab 本板已保存账号': 'Saved DeckLab account for this board',
+    'DeckLab 默认配置': 'DeckLab default settings', 'TitanX 作业账号': 'TitanX job account',
+    '已验证': 'Verified', '待验证': 'Awaiting verification', '处理中': 'In progress', '配置异常': 'Configuration error',
+    '需要检查': 'Needs attention', '已移除': 'Removed', '登录验证失败': 'Sign-in verification failed',
+    '板卡身份已变化': 'Board identity changed', '权限不足': 'Insufficient permissions', '板上账号不存在': 'Account not found on board',
+    '缺少系统工具': 'Missing system tools', '工位存储异常': 'Station storage error', '公钥记录已变化': 'Public key entry changed',
+    '工位将公钥写入板上账号，私钥只保存在本工位。验证通过后，终端和已授权任务优先用密钥登录。':
+      'The station adds a public key to the board account and keeps the private key here. After verification, terminals and authorized tasks use this key first.',
+    '优先使用已授权的 USB ADB，不可用时尝试串口。需要目标账号、root 或免密 sudo 权限。保留已有密码和 SSH 服务配置。':
+      'Setup uses authorized USB ADB first, then the serial console if needed. It requires the target account, root or passwordless sudo. Existing passwords and SSH server settings stay unchanged.',
+    '密码连接成功后，服务端会保存此账号和密码。已启用的密钥仍优先使用。':
+      'A successful password sign-in saves the account and password on the server. An enabled key still takes priority.',
+    '只移除此工位在该账号下的公钥。已建立的会话保持连接，后续连接恢复使用原有登录设置。':
+      'Only this station’s public key will be removed from the account. Existing sessions stay connected. New sessions will use the previous sign-in settings.',
+    '无法读取工位密钥。请检查工位存储权限，再打开 SSH 设置。':
+      'Could not read the station key. Check station storage permissions and reopen SSH settings.',
+    '正在配置公钥并验证 SSH 登录…': 'Setting up the public key and verifying SSH sign-in…',
+    '正在移除本工位的公钥…': 'Removing this station’s public key…',
+    '公钥尚未验证。请核对 SSH 服务和账号权限，再重新配置或移除。':
+      'The public key is unverified. Check the SSH service and account permissions, then retry or remove the key.',
+    '请先查看原任务并确认板端操作已停止，避免重复提交。':
+      'Review the original task and confirm the operation has stopped on the board before submitting again.',
+    '请重新打开本板的 SSH 设置': 'Reopen SSH settings for this board',
+    '配置 SSH 免密登录需要请求编号': 'A request ID is required to set up passwordless SSH.',
+    '请核对 SSH 用户名和密钥状态': 'Check the SSH username and key status.',
+    '只有工位主用户可以配置 SSH 免密登录': 'Only the station owner can set up passwordless SSH.',
+    '请在已识别板卡的 SSH 设置中配置免密登录': 'Open SSH settings on an identified board to set up passwordless SSH.',
+    '板端身份或启动编号已变化，命令未执行': 'The board identity or boot ID changed. The command did not run.',
+    '本板暂无可用的 SSH 地址': 'This board has no available SSH address.',
+    '未读到与本板身份匹配的 SSH 主机公钥': 'Could not read an SSH host key matching this board.',
+    '请输入有效的 Linux 用户名，最多 64 个字符，不能包含空格。': 'Enter a valid Linux username of up to 64 characters without spaces.',
+    'SSH 登录验证通过，后续连接将优先使用密钥。': 'SSH sign-in verified. New connections will use the key first.',
+    '已移除此工位的公钥。': 'This station’s public key was removed.',
+    '任务已完成，当前设置与回执不一致，请刷新核对。': 'The task completed, but current settings differ from the receipt. Refresh and check them.',
+    '工位的 SSH 配置已更新，请核对当前账号和指纹。': 'SSH settings changed. Check the current account and fingerprint.',
+    '工位无法读取或更新本板的 SSH 密钥，请检查工位数据目录和文件权限':
+      'Could not read or update this board’s SSH key. Check the station data directory and file permissions.',
+    '免密登录失败，请在本板的 SSH 设置重新配置或移除密钥':
+      'Key sign-in failed. Reconfigure or remove the key in SSH settings for this board.',
+    '未能更新本板的 SSH 公钥，请检查用户主目录、.ssh 目录及 authorized_keys 的权限':
+      'Could not update the public key. Check permissions on the user’s home directory, .ssh and authorized_keys.',
+    '当前通道无权更新目标账号的公钥，请使用该账号、root 或已授权的免密 sudo':
+      'Cannot update the public key through this channel. Use the target account, root or authorized passwordless sudo.',
+    '板上未找到该 SSH 账号或主目录，请核对用户名': 'Account or home directory not found on the board. Check the username.',
+    '本板 SSH 密钥或账号已变化，请刷新 SSH 设置后再操作': 'The key or account changed. Refresh SSH settings first.',
+    '板端缺少配置公钥所需的系统工具，请检查 getent、flock、stat、mktemp 和 base64':
+      'Missing tools on the board. Check getent, flock, stat, mktemp and base64.',
+    '公钥已写入，SSH 登录验证未通过。请核对 IP、SSH 服务和公钥登录策略，再重新配置或移除密钥':
+      'The public key was added, but sign-in failed. Check the IP, SSH service and public key policy, then reconfigure or remove the key.',
+    '公钥操作结果未确认，请先核对原任务与板端状态': 'Public key operation unconfirmed. Review the original task and board state.',
+    '无法使用串口核对本板身份，请检查 USB ADB 或串口登录状态':
+      'Could not verify the board over serial. Check USB ADB or the serial login.',
     'SSH 认证失败，请填写账号和密码后重试': 'SSH authentication failed; enter a username and password to retry',
     '连接成功后，服务端按已识别设备保存账号和密码，后续连接自动使用；不修改板端账号。': 'After a successful connection, the server saves the credentials for this identified board and reuses them next time. The board account is unchanged.',
     '服务端已保存此设备的 SSH 账号；如需更改，请重新填写账号和密码。密码不会回传到页面。': 'The server has saved this board\'s SSH credentials. To change them, enter a username and password again. The saved password is never sent back to the page.',

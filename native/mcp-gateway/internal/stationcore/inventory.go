@@ -239,6 +239,9 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 		if !degraded && !restricted && !v.byPort() && (v.live() || owner && v.b != nil) {
 			if settings, err := s.sshMetadata(ctx, v); err == nil {
 				ssh = settings
+				if owner && v.b != nil && v.live() && !s.config.simulated {
+					ssh["key_management"] = true
+				}
 			} else {
 				degraded = true
 			}

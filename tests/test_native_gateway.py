@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import ANY, patch
 
 from tools.build_native_gateway import SOURCE, collector_go_inputs, gateway_source_inputs, verify_gateway, sha256
+from tools.dev_go import gateway_sources
 
 
 def package_gateway_fixture(platform, output, notices, *, ubuntu=False, station_registry=False):
@@ -26,6 +27,13 @@ def package_gateway_fixture(platform, output, notices, *, ubuntu=False, station_
 
 
 class GatewayPackageTests(unittest.TestCase):
+    def test_key_setup_program_is_a_gateway_input(self):
+        name = 'internal/stationcore/ssh_key_edit.sh'
+        program = SOURCE / name
+        self.assertIn(program, gateway_sources())
+        files = gateway_source_inputs(station_registry=True)['files']
+        self.assertEqual(files['native/mcp-gateway/' + name], sha256(program))
+
     def test_collector_build_receipt_uses_selected_modules_and_ignores_web_checksums(self):
         with tempfile.TemporaryDirectory() as work, patch('tools.build_native_gateway.SOURCE', Path(work)):
             lock = Path(work) / 'registry-slice.sum'

@@ -1,5 +1,7 @@
 const {h, render, Fragment, createRef} = window.preact;
 import type {Session} from './model';
+import type {SshKeyRequest, Task, TaskFailure, TaskResult} from '../tasks/model';
+import {KeyPanel, keyConfirmed, keyPrompt, validKeyUser, type KeyPrompt, type SshSettings} from './ssh-key';
 const {byId: $, fetch, showTerminalStatus} = window.DeckLabUI;
 
 interface SessionTarget {
@@ -11,7 +13,8 @@ interface SessionTarget {
 }
 interface SshBoard {
   label?: string; dev?: string; serial?: string;
-  ssh_settings?: {saved?: boolean; user?: string; needs_credentials?: boolean; os_family?: string};
+  management_mode?: string; connection_id?: string;
+  ssh_settings?: SshSettings;
 }
 interface SshCredentials {ssh_user: string; ssh_password: string}
 interface SshResult {
@@ -27,20 +30,23 @@ interface SshOptions<View extends SessionTarget> {
   stageSerialCommand(command: string): string;
   copyText(text: string, silent: boolean): boolean;
   run(view: View, credentials?: SshCredentials): Promise<SshResult | null>;
+  manageKey(view: View, request: SshKeyRequest): Promise<TaskResult | null>;
+  showTasks(view: View, id?: string): void;
   refreshTabs(): void;
   showFailure(view: View, text: string, taskId?: string): void;
   adopt(view: View, key: string, serial?: string): void;
   sessions(): Session[];
   open(sid: string): void;
-  poll(): void;
+  poll(): Promise<void> | void;
 }
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-function CredentialFields({message, user, password, cancel}: {
+function CredentialFields({message, user, password, cancel, keyMode, busy}: {
   message: string; user: import('preact').Ref<HTMLInputElement>; password: import('preact').Ref<HTMLInputElement>;
+  keyMode: boolean; busy: boolean;
   cancel(): void;
 }) {
   return h(Fragment, null,
@@ -52,7 +58,8 @@ function CredentialFields({message, user, password, cancel}: {
     h('p', {id:'ssh-credentials-status', role:'status'}, message),
     h('div', {className:'ft-actions'},
       h('button', {id:'ssh-credentials-cancel', type:'button', onClick:cancel}, '取消'),
-      h('button', {id:'ssh-credentials-connect', className:'pri', type:'submit'}, '使用此账号连接')));
+      h('button', {id:'ssh-credentials-connect', className:keyMode ? '' : 'pri', disabled:busy, type:'submit'},
+        keyMode ? '使用密码连接' : '使用此账号连接')));
 }
 
 const rootGuideSteps = [
@@ -99,20 +106,45 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
   const connecting = new Map<View['connectionId'], {view: View}>();
   type Prompt = {
     view: View; connectionId: View['connectionId']; title: string; savedStatus: string;
+    key?: KeyPrompt; serial?: string;
     message: string; guideOpen: boolean; script?: string; preview?: AbortController; guideNotice: string;
   };
   let prompt: Prompt | null = null;
 
   function paintPrompt() {
     const state = prompt;
+    const key = state?.key;
     render(h(Fragment, null,
       h('div', {className:'agent-share-head'}, h('strong', {id:'ssh-credentials-title'}, 'SSH 连接设置'),
         h('button', {id:'ssh-credentials-close', type:'button', 'aria-label':'关闭', onClick:close}, '关闭')),
-      h('p', {id:'ssh-credentials-target', className:'ssh-credentials-target', 'data-i18n-ignore':''}, state?.title || ''),
-      h('p', {id:'ssh-credentials-intro'}, '连接成功后，服务端按已识别设备保存账号和密码，后续连接自动使用；不修改板端账号。'),
-      h('p', {id:'ssh-credentials-saved-status'}, state?.savedStatus || ''),
+      h('p', {key:state?.connectionId, id:'ssh-credentials-target', className:'ssh-credentials-target',
+        'data-i18n-ignore':''}, state?.title || ''),
+      state && key && h(KeyPanel, {
+        model:key,
+        connect:() => {
+          if (!currentKey(state, key) || key.status !== 'ready') return;
+          close();
+          void connect(state.view);
+        },
+        configure:action => { void manageKey(state, key, action); },
+        confirm:remove => {
+          if (!currentKey(state, key)) return;
+          key.confirm = remove;
+          paintPrompt();
+        },
+        tasks:() => {
+          if (!isOpen(state)) return;
+          close();
+          options.showTasks(state.view, key.taskId);
+        },
+      }),
+      key && h('strong', {className:'ssh-password-title'}, '密码登录'),
+      h('p', {id:'ssh-credentials-intro'}, key
+        ? '密码连接成功后，服务端会保存此账号和密码。已启用的密钥仍优先使用。'
+        : '连接成功后，服务端按已识别设备保存账号和密码，后续连接自动使用；不修改板端账号。'),
+      h('p', {id:'ssh-credentials-saved-status'}, !key && state?.savedStatus || ''),
       h('form', {id:'ssh-credentials-form', onSubmit:submit},
-        h(CredentialFields, {message:state?.message || '', user, password, cancel:close})),
+        h(CredentialFields, {message:state?.message || '', user, password, cancel:close, keyMode:!!key, busy:!!key?.busy})),
       h(SshRootGuide, {
         open:!!state?.guideOpen, loading:!!state?.preview, script:state?.script || '', notice:state?.guideNotice || '',
         toggle:open => {
@@ -139,11 +171,12 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
     const board = options.board(view.key);
     const config = board?.ssh_settings;
     const manual = config?.needs_credentials === true;
-    return {saved:!!board?.serial && config?.saved === true, manual, family:config?.os_family,
+    return {saved:!!board?.serial && config?.saved === true, key:readKey(view)?.status, manual, family:config?.os_family,
       user:manual ? '' : (typeof config?.user === 'string' && config.user) || view.sshUserHint || 'root'};
   }
   function isOpen(state: Prompt | null): state is Prompt {
-    return !!state && state === prompt && options.currentConnection(state.view, state.connectionId);
+    return !!state && state === prompt && (!state.key || state.serial === state.view.serial)
+      && options.currentConnection(state.view, state.connectionId);
   }
   function close() {
     prompt?.preview?.abort();
@@ -153,7 +186,7 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
     paintPrompt();
     if (dialog.open) dialog.close();
   }
-  function open(previous: View | null, username?: string, message = '') {
+  function open(previous: View | null, username?: string, message = '', keyError = false) {
     if (!previous || previous.connecting || !options.currentConnection(previous, previous.connectionId)) return;
     const view = options.selectTerminalSerial();
     if (!view || view.key !== previous.key || !options.currentConnection(view, previous.connectionId)) return;
@@ -164,13 +197,110 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
     const savedStatus = !board.serial ? '连接时先核实设备身份，确认后按板号保存账号。'
       : config.saved ? '服务端已保存此设备的 SSH 账号；如需更改，请重新填写账号和密码。密码不会回传到页面。'
         : '此设备尚未保存 SSH 账号；首次连接成功后自动保存。';
-    prompt = {view, connectionId:view.connectionId, title:board.label || board.dev || view.key,
-      savedStatus, message, guideOpen:false, guideNotice:''};
+    const key = readKey(view);
+    if (key && keyError) { key.error = message; message = ''; }
+    const title = (board.label || board.dev || view.key) + (key ? ' · SN ' + view.serial : '');
+    prompt = {view, connectionId:view.connectionId, serial:view.serial, title, savedStatus, key, message, guideOpen:false, guideNotice:''};
     paintPrompt();
     dialog.open = true;
+    dialog.scrollTop = 0;
     if (user.current) {
       user.current.value = username || config.user;
-      user.current.focus();
+      if (!key || message || key.status === 'error') user.current.focus();
+      else $(key.status === 'ready' ? 'ssh-key-connect' : 'ssh-key-user').focus();
+    }
+  }
+
+  function readKey(view: View) {
+    const board = options.board(view.key);
+    if (!view.serial || !view.connectionId || board?.serial !== view.serial || board.connection_id !== view.connectionId
+        || board.management_mode === 'port' || board.ssh_settings?.key_management !== true) return;
+    return keyPrompt(board.ssh_settings);
+  }
+
+  function currentKey(state: Prompt, key: KeyPrompt) {
+    if (!isOpen(state) || key !== state.key || key.busy || key.unknown || state.view.connecting
+        || connecting.has(state.connectionId)) return false;
+    const live = readKey(state.view);
+    if (!live || key.status !== live.status || key.fingerprint !== live.fingerprint || key.status && key.user !== live.user) {
+      check();
+      return false;
+    }
+    return key.status !== 'error';
+  }
+
+  async function manageKey(state: Prompt, key: KeyPrompt, action: SshKeyRequest['ssh_key_action']) {
+    if (!currentKey(state, key) || action === 'remove' && (!key.confirm || !key.fingerprint)) return;
+    if (!validKeyUser(key.user)) {
+      key.error = '请输入有效的 Linux 用户名，最多 64 个字符，不能包含空格。';
+      paintPrompt();
+      $('ssh-key-user').focus();
+      return;
+    }
+    const request = {ssh_key_action:action, ssh_user:key.user, ssh_key_fingerprint:key.fingerprint};
+    key.confirm = false;
+    key.busy = action;
+    key.error = key.notice = key.taskId = undefined;
+    if (password.current) password.current.value = '';
+    connecting.set(state.connectionId, {view:state.view});
+    state.view.connecting = true;
+    options.refreshTabs();
+    paintPrompt();
+    let receipt: TaskResult['ssh_enable_receipt'];
+    try {
+      const result = await options.manageKey(state.view, request);
+      if (keyConfirmed(request, result)) receipt = result?.ssh_enable_receipt;
+      else key.unknown = true;
+    } catch (cause) {
+      const failure = cause as TaskFailure;
+      key.error = errorMessage(cause);
+      key.taskId = failure.taskId;
+      const task = failure.task as Task | undefined;
+      key.unknown = failure.submissionUnknown || task?.outcome === 'unknown'
+        || task?.result?.ssh_enable_receipt?.state === 'unconfirmed';
+    } finally {
+      await options.poll();
+      connecting.delete(state.connectionId);
+      state.view.connecting = false;
+      if (options.currentConnection(state.view, state.connectionId)) options.refreshTabs();
+      if (isOpen(state) && state.key === key) {
+        const live = readKey(state.view);
+        if (!live) { close(); return; }
+        if (!live.status) live.user = key.user;
+        if (receipt) {
+          if (action === 'install' && live.status === 'ready' && live.fingerprint === receipt.key_fingerprint && live.user === key.user)
+            live.notice = 'SSH 登录验证通过，后续连接将优先使用密钥。';
+          else if (action === 'remove' && !live.status)
+            live.notice = '已移除此工位的公钥。';
+          else {
+            live.unknown = true;
+            live.error = '任务已完成，当前设置与回执不一致，请刷新核对。';
+          }
+        } else {
+          live.error = key.error;
+          live.taskId = key.taskId;
+          live.unknown = key.unknown;
+        }
+        state.key = live;
+        paintPrompt();
+      }
+    }
+  }
+
+  function check() {
+    const state = prompt;
+    if (!state) return;
+    if (!isOpen(state)) { close(); return; }
+    if (!state.key || state.key.busy) return;
+    const live = readKey(state.view);
+    if (!live) { close(); return; }
+    if (state.key.status !== live.status || state.key.fingerprint !== live.fingerprint || live.status && state.key.user !== live.user) {
+      live.unknown = state.key.unknown;
+      live.taskId = state.key.taskId;
+      live.error = state.key.error;
+      live.notice = '工位的 SSH 配置已更新，请核对当前账号和指纹。';
+      state.key = live;
+      paintPrompt();
     }
   }
 
@@ -200,7 +330,8 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
       if (result.ssh_credentials_saved) {
         const board = options.board(view.key);
         const username = submittedUser || settings(view).user;
-        if (board?.serial) board.ssh_settings = {saved:true, user:username};
+        if (board?.serial && board.ssh_settings?.key_status !== 'ready')
+          board.ssh_settings = {...board.ssh_settings, saved:true, user:username, needs_credentials:false};
         view.sshUserHint = username;
       }
       if (result.device_key) options.adopt(view, result.device_key, result.serial);
@@ -225,7 +356,10 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
       }
       options.showFailure(view, error.submissionUnknown ? ' 连接可能仍在后台执行，请先查看任务记录'
         : ' 失败：' + errorMessage(cause), error.taskId);
-      if (!error.submissionUnknown && (result?.code === 'ssh-authentication-failed' || result?.code === 'ssh-credentials-required')) {
+      if (!error.submissionUnknown && result?.code === 'ssh-key-failed') {
+        view.connecting = false;
+        open(view, result.ssh_user, errorMessage(cause), true);
+      } else if (!error.submissionUnknown && (result?.code === 'ssh-authentication-failed' || result?.code === 'ssh-credentials-required')) {
         view.connecting = false;
         view.sshUserHint = result.ssh_user || view.sshUserHint;
         const required = result.code === 'ssh-credentials-required';
@@ -253,7 +387,8 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
   function submit(event: SubmitEvent) {
     event.preventDefault();
     const state = prompt;
-    if (!isOpen(state) || state.view.connecting) { close(); return; }
+    if (!isOpen(state)) { close(); return; }
+    if (state.view.connecting) return;
     const username = user.current?.value.trim();
     if (!username) {
       state.message = '请填写 SSH 用户名';
@@ -298,7 +433,7 @@ function create<View extends SessionTarget>(options: SshOptions<View>) {
   dialog.addEventListener('cancel', close);
   dialog.addEventListener('close', () => { if (!dialog.open) close(); });
   paintPrompt();
-  return {settings, open, close, connect, followArchive, check() { if (prompt && !isOpen(prompt)) close(); }};
+  return {settings, open, close, connect, followArchive, check};
 }
 
 export {create};

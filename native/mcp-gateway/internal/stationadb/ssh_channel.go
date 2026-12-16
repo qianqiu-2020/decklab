@@ -21,6 +21,8 @@ type SSHOptions struct {
 	Port           int
 	User, Password string
 	LoginSource    string
+	Signer         ssh.Signer `json:"-"`
+	HostKeys       string     `json:"-"` // Pinned during enrollment, also used for the interactive PTY.
 }
 
 var (
@@ -33,13 +35,7 @@ func (o SSHOptions) request() sshRequest {
 	return sshRequest{Address: o.Address, Port: o.Port, User: o.User, Password: o.Password}
 }
 
-// Host keys come from the selected serial or USB connection, not the
-// destination address. Mismatched keys fail before password authentication.
-func PrepareSSH(ctx context.Context, o SSHOptions, public string) (Channel, error) {
-	req := o.request()
-	if !req.validLogin() {
-		return nil, ErrSSHConnect
-	}
+func hostKeyRows(public string) [][]string {
 	var keys [][]string
 	for _, line := range strings.Split(public, "\n") {
 		f := strings.Fields(line)
@@ -47,7 +43,59 @@ func PrepareSSH(ctx context.Context, o SSHOptions, public string) (Channel, erro
 			keys = append(keys, f[:2])
 		}
 	}
-	cfg, e := sshPinnedConfig(req, keys)
+	return keys
+}
+
+// HostKeyPins discards probe output, host comments and unparseable lines.
+// Only public host keys may be retained for future terminal connections.
+func HostKeyPins(public string) string {
+	var pins strings.Builder
+	for _, row := range hostKeyRows(public) {
+		line := strings.Join(row, " ") + "\n"
+		key, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(line))
+		if err == nil && len(options) == 0 && len(rest) == 0 && key.Type() == row[0] {
+			pins.Write(ssh.MarshalAuthorizedKey(key))
+		}
+	}
+	return pins.String()
+}
+
+func (o SSHOptions) pinnedConfig(req sshRequest, public string) (*ssh.ClientConfig, error) {
+	keys := hostKeyRows(public)
+	if o.Signer == nil && o.LoginSource != "key" {
+		return sshPinnedConfig(req, keys)
+	}
+	if o.Signer == nil || o.HostKeys == "" || o.Password != "" {
+		return nil, ErrSSHHost
+	}
+	// Commands must match both the live USB/UART proof and an enrolled
+	// server key. An image change needs explicit re-enrollment.
+	pins := make(map[string]bool)
+	for _, row := range hostKeyRows(o.HostKeys) {
+		pins[strings.Join(row, " ")] = true
+	}
+	matched := keys[:0]
+	for _, row := range keys {
+		if pins[strings.Join(row, " ")] {
+			matched = append(matched, row)
+		}
+	}
+	cfg, err := sshPinnedConfig(req, matched)
+	if err != nil {
+		return nil, ErrSSHHost
+	}
+	cfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(o.Signer)}
+	return cfg, nil
+}
+
+// Host keys come from the selected serial or USB connection, not the
+// destination address. Mismatched keys fail before authentication.
+func PrepareSSH(ctx context.Context, o SSHOptions, public string) (Channel, error) {
+	req := o.request()
+	if !req.validLogin() {
+		return nil, ErrSSHConnect
+	}
+	cfg, e := o.pinnedConfig(req, public)
 	if e != nil {
 		return nil, e
 	}

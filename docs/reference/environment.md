@@ -198,10 +198,11 @@ The fallback profile and environment supply the remaining cases. A rejection
 ends the login attempt. Set custom accounts for individual systems under
 **System settings → Serial & login → Login defaults**.
 
-A normal SSH connection first uses
-the account and password saved on the server for that board's serial. Saved
-credentials are attempted once; authentication rejection opens credential entry
-instead of replacing them with a default password. Without saved credentials,
+A normal SSH connection first uses the verified station key for this board.
+If key authentication or host verification fails, the connection stops.
+Without a verified key, the service uses the account and password saved
+for that board's serial. An authentication rejection opens credential entry.
+Without saved credentials,
 the service tries the profile password, then the built-in development defaults, without
 repeating duplicate values. Only an explicit authentication rejection advances
 that list; network failures and timeouts stop the attempt. Requests with an
@@ -209,7 +210,24 @@ explicit `ssh_user` or `ssh_password` use only those overridden credentials.
 
 ### Remembered SSH credentials
 
-After a web connection succeeds, the server saves the verified account and
+The primary station user can open **SSH settings → Passwordless SSH** on a
+connected, identified board and select **Set up and verify** for an existing
+Linux account. This writes one public key via USB ADB or the serial console.
+It requires permission to modify that account's authorized keys. It leaves
+SSH service policy and the existing password unchanged. The station verifies
+the server key, boot ID and account over a new SSH connection before enabling
+the identity. Authorized sessions and jobs can then use it without receiving
+the private key. A reflash that changes the server keys requires verification
+again. **Remove public key** removes only the matching entry and leaves
+existing sessions connected.
+
+The collector stores a separate Ed25519 seed and verified public host keys
+per board serial under `<DECKLAB_BASE>/ssh-keys/`. These private files are
+unencrypted. Protect the directory and backups like the registry. On Unix
+the directory is mode 0700 and key files are mode 0600. On Windows, restrict
+the service directory using its host ACLs.
+
+After a web password connection succeeds, the server saves the verified account and
 password for an identified device. This also remembers the working default
 password on the first successful connection. Later connections reuse it after
 service restart, replugging or a USB-port change, once the same device identity
@@ -229,7 +247,7 @@ credential saving fails, the established SSH session remains available and the
 response reports that the credentials were not saved. Reusing the saved pair
 does not rewrite it.
 
-Credentials are stored in the private `ssh_credentials` table of
+Passwords are stored in the private `ssh_credentials` table of
 `<DECKLAB_BASE>/registry.sqlite3`, separately from public device metadata and task
 history. They are stored as plaintext so the service can authenticate again.
 On Unix, the registry and its WAL/SHM files use owner-only permissions (0600);

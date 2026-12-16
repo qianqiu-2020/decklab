@@ -10,6 +10,7 @@ module.exports = async function runSshChecks({evaluate, rpc, address, out, posts
   for(let n=0;n<30 && !await evaluate('document.querySelector("#ssh-credentials-dialog").open');n++)await delay(50);
   assert.equal(await evaluate('document.querySelector("#ssh-credentials-dialog").open'),true);
   assert.equal(await evaluate('document.querySelector("#ssh-credentials-user").value'),'root');
+  assert.equal(await evaluate('document.querySelector("#ssh-key-setup") === null'),true,'pending ports cannot configure SSH keys');
   assert.equal(await evaluate('document.querySelector("#ssh-credentials-password").type'),'password');
   assert.equal(sshConnectPosts.length,1);
   assert.equal(sshConnectPosts[0].connection_id,'test-unprovisioned-demo');
@@ -135,8 +136,12 @@ module.exports = async function runSshChecks({evaluate, rpc, address, out, posts
   assert.equal(await evaluate('document.querySelector("#ssh-credentials-dialog").open'),false);
   assert.equal(await evaluate('document.querySelector("#ssh-credentials-password").value'),'');
   const rememberedBoard = fixtures.find(device => device.key === 'musepi2');
+  const keyBoard = fixtures.find(device => device.key === 'milkv2');
+  const beforeKey = keyBoard.ssh_settings;
+  keyBoard.ssh_settings = {saved:false, user:'', os_family:'debian', needs_credentials:true, key_management:true};
   assert.deepEqual(rememberedBoard.ssh_settings,{saved:true,user:'ubuntu'});
   await evaluate('Array.from(document.querySelectorAll("#d-tabs button")).find(button=>button.textContent.startsWith("SSH 设置")).click()');
+  assert.equal(await evaluate('document.querySelector("#ssh-key-setup") === null'),true,'credential access does not imply key management');
   assert.equal(await evaluate('document.querySelector("#ssh-credentials-user").value'),'ubuntu');
   assert.equal(await evaluate('document.querySelector("#ssh-credentials-password").value'),'');
   assert.ok(await evaluate('document.querySelector("#ssh-credentials-saved-status").textContent.includes("已保存")'));
@@ -204,6 +209,7 @@ module.exports = async function runSshChecks({evaluate, rpc, address, out, posts
   await evaluate('document.querySelector("#ssh-credentials-form").requestSubmit()');
   await delay(100);
   assert.equal(sshConnectPosts.length,beforeStaleSubmit,'stale form must not submit credentials for a replacement connection');
+  await require('./browser_ssh_keys')({evaluate, rpc, out, board:keyBoard, beforeKey});
   await evaluate(`document.querySelector('[data-key="milkv2"]').click();
     const fetchBeforeSsh = window.fetch;
     window.fetch = function (url, options) {

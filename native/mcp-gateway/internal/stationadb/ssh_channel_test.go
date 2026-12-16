@@ -27,7 +27,7 @@ func TestSSHChannelHandshakeAndDispatch(t *testing.T) {
 		}
 		return s
 	}
-	for _, mode := range []string{"pinned", "different-key", "login-denied", "cancel"} {
+	for _, mode := range []string{"pinned", "different-key", "login-denied", "cancel", "public-key", "key-denied"} {
 		t.Run(mode, func(t *testing.T) {
 			l, e := net.Listen("tcp", "127.0.0.1:0")
 			if e != nil {
@@ -49,6 +49,23 @@ func TestSSHChannelHandshakeAndDispatch(t *testing.T) {
 				}
 				return nil, nil
 			}}
+			opts := SSHOptions{Address: address.IP.String(), Port: address.Port, User: "fixture", Password: password}
+			if mode == "public-key" || mode == "key-denied" {
+				opts.LoginSource, opts.Password, opts.Signer = "key", "", makeSigner()
+				opts.HostKeys = HostKeyPins("serial=fixture\n" + keys + "not a host key\n")
+				if opts.HostKeys != keys {
+					t.Fatal("host pins not canonical")
+				}
+				server.PublicKeyCallback = func(meta ssh.ConnMetadata, pub ssh.PublicKey) (*ssh.Permissions, error) {
+					if meta.User() != opts.User || !bytes.Equal(pub.Marshal(), opts.Signer.PublicKey().Marshal()) || mode == "key-denied" {
+						return nil, fmt.Errorf("denied")
+					}
+					return nil, nil
+				}
+				if _, err := PrepareSSH(t.Context(), opts, string(ssh.MarshalAuthorizedKey(makeSigner().PublicKey()))); err != ErrSSHHost {
+					t.Fatal("key sent to a replacement host", err)
+				}
+			}
 			server.AddHostKey(signer)
 			done := make(chan bool, 1)
 			called := make(chan struct{})
@@ -63,7 +80,7 @@ func TestSSHChannelHandshakeAndDispatch(t *testing.T) {
 				conn.SetDeadline(time.Now().Add(4 * time.Second))
 				remote, channels, requests, e := ssh.NewServerConn(conn, server)
 				if e != nil {
-					ok = mode == "different-key" || mode == "login-denied"
+					ok = mode == "different-key" || mode == "login-denied" || mode == "key-denied"
 					return
 				}
 				defer remote.Close()
@@ -102,7 +119,13 @@ func TestSSHChannelHandshakeAndDispatch(t *testing.T) {
 			}()
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			ch, e := PrepareSSH(ctx, SSHOptions{Address: address.IP.String(), Port: address.Port, User: "fixture", Password: password}, keys)
+			ch, e := PrepareSSH(ctx, opts, keys)
+			if mode == "key-denied" {
+				if e != ErrSSHLogin || offered.Load() || !<-done {
+					t.Fatal("key refusal fell back to a different login", e)
+				}
+				return
+			}
 			if mode == "different-key" || mode == "login-denied" {
 				if e == nil || mode == "login-denied" && e != ErrSSHLogin || mode == "different-key" && e != ErrSSHHost || offered.Load() != (mode == "login-denied") || !<-done {
 					t.Fatal("wrong authentication boundary", e)

@@ -31,6 +31,29 @@ export function createTaskDrawer(options: TaskUIOptions) {
     var refreshed = false;
     var payload: TaskStart = { key: ctx.key, serial: ctx.serial, connection_id: ctx.connectionId,
       kind: kind, actor: 'web' };
+    if (kind === 'ssh-enable') {
+      const {serial, connectionId} = ctx;
+      if (!serial || !connectionId || !extra?.ssh_key_action || !extra.ssh_user || typeof extra.ssh_key_fingerprint !== 'string')
+        throw new Error('请重新打开本板的 SSH 设置');
+      // Never send password drafts or allow a missing action to become a service setup.
+      payload.request_id = taskRequestId();
+      payload.ssh_key_action = extra.ssh_key_action;
+      payload.ssh_user = extra.ssh_user;
+      payload.ssh_key_fingerprint = extra.ssh_key_fingerprint;
+      const matches = (task: Task) => task.targets?.length === 1 && task.targets[0].connection_id === connectionId
+        && (task.targets[0].resolved_serial || task.targets[0].serial) === serial;
+      return client.start<Task>(payload, task => {
+        if (task.kind !== kind || task.request_id !== payload.request_id || !matches(task))
+          throw Object.assign(new Error('任务响应与请求不匹配'), {submissionUnknown:true});
+        if (!refreshed || !active(task)) { refreshed = true; refresh(); }
+      }, undefined, {query:new URLSearchParams({serial, connection_id:connectionId}), matches, requireMatchingSubmission:true})
+        .catch((cause: unknown) => {
+          const failure = taskError(cause);
+          // After acceptance an interrupted lookup cannot prove that the write stopped.
+          if (!failure.task && (refreshed || !failure.result)) failure.submissionUnknown = true;
+          throw failure;
+        });
+    }
     if (extra && Object.prototype.hasOwnProperty.call(extra, 'association')) payload.association = extra.association;
     if (kind === 'adb-connect' && extra?.recover_from) {
       payload.recover_from = extra.recover_from;

@@ -30,7 +30,7 @@ interface Options {
   canConnectAdb?(view: View): boolean;
   owns(controller: Controller | null | undefined): boolean;
   connectSsh(view: View): void;
-  sshSaved(view: View): boolean;
+  sshSettings(view: View): {saved: boolean; key?: string};
   openSshSettings(view: View): void;
   setInputMode(view: View): void;
   updateState(view: View, receipt: ControlReceipt): void;
@@ -178,7 +178,7 @@ export function create(options: Options) {
       serialOnly,
       adbEnabled:adbEnabled || !!view.adbConnecting,
       adbAvailable:options.canConnectAdb?.(view) ?? (adbEnabled && !view.adbConnecting),
-      sshSaved:options.sshSaved(view), sshBusy:!!view.connecting,
+      ssh:options.sshSettings(view), sshBusy:!!view.connecting,
       open(id) { if (options.isCurrent(view)) options.open(id); },
       close(id) {
         const session = sessions.find(item => item.sid === id);

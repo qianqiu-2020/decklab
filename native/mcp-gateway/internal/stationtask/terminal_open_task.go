@@ -41,7 +41,7 @@ func terminalOpenPhase(kind, phase string) bool {
 		return true
 	case "selecting-ssh-address", "reading-ssh-address-from-console", "found-ssh-address",
 		"reusing-ssh-session", "reading-ssh-settings", "ssh-credentials-needed", "authenticating-ssh-explicit",
-		"authenticating-ssh-saved", "authenticating-ssh-default", "opening-ssh-terminal":
+		"authenticating-ssh-saved", "authenticating-ssh-key", "authenticating-ssh-default", "opening-ssh-terminal":
 		return kind == sshOpenTask
 	case "listing-adb-usb", "matching-adb-board", "verified-adb-port", "verified-moved-adb-port", "opening-adb-terminal",
 		"checking-adbd-over-serial", "adb-serial-evidence-unavailable", "adbd-running", "adbd-not-running",
@@ -58,7 +58,7 @@ func validTerminalOpenEndpoint(serial string, step terminalOpenStep) bool {
 		return true
 	}
 	switch step.Phase {
-	case "found-ssh-address", "authenticating-ssh-explicit", "authenticating-ssh-saved", "authenticating-ssh-default",
+	case "found-ssh-address", "authenticating-ssh-explicit", "authenticating-ssh-saved", "authenticating-ssh-key", "authenticating-ssh-default",
 		"opening-ssh-terminal":
 		_, err := netip.ParseAddr(step.Endpoint)
 		return err == nil && len(step.Endpoint) <= 80
@@ -164,7 +164,7 @@ func applyTerminalOpenFailure(raw json.RawMessage, kind string, value map[string
 	}
 	if failure.Code != "" || failure.User != nil {
 		switch {
-		case kind == sshOpenTask && (failure.Code == "ssh-authentication-failed" || failure.Code == "ssh-credentials-required"):
+		case kind == sshOpenTask && (failure.Code == "ssh-authentication-failed" || failure.Code == "ssh-credentials-required" || failure.Code == "ssh-key-failed"):
 			if failure.User == nil || len(*failure.User) > 512 || strings.ContainsFunc(*failure.User, unicode.IsControl) {
 				return invalidTerminalOpenTask
 			}
@@ -191,6 +191,8 @@ func terminalOpenError(kind string, cancelled bool, value map[string]json.RawMes
 		return "terminal connection cancelled"
 	}
 	switch string(value["code"]) {
+	case `"ssh-key-failed"`:
+		return SSHKeyLoginDenied
 	case `"ssh-authentication-failed"`:
 		return "SSH 认证失败，请填写 SSH 用户和密码后重试"
 	case `"ssh-credentials-required"`:

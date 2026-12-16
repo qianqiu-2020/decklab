@@ -107,3 +107,58 @@ func TestSSHEnableJournalBindsOriginalUARTAndRequiresObservedState(t *testing.T)
 		})
 	}
 }
+
+func TestSSHKeyJournal(t *testing.T) {
+	conn, admission := boardJournalFixture(t)
+	admission.Kind = sshEnableKind
+	admission.ConnectionID = strings.Repeat("a", 24)
+	if _, err := conn.ExecContext(t.Context(), "UPDATE connection_identities SET connection_id=?", admission.ConnectionID); err != nil {
+		t.Fatal(err)
+	}
+	id := claimBoardJournalTask(t, conn, admission)
+	fingerprint := "SHA256:" + strings.Repeat("A", 43)
+	result := func(done bool, extra string) json.RawMessage {
+		state := "running"
+		if done {
+			state = "exited"
+			extra += `,"finished_at":7,"end_off":1`
+		}
+		return json.RawMessage(fmt.Sprintf(`{"cleanup_confirmed":%t,"ssh_enable_receipt":{"state":%q,"started_at":4,
+			"serial_window":{"connection_id":%q,"start_off":1},"key_action":"install",
+			"key_user":"tester","key_fingerprint":%q,"channel":"adb","usb_port":%q%s}}`,
+			done, state, admission.ConnectionID, fingerprint, admission.USBPort, extra))
+	}
+	issue := boardTransition{desktopTransition: desktopTransition{TaskID: id, Event: "issue"}, Proof: admission.Proof}
+	for _, extra := range []string{`,"key_status":"verified"`, `,"sshd":"active"`, `,"key_data":"test"`, `,"key_user":"guest"`} {
+		issue.Result = result(false, extra)
+		_, err := changeBoard(t.Context(), conn, issue)
+		checkDesktopFailure(t, err, 400)
+	}
+	issue.Result = result(false, "")
+	if ok, err := changeBoard(t.Context(), conn, issue); err != nil || !ok {
+		t.Fatal("valid key setup refused", err)
+	}
+	exit := result(true, `,"key_status":"verified"`)
+	update := boardTransition{desktopTransition: desktopTransition{TaskID: id, Event: "update", Outcome: "observed"}}
+	for old, replacement := range map[string]string{
+		"tester": "guest", fingerprint: "SHA256:" + strings.Repeat("B", 43),
+		admission.USBPort: "1-8", `"started_at":4`: `"started_at":2`,
+	} {
+		update.Result = json.RawMessage(strings.Replace(string(exit), old, replacement, 1))
+		_, err := changeBoard(t.Context(), conn, update)
+		checkDesktopFailure(t, err, 409)
+	}
+	update.Result = result(true, `,"key_status":"removed"`)
+	_, err := changeBoard(t.Context(), conn, update)
+	checkDesktopFailure(t, err, 400)
+	update.Result = result(true, `,"key_status":"verification-failed"`)
+	if ok, err := changeBoard(t.Context(), conn, update); err != nil || !ok {
+		t.Fatal("failed verification was not recorded", err)
+	}
+	update.Event, update.Outcome = "complete", ""
+	_, err = changeBoard(t.Context(), conn, update)
+	checkDesktopFailure(t, err, 400)
+	update.Result = exit
+	_, err = changeBoard(t.Context(), conn, update)
+	checkDesktopFailure(t, err, 409)
+}

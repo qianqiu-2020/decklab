@@ -3,9 +3,39 @@
 package stationweb
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 )
+
+func TestSSHKeySetupRequiresStationOwner(t *testing.T) {
+	var admissions int
+	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var data object
+		if r.URL.Path != "/api/task-start" || r.Header.Get("X-DeckLab-Owner") != "1" ||
+			json.NewDecoder(r.Body).Decode(&data) != nil || data["kind"] != "ssh-enable" ||
+			data["ssh_key_action"] != "install" || data["ssh_user"] != "lab" || data["ssh_key_fingerprint"] != "" {
+			t.Error("incorrect key enrollment request")
+		}
+		admissions++
+		reply(w, 202, object{"ok": true})
+	}, nil)
+	invoke := func(token string, status int) {
+		r := bearer(request("/api/task-start", `{"kind":"ssh-enable","actor":"web","key":"port","serial":"ok","connection_id":"link","request_id":"key-setup-1","ssh_key_action":"install","ssh_user":"lab","ssh_key_fingerprint":""}`), token)
+		r.Header.Set("X-DeckLab-Owner", "1")
+		call(t, s, r, status)
+	}
+	invoke("test password only", 202)
+	for _, scope := range []string{"connection", "device", "all"} {
+		invoke(issue(t, s, scope, "operator"), 403)
+		if scope != "connection" {
+			invoke(issue(t, s, scope, "maintainer"), 403)
+		}
+	}
+	if admissions != 1 {
+		t.Fatal("unexpected number of key setup requests", admissions)
+	}
+}
 
 func TestSSHConnectUsesAuthenticatedOwnerOnly(t *testing.T) {
 	var observed []string

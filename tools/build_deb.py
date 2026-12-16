@@ -28,7 +28,9 @@ from tools.build_desktop_worker import DESKTOP_RUNTIME, MACHINES, verify as veri
 from tools.native_station_assets import BROWSER, copy_assets, SCRIPTS
 from tools.check_native_install import inventory as installation_inventory
 from tools import native_catalog
-from tools.build_native_gateway import PACKAGE_STATION_REGISTRY, REGISTRY_MODULE_FILES, build as build_gateway
+from tools.build_native_gateway import (
+    PACKAGE_STATION_REGISTRY, REGISTRY_MODULE_FILES, build as build_gateway, gateway_embedded_input,
+)
 from tools.build_terminal_worker import stage_worker
 from tools import build_visual_runner
 from tools.frontend_assets import prepare_frontend
@@ -53,7 +55,7 @@ NATIVE_COLLECTOR_PACKAGES = (
 def module_sources(gateway, packages):
     for name in packages:
         for path in (gateway / 'internal' / name).rglob('*'):
-            if path.is_file() and (path.suffix in ('.go', '.c', '.h', '.s', '.S') or path.name.endswith('_target.py')):
+            if path.is_file() and (path.suffix in ('.go', '.c', '.h', '.s', '.S') or gateway_embedded_input(gateway, path)):
                 if not path.name.endswith('_test.go'):
                     yield path
 

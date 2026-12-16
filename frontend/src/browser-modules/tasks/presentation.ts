@@ -11,6 +11,7 @@ const stages = {'checking-probe-settings':'检查探测设置', 'acquiring-conso
   'reusing-ssh-session':'复用已有 SSH 会话', 'reading-ssh-settings':'读取 SSH 连接设置',
   'ssh-credentials-needed':'等待用户提供 SSH 凭据', 'authenticating-ssh-explicit':'使用本次填写的账号验证 SSH',
   'authenticating-ssh-saved':'使用已保存的账号验证 SSH', 'authenticating-ssh-default':'使用默认连接设置验证 SSH',
+  'authenticating-ssh-key':'使用工位密钥验证 SSH',
   'opening-ssh-terminal':'打开 SSH 终端', 'listing-adb-usb':'枚举 ADB 连接（显示优先探测路径）',
   'matching-adb-board':'从 ADB 回读板卡序列号和启动编号', 'verified-adb-port':'确认 ADB 端口',
   'verified-moved-adb-port':'核实板卡已换到新 USB 端口', 'opening-adb-terminal':'打开 ADB 终端',
@@ -51,6 +52,13 @@ const stages = {'checking-probe-settings':'检查探测设置', 'acquiring-conso
   'team-results-unconfirmed':'TitanX 计划已结束，轮次结果待核对',
   'board-test-round':'正在执行用例轮次', 'board-test-completed':'用例轮次已结束'};
 export function phaseLabel(phase?: string) { return lookup(stages, phase); }
+const loginSources = {key:'DeckLab 工位密钥', saved:'DeckLab 本板已保存账号', profile:'DeckLab 默认配置', job:'TitanX 作业账号'};
+export function sshLoginLabel(source?: string) {
+  const label = lookup(loginSources, source);
+  if (!label) return '';
+  const t = (s: string) => window.DeckLabI18n?.translate(s) || s;
+  return t('SSH 登录来源') + ' · ' + t(label);
+}
 const transferNames = {'file-upload':'上传文件', 'file-download':'下载文件', 'file-copy':'板间复制'};
 export function fileTransferName(task: Task) {
   return lookup(transferNames, task.kind);
@@ -86,7 +94,7 @@ const stageTransports = {
   'sending-probe':'串口', 'waiting-probe-response':'串口',
   'adbd-running':'串口', 'adbd-not-running':'串口', 'adb-gadget-detached':'串口', 'adb-gadget-configured':'串口',
   'adb-usb-transport-closed':'串口', 'adbd-restart-acknowledged':'串口', 'adbd-restart-unconfirmed':'串口',
-  'authenticating-ssh-explicit':'SSH', 'authenticating-ssh-saved':'SSH',
+  'authenticating-ssh-explicit':'SSH', 'authenticating-ssh-saved':'SSH', 'authenticating-ssh-key':'SSH',
   'authenticating-ssh-default':'SSH', 'opening-ssh-terminal':'SSH', 'reusing-ssh-session':'SSH',
   'verified-adb-port':'USB ADB', 'verified-moved-adb-port':'USB ADB', 'opening-adb-terminal':'USB ADB',
   'reading-board-serial':'USB Fastboot', 'board-usb-identity-verified':'USB Fastboot',
@@ -111,11 +119,14 @@ export function taskTransportRoute(task: TransportTask) {
     (['issued','unknown','observed','verified'].includes(task.outcome || '') || receipt.state === 'exited')
     && !['checking', 'unavailable', 'auth-failed'].includes(receipt.state || '');
   const route = (task.progress?.stages || []).map(step => taskStageTransport(task, step.phase)).filter(Boolean);
+  const setup = coveredCommand(result.ssh_enable_receipt) ? result.ssh_enable_receipt : undefined;
   const recorded = [
     taskControlTransport(task),
+    setup ? setup.channel === 'adb' ? 'USB ADB' : '串口' : '',
+    setup?.key_status === 'verified' || setup?.key_status === 'verification-failed' ? 'SSH' : '',
     coveredCommand(result.adb_receipt) || (result.sid && task.kind === 'adb-connect') ? 'USB ADB' : '',
     coveredCommand(result.ssh_receipt) || (result.sid && task.kind === 'ssh-connect') ? 'SSH' : '',
-    coveredCommand(result.serial_receipt) || coveredCommand(result.ssh_enable_receipt) ? '串口' : '',
+    coveredCommand(result.serial_receipt) ? '串口' : '',
     task.flash_targets?.length && ['issued', 'acknowledged', 'observed', 'verified'].includes(task.outcome || '')
       && ['flash', 'ram-boot', 'flash-inspect', 'flash-preview'].includes(task.kind) ? 'USB Fastboot' : '',
   ];
@@ -136,7 +147,9 @@ const taskNames = {
   'hardware-reset':'硬件复位', 'hardware-enter-download':'进入下载模式', 'hardware-flash':'外部刷机',
   flash:'刷机', 'flash-inspect':'刷机预检', 'flash-preview':'预览刷写范围', 'ram-boot':'内存启动',
 };
-export function taskName(task: {kind: string; result?: {action?: string; operation?: string}}) {
+export function taskName(task: {kind: string; result?: {action?: string; operation?: string; ssh_enable_receipt?: {key_action?: string}}}) {
   if (task.result?.operation === 'identify-batch') return '批量识别';
+  if (task.result?.ssh_enable_receipt?.key_action === 'install') return '配置 SSH 免密登录';
+  if (task.result?.ssh_enable_receipt?.key_action === 'remove') return '移除 SSH 公钥';
   return lookup(transferNames, task.kind) || desktopActionLabel(task) || lookup(taskNames, task.kind) || task.kind;
 }

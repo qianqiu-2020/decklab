@@ -44,7 +44,7 @@ const runningBoardResult = `{"cleanup_confirmed":false,"adb_receipt":{"command":
 const exitedBoardResult = `{"cleanup_confirmed":true,"adb_receipt":{"command":"printf fixture","state":"exited","usb_port":"1-2.3","stdout":"fixture","stderr":"","exit_code":0,"stdout_truncated_bytes":9007199254740993}}`
 
 func TestBoardLoginSource(t *testing.T) {
-	for _, source := range []string{"saved", "profile", "job", "other"} {
+	for _, source := range []string{"key", "saved", "profile", "job", "other"} {
 		for _, kind := range []string{"ssh_receipt", "adb_receipt"} {
 			raw := fmt.Sprintf(`{%q:{"command":"true","state":"auth-failed","login_source":%q}}`, kind, source)
 			result, err := readBoardResult(json.RawMessage(raw))

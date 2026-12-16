@@ -118,14 +118,22 @@ func (t *sshTerminal) Resize(rows, cols int) error {
 	return t.session.WindowChange(rows, cols)
 }
 
-// Interactive login retains the existing board-reflash behavior. The command
-// and file-transfer code always uses PrepareSSH and the verified host key.
+// Password sessions retain the existing board-reflash behavior. A managed
+// signing key is only offered to the host verified at enrollment.
 func OpenSSHTerminal(ctx context.Context, o SSHOptions, rows, cols int, check func() error) (Terminal, error) {
 	req := o.request()
 	if !req.validLogin() || !validGrid(rows, cols) {
 		return nil, ErrSSHConnect
 	}
-	ch, e := connectSSH(ctx, req, interactiveConfig(req))
+	cfg := interactiveConfig(req)
+	if o.Signer != nil || o.LoginSource == "key" {
+		var err error
+		cfg, err = o.pinnedConfig(req, o.HostKeys)
+		if err != nil {
+			return nil, err
+		}
+	}
+	ch, e := connectSSH(ctx, req, cfg)
 	if e != nil {
 		return nil, e
 	}

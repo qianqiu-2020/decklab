@@ -1,6 +1,7 @@
 import type {RoundInspection, TeamCommand, TeamRound} from './round-evidence-model';
 import {roundStates, type Round} from './run-model';
 import {PlanDetails, type ReceiptKind} from './team-catalogue';
+import {sshLoginLabel} from '../tasks/presentation';
 
 const {h, Fragment} = window.preact;
 
@@ -58,7 +59,6 @@ function TeamEvidence({data, states, plan}: {data: TeamRound; states: Record<str
       ...(data.warnings || []).map((warning, index) => h('p', {key:index}, warning)));
   }
   const identityChannels: Record<string, string> = {uart:'UART 串口',adb:'ADB'};
-  const loginSources = {saved:'DeckLab 本板已保存账号', profile:'DeckLab 默认配置', job:'TitanX 作业账号'};
   const label = (step: TeamCommand) => (step.scope === 'reservation' ? '同次占用 · ' : step.round ? '' : '作业共用 · ') +
     (phases[step.phase || ''] || '板端命令') + ' · ' + (channelNames[step.kind] || '通道未知') + ' · ' +
     (Number.isInteger(step.exit_code) ? '退出码 ' + step.exit_code : states[step.state] || step.state);
@@ -75,8 +75,7 @@ function TeamEvidence({data, states, plan}: {data: TeamRound; states: Record<str
       (commands.some(step => step.phase === 'upload') ? '' : '\n上传脚本 · 无匹配回执'), true) : null,
     ...commands.map(step => logSection(step.id, label(step), [
       step.identity_channel && '板号核对通道 · ' + (identityChannels[step.identity_channel] || step.identity_channel),
-      step.kind === 'ssh-command' && step.login_source && loginSources[step.login_source] &&
-        'SSH 登录来源 · ' + loginSources[step.login_source],
+      step.kind === 'ssh-command' && sshLoginLabel(step.login_source),
       '命令\n' + step.command,
       (step.kind === 'serial-command' ? '串口合并输出' : '标准输出') + '\n' + (step.stdout || '（空）'),
       step.kind !== 'serial-command' && '标准错误\n' + (step.stderr || '（空）'),

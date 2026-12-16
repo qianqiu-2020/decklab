@@ -94,6 +94,11 @@ func TestNativeADBInteractive(t *testing.T) {
 }
 
 func TestNativeSSHInteractive(t *testing.T) {
+	t.Run("password", func(t *testing.T) { checkSSHInteractive(t, false) })
+	t.Run("key", func(t *testing.T) { checkSSHInteractive(t, true) })
+}
+
+func checkSSHInteractive(t *testing.T, useKey bool) {
 	_, p, e := ed25519.GenerateKey(rand.Reader)
 	if e != nil {
 		t.Fatal(e)
@@ -114,6 +119,29 @@ func TestNativeSSHInteractive(t *testing.T) {
 		}
 		return nil, errors.New("denied")
 	}}
+	options := SSHOptions{Address: addr.IP.String(), Port: addr.Port, User: "fixture", Password: "sample"}
+	if useKey {
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := ssh.NewSignerFromKey(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		options.Signer, options.LoginSource, options.Password = client, "key", ""
+		if _, err = OpenSSHTerminal(t.Context(), options, 32, 120, func() error { return nil }); err != ErrSSHHost {
+			t.Fatal("key login without pinned host", err)
+		}
+		options.HostKeys = string(ssh.MarshalAuthorizedKey(key.PublicKey()))
+		config.PasswordCallback = nil
+		config.PublicKeyCallback = func(m ssh.ConnMetadata, pub ssh.PublicKey) (*ssh.Permissions, error) {
+			if m.User() != options.User || ssh.FingerprintSHA256(pub) != ssh.FingerprintSHA256(client.PublicKey()) {
+				return nil, errors.New("unexpected user key")
+			}
+			return nil, nil
+		}
+	}
 	config.AddHostKey(key)
 	done := make(chan error, 1)
 	go func() {
@@ -162,7 +190,7 @@ func TestNativeSSHInteractive(t *testing.T) {
 		}()
 	}()
 	checked := false
-	ch, e := OpenSSHTerminal(t.Context(), SSHOptions{Address: addr.IP.String(), Port: addr.Port, User: "fixture", Password: "sample"}, 32, 120, func() error { checked = true; return nil })
+	ch, e := OpenSSHTerminal(t.Context(), options, 32, 120, func() error { checked = true; return nil })
 	if e != nil {
 		t.Fatal(e)
 	}

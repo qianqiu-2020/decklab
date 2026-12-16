@@ -2,6 +2,7 @@ import {active, createClient, lookup, stateLabel, taskError} from './client';
 import type {BoardContext, CommandReceipt, SerialWindow, Task, TaskContext} from './model';
 import {confirm} from './recovery';
 import {SerialSteps} from './serial-steps';
+import {sshLoginLabel} from './presentation';
 
 interface CommandUIOptions {
   byId: (id: string) => HTMLElement;
@@ -106,6 +107,7 @@ export function createCommandReceipt(options: CommandUIOptions) {
         h('form', {method:'dialog'}, h('button', {type:'submit'}, '关闭'))),
       h('p', {id:'adb-command-board', className:'log-note'}, view.board),
       h('p', {id:'adb-command-status', className:'log-note', role:'status'}, view.watchError || commandStatus(task, latest, transport)),
+      task.kind === 'ssh-command' && latest.login_source && h('p', {className:'log-note'}, sshLoginLabel(latest.login_source)),
       h('section', {id:'adb-command-receipt', hidden:!latest.command},
         h('details', {id:'adb-command-original', open:view.originalOpen,
           onToggle:(event: import('preact').TargetedEvent<HTMLDetailsElement>) => { view.originalOpen = event.currentTarget.open; }},

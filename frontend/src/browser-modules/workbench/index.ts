@@ -201,7 +201,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     owns: ownsInput,
     open: switchSession, connectAdb: adbConnection.connect, canConnectAdb: adbConnection.canConnect,
     connectSsh: function (ctx) { ssh.connect(ctx); },
-    sshSaved: function (ctx) { return ssh.settings(ctx).saved; },
+    sshSettings: function (ctx) { return ssh.settings(ctx); },
     openSshSettings: function (ctx) { ssh.open(ctx); },
     setInputMode: function (ctx) { if (isCurrent(ctx)) inputMode.render(ctx); },
     updateState: function (ctx, receipt) { if (isCurrent(ctx)) terminalView.updateState(ctx, receipt); },
@@ -225,6 +225,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       wiringEntry.devices(boards);
       serialIdentify.refresh();
       batchInput.refresh();
+      ssh.check();
     },
     getView: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
@@ -233,7 +234,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       identity.followArchive(view, board);
       ssh.followArchive(previous, board, terminalView.current);
     },
-    renderInfo: function (info, board) { identity.check(); probeSettings.check(); ssh.check(); renderInfo(info, board); },
+    renderInfo: function (info, board) { identity.check(); probeSettings.check(); renderInfo(info, board); },
     loadSessions: loadSessions, loadActivity: loadActivity,
     updateInputOwner(view, owner, transition) {
       if (!isCurrent(view)) return;
@@ -501,6 +502,8 @@ import {mountWorkbenchToolbar} from './toolbar';
     },
     stageSerialCommand: stageSerialCommand, copyText: copyText,
     run: function (ctx, credentials) { return taskUI.run('ssh-connect', ctx, credentials); },
+    manageKey: (ctx, request) => taskUI.run('ssh-enable', ctx, request),
+    showTasks: (ctx, id) => { if (id) diagnostics.task(ctx, id); else records.open('tasks'); },
     refreshTabs: renderTabs, showFailure: showTaskStatus, adopt: adoptKey,
     sessions: sessionList.sessions, open: switchSession, poll: pollDevices
   });

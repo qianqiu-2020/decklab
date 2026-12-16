@@ -92,6 +92,13 @@ def collector_go_inputs(go, build_args, invocation, station_registry):
     return {'arguments': arguments, 'environment': environment, 'modules': modules, 'checksums': checksums}
 
 
+def gateway_embedded_input(root, path):
+    """Keep the development watcher and build receipts aware of go:embed inputs."""
+    return (path.relative_to(root).as_posix() in ('internal/stationflash/import.sha256',
+                                                 'internal/stationcore/ssh_key_edit.sh')
+            or path.parent.name == 'stationdesktop' and path.name.endswith('_target.py'))
+
+
 def gateway_source_inputs(project=None, *, station_registry=False):
     """Fingerprint the station and MCP Go inputs, independent of checkout EOLs."""
     root = SOURCE if project is None else project / 'native/mcp-gateway'
@@ -100,9 +107,8 @@ def gateway_source_inputs(project=None, *, station_registry=False):
     module_files = ('go.mod', 'go.sum') + (REGISTRY_MODULE_FILES if station_registry else ())
     paths = {f'native/mcp-gateway/{name}': root / name for name in module_files}
     for path in root.rglob('*'):
-        if (path.relative_to(root).as_posix() == 'internal/stationflash/import.sha256'
-                or path.suffix in ('.go', '.c', '.cc', '.cpp', '.h', '.s', '.S', '.syso') and not path.name.endswith('_test.go')
-                or path.parent.name == 'stationdesktop' and path.name.endswith('_target.py')):
+        if (gateway_embedded_input(root, path)
+                or path.suffix in ('.go', '.c', '.cc', '.cpp', '.h', '.s', '.S', '.syso') and not path.name.endswith('_test.go')):
             paths[f'native/mcp-gateway/{path.relative_to(root).as_posix()}'] = path
     paths.update({'tools/build_native_gateway.py': recipe, 'packaging/visual-static-linux-amd64.json': static})
     files = {}

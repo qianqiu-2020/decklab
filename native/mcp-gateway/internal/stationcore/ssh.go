@@ -70,6 +70,13 @@ func (s *Station) boardLogin(ctx context.Context, v view, custom *credentials) (
 	if cfg.Address == "" {
 		return cfg, problem(409, "本板暂无可用的 SSH 地址")
 	}
+	key, e := s.readBoardKey(v.serial())
+	if e != nil {
+		return cfg, e
+	}
+	if key != nil && key.Pins != "" {
+		return key.login(cfg.Address), nil
+	}
 	saved, e := s.registry.BoardLogin(ctx, v.serial())
 	if e != nil {
 		return cfg, e
@@ -111,6 +118,17 @@ func (s *Station) sshMetadata(ctx context.Context, v view) (object, error) {
 		m["os_family"] = family
 	}
 	if v.serial() != "" {
+		key, err := s.readBoardKey(v.serial())
+		if err != nil {
+			m["key_status"] = "error"
+		} else if key != nil {
+			m["key_user"], m["key_fingerprint"] = key.User, key.fingerprint()
+			if key.Pins != "" {
+				m["key_status"], m["saved"], m["user"] = "ready", true, key.User
+				return m, nil
+			}
+			m["key_status"] = "pending"
+		}
 		state, e := s.registry.Terminal(ctx, stationtask.TerminalRequest{Action: "login-metadata", Serial: v.serial()})
 		if e != nil {
 			return nil, e
@@ -198,6 +216,10 @@ func (c *remoteCommand) openSSH(j *job) (stationadb.Channel, error) {
 	c.loginSource = cfg.LoginSource
 	ch, e := j.s.config.OpenSSH(j.ctx, cfg, keys)
 	if e != nil {
+		if cfg.LoginSource == "key" && (errors.Is(e, stationadb.ErrSSHLogin) || errors.Is(e, stationadb.ErrSSHHost)) {
+			c.authFailed = errors.Is(e, stationadb.ErrSSHLogin)
+			return nil, problem(409, stationtask.SSHKeyLoginDenied)
+		}
 		if errors.Is(e, stationadb.ErrSSHLogin) {
 			c.authFailed = true
 			if cfg.User == "root" {
