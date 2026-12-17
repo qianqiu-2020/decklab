@@ -62,6 +62,21 @@ func TestAuthorPersonalDevices(t *testing.T) {
 		rows[1]["available"] != false || rows[1]["pc_shell"] != false || !strings.Contains(str(rows[1]["reason"]), "升级") {
 		t.Fatal("wrong device or capability", rows)
 	}
+	scoped := url.Values{"view": {"authoring"}, "action": {"devices"}}
+	single, err := a.ByMaintainer(ctx, p, w, "maintainer", "SAMPLE", scoped, nil, nil)
+	if err != nil || single["total"] != int64(1) || single["devices"].([]object)[0]["board_sn"] != "SAMPLE" {
+		t.Fatalf("single-board page %#v, %v", single, err)
+	}
+	scoped.Set("source", "room")
+	if _, err = a.ByMaintainer(ctx, p, w, "maintainer", "SAMPLE", scoped, nil, nil); err == nil {
+		t.Fatal("single-board maintainer can select lab")
+	}
+	for _, board := range []string{"OTHER", ""} {
+		d := object{"action": "submit_script", "target": "pc", "device_code": "auto", "board_sn": board}
+		if _, err = a.ByMaintainer(ctx, p, w, "maintainer", "SAMPLE", nil, d, func(object) { t.Fatal("issued PC approval for wrong board") }); err == nil || err.(*Error).Status != 403 {
+			t.Fatal("wrong target accepted", board, err)
+		}
+	}
 	q.Set("query", "sample")
 	out, err = a.Read(ctx, p, w, q)
 	if err != nil || out["total"] != int64(1) {

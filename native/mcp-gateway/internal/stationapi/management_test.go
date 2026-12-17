@@ -9,6 +9,19 @@ import (
 	"testing"
 )
 
+func TestWorkbenchCaseAuthority(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		actions := workbench(Object{"case_library_admin": enabled, "settings_enabled": false})["workbench_actions"].(Object)
+		if actions["case_library_admin"] != enabled || actions["station_settings"] != false {
+			t.Fatalf("case management changed station privileges: %v", actions)
+		}
+	}
+	legacy := workbench(Object{"grant_role": "maintainer"})["workbench_actions"].(Object)
+	if _, ok := legacy["case_library_admin"]; ok {
+		t.Fatal("do not infer case access from a role alone")
+	}
+}
+
 func TestTaskConfirmationOneSubmission(t *testing.T) {
 	const id = "abcdef012345abcdef012345"
 	for _, variant := range []string{"original", "lost", "stale", "wrong-proof", "wrong-task", "rejected", "prior"} {

@@ -9,7 +9,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     const members = Array.from({length:22}, (_, i) => ({id:i+1, name:'接口检查 ' + String(i+1).padStart(2,'0'),
       code:'CASE-' + (i+1), automated:true, review_status:0, runnable:true, order:i+1, times:2,
       prerequisite:'已准备测试设备', steps:[{command:'echo ready',expected:'ready'}]}));
-    const fixture = window.teamFixture = {queries:[], starts:[], confirmations:[], denied:[], access:false, localRuns:[]};
+    const fixture = window.teamFixture = {queries:[], starts:[], confirmations:[], denied:[], access:false, personal:scoped, localRuns:[]};
     const previous = '9'.repeat(32);
     if (!scoped) sessionStorage.setItem('decklab-visual-run:' + scope.serial, previous);
     const visual = {...members[0], name:'画板绘制直线', personal:true, execution_mode:'ai_visual',
@@ -30,7 +30,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
       }
       if (scoped && url.pathname === '/api/access') return fetch(input, options).then(async response => {
         fixture.access = true;
-        return Response.json({...await response.json(), maintenance_browser_session:true, board_recovery_authorized:false,
+        return Response.json({...await response.json(), maintenance_browser_session:true, board_recovery_authorized:false, case_library_admin:true,
           grant_actor:'fleet-maintainer-fixture', grant_role:'maintainer', grant_scope:'device'});
       });
       if (url.pathname === '/api/hardware' && url.searchParams.has('test_cases'))
@@ -44,7 +44,10 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
       if (url.pathname === '/api/team-test-cases') {
         const params = Object.fromEntries(url.searchParams);
         fixture.queries.push(params);
-        if (scoped && (!['cases','detail','round'].includes(params.view)
+        if (scoped && params.view === 'authoring' && params.action === 'script')
+          return Promise.resolve(Response.json({found:true,case_code:params.case_code,engine:'shell',target:'pc',
+            content:'echo sample',content_sha:'a'.repeat(64)}));
+        if (scoped && params.view !== 'groups' && (!['cases','detail','round','personal-logs'].includes(params.view)
             || Object.entries(scope).some(([key,value]) => params[key] !== value))) return deny();
         if (params.view === 'personal-logs') {
           if (Object.entries(scope).some(([key,value]) => params[key] !== value)) return deny();
@@ -86,7 +89,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
         return Promise.resolve(Response.json(result));
       }
       if (url.pathname === '/api/visual-case-catalog') return Promise.resolve(Response.json({
-        can_edit:!scoped, revision:'fixture-catalogue', cases:[login,{session:'desktop',id:'DESKTOP',title:'内置桌面用例'}]}));
+        can_edit:true, revision:'fixture-catalogue', cases:[login,{session:'desktop',id:'DESKTOP',title:'内置桌面用例'}]}));
       if (url.pathname === '/api/visual-login-account') {
         fixture.accountQuery = Object.fromEntries(url.searchParams);
         return Promise.resolve(Response.json({password_saved:true, can_edit:true, revision:'c'.repeat(64)}));
@@ -148,28 +151,30 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
       teamNode('list').querySelectorAll('button').length === 2`), 'board-scoped team catalogue opens directly');
     assert.deepEqual(await evaluate(`[teamNode('group') === null, document.getElementById('titanx-setup-open').hidden,
       document.getElementById('board-tests-new-case') === null, document.getElementById('board-tests-local-tab').textContent]`),
-    [true,true,true,'本地用例与记录']);
-    assert.equal(await evaluate(`document.getElementById('board-tests-personal-logs').childElementCount`), 0,
-      'owner plan log lookup is unavailable in a scoped session');
+    [true,true,false,'本地用例与记录']);
+    assert.ok(await evaluate("!!document.getElementById('team-new') && !!document.getElementById('team-lookup')"),
+      'maintainers can author shared definitions');
     assert.equal(await evaluate(`!!document.querySelector('#b-station-cases,#team-open-station')`),false,
       'a board grant cannot launch station-wide tests');
     await evaluate(`teamFixture.override={execution_mode:'script',target:'pc',pc_shell_access:'allowed',
       script_sha256:'a'.repeat(64),device_code:'pc-demo:2'}; teamNode('list').querySelector('button').click()`);
-    await until(() => evaluate(`teamNode('detail').textContent.includes('只有工位主用户')`), 'host scripts require owner');
-    assert.equal(await evaluate(`!!teamNode('detail').querySelector('form,#team-view-host-script')`),false);
+    await until(() => evaluate("document.getElementById('team-view-host-script')?.checkVisibility()"), 'preview host script');
+    await evaluate("document.getElementById('team-view-host-script').click()");
+    await until(() => evaluate("teamNode('detail').textContent.includes('echo sample')"), 'verify host script');
+    assert.equal(await evaluate("teamFixture.starts.length"), 0, 'preview has no side effects');
     await evaluate('delete teamFixture.override');
     await evaluate(`teamNode('list').querySelector('button').click()`);
     await until(() => evaluate(`teamNode('detail').querySelector('form')?.checkVisibility()`), 'scoped launch form');
-    assert.equal(await evaluate(`!!teamNode('local-visual')`), false, 'the local team runner needs the station owner');
-    assert.equal(await evaluate(`!!document.querySelector('#team-new, #team-lookup, #board-tests-team-publish')`), false,
-      'a board grant must not expose personal case publishing');
+    await until(() => evaluate("teamNode('local-visual')?.checkVisibility()"), 'choose either engine on the granted board');
+    assert.ok(await evaluate("document.getElementById('board-tests-team-publish')?.checkVisibility()"));
+    if (saveScreenshot) await saveScreenshot('team-maintainer-engines.png');
     await evaluate(`const form = teamNode('detail').querySelector('form');
       form.elements.namedItem('rounds').value = '2'; form.requestSubmit();`);
     await until(() => evaluate(`document.getElementById('board-tests-local-tab').getAttribute('aria-pressed') === 'true' &&
       document.getElementById('board-tests-result').textContent.includes('任务 19')`), 'scoped task receipt in run history');
     const {queries, starts, denied} = await evaluate('teamFixture');
     assert.deepEqual(denied, []);
-    assert.deepEqual(queries.filter(item => item.view !== 'round').map(({view, key, serial, connection_id}) =>
+    assert.deepEqual(queries.filter(item => ['cases','detail'].includes(item.view)).map(({view, key, serial, connection_id}) =>
       [view,key,serial,connection_id]), [['cases',boardKey,serial,connection],['detail',boardKey,serial,connection],
         ['detail',boardKey,serial,connection]]);
     assert.equal(starts.length,1);
@@ -337,15 +342,14 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await until(() => evaluate(`teamNode('detail').textContent.includes('尚未通过评审')`), 'unreviewed steps');
   assert.equal(await evaluate(`!!teamNode('local-visual')`), false);
   await evaluate(`teamFixture.override={};teamNode('list').querySelector('button').click()`);
-  await until(() => evaluate(`teamNode('detail').querySelector('.team-debug summary')?.checkVisibility()`), 'local debug option');
-  assert.equal(await evaluate(`teamNode('local-visual').checkVisibility()`), false, 'only TitanX is offered by default');
+  await until(() => evaluate(`teamNode('local-visual')?.checkVisibility()`), 'local run option');
+  assert.equal(await evaluate(`teamNode('local-visual').disabled`), false, 'DeckLab is offered next to TitanX');
   assert.ok(await evaluate(`!document.querySelector('.tx-personal-logs[open]') &&
     teamNode('list').querySelector('[aria-current=true]').textContent.includes('画板绘制直线') &&
     teamNode('detail').querySelectorAll('.case-steps li').length === 3`), 'the selected case shows all steps above the fold without old logs');
   if (saveScreenshot) await saveScreenshot('team-visual-definition.png');
   const previousStarts = await evaluate('teamFixture.starts.length');
-  await evaluate(`teamNode('detail').querySelector('.team-debug summary').click();
-    const body = teamNode('local-visual').closest('.board-tests-body');
+  await evaluate(`const body = teamNode('local-visual').closest('.board-tests-body');
     body.style.maxHeight='240px'; body.scrollTop=body.scrollHeight; teamNode('local-visual').click()`);
   await until(() => evaluate(`localNode('login-first') && !localNode('run').disabled`), 'local team selection');
   assert.ok(await evaluate(`teamFixture.restored && !localNode('results').textContent && !localNode('status').textContent &&

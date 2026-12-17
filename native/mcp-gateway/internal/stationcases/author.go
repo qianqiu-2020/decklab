@@ -77,10 +77,35 @@ func (a *Authoring) ByAgent(ctx context.Context, p *Platform, w Workbench, actor
 	return data, nil
 }
 
+// ByMaintainer shares definitions with the owner, but keeps receipts tied
+// to their actual author. A device grant never selects a lab or another PC.
+func (a *Authoring) ByMaintainer(ctx context.Context, p *Platform, w Workbench, actor, serial string, q url.Values, body object, after func(object)) (object, error) {
+	if actor == "" || serial != "" && !stationaccess.ValidCaseSerial(serial) {
+		return nil, invalidAuthorInput
+	}
+	if body != nil {
+		if serial != "" && body["action"] == "submit_script" && body["board_sn"] != serial {
+			return nil, &Error{403, "单板维护者只能在授权的个人板上送验脚本"}
+		}
+		return a.submit(ctx, p, w, body, after, actor)
+	}
+	if q.Get("view") != "authoring" {
+		return nil, invalidAuthorInput
+	}
+	if q.Get("action") == "verification" && !q.Has("request_id") && serial == "" {
+		return a.Read(ctx, p, w, q)
+	}
+	return a.readScoped(ctx, p, w, q, actor, serial)
+}
+
 func (a *Authoring) Read(ctx context.Context, p *Platform, w Workbench, q url.Values) (object, error) {
 	return a.read(ctx, p, w, q, "")
 }
 func (a *Authoring) read(ctx context.Context, p *Platform, w Workbench, q url.Values, actor string) (object, error) {
+	return a.readScoped(ctx, p, w, q, actor, "")
+}
+
+func (a *Authoring) readScoped(ctx context.Context, p *Platform, w Workbench, q url.Values, actor, serial string) (object, error) {
 	if p == nil || !p.personal {
 		return nil, configError
 	}
@@ -108,6 +133,9 @@ func (a *Authoring) read(ctx context.Context, p *Platform, w Workbench, q url.Va
 	case "guide", "script", "devices":
 		if !authorFields(d, map[string]string{"script": "case_code", "devices": "source query page"}[action]) {
 			return nil, invalidAuthorInput
+		}
+		if action == "devices" {
+			return p.authorResponse(p.verifyDevices(ctx, w, d, serial))
 		}
 		return p.authorResponse(p.authorScript(ctx, w, action, d))
 	case "receipt":

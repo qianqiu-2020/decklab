@@ -6,7 +6,7 @@ import * as teamCatalogue from './team-catalogue';
 import {createTeamAuthor} from './team-author';
 import {caseAuthorAccess} from './team-author-access';
 import {hostWarning, type Script} from './team-author-model';
-import {createStationRuns,localRunPayload,requestID,teamRunPayload,type StationDevice} from './station-runs';
+import {createStationRuns,localRunPayload,requestID,teamRunPayload,targets,type StationDevice} from './station-runs';
 import {createStationResults} from './station-results';
 import {createVisualPanel, type ReplayAgent} from './visual-panel';
 import {active as isRunning, createClient} from '../tasks/client';
@@ -28,6 +28,8 @@ export const boardTestsUI = (function (browser: Window) {
     getView(): BoardSelection | null;
     getBoards?(): readonly StationDevice[] | undefined;
     scopedMaintenance?(): boolean;
+    canManageCases?(): boolean;
+    canConfigureStation?(): boolean;
     replayAgent?: ReplayAgent;
     copyText?(value: string, silent?: boolean, parent?: HTMLElement): unknown;
     openCommandReceipt?(task: BoardTask): void;
@@ -71,7 +73,7 @@ export const boardTestsUI = (function (browser: Window) {
     (id: 'board-tests-dialog'): HTMLDialogElement;
     (id: string): HTMLElement;
   }
-  function create({byId,fetch,getView,getBoards,scopedMaintenance,copyText,openCommandReceipt,openTitanX,replayAgent}: UIOptions) {
+  function create({byId,fetch,getView,getBoards,scopedMaintenance,canManageCases,canConfigureStation,copyText,openCommandReceipt,openTitanX,replayAgent}: UIOptions) {
     const $ = byId as Elements;
     const client = createClient(fetch);
     // Catalogue writes don't carry a terminal client ID.
@@ -81,12 +83,14 @@ export const boardTestsUI = (function (browser: Window) {
     let selected: BoardSelection;
     let source: LibrarySource = 'local';
     let scoped = false;
+    const manager = () => canManageCases?.() ?? (!scoped && !!getBoards?.());
+    const configure = () => canConfigureStation?.() ?? (!scoped && !!getBoards?.());
     let station = false, results = false;
     const stationActive = () => station && dialog.open && !scoped && !!getBoards?.();
     const teamView = () => source === 'team';
     const stopOnPlatform = () => !!task?.result?.personal && ['issued', 'observed'].includes(task.outcome || '');
     const setupTitanX = () => {
-      if (scoped || !teamView() || !editorBoardCurrent()) return;
+      if (!configure() || !teamView() || !editorBoardCurrent()) return;
       const gen = sequence;
       openTitanX?.(station ? undefined : selected, () => {
         if (!current(gen) || !teamView() || !editorBoardCurrent()) return;
@@ -98,7 +102,7 @@ export const boardTestsUI = (function (browser: Window) {
     };
 
     function renderLibrary() {
-      mount(h(CaseLibrary, {source, board:station ? undefined : selected, scoped, station, results, select:selectSource,
+      mount(h(CaseLibrary, {source, board:station && source !== 'visual' ? undefined : selected, scoped:!configure(), station, results, select:selectSource,
         openStation:!station && !scoped && !!getBoards?.() ? () => openStation(teamCase?.data?.case) : undefined,
         openResults:station && runs.current ? showResults : undefined,
         openTitanX:setupTitanX,
@@ -113,6 +117,7 @@ export const boardTestsUI = (function (browser: Window) {
     const receipts = createStationResults($,client.request,() => results && stationActive(),states,runs.refresh,fetch,copyText);
     function showResults() {
       if (!stationActive() || !runs.current) return;
+      if (source === 'visual') visual.hide();
       results = true;
       renderLibrary();
       receipts.draw(runs.current);
@@ -193,8 +198,8 @@ export const boardTestsUI = (function (browser: Window) {
     }
     async function loadHostScript(view:TeamCaseView) {
       const item = view.data?.case;
-      const active = () => teamCase === view && current(view.generation) && editorBoardCurrent() && teamView() && !scoped && !!getBoards?.();
-      if (!active() || !item?.code || !item.script_sha256 || teamCatalogue.hostIssue(item,!scoped,station) ||
+      const active = () => teamCase === view && current(view.generation) && editorBoardCurrent() && teamView() && manager();
+      if (!active() || !item?.code || !item.script_sha256 || teamCatalogue.hostIssue(item,manager(),station) ||
           view.hostPreview && !('error' in view.hostPreview)) return;
       view.hostPreview = {pending:true};
       renderTeamCase();
@@ -221,7 +226,7 @@ export const boardTestsUI = (function (browser: Window) {
       const host = item.personal && item.target === 'pc';
       if (host) {
         const preview = teamCase?.hostPreview;
-        if (!getBoards?.() || teamCase?.data?.case !== item || !station && !teamCase.data.mapped || teamCatalogue.hostIssue(item,!scoped,station) ||
+        if (!manager() || teamCase?.data?.case !== item || !station && !teamCase.data.mapped || teamCatalogue.hostIssue(item,manager(),station) ||
             !preview || !('content' in preview) || preview.digest !== item.script_sha256) return;
       }
       if (station) return runs.run(item,rounds,project);
@@ -261,24 +266,25 @@ export const boardTestsUI = (function (browser: Window) {
           ? selected.key + ' · ' + selected.serial : selected?.label || selected?.key || selected?.serial || '',
         retry:!!view?.retry, blocked:station ? !stationActive() : taskSubmissionBlocked(), taskStates:states,
         choices:station ? runs.choices : undefined,
-        hostPreview:view?.hostPreview, loadHostScript:!scoped && getBoards?.() && view ? () => loadHostScript(view) : undefined,
-        bind:scoped ? undefined : setupTitanX,
+        hostPreview:view?.hostPreview, loadHostScript:manager() && view ? () => loadHostScript(view) : undefined,
+        bind:configure() ? setupTitanX : undefined,
         refreshScript:() => {
           if (!view?.data || view !== teamCase || !current(view.generation) || !editorBoardCurrent() ||
               !teamView() || runs.choices?.checking || view.data.case.target !== 'unverified') return;
           void showTeamCase(view.retry ? null : view.data.case.id,view.retry);
         },
-        publish:!scoped && getBoards?.() && !runs.choices?.checking && !view?.retry && view?.data?.case.personal ? code => {
+        publish:manager() && !runs.choices?.checking && !view?.retry && view?.data?.case.personal ? code => {
           if (view === teamCase) author.open(code);
         } : undefined,
         run(rounds, project) {
           if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, view.retry, project);
         },
         showLocalRun:!station && visual.teamPending() ? () => selectSource('visual') : undefined,
-        prepareLocal:!station && !scoped && view && !view.retry ? item => {
-          if (teamCase !== view || !current(view.generation) || !editorBoardCurrent() || !teamView() ||
-            view.data?.case !== item || taskSubmissionBlocked()) return;
-          selectSource('visual', {teamCase:item});
+        prepareLocal:manager() && view && !view.retry ? item => {
+          if (teamCase !== view || !manager() || !current(view.generation) || !editorBoardCurrent() || !teamView() ||
+              view.data?.case !== item || !station && taskSubmissionBlocked()) return;
+          if (station) void prepareStationVisual(view, item);
+          else selectSource('visual', {teamCase:item});
         } : undefined,
         openReceipt: openCommandReceipt && view ? (id, kind, button) =>
           openOriginalReceipt(id, kind, button, view.generation, view.request) : undefined,
@@ -305,7 +311,7 @@ export const boardTestsUI = (function (browser: Window) {
       if (current(view.generation) && view === teamCase) renderTeamCase();
     }
     const logs = personalLogs($('board-tests-personal-logs'), {
-      visible:() => !station && !scoped && teamView() && editorBoardCurrent(), states,
+      visible:() => !station && manager() && teamView() && editorBoardCurrent(), states,
       read:(fields, signal) => client.request('/api/team-test-cases?' +
         new URLSearchParams({...scope(), view:'personal-logs', ...fields}), undefined, {signal}),
       openReceipt:openCommandReceipt && ((id, kind, button) => openOriginalReceipt(id, kind, button, sequence, detailRequest)),
@@ -313,12 +319,12 @@ export const boardTestsUI = (function (browser: Window) {
     const teamControlsHost = $('board-tests-team-controls');
     const teamResultsHost = $('board-tests-team-results');
     const teamCaseHost = $('board-tests-team-case');
-    const canAuthor = () => !scoped && !!getBoards?.() && !results && !runs.choices?.checking &&
+    const canAuthor = () => manager() && !results && !runs.choices?.checking &&
       personal && teamView() && editorBoardCurrent();
-    const AuthorAccess = caseAuthorAccess(catalog.request, canAuthor, renderTeamActions, getBoards, dialog);
+    const AuthorAccess = caseAuthorAccess(catalog.request, () => configure() && canAuthor(), renderTeamActions, getBoards, dialog);
     const author = createTeamAuthor({
       dialog, host:$('team-author'), request:catalog.request, copyText,
-      allowed:canAuthor,
+      allowed:canAuthor, boardScope:() => scoped ? selected.serial : undefined,
       changed(name, code) {
         team.group = '';
         team.query = team.draft = name;
@@ -334,12 +340,55 @@ export const boardTestsUI = (function (browser: Window) {
     const inspector = createRoundInspector({byId:$, fetch, scope, artifactURL, states, copyText,
       visible:() => dialog.open && getView()?.key === selected?.key && getView()?.serial === selected?.serial,
       copied:() => message('已复制串口日志')});
-    const visual = createVisualPanel({byId:$, dialog, getView, copyText, requestJSON:client.request, states, replayAgent});
+    // The station picker may target a different board from the open UART.
+    // Keep that selection pinned through the local preview, run and replay.
+    function visualBoard() {
+      if (!station) return getView();
+      if (!stationActive() || source !== 'visual' || !selected) return null;
+      return targets(getBoards?.() || []).some(b => b.serial === selected.serial &&
+        b.key === selected.key && b.connection_id === selected.connectionId) ? selected : null;
+    }
+    const visual = createVisualPanel({byId:$, dialog, getView:visualBoard, copyText, requestJSON:client.request, states, replayAgent});
+
+    async function prepareStationVisual(view:TeamCaseView, item:teamCatalogue.VisualDefinition) {
+      const choices = runs.choices;
+      if (!choices || choices.checking || choices.selected.size !== 1 || results) return;
+      const board = choices.boards.find(b => choices.selected.has(b.serial));
+      if (!board) return;
+      const valid = () => stationActive() && manager() && teamView() && !results && view === teamCase &&
+        current(view.generation) && choices === runs.choices;
+      choices.checking = true;
+      choices.warning = '';
+      renderTeamCase();
+      try {
+        const q = new URLSearchParams({key:board.key, serial:board.serial, connection_id:board.connection_id,
+          view:'detail', id:String(item.id)});
+        const detail = await client.request<TeamDetails>('/api/team-test-cases?' + q);
+        if (!valid()) return;
+        const live = targets(getBoards?.() || []).some(b => b.key === board.key &&
+          b.serial === board.serial && b.connection_id === board.connection_id);
+        if (!live || !detail.mapped || !teamCatalogue.reviewedVisual(detail.case) ||
+            detail.case.id !== item.id || detail.case.visual_sha256 !== item.visual_sha256 ||
+            detail.case.device_state && detail.case.device_state !== 'idle') {
+          choices.warning = '请重新核对板卡连接、桌面权限和图形用例版本。';
+          return;
+        }
+        selected = {key:board.key, serial:board.serial, connectionId:board.connection_id, label:board.label};
+        choices.checking = false;
+        visual.reset(selected);
+        selectSource('visual', {teamCase:detail.case});
+      } catch (error) {
+        if (valid()) choices.warning = failure(error).message;
+      } finally {
+        choices.checking = false;
+        if (valid()) renderTeamCase();
+      }
+    }
 
     type PlanLink = {planId: number; taskId: string};
     function selectSource(next: LibrarySource, target?: PlanLink | {teamCase:teamCatalogue.VisualDefinition}) {
       if (station) {
-        if (next === 'visual' || !stationActive() || runs.choices?.checking) return;
+        if (!stationActive() || runs.choices?.checking || next === 'visual' && !(target && 'teamCase' in target)) return;
         if (results) {
           results = false;
           receipts.clear();
@@ -398,17 +447,17 @@ export const boardTestsUI = (function (browser: Window) {
     }
 
     function renderTeamActions() {
-      mount(personal && !scoped && getBoards?.() ? h('div', {class:'team-add'},
+      mount(personal && manager() ? h('div', {class:'team-add'},
         h('button', {type:'button', class:'pri', id:'team-new', onClick:() => author.open()}, '新建 TitanX 用例'),
         h('button', {type:'button', id:'team-lookup', onClick:() => author.open('', true)}, '查编号'),
-        h(AuthorAccess,null)) : null,
+        configure() && h(AuthorAccess,null)) : null,
       $('board-tests-team-create'));
     }
 
     function renderTeamBrowser() {
       renderTeamActions();
       mount(h(teamCatalogue.Search, {
-        group:team.group, groups:scoped || personal ? undefined : team.groups || [], draft:team.draft,
+        group:team.group, groups:!manager() || personal ? undefined : team.groups || [], draft:team.draft,
         changeGroup(group) { team.group = group; loadTeam(1); },
         changeDraft(draft) { team.draft = draft; },
         search(draft) { team.draft = draft; team.query = draft.trim(); loadTeam(1); },
@@ -439,7 +488,7 @@ export const boardTestsUI = (function (browser: Window) {
       renderTeamBrowser();
       renderTeamCase();
       try {
-        if (!scoped && team.groups === null) {
+        if (manager() && team.groups === null) {
           const groups = await client.request<{personal?: boolean; groups?: TeamEntry[]}>('/api/team-test-cases?view=groups');
           if (!actual()) return;
           personal = !!groups.personal;
@@ -453,7 +502,7 @@ export const boardTestsUI = (function (browser: Window) {
         const shown = personal;
         if (shown) showLogs();
         const group = team.group;
-        const params: Record<string, string> = scoped ? {...scope(), view:'cases', page:String(page), name:query}
+        const params: Record<string, string> = scoped && (!manager() || !group) ? {...scope(), view:'cases', page:String(page), name:query}
           : group ? {view:'members', id:group} : {page:String(page), name:query};
         const data = await client.request<TeamCases>('/api/team-test-cases?' + new URLSearchParams(params));
         if (!actual()) return;
@@ -463,7 +512,7 @@ export const boardTestsUI = (function (browser: Window) {
           team.status = scoped ? '请联系工位管理员接入 TitanX。' : '请在系统设置中配置团队用例平台地址和令牌。';
           return;
         }
-        personal = !!data.personal && !scoped;
+        personal = !!data.personal && manager();
         if (!personal) logs.reset();
         else if (!shown) showLogs();
         const members = group && (data.members || []).filter(item => item.name.toLowerCase().includes(query.toLowerCase()));
@@ -500,7 +549,7 @@ export const boardTestsUI = (function (browser: Window) {
     function populateCases(selectedId?: string) {
       localCaseId = cases.find(item => item.id === selectedId)?.id || cases.find(usable)?.id || cases[0]?.id || '';
       if (selectedId) localFilter = '';
-      if (!scoped && !definition.editing && chosen()) definition.show(chosen());
+      if (manager() && !definition.editing && chosen()) definition.show(chosen());
       else render();
     }
     function taskSubmissionBlocked() {
@@ -515,7 +564,7 @@ export const boardTestsUI = (function (browser: Window) {
       localCaseId = id;
       viewingRuns = false;
       localControlsHost.parentElement?.scrollTo({top:0});
-      if (!scoped) definition.show(chosen());
+      if (manager()) definition.show(chosen());
       else render();
     }
     function changeRun(event: ControlEvent<HTMLSelectElement>) {
@@ -540,7 +589,7 @@ export const boardTestsUI = (function (browser: Window) {
       };
       mount(h(Fragment, null,
         h('div', {class:'case-side-actions'},
-          !scoped && h('button', {id:'board-tests-new-case', type:'button', disabled:!canCreate || definition.editing,
+          manager() && h('button', {id:'board-tests-new-case', type:'button', disabled:!canCreate || definition.editing,
             onClick:() => {viewingRuns = false; definition.edit();}}, icon('command'), '新建 Shell 用例'),
           !station && h('button', {id:'board-tests-show-runs', type:'button', 'aria-pressed':viewingRuns, 'aria-controls':'board-tests-runs',
             disabled:!viewingRuns && !runHistory.size, onClick:() => showRuns(!viewingRuns)},
@@ -593,7 +642,7 @@ export const boardTestsUI = (function (browser: Window) {
             onChange:(event: ControlEvent<HTMLSelectElement>) => { runUnit = event.currentTarget.value; renderLocalControls(); }},
             h('option', {value:'rounds'}, '轮'), h('option', {value:'minutes'}, '分钟'))))),
         h('div', {class:'board-tests-actions'},
-          !scoped && h('button', {id:'board-tests-view-case', type:'button', hidden:editing || viewingRuns || definition.viewing || !item,
+          manager() && h('button', {id:'board-tests-view-case', type:'button', hidden:editing || viewingRuns || definition.viewing || !item,
             onClick:() => definition.show(item)}, '查看步骤与预期'),
           h('button', {id:'board-tests-retry-connection', type:'button', hidden:editing || viewingRuns || (!canCreate && !scoped) || !!allowedBuiltins.length,
             onClick:() => open()}, '重新检测测试连接'),
@@ -652,7 +701,7 @@ export const boardTestsUI = (function (browser: Window) {
       const teamPlan = task.kind === 'team-plan' || result.source === 'titanx';
       const phase = teamPlan && phaseLabel(task.progress?.phase);
       const issue = result.first_issue;
-      const link = result.personal && result.platform_task_id && !scoped
+      const link = result.personal && result.platform_task_id && manager()
         ? {planId:result.platform_task_id, taskId:task.id} : undefined;
       mount(h(Fragment, null,
         h('div', {class:'board-tests-summary'},
@@ -752,7 +801,7 @@ export const boardTestsUI = (function (browser: Window) {
     function revokeStation() {
       runs.reset();
       receipts.clear();
-      if (station || !scoped && dialog.open) {
+      if (station || dialog.open) {
         cases = [];
         canCreate = false;
         definition.hide();
@@ -780,7 +829,7 @@ export const boardTestsUI = (function (browser: Window) {
       const gen=++sequence;
       monitor.stop();
       visual.reset(board);
-      const retry = existing || scoped ? null : linkedRetry(selected.serial);
+      const retry = existing || !manager() ? null : linkedRetry(selected.serial);
       team.groups = null;
       personal = false;
       if (scoped) team.group = '';
@@ -814,7 +863,7 @@ export const boardTestsUI = (function (browser: Window) {
         const hardware = scoped ? definitions : ownerHardware;
         allowedBuiltins = hardware?.test_cases || [];
         cases = definitions?.cases || [];
-        canCreate = !scoped && !!definitions;
+        canCreate = manager() && !!definitions;
         populateCases();
         const runs=history.tasks.filter(t => t.kind === 'board-test' || t.kind === 'team-plan');
         blockingRun = runs.find(blocksStart);

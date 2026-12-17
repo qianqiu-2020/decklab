@@ -26,6 +26,7 @@ export interface Access {
   admin_signed_in?: boolean;
   admin_browser_session?: boolean;
   maintenance_browser_session?: boolean;
+  case_library_admin?: boolean;
   collaborator?: {id: string; name: string; role: Role; delegate: boolean} | null;
 }
 export type Role = 'observer' | 'operator' | 'maintainer';

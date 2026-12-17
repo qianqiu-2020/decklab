@@ -32,6 +32,12 @@ type Session struct {
 	authorization string
 	actor, caller string
 	proof         Object
+	// Set only by the trusted MCP bridge. HTTP still enforces the binding.
+	CaseMaintainer bool
+}
+
+func (s *Session) managesCases() bool {
+	return s.actor == "web" || s.actor == "decklab-mcp" && s.CaseMaintainer
 }
 
 // Local accepts only numeric addresses on this host. The browser entry point

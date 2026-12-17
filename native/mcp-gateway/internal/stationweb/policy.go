@@ -135,17 +135,27 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 	}
 	named := p.member != nil
 	metadata := one(n, "label", "log-alias")
-	if n == "team-test-cases" && (c.post || q.Get("view") == "authoring") && (!p.owner || r.Header.Get("Sec-Fetch-Site") == "cross-site") {
+	library := one(n, "team-test-cases", "board-test-cases")
+	if p.maintainer() && (library || n == "task-start" && m["kind"] == "board-test") &&
+		(q.Has("serial") && !slices.Equal(q["serial"], []string{g.Serial}) || has(m, "serial") && m["serial"] != g.Serial) {
 		return nil, forbidden
 	}
-	config := one(n, "plugins/board-control", "device-preferences", "control-slots", "port-aliases") || c.post && one(n, "identify-batch", "usb-download-resolve", "team-test-cases")
-	if !p.owner && (config || one(n, "usb-topology", "usb-throughput", "flash-calibrate", "desktop/configure") || metadata && !device || n == "board-test-cases" && !device && !p.portMaintainer() || n == "team-test-cases" && (g == nil || g.Scope == "connection")) {
+	if library && (c.post || q.Get("view") == "authoring") {
+		if !p.managesCases() || r.Header.Get("Sec-Fetch-Site") == "cross-site" || c.post && (!mediaJSON(r) || m == nil) {
+			return nil, forbidden
+		}
+		if p.maintainer() && n == "team-test-cases" && m["action"] == "submit_script" && m["board_sn"] != g.Serial {
+			return nil, denied("单板维护者只能在授权的个人板上送验脚本")
+		}
+	}
+	config := one(n, "plugins/board-control", "device-preferences", "control-slots", "port-aliases") || c.post && one(n, "identify-batch", "usb-download-resolve")
+	if !p.owner && (config || one(n, "usb-topology", "usb-throughput", "flash-calibrate", "desktop/configure") || metadata && !device || library && !p.managesCases() && !device && !(n == "board-test-cases" && p.portMaintainer())) {
 		return nil, forbidden
 	}
 	if c.post && (metadata || config) && !mediaJSON(r) {
 		return nil, &problem{400, "需要 application/json 请求", ""}
 	}
-	if c.post && one(n, "switch-mode", "board-test-cases", "probe-settings") && (!p.owner && !p.allMaintainer() || !mediaJSON(r)) {
+	if c.post && one(n, "switch-mode", "probe-settings") && (!p.owner && !p.allMaintainer() || !mediaJSON(r)) {
 		return nil, forbidden
 	}
 	if n == "probe-settings" && !p.owner && (!device || c.post && (m["mode"] != "linux" && m["mode"] != "manual" || str(m, "command") != "")) {
@@ -211,6 +221,15 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 
 func (c *invocation) bindQuery() *problem {
 	n, g, q := c.name, c.grant, c.q
+	// Shared definitions and groups have no physical target. Board-specific
+	// reads below still require the exact attachment, including personal logs.
+	if c.managesCases() && !q.Has("key") && (n == "team-test-cases" && one(q.Get("view"), "authoring", "cases", "groups", "members", "detail") ||
+		n == "board-test-cases" && q.Get("view") == "") {
+		if q.Has("serial") || q.Has("connection_id") {
+			return forbidden
+		}
+		return nil
+	}
 	if c.flashList || one(n, "devices", "capabilities", "port-history") {
 		return nil
 	}
@@ -266,10 +285,10 @@ func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *probl
 			if kind == "identify" && (!device || g.Fleet != nil || str(m, "connection_id") == "" || has(m, "association") || has(m, "init_boot_marker")) {
 				return forbidden
 			}
-			if has(m, "serial_case") && (kind != "serial-command" || !c.portMaintainer() || m["serial"] != "" || str(m, "connection_id") == "" || has(m, "command") || has(m, "execution_lease")) {
+			if has(m, "serial_case") && (kind != "serial-command" || !(c.portMaintainer() || c.member != nil && c.managesCases()) || m["serial"] != "" || str(m, "connection_id") == "" || has(m, "command") || has(m, "execution_lease")) {
 				return forbidden
 			}
-			if kind == "board-test" && (has(m, "retry") && !c.allMaintainer() || !(g != nil && g.Scope != "connection" && m["source"] == "titanx" || device && m["source"] == nil)) {
+			if kind == "board-test" && (has(m, "retry") && !c.managesCases() || !(c.managesCases() || g != nil && g.Scope != "connection" && m["source"] == "titanx" || device && m["source"] == nil)) {
 				return forbidden
 			}
 			if kind == "adb-connect" && has(m, "recover_from") || one(kind, "adb-command", "ssh-command", "serial-command", "adb-connect") && g == nil && c.member == nil && !(kind == "adb-connect" && c.share != "") {
@@ -312,7 +331,7 @@ func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *probl
 		return forbidden
 	}
 	m["actor"] = c.actor
-	if g == nil {
+	if g == nil || c.managesCases() && one(n, "board-test-cases", "team-test-cases") {
 		return nil
 	}
 	if n == "task-start" && (kind == "ssh-enable" || kind == "file-copy" && g.Scope != "all") || one(n, "task-start", "identify") && m["init_boot_marker"] != nil && m["init_boot_marker"] != false && m["init_boot_marker"] != "" {
@@ -433,13 +452,22 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 		if c.portMaintainer() {
 			h.Set("X-DeckLab-Maintainer-Scope", g.Scope)
 		}
-		if c.fleet && n != "task-start" && c.post {
+		if c.fleet && n != "task-start" && c.post && !one(n, "board-test-cases", "team-test-cases") {
 			h.Set("X-DeckLab-Collaborator", headerJSON(object{"id": g.ID, "name": g.Name}))
 		}
 	}
+	caseRequest := one(n, "team-test-cases", "board-test-cases") ||
+		n == "task-start" && (str(c.payload, "kind") == "board-test" || has(c.payload, "serial_case"))
+	if caseRequest && c.managesCases() && (c.member != nil || c.maintainer()) {
+		serial := ""
+		if g != nil {
+			serial = g.Serial
+		}
+		h.Set("X-DeckLab-Case-Maintainer", headerJSON(object{"serial": serial}))
+	}
 	if m := c.member; m != nil {
 		permitted := flash && m.Role == "maintainer"
-		if c.post || permitted || strings.HasPrefix(n, "desktop/") {
+		if c.post || permitted || caseRequest || strings.HasPrefix(n, "desktop/") {
 			h.Set("X-DeckLab-Collaborator", headerJSON(object{"id": m.ID, "name": m.Name}))
 		}
 		if permitted {

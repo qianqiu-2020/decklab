@@ -2312,9 +2312,8 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .serial-case-steps pre{white-space:pre-wrap;overflow:auto;max-height:25dvh;padding:8px;background:var(--surface-2);font-size:13px}
 .team-target-list label>span,.team-batch-info,.team-batch-info>*{min-width:0;overflow-wrap:anywhere}
 #team-batch-logs pre{max-height:36dvh;overflow:auto;white-space:pre-wrap}
-.team-debug{font-size:13px;color:var(--ink-2)}
-.team-debug[open]{flex-basis:100%}
-.team-debug[open] p{margin:6px 0}
+.team-run-buttons{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.team-run-buttons button{flex:auto}
 #board-tests-team-local-visual{color:var(--accent);border-color:var(--accent-line)}
 #board-tests-personal-logs{max-height:55%;overflow:auto;flex:none}
 #board-tests-personal-logs .tx-personal-logs{margin:0;padding:9px 24px;border:0;border-bottom:1px solid var(--line);border-radius:0}

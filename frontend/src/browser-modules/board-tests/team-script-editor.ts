@@ -34,7 +34,7 @@ function VerificationDevices({a,actions}:Panel) {
   const placeholder = personal ? '板号、型号或节点名称' : '机房设备编号';
   return h(Fragment,null,
     h('h3',null,'验证设备'),
-    h('div',{class:'ta-modes',role:'group','aria-label':'设备来源'},
+    a.boardScope ? h('p',{class:'ta-hint'},'仅可送验到授权板卡 ',h('code',null,a.boardScope)) : h('div',{class:'ta-modes',role:'group','aria-label':'设备来源'},
       h('button',{type:'button','aria-pressed':personal,onClick:() => actions.source('personal')},'个人板卡'),
       h('button',{type:'button','aria-pressed':!personal,onClick:() => actions.source('room')},'机房设备')),
     h('p',{class:'ta-hint'},personal ? (a.target === 'pc'

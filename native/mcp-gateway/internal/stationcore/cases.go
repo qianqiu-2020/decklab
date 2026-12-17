@@ -146,14 +146,18 @@ func caseError(err error) error {
 	}
 	return err
 }
+func (r request) managesCases() bool {
+	return r.owner || r.caseMember || r.caseSerial != "" || r.maintainerScope == "all"
+}
+
 func (s *Station) cases(r request) (int, object, error) {
 	portList := r.path == "board-test-cases" && r.data == nil && r.q.Get("view") == "" && r.portMaintainer()
-	if r.connection != "" && !portList || !r.owner && (!caseAgent.MatchString(r.actor) || r.path == "board-test-cases" && !r.boardMaintainer() && !portList) {
+	if r.connection != "" && !portList || !r.managesCases() && (!caseAgent.MatchString(r.actor) || r.path == "board-test-cases" && !r.boardMaintainer() && !portList) {
 		return 403, nil, problem(403, "用例库需要主访问身份或已登记板卡的授权")
 	}
 	if r.path == "team-test-cases" && (r.data != nil || r.q.Get("view") == "authoring") {
-		if !r.owner && !r.caseAuthor && r.caseDebug == nil {
-			return 403, nil, problem(403, "创建和发布团队用例需要工位主用户权限")
+		if !r.managesCases() && !r.caseAuthor && r.caseDebug == nil {
+			return 403, nil, problem(403, "创建和发布团队用例需要工位主用户或板卡维护权限")
 		}
 		if r.data != nil && s.degrading() {
 			return 503, nil, stationtask.ErrRegistryLost
@@ -176,6 +180,14 @@ func (s *Station) cases(r request) (int, object, error) {
 			reply, err = s.teamAuthoring.ByDebugger(r.ctx, p, s.config.workbench, r.actor, *r.caseDebug, r.q, r.data, after)
 		} else if r.caseAuthor {
 			reply, err = s.teamAuthoring.ByAgent(r.ctx, p, s.config.workbench, r.actor, r.q, r.data)
+		} else if !r.owner {
+			actor := r.actor
+			if r.caseMember {
+				actor = "collaborator/" + text(r.member, "id")
+			}
+			after, finish := s.pcCases.submitting(p, r.data, pin)
+			defer finish()
+			reply, err = s.teamAuthoring.ByMaintainer(r.ctx, p, s.config.workbench, actor, r.caseSerial, r.q, r.data, after)
 		} else if r.data != nil {
 			after, finish := s.pcCases.submitting(p, r.data, pin)
 			defer finish()
@@ -185,10 +197,10 @@ func (s *Station) cases(r request) (int, object, error) {
 		}
 		return 200, reply, caseError(err)
 	}
-	manageLocal := r.owner || r.maintainerScope == "all"
+	manageLocal := r.managesCases()
 	if r.data != nil {
 		if !manageLocal || r.path != "board-test-cases" {
-			return 403, nil, problem(403, "修改本地用例需要主访问身份或全设备维护授权")
+			return 403, nil, problem(403, "修改本地用例需要主访问身份或板卡维护授权")
 		}
 		if s.degrading() {
 			return 503, nil, stationtask.ErrRegistryLost
@@ -216,14 +228,14 @@ func (s *Station) cases(r request) (int, object, error) {
 	}
 	result := object{}
 	port := false
-	if r.q.Get("key") != "" || !r.owner && r.maintainerScope != "all" {
+	if r.q.Get("key") != "" || !manageLocal {
 		v, e := r.target(s)
 		if e != nil || !v.live() || r.q.Get("connection_id") != v.connection() {
 			return 409, nil, problem(409, "请选择授权板卡的当前连接")
 		}
 		port = v.byPort()
 		if port {
-			if !r.owner && !portList {
+			if !r.owner && !r.caseMember && !portList {
 				return 403, nil, problem(403, "当前授权不包含接口用例")
 			}
 			result["channel"] = "serial"
@@ -250,7 +262,7 @@ func (s *Station) cases(r request) (int, object, error) {
 	result["cases"] = rows
 	// Choose the initial library without making a remote request. An invalid
 	// or unavailable team configuration must not hide the local run history.
-	if r.owner {
+	if manageLocal {
 		if p, err := s.config.workbench.Configured(s.settingsPath()); err == nil && p != nil && p.Personal() {
 			result["prefer_team"] = true
 		}
@@ -330,7 +342,7 @@ func (s *Station) caseAvailability(ctx context.Context, v view) object {
 func (s *Station) submitCase(r request) (object, error) {
 	m := r.data
 	id, serial, conn := text(m, "request_id"), text(m, "serial"), text(m, "connection_id")
-	if r.share != "" || r.connection != "" || r.member != nil {
+	if r.share != "" || r.connection != "" || r.member != nil && !r.caseMember {
 		return nil, problem(403, "板卡用例需要授权")
 	}
 	if !requestPattern.MatchString(id) || serial == "" || conn == "" {
@@ -388,7 +400,7 @@ func (j *job) localCase() (*string, error) {
 	r, a := j.r, &j.admission
 	m := r.data
 	maintainer := r.boardMaintainer() && caseAgent.MatchString(r.actor)
-	if !r.owner && !maintainer && !(strings.HasPrefix(r.actor, "fleet/") && a.Proof != nil) {
+	if !r.owner && !r.caseMember && !maintainer && !(strings.HasPrefix(r.actor, "fleet/") && a.Proof != nil) {
 		return nil, problem(403, "板卡用例需要主访问身份、板卡维护授权或中心分配授权")
 	}
 	if !r.only("case", "case_revision", "rounds", "seconds") {

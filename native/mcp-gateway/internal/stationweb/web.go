@@ -119,7 +119,7 @@ func (s *Server) access(r *http.Request, p principal) object {
 		"share_enabled": admin, "collaboration_enabled": admin, "board_recovery_authorized": p.owner,
 		"maintainer_recovery_authorized": p.recovery(), "usb_topology_enabled": p.owner,
 		"desktop_preview_enabled": p.owner && (password || direct(r)) || maint || p.member != nil, "desktop_quick_connect_enabled": quick,
-		"collaborator": p.member, "settings_enabled": p.owner && s.cfg.Settings != nil,
+		"case_library_admin": p.managesCases(), "collaborator": p.member, "settings_enabled": p.owner && s.cfg.Settings != nil,
 		"agent_share_enabled": s.mayDelegate(p), "open_access": !password, "managed_auth": s.cfg.RequireLogin,
 		"loopback_open": false, "admin_signed_in": admin, "admin_browser_session": p.session,
 		"maintenance_browser_session": maint, "default_language": s.cfg.Language,

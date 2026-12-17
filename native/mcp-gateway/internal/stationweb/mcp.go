@@ -137,7 +137,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnos
 		return
 	}
 	limit := int64(mcpBodyLimit)
-	if (owner || p.grant != nil && p.grant.Scope == stationaccess.CaseScope) && r.Method == "POST" {
+	if (owner || p.managesCases() || p.grant != nil && p.grant.Scope == stationaccess.CaseScope) && r.Method == "POST" {
 		limit = teamAuthorLimit
 	}
 	if r.ContentLength > limit {

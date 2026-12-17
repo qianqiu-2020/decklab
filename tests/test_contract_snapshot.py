@@ -36,7 +36,7 @@ class ContractSnapshotTest(unittest.TestCase):
 
     def test_visual_case_save_accepts_legacy_text_and_ordered_pairs(self):
         catalog = tool_catalog()
-        self.assertIn('save_visual_case', catalog['ownerTools'])
+        self.assert_case_managers(catalog, {'save_visual_case'})
         tool = next(tool for tool in catalog['tools'] if tool['name'] == 'save_visual_case')
         schema = tool['inputSchema']
         self.assertEqual(schema['type'], 'object')
@@ -60,14 +60,28 @@ class ContractSnapshotTest(unittest.TestCase):
         schema = tools['start_visual_case_run']['inputSchema']
         self.assertFalse(schema['additionalProperties'])
         fields = schema['properties']
-        self.assertEqual(set(fields['stage']['enum']), {'setup', 'desktop', 'login', 'post-setup', 'team-desktop'})
+        self.assertEqual(set(fields['stage']['enum']), {
+            'setup', 'desktop', 'login', 'post-setup', 'login-desktop',
+            'team-setup', 'team-desktop', 'team-login', 'team-login-desktop',
+        })
+        self.assertEqual(fields['login_account_revision']['pattern'], '^[a-f0-9]{64}$')
         self.assertEqual(fields['visual_sha256']['pattern'], '^[a-f0-9]{64}$')
         self.assertEqual(fields['preferred_app']['maxLength'], 80)
         self.assertNotIn('team_case', fields)
-        for name in ('preferred_app', 'visual_sha256'):
+        for name in ('preferred_app', 'visual_sha256', 'login_account_revision'):
             self.assertNotIn(name, schema['required'])
 
-    def test_team_authoring_is_separate_from_board_grants(self):
+    def assert_case_managers(self, catalog, names):
+        self.assertTrue(names.isdisjoint(catalog['ownerTools']))
+        excluded = catalog['toolExclusions']
+        for key in ('owner', 'all:maintainer', 'device:maintainer'):
+            self.assertTrue(names.isdisjoint(excluded[key]), key)
+        for scope in ('all', 'device', 'connection'):
+            for key in (scope, scope + ':observer', scope + ':operator'):
+                self.assertTrue(names <= set(excluded[key]), key)
+        self.assertTrue(names <= set(excluded['connection:maintainer']))
+
+    def test_team_authoring_requires_board_maintenance_or_owner(self):
         catalog = tool_catalog()
         tools = {tool['name']: tool for tool in catalog['tools']}
         read = 'get_team_test_case_authoring'
@@ -79,12 +93,7 @@ class ContractSnapshotTest(unittest.TestCase):
             'submit_team_test_case_script': 'submit_script',
         }
         names = {read, *writes}
-        self.assertTrue(names <= set(catalog['ownerTools']))
-        excluded = catalog['toolExclusions']
-        self.assertTrue(names.isdisjoint(excluded['owner']))
-        for scope in ('all', 'device', 'connection'):
-            for role in ('observer', 'operator', 'maintainer'):
-                self.assertTrue(names <= set(excluded[scope + ':' + role]))
+        self.assert_case_managers(catalog, names)
         views = tools[read]['inputSchema']['properties']['view']['enum']
         self.assertEqual(set(views), {'options', 'case', 'reviewers', 'guide', 'script',
                                       'devices', 'verification', 'receipt'})

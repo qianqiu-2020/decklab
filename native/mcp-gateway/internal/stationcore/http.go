@@ -32,6 +32,8 @@ type request struct {
 	principal                                     *principal
 	path, actor, client, connection               string
 	maintainerScope                               string
+	caseMember                                    bool
+	caseSerial                                    string
 	generation                                    int64
 	owner, scoped, maintainLabel, flashMaintainer bool
 	allFlash, desktopMaintainer, caseAuthor       bool
@@ -114,7 +116,7 @@ func parseRequest(r *http.Request) (request, error) {
 	bad := problem(400, "invalid collector request")
 	// The local Web service supplies exactly one identity. Reject ambiguous
 	// headers rather than falling back to a default principal.
-	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin", "Owner", "Case-Author", "Case-Debug", "Maintainer-Scope", "Device-Maintainer"} {
+	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin", "Owner", "Case-Author", "Case-Debug", "Case-Maintainer", "Maintainer-Scope", "Device-Maintainer"} {
 		if len(r.Header.Values("X-DeckLab-"+key)) > 1 || len(r.Header.Values("X-Seriald-"+key)) != 0 {
 			return request{}, bad
 		}
@@ -218,6 +220,30 @@ func parseRequest(r *http.Request) (request, error) {
 			return req, bad
 		}
 		req.caseDebug = &d
+	}
+	if raw := r.Header.Get("X-DeckLab-Case-Maintainer"); raw != "" {
+		// Only Web can assert a named collaborator's role or bind a
+		// single-board maintainer. This grants no other station operations.
+		var scope object
+		if !req.scoped || req.connection != "" || req.share != "" || req.maintainerScope != "" || req.caseDebug != nil || req.caseAuthor ||
+			!(req.path == "board-test-cases" || req.path == "team-test-cases" ||
+				req.path == "task-start" && (req.data["kind"] == "board-test" || req.data["kind"] == "serial-command" && req.data["serial_case"] != nil)) ||
+			json.Unmarshal([]byte(raw), &scope) != nil || len(scope) != 1 {
+			return req, bad
+		}
+		serial, ok := scope["serial"].(string)
+		switch {
+		case ok && serial == "" && req.actor == "web" && req.member != nil && !req.maintainLabel && r.Header.Get("X-DeckLab-Grant-Generation") == "":
+			req.caseMember = true
+		case ok && stationaccess.ValidCaseSerial(serial) && req.maintainLabel && req.member == nil &&
+			caseAgent.MatchString(req.actor) && req.actor == r.Header.Get("X-DeckLab-Actor") && r.Header.Get("X-DeckLab-Grant-Generation") != "":
+			if req.path == "task-start" && req.data["serial"] != serial || req.q.Has("key") && req.q.Get("serial") != serial {
+				return req, bad
+			}
+			req.caseSerial = serial
+		default:
+			return req, bad
+		}
 	}
 	if e = req.readPrincipal(r.Header.Get("X-DeckLab-Recovery-Maintainer")); e != nil {
 		return req, e

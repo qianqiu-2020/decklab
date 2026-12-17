@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -35,17 +36,11 @@ func TestTeamLibraryMaintenanceScope(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if view == "detail&id=1" {
-			if !got.teamDeviceScope() {
-				t.Fatal("case detail must remain associated with a mapped board")
-			}
-			continue
-		}
 		rec := httptest.NewRecorder()
 		f.s.ServeHTTP(rec, req)
 		if view == "authoring" {
-			if rec.Code != 403 {
-				t.Fatalf("station grant must not allow authoring: %d", rec.Code)
+			if rec.Code != 409 {
+				t.Fatalf("unconfigured station must require TitanX before authoring: %d", rec.Code)
 			}
 			continue
 		}
@@ -60,8 +55,51 @@ func TestTeamLibraryMaintenanceScope(t *testing.T) {
 		req.Header.Del("X-DeckLab-Maintainer-Scope")
 		subset, err := parseRequest(req)
 		if err != nil || !subset.teamDeviceScope() {
-			t.Fatal("single-board grant must not browse the station library", err)
+			t.Fatal("a board label permission alone cannot grant library access", err)
 		}
+	}
+}
+
+func TestCaseLibraryScopeBoundToActorAndBoard(t *testing.T) {
+	makeRequest := func(path string) *http.Request {
+		r := httptest.NewRequest("GET", "/api/"+path, nil)
+		r.Header.Set("X-DeckLab-Owner", "0")
+		r.Header.Set("X-DeckLab-Device-Maintainer", "1")
+		r.Header.Set("X-DeckLab-Actor", "shared-agent/1234567890abcdef")
+		r.Header.Set("X-DeckLab-Grant-Generation", "1")
+		r.Header.Set("X-DeckLab-Case-Maintainer", `{"serial":"DEMO"}`)
+		return r
+	}
+	const groups = "team-test-cases?view=groups"
+	for _, path := range []string{groups, "board-test-cases", "team-test-cases?view=detail&key=demo&serial=DEMO"} {
+		got, err := parseRequest(makeRequest(path))
+		if err != nil || !got.managesCases() || got.caseSerial != "DEMO" || got.owner {
+			t.Fatal(path, err)
+		}
+	}
+	for _, path := range []string{"team-test-cases?view=detail&key=demo&serial=OTHER", "board-test-cases?key=demo", "settings", "devices", "tasks"} {
+		if _, e := parseRequest(makeRequest(path)); e == nil {
+			t.Fatalf("scope leaked to %s", path)
+		}
+	}
+	for _, h := range []string{"Actor", "Device-Maintainer", "Grant-Generation"} {
+		r := makeRequest(groups)
+		r.Header.Del("X-DeckLab-" + h)
+		if _, e := parseRequest(r); e == nil {
+			t.Fatal("accepted without", h)
+		}
+	}
+	r := makeRequest(groups)
+	r.Header.Set("X-DeckLab-Actor", "web")
+	r.Header.Del("X-DeckLab-Grant-Generation")
+	r.Header.Del("X-DeckLab-Device-Maintainer")
+	r.Header.Set("X-DeckLab-Case-Maintainer", `{"serial":""}`)
+	if _, e := parseRequest(r); e == nil {
+		t.Fatal("missing member")
+	}
+	r.Header.Set("X-DeckLab-Collaborator", `{"id":"1234567890abcdef","name":"tester"}`)
+	if got, e := parseRequest(r); e != nil || !got.caseMember || got.owner {
+		t.Fatalf("member %+v %v", got, e)
 	}
 }
 

@@ -66,20 +66,20 @@ export interface Verification {
   script_sync?:'ready'|'missing'|'different'|'unknown'; submitted_sha256?:string; published_sha256?:string;
 }
 export interface Submission {
-  request_id:string; action:'create' | 'submit_review' | 'self_review' | 'submit_script';
+  request_id:string; action:'create' | 'update' | 'submit_review' | 'self_review' | 'submit_script';
   case_code?:string; state:'accepted'|'rejected'|'pending'|'unknown'; message?:string;
   case_id?:number|string; effective?:boolean; revision?:string; decision?:Decision; review_status?:number; reviewed_draft?:boolean;
   review_id?:string; review_url?:string; verify_id?:string; status?:string; receipt_warning?:string;
 }
 export interface Author {
-  tab:'new' | 'lookup' | 'review' | 'script';
+  tab:'new' | 'edit' | 'lookup' | 'review' | 'script';
   busy:string; notice:string; warning:string; dirty:boolean; scriptDirty:boolean; loginRequired?:boolean;
   options?:Options; draft:Draft; code:string; snapshot?:Snapshot;
   reviewers?:Reviewer[]; chosen:string[]; reviewName:string; remark:string;
   reviewMode:'self'|'request'; decision?:Decision; reviewComment:string;
   submission?:Submission; lookup:string; submittedReview?:Submission;
   guide?:Guide; current?:Script; target:Target; script:string;
-  source:Source; device:string; query:string; devices?:DevicePage; deviceError?:string; loadingDevices?:boolean;
+  boardScope?:string; source:Source; device:string; query:string; devices?:DevicePage; deviceError?:string; loadingDevices?:boolean;
   verification?:Verification; verifyID:string; copiedPrompt?:string; fromLatest?:boolean;
   templates?:Template[]; imported?:boolean;
 }
@@ -89,6 +89,7 @@ export interface AuthorControls {
   copy():void;
   local():void;
   reuse(index:number):void;
+  edit():void;
   find():void;
   reload():void;
   tab(name:'review'|'script'):void;
@@ -119,6 +120,21 @@ export function caseInput(draft:Draft) {
   return {...fields, execution_mode:mode === 'ai_visual' ? mode : 'script',
     ...(projects.length && {projects}), name:draft.name.trim(), prerequisite:draft.prerequisite.trim(),
     code_prefix:draft.code_prefix.trim().toUpperCase()};
+}
+
+export function editable(a:Author) {
+  return !!a.snapshot && !a.snapshot.draft && a.snapshot.case.review_status !== 1 &&
+    !a.submittedReview && !verifying(a) && !a.scriptDirty;
+}
+
+// Keep the reviewed version and labels intact. Only submit fields the editor changed.
+export function definitionChanges({case:item,revision}:Snapshot, draft:Draft) {
+  const name = draft.name.trim(), prerequisite = draft.prerequisite.trim();
+  const steps = draft.steps.map(({command,expected}) => ({command:command.trim(),expected:expected.trim()}));
+  const changed = steps.length !== item.steps.length || steps.some(({command,expected},i) =>
+    command !== item.steps[i].command || expected !== item.steps[i].expected);
+  return {case_code:item.case_code,revision,...(name !== item.name && {name}),
+    ...(prerequisite !== (item.prerequisite || '') && {prerequisite}),...(changed && {steps})};
 }
 
 export function aiRequest(state:Author) {
@@ -158,6 +174,7 @@ export function personalIssue(device:VerificationDevice, target:Target) {
 }
 export function canVerify(a:Author) {
   if (!a.guide || !a.device || a.current?.engine === 'titan' || verifying(a) || merged(a)) return false;
+  if (a.boardScope && (a.source !== 'personal' || a.devices?.devices.find(d => d.code === a.device)?.board_sn !== a.boardScope)) return false;
   if (a.device === 'auto') return a.source === 'room';
   const selected = a.devices?.devices.find(d => d.code === a.device);
   if (!selected) return false;

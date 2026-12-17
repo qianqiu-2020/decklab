@@ -184,7 +184,8 @@ func serveCatalog(c catalog) (http.Handler, error) {
 			return
 		}
 		limit := int64(65536)
-		if r.Header.Get("X-DeckLab-MCP-Owner") == "1" || r.Header.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseDebugMCP || r.Header.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseMCP {
+		scope := r.Header.Get("X-DeckLab-MCP-Grant-Scope")
+		if r.Header.Get("X-DeckLab-MCP-Owner") == "1" || scope == stationaccess.CaseDebugMCP || scope == stationaccess.CaseMCP || scope == "all:maintainer" || scope == "device:maintainer" {
 			// The authenticated Web proxy has already checked the tool name.
 			limit = 512 << 10
 		}

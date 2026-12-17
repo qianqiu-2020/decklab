@@ -69,17 +69,17 @@ export function CaseLibrary({source, board, scoped, select, openTitanX, close, s
   return h(Fragment, null,
     h('header', {class:'board-tests-head'},
       h('div', {class:'case-board'}, h('h2', {id:'board-tests-title'}, icon('test-pipe'), station ? '工位用例库' : '用例库'),
-        h('span', {id:'board-tests-board',hidden:!!station}, '当前板卡 ', board && h('strong', {'data-i18n-ignore':''}, board.label || board.key),
+        h('span', {id:'board-tests-board',hidden:!!station && (source !== 'visual' || !!results)}, '当前板卡 ', board && h('strong', {'data-i18n-ignore':''}, board.label || board.key),
           board && h('small', {'data-i18n-ignore':''}, 'SN ' + board.serial))),
       h('button', {id:'board-tests-close', type:'button', class:'icon-button', 'aria-label':'关闭', title:'关闭',
         onClick:close}, icon('close'))),
     h('div', {class:'board-tests-body'},
       h('div', {class:'case-toolbar'},
         h('div', {class:'board-tests-sources is-tabs', role:'group', 'aria-label':'用例来源'},
-          librarySources.filter(({id}) => station ? id !== 'visual' : id !== 'serial').map(({id, label, icon:name}) =>
+          librarySources.filter(({id}) => station ? id !== 'visual' || source === 'visual' && !results : id !== 'serial').map(({id, label, icon:name}) =>
             h('button', {key:id, id:'board-tests-' + id + '-tab',
               type:'button', 'aria-pressed':!results && source === id, 'aria-controls':'board-tests-' + (id === 'serial' ? 'local' : id),
-              onClick:() => select(id)}, icon(name), station && id === 'local' ? '本地板卡用例' : label)),
+              onClick:() => select(id)}, icon(name), station && id === 'local' ? '本地板卡用例' : station && id === 'visual' ? 'DeckLab 运行' : label)),
           station && h('button',{type:'button',id:'board-tests-batch-tab','aria-pressed':!!results,disabled:!openResults,
             'aria-controls':'board-tests-batch',onClick:openResults},icon('list-check'),'本次运行')),
         openStation && source === 'team' && h('button',{type:'button',id:'team-open-station',onClick:openStation},'多板运行'),
@@ -95,6 +95,6 @@ export function CaseLibrary({source, board, scoped, select, openTitanX, close, s
             h('div',{class:'board-tests-rounds'},h('div',{id:'batch-tests-jump'}),
               h('ul',{id:'batch-tests-rounds','aria-label':'轮次结果'})),
             h('section',{id:'batch-tests-inspector',class:'board-tests-inspector','aria-labelledby':'batch-tests-log-title'})))),
-      h(VisualCasePanel, {hidden:source !== 'visual'})),
+      h(VisualCasePanel, {hidden:source !== 'visual' || !!results})),
     h('section', {id:'team-author', hidden:true, 'aria-labelledby':'team-author-title'}));
 }

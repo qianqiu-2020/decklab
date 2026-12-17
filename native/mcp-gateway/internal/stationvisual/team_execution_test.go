@@ -160,7 +160,7 @@ func TestVisualNativeTeamSequence(t *testing.T) {
 				}
 				return model, nil
 			}
-			if _, e := s.StartWithTeam(req, "web", testBoard(), false, bind, load, team); e != nil {
+			if _, e := s.StartWithTeam(req, Caller{Principal: "web"}, testBoard(), bind, load, team); e != nil {
 				t.Fatal(e)
 			}
 			run := completion(t, s, id)

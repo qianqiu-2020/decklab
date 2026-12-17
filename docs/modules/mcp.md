@@ -37,7 +37,7 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 | 当前连接维护者 | 接口按串口管理时，可列出和运行已保存的本地 Shell 用例。断线后原授权不再适用 |
 | 操作员、观察者 | 没有上述用例工具 |
 
-下文的“板卡维护者”包括单板和全设备维护者。用 `get_workbench_access` 核对 `grant_scope` 和 `grant_role`。维护者仍需遵守每块板的预约、占用和连接校验。签发授权、改平台凭据、修改工位登录默认值和写板载身份需要工位主访问权限。编写团队用例、在工位运行上位机脚本沿用各自的授权流程。
+下文的“板卡维护者”包括单板和全设备维护者。用 `get_workbench_access` 核对 `grant_scope`、`grant_role` 和 `workbench_actions.case_library_admin`。旧工位缺少用例权限字段时，用 `tools/list` 确认实际工具。维护者仍需遵守每块板的预约、占用和连接校验。签发授权、改平台凭据、修改工位登录默认值和写板载身份需要工位主访问权限。编写团队用例、在工位运行上位机脚本沿用各自的授权流程。
 
 ### 创建和发布 TitanX 团队用例
 
@@ -105,7 +105,7 @@ claude --strict-mcp-config --mcp-config /path/to/decklab-cases.json
 
 个人接入下先检查详情的 `case.projects`。有多个适用项目且未返回默认 `case.project` 时，选定其中的 `code` 作为 `run_team_test_case` 的 `project` 参数。旧版平台未返回项目列表时省略该参数。
 
-个人板的上位机脚本会直接在工位运行。使用主用户的 HTTPS MCP 连接或已确认该脚本的单板调试授权，传板卡和连接编号读取详情，检查 `case.pc_shell_access="allowed"` 且 `case.runnable=true`。再用 `get_team_test_case_authoring(view="script", case_code=原编号)` 读取完整脚本，确认 `content_sha` 和 `case.script_sha256` 相同。核对内容和目标后把该摘要作为 `script_sha256` 传给 `run_team_test_case`。普通板卡授权不能批准上位机脚本。多板运行时每板独立核对并分配一个请求编号，分别查询原任务。
+个人板的上位机脚本会直接在工位运行。使用主用户或板卡维护者的 HTTPS MCP 连接，也可用主用户已确认该脚本的单板调试授权，传板卡和连接编号读取详情，检查 `case.pc_shell_access="allowed"` 且 `case.runnable=true`。再用 `get_team_test_case_authoring(view="script", case_code=原编号)` 读取完整脚本，确认 `content_sha` 和 `case.script_sha256` 相同。核对内容和目标后把该摘要作为 `script_sha256` 传给 `run_team_test_case`。普通板卡授权不能批准上位机脚本。多板运行时每板独立核对并分配一个请求编号，分别查询原任务。
 
 使用已登记板卡或全部设备范围的 Agent 令牌，按下面的顺序调用。工位负责取得执行占用，板卡应处于空闲状态。
 
@@ -115,17 +115,18 @@ claude --strict-mcp-config --mcp-config /path/to/decklab-cases.json
    用同一授权调用 `get_team_test_round(device, task_id, round_number)` 查看本轮记录。再次查看详情或运行时用返回的 `case_id`，修改定义时用 `case_code`。`round.task_case_id` 仅标识这次计划中的用例。旧回执没有 `case_id` 时，按名称查询用例库，再核对编号。脚本用例结束后可以查看命令、标准输出和同期串口。个人脚本回执的 `target` 表示本轮执行位置（`board` 为板端，`pc` 为上位机），`script_sha256` 标识当时的脚本版本。旧任务可能没有 `target`，不可从 SSH、ADB 等命令通道推断执行位置。在原平台配置下可用 `plan_url` 打开个人计划。个人图形用例在执行中可能只有开始日志。打开 `plan_url`，在轮次旁选择「实时观看」，结束后可通过「查看最近一轮过程」查看平台已保存的回放。首条日志到达前可能返回 404。`pending=true` 表示仍在等待最终回执，日志中的文字不决定通过与否。
 4. 用相同的板卡和 `get_task(device, task_id)` 查看进度。若提交回执丢失，用 `get_task(device=device, request_id=request_id)` 找回原任务。完成后，`compact=true` 保留用例库编号 `result.case_id`、用例编码 `result.case_code` 和计划编号 `result.platform_task_id`。需要逐轮结果时，读取完整回执的 `result.recent_rounds` 或调用 `get_team_test_round`。
 
-**在 DeckLab 复测同一条团队图形用例**。主用户先用 `get_team_test_case` 指定板卡、当前连接和用例编号，核对评审状态、操作和预期。确认个人接入、已登录的桌面和图形权限可用。再通过 `list_visual_cases` 读取本地目录版本。以编号 42 为例，调用 `start_visual_case_run` 时传入以下参数。
+**在 DeckLab 复测同一条团队图形用例**。主用户或板卡维护者先用 `get_team_test_case` 指定板卡、当前连接和用例编号，核对评审状态、操作和预期。确认个人接入、已登录的桌面和图形权限可用。再通过 `list_visual_cases` 读取本地目录版本。以编号 42 为例，调用 `start_visual_case_run` 时传入以下参数。
 
 - `device`、`connection_id`、新的 `run_id` 和本地目录 `revision`。
 - `stage="team-desktop"`、`case_id="TX-42"` 和刚读到的 `case.visual_sha256` 作为 `visual_sha256`。
+- 若前置条件以 `DeckLab GUI-…` 开头，在 `list_visual_cases` 核对相应编号的 `session`。首次设置用 `team-setup`，专用登录检查用 `team-login`。先登录再运行桌面用例时，团队定义用 `team-login-desktop`，本地定义用 `login-desktop`。后三种涉及登录的方式均须从 `get_visual_login_account` 确认本板已允许 MCP 使用账号，传入返回的 `revision` 作为 `login_account_revision`。相机用例须先确认镜头只对准测试卡。
 - 用例未指定应用时可填写 `preferred_app`。比较两次运行前确认使用同一款应用和相同的初始状态。
 
 工位重新读取已评审的版本，核对摘要后在本地逐步执行，不创建 TitanX 计划。要对比两次结果，先确认两边的定义摘要一致。用 `get_visual_case_run` 读取本地的 `results` 和 `team_verdict`，用结果中的步骤编号作为 `get_visual_case_replay` 的 `case_id`。登录和桌面清理单独核对。
 
 本地 Shell 和内置用例的历史轮次由 `get_local_test_round(device, task_id, round_number)` 读取。工具与网页使用同一个归档查询。若返回 `serial_artifact`，用 `read_download_artifact` 从 `offset` 开始读取，最多读取该轮的 `size` 个字节。`sha256` 对应串口归档整个文件。
 
-工位主用户和全设备维护者可以用 `list_team_test_groups` 查看网页用例库中的用例组，再用
+工位主用户、工位维护者和单板维护者可以用 `list_team_test_groups` 查看网页用例库中的用例组，再用
 `list_team_test_group_members(group_id)` 读取组内用例、执行顺序和各自配置的轮次。
 
 在 TitanX 实验室模式，工位主用户或全设备维护者可以从复测链接取得原计划、作业及失败记录编号。调用
@@ -496,17 +497,17 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `identify_boards_at_control_slots` | 通过已保存的 Home Assistant 控制器识别 1 到 4 个槽位，绑定后逐槽保存。可选择复位回系统 |
 | `verify_control_slot` | 复位核对一个已保存的 Home Assistant 槽位，不重新绑定 |
 | `enter_bound_board_download` | 按已绑定板号判断能否进入下载。串口在线时不复位 |
-| `list_local_test_cases` | 主用户和全设备维护者可读取命令定义。单板维护者须指定授权设备。单连接维护者传当前接口的设备键和连接编号，只列可用的 Shell 用例 |
-| `save_local_test_case` / `delete_local_test_case` | 主用户和全设备维护者可创建 Shell 用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |
+| `list_local_test_cases` | 主用户和工位、单板维护者可读取命令定义，板卡操作须指定授权设备。单连接维护者传当前接口的设备键和连接编号，只列可用的 Shell 用例 |
+| `save_local_test_case` / `delete_local_test_case` | 主用户和工位、单板维护者可创建 Shell 用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |
 | `run_local_test_case` / `get_local_test_round` | 在当前连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号。板卡维护者可通过原凭证读取任务轮次和该轮串口输出 |
-| `get_team_test_case_authoring` | 临时作者可读取分类、定义、脚本规范和自己的回执。主用户可查询 TitanX 用例、草稿、分类、评审人、规范、脚本、机房设备、验证与提交回执 |
+| `get_team_test_case_authoring` | 临时作者可读取分类、定义、脚本规范和自己的回执。主用户和工位、单板维护者可查询 TitanX 用例、草稿、分类、评审人、规范、脚本、机房设备、验证与提交回执 |
 | `create_team_test_case` / `submit_team_test_case_review` | 在 TitanX 创建团队用例，按当前版本送审并通知评审人 |
-| `update_team_test_case` | 工位主用户或单板调试者按当前版本修改原用例的名称、前置条件或完整步骤和预期 |
-| `self_review_team_test_case` | 工位主用户确认后，对本人负责的一条用例或草稿执行快速评审 |
-| `submit_team_test_case_script` | 提交完整 Shell 脚本，在个人板或机房设备上验证。有效脚本可自动合入 GitLab |
+| `update_team_test_case` | 主用户、工位或单板维护者及单板调试者按当前版本修改原用例的名称、前置条件或完整步骤和预期 |
+| `self_review_team_test_case` | 主用户或板卡维护者确认后，对当前平台账号负责的一条用例或草稿执行快速评审 |
+| `submit_team_test_case_script` | 提交完整 Shell 脚本，在个人板或机房设备上验证。单板维护者只能在所授权的个人板上验证。有效脚本可自动合入 GitLab |
 | `inspect_team_test_failure` / `retry_team_test_case` | 核对原 TitanX 失败轮次及板卡，按同一份失败记录提交复测并保留关联 |
 | `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。与网页共用桌面权限，可设为仅观察、按输入类型限次或允许全部桌面输入。更新需要用例编号和当前版本 |
-| `get_visual_login_account` / `save_visual_login_account` / `set_visual_login_access` / `remove_visual_login_account` | 主访问客户端可查看、保存或轮换图形登录专用账号，调整运行权限或移除工位记录。保存新口令使用当前连接和 `revision`，首次配置用空版本。板卡维护者可用 `get_visual_login_account` 查看授权板卡的账号就绪状态和运行许可。回执不含口令，板端账号由板端维护 |
+| `get_visual_login_account` / `save_visual_login_account` / `set_visual_login_access` / `remove_visual_login_account` | 主用户和板卡维护者可查看、保存或轮换授权板卡的图形登录专用账号，调整运行权限或移除工位记录。保存新口令使用当前连接和 `revision`，首次配置用空版本。板卡维护者可用 `get_visual_login_account` 查看授权板卡的账号就绪状态和运行许可。回执不含口令，板端账号由板端维护 |
 | `discover_desktop_endpoint` / `configure_desktop` | 检测已指定的 VNC 或 RDP 服务，或保存网络和 USB 桌面连接。检测只执行协议握手 |
 | `watch_desktop` | 用 `list_devices` 返回的当前连接编号旁观已有桌面，返回等待、繁忙或正在旁观的状态。取得画面时附带 PNG 和实际传输方式 |
 | `read_desktop_clipboard` / `write_desktop_clipboard` | 在自己打开的 RDP 或 VNC 会话中读取或替换文本剪贴板。传入原连接编号、会话和最近截图。工位管理员沿用原控制编号，板卡维护者沿用原授权。写入回执可用原请求编号查询 |

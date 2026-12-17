@@ -14,6 +14,27 @@ var (
 	scriptRevision       = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 )
 
+func (p *Platform) verifyDevices(ctx context.Context, w Workbench, d object, serial string) (object, error) {
+	if serial != "" && d["source"] != nil && d["source"] != "personal" {
+		return nil, &Error{403, "单板维护者只能选择授权的个人板"}
+	}
+	page := int64(1)
+	if v, ok := d["page"]; ok {
+		page = positive(fmt.Sprint(v), 6)
+	}
+	query, ok := d["query"].(string)
+	if page == 0 || !ok && d["query"] != nil || utf8.RuneCountInString(query) > 200 {
+		return nil, &Error{400, "验证设备查询参数无效"}
+	}
+	if serial != "" || d["source"] == "personal" {
+		return p.personalVerifyDevices(ctx, w, strings.TrimSpace(query), page, 20, serial)
+	}
+	if _, supplied := d["source"]; supplied && d["source"] != "room" {
+		return nil, invalidAuthorInput
+	}
+	return p.roomDevices(ctx, strings.TrimSpace(query), page, 20)
+}
+
 // Use the platform MCP tools for all operations, including validation.
 // Delegated submissions pass the per-board checks in ByDebugger first.
 // Submission starts a real verification and can cause an automatic merge.
@@ -25,21 +46,7 @@ func (p *Platform) authorScript(ctx context.Context, w Workbench, action string,
 	case "guide":
 		return p.shellGuide(ctx)
 	case "devices":
-		page := int64(1)
-		if v, ok := d["page"]; ok {
-			page = positive(fmt.Sprint(v), 6)
-		}
-		query, ok := d["query"].(string)
-		if page == 0 || !ok && d["query"] != nil || utf8.RuneCountInString(query) > 200 {
-			return nil, &Error{400, "验证设备查询参数无效"}
-		}
-		if d["source"] == "personal" {
-			return p.personalVerifyDevices(ctx, w, strings.TrimSpace(query), page, 20)
-		}
-		if _, supplied := d["source"]; supplied && d["source"] != "room" {
-			return nil, invalidAuthorInput
-		}
-		return p.roomDevices(ctx, strings.TrimSpace(query), page, 20)
+		return p.verifyDevices(ctx, w, d, "")
 	}
 	code := str(d["case_code"])
 	if !validDefinitionCode(code) {

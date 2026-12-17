@@ -75,7 +75,7 @@ func TestVisualCaseNativeMCP(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"save_visual_case", "save_local_test_case"} {
-		if !author[name] || runner[name] {
+		if !author[name] || !runner[name] {
 			t.Fatal("incorrect shared catalogue write permission", name)
 		}
 	}
@@ -94,7 +94,15 @@ func TestVisualCaseNativeMCP(t *testing.T) {
 		object{"command": "Read title", "expected": "Menu title is visible"},
 	}
 	draft := object{"title": "Menu", "step_pairs": pairs, "desktop": "interact", "input_limits": object{"click_desktop": 1}}
-	invoke(token, "save_visual_case", draft, false)
+	limited, _, err := store.Issue(t.Context(), stationaccess.GrantRequest{Scope: "device", Serial: "BOARD", Role: "operator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tools(limited)["save_visual_case"] {
+		t.Fatal("operator can edit shared definitions")
+	}
+	invoke(limited, "save_visual_case", draft, false)
+	invoke(token, "save_visual_case", object{"title": "Offline", "step_pairs": pairs, "desktop": "observe"}, true)
 	for _, invalid := range []object{
 		{"title": "Incomplete", "step_pairs": []any{pairs[0], object{"command": "Read"}}},
 		{"title": "Conflict", "step_pairs": pairs, "steps": "Other action", "assertion": "Other outcome"},
@@ -118,7 +126,7 @@ func TestVisualCaseNativeMCP(t *testing.T) {
 		t.Fatal("edit did not advance both versions")
 	}
 	items, _ := after["cases"].([]any)
-	if len(items) != 2 || created["input_limits"] == nil {
+	if len(items) != 3 || created["input_limits"] == nil {
 		t.Fatal("unexpected cases or missing input limits")
 	}
 	for _, entry := range items {

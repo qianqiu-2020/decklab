@@ -232,7 +232,7 @@ func teamAuthorReceipt(reply Object, action string, args Object) bool {
 }
 
 func (s *Session) teamAuthor(ctx context.Context, a Attachment, action string, args Object) (Object, error) {
-	authorized := s.actor == "web" || s.actor == stationaccess.CaseMCP && (action == "create" || action == "" && stationaccess.CaseView(str(args, "view")))
+	authorized := s.managesCases() || s.actor == stationaccess.CaseMCP && (action == "create" || action == "" && stationaccess.CaseView(str(args, "view")))
 	debug := s.actor == stationaccess.CaseDebugMCP
 	if debug {
 		authorized = action == "create" || action == "update" || action == "submit_script" || action == "" && stationaccess.CaseDebugView(str(args, "view"))

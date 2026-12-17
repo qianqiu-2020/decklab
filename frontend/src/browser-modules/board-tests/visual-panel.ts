@@ -111,9 +111,20 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
 
 
   const combinedVisual = () => visualStage === 'post-setup';
-  const usesLogin = () => visualStage === 'login' || combinedVisual();
+  const profileId = () => /^DeckLab (GUI-\d+) · /.exec(teamChoice()?.prerequisite || '')?.[1];
+  function teamProfile() {
+    const id = profileId();
+    return id && visualCatalog?.cases.find(c => !c.custom && c.id === id) || undefined;
+  }
+  function teamStage() {
+    const session = teamProfile()?.session;
+    if (session === 'login') return 'team-login';
+    if (session === 'setup') return 'team-setup';
+    return loginFirst ? 'team-login-desktop' : 'team-desktop';
+  }
+  const usesLogin = () => visualStage === 'login' || combinedVisual() || teamProfile()?.session === 'login';
   function offersLogin(item?: VisualCase) {
-    return (item?.session === 'desktop' || !!teamChoice()) && !scopedVisual() &&
+    return (item?.session === 'desktop' || !!teamChoice() && teamStage().endsWith('desktop')) && !scopedVisual() &&
       visualCatalog?.cases.filter(row => row.session === 'login' && row.login_action === 'sign-in').length === 1;
   }
   async function chooseLoginFirst(enabled: boolean) {
@@ -201,6 +212,8 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     if (!dialog.open || board?.serial !== selected.serial || board.key !== selected.key || board.connectionId !== selected.connectionId) return false;
     if (loginFirst && (!offersLogin(item) || !loginFirst.revision || item?.camera_test_card && !visualCamera)) return false;
     const team = teamChoice();
+    if (team && (profileId() && !teamProfile() || teamProfile()?.camera_test_card && !visualCamera ||
+        teamStage() === 'team-login' && !login.revision())) return false;
     return !!(shown && !visualRunBusy() && selected?.connectionId && visualCatalog &&
       (team ? !scopedVisual() && visualCaseId === 'TX-' + team.id : visualCaseId ? item : cases.some(entry => !entry.custom)) &&
       (!usesLogin() || login.ready()));
@@ -208,7 +221,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
   function renderVisualControls() {
     const cases = visualSelection();
     const item = cases.find(entry => entry.id === visualCaseId);
-    const usesCamera = cases.some(row => row.camera_test_card && (!visualCaseId || row.id === visualCaseId));
+    const usesCamera = teamProfile()?.camera_test_card || cases.some(row => row.camera_test_card && (!visualCaseId || row.id === visualCaseId));
     if (!usesCamera) visualCamera = false;
     const connected = Boolean(selected?.connectionId);
     const visualBusy = visualRunBusy();
@@ -255,7 +268,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       h('div', {class:'case-title'}, h('h3', {'data-i18n-ignore':item || team ? '' : undefined}, available ? launchTitle : '图形用例'),
         h('button', {type:'button', id:'board-tests-visual-run', class:'pri', disabled:!canLaunchVisual(), onClick:launchVisual},
           runLabel)),
-      (team || item?.session === 'desktop') && !scopedVisual() &&
+      (team && teamStage().endsWith('desktop') || item?.session === 'desktop') && !scopedVisual() &&
         h('div', {class:'visual-login-first case-app-option'},
           h('label', {for:'board-tests-visual-app'}, '目标应用（可选）'),
           h('input', {id:'board-tests-visual-app', value:preferredApp, disabled:visualBusy, maxLength:80,
@@ -263,8 +276,10 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
             onInput:event => { preferredApp = event.currentTarget.value; }}),
           h('span', {id:'board-tests-visual-app-note',class:'log-note'}, '仅在用例未指定应用时使用。请填应用名称。')),
       team && h('p', {class:'visual-login-first log-note'}, scopedVisual()
-        ? '仅主访问用户可以在本地运行团队图形用例。'
-        : 'DeckLab 将按下方定义操作本板桌面，执行 1 轮，共 ' + team.steps.length + ' 步。结果保存在本机，不创建 TitanX 计划。'),
+        ? '需要主访问身份或板卡维护权限才能在本地运行团队图形用例。'
+        : profileId() && visualCatalog && !teamProfile() ? '本机缺少用例所需的内置执行环境，请核对前置条件和工位版本。'
+        : teamStage() === 'team-login' ? '按本机受保护的登录步骤执行。请核对专用账号和本轮操作。'
+        : 'DeckLab 将按下方定义执行 1 轮，共 ' + team.steps.length + ' 步。结果保存在本机，不创建 TitanX 计划。'),
       offersLogin(item) && h('div', {class:'visual-login-first'},
         h('label', {class:'ft-check'}, h('input', {id:'board-tests-visual-login-first', type:'checkbox', checked:!!loginFirst || !!runningLogin,
           disabled:visualBusy || !connected, onChange:event => { void chooseLoginFirst(event.currentTarget.checked); }}),
@@ -701,13 +716,13 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const gen = sequence;
     const id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
     const entry = teamChoice();
-    const requestedApp = !scopedVisual() && (entry || visualStage === 'desktop' && visualCaseId) ? preferredApp.trim() : '';
-    const team = entry && {stage:loginFirst ? 'team-login-desktop' : 'team-desktop',
+    const requestedApp = !scopedVisual() && (entry && teamStage().endsWith('desktop') || visualStage === 'desktop' && visualCaseId) ? preferredApp.trim() : '';
+    const team = entry && {stage:teamStage(),
       case_id:'TX-' + entry.id, visual_sha256:entry.visual_sha256};
     const request = {...scope(), run_id:id, revision:visualCatalog.revision, camera_test_card:visualCamera,
       ...(team || {stage:loginFirst ? 'login-desktop' : visualStage, case_id:visualCaseId || null}),
       ...(requestedApp && {preferred_app:requestedApp}),
-      ...(loginFirst && {login_account_revision:loginFirst.revision})};
+      ...(team?.stage === 'team-login' ? {login_account_revision:login.revision()} : loginFirst && {login_account_revision:loginFirst.revision})};
     definitionOpen = false;
     launchHost.parentElement?.scrollTo({top:0});
     loginFirst = null;

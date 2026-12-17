@@ -1,5 +1,5 @@
 import {icon, Steps} from './case-components';
-import {canReview, canSelfReview, canVerify, merged, selfReviewReady, unresolved, verifying, waitingForScript, type Author, type AuthorControls, type Definition} from './team-author-model';
+import {canReview, canSelfReview, canVerify, editable, merged, selfReviewReady, unresolved, verifying, waitingForScript, type Author, type AuthorControls, type Definition} from './team-author-model';
 import {ScriptEditor} from './team-script-editor';
 
 const {h, Fragment} = window.preact;
@@ -14,6 +14,41 @@ function Assistant({a,actions}:Panel) {
       title:'生成一段可粘贴到 TitanX AI 助手的需求，不包含令牌和脚本正文'},icon('clipboard-text'),'复制需求给 TitanX AI'),
     external(a.options?.library_url,'打开 TitanX 用例库'),
     a.copiedPrompt && h('textarea',{value:a.copiedPrompt,readOnly:true,'aria-label':'待复制的需求',rows:4,'data-i18n-ignore':''}));
+}
+
+function DefinitionFields({a,actions}:Panel) {
+  const d = a.draft;
+  return h(Fragment,null,
+      h('label',null,'用例名称',h('input',{name:'name',required:true,maxLength:200,value:d.name,
+        placeholder:'简要说明要验证的行为',onInput:e => { d.name = e.currentTarget.value; }})),
+      a.tab === 'new' && h(Fragment,null,
+      h('div',{class:'ta-modes',role:'group','aria-label':'执行方式'},
+        (['board','pc','ai_visual'] as const).map((mode,i) => h('button',{key:mode,type:'button',
+          'aria-pressed':d.mode === mode,onClick:() => { d.mode = mode; actions.paint(); }},
+          ['板端 Shell','上位机 Shell','图形 AI'][i]))),
+      h('p',{class:'ta-hint'},d.mode === 'ai_visual' ? '评审通过后，可用 TitanX 或 DeckLab 按同一份步骤和预期运行。无需另交脚本。'
+        : d.mode === 'pc' ? '脚本在工位或机房上位机执行，通过 case-cli 操作板卡。'
+          : '脚本在板上执行。先创建用例，再提交完整 Shell 脚本。')),
+      h('label',null,'前置条件',d.mode !== 'ai_visual' && h('small',null,'可选'),
+        h('textarea',{name:'prerequisite',required:d.mode === 'ai_visual',rows:2,maxLength:500,value:d.prerequisite,
+          placeholder:'需要的系统、软件和设备状态',onInput:(e:import('preact').TargetedEvent<HTMLTextAreaElement>) => { d.prerequisite = e.currentTarget.value; }})),
+      h('div',{class:'ta-steps'},d.steps.map((step,i) => h('div',{key:i,class:'ta-step'},
+        h('span',{class:'case-step-number'},i+1),
+        h('label',null,'执行步骤',h('textarea',{required:true,rows:3,name:'command','aria-label':'第 ' + (i+1) + ' 步操作',
+          placeholder:'执行什么操作',value:step.command,onInput:(e:import('preact').TargetedEvent<HTMLTextAreaElement>) => { step.command = e.currentTarget.value; }})),
+        h('label',null,'预期结果',h('textarea',{required:true,rows:3,name:'expected','aria-label':'第 ' + (i+1) + ' 步预期结果',
+          placeholder:'看到什么就算通过',value:step.expected,onInput:(e:import('preact').TargetedEvent<HTMLTextAreaElement>) => { step.expected = e.currentTarget.value; }})),
+        h('div',{class:'ta-edit-step'},
+          h('button',{type:'button',disabled:!i,title:'上移此步','aria-label':'上移第 ' + (i+1) + ' 步',onClick:() => {
+            d.steps.splice(i-1,0,...d.steps.splice(i,1)); a.dirty = true; actions.paint();
+          }},'↑'),
+          h('button',{type:'button',disabled:d.steps.length === 1,title:'删除此步','aria-label':'删除第 ' + (i+1) + ' 步',onClick:() => {
+            d.steps.splice(i,1); a.dirty = true; actions.paint();
+          }},icon('close')))))),
+      h('button',{type:'button',class:'ta-add-step',onClick:() => {
+        d.steps.push({command:'',expected:''}); a.dirty = true; actions.paint();
+        document.querySelector<HTMLTextAreaElement>('#team-author .ta-step:last-child textarea')?.focus();
+      }},'＋ 添加步骤'));
 }
 
 function NewCase({a,actions}:Panel) {
@@ -35,39 +70,11 @@ function NewCase({a,actions}:Panel) {
           const value = e.currentTarget.value;
           if (value) actions.reuse(Number(value));
           e.currentTarget.value = '';
-        }},h('option',{value:''},'带入名称、执行方式和步骤'),
+        }},h('option',{value:''},'带入名称、前置条件、执行方式和步骤'),
         a.templates.map((item,i) => h('option',{key:i,value:String(i),'data-i18n-ignore':''},
           (item.mode === 'ai_visual' ? '图形 · ' : item.mode === 'pc' ? '内置 · ' : 'Shell · ') + item.name)))),
       a.imported && h('p',{class:'ta-hint'},'本地步骤可能含命令。复制或提交前请移除敏感信息，核对执行方式和预期。登录配置和历史未带入。'),
-      h('label',null,'用例名称',h('input',{name:'name',required:true,maxLength:200,value:d.name,
-        placeholder:'简要说明要验证的行为',onInput:e => { d.name = e.currentTarget.value; }})),
-      h('div',{class:'ta-modes',role:'group','aria-label':'执行方式'},
-        (['board','pc','ai_visual'] as const).map((mode,i) => h('button',{key:mode,type:'button',
-          'aria-pressed':d.mode === mode,onClick:() => { d.mode = mode; actions.paint(); }},
-          ['板端 Shell','上位机 Shell','图形 AI'][i]))),
-      h('p',{class:'ta-hint'},d.mode === 'ai_visual' ? '由 TitanX 按步骤操作桌面并判断画面。无需另交脚本。'
-        : d.mode === 'pc' ? '脚本在工位或机房上位机执行，通过 case-cli 操作板卡。'
-          : '脚本在板上执行。先创建用例，再提交完整 Shell 脚本。'),
-      h('label',null,'前置条件',d.mode !== 'ai_visual' && h('small',null,'可选'),
-        h('textarea',{name:'prerequisite',required:d.mode === 'ai_visual',rows:2,maxLength:500,value:d.prerequisite,
-          placeholder:'需要的系统、软件和设备状态',onInput:(e:import('preact').TargetedEvent<HTMLTextAreaElement>) => { d.prerequisite = e.currentTarget.value; }})),
-      h('div',{class:'ta-steps'},d.steps.map((step,i) => h('div',{key:i,class:'ta-step'},
-        h('span',{class:'case-step-number'},i+1),
-        h('label',null,'执行步骤',h('textarea',{required:true,rows:3,name:'command','aria-label':'第 ' + (i+1) + ' 步操作',
-          placeholder:'执行什么操作',value:step.command,onInput:(e:import('preact').TargetedEvent<HTMLTextAreaElement>) => { step.command = e.currentTarget.value; }})),
-        h('label',null,'预期结果',h('textarea',{required:true,rows:3,name:'expected','aria-label':'第 ' + (i+1) + ' 步预期结果',
-          placeholder:'看到什么就算通过',value:step.expected,onInput:(e:import('preact').TargetedEvent<HTMLTextAreaElement>) => { step.expected = e.currentTarget.value; }})),
-        h('div',{class:'ta-edit-step'},
-          h('button',{type:'button',disabled:!i,title:'上移此步','aria-label':'上移第 ' + (i+1) + ' 步',onClick:() => {
-            d.steps.splice(i-1,0,...d.steps.splice(i,1)); a.dirty = true; actions.paint();
-          }},'↑'),
-          h('button',{type:'button',disabled:d.steps.length === 1,title:'删除此步','aria-label':'删除第 ' + (i+1) + ' 步',onClick:() => {
-            d.steps.splice(i,1); a.dirty = true; actions.paint();
-          }},icon('close')))))),
-      h('button',{type:'button',class:'ta-add-step',onClick:() => {
-        d.steps.push({command:'',expected:''}); actions.paint();
-        document.querySelector<HTMLTextAreaElement>('#team-author .ta-step:last-child textarea')?.focus();
-      }},'＋ 添加步骤')),
+      h(DefinitionFields,{a,actions})),
     h('aside',null,
       h('h3',null,'用例归属'),
       h('label',null,'编号前缀',h('small',null,'TitanX 自动追加序号'),
@@ -199,7 +206,7 @@ function Lookup({a,actions}:Panel) {
 }
 
 export function AuthorView({a,actions}:Panel) {
-  const creating = a.tab === 'new', lookup = a.tab === 'lookup', script = a.tab === 'script';
+  const creating = a.tab === 'new', editing = a.tab === 'edit', lookup = a.tab === 'lookup', script = a.tab === 'script';
   const effective = a.tab === 'review' && a.snapshot?.case.review_status === 2 && !a.snapshot.draft;
   const scripted = a.snapshot?.case.execution_mode === 'script';
   const self = a.tab === 'review' && canReview(a) && a.reviewMode === 'self';
@@ -211,16 +218,23 @@ export function AuthorView({a,actions}:Panel) {
       h('h2',{id:'team-author-title',tabIndex:-1},creating ? '新建 TitanX 用例' : lookup ? '按编号查询' :
         h('span',{'data-i18n-ignore':''},a.code)),
       creating && h('button',{type:'button',disabled:blocked || !a.options,onClick:actions.local},'沿用本地步骤'),
-      scripted && h('div',{class:'is-tabs',role:'group','aria-label':'发布步骤'},
+      a.tab === 'review' && editable(a) && h('button',{type:'button',id:'team-edit',disabled:blocked,onClick:actions.edit},'编辑用例'),
+      editing && h('button',{type:'button',disabled:blocked,onClick:() => actions.tab('review')},'取消编辑'),
+      !editing && scripted && h('div',{class:'is-tabs',role:'group','aria-label':'发布步骤'},
         h('button',{type:'button',disabled:blocked,'aria-pressed':!script,onClick:() => actions.tab('review')},'用例评审'),
         h('button',{type:'button',disabled:blocked,'aria-pressed':script,onClick:() => actions.tab('script')},'脚本与发布')),
-      !lookup && h('button',{type:'button',disabled:blocked,onClick:actions.reload},icon('refresh'),creating ? '刷新分类' : '刷新状态')),
+      !lookup && !editing && h('button',{type:'button',disabled:blocked,onClick:actions.reload},icon('refresh'),creating ? '刷新分类' : '刷新状态')),
     h('form',{class:'ta-form','aria-busy':!!a.busy,onSubmit:(e:import('preact').TargetedSubmitEvent<HTMLFormElement>) => {
       e.preventDefault();
       if (!blocked) lookup ? actions.find() : actions.submit();
     }},
     h('div',{class:'ta-content'},h('fieldset',{disabled:blocked},
       lookup ? h(Lookup,{a,actions}) : creating ? h(NewCase,{a,actions}) :
+        editing ? h('div',{class:'ta-grid',onInput:() => { a.dirty = true; }},
+          h('main',null,h(DefinitionFields,{a,actions})),
+          h('aside',null,h('h3',null,'修改 TitanX 用例'),
+            h('p',{class:'ta-hint'},'只修改名称、前置条件和步骤。执行方式、项目、分类和已提交的脚本保持不变。'),
+            a.snapshot && h('code',null,a.snapshot.revision.slice(0,12)))) :
         script ? h(ScriptEditor,{a,actions}) : h(Review,{a,actions}),
       !a.busy && !lookup && !(creating ? a.options : a.snapshot) && h('p',{class:'ta-hint'},'未能载入所需信息，请刷新重试。'),
       (creating || script) && h(Assistant,{a,actions}))),
@@ -235,7 +249,7 @@ export function AuthorView({a,actions}:Panel) {
           s?.receipt_warning && h('div',{role:'alert'},s.receipt_warning),
           !a.loginRequired && !a.warning && !a.notice && !lookup && h('span',{class:'ta-hint'},script && merged(a)
             ? (waitingForScript(a) ? '已合入，等待核对平台脚本。' : '脚本已合入。回到团队用例库查看可运行状态。') : creating ? '按团队设置，用例可能立即生效。脚本需另行提交验证。'
-            : script ? '验证可能重启所选设备，脚本有效后可自动合入 GitLab。' :
+            : editing ? '修改可能立即生效，也可能生成待评审草稿。' : script ? '验证可能重启所选设备，脚本有效后可自动合入 GitLab。' :
             effective ? (scripted ? '用例已生效。脚本验证和合入状态请在「脚本与发布」查看。' : '图形用例已生效，可返回团队用例库运行。') :
             self ? (scripted ? '自评只决定用例内容，脚本仍需单独验证。' : '请核对步骤和预期结果，再选择评审结论。') :
             canReview(a) ? '送审会通知所选评审人。' : '完成评审后请刷新状态。')),
@@ -245,9 +259,10 @@ export function AuthorView({a,actions}:Panel) {
         script && waitingForScript(a) ? h('button',{type:'button',class:'pri',disabled:blocked,onClick:actions.check},'核对脚本版本') :
         (script && merged(a) || effective && !scripted) ? h('button',{type:'button',class:'pri',onClick:actions.close},'查看团队用例') :
         script && verifying(a) ? h('button',{type:'button',class:'pri',disabled:blocked,onClick:actions.check},'刷新本次验证') :
+        editing ? h('button',{type:'submit',class:'pri',disabled:blocked || !editable(a)},'保存到 TitanX') :
         !lookup && (creating || script || canReview(a)) && h('button',{type:'submit',class:'pri',
           disabled:blocked || (creating ? !a.options : script ? !canVerify(a) : self ? !selfReviewReady(a) : !a.chosen.length)},
         creating ? '在 TitanX 创建用例' : script ? '提交脚本并验证' : self ? '提交自评' : '提交评审'),
-      !blocked && scripted && !script && !canReview(a) && h('button',{type:'button',class:'pri',
+      !blocked && !editing && scripted && !script && !canReview(a) && h('button',{type:'button',class:'pri',
         onClick:() => actions.tab('script')},'准备脚本'))));
 }

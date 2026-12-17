@@ -311,13 +311,13 @@ export function createStationRuns({request,getBoards,visible,change,show,update}
     change();
     try {
       const [access,inventory,library] = await Promise.all([
-        readOnly<{board_recovery_authorized?:boolean;maintenance_browser_session?:boolean;grant_actor?:string}>('/api/access'),
+        readOnly<{case_library_admin?:boolean;board_recovery_authorized?:boolean;maintenance_browser_session?:boolean;grant_actor?:string}>('/api/access'),
         readOnly<{devices:StationDevice[];registry_degraded?:boolean}>('/api/devices'),
         spec.type !== 'team' ? readOnly<{cases:Case[]}>('/api/board-test-cases') : undefined,
       ]);
       if (!valid()) return;
-      if (access.board_recovery_authorized !== true || access.maintenance_browser_session || access.grant_actor)
-        throw new Error('请使用工位主用户访问用例库。');
+      if (!(access.case_library_admin ?? access.board_recovery_authorized) || access.maintenance_browser_session || access.grant_actor)
+        throw new Error('请使用工位主用户或工位维护者访问多板用例库。');
       if (spec.type !== 'team' && !library?.cases.some(c => c.id === spec.item.id && c.kind === spec.item.kind &&
           c.revision === spec.item.revision)) throw new Error('用例版本已变化，请重新打开用例。');
       const live = inventory.registry_degraded ? [] : targets(inventory.devices,view.ports);

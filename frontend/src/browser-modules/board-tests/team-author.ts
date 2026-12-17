@@ -2,7 +2,7 @@ import {AuthorView} from './team-author-view';
 import {templates} from './team-case-template';
 import type {Case} from './local-definition';
 import type {VisualCase} from './visual-runs';
-import {aiRequest, canReview, canSelfReview, canVerify, caseInput, freshAuthor, hostWarning, merged, readTeamScript, selfReviewReady, unresolved, verifying, waitingForScript,
+import {aiRequest, canReview, canSelfReview, canVerify, caseInput, definitionChanges, editable, freshAuthor, hostWarning, merged, readTeamScript, selfReviewReady, unresolved, verifying, waitingForScript,
   type Author, type AuthorControls, type Submission, type Guide, type Options, type Reviewer,
   type DevicePage, type Script, type Snapshot, type Verification} from './team-author-model';
 
@@ -16,17 +16,18 @@ function positiveID(id:unknown) {
 }
 
 interface Context {
-  dialog:HTMLDialogElement; host:HTMLElement; allowed():boolean;
+  dialog:HTMLDialogElement; host:HTMLElement; allowed():boolean; boardScope?():string|undefined;
   changed(name:string,code:string):void;
   request<T>(url:string, payload?:object):Promise<T>;
   copyText?(value:string, silent?:boolean, parent?:HTMLElement):unknown;
 }
 
 function matches(result:Submission, id:string, expected?:Submission) {
-  if (result.request_id !== id || !['create','submit_review','self_review','submit_script'].includes(result.action) ||
+  if (result.request_id !== id || !['create','update','submit_review','self_review','submit_script'].includes(result.action) ||
       expected && result.action !== expected.action) return false;
   if (result.state !== 'accepted') return ['rejected','unknown','pending'].includes(result.state);
   if (!result.case_code || expected?.case_code && expected.case_code !== result.case_code) return false;
+  if (result.action === 'update') return positiveID(result.case_id) && (!expected || result.case_id === expected.case_id);
   if (result.action === 'self_review') {
     return positiveID(result.case_id) && typeof result.review_id === 'string' && positiveID(result.review_id) &&
       revisionID.test(result.revision || '') && typeof result.reviewed_draft === 'boolean' &&
@@ -37,7 +38,7 @@ function matches(result:Submission, id:string, expected?:Submission) {
   return result.action === 'create' || (result.action === 'submit_review' ? result.review_id : result.verify_id);
 }
 
-export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:Context) {
+export function createTeamAuthor({dialog,host,allowed,boardScope,request,changed,copyText}:Context) {
   let openView:Author | null = null;
   let previous:HTMLElement | null = null;
   let verifyTimer:number | undefined;
@@ -68,6 +69,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
     if (!allowed() || openView) return;
     previous = document.activeElement as HTMLElement;
     const a = openView = freshAuthor(code);
+    a.boardScope = boardScope?.();
     if (lookup) {
       a.tab = 'lookup';
       try { a.lookup = sessionStorage.getItem(lastRequest) || ''; } catch (_) {}
@@ -144,6 +146,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
           ...(a.source === 'personal' && {source:a.source})});
         if (id !== searchID || openView !== a || !allowed()) return;
         if ((data.source ?? 'room') !== a.source || !Array.isArray(data.devices) || data.page !== page ||
+            a.boardScope && data.devices.some(d => d.board_sn !== a.boardScope) ||
             new Set(data.devices.map(d => d.code)).size !== data.devices.length) {
           a.deviceError = '设备列表与查询不符，请检查 TitanX 版本并重新查询。';
         } else a.devices = data;
@@ -168,6 +171,11 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
           ![0,1,2,3].includes(data.case.review_status) ||
           data.draft && (data.draft.case_code !== a.code || data.draft.case_id !== data.case.case_id))
         throw new Error('用例编号或版本不匹配，请重新查询。');
+      // A login refresh must never bind unsaved edits to someone else's newer revision.
+      if (a.tab === 'edit') {
+        if (data.revision !== a.snapshot?.revision) throw new Error('用例或草稿已变化。请保留所需内容，取消编辑后刷新状态。');
+        return;
+      }
       const same = data.revision === a.snapshot?.revision &&
         data.self_review?.available === a.snapshot?.self_review?.available;
       a.snapshot = data;
@@ -229,6 +237,9 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
           a.notice = result.decision === 'pass'
             ? (result.reviewed_draft ? '自评通过，草稿已生效。' : '自评通过，已记录评审结果。')
             : (result.reviewed_draft ? '自评不通过，草稿已保留。' : '自评不通过，已记录评审结果。');
+        } else if (result.action === 'update') {
+          a.snapshot = a.current = a.verification = undefined;
+          a.notice = result.message || '修改已提交，请核对当前版本。';
         } else {
           a.target = a.draft.mode === 'pc' ? 'pc' : 'board';
           a.notice = '已创建 ' + a.code + '。';
@@ -259,6 +270,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
     async function send(action:Submission['action'], fields:object) {
       const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2,'0')).join('');
       const pending:Submission = {action,request_id:id,case_code:a.code,state:'pending',
+        ...(action === 'update' && {case_id:a.snapshot?.case.case_id}),
         ...(action === 'self_review' && {case_id:a.snapshot?.case.case_id,revision:a.snapshot?.revision,
           decision:a.decision,reviewed_draft:!!a.snapshot?.draft})};
       a.lookup = id;
@@ -284,7 +296,16 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
     }
     function submit() {
       if (openView !== a || a.busy || a.loginRequired || unresolved(a) || !allowed()) return;
-      if (a.tab === 'new') {
+      if (a.tab === 'edit' && a.snapshot && editable(a)) {
+        const data = definitionChanges(a.snapshot,a.draft);
+        if (Object.keys(data).length === 2) {
+          a.warning = '用例内容未变化，未提交修改。';
+          draw();
+          return;
+        }
+        if (window.confirm('保存对 ' + a.code + ' 的修改？按团队设置，修改可能立即生效或进入评审。'))
+          void work('正在保存用例…',() => send('update',data));
+      } else if (a.tab === 'new') {
         const data = caseInput(a.draft);
         const imported = a.imported ? '请确认已检查带入的本地内容，移除了敏感信息。\n' : '';
         if (window.confirm(imported + '在 TitanX 团队库创建「' + data.name + '」？按团队设置，用例可能立即生效。脚本需另行提交验证。'))
@@ -335,10 +356,11 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
         const item = a.templates?.[index];
         if (!item || a.tab !== 'new' || a.busy) return;
         const {draft} = a;
-        if ((draft.name || draft.steps.some(s => s.command || s.expected)) &&
-            !window.confirm('用所选本地用例替换当前名称、执行方式和步骤？')) return;
+        if ((draft.name || draft.prerequisite || draft.steps.some(s => s.command || s.expected)) &&
+            !window.confirm('用所选本地用例替换当前名称、前置条件、执行方式和步骤？')) return;
         draft.name = item.name;
         draft.mode = item.mode;
+        draft.prerequisite = item.prerequisite;
         draft.steps = item.steps.map(step => ({...step}));
         a.imported = a.dirty = true;
         a.templates = undefined;
@@ -356,6 +378,18 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
         a.notice = copied ? '已复制。打开 TitanX 用例库，粘贴到「AI 助手」中。' : '请手动复制下方内容到 TitanX 的 AI 助手。';
         draw();
       },
+      edit() {
+        if (a.busy || a.tab !== 'review' || !a.snapshot || !editable(a) || unresolved(a)) return;
+        if (a.dirty && !window.confirm('放弃未提交的评审内容并编辑用例？')) return;
+        const item = a.snapshot.case;
+        a.draft = {...freshAuthor('').draft,name:item.name,prerequisite:item.prerequisite || '',
+          mode:item.execution_mode === 'ai_visual' ? 'ai_visual' : 'board',
+          steps:item.steps.map(({command,expected}) => ({command,expected}))};
+        a.dirty = false;
+        a.notice = a.warning = '';
+        a.tab = 'edit';
+        draw(true);
+      },
       find:() => {
         if (!a.code.trim() || a.busy) return;
         a.code = a.code.trim();
@@ -366,7 +400,11 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
       reload:() => work('正在更新…',refresh),
       receipt:() => work('正在核对原请求…',receipt),
       tab(name) {
-        if (a.busy || !a.snapshot || a.tab === name) return;
+        if (a.busy || !a.snapshot || a.tab === name || unresolved(a)) return;
+        if (a.tab === 'edit') {
+          if (a.dirty && !window.confirm('放弃未保存的修改？')) return;
+          a.dirty = false;
+        }
         clearDevices();
         a.tab = name;
         a.copiedPrompt = undefined;
@@ -404,7 +442,7 @@ export function createTeamAuthor({dialog,host,allowed,request,changed,copyText}:
       }),
       target, devices,
       source(value) {
-        if (a.source === value) return;
+        if (a.source === value || a.boardScope && value !== 'personal') return;
         a.source = value;
         a.query = '';
         void devices(1);

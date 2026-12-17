@@ -83,7 +83,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     }
   });
   let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false, desktopQuickConnect = false;
-  let stationCases = false;
+  let stationCases = false, caseManager = false, caseOwner = false;
   let fastbootSequenceAuthorized = false;
   // Board maintainers recover holds on their boards; owner-only controls keep boardRecoveryAuthorized.
   let maintainerRecoveryAuthorized = false;
@@ -96,10 +96,15 @@ import {mountWorkbenchToolbar} from './toolbar';
     if (typeof result.internal_image_catalog === 'boolean') imageStore.setOrganizationAvailable(result.internal_image_catalog);
     const recovery = result.board_recovery_authorized === true;
     const owner = recovery && !result.maintenance_browser_session && !result.grant_actor;
-    if (stationCases !== owner) {
-      stationCases = owner;
+    const manager = result.case_library_admin ?? owner;
+    const station = manager && !result.maintenance_browser_session && !result.grant_actor;
+    if (stationCases !== station || caseManager !== manager || caseOwner !== owner ||
+        maintenanceActor !== (result.maintenance_browser_session ? result.grant_actor || '' : '')) {
+      if (caseManager || stationCases) boardTests.revokeStation();
+      stationCases = station;
+      caseManager = manager;
+      caseOwner = owner;
       refreshToolbar();
-      if (!owner) boardTests.revokeStation();
     }
     maintainerRecoveryAuthorized = result.maintainer_recovery_authorized === true;
     wiringEntry.authorize(recovery);
@@ -383,6 +388,8 @@ import {mountWorkbenchToolbar} from './toolbar';
   const titanx = titanxDialog ? mountTitanXSetup(titanxDialog, browser) : undefined;
   const boardTests = createUseCaseLibraryEntry({
     scopedMaintenance: () => !!maintenanceActor,
+    canManageCases: () => caseManager,
+    canConfigureStation: () => caseOwner,
     getBoards: () => stationCases ? deviceDirectory.degraded() ? [] : deviceDirectory.items : undefined,
     openTitanX: titanx?.open,
     replayAgent: deviceAgent,

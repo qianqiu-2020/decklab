@@ -14,7 +14,8 @@ func workbench(doc Object) Object {
 	actions := Object{}
 	for name, field := range map[string]string{
 		"station_settings": "settings_enabled", "agent_grant_management": "agent_share_enabled",
-		"usb_topology": "usb_topology_enabled", "desktop_sidebar_preview": "desktop_preview_enabled", "board_recovery": "board_recovery_authorized",
+		"case_library_admin": "case_library_admin",
+		"usb_topology":       "usb_topology_enabled", "desktop_sidebar_preview": "desktop_preview_enabled", "board_recovery": "board_recovery_authorized",
 	} {
 		if has(doc, field) {
 			actions[name] = doc[field] == true

@@ -24,9 +24,13 @@ type CaseDebug struct {
 var debugCode = regexp.MustCompile("^[A-Za-z0-9_-]{1,100}$")
 var debugDigest = regexp.MustCompile("^[a-f0-9]{64}$")
 
+func ValidCaseSerial(serial string) bool {
+	return serial != "" && utf8.ValidString(serial) && strings.TrimSpace(serial) == serial &&
+		utf8.RuneCountInString(serial) <= 128 && !strings.ContainsFunc(serial, unicode.IsControl)
+}
+
 func (d CaseDebug) Valid() bool {
-	return d.Serial != "" && utf8.ValidString(d.Serial) && strings.TrimSpace(d.Serial) == d.Serial &&
-		utf8.RuneCountInString(d.Serial) <= 128 && !strings.ContainsFunc(d.Serial, unicode.IsControl) &&
+	return ValidCaseSerial(d.Serial) &&
 		(d.CaseCode == "" || debugCode.MatchString(d.CaseCode)) &&
 		(d.PCScriptSHA256 == "" || d.CaseCode != "" && debugDigest.MatchString(d.PCScriptSHA256))
 }

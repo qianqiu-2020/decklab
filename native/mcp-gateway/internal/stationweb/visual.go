@@ -55,7 +55,7 @@ func visualParams(r *http.Request) (object, error) {
 }
 
 func (s *Server) visualRoute(w http.ResponseWriter, r *http.Request, p principal) {
-	if !p.owner && !p.allMaintainer() && (p.grant == nil || p.grant.Scope != "device") {
+	if !p.managesCases() && (p.grant == nil || p.grant.Scope != "device") {
 		failure(w, 403, "需要主访问凭证或板卡设备授权", "")
 		return
 	}
@@ -96,7 +96,10 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 	ctx := r.Context()
 	write := r.Method == http.MethodPost
 	actor, reader, serial, readSerial := "web", "web", "", ""
-	if !p.owner {
+	manager := p.managesCases()
+	if p.member != nil && manager {
+		actor = "collaborator/" + p.member.ID
+	} else if p.grant != nil {
 		actor, reader, serial = p.grant.Actor, p.grant.Actor, p.grant.Serial
 		// Registered runs are shared within the grant's board scope. An
 		// ad-hoc turn below still requires the exact actor and serial.
@@ -112,12 +115,12 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 	switch path {
 	case "visual-case-catalog":
 		data, e = service.Catalogue()
-		if !p.owner && e == nil {
+		if !manager && e == nil {
 			data["can_edit"] = false
 		}
 	case "visual-case-definition":
-		if !p.owner {
-			return nil, nil, 403, visualError(403, "需要主访问权限才能管理图形用例")
+		if !manager {
+			return nil, nil, 403, visualError(403, "管理图形用例需要主访问身份或板卡维护权限")
 		}
 		switch d["action"] {
 		case "save":
@@ -132,8 +135,8 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 			return nil, nil, 400, visualError(400, "未知的图形用例操作")
 		}
 	case "visual-login-account":
-		if !p.owner && (write || !p.boardMaintainer()) {
-			return nil, nil, 403, visualError(403, "只有主访问凭证可以设置专用登录账号")
+		if !manager && (write || !p.boardMaintainer()) {
+			return nil, nil, 403, visualError(403, "设置专用登录账号需要主访问身份或板卡维护权限")
 		}
 		board, err := s.visualBoard(ctx, p, d)
 		if err != nil {
@@ -142,7 +145,7 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 		if !write {
 			d = nil
 		}
-		data, e = service.Account(str(board, "serial"), p.owner, d)
+		data, e = service.Account(str(board, "serial"), manager, d)
 	case "visual-case-screenshot":
 		pixels, e = service.Screenshot(str(d, "run_id"), str(d, "case_id"), reader, readSerial, str(d, "before"))
 	case "visual-case-run":
@@ -152,18 +155,24 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 				return nil, nil, 409, err
 			}
 			load := func(id int64) (object, error) {
-				if !p.owner || !s.agentCurrent(ctx, r, p) {
-					return nil, visualError(403, "主访问授权已过期或撤销")
+				if !manager || !s.agentCurrent(ctx, r, p) {
+					return nil, visualError(403, "用例授权已过期或撤销")
 				}
-				return s.cfg.Backend.agentCall(ctx, "/api/team-test-cases", object{
-					"view": "detail", "id": id, "key": board["key"], "connection_id": board["connection_id"],
-				}, false, ownerHeaders())
+				c := invocation{principal: p, name: "team-test-cases", headers: http.Header{}}
+				c.deriveHeaders(r)
+				detail, err := s.cfg.Backend.agentCall(ctx, "/api/team-test-cases", object{
+					"view": "detail", "id": id, "key": board["key"], "connection_id": board["connection_id"], "serial": board["serial"],
+				}, false, c.headers)
+				if !s.agentCurrent(ctx, r, p) {
+					return nil, visualError(403, "用例授权已过期或撤销")
+				}
+				return detail, err
 			}
-			data, e = service.StartWithTeam(d, actor, board, false, s.visualBind(r, p, board), s.visualModel(true), load)
+			data, e = service.StartWithTeam(d, stationvisual.Caller{Principal: actor, CaseMaintainer: manager}, board, s.visualBind(r, p, board), s.visualModel(true), load)
 			return data, nil, 202, e
 		}
 		if has(d, "serial") {
-			if !p.owner && (str(d, "serial") == "" || !p.allMaintainer() && d["serial"] != serial) {
+			if !p.owner && (str(d, "serial") == "" || p.grant != nil && !p.allMaintainer() && d["serial"] != serial) {
 				return nil, nil, 403, visualError(403, "只能查看授权板卡的图形执行记录")
 			}
 			data, e = service.History(str(d, "serial"), str(d, "before"))
@@ -193,7 +202,7 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 		}
 		data, pixels, e = service.Replay(ctx, store, serial, d)
 	case "board-visual-test":
-		if p.owner {
+		if p.owner || p.grant == nil {
 			return nil, nil, 403, visualError(403, "需要原图形测试的板卡设备授权")
 		}
 		if write {

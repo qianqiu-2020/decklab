@@ -25,7 +25,7 @@ func (s *Server) visualBoard(ctx context.Context, p principal, params object) (o
 		return nil, visualError(400, "请选择在线板卡及当前连接")
 	}
 	target := stationagent.Board{Key: key, ConnectionID: conn}
-	if !p.owner && !p.allMaintainer() {
+	if !p.owner && !p.allMaintainer() && !(p.member != nil && p.managesCases()) {
 		if p.grant == nil || p.grant.Scope != "device" || p.grant.Serial == "" {
 			return nil, visualError(403, "需要板卡设备授权")
 		}
@@ -63,7 +63,7 @@ func (s *Server) visualBind(r *http.Request, p principal, board object) stationv
 		}
 		b := &stationvisual.Backend{}
 		var g stationaccess.Grant
-		if p.owner {
+		if p.owner || p.member != nil && p.managesCases() {
 			ttl := int64(7200)
 			token, grant, e := s.cfg.Store.Issue(ctx, stationaccess.GrantRequest{Scope: "device", Serial: str(board, "serial"), TTL: &ttl})
 			if e != nil {
@@ -72,7 +72,7 @@ func (s *Server) visualBind(r *http.Request, p principal, board object) stationv
 			g = grant
 			b.Check = func(ctx context.Context) error {
 				valid, e := s.cfg.Store.Lookup(ctx, token, "mcp", s.cfg.Allowed)
-				if e != nil || valid.Actor != g.Actor || valid.Generation != g.Generation || valid.Serial != g.Serial {
+				if p.member != nil && !s.agentCurrent(ctx, original, p) || e != nil || valid.Actor != g.Actor || valid.Generation != g.Generation || valid.Serial != g.Serial {
 					return denied
 				}
 				return nil

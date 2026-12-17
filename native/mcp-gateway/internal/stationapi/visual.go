@@ -69,7 +69,7 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 	}
 	switch name {
 	case "draft_visual_case", "save_visual_case", "save_visual_login_account", "set_visual_login_access", "remove_visual_login_account":
-		if s.actor != "web" {
+		if !s.managesCases() {
 			return nil, errOwner
 		}
 	}
@@ -155,18 +155,24 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		return result, err
 	}
 	if name == "start_visual_case_run" {
-		team := args["stage"] == "team-desktop"
-		if (team || args["preferred_app"] != nil || args["visual_sha256"] != nil) && s.actor != "web" {
+		stage := str(args, "stage")
+		team := stage == "team-desktop" || stage == "team-setup" || stage == "team-login" || stage == "team-login-desktop"
+		bindAccount := stage == "team-login" || stage == "team-login-desktop" || stage == "login-desktop"
+		if (team || bindAccount || args["preferred_app"] != nil || args["visual_sha256"] != nil) && !s.managesCases() {
 			return nil, errOwner
 		}
 		if team {
 			if !visualTeamCase.MatchString(str(args, "case_id")) || !visualRevision.MatchString(str(args, "visual_sha256")) {
-				return nil, errors.New("For team-desktop, supply TX-<id> and visual_sha256 from get_team_test_case")
+				return nil, errors.New("For a team stage, supply TX-<id> and visual_sha256 from get_team_test_case")
 			}
 		} else if args["visual_sha256"] != nil {
-			return nil, errors.New("Only team-desktop accepts visual_sha256")
+			return nil, errors.New("Only team stages accept visual_sha256")
 		}
-		if args["preferred_app"] != nil && ((!team && args["stage"] != "desktop") || str(args, "case_id") == "" || strings.TrimSpace(str(args, "preferred_app")) == "") {
+		if bindAccount && (!visualRevision.MatchString(str(args, "login_account_revision")) || str(args, "case_id") == "") || !bindAccount && args["login_account_revision"] != nil {
+			return nil, errors.New("For login-desktop, team-login or team-login-desktop, supply case_id and login_account_revision from get_visual_login_account")
+		}
+		desktop := stage == "desktop" || stage == "team-desktop" || stage == "login-desktop" || stage == "team-login-desktop"
+		if args["preferred_app"] != nil && (!desktop || str(args, "case_id") == "" || strings.TrimSpace(str(args, "preferred_app")) == "") {
 			return nil, errors.New("Supply preferred_app only for a selected desktop case")
 		}
 	}
@@ -191,7 +197,7 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		}
 		return result, err
 	}
-	d := fields("run_id", "revision", "stage", "camera_test_card", "preferred_app", "visual_sha256")
+	d := fields("run_id", "revision", "stage", "camera_test_card", "preferred_app", "visual_sha256", "login_account_revision")
 	d["case_id"] = args["case_id"]
 	if d["camera_test_card"] == nil {
 		d["camera_test_card"] = false
@@ -205,6 +211,11 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 			return false
 		}
 		for k, v := range d {
+			// The service binds the account revision to the unique run ID,
+			// but never returns the private revision in a run or replay.
+			if k == "login_account_revision" {
+				continue
+			}
 			if !reflect.DeepEqual(v, result[k]) {
 				return false
 			}

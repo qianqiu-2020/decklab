@@ -58,9 +58,9 @@ export interface VisualDefinition {
   visual_sha256: string;
 }
 
-function reviewedVisual(item: Details['case']): item is Details['case'] & VisualDefinition {
+export function reviewedVisual(item: Details['case'], station = false): item is Details['case'] & VisualDefinition {
   return !!item.personal && item.execution_mode === 'ai_visual' && item.review_status === 2 &&
-    !!item.reviewed && item.target === 'desktop' && !!item.runnable && item.desktop_access === 'allowed' &&
+    !!item.reviewed && item.target === 'desktop' && !!item.runnable && (station || item.desktop_access === 'allowed') &&
     Number.isSafeInteger(item.id) && item.id > 0 &&
     /^[a-f0-9]{64}$/.test(item.visual_sha256 || '') && !!item.prerequisite?.trim() &&
     !!item.steps.length && item.steps.every(step => step.command?.trim() && step.expected?.trim());
@@ -140,8 +140,8 @@ export function Results({group, page, pages, items, picked, busy, status, select
 
 export type HostPreview = {pending:true} | {error:string} | {content:string; digest:string};
 
-export function hostIssue(item:Details['case'], owner:boolean, station = false) {
-  if (!owner || item.pc_shell_access === 'owner_required') return '只有工位主用户可以在本机启动上位机脚本。';
+export function hostIssue(item:Details['case'], manager:boolean, station = false) {
+  if (!manager || item.pc_shell_access === 'owner_required') return '上位机脚本需要工位主用户或板卡维护权限。';
   if (item.review_status !== 2) return '上位机脚本需要用例通过评审后才能运行。';
   if (!station && item.pc_shell_access !== 'allowed') return '暂时无法确认上位机脚本支持。请检查本机 Edge 和板卡是否在线、空闲，等工位上报后再刷新。';
   if (!item.personal || item.execution_mode !== 'script' || item.target !== 'pc' || !item.code || !item.runnable ||
@@ -246,7 +246,7 @@ function Execution({data, retry, blocked, bind, run, prepareLocal, target, hostP
     return h('p', null, !data.case.automated ? '此用例尚未自动化。'
       : data.case.review_status === 3 ? '此用例评审未通过。' : '无法确认用例的评审状态。');
   }
-  const local = prepareLocal && reviewedVisual(data.case) ? data.case : undefined;
+  const local = prepareLocal && reviewedVisual(data.case, !!choices) ? data.case : undefined;
   if (choices) blocked ||= choices.checking || !choices.selected.size;
   const {project, projects} = data.case;
   if (projects && !projects.length) return h('p', null, '没有可用的适用项目，请在 TitanX 核对项目设置。');
@@ -270,12 +270,13 @@ function Execution({data, retry, blocked, bind, run, prepareLocal, target, hostP
           'data-i18n-ignore':''}, p.name || p.code)))),
     h('label', {class:'ft-field'}, '轮数',
       h('input', {name:'rounds', type:'number', defaultValue:'1', min:'1', max:'100',disabled:choices?.checking})),
-    h('button', {class:'pri', type:'submit', disabled:blocked}, choices ? '核对并运行' : host ? retry ? '在本工位复测' : '在本工位运行' :
-      retry ? '在 TitanX 复测' : '在 TitanX 运行'),
-    local && h('details', {class:'team-debug'},h('summary',null,'本地调试'),
-      h('p',null,'用同一份图形步骤排查问题。调试记录仅保存在本机。'),
-      h('button', {id:'board-tests-team-local-visual', type:'button', disabled:blocked,
-        onClick:() => prepareLocal?.(local)}, '配置 DeckLab 本地运行')));
+    h('div', {class:'team-run-buttons'},
+      h('button', {class:'pri', type:'submit', disabled:blocked}, choices && !local ? '核对并运行' : host ?
+        retry ? '在本工位复测' : '在本工位运行' : retry ? '在 TitanX 复测' : '在 TitanX 运行'),
+      local && h('button', {id:'board-tests-team-local-visual', type:'button',
+        disabled:blocked || !!choices && choices.selected.size !== 1,
+        onClick:() => prepareLocal?.(local)}, '用 DeckLab 运行')),
+    local && h('p',{class:'log-note'},'同一份图形步骤。TitanX 按所选轮数执行并回传平台，DeckLab 在一块板上运行一轮，记录保存在本机。'));
 }
 
 export function ReceiptList({rows, kind, taskStates, openReceipt}: {

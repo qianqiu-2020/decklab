@@ -37,7 +37,7 @@ func (p *Platform) personalVerifyCheck(ctx context.Context) func(object) string 
 	}
 }
 
-func (p *Platform) personalVerifyDevices(ctx context.Context, w Workbench, query string, page, size int64) (object, error) {
+func (p *Platform) personalVerifyDevices(ctx context.Context, w Workbench, query string, page, size int64, serial string) (object, error) {
 	cfg, err := w.readPersonal()
 	if err != nil {
 		return nil, err
@@ -57,7 +57,7 @@ func (p *Platform) personalVerifyDevices(ctx context.Context, w Workbench, query
 	query = strings.ToLower(query)
 	for _, row := range remote {
 		m := local[str(row["boardSn"])]
-		if m == nil || m.Device != row["deviceCode"] {
+		if m == nil || m.Device != row["deviceCode"] || serial != "" && serial != m.serial {
 			continue
 		}
 		name, model := str(row["nodeName"]), str(row["model"])

@@ -1,4 +1,4 @@
-import {roles, stationGrantNotice} from './collaboration';
+import {caseGrantNotice, roles, stationGrantNotice} from './collaboration';
 import type {Grant, LocationMode, Role, Scope} from './model';
 
 interface DialogProps {
@@ -31,6 +31,7 @@ interface DialogProps {
   delegated: boolean;
   role: Role;
   availableRoles: Role[];
+  caseMaintenance: boolean;
   openCollaboration?: () => void;
   close(): void;
   setScope(scope: Scope): void;
@@ -76,7 +77,7 @@ function GrantRows({current, revoke}: Pick<DialogProps, 'current' | 'revoke'>) {
 }
 
 export function AgentSharing({current, endpoint, error, config, serviceName, flashCommand, copyFlashCommand, prompt, hasTask, promptIncludesConfig, promptCopied, hint, publicOrigin, fixedOrigin, canCreate,
-    delegated, role, availableRoles, openCollaboration, close, setScope, setMode, setAddress, setName, setRole,
+    delegated, role, availableRoles, caseMaintenance, openCollaboration, close, setScope, setMode, setAddress, setName, setRole,
     setEndpointField, setConfigField, setPromptField, copy, copyPrompt, issue, refresh, revoke}: DialogProps) {
   const createDisabled = !endpoint || current.creating || current.issued || !canCreate;
   const rawConfig = h('textarea', {id:'agent-share-text', hidden:!config, readOnly:true, spellcheck:false,
@@ -110,6 +111,7 @@ export function AgentSharing({current, endpoint, error, config, serviceName, fla
       h('label', null, 'Agent 可访问的服务地址', h('input', {id:'agent-share-url', type:'url', spellcheck:false,
         placeholder:'http://上位机IP:8898', value:current.address, readOnly:fixedOrigin,
         onInput:(event: AddressChange) => setAddress(event.currentTarget.value)}))),
+    caseMaintenance && h('p', null, caseGrantNotice),
     current.scope === 'all' && role === 'maintainer' && h('p', null, stationGrantNotice),
     !prompt && h('p', null, '生成后可直接粘贴给 AI。内容包含工位接入说明和令牌，请只发给可信的客户端。'),
     h('div', {className:'agent-share-endpoint'},

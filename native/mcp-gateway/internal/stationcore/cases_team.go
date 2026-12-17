@@ -23,20 +23,20 @@ func (r request) teamDeviceScope() bool {
 	if r.stationCaseBrowse() {
 		return false
 	}
-	return !r.owner && !r.caseAuthor && r.caseDebug == nil || view == "personal-logs" || view == "retry" || view == "detail" && r.q.Has("key") ||
+	return !r.managesCases() && !r.caseAuthor && r.caseDebug == nil || view == "personal-logs" || view == "retry" || view == "detail" && r.q.Has("key") ||
 		view == "cases" && r.q.Has("key") && r.q.Has("connection_id")
 }
 
 func (r request) stationCaseBrowse() bool {
 	view := r.q.Get("view")
-	return r.maintainerScope == "all" && !r.q.Has("key") && (view == "cases" || view == "groups" || view == "members")
+	return r.managesCases() && !r.q.Has("key") && (view == "cases" || view == "groups" || view == "members" || view == "authoring")
 }
 
 func (s *Station) teamCatalogue(r request) (object, error) {
 	q := r.q
 	view := q.Get("view")
-	retry := view == "retry" && r.maintainerScope == "all" && q.Get("key") != "" && q.Get("serial") != "" && q.Get("connection_id") != ""
-	if !r.owner && view != "cases" && view != "detail" && !r.stationCaseBrowse() && !retry {
+	boardHistory := (view == "retry" || view == "personal-logs") && r.managesCases() && q.Get("key") != "" && q.Get("serial") != "" && q.Get("connection_id") != ""
+	if !r.owner && !r.caseMember && view != "cases" && view != "detail" && !r.stationCaseBrowse() && !boardHistory {
 		return nil, problem(403, "Agent 可查询团队用例列表和详情")
 	}
 	p, e := s.casePlatform(nil)
@@ -56,7 +56,7 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 	if e != nil || !v.live() || q.Get("connection_id") != v.connection() {
 		return nil, problem(409, "当前板卡连接已变化")
 	}
-	if !r.owner || view != "cases" {
+	if !r.managesCases() || view != "cases" {
 		if v.serial() == "" {
 			return nil, problem(409, "请选择已登记板卡")
 		}
@@ -64,13 +64,13 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 		if e != nil {
 			return nil, e
 		}
-		if !r.owner && m == nil {
+		if !r.managesCases() && m == nil {
 			return nil, problem(403, "当前板卡尚未接入 TitanX 工位")
 		}
 		var out object
 		if view == "personal-logs" {
-			if q.Get("serial") != v.serial() || !r.owner {
-				return nil, problem(403, "请使用主访问身份查看当前板卡日志")
+			if q.Get("serial") != v.serial() || !r.managesCases() {
+				return nil, problem(403, "请使用主访问身份或板卡维护授权查看当前板卡日志")
 			}
 			if q.Has("task_id") {
 				// A link in a historical receipt must not send its plan
@@ -140,7 +140,7 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 		}
 		if p.Personal() && item["target"] == "pc" {
 			switch {
-			case !r.owner && !r.caseDebug.AllowsPC(text(item, "code"), text(item, "script_sha256")):
+			case !r.managesCases() && !r.caseDebug.AllowsPC(text(item, "code"), text(item, "script_sha256")):
 				item["pc_shell_access"] = "owner_required"
 			case !m.SupportsPCShell():
 				item["pc_shell_access"] = "unavailable"
@@ -179,7 +179,7 @@ type teamCase struct {
 func (j *job) teamCase() (*string, error) {
 	r, a := j.r, &j.admission
 	_, retry := r.data["retry"]
-	if !r.owner && (!caseAgent.MatchString(r.actor) || retry && r.maintainerScope != "all") {
+	if !r.managesCases() && (!caseAgent.MatchString(r.actor) || retry) {
 		return nil, problem(403, "运行团队用例需要主访问身份或已登记板卡的授权")
 	}
 	if !r.only("source", "case", "rounds", "retry", "visual_sha256", "script_sha256", "project") || a.Proof != nil {
@@ -207,9 +207,9 @@ func (j *job) teamCase() (*string, error) {
 		doc["visual_sha256"] = c.plan.VisualSHA256
 	}
 	if _, supplied := r.data["script_sha256"]; supplied {
-		if !r.owner {
+		if !r.managesCases() {
 			if r.caseDebug == nil || r.caseDebug.Serial != a.Serial || !r.caseDebug.AllowsPC(r.caseDebug.CaseCode, text(r.data, "script_sha256")) {
-				return nil, problem(403, "上位机脚本需要工位主用户确认用例编号和脚本内容")
+				return nil, problem(403, "上位机脚本需要主用户或板卡维护者确认用例编号和脚本内容")
 			}
 			c.approvedCode = r.caseDebug.CaseCode
 		}
@@ -295,7 +295,7 @@ func (c *teamCase) verifyDefinition() error {
 		}
 		if c.item["runnable"] != true || c.item["reviewed"] != true || c.item["execution_mode"] != "script" ||
 			c.approvedCode != "" && c.approvedCode != c.item["code"] || c.approvedSHA == "" || c.approvedSHA != c.item["script_sha256"] || c.ref != nil || c.plan.VisualSHA256 != "" {
-			return problem(409, "请由工位主用户核对评审通过的上位机脚本，并确认最新的 script_sha256")
+			return problem(409, "请由主用户或板卡维护者核对评审通过的上位机脚本，并确认最新的 script_sha256")
 		}
 		return nil
 	}

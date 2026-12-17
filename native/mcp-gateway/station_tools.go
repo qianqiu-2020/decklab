@@ -125,6 +125,8 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		actor = stationaccess.CaseDebugMCP
 	}
 	session := server.Session(h.Get("Authorization"), actor, caller)
+	scope := h.Get("X-DeckLab-MCP-Grant-Scope")
+	session.CaseMaintainer = scope == "all:maintainer" || scope == "device:maintainer"
 	var data stationapi.Object
 	var err error
 	if read := boardQueries[name]; read != nil {

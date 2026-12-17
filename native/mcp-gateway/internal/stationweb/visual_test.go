@@ -58,20 +58,22 @@ func TestVisualNativeWebAuthorization(t *testing.T) {
 	p := object{"key": "demo", "connection_id": "current", "action": "save", "username": "demo", "password": stationagent.NewID(), "allow_mcp": true, "expected_revision": ""}
 	api(user, get, nil, 403)
 	api(other, get, nil, 409)
-	api(maintainer, path, p, 403)
-	api(all, path, p, 403)
+	api(user, path, p, 403)
+	api(other, path, p, 409)
 	api(all, get+"&serial=OTHER", nil, 409)
-	saved := api(owner, path, p, 200)
+	saved := api(maintainer, path, p, 200)
 	if saved["username"] != "demo" || saved["password"] != nil || len(str(saved, "revision")) != 64 {
 		t.Fatal("missing private revision or password leak")
 	}
 	api(owner, path, p, 409)
 	view := api(maintainer, get, nil, 200)
-	if view["username"] != nil || view["revision"] != nil || view["allow_mcp"] != true || view["can_edit"] != false {
-		t.Fatal("delegated credential leak")
+	if view["username"] != "demo" || view["revision"] != saved["revision"] || view["password"] != nil || view["allow_mcp"] != true || view["can_edit"] == false {
+		t.Fatal("incorrect maintainer account summary")
 	}
-	if summary := api(all, get, nil, 200); summary["username"] != nil || summary["password"] != nil || summary["revision"] != nil || summary["can_edit"] != false {
-		t.Fatal("all-device login summary disclosed credentials")
+	p["expected_revision"] = saved["revision"]
+	p["allow_mcp"] = false
+	if summary := api(all, path, p, 200); summary["username"] != "demo" || summary["password"] != nil || summary["allow_mcp"] != false || summary["revision"] == saved["revision"] {
+		t.Fatal("all-device maintainer could not update the account safely")
 	}
 	if api(user, "/api/visual-case-catalog", nil, 200)["can_edit"] != false {
 		t.Fatal("device can edit catalogue")

@@ -24,11 +24,19 @@ type execution struct {
 // Register durably before launching the worker. The browser may leave
 // immediately after the POST. Reusing the same run ID only reads the receipt.
 func (s *Service) Start(payload Object, principal string, board Object, fromAgent bool, bind Bind, load LoadModel) (Object, error) {
-	return s.StartWithTeam(payload, principal, board, fromAgent, bind, load, nil)
+	return s.StartWithTeam(payload, Caller{Principal: principal, FromAgent: fromAgent}, board, bind, load, nil)
 }
 
-func (s *Service) StartWithTeam(payload Object, principal string, board Object, fromAgent bool, bind Bind, load LoadModel, team LoadTeam) (Object, error) {
-	registration, response, e := s.beginWithTeam(payload, principal, board, fromAgent, team)
+// Caller is constructed from the authenticated request. Never infer a role
+// from the submitted definition or replace a maintainer's receipt identity.
+type Caller struct {
+	Principal      string
+	CaseMaintainer bool
+	FromAgent      bool
+}
+
+func (s *Service) StartWithTeam(payload Object, caller Caller, board Object, bind Bind, load LoadModel, team LoadTeam) (Object, error) {
+	registration, response, e := s.beginWithTeam(payload, caller, board, team)
 	if registration == nil || e != nil {
 		return response, e
 	}
@@ -102,7 +110,7 @@ func (w *execution) cleanup() {
 }
 
 func (w *execution) teamSequence() bool {
-	return w.record["stage"] == "team-desktop" || w.record["stage"] == "team-login-desktop"
+	return obj(w.record, "team_case") != nil
 }
 
 // A completed worker can have a failing test, and cleanup can still fail
@@ -297,7 +305,7 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 			// Share only the authenticated desktop. runCase starts a fresh
 			// turn with no previous frame, pending input or model history.
 			w.teamDesktop = b.newDesktop(str(w.board, "serial"), str(c, "desktop"), "", false, nil)
-			if err = w.teamDesktop.OpenReserved(ctx, false, false); err != nil {
+			if err = w.teamDesktop.OpenReserved(ctx, c["session"] == "setup", false); err != nil {
 				return err
 			}
 			session = w.teamDesktop.SessionID

@@ -5536,6 +5536,7 @@ test('task history recovers progress on a fresh page and cancels only the select
 
 test('TitanX plans show the same acknowledged phase in task history and the case library', async () => {
   const h = harness({boardTests:true});
+  h.take('/api/access').resolve({case_library_admin:true,collaborator:{role:'maintainer'}});
   h.take('/api/devices').resolve({devices:[{key:'A', label:'A', serial:'SN-A', connection_id:'uart-A', alive:true}]});
   await drain(); h.select('A');
   const task = {id:'a'.repeat(24), kind:'team-plan', state:'running', actor:'web', outcome:'issued', created:1,

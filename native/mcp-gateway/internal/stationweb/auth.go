@@ -244,6 +244,15 @@ func (p principal) boardMaintainer() bool {
 func (p principal) portMaintainer() bool {
 	return p.allMaintainer() || p.grant != nil && p.grant.Role == "maintainer" && p.grant.Scope == "connection" && p.grant.Fleet == nil
 }
+
+// Case management is independent of station administration and delegation.
+// A board maintainer can edit shared definitions but only dispatch on the
+// granted board. A center allocation is a task lease, not this permission.
+func (p principal) managesCases() bool {
+	return p.owner || p.allMaintainer() || p.member != nil && p.member.Role == "maintainer" && p.member.Revoked == nil ||
+		p.maintainer() && p.grant.Serial != "" && (p.grant.Fleet == nil || p.grant.Fleet.Allocation == "")
+}
+
 func (p principal) recovery() bool {
 	return p.member != nil && p.member.Role == "maintainer" || p.grant != nil && p.grant.Role == "maintainer" && p.grant.Scope != "connection"
 }
@@ -259,6 +268,26 @@ func caseEndpoint(g *stationaccess.Grant, method, path string) bool {
 }
 
 func (p principal) allows(method, path string, data object) bool {
+	if !p.owner && p.managesCases() {
+		switch path {
+		case "/api/board-test-cases", "/api/team-test-cases", "/api/visual-case-run", "/api/visual-login-account":
+			return method == "GET" || method == "POST"
+		case "/api/visual-case-definition", "/api/device-agent/check":
+			return method == "POST"
+		case "/api/visual-case-catalog", "/api/visual-case-replay", "/api/visual-case-screenshot":
+			return method == "GET"
+		case "/api/task-start":
+			if data["kind"] == "board-test" {
+				return method == "POST" && (data["source"] == nil || data["source"] == "titanx") &&
+					(!has(data, "retry") || data["source"] == "titanx" && str(data, "key") != "" &&
+						str(data, "serial") != "" && str(data, "connection_id") != "" &&
+						!has(data, "script_sha256") && !has(data, "execution_lease"))
+			}
+			if data["kind"] == "serial-command" && has(data, "serial_case") {
+				return method == "POST" && !p.maintainer()
+			}
+		}
+	}
 	if p.member != nil {
 		return p.member.Allows(method, path, data, false)
 	}
@@ -273,13 +302,7 @@ func (p principal) allows(method, path string, data object) bool {
 			return method == "POST" && p.allMaintainer() && (data == nil || titanxBoardAction(data))
 		case "/api/probe-settings":
 			return method == "GET" && p.boardMaintainer() || method == "POST" && p.allMaintainer()
-		case "/api/task-start":
-			if has(data, "retry") {
-				return method == "POST" && p.allMaintainer() && data["kind"] == "board-test" && data["source"] == "titanx" &&
-					str(data, "key") != "" && str(data, "serial") != "" && str(data, "connection_id") != "" &&
-					!has(data, "script_sha256") && !has(data, "execution_lease")
-			}
-		case "/api/switch-mode", "/api/board-test-cases":
+		case "/api/switch-mode":
 			if method == "POST" {
 				return p.allMaintainer()
 			}

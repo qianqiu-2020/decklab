@@ -1,4 +1,6 @@
 #!/bin/sh
+# @case.target pc
+# case-cli visual-test 以 CASE_RUN_ID 上报 ##CASE_RESULT##。脚本直接保留它的回执和退出码。
 # TitanX 上位机 Shell 用例。目标板应已登录 GNOME 测试桌面。
 set -eu
 

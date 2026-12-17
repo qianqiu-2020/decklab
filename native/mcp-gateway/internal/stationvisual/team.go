@@ -4,6 +4,7 @@ package stationvisual
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -65,4 +66,46 @@ func teamSteps(payload Object, load LoadTeam) (Object, []Object, error) {
 		})
 	}
 	return def, business, nil
+}
+
+var teamProfile = regexp.MustCompile("^DeckLab (GUI-[0-9]+) · ")
+
+// A migrated case carries the user's instructions in TitanX. Only the
+// installed catalogue can supply execution constraints, fixture names and
+// private login actions. Never accept those controls from a remote step.
+func bindTeamEnvironment(stage string, definition Object, steps, catalogue []Object, camera bool) error {
+	target := strings.TrimPrefix(stage, "team-")
+	if target == "login-desktop" {
+		target = "desktop"
+	}
+	ref := teamProfile.FindStringSubmatch(str(definition, "prerequisite"))
+	if ref == nil {
+		if target != "desktop" || camera {
+			return problem(400, "普通团队图形用例需要已登录桌面，请核对用例前置条件")
+		}
+		return nil
+	}
+	profile := find(catalogue, ref[1])
+	if profile == nil || profile["custom"] == true || profile["session"] != target {
+		return problem(409, "此工位缺少匹配的内置执行环境，请核对用例前置条件、阶段和工位版本")
+	}
+	if (profile["camera_test_card"] == true) != camera {
+		return problem(409, "请核对相机用例并确认相机只对准测试卡")
+	}
+	// The local login state machine performs an exact operation without
+	// sending passwords to the AI. A modified instruction cannot invoke it.
+	if target == "login" {
+		source := rows(definition["steps"])
+		if len(source) != 1 || source[0]["command"] != profile["steps"] || source[0]["expected"] != profile["assertion"] {
+			return problem(409, "登录步骤与本机受保护的登录操作不一致，未执行")
+		}
+	}
+	for _, step := range steps {
+		for _, key := range []string{"session", "desktop", "fixture", "camera_test_card", "login_action", "input_limits", "required_inputs", "pixel_check", "requirement"} {
+			if value, ok := profile[key]; ok {
+				step[key] = value
+			}
+		}
+	}
+	return nil
 }

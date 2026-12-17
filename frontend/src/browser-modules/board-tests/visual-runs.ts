@@ -65,6 +65,7 @@ export interface VisualCase extends VisualInputPolicy {
   session?: string;
   login_action?: string;
   camera_test_card?: boolean;
+  fixture?: string;
 }
 
 interface VisualResult {

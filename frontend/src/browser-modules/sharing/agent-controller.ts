@@ -107,6 +107,8 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
       canCreate:scope === 'all' || !!deviceGrant(current.board),
       delegated:!!access().collaborator,
       role:current.role, availableRoles,
+      caseMaintenance:availableRoles.length > 0 && current.role === 'maintainer' &&
+        (scope === 'all' || deviceGrant(current.board)?.scope === 'device'),
       openCollaboration:access().collaboration_enabled ? () => { dismiss(); dialog.close(); openCollaboration(); } : undefined,
       close:() => { dismiss(); dialog.close(); },
       setScope:value => { current.scope = value; clearGrant(current); announce(current, ''); },

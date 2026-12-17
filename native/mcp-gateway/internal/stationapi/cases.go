@@ -35,7 +35,7 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 		if err := a.Current(args); err != nil {
 			return nil, err
 		}
-	} else if s.actor != "web" && s.actor != stationaccess.CaseMCP {
+	} else if !s.managesCases() && s.actor != stationaccess.CaseMCP {
 		switch name {
 		case "list_local_test_cases", "list_team_test_cases", "list_team_test_groups", "list_team_test_group_members", "save_local_test_case", "delete_local_test_case":
 			// Board-scoped grants still need a target. Web checks the grant
@@ -47,7 +47,7 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 	switch name {
 	case "list_team_test_groups", "list_team_test_group_members", "save_local_test_case", "delete_local_test_case":
 		if a.Key != "" || a.Connection != "" || a.Serial != "" || has(args, "device") || has(args, "connection_id") {
-			return nil, errors.New("This operation requires station-wide access without a board selector")
+			return nil, errors.New("This operation accepts no board selector")
 		}
 	case "inspect_team_test_failure", "retry_team_test_case":
 		if a.Serial == "" || str(args, "connection_id") == "" {
@@ -91,7 +91,7 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 			return s.serialCase(ctx, a, args)
 		}
 		if has(args, "script_sha256") {
-			if s.actor != "web" && !debug || s.proof != nil || has(args, "execution_lease") {
+			if !s.managesCases() && !debug || s.proof != nil || has(args, "execution_lease") {
 				return nil, errOwner
 			}
 			if name != "run_team_test_case" || has(args, "visual_sha256") || !revisionHash.MatchString(str(args, "script_sha256")) {

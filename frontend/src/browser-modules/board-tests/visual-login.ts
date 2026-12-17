@@ -97,7 +97,7 @@ export function create({request, selectedScope, changed}: Options) {
       h('p', {id:'board-tests-visual-login-status', role:'status'}, status));
   }
 
-  return {Form, clearPassword, load:() => update(), ready:() => !!account?.password_saved && !pending && !status
+  return {Form, clearPassword, revision:() => account?.revision, load:() => update(), ready:() => !!account?.password_saved && !pending && !status
       && (account.can_edit !== false || account.allow_mcp),
     reset() { pending = false; setAccount(); }};
 }

@@ -134,7 +134,10 @@ func TestTeamAuthorNativeMCP(t *testing.T) {
 	source := strings.Repeat("<", 60*1024)
 	var reads, writes atomic.Int32
 	link, stop := stationweb.DemoLink(t.Context(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/team-test-cases" || r.Header.Get("X-DeckLab-Owner") != "1" || r.Header.Get("X-DeckLab-Actor") != "web" || r.Header.Get("Authorization") != "" {
+		isOwner := r.Header.Get("X-DeckLab-Owner") == "1" && r.Header.Get("X-DeckLab-Actor") == "web"
+		manager := r.Header.Get("X-DeckLab-Owner") == "0" && strings.HasPrefix(r.Header.Get("X-DeckLab-Actor"), "shared-agent/") &&
+			(r.Header.Get("X-DeckLab-Maintainer-Scope") == "all" || r.Header.Get("X-DeckLab-Case-Maintainer") != "")
+		if r.URL.Path != "/api/team-test-cases" || !isOwner && !manager || r.Header.Get("Authorization") != "" {
 			t.Error("unexpected route or identity", r.URL.Path)
 			w.WriteHeader(403)
 			return
@@ -203,15 +206,29 @@ func TestTeamAuthorNativeMCP(t *testing.T) {
 	if reply := invoke(owner, self, decision, true); !strings.Contains(reply, "reviewed_draft") || !strings.Contains(reply, "reject") {
 		t.Error("missing self-review result")
 	}
-	for _, name := range []string{read, write, self, "create_team_test_case", "submit_team_test_case_review"} {
-		if strings.Contains(invoke(token, "", nil, true), name) {
-			t.Fatalf("maintainer can see %s", name)
-		}
+	board, _, err := store.Issue(t.Context(), stationaccess.GrantRequest{Scope: "device", Serial: "SAMPLE", Role: "maintainer"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	invoke(token, read, object{"view": "guide"}, false)
-	invoke(token, write, args, false)
-	invoke(token, self, decision, false)
-	if reads.Load() != 1 || writes.Load() != 2 {
+	port, _, err := store.Issue(t.Context(), stationaccess.GrantRequest{Scope: "connection", Connection: "attached", Key: "path", Role: "maintainer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, credential := range []string{token, board, port} {
+		list := invoke(credential, "", nil, true)
+		for _, name := range []string{read, write, self, "create_team_test_case", "submit_team_test_case_review"} {
+			if strings.Contains(list, name) != (credential != port) {
+				t.Fatalf("wrong case tool visibility for %s", name)
+			}
+		}
+		invoke(credential, read, object{"view": "guide"}, credential != port)
+	}
+	args["script"] = source
+	invoke(token, write, args, true)
+	invoke(board, write, args, false) // no lab/auto for a board grant
+	invoke(board, self, decision, true)
+	invoke(port, self, decision, false)
+	if reads.Load() != 3 || writes.Load() != 4 {
 		t.Fatal("unexpected platform dispatch", reads.Load(), writes.Load())
 	}
 }

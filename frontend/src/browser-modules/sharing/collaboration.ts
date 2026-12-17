@@ -4,6 +4,7 @@ import {copyShareText, errorText, reply} from './transport';
 
 interface Member {id: string; name: string; role: Role; delegate: boolean; created: number; expires: number; revoked?: number | null}
 export const roles: Record<Role, string> = {observer:'旁观者', operator:'操作者', maintainer:'维护者'};
+export const caseGrantNotice = '维护者可以修改团队用例和本地用例。即使只授权一块板，上位机脚本也会直接在工位执行，请仅授予可信人员或客户端。';
 export const stationGrantNotice = '全部设备的维护者令牌可批量执行命令、刷机、切换接口管理模式、修改本地用例和管理 TitanX 板卡接入。';
 const summaries: Record<Role, string> = {
   observer:'查看设备、终端、桌面预览和日志。',
@@ -60,6 +61,7 @@ export function createCollaboration(dialog: HTMLDialogElement, access: () => Acc
           onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => { days = Number(event.currentTarget.value); }},
           [1,7,30].map(value => h('option', {key:value, value:String(value)}, `${value} 天`))))),
       h('p', null, summaries[role]),
+      role === 'maintainer' && h('p', null, caseGrantNotice),
       h('label', null, h('input', {id:'collaboration-delegate', type:'checkbox', checked:delegate, disabled:busy,
         onChange:(event: import('preact').TargetedEvent<HTMLInputElement>) => { delegate = event.currentTarget.checked; paint(); }}),
       '允许发放 Agent 授权'),

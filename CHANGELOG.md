@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+## [1.19.199] - 2026-12-18
+
+### Changed
+
+- 在用例库中通过 TitanX 管理团队用例，可以沿用本地步骤新建，也可以核对版本后编辑已有定义。团队脚本沿用 TitanX 调度和结果回传，离线脚本和历史记录保留在工位。
+- 同一份已评审的图形用例可以选择「在 TitanX 运行」或「用 DeckLab 运行」。平台保存计划和轮次，本机保存单板运行记录及原始画面。执行前会重新核对板卡、连接和步骤摘要。
+- **维护者权限扩大**。工位和单板维护者可管理共享用例，并在授权板卡上运行用例。上位机脚本会直接在工位执行，请核对已签发的维护者授权和脚本内容。单串口授权仍仅限对应串口。
+
 ## [1.19.198] - 2026-12-18
 
 ### Changed
@@ -1248,7 +1256,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.198...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.199...HEAD
+[1.19.199]: https://github.com/qianqiu-2020/decklab/compare/v1.19.198...v1.19.199
 [1.19.198]: https://github.com/qianqiu-2020/decklab/compare/v1.19.197...v1.19.198
 [1.19.197]: https://github.com/qianqiu-2020/decklab/compare/v1.19.196...v1.19.197
 [1.19.196]: https://github.com/qianqiu-2020/decklab/compare/v1.19.195...v1.19.196
