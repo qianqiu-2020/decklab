@@ -95,7 +95,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     packageUpdate.observeAccess(result);
     if (typeof result.internal_image_catalog === 'boolean') imageStore.setOrganizationAvailable(result.internal_image_catalog);
     const recovery = result.board_recovery_authorized === true;
-    const owner = recovery && !result.maintenance_browser_session && !result.grant_actor;
+    const owner = (result.case_library_owner ?? recovery) && !result.maintenance_browser_session && !result.grant_actor;
     const manager = result.case_library_admin ?? owner;
     const station = manager && !result.maintenance_browser_session && !result.grant_actor;
     if (stationCases !== station || caseManager !== manager || caseOwner !== owner ||

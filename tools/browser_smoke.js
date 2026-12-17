@@ -341,6 +341,7 @@ const server = http.createServer((req, res) => {
   }
   if (u.pathname === '/api/access') return json({ share_enabled: false, agent_share_enabled: true, lan_hosts: ['127.0.0.1'],
     mcp_enabled: true, mcp_url: '/mcp', mcp_error: '',
+    ...(caseEditor ? {case_library_admin:true,case_library_owner:true} : {}),
     ...(archivePreviewOwner || eeprom || serialIdentify ? {board_recovery_authorized:true} : {}) });
   if (u.pathname === '/api/agent-grants') return json({grants: []});
   if (u.pathname === '/api/probe-settings') return sendProbeSettings(() => ({

@@ -1721,10 +1721,10 @@ print(json.dumps(dict(event='result', result=result)))
                 self.assertIn('error', request('/mcp', dict(payload, method='resources/read', params={'uri':uri})))
             matrix = {}
             station_only = {'get_titanx_station', 'add_titanx_board', 'set_titanx_board_participation',
-                            'list_team_test_groups', 'list_team_test_group_members',
-                            'inspect_team_test_failure', 'retry_team_test_case',
-                            'save_local_test_case', 'delete_local_test_case', 'set_probe_settings',
-                            'prepare_device_replacement'}
+                            'set_probe_settings', 'prepare_device_replacement'}
+            management = authoring | {'list_team_test_groups', 'list_team_test_group_members',
+                                      'inspect_team_test_failure', 'retry_team_test_case',
+                                      'save_local_test_case', 'delete_local_test_case', 'save_visual_case'}
             for scope in ('all','device','connection'):
                 for role in ('observer','operator','maintainer'):
                     with self.subTest(scope=scope, role=role):
@@ -1736,10 +1736,15 @@ print(json.dumps(dict(event='result', result=result)))
                             hidden = set(contract['ownerTools']) | set(contract['toolExclusions'][scope+':'+role])
                             names = {t['name'] for t in scoped}
                             matrix[scope, role] = names
-                            self.assertTrue(authoring.isdisjoint(names))
+                            manager = role == 'maintainer' and scope in ('all', 'device')
+                            if manager:
+                                self.assertTrue(management <= names)
+                            else:
+                                self.assertTrue(management.isdisjoint(names))
                             self.assertEqual(names, catalog - hidden)
                             info = rpc('get_workbench_access', _bearer=grant['token'])
                             self.assertEqual((info['grant_scope'], info['grant_role']), (scope, role))
+                            self.assertIs(info['workbench_actions']['case_library_admin'], manager)
                             self.assertTrue({'create_agent_grant', 'save_station_settings', 'save_board_eeprom',
                                              'configure_titanx_station'}.isdisjoint(names))
                             if (scope, role) == ('all', 'maintainer'):
@@ -1749,7 +1754,9 @@ print(json.dumps(dict(event='result', result=result)))
                             if role == 'maintainer':
                                 self.assertTrue({'list_local_test_cases', 'run_local_test_case'} <= names)
                                 self.assertEqual('get_probe_settings' in names, scope != 'connection')
-                                if scope != 'all':
+                                if manager:
+                                    self.assertIn('cases', rpc('list_local_test_cases', _bearer=grant['token']))
+                                else:
                                     with self.assertRaises(AssertionError):
                                         rpc('list_local_test_cases', _bearer=grant['token'])
                                     with self.assertRaises(AssertionError):
