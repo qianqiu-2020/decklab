@@ -179,7 +179,13 @@ func (p *preferences) merge(raw any) (stationtask.PreferenceRequest, []string, e
 var clientSyntax = regexp.MustCompile(`^[A-Za-z0-9_-]{0,80}$`)
 
 func (s *Station) preferences(r request) (object, error) {
-	if actor, ok := r.data["actor"]; r.actor != "web" || r.connection != "" || r.generation != 0 || ok && actor != "web" {
+	probe := r.path == "probe-settings" && caseAgent.MatchString(r.actor) && r.boardMaintainer()
+	if probe {
+		if r.connection != "" || r.data == nil && r.q.Get("connection_id") == "" || r.data != nil &&
+			(r.maintainerScope != "all" || text(r.data, "connection_id") == "" || r.data["mode"] != "manual" && r.data["mode"] != "linux" || text(r.data, "command") != "" || r.data["read"] != nil) {
+			return nil, problem(403, "修改探测方式需要全设备维护授权和当前连接，自定义命令仅限主用户")
+		}
+	} else if actor, ok := r.data["actor"]; r.actor != "web" || r.connection != "" || r.generation != 0 || ok && actor != "web" {
 		return nil, problem(403, "设备偏好仅限主访问身份")
 	}
 	if !clientSyntax.MatchString(r.client) {
@@ -362,11 +368,16 @@ func (s *Station) probeSettings(r request) (object, error) {
 	if !s.current(v) {
 		return nil, problem(409, "连接已变化，请刷新后重试")
 	}
-	return object{
+	result := object{
 		"mode": base.probe, "command": base.command, "connection_id": v.a.id,
 		"default_command": stationshell.Probe, "login_os_family": family,
 		"console_login_source": login.consoleSource, "console_login_override": login.console.override,
-	}, nil
+	}
+	if r.actor != "web" {
+		delete(result, "command")
+		delete(result, "default_command")
+	}
+	return result, nil
 }
 
 func (s *Station) rename(r request) (object, error) {
@@ -376,11 +387,11 @@ func (s *Station) rename(r request) (object, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.actor != "web" && (!r.maintainLabel || r.connection != "" || !v.live() || v.serial() == "" || r.data["serial"] != v.serial() || r.data["connection_id"] != v.connection()) {
-		return nil, problem(403, "修改标签需要已核实板卡的单板维护授权")
+	if r.actor != "web" && (!r.boardMaintainer() || r.connection != "" || !v.live() || v.serial() == "" || r.data["serial"] != v.serial() || r.data["connection_id"] != v.connection()) {
+		return nil, problem(403, "修改标签需要已核实板卡的板卡维护授权")
 	}
 	if r.connection != "" {
-		return nil, problem(403, "修改标签需要已核实板卡的单板维护授权")
+		return nil, problem(403, "修改标签需要已核实板卡的板卡维护授权")
 	}
 	if !s.current(v) || r.data["serial"] != nil && r.data["serial"] != v.serial() || r.data["connection_id"] != nil && r.data["connection_id"] != v.connection() {
 		return nil, problem(409, "设备身份已变化，请刷新后修改标签")

@@ -87,7 +87,7 @@ func checkSerialInput(ctx context.Context, tx *sql.Tx, req boardTransition, valu
 		return invalid
 	}
 	if report := value.LocalCase; report != nil {
-		if binding.Port == nil || serial != "" || actor != "web" || !report.valid(value) ||
+		if binding.Port == nil || serial != "" || !(actor == "web" || binding.SerialCaseMaintainer && boardGrantActor.MatchString(actor)) || !report.valid(value) ||
 			req.Event == "complete" && !report.Steps[len(report.Steps)-1].Passed() {
 			return invalid
 		}

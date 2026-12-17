@@ -17,8 +17,8 @@ import (
 // may follow an unverified attachment.
 func (j *job) serialCase() (object, error) {
 	r, v := j.r, j.target
-	if !r.owner || r.actor != "web" || r.connection != "" || r.share != "" {
-		return nil, problem(403, "串口用例仅限工位主用户")
+	if !(r.owner && r.actor == "web" && r.connection == "" || r.portMaintainer() && caseAgent.MatchString(r.actor)) || r.share != "" {
+		return nil, problem(403, "串口用例需要工位主用户或当前接口的维护权限")
 	}
 	id := text(r.data, "serial_case")
 	revision, err := intField(r.data, "revision", 0, 1, math.MaxInt64)
@@ -31,6 +31,7 @@ func (j *job) serialCase() (object, error) {
 		return nil, problem(409, "请选择接口模式的当前串口连接")
 	}
 	j.admission.Port = v.portTarget()
+	j.admission.SerialCaseMaintainer = !r.owner
 	report := &stationtask.SerialCaseReport{ID: id, Revision: revision}
 	j.prepare = func(j *job) error {
 		reply, err := j.s.registry.CaseLibrary(j.r.ctx, stationtask.LibraryRequest{Action: "lookup", ID: &id, Revision: &revision})

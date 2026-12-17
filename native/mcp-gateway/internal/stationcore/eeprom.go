@@ -44,7 +44,7 @@ func (s *Station) startEEPROM(r request) (int, object, error) {
 	save := op == "eeprom-save"
 	member := !r.owner && r.actor == "web"
 	if !r.canFlash() || !r.owner && save {
-		return 403, nil, problem(403, "读取已核实板卡的身份需要单板维护授权，修改需要主访问身份")
+		return 403, nil, problem(403, "读取已核实板卡的身份需要板卡维护授权，修改需要主访问身份")
 	}
 	scope := "expected_serial"
 	if !r.owner {
@@ -142,6 +142,9 @@ func (s *Station) startEEPROM(r request) (int, object, error) {
 		}
 		if !stationtask.ValidFlashSerial(q.Serial) {
 			return 400, nil, problem(400, "invalid expected board serial")
+		}
+		if r.maintainerScope == "all" && serialOf(row) != q.Serial {
+			return 403, nil, problem(403, "请先核对当前 USB 连接的板号")
 		}
 		if sn := serialOf(row); sn != "" && sn != q.Serial {
 			return 409, nil, problem(409, "USB 设备身份与当前开发板不一致，请核对接线。")

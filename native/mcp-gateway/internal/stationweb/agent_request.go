@@ -27,10 +27,12 @@ func (s *Server) agentOperation(r *http.Request, p principal, d object) (object,
 	}
 	diagnostic := path == "/api/board-agent"
 	if diagnostic {
-		if p.grant == nil || p.grant.Scope != "device" {
+		if !p.allMaintainer() && (p.grant == nil || p.grant.Scope != "device") {
 			return nil, 0, agentError(403, "此调用需要该板卡的设备授权")
 		}
-		id = assistantIdentity{id: "web", serial: p.grant.Serial}
+		if !p.allMaintainer() {
+			id = assistantIdentity{id: "web", serial: p.grant.Serial}
+		}
 	} else if id.id == "" {
 		return nil, 0, agentError(403, "使用设备助手需要主访问凭证或板卡维护权限")
 	}
@@ -80,7 +82,7 @@ func (s *Server) agentCheck(r *http.Request, p principal, d object) (object, int
 	ctx := r.Context()
 	o := s.cfg.Agent
 	if !p.owner {
-		if p.grant == nil || p.grant.Scope != "device" {
+		if !p.allMaintainer() && (p.grant == nil || p.grant.Scope != "device") {
 			return nil, 0, agentError(403, "需要主访问凭证或板卡设备授权")
 		}
 		if str(d, "key") == "" || str(d, "connection_id") == "" || !strField(d, "key", 256) || !strField(d, "connection_id", 80) {
@@ -91,7 +93,7 @@ func (s *Server) agentCheck(r *http.Request, p principal, d object) (object, int
 		if e != nil {
 			return nil, 0, e
 		}
-		if row == nil {
+		if row == nil || p.allMaintainer() && str(row, "serial") == "" {
 			return nil, 0, agentError(404, "板卡不在授权范围内或连接已变化")
 		}
 		if e = board.Check(ctx); e != nil {
@@ -208,7 +210,7 @@ func (s *Server) agentStart(r *http.Request, p principal, id assistantIdentity, 
 		if board == nil {
 			return nil, 0, agentError(409, "原板卡连接已改变，请重新选择在线设备")
 		}
-		if (b.Commands || b.ShareTerminal || v.visual) && str(board, "serial") == "" {
+		if (b.Commands || b.ShareTerminal || v.visual || diagnostic) && str(board, "serial") == "" {
 			return nil, 0, agentError(409, "请选择已识别的在线板卡")
 		}
 		b.Serial = str(board, "serial")

@@ -1,4 +1,4 @@
-import {roles} from './collaboration';
+import {roles, stationGrantNotice} from './collaboration';
 import type {Grant, LocationMode, Role, Scope} from './model';
 
 interface DialogProps {
@@ -110,6 +110,7 @@ export function AgentSharing({current, endpoint, error, config, serviceName, fla
       h('label', null, 'Agent 可访问的服务地址', h('input', {id:'agent-share-url', type:'url', spellcheck:false,
         placeholder:'http://上位机IP:8898', value:current.address, readOnly:fixedOrigin,
         onInput:(event: AddressChange) => setAddress(event.currentTarget.value)}))),
+    current.scope === 'all' && role === 'maintainer' && h('p', null, stationGrantNotice),
     !prompt && h('p', null, '生成后可直接粘贴给 AI。内容包含工位接入说明和令牌，请只发给可信的客户端。'),
     h('div', {className:'agent-share-endpoint'},
       h('label', {className:'agent-share-launcher'}, 'MCP 服务地址',

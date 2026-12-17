@@ -4,6 +4,7 @@ import {copyShareText, errorText, reply} from './transport';
 
 interface Member {id: string; name: string; role: Role; delegate: boolean; created: number; expires: number; revoked?: number | null}
 export const roles: Record<Role, string> = {observer:'旁观者', operator:'操作者', maintainer:'维护者'};
+export const stationGrantNotice = '全部设备的维护者令牌可批量执行命令、刷机、切换接口管理模式、修改本地用例和管理 TitanX 板卡接入。';
 const summaries: Record<Role, string> = {
   observer:'查看设备、终端、桌面预览和日志。',
   operator:'可创建 ADB、SSH 和桌面会话，使用串口、板控和文件传输。',
@@ -60,8 +61,9 @@ export function createCollaboration(dialog: HTMLDialogElement, access: () => Acc
           [1,7,30].map(value => h('option', {key:value, value:String(value)}, `${value} 天`))))),
       h('p', null, summaries[role]),
       h('label', null, h('input', {id:'collaboration-delegate', type:'checkbox', checked:delegate, disabled:busy,
-        onChange:(event: import('preact').TargetedEvent<HTMLInputElement>) => { delegate = event.currentTarget.checked; }}),
+        onChange:(event: import('preact').TargetedEvent<HTMLInputElement>) => { delegate = event.currentTarget.checked; paint(); }}),
       '允许发放 Agent 授权'),
+      role === 'maintainer' && delegate && h('p', null, stationGrantNotice),
       h('div', {className:'agent-share-actions'},
         h('button', {id:'collaboration-save', type:'button', className:'pri', disabled:busy || !name.trim(),
           onClick:() => { void submit(editing ? 'update' : 'invite'); }}, editing ? '保存权限' : '创建邀请'),

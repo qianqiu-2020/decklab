@@ -20,14 +20,23 @@ var caseChannels = []string{"adb-command", "ssh-command", "serial-command"}
 
 func (r request) teamDeviceScope() bool {
 	view := r.q.Get("view")
+	if r.stationCaseBrowse() {
+		return false
+	}
 	return !r.owner && !r.caseAuthor && r.caseDebug == nil || view == "personal-logs" || view == "retry" || view == "detail" && r.q.Has("key") ||
 		view == "cases" && r.q.Has("key") && r.q.Has("connection_id")
+}
+
+func (r request) stationCaseBrowse() bool {
+	view := r.q.Get("view")
+	return r.maintainerScope == "all" && !r.q.Has("key") && (view == "cases" || view == "groups" || view == "members")
 }
 
 func (s *Station) teamCatalogue(r request) (object, error) {
 	q := r.q
 	view := q.Get("view")
-	if !r.owner && view != "cases" && view != "detail" {
+	retry := view == "retry" && r.maintainerScope == "all" && q.Get("key") != "" && q.Get("serial") != "" && q.Get("connection_id") != ""
+	if !r.owner && view != "cases" && view != "detail" && !r.stationCaseBrowse() && !retry {
 		return nil, problem(403, "Agent 可查询团队用例列表和详情")
 	}
 	p, e := s.casePlatform(nil)
@@ -170,7 +179,7 @@ type teamCase struct {
 func (j *job) teamCase() (*string, error) {
 	r, a := j.r, &j.admission
 	_, retry := r.data["retry"]
-	if !r.owner && (!caseAgent.MatchString(r.actor) || retry) {
+	if !r.owner && (!caseAgent.MatchString(r.actor) || retry && r.maintainerScope != "all") {
 		return nil, problem(403, "运行团队用例需要主访问身份或已登记板卡的授权")
 	}
 	if !r.only("source", "case", "rounds", "retry", "visual_sha256", "script_sha256", "project") || a.Proof != nil {

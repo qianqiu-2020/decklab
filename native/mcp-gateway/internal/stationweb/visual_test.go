@@ -40,6 +40,7 @@ func TestVisualNativeWebAuthorization(t *testing.T) {
 	}
 	user := grant("BOARD", "")
 	maintainer := grant("BOARD", "maintainer")
+	all := issue(t, s, "all", "maintainer")
 	other := grant("OTHER", "maintainer")
 	owner := s.admin()
 	api := func(auth, path string, d object, status int) object {
@@ -58,6 +59,8 @@ func TestVisualNativeWebAuthorization(t *testing.T) {
 	api(user, get, nil, 403)
 	api(other, get, nil, 409)
 	api(maintainer, path, p, 403)
+	api(all, path, p, 403)
+	api(all, get+"&serial=OTHER", nil, 409)
 	saved := api(owner, path, p, 200)
 	if saved["username"] != "demo" || saved["password"] != nil || len(str(saved, "revision")) != 64 {
 		t.Fatal("missing private revision or password leak")
@@ -66,6 +69,9 @@ func TestVisualNativeWebAuthorization(t *testing.T) {
 	view := api(maintainer, get, nil, 200)
 	if view["username"] != nil || view["revision"] != nil || view["allow_mcp"] != true || view["can_edit"] != false {
 		t.Fatal("delegated credential leak")
+	}
+	if summary := api(all, get, nil, 200); summary["username"] != nil || summary["password"] != nil || summary["revision"] != nil || summary["can_edit"] != false {
+		t.Fatal("all-device login summary disclosed credentials")
 	}
 	if api(user, "/api/visual-case-catalog", nil, 200)["can_edit"] != false {
 		t.Fatal("device can edit catalogue")
@@ -90,6 +96,9 @@ func TestVisualNativeWebAuthorization(t *testing.T) {
 	}
 	api(other, "/api/visual-case-run?serial=BOARD", nil, 403)
 	api(maintainer, "/api/visual-case-run?serial=BOARD", nil, 200)
+	api(all, "/api/visual-case-run?serial=BOARD", nil, 200)
+	api(all, route, nil, 200)
+	api(all, "/api/board-visual-test?chat_id="+id+"&turn_id="+id, nil, 400)
 	replay := "/api/visual-case-replay?run_id=" + id + "&case_id=UI"
 	api(other, replay, nil, 404)
 	api(user, replay, nil, 200)

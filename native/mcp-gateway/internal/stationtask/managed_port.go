@@ -108,8 +108,8 @@ func applyPortChange(ctx context.Context, tx *sql.Tx, req boardSwitchRequest, no
 		// Do not re-arm it on the next return to board mode.
 		if armed && req.Serial == "" {
 			_, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
-				SELECT serial,?,'web','switch-port',detail FROM events
-				WHERE action='switch-armed' AND detail=? ORDER BY id DESC LIMIT 1`, now, req.Path)
+				SELECT serial,?,?,'switch-port',detail FROM events
+				WHERE action='switch-armed' AND detail=? ORDER BY id DESC LIMIT 1`, now, req.Actor, req.Path)
 			return err
 		}
 	case "board":

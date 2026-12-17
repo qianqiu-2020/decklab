@@ -110,4 +110,10 @@ func TestEEPROMMemberPolicy(t *testing.T) {
 	if calls != 2 || payload["serial"] != "ok" || payload["actor"] == "web" || sent.Get("X-DeckLab-Collaborator") != "" {
 		t.Fatal("device grant lost its original scope")
 	}
+	all := issue(t, s, "all", "maintainer")
+	call(t, s, bearer(request(route, `{"action":"eeprom-read","serial":"ok"}`), all), 202)
+	if calls != 3 || payload["serial"] != "ok" || sent.Get("X-DeckLab-Maintainer-Scope") != "all" || sent.Get("X-DeckLab-Device-Maintainer") != "" {
+		t.Fatal("station-wide read lost the explicit serial constraint")
+	}
+	call(t, s, bearer(request(route, `{"action":"eeprom-save","serial":"ok"}`), all), 403)
 }

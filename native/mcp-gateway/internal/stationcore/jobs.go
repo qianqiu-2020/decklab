@@ -176,8 +176,9 @@ func (s *Station) submit(r request) (object, error) {
 		}
 	}
 	if kind == "identify" {
-		if !r.owner || r.actor != "web" {
-			return nil, problem(403, "identification requires primary access")
+		if !(r.owner && r.actor == "web") && !(r.boardMaintainer() && caseAgent.MatchString(r.actor) && r.connection == "" &&
+			text(r.data, "connection_id") != "" && r.only() && (r.maintainerScope == "all" || text(r.data, "serial") != "")) {
+			return nil, problem(403, "Identification requires the owner or a board maintainer on the current connection")
 		}
 		if !r.only("init_boot_marker", "association") {
 			return nil, problem(400, "invalid identification parameters")

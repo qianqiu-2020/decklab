@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationtask"
 )
 
 func workSource(t *testing.T) string {
@@ -214,6 +215,31 @@ func TestControllerScopedImageCopy(t *testing.T) {
 	r.data = object{"action": "list", "id": id, "serial": "BOARD-2"}
 	if _, _, e = f.s.imageWorkspace(r); e == nil {
 		t.Fatal("scoped artifact access crossed serial")
+	}
+	r.maintainLabel, r.maintainerScope = false, "all"
+	r.data = object{"action": "list", "id": id}
+	if _, got, err := f.s.imageWorkspace(r); err != nil || got["directory"] != "" || got["revision"] != revision || got["editable"] != false {
+		t.Fatalf("all-device access failed to preserve image scope: %v", err)
+	}
+	r.data = object{"action": "stage", "name": "new.txt", "size": json.Number("2")}
+	if status, _, err := f.s.imageWorkspace(r); status != 400 || err == nil {
+		t.Fatal("staged a replacement without an original image")
+	}
+	r.data["id"], r.data["serial"] = id, "BOARD-2"
+	if status, _, err := f.s.imageWorkspace(r); status != 403 || err == nil {
+		t.Fatal("staged a replacement for another board")
+	}
+	delete(r.data, "serial")
+	_, staged, err := f.s.imageWorkspace(r)
+	if err != nil || staged["artifact"].(*stationtask.Artifact).Serial != "BOARD-1" {
+		t.Fatalf("lost replacement scope: %v", err)
+	}
+	do("import", object{"path": dir}, 403)
+	do("directories", object{}, 403)
+	r.actor = "shared-agent/1111111111111111"
+	r.data = object{"action": "list", "id": id}
+	if _, _, err := f.s.imageWorkspace(r); err == nil {
+		t.Fatal("all-device grant used another actor's artifact")
 	}
 }
 

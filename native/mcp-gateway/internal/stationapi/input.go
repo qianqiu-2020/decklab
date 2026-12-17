@@ -146,7 +146,7 @@ func (s *Session) handoff(ctx context.Context, a Attachment, args Object) (Objec
 		}
 		actor = str(access, "grant_actor")
 		if !singleActor.MatchString(actor) {
-			return nil, failure("forbidden", "Terminal handoff requires a single-board maintainer grant")
+			return nil, failure("forbidden", "Terminal handoff requires a board maintainer grant")
 		}
 	}
 	claim := args["action"] == "claim"

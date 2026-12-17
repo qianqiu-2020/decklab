@@ -80,6 +80,7 @@ func (j *job) identify() error {
 		j.admission.Association = &stationtask.IdentityAssociation{Nonce: text(m, "nonce"), Serial: text(m, "serial"), Reason: text(m, "reason")}
 	}
 	j.admission.Identify = a
+	j.admission.IdentifyMaintainer = !r.owner
 	j.run = (*job).runIdentify
 	return nil
 }

@@ -2,6 +2,7 @@ package stationapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"decklab/mcp-gateway/internal/stationaccess"
@@ -34,13 +35,23 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 		if err := a.Current(args); err != nil {
 			return nil, err
 		}
-	} else if s.actor != "web" && s.actor != stationaccess.CaseMCP && !(debug && name == "list_team_test_cases") {
-		return nil, errOwner
+	} else if s.actor != "web" && s.actor != stationaccess.CaseMCP {
+		switch name {
+		case "list_local_test_cases", "list_team_test_cases", "list_team_test_groups", "list_team_test_group_members", "save_local_test_case", "delete_local_test_case":
+			// Board-scoped grants still need a target. Web checks the grant
+			// before forwarding station-wide library operations.
+		default:
+			return nil, errOwner
+		}
 	}
 	switch name {
-	case "list_team_test_groups", "list_team_test_group_members", "save_local_test_case", "delete_local_test_case", "inspect_team_test_failure", "retry_team_test_case":
-		if s.actor != "web" {
-			return nil, errOwner
+	case "list_team_test_groups", "list_team_test_group_members", "save_local_test_case", "delete_local_test_case":
+		if a.Key != "" || a.Connection != "" || a.Serial != "" || has(args, "device") || has(args, "connection_id") {
+			return nil, errors.New("This operation requires station-wide access without a board selector")
+		}
+	case "inspect_team_test_failure", "retry_team_test_case":
+		if a.Serial == "" || str(args, "connection_id") == "" {
+			return nil, errors.New(staleConnection)
 		}
 	}
 	path := team
@@ -73,12 +84,12 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 	case "list_team_test_group_members":
 		q = Object{"view": "members", "id": args["group_id"]}
 	case "inspect_team_test_failure":
-		if str(args, "connection_id") == "" || a.Serial == "" {
-			return nil, errors.New(staleConnection)
-		}
 		q = pick(args, "plan_id", "job_id", "record_id")
 		q["view"] = "retry"
 	case "run_team_test_case", "retry_team_test_case", "run_local_test_case":
+		if name == "run_local_test_case" && args["channel"] == "serial" {
+			return s.serialCase(ctx, a, args)
+		}
 		if has(args, "script_sha256") {
 			if s.actor != "web" && !debug || s.proof != nil || has(args, "execution_lease") {
 				return nil, errOwner
@@ -135,7 +146,7 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 	if e != nil {
 		return nil, e
 	}
-	if path == local && name == "list_local_test_cases" && a.Key != "" && !has(result, "test_cases") {
+	if path == local && name == "list_local_test_cases" && a.Key != "" && a.Row["management_mode"] != "port" && !has(result, "test_cases") {
 		hardware, e := s.Get(ctx, a, "/api/hardware", Object{"test_cases": 1})
 		if e != nil {
 			return nil, e
@@ -145,6 +156,34 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 				result[key] = v
 			}
 		}
+	}
+	return a.WithSelection(result), nil
+}
+
+// A port case uses only the current logged-in shell, never credentials,
+// leases or board-specific transports from a previous attachment.
+func (s *Session) serialCase(ctx context.Context, a Attachment, args Object) (Object, error) {
+	if a.Row["management_mode"] != "port" || a.Serial != "" || a.Connection == "" || args["connection_id"] != a.Connection {
+		return nil, errors.New("Serial cases require a current port-mode connection from list_devices")
+	}
+	revision, ok := number64(args, "case_revision")
+	if str(args, "case_id") == "" || !ok || revision < 1 || args["seconds"] != nil ||
+		args["rounds"] != nil && args["rounds"] != json.Number("1") || args["execution_lease"] != nil || s.proof != nil {
+		return nil, errors.New("Choose a saved Shell case and case_revision for one serial run without a board lease")
+	}
+	w, done, err := s.Write(a, args)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	rid := str(args, "request_id")
+	result, err := w.Submit(ctx, a, "serial-command", rid, Object{"serial": "", "serial_case": args["case_id"], "revision": revision})
+	if err != nil {
+		return nil, err
+	}
+	t := obj(result, "task")
+	if t["kind"] != "serial-command" || !receiptID.MatchString(str(t, "id")) || !matchedAttachment(t, a) || len(list(t, "board_targets")) != 0 {
+		return nil, unconfirmed(rid, str(t, "id"), errReceipt)
 	}
 	return a.WithSelection(result), nil
 }

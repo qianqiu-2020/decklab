@@ -73,9 +73,9 @@ def standalone(fixture):
                     with urlopen(req, timeout=25, context=trust) as resp:
                         return json.load(resp)
 
-                def rpc(name, /, **args):
+                def rpc(name, /, *, _bearer=password, **args):
                     result = request('/mcp', {'jsonrpc':'2.0', 'id':1, 'method':'tools/call',
-                                              'params':{'name':name, 'arguments':args}})
+                                              'params':{'name':name, 'arguments':args}}, _bearer)
                     if 'error' in result:
                         raise AssertionError((name, result['error'].get('code')))
                     if result['result'].get('isError'):
@@ -150,7 +150,93 @@ def native_process(test, root, directory, *extra):
 
 @unittest.skipUnless(BINARY and sys.platform == 'linux', 'requires native gateway and Unix sockets')
 class NativeWebTests(unittest.TestCase):
+    def test_mcp_serial_identification_respects_grant_and_receipt(self):
+        import re
+        import select
+
+        terminals = [os.openpty() for _ in range(2)]
+        for pair in terminals:
+            for fd in pair:
+                self.addCleanup(os.close, fd)
+
+        @contextmanager
+        def collector(root):
+            directory = seed_terminal(root, 'BOARD-A', 'fixture-a', terminals[0][1], 'first')
+            (directory / 'fixture-b').symlink_to(os.ttyname(terminals[1][1]))
+            with native_process(self, root, directory):
+                yield
+
+        def read_until(fd, suffix):
+            wire = bytearray()
+            while not wire.endswith(suffix):
+                self.assertTrue(select.select([fd], [], [], 6)[0])
+                wire.extend(os.read(fd, 4096))
+                self.assertLess(len(wire), 16384)
+            return bytes(wire)
+
+        with standalone(collector) as (request, rpc):
+            rows = {r['by_path']: r for r in request('/api/devices')['devices']}
+            targets = [dict(device=rows[path]['key'], connection_id=rows[path]['connection_id'],
+                            request_id=secrets.token_hex(12)) for path in ('fixture-a', 'fixture-b')]
+            token = request('/api/agent-share', dict(scope='all', role='maintainer'))['token']
+            operator = request('/api/agent-share', dict(scope='all', role='operator'))['token']
+            device = request('/api/agent-share', dict(scope='device', role='maintainer', serial='BOARD-A'))['token']
+            selection = {k: targets[0][k] for k in ('device', 'connection_id')}
+            for reader in (token, device):
+                probe = rpc('get_probe_settings', _bearer=reader, **selection)
+                self.assertIn('console_login_source', probe)
+                self.assertNotIn('command', probe)
+                self.assertNotIn('password', probe)
+            with self.assertRaises(AssertionError):
+                rpc('set_probe_settings', _bearer=device, mode='manual', **selection)
+            with self.assertRaises(AssertionError):
+                rpc('set_probe_settings', _bearer=token, mode='custom', command='echo fixture', **selection)
+            for mode in ('manual', 'linux'):
+                self.assertEqual(rpc('set_probe_settings', _bearer=token, mode=mode, **selection)['mode'], mode)
+            denied = rpc('start_task', kind='identify', _bearer=operator, targets=targets)
+            self.assertEqual([r['status'] for r in denied['results']], [403, 403])
+            for extra in (dict(kind='hardware-reset'), dict(kind='identify', resolve_flash_target=True)):
+                with self.assertRaises(AssertionError):
+                    rpc('start_task', _bearer=token, targets=targets, **extra)
+            self.assertEqual(request('/api/tasks')['tasks'], [])
+            self.assertFalse(select.select([pair[0] for pair in terminals], [], [], .05)[0])
+            defaults = {k: v['default'] for tool in tool_catalog()['tools'] if tool['name'] == 'start_task'
+                        for k, v in tool['inputSchema']['properties'].items() if 'default' in v}
+            batch = rpc('start_task', _bearer=token, kind='identify', targets=targets, **defaults)
+            self.assertEqual(batch['ok_count'], 2, batch)
+            for fd, _ in terminals:
+                self.assertEqual(read_until(fd, b'\r'), b'\r')
+                os.write(fd, b'\r\nroot@fixture:~# ')
+            for (fd, _), serial in zip(terminals, (b'BOARD-A', b'BOARD-B')):
+                wire = read_until(fd, b'"$__decklab_command"\r')
+                nonce = re.search(rb"'__SD_CHECK_' '([0-9a-f]{24}__)'", wire)[1]
+                payload = b''.join(line.split(b"'", 1)[1][:-1] for line in wire.split(b'\r')[:-2])
+                self.assertIn(nonce, payload)
+                self.assertNotIn(b'BOOT_MARKER_STATUS=', payload)
+                os.write(fd, b'\r\n__SD_CHECK_' + nonce + b':' + payload + b'\r\n# ')
+                read_until(fd, b'unset __decklab_command\r')
+                os.write(fd, b'\r\n__SD_B_' + nonce + b'\r\nHOST=fixture\r\nSERIAL=' + serial +
+                         b'\r\nMODEL=fixture\r\nSSHD=inactive\r\n__SD_E_' + nonce + b'\r\n# ')
+            for item, target in zip(batch['results'], targets):
+                final = rpc('get_task', _bearer=token, request_id=target['request_id'],
+                            wait_seconds=5, until='terminal')['task']
+                self.assertEqual(final['id'], item['task']['id'])
+                self.assertEqual(final['state'], 'completed', final.get('error'))
+                self.assertEqual(final['targets'][0]['connection_id'], target['connection_id'])
+                self.assertTrue(final['actor'].startswith('shared-agent/'))
+            observed = rpc('list_devices', _bearer=token)['devices']
+            self.assertEqual({row['serial'] for row in observed if row['alive']}, {'BOARD-A', 'BOARD-B'})
+
     def test_saved_shell_case_on_two_managed_ports(self):
+        self._run_two_port_cases('web')
+
+    def test_mcp_maintainer_runs_parallel_port_cases(self):
+        self._run_two_port_cases('all')
+
+    def test_mcp_port_maintainer_cannot_follow_other_connections(self):
+        self._run_two_port_cases('connection')
+
+    def _run_two_port_cases(self, scope):
         import re
         import select
 
@@ -166,15 +252,25 @@ class NativeWebTests(unittest.TestCase):
             with native_process(self, root, directory):
                 yield
 
-        with standalone(collector) as (request, _):
-            case = request('/api/board-test-cases', dict(name='Console version', timeout=10,
-                           commands=[dict(command='echo hello', expected='hello')]))['case']
+        with standalone(collector) as (request, rpc):
+            definition = dict(name='Console version', timeout=10, commands=[dict(command='echo hello', expected='hello')])
+            if scope != 'web':
+                bearer = request('/api/agent-share', dict(scope='all', role='maintainer'))['token']
+                case = rpc('save_local_test_case', _bearer=bearer, **definition)['case']
+                cases = rpc('list_local_test_cases', _bearer=bearer)['cases']
+                self.assertEqual(next(c for c in cases if c['id'] == case['id'])['commands'], definition['commands'])
+            else:
+                case = request('/api/board-test-cases', definition)['case']
             rows = {d['by_path']: d for d in request('/api/devices')['devices']}
             jobs = []
             for (fd, _), path in zip(terminals, ('fixture-a', 'COM17')):
                 row = rows[path]
-                mode = request('/api/switch-mode', dict(client_id='fixture-tab', key=row['key'], serial=row['serial'],
-                               connection_id=row['connection_id'], by_path=path, management_mode='port'))
+                if scope == 'web':
+                    mode = request('/api/switch-mode', dict(client_id='fixture-tab', key=row['key'], serial=row['serial'],
+                                   connection_id=row['connection_id'], by_path=path, management_mode='port'))
+                else:
+                    mode = rpc('prepare_device_replacement', _bearer=bearer, device=row['key'], confirmed=True,
+                               connection_id=row['connection_id'], management_mode='port')
                 jobs.append(dict(key=mode['device_key'], connection_id=mode['connection_id'], serial='',
                                  kind='serial-command', request_id=secrets.token_hex(12), serial_case=case['id'],
                                  revision=case['revision'], client_id='fixture-tab'))
@@ -186,7 +282,32 @@ class NativeWebTests(unittest.TestCase):
                     if request('/api/session?' + urlencode(query)).get('data_b64'):
                         break
                     time.sleep(.02)
-            tasks = [request('/api/task-start', job)['task'] for job in jobs]
+            if scope == 'web':
+                tasks = [request('/api/task-start', job)['task'] for job in jobs]
+            else:
+                targets = [dict(device=j['key'], connection_id=j['connection_id'], request_id=j['request_id'])
+                           for j in jobs]
+                run = dict(case_id=case['id'], case_revision=case['revision'], channel='serial')
+                if scope == 'connection':
+                    bearer = request('/api/agent-share', dict(scope=scope, role='maintainer', key=jobs[0]['key'],
+                                     connection_id=jobs[0]['connection_id']))['token']
+                catalog = rpc('list_local_test_cases', _bearer=bearer, device=jobs[0]['key'],
+                              connection_id=jobs[0]['connection_id'])
+                self.assertEqual(catalog['channel'], 'serial')
+                self.assertEqual([c['id'] for c in catalog['cases']], [case['id']])
+                if scope == 'connection':
+                    self.assertNotIn('commands', catalog['cases'][0])
+                    with self.assertRaises(AssertionError):
+                        rpc('delete_local_test_case', _bearer=bearer, case_id=case['id'], revision=case['revision'])
+                batch = rpc('run_local_test_case', _bearer=bearer, targets=targets, **run)
+                self.assertEqual(batch['ok_count'], 1 if scope == 'connection' else 2, batch)
+                self.assertEqual([r['request_id'] for r in batch['results']], [j['request_id'] for j in jobs])
+                tasks = [r['task'] for r in batch['results'] if r['ok']]
+                if scope == 'connection':
+                    self.assertFalse(batch['ok'])
+                    self.assertNotIn('task', batch['results'][1])
+                    self.assertFalse(select.select([terminals[1][0]], [], [], .05)[0])
+                    tasks.append(rpc('run_local_test_case', **run, **targets[1])['task'])
             self.assertNotEqual(tasks[0]['id'], tasks[1]['id'])
             for fd, _ in terminals:
                 wire = bytearray()
@@ -197,8 +318,12 @@ class NativeWebTests(unittest.TestCase):
                 rc = re.search(rb"__DECKLAB_SERIAL_RC_' '([0-9a-f]{24})__", wire)[1]
                 os.write(fd, b'__SD_B_' + frame + b'__\r\nhello\r\n__DECKLAB_SERIAL_RC_' + rc +
                          b'__:0\r\n\r\n__SD_E_' + frame + b'__\r\n# ')
-            for job, task in zip(jobs, tasks):
+            for i, (job, task) in enumerate(zip(jobs, tasks)):
                 query = {k: job[k] for k in ('request_id', 'serial', 'key', 'connection_id')}
+                if scope != 'web':
+                    # Request IDs belong to the submitting actor. The station owner
+                    # reviews delegated work using its collector-assigned task ID.
+                    query = {'id': task['id']}
                 for _ in range(50):
                     stored = request('/api/task?' + urlencode(query))['task']
                     if stored['state'] not in ('queued', 'running'):
@@ -209,8 +334,18 @@ class NativeWebTests(unittest.TestCase):
                 report = stored['result']['serial_receipt']['local_case']
                 self.assertEqual((report['id'], report['revision']), (case['id'], case['revision']))
                 self.assertTrue(report['steps'][0]['expected_matched'])
-                self.assertEqual(request('/api/task-start', job)['task']['id'], task['id'])
+                if scope == 'web':
+                    self.assertEqual(request('/api/task-start', job)['task']['id'], task['id'])
+                elif scope == 'all' or i == 0:
+                    self.assertTrue(stored['actor'].startswith('shared-agent/'))
+                    again = rpc('get_task', _bearer=bearer, request_id=job['request_id'])
+                    self.assertEqual(again['task']['id'], task['id'])
+                    self.assertEqual(rpc('run_local_test_case', _bearer=bearer, **run, **targets[i])['task']['id'],
+                                     task['id'])
             self.assertFalse(select.select([pair[0] for pair in terminals], [], [], .05)[0])
+            if scope == 'all':
+                rpc('delete_local_test_case', _bearer=bearer, case_id=case['id'], revision=case['revision'])
+                self.assertNotIn(case['id'], [c['id'] for c in rpc('list_local_test_cases', _bearer=bearer)['cases']])
 
     def test_mixed_modes_and_pinned_terminal_input_through_web_and_mcp(self):
         import select
@@ -263,9 +398,28 @@ class NativeWebTests(unittest.TestCase):
             reply = rpc('send_input', device='port:DUT6', data='uptime', enter=True, connection_id=row['connection_id'])
             self.assertEqual(reply['resolved_device']['connection_id'], row['connection_id'])
             check_input(port, 'uptime\r')
+            targets = [dict(device='port:DUT6', connection_id=row['connection_id']),
+                       dict(device='BOARD-A', connection_id=live['fixture-a']['connection_id'])]
+            with self.assertRaisesRegex(AssertionError, r'targets\[1\]\.connection_id'):
+                rpc('send_input', data='must-not-send', targets=[targets[0], {'device': 'BOARD-A'}])
+            with self.assertRaisesRegex(AssertionError, 'device is required'):
+                rpc('send_input', data='must-not-send')
+            with self.assertRaises(AssertionError):
+                rpc('send_input', data='must-not-send', targets=targets, device='BOARD-A')
+            self.assertFalse(select.select([board, port], [], [], .05)[0])
+            batch = rpc('send_input', data='echo 测试', enter=True, targets=targets)
+            self.assertEqual((batch['ok'], batch['ok_count'], batch['failed_count']), (True, 2, 0))
+            self.assertEqual(batch['results'][0]['resolved_device']['connection_id'], row['connection_id'])
+            for fd in (board, port):
+                check_input(fd, 'echo 测试\r')
             swapped = request('/api/switch-mode', current)
             self.assertEqual(swapped['device_key'], current['key'])
             self.assertNotEqual(swapped['connection_id'], current['connection_id'])
+            batch = rpc('send_input', data='date', enter=True, targets=targets)
+            self.assertEqual((batch['ok'], batch['ok_count'], batch['failed_count']), (False, 1, 1))
+            self.assertFalse(batch['results'][0]['ok'])
+            self.assertTrue(batch['results'][1]['ok'])
+            check_input(board, 'date\r')
             with self.assertRaises(HTTPError) as stale:
                 request('/api/session-send', dict(current, sid='serial', data='old\r'))
             with stale.exception as response:
@@ -366,6 +520,12 @@ class NativeWebTests(unittest.TestCase):
             self.assertFalse(select.select([master], [], [], .05)[0])
 
     def test_mcp_and_web_transfer_on_one_collector(self):
+        self._mcp_serial_transfer(False)
+
+    def test_mcp_maintainer_serial_transfer(self):
+        self._mcp_serial_transfer(True)
+
+    def _mcp_serial_transfer(self, maintainer):
         import base64
         import select
 
@@ -408,7 +568,12 @@ class NativeWebTests(unittest.TestCase):
             self.assertEqual((current['id'], current['result']), (row['id'], row['result']))
             return row['result']
 
-        with tempfile.TemporaryDirectory() as board, standalone(collector) as (request, rpc):
+        with tempfile.TemporaryDirectory() as board, standalone(collector) as (request, owner):
+            rpc = owner
+            if maintainer:
+                from functools import partial
+                grant = request('/api/agent-share', dict(scope='all', role='maintainer'))
+                rpc = partial(owner, _bearer=grant['token'])
             row, = request('/api/devices')['devices']
             target = dict(device=serial, connection_id=row['connection_id'])
             content = bytes(range(256)) * 4
@@ -1460,6 +1625,34 @@ print(json.dumps(dict(event='result', result=result)))
             rpc('delete_fastboot_sequence', preset_id=preset['id'], revision=sha)
             self.assertEqual(rpc('list_fastboot_sequences')['presets'], [])
 
+    def test_os_login_defaults_through_mcp_settings(self):
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+
+        def collector(root):
+            ports = seed_terminal(root, 'BOARD-LOGIN', 'fixture-login', slave, 'login-board')
+            return native_process(self, root, ports)
+
+        with standalone(collector) as (request, rpc):
+            initial = rpc('get_station_settings')
+            accounts = {os_id: {'console_user': 'fixture-' + os_id, 'console_password': secrets.token_hex(16)}
+                        for os_id in ('bianbu', 'debian')}
+            edits = dict(revision=initial['revision'],
+                         configuration={'version': 1, 'documents': {'profiles': {'login_defaults': accounts}}})
+            preview = rpc('preview_station_settings', **edits)
+            self.assertEqual(rpc('get_station_settings')['revision'], initial['revision'])
+            saved = rpc('save_station_settings', **edits)
+            current = rpc('get_station_settings')
+            self.assertNotEqual(current['revision'], initial['revision'])
+            defaults = current['configuration']['documents']['profiles']['login_defaults']
+            for system, account in accounts.items():
+                self.assertEqual(defaults[system]['console_user'], account['console_user'])
+                self.assertNotIn(account['console_password'], json.dumps([preview, saved, current]))
+            grant = request('/api/agent-share', dict(scope='all', role='maintainer'))
+            with self.assertRaises(AssertionError):
+                rpc('get_station_settings', _bearer=grant['token'])
+
     def test_exact_scope_projection(self):
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
@@ -1471,7 +1664,7 @@ print(json.dumps(dict(event='result', result=result)))
             return native_process(self, root, ports)
 
         contract = tool_catalog()
-        with standalone(collector) as (request, _):
+        with standalone(collector) as (request, rpc):
             row, = request('/api/devices')['devices']
             self.assertEqual(row['serial'], serial)
             payload = {'jsonrpc':'2.0', 'id':1, 'method':'tools/list', 'params':{}}
@@ -1526,6 +1719,12 @@ print(json.dumps(dict(event='result', result=result)))
             check_flash_guide(True)
             for uri in ('decklab://guides/other', guide_uri + '?disk=usb:0'):
                 self.assertIn('error', request('/mcp', dict(payload, method='resources/read', params={'uri':uri})))
+            matrix = {}
+            station_only = {'get_titanx_station', 'add_titanx_board', 'set_titanx_board_participation',
+                            'list_team_test_groups', 'list_team_test_group_members',
+                            'inspect_team_test_failure', 'retry_team_test_case',
+                            'save_local_test_case', 'delete_local_test_case', 'set_probe_settings',
+                            'prepare_device_replacement'}
             for scope in ('all','device','connection'):
                 for role in ('observer','operator','maintainer'):
                     with self.subTest(scope=scope, role=role):
@@ -1536,8 +1735,28 @@ print(json.dumps(dict(event='result', result=result)))
                             scoped = request('/mcp', payload, grant['token'])['result']['tools']
                             hidden = set(contract['ownerTools']) | set(contract['toolExclusions'][scope+':'+role])
                             names = {t['name'] for t in scoped}
+                            matrix[scope, role] = names
                             self.assertTrue(authoring.isdisjoint(names))
                             self.assertEqual(names, catalog - hidden)
+                            info = rpc('get_workbench_access', _bearer=grant['token'])
+                            self.assertEqual((info['grant_scope'], info['grant_role']), (scope, role))
+                            self.assertTrue({'create_agent_grant', 'save_station_settings', 'save_board_eeprom',
+                                             'configure_titanx_station'}.isdisjoint(names))
+                            if (scope, role) == ('all', 'maintainer'):
+                                self.assertTrue(station_only <= names)
+                            else:
+                                self.assertTrue(station_only.isdisjoint(names))
+                            if role == 'maintainer':
+                                self.assertTrue({'list_local_test_cases', 'run_local_test_case'} <= names)
+                                self.assertEqual('get_probe_settings' in names, scope != 'connection')
+                                if scope != 'all':
+                                    with self.assertRaises(AssertionError):
+                                        rpc('list_local_test_cases', _bearer=grant['token'])
+                                    with self.assertRaises(AssertionError):
+                                        rpc('list_team_test_cases', _bearer=grant['token'])
+                            else:
+                                self.assertTrue({'get_probe_settings', 'list_local_test_cases',
+                                                 'run_local_test_case'}.isdisjoint(names))
                             enabled = 'start_flash' in names
                             self.assertEqual(any(guide_uri in t['description'] for t in scoped), enabled)
                             check_flash_guide(enabled, grant['token'])
@@ -1556,4 +1775,6 @@ print(json.dumps(dict(event='result', result=result)))
                                         grant['token'])
                             self.assertEqual(revoked.exception.code, 401)
                             revoked.exception.close()
+            self.assertLess(matrix['device', 'maintainer'], matrix['all', 'maintainer'])
+            self.assertLess(matrix['connection', 'maintainer'], matrix['all', 'maintainer'])
             self.assertEqual(request('/api/tasks')['tasks'], [])

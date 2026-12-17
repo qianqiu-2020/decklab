@@ -232,6 +232,18 @@ func (p principal) valid() bool { return p.owner || p.actor != "" || p.member !=
 func (p principal) maintainer() bool {
 	return p.grant != nil && p.grant.Role == "maintainer" && p.grant.Scope == "device"
 }
+
+// Keep single-board binding separate from privileges that also apply to
+// a station-wide grant. A connection never acquires a board's permissions.
+func (p principal) allMaintainer() bool {
+	return p.grant != nil && p.grant.Role == "maintainer" && p.grant.Scope == "all" && p.grant.Fleet == nil
+}
+func (p principal) boardMaintainer() bool {
+	return p.maintainer() || p.allMaintainer()
+}
+func (p principal) portMaintainer() bool {
+	return p.allMaintainer() || p.grant != nil && p.grant.Role == "maintainer" && p.grant.Scope == "connection" && p.grant.Fleet == nil
+}
 func (p principal) recovery() bool {
 	return p.member != nil && p.member.Role == "maintainer" || p.grant != nil && p.grant.Role == "maintainer" && p.grant.Scope != "connection"
 }
@@ -253,6 +265,24 @@ func (p principal) allows(method, path string, data object) bool {
 	if g := p.grant; g != nil && g.Role != "" {
 		if g.Scope == stationaccess.CaseScope {
 			return caseEndpoint(g, method, path)
+		}
+		// Shared library and port configuration changes require a specific
+		// grant scope. A role alone must not authorize them.
+		switch path {
+		case "/api/settings":
+			return method == "POST" && p.allMaintainer() && (data == nil || titanxBoardAction(data))
+		case "/api/probe-settings":
+			return method == "GET" && p.boardMaintainer() || method == "POST" && p.allMaintainer()
+		case "/api/task-start":
+			if has(data, "retry") {
+				return method == "POST" && p.allMaintainer() && data["kind"] == "board-test" && data["source"] == "titanx" &&
+					str(data, "key") != "" && str(data, "serial") != "" && str(data, "connection_id") != "" &&
+					!has(data, "script_sha256") && !has(data, "execution_lease")
+			}
+		case "/api/switch-mode", "/api/board-test-cases":
+			if method == "POST" {
+				return p.allMaintainer()
+			}
 		}
 		return (stationaccess.Member{Role: g.Role}).Allows(method, path, data, true)
 	}

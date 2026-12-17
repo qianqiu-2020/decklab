@@ -1971,6 +1971,7 @@
     '当前服务为开放模式；其他客户端仍可不带令牌直接访问。': 'Open access is enabled; other clients can connect without a token.',
     '仅允许访问 ': 'Access limited to ', '先识别当前设备': 'Identify this board first',
     '允许访问当前和今后接入的全部设备。': 'Access to all current and future boards.',
+    '全部设备的维护者令牌可批量执行命令、刷机、切换接口管理模式、修改本地用例和管理 TitanX 板卡接入。': 'A maintainer token for all devices can run commands in batches, flash boards, switch port management modes, edit local cases and manage board participation in TitanX.',
     '串口已静默 ': 'Serial has been quiet for ', '；采集器仍在检查连接，板子也可能只是没有输出': '; capture checks continue; the board may simply be idle',
     '串口日志写入失败：': 'Serial log write failed: ', '采集检查：': 'Capture check: ', '上次连接 ': 'Last connected ',
     '串口收发验证：': 'Serial round trip: ', '探测异常': 'Probe failed',

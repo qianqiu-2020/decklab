@@ -149,7 +149,7 @@ func (s *Server) access(r *http.Request, p principal) object {
 		if g.Role != "" {
 			payload["grant_role"] = g.Role
 		}
-		if p.maintainer() {
+		if p.boardMaintainer() {
 			payload["grant_actor"] = g.Actor
 		}
 		if maint {

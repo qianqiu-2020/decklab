@@ -16,6 +16,11 @@ import (
 	"decklab/mcp-gateway/internal/stationweb"
 )
 
+const caseTaskCapabilities = `{"api_version":1,"contract":{"name":"decklab-execution","revision":1},
+"tasks":{"request_dedup":{"supported":true,"persistent":true,"parameter":"request_id","scope":["actor","request_id"],"kinds":["board-test"]},
+"request_lookup":{"supported":true,"endpoint":"/api/task","parameter":"request_id"},
+"outcome":{"field":"outcome","independent_of_state":true,"values":["verified","unknown","not-issued","issued","observed","acknowledged"]}}}`
+
 // Exercise the real MCP schemas and in-process Web adapter. The collector
 // fixture checks each delegated request and its station-assigned identity.
 func TestCaseDebugNativeMCP(t *testing.T) {
@@ -61,10 +66,7 @@ func TestCaseDebugNativeMCP(t *testing.T) {
 		case "/api/devices":
 			out["devices"] = []object{{"key": "port", "serial": "board", "label": "sample", "connection_id": "link", "alive": true}, {"key": "other", "serial": "foreign", "connection_id": "other", "alive": true}}
 		case "/api/capabilities":
-			io.WriteString(w, `{"api_version":1,"contract":{"name":"decklab-execution","revision":1},
-"tasks":{"request_dedup":{"supported":true,"persistent":true,"parameter":"request_id","scope":["actor","request_id"],"kinds":["board-test"]},
-"request_lookup":{"supported":true,"endpoint":"/api/task","parameter":"request_id"},
-"outcome":{"field":"outcome","independent_of_state":true,"values":["verified","unknown","not-issued","issued","observed","acknowledged"]}}}`)
+			io.WriteString(w, caseTaskCapabilities)
 			return
 		case "/api/team-test-cases":
 			if body != nil {
@@ -154,6 +156,9 @@ func TestCaseDebugNativeMCP(t *testing.T) {
 	call(token, read, object{"view": "verification", "case_code": "DEMO_0001", "verify_id": verify}, false)
 	call(token, "get_team_test_case", object{"device": "port", "case_id": 42, "connection_id": "link"}, true)
 	run := object{"device": "port", "case_id": 42, "connection_id": "link", "request_id": "case-run-1", "script_sha256": digest}
+	call(token, "run_team_test_case", object{"case_id": 42, "targets": []object{{
+		"device": "port", "connection_id": "link", "request_id": "case-debug-batch",
+	}}}, false)
 	call(token, "run_team_test_case", run, true)
 	call(token, "get_task", object{"request_id": "case-run-1"}, true)
 	call(token, "get_team_test_round", object{"device": "port", "task_id": task, "round_number": 1}, true)

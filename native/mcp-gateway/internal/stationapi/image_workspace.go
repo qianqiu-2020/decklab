@@ -29,6 +29,9 @@ func (s *Session) imageWorkspace(ctx context.Context, name string, args Object) 
 		data = Object{"action": "read", "id": id, "revision": revision, "path": path}
 	case "stage_image_workspace_file":
 		data = Object{"action": "stage", "name": str(args, "name"), "size": args["size"]}
+		if id != "" {
+			data["id"] = id
+		}
 	case "edit_image_workspace":
 		action, binary := str(args, "action"), str(args, "replacement_id")
 		data = Object{"action": action, "revision": revision}

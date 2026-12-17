@@ -86,6 +86,7 @@ func (binding boardTaskBinding) uartIdentifyResources(serial, connection string)
 }
 
 type uartIdentifyRow struct {
+	Actor      string
 	Binding    boardTaskBinding
 	Kind       string
 	Serial     string
@@ -101,10 +102,10 @@ func readUARTIdentify(ctx context.Context, tx *sql.Tx, id string) (uartIdentifyR
 	var row uartIdentifyRow
 	var document string
 	var result sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT x.serial,x.connection_id,t.client_id,t.kind,t.state,t.cancel_requested,t.progress,t.result,d.document
+	err := tx.QueryRowContext(ctx, `SELECT t.actor,x.serial,x.connection_id,t.client_id,t.kind,t.state,t.cancel_requested,t.progress,t.result,d.document
 		FROM tasks t JOIN `+boardSingleTarget+` JOIN flash_details d ON d.task_id=t.id
-		WHERE t.id=? AND t.kind IN (?,?) AND t.actor='web'`, id, uartIdentifyKind, sshOpenTask).
-		Scan(&row.Serial, &row.Connection, &row.Client, &row.Kind, &row.State, &row.Cancelled, &row.Progress, &result, &document)
+		WHERE t.id=? AND t.kind IN (?,?)`, id, uartIdentifyKind, sshOpenTask).
+		Scan(&row.Actor, &row.Serial, &row.Connection, &row.Client, &row.Kind, &row.State, &row.Cancelled, &row.Progress, &result, &document)
 	if errors.Is(err, sql.ErrNoRows) {
 		return row, &QueueFailure{404, "task not found"}
 	}
@@ -112,7 +113,8 @@ func readUARTIdentify(ctx context.Context, tx *sql.Tx, id string) (uartIdentifyR
 		return row, err
 	}
 	if !taskReceiptID.MatchString(row.Connection) || json.Unmarshal([]byte(document), &row.Binding) != nil ||
-		!row.Binding.valid(row.Serial, row.Kind) || row.Binding.Identify == nil {
+		!row.Binding.valid(row.Serial, row.Kind) || row.Binding.Identify == nil ||
+		!(row.Actor == "web" && !row.Binding.IdentifyMaintainer || row.Binding.IdentifyMaintainer && boardGrantActor.MatchString(row.Actor)) {
 		return row, staleUARTIdentify
 	}
 	row.Result, err = readJournalResult(result)
@@ -155,7 +157,7 @@ func completeUARTFrame(progress terminalOpenProgress) bool {
 
 func validateUARTReprobeLease(ctx context.Context, tx *sql.Tx, row uartIdentifyRow, now float64) error {
 	if row.Binding.LeaseID == "" {
-		return checkControlLease(ctx, tx, row.Serial, "web", row.Client, nil, now)
+		return checkControlLease(ctx, tx, row.Serial, row.Actor, row.Client, nil, now)
 	}
 	lease, expired, err := readBoardLease(ctx, tx, row.Serial, now)
 	if err != nil {
@@ -165,7 +167,7 @@ func validateUARTReprobeLease(ctx context.Context, tx *sql.Tx, row uartIdentifyR
 		return &boardLeaseExpiry{deniedBoardLease("lease-recovery")}
 	}
 	if lease == nil || lease.State != "active" || lease.ID != row.Binding.LeaseID ||
-		lease.Generation != row.Binding.LeaseRevision || lease.Actor != "web" || lease.Client != row.Client {
+		lease.Generation != row.Binding.LeaseRevision || lease.Actor != row.Actor || lease.Client != row.Client {
 		return deniedBoardLease("stale-lease")
 	}
 	return nil
@@ -274,7 +276,7 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 				return nil, nil, err
 			}
 		}
-		if err := checkControlLease(ctx, tx, req.Serial, "web", "", nil, now); err != nil {
+		if err := checkControlLease(ctx, tx, req.Serial, row.Actor, "", nil, now); err != nil {
 			return nil, nil, err
 		}
 	} else {
@@ -308,13 +310,13 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 			}
 		}
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,'web','identified',?)",
-		req.Serial, now, req.Path); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,?,'identified',?)",
+		req.Serial, now, row.Actor, req.Path); err != nil {
 		return nil, nil, err
 	}
 	var pairing *slotPairingReply
 	if pair != nil {
-		if err := closeSlotPairing(ctx, tx, *pair, req.Serial, row.Connection, req.Path, now); err != nil {
+		if err := closeSlotPairing(ctx, tx, *pair, row.Actor, req.Serial, row.Connection, req.Path, now); err != nil {
 			return nil, nil, err
 		}
 		pairing = &pair.reply
@@ -464,7 +466,7 @@ func readPendingSlotPairing(ctx context.Context, tx *sql.Tx, connection, path st
 // closeSlotPairing turns the pair-only record into a linked one now that the
 // console's board serial is known. The slot is saved by the collector after
 // this transaction; the pairing reply names it.
-func closeSlotPairing(ctx context.Context, tx *sql.Tx, pair pendingSlotPair, serial, connection, path string, now float64) error {
+func closeSlotPairing(ctx context.Context, tx *sql.Tx, pair pendingSlotPair, actor, serial, connection, path string, now float64) error {
 	link := map[string]any{"state": "linked", "serial": serial, "connection_id": connection,
 		"by_path": path, "seen": now, "slot_digest": pair.reply.SlotDigest,
 		"controller": pair.reply.Controller, "slot_number": pair.reply.SlotNumber}
@@ -490,8 +492,8 @@ func closeSlotPairing(ctx context.Context, tx *sql.Tx, pair pendingSlotPair, ser
 		}
 		return controlDownloadStale
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,'web','identified-usb-link',?)",
-		serial, now, path)
+	_, err = tx.ExecContext(ctx, "INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,?,'identified-usb-link',?)",
+		serial, now, actor, path)
 	return err
 }
 
@@ -546,7 +548,7 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 					if _, err := verifyUARTAssociation(ctx, tx, binding.Association, *binding.Identify, row.Connection, row.Client, now); err != nil {
 						return false, err
 					}
-					if err := checkControlLease(ctx, tx, binding.Association.Serial, "web", row.Client, nil, now); err != nil {
+					if err := checkControlLease(ctx, tx, binding.Association.Serial, row.Actor, row.Client, nil, now); err != nil {
 						return false, err
 					}
 				}
@@ -558,7 +560,7 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 				if err := boardValidateTarget(ctx, tx, row.Serial, row.Connection); err != nil {
 					return false, err
 				}
-				if err := checkControlLease(ctx, tx, row.Serial, "web", row.Client, req.Proof, now); err != nil {
+				if err := checkControlLease(ctx, tx, row.Serial, row.Actor, row.Client, req.Proof, now); err != nil {
 					return false, err
 				}
 			}

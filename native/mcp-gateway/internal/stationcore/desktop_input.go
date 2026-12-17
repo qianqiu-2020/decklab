@@ -130,7 +130,7 @@ func (d *desktopSession) input(r request, v view, clip bool) (int, object, error
 		if text(r.data, "connection_id") != v.connection() || text(r.data, "serial") != v.serial() || text(r.data, "frame_id") == "" {
 			return 400, nil, problem(400, "剪贴板需要已确认的板卡、连接和截图")
 		}
-		if r.actor == "web" && r.client == "" || r.actor != "web" && !r.maintainLabel {
+		if r.actor == "web" && r.client == "" || r.actor != "web" && !r.boardMaintainer() {
 			return 403, nil, problem(403, "剪贴板仅限原桌面的主操作者")
 		}
 		caps := d.clipboard()

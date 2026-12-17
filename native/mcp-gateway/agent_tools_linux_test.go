@@ -129,7 +129,7 @@ func TestAgentNativeMCP(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"devices":[{"key":"port","serial":"board","label":"Sample","connection_id":"link","alive":true},{"key":"foreign","serial":"other","label":"Other","connection_id":"other","alive":true}]}`)
+		io.WriteString(w, `{"devices":[{"key":"port","serial":"board","label":"Sample","connection_id":"link","alive":true},{"key":"foreign","serial":"other","label":"Other","connection_id":"other","alive":true},{"key":"pending","serial":"","connection_id":"uart","alive":true}]}`)
 	})}
 	done := make(chan struct{})
 	go func() { defer close(done); _ = collector.Serve(listener) }()
@@ -254,7 +254,7 @@ func TestAgentNativeMCP(t *testing.T) {
 				t.Fatal(err)
 			}
 			visible := invoke(tok, "", nil, true)
-			allow := scope == "device" && role == "maintainer"
+			allow := (scope == "device" || scope == "all") && role == "maintainer"
 			if strings.Contains(visible, "get_device_agent_frame") || strings.Contains(visible, "diagnose_board") != allow {
 				t.Fatal(scope, role)
 			}
@@ -264,11 +264,15 @@ func TestAgentNativeMCP(t *testing.T) {
 				if !strings.Contains(res, "device answer") {
 					t.Fatal("missing reply")
 				}
-				invoke(tok, "diagnose_board", object{"device": "foreign", "connection_id": "other", "message": "wrong device"}, false)
+				invoke(tok, "diagnose_board", object{"device": "foreign", "connection_id": "other", "message": "second board"}, scope == "all")
+				invoke(tok, "diagnose_board", object{"device": "foreign", "connection_id": "link", "message": "stale connection"}, false)
+				invoke(tok, "diagnose_board", object{"device": "pending", "connection_id": "uart", "message": "unidentified port"}, false)
 			}
 		}
 	}
-	if requests.Load() != 2 {
+	// Owner request, one single-board diagnostic and two station diagnostics.
+	const admitted = 4
+	if requests.Load() != admitted {
 		t.Fatal("model admission mismatch")
 	}
 	var state struct {
@@ -286,7 +290,7 @@ func TestAgentNativeMCP(t *testing.T) {
 	invoke(owner, "configure_device_agent_model_endpoint", save, false)
 	invoke(owner, "retry_device_agent_runtime", object{}, true)
 	// Text alone cannot confirm vision or tool calling.
-	if !strings.Contains(invoke(owner, "check_device_agent_model", object{}, true), "visual-contract") || requests.Load() != 3 {
+	if !strings.Contains(invoke(owner, "check_device_agent_model", object{}, true), "visual-contract") || requests.Load() != admitted+1 {
 		t.Fatal("model contract check missing")
 	}
 }

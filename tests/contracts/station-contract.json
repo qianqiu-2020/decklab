@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "e4fd1293c77dc9ea6dd1b28390f10c60a0a66b3c1b37075141637f820b475092",
+ "catalog_sha256": "50c61519318d34b9851117b222607ce4488621e30f55e0b42896b190756e2b4a",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -224,11 +224,8 @@
      "required": [
       "revision",
       "node_id",
-      "lab_id",
       "serial",
-      "project",
-      "slot",
-      "com"
+      "slot"
      ]
     },
     "outputSchema": {
@@ -3036,15 +3033,57 @@
        ],
        "title": "Execution Lease",
        "default": null
+      },
+      "targets": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 20,
+       "description": "Use instead of single-device fields. Pin every connection from list_devices. Results follow input order.",
+       "items": {
+        "type": "object",
+        "properties": {
+         "device": {
+          "type": "string",
+          "minLength": 1
+         },
+         "connection_id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{8,100}$"
+         },
+         "execution_lease": {
+          "type": "object",
+          "additionalProperties": true
+         }
+        },
+        "additionalProperties": false,
+        "required": [
+         "device",
+         "connection_id",
+         "request_id"
+        ]
+       }
       }
      },
      "additionalProperties": false,
      "title": "execute_adb_commandArguments",
      "required": [
-      "device",
-      "command",
-      "request_id"
-     ]
+      "command"
+     ],
+     "if": {
+      "required": [
+       "targets"
+      ]
+     },
+     "else": {
+      "required": [
+       "device",
+       "request_id"
+      ]
+     }
     },
     "outputSchema": {
      "type": "object",
@@ -3092,14 +3131,51 @@
        ],
        "title": "Execution Lease",
        "default": null
+      },
+      "targets": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 20,
+       "description": "Use instead of single-device fields. Pin every connection from list_devices. Results follow input order.",
+       "items": {
+        "type": "object",
+        "properties": {
+         "device": {
+          "type": "string",
+          "minLength": 1
+         },
+         "connection_id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "execution_lease": {
+          "type": "object",
+          "additionalProperties": true
+         }
+        },
+        "additionalProperties": false,
+        "required": [
+         "device",
+         "connection_id"
+        ]
+       }
       }
      },
      "additionalProperties": false,
      "title": "execute_commandArguments",
      "required": [
-      "device",
       "command"
-     ]
+     ],
+     "if": {
+      "required": [
+       "targets"
+      ]
+     },
+     "else": {
+      "required": [
+       "device"
+      ]
+     }
     },
     "outputSchema": {
      "type": "object",
@@ -3155,16 +3231,61 @@
        ],
        "title": "Execution Lease",
        "default": null
+      },
+      "targets": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 20,
+       "description": "Use instead of single-device fields. Pin every connection from list_devices. Results follow input order.",
+       "items": {
+        "type": "object",
+        "properties": {
+         "device": {
+          "type": "string",
+          "minLength": 1
+         },
+         "connection_id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "sid": {
+          "type": "string",
+          "minLength": 1
+         },
+         "control_id": {
+          "type": "string"
+         },
+         "execution_lease": {
+          "type": "object",
+          "additionalProperties": true
+         }
+        },
+        "additionalProperties": false,
+        "required": [
+         "device",
+         "connection_id",
+         "sid"
+        ]
+       }
       }
      },
      "additionalProperties": false,
      "title": "execute_terminal_commandArguments",
      "required": [
-      "device",
-      "sid",
-      "connection_id",
       "command"
-     ]
+     ],
+     "if": {
+      "required": [
+       "targets"
+      ]
+     },
+     "else": {
+      "required": [
+       "device",
+       "sid",
+       "connection_id"
+      ]
+     }
     },
     "outputSchema": {
      "type": "object",
@@ -3461,6 +3582,10 @@
        ],
        "title": "Frame Id",
        "default": null
+      },
+      "serial": {
+       "type": "string",
+       "description": "Original board serial. Required for an all-device maintainer, even if the board is now offline."
       }
      },
      "additionalProperties": false,
@@ -5177,6 +5302,10 @@
        "type": "string",
        "title": "Device",
        "default": ""
+      },
+      "connection_id": {
+       "type": "string",
+       "description": "Pin the current device connection from list_devices."
       }
      },
      "additionalProperties": false,
@@ -5726,6 +5855,14 @@
       "confirmed": {
        "type": "boolean",
        "title": "Confirmed"
+      },
+      "management_mode": {
+       "type": "string",
+       "enum": [
+        "port",
+        "board"
+       ],
+       "description": "Omit for replacement in the current mode."
       }
      },
      "additionalProperties": false,
@@ -7792,16 +7929,66 @@
        ],
        "title": "Execution Lease",
        "default": null
+      },
+      "targets": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 20,
+       "description": "Use instead of single-device fields. Pin every connection from list_devices. Results follow input order.",
+       "items": {
+        "type": "object",
+        "properties": {
+         "device": {
+          "type": "string",
+          "minLength": 1
+         },
+         "connection_id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{8,100}$"
+         },
+         "execution_lease": {
+          "type": "object",
+          "additionalProperties": true
+         }
+        },
+        "additionalProperties": false,
+        "required": [
+         "device",
+         "connection_id",
+         "request_id"
+        ]
+       }
+      },
+      "channel": {
+       "type": "string",
+       "enum": [
+        "board",
+        "serial"
+       ],
+       "default": "board"
       }
      },
      "additionalProperties": false,
      "title": "run_local_test_caseArguments",
      "required": [
-      "device",
-      "connection_id",
-      "case_id",
-      "request_id"
-     ]
+      "case_id"
+     ],
+     "if": {
+      "required": [
+       "targets"
+      ]
+     },
+     "else": {
+      "required": [
+       "device",
+       "connection_id",
+       "request_id"
+      ]
+     }
     },
     "outputSchema": {
      "type": "object",
@@ -7854,16 +8041,54 @@
        "type": "string",
        "pattern": "^[0-9a-f]{64}$",
        "description": "Only for target=pc. Omit for board and desktop. Review the script with view=script, verify content_sha equals case.script_sha256 and supply that digest. A debugger needs prior owner approval for this exact script and case."
+      },
+      "targets": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 20,
+       "description": "Use instead of single-device fields. Pin every connection from list_devices. Results follow input order.",
+       "items": {
+        "type": "object",
+        "properties": {
+         "device": {
+          "type": "string",
+          "minLength": 1
+         },
+         "connection_id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{8,100}$"
+         }
+        },
+        "additionalProperties": false,
+        "required": [
+         "device",
+         "connection_id",
+         "request_id"
+        ]
+       }
       }
      },
      "additionalProperties": false,
      "title": "run_team_test_caseArguments",
      "required": [
-      "device",
-      "connection_id",
-      "case_id",
-      "request_id"
-     ]
+      "case_id"
+     ],
+     "if": {
+      "required": [
+       "targets"
+      ]
+     },
+     "else": {
+      "required": [
+       "device",
+       "connection_id",
+       "request_id"
+      ]
+     }
     },
     "outputSchema": {
      "type": "object",
@@ -8803,14 +9028,58 @@
        "type": "string",
        "title": "Control Id",
        "default": ""
+      },
+      "targets": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 20,
+       "description": "Use instead of single-device fields. Pin every connection from list_devices. Results follow input order.",
+       "items": {
+        "type": "object",
+        "properties": {
+         "device": {
+          "type": "string",
+          "minLength": 1
+         },
+         "connection_id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "sid": {
+          "type": "string",
+          "minLength": 1
+         },
+         "control_id": {
+          "type": "string"
+         },
+         "execution_lease": {
+          "type": "object",
+          "additionalProperties": true
+         }
+        },
+        "additionalProperties": false,
+        "required": [
+         "device",
+         "connection_id"
+        ]
+       }
       }
      },
      "additionalProperties": false,
      "title": "send_inputArguments",
      "required": [
-      "device",
       "data"
-     ]
+     ],
+     "if": {
+      "required": [
+       "targets"
+      ]
+     },
+     "else": {
+      "required": [
+       "device"
+      ]
+     }
     },
     "outputSchema": {
      "type": "object",
@@ -9166,6 +9435,10 @@
       "size": {
        "type": "integer",
        "title": "Size"
+      },
+      "artifact_id": {
+       "type": "string",
+       "description": "Original workspace artifact ID. All-device maintainers supply this to keep the replacement bound to the same board."
       }
      },
      "additionalProperties": false,
@@ -9368,14 +9641,56 @@
        ],
        "title": "Ssh Password",
        "default": null
+      },
+      "targets": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 20,
+       "description": "Use instead of single-device fields. Pin every connection from list_devices. Results follow input order.",
+       "items": {
+        "type": "object",
+        "properties": {
+         "device": {
+          "type": "string",
+          "minLength": 1
+         },
+         "connection_id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{8,100}$"
+         },
+         "execution_lease": {
+          "type": "object",
+          "additionalProperties": true
+         }
+        },
+        "additionalProperties": false,
+        "required": [
+         "device",
+         "connection_id",
+         "request_id"
+        ]
+       }
       }
      },
      "additionalProperties": false,
      "title": "start_taskArguments",
      "required": [
-      "device",
       "kind"
-     ]
+     ],
+     "if": {
+      "required": [
+       "targets"
+      ]
+     },
+     "else": {
+      "required": [
+       "device"
+      ]
+     }
     },
     "outputSchema": {
      "type": "object",
@@ -10193,7 +10508,6 @@
   },
   "owner_tools": [
    "activate_station_settings",
-   "add_titanx_board",
    "bind_serial_control_slot",
    "change_device_preferences",
    "check_device_agent_model",
@@ -10206,7 +10520,6 @@
    "create_agent_grant",
    "create_team_test_case",
    "create_web_share_link",
-   "delete_local_test_case",
    "disconnect_previous_desktop",
    "discover_desktop_endpoint",
    "download_controller_image",
@@ -10219,49 +10532,39 @@
    "get_device_agent_runtime",
    "get_device_preferences",
    "get_fleet_station",
-   "get_probe_settings",
    "get_station_diagnostics",
    "get_station_settings",
    "get_station_update_status",
    "get_team_test_case_authoring",
-   "get_titanx_station",
    "get_usb_diagnostics",
    "identify_board_at_control_slot",
    "identify_boards_at_control_slots",
    "import_controller_image",
    "initialize_titanx_station",
-   "inspect_team_test_failure",
    "install_board_control_plugin",
    "list_agent_grants",
    "list_board_control_plugins",
    "list_control_slots",
    "list_controller_image_sources",
    "list_device_agent_chats",
-   "list_team_test_group_members",
-   "list_team_test_groups",
    "list_titanx_labs",
    "number_serial_controller",
-   "prepare_device_replacement",
    "preview_station_settings",
    "read_device_agent_chat",
    "read_device_agent_turn",
    "reconnect_serial",
    "remove_visual_login_account",
    "retry_device_agent_runtime",
-   "retry_team_test_case",
    "retry_titanx_registration",
    "revoke_agent_grant",
    "save_board_eeprom",
    "save_home_assistant_slots",
-   "save_local_test_case",
    "save_station_settings",
    "save_visual_case",
    "save_visual_login_account",
    "scan_home_assistant_slots",
    "self_review_team_test_case",
    "send_device_agent_message",
-   "set_probe_settings",
-   "set_titanx_board_participation",
    "set_visual_login_access",
    "submit_team_test_case_review",
    "submit_team_test_case_script",
@@ -10272,28 +10575,36 @@
   ],
   "tool_exclusions": {
    "all": [
+    "add_titanx_board",
     "check_board_visual_agent",
     "confirm_flash_recovery",
     "confirm_image_preparation_recovery",
     "confirm_prepared_stream_flash",
     "confirm_task_recovery",
     "delete_fastboot_sequence",
+    "delete_local_test_case",
     "diagnose_board",
     "edit_image_workspace",
     "get_board_visual_test",
     "get_desktop_login_stage",
     "get_local_test_round",
+    "get_probe_settings",
+    "get_titanx_station",
     "get_visual_case_replay",
     "get_visual_case_run",
     "get_visual_login_account",
     "inspect_flash_disks",
+    "inspect_team_test_failure",
     "list_fastboot_sequences",
     "list_image_workspace",
     "list_local_test_cases",
+    "list_team_test_group_members",
+    "list_team_test_groups",
     "list_visual_case_runs",
     "list_visual_cases",
     "manage_terminal_input",
     "prepare_cached_image",
+    "prepare_device_replacement",
     "prepare_stream_flash",
     "quick_open_desktop",
     "read_board_eeprom",
@@ -10302,13 +10613,17 @@
     "reboot_to_bootrom",
     "recover_board_lease",
     "rename_device",
+    "retry_team_test_case",
     "run_board_visual_test",
     "run_fastboot_sequence",
     "run_local_test_case",
     "save_fastboot_sequence",
+    "save_local_test_case",
     "select_image_partition_table",
     "set_boot_priority",
     "set_log_alias",
+    "set_probe_settings",
+    "set_titanx_board_participation",
     "skip_flash_verification",
     "stage_image_workspace_file",
     "start_visual_case_run",
@@ -10317,10 +10632,8 @@
    ],
    "all:maintainer": [
     "activate_station_settings",
-    "add_titanx_board",
     "bind_serial_control_slot",
     "change_device_preferences",
-    "check_board_visual_agent",
     "check_device_agent_model",
     "check_station_update",
     "configure_desktop",
@@ -10331,97 +10644,58 @@
     "create_agent_grant",
     "create_team_test_case",
     "create_web_share_link",
-    "delete_local_test_case",
-    "diagnose_board",
     "disconnect_previous_desktop",
     "discover_desktop_endpoint",
     "download_controller_image",
     "draft_visual_case",
-    "edit_image_workspace",
     "enroll_fleet_station",
     "enter_bound_board_download",
     "export_station_settings",
-    "get_board_visual_test",
     "get_desktop_component",
-    "get_desktop_login_stage",
     "get_device_agent_frame",
     "get_device_agent_runtime",
     "get_device_preferences",
     "get_fleet_station",
-    "get_local_test_round",
-    "get_probe_settings",
     "get_station_diagnostics",
     "get_station_settings",
     "get_station_update_status",
     "get_team_test_case_authoring",
-    "get_titanx_station",
     "get_usb_diagnostics",
-    "get_visual_case_replay",
-    "get_visual_case_run",
-    "get_visual_login_account",
     "identify_board_at_control_slot",
     "identify_boards_at_control_slots",
     "import_controller_image",
     "initialize_titanx_station",
-    "inspect_team_test_failure",
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
     "list_control_slots",
     "list_controller_image_sources",
     "list_device_agent_chats",
-    "list_image_workspace",
-    "list_local_test_cases",
-    "list_team_test_group_members",
-    "list_team_test_groups",
     "list_titanx_labs",
-    "list_visual_case_runs",
-    "list_visual_cases",
-    "manage_terminal_input",
     "number_serial_controller",
-    "prepare_cached_image",
-    "prepare_device_replacement",
     "preview_station_settings",
-    "quick_open_desktop",
-    "read_board_eeprom",
-    "read_desktop_clipboard",
     "read_device_agent_chat",
     "read_device_agent_turn",
-    "read_image_workspace_text",
     "reconnect_serial",
     "remove_visual_login_account",
-    "rename_device",
     "retry_device_agent_runtime",
-    "retry_team_test_case",
     "retry_titanx_registration",
     "revoke_agent_grant",
-    "run_board_visual_test",
-    "run_local_test_case",
     "save_board_eeprom",
     "save_home_assistant_slots",
-    "save_local_test_case",
     "save_station_settings",
     "save_visual_case",
     "save_visual_login_account",
     "scan_home_assistant_slots",
-    "select_image_partition_table",
     "self_review_team_test_case",
     "send_device_agent_message",
-    "set_log_alias",
-    "set_probe_settings",
-    "set_titanx_board_participation",
     "set_visual_login_access",
-    "skip_flash_verification",
-    "stage_image_workspace_file",
-    "start_visual_case_run",
     "submit_team_test_case_review",
     "submit_team_test_case_script",
     "unbind_serial_control_slot",
     "unenroll_fleet_station",
     "update_team_test_case",
-    "verify_control_slot",
-    "watch_desktop",
-    "write_desktop_clipboard"
+    "verify_control_slot"
    ],
    "all:observer": [
     "activate_station_settings",
@@ -10736,6 +11010,7 @@
     "write_desktop_clipboard"
    ],
    "connection": [
+    "add_titanx_board",
     "boot_ram",
     "capture_desktop",
     "check_board_visual_agent",
@@ -10750,6 +11025,7 @@
     "confirm_task_recovery",
     "copy_file",
     "delete_fastboot_sequence",
+    "delete_local_test_case",
     "desktop_input",
     "diagnose_board",
     "download_image",
@@ -10763,12 +11039,15 @@
     "get_board_visual_test",
     "get_desktop_login_stage",
     "get_local_test_round",
+    "get_probe_settings",
     "get_team_test_case",
     "get_team_test_round",
+    "get_titanx_station",
     "get_visual_case_replay",
     "get_visual_case_run",
     "get_visual_login_account",
     "inspect_flash_disks",
+    "inspect_team_test_failure",
     "list_desktop_sessions",
     "list_downloaded_images",
     "list_fastboot_sequences",
@@ -10777,11 +11056,14 @@
     "list_images",
     "list_local_test_cases",
     "list_team_test_cases",
+    "list_team_test_group_members",
+    "list_team_test_groups",
     "list_visual_case_runs",
     "list_visual_cases",
     "manage_terminal_input",
     "open_desktop",
     "prepare_cached_image",
+    "prepare_device_replacement",
     "prepare_direct_upload",
     "prepare_stream_flash",
     "preview_flash",
@@ -10796,14 +11078,18 @@
     "reboot_to_bootrom",
     "recover_board_lease",
     "rename_device",
+    "retry_team_test_case",
     "run_board_visual_test",
     "run_fastboot_sequence",
     "run_local_test_case",
     "run_team_test_case",
     "save_fastboot_sequence",
+    "save_local_test_case",
     "select_image_partition_table",
     "set_boot_priority",
     "set_log_alias",
+    "set_probe_settings",
+    "set_titanx_board_participation",
     "skip_flash_verification",
     "stage_image_workspace_file",
     "start_flash",
@@ -10898,7 +11184,6 @@
     "list_flash_targets",
     "list_image_workspace",
     "list_images",
-    "list_local_test_cases",
     "list_team_test_cases",
     "list_team_test_group_members",
     "list_team_test_groups",
@@ -10935,7 +11220,6 @@
     "revoke_agent_grant",
     "run_board_visual_test",
     "run_fastboot_sequence",
-    "run_local_test_case",
     "run_team_test_case",
     "save_board_eeprom",
     "save_fastboot_sequence",
@@ -11300,23 +11584,31 @@
     "write_desktop_clipboard"
    ],
    "device": [
+    "add_titanx_board",
     "confirm_flash_recovery",
     "confirm_image_preparation_recovery",
     "confirm_prepared_stream_flash",
     "confirm_task_recovery",
     "copy_file",
     "delete_fastboot_sequence",
+    "delete_local_test_case",
     "edit_image_workspace",
     "get_desktop_login_stage",
     "get_local_test_round",
+    "get_probe_settings",
+    "get_titanx_station",
     "get_visual_login_account",
     "inspect_flash_disks",
+    "inspect_team_test_failure",
     "list_fastboot_sequences",
     "list_flash_targets",
     "list_image_workspace",
     "list_local_test_cases",
+    "list_team_test_group_members",
+    "list_team_test_groups",
     "manage_terminal_input",
     "prepare_cached_image",
+    "prepare_device_replacement",
     "prepare_stream_flash",
     "quick_open_desktop",
     "read_board_eeprom",
@@ -11325,12 +11617,16 @@
     "reboot_to_bootrom",
     "recover_board_lease",
     "rename_device",
+    "retry_team_test_case",
     "run_fastboot_sequence",
     "run_local_test_case",
     "save_fastboot_sequence",
+    "save_local_test_case",
     "select_image_partition_table",
     "set_boot_priority",
     "set_log_alias",
+    "set_probe_settings",
+    "set_titanx_board_participation",
     "skip_flash_verification",
     "stage_image_workspace_file",
     "watch_desktop",
@@ -11365,7 +11661,6 @@
     "get_device_agent_runtime",
     "get_device_preferences",
     "get_fleet_station",
-    "get_probe_settings",
     "get_station_diagnostics",
     "get_station_settings",
     "get_station_update_status",

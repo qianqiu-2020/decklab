@@ -165,13 +165,8 @@ func (s *Session) start(ctx context.Context, a Attachment, args Object) (Object,
 	if data["client_id"] != nil && task["client_id"] != data["client_id"] {
 		return nil, failure("terminal-controller-mismatch", "Use the original control_id or take over the existing session")
 	}
-	if power || login {
-		targets := list(task, "targets")
-		var target Object
-		if len(targets) == 1 {
-			target, _ = targets[0].(Object)
-		}
-		if task["kind"] != kind || target["connection_id"] != a.Connection || a.Serial != "" && target["serial"] != a.Serial {
+	if power || login || kind == "identify" {
+		if task["kind"] != kind || !matchedAttachment(task, a) {
 			return nil, unconfirmed(request, str(task, "id"), errReceipt)
 		}
 	}

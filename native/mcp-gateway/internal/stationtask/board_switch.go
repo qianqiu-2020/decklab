@@ -10,6 +10,7 @@ import (
 )
 
 type boardSwitchRequest struct {
+	Actor      string `json:"actor,omitempty"`
 	Action     string `json:"action"`
 	Serial     string `json:"serial"`
 	Path       string `json:"path"`
@@ -126,7 +127,10 @@ func forgetSwitchUSB(ctx context.Context, tx *sql.Tx, serial string, row flashOb
 // The prior connection identity is deliberately retained. Only live routing
 // is invalidated, so historical tasks and archives keep their old targets.
 func boardSwitch(ctx context.Context, db *sql.Conn, req boardSwitchRequest) (boardSwitchReply, error) {
-	if req.Action != "check" && req.Action != "apply" || !validRegistrySerial(req.Serial) && (req.Mode == "" || req.Serial != "") ||
+	if req.Actor == "" {
+		req.Actor = "web"
+	}
+	if req.Actor != "web" && !boardGrantActor.MatchString(req.Actor) || req.Action != "check" && req.Action != "apply" || !validRegistrySerial(req.Serial) && (req.Mode == "" || req.Serial != "") ||
 		!validIdentityPath(req.Path) || req.Path == "" || len(req.Path) > 2048 ||
 		!taskReceiptID.MatchString(req.Connection) || !taskReceiptID.MatchString(req.Pending) || req.Connection == req.Pending {
 		return boardSwitchReply{}, &QueueFailure{400, "invalid board replacement request"}
@@ -189,8 +193,8 @@ func boardSwitch(ctx context.Context, db *sql.Conn, req boardSwitchRequest) (boa
 			return boardSwitchReply{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
-			VALUES(?,?,'web',?,?), (?,?,'web','adb-usb-path',''), (?,?,'web','serial-attachment-retired',?)`,
-			req.Serial, now, event, req.Path, req.Serial, now, req.Serial, now, req.Connection); err != nil {
+			VALUES(?,?,?,?,?), (?,?,?,'adb-usb-path',''), (?,?,?,'serial-attachment-retired',?)`,
+			req.Serial, now, req.Actor, event, req.Path, req.Serial, now, req.Actor, req.Serial, now, req.Actor, req.Connection); err != nil {
 			return boardSwitchReply{}, err
 		}
 		return boardSwitchReply{Pending: req.Pending, Switched: now}, nil

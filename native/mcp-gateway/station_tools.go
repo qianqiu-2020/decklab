@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
@@ -179,6 +180,32 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		args, e := stationapi.Decode(raw)
 		if e != nil {
 			return toolError("Invalid tool arguments")
+		}
+		if _, batch := args["targets"]; batch {
+			rows, err := session.Batch(ctx, name, args)
+			if err != nil {
+				return toolFailure(err)
+			}
+			results := make([]stationapi.Object, len(rows))
+			n, pending := 0, 0
+			for i, row := range rows {
+				if row.Err != nil {
+					fields, _ := failureDetails(row.Err)
+					maps.Copy(row.Data, fields)
+				}
+				if row.Data["ok"] == true {
+					n++
+				}
+				if row.Data["pending"] == true {
+					pending++
+				}
+				results[i] = row.Data
+			}
+			// A partially issued batch must never look like a retryable RPC failure.
+			return stationResult(stationapi.Object{
+				"ok": n == len(rows), "total": len(rows), "ok_count": n, "failed_count": len(rows) - n,
+				"pending_count": pending, "results": results, "hint": "ok includes accepted tasks still pending. Follow each pending task with get_task using its original ID. Do not repeat uncertain writes.",
+			})
 		}
 		a, e := stationAttachment(ctx, server, h, args)
 		if e != nil {

@@ -33,8 +33,11 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 | 单板调试（1 小时） | 包含编写能力。可修改本次新建及主用户指定的用例，在选定板卡上送验、运行、查看结果。上位机脚本须由主用户单独确认内容 |
 | 工位主用户 | 在个人接入下创建和修改 TitanX 团队用例、自评或送审、提交脚本。可派发团队用例，管理和运行本地用例 |
 | 单板维护者 | 在授权板上运行已保存的本地和团队用例，读取允许查看的日志与回放。还可以临时试跑图形操作 |
-| 全设备维护者 | 通过团队用例工具查找、派发和跟踪 TitanX 任务 |
-| 操作员、观察者、仅限当前连接的授权 | 没有上述用例工具 |
+| 全设备维护者 | 在每块授权板上使用单板维护者的工具。还可管理本地 Shell 用例、并行派发、查看团队用例组，在已配置的 TitanX 工位添加、暂停或恢复板卡 |
+| 当前连接维护者 | 接口按串口管理时，可列出和运行已保存的本地 Shell 用例。断线后原授权不再适用 |
+| 操作员、观察者 | 没有上述用例工具 |
+
+下文的“板卡维护者”包括单板和全设备维护者。用 `get_workbench_access` 核对 `grant_scope` 和 `grant_role`。维护者仍需遵守每块板的预约、占用和连接校验。签发授权、改平台凭据、修改工位登录默认值和写板载身份需要工位主访问权限。编写团队用例、在工位运行上位机脚本沿用各自的授权流程。
 
 ### 创建和发布 TitanX 团队用例
 
@@ -94,7 +97,7 @@ claude --strict-mcp-config --mcp-config /path/to/decklab-cases.json
 4. 用 `get_visual_case_replay(run_id, case_id)` 查步骤，再传入对应 `frame_id` 看原图。核对操作前后画面，分清是预期写错、执行器点错，还是产品行为异常。保留失败记录。
 5. 要修改时，把原 `case_id`、最新 `version` 和完整定义交给 `save_visual_case`。只传单步文本会把多步替换为单步。遇到版本冲突先读回并核对差异。确认上轮结束后，使用新目录版本和新运行编号复测。
 
-**临时试跑**。单板维护者可先 `claim_board`，在同一授权和 MCP 进程中调用 `run_board_visual_test`，填写操作 `message`、预期 `assertion`、`chat_id` 和 `request_id`，按需明确桌面输入权限。用 `get_board_visual_test` 查原对话，`turn_id` 使用前面的 `request_id`。确认执行结束后释放自己的占用。试跑不会写入共享库。
+**临时试跑**。单板或全设备维护者可先 `claim_board`，在同一授权和 MCP 进程中调用 `run_board_visual_test`，填写操作 `message`、预期 `assertion`、`chat_id` 和 `request_id`，按需明确桌面输入权限。用 `get_board_visual_test` 查原对话，`turn_id` 使用前面的 `request_id`，全设备授权还需传入原板的 `serial`。确认执行结束后释放自己的占用。试跑不会写入共享库。
 
 **Shell 用例**。用 `save_local_test_case` 保存名称、命令列表 `commands` 和超时秒数 `timeout`。每项包含 `command` 和可选的串口预期文本 `expected`。用 `run_local_test_case` 启动指定 `case_id` 和 `case_revision`，保留 `request_id`。用 `get_task` 查询任务，按任务编号和轮次调用 `get_local_test_round` 查命令回执与串口输出。修订时传原用例编号和当前 `revision`。
 
@@ -122,13 +125,13 @@ claude --strict-mcp-config --mcp-config /path/to/decklab-cases.json
 
 本地 Shell 和内置用例的历史轮次由 `get_local_test_round(device, task_id, round_number)` 读取。工具与网页使用同一个归档查询。若返回 `serial_artifact`，用 `read_download_artifact` 从 `offset` 开始读取，最多读取该轮的 `size` 个字节。`sha256` 对应串口归档整个文件。
 
-工位主访问凭据可以用 `list_team_test_groups` 查看网页用例库中的用例组，再用
+工位主用户和全设备维护者可以用 `list_team_test_groups` 查看网页用例库中的用例组，再用
 `list_team_test_group_members(group_id)` 读取组内用例、执行顺序和各自配置的轮次。
 
-有工位主访问凭据时，可以从 TitanX 的复测链接取得原计划、作业及失败记录编号。调用
+在 TitanX 实验室模式，工位主用户或全设备维护者可以从复测链接取得原计划、作业及失败记录编号。调用
 `inspect_team_test_failure` 核对板卡、当前连接、原用例和失败轮次，并查看当时的命令回执。
 确认后用同一组编号和返回的 `case.id` 调用 `retry_team_test_case`。新任务的
-`result.retry_of` 会记录原失败轮次。提交后按原 `request_id` 查回执。
+`result.retry_of` 会记录原失败轮次。提交后按原 `request_id` 查回执。个人接入没有原始失败记录时，从团队用例列表新建计划。
 
 ### 先添加客户端，再在对话里发任务
 
@@ -352,7 +355,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `stream_flash` / `confirm_stream_flash_layout` | 从 URL 边下载边写入选定介质。原任务未写入且提供内置分区表时，可审核后明确选择继续 |
 | `boot_ram` | 使用已上传或下载的原始系统镜像启动 RAM 系统 |
 | `preview_flash_selection` / `confirm_flash_selection` | 在已有任务中预览并确认替换分区 |
-| `set_boot_priority` | 使用同一凭证读取的磁盘信息修改 EEPROM 第二级启动介质优先级并回读验证。支持工位管理员和单板维护者 |
+| `set_boot_priority` | 使用同一凭证读取的磁盘信息修改 EEPROM 第二级启动介质优先级并回读验证。支持工位管理员和板卡维护者 |
 | `get_flash_events` | 按任务编号和游标读取刷机事件。USB 拔出后仍可查原记录，可选填原目标过滤。传 `wait_seconds`（0–60）时在本次调用内等待 `after` 之后出现新事件或任务结束 |
 | `list_images` / `list_downloaded_images` / `download_image` | 浏览镜像商店、查询当前授权可见的镜像、按 URL 后台下载。目录中的 `download_state` 为 `cached` 或 `downloading`。主访问读取工位缓存，设备授权按授权板卡读取本令牌的下载状态。全站 Agent 可通过 `device` 指定板卡。用 `history=true` 查看近期下载和准备任务 |
 | `create_flash_artifact` / `append_artifact` / `seal_artifact` | 分块上传镜像或独立分区文件，完成后计算摘要 |
@@ -362,6 +365,34 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `diagnose_board` / `check_board_visual_agent` | 分别发起设备授权范围内的只读诊断，或用内置样图检查已配置的图形模型 |
 | `list_visual_case_runs` / `get_visual_case_replay` | 按授权板卡查询历史运行，按运行和用例编号读取正在执行或已归档的步骤、截图和输入回执 |
 | `run_board_visual_test` / `get_board_visual_test` | 在原占用下执行临时图形检查，用原设备授权读取执行步骤、输入回执、判定和原图 |
+
+### 向多个设备发送命令或运行用例
+
+先用 `list_devices` 核对目标。单设备调用保留原参数。对多台设备做同一件事时，把每台的 `device` 和当前 `connection_id` 放进 `targets`，公共参数只写一次。下面是 `send_input` 同时向两个已登录串口发送一行命令的参数示例。
+
+```json
+{
+  "data": "uname -r",
+  "enter": true,
+  "targets": [
+    {"device": "fixture-a", "connection_id": "connection-a"},
+    {"device": "fixture-b", "connection_id": "connection-b"}
+  ]
+}
+```
+
+| 工具 | 共同参数和每台设备要补的字段 |
+|---|---|
+| `send_input` | 一次发送相同的终端输入。发送到已有标签页时，每项填写自己的 `sid` 和所需的 `control_id`。成功仅证明写入字节数正确 |
+| `execute_command` / `execute_terminal_command` | 共享 `command`。前者使用独立 SSH，后者在每项指定的 `sid` 中执行。按设备检查退出码和输出截断标记 |
+| `start_task` | 批量只接受 `kind="identify"` 和 `targets`。每项另填不同的 `request_id`。用当前串口识别，不复位、不写入启动标记、不发起槽位配对。按接口管理的串口跳过识别 |
+| `execute_adb_command` | 共享 `command`，每项另填不同的 `request_id` |
+| `run_local_test_case` | 共享 `case_id` 和用例参数，每项另填不同的 `request_id`。已登记板卡沿用单板条件。接口模式用 `channel="serial"` 和已保存的 `case_revision`，在当前已登录 Shell 执行一轮，不借用板卡登录信息 |
+| `run_team_test_case` | 共享 `case_id` 和用例参数，每项另填不同的 `request_id`。逐板核对 TitanX 映射。单板调试授权及需确认的上位机脚本限单台执行 |
+
+每批接受 1 至 20 个不同的连接，最多同时发起 4 个请求。工位逐台准入和记录任务。需要执行占用证明的操作按目标分别提供 `execution_lease`。不得混用顶层单设备参数和 `targets`。参数格式错误或目标重复时整批拒绝。目标断开、换线、忙碌或拒绝执行时，该项单独失败。
+
+`results` 与请求同序。`ok_count` 包含仍在排队或运行的任务，`pending_count` 单独统计这些任务。用每条任务的原始 `request_id` 或任务编号调用 `get_task` 核对终态。遇到 `outcome="unknown"`，先核对原任务或终端，避免重复下发整批。
 
 ### 看懂失败和取消回执
 
@@ -414,17 +445,17 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 工具可使用通过同一授权在本 MCP 进程中取得的占用，调度端也可以通过 `execution_lease` 传入原占用凭证。
 提交回执丢失后，按原 `run_id` 核对连接、用例版本和占用。运行结束后读取 `lease_reusable`，由原持有者决定是否释放占用。
 
-主访问客户端和单板维护者都可用 `manage_terminal_input` 接管、交还串口、ADB 或 SSH 输入。先通过 `list_terminal_sessions` 读取原连接编号和控制版本。单板维护者通过各自的授权标识控制终端，可继续使用 `read_terminal` 和 `send_input`。主访问客户端用 `control_id` 区分客户端。接管应答丢失时，工位会回查原会话，不会重复接管。
+主访问客户端和板卡维护者都可用 `manage_terminal_input` 接管、交还串口、ADB 或 SSH 输入。先通过 `list_terminal_sessions` 读取原连接编号和控制版本。板卡维护者通过各自的授权标识控制终端，可继续使用 `read_terminal` 和 `send_input`。主访问客户端用 `control_id` 区分客户端。接管应答丢失时，工位会回查原会话，不会重复接管。
 
 ### 主访问工具
 
 插件市场的 `list_board_control_plugins` 与 `install_board_control_plugin` 使用网页相同的目录、发行渠道和安装回执。安装完成后可从列表读取用于板控配置的清单路径。
 
-可信的远程 MCP 客户端可以连接 DeckLab 自带的 HTTPS `/mcp`，在客户端的机密配置中填写 `Authorization: Bearer <已配置的主访问令牌>`。普通 Agent 令牌继续按原授权范围访问板卡，工具列表中省略主访问工具。
+可信的远程 MCP 客户端可以连接 DeckLab 自带的 HTTPS `/mcp`，在客户端的机密配置中填写 `Authorization: Bearer <已配置的主访问令牌>`。下表包含工位主用户的管理工具及可委托的操作。全设备维护者也可在每块已核实的板上使用下表标注的单板维护能力。普通 Agent 用 `tools/list` 查看当前令牌可用的工具。
 
 | 工具 | 用途 |
 | --- | --- |
-| `set_log_alias` | 给日志文件或单次启动设置或清除别名。单板维护者可修改授权板卡的日志别名 |
+| `set_log_alias` | 给日志文件或单次启动设置或清除别名。板卡维护者可修改授权板卡的日志别名 |
 | `disconnect_previous_desktop` | 操作者确认后，按 `list_desktop_sessions` 返回的会话编号断开原桌面连接，使用 `list_devices` 返回的当前板卡连接和自己的 `control_id`。确认断开后，用同一个 `control_id` 打开桌面。回执丢失时先回查原会话 |
 | `confirm_task_recovery` | 先用 `get_task` 核对原任务。操作者确认原任务及外部进程已停止后，提交原任务的 `updated` 和判断依据，恢复该任务的占用。工位管理员和授权板卡的维护者都可以调用，见下文「板卡维护者的恢复权限」。响应丢失时按原任务编号查找确认记录 |
 | `confirm_flash_recovery` | 按原任务的 `attempt_id` 和 USB 目标代次确认执行器已停止。维护者可以解除授权板卡上任何发起者的刷机、板卡用例和团队任务的恢复占用。中心分配留下的占用除外。原写入结果保留，掉线后按原任务查询 |
@@ -435,21 +466,21 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `create_web_share_link` | 创建全站访问链接，返回相对工位网页地址的路径。指定设备只决定打开哪块板，不缩小网页访问范围 |
 | `get_usb_diagnostics` | 查询控制机 USB 拓扑或采样实时吞吐，按 USB 路径和枚举代次关联 |
 | `get_station_diagnostics` | 查看网页版本、后端通路和监听状态，以及脱敏后的采集时长、日志状态、磁盘占用和设备在线情况。工位局部失联时，`read_errors` 提供失败的部分及 HTTP 状态，仍可读取其余状态 |
-| `rename_device` | 修改设备的显示名称。使用设备列表中的当前连接编号，保留日志历史。单板维护者可修改已核实的授权板卡，工位管理员也可修改待识别串口 |
+| `rename_device` | 修改设备的显示名称。使用设备列表中的当前连接编号，保留日志历史。板卡维护者可修改已核实的授权板卡，工位管理员也可修改待识别串口 |
 | `confirm_device_archive_association` | 先用 `get_task` 查看失败的识别任务给出的归档建议。操作者核实实物、原归档和重复板后，提供原任务编号、待识别连接、归档板号和核实原因。采集器重新读取板载编号，保存结果到新的识别任务 |
-| `prepare_device_replacement` | 操作者确认目标后解除原板的串口、刷机 USB 和控制槽位绑定，保留原板的历史 |
+| `prepare_device_replacement` | 工位主用户或全设备维护者核对 `device`、`connection_id` 后传 `confirmed=true`。指定 `management_mode=port` 按接口管理，`board` 按板卡管理。省略模式用于换板。操作可能解除原绑定，完成后重新读取设备列表 |
 | `reconnect_serial` | 在支持后台重连任务的 Linux 工位，对指定连接申请 USB 软重连。用 `get_task` 和原请求编号查询回执 |
 | `get_device_preferences` / `change_device_preferences` | 查询、预览和保存板卡标签及端口探测偏好。使用同一份包含连接状态的版本号，适合提交少量变更 |
-| `get_probe_settings` / `set_probe_settings` | 打开和保存单个串口的探测设置。使用当前连接编号核对目标，保存操作只更新设置 |
+| `get_probe_settings` / `set_probe_settings` | 单板和全设备维护者可按当前连接检查系统及登录规则来源。全设备维护者可选 `linux` 或 `manual`。自定义探测命令由主用户维护。保存设置不会向串口发命令 |
 | `get_station_settings` / `preview_station_settings` / `save_station_settings` | 读取隐藏了密码和令牌的工位配置，按当前配置版本预览和保存补丁 |
 | `export_station_settings` | 导出网页可导入的脱敏配置包。可选附带工位上的设备标签与端口探测偏好。浏览器语言、排序和含密钥备份在网页中处理 |
 | `activate_station_settings` | 应用已保存的版本。该操作可能重启工位服务，通过当前生效版本和应用状态核对结果 |
 | `check_station_update` | 检查工位配置的发布渠道，读取版本、发布说明和安装包信息。安装仍使用工位本机更新入口 |
 | `get_station_update_status` | 读取运行版本、安装包版本和安装回执。`local_web_actions` 中的 `install_package`、`install_desktop`、`install_titanx` 分别表示本机网页能否安装整包、桌面和 TitanX 组件。该查询不访问发布渠道，也不触发安装 |
 | `get_desktop_component` | 查询工位是否需要安装同版桌面组件。设 `include_package=true` 可读取网页提供的下载信息和 SHA-256。安装后用 `get_station_update_status` 查回执 |
-| `get_titanx_station` / `list_titanx_labs` | 查看组件安装状态与失败退出码、候选板卡、登记进度、槽位和配置版本。与网页读取同一份安装回执。首次接入可指定 TitanX HTTPS 地址与平台令牌查询实验室，已接入时可沿用工位凭据 |
+| `get_titanx_station` / `list_titanx_labs` | 全设备维护者可用前者核对已接入工位的板号、配置槽位、实际生效槽位、可添加的板卡及配置版本。主用户还可查看安装详情并查询实验室 |
 | `initialize_titanx_station` | 用选定的实验室、节点、槽位和起始 COM 初始化已安装 TitanX 组件的工位。沿用网页的身份和分配检查。提交后用 `get_titanx_station` 核对保存和登记状态 |
-| `add_titanx_board` / `set_titanx_board_participation` | 按已核对的槽位、COM 和板号添加、暂停或恢复板卡，沿用工位与 TitanX 的空闲检查 |
+| `add_titanx_board` / `set_titanx_board_participation` | 主用户和全设备维护者可按当前版本、槽位和板号添加、暂停或恢复板卡。添加到实验室工位时还需提供实验室、项目和 COM。沿用工位与 TitanX 的空闲检查 |
 | `configure_titanx_station` / `retry_titanx_registration` | 按当前版本更新项目类型、调度选项和连接设置，也可更新平台令牌或消息服务器密码。重试登记会先核对原记录 |
 | `list_device_agent_chats` / `read_device_agent_chat` / `get_device_agent_frame` | 搜索设备助手会话，按网页相同的游标读取消息和工具回执，通过原回放编号读取截图 |
 | `get_device_agent_runtime` / `retry_device_agent_runtime` | 查看网页模型设置中的运行状态和当前配置版本，或按已保存的配置重新准备运行环境 |
@@ -465,9 +496,9 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `identify_boards_at_control_slots` | 通过已保存的 Home Assistant 控制器识别 1 到 4 个槽位，绑定后逐槽保存。可选择复位回系统 |
 | `verify_control_slot` | 复位核对一个已保存的 Home Assistant 槽位，不重新绑定 |
 | `enter_bound_board_download` | 按已绑定板号判断能否进入下载。串口在线时不复位 |
-| `list_local_test_cases` | 查询内置和自定义 Shell 用例及可用的测试连接。单板维护者须指定授权设备，可读取用例名称和版本。工位管理员也可读取命令定义 |
-| `save_local_test_case` / `delete_local_test_case` | 创建 Shell 用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |
-| `run_local_test_case` / `get_local_test_round` | 在当前连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号。单板维护者可通过原凭证读取任务轮次和该轮串口输出 |
+| `list_local_test_cases` | 主用户和全设备维护者可读取命令定义。单板维护者须指定授权设备。单连接维护者传当前接口的设备键和连接编号，只列可用的 Shell 用例 |
+| `save_local_test_case` / `delete_local_test_case` | 主用户和全设备维护者可创建 Shell 用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |
+| `run_local_test_case` / `get_local_test_round` | 在当前连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号。板卡维护者可通过原凭证读取任务轮次和该轮串口输出 |
 | `get_team_test_case_authoring` | 临时作者可读取分类、定义、脚本规范和自己的回执。主用户可查询 TitanX 用例、草稿、分类、评审人、规范、脚本、机房设备、验证与提交回执 |
 | `create_team_test_case` / `submit_team_test_case_review` | 在 TitanX 创建团队用例，按当前版本送审并通知评审人 |
 | `update_team_test_case` | 工位主用户或单板调试者按当前版本修改原用例的名称、前置条件或完整步骤和预期 |
@@ -475,21 +506,21 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `submit_team_test_case_script` | 提交完整 Shell 脚本，在个人板或机房设备上验证。有效脚本可自动合入 GitLab |
 | `inspect_team_test_failure` / `retry_team_test_case` | 核对原 TitanX 失败轮次及板卡，按同一份失败记录提交复测并保留关联 |
 | `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。与网页共用桌面权限，可设为仅观察、按输入类型限次或允许全部桌面输入。更新需要用例编号和当前版本 |
-| `get_visual_login_account` / `save_visual_login_account` / `set_visual_login_access` / `remove_visual_login_account` | 主访问客户端可查看、保存或轮换图形登录专用账号，调整运行权限或移除工位记录。保存新口令使用当前连接和 `revision`，首次配置用空版本。单板维护者可用 `get_visual_login_account` 查看授权板卡的账号就绪状态和运行许可。回执不含口令，板端账号由板端维护 |
+| `get_visual_login_account` / `save_visual_login_account` / `set_visual_login_access` / `remove_visual_login_account` | 主访问客户端可查看、保存或轮换图形登录专用账号，调整运行权限或移除工位记录。保存新口令使用当前连接和 `revision`，首次配置用空版本。板卡维护者可用 `get_visual_login_account` 查看授权板卡的账号就绪状态和运行许可。回执不含口令，板端账号由板端维护 |
 | `discover_desktop_endpoint` / `configure_desktop` | 检测已指定的 VNC 或 RDP 服务，或保存网络和 USB 桌面连接。检测只执行协议握手 |
 | `watch_desktop` | 用 `list_devices` 返回的当前连接编号旁观已有桌面，返回等待、繁忙或正在旁观的状态。取得画面时附带 PNG 和实际传输方式 |
-| `read_desktop_clipboard` / `write_desktop_clipboard` | 在自己打开的 RDP 或 VNC 会话中读取或替换文本剪贴板。传入原连接编号、会话和最近截图。工位管理员沿用原控制编号，单板维护者沿用原授权。写入回执可用原请求编号查询 |
-| `skip_flash_verification` | 工位管理员或单板维护者可在本人发起的刷机任务进入回读校验后，按原任务和 USB 连接确认停止剩余校验。最终结果以任务中的 `verify_result` 为准 |
-| `quick_open_desktop` / `get_desktop_login_stage` | 自动连接桌面并查询自己打开的 Debian 首次设置会话。工位管理员沿用原 `control_id`，单板维护者沿用原授权，且该板的桌面接入须已允许 AI。均须指定当前连接编号 |
+| `read_desktop_clipboard` / `write_desktop_clipboard` | 在自己打开的 RDP 或 VNC 会话中读取或替换文本剪贴板。传入原连接编号、会话和最近截图。工位管理员沿用原控制编号，板卡维护者沿用原授权。写入回执可用原请求编号查询 |
+| `skip_flash_verification` | 工位管理员或板卡维护者可在本人发起的刷机任务进入回读校验后，按原任务和 USB 连接确认停止剩余校验。最终结果以任务中的 `verify_result` 为准 |
+| `quick_open_desktop` / `get_desktop_login_stage` | 自动连接桌面并查询自己打开的 Debian 首次设置会话。工位管理员沿用原 `control_id`，板卡维护者沿用原授权，且该板的桌面接入须已允许 AI。均须指定当前连接编号 |
 | `prepare_cached_image` / `select_image_partition_table` | 准备镜像并读取分区目录，从目录中选择 NOR 或系统盘的分区表，生成新镜像供刷机预览 |
 | `download_controller_image` | 无需选择板卡，按 URL 下载到网页镜像商店共用的缓存，可指定 SHA-256 |
 | `list_controller_image_sources` / `import_controller_image` | 浏览控制机目录并导入镜像。镜像包直接从原路径读取，请保留原文件。内存启动传 `archive_only=true` 跳过刷机预解压。按原请求编号查询导入任务 |
 | `list_image_workspace` | 读取已导入的目录或已准备的镜像中的文件、大小和当前目录版本 |
 | `read_image_workspace_text` | 按目录版本读取一个 UTF-8 文件，使用列表返回的相对路径 |
 | `edit_image_workspace` | 按目录版本保存文本、替换文件或创建副本。后台任务生成新的镜像编号 |
-| `stage_image_workspace_file` | 为替换文件创建上传条目，复用 `append_artifact` 和 `seal_artifact` 上传并封存 |
+| `stage_image_workspace_file` | 为替换文件创建上传条目，复用 `append_artifact` 和 `seal_artifact` 上传并封存。全设备维护者必须指定原镜像的 `artifact_id` |
 
-单板维护者可准备、查看和编辑自己为授权板卡上传或下载的镜像。来源、替换文件和生成的镜像沿用同一份授权，列表只显示相对文件路径。每次编辑创建新镜像。工位管理员编辑已导入的目录时会更新原工作文件，需要保留时可用 `fork` 创建副本。
+单板和全设备维护者可准备、查看和编辑自己为授权板卡上传或下载的镜像。来源、替换文件和生成的镜像沿用同一份授权与板号，列表只显示相对文件路径。每次编辑创建新镜像。工位管理员编辑已导入的目录时会更新原工作文件，需要保留时可用 `fork` 创建副本。
 
 为每次修改保留一个 `request_id`。若提交响应丢失，工具会用同一镜像、目录版本、文件及编辑内容查询收下的任务。也可以从网页任务记录或 `get_task` 查看进度和回执。任务完成后，用结果中的新镜像编号生成刷机预览。
 
@@ -686,7 +717,7 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 
 ### 板载序列号与以太网 MAC
 
-工位主访问客户端使用 `list_flash_targets` 选定支持板载身份维护的物理 USB 设备，再用 `read_board_eeprom` 发起读取。单板维护者也可以读取已经核实属于该板的 USB 目标。通过 `get_task` 取得完成的读取回执，记录任务编号、USB 位置、序列号和基础 MAC。在 BootROM 模式读取时，工位可能加载临时 RAM 环境。后续使用读取结果中的 `target_generation`，因为加载过程可能改变 USB 枚举代次。
+工位主访问客户端使用 `list_flash_targets` 选定支持板载身份维护的物理 USB 设备，再用 `read_board_eeprom` 发起读取。维护者也可以读取已经核实的 USB 目标。全设备维护者必须在 `target` 中同时提供 `serial`、`target_id` 和 `target_generation`。通过 `get_task` 取得完成的读取回执，记录任务编号、USB 位置、序列号和基础 MAC。在 BootROM 模式读取时，工位可能加载临时 RAM 环境。后续使用读取结果中的 `target_generation`，因为加载过程可能改变 USB 枚举代次。
 
 核对 USB 位置和新旧值后，用 `save_board_eeprom` 提交读取任务的 `read_id`、`field`（`serial` 或 `mac`）及新值。网页和 MCP 的读取回执可以互用。用原 `request_id` 跟踪任务，`outcome` 为 `verified` 才表示板上回读验证通过。如果保存结果不明，先查询原任务。再次修改前重新读取当前板载身份。 [实板操作与回读](flashing.md#修改-eeprom-中的序列号或以太网基础-mac)
 
@@ -814,6 +845,8 @@ test -x "$DECKLAB_TEST_NATIVE_GATEWAY" && PYTHONPATH=tests python3 -m unittest -
 
 ## 迁移旧客户端配置
 
+支持多设备调用后，原单设备工具名和参数可以继续使用。要使用 `targets`，请刷新客户端工具清单。已签发的全设备维护者令牌会获得工位用例和接口管理能力。升级前在「协作与授权」核对使用者，权限过宽时撤销旧令牌，按实际需要重新签发单板或单连接授权。操作员和观察者的工具范围保持不变。
+
 已经通过 URL 连接的客户端沿用现有配置。如果旧配置用 `command` 启动本地 stdio 适配器，
 在该客户端编辑原来的 DeckLab 条目，移除 `command`、`args` 及启动环境设置，
 改填网页提供的 Streamable HTTP URL 与 Bearer 请求头（Codex 使用 `bearer_token_env_var`）。
@@ -822,6 +855,8 @@ test -x "$DECKLAB_TEST_NATIVE_GATEWAY" && PYTHONPATH=tests python3 -m unittest -
 重新连接并调用 `list_devices`，核对可见设备与原授权相符。旧的 `/decklabctl.py`、`/serialctl.py` 下载入口均已退役。脚本可改用 Linux 的 `decklabctl`、Windows 安装目录中的 `.\decklabctl.cmd` 或 [HTTP API](../reference/http-api.md)。[原生命令行示例](agent-access.md#使用命令行)
 
 ### 工位设置工具
+
+主用户配置按系统区分的串口账号时，保留 `configuration.version=1`，在 `configuration.documents.profiles.login_defaults` 中按系统名（如 `bianbu`、`debian`）分别填写 `console_user` 和 `console_password`。先预览，再按原版本保存。板卡或接口的显式账号优先。避免把密钥写入对话或日志。
 
 以下五个主访问工具都操作当前工位。按 `tools/list` 返回的参数调用，不传 `target`。刷机等工具用于选择设备的 `target` 保持不变。
 

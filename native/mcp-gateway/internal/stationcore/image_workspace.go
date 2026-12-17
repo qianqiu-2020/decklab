@@ -80,11 +80,27 @@ func (s *Station) imageWorkspace(r request) (int, object, error) {
 	if scoped {
 		serial = text(m, "serial")
 	}
-	if r.connection != "" || scoped && (!r.maintainLabel || serial == "" || !slices.Contains([]string{"list", "read", "stage", "save", "replace", "fork", "select-table"}, action)) || !scoped && !r.owner && !(r.flashMaintainer && action == "stage") {
-		return 403, nil, problem(403, "镜像工作目录需要工位管理员或单板维护授权")
+	if r.connection != "" || scoped && (!r.boardMaintainer() || r.maintainLabel && serial == "" || !slices.Contains([]string{"list", "read", "stage", "save", "replace", "fork", "select-table"}, action)) || !scoped && !r.owner && !(r.flashMaintainer && action == "stage") {
+		return 403, nil, problem(403, "镜像工作目录需要工位管理员或板卡维护授权")
 	}
+	id, requestID := text(m, "id"), text(m, "request_id")
 	o := stationartifact.Owner{Actor: r.actor}
 	if scoped {
+		// An all-device grant must keep the artifact's original board scope,
+		// including staged replacements, edits and request reconciliation.
+		if r.maintainerScope == "all" && action == "stage" && id == "" {
+			return 400, nil, problem(400, "暂存替换文件需要原镜像的 artifact_id")
+		}
+		if r.maintainerScope == "all" && id != "" {
+			source, err := s.artifacts.Get(r.ctx, id, o)
+			if err != nil {
+				return 0, nil, err
+			}
+			if serial != "" && serial != source.Serial {
+				return 403, nil, problem(403, "板号与原镜像的授权范围不符")
+			}
+			serial = source.Serial
+		}
 		o.Serial = &serial
 	}
 	if _, ok := m["archive_only"]; ok && action != "import-status" {
@@ -95,7 +111,6 @@ func (s *Station) imageWorkspace(r request) (int, object, error) {
 			return 400, nil, problem(400, "无效的文本文件内容")
 		}
 	}
-	id, requestID := text(m, "id"), text(m, "request_id")
 	revision := text(m, "revision")
 	if scoped && revision == "" && (action == "read" || action == "save" || action == "fork" || action == "replace") {
 		return 409, nil, problem(409, "请先刷新镜像工作目录，取得当前版本")

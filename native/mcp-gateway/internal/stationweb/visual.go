@@ -55,7 +55,7 @@ func visualParams(r *http.Request) (object, error) {
 }
 
 func (s *Server) visualRoute(w http.ResponseWriter, r *http.Request, p principal) {
-	if !p.owner && (p.grant == nil || p.grant.Scope != "device") {
+	if !p.owner && !p.allMaintainer() && (p.grant == nil || p.grant.Scope != "device") {
 		failure(w, 403, "需要主访问凭证或板卡设备授权", "")
 		return
 	}
@@ -98,7 +98,9 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 	actor, reader, serial, readSerial := "web", "web", "", ""
 	if !p.owner {
 		actor, reader, serial = p.grant.Actor, p.grant.Actor, p.grant.Serial
-		if p.maintainer() {
+		// Registered runs are shared within the grant's board scope. An
+		// ad-hoc turn below still requires the exact actor and serial.
+		if p.boardMaintainer() {
 			reader, readSerial = "web", serial
 		}
 	}
@@ -130,7 +132,7 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 			return nil, nil, 400, visualError(400, "未知的图形用例操作")
 		}
 	case "visual-login-account":
-		if !p.owner && (write || !p.maintainer()) {
+		if !p.owner && (write || !p.boardMaintainer()) {
 			return nil, nil, 403, visualError(403, "只有主访问凭证可以设置专用登录账号")
 		}
 		board, err := s.visualBoard(ctx, p, d)
@@ -161,7 +163,7 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 			return data, nil, 202, e
 		}
 		if has(d, "serial") {
-			if !p.owner && d["serial"] != serial {
+			if !p.owner && (str(d, "serial") == "" || !p.allMaintainer() && d["serial"] != serial) {
 				return nil, nil, 403, visualError(403, "只能查看授权板卡的图形执行记录")
 			}
 			data, e = service.History(str(d, "serial"), str(d, "before"))
@@ -201,6 +203,12 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 			}
 			result, status, err := service.AdHoc(ctx, d, board, s.visualBind(r, p, board), s.visualModel(false))
 			return result, nil, status, err
+		}
+		if p.allMaintainer() {
+			serial = str(d, "serial")
+			if serial == "" {
+				return nil, nil, 400, visualError(400, "请提供原图形测试的板号 serial")
+			}
 		}
 		store, err := stationagent.OpenChats(ctx, s.cfg.Agent.Base)
 		if err != nil {

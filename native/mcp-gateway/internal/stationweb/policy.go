@@ -122,7 +122,7 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 		g.Issuer != "" || g.Fleet != nil || !direct(r) || !mediaJSON(r)) {
 		return nil, forbidden
 	}
-	device := p.maintainer()
+	device := p.boardMaintainer()
 	desktop := strings.HasPrefix(n, "desktop/")
 	private := p.owner && (s.admin() != "" || direct(r))
 	if n == "plugins/board-control" {
@@ -138,14 +138,20 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 	if n == "team-test-cases" && (c.post || q.Get("view") == "authoring") && (!p.owner || r.Header.Get("Sec-Fetch-Site") == "cross-site") {
 		return nil, forbidden
 	}
-	config := one(n, "plugins/board-control", "device-preferences", "control-slots", "port-aliases") || c.post && one(n, "identify-batch", "usb-download-resolve", "board-test-cases", "team-test-cases")
-	if !p.owner && (config || one(n, "usb-topology", "usb-throughput", "flash-calibrate", "desktop/configure") || metadata && !device || n == "board-test-cases" && !device || n == "team-test-cases" && (g == nil || g.Scope == "connection")) {
+	config := one(n, "plugins/board-control", "device-preferences", "control-slots", "port-aliases") || c.post && one(n, "identify-batch", "usb-download-resolve", "team-test-cases")
+	if !p.owner && (config || one(n, "usb-topology", "usb-throughput", "flash-calibrate", "desktop/configure") || metadata && !device || n == "board-test-cases" && !device && !p.portMaintainer() || n == "team-test-cases" && (g == nil || g.Scope == "connection")) {
 		return nil, forbidden
 	}
 	if c.post && (metadata || config) && !mediaJSON(r) {
 		return nil, &problem{400, "需要 application/json 请求", ""}
 	}
-	if p.actor != "" && (n == "probe-settings" || c.post && one(n, "switch-mode", "rescue", "ssh-enable", "flash-calibrate")) {
+	if c.post && one(n, "switch-mode", "board-test-cases", "probe-settings") && (!p.owner && !p.allMaintainer() || !mediaJSON(r)) {
+		return nil, forbidden
+	}
+	if n == "probe-settings" && !p.owner && (!device || c.post && (m["mode"] != "linux" && m["mode"] != "manual" || str(m, "command") != "")) {
+		return nil, forbidden
+	}
+	if p.actor != "" && c.post && one(n, "rescue", "ssh-enable", "flash-calibrate") {
 		return nil, forbidden
 	}
 	if n == "port-history" && !p.owner {
@@ -164,7 +170,7 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 	if n == "desktop/clipboard" && (!(device || p.actor == "" && (private || named)) || r.Header.Get("Sec-Fetch-Site") == "cross-site" || c.post && !mediaJSON(r)) {
 		return nil, forbidden
 	}
-	c.flashList = device && n == "flash-discover"
+	c.flashList = p.maintainer() && n == "flash-discover"
 	if !c.post && n == "task" && p.actor != "" && q.Get("request_id") != "" {
 		// CLI and MCP clients may only know their generic actor name.
 		// Resolve their own requests using the authenticated actor header.
@@ -222,7 +228,7 @@ func (c *invocation) bindQuery() *problem {
 		return forbidden
 	}
 	terminal := one(n, "session", "session-events", "sessions", "desktop/preview") || n == "input-owner" && slices.Contains(q["scope"], "serial") || n == "activity" && slices.Contains(q["capture"], "1")
-	if !binding && !one(n, "team-test-cases", "board-test-cases") && !(terminal && g.Scope == "device") {
+	if !binding && !one(n, "team-test-cases", "board-test-cases", "probe-settings") && !(terminal && g.Scope == "device") {
 		q.Del("connection_id")
 	}
 	q.Del("serial")
@@ -237,7 +243,7 @@ func (c *invocation) bindQuery() *problem {
 func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *problem {
 	m, n, g := c.payload, c.name, c.grant
 	kind, action, sid := str(m, "kind"), str(m, "action"), str(m, "sid")
-	device := c.maintainer()
+	device := c.boardMaintainer()
 	preset := n == "flash-target" && one(action, "sequence-save", "sequence-list", "sequence-delete")
 	if n == "desktop/input" && action == "secret" && !private {
 		return forbidden
@@ -248,7 +254,8 @@ func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *probl
 		}
 		if n == "flash-target" {
 			memberRead := c.member != nil && c.member.Role == "maintainer" && !has(m, "serial") && !has(m, "expected_serial")
-			if action == "eeprom-save" || action == "eeprom-read" && !memberRead && !device || (preset || action == "sequence-run") && !c.recovery() {
+			boardRead := c.maintainer() || c.allMaintainer() && str(m, "serial") != "" && !has(m, "expected_serial")
+			if action == "eeprom-save" || action == "eeprom-read" && !memberRead && !boardRead || (preset || action == "sequence-run") && !c.recovery() {
 				return forbidden
 			}
 		}
@@ -256,7 +263,13 @@ func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *probl
 			return forbidden
 		}
 		if n == "task-start" {
-			if kind == "board-test" && (has(m, "retry") || !(g != nil && g.Scope != "connection" && m["source"] == "titanx" || device && m["source"] == nil)) {
+			if kind == "identify" && (!device || g.Fleet != nil || str(m, "connection_id") == "" || has(m, "association") || has(m, "init_boot_marker")) {
+				return forbidden
+			}
+			if has(m, "serial_case") && (kind != "serial-command" || !c.portMaintainer() || m["serial"] != "" || str(m, "connection_id") == "" || has(m, "command") || has(m, "execution_lease")) {
+				return forbidden
+			}
+			if kind == "board-test" && (has(m, "retry") && !c.allMaintainer() || !(g != nil && g.Scope != "connection" && m["source"] == "titanx" || device && m["source"] == nil)) {
 				return forbidden
 			}
 			if kind == "adb-connect" && has(m, "recover_from") || one(kind, "adb-command", "ssh-command", "serial-command", "adb-connect") && g == nil && c.member == nil && !(kind == "adb-connect" && c.share != "") {
@@ -319,14 +332,17 @@ func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *probl
 		if one(n, "adb-connect", "ssh-connect") || n == "task-start" && one(kind, "adb-connect", "ssh-connect") {
 			return &problem{403, "建立 SSH 或 ADB 会话需要板卡授权。请在设备页生成板卡授权。", "board-grant-required"}
 		}
-		if str(m, "target_id") != "" || one(n, "flash-plan", "flash-selection", "flash-stream") || n == "task-start" && (m["resolve_flash_target"] == true || one(kind, "serial-command", "ssh-command", "adb-command", "flash", "nor-backup", "ram-boot") ||
+		serialCase := n == "task-start" && kind == "serial-command" && has(m, "serial_case") && c.portMaintainer() && m["connection_id"] == g.Connection
+		if str(m, "target_id") != "" || one(n, "flash-plan", "flash-selection", "flash-stream") || n == "task-start" && (m["resolve_flash_target"] == true || kind == "serial-command" && !serialCase || one(kind, "ssh-command", "adb-command", "flash", "nor-backup", "ram-boot") ||
 			one(kind, "file-upload", "file-download") && has(m, "channel") && m["channel"] != "serial") {
 			return forbidden
 		}
 		if !noTarget && str(m, "key") == "" {
 			return noKey
 		}
-		delete(m, "serial")
+		if !serialCase {
+			delete(m, "serial")
+		}
 		m["connection_id"] = g.Connection
 	}
 	if g.Fleet != nil && g.Fleet.Allocation != "" {
@@ -413,6 +429,9 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 		}
 		if c.maintainer() {
 			h.Set("X-DeckLab-Device-Maintainer", "1")
+		}
+		if c.portMaintainer() {
+			h.Set("X-DeckLab-Maintainer-Scope", g.Scope)
 		}
 		if c.fleet && n != "task-start" && c.post {
 			h.Set("X-DeckLab-Collaborator", headerJSON(object{"id": g.ID, "name": g.Name}))

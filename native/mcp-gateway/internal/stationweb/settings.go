@@ -12,7 +12,7 @@ import (
 )
 
 func (s *Server) settings(w http.ResponseWriter, r *http.Request, p principal, body object) {
-	if !p.owner {
+	if !p.owner && (!p.allMaintainer() || r.Method != "POST" || r.URL.RawQuery != "" || !titanxBoardAction(body) || !s.current(r, p)) {
 		failure(w, 403, "请先登录工位管理账号", "owner-sign-in-required")
 		return
 	}
@@ -34,7 +34,11 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request, p principal, b
 		failure(w, 503, "当前运行方式未启用系统配置", "")
 		return
 	}
-	if s.titanxSettings(w, r, body) {
+	if s.titanxSettings(w, r, body, p.owner) {
+		return
+	}
+	if !p.owner {
+		failure(w, 403, "此授权不允许读写工位配置", "owner-sign-in-required")
 		return
 	}
 	policy := stationsettings.Policy{Private: (s.admin() != "" || direct(r)) && (r.Header.Get("Authorization") != "" || s.shareCookie(r) == ""), RequireLogin: s.cfg.RequireLogin, Prepare: s.prepareSettings}

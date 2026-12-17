@@ -147,7 +147,8 @@ func caseError(err error) error {
 	return err
 }
 func (s *Station) cases(r request) (int, object, error) {
-	if r.connection != "" || !r.owner && (!caseAgent.MatchString(r.actor) || r.path == "board-test-cases" && !r.maintainLabel) {
+	portList := r.path == "board-test-cases" && r.data == nil && r.q.Get("view") == "" && r.portMaintainer()
+	if r.connection != "" && !portList || !r.owner && (!caseAgent.MatchString(r.actor) || r.path == "board-test-cases" && !r.boardMaintainer() && !portList) {
 		return 403, nil, problem(403, "用例库需要主访问身份或已登记板卡的授权")
 	}
 	if r.path == "team-test-cases" && (r.data != nil || r.q.Get("view") == "authoring") {
@@ -184,9 +185,10 @@ func (s *Station) cases(r request) (int, object, error) {
 		}
 		return 200, reply, caseError(err)
 	}
+	manageLocal := r.owner || r.maintainerScope == "all"
 	if r.data != nil {
-		if !r.owner || r.path != "board-test-cases" {
-			return 403, nil, problem(403, "用例库仅限主访问身份")
+		if !manageLocal || r.path != "board-test-cases" {
+			return 403, nil, problem(403, "修改本地用例需要主访问身份或全设备维护授权")
 		}
 		if s.degrading() {
 			return 503, nil, stationtask.ErrRegistryLost
@@ -213,12 +215,23 @@ func (s *Station) cases(r request) (int, object, error) {
 		return 200, data, caseError(e)
 	}
 	result := object{}
-	if !r.owner {
+	port := false
+	if r.q.Get("key") != "" || !r.owner && r.maintainerScope != "all" {
 		v, e := r.target(s)
-		if e != nil || v.serial() == "" || !v.live() || r.q.Get("connection_id") != v.connection() {
+		if e != nil || !v.live() || r.q.Get("connection_id") != v.connection() {
 			return 409, nil, problem(409, "请选择授权板卡的当前连接")
 		}
-		maps.Copy(result, s.caseAvailability(r.ctx, v))
+		port = v.byPort()
+		if port {
+			if !r.owner && !portList {
+				return 403, nil, problem(403, "当前授权不包含接口用例")
+			}
+			result["channel"] = "serial"
+		} else if v.serial() == "" || r.connection != "" {
+			return 409, nil, problem(409, "请选择已识别板卡或接口模式的当前连接")
+		} else {
+			maps.Copy(result, s.caseAvailability(r.ctx, v))
+		}
 		if !s.current(v) {
 			return 409, nil, problem(409, "当前板卡连接已变化")
 		}
@@ -227,9 +240,12 @@ func (s *Station) cases(r request) (int, object, error) {
 	if e != nil {
 		return 0, nil, e
 	}
-	rows := builtins(r.owner)
+	rows := builtins(manageLocal)
+	if port {
+		rows = rows[:0]
+	}
 	for _, item := range *reply.Cases {
-		rows = append(rows, caseItem(item, r.owner))
+		rows = append(rows, caseItem(item, manageLocal))
 	}
 	result["cases"] = rows
 	// Choose the initial library without making a remote request. An invalid
@@ -371,9 +387,9 @@ func (s *Station) submitCase(r request) (object, error) {
 func (j *job) localCase() (*string, error) {
 	r, a := j.r, &j.admission
 	m := r.data
-	maintainer := r.maintainLabel && caseAgent.MatchString(r.actor)
+	maintainer := r.boardMaintainer() && caseAgent.MatchString(r.actor)
 	if !r.owner && !maintainer && !(strings.HasPrefix(r.actor, "fleet/") && a.Proof != nil) {
-		return nil, problem(403, "板卡用例需要主访问身份、单板维护授权或中心分配授权")
+		return nil, problem(403, "板卡用例需要主访问身份、板卡维护授权或中心分配授权")
 	}
 	if !r.only("case", "case_revision", "rounds", "seconds") {
 		return nil, problem(400, "用例仅接受已保存的用例和轮数或时长")

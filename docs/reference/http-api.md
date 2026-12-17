@@ -195,6 +195,11 @@ body of at most 2 MiB. Supported actions:
   changes preserve the collector. Other changes refuse active tasks, recovery
   holds, transactions and input reservations before restarting the collector.
   Successful activation may change the address/password and disconnect HTTP.
+- An all-device maintainer grant can read a filtered `titanx-status`, add a
+  board with `titanx-add-board`, or pause and resume a board with
+  `titanx-maintain` on an already configured station. These requests cannot
+  change the endpoint, credentials or workstation registration. Other settings
+  actions remain restricted to the owner.
 - `titanx-status` reads the standalone station, configured and applied board
   assignments, the next slot, and platform registration. `titanx-labs` accepts
   `use_saved:true` for the station's configured platform or the explicit
@@ -299,7 +304,7 @@ saved independently and have independent revisions. Control denies Agent and
 web-share credentials before proxying this API.
 
 `GET /api/board-test-cases` lists the built-in cases and saved Shell cases with
-their current revisions. For owners, each built-in case includes ordered
+their current revisions. For owners and all-device maintainers, each built-in case includes ordered
 `step_pairs` of `{command, expected}` describing actions and checks. Legacy
 `steps` text is derived from the same pairs. `POST /api/board-test-cases`
 accepts `{name, commands, timeout}` to create a Shell case. A command entry is
@@ -307,7 +312,8 @@ accepts `{name, commands, timeout}` to create a Shell case. A command entry is
 16 commands, with at most 256 UTF-8 bytes of expected text each. Original
 clients can still send a single `script` instead of `commands`. Include its `id` and
 `revision` to edit it. The total input is limited to 8 KiB, with a per-round timeout
-of 1–180 seconds. A stale revision returns 409. Saving requires owner access.
+of 1–180 seconds. A stale revision returns 409. Saving or deleting requires
+owner access or an all-device maintainer grant.
 Single-board maintainers can list case metadata and test connection availability
 with the authorized device `key` and current `connection_id`.
 To remove a saved Shell case, POST `{action:"delete", id, revision}` to the same
@@ -315,7 +321,7 @@ route. The response gives the removed ID and revision under `deleted`. A missing
 case or changed revision returns 409. Built-in cases and past task records are preserved.
 Start a saved case through `/api/task-start` using `kind:"board-test"`, the
 case ID in `case`, and its revision in `case_revision`. The Go workstation
-accepts a single-board maintainer credential for the current board attachment.
+accepts single-board and all-device maintainer credentials for the current board attachment.
 Use `GET /api/board-test-cases?view=round` with `key`, `serial`, `task_id` and
 `round` to read a local run's original round summary, including rounds outside
 the recent task list. `serial_artifact`, when present, gives the original
@@ -325,7 +331,8 @@ Maintainers use the credential that started the task.
 
 `POST /api/desktop/login-stage` lets the controller of an active Debian setup viewer check whether the greeter has finished. Send the session and active `connection_id`. Use the original Web client ID or single-board maintenance credential. It returns only the login stage.
 
-`GET /api/team-test-cases` lets the owner browse the team catalogue. Use
+`GET /api/team-test-cases` lets the owner and all-device maintainers browse
+the team catalogue. Maintainers select a mapped board for case details. Use
 `view=cases` for the paginated list, `view=groups` for groups, and
 `view=members&id=…` or `view=detail&id=…` for group members or case steps.
 An unconfigured collector returns `{"configured":false}`. To run one reviewed,
@@ -900,7 +907,8 @@ board or port protected for human recovery via `/api/task-recovery`.
 
 ### Saved Shell cases on managed serial ports
 
-The workstation owner can submit one `kind=serial-command` per managed port
+The owner or a maintainer with all-device access or an exact connection
+grant can submit one `kind=serial-command` per managed port
 using its exact `key`, empty `serial`, current `connection_id`, and a unique
 `request_id`. Set `serial_case` to the saved Shell case ID and `revision` to
 the version from `GET /api/board-test-cases`. Omit `command`, `timeout`,
@@ -946,11 +954,20 @@ POST device requests use `key`, expected `serial`, `actor` and optional human
 Each `GET /api/devices` row has a `management_mode`. The default is `board`.
 In `port` mode an active UART has an empty `serial`, a stable key and a fresh
 `connection_id` after each reconnect or explicit swap. A COM-only port supports
-alias addressing in this mode. The owner changes mode with `POST /api/switch-mode`,
-using `actor="web"`, `management_mode="port"` or `"board"` and the observed
+alias addressing in this mode. The owner or an all-device maintainer can change
+mode with `POST /api/switch-mode`. Use `management_mode="port"` or `"board"` and the observed
 `key`, `serial`, `connection_id` and `by_path`. Omit `management_mode` to swap
 the board while retaining the current mode. Read `device_key` and `connection_id`
 from the reply and refresh the inventory before writing again.
+
+Single-board and all-device maintainers can inspect the login policy for a
+current UART via `GET /api/probe-settings`. Only the all-device grant may
+also select `linux` or `manual` via POST. Custom commands require owner access.
+For routine serial identification, submit `kind="identify"` with the current
+attachment and a unique request ID to `/api/task-start`. An unidentified UART
+needs all-device access. Marker creation and archive association require owner
+access. MCP [batch calls](../modules/mcp.md#向多个设备发送命令或运行用例)
+submit a separate request per target to these existing single-device routes.
 
 The owner wiring inventory (`POST /api/control-slots` with `action="list"`)
 keeps `managed_ports` separate from `boards`. To bind a fixed port, use its
@@ -1157,7 +1174,8 @@ plus optional `case_code` and `round`. The DeckLab receipt stores those
 identifiers. The failed-round preview can then list recent matching receipts
 on the original board, including job-wide steps.
 
-A TitanX failed-round link may include `plan`, `job`, and `record` parameters
+In lab mode, owners and all-device maintainers can review and retry a failed
+round on the mapped board. A TitanX link may include `plan`, `job`, and `record` parameters
 after the board serial in the fragment. The board's case library can resolve
 the exact failed case through `GET /api/team-test-cases?view=retry` using
 `plan_id`, `job_id`, and `record_id`. Submitting a TitanX board test can include
@@ -1195,7 +1213,7 @@ partition bytes in `progress.stream.write`. The write sample includes
 | POST `/api/flash-calibrate` | Web owner only. Measurement for a detected K3 target with `target_id`, `target_generation`, `request_id` and optional `system_storage`. The default measures USB and RAM. Set `measure_write: true` to read up to 128 MiB, write the same bytes back and compare a second read. Returns a durable `flash` task with `operation: calibrate`. Its `flash.configuration` holds the measured rates and the tuning used by later flashes of this USB port. An unconfirmed write retains the selected USB and board reservations until human recovery. `action: forget` removes this port's configuration and returns the one now in effect. `GET /api/flash-capabilities` reports `calibrate_supported` and `flash_configuration` |
 | POST `/api/flash-target` | Select `target_id` and expected `target_generation`; reads supported device identity/layout information and rejects a changed or ambiguous target. A board-scoped agent needs an already identified target for its board and the matching execution lease if the board is occupied |
 | GET `/api/flash-capabilities` | `key`, expected `serial`; configured execution location, supported modes and ready artifacts. With `resolve_target=1`, refresh USB presence and return `automatic_target` for the uniquely identified download target of this board. No reset, USB identity probe or storage write |
-| POST `/api/image-prepare` | Prepare a controller-cached image without a connected board. An owner can select a cached image. Single-board maintainers can prepare artifacts owned by their current grant. The `image-prepare` task reports extraction, payload checks and filesystem metadata. |
+| POST `/api/image-prepare` | Prepare a controller-cached image without a connected board. An owner can select a cached image. Single-board and all-device maintainers can prepare artifacts owned by their current grant. The `image-prepare` task reports extraction, payload checks and filesystem metadata. |
 | POST `/api/image-workspace` | Owner access to controller images. `directories` lists local sources. `import` with `path` and `request_id` queues a directory or an archive. Keep the original archive in place and unchanged. The station verifies and references it without making a second copy. For RAM boot, `import-archive` accepts only archives and skips flash preparation (`result.preparation_task` is null). Use `result.artifact.id` for subsequent operations. After a lost reply, call `import-status` with the original path and request ID. Add `archive_only=true` to this lookup if the original action was `import-archive`. |
 | POST `/api/flash-plan` | Supply `artifact_id`, `mode` (`full` or `partitions`), `binding_revision`, `verify`, and optional `reset_after`, `selections` or `target_storage`. Full mode can include `firmware_artifact_id` for an accompanying package or `firmware_table` for a NOR table in the main archive. A BootROM preview can take `loader_source` from the target capabilities. Go stations require owner access, `target_id`, `target_generation` and a stable `request_id`. The response is HTTP 202 with a durable `flash-preview` task. Poll the original `/api/task` for `result.plan` or cancel via `/api/task-cancel`. Identical submissions return the original task. Changed input with the same ID is rejected. Legacy fixed board bindings use `key` and `serial`, and can return a synchronous plan when the request ID is omitted |
 | GET `/api/flash-events` | Task `id` and nonnegative `after` event cursor. Optional `serial` or `target_id` filters the recorded task. Returns bounded events and flash details under the task's original access scope. |
@@ -1205,7 +1223,7 @@ partition bytes in `progress.stream.write`. The write sample includes
 | POST `/api/task-start`, `kind=nor-backup` | Human-only K3 NOR workspace: `target_id`, `target_generation`, `binding_revision` and unique `request_id`; no image or write scope. Loads pinned RAM materials, backs up the entire NOR, then waits for selection in the same `flash` task |
 
 Use `list` to obtain the current workspace revision and member paths.
-Single-board maintainers can list, read, edit, fork and select partition tables
+Single-board and all-device maintainers can list, read, edit, fork and select partition tables
 for uploads owned by the current grant and board. Replacement files and any
 source partition table must also belong to that grant. Each edit creates a new
 artifact under the same grant. Workspace listings use relative member paths and
@@ -1220,7 +1238,7 @@ and input digest and returns HTTP 200 for a match. A lookup never starts an edit
 
 Go 工位支持通过 `POST /api/flash-selection` 的 `action=boot-priority` 修改 K3 的优先启动介质。`id` 指向已完成的设备存储读取任务，`target_generation` 使用该任务结果所给的连接代号。`expected` 和 `value` 使用 `SSD`、`UFS`、`MMC` 或 `USB`，原值为空时 `expected` 使用 `-`。返回 202 及独立修改任务，相同 `request_id` 和内容返回原任务。通过 `GET /api/task` 查看回读和执行状态。
 
-当原刷机任务允许停止回读且正在校验时，任务的发起者可提交 `action=skip-verification`，传入原任务的 `id`、`target_id` 和当前有效的 `target_generation`。单板维护者使用发起任务时的授权。响应返回原任务，最终校验状态以该任务的 `verify_result` 为准。
+当原刷机任务允许停止回读且正在校验时，任务的发起者可提交 `action=skip-verification`，传入原任务的 `id`、`target_id` 和当前有效的 `target_generation`。单板和全设备维护者使用发起任务时的授权。响应返回原任务，最终校验状态以该任务的 `verify_result` 为准。
 
 For the URL flashing disk picker, `kind=nor-backup` accepts `read_system: true` and
 `inventory_only: true` from the owner. The same preparation checks the USB board
@@ -1942,7 +1960,7 @@ The owner can use `action: "secret"` with `{text}` on a certificate-pinned FreeR
 
 `POST /api/desktop/clipboard` requires `key`, `serial`, `connection_id`, `sid` and a frame
 observed within 30 seconds. A browser operator reuses the `client_id` that opened the desktop.
-A single-board maintainer reuses the grant that opened the session on the authorized board. On
+Single-board and all-device maintainers reuse the grant that opened the session on the authorized board. On
 `action: "read"` it returns whether text is available and the text if present.
 Session metadata includes `clipboard.read`, `clipboard.write` and `clipboard.encoding` when the
 provider supports single-request clipboard access.

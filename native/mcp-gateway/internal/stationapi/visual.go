@@ -89,7 +89,7 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 	case "get_visual_case_run":
 		return s.Get(ctx, none, visualRunPath, fields("run_id"))
 	case "get_board_visual_test":
-		return s.Get(ctx, none, visualBoardPath, fields("chat_id", "turn_id", "frame_id"))
+		return s.Get(ctx, none, visualBoardPath, fields("chat_id", "turn_id", "frame_id", "serial"))
 	case "get_visual_case_replay":
 		q := fields("run_id", "case_id", "frame_id")
 		if args["recorded"] == true {

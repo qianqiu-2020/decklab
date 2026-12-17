@@ -491,6 +491,11 @@ async function namedCollaborator() {
   assert.equal(h.byId('collaboration-save').disabled, true);
   h.change('collaboration-name', '同事甲', 'input');
   h.change('collaboration-role', 'maintainer');
+  const notice = /切换接口管理模式.*修改本地用例.*TitanX/;
+  assert.match(h.byId('collaboration-dialog').textContent, notice);
+  h.byId('collaboration-delegate').checked = false;
+  h.byId('collaboration-delegate').emit('change');
+  assert.doesNotMatch(h.byId('collaboration-dialog').textContent, notice);
   h.byId('collaboration-delegate').checked = true;
   h.byId('collaboration-delegate').emit('change');
   await h.click('collaboration-save');
@@ -501,7 +506,14 @@ async function namedCollaborator() {
   await h.click('collaboration-agent');
   assert.equal(h.byId('agent-share-dialog').open, true);
   h.change('agent-share-name', '同事甲的调试 Agent', 'input');
+  h.change('agent-share-role', 'maintainer');
+  assert.match(h.byId('agent-share-dialog').textContent, notice);
+  h.change('agent-share-scope', 'device');
+  assert.doesNotMatch(h.byId('agent-share-dialog').textContent, notice);
+  h.change('agent-share-scope', 'all');
+  assert.match(h.byId('agent-share-dialog').textContent, notice);
   h.change('agent-share-role', 'operator');
+  assert.doesNotMatch(h.byId('agent-share-dialog').textContent, notice);
   await h.click('agent-share-create');
   assert.equal(h.document.getElementById('agent-share-flash-guide'), null);
   assert.equal(h.grants[0].name, '同事甲的调试 Agent');

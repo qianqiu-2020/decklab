@@ -155,8 +155,14 @@ func TestCaseMCPScope(t *testing.T) {
 	a := Attachment{Key: "demo", Serial: "board", Connection: "current"}
 	calls := 0
 	server := InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
 		q := r.URL.Query()
+		if r.URL.Path == "/api/team-test-cases" && q.Get("view") == "cases" && q.Get("key") == "" {
+			// The authenticated Web layer decides if this is a station grant.
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"error":"board selector required"}`)
+			return
+		}
+		calls++
 		if q.Get("serial") != "board" || q.Get("connection_id") != "current" || q.Get("key") != "demo" {
 			t.Error("missing attachment")
 		}
@@ -168,7 +174,7 @@ func TestCaseMCPScope(t *testing.T) {
 			t.Fatal(name)
 		}
 		if _, e := agent.Case(t.Context(), a, name, Object{}); e == nil {
-			t.Fatal("owner check missing")
+			t.Fatalf("station-only action %s accepted a board attachment", name)
 		}
 	}
 	if _, e := agent.Case(t.Context(), Attachment{}, "list_team_test_cases", Object{}); e == nil {

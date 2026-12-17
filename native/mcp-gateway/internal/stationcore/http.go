@@ -31,6 +31,7 @@ type request struct {
 	share                                         string
 	principal                                     *principal
 	path, actor, client, connection               string
+	maintainerScope                               string
 	generation                                    int64
 	owner, scoped, maintainLabel, flashMaintainer bool
 	allFlash, desktopMaintainer, caseAuthor       bool
@@ -38,6 +39,13 @@ type request struct {
 	q                                             url.Values
 	data                                          object
 	ctx                                           context.Context
+}
+
+func (r request) boardMaintainer() bool {
+	return r.maintainLabel || r.maintainerScope == "all"
+}
+func (r request) portMaintainer() bool {
+	return r.maintainerScope == "all" || r.maintainerScope == "connection"
 }
 
 func text(m object, k string) string { v, _ := m[k].(string); return v }
@@ -106,7 +114,7 @@ func parseRequest(r *http.Request) (request, error) {
 	bad := problem(400, "invalid collector request")
 	// The local Web service supplies exactly one identity. Reject ambiguous
 	// headers rather than falling back to a default principal.
-	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin", "Owner", "Case-Author", "Case-Debug"} {
+	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin", "Owner", "Case-Author", "Case-Debug", "Maintainer-Scope", "Device-Maintainer"} {
 		if len(r.Header.Values("X-DeckLab-"+key)) > 1 || len(r.Header.Values("X-Seriald-"+key)) != 0 {
 			return request{}, bad
 		}
@@ -184,6 +192,15 @@ func parseRequest(r *http.Request) (request, error) {
 	req.allFlash = req.flashMaintainer && !req.maintainLabel && req.connection == "" && r.Header.Get("X-DeckLab-Flash-All") == "1"
 	req.scoped = r.Header.Get("X-DeckLab-Owner") == "0"
 	req.owner = req.member == nil && req.share == "" && req.actor == "web" && req.connection == "" && r.Header.Get("X-DeckLab-Grant-Generation") == "" && r.Header.Get("X-DeckLab-Owner") == "1"
+	if scope := r.Header.Get("X-DeckLab-Maintainer-Scope"); scope != "" {
+		if !caseAgent.MatchString(req.actor) || req.actor != r.Header.Get("X-DeckLab-Actor") || req.maintainLabel ||
+			r.Header.Get("X-DeckLab-Grant-Generation") == "" || r.Header.Get("X-DeckLab-Owner") == "1" ||
+			req.member != nil || req.share != "" || r.Header.Get("X-DeckLab-Case-Author") != "" || r.Header.Get("X-DeckLab-Case-Debug") != "" ||
+			(scope != "all" && scope != "connection") || (scope == "connection") != (req.connection != "") {
+			return req, bad
+		}
+		req.maintainerScope = scope
+	}
 	if value := r.Header.Get("X-DeckLab-Case-Author"); value != "" {
 		if value != "1" || req.path != "team-test-cases" || !req.scoped || !caseAgent.MatchString(req.actor) || req.connection != "" ||
 			r.Header.Get("X-DeckLab-Grant-Generation") == "" || req.member != nil || req.share != "" || req.flashMaintainer || req.desktopMaintainer || req.maintainLabel ||

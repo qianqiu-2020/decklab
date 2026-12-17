@@ -25,7 +25,7 @@ func (s *Server) visualBoard(ctx context.Context, p principal, params object) (o
 		return nil, visualError(400, "请选择在线板卡及当前连接")
 	}
 	target := stationagent.Board{Key: key, ConnectionID: conn}
-	if !p.owner {
+	if !p.owner && !p.allMaintainer() {
 		if p.grant == nil || p.grant.Scope != "device" || p.grant.Serial == "" {
 			return nil, visualError(403, "需要板卡设备授权")
 		}
@@ -38,7 +38,7 @@ func (s *Server) visualBoard(ctx context.Context, p principal, params object) (o
 	if e != nil {
 		return nil, e
 	}
-	if str(row, "serial") == "" {
+	if str(row, "serial") == "" || has(params, "serial") && params["serial"] != row["serial"] {
 		return nil, visualError(409, "板卡身份或当前连接已变化")
 	}
 	return object{"key": key, "connection_id": conn, "serial": row["serial"], "label": row["label"], "hostname": row["hostname"]}, nil
@@ -85,10 +85,13 @@ func (s *Server) visualBind(r *http.Request, p principal, board object) stationv
 				return visualError(503, "临时授权回收待核对")
 			}
 		} else {
-			if p.grant == nil || p.grant.Serial != board["serial"] || p.grant.Scope != "device" {
+			if !p.allMaintainer() && (p.grant == nil || p.grant.Serial != board["serial"] || p.grant.Scope != "device") {
 				return nil, denied
 			}
 			g = *p.grant
+			// Keep the original grant for revocation checks. Only the local
+			// operation is pinned to the live board selected above.
+			g.Serial = str(board, "serial")
 			b.Check = func(ctx context.Context) error {
 				if !s.agentCurrent(ctx, original, p) {
 					return denied

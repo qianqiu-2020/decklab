@@ -117,8 +117,9 @@ func switchWiring(hardware object, v view, q stationtask.SwitchRequest) (bool, e
 }
 
 func (s *Station) prepareSwitch(r request) (object, error) {
-	if actor, has := r.data["actor"]; r.actor != "web" || has && actor != "web" || r.connection != "" || r.generation != 0 {
-		return nil, problem(403, "只有主访问身份可以准备换板")
+	maintainer := r.maintainerScope == "all" && caseAgent.MatchString(r.actor)
+	if actor, has := r.data["actor"]; !(maintainer || r.actor == "web" && r.generation == 0) || has && actor != r.actor || r.connection != "" {
+		return nil, problem(403, "准备换板需要主用户或全设备维护权限")
 	}
 	s.scan.Lock()
 	defer s.scan.Unlock()
@@ -129,10 +130,10 @@ func (s *Station) prepareSwitch(r request) (object, error) {
 	}
 	a := v.a
 	mode, change := r.data["management_mode"]
-	q := stationtask.SwitchRequest{Action: "check", Serial: v.serial(), Path: a.port.Key, Connection: a.id, Pending: randomID()}
+	q := stationtask.SwitchRequest{Action: "check", Actor: r.actor, Serial: v.serial(), Path: a.port.Key, Connection: a.id, Pending: randomID()}
 	if change || v.byPort() {
-		if !r.owner {
-			return nil, problem(403, "仅主访问身份可更改接口管理模式")
+		if !r.owner && !maintainer {
+			return nil, problem(403, "更改接口管理模式需要主用户或全设备维护权限")
 		}
 		if text(r.data, "by_path") != a.port.Key || text(r.data, "key") != v.key() || a.controllerReady() || a.inspecting.Load() {
 			return nil, stale

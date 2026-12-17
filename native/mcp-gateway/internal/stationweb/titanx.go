@@ -94,7 +94,49 @@ func titanXInstalledWorker(w stationcases.Workbench, version string) string {
 	}
 	return stationtitanx.LinuxWorker("/")
 }
-func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body object) bool {
+
+// Only operations on an existing station binding may be delegated. Keep the
+// settings document, platform credentials and connection changes owner-only.
+func titanxBoardAction(body object) bool {
+	allowed := []string{"action", "actor"}
+	switch str(body, "action") {
+	case "titanx-status":
+	case "titanx-add-board":
+		allowed = append(allowed, "revision", "node_id", "lab_id", "serial", "project", "slot", "com")
+	case "titanx-maintain":
+		if !one(str(body, "operation"), "pause", "resume") {
+			return false
+		}
+		allowed = append(allowed, "revision", "operation", "slot", "serial")
+	default:
+		return false
+	}
+	for k := range body {
+		if !one(k, allowed...) {
+			return false
+		}
+	}
+	return !has(body, "actor") || body["actor"] == "decklab-mcp"
+}
+
+func titanxBoardStatus(data object) object {
+	out := object{}
+	for _, k := range []string{
+		"configured", "personal", "node_id", "lab_id", "slots", "first_com", "revision", "paused_slots",
+		"applied_slots", "worker_state", "registered", "reported_slots", "board_states", "local_board_states",
+		"reported_channels", "platform_state", "next_slot", "default_project", "available_boards",
+	} {
+		if v, ok := data[k]; ok {
+			out[k] = v
+		}
+	}
+	if has(data, "platform_error") {
+		out["platform_error"] = "无法确认 TitanX 平台状态，请联系工位主用户核对接入"
+	}
+	return out
+}
+
+func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body object, owner bool) bool {
 	action := str(body, "action")
 	if !one(action, "titanx-status", "titanx-labs", "titanx-initialize", "titanx-add-board", "titanx-maintain") {
 		return false
@@ -109,6 +151,10 @@ func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body obj
 	if base == "" || worker == "" {
 		if action == "titanx-status" {
 			if status := s.titanxInstallStatus(r); status != nil {
+				if !owner {
+					status["local_install"] = false
+					delete(status, "error")
+				}
 				reply(w, 200, object{"component": status})
 				return true
 			}
@@ -129,6 +175,10 @@ func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body obj
 	var invalid *stationtitanx.Error
 	switch {
 	case e == nil:
+		if !owner {
+			reply(w, 200, titanxBoardStatus(data))
+			return true
+		}
 		if action == "titanx-status" && data["personal"] != true && !stationtitanx.SupportsPersonal(worker) {
 			delete(data, "personal_setup")
 			data["personal_supported"] = false

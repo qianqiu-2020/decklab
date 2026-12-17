@@ -54,6 +54,8 @@ const maxBoardResultBytes = 65536
 var boardUSBPort = regexp.MustCompile(`^(?:[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9]*)*|win-[0-9a-f]{32})$`)
 
 type boardAdmission struct {
+	IdentifyMaintainer   bool `json:"identify_maintainer,omitempty"`
+	SerialCaseMaintainer bool `json:"serial_case_maintainer,omitempty"`
 	desktopAdmission
 	Port               *PortTarget             `json:"managed_port,omitempty"`
 	Kind               string                  `json:"kind"`
@@ -91,6 +93,8 @@ type boardTransition struct {
 }
 
 type boardTaskBinding struct {
+	IdentifyMaintainer   bool                    `json:"identify_maintainer,omitempty"`
+	SerialCaseMaintainer bool                    `json:"serial_case_maintainer,omitempty"`
 	Port                 *PortTarget             `json:"managed_port,omitempty"`
 	Attempt              string                  `json:"attempt_id"`
 	LeaseID              string                  `json:"board_lease_id"`
@@ -140,6 +144,10 @@ func validBoardCommandPort(kind, port, serial string) bool {
 }
 
 func (binding boardTaskBinding) valid(serial, kind string) bool {
+	if binding.IdentifyMaintainer && (kind != uartIdentifyKind || binding.Identify == nil || binding.Identify.BootMarker != "" || binding.Identify.ResetSlot != "" || binding.Association != nil) ||
+		binding.SerialCaseMaintainer && (kind != serialBoardTask || binding.Port == nil) {
+		return false
+	}
 	if binding.Port != nil {
 		return binding.Port.valid(kind) && serial == "" && requestIDPattern.MatchString(binding.Attempt) &&
 			binding.LeaseID == "" && binding.LeaseRevision == 0 && binding.USBPort == "" && !binding.Offline &&
@@ -283,6 +291,13 @@ func boardValidateTarget(ctx context.Context, tx *sql.Tx, serial, connection str
 }
 
 func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktopAdmissionResult, error) {
+	if req.IdentifyMaintainer && (req.Kind != uartIdentifyKind || !boardGrantActor.MatchString(req.Actor) || req.Identify == nil ||
+		req.Identify.BootMarker != "" || req.Identify.ResetSlot != "" || req.Association != nil) {
+		return desktopAdmissionResult{}, invalidUARTIdentify
+	}
+	if req.SerialCaseMaintainer && (req.Kind != serialBoardTask || req.Port == nil || !boardGrantActor.MatchString(req.Actor)) {
+		return desktopAdmissionResult{}, &QueueFailure{403, "invalid port case grant"}
+	}
 	if req.DownloadMaintainer && (!req.ResolveDownload || !boardGrantActor.MatchString(req.Actor)) {
 		return desktopAdmissionResult{}, &QueueFailure{403, "download target resolution requires a board maintainer grant"}
 	}
@@ -328,7 +343,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 	}
 	if req.Identify != nil || req.Kind == uartIdentifyKind {
-		if !validUARTTaskTarget(req.Kind, req.Serial, req.Proof != nil) || req.Actor != "web" ||
+		if !validUARTTaskTarget(req.Kind, req.Serial, req.Proof != nil) || req.Actor != "web" && !req.IdentifyMaintainer ||
 			req.Offline || req.ResolveDownload || req.Remote != nil || req.SlotControl != nil || req.CaseRun != nil ||
 			req.Identify == nil || !req.Identify.valid() || !taskReceiptID.MatchString(req.ConnectionID) {
 			return desktopAdmissionResult{}, invalidUARTIdentify
@@ -545,7 +560,8 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 		accepted := boardTaskBinding{Attempt: req.RequestID, USBPort: req.USBPort, Offline: req.Offline, Remote: req.Remote, Identify: req.Identify,
 			ResolveDownload: req.ResolveDownload, CaseRun: caseRun, SlotControl: req.SlotControl,
-			Association: association, SerialRescue: req.SerialRescue, USBOnly: req.DownloadUSBOnly, Port: req.Port}
+			Association: association, SerialRescue: req.SerialRescue, USBOnly: req.DownloadUSBOnly, Port: req.Port,
+			IdentifyMaintainer: req.IdentifyMaintainer, SerialCaseMaintainer: req.SerialCaseMaintainer}
 		if req.Proof != nil {
 			accepted.LeaseID, accepted.LeaseRevision = req.Proof.ID, req.Proof.Generation
 		}

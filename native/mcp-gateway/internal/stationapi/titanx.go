@@ -13,7 +13,9 @@ func TitanXTool(name string) bool {
 	return false
 }
 func (s *Session) TitanX(ctx context.Context, name string, args Object) (Object, error) {
-	if s.actor != "web" {
+	// The embedded Web handler rechecks the actual grant and station
+	// revision. Never forward a configuration or credentials for a delegate.
+	if s.actor != "web" && (s.actor != "decklab-mcp" || name != "get_titanx_station" && name != "add_titanx_board" && name != "set_titanx_board_participation") {
 		return nil, errOwner
 	}
 	fields := func(keys ...string) Object {

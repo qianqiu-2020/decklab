@@ -198,7 +198,7 @@ func (d *desktopSession) public(r request) object {
 		if d.autoUSB {
 			m["auto_usb"] = true
 		}
-		if clip := d.clipboard(); !reservedDesktop.MatchString(d.id) && clip != nil && (r.actor == "web" || r.maintainLabel) {
+		if clip := d.clipboard(); !reservedDesktop.MatchString(d.id) && clip != nil && (r.actor == "web" || r.boardMaintainer()) {
 			m["clipboard"] = object{"read": clip["read"] == true, "write": clip["discrete_write"] == true, "encoding": clip["encoding"]}
 		}
 	}
@@ -345,8 +345,8 @@ func (s *Station) desktopRoute(r request) (int, object, error) {
 		data, e := s.configureDesktop(r, v)
 		return 200, data, e
 	case "preview":
-		if r.actor != "web" && !r.maintainLabel {
-			return 403, nil, problem(403, "旁观桌面需要网页协作权限或单板维护授权")
+		if r.actor != "web" && !r.boardMaintainer() {
+			return 403, nil, problem(403, "旁观桌面需要网页协作权限或板卡维护授权")
 		}
 		if r.q.Get("serial") == "" || r.q.Get("connection_id") == "" || !v.live() {
 			return 409, nil, problem(409, "旁观桌面需要确认板号和当前连接")
@@ -358,8 +358,8 @@ func (s *Station) desktopRoute(r request) (int, object, error) {
 		return 404, nil, problem(404, "此设备未配置可用的图形接入")
 	}
 	if route == "quick-open" || route == "login-stage" {
-		if r.actor != "web" && (!r.maintainLabel || text(r.data, "connection_id") == "") {
-			return 403, nil, problem(403, "自动连接需要单板维护授权和当前连接")
+		if r.actor != "web" && (!r.boardMaintainer() || text(r.data, "connection_id") == "") {
+			return 403, nil, problem(403, "自动连接需要板卡维护授权和当前连接")
 		}
 	}
 	if route == "open" || route == "quick-open" {
@@ -464,7 +464,7 @@ func (s *Station) desktopList(r request, v view, c object, rev string) (object, 
 	for _, k := range []string{"provider", "display", "display_kind"} {
 		data[k] = display[k]
 	}
-	if r.actor != "web" && r.maintainLabel {
+	if r.actor != "web" && r.boardMaintainer() {
 		data["quick_connect"] = v.live() && stationadb.Executable() != "" && stationdesktop.Eligible(c, stationdesktop.Hosts(v.b.info))
 	}
 	return data, nil

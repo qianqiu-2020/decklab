@@ -23,7 +23,7 @@ func workbench(doc Object) Object {
 	if has(doc, "open_access") || has(doc, "share_enabled") {
 		actions["web_sharing"] = doc["open_access"] == true || doc["share_enabled"] == true
 	}
-	return Object{"version": doc["version"], "package_version": textOr(doc, "package_version", str(doc, "version")), "grant_scope": doc["grant_scope"], "grant_expires": doc["grant_expires"], "fleet_allocation_id": doc["fleet_allocation_id"], "workbench_actions": actions}
+	return Object{"version": doc["version"], "package_version": textOr(doc, "package_version", str(doc, "version")), "grant_scope": doc["grant_scope"], "grant_role": doc["grant_role"], "grant_expires": doc["grant_expires"], "fleet_allocation_id": doc["fleet_allocation_id"], "workbench_actions": actions}
 }
 
 func pick(m Object, keys ...string) Object {
@@ -68,6 +68,14 @@ func (s *Session) manage(ctx context.Context, a Attachment, name string, args Ob
 		return s.Post(ctx, a, "/api/log-alias", pick(args, "kind", "name", "alias"))
 	case "confirm_task_recovery":
 		return s.confirmTask(ctx, args)
+	case "get_probe_settings", "set_probe_settings":
+		if a.Key == "" || a.Connection == "" || args["connection_id"] != a.Connection {
+			return nil, errors.New(staleConnection)
+		}
+		if name == "get_probe_settings" {
+			return s.Get(ctx, a, "/api/probe-settings", nil)
+		}
+		return s.Post(ctx, a, "/api/probe-settings", Object{"mode": args["mode"], "command": str(args, "command")})
 	}
 	if s.actor != "web" {
 		return nil, errors.New("forbidden: Station owner access required")
@@ -109,14 +117,6 @@ func (s *Session) manage(ctx context.Context, a Attachment, name string, args Ob
 		return s.Get(ctx, none, "/api/device-preferences", nil)
 	case "change_device_preferences":
 		return s.Post(ctx, none, "/api/device-preferences", pick(args, "action", "configuration", "revision"))
-	case "get_probe_settings", "set_probe_settings":
-		if a.Key == "" || a.Connection == "" || args["connection_id"] != a.Connection {
-			return nil, errors.New(staleConnection)
-		}
-		if name == "get_probe_settings" {
-			return s.Get(ctx, a, "/api/probe-settings", nil)
-		}
-		return s.Post(ctx, a, "/api/probe-settings", Object{"mode": args["mode"], "command": str(args, "command")})
 	case "list_agent_grants":
 		return s.Get(ctx, none, "/api/agent-grants", nil)
 	case "create_agent_grant":
@@ -168,10 +168,24 @@ func (s *Session) rename(ctx context.Context, a Attachment, args Object) (Object
 	return s.Post(ctx, a, "/api/label", Object{"label": args["label"], "serial": a.Serial})
 }
 func (s *Session) replace(ctx context.Context, a Attachment, args Object) (Object, error) {
-	if s.actor != "web" || a.Serial == "" || a.Connection == "" || args["confirmed"] != true || args["connection_id"] != a.Connection {
-		return nil, errors.New("Board replacement requires owner confirmation and the registered board's current connection")
+	if a.Key == "" || a.Connection == "" || args["confirmed"] != true || args["connection_id"] != a.Connection {
+		return nil, errors.New("Confirm the original physical device and its current connection_id before changing its binding")
 	}
-	return s.Post(ctx, a, "/api/switch-mode", Object{})
+	body := Object{"serial": a.Serial}
+	port := a.Row["management_mode"] == "port"
+	if mode, change := args["management_mode"]; change || port {
+		path := str(a.Row, "by_path")
+		if path == "" || change && (mode != "board" && mode != "port" || (mode == "port") == port) {
+			return nil, errors.New("Review the current port and select a different management_mode (board or port)")
+		}
+		body["by_path"] = path
+		if change {
+			body["management_mode"] = mode
+		}
+	} else if a.Serial == "" {
+		return nil, errors.New("Select an identified board for replacement or choose management_mode=port")
+	}
+	return s.Post(ctx, a, "/api/switch-mode", body)
 }
 
 func revisionValue(v any) float64 {

@@ -20,6 +20,11 @@ func toolError(message string) *mcp.CallToolResult {
 }
 
 func toolFailure(err error) *mcp.CallToolResult {
+	fields, message := failureDetails(err)
+	return &mcp.CallToolResult{IsError: true, StructuredContent: fields, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
+}
+
+func failureDetails(err error) (stationapi.Object, string) {
 	code, message, hint := "tool-error", err.Error(), ""
 	plain := message
 	fields := stationapi.Object{}
@@ -35,7 +40,7 @@ func toolFailure(err error) *mcp.CallToolResult {
 		if c, _ := f.Detail["code"].(string); c != "" {
 			code = c
 		}
-		for _, k := range []string{"field", "blocking_task_id", "target_id", "target_generation", "available"} {
+		for _, k := range []string{"field", "blocking_task_id", "target_id", "target_generation", "available", "outcome", "written", "task_id"} {
 			if v, ok := f.Detail[k]; ok {
 				fields[k] = v
 			}
@@ -64,7 +69,7 @@ func toolFailure(err error) *mcp.CallToolResult {
 	if hint != "" {
 		message += " " + hint
 	}
-	return &mcp.CallToolResult{IsError: true, StructuredContent: fields, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
+	return fields, message
 }
 
 // Only run this diagnostic after the full schema rejected the request. Use
@@ -78,6 +83,15 @@ func invalidArguments(name string, schema *jsonschema.Schema, instance any) *mcp
 }
 
 func argumentProblem(s *jsonschema.Schema, value any, prefix string) (string, string) {
+	if items, ok := value.([]any); ok && s.Items != nil {
+		if check, err := s.Items.Resolve(nil); err == nil {
+			for i, v := range items {
+				if check.Validate(v) != nil {
+					return argumentProblem(s.Items, v, fmt.Sprintf("%s[%d].", strings.TrimSuffix(prefix, "."), i))
+				}
+			}
+		}
+	}
 	if m, ok := value.(map[string]any); ok {
 		// An optional object (such as get_flash_events.target) can be
 		// wrapped in anyOf with null. Diagnose its fields, not the wrapper.
@@ -91,6 +105,13 @@ func argumentProblem(s *jsonschema.Schema, value any, prefix string) (string, st
 		for _, name := range s.Required {
 			if _, has := m[name]; !has {
 				return prefix + name, "is required"
+			}
+		}
+		if _, batch := m["targets"]; !batch && s.Properties["targets"] != nil && s.Else != nil {
+			for _, name := range s.Else.Required {
+				if _, has := m[name]; !has {
+					return prefix + name, "is required for a single target"
+				}
 			}
 		}
 		if prefix == "target." && len(s.AnyOf) > 0 {

@@ -20,6 +20,51 @@ import (
 	"decklab/mcp-gateway/internal/stationadb"
 )
 
+func TestTeamLibraryMaintenanceScope(t *testing.T) {
+	// Use the fixture's private workbench, even on an installed workstation.
+	t.Setenv("DECKLAB_TEST_PLATFORM_URL", "")
+	t.Setenv("DECKLAB_TEST_PLATFORM_TOKEN_FILE", "")
+	f := apiStation(t, false)
+	for _, view := range []string{"cases", "groups", "members&id=1", "detail&id=1", "authoring"} {
+		req := httptest.NewRequest("GET", "/api/team-test-cases?view="+view, nil)
+		req.Header.Set("X-DeckLab-Actor", "shared-agent/1234567890abcdef")
+		req.Header.Set("X-DeckLab-Owner", "0")
+		req.Header.Set("X-DeckLab-Grant-Generation", "0")
+		req.Header.Set("X-DeckLab-Maintainer-Scope", "all")
+		got, err := parseRequest(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if view == "detail&id=1" {
+			if !got.teamDeviceScope() {
+				t.Fatal("case detail must remain associated with a mapped board")
+			}
+			continue
+		}
+		rec := httptest.NewRecorder()
+		f.s.ServeHTTP(rec, req)
+		if view == "authoring" {
+			if rec.Code != 403 {
+				t.Fatalf("station grant must not allow authoring: %d", rec.Code)
+			}
+			continue
+		}
+		var result object
+		if got.teamDeviceScope() || rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil || result["configured"] != false {
+			t.Fatalf("%s: status %d, expected an unconfigured local fixture", view, rec.Code)
+		}
+		req.Header.Set("X-DeckLab-Device-Maintainer", "1")
+		if _, err := parseRequest(req); err == nil {
+			t.Fatal("conflicting scopes accepted")
+		}
+		req.Header.Del("X-DeckLab-Maintainer-Scope")
+		subset, err := parseRequest(req)
+		if err != nil || !subset.teamDeviceScope() {
+			t.Fatal("single-board grant must not browse the station library", err)
+		}
+	}
+}
+
 func TestCaseAuthorCollectorIdentity(t *testing.T) {
 	const path = "/api/team-test-cases"
 	for _, tc := range []struct {

@@ -3,9 +3,12 @@
 package stationweb
 
 import (
-	"decklab/mcp-gateway/internal/stationsettings"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationsettings"
 )
 
 func TestTitanXSettingsBoundaries(t *testing.T) {
@@ -23,6 +26,49 @@ func TestTitanXSettingsBoundaries(t *testing.T) {
 		call(t, s, bearer(request("/api/settings", body), "fixture-worker"), 403)
 		call(t, s, bearer(request("/api/settings?target=backend", body), s.admin()), 400)
 		call(t, s, bearer(request("/api/settings", body), s.admin()), 409)
+	}
+}
+
+func TestTitanXDelegatedOperationsDoNotGrantSettingsAccess(t *testing.T) {
+	svc := stationsettings.New(t.TempDir(), "web")
+	svc.OverrideDefaults(map[string]string{"BASE": ""})
+	s := fixture(t, nil, func(c *Config) {
+		c.Settings, c.Password = svc, "fixture-owner"
+	})
+	maint := issue(t, s, "all", "maintainer")
+	for _, g := range []struct{ scope, role string }{
+		{"all", "operator"}, {"all", "observer"}, {"device", "maintainer"}, {"connection", "maintainer"},
+	} {
+		token := issue(t, s, g.scope, g.role)
+		call(t, s, bearer(request("/api/settings", `{"action":"titanx-status"}`), token), 403)
+	}
+	for _, body := range []string{
+		`{"action":"titanx-status","actor":"decklab-mcp"}`,
+		`{"action":"titanx-add-board","slot":1,"serial":"ok","revision":"rev","node_id":"station"}`,
+		`{"action":"titanx-maintain","operation":"resume","revision":"rev","slot":1,"serial":"ok"}`,
+		`{"action":"titanx-maintain","operation":"pause","revision":"rev","slot":1,"serial":"ok"}`,
+	} {
+		// Reaches the unavailable-component check, without consulting a real station.
+		call(t, s, bearer(request("/api/settings", body), maint), 409)
+	}
+	for _, body := range []string{
+		"", "{}", `{"action":"export"}`, `{"action":"titanx-status","actor":"web"}`,
+		`{"action":"titanx-initialize"}`, `{"action":"titanx-labs"}`,
+		`{"action":"titanx-add-board","configuration":{}}`,
+		`{"action":"titanx-maintain","operation":"pause","connection":{}}`,
+		`{"action":"titanx-maintain","operation":"connection"}`,
+		`{"action":"titanx-maintain","operation":"disconnect"}`,
+	} {
+		call(t, s, bearer(request("/api/settings", body), maint), 403)
+	}
+	private := object{"connection": "private", "platform_error": "private", "personal_setup": "private", "boards": "private", "slots": object{"1": "ok"}, "revision": "rev"}
+	private["available_boards"] = []object{{"serial": "candidate"}}
+	private["applied_slots"] = object{"1": "ok"}
+	view := titanxBoardStatus(private)
+	raw, _ := json.Marshal(view)
+	if strings.Contains(string(raw), "private") || view["revision"] != "rev" || view["slots"] == nil || view["platform_error"] == nil ||
+		view["applied_slots"] == nil || view["available_boards"] == nil {
+		t.Errorf("unexpected status: %s", raw)
 	}
 }
 func TestTitanXCollectorLink(t *testing.T) {
