@@ -1,5 +1,13 @@
 # Repository Guidelines
 
+## Check the impact of a change
+
+Start with the user's workflow. Trace the request from each affected entry point through authorization, task admission and execution to the result the user sees. Check what happens on refresh, reconnect, cancellation and a lost response. Query the original request before retrying an operation with an unknown outcome.
+
+- For shared behavior, compare the Web UI, HTTP, MCP and CLI where supported. Keep tool descriptions, schemas, access tests, examples and the [flash guide](.claude/skills/decklab-flash/SKILL.md) in sync with the relevant handlers.
+- When extending one platform or chip, run the same scenarios against its counterpart. For flashing, cover local and URL sources, system only, firmware only and both, including separate firmware archives where supported. Verify the selected disk, board serial, USB generation and per-medium receipts. Test old components with the capability absent.
+- Use one set of cases for common behavior. Explain deliberate differences and test that unsupported choices fail safely. Keep simulated results, real-device observations and untested paths distinct.
+
 ## Project Structure & Module Organization
 
 The native workstation lives in `native/mcp-gateway/`. The Go entry point dispatches collector, Web, agent, administration and CLI commands. Ubuntu installs it as `decklab-mcp-gateway` behind the command wrappers. Windows installs it as `decklab.exe`. The Web process handles HTTP and MCP with the same authorization and board operations. Keep task admission, reservations and receipts in the collector. See `internal/stationweb`, `internal/stationapi`, `internal/stationcore` and `internal/stationtask` in that module.
@@ -13,7 +21,8 @@ Web, collector and Agent processes run on the same host and ship together. Remot
 Run `npm --prefix frontend ci` to install the locked frontend dependencies and `python3 tools/dev.py` for the source development loop. Use `python3 tools/demo_station.py --port 0` for an isolated Go fixture with simulated boards. For a packaged native demo, run `decklab-demo` on Ubuntu or `.\decklab.exe demo` from the Windows installation directory. Use the real collector only on an idle development host. Run the checks related to your changes before packaging.
 
 - `python3 -m unittest discover -s tests` runs packaging, compatibility and integration tests. The packaged-station checks use the `DECKLAB_TEST_*` paths set in `.github/workflows/ci.yml`.
-- `node tests/frontend.test.js` runs frontend tests.
+- `python3 tools/check_changes.py --list` previews targeted checks. Run without `--list` for quick feedback, then cover affected callers and integration paths using [the full checks](CONTRIBUTING.md#development-checks).
+- `node tests/frontend.test.js` runs frontend tests. For flashing, also run `node tests/flashing.test.js` and `node tools/browser_smoke.js --fast-source-only`.
 - `npm --prefix frontend run check` checks TypeScript. `node tests/share.test.js` and `node tools/demo_smoke.js --share-only` cover browser sharing and MCP access configuration.
 - Run `go test -p=1 ./...` from the affected Go module. In `native/mcp-gateway/`, also run `go test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod ./...` to exercise the native workstation build.
 - Update `native/mcp-gateway/mcp-catalog.json` together with the Go handlers and access tests. `python3 tools/contract_snapshot.py` checks the tool and route inventory. Review every difference before refreshing `tests/contracts/station-contract.json`.
@@ -24,21 +33,9 @@ Run `npm --prefix frontend ci` to install the locked frontend dependencies and `
 
 See the [build guide](docs/development/complete-build.md) for Linux and Windows package commands, reviewed inputs and clean build procedures.
 
-Local Debian packages go directly in `dist/`, using versioned filenames such as
-`decklab_1.7.5~web8_amd64.deb`; do not create a per-build delivery subdirectory.
-Keep build inputs and diagnostic records separate from the delivered packages.
+Put versioned local Debian packages directly in `dist/`. Keep inputs and diagnostic records separate. Use a dedicated temporary directory per run. When resuming, inspect existing containers, mounts and temporary paths before creating another fixture.
 
-When a local test or package check ends, stop the test processes and remove the
-temporary virtual disks, extracted runtimes, and extra installer copies created
-for that run. Keep the exact source revision, artifact checksums, and a concise
-verification record. Retain an active or unique failure fixture only while a
-follow-up still needs it, and record that dependency with the results.
-
-Put generated build and test data in a dedicated temporary directory, with
-teardown on success and failure. On resuming an interrupted run, check its
-containers, mounts, and temporary paths before creating another fixture. At the
-end, verify that the temporary resources were released and that any retained
-artifact is still needed by an active test, release, or rollback.
+On success or failure, stop the test processes and remove the run's containers, mounts, virtual disks, extracted runtimes and extra installer copies. Verify cleanup. Keep the source revision, artifact checksums and a short verification record. Document any remaining dependency on a fixture or package for reproduction, an active test, release or rollback.
 
 ## Coding Style & Naming Conventions
 
@@ -62,9 +59,11 @@ History uses concise, action-oriented Chinese subjects prefixed with `decklab:` 
 
 ## Branches & Releases
 
+When integrating workspaces, run `git worktree list`, check status in each tree and compare its tip with `main` using `git log --left-right --cherry-pick --oneline main...HEAD` from that tree. Include detached checkouts. Inspect pending files separately, preserve unrelated work and verify the final candidate contains the intended changes. Recheck the tips before tagging.
+
 Keep a single long-lived branch, `main`; GitHub `main` must always fast-forward to it and is never force-pushed. Do not create `release/*` or version-named branches (such as `decklab-1.17.40`). A release is an annotated `v<version>` tag on a `main` commit, following [the release guide](docs/operations/release.md). For isolated release acceptance use `git worktree add --detach` and remove the worktree once the release is published. Delete short-lived task branches after they merge. Push tags one by one, never with `--tags`; local archive tags stay local.
 
-Both channels build from the same public commit. Keep private packaging inputs outside the repository. Use `tools/publish_release.py` for a requested GitHub and Nexus release, and check the receipt for the published versions and attachment checksums. Report source changes, local package installation, formal publication, and center deployment according to their actual state.
+Both channels build from the same public commit. Keep private packaging inputs outside the repository. Follow [release acceptance](docs/operations/release-acceptance.md) for the affected paths. For a requested dual release, run `tools/publish_release.py` first without `--publish` to verify the pair. After publishing, use `tools/check_published_editions.py` and verify both channels' downloads against the candidate checksums. Report publication, workstation installation, board testing and center deployment separately. Each needs its own scope of authorization.
 
 ## Serial Safety & Configuration
 
