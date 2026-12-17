@@ -6,10 +6,14 @@
 
 ## [Unreleased]
 
+## [1.19.197] - 2026-12-17
+
 ### Changed
 
 - MCP 的串口输入、SSH、已有终端、ADB、纯串口识别、本地和团队用例工具支持 `targets`。每批最多 20 台，逐台校验连接并返回结果。原有单设备参数继续可用。
-- 全设备维护者现在包含单板维护者的工具，还可切换接口管理模式、调整内置探测方式、维护本地 Shell 用例及已配置的 TitanX 板卡接入。当前连接维护者可在接口模式运行已保存的串口用例。升级前请核对现有维护者令牌的授权范围。
+- 全设备维护者现在可以使用单板维护者的全部工具，还可切换接口管理模式、调整内置探测方式、维护本地 Shell 用例和管理已配置的 TitanX 工位上的板卡接入。支持查看团队用例组，在实验室模式下查询并复测失败用例。
+- 当前连接维护者可以在接口模式运行已保存的串口用例。换线或断开后，原授权不再适用。
+- 已签发的全设备维护者令牌在升级后自动获得上述权限。网页签发令牌和允许协作者转授时会提示管理范围。升级前请在「协作与授权」核对已有授权。
 
 ## [1.19.196] - 2026-12-17
 
@@ -1232,7 +1236,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.196...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.197...HEAD
+[1.19.197]: https://github.com/qianqiu-2020/decklab/compare/v1.19.196...v1.19.197
 [1.19.196]: https://github.com/qianqiu-2020/decklab/compare/v1.19.195...v1.19.196
 [1.19.195]: https://github.com/qianqiu-2020/decklab/compare/v1.19.194...v1.19.195
 [1.19.194]: https://github.com/qianqiu-2020/decklab/compare/v1.19.193...v1.19.194
