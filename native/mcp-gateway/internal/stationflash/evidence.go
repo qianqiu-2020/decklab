@@ -173,6 +173,21 @@ func publicProtocol(d Document) (Document, error) {
 
 func (f *Failure) diagnostic(operation string, message any) {
 	text, ok := message.(string)
+	// Capacity errors also describe board media. Only a known host preparation
+	// error may trigger cache reclamation. Never copy arbitrary helper text.
+	if (operation == "prepare-image" || operation == "prepare-directory") && f.Code == "capacity-mismatch" {
+		switch text {
+		case "image expansion/cache budget exceeded", "prepared image exceeds cache quota",
+			"image cache budget is exhausted", "sparse cache exceeds budget",
+			"Android sparse image exceeds total expansion/cache budget", "payload exceeds preparation budget":
+			f.Code = "image-cache-quota"
+			f.Message = "控制机镜像准备空间不足，请检查刷机缓存额度、磁盘剩余空间和镜像展开大小。"
+		}
+	}
+	if operation == "stream-flash" && f.Code == "flash-operation-failed" &&
+		(strings.HasPrefix(text, "reading Fastboot download buffer: ") || text == "cannot locate this loader's Fastboot download buffer") {
+		f.Code = "stream-buffer-unverified"
+	}
 	if operation == "stream-flash" && f.Code == "image-invalid" {
 		switch {
 		case text == "package is missing the requested system or NOR partition table" || text == "ZIP is missing the requested system or NOR partition table":

@@ -19,7 +19,7 @@
       },
       "uboot": {
         "file": "k3/u-boot.itb",
-        "sha256": "4f3db63a8fdc901cdf163c8fdcc1b9dbac3e72f227c7b7a71662f38e00feb35a"
+        "sha256": "57e44cc512b89bc3127b9fff5249ea0801b546653e10f8ec162b53d7b5543e40"
       },
       "ram_boot": {
         "protocol": "spacemit-k3-ramboot-v1",
@@ -34,7 +34,7 @@
       },
       "usb2_uboot": {
         "file": "k3/u-boot.itb",
-        "sha256": "4f3db63a8fdc901cdf163c8fdcc1b9dbac3e72f227c7b7a71662f38e00feb35a"
+        "sha256": "57e44cc512b89bc3127b9fff5249ea0801b546653e10f8ec162b53d7b5543e40"
       }
     },
     "k1": {
@@ -45,7 +45,7 @@
       },
       "uboot": {
         "file": "k1/u-boot.itb",
-        "sha256": "5116b5bf86dea0b1daedcb02f7b8a2b05e6f274fad10f6b78b329bc5657b318e"
+        "sha256": "d25acd9573e8f0e4ccd558887efe3c8276503175aaf3152a1bf5f2fe897f1635"
       },
       "ram_boot": {
         "protocol": "spacemit-k1-ramboot-v1",
@@ -66,7 +66,7 @@
         },
         "uboot": {
           "file": "k1-nor/u-boot.itb",
-          "sha256": "75c761d9ef82647737adc913641233faa8f53d5448aca4691aa36bb19270f35a"
+          "sha256": "36a6710b0435beaae187fcb00892c52e9637bd0b6242081f2604ae8fc4eb86b4"
         }
       }
     }

@@ -11,9 +11,13 @@ export const {mountStreamSource} = (function (browser: Window) {
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
   const archiveHint = '当前刷机工具仅支持从 TAR 包写入系统盘。请调整选择或打开普通刷机。';
+  const activeHint = '当前 K1 查盘加载器仅支持按分区名刷写活动系统盘，无法指定物理磁盘或通过 URL 写入 NOR。请重新进入 BootROM，使用普通刷机并核对写入范围。';
   interface Options {
     byId(id: string): HTMLElement;
     extended(): boolean;
+    activeOnly(): boolean;
+    k1DiskWrite(): boolean;
+    norSupported(): boolean;
     pickScope(): {current(): boolean; chip?: string} | undefined;
     openStore?: FlashImageStoreOpen;
     change(): void;
@@ -34,7 +38,7 @@ export const {mountStreamSource} = (function (browser: Window) {
   type Check = 'system' | 'nor' | 'verify';
   const emptyDraft = (): Draft => ({url:'', system:true, nor:false, verify:false});
   interface Controls {
-    draft: Draft; extended: boolean; locked: boolean; catalogue: boolean; hint: string;
+    draft: Draft; extended: boolean; allowNOR: boolean; locked: boolean; catalogue: boolean; hint: string;
     changeCheck(field: Check, value: boolean): void;
     changeURL(value: string): void; pick(): void;
   }
@@ -45,7 +49,7 @@ export const {mountStreamSource} = (function (browser: Window) {
       const change = (event: import('preact').TargetedEvent<HTMLInputElement>) => props.changeCheck(field, event.currentTarget.checked);
       return h('input', {id, type:'checkbox', checked:draft[field], disabled:locked || hidden, onInput:change, onChange:change});
     };
-    const hideNOR = !extended && !draft.nor, hideVerify = !extended && !draft.verify;
+    const hideNOR = !props.allowNOR && !draft.nor, hideVerify = !extended && !draft.verify;
     return h(Fragment, null,
       h('div', {class:'fl-discovery'},
         h('label', {class:'ft-field'}, '镜像包 URL', h('input', {id:'fl-fast-url', type:'url', value:draft.url, spellcheck:false,
@@ -53,7 +57,7 @@ export const {mountStreamSource} = (function (browser: Window) {
         h('button', {id:'fl-fast-store', type:'button', disabled:locked || !props.catalogue, onClick:props.pick}, '镜像商店')),
       h('div', {class:'ft-actions', role:'group', 'aria-label':'写入介质'},
         h('label', {class:'ft-check'}, checkbox('system', 'fl-fast-system'),
-          h('span', {id:'fl-fast-system-label'}, extended ? '系统盘和启动区' : '系统盘')),
+          h('span', {id:'fl-fast-system-label'}, props.allowNOR ? '系统盘和启动区' : '系统盘')),
         h('label', {id:'fl-fast-nor-field', class:'ft-check', hidden:hideNOR}, checkbox('nor', 'fl-fast-nor', hideNOR), 'NOR 启动固件')),
       h('p', {id:'fl-fast-media-hint', class:'fl-hint', role:'status'}, props.hint),
       h('label', {id:'fl-fast-checksum-field', class:'ft-check', hidden:hideVerify},
@@ -65,9 +69,11 @@ export const {mountStreamSource} = (function (browser: Window) {
     let draft = emptyDraft(), view: View | undefined;
     let previousURL = '', previousFirmware = false, selectedFirmwareURL = '';
     let painted: Controls | null = null;
+    const allowNOR = () => options.extended() && !options.activeOnly() && options.norSupported();
 
     function supports(value: string) {
-      return validURL(value) && (options.extended() || (!new URL(value).pathname.toLowerCase().endsWith('.zip') && !firmwareURL(value)));
+      return validURL(value) && (allowNOR() || !firmwareURL(value))
+        && (options.extended() || !new URL(value).pathname.toLowerCase().endsWith('.zip'));
     }
     function values() {
       const media: FlashStreamMedium[] = [];
@@ -76,16 +82,20 @@ export const {mountStreamSource} = (function (browser: Window) {
       return {url:draft.url.trim(), media, verify_archive:draft.verify};
     }
     function limitation(diskSupported: boolean, draft = values()) {
+      if (options.activeOnly() && (!diskSupported || draft.media.includes('nor') || firmwareURL(draft.url))) return activeHint;
+      if (draft.media.includes('system') && !diskSupported) return '当前刷机工具不支持所选磁盘槽位，请重新选择。';
+      if (!allowNOR() && (draft.media.includes('nor') || firmwareURL(draft.url)))
+        return options.k1DiskWrite() ? '当前执行器不支持在 K1 选盘时从 URL 写入 NOR，请使用普通刷机。' : archiveHint;
       if (options.extended()) return '';
       if ((validURL(draft.url) && !supports(draft.url)) || draft.media.includes('nor') || draft.verify_archive) return archiveHint;
-      return diskSupported ? '' : '当前刷机工具不支持所选磁盘槽位，请重新选择。';
+      return '';
     }
     function setURL(value: string) {
       draft = {...draft, url:value};
       const url = value.trim();
       if (url === previousURL || !validURL(url)) return;
       const firmware = firmwareURL(url) || selectedFirmwareURL === url;
-      if (options.extended() && (firmware || previousFirmware)) draft = {...draft, system:!firmware, nor:firmware};
+      if (allowNOR() && (firmware || previousFirmware)) draft = {...draft, system:!firmware, nor:firmware};
       previousURL = url;
       previousFirmware = firmware;
     }
@@ -95,7 +105,7 @@ export const {mountStreamSource} = (function (browser: Window) {
       options.change();
     }
     function changeCheck(field: Check, value: boolean) {
-      if (view?.locked || (field !== 'system' && !options.extended() && !draft[field]) || value === draft[field]) return;
+      if (view?.locked || value === draft[field] || (value && (field === 'nor' && !allowNOR() || field === 'verify' && !options.extended()))) return;
       draft = {...draft, [field]:value};
       options.change();
     }
@@ -106,7 +116,7 @@ export const {mountStreamSource} = (function (browser: Window) {
       options.openStore(item => {
         if (!scope.current() || view?.locked)
           throw new Error(tr('当前设备或任务状态已变化，请重新选择。'));
-        if (!item.url || !supports(item.url) || item.norFirmware && !options.extended())
+        if (!item.url || !supports(item.url) || item.norFirmware && !allowNOR())
           throw new Error(tr('请选择支持 URL 极速刷机的镜像包。'));
         selectedFirmwareURL = item.norFirmware ? item.url : '';
         if (item.norFirmware) {
@@ -115,15 +125,18 @@ export const {mountStreamSource} = (function (browser: Window) {
         }
         setURL(item.url);
         options.change();
-      }, {streamURL:supports, streamFirmware:options.extended(), chip:scope.chip === 'k1' || scope.chip === 'k3' ? scope.chip : undefined});
+      }, {streamURL:supports, streamFirmware:allowNOR(), chip:scope.chip === 'k1' || scope.chip === 'k3' ? scope.chip : undefined});
     }
     function show(next: View) {
       view = next;
       const extended = options.extended(), current = values(), reason = limitation(next.diskSupported, current);
-      const hint = extended ? '系统盘和 NOR 都从当前 URL 的包读取分区表与载荷。可用固件包单刷 NOR，或用混合包同时写入两种介质。'
-        : reason || (next.chipKnown ? '当前刷机工具支持从 TAR 包写入系统盘。' : '连接刷机 USB 后可查看设备支持的写入介质。');
-      if (!painted || painted.draft !== draft || painted.locked !== next.locked || painted.extended !== extended || painted.hint !== hint) {
-        painted = {draft, locked:next.locked, extended, catalogue:!!options.openStore, hint, changeCheck, changeURL, pick};
+      const nor = allowNOR();
+      const hint = reason || (options.activeOnly() ? '当前 K1 查盘加载器只支持活动系统盘。查盘列表仅供查看，写入前请核对目标。'
+        : nor ? '系统盘和 NOR 都从当前 URL 的包读取分区表与载荷。可用固件包单刷 NOR，或用混合包同时写入两种介质。'
+        : options.k1DiskWrite() ? '从 URL 写入系统盘。有多块盘时，请先读取磁盘列表并选择目标。'
+        : next.chipKnown ? '当前刷机工具支持从 TAR 包写入系统盘。' : '连接刷机 USB 后可查看设备支持的写入介质。');
+      if (!painted || painted.draft !== draft || painted.locked !== next.locked || painted.extended !== extended || painted.allowNOR !== nor || painted.hint !== hint) {
+        painted = {draft, locked:next.locked, extended, allowNOR:nor, catalogue:!!options.openStore, hint, changeCheck, changeURL, pick};
         render(h(DraftControls, painted), host);
       }
       return {system:draft.system, ready:current.media.length > 0 && validURL(current.url) && !reason};

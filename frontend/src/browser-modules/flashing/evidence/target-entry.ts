@@ -2,6 +2,8 @@ import type {FlashImageMode} from './image-inputs';
 import {query} from '../target-scope';
 
 export function streamTargetHint(capabilities: FlashCapabilities | null) {
+  if (capabilities?.stream_prepare_only && (capabilities.stream_active_only || capabilities.k1_disk_write))
+    return '点击「准备刷机环境」会加载临时 U-Boot 并核对板号。选中系统盘时会读取磁盘列表。确认覆盖后才会写入。';
   if (capabilities?.stream_flash_supported) return '';
   return capabilities?.chip === 'k1' && capabilities.storage_inventory_supported && capabilities.preparable
     ? capabilities.storage_inventory_scope === 'physical'
@@ -164,7 +166,8 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
         serial:target.serial || '', serialIdentity:view.page && view.page.serial, label:target.label, present:target.present,
         product:target.product, usb:target.usb, chip:target.chip, mode:target.mode, device:target.device,
         usb_location:target.usb_location, console_link:target.console_link, usb_link_speed:target.usb_link_speed,
-        stream_flash_extended:target.stream_flash_extended, eeprom_identity_supported:target.eeprom_identity_supported,
+        stream_flash_extended:target.stream_flash_extended, stream_nor_supported:target.stream_nor_supported,
+        eeprom_identity_supported:target.eeprom_identity_supported,
         eeprom_identity_write_supported:target.eeprom_identity_write_supported};
       const sequence = options.begin(selected);
       const current = () => options.current(selected, sequence);
@@ -283,6 +286,7 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
         const capabilities = result.capabilities || result;
         page.controlled_download_supported = capabilities.controlled_download_supported === true && capabilities.board_serial === page.serial;
         page.stream_flash_extended = capabilities.stream_flash_extended === true;
+        page.stream_nor_supported = capabilities.stream_nor_supported;
         page.eeprom_identity_supported = capabilities.eeprom_identity_supported === true;
         options.showCapabilities(capabilities);
         await options.loadHistory(target, sequence, existing);
@@ -350,7 +354,7 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       else if (flow === 'ram') status(options.ramStatus());
       else if (flow === 'fast') {
         if (chip === 'k1' && capabilities.storage_inventory_supported && capabilities.preparable)
-          (options.byId('fl-fast-disk-tools') as HTMLDetailsElement).open = true;
+          (options.byId('fl-fast-disk-tools') as HTMLDetailsElement).open = !!capabilities.k1_disk_write || !capabilities.stream_prepare_only;
         status(streamTargetHint(capabilities));
       }
       else if (capabilities.nor_workspace_supported) status('');

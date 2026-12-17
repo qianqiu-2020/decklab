@@ -153,11 +153,24 @@ function setup(request, storage=new Map()){
   assert.deepEqual(attempts[2], attempts[1]);
   assert.match(unknown.ids['is-status'].textContent,/提交结果待核对.*fixture-request/);
   let deleted=0,selected=0;
-  const local=setup(url=>{if(url==='/api/artifact-delete'){deleted++;return Promise.resolve({ok:true});}return Promise.resolve({artifacts:[{id:'cache',name:'local.itb',size:1}],tasks:[]});});
+  const local=setup(url=>{
+    if(url==='/api/artifact-delete'){
+      deleted++;
+      return Promise.resolve({ok:true,artifact:{id:'cache',state:'deleted'},image_cache:{status:'removed',released_bytes:700}});
+    }
+    return Promise.resolve({artifacts:[{id:'cache',name:'local.itb',size:1}],tasks:[]});
+  });
   local.store.open(()=>{selected++;});await local.source('local');
   local.buttons().find(n=>n.textContent==='删除').fire();assert.equal(deleted,0);
   local.consent(true);local.buttons().find(n=>n.textContent==='删除').fire();await flush();assert.equal(deleted,1);
+  assert.match(local.ids['is-status'].textContent,/镜像已删除.*解包缓存已清理.*700 bytes/);
   local.buttons().find(n=>n.textContent==='使用').fire();assert.equal(selected,1);assert.equal(local.ids['image-store-dialog'].open,false);
+  const wrongReceipt=setup(url=>Promise.resolve(url==='/api/artifact-delete'
+    ? {ok:true,artifact:{id:'other',state:'deleted'},image_cache:{status:'removed',released_bytes:700}}
+    : {artifacts:[{id:'original',name:'keep.tar',size:1}],tasks:[]}));
+  wrongReceipt.store.open();await wrongReceipt.source('local');wrongReceipt.consent(true);
+  wrongReceipt.buttons().find(n=>n.textContent==='删除').fire();await flush();
+  assert.match(wrongReceipt.ids['is-status'].textContent,/删除结果未确认/);
   const classified=setup(()=>Promise.resolve({artifacts:[
     {id:'debian',name:'Debian-13-GNOME-K3-v1.0rc3.tar.gz',size:1},
     {id:'buildroot',name:'k1-buildroot.zip',size:1},

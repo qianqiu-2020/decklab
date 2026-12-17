@@ -96,9 +96,9 @@ On K1, check `storage_inventory_scope` in capabilities and `inventory_scope` in
 Each entry in `storages` carries its `id`, `media_type`, byte size and available
 GPT partitions with byte offsets and sizes. A disk without a readable GPT has
 `state: "layout-unavailable"` and an empty partition list. Only USB disks already
-enumerated by the loader are included. MMC sizes are approximate
-(`capacity_source: "mmc-info"`, `capacity_verified: false`). Block counts supply
-NVMe and USB sizes. Slots where card initialization failed appear separately in
+enumerated by the loader are included. When `k1_disk_write` is true, use an ID whose capacity comes from an exact
+block count (`capacity_source: "block-count"`, `capacity_verified: true`).
+Approximate MMC sizes from older loaders (`mmc-info`) are for display only. Slots where card initialization failed appear separately in
 `unresponsive_slots`. The list is read-only and `default_storage` is empty.
 With scope `active`, only the current Fastboot disk's visible GPT is available.
 Its size is GPT-derived and the medium is unconfirmed. A disk list alone
@@ -1203,8 +1203,8 @@ not the flash target. Other connection-bound operations keep their existing guar
 | Method and route | Parameters / behavior |
 | --- | --- |
 | GET `/api/flash-discover` | Human-only USB download-device discovery; returns candidate target IDs and observed target generations, without resetting or writing storage |
-| POST `/api/flash-stream` | Fast media write for a detected K1/K3 target. Accepts `target_id`, `target_generation`, `url` (`.tar.gz`, `.tgz`, `.tar` or `.zip`), `system_storage`, `reset_after`, `memory_budget`, and `request_id`. Set `media` to a list containing `system`, `nor`, or both. The default is `["system"]`. The executor uses the package's corresponding GPT and MTD tables. `system_storage` can identify an explicit device such as `usb:0` and is ignored for NOR-only writes. `result.media_written` reports the actual devices and byte ranges. ZIP requires HTTP Range. Optional `verify_archive: true` resolves a repository digest, or an explicit `sha256` pins the expected digest. Whole-archive verification completes during the same write pass, before any requested reset. Returns a durable `flash` task with `operation: stream` |
-| POST `/api/flash-stream` with `prepare_only` | For a verified K3 BootROM target that advertises `stream_prepare_only`, submit the fast media options with `prepare_only: true` and the current `binding_revision`. The task reports `flash.operation: stream-prepare` and records a RAM-only loader transition. On success, `result.stream_preparation` contains the new `target_generation` and the sealed source and destination options. Explicitly confirm a separate request with a fresh `request_id`, that generation, the same options and `prepared_stream_from` set to the preparation task ID. A lost response can be recovered by looking up the original request ID |
+| POST `/api/flash-stream` | Fast media write for a detected K1/K3 target. Accepts `target_id`, `target_generation`, `url` (`.tar.gz`, `.tgz`, `.tar` or `.zip`), `system_storage`, `reset_after`, `memory_budget`, and `request_id`. Set `media` to a list containing `system`, `nor`, or both. The default is `["system"]`. The executor uses the package's corresponding GPT and MTD tables. `system_storage` can identify an explicit device such as `usb:0` and is ignored for NOR-only writes. On K1 and K3, `stream_nor_supported=true` permits NOR alone or both media from one archive. For separate OS and firmware archives use a full preview with `firmware_artifact_id`. For system writes on K1 with `k1_disk_write`, supply a verified disk ID such as `mmc:2` or omit it when the only disk has verified capacity. `result.media_written` reports the actual devices and byte ranges. ZIP requires HTTP Range. Optional `verify_archive: true` resolves a repository digest, or an explicit `sha256` pins the expected digest. Whole-archive verification completes during the same write pass, before any requested reset. Returns a durable `flash` task with `operation: stream` |
+| POST `/api/flash-stream` with `prepare_only` | For a verified K1 or K3 BootROM target advertising `stream_prepare_only`, submit the fast media options with `prepare_only: true` and the current `binding_revision`. The `stream-prepare` task starts a temporary RAM loader, rechecks the board and reads storage information without writing. If `stream_active_only` is true, use `media: ["system"]` and omit `system_storage` or use `active`. For system media K1 records a read-only physical list in `flash.storage_inventory`. With `k1_disk_write`, verify that `result.stream_preparation.system_storage` matches the selected physical disk. A list alone cannot identify the legacy active disk. Review `result.stream_preparation` and explicitly confirm a separate request with a fresh `request_id`, the returned `target_generation`, serial and sealed options, and `prepared_stream_from` set to the preparation task ID. K1 rechecks the list before dispatch for system media. NOR alone requires no disk inventory. Recover a lost reply by looking up the original request ID |
 | POST `/api/flash-stream` with `builtin_layout_from` | Retry a legacy tar fast flash whose `flash.builtin_layout.choices` lists layouts for all media selected from the same image. Submit the original task ID, the same `target_id` and `target_generation`, and a fresh `request_id`. Set `builtin_layout_sha256` to a listed choice, or omit it to use `recommended_sha256` when available. The retry inherits the image URL, selected media, target disk, and reset behavior. A successful retry reports `layout_source: builtin` and `verify_result: pinned-archive` |
 
 Fast flash reports compressed archive bytes in `progress.stream.read` and confirmed
@@ -1323,7 +1323,11 @@ For a full package this selects the OS disk and leaves the firmware scope intact
 A Go station also accepts `target_storage=auto` in a full preview. For K3 it
 matches the EEPROM second-stage boot medium to the live disk inventory and
 checks capacity and the loader's default disk. If the boot priority is unavailable,
-only a single verified default disk qualifies. K1 uses the loader's active medium.
+only a single verified default disk qualifies. With `k1_disk_write=true`, a K1 full
+preview accepts a verified physical ID in `target_storage` and uses the built-in
+loader. Match both `target_storage` and `physical_storage` in the returned plan.
+On a live K1 disk loader, `auto` requires a single disk with verified capacity.
+A K1 BootROM preview without a physical ID uses the ordinary loader's active medium.
 The preview returns `result.plan.storage_selection` with `storage` and `source`
 (for example `nvme:0` and `eeprom:SSD`). Other sources include `eeprom:UFS`,
 `eeprom:MMC`, `eeprom:USB`, `single` and `loader`. Omit `target_storage` to keep

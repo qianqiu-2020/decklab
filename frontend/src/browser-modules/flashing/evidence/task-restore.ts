@@ -1,3 +1,5 @@
+import {k1VerifiedDisk} from './storage-inventory';
+
 /* Restore observation and confirmation from the original flash task receipts. */
 export const {createTaskRestore, createRecoveryNavigation} = (function (browser: Window) {
   'use strict';
@@ -63,6 +65,29 @@ export const {createTaskRestore, createRecoveryNavigation} = (function (browser:
           || target.discoveryGeneration && ![details.target_generation, receipt.target_generation].includes(target.discoveryGeneration)
           || typeof receipt.source_url !== 'string' || !options.validURL(receipt.source_url)
           || !recordedStreamOptions(receipt)) return null;
+      // Do not turn an old active-disk receipt into a physical selection.
+      if (details.bootrom_chip === 'k1' || target.chip === 'k1' || receipt.system_storage === 'active') {
+        const inventory = details.storage_inventory, requested = details.stream_options?.media;
+        if (details.bootrom_chip !== 'k1' || target.chip && target.chip !== 'k1'
+            || details.target_id !== receipt.target_id || details.request_serial !== receipt.serial
+            || !details.prepared_loader_observed
+            || details.prepared_system_storage !== undefined && details.prepared_system_storage !== receipt.system_storage) return null;
+        if (receipt.media.includes('nor') || Array.isArray(requested) && requested.includes('nor')) {
+          if (!details.prepared_k1_disk_loader || !Array.isArray(requested) || requested.length !== receipt.media.length
+              || requested.some((value, index) => value !== receipt.media[index])) return null;
+          if (!receipt.media.includes('system')) {
+            return receipt.system_storage === 'auto' && details.prepared_system_storage === undefined && !inventory ? receipt : null;
+          }
+          if (receipt.system_storage === 'active') return null;
+        }
+        if (inventory?.inventory_scope !== 'physical' || inventory.read_only !== true
+            || inventory.default_storage !== '' || !inventory.storages?.length) return null;
+        if (receipt.system_storage !== 'active') {
+          const matching = inventory.storages.filter(disk => disk.id === receipt.system_storage);
+          if (!details.prepared_k1_disk_loader || details.prepared_system_storage !== receipt.system_storage
+              || matching.length !== 1 || !k1VerifiedDisk(matching[0])) return null;
+        }
+      }
       return receipt;
     }
 

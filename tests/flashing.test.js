@@ -1486,8 +1486,8 @@ test('mirror deletion confirms the exact artifact, preserves cancelled previews 
   assert.equal(request.payload.id, artifact.id); assert.equal(request.payload.serial, board.serial);
   assert.equal('path' in request.payload, false);
   h.get('fl-delete-confirm').click(); assert.equal(h.requests.some(r=>r.url==='/api/artifact-delete'),false);
-  request.resolve({ok:true,artifact:{...artifact,state:'deleted'}}); await drain();
-  assert.match(h.get('fl-status').textContent,/镜像已删除/);
+  request.resolve({ok:true,artifact:{...artifact,state:'deleted'},image_cache:{status:'retained'}}); await drain();
+  assert.match(h.get('fl-status').textContent,/镜像已删除.*解包缓存仍在使用/);
   assert.equal(h.get('fl-artifact').children.some(option=>option.value===artifact.id),false);
   assert.equal(h.get('fl-artifact').children.some(option=>option.value==='same-name-other-image'),true);
   assert.equal(h.get('fl-delete').disabled,true);
@@ -3472,6 +3472,8 @@ test('BootROM URL flash prepares without writing, then confirms the recorded opt
   const ready = streamPreparation(request);
   request.resolve({task:ready},202); await drain();
   assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream' || entry.url === '/api/task-start'),false);
+  assert.match(h.get('fl-board').textContent, /loader/);
+  assert.doesNotMatch(h.get('fl-usb-hint').textContent, /BootROM/);
   assert.equal(h.get('fl-fast-start').textContent,'确认覆盖并刷写');
   assert.equal(h.get('fl-fast-start').disabled,false);
   assert.equal(h.get('fl-reenter-dialog').open,false);
@@ -3603,6 +3605,28 @@ async function openWithoutUSB(h, operation, initialCapabilities = capabilities, 
   assert.equal(h.get('fl-target-picker').hidden, true);
   assert.equal(h.requests.some(r => r.url === '/api/flash-target' || r.payload), false);
 }
+
+test('K1 inventory loader limits URL writes to the active disk while preserving archive checks', async () => {
+  const h = harness(), target = {...scopedUSB,chip:'k1'};
+  h.api.open(target,null,false,'fast'); h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const caps = {...usbCapabilities,chip:'k1',stream_active_only:true,stream_flash_extended:true};
+  h.take('/api/flash-target').resolve({target,capabilities:caps}); await drain();
+  assert.equal(h.get('fl-fast-nor-field').hidden,true);
+  assert.equal(h.get('fl-fast-checksum-field').hidden,false);
+  assert.equal(h.get('fl-fast-system-label').textContent,'系统盘');
+  assert.equal(h.get('fl-fast-manual-disks').hidden,true);
+  assert.match(h.get('fl-fast-media-hint').textContent,/活动系统盘/);
+  h.get('fl-fast-store').click();
+  assert.equal(h.imagePicker().streamFirmware,false);
+  assert.equal(h.imagePicker().streamURL('https://images.example.test/os.zip'),true);
+  const url = h.get('fl-fast-url');
+  url.value = 'https://images.example.test/Debian-13-Firmware-K1-v1.tar.gz'; url.emit('change');
+  assert.equal(h.get('fl-fast-start').disabled,true);
+  assert.match(h.get('fl-fast-media-hint').textContent,/普通刷机/);
+  url.value = 'https://images.example.test/os.tar.gz'; url.emit('change');
+  assert.equal(h.get('fl-fast-start').disabled,false);
+  assert.equal(h.requests.some(r=>r.url==='/api/flash-stream'),false);
+});
 
 test('baseline helper streams system TAR and rejects unsupported selections', async () => {
   const h = harness(), target = {...scopedUSB,chip:'k1',stream_flash_extended:false,eeprom_identity_supported:false};
@@ -3808,6 +3832,27 @@ test('administrator takes the console over before retrying Enter Download', asyn
 
 const pendingInventoryLoader = {...scopedUSB, target_generation:'inventory-loader', mode:'loader', chip:'k3',
   supported:false, reason:'task prepared this loader; detect again after the task finishes'};
+
+for (const chip of ['k1', 'k3']) {
+  test(chip + ' uses the same no-write URL preparation after a controlled download into BootROM', async () => {
+    const h = harness(new Map());
+    await openWithoutUSB(h, 'fast', controlledDownloadCapabilities);
+    const url = h.get('fl-fast-url');
+    url.value = 'https://images.example.test/system.tar.gz'; url.emit('input');
+    const control = await startControlledDownload(h, 'fl-fast-start');
+    control.resolve({task:controlledDownloadTask(control.payload.request_id)}); await drain();
+    await adoptControlledDownload(h, {...verifiedDownloadCapabilities, chip, mode:'bootrom', preparable:true,
+      stream_prepare_only:true, stream_active_only:chip === 'k1', storage_inventory_preferred:chip === 'k3',
+      storage_inventory_scope:chip === 'k1' ? 'physical' : undefined});
+    const prep = h.take('/api/flash-stream');
+    assert.equal(prep.payload.prepare_only, true);
+    assert.equal(prep.payload.serial, controlledBoard.serial);
+    assert.equal(prep.payload.target_generation, scopedUSB.target_generation);
+    assert.equal(prep.payload.url, url.value);
+    assert.deepEqual(prep.payload.media, ['system']);
+    assert.ok(!h.requests.some(r => r.url === '/api/flash-stream' || r.url === '/api/task-start'));
+  });
+}
 
 test('native controlled URL flash reviews the disk before writing to the confirmed USB target', async () => {
   let now = 0;
@@ -5682,20 +5727,217 @@ const k1Active = {inventory_scope:'active', default_storage:'active', read_only:
   {id:'active', capacity_verified:false, capacity_source:'gpt-header', size:1073741824,
     partitions:[{name:'rootfs', offset:1048576, size:67108864}]}]};
 
+const k1ExactList = {...k1List, storages:k1List.storages.map(disk => ({...disk, sector_size:512,
+  capacity_verified:true, capacity_source:'block-count'}))};
+
+async function prepareK1URL(h, selectable = false, media = ['system']) {
+  const nor = media.includes('nor'), system = media.includes('system');
+  const target = {...streamBootrom, chip:'k1'};
+  const caps = {...streamBootromCaps, ...target, preparable:true, stream_active_only:!selectable, k1_disk_write:selectable,
+    ...(nor ? {stream_nor_supported:true} : {}),
+    storage_inventory_preferred:selectable, storage_inventory_scope:'physical'};
+  h.api.open(target, null, false, 'fast');
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target, capabilities:caps}); await drain();
+  assert.equal(h.get('fl-fast-disk-tools').open, selectable);
+  assert.equal(h.get('fl-fast-tools-summary').textContent, '存储详情');
+  assert.equal(h.get('fl-fast-nor-field').hidden, !nor);
+  assert.equal(h.get('fl-fast-manual-disks').hidden, true);
+  assert.match(h.get('fl-status').textContent, /准备刷机环境.*读取磁盘列表/);
+  const url = h.get('fl-fast-url'), start = h.get('fl-fast-start');
+  url.value = system ? 'https://images.example.test/os-k1.tar.gz' : 'https://images.example.test/Debian-13-Firmware-K1-v1.tar.gz';
+  url.emit('input');
+  if (nor && system) { h.get('fl-fast-nor').checked = true; h.get('fl-fast-nor').emit('change'); }
+  assert.equal(h.get('fl-fast-nor').checked,nor);
+  assert.equal(h.get('fl-fast-system').checked,system);
+  h.get('fl-fast-verify-archive').checked = true; h.get('fl-fast-verify-archive').emit('change');
+  assert.equal(start.textContent, '准备刷机环境');
+  assert.equal(start.disabled, false);
+  start.click(); start.click();
+  const request = h.take('/api/flash-stream');
+  assert.equal(request.payload.prepare_only, true);
+  assert.equal(request.payload.target_generation, target.target_generation);
+  assert.equal(request.payload.binding_revision, caps.binding_revision);
+  assert.equal(request.payload.system_storage, 'auto');
+  assert.deepEqual(request.payload.media, media);
+  assert.equal(request.payload.verify_archive, true);
+  assert.ok(!h.requests.some(r => r.url === '/api/flash-stream' || r.url === '/api/task-start'));
+  const ready = streamPreparation(request);
+  Object.assign(ready.flash, {bootrom_chip:'k1', prepared_loader_observed:true, storage_inventory:k1List, stream_options:{media}});
+  ready.result.stream_preparation.system_storage = 'active';
+  if (selectable) {
+    Object.assign(ready.flash, {prepared_k1_disk_loader:true, prepared_system_storage:'mmc:2',
+      storage_inventory:{...k1ExactList, storages:k1ExactList.storages.slice(0, 1)}});
+    ready.result.stream_preparation.system_storage = 'mmc:2';
+  }
+  if (!system) {
+    delete ready.flash.storage_inventory;
+    delete ready.flash.prepared_system_storage;
+    ready.result.stream_preparation.system_storage = 'auto';
+  }
+  return {request, ready, loader:{...streamLoader, chip:'k1'}, caps};
+}
+
+test('K1 restores only the original NOR selection and requires disk evidence only for a mixed stream', async () => {
+  for (const media of [['nor'], ['system','nor']]) {
+    const storage = new Map(), h = harness(storage), system = media.includes('system');
+    const {request, ready, loader} = await prepareK1URL(h,true,media);
+    request.resolve({task:ready},202); await drain();
+    const reopened = harness(new Map(storage));
+    reopened.api.open(loader,null,false,'fast');
+    reopened.take('/api/task?request_id=').resolve({task:ready}); await drain();
+    for (const page of [h,reopened]) {
+      assert.equal(page.get('fl-fast-start').textContent,'确认覆盖并刷写');
+      assert.equal(page.get('fl-fast-nor-field').hidden,false);
+      assert.equal(page.get('fl-fast-nor').checked,true);
+      assert.equal(page.get('fl-fast-nor').disabled,true);
+      assert.equal(page.get('fl-fast-system').checked,system);
+    }
+    reopened.get('fl-fast-start').click();
+    const confirmation = reopened.take('/api/flash-stream').payload;
+    assert.deepEqual(confirmation.media,media);
+    assert.equal(confirmation.system_storage,system ? 'mmc:2' : 'auto');
+    assert.equal(confirmation.prepared_stream_from,ready.id);
+    assert.equal(confirmation.target_generation,loader.target_generation);
+    for (const mutate of [
+      t => { t.flash.stream_options.media = ['system']; },
+      t => { delete t.flash.prepared_k1_disk_loader; },
+      t => { t.result.stream_preparation.system_storage = 'active'; },
+      t => { if (system) delete t.flash.storage_inventory; else t.flash.storage_inventory = k1List; },
+    ]) {
+      const next = harness(new Map());
+      const original = await prepareK1URL(next,true,media);
+      mutate(original.ready);
+      original.request.resolve({task:original.ready},202); await drain();
+      const start = next.get('fl-fast-start');
+      assert.ok(start.disabled || start.hidden || start.textContent !== '确认覆盖并刷写', String(mutate));
+      start.click();
+      assert.ok(!next.requests.some(r => r.url === '/api/flash-stream' && !r.payload.prepare_only));
+    }
+  }
+});
+
+test('K1 URL confirmation stays bound to the verified physical device after refresh', async () => {
+  const storage = new Map(), h = harness(storage);
+  const {request, ready, loader} = await prepareK1URL(h, true);
+  request.resolve({task:ready}, 202); await drain();
+  const reopened = harness(new Map(storage));
+  reopened.api.open(loader, null, false, 'fast');
+  reopened.take('/api/task?request_id=').resolve({task:ready}); await drain();
+  for (const page of [h, reopened]) {
+    assert.equal(page.get('fl-fast-storage').value, 'mmc:2');
+    assert.equal(page.get('fl-fast-storage').disabled, true);
+    assert.equal(page.get('fl-fast-nor-field').hidden, true);
+    assert.equal(page.get('fl-storage-details').open, true);
+    assert.match(page.get('fl-system-origin').textContent, /核对本次写入/);
+    assert.equal(page.get('fl-fast-start').textContent, '确认覆盖并刷写');
+  }
+  reopened.get('fl-fast-start').click();
+  const confirmed = reopened.take('/api/flash-stream').payload;
+  assert.equal(confirmed.prepared_stream_from, ready.id);
+  assert.equal(confirmed.target_generation, loader.target_generation);
+  assert.equal(confirmed.system_storage, 'mmc:2');
+  for (const mutate of [
+    t => { delete t.flash.prepared_k1_disk_loader; },
+    t => { t.result.stream_preparation.system_storage = 'active'; },
+    t => { t.result.stream_preparation.system_storage = 'nvme:0'; },
+    t => { t.flash.prepared_system_storage = 'nvme:0'; },
+    t => { t.flash.storage_inventory = k1List; },
+  ]) {
+    const next = harness(new Map());
+    const original = await prepareK1URL(next, true);
+    mutate(original.ready);
+    original.request.resolve({task:original.ready}, 202); await drain();
+    const start = next.get('fl-fast-start');
+    assert.ok(start.disabled || start.hidden || start.textContent !== '确认覆盖并刷写', String(mutate));
+    start.click();
+    assert.ok(!next.requests.some(r => r.url === '/api/flash-stream' && !r.payload.prepare_only));
+  }
+});
+
+test('K1 BootROM URL preparation shows physical disks for review and refresh confirms only the active system', async () => {
+  const storage = new Map(), h = harness(storage);
+  const {request, ready, loader, caps} = await prepareK1URL(h);
+  request.resolve({task:ready}, 202); await drain();
+  const reopened = harness(new Map(storage));
+  reopened.api.open(loader, null, false, 'fast');
+  reopened.take('/api/task?request_id=').resolve({task:ready}); await drain();
+  assert.equal(reopened.get('fl-fast-nor-field').hidden, true);
+  assert.equal(reopened.get('fl-fast-manual-disks').hidden, true);
+  assert.equal(reopened.get('fl-fast-storage').value, 'active');
+  assert.equal(reopened.get('fl-fast-storage').disabled, true);
+  if (reopened.requests.some(r => r.url.startsWith('/api/flash-capabilities?'))) {
+    reopened.take('/api/flash-capabilities?').resolve({...caps, ...loader, stream_prepare_only:false});
+    await drain();
+  }
+  for (const page of [h, reopened]) {
+    assert.match(page.get('fl-board').textContent, /loader/);
+    assert.doesNotMatch(page.get('fl-usb-hint').textContent, /BootROM/);
+    assert.equal(page.get('fl-fast-start').textContent, '确认覆盖并刷写');
+    assert.equal(page.get('fl-fast-start').disabled, false);
+    assert.equal(page.get('fl-fast-url').value, request.payload.url);
+    assert.equal(page.get('fl-fast-url').disabled, true);
+    assert.equal(page.get('fl-fast-storage').disabled, true);
+    assert.equal(page.get('fl-fast-storage').value, 'active');
+    assert.equal(page.get('fl-fast-nor-field').hidden, true);
+    assert.equal(page.get('fl-fast-manual-disks').hidden, true);
+    assert.equal(page.get('fl-fast-tools-summary').textContent, '存储详情');
+    assert.equal(page.get('fl-storage-details').hidden, false);
+    assert.match(page.get('fl-fast-storage').textContent, /当前系统盘/);
+    assert.doesNotMatch(page.get('fl-fast-storage').textContent, /mmc:2|nvme:0/);
+    assert.equal(page.get('fl-storage-details').open, true);
+    assert.match(page.get('fl-system-origin').textContent, /仅供查看/);
+    assert.match(page.get('fl-system-parts').textContent, /mmc:2.*nvme:0/s);
+    assert.ok(!page.requests.some(r => r.url === '/api/flash-stream' || r.url === '/api/task-start'));
+  }
+  reopened.get('fl-fast-start').click(); reopened.get('fl-fast-start').click();
+  const confirmed = reopened.take('/api/flash-stream');
+  assert.equal(confirmed.payload.prepared_stream_from, ready.id);
+  assert.equal(confirmed.payload.target_generation, loader.target_generation);
+  assert.equal(confirmed.payload.serial, loader.serial);
+  assert.equal(confirmed.payload.verify_archive, true);
+  assert.equal(confirmed.payload.system_storage, 'active');
+  assert.deepEqual(confirmed.payload.media, ['system']);
+  assert.ok(!reopened.requests.some(r => r.url === '/api/flash-stream'));
+});
+
+test('K1 URL preparation cannot restore an unverified loader, missing evidence or a physical or NOR override', async () => {
+  for (const mutate of [
+    t => { t.flash.target_id = 'f'.repeat(24); },
+    t => { t.flash.request_serial = 'OTHER-SIM'; },
+    t => { t.flash.prepared_loader_observed = false; },
+    t => { delete t.flash.storage_inventory; },
+    t => { t.flash.storage_inventory = k1Active; },
+    t => { t.result.stream_preparation.system_storage = 'mmc:2'; },
+    t => { t.result.stream_preparation.media = ['system','nor']; },
+  ]) {
+    const h = harness(new Map());
+    const {request, ready} = await prepareK1URL(h);
+    mutate(ready);
+    request.resolve({task:ready}, 202); await drain();
+    const start = h.get('fl-fast-start');
+    assert.ok(start.disabled || start.hidden || start.textContent !== '确认覆盖并刷写');
+    start.click();
+    assert.ok(!h.requests.some(r => r.url === '/api/flash-stream' && r.payload.prepare_only !== true));
+  }
+});
+
 for (const inventory of [k1Active, k1List, {...k1List, storages:k1List.storages.slice(1), unresponsive_slots:['mmc:2']}, {...k1List, storages:[]}]) {
   const count = inventory.storages.length;
   const label = inventory.inventory_scope === 'active' ? 'the active GPT' : count + (count === 1 ? ' physical disk' : ' physical disks');
   test('K1 reads ' + label + ' without an image or a change of write target', () => checkK1Disks(inventory));
 }
 
-async function checkK1Disks(inventory) {
+test('K1 disk-aware loader requires a choice from both detected disks for local and URL images', () => checkK1Disks(k1ExactList, true));
+
+async function checkK1Disks(inventory, selectable = false) {
   const physical = inventory.inventory_scope === 'physical';
   for (const flow of ['normal', 'fast']) {
     const h = harness();
     const target = {...norTarget, serial:'SIM-K1', chip:'k1', mode:'bootrom', supported:true};
     h.api.open(target, null, false, flow);
     h.take('/api/tasks').resolve({tasks:[]}); await drain();
-    const scope = {storage_inventory_scope:inventory.inventory_scope};
+    const scope = {storage_inventory_scope:inventory.inventory_scope, k1_disk_write:selectable};
     h.take('/api/flash-capabilities?target_id=').resolve({...k1BootInventory, ...target, ...scope}); await drain();
     const read = h.get(flow === 'normal' ? 'fl-read-nor' : 'fl-fast-read-disks');
     assert.equal(read.hidden, false);
@@ -5733,6 +5975,32 @@ async function checkK1Disks(inventory) {
     assert.equal(h.get('fl-storage-details').open, true);
     assert.equal(h.get('fl-system').hidden, false);
     const parts = h.get('fl-system-parts').textContent;
+    if (selectable) {
+      const fast = flow === 'fast';
+      const box = h.get(fast ? 'fl-fast-storage' : 'fl-target-storage');
+      assert.match(h.get('fl-system-origin').textContent, /核对本次写入/);
+      assert.match(box.textContent, /mmc:2.*nvme:0/);
+      assert.equal(box.value, '');
+      if (fast) {
+        assert.equal(h.get('fl-fast-manual-disks').hidden, true);
+        assert.equal(h.get('fl-fast-nor-field').hidden, true);
+        h.get('fl-fast-url').value = 'https://images.example.test/system.tar.gz';
+        h.get('fl-fast-url').emit('input');
+      } else {
+        h.get('fl-artifact').value = artifact.id;
+        h.get('fl-artifact').emit('change');
+      }
+      await drain();
+      const submit = h.get(fast ? 'fl-fast-start' : 'fl-plan');
+      assert.equal(submit.disabled, true);
+      box.value = 'nvme:0'; box.emit('change'); await drain();
+      assert.equal(submit.disabled, false);
+      submit.click();
+      const result = h.take(fast ? '/api/flash-stream' : '/api/flash-plan').payload;
+      assert.equal(result.target_generation, loader.target_generation);
+      assert.equal(fast ? result.system_storage : result.target_storage, 'nvme:0');
+      continue;
+    }
     if (physical) {
       assert.match(h.get('fl-system-origin').textContent, inventory.storages.length ? /仅供查看/ : /未发现可读取/);
       if (inventory.unresponsive_slots) {

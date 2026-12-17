@@ -62,14 +62,15 @@ func CheckExecutionProfile(ctx context.Context, base, workspace string, original
 	}
 	row := maps.Clone(dst)
 	if system != "" {
-		active := system == "active" && family == "k1" && (proto == "stock" || proto == "")
-		if !active && (proto != K3RAM || system == "active") || !identical(row["package_tables"], []string{"partition_universal.json"}) || row["sparse"] != true {
+		k1 := family == "k1" && (system == "active" && (proto == "stock" || proto == "") ||
+			!rom && proto == "" && IsK1Disk(system) && sub(a, "identity")["version-bootloader"] == K1DiskVersion && !empty(sub(a, "identity")["eeprom-serial"]))
+		if !k1 && (family != "k3" || proto != K3RAM || system == "active") || !identical(row["package_tables"], []string{"partition_universal.json"}) || row["sparse"] != true {
 			return staleLoader
 		}
-		if active && count64(row["sector_size"]) == 512 || family == "k3" && proto == K3RAM {
+		if k1 && count64(row["sector_size"]) == 512 || family == "k3" && proto == K3RAM {
 			if row["layout_target"] == "gpt" {
 				delete(row, "layout_target")
-				if active {
+				if k1 {
 					row["sector_size"] = src["sector_size"]
 				}
 			}

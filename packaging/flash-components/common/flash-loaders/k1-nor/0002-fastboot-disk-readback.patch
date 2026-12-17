@@ -1,0 +1,35 @@
+--- a/drivers/fastboot/fb_command.c
++++ b/drivers/fastboot/fb_command.c
+@@ -789,0 +790,23 @@
++	/* K1 disk reads already land in the Fastboot buffer. Only expose
++	 * its bounded prefix, never map or copy a host-supplied address.
++	 */
++	if (!strcmp(part, "mem")) {
++		char *addr = strsep(&cmd_str, " ");
++		char *len = strsep(&cmd_str, " ");
++		ulong base, size;
++
++		fastboot_bytes_expected = 0;
++		if (!addr || !len || cmd_str || strlen(addr) > 10 ||
++		    strlen(len) > 10 || strict_strtoul(addr, 0, &base) ||
++		    base != CONFIG_FASTBOOT_BUF_ADDR ||
++		    base != (ulong)fastboot_buf_addr ||
++		    strict_strtoul(len, 0, &size) || !size ||
++		    size > 0x100000 || size > fastboot_buf_size) {
++			fastboot_fail("invalid Fastboot buffer range", response);
++			return;
++		}
++		fastboot_bytes_expected = size;
++		fastboot_response("OKAY", response, "%08x", (u32)size);
++		return;
++	}
++
+--- a/cmd/mmc.c
++++ b/cmd/mmc.c
+@@ -595,0 +596,6 @@
++	/* mmc info rounds capacities. Report the user area's exact geometry. */
++	if (!mmc_get_blk_desc(mmc)->hwpart)
++		printf("mmc%d blocks: %llu x %lu\n", curr_device,
++		       (unsigned long long)mmc_get_blk_desc(mmc)->lba,
++		       mmc_get_blk_desc(mmc)->blksz);
++

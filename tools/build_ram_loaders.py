@@ -72,6 +72,7 @@ def main():
             kit = Path(__file__).resolve().parents[1] / 'packaging/flash-components/common/flash-loaders'
             speed_patch = kit / 'patches/0002-k3-ram-fastboot-speed-follows-oem-speed.patch'
             usb3_patch = kit / 'patches/0003-k3-ram-usb3-fixes.patch'
+            gpt_patch = kit / 'patches/0004-fastboot-limit-gpt-probe.patch'
             logging_profile = kit / 'LOGGING.config'
             if args.log_max_level is not None or args.log_default_level is not None:
                 logging = logging_profile.read_text()
@@ -85,7 +86,7 @@ def main():
                         raise RuntimeError(f'expected exactly one CONFIG_{name} in the logging profile')
                 logging_profile = work / logging_profile.name
                 logging_profile.write_text(logging)
-            for patch in (speed_patch, usb3_patch):
+            for patch in (speed_patch, usb3_patch, gpt_patch):
                 subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(patch)],
                                cwd=source, check=True)
             profile = source / 'configs/decklab-k3-download.config'
@@ -100,6 +101,7 @@ def main():
                 'logging_profile_sha256': digest(logging_profile),
                 'usb_speed_patch_sha256': digest(speed_patch),
                 'usb3_patch_sha256': digest(usb3_patch),
+                'gpt_probe_patch_sha256': digest(gpt_patch),
                 'source_date_epoch': os.environ.get('SOURCE_DATE_EPOCH'),
             }, indent=2) + '\n')
             with (args.output / 'build.log.txt').open('w') as log:
@@ -196,6 +198,7 @@ def main():
                 'Build: k3_defconfig + native RAM configuration, u-boot.bin, compressed multi-DTB FIT\n' +
                 'SPL starts the single-hart M-mode U-Boot directly. Reset uses the SoC watchdog.\n' +
                 'One loader follows the SPL speed request for both USB 2.0 and USB 3.0.\n' +
+                'Raw GPT probe patch: ' + gpt_patch.name + ' SHA-256 ' + digest(gpt_patch) + '\n' +
                 'U-Boot logging uses LOGGING.config. The incoming FSBL keeps its own SPL configuration.\n' +
                 'DDR training policy: decided by the staged FSBL; board_late_init disabled, so nothing is saved.\n' +
                 'Loaders are RAM-only, never partition payloads. NOR map selection does not save env or write storage.\n' +

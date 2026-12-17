@@ -19,14 +19,18 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 
 ## 普通整包
 
-K1 查盘先看 `result.storage_inventory.inventory_scope`。`physical` 按 `storages[]` 列出实际盘号、介质、容量和可读的 GPT 分区。eMMC 和 SD 容量为约数，无默认写盘。`active` 只返回当前盘可见的 GPT，介质未核实。仅获准查盘时到此停止。K1 普通整包必须先核实 Fastboot 当前盘，再省略 `target_storage` 或使用 `active`。不能由盘号、列表顺序或预览计划推断当前盘。
+仅获准查盘时到此停止。需要写入时，K3 用当前清单中的目标盘 ID。K1 查看 `result.storage_inventory.inventory_scope`。
+
+- `physical` 列出各盘的容量和可读 GPT 分区，无默认盘。`k1_disk_write=true` 时，只选 `capacity_verified=true` 且 `capacity_source="block-count"` 的盘，例如 `mmc:2`。普通整包用内置加载器并传 `target_storage`，核对计划的 `physical_storage`。URL 写系统盘用 `system_storage`。
+- `active` 只展示 Fastboot 当前盘可见的 GPT。旧加载器须另行核实当前盘才可使用 `active`，不可把指定的物理盘改为 `active`。
 
 - **下载和预览**。用 `download_image(target, url, request_id)` 下载，若有可信摘要则带 `sha256`。从完成任务的 `result.artifact.id` 取镜像编号。用 `preview_flash(target, binding_revision, artifact_id, mode="full", target_storage, request_id)` 预览。核对 `result.plan` 的 `writes`、`erase_ranges`、`write_layout`、`warnings` 和校验方式。系统盘单刷保留原有 NOR，需核对固件与目标系统的兼容性。可从发行说明和板卡启动日志核对版本，无法确认时向操作者核实。确需更新时，先确认额外范围，使用独立包的 `firmware_artifact_id` 或同包的 `firmware_table` 重新预览。
 - **提交整包**。只在预览完成、计划可执行且用户同意具体写入范围后，使用预览的 `flash.prepared_target_generation`（缺省沿用预览目标）和 `result.plan.id`，调用 `start_flash(target, plan_id, binding_revision, request_id)`。如果任务等待选择，在原任务上先 `preview_flash_selection`，审核后再 `confirm_flash_selection`。
 
 ## URL 极速
 
-- K3 用当前清单中获准的 ID 指定 `system_storage`。K1 查盘不选择写入目标，只有执行器明确支持指定物理盘时才能传入盘号。仅允许覆盖系统盘时传 `media=["system"]`。只有同一归档带匹配的固件且用户同意覆盖 NOR 时才能加入 `"nor"`。当能力报告 `stream_prepare_only=true`，先用 `prepare_stream_flash(target, binding_revision, url, system_storage, media, request_id)`。核对完成回执 `result.stream_preparation` 的 URL、介质、具体盘号和新 USB 代次，用 `confirm_prepared_stream_flash(target, task_id, request_id)` 提交。这里的 `target` 取准备回执中的 USB 二元组，`task_id` 是准备任务 ID，`request_id` 必须新建。确认响应丢失时查确认请求号，准备任务无法证明写入结果。
+- K1 和 K3 默认只写系统盘（`media=["system"]`）。`stream_active_only=true` 时只能用核实过的当前系统盘。仅当 `stream_nor_supported=true` 且另获 NOR 写入授权时，才可用固件包单刷 `media=["nor"]`（省略 `system_storage`），或用同一混合包写 `media=["system","nor"]`。若要同时写两个独立包，走普通整包预览。
+- 当能力报告 `stream_prepare_only=true`，先用 `prepare_stream_flash(target, binding_revision, url, system_storage, media, request_id)`。核对完成回执 `result.stream_preparation` 的 URL、介质、系统盘号（如选中）和新 USB 代次，用 `confirm_prepared_stream_flash(target, task_id, request_id)` 提交。这里的 `target` 取准备回执中的 USB 二元组，`task_id` 是准备任务 ID，`request_id` 必须新建。确认响应丢失时查确认请求号，准备任务无法证明写入结果。
 - 支持直接流式刷写时，获准后使用 `stream_flash(target, url, system_storage, media, request_id)`。有可信的整包 SHA-256 时，在准备或直接提交时带 `sha256`。注意流式的整包校验在写入后结束。
 - **内置分区表**。只有原任务失败并报告 `stream-layout-builtin-available`、`flash.write_result="not-started"` 且列出 `flash.builtin_layout.choices` 时才考虑。核对原盘和分区表，得到明确批准后使用失败任务的 `flash.target_id` 和 `flash.target_generation`，将所选 `archive_sha256` 作为 `layout_sha256`，带原 `task_id` 和新请求号调用 `confirm_stream_flash_layout`。
 

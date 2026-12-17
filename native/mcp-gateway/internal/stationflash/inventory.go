@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	metaPage  = 64 << 10
-	metaLimit = 32 << 20
-	maxDisk   = 16 << 40
+	K1DiskVersion = "U-Boot 2022.10-disk-decklab-k1-nor"
+	metaPage      = 64 << 10
+	metaLimit     = 32 << 20
+	maxDisk       = 16 << 40
 )
 
 var diskName = regexp.MustCompile(`^(nvme|scsi|mmc|usb):[0-3]$`)
@@ -196,8 +197,11 @@ func K1PhysicalInventory(doc Document) (Document, error) {
 			return nil, invalidStorage("invalid K1 disk identity or capacity")
 		}
 		seen[id] = true
-		if bus == "mmc" {
-			if media != "emmc" && media != "sd" || row["capacity_source"] != "mmc-info" || row["capacity_verified"] != false {
+		if bus == "mmc" && media != "emmc" && media != "sd" {
+			return nil, invalidStorage("invalid K1 MMC type")
+		}
+		if bus == "mmc" && row["capacity_source"] == "mmc-info" {
+			if row["capacity_verified"] != false {
 				return nil, invalidStorage("invalid K1 MMC disk")
 			}
 			// U-Boot print_size rounds to the nearest tenth of a binary
@@ -208,7 +212,7 @@ func K1PhysicalInventory(doc Document) (Document, error) {
 			}
 			row = maps.Clone(row)
 			row["size"] = min(maxDisk, size+(unit/20/sector+1)*sector)
-		} else if bus != "nvme" && bus != "usb" || media != bus || row["capacity_source"] != "block-count" || row["capacity_verified"] != true {
+		} else if bus != "mmc" && (bus != "nvme" && bus != "usb" || media != bus) || row["capacity_source"] != "block-count" || row["capacity_verified"] != true {
 			return nil, invalidStorage("invalid K1 block device")
 		}
 		parts, err := layout(row)
@@ -248,17 +252,60 @@ func K1PhysicalInventory(doc Document) (Document, error) {
 // The journal accepts only the read-only projection. In particular an active
 // disk cannot acquire physical identifiers or an editable boot priority.
 func ValidK1Inventory(raw json.RawMessage) bool {
+	_, ok := checkedK1Inventory(raw)
+	return ok
+}
+
+func checkedK1Inventory(raw json.RawMessage) (Document, bool) {
 	value, err := strictjson.Decode(raw)
 	doc, ok := value.(Document)
 	if err != nil || !ok {
-		return false
+		return nil, false
 	}
 	project := K1Inventory
 	if doc["inventory_scope"] == "physical" {
 		project = K1PhysicalInventory
 	}
 	checked, err := project(doc)
-	return err == nil && identical(checked, doc)
+	return checked, err == nil && identical(checked, doc)
+}
+
+func IsK1Disk(id string) bool {
+	return IsPhysicalDisk(id) && !strings.HasPrefix(id, "scsi:")
+}
+
+// Resolve a read-only K1 receipt without equating any device with "active".
+// Only the new loader reports an exact user-area block count for MMC.
+func K1SystemDisk(raw json.RawMessage, requested string) (string, error) {
+	if len(raw) > 64<<10 {
+		return "", invalidStorage("K1 physical inventory is too large")
+	}
+	inv, ok := checkedK1Inventory(raw)
+	disks, _ := inv["storages"].([]Document)
+	if !ok || inv["inventory_scope"] != "physical" || len(disks) == 0 {
+		return "", invalidStorage("invalid K1 physical inventory")
+	}
+	if requested == "active" {
+		return requested, nil
+	}
+	var ids []string
+	for _, d := range disks {
+		id := str(d, "id")
+		if IsK1Disk(id) && d["capacity_verified"] == true && d["capacity_source"] == "block-count" && count64(d["size"])/count64(d["sector_size"]) < 1<<32 {
+			ids = append(ids, id)
+		}
+	}
+	if requested == "auto" && len(disks) == 1 && len(ids) == 1 {
+		return ids[0], nil
+	}
+	if slices.Contains(ids, requested) {
+		return requested, nil
+	}
+	message := "K1 没有可选的系统盘，请检查介质和加载器后重新查盘。"
+	if len(ids) > 0 {
+		message = "请从 K1 磁盘列表中选择已核实容量的系统盘。" + strings.Join(ids, ", ")
+	}
+	return "", &Failure{Status: 409, Code: "storage-not-found", Message: message}
 }
 
 func PriorityDisk(disks []Document, source string) string {

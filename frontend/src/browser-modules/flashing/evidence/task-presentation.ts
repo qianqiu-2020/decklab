@@ -249,9 +249,10 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
       writeOptions.applyWrite(undefined, prepared.reset_after === true);
       const {media, system_storage:storage} = prepared;
       options.restoreFastDisk(media.includes('system') ? storage : '');
+      if (options.view().task?.flash?.bootrom_chip === 'k1') (options.byId('fl-storage-details') as HTMLDetailsElement).open = true;
       const targets: string[] = [];
       if (media.includes('system')) targets.push(translate('目标系统盘') + ' · ' +
-        (storage === 'auto' ? translate('自动选择唯一可用系统盘') : storage));
+        (storage === 'auto' ? translate('自动选择唯一可用系统盘') : storage === 'active' ? translate('当前系统盘（active）') : storage));
       if (media.includes('nor')) targets.push(translate('NOR 启动固件'));
       options.status(translate('刷机环境已就绪。请核对镜像和写入介质，再确认覆盖。') + '\n' + targets.join(' · ')
         + '\n' + translate('如需更换镜像或介质，请重新进入下载模式后再准备。'));

@@ -95,7 +95,7 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	ready := doc["mode"] != "bootrom" && (p["bootrom_identity"] == nil || p["bootrom_identity"] == false)
 	// Use the same loader check as storage admission. An inventory-only
 	// reply forces even an explicit workspace request into metadata mode.
-	disk := diskAttempt{profile: p, device: usb}
+	disk := diskAttempt{profile: p, device: usb, k1Disks: p["chip_family"] == "k1" && k1DiskListSupported(doc, flags)}
 	readable := gpt && family && (rom || ready) && disk.canReadNOR(s)
 	inventory := readable || gpt && ready && doc["mode"] == "loader" && disk.liveK1()
 	caps["storage_inventory_supported"], caps["storage_inventory_only"] = inventory, inventory
@@ -103,7 +103,7 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 		caps["storage_inventory_versions_supported"] = k3
 		if !k3 {
 			caps["storage_inventory_scope"] = "active"
-			if k1DiskListSupported(doc, flags) {
+			if disk.k1Disks {
 				caps["storage_inventory_scope"] = "physical"
 			}
 		}
@@ -118,11 +118,19 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	if !ready && !rom {
 		return caps, nil
 	}
-	streamPrep := rom && k3 && s.loaderAvailable("k3", "nor", false)
+	streamPrep := rom && readable && (k3 || disk.k1Disks)
 	liveLoader := ready && doc["mode"] == "loader"
+	if disk.k1Disks && inventory && k1DiskWriteSupported(doc, flags) {
+		caps["k1_disk_write"] = true
+		caps["storage_inventory_preferred"] = true
+	}
 	if gpt && family && (streamPrep || liveLoader) {
 		caps["stream_flash_supported"] = true
 		caps["stream_prepare_only"] = streamPrep
+		if caps["k1_disk_write"] != true && (streamPrep && disk.k1Disks || liveLoader && (k1MaintenanceLoader(doc) || k1NamedLoader(p))) {
+			caps["stream_active_only"] = true
+		}
+		caps["stream_nor_supported"] = caps["stream_active_only"] != true && streamNOR(flags, caps["k1_disk_write"] == true)
 		if k3 && liveLoader && fmt.Sprint(caps["usb_link_speed"]) == "3" {
 			caps["stream_prefer_usb3"] = s.loaderAvailable("k3", "nor", false) && !s.useUSB2(usb) && serial == text(child(doc, "identity"), "eeprom-serial")
 		}

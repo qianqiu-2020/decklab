@@ -65,6 +65,24 @@ func TestImageCacheProtectsQueuedSourcesAndReferencedLegacyPlans(t *testing.T) {
 			t.Fatalf("non-expired workspace %q: %+v, %v", path, fresh, err)
 		}
 	}
+	// A transfer may already be claimed before the plan records a source
+	// workspace. A directory import has no digest to protect until it seals.
+	claimed := strings.Repeat("c", 64)
+	if _, err := db.ExecContext(ctx, `INSERT INTO transfer_artifacts VALUES (?, 'web','','upload','claimed.tar',1,1,?,'claimed','active',1,1)`, strings.Repeat("4", 24), claimed); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readImageCache(ctx, db, claimed, ""); err != nil || got.Blocked || !got.Referenced || !slices.Contains(got.Digests, claimed) {
+		t.Fatalf("unprotected claim: %+v %v", got, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE flash_details SET document='{"operation":"image-import"}' WHERE task_id='active'`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readImageCache(ctx, db, "", ""); err != nil || !got.Blocked {
+		t.Fatalf("unprotected import: %+v %v", got, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE flash_details SET document='{}' WHERE task_id='active'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.ExecContext(ctx, `UPDATE flash_resource_holds SET state='recovery'`); err != nil {
 		t.Fatal(err)
 	}

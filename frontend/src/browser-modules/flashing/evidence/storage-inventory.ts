@@ -4,9 +4,20 @@ export function activeGPT(inventory?: Partial<FlashStorageInventoryReceipt> | nu
     && inventory.storages[0].id === 'active' && inventory.storages[0].capacity_source === 'gpt-header';
 }
 
-// K1 can list physical media but its write protocol still addresses the active disk.
+// Both generations of K1 loaders produce a read-only inventory. Only the
+// disk-aware loader can target the verified device on a later write.
 export function k1Readout(inventory?: Partial<FlashStorageInventoryReceipt> | null) {
   return activeGPT(inventory) || inventory?.inventory_scope === 'physical' && inventory.read_only === true;
+}
+
+export function k1Writable(inventory?: Partial<FlashStorageInventoryReceipt> | null, capabilities?: Pick<FlashCapabilities, 'k1_disk_write'> | null) {
+  return capabilities?.k1_disk_write === true && inventory?.inventory_scope === 'physical' && inventory.read_only === true;
+}
+
+export function k1VerifiedDisk(disk: FlashInspectionDiskReceipt) {
+  const sector = disk.sector_size;
+  return /^(nvme|mmc|usb):[0-3]$/.test(disk.id) && disk.capacity_verified === true && disk.capacity_source === 'block-count'
+    && (sector === 512 || sector === 4096) && !!disk.size && disk.size > 0 && disk.size % sector === 0 && disk.size / sector < 2 ** 32;
 }
 
 export function matchesDiskRead(task: FlashTaskReceipt, board: FlashBoard, requestId: string) {
@@ -97,7 +108,7 @@ export const {createStorageInventory} = (function (browser: Window) {
     function needsFastInventory() {
       const {board, capabilities} = options.view();
       return !!(board?.target_id && !board.fastInventory && options.fastDisk() === 'auto'
-        && capabilities?.chip !== 'k1' && capabilities?.storage_inventory_supported && canRead());
+        && (capabilities?.chip !== 'k1' || capabilities.k1_disk_write) && capabilities?.storage_inventory_supported && canRead());
     }
     function prefersInventory(flow: Flow, capabilities: Capabilities | null, mode: string) {
       return flow === 'normal' && mode === 'full' && !options.norOnly()
@@ -118,10 +129,12 @@ export const {createStorageInventory} = (function (browser: Window) {
     }
 
     function setFastDisks(inventory?: Inventory | null, previous = '', expected?: Board['fastDiskCheck']) {
-      const source = k1Readout(inventory) ? 'active' : inventory ? 'physical' : 'unknown';
+      const {capabilities, board} = options.view();
+      const source = k1Readout(inventory) && !k1Writable(inventory, capabilities) ? 'active' : inventory ? 'physical' : 'unknown';
       const disks = source === 'physical' ? inventory?.storages || [] : [];
-      const manual = options.streamDiskSupported('usb:0') && options.view().board?.fastManualDisks === true;
-      const usable = disks.filter(disk => disk.capacity_verified === true && Number(disk.size) > 0 && options.streamDiskSupported(disk.id));
+      const manual = !capabilities?.k1_disk_write && options.streamDiskSupported('usb:0') && board?.fastManualDisks === true;
+      const usable = disks.filter(disk => disk.capacity_verified === true && Number(disk.size) > 0 && options.streamDiskSupported(disk.id)
+        && (!capabilities?.k1_disk_write || k1VerifiedDisk(disk)));
       let chosen = source !== 'physical' ? 'auto' : usable.length === 1 && disks.length === 1 ? usable[0].id : '';
       if (usable.some(disk => disk.id === previous) || (manual && manualDisk(previous) && !disks.some(disk => disk.id === previous)))
         chosen = previous;

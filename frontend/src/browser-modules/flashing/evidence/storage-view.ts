@@ -1,7 +1,7 @@
 import {requireFlashImageArtifact} from './image-inputs';
 import type {FlashImageArtifact, FlashImageStoreOpen} from './image-inputs';
 import {DeckLabFlashStorageLayout} from './storage-layout';
-import {activeGPT, k1Readout} from './storage-inventory';
+import {activeGPT, k1Readout, k1VerifiedDisk, k1Writable} from './storage-inventory';
 
 /* Present observed storage and collect disk and partition selections. */
 export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorkspace} = (function (global: Window) {
@@ -31,6 +31,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
     retain_backup?: boolean;
     selection_request?: {retain_backup?: boolean};
     write_result?: string;
+    prepared_k1_disk_loader?: boolean;
     recovery_required?: boolean;
   }
   interface ReadoutView {
@@ -38,7 +39,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
     task?: {state?: string; flash?: FlashReadout & {storage_inventory?: StorageInventory}} | null;
     board?: {serial?: string; diskDetails?: StorageInventory | null; diskInventory?: StorageInventory;
       recoveryStorage?: string} | null;
-    capabilities?: StorageLayout & Pick<FlashCapabilities, 'chip' | 'storage_inventory_scope'> | null;
+    capabilities?: StorageLayout & Pick<FlashCapabilities, 'chip' | 'storage_inventory_scope' | 'k1_disk_write'> | null;
     inspection?: StorageLayout | null;
     packageInspection?: {storages: Disk[]} | null;
   }
@@ -142,13 +143,14 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
       live.hidden = !live.childElementCount;
     }
 
-    function showSystem(inventory?: StorageInventory, fastSelection?: string) {
+    function showSystem(inventory?: StorageInventory, fastSelection?: string, selectable = false) {
       const disks = inventory?.storages || [], source = inventory?.priority_source || '';
       const kind = eepromMedia[source], matches = disks.filter(disk => disk.id?.split(':')[0] === kind);
       const preferred = inventory?.default_storage || (kind && matches.length === 1 ? matches[0].id || '' : '');
       const layoutOnly = k1Readout(inventory);
       const origin = !inventory ? null : !disks.length ? translate('未发现可读取的系统盘。')
         : activeGPT(inventory) ? translate('容量来自 GPT 分区表，未核实物理介质和实际容量。')
+        : selectable ? translate('请在「目标系统盘」核对本次写入的磁盘。容量未核实的磁盘不可选。')
         : layoutOnly ? translate('磁盘列表仅供查看，不会更改刷写目标。≈ 表示容量约数。')
         : preferred && kind ? translate('EEPROM 优先启动介质') + ' · ' + source.slice(7)
         : !kind ? '未能确认默认介质。' : matches.length > 1 ? '有多个匹配的系统盘。' : '未发现与优先启动介质匹配的系统盘。';
@@ -173,16 +175,23 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
         return;
       }
       const fastSelection = flow === 'fast' ? options.fastDisk() : undefined;
-      const signature = JSON.stringify([inventory, fastSelection]);
+      const selectable = k1Writable(inventory, capabilities) || task?.flash?.prepared_k1_disk_loader === true;
+      const signature = JSON.stringify([inventory, fastSelection, selectable]);
       if (signature === systemHost.dataset.signature) { options.showBoot(); return; }
       systemHost.dataset.signature = signature;
       options.showBoot(true);
-      showSystem(inventory, fastSelection);
+      showSystem(inventory, fastSelection, selectable);
     }
 
     function renderStorages() {
       const {task, board, inspection, capabilities, packageInspection} = options.view();
       const inventory = (options.workspaceSelection() && task?.flash?.storage_inventory) || board?.diskInventory;
+      if (k1Writable(inventory, capabilities) && inventory) {
+        const disks = (inventory.storages || []).map(disk => ({...disk, capacity_verified:k1VerifiedDisk(disk)}));
+        options.showDestinations(disks, true, options.norOnly(), board?.recoveryStorage);
+        if (board?.recoveryStorage) delete board.recoveryStorage;
+        return;
+      }
       if (k1Readout(inventory) || capabilities?.chip === 'k1' && capabilities.storage_inventory_scope === 'physical') {
         options.showDestinations([], false, true);
         return;
@@ -223,7 +232,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
     let stores: Disk[] = [], inspected = false, locked = false, restored = '';
     let fastDisks: Disk[] = [], fastUsable: Disk[] = [], fastManual = false, fastLocked = false;
     let fastSource: 'physical' | 'active' | 'unknown' = 'unknown';
-    let fastChoice = 'auto', preparedDisk = '', pendingDisk = '';
+    let fastChoice = 'auto', preparedDisk = '', pendingDisk = '', activeOnly = false;
     const diskId = (disk: Disk) => disk.physical_device || disk.id;
     const eligible = (disk: Disk) => !inspected || !!disk.size && disk.capacity_verified !== false;
 
@@ -237,7 +246,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
           stores.map(disk => {
             const id = diskId(disk), medium = diskMedia[id.split(':')[0]];
             const name = disk.label || disk.name || (medium ? medium + ' · ' + id : id);
-            const pending = disk.capacity_verified !== false ? '' : disk.capacity_source
+            const pending = disk.capacity_verified !== false ? '' : disk.capacity_source === 'gpt-header'
               ? translate('（GPT 声明，容量待核验）') : ' · ' + translate('容量尚未独立核验');
             return h('option', {...unlocalized, key:id, value:id, disabled:!eligible(disk)}, name + ' · ' + format(disk.size || 0) + pending);
           }))), field);
@@ -277,8 +286,8 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
         && !manualSlots.some(slot => slot.id === preparedDisk);
       render(h(Fragment, null, translate('目标系统盘'),
         h('select', {id:'fl-fast-storage', value:fastChoice, disabled:fastLocked, onInput:choose, onChange:choose},
-          h('option', {value:'auto', disabled:fastInspected || !!pendingDisk},
-            translate(fastSource === 'active' ? '当前系统盘（active）' : '自动选择（仅在只有一块盘时）')),
+          h('option', {value:preparedDisk === 'active' ? 'active' : 'auto', disabled:fastInspected || !!pendingDisk},
+            translate(activeOnly || fastSource === 'active' || preparedDisk === 'active' ? '当前系统盘（active）' : '自动选择（仅在只有一块盘时）')),
           requireChoice ? h('option', {value:''}, pendingDisk ? pendingDisk + ' · ' + translate('待核对') : translate('请选择要覆盖的磁盘')) : null,
           fastDisks.map(disk => {
             const medium = disk.id.split(':')[0];
@@ -288,7 +297,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
           }),
           fastManual ? h('optgroup', {label:translate('手动槽位（尚未探测）')}, manualSlots.map(({id, label}) =>
             h('option', {...unlocalized, key:id, value:id}, label + ' · ' + id))) : null,
-          showPrepared ? h('option', {...unlocalized, value:preparedDisk}, preparedDisk) : null)), fastField);
+          showPrepared && preparedDisk !== 'active' ? h('option', {...unlocalized, value:preparedDisk}, preparedDisk) : null)), fastField);
       paintFastDiskStatus();
     }
 
@@ -328,8 +337,12 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
         fastChoice = value || 'auto';
         paintFastDisk();
       },
-      lockFastDisk(value: boolean) {
-        if (fastLocked !== value) { fastLocked = value; paintFastDisk(); }
+      lockFastDisk(value: boolean, active: boolean) {
+        if (fastLocked !== value || activeOnly !== active) {
+          fastLocked = value;
+          activeOnly = active;
+          paintFastDisk();
+        }
       },
       refreshFastDisk:paintFastDisk,
     };

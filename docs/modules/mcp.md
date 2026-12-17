@@ -749,15 +749,18 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
    盘点可能加载临时 RAM 固件，无需镜像，不备份 NOR。任务完成后读取 `result.storage_inventory.default_storage`
    和 `storages[].id`，保留板号，使用 `result.target_generation` 更新连接代次并刷新能力。
    K1 的 `flash_capabilities.storage_inventory_scope` 表明可查范围。BootROM 会复用随包的临时 U-Boot，已在运行时直接读取。
-   - `physical` 按实际设备返回 `result.storage_inventory.storages[]`。每项含盘号、介质类型、容量和可读的 GPT 分区。没有有效 GPT 时仍列出该盘，`state="layout-unavailable"`。eMMC 和 SD 容量为约数（`capacity_verified=false`）。只列出加载器已识别的 USB 存储。没有默认写入盘，`default_storage` 为空。
+   - `physical` 按实际设备返回 `result.storage_inventory.storages[]`。每项含盘号、介质类型、容量和可读的 GPT 分区。没有有效 GPT 时仍列出该盘，`state="layout-unavailable"`。旧版加载器报告的 eMMC 和 SD 容量为约数（`capacity_verified=false`）。只列出加载器已识别的 USB 存储。没有默认写入盘，`default_storage` 为空。
    - `active` 只能读取 Fastboot 当前盘的可见 GPT，容量由 GPT 推算，不能确认介质。读不到有效 GPT 时任务失败。
 
    以回执的 `inventory_scope` 为准。K1 查盘不读系统版本，不修改启动顺序。仅需查盘时到此结束。
+   若 `flash_capabilities.k1_disk_write=true`，可从当前清单选择 `capacity_verified=true` 且 `capacity_source="block-count"` 的盘。普通整包用 `target_storage`，URL 用 `system_storage`，例如 `mmc:2`。
+   如果刷新后 `flash_capabilities.stream_active_only=true`，该 K1 加载器只支持向活动系统盘按分区名进行 URL 刷写。
+   此时物理盘编号仅供查阅。仅在已明确核实活动盘符合要求时才使用 `auto` 或 `active`。不要把明确指定的物理盘自动改为活动盘。
 2. 使用 `list_images` 返回的 URL 调用 `download_image`，或创建上传、按返回的 `received`
    字节位置追加 Base64 数据（每次最多 60000 字符）、再 `seal_artifact`。
    下载返回任务 ID，用 `get_task` 等待完成，从 `result.artifact.id` 取得镜像 ID。
 3. 需要换分区表时，从 `list_downloaded_images` 的镜像准备回执查看 `result.preparation.catalogue`。需要生成准备回执时，调用 `prepare_cached_image` 并查询原任务。用 `select_image_partition_table` 指定目标镜像、来源镜像、分区表名称和要替换的默认表。从任务结果取得新镜像 ID 后再预览，原镜像仍可选。
-4. `preview_flash` 指定 `mode="full"` 预览整包。普通整包默认 `verify="none"`，需要写后回读时显式选择 `verify="required"`。分区写入保留各自的校验要求。K3 用 `target_storage` 传入获准的系统盘 ID。K1 核实 Fastboot 当前盘后省略该参数或使用 `active`，不要传入查到的物理盘号。
+4. `preview_flash` 指定 `mode="full"` 预览整包。普通整包默认 `verify="none"`，需要写后回读时显式选择 `verify="required"`。分区写入保留各自的校验要求。K3 和支持选盘的 K1 用 `target_storage` 传入获准的系统盘 ID。K1 指定物理盘时使用内置加载器，预览中核对 `target_storage` 和 `physical_storage` 都与选择一致。旧 K1 加载器仅在已确认当前盘时省略该参数或使用 `active`。
    若 `result.plan.warnings` 提示保留 NOR，请核对原固件与新系统的兼容性。不能仅根据发行版推断是否需要更新固件。
    `mode="partitions"` 则传入 `selections`，每项含 `storage`、`partition` 和可选 `artifact_id`。
    整包可用 `firmware_artifact_id` 选择独立固件包，也可用 `firmware_table` 选择系统镜像包内的 NOR 分区表。
@@ -779,15 +782,22 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 `system_storage` 可省略。已核实的 K3 临时加载器会在写入前读取当前清单，用 `default_storage` 解析自动选择。
 用户指定了盘时，传入清单里匹配的 ID，例如 `nvme:0` 或 `scsi:0`。`usb:0` 指接在板上的 USB 盘。
 若同一调用者在当前连接的探盘记录里没有该盘，工位在受理前返回 409 和可用盘号。实时清单缺盘或自动选择无默认盘时，任务在写入前失败。
-K1 和不支持探盘的加载器沿用原有选盘规则。只刷 NOR 时省略系统盘。流式刷写要同时更新系统和 NOR，
-需同一归档包含匹配的两种载荷且均已获准，再指定 `media=["system","nor"]`。独立固件包走普通整包预览。
+K1 返回 `k1_disk_write=true` 且本次写系统盘时，省略 `system_storage` 时须仅有一块盘且容量已核实。多盘时明确传入清单中的盘号。
+当 `stream_active_only=true` 时，只能刷写 Fastboot 活动系统盘。使用 `media=["system"]`，
+省略 `system_storage` 或传 `active`。K1 的物理盘列表不提供活动盘映射，无法核实目标时请勿确认。
+K1 和 K3 默认只写系统盘。仅当 `stream_nor_supported=true` 且用户授权时，才可用固件包单刷 `media=["nor"]` 并省略 `system_storage`。流式刷写要同时更新系统和 NOR，
+需同一归档包含匹配的两种载荷且均已获准，再指定 `media=["system","nor"]`。系统和配套固件分属两个包时，改用普通整包预览并传 `firmware_artifact_id`。
 
-若 `flash_capabilities` 返回 `stream_prepare_only=true`，先调用 `prepare_stream_flash`，传入
-USB 目标、绑定版本、镜像 URL、介质，以及本次准备的 `request_id`。工位只加载 RAM 中的临时加载器。
-用 `get_task(request_id=…)` 读取 `result.stream_preparation`，核对其中的镜像、介质和新 USB 代次。
+若 K1 或 K3 在 BootROM 的 `flash_capabilities` 返回 `stream_prepare_only=true`，可直接调用
+`prepare_stream_flash`，无需事先调用 `inspect_flash_disks`。传入已核实的 USB 目标（保留返回的 `serial`）、
+`binding_revision`、镜像 URL、介质和本次准备的 `request_id`。工位在 RAM 中启动临时加载器，
+核对板号和重新枚举的 USB 连接。准备阶段不写入存储。只要写入范围包含系统盘，就会查盘。单刷 NOR 会跳过查盘。
+用 `get_task(request_id=…)` 读取 `result.stream_preparation`，核对镜像、介质、系统盘和新 USB 代次。
+选中系统盘时，K1 的 `flash.storage_inventory` 记录只读物理盘列表，确认时工位再次对照盘号、容量和分区。列表变化会阻止写入。
 取得用户对该范围的写入授权后，用准备任务编号、`result.stream_preparation.target_generation` 和另一个 `request_id`
 通过原凭证调用 `confirm_prepared_stream_flash`。工位使用准备时保存的选项。提交应答丢失时查确认请求的编号。
 
+内置分区表只适用于已收录的旧版 K3 归档。K1 缺少分区表时请换用带相应分区表的镜像，不能套用 K3 的布局。
 若极速刷机失败，且 `get_task` 显示 `flash.write_result="not-started"` 并返回 `flash.builtin_layout.choices`，
 核对任务里的原目标盘、介质和候选分区表。得到具体写入授权后，调用 `confirm_stream_flash_layout`，
 提供失败任务的 ID、`flash.target_id` 和 `flash.target_generation`，把选中项的 `archive_sha256` 传给
@@ -833,7 +843,7 @@ test -x "$DECKLAB_TEST_NATIVE_GATEWAY" && PYTHONPATH=tests python3 -m unittest -
   test_native_station_web.NativeWebTests.test_native_usb_scope_and_replay
 ```
 
-安装包的实板验收在 K1 MUSE Pi Pro 和 K3 Pico-ITX 各执行下面三项。为每个芯片固定一份经过验证的系统镜像及其 SHA-256、目标序列号和磁盘。K1 核实 Fastboot 当前盘是测试 eMMC，K3 明确指定测试 NVMe（例如 `nvme:0`）。先确认允许覆盖盘上 GPT 和系统分区，默认保留 NOR 和其他盘。
+安装包的实板验收在 K1 MUSE Pi Pro 和 K3 Pico-ITX 各执行下面三项。为每个芯片固定一份经过验证的系统镜像及其 SHA-256、目标序列号和磁盘。K1 明确指定测试 eMMC（例如 `mmc:2`），K3 明确指定测试 NVMe（例如 `nvme:0`）。先确认允许覆盖盘上 GPT 和系统分区，默认保留 NOR 和其他盘。
 
 | 流程 | MCP 操作 | 实板验收 |
 | --- | --- | --- |

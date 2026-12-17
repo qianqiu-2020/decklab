@@ -4,6 +4,7 @@ import {ImageStoreView} from './view';
 import {createClient} from '../tasks/client';
 import {phaseLabel} from '../tasks/presentation';
 import {browseCatalog, type CatalogUpdate} from './catalog';
+import {deletionMessage, imageDeleted, type ImageDeleteReceipt} from './deletion';
 import {History, Progress, lookupDownload, submit, taskName, UnconfirmedDownload,
   type DownloadIntent, type ProgressRow as DownloadRow} from './downloads';
 import {debianCompanion, details, filterLibrary, firmwareItem, isSource, libraryChoices, packageFile, supported, type CatalogPage, type Chip,
@@ -173,10 +174,11 @@ function create(options: Options) {
     draw();
     try {
       // The deletion API also refuses artifacts claimed by an active task.
-      await client.request('/api/artifact-delete', {id:item.id,actor:'web'});
+      const receipt = await client.request<ImageDeleteReceipt>('/api/artifact-delete', {id:item.id,actor:'web'});
       if (source === 'local' && dialog.open) {
-        status('镜像已从控制机缓存删除。');
-        loadLibrary();
+        const message = imageDeleted(receipt, item.id)
+          ? deletionMessage(receipt, options.formatBytes) : '删除结果未确认，请重新检测镜像列表。';
+        await loadLibrary(++generation, message);
       }
     } catch (error) {
       if (source === 'local' && dialog.open) status(errorMessage(error));
@@ -324,7 +326,7 @@ function create(options: Options) {
       if (seq === generation) { entries = []; catalogRows = null; status(errorMessage(error)); }
     } finally { if (seq === generation) { loading = false; paintStore(); } }
   }
-  async function loadLibrary(seq = ++generation) {
+  async function loadLibrary(seq = ++generation, completion = '') {
     loading = true;
     status('正在读取控制机缓存…');
     try {
@@ -332,7 +334,7 @@ function create(options: Options) {
       const path = grouped ? '/api/image-library?group=fastboot-sequences' : '/api/image-library';
       const data = await client.request<ImageLibrary>(path);
       if (seq !== generation || source !== 'local') return;
-      entries = data.artifacts; sequences = data.sequences || []; draw(); status('');
+      entries = data.artifacts; sequences = data.sequences || []; draw(); status(completion);
       (data.tasks || []).forEach(task => follow(task));
     } catch (error) { if (seq === generation) status(errorMessage(error)); }
     finally { if (seq === generation) { loading = false; paintStore(); } }

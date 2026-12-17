@@ -545,6 +545,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     summary.textContent = note.textContent = limit.textContent = '';
     const fastDisk = $('fl-fast-disk');
     const fastTools = $('fl-fast-disk-tools') as HTMLDetailsElement;
+    const toolsSummary = $('fl-fast-tools-summary');
     const options = $('fl-fast-inventory-options');
     const versions = $('fl-fast-read-versions') as HTMLInputElement;
     let latest: StorageView | undefined;
@@ -585,6 +586,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       actions.lockFastDisk(v.fast.locked);
       if (!fast) fastTools.open = false;
       fastTools.hidden = !fast || listHidden && (disksHidden || !v.fast.manualSupported);
+      render(tr(v.fast.manualSupported && !disksHidden ? '存储详情与手动槽位' : '存储详情'), toolsSummary);
       fastDisk.hidden = disksHidden;
       $('fl-fast-disk-field').hidden = disksHidden;
       $('fl-fast-disk-status').hidden = disksHidden;

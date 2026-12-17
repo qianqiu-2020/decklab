@@ -76,6 +76,15 @@ func TestK1PhysicalInventory(t *testing.T) {
 			if !ValidK1Inventory(raw) {
 				t.Fatal(string(raw))
 			}
+			if scenario == "mixed" || scenario == "single" {
+				for _, requested := range []string{"nvme:0", "auto", "mmc:2", "mmc:0", "scsi:0"} {
+					id, err := K1SystemDisk(raw, requested)
+					allowed := requested == "nvme:0" || requested == "auto" && scenario == "single"
+					if (err == nil) != allowed || allowed && id != "nvme:0" {
+						t.Fatalf("K1 disk %s resolved to %s: %v", requested, id, err)
+					}
+				}
+			}
 			if scenario == "unresponsive" && !strings.Contains(string(raw), `"unresponsive_slots":["mmc:0"]`) {
 				t.Fatal("missing controller warning")
 			}

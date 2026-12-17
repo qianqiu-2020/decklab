@@ -341,7 +341,7 @@ function create(options: FlashingOptions) {
   });
   var showStorageControls = mountStorageControls($, {
     prepare:storage.prepareNormal, readNormal:storage.read, readFast:storage.prepareFast,
-    toggleSlots:storage.toggleSlots, lockFastDisk:selectors.lockFastDisk
+    toggleSlots:storage.toggleSlots, lockFastDisk:function (locked) { selectors.lockFastDisk(locked, activeStreamOnly()); }
   });
   var imageInputs = mountImageInputs({
     byId:$, upload:imageTransfer.upload, directory:function () { openWorkspace(true); }, download:imageTransfer.downloadImage,
@@ -361,7 +361,8 @@ function create(options: FlashingOptions) {
     error:function (message) { status(message, true); }
   });
   var fastSource = mountStreamSource({
-    byId:$, extended:extendedStream, openStore:options.openImageStore, change:updateControls,
+    byId:$, extended:extendedStream, activeOnly:activeStreamOnly, k1DiskWrite, norSupported:streamNORSupported,
+    openStore:options.openImageStore, change:updateControls,
     pickScope:function () {
       if (!board || flow !== 'fast') return;
       var draft = board.fastDraft || (board.fastDraft = {}), epoch = downloadEpoch;
@@ -742,7 +743,22 @@ function create(options: FlashingOptions) {
   function extendedStream() {
     return (capabilities || board)?.stream_flash_extended === true;
   }
+  function activeStreamOnly() {
+    // A restored task can arrive before the new loader's capabilities.
+    return (capabilities || board)?.stream_active_only === true
+      || task?.flash?.operation === 'stream-prepare' && task.flash.bootrom_chip === 'k1' && !task.flash.prepared_k1_disk_loader;
+  }
+  function k1DiskWrite() {
+    return (capabilities || board)?.k1_disk_write === true || task?.flash?.prepared_k1_disk_loader === true;
+  }
+  function streamNORSupported() {
+    // Older physical K1 executors shared the ZIP flag but could only write the disk.
+    return (capabilities || board)?.stream_nor_supported
+      ?? (!k1DiskWrite() || task?.result?.stream_preparation?.media?.includes('nor') === true);
+  }
   function streamDiskSupported(disk?: string) {
+    if (activeStreamOnly()) return !disk || disk === 'auto' || disk === 'active';
+    if (k1DiskWrite()) return !disk || disk === 'auto' || /^(nvme|mmc|usb):[0-3]$/.test(disk);
     if (extendedStream() || !disk || disk === 'auto') return true;
     return (capabilities?.chip || board?.chip) === 'k3' ? /^(nvme|scsi|mmc|usb):[0-3]$/.test(disk) : disk === 'active';
   }
@@ -965,7 +981,11 @@ function create(options: FlashingOptions) {
     updateControls();
   }
   function resetCancelled(...args: Parameters<typeof workspaceLifecycle.resetCancelled>) { workspaceLifecycle.resetCancelled(...args); }
-  function showPreparedStream(...args: Parameters<typeof taskPresentation.showPreparedStream>) { taskPresentation.showPreparedStream(...args); }
+  function showPreparedStream(prepared: FlashStreamPreparationReceipt) {
+    downloadTargets.update(prepared.target_id, {target_generation:prepared.target_generation,
+      mode:'loader', usb_link_speed:board?.usb_link_speed});
+    taskPresentation.showPreparedStream(prepared);
+  }
   function observe(...args: Parameters<typeof taskObservation.observe>) { taskObservation.observe(...args); }
   function adoptNormalInventory(...[target, generation, refreshedCapabilities, current, inventory]:
     Parameters<OptionsOf<typeof createStorageInventory>['adoptNormal']>) {

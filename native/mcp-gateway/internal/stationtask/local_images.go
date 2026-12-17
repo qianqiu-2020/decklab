@@ -12,6 +12,20 @@ type ImageDownloadReply = imageDownloadReply
 type DownloadMatch = imageDownloadMatch
 type ImagePrepare = imagePrepareRequest
 type ImagePrepareReply = imagePrepareReply
+type ImageCacheSnapshot = imageCacheSnapshot
+
+// GuardImageCache serializes the final reference check and a single rename
+// with task and plan admission. Do not scan files, delete trees, acquire
+// artifact locks or make further registry calls inside detach.
+func (r *LocalRegistry) GuardImageCache(ctx context.Context, digest string, detach func(ImageCacheSnapshot) bool) (bool, error) {
+	return useLocal(ctx, r, false, func(ctx context.Context, c *sql.Conn) (bool, error) {
+		snapshot, err := readImageCache(ctx, c, digest, "")
+		if err != nil || snapshot.Blocked || r.Degraded() || ctx.Err() != nil {
+			return false, err
+		}
+		return detach(snapshot), nil
+	})
+}
 
 func (r *LocalRegistry) ImageDownload(ctx context.Context, q ImageDownload) (ImageDownloadReply, error) {
 	write := q.Action == "bind" || q.Action == "accept" || q.Action == "transition"

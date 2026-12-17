@@ -1,7 +1,26 @@
-K1 MUSE-Pi-Pro NOR maintenance loader
+K1 MUSE-Pi-Pro NOR and disk maintenance loader
 Uses the K1 RAM-startup U-Boot and OpenSBI source baseline and the unchanged
 FSBL recorded next to the K1 RAM startup loader. The temporary U-Boot uses
-the included configuration and Fastboot patch. Its packaged control DTB
+the included configuration and Fastboot patches. Its packaged control DTB
 sets the SPI NOR receive and transmit bus widths to one before FIT assembly.
 This keeps probe-time SPI protection and quad-mode register writes disabled.
 The FIT image uses the same layout as K1 RAM startup.
+
+Prepare the K1 source copy with tools/configure_k1_loader.py and apply
+0001-fastboot-read-nor-as-fixed-medium.patch followed by
+../patches/0004-fastboot-limit-gpt-probe.patch
+(SHA-256 8b29224ab50b7825d9432f75c97df321d974d18c64e25f8acfe20db45a5c0615)
+and 0002-fastboot-disk-readback.patch. Apply the last two with
+git apply --unidiff-zero. The disk extension reports the exact MMC user
+area geometry and exposes only the first 1 MiB of the Fastboot buffer at
+0x08000000 to oem read:mem.
+Use an empty .scmversion and SOURCE_DATE_EPOCH=1795680000. The file
+board/spacemit/k1-x/decklab-download.env contains these three lines:
+stdin=serial
+stdout=serial
+stderr=serial
+
+Build u-boot.bin with CONFIGURATION.txt and use u-boot-nodtb.bin for
+temporary-uboot.bin in FIT-SOURCE.txt. Reuse the reference FIT members:
+opensbi.bin SHA-256 f3ca8088994d39c013f911557d37867bf6e8db9e8488c3dae238fac250a425cb
+temporary-muse-pi-pro.dtb SHA-256 cd05389056edd7f3fc57515fac4431c170158498590c8be9f833ada8437a87ca

@@ -168,10 +168,24 @@ class ContractSnapshotTest(unittest.TestCase):
                     self.assertEqual(target['properties'][field]['type'], 'string')
         for name in ('stream_flash', 'prepare_stream_flash'):
             schema = tools[name]['inputSchema']
+            self.assertIn('stream_nor_supported', tools[name]['description'])
+            self.assertIn('["system","nor"]', schema['properties']['media']['description'])
+            self.assertIn('["nor"]', schema['properties']['media']['description'])
+            self.assertNotIn('system media only on K1', tools[name]['description'])
             self.assertNotIn('system_storage', schema['required'])
             self.assertIn('default_storage', schema['properties']['system_storage']['description'])
+            self.assertIn('stream_active_only', schema['properties']['system_storage']['description'])
             self.assertEqual(set(schema['properties']['target']['required']),
                              {'target_id', 'target_generation'})
+        preparation = tools['prepare_stream_flash']['description']
+        for name in ('inspect_flash_disks', 'preview_flash', 'prepare_stream_flash', 'stream_flash'):
+            self.assertIn('k1_disk_write', tools[name]['description'])
+        for field in ('K1', 'K3', 'stream_prepare_only', 'flash.storage_inventory', 'target_generation'):
+            self.assertIn(field, preparation)
+        self.assertIn('stream_nor_supported', tools['flash_capabilities']['description'])
+        guide = tool_catalog()['flashPrompt']['text']
+        for field in ('stream_nor_supported', 'k1_disk_write', 'physical_storage', 'firmware_artifact_id', 'media=["nor"]'):
+            self.assertIn(field, guide)
 
     def test_packaged_catalog_rejects_description_only_changes(self):
         catalog = tool_catalog()

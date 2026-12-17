@@ -6,13 +6,18 @@ const path = require('node:path');
 const firmwareName = 'Debian-13-Firmware-K3-v1.tar.gz', desktopName = 'Debian-13-GNOME-K3-v1.tar.gz';
 const firmwareURL = 'https://images.example.test/objects/firmware-payload.tar.gz';
 const systemURL = 'https://images.example.test/fixture-os.tar.gz', zipURL = 'https://images.example.test/fixture-system.zip';
+const k1SystemURL = 'https://images.example.test/fixture-os-k1.tar.gz';
 const entries = [[firmwareName,firmwareURL],[desktopName,systemURL],['Buildroot-K3.zip',zipURL]].map(([name,url]) =>
   ({kind:'package',name,path:name,url,size:5242880}));
 const extended = 'fixture-extended', legacy = 'fixture-standard';
+const k1 = 'a'.repeat(24), bootGeneration = 'b'.repeat(24), loaderGeneration = 'c'.repeat(24), preparation = 'd'.repeat(24);
 function fixture() {
-  let finished = false, replaced = false, inventory = null;
+  let finished = false, replaced = false, inventory = null, prepared = false;
   const probes = [], inventoryRequests = [], starts = [];
-  const currentTarget = id => ({target_id:id,target_generation:id+(id === extended && finished ? (replaced ? '-replaced' : '-after-read') : '-attached'),
+  const currentTarget = id => id === k1 ? {target_id:id, target_generation:prepared ? loaderGeneration : bootGeneration,
+    serial:'SIM-K1', label:'K1', chip:'k1', stream_flash_extended:true,
+    mode:prepared ? 'loader' : 'bootrom', present:true, usb:{port_path:[1,4]}}
+    : ({target_id:id,target_generation:id+(id === extended && finished ? (replaced ? '-replaced' : '-after-read') : '-attached'),
     label:id, chip:id === extended ? 'k3' : 'k1',stream_flash_extended:id === extended,
     mode:'loader',present:true,usb:{port_path:[1,id === extended ? 2 : 3]}});
   function completeInventory(replug = false) {
@@ -26,7 +31,7 @@ function fixture() {
   function serve(req,res,url,json) {
     const route = url.pathname;
     if (req.method === 'GET') {
-      if (route === '/api/flash-discover') json({available:true,targets:[currentTarget(extended),currentTarget(legacy)]});
+      if (route === '/api/flash-discover') json({available:true,targets:[extended,legacy,k1].map(currentTarget)});
       else if (route === '/api/image-catalog') json({entries});
       else if (route === '/api/tasks') json({tasks:[]});
       else if (route === '/api/flash-events') json({events:[],next_after:0});
@@ -42,13 +47,15 @@ function fixture() {
       if (route === '/api/flash-target') probes.push(request);
       else if (route === '/api/task-start') inventoryRequests.push(request);
       else starts.push(request);
-      if (![extended,legacy].includes(request.target_id) || request.target_generation !== target.target_generation) {
+      if (![extended,legacy,k1].includes(request.target_id) || request.target_generation !== target.target_generation) {
         res.statusCode=409; return json({error:'simulated USB attachment changed'});
       }
       if (route === '/api/flash-target') {
         return json({target,capabilities:{supported:true,stream_flash_supported:true,stream_flash_extended:target.stream_flash_extended,
+          ...(target.target_id === k1 ? {mode:target.mode,board_serial:target.serial,preparable:!prepared,
+            stream_prepare_only:!prepared,k1_disk_write:true,stream_nor_supported:true,storage_inventory_scope:'physical'} : {}),
           nor_workspace_supported:true,storage_inventory_supported:true,chip:target.chip,
-          storage_inventory_preferred:target.target_id === extended,
+          storage_inventory_preferred:target.target_id === extended || target.target_id === k1,
           binding_revision:1,target_id:target.target_id,target_generation:target.target_generation}});
       }
       if (route === '/api/task-start' && request.kind === 'nor-backup' && request.inventory_only && request.read_system) {
@@ -59,6 +66,20 @@ function fixture() {
       }
       if (route === '/api/flash-stream') {
         // A simulated receipt is sufficient. No worker downloads or writes an image.
+        if (request.target_id === k1 && request.prepare_only) {
+          prepared = true;
+          return json({task:{id:preparation,kind:'flash-preview',actor:'web',state:'completed',request_id:request.request_id,
+            flash_targets:[{target_id:k1,generation:bootGeneration}],board_targets:[target.serial],
+            flash:{operation:'stream-prepare',bootrom_chip:'k1',bootrom_preview:true,prepared_loader_observed:true,
+              prepared_k1_disk_loader:true,prepared_system_storage:'mmc:2',stream_options:{media:request.media},
+              request_serial:target.serial,target_id:k1,target_generation:bootGeneration,prepared_target_generation:loaderGeneration,
+              storage_inventory:{inventory_scope:'physical',read_only:true,versions_supported:false,default_storage:'',
+                storages:[{id:'mmc:2',media_type:'emmc',size:32*1024**3,sector_size:512,capacity_verified:true,capacity_source:'block-count',partitions:[]}]},
+              binding_revision:1,write_result:'not-started'},
+            result:{ok:true,write_result:'not-started',stream_preparation:{target_id:k1,target_generation:loaderGeneration,
+              serial:target.serial,binding_revision:1,source_url:request.url,source_sha256:'',system_storage:'mmc:2',
+              media:request.media,verify_archive:request.verify_archive,reset_after:request.reset_after,memory_budget:1280*1024**2}}}});
+        }
         return json({task:{id:'fixture-stream-'+starts.length,kind:'flash',state:'completed',
           request_id:request.request_id,flash:{operation:'stream',target_id:target.target_id}}});
       }
@@ -98,13 +119,14 @@ async function run({evaluate,rpc,out,mock,posts}) {
   }
   async function open(id) {
     await click('b-fast-flash');
-    await wait(el('fl-device')+'?.options.length===3 && !'+el('fl-device')+'.disabled','discover two USB fixtures');
+    await wait(el('fl-device')+'?.options.length===4 && !'+el('fl-device')+'.disabled','discover three USB fixtures');
     await select('fl-device',id);
-    const ready = id===extended ? '!'+el('fl-fast-nor-field')+'.hidden' : el('fl-fast-nor-field')+'.hidden';
+    const ready = id===legacy ? el('fl-fast-nor-field')+'.hidden' : '!'+el('fl-fast-nor-field')+'.hidden';
     await wait(ready+' && !'+el('fl-fast-read-disks')+'.disabled','selected executor capabilities');
   }
   const shot = async name => fs.writeFileSync(path.join(out,name+'.png'),Buffer.from((await rpc('Page.captureScreenshot',{format:'png'})).data,'base64'));
   await open(extended);
+  assert.equal(await evaluate(el('fl-fast-tools-summary')+'.textContent'),'存储详情与手动槽位');
   await click('fl-fast-store');
   await wait('('+storeRow(desktopName)+')?.textContent.includes('+JSON.stringify('配套 Firmware · '+firmwareName)+')','store paired the system image with firmware');
   await pick(firmwareName);
@@ -224,6 +246,39 @@ async function run({evaluate,rpc,out,mock,posts}) {
   assert.equal(mock.probes.length,probesBeforeReplacement,'no probe against the replacement');
   assert.equal(mock.starts.length,2,'no implicit stream dispatch');
   await shot('replaced-attachment-refused');
+
+  await click('fl-close');
+  await rpc('Emulation.setDeviceMetricsOverride',{width:1360,height:920,deviceScaleFactor:1,mobile:false});
+  await open(k1);
+  assert.equal(await evaluate(el('fl-fast-tools-summary')+'.textContent'),'存储详情');
+  await replaceURL('https://images.example.test/Debian-13-Firmware-K1-v1.tar.gz');
+  assert.deepEqual((await checks()).slice(0,2),[false,true]);
+  assert.equal(await evaluate(el('fl-fast-start')+'.disabled'),false);
+  await replaceURL(k1SystemURL);
+  assert.deepEqual((await checks()).slice(0,2),[true,false]);
+  await click('fl-fast-nor');
+  await wait(el('fl-fast-start')+'.textContent==="准备刷机环境" && !'+el('fl-fast-start')+'.disabled','K1 preparation');
+  assert.equal(await evaluate(el('fl-fast-manual-disks')+'.hidden'),true);
+  await click('fl-fast-start');
+  await wait(el('fl-fast-start')+'.textContent==="确认覆盖并刷写" && !'+el('fl-fast-start')+'.disabled','K1 confirmation');
+  checkStart(3,{target_id:k1,target_generation:bootGeneration,prepare_only:true,url:k1SystemURL,system_storage:'auto',media:['system','nor']});
+  assert.equal(mock.inventoryRequests.length,2,'no separate read before preparation');
+  assert.match(await evaluate(el('fl-board')+'.textContent'), /loader/);
+  assert.doesNotMatch(await evaluate(el('fl-usb-hint')+'.textContent'), /BootROM/);
+  assert.match(await evaluate(el('fl-device')+'.selectedOptions[0].textContent'), /loader/);
+  assert.equal(await evaluate(el('fl-system-parts')+'.getClientRects().length > 0 && '+el('fl-system-parts')+'.innerText.includes("mmc:2")'),true);
+  assert.equal(await evaluate(storage+'.disabled && '+storage+'.value==="mmc:2" && '+storage+'.innerText.includes("mmc:2")'),true);
+  assert.equal(await evaluate(el('fl-fast-nor-field')+'.hidden'),false);
+  assert.deepEqual((await checks()).slice(0,2),[true,true]);
+  assert.equal(await evaluate(el('fl-fast-nor')+'.disabled'),true);
+  assert.equal(await evaluate(el('fl-fast-url')+'.disabled && '+el('fl-fast-url')+'.value'),k1SystemURL);
+  await shot('k1-review-before-write');
+  await click('fl-fast-start');
+  await wait(el('flash-dialog')+'.dataset.taskState==="completed" && '+el('fl-task-id')+'.textContent.includes("fixture-stream-4")','K1 simulated write');
+  checkStart(4,{target_id:k1,target_generation:loaderGeneration,serial:'SIM-K1',prepared_stream_from:preparation,
+    url:k1SystemURL,system_storage:'mmc:2',media:['system','nor']});
+  await rpc('Emulation.clearDeviceMetricsOverride');
+  assert.notEqual(mock.starts[2].request_id,mock.starts[3].request_id);
 
   assert.deepEqual(posts,[]);
   const receipt={browser:(await rpc('Browser.getVersion')).product,probes:mock.probes,reads:mock.inventoryRequests,streams:mock.starts,

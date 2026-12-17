@@ -22,6 +22,19 @@ class K3DownloadTests(unittest.TestCase):
             self.assertNotEqual(k3['uboot']['file'], k3['ram_boot']['uboot']['file'])
             self.assertEqual(list((target / 'k3').glob('*.itb')), [target / k3['uboot']['file']])
 
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ('fdtget', 'dumpimage', 'lzop')),
+                         'requires FIT and LZO tools')
+    def test_k3_download_loader_includes_raw_gpt_probe(self):
+        k3 = json.loads((self.kit / 'manifest.json').read_bytes())['families']['k3']
+        fit = self.kit / k3['uboot']['file']
+        names = subprocess.check_output(['fdtget', '-l', fit, '/images'], text=True).split()
+        with tempfile.TemporaryDirectory() as directory:
+            compressed = Path(directory) / 'uboot.lzo'
+            subprocess.run(['dumpimage', '-T', 'flat_dt', '-p', str(names.index('uboot')),
+                            '-o', compressed, fit], check=True, stdout=subprocess.DEVNULL)
+            image = subprocess.check_output(['lzop', '-dc', compressed])
+        self.assertTrue(b'__decklab_raw_disk_partition_table_probe__\0' in image)
+
     @unittest.skipUnless(shutil.which('fdtget'), 'requires device tree tools')
     def test_spl_starts_uboot_directly_only_for_downloads(self):
         k3 = json.loads((self.kit / 'manifest.json').read_text())['families']['k3']

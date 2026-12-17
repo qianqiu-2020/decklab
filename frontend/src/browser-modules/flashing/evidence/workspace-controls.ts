@@ -4,7 +4,7 @@ import type {FlashImageArtifact, FlashImageInputView} from './image-inputs';
 import type {FlashTransferView} from './progress';
 import type {FlashStreamSourceView} from './stream-source';
 import type {FlashStorageView} from './targets';
-import {k1Readout} from './storage-inventory';
+import {k1Readout, k1Writable} from './storage-inventory';
 import type {FlashRecoveryBinding, FlashWorkspaceFlow, FlashWorkspaceView} from './workspace';
 
 /* Project the current flash workflow into its existing Preact controls. */
@@ -111,7 +111,8 @@ export const {createWorkspaceControls} = (function (browser: Window) {
     }
 
     function diskSelectionMessage(board: Board | null, artifact?: Artifact) {
-      if (!artifact || !board?.diskInventory || k1Readout(board.diskInventory) || image.mode() !== 'full' || options.isNorOnly(artifact) || options.destination()) return '';
+      if (!artifact || !board?.diskInventory || image.mode() !== 'full' || options.isNorOnly(artifact) || options.destination()) return '';
+      if (k1Readout(board.diskInventory) && !k1Writable(board.diskInventory, options.view().capabilities)) return '';
       return board.diskInventory.storages.length ? '请选择目标系统盘' : '未发现可读取的系统盘。';
     }
 
@@ -183,7 +184,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
           readLocked:busy || transfer.active || active || submissionUnknown || observing || !storageReadable,
           readout:options.hasLiveLayout() || !!board?.diskInventory || !!(details?.storage_inventory || details?.nor_before || details?.nor_after
             || ['nor-workspace', 'storage-inventory'].includes(details?.operation || ''))},
-        fast:{system:fastSource.system, locked:fastLocked, ready:fast, manualSupported:options.streamDiskSupported('usb:0'),
+        fast:{system:fastSource.system, locked:fastLocked, ready:fast, manualSupported:!capabilities?.k1_disk_write && options.streamDiskSupported('usb:0'),
           manualOpen:board?.fastManualDisks === true, readout:!!board?.diskDetails}});
       const deleteVisible = !!image.artifactId;
       const deleteLocked = options.deleteView({board, sequence, visible:deleteVisible, artifact:primary,

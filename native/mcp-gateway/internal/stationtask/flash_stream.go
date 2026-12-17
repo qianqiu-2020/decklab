@@ -125,7 +125,7 @@ func (d flashStreamBinding) valid(id string) bool {
 		validRegistrySerial(d.Serial) && taskReceiptID.MatchString(d.TargetID) && taskReceiptID.MatchString(d.Generation) &&
 		validFlashPrepareEndpoint(d.Endpoint) && desktopDigest.MatchString(d.Fingerprint) && d.flashStreamOptions.valid(d.Chip) &&
 		(!d.Writing || d.Issued) && (d.Offer == nil || d.Offer.valid() && d.Issued && !d.Writing && d.Cleanup) &&
-		(d.PreparedFrom == "" || d.Chip == "k3" && taskReceiptID.MatchString(d.PreparedFrom) && d.OriginalID == "")
+		(d.PreparedFrom == "" || taskReceiptID.MatchString(d.PreparedFrom) && d.validForPreparation(d.Chip))
 }
 
 func validFlashStreamQueueRow(id, document string) bool {
@@ -357,6 +357,11 @@ func issueFlashStream(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, 
 	if err := d.check(ctx, tx, req, client, now); err != nil {
 		return err
 	}
+	if d.Chip == "k1" && d.PreparedFrom != "" && slices.Contains(d.Media, "system") {
+		if err := checkK1StreamInventory(ctx, tx, d, req); err != nil {
+			return err
+		}
+	}
 	d.Issued, d.Cleanup = true, false
 	details["write_result"] = json.RawMessage(`"running"`)
 	if err := saveFlashStream(ctx, tx, d, details); err != nil {
@@ -440,7 +445,7 @@ func finishFlashStream(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	write, verify := flashExecuteDetailsString(result, "write_result"), flashExecuteDetailsString(result, "verify_result")
 	if state == "completed" {
 		if !d.Issued || !req.Cleanup || write != "completed" || string(result["ok"]) != "true" || len(result["builtin_layout"]) != 0 ||
-			slices.Contains(d.Media, "system") && d.Storage != "auto" && d.Storage != "active" &&
+			slices.Contains(d.Media, "system") && d.Storage != "auto" && (d.Storage != "active" || d.PreparedFrom != "") &&
 				flashExecuteDetailsString(result, "system_disk") != d.Storage {
 			return flashStreamStale
 		}
@@ -551,7 +556,7 @@ func flashStreamJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 		return flashPrepareReply{}, &QueueFailure{403, "URL flash requires a board maintainer grant"}
 	}
 	if req.Action != "stream-match" && !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 || len(req.FailureCode) > 80 ||
-		len(req.Selector) > 2048 || len(req.Event) > 8192 || len(req.Details) > 12288 || len(req.Result) > 48<<10 || len(req.Progress) > 4096 {
+		len(req.Selector) > 2048 || len(req.Event) > 8192 || len(req.Details) > 12288 || len(req.Result) > 48<<10 || len(req.Progress) > 4096 || len(req.Inventory) > 64<<10 {
 		return flashPrepareReply{}, flashStreamInvalid
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (flashPrepareReply, error) {

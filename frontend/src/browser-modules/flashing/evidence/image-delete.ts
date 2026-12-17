@@ -1,9 +1,10 @@
 import type {FlashImageArtifact} from './image-inputs';
+import {deletionMessage, imageDeleted, type ImageDeleteReceipt} from '../../image-store/deletion';
 
 /* Confirmation and receipt for removing a cached image from the flash workspace. */
 export interface FlashImageDeleteView {board: object | null; sequence: number; visible: boolean; locked: boolean; artifact?: FlashImageArtifact}
 export type FlashImageDeleteArtifact = FlashImageArtifact;
-export interface FlashImageDeleteReceipt {artifact?: {id: string; state: string}}
+export type FlashImageDeleteReceipt = ImageDeleteReceipt;
 export interface FlashImageRemoval {
   current(): boolean;
   request(): Promise<FlashImageDeleteReceipt>;
@@ -86,14 +87,14 @@ export const {mountImageDelete} = (function (browser: Window) {
       }
       status('正在删除镜像…');
       try {
-        const {artifact: receipt} = await removal.request();
+        const receipt = await removal.request();
         const current = removal.current();
-        if (receipt?.id !== artifact.id || receipt.state !== 'deleted') {
+        if (!imageDeleted(receipt, artifact.id)) {
           if (current) status(unknown);
           return;
         }
         removal.removed();
-        if (current) status('镜像已删除：' + artifact.name);
+        if (current) status(deletionMessage(receipt, format) + ' · ' + artifact.name);
       } catch (error) {
         if (!removal.current()) return;
         if (!(error instanceof Error) || !('result' in error) || !error.result) status(unknown);

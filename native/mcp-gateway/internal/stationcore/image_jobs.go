@@ -281,7 +281,10 @@ func (j *job) hostedImageCheck() error {
 func hostedImageFailure(err error) string {
 	var executor *stationflash.Failure
 	var rejected *stationtask.QueueFailure
+	var shortage *imageCacheShortage
 	switch {
+	case errors.As(err, &shortage):
+		return clipped(shortage.detail(), 512)
 	case errors.Is(err, stationtask.ErrRegistryLost):
 		return "image task registry unavailable"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -389,6 +392,28 @@ func (j *job) preparePinned(ctx context.Context, row *stationartifact.Record, o 
 	defer reader.Close()
 	if checked.SHA256 != row.SHA256 || checked.Size != row.Size {
 		return nil, problem(409, "image changed before preparation")
+	}
+	// Only this host-only job can repeat preparation. Keep the original
+	// reader, claim and digest lock throughout. Never repeat a USB operation.
+	value, err = j.prepareLocked(ctx, row, reader, nil)
+	var shortage *imageCacheShortage
+	if !errors.As(err, &shortage) {
+		return value, err
+	}
+	if e = j.hostedImageCheck(); e != nil {
+		return nil, e
+	}
+	if e = reader.CheckSource(); e != nil {
+		return nil, e
+	}
+	if e = j.prepStage("reclaiming-image-cache", 0, 0); e != nil {
+		return nil, e
+	}
+	if !j.s.reclaimImageCache(ctx, shortage.bytes) {
+		return nil, err
+	}
+	if e = j.hostedImageCheck(); e != nil {
+		return nil, e
 	}
 	return j.prepareLocked(ctx, row, reader, nil)
 }

@@ -6263,7 +6263,7 @@
     },
     {
       "name": "flash_capabilities",
-      "description": "Read supported modes, binding_revision, storage and verification capabilities. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. For USB operations reuse the verified flash_target, including serial when present. A device alone does not select USB. If stream_prepare_only is true, use prepare_stream_flash before confirmation. Pass target as an object {\"device\":\"key\"} or {\"target_id\":\"…\",\"target_generation\":\"…\"}.",
+      "description": "Read supported modes, binding_revision, storage and verification capabilities. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. For USB operations reuse the verified flash_target, including serial when present. A device alone does not select USB. If stream_prepare_only is true, use prepare_stream_flash before confirmation. Check k1_disk_write for K1 physical disks, stream_nor_supported for K1/K3 URL firmware and stream_active_only for legacy active-system-only writes. Pass target as an object {\"device\":\"key\"} or {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when serial is available.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -6407,7 +6407,7 @@
     },
     {
       "name": "preview_flash",
-      "description": "Preview a full image or selected partitions without writing storage. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. Requires owner or board maintainer access, a verified USB target and stable request_id. Supply artifact_id and poll get_task by request_id. Review proposed writes in result.plan. A K1 full preview can succeed without reading the existing GPT. For a K1 full image omit target_storage or use active. K1 inventory IDs do not establish which disk is active. Full mode accepts a separate firmware_artifact_id or a firmware_table from the same OS archive. For BootROM choose builtin or image loader_source from flash_capabilities. Use the verified prepared_target_generation for confirmation when present. Selections contain storage, partition and optional artifact_id. Review erase, write_layout and verification before asking the user to authorize start_flash. skip_ec omits the optional embedded controller update. reset_after requests a reset after successful writes and verification. If writes exclude NOR, check installed firmware compatibility. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when the receipt includes serial.",
+      "description": "Preview a full image or selected partitions without writing storage. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. Requires owner or board maintainer access, a verified USB target and stable request_id. Supply artifact_id and poll get_task by request_id. Review proposed writes in result.plan. A K1 full preview can succeed without reading the existing GPT. With k1_disk_write=true, set target_storage to a verified physical disk from inspect_flash_disks and use the builtin loader. Otherwise K1 can only address the independently confirmed active disk. Full mode accepts a separate firmware_artifact_id or a firmware_table from the same OS archive. For BootROM choose builtin or image loader_source from flash_capabilities. Use the verified prepared_target_generation for confirmation when present. Selections contain storage, partition and optional artifact_id. Review erase, write_layout and verification before asking the user to authorize start_flash. skip_ec omits the optional embedded controller update. reset_after requests a reset after successful writes and verification. If writes exclude NOR, check installed firmware compatibility. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when the receipt includes serial.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -6489,7 +6489,7 @@
             "type": "string",
             "title": "Target Storage",
             "default": "",
-            "description": "K3 system disk ID from the current inventory (e.g. nvme:0). For a K1 full image leave unset or use active after confirming its identity."
+            "description": "System disk ID from the current inventory. For K1 full images require k1_disk_write=true and a verified disk (e.g. mmc:2) to pin it. Omit or use active only for an independently confirmed Fastboot disk."
           },
           "execution_lease": {
             "anyOf": [
@@ -6721,7 +6721,7 @@
     },
     {
       "name": "stream_flash",
-      "description": "Stream a trusted URL archive. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. If flash_capabilities reports stream_prepare_only, call prepare_stream_flash first.\n        Select media system (default), nor or both. Omit system_storage for the default disk. K1 disk inspection does not select a write target. For a specific K3 disk copy its ID from inspect_flash_disks (result.storage_inventory.default_storage or storages[].id, e.g. nvme:0 or scsi:0). Use usb:0 only for a listed board-side USB disk. Include nor only with matching firmware in this archive and explicit approval. Archive verification finishes after writes. On a lost reply query the original request_id. Review any proposed built-in layout separately. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\"}.",
+      "description": "Stream a trusted URL archive. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. If flash_capabilities reports stream_prepare_only, call prepare_stream_flash first.\n        Select media system (default), nor or both on K1/K3. NOR requires stream_nor_supported=true. With k1_disk_write=true choose a verified disk ID from inspect_flash_disks when writing the system. With stream_active_only=true only named system partitions on the confirmed active disk are supported. Never replace a requested disk with active or auto. Omit system_storage for the K3 default or copy an ID from inspect_flash_disks (result.storage_inventory.default_storage or storages[].id, e.g. nvme:0 or scsi:0). Use usb:0 only for a listed board-side USB disk. Include nor only with matching firmware in this archive and explicit approval. For separate OS and firmware packages use preview_flash with firmware_artifact_id. Archive verification finishes after writes. On a lost reply query the original request_id. Review any proposed built-in layout separately. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when serial is available.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -6762,7 +6762,7 @@
           "system_storage": {
             "type": "string",
             "title": "System Storage",
-            "description": "Optional. For K1 use active only after confirming the current disk. Physical disk IDs require extended streaming support. For K3 use result.storage_inventory.default_storage or storages[].id from inspect_flash_disks (e.g. nvme:0 or scsi:0). Omit for automatic selection or NOR alone. Use usb:0 only for a listed board-side USB disk."
+            "description": "K1 with k1_disk_write=true accepts a listed, capacity_verified disk (e.g. mmc:2). Omit for a single verified disk. With stream_active_only, omit or use active only for the confirmed Fastboot system disk. K3 uses storage_inventory.default_storage when omitted or a listed storages[].id (e.g. nvme:0 or scsi:0). Use usb:0 only for a listed board-side USB disk. Omit for NOR alone."
           },
           "request_id": {
             "type": "string",
@@ -6791,7 +6791,8 @@
               }
             ],
             "title": "Media",
-            "default": null
+            "default": null,
+            "description": "Defaults to [\"system\"]. K1/K3 with stream_nor_supported=true also accept [\"nor\"] for firmware alone or [\"system\",\"nor\"] for both layouts in this one archive. Only request the media explicitly authorized. Omit system_storage for NOR alone."
           },
           "verify_archive": {
             "type": "boolean",
@@ -6828,7 +6829,7 @@
     },
     {
       "name": "prepare_stream_flash",
-      "description": "When stream_prepare_only is true, use owner or board maintainer access to load the K3 loader into RAM and prepare a URL flash without writing storage. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. Omit system_storage to use storage_inventory.default_storage or specify a listed storages[].id. Poll get_task by request_id. Review result.stream_preparation for the URL, media, disk, verification and new target_generation before separate confirmation. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\"}.",
+      "description": "When stream_prepare_only is true, use owner or board maintainer access to load the matching K1 or K3 loader into RAM, recheck the board and prepare without writing. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. No separate inspect_flash_disks call is required. On K1/K3, stream_nor_supported=true allows NOR alone or both media from this archive. Omit system_storage for NOR alone. For system media with k1_disk_write=true pin system_storage to a verified disk or omit for a single verified disk. Check it against flash.storage_inventory. With stream_active_only, independently confirm the active disk. Poll get_task by request_id. Review result.stream_preparation for the URL, media, disk, verification and new target_generation before separate confirmation. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when serial is available.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -6869,7 +6870,7 @@
           "system_storage": {
             "type": "string",
             "title": "System Storage",
-            "description": "Optional. Use result.storage_inventory.default_storage or storages[].id from inspect_flash_disks (e.g. nvme:0 or scsi:0). Omit for automatic selection or NOR alone. Use usb:0 only for a listed board-side USB disk."
+            "description": "K1 with k1_disk_write=true accepts a listed, capacity_verified disk (e.g. mmc:2). Omit for a single verified disk. With stream_active_only, omit or use active only for the confirmed Fastboot system disk. K3 uses storage_inventory.default_storage when omitted or a listed storages[].id (e.g. nvme:0 or scsi:0). Use usb:0 only for a listed board-side USB disk. Omit for NOR alone."
           },
           "binding_revision": {
             "type": "integer",
@@ -6902,7 +6903,8 @@
               }
             ],
             "title": "Media",
-            "default": null
+            "default": null,
+            "description": "Defaults to [\"system\"]. K1/K3 with stream_nor_supported=true also accept [\"nor\"] for firmware alone or [\"system\",\"nor\"] for both layouts in this one archive. Only request the media explicitly authorized. Omit system_storage for NOR alone."
           },
           "verify_archive": {
             "type": "boolean",
@@ -6927,7 +6929,7 @@
     },
     {
       "name": "confirm_prepared_stream_flash",
-      "description": "Start writes with the preparing credential after the user approves the recorded URL, media, disk and verification. Use the preparation task_id and its result.stream_preparation.target_id and result.stream_preparation.target_generation. The BootROM generation is stale. On a lost reply query get_task by this confirmation's new request_id. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\"}.",
+      "description": "Start writes with the preparing credential after the user approves the recorded URL, media, disk and verification. Use the preparation task_id and its result.stream_preparation.target_id and result.stream_preparation.target_generation. The BootROM generation is stale. Keep the returned serial. For system media K1 rechecks the read-only disk list before dispatch. NOR-only preparations have no system disk. The media cannot be changed during confirmation. On a lost reply query get_task by this confirmation's new request_id. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when serial is available.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -7884,7 +7886,7 @@
     },
     {
       "name": "inspect_flash_disks",
-      "description": "Inspect system disks as owner or board maintainer without an image, storage writes or a NOR backup. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. Requires storage_inventory_supported=true and binding_revision from flash_capabilities. BootROM may load temporary U-Boot into RAM. K1 with storage_inventory_scope=physical lists attached disks, sizes and available GPT partitions in storages[]. MMC sizes are approximate. No default disk is selected. Scope active reports only the current Fastboot GPT, which does not identify the medium. K3 supports include_versions=true. Releases the task hold on completion. Poll get_task for result.storage_inventory (default_storage and storages[].id) and use result.target_generation for the next operation. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when the receipt includes serial.",
+      "description": "Inspect system disks as owner or board maintainer without an image, storage writes or a NOR backup. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. Requires storage_inventory_supported=true and binding_revision from flash_capabilities. BootROM may load temporary U-Boot into RAM. K1 with storage_inventory_scope=physical lists attached disks, sizes and available GPT partitions in storages[]. With k1_disk_write=true use a capacity_verified disk with capacity_source=block-count for full or URL flashing. Approximate MMC sizes are for display only. No K1 default is set. Scope active reports only the current Fastboot GPT, which does not identify the medium. K3 supports include_versions=true. Releases the task hold on completion. Poll get_task for result.storage_inventory (default_storage and storages[].id) and use result.target_generation for the next operation. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when the receipt includes serial.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,

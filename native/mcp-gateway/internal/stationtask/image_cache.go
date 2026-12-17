@@ -15,8 +15,8 @@ type imageCacheSnapshot struct {
 	Directories []string `json:"directories"`
 }
 
-// The inherited registry pipe is the only writer. The caller uses the snapshot
-// to detach one inactive cache directory before allowing another request.
+// The caller must keep the single registry writer fenced between checking
+// the snapshot and detaching an inactive cache directory.
 func readImageCache(ctx context.Context, db *sql.Conn, digest, workspace string) (imageCacheSnapshot, error) {
 	snapshot := imageCacheSnapshot{Digests: []string{}, Workspaces: []string{}, Directories: []string{}}
 	if (digest != "" && !desktopDigest.MatchString(digest)) || len(workspace) > 4096 || strings.ContainsRune(workspace, 0) {
@@ -36,6 +36,8 @@ func readImageCache(ctx context.Context, db *sql.Conn, digest, workspace string)
 	)
 	SELECT 'pool',resource FROM flash_resource_holds WHERE resource='flash-cache-pool:local'
 		OR (resource LIKE 'flash-image:%' AND state='recovery')
+	UNION ALL SELECT 'pool','' FROM active_tasks WHERE json_extract(document,'$.operation')='image-import'
+	UNION ALL SELECT 'digest',sha256 FROM transfer_artifacts WHERE state='claimed' AND sha256 IS NOT NULL
 	UNION ALL SELECT 'digest',substr(resource,length('flash-image:')+1) FROM flash_resource_holds WHERE resource LIKE 'flash-image:%'
 	UNION ALL SELECT 'digest',a.sha256 FROM tasks t JOIN task_targets s ON s.task_id=t.id
 		JOIN transfer_artifacts a ON s.connection_id IN ('image-prepare:' || a.id, 'image-workspace:' || a.id)

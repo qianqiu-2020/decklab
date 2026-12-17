@@ -178,6 +178,14 @@ export const {createTaskObservation} = (function (browser: Window) {
         restoring = true;
       }
       if (view.task && view.task.id !== task.id) resetTrace();
+      if (prepared) {
+        // Keep discoveryGeneration as the original attachment fence. The
+        // completed receipt now describes a different live USB connection.
+        board.target_generation = prepared.target_generation;
+        if (board.mode === 'bootrom') delete board.usb_link_speed;
+        board.mode = 'loader';
+        if (task.flash?.bootrom_chip === 'k1') board.diskDetails = task.flash.storage_inventory;
+      }
       options.renderTask(task);
       void loadEvents(board, sequence, task);
       if (prepared) options.showPrepared(prepared);

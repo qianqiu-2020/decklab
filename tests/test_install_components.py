@@ -10,6 +10,43 @@ from tools.install_components import (INTERNAL_FLASH_CAPABILITIES, digest, execu
 
 
 class ComponentTests(unittest.TestCase):
+    def test_k1_gpt_probe_and_maintenance_loader_pin_ship_together(self):
+        components = Path(__file__).resolve().parents[1] / 'packaging/flash-components'
+        kit = components / 'common/flash-loaders'
+        k1 = json.loads((kit / 'manifest.json').read_bytes())['families']['k1']
+        receipt = json.loads((kit / 'k1/BUILD-INFO.txt').read_bytes())
+        self.assertEqual(receipt['components']['uboot']['sha256'], k1['uboot']['sha256'])
+        self.assertEqual(digest(kit / 'k1' / receipt['uboot_patch']), receipt['uboot_patch_sha256'])
+        self.assertEqual(digest(kit / 'k1' / receipt['identity_patch']), receipt['identity_patch_sha256'])
+        version = ('U-Boot 2022.10spacemit' + receipt['uboot_scmversion']).encode('ascii')
+        query = b'decklab-eeprom-serial'
+        ordinary = (kit / k1['uboot']['file']).read_bytes()
+        self.assertIn(version + b'\0', ordinary)
+        self.assertIn(query + b'\0', ordinary)
+        disk_version = b'U-Boot 2022.10-disk-decklab-k1-nor'
+        maintenance = (kit / k1['nor']['uboot']['file']).read_bytes()
+        self.assertIn(disk_version + b'\0', maintenance)
+        self.assertIn(b'invalid Fastboot buffer range\0', maintenance)
+        self.assertIn(b'mmc%d blocks: %llu x %lu\n\0', maintenance)
+        self.assertNotIn(disk_version, ordinary)
+        probe = b'__decklab_raw_disk_partition_table_probe__'
+        for loader in (k1['uboot'], k1['nor']['uboot']):
+            image = kit / loader['file']
+            self.assertEqual(digest(image), loader['sha256'])
+            self.assertTrue(probe + b'\0' in image.read_bytes(), loader['file'])
+        # A mismatched executor would refuse to prepare the maintenance FIT.
+        for platform in ('linux-amd64', 'windows-amd64'):
+            with self.subTest(platform=platform):
+                host = components / platform
+                executor = json.loads((host / 'manifest.json').read_bytes())['executor']
+                binary = host / executor['path']
+                self.assertEqual(executor_metadata(binary, platform)['sha256'], executor['sha256'])
+                data = binary.read_bytes()
+                self.assertTrue(version in data and query in data)
+                self.assertTrue(disk_version in data and b'k1_disk_write' in data)
+                self.assertTrue(probe in data)
+                self.assertTrue(k1['nor']['uboot']['sha256'].encode('ascii') in data)
+
     def test_both_hosts_pin_the_same_published_ram_loaders(self):
         from tools.package_flash_loaders import publish
 
@@ -58,7 +95,7 @@ class ComponentTests(unittest.TestCase):
             root = self.bundle(directory).parent
             executor = root / 'decklab-flash'
             run.return_value.stdout = b'{"ram_boot":true,"ram_boot_k1":true}'
-            with self.assertRaisesRegex(ValueError, 'eeprom_identity, k1_disk_inventory, k3_usb_speed, ram_boot_k3_stock, stream_flash_v2'):
+            with self.assertRaisesRegex(ValueError, 'eeprom_identity, k1_disk_inventory, k1_disk_write, k1_stream_nor, k3_usb_speed, ram_boot_k3_stock, stream_flash_v2'):
                 verify_internal_flash_executor(executor, 'linux-amd64', root)
             self.assertEqual(run.call_args.args[0], [str(executor.resolve()), '--capabilities'])
 

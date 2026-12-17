@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "50c61519318d34b9851117b222607ce4488621e30f55e0b42896b190756e2b4a",
+ "catalog_sha256": "77ed4c6363312a09851ba3bdccf12777f3c7996449b72805f2fe196a468cb04a",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -5954,7 +5954,7 @@
       "system_storage": {
        "type": "string",
        "title": "System Storage",
-       "description": "Optional. Use result.storage_inventory.default_storage or storages[].id from inspect_flash_disks (e.g. nvme:0 or scsi:0). Omit for automatic selection or NOR alone. Use usb:0 only for a listed board-side USB disk."
+       "description": "K1 with k1_disk_write=true accepts a listed, capacity_verified disk (e.g. mmc:2). Omit for a single verified disk. With stream_active_only, omit or use active only for the confirmed Fastboot system disk. K3 uses storage_inventory.default_storage when omitted or a listed storages[].id (e.g. nvme:0 or scsi:0). Use usb:0 only for a listed board-side USB disk. Omit for NOR alone."
       },
       "binding_revision": {
        "type": "integer",
@@ -5987,7 +5987,8 @@
         }
        ],
        "title": "Media",
-       "default": null
+       "default": null,
+       "description": "Defaults to [\"system\"]. K1/K3 with stream_nor_supported=true also accept [\"nor\"] for firmware alone or [\"system\",\"nor\"] for both layouts in this one archive. Only request the media explicitly authorized. Omit system_storage for NOR alone."
       },
       "verify_archive": {
        "type": "boolean",
@@ -6092,7 +6093,7 @@
        "type": "string",
        "title": "Target Storage",
        "default": "",
-       "description": "K3 system disk ID from the current inventory (e.g. nvme:0). For a K1 full image leave unset or use active after confirming its identity."
+       "description": "System disk ID from the current inventory. For K1 full images require k1_disk_write=true and a verified disk (e.g. mmc:2) to pin it. Omit or use active only for an independently confirmed Fastboot disk."
       },
       "execution_lease": {
        "anyOf": [
@@ -9834,7 +9835,7 @@
       "system_storage": {
        "type": "string",
        "title": "System Storage",
-       "description": "Optional. For K1 use active only after confirming the current disk. Physical disk IDs require extended streaming support. For K3 use result.storage_inventory.default_storage or storages[].id from inspect_flash_disks (e.g. nvme:0 or scsi:0). Omit for automatic selection or NOR alone. Use usb:0 only for a listed board-side USB disk."
+       "description": "K1 with k1_disk_write=true accepts a listed, capacity_verified disk (e.g. mmc:2). Omit for a single verified disk. With stream_active_only, omit or use active only for the confirmed Fastboot system disk. K3 uses storage_inventory.default_storage when omitted or a listed storages[].id (e.g. nvme:0 or scsi:0). Use usb:0 only for a listed board-side USB disk. Omit for NOR alone."
       },
       "request_id": {
        "type": "string",
@@ -9863,7 +9864,8 @@
         }
        ],
        "title": "Media",
-       "default": null
+       "default": null,
+       "description": "Defaults to [\"system\"]. K1/K3 with stream_nor_supported=true also accept [\"nor\"] for firmware alone or [\"system\",\"nor\"] for both layouts in this one archive. Only request the media explicitly authorized. Omit system_storage for NOR alone."
       },
       "verify_archive": {
        "type": "boolean",

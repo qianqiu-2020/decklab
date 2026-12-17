@@ -144,7 +144,14 @@ func stagePreparedLoader(ctx context.Context, tx *sql.Tx, req flashPreviewReques
 
 func recordFlashPreviewLoader(ctx context.Context, tx *sql.Tx, req flashPreviewRequest, d flashPreviewBinding,
 	fields map[string]json.RawMessage, client string, now float64) error {
-	prepared, err := publishPreparedLoader(ctx, tx, req, d, client, now, "")
+	protocol := ""
+	if d.StreamOptions != nil {
+		protocol = stationflash.K3RAM
+		if d.Chip == "k1" {
+			protocol = k1NORWorkspaceProtocol
+		}
+	}
+	prepared, err := publishPreparedLoader(ctx, tx, req, d, client, now, protocol)
 	if err != nil {
 		return err
 	}
@@ -167,16 +174,21 @@ func publishPreparedLoader(ctx context.Context, tx *sql.Tx, req flashPreviewRequ
 		observed.Identity.Serial != d.Serial || observed.Identity.EEPROM != d.Serial {
 		return d, flashPreviewStale
 	}
-	switch requiredProtocol {
-	case "":
-	case k1NORWorkspaceProtocol:
-		if d.Chip != "k1" || !strings.HasSuffix(strings.TrimSpace(observed.Identity.LoaderVersion), "-decklab-k1-nor") {
-			return d, flashPreviewStale
+	matches := requiredProtocol == "" || observed.Profile.RAMProtocol == requiredProtocol
+	if requiredProtocol == k1NORWorkspaceProtocol {
+		// Rediscovery identifies both generations by their loader version.
+		matches = d.Chip == "k1" && strings.HasSuffix(strings.TrimSpace(observed.Identity.LoaderVersion), "-decklab-k1-nor") &&
+			(d.StreamOptions == nil || observed.Profile.RAMProtocol == "")
+		if d.StreamOptions != nil {
+			d.K1DiskLoader = observed.Identity.LoaderVersion == stationflash.K1DiskVersion
+			matches = matches && (d.K1DiskLoader || d.StreamOptions.ActiveSystemOnly())
 		}
-	default:
-		if observed.Profile.RAMProtocol != requiredProtocol {
-			return d, flashPreviewStale
+	}
+	if !matches {
+		if d.StreamOptions != nil {
+			return d, flashStreamPrepareDevice
 		}
+		return d, flashPreviewStale
 	}
 	fingerprint, err := flashExecuteFingerprint(string(observed.Device))
 	if err != nil || fingerprint != d.FinalFingerprint {

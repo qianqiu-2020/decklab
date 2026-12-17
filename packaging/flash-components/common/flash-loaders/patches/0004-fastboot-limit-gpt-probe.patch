@@ -1,0 +1,92 @@
+diff --git a/drivers/fastboot/fb_blk.c b/drivers/fastboot/fb_blk.c
+index 7d845ed..f33444e 100644
+--- a/drivers/fastboot/fb_blk.c
++++ b/drivers/fastboot/fb_blk.c
+@@ -385,5 +385,6 @@ u32 fastboot_blk_read(const char *part, u32 offset,
+ 					void *download_buffer, char *response)
+ {
+-	struct blk_desc *dev_desc;
++	struct blk_desc *dev_desc = NULL;
++	u32 read_limit = fastboot_buf_size;
+ 	struct disk_partition info = {0};
+ 	lbaint_t hdr_sectors, off_blk, size_blk;
+@@ -395,4 +396,5 @@ u32 fastboot_blk_read(const char *part, u32 offset,
+ 			info.size = dev_desc->lba;
+ 			info.start = 0;
++			read_limit = fastboot_raw_read_limit(part, offset);
+ 		}else{
+ 			fastboot_response("OKAY", response, "%08x", 0);
+@@ -417,11 +419,5 @@ u32 fastboot_blk_read(const char *part, u32 offset,
+ 	debug("info->blksize:%lx, off_blk:%lx, size_blk:%lx\n", info.blksz, off_blk, size_blk);
+ 
+-	/*if size > buffer_size, it would only load buffer_size, and return offset*/
+-	if (size_blk * info.blksz > fastboot_buf_size){
+-		/* Read the boot image header */
+-		hdr_sectors = fastboot_buf_size / info.blksz;
+-	}else{
+-		hdr_sectors = size_blk;
+-	}
++	hdr_sectors = min_t(lbaint_t, size_blk, read_limit / info.blksz);
+ 
+ 	res = blk_dread(dev_desc, off_blk, hdr_sectors, download_buffer);
+diff --git a/drivers/fastboot/fb_mmc.c b/drivers/fastboot/fb_mmc.c
+index 1c0d9c6..c472e94 100644
+--- a/drivers/fastboot/fb_mmc.c
++++ b/drivers/fastboot/fb_mmc.c
+@@ -845,5 +845,6 @@ u32 fastboot_mmc_read(const char *part, u32 offset,
+ 					void *download_buffer, char *response)
+ {
+-	struct blk_desc *dev_desc;
++	struct blk_desc *dev_desc = NULL;
++	u32 read_limit = fastboot_buf_size;
+ 	struct disk_partition info = {0};
+ 	lbaint_t hdr_sectors, off_blk, size_blk;
+@@ -855,4 +856,5 @@ u32 fastboot_mmc_read(const char *part, u32 offset,
+ 			info.size = dev_desc->lba;
+ 			info.start = 0;
++			read_limit = fastboot_raw_read_limit(part, offset);
+ 		}else{
+ 			fastboot_response("OKAY", response, "%08x", 0);
+@@ -876,11 +878,5 @@ u32 fastboot_mmc_read(const char *part, u32 offset,
+ 	debug("info->blksize:%lx, off_blk:%lx, size_blk:%lx\n", info.blksz, off_blk, size_blk);
+ 
+-	/*if size > buffer_size, it would only load buffer_size, and return offset*/
+-	if (size_blk * info.blksz > fastboot_buf_size){
+-		/* Read the boot image header */
+-		hdr_sectors = fastboot_buf_size / info.blksz;
+-	}else{
+-		hdr_sectors = size_blk;
+-	}
++	hdr_sectors = min_t(lbaint_t, size_blk, read_limit / info.blksz);
+ 
+ 	res = blk_dread(dev_desc, off_blk, hdr_sectors, download_buffer);
+diff --git a/include/fastboot-internal.h b/include/fastboot-internal.h
+index bf2f2b3..e3d1c4a 100644
+--- a/include/fastboot-internal.h
++++ b/include/fastboot-internal.h
+@@ -4,4 +4,7 @@
+ #define _FASTBOOT_INTERNAL_H_
+ 
++#include <linux/sizes.h>
++#include <linux/string.h>
++
+ /**
+  * fastboot_buf_addr - base address of the fastboot download buffer
+@@ -14,4 +17,17 @@ extern void *fastboot_buf_addr;
+ extern u32 fastboot_buf_size;
+ 
++/*
++ * The host only keeps the first 4 MiB of the primary GPT probe. Limit
++ * the block read itself, so OEM read and upload report the same length.
++ * Call only on whole-disk fallback, never for a named partition.
++ */
++static inline u32 fastboot_raw_read_limit(const char *part, u64 offset)
++{
++	if (!offset && fastboot_buf_size > SZ_4M &&
++	    !strcmp(part, "__decklab_raw_disk_partition_table_probe__"))
++		return SZ_4M;
++	return fastboot_buf_size;
++}
++
+ /**
+  * fastboot_progress_callback - callback executed during long operations

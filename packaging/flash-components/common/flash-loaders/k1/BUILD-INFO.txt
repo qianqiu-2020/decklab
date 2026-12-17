@@ -17,9 +17,9 @@
       "sha256": "e4f15357e0bbea2f138109e95ab7104f27353d36eb0d84b93fa68d099ff56dc2"
     },
     "uboot": {
-      "bytes": 2121550,
+      "bytes": 2122198,
       "input": "u-boot.itb",
-      "sha256": "5116b5bf86dea0b1daedcb02f7b8a2b05e6f274fad10f6b78b329bc5657b318e"
+      "sha256": "d25acd9573e8f0e4ccd558887efe3c8276503175aaf3152a1bf5f2fe897f1635"
     }
   },
   "config_sha256": "e6ca6763862320a1c56d3f884557e68e7a16537ed0a3418a8814be8f6949fba7",
@@ -28,5 +28,11 @@
   "source_commit": "4a312b002711317ccf8c0ab9abea1e5ebe029413",
   "spl_release_version": 5,
   "logging_profile_sha256": "8c87807356fc9d65ff389faa45e374818f412f996c4c6a038b0630c12e082f72",
-  "network_defaults_tool_sha256": "588386d5d47d900f207d19d704e396725ddca5f43367d23238df6d87fb422945"
+  "network_defaults_tool_sha256": "588386d5d47d900f207d19d704e396725ddca5f43367d23238df6d87fb422945",
+  "uboot_patch": "../patches/0004-fastboot-limit-gpt-probe.patch",
+  "uboot_patch_sha256": "8b29224ab50b7825d9432f75c97df321d974d18c64e25f8acfe20db45a5c0615",
+  "uboot_source_date_epoch": 1794841288,
+  "uboot_scmversion": "-g4a312b0027-decklab-k1-flash",
+  "identity_patch": "../patches/0005-k1-fastboot-eeprom-serial.patch",
+  "identity_patch_sha256": "c2e36a9767265d2acaf6cbe8d7726b56826bfbe1b551a1acf924e0af2aea1882"
 }

@@ -30,6 +30,8 @@ type diskAttempt struct {
 	storage           bool
 	k1LoaderIdentity  object
 	k1Disks           bool
+	k1Maintenance     bool
+	k1Write           bool
 	settled           chan error
 	restoreTarget     view
 	previousBoot      string
@@ -115,16 +117,31 @@ func (s *Station) newDiskAttempt(r request, q stationtask.FlashPrepare) (*diskAt
 	}
 	q.Selector = selected.Selector
 	q.TaskID, q.ClientID, q.TargetID, q.Generation = randomID(), r.client, row.ID, row.Generation
-	a := &diskAttempt{q: q, profile: p, device: d}
-	if q.Action == "match" && p["chip_family"] == "k1" {
-		a.k1Disks = k1DiskListSupported(doc, s.flashFeatures(r.ctx))
+	a := &diskAttempt{q: q, profile: p, device: d, k1Maintenance: k1MaintenanceLoader(doc)}
+	if p["chip_family"] == "k1" && (q.Action == "match" || q.Action == "preview-match" || q.Action == "stream-match") {
+		flags := s.flashFeatures(r.ctx)
+		a.k1Disks = k1DiskListSupported(doc, flags)
+		a.k1Write = k1DiskWriteSupported(doc, flags)
+		if a.k1Maintenance && q.Action != "match" {
+			a.k1LoaderIdentity = child(doc, "identity")
+		}
 	}
 	return a, nil
 }
 
 func k1DiskListSupported(doc object, flags map[string]bool) bool {
-	return flags["k1_disk_inventory"] && (doc["mode"] == "bootrom" ||
-		strings.HasSuffix(text(child(doc, "identity"), "version-bootloader"), "-decklab-k1-nor"))
+	return flags["k1_disk_inventory"] && (doc["mode"] == "bootrom" || k1MaintenanceLoader(doc))
+}
+
+func k1DiskWriteSupported(doc object, flags map[string]bool) bool {
+	return flags["k1_disk_write"] && k1DiskListSupported(doc, flags) && (doc["mode"] == "bootrom" ||
+		child(doc, "identity")["version-bootloader"] == stationflash.K1DiskVersion)
+}
+
+// Older maintenance loaders can list devices but only write named partitions.
+func k1MaintenanceLoader(doc object) bool {
+	return child(doc, "profile")["chip_family"] == "k1" &&
+		strings.HasSuffix(text(child(doc, "identity"), "version-bootloader"), "-decklab-k1-nor")
 }
 
 func (a *diskAttempt) canReadNOR(s *Station) bool {
@@ -174,6 +191,9 @@ func (a *diskAttempt) persist(j *job, q stationtask.FlashPrepare) error {
 	return e
 }
 func (a *diskAttempt) issue(j *job) error {
+	return a.issueWithInventory(j, nil)
+}
+func (a *diskAttempt) issueWithInventory(j *job, inventory json.RawMessage) error {
 	if e := j.flashCheck(); e != nil {
 		return e
 	}
@@ -191,7 +211,9 @@ func (a *diskAttempt) issue(j *job) error {
 			}
 		}
 	}
-	return a.persist(j, a.record("issue"))
+	q := a.record("issue")
+	q.Inventory = inventory
+	return a.persist(j, q)
 }
 func (a *diskAttempt) check(j *job) error {
 	if e := j.flashCheck(); e != nil {
@@ -314,6 +336,9 @@ func (a *diskAttempt) k1Inventory(j *job) (object, json.RawMessage, error) {
 	}
 	if a.k1Disks && id["eeprom-serial"] != a.q.Serial {
 		return nil, nil, problem(409, "K1 disk inventory requires a fresh matching EEPROM serial")
+	}
+	if a.k1Write && id["version-bootloader"] != stationflash.K1DiskVersion {
+		return nil, nil, problem(409, "K1 选盘加载器已变化，请重新进入下载模式。")
 	}
 	var observation json.RawMessage
 	if proof := a.k1LoaderIdentity; proof != nil {

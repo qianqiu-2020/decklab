@@ -104,6 +104,9 @@ func (s *Station) handleArtifact(r request) (int, object, error) {
 		return 0, nil, e
 	}
 	result := object{"artifact": row}
+	if r.path == "artifact-delete" && row.Direction == "upload" && row.State == "deleted" && row.SHA256 != "" && imageExtension.MatchString(row.Name) {
+		result["image_cache"] = s.removeDeletedImage(r.ctx, row.SHA256)
+	}
 	if r.path == "artifact-seal" && m["prepare_image"] == true {
 		s.prepareAfterUpload(r, row, result)
 	}

@@ -197,7 +197,7 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
           h('label', {id:'fl-fast-disk-field', class:'ft-field'})),
         h('p', {id:'fl-fast-disk-status', class:'fl-hint', role:'status', hidden:true}),
         h('details', {id:'fl-fast-disk-tools', class:'fl-details', hidden:true},
-          h('summary', null, '存储详情与手动槽位'),
+          h('summary', {id:'fl-fast-tools-summary'}),
           h('div', {class:'fl-board-storage-actions'},
             h('span', {id:'fl-fast-read-disks-slot', style:'display:contents'}),
             h('label', {id:'fl-fast-inventory-options', class:'ft-check', hidden:true},

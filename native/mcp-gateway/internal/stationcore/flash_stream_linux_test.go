@@ -21,6 +21,57 @@ func streamInventoryFixture() object {
 	return raw
 }
 
+func TestK1MaintenanceStreamScope(t *testing.T) {
+	f := apiStation(t, false)
+	f.s.config.FlashFlags = func(context.Context) map[string]bool {
+		return map[string]bool{"stream_flash_v2": true, "k1_disk_inventory": true}
+	}
+	var calls atomic.Int32
+	f.s.config.Flash = func(ctx context.Context, op string, q object, sink stationflash.EventSink) (object, error) {
+		if op == "discover" {
+			if q["probe"] != true {
+				return singleUSB(testUSB(43, "")), nil
+			}
+			d := k1DiskUSB()
+			d["serial_source"] = "eeprom"
+			child(d, "identity")["eeprom-serial"] = "BOARD-1"
+			child(d, "profile")["identity"] = child(d, "identity")
+			delete(d, "inspection")
+			return singleUSB(d), nil
+		}
+		calls.Add(1)
+		if op != "stream-flash" || q["system_storage"] != "active" {
+			t.Errorf("unexpected operation %s for %v", op, q["system_storage"])
+		}
+		return nil, &stationflash.Failure{Code: "stream-buffer-unverified", DiagnosticID: "012345abcdef", Outcome: object{"write_result": "not-started"}}
+	}
+	target := f.discoverOne(t)
+	p := usbParams(target)
+	caps := child(f.call(t, "flash-target", p, 200), "capabilities")
+	if caps["stream_active_only"] != true || caps["stream_flash_extended"] != true || caps["stream_flash_supported"] != true {
+		t.Fatalf("missing K1 stream capabilities: %v", caps["reason"])
+	}
+	p["serial"], p["url"] = "BOARD-1", "https://images.example.test/k1/system.tar.gz"
+	for _, choice := range []object{
+		{"system_storage": "mmc:2"}, {"system_storage": "nvme:0"},
+		{"media": []string{"nor"}}, {"media": []string{"system", "nor"}},
+	} {
+		q := maps.Clone(p)
+		q["request_id"] = randomID()
+		maps.Copy(q, choice)
+		resp := f.call(t, "flash-stream", q, 409)
+		if !strings.Contains(text(resp, "error"), "活动系统盘") || calls.Load() != 0 {
+			t.Fatalf("raw selection not refused before dispatch: %v", resp)
+		}
+	}
+	p["request_id"], p["system_storage"] = randomID(), "active"
+	id := text(child(f.call(t, "flash-stream", p, 202), "task"), "id")
+	task := f.waitJob(t, id)
+	if calls.Load() != 1 || task["state"] != "failed" || !strings.Contains(text(task, "error"), "Fastboot") || !strings.Contains(text(task, "error"), "012345abcdef") {
+		t.Fatalf("unexpected failure receipt: %v", task["error"])
+	}
+}
+
 func TestStreamThroughCollector(t *testing.T) {
 	for _, tc := range []string{"system", "mixed", "layout", "lost", "invalid", "old", "wrong-disk", "no-write", "spoof-preflight"} {
 		t.Run(tc, func(t *testing.T) {

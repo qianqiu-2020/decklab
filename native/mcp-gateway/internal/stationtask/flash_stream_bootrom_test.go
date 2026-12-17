@@ -8,6 +8,63 @@ import (
 	"testing"
 )
 
+func TestBootROMStreamPreparationRequiresK1Inventory(t *testing.T) {
+	const disk = `{"id":"mmc:2","media_type":"emmc","sector_size":512,"size":34359738368,"read_only":true,
+		"state":"layout-unavailable","capacity_source":"mmc-info","capacity_verified":false,"verify":false,"partitions":[]}`
+	const inventory = `{"inventory_scope":"physical","read_only":true,"full_backup":false,"default_storage":"",
+		"metadata_bytes_read":0,"boot_priority_editable":false,"versions_supported":false,"storages":[` + disk + `]}`
+	for _, test := range []struct {
+		name, evidence, selected string
+	}{
+		{"active", inventory, "active"},
+		{"absent", "", "active"},
+		{"no disks", strings.Replace(inventory, disk, "", 1), "active"},
+		{"writable", strings.ReplaceAll(inventory, `"read_only":true`, `"read_only":false`), "active"},
+		{"physical default", strings.Replace(inventory, `"default_storage":""`, `"default_storage":"mmc:2"`, 1), "active"},
+		{"unresolved", inventory, "auto"},
+		{"physical override", inventory, "mmc:2"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d := flashPreviewBinding{Chip: "k1", FinalGeneration: strings.Repeat("b", 24),
+				StreamOptions: &flashStreamOptions{Storage: "auto", Media: []string{"system"}}}
+			req := flashPreviewRequest{Generation: d.FinalGeneration, Inventory: json.RawMessage(test.evidence)}
+			req.Result, _ = json.Marshal(test.selected)
+			result := make(map[string]json.RawMessage)
+			err := completeBootROMStreamPreparation(req, &d, result)
+			if test.name != "active" {
+				if err != flashPreviewInvalid || result["stream_preparation"] != nil {
+					t.Fatalf("unsafe preparation accepted: %v, %s", err, result["stream_preparation"])
+				}
+				return
+			}
+			if err != nil || string(d.Inventory) != inventory || d.PreparedStorage != "active" || d.StreamOptions.Storage != "auto" {
+				t.Fatalf("lost inventory, logical disk, or original replay options: %v", err)
+			}
+		})
+	}
+}
+
+func TestBootROMStreamPreparationK1NORNeedsCurrentLoaderAndNoDisk(t *testing.T) {
+	for _, scenario := range []string{"firmware", "legacy", "unrequested disk", "mixed without inventory"} {
+		t.Run(scenario, func(t *testing.T) {
+			d := flashPreviewBinding{Chip: "k1", FinalGeneration: strings.Repeat("b", 24), K1DiskLoader: scenario != "legacy",
+				StreamOptions: &flashStreamOptions{Storage: "auto", Media: []string{"nor"}}}
+			req := flashPreviewRequest{Generation: d.FinalGeneration}
+			if scenario == "unrequested disk" || scenario == "mixed without inventory" {
+				req.Result, _ = json.Marshal("mmc:2")
+			}
+			if scenario == "mixed without inventory" {
+				d.StreamOptions.Media = []string{"system", "nor"}
+			}
+			result := make(map[string]json.RawMessage)
+			err := completeBootROMStreamPreparation(req, &d, result)
+			if (err == nil) != (scenario == "firmware") || (result["stream_preparation"] != nil) != (err == nil) || d.PreparedStorage != "" || len(d.Inventory) != 0 {
+				t.Fatalf("invalid K1 NOR preparation: %v, %s", err, result["stream_preparation"])
+			}
+		})
+	}
+}
+
 func TestBootROMStreamPreparationFencesExactFinalConfirmation(t *testing.T) {
 	db, prep, _ := flashBootROMPreviewFixture(t)
 	ctx := t.Context()
@@ -181,20 +238,26 @@ func makeBootROMStreamOffer(digest string) json.RawMessage {
 	return encoded
 }
 
-func TestBootROMStreamPreparationRejectsK1AndPreservesOriginalNoWriteRecovery(t *testing.T) {
-	for _, scenario := range []string{"k1", "cancel", "interrupted", "reprobe after failed handoff"} {
+func TestBootROMStreamPreparationPreservesOriginalNoWriteRecovery(t *testing.T) {
+	for _, scenario := range []string{"k1-unsupported-bus", "k1-mixed-active", "cancel", "interrupted", "reprobe after failed handoff"} {
 		t.Run(scenario, func(t *testing.T) {
 			db, prep, _ := flashBootROMPreviewFixture(t)
 			ctx := t.Context()
 			prep.StreamOptions = &flashStreamOptions{Source: streamFixtureSource, Storage: "auto",
 				Media: []string{"system"}, Memory: 256 << 20}
 			prep.PlanID, prep.PlanDocument, prep.Result = "", "", nil
-			if scenario == "k1" {
+			if strings.HasPrefix(scenario, "k1-") {
 				if _, err := db.ExecContext(ctx, `UPDATE flash_targets SET document=json_set(document,'$.profile.chip_family','k1') WHERE id=?`, prep.TargetID); err != nil {
 					t.Fatal(err)
 				}
+				if scenario == "k1-mixed-active" {
+					prep.StreamOptions.Media = []string{"system", "nor"}
+					prep.StreamOptions.Storage = "active"
+				} else {
+					prep.StreamOptions.Storage = "scsi:0"
+				}
 				_, err := flashPreviewJournal(ctx, db, prep)
-				checkManualRecoveryFailure(t, err, 409, flashStreamPrepareDevice.Detail)
+				checkManualRecoveryFailure(t, err, 400, flashStreamInvalid.Detail)
 				return
 			}
 			if _, err := flashPreviewJournal(ctx, db, prep); err != nil {

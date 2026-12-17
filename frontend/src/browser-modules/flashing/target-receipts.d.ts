@@ -34,6 +34,9 @@ interface FlashTargetSnapshot {
   usb_link_speed?: number | null;
   console_link?: FlashConsoleLink | null;
   stream_flash_extended?: boolean;
+  stream_nor_supported?: boolean;
+  stream_active_only?: boolean;
+  k1_disk_write?: boolean;
   eeprom_identity_supported?: boolean;
   eeprom_identity_write_supported?: boolean;
   custom_fastboot_sequence?: boolean;

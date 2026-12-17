@@ -4,6 +4,8 @@ Speed selection patch: patches/0002-k3-ram-fastboot-speed-follows-oem-speed.patc
 Patch SHA-256: 9e4d5de292b31fe3d68be1a993a147181890d6623e7de67076febd06716457cf
 SuperSpeed patch: patches/0003-k3-ram-usb3-fixes.patch
 Patch SHA-256: a92cebc830f503a5625d6491dbbadba0256e71b97d07969331908571ddae672e
+Raw GPT probe patch: patches/0004-fastboot-limit-gpt-probe.patch
+Patch SHA-256: 8b29224ab50b7825d9432f75c97df321d974d18c64e25f8acfe20db45a5c0615
 One K3 download loader supports both speeds. The host requests SuperSpeed
 from SPL with "oem speed:super-speed". Without a request, U-Boot uses High Speed.
 The loader programs the SuperSpeed burst size from the endpoint

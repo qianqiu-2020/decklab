@@ -113,6 +113,23 @@ func (a *diskAttempt) streamStorage(j *job, requested string) (string, error) {
 	return stationtask.StreamStorage(raw, requested)
 }
 
+// A successful disk write does not establish that NOR was written too.
+func confirmedStreamMedia(result object, requested []string, selected string) bool {
+	written := child(result, "media_written")
+	if len(written) != len(requested) || text(result, "system_disk") != selected {
+		return false
+	}
+	for _, medium := range requested {
+		receipt := child(written, medium)
+		writes, _ := receipt["writes"].([]any)
+		if len(writes) == 0 || text(receipt, "partition_table") == "" || text(receipt, "target") == "" ||
+			medium == "system" && receipt["target"] != selected {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *diskAttempt) stream(j *job, payload object, inspectSystem bool) error {
 	p := streamProgress{a: a, j: j, state: object{}}
 	q := a.record("finish")
@@ -121,9 +138,27 @@ func (a *diskAttempt) stream(j *job, payload object, inspectSystem bool) error {
 		payload["tuning"] = config["tuning"]
 	}
 	var result object
-	e := a.issue(j)
+	var e error
 	selected, checkFailed := "", false
-	if e == nil && inspectSystem {
+	if inspectSystem && a.k1Disks {
+		// No write may be issued until the collector compares the fresh
+		// inventory with the one the operator reviewed on this generation.
+		selected = "active"
+		var inventory json.RawMessage
+		if e = a.check(j); e == nil {
+			inventory, e = a.k1WriteInventory(j)
+		}
+		if e == nil && a.k1Write {
+			selected, e = stationflash.K1SystemDisk(inventory, text(payload, "system_storage"))
+			if e == nil && stationflash.IsK1Disk(selected) {
+				payload["system_storage"], payload["board_serial"] = selected, a.q.Serial
+			}
+		}
+		if e == nil {
+			e = a.issueWithInventory(j, inventory)
+		}
+		checkFailed = e != nil
+	} else if e = a.issue(j); e == nil && inspectSystem {
 		selected, e = a.streamStorage(j, text(payload, "system_storage"))
 		checkFailed = e != nil
 		if e == nil {
@@ -136,14 +171,16 @@ func (a *diskAttempt) stream(j *job, payload object, inspectSystem bool) error {
 		})
 	}
 	if e == nil {
+		media, specified := payload["media"].([]string)
 		if result["ok"] != true || result["write_result"] != "completed" {
 			e = problem(502, "URL flash executor did not confirm all writes")
 		} else if selected != "" && result["system_disk"] != selected {
 			e = problem(502, "URL flash executor did not confirm the selected system disk")
+		} else if a.k1Write && slices.Contains(media, "nor") && !confirmedStreamMedia(result, media, selected) {
+			e = problem(502, "URL flash executor did not confirm the requested media")
 		} else {
 			out := stationtask.StreamResult(result)
 			out["flash_configuration"] = tuningReceipt(config)
-			media, specified := payload["media"].([]string)
 			if !specified || slices.Contains(media, "system") {
 				if status := a.restoreSSH(j, result, payload["reset_after"] == true); status != nil {
 					out["ssh_key_restore"] = status
@@ -174,6 +211,9 @@ func (a *diskAttempt) stream(j *job, payload object, inspectSystem bool) error {
 		} else if errors.As(e, &failed) && failed.Code != "" && len(failed.Code) <= 80 {
 			q.FailureCode = failed.Code
 			q.Error = "URL flash executor failed"
+			if failed.Code == "stream-buffer-unverified" {
+				q.Error = "无法核实加载器的 Fastboot 内存缓冲区。请核对任务写入结果，重新进入 BootROM 后使用普通刷机。"
+			}
 			if failed.DiagnosticID != "" {
 				q.Error += "（诊断 " + failed.DiagnosticID + "）"
 			}

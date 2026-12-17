@@ -84,6 +84,7 @@ interface FlashInspectionDiskReceipt {
   size?: number;
   physical_device?: string;
   capacity_source?: string;
+  sector_size?: number;
   capacity_verified?: boolean;
   partitions?: FlashPartitionReceipt[];
   error?: string;
@@ -220,8 +221,12 @@ interface FlashTaskDetailsReceipt extends NonNullable<FlashWorkspaceTaskView['fl
   source_inventory_task_id?: string;
   boot_priority_change?: {state: string; verify_result?: string};
   bootrom_preview?: boolean;
+  bootrom_chip?: string;
   bootrom_workspace?: boolean;
   prepared_loader_observed?: boolean;
+  prepared_system_storage?: string;
+  prepared_k1_disk_loader?: boolean;
+  stream_options?: {media?: FlashStreamMedium[]};
   dispatch_issued?: boolean;
   prepared_stream_from?: string;
   native_execute?: string;

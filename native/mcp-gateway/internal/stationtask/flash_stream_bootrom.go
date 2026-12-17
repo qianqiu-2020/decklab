@@ -1,29 +1,29 @@
 package stationtask
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
+
+	"decklab/mcp-gateway/internal/stationflash"
 )
 
 const flashStreamPrepareOperation = "stream-prepare"
 
-var flashStreamPrepareDevice = &QueueFailure{409, "URL flash preparation requires a verified K3 BootROM and RAM loader"}
+var flashStreamPrepareDevice = &QueueFailure{409, "URL flash preparation requires a verified K1 or K3 BootROM and matching RAM loader"}
 var flashStreamConfirmation = &QueueFailure{409, "prepared USB loader requires the original URL flash confirmation"}
 
-func validBootROMStreamOptions(options flashStreamOptions) bool {
-	return options.OriginalID == "" && options.valid("k3")
+// Earlier K1 maintenance loaders only support named GPT writes.
+func (o flashStreamOptions) ActiveSystemOnly() bool {
+	return slices.Equal(o.Media, []string{"system"}) && (o.Storage == "auto" || o.Storage == "active")
 }
 
-func observedK3StreamLoader(raw json.RawMessage) bool {
-	var target struct {
-		Profile struct {
-			Protocol string `json:"ram_loader_protocol"`
-		} `json:"profile"`
-	}
-	return json.Unmarshal(raw, &target) == nil && target.Profile.Protocol == "spacemit-ram-v1"
+func (o flashStreamOptions) validForPreparation(chip string) bool {
+	return o.OriginalID == "" && o.valid(chip) && (chip == "k3" || o.ActiveSystemOnly() ||
+		o.Storage == "auto" || stationflash.IsK1Disk(o.Storage))
 }
 
 type flashStreamPreparedTarget struct {
@@ -34,9 +34,42 @@ type flashStreamPreparedTarget struct {
 	Revision   int    `json:"binding_revision"`
 }
 
-func (o flashStreamOptions) acceptsSystemDisk(disk string) bool {
-	return slices.Contains(o.Media, "system") && (o.Storage == "auto" || o.Storage == disk) &&
+func (o flashStreamOptions) acceptsSystemDisk(chip, disk string) bool {
+	if chip == "k1" && disk == "active" {
+		return o.ActiveSystemOnly()
+	}
+	return (chip == "k3" || stationflash.IsK1Disk(disk)) &&
+		slices.Contains(o.Media, "system") && (o.Storage == "auto" || o.Storage == disk) &&
 		disk != "auto" && disk != "active" && flashStreamStorage.MatchString(disk)
+}
+
+func (d flashPreviewBinding) validK1StreamInventory(raw json.RawMessage, selected string) bool {
+	requested := d.StreamOptions.Storage
+	if !d.K1DiskLoader {
+		if !d.StreamOptions.ActiveSystemOnly() {
+			return false
+		}
+		requested = "active"
+	}
+	disk, err := stationflash.K1SystemDisk(raw, requested)
+	return err == nil && disk == selected
+}
+
+// Compare the complete read-only projection (including geometry and GPT),
+// never turn an observed physical id into an alias for Fastboot "active".
+func checkK1StreamInventory(ctx context.Context, tx *sql.Tx, d flashStreamBinding, req flashPrepareRequest) error {
+	if d.Chip != "k1" || d.PreparedFrom == "" {
+		return flashStreamInvalid
+	}
+	prepared, _, state, _, _, err := readFlashPreview(ctx, tx, d.PreparedFrom, req.Actor)
+	if err != nil {
+		return err
+	}
+	if state != "completed" || prepared.Chip != d.Chip || prepared.Serial != d.Serial || prepared.TargetID != d.TargetID ||
+		prepared.FinalGeneration != d.Generation || prepared.PreparedStorage != d.Storage || !bytes.Equal(prepared.Inventory, req.Inventory) {
+		return &QueueFailure{409, "K1 磁盘列表或分区已变化。请重新进入下载模式并准备刷机。"}
+	}
+	return nil
 }
 
 func completeBootROMStreamPreparation(req flashPreviewRequest, d *flashPreviewBinding, result map[string]json.RawMessage) error {
@@ -46,12 +79,21 @@ func completeBootROMStreamPreparation(req flashPreviewRequest, d *flashPreviewBi
 	}
 	prepared := flashStreamPreparedTarget{flashStreamOptions: *d.StreamOptions, TargetID: d.TargetID,
 		Generation: d.FinalGeneration, Serial: d.Serial, Revision: d.Revision}
-	// Keep the originally requested options for idempotency. Pin an automatic
-	// choice to the concrete disk the caller will review and confirm.
+	if d.Chip == "k1" && slices.Contains(prepared.Media, "nor") && !d.K1DiskLoader {
+		return flashPreviewInvalid
+	}
+	// Keep the original request for idempotency. Pin the write target for
+	// confirmation, and retain K1's independent read-only inventory.
 	if len(req.Result) != 0 || slices.Contains(prepared.Media, "system") {
 		var selected string
-		if json.Unmarshal(req.Result, &selected) != nil || !prepared.acceptsSystemDisk(selected) {
+		if json.Unmarshal(req.Result, &selected) != nil || !prepared.acceptsSystemDisk(d.Chip, selected) {
 			return flashPreviewInvalid
+		}
+		if d.Chip == "k1" {
+			if !d.validK1StreamInventory(req.Inventory, selected) {
+				return flashPreviewInvalid
+			}
+			d.Inventory = req.Inventory
 		}
 		d.PreparedStorage, prepared.Storage = selected, selected
 	}
@@ -87,7 +129,8 @@ func validateBootROMStreamConfirmation(ctx context.Context, tx *sql.Tx, d flashS
 	if state != "completed" || prepared.StreamOptions == nil || !prepared.ObservedLoader || !prepared.Cleanup || prepared.Recovery ||
 		prepared.Serial != d.Serial || prepared.TargetID != d.TargetID || prepared.FinalGeneration != d.Generation ||
 		prepared.FinalEndpoint != d.Endpoint || prepared.FinalFingerprint != d.Fingerprint || prepared.Revision != d.Revision ||
-		prepared.Chip != d.Chip {
+		prepared.Chip != d.Chip || d.Chip == "k1" && (slices.Contains(prepared.StreamOptions.Media, "system") != (prepared.PreparedStorage != "") ||
+		slices.Contains(prepared.StreamOptions.Media, "nor") && !prepared.K1DiskLoader) {
 		return flashStreamConfirmation
 	}
 	if d.PreparedFrom == "" {

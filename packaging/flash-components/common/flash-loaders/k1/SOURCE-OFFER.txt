@@ -4,6 +4,11 @@ digests recorded in CONFIGURATION.txt and BUILD-INFO.txt. The logging
 settings are applied from ../LOGGING.config before olddefconfig.
 tools/configure_k1_loader.py prepares the default wired network settings
 in the source copy using RFC 5737 documentation addresses.
+For the download U-Boot, apply ../patches/0004-fastboot-limit-gpt-probe.patch
+and then ../patches/0005-k1-fastboot-eeprom-serial.patch. Set .scmversion
+to the uboot_scmversion value in BUILD-INFO.txt. The second patch provides
+a read-only Fastboot query for the serial in the physical, CRC-checked
+EEPROM. Both patches apply only to U-Boot proper. The FSBL is unchanged.
 
 Under section 3(b) of the GNU General Public License, version 2, the
 DeckLab distributor offers any third party a complete machine-readable
@@ -14,5 +19,5 @@ after distribution of each copy of these binaries.
 
 To request the source, open an issue at
 https://github.com/qianqiu-2020/decklab/issues
-and identify DeckLab 1.17.51 and the loader directory and filenames.
+and identify the DeckLab version, loader directory and filenames.
 The GPL license is included in ../COPYING.txt.

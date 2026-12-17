@@ -157,6 +157,12 @@ func (s *Station) importImage(r request, action string) (int, object, error) {
 		return 400, nil, problem(400, "请选择镜像工作区缓存目录以外的原文件")
 	}
 	if q.RequestID == "" && directory {
+		// The synchronous directory import has no task to protect its source
+		// until registration is complete. Fence it against cache eviction.
+		if imagePathsOverlap(s.imageDir(""), path) {
+			s.flashCache.reclaim.Lock()
+			defer s.flashCache.reclaim.Unlock()
+		}
 		out, err := s.registerDirectory(r, nil, path, text(m, "name"), nil, false)
 		return 202, out, err
 	}

@@ -16,9 +16,11 @@ import (
 )
 
 const flashCacheLimit int64 = 64 << 30
+const imageExpansionLimit int64 = 32 << 30
 
 type flashCache struct {
 	mu       sync.Mutex
+	reclaim  sync.Mutex
 	reserved int64
 	images   map[string]chan struct{}
 }
@@ -173,10 +175,10 @@ func (s *Station) imageBudget(ctx context.Context, workspace string, size int64,
 	if localArchive {
 		existing = size
 	}
-	reserve := min(avail, (32<<30)+size-existing)
+	reserve := min(avail, imageExpansionLimit+size-existing)
 	budget := min(flashCacheLimit, used+reserve+existing)
 	if budget < size {
-		return 0, nil, problem(503, "insufficient free space or cache quota")
+		return 0, nil, imageShortfall(size, budget, problem(503, "控制机刷机缓存或磁盘剩余空间不足，无法准备镜像。"))
 	}
 	c.reserved += reserve
 	return budget, sync.OnceFunc(func() { c.mu.Lock(); defer c.mu.Unlock(); c.reserved -= reserve }), nil

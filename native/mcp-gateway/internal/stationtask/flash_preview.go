@@ -35,6 +35,7 @@ type flashPreviewRequest struct {
 	BindingRevision  int                 `json:"binding_revision"`
 	Selector         string              `json:"selector"`
 	Observation      json.RawMessage     `json:"observation"`
+	Inventory        json.RawMessage     `json:"inventory,omitempty"`
 	Proof            *boardLeaseProof    `json:"proof"`
 	Event            json.RawMessage     `json:"event"`
 	Details          json.RawMessage     `json:"details"`
@@ -76,9 +77,11 @@ type flashPreviewBinding struct {
 	FinalEndpoint    string              `json:"final_usb_endpoint,omitempty"`
 	FinalFingerprint string              `json:"final_usb_fingerprint,omitempty"`
 	ObservedLoader   bool                `json:"prepared_loader_observed,omitempty"`
+	K1DiskLoader     bool                `json:"prepared_k1_disk_loader,omitempty"`
 	Operation        string              `json:"operation,omitempty"`
 	StreamOptions    *flashStreamOptions `json:"stream_options,omitempty"`
 	PreparedStorage  string              `json:"prepared_system_storage,omitempty"`
+	Inventory        json.RawMessage     `json:"storage_inventory,omitempty"`
 	WriteResult      string              `json:"write_result,omitempty"`
 }
 
@@ -97,11 +100,18 @@ func (d flashPreviewBinding) valid(id string) bool {
 		d.BootROM && (d.Chip != "k1" && d.Chip != "k3" || d.AdmittedAt <= 0) {
 		return false
 	}
-	if d.StreamOptions != nil && (!d.BootROM || d.Chip != "k3" || d.Operation != flashStreamPrepareOperation || d.WriteResult != "not-started" ||
-		!validBootROMStreamOptions(*d.StreamOptions)) || d.StreamOptions == nil && d.Operation != "" {
+	if d.StreamOptions != nil && (!d.BootROM || d.Operation != flashStreamPrepareOperation || d.WriteResult != "not-started" ||
+		!d.StreamOptions.validForPreparation(d.Chip)) || d.StreamOptions == nil && d.Operation != "" {
 		return false
 	}
-	if d.PreparedStorage != "" && (!d.ObservedLoader || d.StreamOptions == nil || !d.StreamOptions.acceptsSystemDisk(d.PreparedStorage)) {
+	if d.PreparedStorage != "" && (!d.ObservedLoader || d.StreamOptions == nil || !d.StreamOptions.acceptsSystemDisk(d.Chip, d.PreparedStorage)) {
+		return false
+	}
+	if d.Chip == "k1" && d.PreparedStorage != "" {
+		if !d.validK1StreamInventory(d.Inventory, d.PreparedStorage) {
+			return false
+		}
+	} else if len(d.Inventory) != 0 {
 		return false
 	}
 	if d.FinalGeneration == "" {
@@ -225,10 +235,10 @@ func acceptFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest
 	}
 	phase := "checking-upload"
 	if req.StreamOptions != nil {
-		if !d.BootROM || d.Chip != "k3" {
+		if !d.BootROM {
 			return flashPreviewReply{}, flashStreamPrepareDevice
 		}
-		if !validBootROMStreamOptions(*req.StreamOptions) {
+		if !req.StreamOptions.validForPreparation(d.Chip) {
 			return flashPreviewReply{}, flashStreamInvalid
 		}
 		d.Operation, d.StreamOptions = flashStreamPrepareOperation, req.StreamOptions
@@ -523,7 +533,7 @@ func flashPreviewJournal(ctx context.Context, db *sql.Conn, req flashPreviewRequ
 	}
 	if req.Action != "match" && !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 || len(req.Selector) > 2048 ||
 		len(req.Event) > 8192 || len(req.Details) > 65536 || len(req.Result) > 256<<10 || len(req.Claims) > 512 ||
-		len(req.PlanDocument) > maxFlashPreviewPlanBytes || len(req.Observation) > 768<<10 {
+		len(req.PlanDocument) > maxFlashPreviewPlanBytes || len(req.Observation) > 768<<10 || len(req.Inventory) > 64<<10 {
 		return flashPreviewReply{}, flashPreviewInvalid
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (flashPreviewReply, error) {
@@ -584,9 +594,6 @@ func flashPreviewJournal(ctx context.Context, db *sql.Conn, req flashPreviewRequ
 		case "handoff":
 			reply.Generation, err = handoffFlashPreview(ctx, tx, req, d, fields, client, now)
 		case "loader-observation":
-			if d.StreamOptions != nil && !observedK3StreamLoader(req.Observation) {
-				return flashPreviewReply{}, flashStreamPrepareDevice
-			}
 			err = recordFlashPreviewLoader(ctx, tx, req, d, fields, client, now)
 		case "event":
 			if !safeFlashExecuteValue(req.Event) {

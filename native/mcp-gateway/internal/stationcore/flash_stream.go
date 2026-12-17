@@ -164,6 +164,15 @@ func (s *Station) streamIntent(r request) (streamIntent, error) {
 	return out, nil
 }
 
+// The regular K1 image loader lacks the maintenance loader's RAM readback.
+func k1NamedLoader(profile object) bool {
+	return profile["chip_family"] == "k1" && strings.HasSuffix(text(child(profile, "identity"), "version-bootloader"), "-decklab-k1-flash")
+}
+
+func streamNOR(flags map[string]bool, k1Disk bool) bool {
+	return flags["stream_flash_v2"] && (!k1Disk || flags["k1_stream_nor"])
+}
+
 func (s *Station) startStream(r request) (int, object, error) {
 	if !r.canFlash() {
 		return 403, nil, problem(403, "URL flash requires a board maintainer grant")
@@ -184,6 +193,9 @@ func (s *Station) startStream(r request) (int, object, error) {
 	if old.TaskID != nil {
 		return s.acceptedFlash(r, *old.TaskID)
 	}
+	if in.prepare {
+		q.StreamOptions = &in.opts
+	}
 	a, e := s.newDiskAttempt(r, q)
 	if e != nil {
 		return 0, nil, e
@@ -200,29 +212,33 @@ func (s *Station) startStream(r request) (int, object, error) {
 	if !o.ValidFor(chip) {
 		return 400, nil, problem(400, "invalid disk or layout for the selected chip")
 	}
-	if !s.flashFeatures(r.ctx)["stream_flash_v2"] && (in.zip || o.OriginalID != "" || o.Verify || !slices.Equal(o.Media, []string{"system"}) || chip == "k1" && o.Storage != "auto" && o.Storage != "active") {
+	bootROM := len(child(a.profile, "bootrom_identity")) != 0
+	canPrepare := bootROM && (chip == "k3" || a.k1Disks) && a.canReadNOR(s)
+	flags := s.flashFeatures(r.ctx)
+	nor := slices.Contains(o.Media, "nor")
+	if a.k1Write && nor && !streamNOR(flags, true) {
+		return 409, nil, problem(409, "当前执行器不支持在 K1 选盘时从 URL 写入 NOR，请使用普通刷机。")
+	}
+	if a.k1Write && o.Storage != "auto" && !o.ActiveSystemOnly() && !stationflash.IsK1Disk(o.Storage) {
+		return 409, nil, problem(409, "请从 K1 磁盘列表中选择已核实容量的系统盘。")
+	}
+	if !a.k1Write && (a.k1Maintenance || k1NamedLoader(a.profile) || chip == "k1" && canPrepare) && !o.ActiveSystemOnly() {
+		return 409, nil, problem(409, "当前 K1 查盘加载器仅支持按分区名刷写活动系统盘，无法指定物理磁盘或通过 URL 写入 NOR。请重新进入 BootROM，使用普通刷机并核对写入范围。")
+	}
+	if chip == "k1" && in.prepared != "" && (!a.k1Maintenance || !a.k1Disks || a.k1LoaderIdentity == nil) {
+		return 409, nil, problem(409, "K1 查盘加载器已变化，请重新进入下载模式并准备刷机。")
+	}
+	if !flags["stream_flash_v2"] && (in.zip || o.OriginalID != "" || o.Verify || nor || chip == "k1" && !a.k1Write && !o.ActiveSystemOnly()) {
 		return 409, nil, problem(409, "当前执行器的 URL 刷机不支持所选选项，请使用普通刷机")
 	}
 	if in.prepare {
-		if chip != "k3" || len(child(a.profile, "bootrom_identity")) == 0 || !a.canReadNOR(s) {
+		if !canPrepare {
 			return 409, nil, problem(409, "当前 BootROM 无可用的 URL 刷机临时加载器")
 		}
-		a.q.StreamOptions = &in.opts
-		return a.launch(s, r, func(j *job) error {
-			err := a.prepareStream(j)
-			end := a.record("finish")
-			if err == nil && slices.Contains(o.Media, "system") {
-				var selected string
-				selected, err = a.streamStorage(j, o.Storage)
-				if err == nil {
-					end.Result, err = json.Marshal(selected)
-				}
-			}
-			return a.finish(j, end, err)
-		})
+		return a.launch(s, r, a.prepareStream)
 	}
-	if len(child(a.profile, "bootrom_identity")) != 0 {
-		if chip == "k3" && a.canReadNOR(s) {
+	if bootROM {
+		if canPrepare {
 			return 409, object{"code": "stream-prepare-required", "target_id": a.q.TargetID, "target_generation": a.q.Generation},
 				problem(409, "BootROM requires prepare_stream_flash first. Review its new loader generation before confirming.")
 		}
@@ -236,6 +252,9 @@ func (s *Station) startStream(r request) (int, object, error) {
 		return 0, nil, e
 	}
 	payload := object{"version": 1, "device": a.device, "chip_family": chip, "source_url": o.Source, "system_storage": o.Storage, "memory_budget": o.Memory, "reset_after": o.Reset}
+	if a.k1Write && nor {
+		payload["board_serial"] = a.q.Serial
+	}
 	if !slices.Equal(o.Media, []string{"system"}) {
 		payload["media"] = o.Media
 	}
@@ -259,11 +278,33 @@ func (s *Station) startStream(r request) (int, object, error) {
 	if o.OriginalID != "" {
 		payload["use_builtin_layout"] = true
 	}
-	inspectSystem := chip == "k3" && a.canReadNOR(s) && slices.Contains(o.Media, "system")
+	inspectSystem := slices.Contains(o.Media, "system") && (a.k1Write || chip == "k1" && in.prepared != "" || chip == "k3" && a.canReadNOR(s))
 	return a.launch(s, r, func(j *job) error { return a.stream(j, payload, inspectSystem) })
 }
 
 func (a *diskAttempt) prepareStream(j *job) error {
+	err := a.startStreamLoader(j)
+	end := a.record("finish")
+	o := a.q.StreamOptions
+	if err == nil && slices.Contains(o.Media, "system") {
+		var selected string
+		if a.k1Disks {
+			selected = "active"
+			end.Inventory, err = a.k1WriteInventory(j)
+			if err == nil && a.k1Write {
+				selected, err = stationflash.K1SystemDisk(end.Inventory, o.Storage)
+			}
+		} else {
+			selected, err = a.streamStorage(j, o.Storage)
+		}
+		if err == nil {
+			end.Result, err = json.Marshal(selected)
+		}
+	}
+	return a.finish(j, end, err)
+}
+
+func (a *diskAttempt) startStreamLoader(j *job) error {
 	if e := a.issue(j); e != nil {
 		return e
 	}
@@ -279,5 +320,36 @@ func (a *diskAttempt) prepareStream(j *job) error {
 	if e := a.prepareLoader(j); e != nil {
 		return e
 	}
+	if a.k1Disks {
+		if !slices.Contains(a.q.StreamOptions.Media, "system") {
+			// Firmware-only preparation verifies the loader and board, even
+			// when there is no system disk to enumerate.
+			return a.publishLoader(j, stationflash.K1NOR)
+		}
+		// k1Inventory performs the fresh identity check and disk discovery
+		// together. Publish that observation, not an earlier USB snapshot.
+		return nil
+	}
 	return a.publishLoader(j, stationflash.K3RAM)
+}
+
+func (a *diskAttempt) k1WriteInventory(j *job) (json.RawMessage, error) {
+	inventory, observation, err := a.k1Inventory(j)
+	if err != nil {
+		return nil, err
+	}
+	disks, _ := inventory["storages"].([]object)
+	if inventory["inventory_scope"] != "physical" || len(disks) == 0 {
+		return nil, problem(409, "K1 未检测到系统盘，请检查存储设备后重新准备。")
+	}
+	raw, err := flashDocument(inventory, 64<<10)
+	if err != nil {
+		return nil, err
+	}
+	if a.q.StreamOptions != nil {
+		q := a.record("loader-observation")
+		q.Observation = observation
+		return raw, a.persist(j, q)
+	}
+	return raw, nil
 }

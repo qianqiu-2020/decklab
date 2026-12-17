@@ -120,7 +120,7 @@ func (j *job) prepareLocked(ctx context.Context, row *stationartifact.Record, re
 	}
 	defer release()
 	artifact := imageArtifact(row, reader)
-	req := object{"version": 1, "artifact": artifact, "workspace": dir, "max_expanded_bytes": int64(32 << 30), "max_cache_bytes": budget}
+	req := object{"version": 1, "artifact": artifact, "workspace": dir, "max_expanded_bytes": imageExpansionLimit, "max_cache_bytes": budget}
 	op := "prepare-image"
 	origin, e := s.controllerOrigin(ctx, row)
 	if e != nil {
@@ -164,6 +164,10 @@ func (j *job) prepareLocked(ctx context.Context, row *stationartifact.Record, re
 		}
 	}
 	if e != nil {
+		var failure *stationflash.Failure
+		if fresh && errors.As(e, &failure) && failure.Code == "image-cache-quota" && !failure.CleanupUnknown {
+			return nil, imageShortfall(row.Size, budget, e)
+		}
 		return nil, e
 	}
 	if path := value["receipt_path"]; path != nil && path != "" {

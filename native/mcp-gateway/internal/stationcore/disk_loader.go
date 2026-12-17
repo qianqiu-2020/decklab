@@ -68,7 +68,7 @@ func (a *diskAttempt) makeLoader(j *job, mode string) error {
 	}
 	q := a.record("workspace")
 	q.Workspace = path
-	if a.storage || a.q.StreamOptions != nil {
+	if a.storage || a.prefix == "preview-" {
 		q = a.record("details")
 		q.Details, e = flashDocument(object{"workspace": path}, 4096)
 		if e != nil {
@@ -117,7 +117,7 @@ func (a *diskAttempt) loadRAM(j *job, identityOnly bool) error {
 	if e != nil {
 		return e
 	}
-	k1Inventory := a.q.Action == "match" && a.profile["chip_family"] == "k1"
+	k1Inventory := (a.q.Action == "match" || a.q.StreamOptions != nil || a.prefix == "preview-" && a.profile["ram_loader_protocol"] == stationflash.K1NOR) && a.profile["chip_family"] == "k1"
 	k1Loader := (a.prefix == "ram-" || a.storage || k1Inventory) && a.profile["chip_family"] == "k1"
 	if (identityOnly || k1Loader) && (prepared["prepared"] != true || prepared["final_checked"] != true || prepared["write_result"] != "not-started") {
 		return problem(409, "临时加载器未确认准备完成")

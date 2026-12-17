@@ -1,10 +1,10 @@
 diff --git a/cmd/decklab-flash/main.go b/cmd/decklab-flash/main.go
-index 5a5fa50..eba1aca 100644
+index 5a5fa50..d0fda6d 100644
 --- a/cmd/decklab-flash/main.go
 +++ b/cmd/decklab-flash/main.go
 @@ -66 +66 @@ func run(args []string, stdout, stderr io.Writer) int {
 -		if err := json.NewEncoder(stdout).Encode(map[string]bool{"ram_boot": true, "ram_boot_k1": true, "custom_fastboot_sequence": true, "k3_usb_speed": true}); err != nil {
-+		if err := json.NewEncoder(stdout).Encode(map[string]bool{"ram_boot": true, "ram_boot_k1": true, "custom_fastboot_sequence": true, "k3_usb_speed": true, "k1_disk_inventory": true}); err != nil {
++		if err := json.NewEncoder(stdout).Encode(map[string]bool{"ram_boot": true, "ram_boot_k1": true, "custom_fastboot_sequence": true, "k3_usb_speed": true, "k1_disk_inventory": true, "k1_disk_write": true}); err != nil {
 diff --git a/internal/flashplan/block_metadata.go b/internal/flashplan/block_metadata.go
 index d4cbe91..a62674e 100644
 --- a/internal/flashplan/block_metadata.go
@@ -14,7 +14,7 @@ index d4cbe91..a62674e 100644
 +		return k1StorageInventory(req, device)
 +	}
 diff --git a/internal/flashplan/discovery.go b/internal/flashplan/discovery.go
-index e5d8376..86ffccb 100644
+index e5d8376..cff16e4 100644
 --- a/internal/flashplan/discovery.go
 +++ b/internal/flashplan/discovery.go
 @@ -342,0 +343,18 @@ func probeCandidateReadOnly(candidate DiscoveryCandidate, device Device) Discove
@@ -31,17 +31,35 @@ index e5d8376..86ffccb 100644
 +		candidate.Serial, candidate.SerialSource, candidate.StrongSerial = serial, "eeprom", true
 +		candidate.Identity["serialno"], candidate.Identity["eeprom-serial"] = serial, serial
 +		candidate.Profile = &Profile{ID: "auto-spacemit-gpt-v1", ChipFamily: "k1",
-+			Identity: map[string]string{"version-IC": candidate.Identity["version-IC"], "version-bootloader": version, "serialno": serial},
++			Identity: map[string]string{"version-IC": candidate.Identity["version-IC"], "version-bootloader": version, "serialno": serial, "eeprom-serial": serial},
 +			Storages: []Storage{{ID: "active", Label: "Active storage", LayoutSource: "spacemit-gpt", SizeGetvar: "__decklab_gpt_capacity", SectorSize: 512, Partitions: []Partition{}, Sparse: true}}}
 +		candidate.Supported, candidate.Reason, candidate.Modes = true, "", []string{"full"}
 +		return candidate
 +	}
+diff --git a/internal/flashplan/engine.go b/internal/flashplan/engine.go
+index ecb8186..bcb23e8 100644
+--- a/internal/flashplan/engine.go
++++ b/internal/flashplan/engine.go
+@@ -67,0 +68,13 @@ func checkIdentity(expected map[string]string, device Device) error {
++			// The K1 maintenance loader reports a placeholder USB serial.
++			// Verify the same physical TLV that supplied the discovery identity.
++			version := expected["version-bootloader"]
++			if chipFamily(expected["version-IC"]) == "k1" && strings.HasPrefix(version, "U-Boot ") && strings.HasSuffix(version, k1NORLoaderVersion) {
++				serial, err := k1ReadIdentity(device, k1NORLoaderVersion)
++				if err != nil {
++					return err
++				}
++				if serial != value {
++					return &IdentityMismatchError{variable}
++				}
++				continue
++			}
 diff --git a/internal/flashplan/k1_disks.go b/internal/flashplan/k1_disks.go
 new file mode 100644
-index 0000000..30d3a1e
+index 0000000..9cdcca5
 --- /dev/null
 +++ b/internal/flashplan/k1_disks.go
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,272 @@
 +package flashplan
 +
 +import (
@@ -51,7 +69,7 @@ index 0000000..30d3a1e
 +	"strings"
 +)
 +
-+// This K1 U-Boot has oem read:console but no K3 memory upload command.
++// Both K1 maintenance loaders support read-only console inventory.
 +// Use its own validated EFI partition listing. Do not select a flash target,
 +// start a USB host controller, change the boot priority or run a media write.
 +type k1Console interface{ NativeCommand(string) (string, error) }
@@ -108,7 +126,7 @@ index 0000000..30d3a1e
 +	if err := verify(); err != nil {
 +		return nil, err
 +	}
-+	disks, err := k1MMCDisks(console)
++	disks, err := k1MMCDisks(console, p.Identity["version-bootloader"] == k1DiskVersion)
 +	if err != nil {
 +		return nil, err
 +	}
@@ -145,16 +163,11 @@ index 0000000..30d3a1e
 +			if i+1 < len(rows) {
 +				end = rows[i+1][0]
 +			}
-+			size := nativeCapacity.FindAllStringSubmatch(text[r[0]:end], -1)
-+			if len(number) != 1 || number[0] > '3' || len(size) != 1 {
++			size, sector, e := k1BlockGeometry(text[r[0]:end])
++			if e != nil || len(number) != 1 || number[0] > '3' {
 +				return nil, errK1Report
 +			}
-+			blocks, e1 := strconv.ParseInt(size[0][1], 10, 64)
-+			sector, e2 := strconv.ParseInt(size[0][2], 10, 64)
-+			if e1 != nil || e2 != nil || (sector != 512 && sector != 4096) || blocks < 1 || blocks > k1SizeLimit/sector {
-+				return nil, errK1Report
-+			}
-+			disks = append(disks, k1Disk{bus.kind, number, bus.kind, blocks * sector, sector})
++			disks = append(disks, k1Disk{bus.kind, number, bus.kind, size, sector})
 +		}
 +	}
 +	var unresponsive []string
@@ -183,11 +196,11 @@ index 0000000..30d3a1e
 +			state = "layout-unavailable"
 +		}
 +		source := "block-count"
-+		if d.kind == "mmc" {
++		if d.kind == "mmc" && p.Identity["version-bootloader"] != k1DiskVersion {
 +			source = "mmc-info"
 +		}
 +		stores = append(stores, map[string]any{"id": id, "media_type": d.medium, "size": d.size, "sector_size": d.sector, "state": state,
-+			"capacity_source": source, "capacity_verified": d.kind != "mmc", "read_only": true, "partitions": parts})
++			"capacity_source": source, "capacity_verified": source == "block-count", "read_only": true, "partitions": parts})
 +	}
 +	if err = verify(); err != nil {
 +		return nil, err
@@ -199,7 +212,20 @@ index 0000000..30d3a1e
 +	return out, nil
 +}
 +
-+func k1MMCDisks(c k1Console) ([]k1Disk, error) {
++func k1BlockGeometry(text string) (int64, int64, error) {
++	matches := nativeCapacity.FindAllStringSubmatch(text, -1)
++	if len(matches) != 1 {
++		return 0, 0, errK1Report
++	}
++	blocks, e1 := strconv.ParseInt(matches[0][1], 10, 64)
++	sector, e2 := strconv.ParseInt(matches[0][2], 10, 64)
++	if e1 != nil || e2 != nil || (sector != 512 && sector != 4096) || blocks < 1 || blocks > k1SizeLimit/sector {
++		return 0, 0, errK1Report
++	}
++	return blocks * sector, sector, nil
++}
++
++func k1MMCDisks(c k1Console, exact bool) ([]k1Disk, error) {
 +	text, err := c.NativeCommand("mmc list")
 +	if err != nil {
 +		if optionalUnsupported(err) && strings.Contains(text, "No MMC device available") {
@@ -247,6 +273,14 @@ index 0000000..30d3a1e
 +			medium = "sd"
 +		}
 +		sector, _ := strconv.ParseInt(bs[1], 10, 64)
++		if exact {
++			bytes, sectorSize, err := k1MMCGeometry(text, n)
++			if err != nil || sectorSize != sector {
++				return nil, errK1Report
++			}
++			disks = append(disks, k1Disk{"mmc", n, medium, bytes, sector})
++			continue
++		}
 +		unit := int64(1) << (10 * (1 + strings.Index("KMGT", size[3])))
 +		whole, _ := strconv.ParseInt(size[1], 10, 64)
 +		frac, _ := strconv.ParseInt(size[2], 10, 64)
@@ -543,6 +577,83 @@ index 0000000..86b4dd4
 +		}
 +	}
 +}
+diff --git a/internal/flashplan/k1_nor.go b/internal/flashplan/k1_nor.go
+index 3c1d53a..5385cc0 100644
+--- a/internal/flashplan/k1_nor.go
++++ b/internal/flashplan/k1_nor.go
+@@ -11 +11 @@ const k1NORLoaderVersion = "-decklab-k1-nor"
+-const k1NORFIT = "75c761d9ef82647737adc913641233faa8f53d5448aca4691aa36bb19270f35a"
++const k1NORFIT = "36a6710b0435beaae187fcb00892c52e9637bd0b6242081f2604ae8fc4eb86b4"
+diff --git a/internal/flashplan/k1_preview_test.go b/internal/flashplan/k1_preview_test.go
+new file mode 100644
+index 0000000..d4ecb8b
+--- /dev/null
++++ b/internal/flashplan/k1_preview_test.go
+@@ -0,0 +1,64 @@
++package flashplan
++
++import (
++	"errors"
++	"strings"
++	"testing"
++
++	"goflash/internal/transport"
++)
++
++type k1PreviewFixture struct {
++	*k1DiskFixture
++	gpt *k1MTDProbe
++}
++
++func (d *k1PreviewFixture) GetVar(name string) (string, error) {
++	if strings.HasPrefix(name, "partition-size:") {
++		return d.gpt.GetVar(name)
++	}
++	return d.k1DiskFixture.GetVar(name)
++}
++
++func (d *k1PreviewFixture) ReadStorage(offset uint32, limit int64) (*transport.PlannedStorageRead, error) {
++	return d.gpt.ReadStorage(offset, limit)
++}
++
++func TestK1MaintenancePreviewIdentity(t *testing.T) {
++	req, disk := diskK1Fixture()
++	dev := &k1PreviewFixture{disk, &k1MTDProbe{gptProbeDevice: gptProbe(t, 512)}}
++	req.Version, req.Endpoint = 1, "fixture"
++	req.Device = DeviceSelector{PortPath: []int{1, 2}, VendorID: 0x361c, ProductID: 0x1001, USBAddress: 10}
++	v := probeCandidate(DiscoveryCandidate{Device: req.Device, Identity: map[string]string{}}, dev)
++	if !v.Supported || v.Profile == nil {
++		t.Fatal("not discovered")
++	}
++	req.Profile = *v.Profile
++	if _, err := StorageInventory(req, dev); err != nil {
++		t.Fatal(err)
++	}
++	if dev.gpt.reads != 0 {
++		t.Fatal("unexpected GPT read in disk list")
++	}
++	req.Mode = "full"
++	inspection, err := Inspect(req, dev)
++	if err != nil {
++		t.Fatalf("same board rejected by preview: %v", err)
++	}
++	if inspection.Identity["eeprom-serial"] != disk.serial || inspection.Identity["serialno"] != disk.serial || dev.gpt.reads != 1 || len(inspection.Storages) != 1 {
++		t.Fatal("missing live board or GPT evidence")
++	}
++	disk.serial = "BOARD-2"
++	var changed *IdentityMismatchError
++	if _, err := Inspect(req, dev); !errors.As(err, &changed) || changed.Variable != "eeprom-serial" {
++		t.Fatalf("invalid identity mismatch result: %v", err)
++	}
++	disk.serial = req.BoardSerial
++	disk.fail["tlv_eeprom read"] = errors.New("FAIL: unavailable")
++	if _, err := Inspect(req, dev); err == nil {
++		t.Fatal("accepted unreadable identity")
++	}
++	if dev.gpt.reads != 1 {
++		t.Fatal("read GPT despite failed identity check")
++	}
++}
 diff --git a/internal/flashplan/native.go b/internal/flashplan/native.go
 index caed0d9..4627c85 100644
 --- a/internal/flashplan/native.go
@@ -551,3 +662,748 @@ index caed0d9..4627c85 100644
 +	if command == "tlv_eeprom read" || command == "tlv_eeprom" {
 +		return true
 +	}
+diff --git a/internal/transport/flashread_test.go b/internal/transport/flashread_test.go
+index 91386c8..e687c36 100644
+--- a/internal/transport/flashread_test.go
++++ b/internal/transport/flashread_test.go
+@@ -358,0 +359,22 @@ func TestNativeCommandAcceptsActualStockLFConsoleAndTimestamps(t *testing.T) {
++
++func TestK1GPTReadAcceptsSmallerUploadWithoutConsumingNextReply(t *testing.T) {
++	// Block and MMC dispatchers format the OEM read length differently.
++	const probe, maxDownload = 4 << 20, 256 << 20
++	blk, mmc := readReplies(probe, 0x42), readReplies(probe, 0x6d)
++	blk[0].data = []byte("OKAY0x00400000")
++	device, backend := readDevice(append(blk, mmc...)...)
++	for _, value := range []byte{0x42, 0x6d} {
++		got, err := device.PlannedReadStorage(0, maxDownload)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if got.TotalBytes != probe || len(got.Prefix) != probe ||
++			got.Prefix[0] != value || got.Prefix[probe-1] != value {
++			t.Fatal("incorrect primary GPT prefix or upload length")
++		}
++	}
++	const cmd = "oem read:__decklab_raw_disk_partition_table_probe__ 0x00000000"
++	if len(backend.parts) != 0 || !reflect.DeepEqual(backend.commands, []string{cmd, "upload", cmd, "upload"}) {
++		t.Fatal("unexpected GPT framing", backend.commands, len(backend.parts))
++	}
++}
+diff --git a/internal/flashplan/discovery.go b/internal/flashplan/discovery.go
+index cff16e4..ea48efc 100644
+--- a/internal/flashplan/discovery.go
++++ b/internal/flashplan/discovery.go
+@@ -441,0 +442,3 @@ func probeCandidateReadOnly(candidate DiscoveryCandidate, device Device) Discove
++			if candidate.Identity["version-bootloader"] == k1FlashVersion && candidate.SerialSource == "eeprom" {
++				profile.Identity["eeprom-serial"] = candidate.Serial
++			}
+diff --git a/internal/flashplan/eeprom.go b/internal/flashplan/eeprom.go
+index e16c8eb..e8c6489 100644
+--- a/internal/flashplan/eeprom.go
++++ b/internal/flashplan/eeprom.go
+@@ -88 +88,4 @@ func (image *eepromImage) serial() string {
+-	value := string(image.fields[0x23])
++	return validEEPROMSerial(string(image.fields[0x23]))
++}
++
++func validEEPROMSerial(value string) string {
+@@ -172,0 +176,17 @@ func SetBootPriority(req Request, device Device) (map[string]any, error) {
++
++const k1FlashVersion = "U-Boot 2022.10spacemit-g4a312b0027-decklab-k1-flash"
++
++// The ordinary K1 loader has no native console. Its read-only query validates
++// the physical TLV and its CRC on every call, independently of serial#.
++func k1FlashSerial(device Device) (string, error) {
++	raw, err := discoveryGetVar(device, "decklab-eeprom-serial")
++	if err != nil {
++		return "", fmt.Errorf("K1 EEPROM read failed: %w", err)
++	}
++	serial := validEEPROMSerial(raw)
++	if serial == "" {
++		return "", &IdentityUnavailableError{"eeprom-serial"}
++	}
++	return serial, nil
++}
++
+@@ -174,0 +195,29 @@ func eepromIdentity(device Device, identity map[string]string) error {
++	version = strings.TrimSpace(version)
++	previous := identity["version-bootloader"]
++	if version == k1FlashVersion || previous == k1FlashVersion {
++		cached := identity["serialno"]
++		delete(identity, "serialno")
++		delete(identity, "eeprom-serial")
++		if err != nil {
++			return err
++		}
++		if previous != "" && previous != version {
++			return &IdentityMismatchError{"version-bootloader"}
++		}
++		if chip := identity["version-IC"]; chip == "" {
++			if err := checkChipFamily("k1", device); err != nil {
++				return err
++			}
++		} else if chipFamily(chip) != "k1" {
++			return &IdentityMismatchError{"version-IC"}
++		}
++		serial, err := k1FlashSerial(device)
++		if err != nil {
++			return err
++		}
++		if reliableSerial(cached) && cached != serial {
++			return &IdentityMismatchError{"serialno"}
++		}
++		identity["serialno"], identity["eeprom-serial"] = serial, serial
++		return nil
++	}
+@@ -181 +230 @@ func eepromIdentity(device Device, identity map[string]string) error {
+-	if !strings.HasSuffix(strings.TrimSpace(version), stockRAMVersion) {
++	if !strings.HasSuffix(version, stockRAMVersion) {
+diff --git a/internal/flashplan/engine.go b/internal/flashplan/engine.go
+index bcb23e8..3cd1b2a 100644
+--- a/internal/flashplan/engine.go
++++ b/internal/flashplan/engine.go
+@@ -70,0 +71,10 @@ func checkIdentity(expected map[string]string, device Device) error {
++			if chipFamily(expected["version-IC"]) == "k1" && version == k1FlashVersion {
++				serial, err := k1FlashSerial(device)
++				if err != nil {
++					return err
++				}
++				if serial != value {
++					return &IdentityMismatchError{variable}
++				}
++				continue
++			}
+diff --git a/internal/flashplan/k1_flash_identity_test.go b/internal/flashplan/k1_flash_identity_test.go
+new file mode 100644
+index 0000000..4bc63c5
+--- /dev/null
++++ b/internal/flashplan/k1_flash_identity_test.go
+@@ -0,0 +1,96 @@
++package flashplan
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestK1FlashPhysicalIdentity(t *testing.T) {
++	const sn = "TEST000007"
++	for _, tc := range []struct {
++		name, cached, physical, chip string
++		ok, gpt                      bool
++	}{
++		{"valid", sn, sn, "spacemit,k1x", true, true},
++		{"empty-disk", "0123456789abcdef", sn, "SPA3607", true, false},
++		{"missing", sn, "", "SPA3607", false, false},
++		{"unreliable", sn, "00000000", "SPA3607", false, false},
++		{"disagree", "TEST000008", sn, "SPA3607", false, false},
++		{"wrong-chip", sn, sn, "SPA3609", false, false},
++		{"control", "", sn + "\n", "SPA3607", false, false},
++		{"long", "", strings.Repeat("X", 51), "SPA3607", false, false},
++		{"timeout", sn, sn, "SPA3607", false, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			d := &k1MTDProbe{gptProbeDevice: gptProbe(t, 512)}
++			d.vars["version-bootloader"], d.vars["version-IC"] = k1FlashVersion, tc.chip
++			d.vars["serialno"] = tc.cached
++			if tc.physical != "" {
++				d.vars["decklab-eeprom-serial"] = tc.physical
++			}
++			if tc.name == "timeout" {
++				d.timeoutAt = "decklab-eeprom-serial"
++			}
++			if !tc.gpt {
++				d.prefix = nil
++			}
++			got := probeCandidate(DiscoveryCandidate{Device: DeviceSelector{PortPath: []int{1, 4}, USBAddress: 7, VendorID: 0x361c}, Identity: map[string]string{}}, d)
++			if !tc.ok {
++				if got.StrongSerial || got.Supported || got.Serial != "" || d.reads != 0 {
++					t.Fatalf("unsafe discovery %+v %v", got, d.calls)
++				}
++				return
++			}
++			if !got.Supported || !got.StrongSerial || got.Serial != sn || got.SerialSource != "eeprom" || got.Profile == nil || got.Profile.Identity["eeprom-serial"] != sn || (got.Inspection != nil) != tc.gpt || d.reads != 1 {
++				t.Fatalf("discovery %+v calls %v", got, d.calls)
++			}
++			if err := checkIdentity(got.Profile.Identity, d); err != nil {
++				t.Fatal(err)
++			}
++			d.vars["decklab-eeprom-serial"] = "TEST000008"
++			if err := checkIdentity(got.Profile.Identity, d); err == nil {
++				t.Fatal("changed board accepted")
++			}
++		})
++	}
++}
++
++func TestK1FlashLegacyLoaderHasNoEEPROMProof(t *testing.T) {
++	d := gptProbe(t, 512)
++	d.vars["version-IC"] = "SPA3607"
++	d.vars["version-bootloader"] = "U-Boot 2022.10spacemit-g4a312b0027"
++	d.vars["decklab-eeprom-serial"] = "TEST000007"
++	identity := map[string]string{"serialno": "TEST000007"}
++	if err := eepromIdentity(d, identity); err != nil || identity["eeprom-serial"] != "" || len(d.calls) != 1 {
++		t.Fatalf("%v %+v %v", err, identity, d.calls)
++	}
++}
++
++func TestK1FlashVersionChangeRejectsCachedIdentity(t *testing.T) {
++	const sn = "TEST000007"
++	d := gptProbe(t, 512)
++	d.vars["version-IC"] = "SPA3607"
++	d.vars["decklab-eeprom-serial"] = sn
++	for _, version := range []string{"U-Boot 2022.10", ""} {
++		if version == "" {
++			delete(d.vars, "version-bootloader")
++		} else {
++			d.vars["version-bootloader"] = version
++		}
++		identity := map[string]string{"version-bootloader": k1FlashVersion, "serialno": sn, "eeprom-serial": sn}
++		if err := eepromIdentity(d, identity); err == nil || identity["serialno"] != "" || identity["eeprom-serial"] != "" {
++			t.Fatalf("kept stale identity %+v, %v", identity, err)
++		}
++	}
++}
++
++func TestK1FlashLoaderOnlyReadsPhysicalSerial(t *testing.T) {
++	d := gptProbe(t, 512)
++	d.vars["version-IC"] = "SPA3607"
++	d.vars["version-bootloader"] = k1FlashVersion
++	d.vars["decklab-eeprom-serial"] = "TEST000007"
++	identity := map[string]string{}
++	if err := eepromIdentity(d, identity); err != nil || identity["eeprom-serial"] != "TEST000007" || identity["serialno"] != "TEST000007" || d.reads != 0 {
++		t.Fatalf("%v %+v %v", err, identity, d.calls)
++	}
++}
+diff --git a/internal/flashplan/live_gpt.go b/internal/flashplan/live_gpt.go
+index 1a763c9..f5037f2 100644
+--- a/internal/flashplan/live_gpt.go
++++ b/internal/flashplan/live_gpt.go
+@@ -255,0 +256,4 @@ func automaticGPTProfile(candidate DiscoveryCandidate, device Device) (*Profile,
++	if candidate.Identity["version-bootloader"] == k1FlashVersion && candidate.SerialSource == "eeprom" {
++		identity["version-bootloader"] = k1FlashVersion
++		identity["eeprom-serial"] = candidate.Serial
++	}
+diff --git a/internal/flashplan/engine.go b/internal/flashplan/engine.go
+index 3cd1b2a..6cab184 100644
+--- a/internal/flashplan/engine.go
++++ b/internal/flashplan/engine.go
+@@ -305 +305,4 @@ func ValidateRequest(req Request) error {
+-	if req.Profile.SystemStorage != "" && !activeK1System(req.Profile) && (req.Profile.RAMLoaderProtocol != stockRAMProtocol || req.Profile.SystemStorage != "auto" && !blockID.MatchString(req.Profile.SystemStorage)) {
++	if physicalK1System(req.Profile) && !validK1DiskRequest(req) {
++		return fmt.Errorf("K1 physical system disk or board binding changed")
++	}
++	if req.Profile.SystemStorage != "" && !activeK1System(req.Profile) && !physicalK1System(req.Profile) && (req.Profile.RAMLoaderProtocol != stockRAMProtocol || req.Profile.SystemStorage != "auto" && !blockID.MatchString(req.Profile.SystemStorage)) {
+@@ -325 +328 @@ func ValidateRequest(req Request) error {
+-		if activeK1System(req.Profile) && (req.Device.VendorID != 0x361c ||
++		if (activeK1System(req.Profile) || physicalK1System(req.Profile)) && (req.Device.VendorID != 0x361c ||
+diff --git a/internal/flashplan/k1_physical.go b/internal/flashplan/k1_physical.go
+new file mode 100644
+index 0000000..8bfa531
+--- /dev/null
++++ b/internal/flashplan/k1_physical.go
+@@ -0,0 +1,160 @@
++package flashplan
++
++import (
++	"bytes"
++	"crypto/rand"
++	"fmt"
++	"goflash/internal/transport"
++	"regexp"
++	"strconv"
++	"strings"
++)
++
++const k1DiskVersion = "U-Boot 2022.10-disk-decklab-k1-nor"
++const k1BlockSource = "k1-block-count"
++
++var k1Geometry = regexp.MustCompile(`(?m)^mmc([0-3]) blocks: ([1-9][0-9]{0,9}) x (512|4096)\s*$`)
++
++func k1DiskID(id string) bool {
++	return blockID.MatchString(id) && !strings.HasPrefix(id, "scsi:")
++}
++
++func physicalK1System(p Profile) bool {
++	return p.ChipFamily == "k1" && p.ID == "auto-spacemit-gpt-v1" && k1DiskID(p.SystemStorage) &&
++		p.Identity["version-bootloader"] == k1DiskVersion && p.Identity["eeprom-serial"] != "" &&
++		p.RAMLoaderProtocol == "" && len(p.BootROMIdentity) == 0 && len(p.Prepare) == 0
++}
++
++// At execution the station passes only the sealed plan. Never use a new
++// mode or a new target in place of the one reviewed in that plan.
++func validK1DiskRequest(req Request) bool {
++	id := req.Profile.SystemStorage
++	if req.BoardSerial != req.Profile.Identity["eeprom-serial"] || !rewriteNativeGPT(req.Profile) {
++		return false
++	}
++	if p := req.Plan; p != nil && p.Ready {
++		return p.Mode == "full" && p.TargetStorage == id && p.PhysicalStorage == id &&
++			(req.Mode == "" || req.Mode == p.Mode) && (req.TargetStorage == "" || req.TargetStorage == id)
++	}
++	return req.Mode == "full" && req.TargetStorage == id
++}
++
++// Never probe a vendor address or fall back to a named partition on failure.
++func k1DiskBuffer(device Device, serial string) error {
++	actual, err := k1ReadIdentity(device, k1DiskVersion)
++	if err != nil {
++		return err
++	}
++	if serial == "" || actual != serial {
++		return &IdentityMismatchError{"eeprom-serial"}
++	}
++	if _, ok := device.(nativeWriter); !ok {
++		return fmt.Errorf("missing K1 block transport")
++	}
++	var nonce [32]byte
++	if _, err := rand.Read(nonce[:]); err != nil {
++		return err
++	}
++	if err := device.Download(nonce[:], nil); err != nil {
++		return err
++	}
++	got, err := exactMemory(device.(nativeDevice), k1RAMBootDownload, int64(len(nonce)))
++	if err != nil {
++		return fmt.Errorf("reading K1 Fastboot buffer: %w", err)
++	}
++	if !bytes.Equal(got, nonce[:]) {
++		return fmt.Errorf("K1 Fastboot buffer mismatch")
++	}
++	return nil
++}
++
++// Use the actual user-area block count, never the rounded mmc info string
++// or a capacity inferred from a pre-existing GPT or failed sector reads.
++func k1MMCGeometry(text, number string) (int64, int64, error) {
++	rows := k1Geometry.FindAllStringSubmatch(text, -1)
++	if len(rows) != 1 || rows[0][1] != number {
++		return 0, 0, errK1Report
++	}
++	count, err := strconv.ParseUint(rows[0][2], 10, 32)
++	if err != nil {
++		return 0, 0, errK1Report
++	}
++	sector, _ := strconv.ParseInt(rows[0][3], 10, 64)
++	return int64(count) * sector, sector, nil
++}
++
++func k1SelectedBlock(native nativeDevice, id string) (blockDeviceInfo, error) {
++	if !k1DiskID(id) {
++		return blockDeviceInfo{}, fmt.Errorf("invalid K1 physical system disk")
++	}
++	kind, number, _ := strings.Cut(id, ":")
++	if kind == "nvme" {
++		if _, err := native.NativeCommand("nvme scan"); err != nil {
++			return blockDeviceInfo{}, err
++		}
++	}
++	text, err := native.NativeCommand(nativeSelect([]string{kind, number}))
++	if err != nil {
++		return blockDeviceInfo{}, err
++	}
++	var size, sector int64
++	if kind == "mmc" {
++		size, sector, err = k1MMCGeometry(text, number)
++	} else {
++		rows := k1DeviceLine.FindAllStringSubmatch(text, -1)
++		if len(rows) != 1 || rows[0][1] != number {
++			return blockDeviceInfo{}, errK1Report
++		}
++		size, sector, err = k1BlockGeometry(text)
++	}
++	if err != nil {
++		return blockDeviceInfo{}, err
++	}
++	if size/sector >= 1<<32 {
++		return blockDeviceInfo{}, errK1Report
++	}
++	return blockDeviceInfo{id: id, size: size, sector: sector, verified: true, identity: digest([]any{id, size, sector})}, nil
++}
++
++func inspectK1Disk(device Device, id, serial string) (StorageLayout, error) {
++	if err := k1DiskBuffer(device, serial); err != nil {
++		return StorageLayout{}, err
++	}
++	info, err := k1SelectedBlock(device.(nativeDevice), id)
++	if err != nil {
++		return StorageLayout{}, err
++	}
++	return StorageLayout{ID: "active", Label: "System disk " + id, PhysicalDevice: id, Size: info.size, SectorSize: info.sector,
++		CapacityVerified: true, Verify: true, CapacitySource: k1BlockSource, LayoutSourceDigest: info.identity, Partitions: []Partition{}}, nil
++}
++
++func systemBuffer(target StorageLayout) uint64 {
++	if target.CapacitySource == k1BlockSource {
++		return k1RAMBootDownload
++	}
++	return nativeDownloadAddr
++}
++
++// A console upload would overwrite the K1 buffer before the binary upload.
++func readSystemRange(device Device, target StorageLayout, offset, size int64) (*transport.PlannedStorageRead, error) {
++	if target.CapacitySource != k1BlockSource {
++		reader, ok := device.(blockMetadataReader)
++		if !ok {
++			return nil, fmt.Errorf("native block readback transport unavailable")
++		}
++		return reader.ReadBlockMetadata(target.PhysicalDevice, target.SectorSize, offset, size)
++	}
++	sector := target.SectorSize
++	if !k1DiskID(target.PhysicalDevice) || (sector != 512 && sector != 4096) || offset < 0 || size <= 0 || size > 1<<20 || offset > target.Size-size || offset%sector != 0 || size%sector != 0 {
++		return nil, fmt.Errorf("invalid K1 read extent")
++	}
++	fields := strings.Split(target.PhysicalDevice, ":")
++	writer := device.(nativeWriter)
++	if err := writer.NativeCommandQuiet(nativeSelect(fields)); err != nil {
++		return nil, err
++	}
++	if err := writer.NativeCommandQuiet(fmt.Sprintf("%s read %x %x %x", fields[0], k1RAMBootDownload, offset/sector, size/sector)); err != nil {
++		return nil, err
++	}
++	return device.(nativeDevice).ReadMemory(k1RAMBootDownload, size)
++}
+diff --git a/internal/flashplan/k1_physical_test.go b/internal/flashplan/k1_physical_test.go
+new file mode 100644
+index 0000000..165d3f3
+--- /dev/null
++++ b/internal/flashplan/k1_physical_test.go
+@@ -0,0 +1,178 @@
++package flashplan
++
++import (
++	"bytes"
++	"errors"
++	"fmt"
++	"goflash/internal/transport"
++	"strings"
++	"testing"
++)
++
++// Model the single shared K1 buffer. Neither named flash nor K3 RAM exists.
++type k1PhysicalFixture struct {
++	*k1DiskFixture
++	buffer, gpt, disk []byte
++	id                string
++	bad, changed      bool
++	writes            int
++}
++
++func physicalFixture(t *testing.T, id string) *k1PhysicalFixture {
++	_, old := diskK1Fixture()
++	old.version = k1DiskVersion
++	old.replies["mmc dev 2 0"] = "mmc2(part 0) is current device\nmmc2 blocks: 65536 x 512\n"
++	old.replies["mmc dev 2 0 && mmc info"] += "mmc2 blocks: 65536 x 512\n"
++	old.replies["nvme device 0"] = "Device 0: Capacity: 32.0 MB (65536 x 512)\n... is now current device\n"
++	old.replies["usb device 1"] = "Device 1: Capacity: 32.0 MB (65536 x 512)\n... is now current device\n"
++	return &k1PhysicalFixture{k1DiskFixture: old, id: id, gpt: systemGPTFixture(t, 512, 32<<20, 1<<20, 4<<20), disk: make([]byte, 5<<20)}
++}
++func (d *k1PhysicalFixture) Download(b []byte, _ func(int, int)) error {
++	d.buffer = bytes.Clone(b)
++	return nil
++}
++func (d *k1PhysicalFixture) ReadMemory(addr uint64, n int64) (*transport.PlannedStorageRead, error) {
++	if addr != 0x08000000 || n < 1 || n > 1<<20 || n > int64(len(d.buffer)) {
++		return nil, errors.New("invalid buffer read")
++	}
++	if d.bad {
++		d.buffer[0] ^= 1
++	}
++	return &transport.PlannedStorageRead{Prefix: bytes.Clone(d.buffer[:n]), TotalBytes: n}, nil
++}
++func (d *k1PhysicalFixture) NativeCommandQuiet(cmd string) error {
++	d.calls = append(d.calls, cmd)
++	fields := strings.Split(d.id, ":")
++	disk := strings.Join(fields, " ")
++	if cmd == nativeSelect(fields) || cmd == "gpt verify "+disk {
++		return nil
++	}
++	if strings.HasPrefix(cmd, "gpt write "+disk+" 'name=root,") {
++		d.writes++
++		if !d.changed {
++			copy(d.disk, d.gpt)
++		}
++		return nil
++	}
++	var offset, n int
++	if _, err := fmt.Sscanf(cmd, fields[0]+" read 8000000 %x %x", &offset, &n); err == nil {
++		d.buffer = bytes.Clone(d.disk[offset*512 : (offset+n)*512])
++		return nil
++	}
++	if _, err := fmt.Sscanf(cmd, fields[0]+" write 8000000 %x %x", &offset, &n); err == nil && offset*512 >= 1<<20 {
++		copy(d.disk[offset*512:(offset+n)*512], d.buffer[:n*512])
++		d.writes++
++		return nil
++	}
++	return fmt.Errorf("unexpected K1 command %q", cmd)
++}
++func TestK1PhysicalPreviewExecute(t *testing.T) {
++	for _, id := range []string{"mmc:2", "nvme:0", "usb:1"} {
++		t.Run(id, func(t *testing.T) {
++			d := physicalFixture(t, id)
++			files := automaticPackageFiles()
++			recipe := strings.ReplaceAll(string(files["bundle/fastboot.yaml"]), "[k3]", "[k1x, k1pro]")
++			files["bundle/fastboot.yaml"] = []byte(strings.ReplaceAll(recipe, "['partition_{size0}.json', 'partition_{size1}.json']", "['partition_universal.json']"))
++			files["bundle/partition_universal.json"] = []byte(strings.ReplaceAll(streamLayoutJSON, "root.ext4", "rootfs.ext4"))
++			req := automaticImportRequest(t, files)
++			req.Version, req.TargetID, req.TargetGeneration, req.Endpoint = 1, "disk-target", "generation", "mock-usb"
++			req.Device = DeviceSelector{PortPath: []int{1, 2}, VendorID: 0x361c, ProductID: 0x1001, USBAddress: 7}
++			v := probeCandidate(DiscoveryCandidate{Device: req.Device, Identity: map[string]string{}}, d)
++			if !v.Supported || v.Profile == nil {
++				t.Fatal(v.Reason)
++			}
++			req.Profile = *v.Profile
++			req.Mode, req.Verify, req.BoardSerial, req.TargetStorage = "full", "required", d.serial, id
++			image, err := ImagePlan(req)
++			if err != nil {
++				t.Fatal(err)
++			}
++			req.Profile, req.Plan, req.PayloadCandidates = *image.ExecutionProfile, &image.Plan, image.PayloadCandidates
++			checked, err := CheckPlan(req, d)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if !checked.Plan.Ready || checked.Plan.PhysicalStorage != id || d.writes != 0 {
++				t.Fatal(checked.Plan.PhysicalStorage, d.writes)
++			}
++			req.Plan, req.TaskID, req.AttemptID = &checked.Plan, "k1-task", "k1-attempt"
++			session := &Session{Device: d}
++			emit := func(Event) error { return nil }
++			bad := req
++			bad.TargetStorage = "mmc:1"
++			if _, err = Execute(bad, session, emit); err == nil || d.writes != 0 {
++				t.Fatal("changed disk", err)
++			}
++			// The station sends only the approved plan and its profile at execution.
++			req = Request{Version: req.Version, TargetID: req.TargetID, TargetGeneration: req.TargetGeneration, Endpoint: req.Endpoint, BoardSerial: req.BoardSerial, Device: req.Device, Profile: req.Profile, Plan: req.Plan, Workspace: req.Workspace, TaskID: req.TaskID, AttemptID: req.AttemptID}
++			d.bad = true
++			if _, err = Execute(req, session, emit); err == nil || d.writes != 0 {
++				t.Fatal("failed buffer proof", err)
++			}
++			d.bad = false
++			result, err := Execute(req, session, emit)
++			if err != nil || result["write_result"] != "completed" || d.writes < 2 {
++				t.Fatal(err, result, d.calls)
++			}
++		})
++	}
++}
++
++func TestK1PhysicalStream(t *testing.T) {
++	data := bytes.Repeat([]byte{0x45}, 1<<20)
++	req, _, stop := streamCase(t, []streamMember{{streamLayoutMember, []byte(streamLayoutJSON)}, {"root.ext4", data}}, 128<<20)
++	defer stop()
++	req.ChipFamily, req.BoardSerial = "k1", "BOARD-1"
++	for _, tc := range []string{"mmc:2", "nvme:0", "usb:1", "old-loader", "short-read", "other-board", "wrong-device", "wrong-nvme", "bad-gpt"} {
++		t.Run(tc, func(t *testing.T) {
++			id := "mmc:2"
++			want := 0
++			if k1DiskID(tc) {
++				id = tc
++				want = 2
++			}
++			if tc == "wrong-nvme" {
++				id = "nvme:0"
++			}
++			req.SystemStorage = id
++			d := physicalFixture(t, id)
++			switch tc {
++			case "old-loader":
++				d.version = "U-Boot 2022.10-decklab-k1-nor"
++			case "short-read":
++				d.bad = true
++			case "other-board":
++				d.serial = "BOARD-2"
++			case "wrong-device":
++				d.replies["mmc dev 2 0"] = "mmc1 blocks: 65536 x 512\n"
++			case "wrong-nvme":
++				d.replies["nvme device 0"] = d.replies["usb device 1"]
++			case "bad-gpt":
++				d.changed = true
++				want = 1
++			}
++			result, err := streamFlash(req, func(DeviceSelector) (*Session, error) { return &Session{Device: d, Close: func() {}}, nil }, nil, nil)
++			if d.writes != want || (err == nil) != (want == 2) || err == nil && (result["system_disk"] != id || !bytes.Equal(d.disk[1<<20:2<<20], data)) {
++				t.Fatal(err, d.writes, result, d.calls)
++			}
++		})
++	}
++}
++
++func TestK1ExactInventory(t *testing.T) {
++	req, _ := diskK1Fixture()
++	d := physicalFixture(t, "mmc:2")
++	req.Profile.Identity["version-bootloader"] = d.version
++	inv, err := StorageInventory(req, d)
++	if err != nil {
++		t.Fatal(err)
++	}
++	mmc := inv["storages"].([]map[string]any)[0]
++	if mmc["capacity_verified"] != true || mmc["size"] != int64(32<<20) || mmc["capacity_source"] != "block-count" {
++		t.Fatal(mmc)
++	}
++	d.replies["mmc dev 2 0 && mmc info"] = strings.ReplaceAll(d.replies["mmc dev 2 0 && mmc info"], "mmc2 blocks:", "mmc3 blocks:")
++	if _, err = StorageInventory(req, d); err == nil {
++		t.Fatal("wrong MMC number accepted")
++	}
++}
+diff --git a/internal/flashplan/native_bulk.go b/internal/flashplan/native_bulk.go
+index 2054545..18b6582 100644
+--- a/internal/flashplan/native_bulk.go
++++ b/internal/flashplan/native_bulk.go
+@@ -187,0 +188 @@ type nativeBulkWriter struct {
++	k1        bool
+@@ -495 +496,5 @@ func (w *nativeBulkWriter) sendRaw(lba int64, data []byte) error {
+-	if err := w.writeBlocks(nativeDownloadAddr, lba, count); err != nil {
++	addr := nativeDownloadAddr
++	if w.k1 {
++		addr = k1RAMBootDownload
++	}
++	if err := w.writeBlocks(addr, lba, count); err != nil {
+@@ -505,0 +511,16 @@ func (w *nativeBulkWriter) sendZero(lba, sectors int64) error {
++	if w.k1 {
++		// Reuse the download buffer, never K3's high RAM or expansion slots.
++		n := min(sectors, (1<<20)/w.sector)
++		if err := w.quiet(fmt.Sprintf("mw.l %x 0 %x", k1RAMBootDownload, n*w.sector/4)); err != nil {
++			return err
++		}
++		for sectors > 0 {
++			count := min(n, sectors)
++			if err := w.writeBlocks(k1RAMBootDownload, lba, count); err != nil {
++				return err
++			}
++			w.stats.ZeroBytes += count * w.sector
++			lba, sectors = lba+count, sectors-count
++		}
++		return nil
++	}
+diff --git a/internal/flashplan/native_gpt.go b/internal/flashplan/native_gpt.go
+index 6cf03d8..292261f 100644
+--- a/internal/flashplan/native_gpt.go
++++ b/internal/flashplan/native_gpt.go
+@@ -56 +56 @@ func writeSystemGPT(device Device, target StorageLayout, descriptor []packageGPT
+-		if err := writer.NativeCommandQuiet(fmt.Sprintf("env import -t 140000000 %x decklab_gpt", len(data))); err != nil {
++		if err := writer.NativeCommandQuiet(fmt.Sprintf("env import -t %x %x decklab_gpt", systemBuffer(target), len(data))); err != nil {
+diff --git a/internal/flashplan/native_system.go b/internal/flashplan/native_system.go
+index 7cb3ec2..34305f3 100644
+--- a/internal/flashplan/native_system.go
++++ b/internal/flashplan/native_system.go
+@@ -17 +17 @@ func systemRAM(profile Profile) bool {
+-	return profile.RAMLoaderProtocol == stockRAMProtocol && profile.SystemStorage != ""
++	return physicalK1System(profile) || profile.RAMLoaderProtocol == stockRAMProtocol && profile.SystemStorage != ""
+@@ -37 +37 @@ func rewriteNativeGPT(profile Profile) bool {
+-	return profile.ID == "auto-spacemit-gpt-v1" && profile.ChipFamily == "k3" &&
++	return profile.ID == "auto-spacemit-gpt-v1" && (profile.ChipFamily == "k3" || physicalK1System(profile)) &&
+@@ -58,0 +59,6 @@ func inspectSystemDisk(profile Profile, device Device, confirmedDisk string) (St
++	if physicalK1System(profile) {
++		if confirmedDisk != "" && confirmedDisk != profile.SystemStorage {
++			return StorageLayout{}, fmt.Errorf("selected K1 disk changed")
++		}
++		return inspectK1Disk(device, profile.SystemStorage, profile.Identity["eeprom-serial"])
++	}
+@@ -102,4 +107,0 @@ func readSystemGPT(device Device, target StorageLayout) (StorageLayout, error) {
+-	reader, ok := device.(blockMetadataReader)
+-	if !ok {
+-		return StorageLayout{}, fmt.Errorf("native block readback transport unavailable")
+-	}
+@@ -107 +109 @@ func readSystemGPT(device Device, target StorageLayout) (StorageLayout, error) {
+-	raw, err := reader.ReadBlockMetadata(target.PhysicalDevice, target.SectorSize, 0, length)
++	raw, err := readSystemRange(device, target, 0, length)
+@@ -118 +120 @@ func readSystemGPT(device Device, target StorageLayout) (StorageLayout, error) {
+-	if layout.Size > target.Size || layout.SectorSize != target.SectorSize {
++	if target.CapacitySource == k1BlockSource && layout.Size != target.Size || layout.Size > target.Size || layout.SectorSize != target.SectorSize {
+@@ -150,2 +152,7 @@ func writeSystemPartition(req Request, device Device, layout StorageLayout, maxD
+-	native, err := stockNative(device)
+-	if err != nil {
++	var native nativeDevice
++	if physicalK1System(req.Profile) {
++		if layout.PhysicalDevice != req.Profile.SystemStorage || layout.CapacitySource != k1BlockSource {
++			return fmt.Errorf("K1 system disk changed")
++		}
++		native = device.(nativeDevice)
++	} else if native, err = stockNative(device); err != nil {
+@@ -165,0 +173 @@ func writeSystemPartition(req Request, device Device, layout StorageLayout, maxD
++	bulk.k1 = physicalK1System(req.Profile)
+@@ -235 +242,0 @@ func writeSystemPartition(req Request, device Device, layout StorageLayout, maxD
+-		reader := device.(blockMetadataReader)
+@@ -242 +249 @@ func writeSystemPartition(req Request, device Device, layout StorageLayout, maxD
+-			raw, e := reader.ReadBlockMetadata(layout.PhysicalDevice, layout.SectorSize, write.Offset+off, count)
++			raw, e := readSystemRange(device, layout, write.Offset+off, count)
+diff --git a/internal/flashplan/plan.go b/internal/flashplan/plan.go
+index 4f7db19..2715846 100644
+--- a/internal/flashplan/plan.go
++++ b/internal/flashplan/plan.go
+@@ -94,0 +95 @@ func ImagePlan(req Request) (*PlanResult, error) {
++			profile.SystemStorage = "active"
+@@ -96 +97,4 @@ func ImagePlan(req Request) (*PlanResult, error) {
+-				return nil, fmt.Errorf("K1 stock loader uses the Fastboot active system disk")
++				profile.SystemStorage = req.TargetStorage
++				if !physicalK1System(profile) {
++					return nil, fmt.Errorf("K1 physical disk selection requires the verified disk loader")
++				}
+@@ -98 +101,0 @@ func ImagePlan(req Request) (*PlanResult, error) {
+-			profile.SystemStorage = "active"
+diff --git a/internal/flashplan/stream_flash.go b/internal/flashplan/stream_flash.go
+index ad11a0d..39d4a1e 100644
+--- a/internal/flashplan/stream_flash.go
++++ b/internal/flashplan/stream_flash.go
+@@ -77,0 +78 @@ type StreamRequest struct {
++	BoardSerial    string         `json:"board_serial,omitempty"`
+@@ -96,2 +97,2 @@ func ValidStreamRequest(req StreamRequest) error {
+-	if req.ChipFamily == "k1" && (req.Tuning != nil || (req.SystemStorage != "" && req.SystemStorage != "auto" && req.SystemStorage != "active")) {
+-		return fmt.Errorf("K1 uses the active Fastboot system disk")
++	if req.ChipFamily == "k1" && req.Tuning != nil {
++		return fmt.Errorf("K1 does not support K3 transfer tuning")
+@@ -122,0 +124,3 @@ func ValidStreamRequest(req StreamRequest) error {
++	if req.ChipFamily == "k1" && blockID.MatchString(req.SystemStorage) && (!k1DiskID(req.SystemStorage) || req.BoardSerial == "") {
++		return fmt.Errorf("verified board and K1 system disk required")
++	}
+@@ -979,0 +984,2 @@ func openStreamDisk(req StreamRequest, device Device, profile Profile, version s
++	var target StorageLayout
++	var err error
+@@ -981,9 +987,17 @@ func openStreamDisk(req StreamRequest, device Device, profile Profile, version s
+-		return openK1StreamDisk(device, emit)
+-	}
+-	vendor := strings.TrimSpace(version) == streamVendorVersion
+-	if !vendor && !strings.HasSuffix(strings.TrimSpace(version), stockRAMVersion) {
+-		return nil, fmt.Errorf("unsupported K3 URL flash loader %q", version)
+-	}
+-	native, ok := device.(nativeDevice)
+-	if !ok {
+-		return nil, fmt.Errorf("native U-Boot transport unavailable")
++		if !blockID.MatchString(req.SystemStorage) {
++			return openK1StreamDisk(device, emit)
++		}
++		if strings.TrimSpace(version) != k1DiskVersion {
++			return nil, fmt.Errorf("K1 disk loader required")
++		}
++		target, err = inspectK1Disk(device, req.SystemStorage, req.BoardSerial)
++	} else {
++		vendor := strings.TrimSpace(version) == streamVendorVersion
++		if !vendor && !strings.HasSuffix(strings.TrimSpace(version), stockRAMVersion) {
++			return nil, fmt.Errorf("unsupported K3 URL flash loader %q", version)
++		}
++		native, ok := device.(nativeDevice)
++		if !ok {
++			return nil, fmt.Errorf("native U-Boot transport unavailable")
++		}
++		target, err = inspectNativeSystemDisk(profile, device, native, "")
+@@ -991 +1004,0 @@ func openStreamDisk(req StreamRequest, device Device, profile Profile, version s
+-	target, err := inspectNativeSystemDisk(profile, device, native, "")
+@@ -1006,0 +1020 @@ func openStreamDisk(req StreamRequest, device Device, profile Profile, version s
++	bulk.k1 = req.ChipFamily == "k1"
+diff --git a/internal/flashplan/tuning.go b/internal/flashplan/tuning.go
+index f7b4b76..020f1bd 100644
+--- a/internal/flashplan/tuning.go
++++ b/internal/flashplan/tuning.go
+@@ -92,0 +93,3 @@ func (w *nativeBulkWriter) configure(t *Tuning) error {
++	if w.k1 {
++		return nil
++	}
+diff --git a/internal/transport/flashread.go b/internal/transport/flashread.go
+index a357916..308ca75 100644
+--- a/internal/transport/flashread.go
++++ b/internal/transport/flashread.go
+@@ -193 +193 @@ func (f *FastbootDevice) PlannedReadMemory(address uint64, size int64) (*Planned
+-	if address < 0x100000000 || size <= 0 || size > 1<<20 || address > ^uint64(0)-uint64(size) {
++	if address < 0x100000000 && address != 0x08000000 || size <= 0 || size > 1<<20 || address > ^uint64(0)-uint64(size) {

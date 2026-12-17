@@ -1,0 +1,78 @@
+--- a/drivers/fastboot/fb_getvar.c
++++ b/drivers/fastboot/fb_getvar.c
+@@ -14,6 +14,9 @@
+ #include <part.h>
+ #include <version.h>
+ #include <asm/global_data.h>
++#include <asm/unaligned.h>
++#include <tlv_eeprom.h>
++#include <u-boot/crc.h>
+ #include <mtd.h>
+ #include <fb_spacemit.h>
+ #include <command.h>
+@@ -197,6 +200,54 @@
+ 	fastboot_response("OKAY", response, "0x%08x", fastboot_buf_size);
+ }
+ 
++/* Only a fresh, complete ONIE record can identify the board after USB
++ * re-enumeration. Do not use the environment or the editable TLV cache.
++ */
++static void getvar_decklab_eeprom_serial(char *response)
++{
++	u8 raw[256] = {};
++	const struct tlvinfo_header *hdr = (const void *)raw;
++	const struct tlvinfo_tlv *serial = NULL;
++	unsigned int pos = sizeof(*hdr), end, i;
++
++	if (read_tlv_eeprom(raw, 0, sizeof(raw), 0) ||
++	    memcmp(hdr->signature, TLV_INFO_ID_STRING, sizeof(hdr->signature)) ||
++	    hdr->version != TLV_INFO_VERSION)
++		goto invalid;
++	end = pos + be16_to_cpu(hdr->totallen);
++	if (end < pos + 6 || end > sizeof(raw) ||
++	    raw[end - 6] != TLV_CODE_CRC_32 || raw[end - 5] != 4 ||
++	    crc32(0, raw, end - 4) != get_unaligned_be32(raw + end - 4))
++		goto invalid;
++
++	end -= 6;
++	while (pos < end) {
++		const struct tlvinfo_tlv *entry = (const void *)(raw + pos);
++
++		if (end - pos < sizeof(*entry))
++			goto invalid;
++		pos += sizeof(*entry);
++		if (entry->length > end - pos || entry->type == TLV_CODE_CRC_32)
++			goto invalid;
++		if (entry->type == TLV_CODE_SERIAL_NUMBER) {
++			if (serial || entry->length < 6 || entry->length > 50)
++				goto invalid;
++			serial = entry;
++		}
++		pos += entry->length;
++	}
++	if (!serial)
++		goto invalid;
++	for (i = 0; i < serial->length; i++)
++		if (serial->value[i] < 0x21 || serial->value[i] > 0x7e)
++			goto invalid;
++	fastboot_response("OKAY", response, "%.*s", (int)serial->length,
++			  (const char *)serial->value);
++	return;
++invalid:
++	fastboot_fail("Invalid board EEPROM serial", response);
++}
++
+ static void getvar_serialno(char *var_parameter, char *response)
+ {
+ 	const char *tmp = env_get("serial#");
+@@ -459,6 +510,10 @@
+ {
+ 	if (!cmd_parameter) {
+ 		fastboot_fail("missing var", response);
++	} else if (!strcmp(cmd_parameter, "version-bootloader")) {
++		getvar_version_bootloader(NULL, response);
++	} else if (!strcmp(cmd_parameter, "decklab-eeprom-serial")) {
++		getvar_decklab_eeprom_serial(response);
+ 	} else {
+ #define FASTBOOT_ENV_PREFIX	"fastboot."
+ 		int i;

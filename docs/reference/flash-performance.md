@@ -33,11 +33,13 @@ Linux 控制机使用同一个 2.21 GiB 压缩包，每轮清空导入目录，�
 
 ## MCP 从 URL 写系统盘
 
-用 `probe_flash_target` 核对目标芯片和板号，用 `flash_capabilities` 查看 `stream_flash_supported`。本文只讨论 `media=system`。提交前核对本次 USB 目标及其 generation、OS 包 URL、系统盘和唯一的 `request_id`。K1 使用 `active`（板上 Fastboot 选定的系统盘），K3 可指定 `nvme:0` 等目标盘。
+用 `probe_flash_target` 核对目标芯片和板号，用 `flash_capabilities` 查看 `stream_flash_supported`。本文只讨论 `media=system`。提交前核对本次 USB 目标及其 generation、OS 包 URL、系统盘和唯一的 `request_id`。K1 返回 `k1_disk_write=true` 时可指定容量已核实的盘，例如 `mmc:2`。K3 可指定 `nvme:0` 等目标盘。
 
-支持直接写入时用 `stream_flash`。若 `flash_capabilities` 返回 `stream_prepare_only=true`，先用 `prepare_stream_flash` 准备，核对后再用 `confirm_prepared_stream_flash` 确认。响应丢失时用 `get_task` 查询原任务，勿重复提交。刷后启动需另看串口。普通刷机沿用 `preview_flash`、`start_flash` 和准备后的确认步骤。
+K1 和 K3 在 BootROM 下返回 `stream_prepare_only=true` 时，直接调用 `prepare_stream_flash`，K1 仅有一块可核实的盘时可省略盘号。多盘或需指定目标时，先用 `inspect_flash_disks` 核对清单，刷新连接代次和能力后再选择入口。准备任务在内存中启动临时加载器，复核板号并查盘，不写入存储。用 `get_task` 核对 `flash.storage_inventory` 和 `result.stream_preparation`。确认目标和写入范围后，使用回执中的新 `target_generation` 调用 `confirm_prepared_stream_flash`。
 
-K1 通过原版 U-Boot 的 Fastboot 分区命令接收带绝对偏移的 sparse 分块。控制机边下载边解压，零块使用 FILL 覆写。系统包的分区表必须先于大载荷到达。两种芯片都只向选定的系统盘写入 OS 包。
+如果目标已支持直接写入，可以用 `stream_flash`。响应丢失时用 `get_task` 查询原任务，勿重复提交。刷后启动需另看串口。普通刷机沿用 `preview_flash` 和 `start_flash`。
+
+K1 返回 `stream_active_only=true` 时，物理盘清单仅供核对。确认 Fastboot 当前系统盘后，省略 `system_storage` 或填写 `active`。如果无法确认当前盘，请停在准备阶段。该路径使用 Fastboot 按分区名写入，要求系统包在大载荷前提供可用的 GPT 布局，不支持需要额外内存读回能力的裸写布局。控制机边下载边解压，零块使用 FILL 覆写。
 
 ## K3 从 URL 刷系统盘
 

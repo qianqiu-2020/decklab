@@ -33,6 +33,41 @@ func TestFlashExecutorRejectsBadStreams(t *testing.T) {
 	}
 }
 
+func TestStreamBufferDiagnostic(t *testing.T) {
+	for _, op := range []string{"stream-flash", "prepare-image", "execute"} {
+		var f Failure
+		f.Code = "flash-operation-failed"
+		f.diagnostic(op, "reading Fastboot download buffer: /private-detail")
+		if (f.Code == "stream-buffer-unverified") != (op == "stream-flash") || strings.Contains(f.Message, "private-detail") || len(f.DiagnosticID) != 12 {
+			t.Fatalf("unexpected %s diagnostic: %+v", op, f)
+		}
+	}
+}
+
+func TestImageCacheFailureRequiresKnownHostDiagnostic(t *testing.T) {
+	const quota = "image expansion/cache budget exceeded"
+	for _, tc := range []struct {
+		op, code, message string
+		match             bool
+	}{
+		{"prepare-image", "capacity-mismatch", quota, true},
+		{"prepare-directory", "capacity-mismatch", "prepared image exceeds cache quota", true},
+		{"stream-flash", "capacity-mismatch", quota, false},
+		{"flash", "capacity-mismatch", quota, false},
+		{"prepare-image", "image-invalid", quota, false},
+		{"prepare-image", "capacity-mismatch", quota + " /PRIVATE", false},
+		{"prepare-image", "capacity-mismatch", "target disk is too small", false},
+	} {
+		raw := `{"event":"error","code":"` + tc.code + `","message":"` + tc.message + `"}`
+		_, err := readEvents(strings.NewReader(raw), tc.op, nil)
+		var failure *Failure
+		if !errors.As(err, &failure) || len(failure.DiagnosticID) != 12 || strings.Contains(err.Error(), tc.message) ||
+			(failure.Code == "image-cache-quota") != tc.match || strings.Contains(err.Error(), "控制机") != tc.match {
+			t.Fatalf("unexpected diagnostic for %+v: %+v", tc, failure)
+		}
+	}
+}
+
 func TestFlashExecutorRunsProtectedRequest(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("shell fixture")

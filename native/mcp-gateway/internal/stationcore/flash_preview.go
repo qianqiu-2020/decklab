@@ -53,6 +53,10 @@ func (s *Station) startPreview(r request) (int, object, error) {
 	if in["mode"] == "partitions" && len(in["selections"].([]any)) == 0 {
 		return 409, nil, problem(409, "select at least one target partition")
 	}
+	if id := text(in, "target_storage"); a.profile["chip_family"] == "k1" && stationflash.IsPhysicalDisk(id) &&
+		(!a.k1Write || !stationflash.IsK1Disk(id) || in["mode"] != "full" || in["loader_source"] == "image") {
+		return 409, nil, problem(409, "K1 指定物理盘需要内置选盘加载器和整包刷写，请重新进入下载模式并读取磁盘列表。")
+	}
 	a.prefix = "preview-"
 	return a.launch(s, r, func(j *job) error {
 		end, e := a.preview(j, in)
@@ -68,8 +72,10 @@ func (a *diskAttempt) preview(j *job, intent object) (end stationtask.FlashPrepa
 		return end, e
 	}
 	p := imagePlan{a: a, j: j, sources: sources}
-	auto := intent["target_storage"] == "auto"
+	requested := text(intent, "target_storage")
+	auto := requested == "auto"
 	bootROM := len(child(a.profile, "bootrom_identity")) > 0
+	k1Disk := a.k1Write && (stationflash.IsK1Disk(requested) || auto && !bootROM)
 	if auto || bootROM {
 		intent = maps.Clone(intent)
 	}
@@ -77,7 +83,19 @@ func (a *diskAttempt) preview(j *job, intent object) (end stationtask.FlashPrepa
 		// Auto is a request to this station, not an executor disk ID.
 		delete(intent, "target_storage")
 	}
-	if bootROM {
+	if bootROM && k1Disk {
+		// Use the same pinned temporary loader as disk inventory. A package's
+		// own loader may only be able to address the active partition names.
+		if e = a.prepareInventory(j); e != nil {
+			return end, e
+		}
+		p.issued = true
+		if e = a.publishLoader(j, stationflash.K1NOR); e != nil {
+			return end, e
+		}
+		end = a.record("finish")
+		delete(intent, "loader_source")
+	} else if bootROM {
 		result, e := p.plan(intent)
 		if e != nil {
 			return end, e
@@ -117,7 +135,24 @@ func (a *diskAttempt) preview(j *job, intent object) (end stationtask.FlashPrepa
 		delete(intent, "loader_source")
 	}
 	var selection object
-	if auto {
+	if k1Disk {
+		if !p.issued {
+			if e = a.issue(j); e != nil {
+				return end, e
+			}
+			p.issued = true
+		}
+		inventory, err := a.k1WriteInventory(j)
+		if err != nil {
+			return end, err
+		}
+		disk, err := stationflash.K1SystemDisk(inventory, requested)
+		if err != nil {
+			return end, err
+		}
+		intent["target_storage"] = disk
+		selection = object{"source": "single", "storage": disk}
+	} else if auto {
 		selection, e = p.selectSystemDisk(intent)
 		if e != nil {
 			return end, e
@@ -131,7 +166,7 @@ func (a *diskAttempt) preview(j *job, intent object) (end stationtask.FlashPrepa
 		result["execution_device"] = a.device
 	}
 	plan := child(result, "plan")
-	if auto {
+	if auto || k1Disk {
 		match := plan["target_storage"] == selection["storage"] && plan["physical_storage"] == selection["storage"]
 		if selection["source"] == "loader" {
 			match = (plan["target_storage"] == nil || plan["target_storage"] == "" || plan["target_storage"] == "active") &&

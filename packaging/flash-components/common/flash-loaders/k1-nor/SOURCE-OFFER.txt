@@ -3,6 +3,7 @@ The temporary U-Boot uses the same baseline and download-profile
 configuration recorded in CONFIGURATION.txt and FIT-SOURCE.txt.
 The FIT includes the vendor OpenSBI member. The default network addresses
 use the RFC 5737 documentation block.
+The U-Boot patches and build inputs are listed in BUILD-INFO.txt.
 
 Under section 3(b) of the GNU General Public License, version 2, the
 DeckLab distributor offers any third party a complete machine-readable
@@ -13,5 +14,5 @@ after distribution of each copy of these binaries.
 
 To request the source, open an issue at
 https://github.com/qianqiu-2020/decklab/issues
-and identify DeckLab 1.19.13 and the loader directory and filenames.
+and identify the DeckLab version, loader directory and filenames.
 The GPL license is included in ../COPYING.txt.
