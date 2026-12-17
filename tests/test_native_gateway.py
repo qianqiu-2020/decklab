@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import ANY, patch
 
-from tools.build_native_gateway import SOURCE, collector_go_inputs, gateway_source_inputs, verify_gateway, sha256
+from tools.build_native_gateway import (SOURCE, VISUAL_STATIC, collector_go_inputs, gateway_source_inputs,
+                                        sha256, ubuntu_visual_inputs, verify_gateway)
 from tools.dev_go import gateway_sources
 
 
@@ -27,6 +28,26 @@ def package_gateway_fixture(platform, output, notices, *, ubuntu=False, station_
 
 
 class GatewayPackageTests(unittest.TestCase):
+    def test_ubuntu_build_checks_exact_revision_and_static_files(self):
+        inputs = json.loads(VISUAL_STATIC.read_text(encoding='utf-8'))
+        versions = {row['package'] + ':amd64': row['version'] for row in inputs.values()}
+        files = {path: digest for row in inputs.values() for path, digest in row['files'].items()}
+        with patch('tools.build_native_gateway.subprocess.check_output',
+                   side_effect=lambda args, **kwargs: versions[args[-1]]), \
+                patch('tools.build_native_gateway.sha256', side_effect=files.__getitem__):
+            self.assertEqual(ubuntu_visual_inputs(), inputs)
+            gcc = inputs['gcc-runtime']
+            package = gcc['package'] + ':amd64'
+            versions[package] = 'old-revision'
+            with self.assertRaises(ValueError) as error:
+                ubuntu_visual_inputs()
+            for value in (package, 'old-revision', gcc['version'], VISUAL_STATIC.name):
+                self.assertIn(value, str(error.exception))
+            versions[package] = gcc['version']
+            files[next(iter(gcc['files']))] = '0' * 64
+            with self.assertRaisesRegex(ValueError, 'Static gcc-runtime'):
+                ubuntu_visual_inputs()
+
     def test_key_setup_program_is_a_gateway_input(self):
         name = 'internal/stationcore/ssh_key_edit.sh'
         program = SOURCE / name

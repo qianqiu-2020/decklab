@@ -120,7 +120,12 @@ jobs:
         run: python tools/ci_ubuntu_network.py --repair --hosts archive.ubuntu.com security.ubuntu.com
       - name: Install PNG build tools and native flash preparation dependencies
         run: |
-          sudo apt-get install -y gcc-11 musl-tools libdeflate-dev libssl-dev openssl libusb-1.0-0 udev \
+          gcc_version=$(jq -er '.["gcc-runtime"].version' packaging/visual-static-linux-amd64.json)
+          if ! apt-cache show libgcc-11-dev | grep -Fx "Version: $gcc_version" >/dev/null; then
+            sudo apt-get -o Acquire::Retries=3 update -qq
+          fi
+          sudo apt-get install -y "gcc-11=$gcc_version" "libgcc-11-dev=$gcc_version" \
+            musl-tools libdeflate-dev libssl-dev openssl libusb-1.0-0 udev \
             e2fsprogs device-tree-compiler cpio initramfs-tools-core zstd xz-utils bzip2 lz4
       - name: Compile the graphical case runner
         uses: ./.github/actions/visual-runner

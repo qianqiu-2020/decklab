@@ -38,13 +38,13 @@
   "gcc-runtime": {
     "source": "gcc-11",
     "package": "libgcc-11-dev",
-    "version": "11.4.0-1ubuntu1~22.04.3",
-    "source_dsc_sha256": "5b42ce66a7ec64f94a73ff07c79a2db387e7104b7eb07113f15d2cb49b681917",
+    "version": "11.4.0-1ubuntu1~22.04.5",
+    "source_dsc_sha256": "27ab2be3bc361489d8b55d666b9166054fcb6bab12f6512dffd59a1dcf9c945a",
     "source_sha256": "b05e5fb310748c2836a60fccbfdf0f924f4dcaecb78d3b6f177e0d9270a0b8f8",
-    "distro_patch_sha256": "c56b15ffe85a584e88adca971c94fb68ef7bde016258cac942a81b4c74e4a6a3",
+    "distro_patch_sha256": "bf19fd8cebe74ad7a5f3c0b1ad41278ba79d55eadd07c33643c0b7ae0ebbf8a1",
     "files": {
-      "/usr/lib/gcc/x86_64-linux-gnu/11/crtbeginS.o": "98ebe44533aa4fabd0acf2404d8872c70f972642166bb0c88be53f33540222c5",
-      "/usr/lib/gcc/x86_64-linux-gnu/11/crtendS.o": "98ac1d1fbb060865f24d2968437a9ccc34349f933c549158f624cbddf1b3d890",
+      "/usr/lib/gcc/x86_64-linux-gnu/11/crtbeginS.o": "b8401dcbcab785e1ad08543d6de359bf318ff4501984b0b911b8301a613f1d2c",
+      "/usr/lib/gcc/x86_64-linux-gnu/11/crtendS.o": "e232b80a38a263a2c884e5642dd6cd0178b55f09a3feac6c656a23551b8cfd64",
       "/usr/share/doc/libgcc-11-dev/copyright": "c2ff6bea4ff8eb81e93a10878e3a03db5015051b32272b363a6f23d3b86b11a2",
       "/usr/share/common-licenses/GPL-3": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
     },

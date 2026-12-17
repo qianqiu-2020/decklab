@@ -30,7 +30,8 @@ def ubuntu_visual_inputs():
         version = subprocess.check_output(['dpkg-query', '-W', '-f=${source:Version}', package],
                                           text=True).strip()
         if version != row['version']:
-            raise ValueError(f'{package} version differs from the reviewed Ubuntu 22.04 build input')
+            raise ValueError(f"{package} version {version} differs from the reviewed Ubuntu 22.04 "
+                             f"build input {row['version']} in {VISUAL_STATIC.name}")
         for filename, digest in row['files'].items():
             if sha256(filename) != digest:
                 raise ValueError(f'Static {name} build input differs from inventory: {filename}')
