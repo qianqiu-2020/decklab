@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [1.19.198] - 2026-12-18
+
+### Changed
+
+- K1 使用内置选盘加载器时，网页和 MCP 的普通整包、URL 极速刷机都能指定容量已核实的物理盘。多盘时请从本次磁盘列表明确选择。准备后会重新核对板号、USB 连接和目标盘。
+- K1 和 K3 可从 BootROM 准备 URL 刷机环境，确认后才写入。支持 `stream_nor_supported` 的目标可单刷 NOR，也可从同一个包写入系统和 NOR。两个独立包请用普通整包的「配套 Firmware」。社区版随附的执行器通过 URL 仅写系统盘。
+
+### Fixed
+
+- 缩短随包临时加载器读取当前盘分区表时的 USB 传输。K1 查盘后可以继续核对整包预览，旧加载器无法确定物理盘时会提示重新准备。
+- 删除下载镜像时会尝试清理对应的解包缓存，并说明保留原因。镜像准备遇到额度不足时可回收闲置缓存，再尝试解包一次。正在使用的文件、控制机导入的原文件和编辑工作目录会保留。
+
 ## [1.19.197] - 2026-12-17
 
 ### Changed
@@ -1236,7 +1248,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.197...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.198...HEAD
+[1.19.198]: https://github.com/qianqiu-2020/decklab/compare/v1.19.197...v1.19.198
 [1.19.197]: https://github.com/qianqiu-2020/decklab/compare/v1.19.196...v1.19.197
 [1.19.196]: https://github.com/qianqiu-2020/decklab/compare/v1.19.195...v1.19.196
 [1.19.195]: https://github.com/qianqiu-2020/decklab/compare/v1.19.194...v1.19.195
