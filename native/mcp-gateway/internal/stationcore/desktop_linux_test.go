@@ -79,12 +79,19 @@ func TestTitanXDesktopAccessUsesActiveSettings(t *testing.T) {
 		t.Fatal("board missing")
 	}
 	const endpoint = "devices?desktop_access=1&session_activity=1"
-	check(endpoint, "unconfigured")
+	check(endpoint, "allowed")
 	setup := f.call(t, "desktop/sessions?serial="+sn, nil, 200)["setup"].(object)
 	config := object{"serial": sn, "revision": setup["revision"], "provider": "rdp", "transport": "network",
 		"host": "example.test", "port": 3389, "username": "operator", "password": "synthetic-value", "allow_agent": false}
 	saved := f.call(t, "desktop/configure", config, 200)
 	check(endpoint, "disabled")
+	delete(config, "allow_agent")
+	config["revision"] = saved["setup"].(object)["revision"]
+	saved = f.call(t, "desktop/configure", config, 200)
+	check(endpoint, "disabled")
+	if f.s.checkTeamDesktop(sn) == nil {
+		t.Fatal("a disabled desktop was available to team cases")
+	}
 	config["revision"], config["allow_agent"] = saved["setup"].(object)["revision"], true
 	f.call(t, "desktop/configure", config, 200)
 	check(endpoint, "allowed")

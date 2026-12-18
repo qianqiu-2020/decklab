@@ -25,7 +25,7 @@ func desktopContract() object {
 		"automatic_connection": object{"endpoint": "/api/desktop/quick-open", "owner_only": false, "device_maintainer": true, "availability_field": "setup.quick_connect", "login_stage_endpoint": "/api/desktop/login-stage"},
 		"spectator":            object{"endpoint": "/api/desktop/preview", "owner_only": true, "requires_current_connection": true},
 		"providers":            []string{"helper", "vnc", "rdp"}, "capture": "png", "input_actions": []string{"click", "drag", "scroll", "key", "text"},
-		"requires_identified_board": true, "requires_configuration": true, "fresh_frame_required": true, "continuous_browser_stream": true,
+		"requires_identified_board": true, "requires_configuration": false, "fresh_frame_required": true, "continuous_browser_stream": true,
 		"stream_endpoint": "/api/desktop/stream", "stream_subprotocol": "decklab-desktop-v1", "view_stream_subprotocol": "decklab-desktop-view-v1",
 		"stream_providers": []string{"vnc", "rdp"}, "server_credentials_only": true, "stream_input": []string{"pointer", "key", "wheel", "text", "clipboard", "clipboard-read", "release_all"},
 		"clipboard":                object{"endpoint": "/api/desktop/clipboard", "owner_only": true, "requires_current_connection": true, "requires_fresh_frame": true, "actions": []string{"read", "write"}, "write_task_kind": "desktop-input"},
@@ -274,10 +274,7 @@ func (s *Station) describeDesktopAccess(rows []object) {
 }
 
 func desktopAccess(c object) string {
-	if c == nil {
-		return "unconfigured"
-	}
-	if c["allow_agent"] == true {
+	if stationdesktop.AgentAllowed(c) {
 		return "allowed"
 	}
 	return "disabled"
@@ -321,7 +318,7 @@ func (s *Station) desktopRoute(r request) (int, object, error) {
 	if e != nil {
 		return 503, nil, e
 	}
-	allowed := r.actor == "web" || c["allow_agent"] == true
+	allowed := r.actor == "web" || stationdesktop.AgentAllowed(c)
 	switch route {
 	case "sessions":
 		data, e := s.desktopList(r, v, c, rev)
@@ -344,7 +341,11 @@ func (s *Station) desktopRoute(r request) (int, object, error) {
 	case "configure":
 		data, e := s.configureDesktop(r, v)
 		return 200, data, e
-	case "preview":
+	}
+	if !allowed {
+		return 404, nil, problem(404, "此设备未向 AI 开放桌面")
+	}
+	if route == "preview" {
 		if r.actor != "web" && !r.boardMaintainer() {
 			return 403, nil, problem(403, "旁观桌面需要网页协作权限或板卡维护授权")
 		}
@@ -353,9 +354,6 @@ func (s *Station) desktopRoute(r request) (int, object, error) {
 		}
 		data, e := s.previewDesktop(r, v)
 		return 200, data, e
-	}
-	if !allowed {
-		return 404, nil, problem(404, "此设备未配置可用的图形接入")
 	}
 	if route == "quick-open" || route == "login-stage" {
 		if r.actor != "web" && (!r.boardMaintainer() || text(r.data, "connection_id") == "") {
@@ -439,7 +437,11 @@ func (s *Station) desktopList(r request, v view, c object, rev string) (object, 
 		}
 		data["setup"] = setup
 	}
-	if d := s.desktops.get(v.serial()); d != nil && (r.actor == "web" || c["allow_agent"] == true && d.actor == r.actor) {
+	if r.actor != "web" && !stationdesktop.AgentAllowed(c) {
+		data["reason"] = "此设备未向 AI 开放桌面"
+		return data, nil
+	}
+	if d := s.desktops.get(v.serial()); d != nil && (r.actor == "web" || d.actor == r.actor) {
 		d.mu.Lock()
 		if !d.closed && d.worker != nil {
 			data["sessions"] = []object{d.public(r)}
@@ -453,7 +455,19 @@ func (s *Station) desktopList(r request, v view, c object, rev string) (object, 
 		}
 		d.mu.Unlock()
 	}
-	if c == nil || r.actor != "web" && c["allow_agent"] != true {
+	if c == nil && r.actor != "web" {
+		// Capability only. Do not start ADB or infer an endpoint from a cached IP.
+		available := s.desktopUSBAvailable(v, nil)
+		data["supported"], data["transport"] = available, "usb"
+		if r.boardMaintainer() {
+			data["quick_connect"] = available
+		}
+		if !available {
+			data["reason"] = "请确认板卡在线并连接 USB ADB，或由主用户配置网络桌面"
+		}
+		return data, nil
+	}
+	if c == nil {
 		data["reason"] = "此设备未配置可用的图形接入"
 		return data, nil
 	}
@@ -551,7 +565,7 @@ func (d *desktopSession) quickConfig(r request, v view, saved object, stageOnly,
 	hosts := stationdesktop.Hosts(v.b.info)
 	initial := r.reservedDesktop() && r.data["initial_setup"] == true
 	binding := saved
-	if d.autoUSB || stageOnly {
+	if d.autoUSB || stageOnly || saved == nil && r.actor != "web" {
 		// Use the verified USB attachment only. Never reuse a previous
 		// image's address, credentials, certificate or explicit protocol.
 		binding, hosts = nil, nil
@@ -622,7 +636,11 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 			return nil, problem(409, "请确认当前板卡和 USB ADB 连接")
 		}
 	}
-	usb := saved["transport"] == "usb" || autoUSB
+	implicitUSB := saved == nil && r.actor != "web"
+	if implicitUSB && !r.reservedDesktop() && text(r.data, "connection_id") == "" {
+		return nil, problem(409, "自动连接需要确认当前板卡连接")
+	}
+	usb := saved["transport"] == "usb" || autoUSB || implicitUSB
 	quick = quick || usb || r.actor != "web" && saved["certificate_policy"] == "accept" && stationdesktop.Fields(saved)["port"] == 3389 && stationdesktop.Eligible(saved, stationdesktop.Hosts(v.b.info))
 	if !quick && saved == nil {
 		return nil, problem(404, "此设备未配置可用的图形接入")
@@ -762,7 +780,7 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		d.log("desktop-connection", text(d.config, "provider")+" · 连接失败 · "+text(details, "code"))
 		// A failed saved network endpoint says nothing about the installed
 		// image. Attach a read-only diagnosis, preserving the original error.
-		diagnose := r.owner || r.desktopMaintainer && r.actor != "web" && saved["allow_agent"] == true && !r.reservedDesktop()
+		diagnose := r.owner || r.desktopMaintainer && r.actor != "web" && stationdesktop.AgentAllowed(saved) && !r.reservedDesktop()
 		if diagnose && !usb && d.stage == "" && text(r.data, "connection_id") != "" && s.desktopUSBAvailable(v, saved) &&
 			slices.Contains([]string{"desktop-network-failed", "desktop-connection-failed", "desktop-connection-refused", "desktop-connection-timeout"}, text(details, "code")) &&
 			s.serialAllowed(r.ctx, r, v, false) == nil {

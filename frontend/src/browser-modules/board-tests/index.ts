@@ -4,7 +4,6 @@ import {ChoiceList, icon, revealChoice} from './case-components';
 import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
 import {createTeamAuthor} from './team-author';
-import {caseAuthorAccess} from './team-author-access';
 import {hostWarning, type Script} from './team-author-model';
 import {createStationRuns,localRunPayload,requestID,teamRunPayload,targets,type StationDevice} from './station-runs';
 import {createStationResults} from './station-results';
@@ -321,7 +320,6 @@ export const boardTestsUI = (function (browser: Window) {
     const teamCaseHost = $('board-tests-team-case');
     const canAuthor = () => manager() && !results && !runs.choices?.checking &&
       personal && teamView() && editorBoardCurrent();
-    const AuthorAccess = caseAuthorAccess(catalog.request, () => configure() && canAuthor(), renderTeamActions, getBoards, dialog);
     const author = createTeamAuthor({
       dialog, host:$('team-author'), request:catalog.request, copyText,
       allowed:canAuthor, boardScope:() => scoped ? selected.serial : undefined,
@@ -449,8 +447,7 @@ export const boardTestsUI = (function (browser: Window) {
     function renderTeamActions() {
       mount(personal && manager() ? h('div', {class:'team-add'},
         h('button', {type:'button', class:'pri', id:'team-new', onClick:() => author.open()}, '新建 TitanX 用例'),
-        h('button', {type:'button', id:'team-lookup', onClick:() => author.open('', true)}, '查编号'),
-        configure() && h(AuthorAccess,null)) : null,
+        h('button', {type:'button', id:'team-lookup', onClick:() => author.open('', true)}, '查编号')) : null,
       $('board-tests-team-create'));
     }
 

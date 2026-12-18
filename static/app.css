@@ -2520,26 +2520,6 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .team-add,.ta-top,.ta-bottom,.ta-assistant,.ta-state,.ta-row,.ta-chosen,.ta-modes{
   display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .team-add>.pri{flex:1 1 auto}
-#team-ai-access{flex:1 1 auto;border-color:var(--line-strong)}
-.team-ai-access{width:min(540px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:20px;
-  border:1px solid var(--line);background:var(--surface);color:var(--ink);
-  overflow:auto;overflow-wrap:anywhere;font-size:13px;line-height:1.55}
-.team-ai-access[open]{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
-.team-ai-access p{margin:0}
-.team-ai-access .agent-share-head button{flex:none;white-space:nowrap}
-.team-ai-access small{color:var(--ink-2);font-size:12px}
-.team-ai-access .ft-check{align-items:flex-start;padding:10px;border-radius:6px;background:var(--ground);color:var(--ink);font-size:13px}
-.team-ai-access .ft-check input{margin-top:4px;accent-color:var(--accent)}
-.team-ai-access [role=alert]{color:var(--dead)}
-.team-ai-access code{font:12px/1.5 var(--font-mono);overflow-wrap:anywhere}
-.team-ai-sources{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.team-ai-sources input[type=file]{flex:1 1 200px;min-width:0}
-.team-ai-sources button{white-space:normal}
-#team-ai-preview{margin:0;max-height:30dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;
-  padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--ground);color:var(--ink);font:12px/1.5 var(--font-mono)}
-.team-ai-target{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
-.team-ai-target select{text-overflow:ellipsis}
-.team-ai-access>button{justify-self:end;white-space:normal}
 .case-meta #board-tests-team-publish{margin-inline-start:auto;color:var(--accent);border-color:var(--accent-line)}
 .team-project select{max-width:min(235px,55vw);min-width:0;text-overflow:ellipsis}
 #board-tests-dialog.is-authoring>.board-tests-head,#board-tests-dialog.is-authoring>.board-tests-body{display:none}

@@ -76,8 +76,8 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
   function DesktopHelp() {
     return h('details', {className:'tx-desktop-help'},
       h('summary', null, '如何更改桌面授权？'),
-      h('p', {className:'log-note'}, '在 DeckLab 选中对应板卡，打开「桌面」里的「连接设置」，按需勾选或取消「允许持有该设备授权的 AI 使用桌面」。保存后回到这里刷新状态。'),
-      h('p', {className:'log-note'}, '此设置同时影响 TitanX 和其他持有该板授权的 Agent。已授权仅表示允许访问，实际连接还需板卡在线且桌面空闲。'));
+      h('p', {className:'log-note'}, '有该板操作权限的 AI 默认可以使用桌面。未保存连接时，工位会在打开桌面时通过 USB ADB 核对板卡。'),
+      h('p', {className:'log-note'}, '要关闭访问，在该板的「桌面 → 连接设置」取消勾选「允许持有该设备授权的 AI 使用桌面」并保存。此设置同时影响 TitanX 和其他持有该板授权的 Agent。连接还需板卡在线、桌面服务可用且空闲。'));
   }
 
   function icon(name: string) {

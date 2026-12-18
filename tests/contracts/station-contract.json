@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "bbc0f2db89606ebc26977058a3fc97feee81c5f90a774007c502c5af39976772",
+ "catalog_sha256": "05b677cd69e632e4fbbcdcb7e7a352e715658dab761a9e5505aa6dfc0802b534",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -1051,8 +1051,7 @@
       "device",
       "revision",
       "provider",
-      "transport",
-      "allow_agent"
+      "transport"
      ]
     },
     "outputSchema": {

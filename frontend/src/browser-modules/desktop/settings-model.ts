@@ -23,7 +23,7 @@ type Configure = Scope & {revision: string; provider: Provider; allow_agent: boo
 export function isUsb(method: Protocol): method is 'usb' { return method === 'usb'; }
 export function emptyDraft(): Draft {
   return {protocol:'rdp', host:'', port:'3389', username:'', password:'', policy:'accept',
-    certificate:'', trust:true, allowAgent:false, candidate:''};
+    certificate:'', trust:true, allowAgent:true, candidate:''};
 }
 export function credentialTarget(draft: Draft): string {
   return JSON.stringify([draft.protocol, draft.host.trim(), Number(draft.port),
@@ -37,7 +37,7 @@ export function fromSetup(setup: Setup): Draft {
   return {protocol, host:saved.host || setup.hosts?.[0] || '', port:String(saved.port || 3389),
     username:saved.username || setup.suggested_user || '', password:'',
     policy:saved.certificate_policy || (saved.certificate_sha256 ? 'pin' : 'accept'),
-    certificate:saved.certificate_sha256 || '', trust:true, allowAgent:!!saved.allow_agent, candidate:''};
+    certificate:saved.certificate_sha256 || '', trust:true, allowAgent:saved.allow_agent !== false, candidate:''};
 }
 
 export function configure(setup: Setup, draft: Draft, scope: Scope): {payload: Configure} | {error: string} {

@@ -71,7 +71,7 @@ func (s *Station) desktopStream(w http.ResponseWriter, raw *http.Request, r requ
 		return
 	}
 	d := s.desktops.get(v.serial())
-	if d == nil || reservedDesktop.MatchString(d.id) || d.id != r.q.Get("sid") || r.actor != "web" && c["allow_agent"] != true {
+	if d == nil || reservedDesktop.MatchString(d.id) || d.id != r.q.Get("sid") || r.actor != "web" && !stationdesktop.AgentAllowed(c) {
 		reject(problem(404, "desktop session not found"))
 		return
 	}

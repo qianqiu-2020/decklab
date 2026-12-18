@@ -138,6 +138,9 @@ func (s *Session) desktopCall(ctx context.Context, a Attachment, name string, ar
 		copyFields("revision", "provider", "transport", "allow_agent", "host", "port", "username", "password", "reuse_password", "certificate_policy", "certificate_sha256", "trust_certificate", "candidate_id")
 		return client.Post(ctx, a, desktopBase+"configure", d)
 	case "open_desktop":
+		if a.Connection != "" {
+			d["connection_id"] = a.Connection
+		}
 		return client.Post(ctx, a, desktopBase+"open", d)
 	case "quick_open_desktop":
 		copyFields("system_login")

@@ -155,7 +155,8 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 				return nil, err
 			}
 			item["desktop_access"] = desktopAccess(config)
-			item["runnable"] = item["runnable"] == true && item["desktop_access"] == "allowed" && m != nil
+			item["runnable"] = item["runnable"] == true && item["desktop_access"] == "allowed" && m != nil &&
+				(config != nil || s.desktopUSBAvailable(v, nil))
 		}
 		if !s.current(v) {
 			return nil, problem(409, "当前板卡连接已变化")
@@ -280,7 +281,16 @@ func (s *Station) checkTeamDesktop(serial string) error {
 		return err
 	}
 	if desktopAccess(config) != "allowed" {
-		return problem(403, "请先在本板的远程桌面设置中启用「允许 Agent 使用桌面」")
+		return problem(403, "本板已关闭 AI 桌面访问，请在「桌面 → 连接设置」中开启")
+	}
+	if config == nil {
+		v, err := s.selectView("", serial, "")
+		if err != nil {
+			return err
+		}
+		if !s.desktopUSBAvailable(v, nil) {
+			return problem(409, "请确认板卡在线并连接 USB ADB，或由主用户配置网络桌面")
+		}
 	}
 	if s.desktops.get(serial) != nil {
 		return problem(409, "该板桌面正在使用，请关闭原桌面会话后再启动图形用例")

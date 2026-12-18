@@ -82,3 +82,27 @@ func TestDesktopNativeMCPMismatchedReceipt(t *testing.T) {
 		t.Fatal("wrong board receipt accepted or input retried")
 	}
 }
+
+func TestAgentDesktopOpenPinsSelectedConnection(t *testing.T) {
+	var opened atomic.Int32
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/devices":
+			json.NewEncoder(w).Encode(Object{"devices": []Object{{"key": "k", "serial": serial, "connection_id": generation, "alive": true}}})
+		case "/api/desktop/open":
+			var m Object
+			if json.NewDecoder(r.Body).Decode(&m) != nil || m["connection_id"] != generation || m["serial"] != serial || m["key"] != "k" {
+				t.Error("desktop open did not pin the selected board attachment")
+			}
+			opened.Add(1)
+			json.NewEncoder(w).Encode(Object{"session": Object{"id": "desktop-test"}})
+		default:
+			t.Error("unexpected endpoint", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	})
+	s.actor = "decklab-mcp"
+	if _, e := s.Desktop(t.Context(), "open_desktop", Object{"device": serial}); e != nil || opened.Load() != 1 {
+		t.Fatal("agent open failed", e)
+	}
+}

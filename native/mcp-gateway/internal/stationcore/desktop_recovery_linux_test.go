@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,7 +47,7 @@ func (c *desktopRecoveryChannel) Run(_ context.Context, command string, in io.Re
 
 // The fake worker accepts either verified USB transport. Network RDP fails
 // locally without contacting its configured destination.
-func desktopRecoveryFixture(t *testing.T, stage, provider string, port int, allow bool) (*apiFixture, *desktopRecoveryChannel, object) {
+func desktopUSBFixture(t *testing.T, stage string) (*apiFixture, *desktopRecoveryChannel, object) {
 	t.Helper()
 	f := desktopFixture(t)
 	f.ip()
@@ -74,6 +75,12 @@ esac
 	f.s.config.ADB.Prepare = func(context.Context, stationadb.Device) (stationadb.Channel, error) { return c, nil }
 	f.s.config.DesktopWorkerResolver = func() string { c.workers.Add(1); return worker }
 	base := object{"serial": f.a.serial(), "connection_id": f.a.id, "client_id": "panel"}
+	return f, c, base
+}
+
+func desktopRecoveryFixture(t *testing.T, stage, provider string, port int, allow bool) (*apiFixture, *desktopRecoveryChannel, object) {
+	t.Helper()
+	f, c, base := desktopUSBFixture(t, stage)
 	setup := child(f.call(t, "desktop/sessions?serial="+f.a.serial(), nil, 200), "setup")
 	config := maps.Clone(base)
 	config["revision"], config["provider"], config["transport"], config["allow_agent"] = setup["revision"], provider, "usb", allow
@@ -160,6 +167,11 @@ func TestDesktopRecoveryUSBGuards(t *testing.T) {
 	f, c, base := desktopRecoveryFixture(t, "lxqt-initial", "rdp", 0, false)
 	agent := object{"actor": "fixture-agent", "key": f.a.key(), "serial": f.a.serial(), "connection_id": f.a.id}
 	f.call(t, "desktop/open", agent, 404)
+	preview := request{actor: "fixture-agent", maintainLabel: true, ctx: t.Context(), path: "desktop/preview",
+		q: url.Values{"serial": {f.a.serial()}, "connection_id": {f.a.id}}}
+	if status, _, _ := f.s.desktopRoute(preview); status != 404 {
+		t.Fatal("disabled desktop still allowed agent preview")
+	}
 	if c.probes.Load() != 0 {
 		t.Fatal("agent without desktop access probed the board")
 	}
@@ -317,5 +329,51 @@ func TestDesktopRecoveryAccess(t *testing.T) {
 	f.call(t, "desktop/quick-open", base, 423)
 	if c.probes.Load() != 0 || c.workers.Load() != 0 {
 		t.Fatal("unauthorized recovery reached ADB or the worker")
+	}
+}
+
+func TestDesktopAgentWithoutSavedEndpoint(t *testing.T) {
+	for _, tc := range []struct{ stage, provider string }{{"login", "rdp"}, {"lxqt-initial", "vnc"}} {
+		t.Run(tc.stage, func(t *testing.T) {
+			f, c, base := desktopUSBFixture(t, tc.stage)
+			sn := f.a.serial()
+			agent := object{"actor": "fixture-agent", "serial": sn, "key": f.a.key()}
+			actor := request{actor: "fixture-agent", maintainLabel: true, ctx: t.Context()}
+			v, err := f.s.selectView(f.a.key(), sn, f.a.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.checkTeamDesktop(sn); err != nil {
+				t.Fatal(err)
+			}
+			status, err := f.s.desktopList(actor, v, nil, "")
+			if err != nil || status["supported"] != true || status["quick_connect"] != true || status["transport"] != "usb" || status["setup"] != nil {
+				t.Fatal("implicit USB status", status, err)
+			}
+			f.call(t, "desktop/open", agent, 409)
+			if c.count.Load() != 0 || c.workers.Load() != 0 {
+				t.Fatal("listing, planning or an unpinned open probed the device")
+			}
+			agent["connection_id"] = base["connection_id"]
+			first := child(f.call(t, "desktop/open", agent, 200), "session")
+			if first["provider"] != tc.provider || first["transport"] != "usb" || first["connection_id"] != f.a.id {
+				t.Fatal("unexpected implicit transport", first)
+			}
+			status, err = f.s.desktopList(actor, v, nil, "")
+			if err != nil || len(status["sessions"].([]object)) != 1 || status["provider"] != tc.provider {
+				t.Fatal("could not recover original session", err)
+			}
+			if again := child(f.call(t, "desktop/open", agent, 200), "session"); again["id"] != first["id"] || c.workers.Load() != 1 || c.count.Load() != 1 {
+				t.Fatal("lost reply opened a second worker")
+			}
+			if err := f.s.checkTeamDesktop(sn); err == nil {
+				t.Fatal("team case ignored an active session")
+			}
+			agent["sid"] = first["id"]
+			f.call(t, "desktop/close", agent, 200)
+			if saved, _, err := f.s.desktopConfig(sn); err != nil || saved != nil || f.s.desktops.get(sn) != nil || c.closed.Load() != c.count.Load() {
+				t.Fatal("a default USB connection persisted or leaked a session")
+			}
+		})
 	}
 }

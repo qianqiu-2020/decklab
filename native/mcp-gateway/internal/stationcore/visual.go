@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"decklab/mcp-gateway/internal/stationdesktop"
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
@@ -56,8 +57,8 @@ func (s *Station) reservedRoute(r request, route string) (int, object, error) {
 	if e != nil {
 		return 503, nil, e
 	}
-	if c["allow_agent"] != true {
-		return 404, nil, problem(404, "此设备未配置可用的图形接入")
+	if !stationdesktop.AgentAllowed(c) {
+		return 404, nil, problem(404, "此设备未向 AI 开放桌面")
 	}
 	if route == "reserved-open" {
 		initial, ok := r.data["initial_setup"].(bool)

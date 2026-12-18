@@ -15,14 +15,14 @@ func TestDesktopDiagnosisGrant(t *testing.T) {
 		reply(w, 200, object{})
 	}, nil)
 	for _, scope := range []string{"device", "all", "connection"} {
-		for _, role := range []string{"operator", "maintainer"} {
+		for _, role := range []string{"observer", "operator", "maintainer"} {
 			sent = nil
 			r := bearer(request("/api/desktop/open", `{"key":"port","serial":"ok","connection_id":"link"}`), issue(t, s, scope, role))
 			r.Header.Set("X-DeckLab-Desktop-Maintainer", "1")
-			if scope == "connection" {
+			if scope == "connection" || role == "observer" {
 				call(t, s, r, 403)
 				if sent != nil {
-					t.Fatal("connection grant reached the desktop worker")
+					t.Fatal("unauthorized grant reached the desktop worker")
 				}
 				continue
 			}

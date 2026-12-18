@@ -27,6 +27,9 @@ seriald-installed/
 /native/fleet-center/ui/app.js
 /native/visual-runner/target/
 
+# Only the finished print kit and previews belong in static/wiring.
+/3d/
+
 # Development environments and runtime credentials
 .venv/
 venv/

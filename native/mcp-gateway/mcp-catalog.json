@@ -1471,7 +1471,7 @@
     },
     {
       "name": "list_desktop_sessions",
-      "description": "List graphical capabilities and permitted sessions. With the original owner control_id, owned_session identifies a session on the current board connection. A legacy collector may return unverified_session for the same controller. Inspect or close that session by ID before retrying. discover=true checks known board IPs and standard ports without credentials.",
+      "description": "List graphical capabilities and permitted sessions without opening a connection. USB support does not guarantee a running desktop. With the original owner control_id, owned_session identifies a session on the current board connection. A legacy collector may return unverified_session for the same controller. Inspect or close that session by ID before retrying. discover=true checks known board IPs and standard ports without credentials.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -1558,7 +1558,7 @@
     },
     {
       "name": "configure_desktop",
-      "description": "Save the selected desktop configuration at the setup.revision from list_desktop_sessions. For USB omit all network, login and certificate fields. For network RDP specify the username. Reuse a saved password only for the unchanged endpoint and username. Explicitly confirm a new pin using trust_certificate. Saving returns redacted settings and requires the current session to be closed.",
+      "description": "Save the selected desktop configuration at the setup.revision from list_desktop_sessions. Omit allow_agent to retain the current policy (default enabled for authorized board access). For USB omit all network, login and certificate fields. For network RDP specify the username. Reuse a saved password only for the unchanged endpoint and username. Explicitly confirm a new pin using trust_certificate. Saving returns redacted settings and requires the current session to be closed.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -1716,8 +1716,7 @@
           "device",
           "revision",
           "provider",
-          "transport",
-          "allow_agent"
+          "transport"
         ]
       },
       "outputSchema": {
@@ -1728,7 +1727,7 @@
     },
     {
       "name": "open_desktop",
-      "description": "Connect to the administrator-bound remote desktop. Credentials stay server-side. Uses the original external reservation when configured. A station owner can supply a random 32-character lowercase hex control_id and reuse it for capture, input and close.",
+      "description": "Connect to the saved desktop. Authorized agents can use verified USB ADB without a saved connection unless desktop access is disabled. Credentials stay server-side. On a lost response, check list_desktop_sessions before retrying. Uses the original external reservation when configured. A station owner can supply a random 32-character lowercase hex control_id and reuse it for capture, input and close.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -1775,7 +1774,7 @@
     },
     {
       "name": "quick_open_desktop",
-      "description": "Use the automatic desktop connection for a verified board. A board maintainer can use an Agent-enabled desktop binding. Use the connection_id from list_devices. The station owner supplies a random 32-character lowercase hex control_id, and maintainers reuse their current grant. Set system_login to require the verified system login screen. If the reply is lost, check list_desktop_sessions before trying again.",
+      "description": "Use the automatic desktop connection for a verified board. Board maintainers may use verified USB ADB without setup unless agent access is disabled. Use the connection_id from list_devices. The station owner supplies a random 32-character lowercase hex control_id, and maintainers reuse their current grant. Set system_login to require the verified system login screen. If the reply is lost, check list_desktop_sessions before trying again.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -1897,7 +1896,7 @@
     },
     {
       "name": "watch_desktop",
-      "description": "Observe an existing desktop like the Web spectator. Supply the current connection_id from list_devices. Returns waiting, busy, or watching with a PNG and the transport. Does not open a session or take input control. Available to the station owner or the designated board's maintainer.",
+      "description": "Observe an existing desktop like the Web spectator. Supply the current connection_id from list_devices. Returns waiting, busy, or watching with a PNG and the transport. Does not open a session or take input control. Available to the station owner or, when agent desktop access is enabled, the designated board's maintainer.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,

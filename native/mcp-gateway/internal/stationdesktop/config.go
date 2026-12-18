@@ -136,6 +136,12 @@ func Validate(doc Object) error {
 	return nil
 }
 
+// AgentAllowed is a per-board opt-out, independent of the caller's grant.
+// An absent desktop binding uses verified USB when a session is requested.
+func AgentAllowed(c Object) bool {
+	return !has(c, "allow_agent") || c["allow_agent"] == true
+}
+
 // Older credentials can contain a literal Windows domain separator. Use
 // the desktop worker's interpretation for the saved form and diagnostics.
 func connectionURL(c Object) (*url.URL, error) {
@@ -151,7 +157,7 @@ func credentials(c Object) (Object, string) {
 	if p != "rdp" && p != "vnc" {
 		return Object{}, ""
 	}
-	fields := Object{"provider": p, "allow_agent": c["allow_agent"] == true}
+	fields := Object{"provider": p}
 	if c["transport"] == "usb" {
 		fields["transport"] = "usb"
 		return fields, ""
@@ -191,4 +197,10 @@ func credentials(c Object) (Object, string) {
 	fields["engine"], fields["certificate_policy"], fields["certificate_sha256"] = engine, policy, str(c, "certificate_sha256")
 	return fields, pw
 }
-func Fields(c Object) Object { f, _ := credentials(c); return f }
+func Fields(c Object) Object {
+	f, _ := credentials(c)
+	if c != nil {
+		f["allow_agent"] = AgentAllowed(c)
+	}
+	return f
+}

@@ -263,7 +263,11 @@ func (d *Discovery) Configure(serial, connection string, known []string, old, m 
 			return nil, invalidConfig
 		}
 	}
-	c := Object{"display": "desktop", "display_kind": "unknown", "provider": p, "allow_agent": m["allow_agent"] == true}
+	allow, supplied := m["allow_agent"].(bool)
+	if !supplied {
+		allow = AgentAllowed(old)
+	}
+	c := Object{"display": "desktop", "display_kind": "unknown", "provider": p, "allow_agent": allow}
 	for _, k := range []string{"display", "display_kind", "width", "height", "scale", "reservation"} {
 		if has(old, k) {
 			c[k] = old[k]

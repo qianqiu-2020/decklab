@@ -449,7 +449,7 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
     assert.equal(await text('#titanx-node-name'), 'pc-fixture');
     await evaluate('DeckLabI18n.setLocale("zh-CN")');
     await click('#titanx-board-panel .tx-desktop-help summary');
-    assert.match(await text('#titanx-board-panel .tx-desktop-help'), /连接设置.*同时影响 TitanX 和其他持有该板授权的 Agent/s);
+    assert.match(await text('#titanx-board-panel .tx-desktop-help'), /有该板操作权限的 AI 默认可以使用桌面.*USB ADB.*连接设置.*同时影响 TitanX 和其他持有该板授权的 Agent/s);
     if (saveScreenshot) await saveScreenshot('titanx-desktop-settings.png');
     await evaluate(`titanxSetupFixture.personalStation.reported_channels['DEMO-002'] = ['adb'];
       titanxSetupFixture.personalStation.desktop_access['DEMO-002'] = 'allowed'`);

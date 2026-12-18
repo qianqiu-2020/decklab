@@ -217,3 +217,29 @@ func TestDesktopNativeReservation(t *testing.T) {
 		t.Fatal("stale lease accepted")
 	}
 }
+
+func TestDesktopAgentPolicy(t *testing.T) {
+	var discovery Discovery
+	if !AgentAllowed(nil) || AgentAllowed(Object{"allow_agent": "false"}) || AgentAllowed(Object{"allow_agent": nil}) {
+		t.Fatal("only an absent policy may use the default")
+	}
+	for _, tc := range []struct {
+		name         string
+		old, request Object
+		want         bool
+	}{
+		{"new", nil, Object{}, true},
+		{"legacy", Object{"provider": "rdp", "transport": "usb"}, Object{}, true},
+		{"preserve", Object{"allow_agent": false}, Object{}, false},
+		{"disabled", nil, Object{"allow_agent": false}, false},
+		{"reenabled", Object{"allow_agent": false}, Object{"allow_agent": true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.request["provider"], tc.request["transport"] = "vnc", "usb"
+			saved, e := discovery.Configure("BOARD", "current", nil, tc.old, tc.request)
+			if e != nil || AgentAllowed(saved) != tc.want || Fields(saved)["allow_agent"] != tc.want {
+				t.Fatalf("unexpected policy %v, %v", saved["allow_agent"], e)
+			}
+		})
+	}
+}
