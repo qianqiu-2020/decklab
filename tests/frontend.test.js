@@ -1907,11 +1907,16 @@ test('missing or invalid current board ownership never reuses a stale generation
 
 test('device share bookmarks select the stable serial even after a label change', async () => {
   const h = harness({ hash: '#device=SN%20A&plan=23&job=23_123&record=800' });
-  h.take('/api/devices').resolve({ devices: [{ key: 'renamed', label: 'renamed', serial: 'SN A',
-    dev: '/mock/tty', alive: true }] }); await drain();
+  const inventory = {devices: [{key:'renamed', label:'renamed', serial:'SN A', dev:'/mock/tty', alive:true}]};
+  h.take('/api/devices').resolve(inventory); await drain();
   assert.equal(h.get('detail').hidden, false);
   assert.equal(h.get('d-name').textContent, 'renamed');
   assert.ok(h.take('/api/session').url.includes('key=renamed'));
+  const reads = () => ['sessions','activity'].map(name => h.requests.filter(r => r.url.startsWith('/api/' + name + '?')).length);
+  assert.deepEqual(reads(), [1, 1], 'opening the bookmark already requested each panel once');
+  h.intervals.find(item => item.delay === 3000).fn();
+  h.take('/api/devices').resolve(inventory); await drain();
+  assert.deepEqual(reads(), [2, 2], 'subsequent directory polls still refresh the panels');
   const invalid = await setup({ hash: '#device=%ZZ' });
   assert.equal(invalid.terminals.length, 0);
 });
@@ -1931,6 +1936,117 @@ test('queued old xterm output and CSI 6n cannot reach the new device', async () 
   h.take('/api/session').resolve(readResponse('B', 'B live\x1b[6n'));
   await drain(); current.flush(); await drain();
   assert.equal(h.sends().length, 0, 'current serial view is also a passive renderer');
+});
+
+test('the first screen is requested before auxiliary panels on board and session switches', async () => {
+  const h = await setup();
+  const firstRead = start => h.requests.slice(start).find(r => /^\/api\/(session|sessions|activity|tasks|logs|commands|hardware)\?/.test(r.url));
+  h.select('A');
+  assert.match(firstRead().url, /^\/api\/session\?.*sid=serial/);
+  h.take('/api/sessions').resolve({sessions:[{sid:'serial',kind:'serial'}, {sid:'ssh1',kind:'ssh'}]});
+  await drain();
+  const start = h.requests.length;
+  chooseSSH(h);
+  assert.match(firstRead(start).url, /^\/api\/session\?.*sid=ssh1/);
+});
+
+test('history requests yield to EventSource and skip a superseded selection', async () => {
+  const h = await setup({sse:true});
+  const logs = () => h.requests.filter(r => r.url.startsWith('/api/logs?'));
+  h.select('A');
+  const oldDeadline = h.timer(3000);
+  h.fire(h.timer(450)[0]);
+  h.select('B');
+  assert.equal(h.get('d-loading-status').textContent, '');
+  assert.equal(h.timers.has(oldDeadline[0]), false);
+  oldDeadline[1].fn();
+  assert.equal(h.streams.at(-1).closed, false);
+  assert.equal(logs().length, 0);
+  for (const [id, timer] of [...h.timers]) if (timer.delay === 0) h.fire(id);
+  assert.equal(logs().length, 1);
+  assert.match(logs()[0].url, /[?&]key=B(&|$)/);
+  assert.equal(h.requests.filter(r => r.url.startsWith('/api/session?')).length, 0);
+});
+
+test('a slow first event shows progress without interrupting a quiet, connected terminal', async () => {
+  const h = await setup({sse:true});
+  h.select('A');
+  const source = h.streams.at(-1);
+  assert.equal(h.get('d-loading-status').textContent, '');
+  h.showTerminalStatus('other operation');
+  h.fire(h.timer(450)[0]);
+  assert.match(h.get('d-loading-status').textContent, /正在读取终端/);
+  source.emit(readResponse('A', '', 0));
+  assert.equal(h.get('d-loading-status').textContent, '');
+  assert.equal(h.get('d-status').textContent, 'other operation');
+  assert.equal(h.timer(3000), undefined);
+  assert.equal(source.closed, false);
+  assert.equal(h.requests.filter(r => r.url.startsWith('/api/session?')).length, 0);
+});
+
+test('a silent stream recovers the first snapshot on the same connection and resumes at its cursor', async () => {
+  let clock = 0;
+  const h = harness({sse:true, performanceNow:() => clock});
+  h.take('/api/access').resolve({});
+  h.take('/api/devices').resolve({devices:[{key:'A', serial:'SN-A', connection_id:'uart-a',
+    label:'A', dev:'/mock/A', alive:true}]});
+  await drain();
+  const terminal = h.select('A'), first = h.streams.at(-1);
+  h.fire(h.timer(450)[0]);
+  h.fire(h.timer(3000)[0]);
+  assert.equal(first.closed, true);
+  const poll = h.take('/api/session');
+  assert.equal(poll.url.split('?')[1], first.url.split('?')[1]);
+  assert.match(poll.url, /connection_id=uart-a/);
+  const geometry = {cols:100, rows:30};
+  clock = 1100;
+  poll.resolve({...readResponse('A', '', 7), terminal_state:{managed:true,revision:3,geometry,phase:'shell'},
+    terminal_snapshot:{data:Buffer.from('prompt>').toString('base64'),pending:'',geometry}});
+  await drain(); terminal.flush();
+  assert.equal(h.get('d-loading-status').textContent, '');
+  assert.equal(h.timer(8000), undefined);
+  h.fire(h.timer(10)[0]);
+  const resumed = h.streams.at(-1);
+  assert.match(resumed.url, /[?&]off=7&/);
+  assert.match(resumed.url, /terminal_rev=3&/);
+  assert.match(resumed.url, /connection_id=uart-a/);
+  first.emit(readResponse('A', 'stale', 99)); first.fail();
+  resumed.emit(readResponse('A', '!', 8));
+  await drain(); terminal.flush();
+  assert.match(terminal.parsed, /prompt>!$/);
+  assert.equal(h.sends().length, 0);
+});
+
+test('a stalled session read cannot replace a successful retry or follow a device switch', async () => {
+  const h = await setup();
+  h.take('/api/access').resolve({});
+  await drain();
+  const terminal = h.select('A'), stalled = h.take('/api/session');
+  h.fire(h.timer(8000)[0]);
+  assert.equal(stalled.options.signal.aborted, true);
+  assert.match(h.get('d-status').textContent, /读取超时/);
+  h.fire(h.timer(250)[0]);
+  const retry = h.take('/api/session');
+  assert.equal(retry.url, stalled.url);
+  stalled.resolve(readResponse('A', 'late', 20));
+  await drain();
+  assert.ok(h.timer(8000));
+  assert.equal(h.timer(10), undefined);
+  retry.resolve(readResponse('A', 'live', 4));
+  await drain(); terminal.flush();
+  assert.equal(terminal.parsed, 'live');
+  assert.equal(h.get('d-status').textContent, '');
+  h.fire(h.timer(10)[0]);
+  const pending = h.take('/api/session'), timeout = h.timer(8000);
+  h.select('B');
+  assert.equal(pending.options.signal.aborted, true);
+  assert.equal(h.timers.has(timeout[0]), false);
+  timeout[1].fn();
+  pending.reject(new Error('aborted'));
+  await drain();
+  assert.equal(h.timer(250), undefined);
+  assert.equal(h.get('d-status').textContent, '');
+  assert.equal(h.sends().length, 0);
 });
 
 test('SSE pushes output and falls back to offset polling without leaking old views', async () => {
@@ -4767,14 +4883,21 @@ test('early serial fills the available width and redraw replays from zero', asyn
   assert.equal(terminal.cols, 140);
   assert.equal(terminal.rows, 42, 'height should still follow the available terminal area');
   const firstRead = h.requests.filter(r => r.url.startsWith('/api/session?')).at(-1);
+  h.fire(h.timer(450)[0]);
+  assert.match(h.get('d-loading-status').textContent, /正在读取终端/);
   h.get('b-redraw').click();
+  assert.equal(h.get('d-loading-status').textContent, '');
+  assert.equal(firstRead.options.signal.aborted, true);
   assert.equal(terminal.wasReset, true);
   assert.equal(terminal.wasCleared, true);
   const reads = h.requests.filter(r => r.url.startsWith('/api/session?'));
   assert.equal(reads.length, 2);
   assert.ok(reads.at(-1).url.includes('off=0'));
+  h.fire(h.timer(450)[0]);
   reads.at(-1).resolve(readResponse('A', '\x1b[2J\x1b[HGRUB menu'));
   await drain(); terminal.flush();
+  assert.equal(h.get('d-loading-status').textContent, '');
+  assert.equal(h.get('d-status').textContent, '');
   assert.ok(terminal.refreshes > 0, 'full-screen control output should force a complete repaint');
   // A late response from the pre-redraw read must remain harmless.
   firstRead.resolve(readResponse('A', 'stale', 5)); await drain(); terminal.flush();
@@ -7843,7 +7966,7 @@ test('moving between Home Assistant controllers confirms the old and new wiring 
   await drain();
 });
 
-test('a local slot identifies a pending UART in download mode and offers to save its verified serial', async () => {
+test('moving a board after USB slot identification keeps its saved AI opt-out', async () => {
   const h = harness({wiring:true, confirm:true});
   const pending = {key:'pending-board', connection_id:'target-uart'};
   const controller = {key:'local-controller', connection_id:'controller-uart', label:'USB controller',
@@ -7851,7 +7974,7 @@ test('a local slot identifies a pending UART in download mode and offers to save
   const request = action => h.take('/api/control-slots', req => req.body.action === action);
   void h.wiring.open(null, pending, undefined, 'COM8');
   request('list').resolve({revision:'fixture-revision', connections:[], controllers:[], boards:[], bindings:[],
-    serial_controllers:[controller], serial_bindings:[{controller_key:controller.key, slot:1, serial:'OTHER-BOARD'}]});
+    serial_controllers:[controller], serial_bindings:[{controller_key:controller.key, slot:1, serial:'VERIFIED-BOARD', allow_agent:false}]});
   await drain();
   const dialog = h.document.body.children.at(-1);
   const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
@@ -7875,6 +7998,7 @@ test('a local slot identifies a pending UART in download mode and offers to save
   const save = request('save-serial');
   assert.deepEqual([save.body.serial, save.body.controller_key, save.body.connection_id, save.body.slot],
     ['VERIFIED-BOARD', controller.key, controller.connection_id, 0]);
+  assert.equal(save.body.allow_agent, false);
   save.resolve({ok:true});
   await drain();
   assert.equal(dialog.open, false);
@@ -7931,14 +8055,21 @@ test('the initialization guide links to HTTPS and verifies two boards in success
     button('工位全景').click();
     button('识别与绑定').click();
     assert.match(dialog.textContent, new RegExp(`${serial}.*${uart.port}.*USB ${usb}`));
+    const allowAI = h.findId(dialog,'wiring-local-allow-agent');
+    assert.equal(allowAI.checked, true, 'each newly identified board defaults to allowed');
+    if (slot === 0) {
+      allowAI.checked = false;
+      allowAI.emit('change');
+    }
     button('保存串口接线').click();
     const save = request('save-serial');
     assert.deepEqual([save.body.serial, save.body.controller_key, save.body.slot, save.body.revision],
       [serial, controller.key, slot, `revision-${slot}`]);
+    assert.equal(save.body.allow_agent, slot !== 0);
     save.resolve({ok:true});
     await drain();
     boards.push({serial, uart:uart.port, flash_usb:usb});
-    serial_bindings.push({serial, slot, controller_key:controller.key});
+    serial_bindings.push({serial, slot, controller_key:controller.key, allow_agent:save.body.allow_agent});
     request('list').resolve(inventory(pending.slice(slot + 1)));
     await drain();
     assert.equal(dialog.open, true);

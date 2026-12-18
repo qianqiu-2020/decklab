@@ -105,6 +105,16 @@ func TestManagedHTTPSRedirect(t *testing.T) {
 	}
 }
 
+func testHTTPSPort(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+}
+
 func TestManagedHTTPSLocalSetup(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("local setup"), 0600); err != nil {
@@ -132,13 +142,7 @@ func TestManagedHTTPSLocalSetup(t *testing.T) {
 		}
 	}
 	// Changing the password does not change the current listening sockets.
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
-	l.Close()
-	stop := s.StartHTTPS(t.Context(), dir, "127.0.0.1", map[string]string{"HTTPS_PORT": port, "HTTPS_BIND": ""})
+	stop := s.StartHTTPS(t.Context(), dir, "127.0.0.1", map[string]string{"HTTPS_PORT": testHTTPSPort(t), "HTTPS_BIND": ""})
 	defer stop()
 	if s.httpsStatus()["state"] != "active" {
 		t.Fatal("local TLS listener failed")
@@ -200,57 +204,61 @@ func TestManagedHTTPSNavigationOrigins(t *testing.T) {
 	}
 }
 
+func testLocalHTTPS(t *testing.T, s *Server, base, port string) (string, *x509.Certificate) {
+	t.Helper()
+	env := map[string]string{"HTTPS_PORT": port, "HTTPS_BIND": ""}
+	t.Cleanup(s.StartHTTPS(t.Context(), base, "127.0.0.1", env))
+	if s.httpsStatus()["certificate"] != "decklab-local" {
+		t.Fatal("local HTTPS not active")
+	}
+	w := call(t, s, request("/DeckLab-Root-CA.cer", ""), 200)
+	cert, err := x509.ParseCertificate(w.Body.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "https://127.0.0.1:" + port, cert
+}
+
 func TestFleetNoCenterAndLocalHTTPSRestart(t *testing.T) {
 	t.Setenv("DECKLAB_FLEET_CENTER_URL", "")
 	t.Setenv("DECKLAB_FLEET_CENTER_CA", "")
-	base := t.TempDir()
-	l, e := net.Listen("tcp", "127.0.0.1:0")
-	if e != nil {
-		t.Fatal(e)
-	}
-	address := l.Addr().String()
-	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
-	l.Close()
-	env := map[string]string{"HTTPS_PORT": port, "HTTPS_BIND": ""}
-	var previous string
-	for range 2 {
+	base, port := t.TempDir(), testHTTPSPort(t)
+	var previous *x509.Certificate
+	run := func(t *testing.T, version int) {
 		s := fixture(t, nil, func(c *Config) {
+			var e error
 			c.Fleet, e = OpenFleet(t.Context(), base, base, *c)
 			if e != nil {
 				t.Fatal(e)
 			}
 		})
-		stop := s.StartHTTPS(t.Context(), base, "127.0.0.1", env)
-		if s.httpsStatus()["certificate"] != "decklab-local" {
-			stop()
-			s.cfg.Fleet.Close()
-			t.Fatal("local HTTPS not active")
-		}
-		w := call(t, s, request("/DeckLab-Root-CA.cer", ""), 200)
-		if previous != "" && previous != w.Body.String() {
+		t.Cleanup(func() { s.cfg.Fleet.Close() })
+		origin, cert := testLocalHTTPS(t, s, base, port)
+		if previous != nil && !previous.Equal(cert) {
 			t.Error("local CA changed after restart")
 		}
-		previous = w.Body.String()
-		cert, err := x509.ParseCertificate(w.Body.Bytes())
-		if err != nil {
-			t.Fatal(err)
-		}
+		previous = cert
 		roots := x509.NewCertPool()
 		roots.AddCert(cert)
-		client := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DisableKeepAlives: true}}
-		r, _ := http.NewRequest("GET", "https://"+address+"/api/fleet-node", nil)
+		client := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: version == 2, DisableKeepAlives: true,
+		}}
+		r, _ := http.NewRequest("GET", origin+"/api/fleet-node", nil)
 		resp, err := client.Do(bearer(r, s.admin()))
 		if err != nil {
 			t.Fatal(err)
 		}
 		state, err := readObject(resp.Body, 65536)
 		resp.Body.Close()
+		if resp.ProtoMajor != version {
+			t.Errorf("got %s, expected HTTP/%d", resp.Proto, version)
+		}
 		if err != nil || resp.StatusCode != 200 || state["enrolled"] != false || state["token"] != nil || state["center_url"] != "" {
 			t.Error("unregistered local state unavailable")
 		}
-		stop()
-		s.cfg.Fleet.Close()
 	}
+	t.Run("HTTP2", func(t *testing.T) { run(t, 2) })
+	t.Run("HTTP1AfterRestart", func(t *testing.T) { run(t, 1) })
 	if _, err := os.Stat(filepath.Join(base, "fleet-node.sqlite3")); !os.IsNotExist(err) {
 		t.Fatal("idle installation should not create an outbox")
 	}

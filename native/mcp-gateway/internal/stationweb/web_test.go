@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -91,6 +92,62 @@ func output(t *testing.T, w *httptest.ResponseRecorder) object {
 func bearer(r *http.Request, token string) *http.Request {
 	r.Header.Set("Authorization", "Bearer "+token)
 	return r
+}
+
+func TestHTTPSMultiplexesTerminalAndAPI(t *testing.T) {
+	disconnected := make(chan struct{})
+	backend, stop := DemoLink(t.Context(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/session-events" {
+			t.Errorf("unexpected collector request %s", r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "id: 1\ndata: {\"off\":1}\n\n")
+		http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+		close(disconnected)
+	}))
+	t.Cleanup(stop)
+	s := fixture(t, nil, func(c *Config) { c.Backend = backend })
+	origin, cert := testLocalHTTPS(t, s, t.TempDir(), testHTTPSPort(t))
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	// An open event stream must not prevent other requests on this connection.
+	client := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: true, MaxConnsPerHost: 1,
+	}}
+	defer client.CloseIdleConnections()
+	get := func(path string, authenticated bool, status int) io.ReadCloser {
+		t.Helper()
+		r, _ := http.NewRequest("GET", origin+path, nil)
+		if authenticated {
+			bearer(r, s.admin())
+		}
+		resp, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.ProtoMajor != 2 || resp.StatusCode != status {
+			resp.Body.Close()
+			t.Fatalf("%s got %s %s, want HTTP/2 %d", path, resp.Proto, resp.Status, status)
+		}
+		return resp.Body
+	}
+	events := get("/api/session-events?key=demo&sid=serial", true, 200)
+	first := make([]byte, len("id: 1\n"))
+	if _, err := io.ReadFull(events, first); err != nil || string(first) != "id: 1\n" {
+		t.Fatalf("first event was not flushed: %q, %v", first, err)
+	}
+	get("/healthz", false, 401).Close()
+	get("/healthz", true, 200).Close()
+	events.Close()
+	select {
+	case <-disconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("closing the terminal stream did not reach the collector")
+	}
+	get("/healthz", true, 200).Close()
 }
 
 func TestSerialInputDerivesOwnerBeforeReportingBlockingTask(t *testing.T) {

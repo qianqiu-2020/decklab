@@ -479,6 +479,12 @@ reports the board result.
 
 ## Requests, identity and errors
 
+The workstation negotiates HTTP/2 over HTTPS on both the standard HTTPS port
+and the listener started with `--tls-cert` and `--tls-key`. Terminal event
+streams, API requests and MCP calls can share one connection. Each request
+still needs its own authorization. HTTP/1.1 remains available for older clients
+and WebSocket upgrades. The plain HTTP listener uses HTTP/1.1.
+
 GET parameters go in the query string. POST bodies are UTF-8 JSON objects with
 `Content-Length`; chunked request bodies are unsupported. The ordinary body limit
 is 64 KiB; `/api/artifact-append` permits 2 MiB for at most 1 MiB decoded bytes.
@@ -547,6 +553,13 @@ begun: a truncated download or dropped SSE connection requires client recovery.
 The Linux whole-package updater holds a short-lived installation lease over
 the private collector socket via `GET /api/local-update-lease`. Only a local
 root process can acquire it.
+
+`GET /api/session-events` sends an initial event even when the terminal has
+no output. If no valid first event arrives within three seconds, the Web client
+closes the stream and polls `GET /api/session` with the same attachment, cursor
+and screen revision. A poll that stalls for eight seconds is canceled and
+retried with backoff. A quiet stream after the first event stays open.
+Read retries never resend terminal input.
 
 `GET /api/session` also supports `window=page` or `window=tail` with `max_bytes`
 between 1 and 65536. Polling returns immediately by default. With the original
@@ -672,7 +685,10 @@ for a newly enumerated download device. The station can load a temporary
 reader into RAM. The reader verifies the original UART with a one-time USB
 query before reading the EEPROM serial number. The task returns that verified
 serial and leaves the board in the download environment.
-`save-serial` uses that serial number to save the wiring.
+`save-serial` uses that serial number to save the wiring and requires an
+explicit boolean `allow_agent`. The Web form selects it by default for a
+new binding to a verified board. It preserves the saved value for an existing
+binding and leaves it unchecked for a new port-only binding.
 
 Session packets contain `off`, `alive` and `data_b64`. Decode bytes incrementally
 for split UTF-8 characters. `off` is the position after returned bytes; if

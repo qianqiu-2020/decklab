@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [1.19.201] - 2026-12-18
+
+### Changed
+
+- 打开设备时优先连接终端，稍后加载历史记录和常用命令。工位 HTTPS 支持 HTTP/2，多个终端和 API 请求可共用连接，仍兼容 HTTP/1.1。
+- 网页首次为已核实板号的开发板绑定 USB 串口控制槽位时，默认勾选「允许 AI」。保存前可以取消，已有接线沿用原设置。按接口管理时默认不勾选。
+
+### Fixed
+
+- 终端首屏等待时显示读取提示。若 3 秒内未收到首条事件，网页会沿用当前连接和读取位置轮询，恢复时不会重发输入。
+- 修复设备工作台中待识别串口的连接信息与历史板卡提示重叠的问题。
+
 ## [1.19.200] - 2026-12-18
 
 ### Changed
@@ -1271,7 +1283,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.200...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.201...HEAD
+[1.19.201]: https://github.com/qianqiu-2020/decklab/compare/v1.19.200...v1.19.201
 [1.19.200]: https://github.com/qianqiu-2020/decklab/compare/v1.19.199...v1.19.200
 [1.19.199]: https://github.com/qianqiu-2020/decklab/compare/v1.19.198...v1.19.199
 [1.19.198]: https://github.com/qianqiu-2020/decklab/compare/v1.19.197...v1.19.198

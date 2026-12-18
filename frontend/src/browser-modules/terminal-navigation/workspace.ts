@@ -363,8 +363,10 @@ function createLifecycle<Board extends BoardScope, View extends {term: {focus():
     $('d-hint').hidden = true;
     if (archives.clearCatalog) archives.clearCatalog();
     else $('d-logs').textContent = '';
-    // The shared target can render before the auxiliary record panels finish loading.
+    // Queue the selected screen first. On HTTP/1 the record panels alone can
+    // use all the browser's connections to this workstation.
     if (archive) options.readArchive(view, archive);
+    else terminal.start(view);
     options.refreshRecords();
     directory.rememberInfo(board);
     terminal.resize();
@@ -372,7 +374,6 @@ function createLifecycle<Board extends BoardScope, View extends {term: {focus():
     directory.markSelected();
     options.renderTabs();
     sessions.refresh();
-    if (!archive) terminal.start(view);
     options.updateUsage(board);
   }
 

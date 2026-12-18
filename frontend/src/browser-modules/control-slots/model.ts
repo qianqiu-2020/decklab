@@ -312,13 +312,19 @@ export function savedLocal(inventory: Inventory, serial: string) {
   return inventory.serial_bindings?.find(binding => binding.serial === serial);
 }
 
+export function initialAllowAgent(serial: string, binding?: SerialBinding | Slot | null): boolean {
+  if (!serial) return false;
+  if (binding?.serial === serial) return binding.allow_agent === true;
+  return !fixedPort(serial);
+}
+
 export function localDraft(inventory: Inventory | null, serial: string): SerialDraft {
   const binding = inventory && savedLocal(inventory, serial);
   const controllers = inventory?.serial_controllers;
   const controller = binding?.controller_key || (controllers?.length === 1 ? controllers[0].key : '');
   const number = controllers?.find(item => item.key === controller)?.number;
   return {serial, controller, controllerNumber:number?.toString() || '',
-    slot:binding?.slot ?? null, allowAgent:binding?.allow_agent || false};
+    slot:binding?.slot ?? null, allowAgent:initialAllowAgent(serial, binding)};
 }
 
 export function networkFallback(inventory: Inventory, draft: SerialDraft) {

@@ -424,6 +424,7 @@
     max-width:calc(100% - 36px);pointer-events:none;padding:5px 9px;border:1px solid var(--line);
     border-radius:6px;background:var(--surface);color:var(--ink);font-size:12px;box-shadow:var(--shadow)}
   .terminal-size-status:empty{display:none}
+  .terminal-loading-status{inset:0;margin:auto;width:fit-content;height:fit-content}
   .terminal-clipboard-status{inset-block-start:auto;inset-block-end:52px}
   .terminal-paste-field{position:fixed;inset-block-start:22%;left:50%;transform:translateX(-50%);z-index:99;
     width:min(520px,calc(100vw - 24px));height:74px;padding:10px;border-radius:8px;

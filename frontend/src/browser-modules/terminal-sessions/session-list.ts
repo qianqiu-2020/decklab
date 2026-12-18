@@ -42,10 +42,10 @@ export function createSessionList(options: SessionListOptions) {
     showTerminalStatus('');
     options.resize();
     options.renderTabs();
-    void refresh();
-    options.refreshRecords();
     if (session?.kind === 'log') options.startArchive(view, session);
     else options.startLive(view);
+    void refresh();
+    options.refreshRecords();
     focus();
   }
 

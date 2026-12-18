@@ -242,9 +242,13 @@ test('pending history and registry warnings refresh without changing the attachm
   await h.poll([port]);
   assert.doesNotMatch(h.card(port.key).textContent, /上次是/);
   await h.poll([{...port, port_candidate:hint, registry_degraded:true}]);
-  assert.match(h.card(port.key).textContent, /上次是 Earlier A.*SN-A.*见于.*Earlier B.*SN-B.*重新识别串口.*注册库响应慢/);
+  const card = h.card(port.key);
+  const cells = card.children.filter(node => node.className === 'meta');
+  assert.equal(cells.length, 1, 'all connection details share one grid cell');
+  assert.match(cells[0].textContent, /上次是 Earlier A.*SN-A.*见于.*Earlier B.*SN-B.*重新识别串口/);
+  assert.match(card.textContent, /注册库响应慢/);
   await h.poll([port]);
-  assert.doesNotMatch(h.card(port.key).textContent, /上次是|注册库响应慢/);
+  assert.doesNotMatch(h.card(port.key).textContent, /上次是|重新识别串口|注册库响应慢/);
 });
 
 test('reported serial collisions keep pending ports separate from their known archive', async () => {

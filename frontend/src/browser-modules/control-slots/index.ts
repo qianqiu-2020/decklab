@@ -3,7 +3,7 @@ import type {Hardware} from '../board-control/model';
 import type {DeviceReply} from '../device-directory/model';
 import type {SerialIdentify} from '../device-directory/serial-identify';
 import {controllerId, number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots, wiringMode,
-  fixedPort, portConnections, wiringLabel,
+  initialAllowAgent, portConnections, wiringLabel,
   localSlotKey, type Binding, type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions,
   type SlotDiagnosis, type WiringDiagnosis, type Pairing, type WiringGuide} from './model';
 import {requestWiring} from './client';
@@ -561,7 +561,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         if (other.serial === state.serial) pending(other, '', false);
         else if (state.changes.get(other.key)?.serial === state.serial) state.changes.delete(other.key);
       }
-      pending(row, state.serial, row.serial === state.serial ? row.allow_agent : !fixedPort(state.serial));
+      pending(row, state.serial, initialAllowAgent(state.serial, row));
     }
 
     async function scan(action: ScanSource) {
@@ -691,7 +691,8 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
               : '已识别 ' + state.serial + '。核对槽位后点击保存接线。';
           }
         } else {
-          state.local = {...draft, serial:state.serial};
+          state.local = {...draft, serial:state.serial,
+            allowAgent:initialAllowAgent(state.serial, savedLocal(inventory, state.serial))};
           state.status = '已识别 ' + state.serial + '。核对槽位后点击保存串口接线。';
         }
       } catch (error) {

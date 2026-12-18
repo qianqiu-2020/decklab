@@ -252,7 +252,7 @@ func (s *Server) StartHTTPS(ctx context.Context, base, bind string, env map[stri
 	if policy.local != nil {
 		s.cfg.HTTPS["certificate"] = "decklab-local"
 	}
-	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 65536, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context {
+	srv := &http.Server{Handler: s, TLSConfig: config, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 65536, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context {
 		if policy.dedicated {
 			return context.WithValue(ctx, dedicatedTLS{}, true)
 		}
@@ -261,7 +261,8 @@ func (s *Server) StartHTTPS(ctx context.Context, base, bind string, env map[stri
 	var workers sync.WaitGroup
 	for _, l := range listeners {
 		workers.Add(1)
-		go func() { defer workers.Done(); _ = srv.Serve(tls.NewListener(l, config)) }()
+		// ServeTLS configures ALPN and keeps the certificate selection callback.
+		go func() { defer workers.Done(); _ = srv.ServeTLS(l, "", "") }()
 	}
 	return func() {
 		stop()

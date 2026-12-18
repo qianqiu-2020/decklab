@@ -80,10 +80,12 @@ function create(options: Options) {
   }
 
   function openLinkedDevice() {
-    if (!requestedDevice) return;
+    if (!requestedDevice) return false;
     const matches = lastDevices.filter(item => item.serial === requestedDevice);
     const board = matches.length === 1 ? matches[0] : lastDevices.find(item => item.key === requestedDevice);
-    if (board && order.keyCount(board.key) === 1) options.open(board.key, true);
+    if (!board || order.keyCount(board.key) !== 1) return false;
+    options.open(board.key, true);
+    return true;
   }
 
   readDeviceLink();
@@ -510,9 +512,10 @@ function create(options: Options) {
       }
       renderDevices(list);
       options.devicesChanged?.(list);
-      if (!late) openLinkedDevice();
+      const opened = !late && openLinkedDevice();
       if (selKey) refreshSelection(ownerRevision);
-      if (late) return;
+      // Opening a linked workspace already loads its sessions and activity.
+      if (late || opened) return;
       options.loadSessions();
       options.loadActivity();
     }).catch(() => {

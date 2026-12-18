@@ -143,6 +143,7 @@ async function test() {
         DeckLabControlSlots.open()`);
       const select = id => `document.querySelector('#wiring-local-${id}')`;
       const save = `document.querySelector('.wiring-local button.pri')`;
+      const allowAI = select('allow-agent');
       const closed = '!document.querySelector(".wiring-dialog")';
       assert.equal(await evaluate(select('controller') + '.value'), usbController.key);
       assert.match(await evaluate(select('controller') + '.selectedOptions[0].textContent'), /USB controller · COM14/);
@@ -151,7 +152,9 @@ async function test() {
       await evaluate(overview + '.querySelector("button").click()');
       assert.equal(await evaluate(select('board') + '.value'), 'B');
       assert.equal(await evaluate(select('slot') + '.value'), '3');
+      assert.equal(await evaluate(allowAI + '.checked'), false, 'keep the saved opt-out');
       await choose('#wiring-local-board', '');
+      assert.equal(await evaluate(allowAI + '.checked'), false, 'no target selected');
       assert.deepEqual(await evaluate(`Array.from(${select('slot')}.options).slice(1).map(option => [option.value, option.disabled])`),
         [['0',false], ['1',false], ['2',false], ['3',true]]);
       assert.equal(await evaluate(save + '.disabled'), true);
@@ -163,10 +166,13 @@ async function test() {
         return dialog.getBoundingClientRect().width <= window.innerWidth && body.scrollWidth <= body.clientWidth;
       })()`), true);
       await choose('#wiring-local-board','A');
+      assert.equal(await evaluate(allowAI + '.checked'), true, 'new board defaults to allowed');
+      await choose('#wiring-local-board','B');
+      assert.equal(await evaluate(allowAI + '.checked'), false, 'switching back restores the saved opt-out');
+      await choose('#wiring-local-board','A');
       assert.equal(await evaluate(save + '.disabled'), true);
       await choose('#wiring-local-slot','0');
       assert.equal(await evaluate(select('fallback')), null);
-      await evaluate('document.querySelector(".wiring-local-options input").click()');
       await evaluate(save + '.click()');
       await wait(closed);
       const serialSave = {action:'save-serial', revision:'v1', controller_key:usbController.key,
@@ -196,6 +202,8 @@ async function test() {
       assert.equal(await evaluate('document.querySelector(".wiring-network").open'), false);
       await choose('#wiring-local-board','A');
       await choose('#wiring-local-slot','0');
+      assert.equal(await evaluate(allowAI + '.checked'), true);
+      await evaluate(allowAI + '.click()');
       assert.equal(await evaluate(save + '.disabled'), false);
       await evaluate(`(() => {
         const input = document.querySelector('#wiring-controller-number');
@@ -210,6 +218,8 @@ async function test() {
       await evaluate(save + '.click()');
       await wait(closed);
       assert.deepEqual(usbRequests.at(-1), {...serialSave, allow_agent:false});
+      await evaluate('DeckLabControlSlots.open("A")');
+      assert.equal(await evaluate(allowAI + '.checked'), false, 'manual opt-out survives reopening');
       console.log('Chromium passed USB-only wiring, zero-based slots, mobile layout and existing HA wiring');
       return;
     }

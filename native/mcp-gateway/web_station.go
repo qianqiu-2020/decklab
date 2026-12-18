@@ -233,12 +233,13 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 	defer listener.Close()
 	cfg.LocalPort = listener.Addr().(*net.TCPAddr).Port
 	cfg.Settings.OverrideDefaults(map[string]string{"PORT": strconv.Itoa(cfg.LocalPort)})
+	var tlsConfig *tls.Config
 	if *cert != "" {
 		pair, e := tls.LoadX509KeyPair(*cert, *key)
 		if e != nil {
 			return errors.New("unable to load the Web certificate")
 		}
-		listener = tls.NewListener(listener, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}})
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
 		cfg.HTTPS = map[string]any{"state": "active", "port": cfg.LocalPort}
 	}
 	store, e := stationaccess.Open(ctx, filepath.Join(*base, "agent-grants.sqlite3"))
@@ -266,7 +267,7 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 		stopHTTPS := h.StartHTTPS(ctx, *base, *bind, env)
 		defer stopHTTPS()
 	}
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 65536, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
+	srv := &http.Server{Handler: h, TLSConfig: tlsConfig, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 65536, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
 	if ready != nil {
 		if e = ready(cfg, *bind); e != nil {
 			return e
@@ -286,7 +287,12 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 			srv.Close()
 		}
 	}()
-	e = srv.Serve(listener)
+	if tlsConfig != nil {
+		// Let net/http negotiate HTTP/2 and HTTP/1.1 with the preloaded certificate.
+		e = srv.ServeTLS(listener, "", "")
+	} else {
+		e = srv.Serve(listener)
+	}
 	stop()
 	<-shutdown
 	<-done

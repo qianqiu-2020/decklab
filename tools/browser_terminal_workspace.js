@@ -77,7 +77,11 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
       return previous.call(this, url, ...rest);
     };
     document.querySelector('[data-key="milkv2"]').click();`);
+  await wait(id('d-loading-status') + '.offsetWidth > 0');
+  assert.match(await evaluate(id('d-loading-status') + '.textContent'), /正在读取终端/);
   await wait('workspaceTerminals[0]?.buffer.active.getLine(0)?.translateToString(true).includes("workspace-marker")');
+  assert.equal(await evaluate(id('d-loading-status') + '.offsetWidth'), 0);
+  assert.equal(await evaluate('workspaceTerminals.length'), 1, 'recover without replacing the terminal');
   await checkFlashMenu('b-device-flash-menu', 'flash-menu', ['b-flash', 'b-device-fast-flash', 'b-device-ram-boot']);
   await evaluate(id('b-device-menu') + '.focus()');
   await key('Enter');

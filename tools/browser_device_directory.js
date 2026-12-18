@@ -104,6 +104,7 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
     await click('#b-home');
     assert.equal(await selected(), undefined);
 
+    const pendingPath = 'pci-0000:00:01.0-usb-0:1.2.3.4:1.0-port0';
     await evaluate(`(() => {
       const fixture = window.directoryFixture;
       const originalFetch = fixture.original;
@@ -126,7 +127,9 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
         usage(time-155, 'serial', 31.25, 43.75, [sample(time-4000,31.25,43.75,50,37.5)]),
       ];
       const pending = {key:'fixture-pending', hostname:'fixture-pending', state:'pending', alive:true,
-        by_path:'fixture-port-1', dev:'/dev/fixture-serial', connection_id:'fixture-pending-1'};
+        by_path:'${pendingPath}', dev:'/dev/fixture-serial', connection_id:'fixture-pending-1',
+        port_candidate:{label:'Earlier board A', serial:'FIXTURE-SERIAL-001', observed_at:time,
+          others:[{label:'Earlier board B', serial:'FIXTURE-SERIAL-002', observed_at:archived}]}};
       const duplicate = {key:'fixture-ambiguous', label:'fixture duplicate', state:'online', alive:true};
       fixture.snapshot = 0;
       window.fetch = async (input, options) => {
@@ -156,7 +159,22 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
       const card = document.querySelector('${row('fixture-pending')}');
       return [card.dataset.orderId, card.title.split('\\n')[0], card.querySelector('.pending-name').textContent];
     })()`);
-    assert.deepEqual(pendingInfo, ['port:fixture-port-1', 'fixture-port-1', '待识别 · fixture-pending']);
+    assert.deepEqual(pendingInfo, ['port:' + pendingPath, pendingPath, '待识别 · fixture-pending']);
+    const checkPendingLayout = async () => {
+      const {frame, boxes} = await evaluate(`(() => {
+        const card = document.querySelector('${row('fixture-pending')}');
+        const boxes = Array.from(card.querySelectorAll('.meta > *'), item => item.getBoundingClientRect().toJSON());
+        return {frame:card.getBoundingClientRect().toJSON(), boxes};
+      })()`);
+      assert.equal(boxes.length, 5, 'serial, USB path, both previous boards and the hint');
+      for (const [i, box] of boxes.entries()) {
+        assert.ok(box.width && box.height && box.left >= frame.left && box.right <= frame.right &&
+          box.top >= frame.top && box.bottom <= frame.bottom, `connection detail ${i} must fit inside the card`);
+        assert.ok(boxes.slice(0, i).every(prev => box.top >= prev.bottom || box.left >= prev.right),
+          `connection detail ${i} must follow earlier details without overlap`);
+      }
+    };
+    await checkPendingLayout();
     assert.equal(await evaluate(`document.querySelector('#count-pending').textContent`), '1');
     await click('.overview [data-filter="pending"]');
     assert.deepEqual(await order(), ['fixture-pending']);
@@ -290,9 +308,11 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
     assert.match(await evaluate(`document.querySelector('#d-info .board-link-list').textContent`),
       /USB serial · Fallback Home Assistant \(network\)/);
     await evaluate('DeckLabI18n.setLocale("zh-CN")');
+    await checkPendingLayout();
     await click('#b-home');
 
     await rpc('Emulation.setDeviceMetricsOverride', mobile);
+    await checkPendingLayout();
     await rpc('Emulation.setTouchEmulationEnabled', {enabled:true, maxTouchPoints:1});
     const point = await evaluate(`(() => {
       const card = document.querySelector('${row('demo-k3')}');

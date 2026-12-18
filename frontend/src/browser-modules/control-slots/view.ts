@@ -1,5 +1,6 @@
 import {number, savedLocal, networkFallback, localSlotAvailable, canUseLocalSlot, canSaveLocal, wiringOptions, wiringLabel, fixedPort,
-  confirmingHandoff, wiringMode, localSlotKey, type Slot, type Inventory, type WiringGuide, type WiringState, type WiringActions} from './model';
+  initialAllowAgent, confirmingHandoff, wiringMode, localSlotKey,
+  type Slot, type Inventory, type WiringGuide, type WiringState, type WiringActions} from './model';
 import {nextDiagram, WiringDiagram} from './wiring-diagram';
 import {RackAssembly, StationPlanner} from './station-planner';
 import {WiringDiagnosisPanel} from './diagnosis';
@@ -110,7 +111,8 @@ function SerialSource({state, actions, unrecognized}: {
         controller?.power_slots.includes(0) ? h('p', {className:'log-note'},
           '槽位 0 电源键按 1 秒唤醒、3 秒开机、8 秒关机。') : null,
         !recognizing ? h('div', {className:'wiring-local-options'},
-          h('label', null, h('input', {type:'checkbox', checked:draft.allowAgent, disabled:!draft.serial || !controller,
+          h('label', null, h('input', {type:'checkbox', id:'wiring-local-allow-agent',
+            checked:draft.allowAgent, disabled:!draft.serial || !controller,
             onChange:event => actions.local({allowAgent:event.currentTarget.checked})}), ' 允许 AI'),
           fallback && controller ? h('p', {id:'wiring-local-fallback', className:'log-note'},
             h('span', null, '串口不可用时，使用此板已保存的 Home Assistant 接线。'),
@@ -185,7 +187,7 @@ function SlotRow({row, inventory, state, actions, unrecognized}: {
     h('select', {'aria-label':title + ' 的板卡', value:selected, disabled:state.degraded || identifying || !!state.serial,
       onChange:(event: SelectChange) => {
         const serial = event.currentTarget.value;
-        actions.pending(row, serial, !!serial && (serial === row.serial ? row.allow_agent : !fixedPort(serial)));
+        actions.pending(row, serial, initialAllowAgent(serial, row));
       }},
     h('option', {value:''}, '未绑定板卡'),
     choices.map(board => h('option', {key:board.serial, value:board.serial, 'data-i18n-ignore':''}, board.label))),

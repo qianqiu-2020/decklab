@@ -27,7 +27,7 @@ function TerminalSurface({attach}: {attach(host: HTMLDivElement | null): void}) 
 
 function create(options: Options) {
   var $ = options.byId, fetch = options.fetch;
-  const host = $('d-term'), sizeNotice = $('d-size-status');
+  const host = $('d-term'), sizeNotice = $('d-size-status'), loadingNotice = $('d-loading-status');
   let view: View | null = null;
   let stopReading: (() => void) | undefined;
   const client = createSessionClient(fetch);
@@ -232,7 +232,6 @@ function create(options: Options) {
       resetProgress(ctx);
       ctx.renderBusy = false; drainRenderQueue(ctx);
     });
-    showTerminalStatus(' 正在从采集缓冲完整重绘…');
     if (ctx.kind === 'log') {
       var archived = options.session(ctx.sid);
       if (archived && archived.payload) {
@@ -685,6 +684,9 @@ function create(options: Options) {
         showPort(ctx, packet);
         // The xterm instance keeps partial escape sequences and UTF-8 bytes across packets.
         writeTerminalPayload(ctx, packet);
+      },
+      showLoading(message) {
+        if (loadingNotice && (message || loadingNotice.firstChild)) showTerminalStatus(message, loadingNotice);
       },
       showStatus: showTerminalStatus,
     });

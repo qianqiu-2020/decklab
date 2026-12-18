@@ -57,6 +57,7 @@ const norFixturePlan = {id:'nor-final-fixture',ready:true,confirm_after_prepare:
 const probeByKey = new Map();
 const probeSettings = {mode: 'linux', command: '', default_command: "printf 'HOST=%s\\n' \"$(hostname)\""};
 const terminalWorkspaceMode = process.argv.includes('--terminal-workspace-only');
+let stallFirstTerminalStream = terminalWorkspaceMode;
 let serialPayload = null;
 const serialLiveChunks = [];
 const fixtures = [
@@ -292,6 +293,13 @@ const server = http.createServer((req, res) => {
   }
   if (u.pathname === '/api/desktop/sessions') return json({supported:false,sessions:[],setup:{hosts:['192.0.2.42'],revision:'fixture'}});
   if (u.pathname === '/api/devices') return json({ devices: fixtures });
+  if (stallFirstTerminalStream && u.pathname === '/api/session-events') {
+    // Reproduce an established stream that never delivers its first screen.
+    stallFirstTerminalStream = false;
+    res.writeHead(200, {'Content-Type':'text/event-stream', 'Cache-Control':'no-store'});
+    res.flushHeaders();
+    return;
+  }
   if (u.pathname === '/api/hardware') return json({supported:true,actions:['reset','enter-download'],providers:{reset:'bmc'}});
   if (u.pathname === '/api/session') {
     const key = u.searchParams.get('key'), sid = u.searchParams.get('sid');

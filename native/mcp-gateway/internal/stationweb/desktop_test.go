@@ -3,6 +3,7 @@
 package stationweb
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
@@ -15,11 +16,16 @@ import (
 )
 
 func TestDesktopNativeWebTunnel(t *testing.T) {
+	t.Run("WS", func(t *testing.T) { testDesktopNativeWebTunnel(t, "http") })
+	t.Run("WSS", func(t *testing.T) { testDesktopNativeWebTunnel(t, "https") })
+}
+
+func testDesktopNativeWebTunnel(t *testing.T, scheme string) {
 	const protocol = "decklab-desktop-view-v1"
 	var accepted atomic.Int32
 	nodeToken := strings.Repeat("x", 36)
 	collector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+nodeToken || r.Header.Get("X-DeckLab-Actor") != "web" || r.Header.Get("X-DeckLab-Owner") != "1" || r.Header.Get("Cookie") != "" || r.Header.Get("Origin") != r.Header.Get("X-DeckLab-Desktop-Origin") || r.Header.Get("Origin") != "http://"+r.Host || r.URL.Query().Get("serial") != "board" {
+		if r.Header.Get("Authorization") != "Bearer "+nodeToken || r.Header.Get("X-DeckLab-Actor") != "web" || r.Header.Get("X-DeckLab-Owner") != "1" || r.Header.Get("Cookie") != "" || r.Header.Get("Origin") != r.Header.Get("X-DeckLab-Desktop-Origin") || r.Header.Get("Origin") != scheme+"://"+r.Host || r.URL.Query().Get("serial") != "board" {
 			t.Error("collector did not receive an independently authenticated desktop selector")
 			w.WriteHeader(403)
 			return
@@ -50,15 +56,25 @@ func TestDesktopNativeWebTunnel(t *testing.T) {
 	pool.AddCert(collector.Certificate())
 	link.transport.(*http.Transport).TLSClientConfig.RootCAs = pool
 	server := fixture(t, nil, func(c *Config) { c.Backend = link })
-	web := httptest.NewServer(server)
-	defer web.Close()
-	addr := "ws" + strings.TrimPrefix(web.URL, "http") + "/api/desktop/stream?key=demo&serial=board&sid=active&client_id=tab"
 	dial := websocket.Dialer{Subprotocols: []string{"decklab-desktop-v1", protocol}, HandshakeTimeout: 3 * time.Second}
-	headers := http.Header{"Authorization": {"Bearer test password only"}, "Origin": {web.URL}, "Cookie": {"example=irrelevant"}, "X-Decklab-Actor": {"forged"}}
+	var origin string
+	if scheme == "https" {
+		var cert *x509.Certificate
+		origin, cert = testLocalHTTPS(t, server, t.TempDir(), testHTTPSPort(t))
+		roots := x509.NewCertPool()
+		roots.AddCert(cert)
+		dial.TLSClientConfig = &tls.Config{RootCAs: roots, NextProtos: []string{"http/1.1"}}
+	} else {
+		web := httptest.NewServer(server)
+		defer web.Close()
+		origin = web.URL
+	}
+	addr := "ws" + strings.TrimPrefix(origin, "http") + "/api/desktop/stream?key=demo&serial=board&sid=active&client_id=tab"
+	headers := http.Header{"Authorization": {"Bearer test password only"}, "Origin": {origin}, "Cookie": {"example=irrelevant"}, "X-Decklab-Actor": {"forged"}}
 	for _, bad := range []struct {
 		suffix, origin string
 		status         int
-	}{{"&token=synthetic", web.URL, 400}, {"&sid=duplicate", web.URL, 400}, {"", "https://example.test", 403}} {
+	}{{"&token=synthetic", origin, 400}, {"&sid=duplicate", origin, 400}, {"", "https://example.test", 403}} {
 		h := headers.Clone()
 		h.Set("Origin", bad.origin)
 		ws, resp, err := dial.Dial(addr+bad.suffix, h)
@@ -82,7 +98,7 @@ func TestDesktopNativeWebTunnel(t *testing.T) {
 	}
 	defer ws.Close()
 	ws.SetReadDeadline(time.Now().Add(4 * time.Second))
-	if ws.Subprotocol() != protocol || ws.WriteJSON(object{"type": "heartbeat"}) != nil {
+	if resp.ProtoMajor != 1 || ws.Subprotocol() != protocol || ws.WriteJSON(object{"type": "heartbeat"}) != nil {
 		t.Fatal("view protocol not negotiated")
 	}
 	var reply object

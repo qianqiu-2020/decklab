@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import sqlite3
 import ssl
 import subprocess
@@ -47,14 +48,19 @@ def web_process(gateway, base, *, tls=()):
                     proc.wait()
 
 
+def web_certificate(root):
+    cert, key = root / 'cert.pem', root / 'key.pem'
+    subprocess.run(['openssl', 'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                    '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
+                    '-keyout', key, '-out', cert], check=True, capture_output=True)
+    return cert, key
+
+
 @contextmanager
 def standalone(fixture):
     with tempfile.TemporaryDirectory(prefix='native-web-') as directory:
         root = Path(directory)
-        cert, key = root / 'cert.pem', root / 'key.pem'
-        subprocess.run(['openssl', 'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes',
-                        '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
-                        '-keyout', key, '-out', cert], check=True, capture_output=True)
+        cert, key = web_certificate(root)
         trust = ssl.create_default_context(cafile=str(cert))
         password = secrets.token_urlsafe(32)
         settings = {'version': 1, 'environment': {'AUTH_TOKEN':password}, 'documents': {}}
@@ -154,6 +160,20 @@ def native_process(test, root, directory, *extra):
 
 @unittest.skipUnless(BINARY and sys.platform == 'linux', 'requires native gateway and Unix sockets')
 class NativeWebTests(unittest.TestCase):
+    def test_direct_https_negotiates_http2_and_keeps_http1(self):
+        with tempfile.TemporaryDirectory(prefix='native-web-') as directory:
+            root = Path(directory)
+            cert, key = web_certificate(root)
+            with web_process(BINARY, root, tls=('--tls-cert', cert, '--tls-key', key)) as (_, ready):
+                for protocols, expected in [(['h2', 'http/1.1'], 'h2'), (['http/1.1'], 'http/1.1'), ([], None)]:
+                    with self.subTest(protocols=protocols):
+                        trust = ssl.create_default_context(cafile=str(cert))
+                        if protocols:
+                            trust.set_alpn_protocols(protocols)
+                        with socket.create_connection(('127.0.0.1', ready['port']), timeout=5) as conn:
+                            with trust.wrap_socket(conn, server_hostname='127.0.0.1') as secure:
+                                self.assertEqual(secure.selected_alpn_protocol(), expected)
+
     def test_mcp_serial_identification_respects_grant_and_receipt(self):
         import re
         import select

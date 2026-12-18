@@ -566,11 +566,19 @@ import {mountWorkbenchToolbar} from './toolbar';
     refreshRecords: function () {
       activityHistory.reset();
       terminalNavigation.renderFrequent('');
-      loadActivity();
       taskUI.refresh();
-      loadLogs();
-      commandLists.frequent();
-      if (records.visible('inputs')) commandLists.history(0);
+      const view = terminalView.current;
+      const loadHistory = () => {
+        if (!isCurrent(view)) return;
+        loadActivity();
+        loadLogs();
+        commandLists.frequent();
+        if (records.visible('inputs')) commandLists.history(0);
+      };
+      // EventSource connects asynchronously. Yield on board selection so
+      // history requests don't take every HTTP/1 connection ahead of it.
+      if (view?.kind !== 'log' && typeof EventSource === 'function') window.setTimeout(loadHistory, 0);
+      else loadHistory();
     },
     renderInfo: function (board) { renderInfo(board?.info, board); },
     renderTabs: renderTabs, updateUsage: updateUsageHistory,
