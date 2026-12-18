@@ -317,7 +317,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `get_workbench_access` | 核对当前安装包版本、运行中的网页版本、授权范围和有效期，以及该凭据能否使用工位设置、USB 拓扑、全站分享等网页能力。用 `tools/list` 查看可调用工具，用 `list_devices` 查看可访问的板卡 |
 | `get_input_owner` | 只读查询公开占用、代次与恢复状态，不返回私密证明 |
 | `claim_board` / `renew_board` / `release_board` | 申请、续期和释放本工位的板卡执行占用。直连工位运行 ADB 命令任务前须先申请，证明只保存在当前 MCP 进程内 |
-| `list_devices` | 获取授权范围内设备、当前连接 ID、接口别名（`port_alias`）和该接口能否按别名寻址（`port_addressable`）。可选 `device` 只保留键名、序列号或连接编号与之相同的那一行，也可以传 `port:<别名>` 只保留此刻接在该接口上的板卡；`compact=true` 只返回选板需要的字段和各链路状态。两者都不传时返回完整列表，顺序不变 `serial_evidence` 只说明下载设备的板号证据。回到系统后，按当前的板号、连接编号及对应的链路状态核对目标。 |
+| `list_devices` | 默认只返回授权设备的身份、当前串口、连接编号、占用和各链路状态。`device` 可按完整 key、板号、连接编号或 `port:<别名>` 筛选。查看详细接线和能力时，用 `list_devices(device="k1", compact=false)`。 |
 | `list_terminal_sessions` | 列出网页上的串口、ADB 和 SSH 会话，返回设备连接编号和当前输入控制者 |
 | `read_terminal` | 旁观串口、ADB 或 SSH 会话，返回字节游标和截断信息。已读到最新位置时，可等下一批输出 |
 | `read_terminal_screen` | 查看同一会话在网页上的当前终端画面与输入占用。携带连接编号，得到终端尺寸及 Base64 编码的终端重放字节。画面不可用时仍可用 `read_terminal` 读取设备输出 |
@@ -329,10 +329,10 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `start_task` | 提交设备识别、建立终端或板卡控制，包括复位、上电、断电、唤醒和进入下载模式。建立 SSH 或 ADB 会话需要板卡授权、全设备授权或主访问凭据。主访问 MCP 可用 `kind=ssh-connect` 和原连接编号、请求编号提交 SSH 用户及密码。登录成功并核对板卡身份后可保存凭据，回执无密码 |
 | `hardware_actions` | 查询可用控制动作、通路、接线版本和控制器观测。用 `list_devices` 返回的 `connection_id` 核对设备连接。带 `request_id` 提交板控任务后，`start_task` 会核对回执中的动作、板卡序列号和连接编号 |
 | `verify_adb_wiring` | 在已识别板卡的当前连接上执行设备信息中的「核实 ADB」，返回物理端口和启动编号，并更新工位接线记录 |
-| `list_tasks` / `get_task` / `cancel_task` | 查询、跟踪或请求取消后台任务。`category=flashing` 使用网页刷机记录的筛选，`target_id` 可限定为记录中指定的 USB 目标。`category=file-transfer` 查询文件传输。`connection_id` 按原连接筛选，给出未识别设备的 `device` 时默认使用该设备的当前连接。`get_task` 可传 `wait_seconds`（0–60）在本次调用内等待：默认在任务状态、阶段、结果或 `updated` 变化时返回，加 `until="terminal"` 则一直等到任务结束或超时。无论 `wait_seconds` 填多少，本次调用都在 45 秒内返回；任务仍在进行时，回执带 `timed_out=true` 和 `hint`，`hint` 写明继续等待要调用的 `get_task`。传 `compact=true` 只取小体积摘要 |
+| `list_tasks` / `get_task` / `cancel_task` | `list_tasks` 默认返回任务摘要，`compact=false` 恢复本页完整回执。`category=flashing` 使用网页刷机记录的筛选，`target_id` 可限定为记录中指定的 USB 目标。`category=file-transfer` 查询文件传输。`connection_id` 按原连接筛选，给出未识别设备的 `device` 时默认使用该设备的当前连接。`get_task` 可传 `wait_seconds`（0–60）在本次调用内等待：默认在任务状态、阶段、结果或 `updated` 变化时返回，加 `until="terminal"` 则一直等到任务结束或超时。无论 `wait_seconds` 填多少，本次调用都在 45 秒内返回；任务仍在进行时，回执带 `timed_out=true` 和 `hint`，`hint` 写明继续等待要调用的 `get_task`。传 `compact=true` 只取小体积摘要 |
 | `reboot_to_bootrom` | 让板卡复位进入 USB BootROM 下载模式，并返回已核实的下载目标。这是回到 BootROM 的推荐入口。工具自己读取当前连接和接线版本，提交带 `resolve_flash_target=true` 的 `hardware-enter-download`，一直等到任务结束（最多 `wait_seconds`，整个调用在 45 秒内返回）。回执包含 `ok`、`flash_target`、耗时、错误、`download_error`、`timed_out` 和启发式启动阶段，任务仍在进行时另带 `hint`。`flash_target` 可以原样作为 `run_fastboot_sequence`、`probe_flash_target` 等工具的 `target` 参数。板卡已在 BootROM 时调用它，仍会再复位一次，已加载到内存的内容会丢失。同一个 `request_id` 返回原任务，应答丢失或超时后用它继续等；新的一次尝试换新的 `request_id` |
 | `get_board_stage` | 只读查询已识别板卡当前大概处于 BootROM、SPL、U-Boot 下载还是 Linux。先看本板已核实且在线的 USB 下载目标模式，再看最近串口日志中的启动横幅。Fastboot 命令回显和 `unknown variable` 警告不算阶段标记。只有日志显示板子已离开 USB 所示阶段时，较新的横幅才覆盖 USB 结论。这时那些 USB 目标是板子离开前留下的旧枚举，回执把它们标为 `stale`，`evidence.usb_stage` 为空，原来的模式放在 `evidence.stale_usb_stage`。`basis` 说明用了哪类证据。不发起板控动作，也不保证物理状态；需要确定时仍以串口为准 |
-| `list_logs` / `read_boot` / `search_boots` | 按稳定启动 ID 分页读取或搜索归档 |
+| `list_logs` / `read_boot` / `search_boots` | 分页列出日志文件、启动记录和可见的连接。拿到启动 ID 后直接读取，有关键词可直接搜索 |
 | `compare_boots` | 返回网页「启动对比」同一份变化与线索。两块板都须在当前授权范围内 |
 | `create_log_line_link` | 核对日志文件和行的字节位置，生成同网页「仅复制位置」的定位路径。收件人使用自己的网页访问权限打开 |
 | `read_archive_log` | 按日志文件名和字节偏移读取原行与上下文，串口、SSH 和 ADB 归档通用 |
@@ -363,6 +363,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `list_images` / `list_downloaded_images` / `download_image` | 浏览镜像商店、查询当前授权可见的镜像、按 URL 后台下载。目录中的 `download_state` 为 `cached` 或 `downloading`。主访问读取工位缓存，设备授权按授权板卡读取本令牌的下载状态。全站 Agent 可通过 `device` 指定板卡。用 `history=true` 查看近期下载和准备任务 |
 | `create_flash_artifact` / `append_artifact` / `seal_artifact` | 分块上传镜像或独立分区文件，完成后计算摘要 |
 | `prepare_direct_upload` | 当代理保管 MCP 令牌时，为自己创建的一个待上传文件申请临时直传凭证 |
+| `prepare_direct_download` | 代理保管令牌时，为自己已完成的一个下载文件或备份申请临时下载凭证 |
 | `get_artifact` / `delete_artifact` | 查询上传位置或备份下载地址，删除无活动引用的文件 |
 | `list_visual_cases` / `start_visual_case_run` / `get_visual_case_run` | 查询用例目录、发起执行并按运行编号跟踪 |
 | `diagnose_board` / `check_board_visual_agent` | 分别发起设备授权范围内的只读诊断，或用内置样图检查已配置的图形模型 |
@@ -404,6 +405,10 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 `status`、`blocking_task_id` 或可用盘号 `available`。连接错误或没有收到回执时，按原请求编号查状态。
 身份验证和协议错误可能发生在调用工具之前。
 
+只查最近的任务可用 `list_tasks(device=…, limit=3, include_status=true)`。默认每页 20 条，`limit` 可取 1 至 50，`offset` 从 0 开始。列表按创建时间倒序，一页只能说明该页任务的状态。`tasks[]` 保留任务号、请求号、目标、状态、取消、错误和结果摘要。查命令输出、计划或每轮证据可用 `get_task(task_id=…)`。需要整页原始字段时，用 `list_tasks(compact=false)`。
+
+`include_status=true` 需要指定 `device`，返回的 `device_status` 带当前连接和 `input_owner`。这次查询如还传入 `connection_id`，它必须与当前连接相符。只查原连接的历史时，保留 `connection_id` 筛选，省略 `include_status`。拿到任务号后，直接调用 `get_task(task_id=…, wait_seconds=30, until="terminal", compact=true)` 等待，避免每轮重新列设备和任务。
+
 `cancel_task` 的成功响应表示处理了取消请求。完整 `get_task` 和 `cancel_task` 都返回 `task`，
 `get_task(compact=true)` 则把以下字段直接放在摘要里。
 
@@ -436,6 +441,8 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 `before_input`，序号从 1 开始。也可以把 `result.screenshot.id` 或
 `result.input_observations[].frame.id` 作为 `frame_id`。工具返回保存时的原始 PNG，
 适用范围与该板卡的执行记录相同。既有截图缺少帧编号时仍可按最终截图或输入序号读取。
+
+`list_logs(device=…, limit=2)` 可定位最近两次启动。默认每页 10 项，`limit` 可取 1 至 50。`boots`、`files` 和 `connections` 分别从同一 `offset` 开始，`totals` 给出各自总数。只有需要更早的记录且 `more=true` 时才传回 `offset=next_offset`，已翻完的列表会为空。翻页时若有新记录插入，按原启动 ID、文件名或连接 ID 核对。需要启动在原文件中的字节位置及跨日日期时，传 `compact=false` 读取该页完整字段。已有 `boot_id` 可直接用 `read_boot`。
 
 `search_boots` 的 `since` 和 `until` 使用采集器本地时间，格式为 `YYYY-MM-DDTHH:MM[:SS]`。两者留空时正常搜索全部时间，传入 `recent=true` 则搜索最近 24 小时。
 先读取第一页。从返回的 `anchor` 取 `file` 和 `file_off`，分别作为 `anchor_file` 和 `anchor_off` 传回。翻页沿用这个位置、原关键词和时间范围，并使用 `next_offset`。如果首请求选了 `recent=true`，后续请求使用回执 `bounds` 里的固定范围。需要精确总数时沿用同一位置和范围，传入 `count=true`。
@@ -557,7 +564,9 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 任务完成不等于内容验证，`issued`／`unknown` 须先核对原执行。HTTP 客户端与平台例子见
 [平台接入](platform-integration.md)，不要求其他系统使用 MCP。
 
-先调用 `list_devices` 并使用完整 key 或序列号，先读取终端确认当前是 shell、登录界面还是固件。拿到接口别名时，
+首次调用 `list_devices` 选定设备。默认 `compact=true`，`links` 只保留链路名到状态的映射。原来读取 `links.uart.state`、`usb_wiring`、`recent_output` 或详细设置的脚本应显式传 `compact=false`，可用 `device` 限定单板。网页、HTTP 和 CLI 的原清单保持不变。`serial_evidence` 只描述刷机连接，回到系统后仍要核对板号、连接编号和当前链路。
+
+使用完整 key 或序列号读取终端，确认当前是 shell、登录界面还是固件。拿到接口别名时，
 也可以用 `port:<别名>` 作为 `device` 或 `to_device`：前缀和别名不区分大小写，解析发生在调用当时，取那一刻接在该接口上的板卡。
 空接口、范围外接口和接有范围外板卡的接口都返回同一个 `port-not-found`，不会说明具体是哪种情况。解析成功后，
 结果是字典时会在原有字段旁带上 `resolved_device`（例如 `copy_file` 的源和目标则带 `resolved_devices`），
@@ -570,7 +579,9 @@ Windows 只有 COM 名时，默认 `port_addressable=false`。管理员明确启
 
 `read_terminal` 默认用 `tail` 返回最新的最多 16 KiB。需要逐段追踪时，用 `mode=page`，从返回的 `off` 继续读取，并沿用原 `connection_id`。`page` 带 `data_b64`，可精确拼接原始字节。`head_off` 表示采集器当时已经读到的位置。
 
-串口输出同时返回公开的 `input_owner`。空闲时该字段为 `null`。旧版工位缺少这项字段时，用 `list_terminal_sessions` 查看占用者。
+查看实时进度时，沿用选板时的 `connection_id`。例如首次用 `read_terminal(device="k1", connection_id="link1", limit=2048)` 看最新输出。若返回 `off=8192`，续读用 `read_terminal(device="k1", connection_id="link1", offset=8192, wait_seconds=5, limit=2048)`。看到目标信息或到达约定期限就停止。没有新输出时保留游标，不重复读上一页。等待任务终态时，优先用 `get_task(task_id=原任务编号, until="terminal", wait_seconds=45)`。
+
+设备清单和串口输出已包含公开的 `input_owner`，用 `scope` 区分板卡和串口，正常空闲时为 `null`。无需每页都重新列设备或查占用。旧版缺少字段时用 `list_terminal_sessions` 查看。注册库降级时不要据空值认定无人占用。连接变化或目标不符时重新核对设备。恢复板级占用前仍须用 `get_input_owner` 核对最新代次。
 
 采集器在 `get_capabilities` 声明 `bounded_terminal_wait` 时，可设置 `wait_seconds=1` 到 `5`。先按原游标补齐已有输出，再从 `off` 等待新字节。等待期间换板、断开原连接或撤销授权，读取会失败。继续旁观时先核对原连接状态。
 
@@ -582,8 +593,15 @@ Windows 只有 COM 名时，默认 `port_addressable=false`。管理员明确启
 
 如果主访问客户端用 `start_task` 新建 SSH 或 ADB 会话，可以在创建时传入 `control_id`、`connection_id` 和 `request_id`，随后直接以同一客户端身份操作原会话。`resize_terminal` 也使用这个身份。调整串口尺寸时请等待空闲的 Linux shell 提示符，并传入该次 `read_terminal` 返回的 `off` 作为 `observed_off`。如果返回 `skipped`，会话尺寸保持原值。
 `gap` 表示原游标已经落在采集缓冲之外，`truncated_bytes` 表示 `tail` 为保留最新输出而略过的字节数，
-`start_off` 是实际返回数据的开始位置。`read_boot` 默认返回 32 KiB，`more=true` 时继续使用 `off`，
-同一次读取应始终使用相同 `boot_id`。文本按 UTF-8 解码；字节分页边界可能出现替代字符。
+`start_off` 是实际返回数据的开始位置。
+
+只需看某次启动的结尾时，用 `read_boot(device="k1", boot_id="boot-…", tail=true, limit=2048)` 一次读取末尾。`truncated_bytes` 表示从请求的 `offset` 到实际起点跳过的字节数。若尾部切在 UTF-8 字符中间，工具会跳过开头的残缺字节。需要查找具体信息时，可先用 `search_boots` 定位。
+
+逐页取归档时省略 `tail`，沿用原 `boot_id` 和 `archive_connection`。每页默认 32 KiB，最多 64 KiB。`more=true` 时以 `offset=off` 续读。`more=false` 表示已读到本次快照末尾。`current=true` 表示该启动仍是在线板的当前归档，可能继续追加。旧采集器不提供 `current`。等待新串口输出请用 `read_terminal`，两个工具的游标不能混用。前向分页按原始字节计算，跨页中文可能显示替代字符。
+
+老化测试需要逐行检查异常时，为每个连接和启动单独保存 `off` 和未结束的半行。在处理完一页后更新游标，即使 `more=false` 也保留它。下一轮有新证据时从该位置续读，同一页只处理一次。保留命中的异常和计数即可。启动编号变化时单独核对新启动，切勿把旧游标套在新启动上。
+
+同时核对占用时，调用 `read_boot(device="k1", connection_id="link1", boot_id="boot-…", offset=8192, include_status=true)` 或 `list_tasks(device="k1", include_status=true)`。返回的 `device_status` 是查询开始时的当前设备快照，含板号、连接、在线状态以及工位提供的公开 `input_owner`。缺少该字段时不能认定空闲。核对占用范围、代次和有效期后再决定是否继续。快照不能作为历史任务的板卡身份或写入授权。`read_boot` 的 `connection_id` 只核对当前连接，`archive_connection` 才选择历史采集。`list_tasks` 的 `connection_id` 仍会筛选任务，在请求状态时还会核对当前连接。
 
 `send_input` 成功只代表服务收到了输入，不代表命令执行完成。它适合 Buildroot、BusyBox、
 U-Boot、RTOS 以及自定义终端；服务不会给这些终端添加 shell 语法。
@@ -636,7 +654,7 @@ SSH 会话仍可能被其他客户端使用，操作前应协调操作者，避�
 先用 `list_devices` 取得目标和当前 `connection_id`。`upload_file` 和 `download_file` 接受 `channel=serial|adb|ssh`，默认串口。`copy_file` 接受两块板的标识和连接代次，通过 `source_channel`、`destination_channel` 分别选择通路。通路失败会写入任务回执。
 
 - 上传先 `create_file_artifact`，再按返回的接收偏移调用 `append_artifact`，最后 `seal_artifact`。大文件可以[直传至工位](#代理保管-mcp-令牌时直传文件)。把就绪产物的 ID 交给 `upload_file`。
-- 下载调用 `download_file`。任务验证完成后，从 `get_task` 的结果取 `artifact_id`。仅通过 MCP 读取时，用 `read_download_artifact` 每次取最多 64 KiB，按 `next_offset` 续读并解码 `data_b64`。下载大文件时，用 `get_artifact` 获取 `download_path`，在与 `/mcp` 相同的 HTTPS 入口使用同一令牌下载。保存前核对整文件 SHA-256。
+- 下载调用 `download_file`。从终态 `get_task` 的结果取已验证的 `artifact_id`。大文件用 `get_artifact` 获取 `download_path`，在工位 HTTPS 入口使用原令牌下载。代理保管令牌时，优先[申请单文件下载凭证](#通过代理下载大文件)。仅能通过 MCP 读取时，保留 `read_download_artifact` 默认的 32 KiB 分块。上限为 64 KiB，编码成 Base64 后会超过部分客户端的显示上限。每块在本地解码 `data_b64`，确认长度正确后才按 `next_offset` 续读。若程序收到的分块被截断，减小 `limit`，从同一 `offset` 重读。保存前核对大小和整文件 SHA-256。
 - 三种操作都用稳定的 `request_id`。响应丢失时调用 `get_task(request_id=…)` 查原任务。`list_tasks(category="file-transfer")` 单独显示授权范围内的传输记录，同一个任务编号也能在网页查到。
 
 主访问和全设备授权可以使用三种通路及板间复制。单板授权可以在授权板上上传下载。连接授权只能在原连接使用串口上传下载。ADB 与 SSH 需要已识别并核实身份的板卡。 [通路和回执](file-transfer.md)
@@ -700,6 +718,16 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 临时凭证仅用于这个文件的追加和封存，最长有效 15 分钟。续期时生成新的随机文本，重新申请会使旧凭证失效。撤销原授权、封存、删除文件或重启网页服务也会使凭证失效。遇到回包丢失或授权过期，先用原 MCP 会话调用 `get_artifact` 核对 `state` 和 `received`，按实际进度继续。不要重发已接收的块。
 
 上传端无法直连工位时，仍可通过 MCP 调用 `append_artifact` 和 `seal_artifact`。每次最多 60,000 个 Base64 字符，约合 45,000 个原始字节。临时凭证不会为客户端建立网络通道。
+
+### 通过代理下载大文件
+
+如果只需要确认文件是否相同，先比较 `get_artifact` 的大小和 SHA-256。确实要取回文件或 NOR 备份，并且下载端能访问工位 HTTPS 时，按以下步骤操作。
+
+1. 下载程序在本地生成 32 字节随机数，编码为 64 个小写十六进制字符。计算这段文本的 SHA-256，不加换行。只向 MCP 提供摘要。原始随机文本、拼出的令牌和文件内容都留在下载端。
+2. 使用原任务的身份调用 `prepare_direct_download(artifact_id=文件编号, token_sha256=摘要)`。核对返回的文件编号、大小和 SHA-256。在下载端拼接 `token_prefix` 和随机文本，中间不加分隔符。
+3. 只向已核实的工位 HTTPS 地址发送 `GET`，原样使用 `download_path`，用拼好的临时令牌作为 Bearer。不带 Cookie，不跟随重定向。先写本地临时文件，核对大小和整文件 SHA-256 后再保存到目标路径。
+
+这一凭证只能读取该文件，最长有效 15 分钟。中断时，先核对文件编号和摘要，可指定 `Range: bytes=起点-终点` 续传，确认返回 206 且范围吻合后再追加。重新申请会替换旧凭证。撤销授权、删除文件或重启服务后凭证失效。旧工位或无法直连时，仍可按上面的 MCP 分块方式下载。
 
 ### 自定义 Fastboot 序列
 
@@ -811,7 +839,7 @@ K1 和 K3 默认只写系统盘。仅当 `stream_nor_supported=true` 且用户�
 默认先备份完整 NOR，再读取系统盘分区。只备份 NOR 时传 `read_system=false`。K1 仅在 BootROM 下支持此工作区，必须显式传 `read_system=false`，无法通过它读取 eMMC。
 维护者使用发起任务时的身份查看备份、上传内容、预览和确认分区写入。任务进入 `awaiting-selection` 后，备份信息位于
 `task.flash.nor_before`，系统盘信息位于 `task.flash.storage_inventory`。
-调用 `get_artifact` 获得备份的 `download_path` 和 SHA-256，从 `/mcp` 的同一站点使用同一 Bearer 授权通过 HTTP 下载。
+调用 `get_artifact` 获得备份的 `download_path` 和 SHA-256，在同一工位的 HTTPS 入口用原令牌下载。代理保管令牌时用 [`prepare_direct_download`](#通过代理下载大文件)。
 只读取时可用 `cancel_task` 请求关闭工作区，等原任务进入终态并核对占用释放。默认备份继续保留。使用 `temporary_snapshot=true` 时，工作区结束后可回收快照。
 若要保留这份临时快照，可在确认已核对的分区写入计划时传 `retain_backup=true`。
 

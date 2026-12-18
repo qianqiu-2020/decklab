@@ -21,40 +21,32 @@ func stationQuery(ctx context.Context, server *stationapi.Server, h http.Header,
 	if name == "list_devices" {
 		route = "/api/devices"
 	}
-	raw, err := stationRead(ctx, server, h, route)
+	result, err := stationRead(ctx, server, h, route)
 	if err != nil {
 		return toolFailure(err)
 	}
 	if name == "list_devices" {
-		var opts stationapi.DirectoryOptions
+		// Omission should not replay recent console output, settings and
+		// diagnostics for every board. Explicit compact=false keeps the
+		// original full listing, also when restricted to a single device.
+		opts := stationapi.DirectoryOptions{Compact: true}
 		if json.Unmarshal(args, &opts) != nil {
 			return toolError("Invalid tool arguments")
 		}
-		if opts.Device != "" || opts.Compact {
-			result, err := stationapi.Decode(raw)
-			if err != nil {
-				return toolFailure(err)
-			}
-			result, err = stationapi.Directory(result, opts)
-			if err != nil {
-				return toolFailure(err)
-			}
-			return stationResult(result)
+		result, err = stationapi.Directory(result, opts)
+		if err != nil {
+			return toolFailure(err)
 		}
 	}
-	return stationResult(raw)
+	return stationResult(result)
 }
 
-func stationRead(ctx context.Context, server *stationapi.Server, h http.Header, route string) (json.RawMessage, error) {
+func stationRead(ctx context.Context, server *stationapi.Server, h http.Header, route string) (stationapi.Object, error) {
 	if server == nil {
 		return nil, errors.New("station unavailable")
 	}
 	session := server.Session(h.Get("Authorization"), "web", h.Get("X-DeckLab-MCP-Caller"))
-	data, err := session.Get(ctx, stationapi.Attachment{}, route, nil)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(data)
+	return session.Get(ctx, stationapi.Attachment{}, route, nil)
 }
 
 func stationAttachment(ctx context.Context, server *stationapi.Server, h http.Header, args stationapi.Object) (stationapi.Attachment, error) {
@@ -62,11 +54,7 @@ func stationAttachment(ctx context.Context, server *stationapi.Server, h http.He
 	if selector == "" {
 		return stationapi.Attachment{}, nil
 	}
-	raw, err := stationRead(ctx, server, h, "/api/devices")
-	if err != nil {
-		return stationapi.Attachment{}, err
-	}
-	directory, err := stationapi.Decode(raw)
+	directory, err := stationRead(ctx, server, h, "/api/devices")
 	if err != nil {
 		return stationapi.Attachment{}, err
 	}
@@ -141,9 +129,16 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		if e != nil {
 			return toolFailure(e)
 		}
+		status, e := a.ObservationStatus(args)
+		if e != nil {
+			return toolFailure(e)
+		}
 		result, e := read(session, ctx, a, args)
 		if e != nil {
 			return toolFailure(e)
+		}
+		if status != nil {
+			result["device_status"] = status
 		}
 		return stationResult(a.WithSelection(result))
 	}
@@ -226,7 +221,7 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 				result["download_url"] = h.Get("X-DeckLab-MCP-Origin") + path
 			}
 		}
-		if name == "prepare_direct_upload" {
+		if name == "prepare_direct_upload" || name == "prepare_direct_download" {
 			if origin := h.Get("X-DeckLab-MCP-Origin"); strings.HasPrefix(origin, "https://") {
 				result["station_origin"] = origin
 			}
@@ -239,11 +234,7 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		if e != nil {
 			return toolError("Invalid tool arguments")
 		}
-		directoryRaw, e := stationRead(ctx, server, h, "/api/devices")
-		if e != nil {
-			return toolFailure(e)
-		}
-		directory, e := stationapi.Decode(directoryRaw)
+		directory, e := stationRead(ctx, server, h, "/api/devices")
 		if e != nil {
 			return toolFailure(e)
 		}
@@ -302,7 +293,14 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		if name == "get_task" {
 			data, err = session.GetTask(ctx, a, args)
 		} else {
+			status, e := a.ObservationStatus(args)
+			if e != nil {
+				return toolFailure(e)
+			}
 			data, err = session.ListTasks(ctx, a, args)
+			if err == nil && status != nil {
+				data["device_status"] = status
+			}
 		}
 	case "identify_board_at_control_slot", "identify_boards_at_control_slots":
 		args, e := stationapi.Decode(raw)

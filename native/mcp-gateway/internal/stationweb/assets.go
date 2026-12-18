@@ -44,6 +44,9 @@ func (a *assetCache) init(root string) {
 		"/static/icons-LICENSE.txt":              true,
 		"/static/station-3d.js":                  true,
 		"/static/wiring/u4-rack.glb":             true,
+		"/static/wiring/u4f-rack.jpg":            true,
+		"/static/wiring/u4f-assembly.jpg":        true,
+		"/static/wiring/u4f-kit.3mf":             true,
 		"/static/wiring/com260-header.png":       true,
 		"/static/wiring/pico-overview.png":       true,
 		"/static/wiring/pico-uart.png":           true,
@@ -191,6 +194,10 @@ func (a *assetCache) serve(w http.ResponseWriter, r *http.Request, root string) 
 	t := mime.TypeByExtension(filepath.Ext(name))
 	if strings.HasSuffix(name, ".js") {
 		t = "text/javascript; charset=utf-8"
+	}
+	if strings.HasSuffix(name, ".3mf") {
+		t = "model/3mf"
+		h.Set("Content-Disposition", `attachment; filename="DeckLab-U4F.3mf"`)
 	}
 	if t == "" {
 		t = "application/octet-stream"

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -129,6 +130,12 @@ func TestDelayedBootKeepsLegacyLinksAliasesAndRetention(t *testing.T) {
 		if err != nil || body["id"] != key || body["data"] != expected || body["size"] != int64(len(expected)) {
 			t.Fatal(key, body, err)
 		}
+		q := url.Values{"id": {key}, "view": {"bytes"}, "limit": {"8"}, "tail": {"1"}}
+		tail, err := f.s.archives(request{ctx: t.Context(), path: "boot-log", q: q}, v)
+		if err != nil || tail["id"] != key || tail["current"] != false || tail["data"] != expected[len(expected)-8:] ||
+			tail["off"] != int64(len(expected)) || tail["truncated_bytes"] != int64(len(expected)-8) {
+			t.Fatal(key, tail, err)
+		}
 	}
 	if result := f.s.pruneLogs(t.Context(), time.Now(), 7, true); result.removed != 0 || result.errors != 0 {
 		t.Fatalf("merged boot not protected: %+v", result)
@@ -143,6 +150,37 @@ func TestDelayedBootKeepsLegacyLinksAliasesAndRetention(t *testing.T) {
 	}
 	if result := f.s.pruneLogs(t.Context(), time.Now(), 7, true); result.removed != 2 || result.errors != 0 {
 		t.Fatalf("unexpected protection after clearing alias: %+v", result)
+	}
+}
+
+func TestBootWindowGrowth(t *testing.T) {
+	f := apiStation(t, false)
+	v := view{a: f.a, b: f.a.board}
+	dir := filepath.Join(f.s.logs.Name(), v.b.archive)
+	name, first := "serial-20030103.log", "2003-01-03 00:00:07  Linux version 6.1\n"
+	datedFixture(t, dir, name, first)
+	listing, err := f.s.archives(request{ctx: t.Context(), path: "logs"}, v)
+	if err != nil || listing["current_boot"] == "" {
+		t.Fatal(listing, err)
+	}
+	q := url.Values{"id": {listing["current_boot"].(string)}, "view": {"bytes"}, "limit": {"6"}}
+	read := func() (object, error) {
+		return f.s.archives(request{ctx: t.Context(), path: "boot-log", q: q}, v)
+	}
+	q.Set("off", strconv.Itoa(len(first)))
+	if page, err := read(); err != nil || page["current"] != true || page["more"] != false || page["data"] != "" {
+		t.Fatal(page, err)
+	}
+	datedFixture(t, dir, name, first+"新增输出\n")
+	if page, err := read(); err != nil || page["current"] != true || page["more"] != true || page["data"] != "新增" {
+		t.Fatal(page, err)
+	}
+	for k, value := range map[string]string{"off": "-1", "limit": "65537", "tail": "invalid"} {
+		q.Set(k, value)
+		if _, err := read(); err == nil {
+			t.Errorf("accepted invalid %s", k)
+		}
+		q.Del(k)
 	}
 }
 

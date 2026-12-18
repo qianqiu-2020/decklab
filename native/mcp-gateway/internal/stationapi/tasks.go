@@ -28,12 +28,17 @@ func integer(args Object, key string, def, min, max int) (int, error) {
 	return i, nil
 }
 
-func (s *Session) ListTasks(ctx context.Context, a Attachment, args Object) (Object, error) {
+func pageBounds(args Object, defaultLimit int) (int, int, error) {
 	offset, err := integer(args, "offset", 0, 0, 1<<31-1)
 	if err != nil {
-		return nil, err
+		return 0, 0, err
 	}
-	limit, err := integer(args, "limit", 20, 1, 50)
+	limit, err := integer(args, "limit", defaultLimit, 1, 50)
+	return offset, limit, err
+}
+
+func (s *Session) ListTasks(ctx context.Context, a Attachment, args Object) (Object, error) {
+	offset, limit, err := pageBounds(args, 20)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +72,47 @@ func (s *Session) ListTasks(ctx context.Context, a Attachment, args Object) (Obj
 	if failure != nil {
 		return nil, failure
 	}
+	if args["compact"] != false {
+		rows := list(result, "tasks")
+		for i, item := range rows {
+			task, ok := item.(Object)
+			if !ok {
+				return nil, errors.New("Invalid task listing")
+			}
+			rows[i] = taskListRow(task)
+		}
+	}
 	return a.WithSelection(result), nil
+}
+
+// Keep receipt field paths stable in lists. Output, plans and per-round
+// evidence belong to get_task, not every refresh of the task history.
+func taskListRow(task Object) Object {
+	row := fields(task, []string{
+		"id", "request_id", "kind", "state", "outcome", "error", "created", "updated", "elapsed_seconds",
+		"cancel_requested", "cancel_requested_at", "cancel_effective", "cancel_wait_seconds", "cancel_hint",
+		"targets", "board_targets", "flash_targets",
+	})
+	if progress := obj(task, "progress"); progress != nil {
+		row["progress"] = fields(progress, []string{"phase", "done", "total", "round", "storage", "partition"})
+	}
+	if data := obj(task, "result"); data != nil {
+		summary := fields(data, []string{
+			"ok", "error", "exit_code", "serial", "cleanup_confirmed", "target_generation",
+			"write_result", "verify_result", "boot_result", "recovery_required",
+			"source", "case_id", "case_code", "platform_task_id", "completed_rounds", "execution_mode",
+		})
+		for _, key := range []string{"serial_receipt", "ssh_receipt", "adb_receipt"} {
+			if receipt := obj(data, key); receipt != nil {
+				summary[key] = fields(receipt, []string{"state", "exit_code", "error"})
+			}
+		}
+		row["result"] = summary
+	}
+	if flash := obj(task, "flash"); flash != nil {
+		row["flash"] = fields(flash, []string{"prepared_target_generation", "write_result", "verify_result", "recovery_required", "failure"})
+	}
+	return row
 }
 
 func signature(task Object) [6]any {

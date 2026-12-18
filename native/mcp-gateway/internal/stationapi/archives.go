@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"decklab/mcp-gateway/internal/stationlog"
 	"golang.org/x/text/encoding/unicode"
 )
 
@@ -36,7 +37,43 @@ func scope(args Object) Object {
 }
 
 func (s *Session) Logs(ctx context.Context, a Attachment, args Object) (Object, error) {
-	return s.Get(ctx, a, "/api/logs", scope(args))
+	offset, limit, err := pageBounds(args, 10)
+	if err != nil {
+		return nil, err
+	}
+	q := scope(args)
+	q["view"], q["offset"], q["limit"] = "page", offset, limit
+	result, err := s.Get(ctx, a, "/api/logs", q)
+	if err != nil {
+		return nil, err
+	}
+	if !has(result, "view") {
+		// A previous collector returned the entire authorized index.
+		stationlog.ListingPage(result, list(result, "boots"), list(result, "files"), list(result, "connections"), offset, limit)
+	} else {
+		start, ok := number64(result, "offset")
+		more, valid := result["more"].(bool)
+		next, present := number64(result, "next_offset")
+		if result["view"] != "page" || !ok || start != int64(offset) || !valid ||
+			more && (!present || next != start+int64(limit)) {
+			return nil, errors.New("Invalid archive listing cursor")
+		}
+	}
+	for _, name := range []string{"boots", "files", "connections"} {
+		if len(list(result, name)) > limit {
+			return nil, errors.New("Invalid archive listing size")
+		}
+	}
+	if args["compact"] != false {
+		delete(result, "archive")
+		for _, item := range list(result, "boots") {
+			boot, _ := item.(Object)
+			delete(boot, "dates")
+			delete(boot, "start_file")
+			delete(boot, "start_off")
+		}
+	}
+	return result, nil
 }
 
 func (s *Session) Boot(ctx context.Context, a Attachment, args Object) (Object, error) {
@@ -49,29 +86,61 @@ func (s *Session) Boot(ctx context.Context, a Attachment, args Object) (Object, 
 		return nil, err
 	}
 	q := scope(args)
-	q["id"] = args["boot_id"]
+	tail := args["tail"] == true
+	q["id"], q["view"], q["off"], q["limit"] = args["boot_id"], "bytes", offset, limit
+	if tail {
+		q["tail"] = 1
+	}
 	r, err := s.Get(ctx, a, "/api/boot-log", q)
 	if err != nil {
 		return nil, err
 	}
 	data, ok := r["data_b64"].(string)
 	raw, err := base64.StdEncoding.DecodeString(data)
-	if !ok || err != nil || strings.ContainsAny(data, "\n\r") {
-		return nil, errors.New("Invalid archived boot")
+	invalid := errors.New("Invalid archived boot or byte range")
+	if !ok || err != nil || strings.ContainsAny(data, "\n\r") || str(r, "id") != str(args, "boot_id") {
+		return nil, invalid
 	}
-	delete(r, "data_b64")
-	start := min(offset, len(raw))
-	part := raw[start : start+min(len(raw)-start, limit)]
-	r["data"], r["start_off"], r["off"], r["size"], r["more"] = displayText(part), offset, offset+len(part), len(raw), offset+len(part) < len(raw)
-	return r, nil
+	size, valid := number64(r, "size")
+	if !valid || size < 0 {
+		return nil, invalid
+	}
+	start, end := stationlog.BootRange(size, int64(offset), int64(limit), tail)
+	out := Object{"id": r["id"], "off": end, "size": size, "more": end < size}
+	if r["view"] == "bytes" {
+		left, a := number64(r, "start_off")
+		right, b := number64(r, "off")
+		if !a || !b || left != start || right != end || int64(len(raw)) != end-start || r["more"] != (end < size) {
+			return nil, invalid
+		}
+		if current, ok := r["current"].(bool); ok {
+			out["current"] = current
+		}
+	} else {
+		// Older collectors ignored view=bytes and returned the whole boot.
+		// Slice that one response locally, never fetch it a second time.
+		if has(r, "view") || int64(len(raw)) != size {
+			return nil, invalid
+		}
+		raw = raw[min(start, size):min(end, size)]
+	}
+	if tail {
+		// Don't begin a clipped text tail halfway through a UTF-8 character.
+		// Exact forward pages retain their original byte boundaries.
+		if start > int64(offset) {
+			for len(raw) > 0 && !utf8.RuneStart(raw[0]) {
+				raw = raw[1:]
+				start++
+			}
+		}
+		out["truncated_bytes"] = start - int64(offset)
+	}
+	out["data"], out["start_off"] = displayText(raw), start
+	return out, nil
 }
 
 func page(args Object) (Object, error) {
-	offset, err := integer(args, "offset", 0, 0, math.MaxInt32)
-	if err != nil {
-		return nil, err
-	}
-	limit, err := integer(args, "limit", 20, 1, 50)
+	offset, limit, err := pageBounds(args, 20)
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +307,8 @@ func (s *Session) LivePreview(ctx context.Context, a Attachment, args Object) (O
 }
 
 func (s *Session) LogDownload(ctx context.Context, a Attachment, args Object) (Object, error) {
-	logs, err := s.Logs(ctx, a, args)
+	// Validate by name across the capture, including files on older pages.
+	logs, err := s.Get(ctx, a, "/api/logs", scope(args))
 	if err != nil {
 		return nil, err
 	}

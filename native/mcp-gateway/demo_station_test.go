@@ -29,7 +29,7 @@ func TestDemoNativeWeb(t *testing.T) {
 			c.ToolExclusions[scope+":"+role] = []string{}
 		}
 	}
-	for _, name := range []string{"list_devices", "get_capabilities", "get_task", "list_tasks", "read_terminal"} {
+	for _, name := range []string{"list_devices", "get_capabilities", "get_task", "list_tasks", "read_terminal", "list_logs", "read_boot"} {
 		c.Tools = append(c.Tools, &mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}})
 	}
 	raw, e := json.Marshal(c)
@@ -120,13 +120,50 @@ func TestDemoNativeWeb(t *testing.T) {
 	}
 	grant := request("api/agent-share", `{"scope":"device","serial":"DEMO-001"}`, "", "", 200)
 	token := grant["token"].(string)
-	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_devices","arguments":{}}}`
-	response := request("mcp", call, token, "", 200)
-	list := response["result"].(object)["structuredContent"].(object)["devices"].([]any)
-	if len(list) != 1 || list[0].(object)["key"] != "demo-k1" {
-		t.Fatal("MCP grant scope mismatch")
+	call := func(name string, args object, status int) object {
+		t.Helper()
+		data, err := json.Marshal(object{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": object{"name": name, "arguments": args}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := request("mcp", string(data), token, "", status)
+		if status != 200 {
+			return nil
+		}
+		return response["result"].(object)["structuredContent"].(object)
+	}
+	for _, tc := range []struct {
+		args object
+		want int
+	}{
+		{object{}, 1},
+		{object{"compact": false}, 1},
+		{object{"device": "DEMO-002"}, 0},
+		{object{"device": "DEMO-002", "compact": false}, 0},
+	} {
+		rows := call("list_devices", tc.args, 200)["devices"].([]any)
+		if len(rows) != tc.want || len(rows) > 0 && rows[0].(object)["key"] != "demo-k1" {
+			t.Fatalf("listing %v changed the device grant", tc.args)
+		}
+	}
+	boots := call("list_logs", object{"device": "demo-k1"}, 200)["boots"].([]any)
+	first := call("list_logs", object{"device": "demo-k1", "limit": 1}, 200)
+	prior := call("list_logs", object{"device": "demo-k1", "limit": 1, "offset": first["next_offset"], "compact": false}, 200)
+	if first["more"] != true || len(first["boots"].([]any)) != 1 || first["current_boot"] != prior["current_boot"] ||
+		prior["boots"].([]any)[0].(object)["id"] != boots[1].(object)["id"] || prior["boots"].([]any)[0].(object)["start_file"] == nil {
+		t.Fatal("archive page changed boot identity or lost detailed metadata")
+	}
+	boot := boots[len(boots)-1].(object)["id"].(string)
+	full := request("api/boot-log?key=demo-k1&id="+boot, "", token, "", 200)
+	tail := call("read_boot", object{"device": "demo-k1", "boot_id": boot, "tail": true, "limit": 16}, 200)
+	if tail["off"] != full["size"] || tail["current"] != false || tail["more"] != false ||
+		tail["data"] == "" || len(tail["data"].(string)) > 16 || !strings.HasSuffix(full["data"].(string), tail["data"].(string)) {
+		t.Fatal("MCP archive tail differs from the original HTTP boot")
 	}
 	id := grant["grant"].(object)["id"].(string)
 	request("api/agent-revoke", `{"id":"`+id+`"}`, "", "", 200)
-	request("mcp", call, token, "", 401)
+	call("list_devices", object{}, 401)
+	call("list_logs", object{"device": "demo-k1", "limit": 1, "compact": false}, 401)
+	call("list_tasks", object{"device": "demo-k1"}, 401)
+	call("read_boot", object{"device": "demo-k1", "boot_id": boot, "tail": true}, 401)
 }

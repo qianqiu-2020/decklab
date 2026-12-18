@@ -4,6 +4,8 @@
 
 工位执行端只连接配置的本地 HTTPS 监听。MCP 列出并接受 `list_devices`、`read_terminal`、`list_logs`、`read_boot` 和 `read_archive_log`，具体内容按工位原有凭证范围返回。已有的签名分享链接可直接打开，创建分享链接使用工位原生入口。网关独立校验方法与路径，工位转发前再次校验。桌面只传画面、观察确认及保活。网页上依赖写入的按钮会收到拒绝。此组件单独部署，无需添加到 DeckLab 安装包。
 
+新版工位的 `list_devices` 默认返回精简清单。需要详情可指定 `device` 并传 `compact=false`。`list_logs` 默认每类列 10 条，`limit` 可取 1 至 50。需要更早的记录时传入 `offset=next_offset`，用 `compact=false` 取该页完整字段。中继仍只查看当前采集。看归档结尾用 `read_boot` 的 `tail=true, limit=2048`。等实时输出用 `read_terminal`，沿用原 `connection_id` 和上次的 `off`，传入 `offset` 和 `wait_seconds=5`。这些可选参数需中继和工位都支持。旧中继只接受原参数。
+
 ## 入口及证书
 
 给这一台工位分配两个专用域名，并确认其路由归属。用户和远程 MCP 使用 `public_host`。工位连接器使用 `connector_host`，此域名要求工位客户端证书。ingress-nginx 按域名执行客户端证书验证。两个域名可以共用覆盖各自 SAN 的组织入口证书。资源调度中心继续使用自己的域名。

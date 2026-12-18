@@ -31,7 +31,7 @@ var (
 		"flash-capabilities", "flash-discover", "flash-events", "image-catalog", "image-library",
 	)
 	operate = set(
-		"artifact-append", "artifact-create", "artifact-delete", "artifact-seal", "artifact-upload-token", "desktop/clipboard",
+		"artifact-append", "artifact-create", "artifact-delete", "artifact-download-token", "artifact-seal", "artifact-upload-token", "desktop/clipboard",
 		"desktop/close", "desktop/input", "desktop/login-stage", "desktop/open", "desktop/quick-open",
 		"input-claim", "input-release", "input-renew", "operation-cancel", "send", "session-close",
 		"session-release", "session-resize", "session-send", "session-takeover", "task-cancel",

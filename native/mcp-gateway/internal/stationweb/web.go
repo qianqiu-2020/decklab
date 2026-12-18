@@ -289,8 +289,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if n == "artifact-upload-token" {
-		s.prepareUpload(w, r, p, payload)
+	if one(n, "artifact-upload-token", "artifact-download-token") {
+		s.prepareTransfer(w, r, p, payload)
 		return
 	}
 	if n == "settings" {

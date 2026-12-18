@@ -15,6 +15,7 @@ type Attachment struct {
 	Key, Serial, Connection string
 	Alias                   Object
 	Row                     Object
+	registryDegraded        bool
 }
 
 func (a Attachment) WithSelection(result Object) Object {
@@ -78,6 +79,7 @@ func Select(directory Object, selector string) (Attachment, error) {
 		return Attachment{}, errors.New("Device selector must match exactly one key/label or serial; run devices and use the full key")
 	}
 	a := Attachment{Key: str(chosen, "key"), Serial: str(chosen, "serial"), Connection: str(chosen, "connection_id"), Row: chosen}
+	a.registryDegraded = directory["registry_degraded"] == true || chosen["registry_degraded"] == true
 	if byPort {
 		a.Alias = Object{"selector": selector, "key": a.Key, "connection_id": a.Connection, "serial": a.Serial, "port_alias": chosen["port_alias"]}
 	}

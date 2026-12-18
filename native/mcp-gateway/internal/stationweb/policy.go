@@ -56,11 +56,11 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 		return nil, &problem{400, "bad query", ""}
 	}
 	c := &invocation{principal: p, name: n, post: r.Method == "POST", q: q, payload: m, headers: http.Header{}}
-	if p.upload != nil {
-		if !p.upload.accepts(n, m) {
+	if p.ticket != nil {
+		if !p.ticket.accepts(r, n, m) {
 			return nil, forbidden
 		}
-		if p.owner {
+		if p.owner && c.post {
 			m["actor"] = "web"
 		}
 	}

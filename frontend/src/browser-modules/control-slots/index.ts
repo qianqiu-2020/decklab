@@ -1,17 +1,18 @@
 import {active as running, createClient, taskError} from '../tasks/client';
 import type {Hardware} from '../board-control/model';
 import type {DeviceReply} from '../device-directory/model';
+import type {SerialIdentify} from '../device-directory/serial-identify';
 import {controllerId, number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots, wiringMode,
   fixedPort, portConnections, wiringLabel,
   localSlotKey, type Binding, type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions,
-  type SlotDiagnosis, type WiringDiagnosis, type Pairing} from './model';
+  type SlotDiagnosis, type WiringDiagnosis, type Pairing, type WiringGuide} from './model';
 import {requestWiring} from './client';
 import {createBatchPanel, type BatchReceipt} from './batch';
 import {WiringDialog} from './view';
 
 
 /* A draft belongs to a single scan and controller origin. */
-export function createControlSlots(browser: Window, onSaved: () => void) {
+export function createControlSlots(browser: Window, onSaved: () => void, serialIdentify?: SerialIdentify) {
   interface PendingDevice {key: string; connection_id: string; managed?: boolean}
   interface TaskRecord {
     id: string;
@@ -66,7 +67,8 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       groups:null, changes:new Map(), controller:'', controllers:[], query:'', handoff:null, busy:false, status:'',
       local:localDraft(null, serial || ''), networkOpen:true, stationOverview:!serial && !unrecognized,
       diagnoses:new Map(), pairings:new Map()};
-    if (guideStep) state.guide = {autoSecure:secureAutomatically, step:guideStep, accessStatus:'正在查询中心登记和 HTTPS…', httpsOrigin:'', pendingKey:''};
+    if (guideStep) state.guide = {autoSecure:secureAutomatically, step:guideStep === 'access' ? 'access' : 'overview',
+      accessStatus:'正在查询中心登记和 HTTPS…', httpsOrigin:'', pendingKey:''};
     if (fixed) unrecognized = null;
     let sequence = 0, revisionRequest = 0, historyRequest = 0;
     let accessTimer = 0, checkingAccess = false, accessGeneration = 0;
@@ -464,15 +466,39 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       }
     }
 
-    function showGuideStep(step: 'access' | 'wiring') {
-      if (!state.guide || state.busy || state.guide.step === step) return;
-      state.guide.step = step;
-      // Wiring keeps its drafts on this page, so the guide no longer leaves it.
-      if (step === 'wiring') state.guide.autoSecure = false;
+    function showGuideStep(step: WiringGuide['step']) {
+      const guide = state.guide;
+      if (!guide || state.busy || guide.leaving) return;
+      if (step === 'access') void refreshAccess();
+      if (guide.step === step) return;
+      if (step === 'connect' && (guide.step === 'rack' || !guide.photo)) guide.photo = 'place';
+      guide.step = step;
+      // Never redirect in the middle of wiring, even if a certificate arrives late.
+      if (step !== 'access') guide.autoSecure = false;
       draw();
       const body = dialog.querySelector?.('.wiring-body');
       if (body) body.scrollTop = 0;
       dialog.querySelector?.<HTMLElement>('#wiring-guide-step-title')?.focus({preventScroll:true});
+      if (step === 'identify') refreshIdleGuide();
+    }
+
+    // Both wiring a new port and identifying an existing one can change
+    // inventory. Never discard a selection, scan or receipt on a passive read.
+    function refreshIdleGuide() {
+      const guide = state.guide;
+      if (!present() || guide?.step !== 'identify' || !state.inventory || state.busy || state.scanId ||
+          state.changes.size || guide.pendingKey || guide.verified || guide.paired || state.local.serial ||
+          state.local.slot !== null || state.details || state.verifiedSlot) return;
+      void refreshGuide(state.status);
+    }
+
+    async function refreshGuide(status: string) {
+      if (state.busy || state.changes.size || state.guide?.verified) return;
+      state.busy = true;
+      draw();
+      try { await nextBoard(status); }
+      catch (error) { state.status = errorText(error); }
+      finally { state.busy = false; if (present()) draw(); }
     }
 
     /* The console-only view hides the slot editors that saved wiring opens. */
@@ -490,8 +516,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
       unrecognized = null;
       targetPort = undefined;
       guide.pendingKey = '';
-      // Detecting again keeps the console-only view; the next board may use another slot.
-      if (guide.wiringMode !== 'serial') guide.wiringMode = undefined;
+      // Keep the user's illustrated pinout on refresh. It never selects a real slot.
       guide.verified = undefined;
       guide.paired = undefined;
       state.localPairing = undefined;
@@ -1013,7 +1038,28 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         if (open && !state.scanId) void autoScan();
       },
       details: openTaskDetails ?? undefined,
-      guideWiring: () => showGuideStep('wiring'),
+      guideStep: showGuideStep,
+      guideMultiple: multiple => {
+        if (!state.guide || state.busy) return;
+        state.guide.multiple = multiple;
+        draw();
+      },
+      guidePhoto: photo => {
+        if (!state.guide || state.busy) return;
+        state.guide.photo = photo;
+        draw();
+        const body = dialog.querySelector?.('.wiring-body');
+        if (body) body.scrollTop = 0;
+        dialog.querySelector?.<HTMLElement>('[data-photo][aria-pressed=true]')?.focus({preventScroll:true});
+      },
+      get guideIdentify() {
+        if (!serialIdentify?.allowed()) return undefined;
+        return () => {
+          if (!present() || state.guide?.step !== 'identify' || state.guide.verified || state.guide.paired ||
+              state.busy || degraded || state.changes.size || state.local.slot !== null) return;
+          serialIdentify.open({single:!state.guide.multiple, onFinished:refreshIdleGuide});
+        };
+      },
       guideStationName: name => {
         if (!state.guide || state.guide.enrolling) return;
         state.guide.stationName = name;
@@ -1098,20 +1144,10 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         if (!state.guide) return;
         state.guide.boardType = boardType;
         state.guide.wiringMode = mode;
+        if (mode === 'serial' && state.guide.photo !== 'place') state.guide.photo = 'uart';
         draw();
       },
-      guideAccess: () => {
-        showGuideStep('access');
-        void refreshAccess();
-      },
-      guideRefresh: async () => {
-        if (state.busy || state.changes.size || state.guide?.verified) return;
-        state.busy = true;
-        draw();
-        try { await nextBoard('已刷新串口和控制器。'); }
-        catch (error) { state.status = errorText(error); }
-        finally { state.busy = false; if (present()) draw(); }
-      },
+      guideRefresh: () => refreshGuide('已刷新串口和控制器。'),
       guideChoose: key => {
         const guide = state.guide;
         if (!guide || state.busy || guide.verified || state.changes.size) return;
@@ -1242,7 +1278,7 @@ export function createControlSlots(browser: Window, onSaved: () => void) {
         state.controllers = (inventory.controllers || []).filter(item => item.origin === state.origin);
         draw();
         if (state.stationOverview && !state.guide) void batch.resume(inventory, id => endedBatchIds.includes(id));
-        if (state.networkOpen && !hint) await autoScan();
+        if (state.networkOpen && !hint && !guided) await autoScan();
       } catch (error) {
         if (present() && generation === sequence) {
           state.status = errorText(error);

@@ -175,6 +175,16 @@ func bootAliasKey(b *stationlog.Boot, aliases map[string]string) string {
 }
 
 func (s *Station) listing(r request, v view, l logs) (object, error) {
+	paged := r.q.Get("view") == "page"
+	var offset, limit int64
+	if paged {
+		var a, b error
+		offset, a = number(r.q.Get("offset"), 0, 0, 1<<31-1)
+		limit, b = number(r.q.Get("limit"), 10, 1, 50)
+		if a != nil || b != nil {
+			return nil, stationlog.ErrCursor
+		}
+	}
 	boots, _, e := l.snapshot(r, false)
 	if e != nil {
 		return nil, e
@@ -198,7 +208,13 @@ func (s *Station) listing(r request, v view, l logs) (object, error) {
 	if r.q.Get("archive_connection") == "" && v.live() && len(boots) > 0 {
 		current = boots[0].ID
 	}
-	return object{"label": v.key(), "serial": v.serial(), "files": l.Files, "boots": boots, "archive": l.directory, "current_boot": current, "current_serial_log": l.current, "connections": connections, "archive_connection": l.connection}, nil
+	result := object{"label": v.key(), "serial": v.serial(), "archive": l.directory, "current_boot": current, "current_serial_log": l.current, "archive_connection": l.connection}
+	if paged {
+		stationlog.ListingPage(result, boots, l.Files, connections, int(offset), int(limit))
+	} else {
+		result["boots"], result["files"], result["connections"] = boots, l.Files, connections
+	}
+	return result, nil
 }
 func logError(e error) error {
 	if e == nil {
@@ -288,6 +304,20 @@ func (s *Station) archives(r request, v view) (data object, err error) {
 		parts := b.PartsFrom(q("id"))
 		if q("view") == "preview" {
 			return l.Preview(parts, r.q, first && v.live() && q("archive_connection") == "")
+		}
+		if q("view") == "bytes" {
+			off, a := number(q("off"), 0, 0, 1<<63-1)
+			limit, b := number(q("limit"), 32768, 1, 65536)
+			if a != nil || b != nil || q("tail") != "" && q("tail") != "0" && q("tail") != "1" {
+				return nil, stationlog.ErrCursor
+			}
+			res, e := l.BootWindow(parts, off, limit, q("tail") == "1")
+			if e != nil {
+				return nil, e
+			}
+			res["id"], res["view"] = q("id"), "bytes"
+			res["current"] = first && v.live() && q("archive_connection") == ""
+			return res, nil
 		}
 		data, e := l.Body(parts)
 		if e != nil {

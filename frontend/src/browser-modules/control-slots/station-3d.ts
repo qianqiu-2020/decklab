@@ -34,8 +34,20 @@ export function mount(canvas: HTMLCanvasElement, rack: T.Group, failed: () => vo
   const desk = new T.Group();
   scene.background = new T.Color('#edf3f7');
   const sun = new T.DirectionalLight('#fffaf2', 2.02);
-  sun.position.set(100, 550, 320);
-  scene.add(rack, desk, sun, new T.HemisphereLight(0xffffff, 0xe3eeff, 2.1));
+  sun.position.set(-280, 860, 390);
+  // The desk is static while orbiting. Render a single shadow map per cable layout.
+  const ground = new T.Mesh(new T.PlaneGeometry(6000, 4000), new T.ShadowMaterial({opacity:.12, color:'#294563'}));
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -1;
+  ground.receiveShadow = true;
+  sun.castShadow = renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+  sun.shadow.mapSize.set(1024, 1024);
+  Object.assign(sun.shadow.camera, {left:-880, right:2048, top:760, bottom:-890, far:2500});
+  sun.shadow.camera.updateProjectionMatrix();
+  sun.shadow.bias = -.0004;
+  scene.add(rack, desk, ground, sun, new T.HemisphereLight(0xffffff, 0xe3eeff, 2.1));
 
   let frame = 0;
   let next: ViewOptions;
@@ -50,7 +62,9 @@ export function mount(canvas: HTMLCanvasElement, rack: T.Group, failed: () => vo
           plan.switchX !== previous.plan.switchX;
         if (moved) build(desk, plan);
         if (moved || kind !== previous?.kind || focus !== previous?.focus) {
+          renderer.shadowMap.needsUpdate = true;
           scene.traverse(obj => {
+            if (obj instanceof T.Mesh && obj !== ground) obj.castShadow = true;
             const {kind:wire, layer} = obj.userData;
             if (!wire || wire === 'supply') return;
             const matches = kind === 'all' || kind === wire || (kind === 'controller' && wire === 'control') ||
@@ -73,11 +87,11 @@ export function mount(canvas: HTMLCanvasElement, rack: T.Group, failed: () => vo
     if (!w || !h) return;
     renderer.setSize(w, h, false);
     const close = angle >= 2;
-    const span = close ? hub+220-switchX : pc+560-switchX;
-    const width = Math.max(span, (close ? 476 : 580)*w/h);
-    const target = close ? position([(hub+switchX-42)/2,49,120]) : position([(pc+switchX+200)/2,117,angle===1 ? 0 : 92]);
+    const span = close ? 385 : pc+495-switchX;
+    const width = Math.max(span, (close ? 365 : angle === 1 ? 650 : 474)*w/h);
+    const target = close ? position([0,58,136]) : position([(pc+switchX+200)/2,137,angle===1 ? 0 : 96]);
     controls.target.copy(target);
-    const offsets = [[210,990,1210], [0,1600,1], [315,610,1040], [-245,695,-1100]];
+    const offsets = [[135,655,1250], [0,1600,1], [515,470,1040], [-420,480,-1100]];
     camera.position.fromArray(offsets[angle]).add(target);
     Object.assign(camera, {left:-width/2, right:width/2, top:width*h/w/2, bottom:-width*h/w/2, zoom:1});
     camera.updateProjectionMatrix();
@@ -98,6 +112,7 @@ export function mount(canvas: HTMLCanvasElement, rack: T.Group, failed: () => vo
       controls.dispose();
       cancelAnimationFrame(frame);
       disposeObjects(scene);
+      sun.shadow.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
     },

@@ -64,7 +64,7 @@ type Server struct {
 	mcpSlots      chan struct{}
 	mcpAliases    map[mcpAuthority]bool
 	marker        string
-	uploads       uploadTickets
+	tickets       artifactTickets
 }
 
 func New(cfg Config) (*Server, error) {
@@ -225,7 +225,7 @@ type principal struct {
 	actor, share          string
 	member                *stationaccess.Member
 	grant                 *stationaccess.Grant
-	upload                *uploadTicket
+	ticket                *artifactTicket
 }
 
 func (p principal) valid() bool { return p.owner || p.actor != "" || p.member != nil || p.share != "" }
@@ -321,8 +321,8 @@ func (s *Server) resolve(r *http.Request) principal {
 	ctx := r.Context()
 	auth := r.Header.Get("Authorization")
 	supplied, bearer := strings.CutPrefix(auth, "Bearer ")
-	if bearer && strings.HasPrefix(supplied, uploadPrefix) {
-		return s.resolveUpload(r, supplied)
+	if bearer && (strings.HasPrefix(supplied, uploadPrefix) || strings.HasPrefix(supplied, downloadPrefix)) {
+		return s.resolveTransfer(r, supplied)
 	}
 	if bearer && stationaccess.IsAgent(supplied) {
 		g, e := store.Lookup(ctx, supplied, "mcp", s.cfg.Allowed)
@@ -387,7 +387,7 @@ func (s *Server) current(r *http.Request, p principal) bool {
 		return false
 	}
 	q := s.resolve(r)
-	if q.upload != p.upload || q.owner != p.owner || q.actor != p.actor || q.share != p.share || p.session != q.session || q.fleet != p.fleet {
+	if q.ticket != p.ticket || q.owner != p.owner || q.actor != p.actor || q.share != p.share || p.session != q.session || q.fleet != p.fleet {
 		return false
 	}
 	if p.member != nil {

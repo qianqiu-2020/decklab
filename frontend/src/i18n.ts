@@ -38,7 +38,7 @@
     '请刷新并确认当前接口连接后再操作':'Refresh and check the current port connection before continuing.',
     '仅主访问身份可更改接口管理模式':'Only the workstation owner can change port mode.',
     '管理模式已变化，请刷新后重试':'The mode changed. Refresh and try again.',
-    '批量识别串口':'Identify serial ports',
+    '批量识别串口':'Identify serial ports', '识别串口':'Identify a serial port',
     '排除串口':'Excluded serial ports',
     '填写传感器等外设使用的端口，如 COM1,COM8 或 /dev/ttyUSB0。应用后整个工位停止采集这些端口，移除条目可恢复。端口号被复用时仍会排除。':
       'List ports used by sensors or other peripherals, e.g. COM1,COM8 or /dev/ttyUSB0. Applying stops capture for everyone, even if a port number is reused. Remove entries to resume capture.',
@@ -3201,7 +3201,7 @@
     '接口别名 ': 'Port alias ', '串口 ': 'Serial port ', '读序列号任务 ': 'Serial reader task ',
     '诊断：': 'Diagnosis: ', '复位：': 'Reset: ', '原因：': 'Reason: ',
     '工位初始化向导': 'Workstation setup', '初始化向导': 'Setup wizard', '初始化步骤': 'Setup steps',
-    '工位访问': 'Workstation access', '逐板接线': 'Connect boards', '中心登记与 HTTPS': 'Registration and HTTPS',
+    '工位访问': 'Access', '中心登记与 HTTPS': 'Registration and HTTPS',
     '中心登记': 'Center registration', '未登记': 'Not registered', '登记中': 'Registering',
     '待检查': 'Checking', '已签发': 'Issued', '可用': 'Ready', '等待登记': 'Awaiting registration', '待处理': 'Needs attention',
     '申请中': 'Requesting', '先接线': 'Continue to wiring', '识别与绑定板卡': 'Identify and bind the board',
@@ -3227,26 +3227,66 @@
     '正在登记工位…': 'Registering the workstation…', '无法登记工位': 'Could not register the workstation',
     '建议使用姓名拼音。重名时可加工位编号。': 'Use your name in Latin characters. Add a station number if the name is taken.',
     '例如 zhangsan': 'For example, zhangsan', '登记并申请证书': 'Register and request certificate',
-    '平面图': 'Diagram', '3D 预览': '3D preview', '四层工位三维接线模型': '3D wiring model of the four-board workstation',
+    '工位全景': 'Overview', '打印装架': 'Build rack', '放板接线': 'Wiring', '识别与绑定': 'Identify',
+    '打印与装配': 'Print and assemble', '直接放板接线': 'Skip to wiring', '去放板接线': 'Wire the boards',
+    '查看整机': 'Overview', '返回接线图': 'Back to wiring', '已接好，去识别': 'Ready to identify',
+    '已全部接好，去识别': 'Identify boards', '逐块接线': 'One at a time', '一次接多块': 'All at once',
+    '接好一块，识别一块': 'Connect one board first', '全部接好后再识别': 'Wire all boards first',
+    '控制线': 'Control leads', '放板': 'Fit board',
+    '接日志串口': 'Wire UART', '接控制线': 'Wire controls', '接控制器槽位': 'Connect slot', '接刷机 USB': 'Connect USB',
+    '接线顺序': 'Wiring order', '查看接线图': 'Wiring photos', '从下往上选层': 'Select a bay, starting at the bottom',
+    '每块板标好对应的串口，按板型切换接线图。全部接好后再勾选要识别的串口。':
+      'Label each serial cable. Check the diagram for each model, then select the connected ports.',
+    '断电后按图接线。这里仅切换示意图，识别时再选择实际串口和槽位。':
+      'Disconnect power before wiring. The diagram is a guide. Select the actual port and slot during identification.',
+    '用高卡扣托盘。打开三个卡扣，接口朝前，四脚落稳后逐个扣回。线材避开风扇。':
+      'Open the three tall clips. Face ports forward, seat all four feet and close the clips. Keep cables clear of the fan.',
+    '保留原装黑底座。按住矮托盘前舌，沿两侧夹口推到底，松开前舌再轻拉检查。':
+      'Keep the black base. Press the low tray’s front tab, slide the base between both clips, then release and gently pull to check.',
+    '示例机架没有 MUSE Pi Pro 托盘。请用适配的支架或在桌面接线。':
+      'This kit has no MUSE Pi Pro tray. Use a compatible mount or connect the board on a desk.',
+    '从最下层开始，按住左侧锁舌，把托盘沿同一层的导轨推到底。松开后轻拉检查。':
+      'Start at the bottom. Hold the left latch, slide the tray fully in, then release and tug gently.',
+    '示例从下往上是 Pico、CoM260、Pico、Pico，控制线依次接 Board3、Board0、Board2、Board1。':
+      'From the bottom up, this example connects Pico, CoM260, Pico and Pico to Board3, Board0, Board2 and Board1.',
+    '三层 Pico 和第二层 CoM260 的装板位置': 'Rack with a CoM260 in the second bay and three Pico boards',
+    '识别日志串口': 'Identify serial ports', '批量选择串口': 'Select ports', '选择串口识别': 'Choose a port',
+    '可一次勾选多个开发板串口。识别会尝试登录，不会复位。控制槽位仍需逐板核对。':
+      'Select one or more board ports. Identification tries to sign in without a reset. Verify each control slot separately.',
+    '已保留待核对的槽位。切换示意图不会清除接线选择。': 'Your pending slot selection is retained when you switch diagrams.',
+    '供电与换板说明': 'Power and board replacement',
+    '选择当前板的串口。识别会尝试登录，不会复位。':
+      'Select the port of this board only. Identification tries to sign in without a reset.',
+    'U4-F 四层工位': 'U4-F workstation', '按桌面间距估算线长': 'Cable lengths', '估算线长': 'Cable lengths',
+    '返回工位全景': 'Back to overview', '从下往上数。每层接一条刷机 USB、一条串口线。':
+      'Count from the bottom. Each bay has a flash USB and a serial cable.',
+    '四层工位三维接线模型': '3D wiring model of the four-board workstation',
     '正在加载 3D 工位…': 'Loading 3D workstation…',
-    '3D 预览不可用，已显示平面图。请检查连接和 WebGL 2 支持后重试。':
-      'Showing the diagram because the 3D preview is unavailable. Check your connection and WebGL 2 support, then retry.',
+    '3D 预览不可用，已显示装配效果图。可以继续接线。':
+      '3D unavailable. Use this assembled view to continue wiring.',
+    '重试 3D': 'Retry 3D', '装好四块开发板与底部控制板的 U4-F 机架': 'U4-F with four boards and a controller at the bottom',
+    'U4-F 机架的抽屉开口朝前，控制板在底部': 'U4-F with trays opening to the front and the controller at the bottom',
+    '打印并组装 U4-F 免螺丝机架': 'Build the screwless U4-F rack',
+    '已有机架或直接在桌面接线，可以跳过这一步。': 'Skip this step if you have a rack or are wiring on a desk.',
+    '下载整架 3MF · 4 盘 21 件': 'Download 3MF · 4 plates, 21 parts', '查看十步装配图': 'Open the ten-step assembly sheet',
+    '前两盘是 3 只 Pico 托盘和 1 只 CoM260 托盘。第三盘是底架、横梁、滑片和 10 枚楔销。第四盘是两块侧板。':
+      'Plates 1–2 contain three Pico trays and one CoM260 tray. Plate 3 has the base, beams, slides and ten wedges. Plate 4 has both sides.',
+    '导轨开口朝前，有凹槽的侧板在左。合好底架与两根横梁，对角交替插入 8 枚楔销。':
+      'Rails face forward, notch on the left. Fit the base and both beams. Insert eight wedges in diagonal pairs.',
+    '确认架体平稳。把 PCB1 放到底架上，四个接口朝前。推入两侧滑片，用余下两枚楔销锁紧。':
+      'Check stability. Set PCB1 ports forward, fit the slides and lock them with the last two wedges.',
     '全部线束': 'All cables', '网线': 'Ethernet', '刷机 USB': 'Flash USB', '日志串口': 'Serial log',
     '板控': 'Control', '电脑上行': 'USB uplink', '整机': 'Overview', '俯视': 'Top', '机架特写': 'Rack', '背面': 'Rear',
-    '拖动旋转，滚轮或双指缩放。再次点当前视角复位。黄色为按键线，橙色接 DC IN，红色为板卡供电。插座位置请核对实物。':
-      'Drag to orbit, scroll or pinch to zoom. Select the current view again to reset it. Yellow shows button leads, orange DC IN and red board power. Check the physical sockets.',
+    '拖动旋转，滚轮或双指缩放。再次点当前视角复位。':
+      'Drag to orbit, scroll or pinch to zoom. Select the same view to reset.',
     '第一次打印，选哪个文件？': 'Which file should I print first?',
-    '用 Bambu Studio 打开试配件的 3MF。切片就是把模型分成一层层，算出喷嘴每一层怎么走。先看切片预览，再打印。':
-      'Open a test piece in 3MF format in Bambu Studio. Slicing divides the model into layers and calculates the nozzle path. Preview the layers before printing.',
+    '用 Bambu Studio 打开整套 3MF。项目按 X2D、0.4 mm 喷嘴和 PLA Basic 排盘，打印前请按实际设备和耗材重新切片并检查预览。':
+      'Open the full 3MF in Bambu Studio. The preset uses an X2D with a 0.4 mm nozzle and PLA Basic. Slice for your printer and filament, then check the preview.',
     '打印用。这套机架已排好零件，需另选打印机、喷嘴和耗材。': 'For printing. The rack parts are already arranged. Select your printer, nozzle and filament.',
     '用三角形描述外形，适合单件补打，导入后核对尺寸和摆放方向。': 'A triangular mesh for individual parts. Check size and orientation after importing.',
     '同一种工程模型，供建模软件量尺寸、改托盘和检查装配。': 'Two extensions for the same CAD format. Measure parts, modify trays and check assemblies.',
     '用于三维预览。本页用它展示机架和板卡，线束随间距调整。': 'The rack and board model for this 3D preview. Cable paths change with the layout.',
     'OBJ 存外形，MTL 存材质。将两个文件放在一起，打开 OBJ。': 'OBJ stores geometry and MTL stores materials. Keep both files together and open the OBJ.',
-    '四层工位模拟与选线': 'Plan a four-board station and choose cables',
-    '四层机架、交换机、独立电源、十口拓展坞与电脑的接线示意': 'Four drawers, a network switch, separate power supplies, a ten-port hub and a computer',
-    'U4 混装示例，层号从下往上数。拓展坞平放在机架右侧，电脑在坞右侧。只模拟布线，不改当前接线。':
-      'U4 example, numbered from the bottom. Place the hub to the right of the rack and the computer to the right of the hub. Planning leaves your bindings unchanged.',
     '机架到坞': 'Rack to hub', '坞到电脑': 'Hub to PC', '每线余量': 'Slack per cable',
     '全部': 'All', '第 1 层': 'Bay 1', '第 2 层': 'Bay 2', '第 3 层': 'Bay 3', '第 4 层': 'Bay 4',
     '01–08 按层配对，奇数接刷机 OTG，偶数接 USB 转串口。09 接 PCB1，10 备用。电脑接坞的独立上行口。':
@@ -3269,9 +3309,6 @@
     '接线图板型': 'Board model', '接线方式': 'Wiring mode',
     '槽位 0 · 电源键': 'Slot 0 · Power button',
     '槽位 1–3 · 复位键（接法相同）': 'Slots 1–3 · Same reset wiring',
-    '要识别或绑定板卡，请在下方「USB 串口接线」选择实际槽位。':
-      'To identify or bind a board, select its physical slot under USB serial wiring below.',
-    '控制器实物槽位': 'Controller port layout',
     '面向控制器接口，槽位 0 是右上方的 Board0。': 'Facing the controller ports, slot 0 is Board0 at the upper right.',
     '面向控制器接口，槽位 1、2、3 分别是右下 Board1、左上 Board2、左下 Board3。':
       'Facing the controller ports, slots 1, 2, and 3 are Board1 at the lower right, Board2 at the upper left, and Board3 at the lower left.',
@@ -3344,7 +3381,7 @@
       'The log UART is enough to read logs and use the terminal. Remote reset, power and flashing also need the control wires and the flash USB cable, which you can add later.',
     '新串口，等待识别': 'New port, not identified yet',
     '还没有检测到串口。接好转串口线后，点击重新检测连接。': 'No serial port detected yet. Connect the UART adapter, then detect connections again.',
-    '打开工位 HTTPS': 'Open workstation HTTPS', '开始接线': 'Start wiring', '接好当前板卡': 'Connect the current board',
+    '打开工位 HTTPS': 'Open workstation HTTPS', '开始接线': 'Start wiring',
     '工位接线示意': 'Workstation wiring diagram', '工位 USB': 'Workstation USB', '→ 控制器 USB': '→ Controller USB',
     '控制器槽位': 'Controller slot', '→ 开发板复位和下载控制线': '→ Board reset and download control',
     '工位 USB 转串口': 'Workstation USB-to-serial adapter', '→ 开发板日志串口': '→ Board log UART', '→ 开发板刷机口': '→ Board flashing port',

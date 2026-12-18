@@ -187,7 +187,10 @@ export interface LocalPairing extends Pairing {
 }
 
 export interface WiringGuide {
-  step: 'access' | 'wiring';
+  step: 'access' | 'overview' | 'rack' | 'connect' | 'identify';
+  multiple?: boolean;
+  photo?: 'place' | 'uart' | 'controller' | 'control' | 'usb';
+  plan?: import('./station-planner').PlanSettings;
   accessStatus: string;
   accessChecked?: boolean;
   accessFailed?: boolean;
@@ -284,13 +287,15 @@ export interface WiringActions {
   editSerial: (serial: string) => void;
   editNetwork: (binding: Binding) => void;
   details?: (id: string) => void;
-  guideWiring: () => void;
+  guideStep: (step: WiringGuide['step']) => void;
+  guideMultiple: (multiple: boolean) => void;
+  guidePhoto: (photo: NonNullable<WiringGuide['photo']>) => void;
+  guideIdentify?: () => void;
   guideStationName: (name: string) => void;
   guideEnroll: () => void;
   guideRenameDraft: (name: string | null) => void;
   guideRename: () => void;
   guideDiagram: (boardType: WiringBoard, mode: WiringMode) => void;
-  guideAccess: () => void;
   guideRefresh: () => void;
   guideChoose: (key: string) => void;
 }

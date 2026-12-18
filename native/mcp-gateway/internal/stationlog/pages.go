@@ -15,6 +15,27 @@ type Reader struct {
 	Files []File
 }
 
+func listingSlice[T any](rows []T, offset, limit int) []T {
+	start := min(offset, len(rows))
+	return rows[start : start+min(limit, len(rows)-start)]
+}
+
+// ListingPage applies one offset independently to the three newest-first
+// indexes, after authorization. An exhausted index stays empty on later pages.
+// The MCP adapter also uses this for older collectors returning the full list.
+func ListingPage[B, F, C any](r Row, boots []B, files []F, connections []C, offset, limit int) {
+	r["view"], r["offset"], r["limit"] = "page", offset, limit
+	r["boots"] = listingSlice(boots, offset, limit)
+	r["files"] = listingSlice(files, offset, limit)
+	r["connections"] = listingSlice(connections, offset, limit)
+	r["totals"] = Row{"boots": len(boots), "files": len(files), "connections": len(connections)}
+	more := max(len(boots), len(files), len(connections))-offset > limit
+	r["more"] = more
+	if more {
+		r["next_offset"] = offset + limit
+	}
+}
+
 func (r Reader) open(name string) (*os.File, error) {
 	f, e := Lookup(r.Files, name)
 	if e != nil {
@@ -52,6 +73,48 @@ func (r Reader) Body(parts []Part) ([]byte, error) {
 	}
 	return data, nil
 }
+
+// BootRange is relative to the requested banner, even for an old boot ID.
+// Keep a cursor beyond EOF unchanged rather than silently replaying bytes.
+func BootRange(size, offset, limit int64, tail bool) (int64, int64) {
+	if tail {
+		offset = max(offset, size-limit)
+	}
+	return offset, offset + min(limit, max(0, size-offset))
+}
+
+// BootWindow reads only the portions of the daily log files touched by this
+// page. A boot may span midnight or begin partway through the first file.
+func (r Reader) BootWindow(parts []Part, offset, limit int64, tail bool) (Row, error) {
+	var size int64
+	for _, p := range parts {
+		size += p.End - p.Start
+	}
+	start, end := BootRange(size, offset, limit, tail)
+	data := make([]byte, 0, end-start)
+	var base int64
+	for _, p := range parts {
+		if base >= end {
+			break
+		}
+		next := base + (p.End - p.Start)
+		if start < next {
+			from := p.Start + (max(start, base) - base)
+			to := p.Start + (min(end, next) - base)
+			p.Start, p.End = from, to
+			b, err := r.Read(p)
+			if err != nil {
+				return nil, err
+			}
+			data = append(data, b...)
+		}
+		base = next
+	}
+	result := Body(data, start, size)
+	result["truncated_bytes"] = start - offset
+	return result, nil
+}
+
 func Body(data []byte, start, size int64) Row {
 	end := start + int64(len(data))
 	return Row{"data": string(data), "data_b64": base64.StdEncoding.EncodeToString(data), "start_off": start, "off": end, "size": size, "more": end < size}

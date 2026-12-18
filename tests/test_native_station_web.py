@@ -65,12 +65,16 @@ def standalone(fixture):
             with web_process(BINARY, root, tls=('--tls-cert', cert, '--tls-key', key)) as (process, ready):
                 url = 'https://127.0.0.1:%d' % ready['port']
 
-                def request(path, payload=None, token=password):
+                def request(path, payload=None, token=password, *, byte_range=None):
                     data = None if payload is None else json.dumps(payload).encode()
                     req = Request(url + path, data, headers={
                         'Content-Type':'application/json', 'Authorization':'Bearer ' + token,
                         'Accept':'application/json, text/event-stream', 'MCP-Protocol-Version':'2025-11-25'})
+                    if byte_range:
+                        req.add_header('Range', byte_range)
                     with urlopen(req, timeout=25, context=trust) as resp:
+                        if resp.headers.get_content_type() == 'application/octet-stream':
+                            return resp.status, resp.headers, resp.read()
                         return json.load(resp)
 
                 def rpc(name, /, *, _bearer=password, **args):
@@ -602,7 +606,42 @@ class NativeWebTests(unittest.TestCase):
             reply = rpc('read_download_artifact', artifact_id=aid, offset=80, limit=330)
             self.assertEqual((reply['next_offset'], reply['more'], reply['sha256']), (410, True, digest))
             self.assertEqual(base64.b64decode(reply['data_b64']), content[80:410])
-            self.assertTrue(rpc('delete_artifact', artifact_id=aid)['ok'])
+            local = secrets.token_hex(32)
+            params = dict(artifact_id=aid, token_sha256=hashlib.sha256(local.encode()).hexdigest())
+            if maintainer:
+                # An owner may not mint a delegated ticket for another actor's download.
+                with self.assertRaises(AssertionError):
+                    owner('prepare_direct_download', **params)
+            with self.assertRaises(AssertionError):
+                rpc('prepare_direct_upload', **params)
+            direct = rpc('prepare_direct_download', **params)
+            self.assertNotIn(local, json.dumps(direct))
+            self.assertNotIn('data_b64', direct)
+            self.assertEqual((direct['size'], direct['sha256']), (len(content), digest))
+            self.assertLessEqual(direct['expires_at'], time.time() + 900)
+            self.assertGreater(direct['expires_at'], time.time())
+            path = '/api/artifact-download?id=' + aid
+            self.assertEqual(direct['download_path'], path)
+            token = direct['token_prefix'] + local
+            for other in ('/api/devices', '/api/artifact?id=' + aid, path + '&id=' + aid,
+                          '/api/artifact-download?id=' + '0' * 24):
+                with self.assertRaises(HTTPError) as rejected:
+                    request(other, token=token)
+                self.assertEqual(rejected.exception.code, 401)
+                rejected.exception.close()
+            status, headers, chunk = request(path, token=token, byte_range='bytes=80-409')
+            self.assertEqual((status, chunk), (206, content[80:410]))
+            self.assertEqual(headers['Content-Range'], f'bytes 80-409/{len(content)}')
+            status, headers, data = request(path, token=token)
+            self.assertEqual((status, data, headers['X-Checksum-SHA256']), (200, content, digest))
+            if maintainer:
+                request('/api/agent-revoke', {'id':grant['grant']['id']})
+            else:
+                self.assertTrue(rpc('delete_artifact', artifact_id=aid)['ok'])
+            with self.assertRaises(HTTPError) as rejected:
+                request(path, token=token)
+            self.assertEqual(rejected.exception.code, 401)
+            rejected.exception.close()
 
     def test_mcp_direct_upload_with_proxy_held_grant(self):
         import base64
@@ -1768,12 +1807,13 @@ print(json.dumps(dict(event='result', result=result)))
                             self.assertEqual(any(guide_uri in t['description'] for t in scoped), enabled)
                             check_flash_guide(enabled, grant['token'])
                             can_delegate = role != 'observer' and scope != 'connection'
-                            self.assertEqual('prepare_direct_upload' in names, can_delegate)
-                            if not can_delegate:
-                                with self.assertRaises(HTTPError) as refused:
-                                    request('/api/artifact-upload-token', {}, grant['token'])
-                                self.assertEqual(refused.exception.code, 403)
-                                refused.exception.close()
+                            for direction in ('upload', 'download'):
+                                self.assertEqual('prepare_direct_' + direction in names, can_delegate)
+                                if not can_delegate:
+                                    with self.assertRaises(HTTPError) as refused:
+                                        request('/api/artifact-' + direction + '-token', {}, grant['token'])
+                                    self.assertEqual(refused.exception.code, 403)
+                                    refused.exception.close()
                         finally:
                             request('/api/agent-revoke', {'id':grant['grant']['id']})
                         if enabled:

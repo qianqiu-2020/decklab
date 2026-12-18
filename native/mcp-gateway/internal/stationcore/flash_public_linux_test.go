@@ -99,6 +99,15 @@ func TestFlashPublicReceipts(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	rows := reply["tasks"].([]any)
+	if len(rows) == 0 || rows[0].(object)["id"] != id || rows[0].(object)["request_id"] != requestID ||
+		child(rows[0].(object), "flash")["preview_progress"] != nil {
+		t.Fatal("summary lost identity or included full preview")
+	}
+	reply, e = session.ListTasks(t.Context(), stationapi.Attachment{}, object{"category": "flashing", "compact": false})
+	if e != nil {
+		t.Fatal(e)
+	}
 	checkList(reply)
 	reply, e = session.Flash(t.Context(), "get_flash_events", object{"task_id": id})
 	if e != nil {

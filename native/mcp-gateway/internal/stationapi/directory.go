@@ -28,7 +28,7 @@ func Decode(data []byte) (Object, error) {
 }
 
 var compactFields = []string{
-	"key", "serial", "label", "connection_id", "state", "alive", "busy", "operation",
+	"key", "serial", "label", "connection_id", "dev", "state", "alive", "busy", "operation",
 	"input_owner", "hostname", "attachment_label", "flash_connected", "flash_mode", "flash_mode_current",
 	"serial_evidence", "identity_error", "needs_provisioning", "port_alias", "port_addressable", "management_mode",
 	"registry_degraded", "port_candidate",

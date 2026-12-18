@@ -12,6 +12,11 @@ interface Options {
 }
 
 type Port = Required<Pick<Board, 'key' | 'dev' | 'connection_id' | 'serial'>>;
+interface Selection {
+  single?: boolean;
+  onFinished?: () => void;
+}
+export type SerialIdentify = Pick<ReturnType<typeof mountSerialIdentify>, 'allowed' | 'open'>;
 interface Row {
   port: Port;
   name: string;
@@ -29,6 +34,8 @@ export function mountSerialIdentify({button, dialog, directory, fetch, details, 
   const raw = {'data-i18n-ignore':''};
   const client = createClient(fetch);
   let allowed = false, running = false, stopped = false, choosing = true;
+  let selection: Selection = {};
+  let single = false;
   let rows: Row[] = [];
 
   function blocked({port}: Row) {
@@ -44,6 +51,7 @@ export function mountSerialIdentify({button, dialog, directory, fetch, details, 
 
   function choose() {
     if (running) return;
+    single = !!selection.single;
     choosing = true;
     rows = [];
     for (const board of directory.visible()) {
@@ -104,7 +112,8 @@ export function mountSerialIdentify({button, dialog, directory, fetch, details, 
   async function start() {
     if (!allowed || !choosing || running) return;
     const queue = rows.filter(row => row.selected);
-    if (!queue.length) return;
+    if (!queue.length || (single && queue.length !== 1)) return;
+    const {onFinished} = selection;
     rows = queue;
     choosing = stopped = false;
     running = true;
@@ -119,6 +128,7 @@ export function mountSerialIdentify({button, dialog, directory, fetch, details, 
     running = false;
     draw();
     finished();
+    if (allowed && rows === queue) onFinished?.();
   }
 
   function stopQueue() {
@@ -135,8 +145,13 @@ export function mountSerialIdentify({button, dialog, directory, fetch, details, 
       const reason = choosing ? blocked(row) : '';
       if (reason) row.selected = false;
       return h('li', {key:row.port.connection_id},
-        h('label', null, choosing && h('input', {type:'checkbox', checked:row.selected, disabled:!!reason,
-          onChange:event => { row.selected = event.currentTarget.checked; draw(); }}),
+        h('label', null, choosing && h('input', {type:single ? 'radio' : 'checkbox',
+          name:single ? 'serial-identify-port' : undefined, checked:row.selected, disabled:!!reason,
+          onChange:event => {
+            if (single) for (const other of rows) other.selected = false;
+            row.selected = event.currentTarget.checked;
+            draw();
+          }}),
           h('span', raw, h('strong', null, row.port.dev), row.name && h('small', null, row.name))),
         h('div', {class:'serial-identify-status', 'data-tone':row.status === '识别成功' ? 'ok' :
           row.status === '识别失败' || row.status === '未确认板号' ? 'error' : undefined},
@@ -151,12 +166,12 @@ export function mountSerialIdentify({button, dialog, directory, fetch, details, 
     const queued = rows.some(row => !row.status);
     render(h(Fragment, null,
       h('header', {class:'board-tests-head'},
-        h('div', null, h('h2', {id:'serial-identify-title'}, t('批量识别串口')),
+        h('div', null, h('h2', {id:'serial-identify-title'}, t(single ? '识别串口' : '批量识别串口')),
           h('small', null, t('无需控制器或刷机 USB，不复位板卡。会发送探测命令并尝试登录，请只选择开发板串口。'))),
         h('button', {type:'button', onClick:() => dialog.close()}, t('关闭'))),
       h('div', {class:'board-tests-body'},
         choosing && h('div', {class:'serial-identify-actions'},
-          h('button', {type:'button', disabled:!pending.length, onClick:() => {
+          !single && h('button', {type:'button', disabled:!pending.length, onClick:() => {
             for (const row of rows) row.selected = pending.includes(row);
             draw();
           }}, t('选择全部待识别串口')),
@@ -174,13 +189,20 @@ export function mountSerialIdentify({button, dialog, directory, fetch, details, 
           : h('button', {type:'button', onClick:choose}, t('重新选择')))), dialog);
   }
 
-  button.addEventListener('click', () => {
+  function open(options: Selection = {}) {
     if (!allowed || dialog.open) return;
+    // Keep an in-flight or completed receipt visible. New selection rules
+    // apply only when the user is actually choosing ports again.
+    selection = options;
     if (choosing) choose(); else draw();
     dialog.showModal();
-  });
+  }
+  dialog.addEventListener('close', () => { selection = {}; });
+  button.addEventListener('click', () => open());
   window.addEventListener('decklab-language-change', () => { if (dialog.open) draw(); });
   return {
+    allowed:() => allowed,
+    open,
     authorize(value: boolean) {
       allowed = value;
       button.hidden = !value;

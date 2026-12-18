@@ -18,7 +18,8 @@ func TestWiringPreviewAssets(t *testing.T) {
 	}
 	var cache assetCache
 	cache.init(root)
-	for _, name := range []string{"static/station-3d.js", "static/wiring/u4-rack.glb"} {
+	for _, name := range []string{"static/station-3d.js", "static/wiring/u4-rack.glb",
+		"static/wiring/u4f-rack.jpg", "static/wiring/u4f-assembly.jpg", "static/wiring/u4f-kit.3mf"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(name), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -30,6 +31,10 @@ func TestWiringPreviewAssets(t *testing.T) {
 		}
 		if strings.HasSuffix(name, ".js") && !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/javascript") {
 			t.Fatal("preview script must load as an ES module")
+		}
+		if strings.HasSuffix(name, ".3mf") && (rec.Header().Get("Content-Type") != "model/3mf" ||
+			rec.Header().Get("Content-Disposition") != `attachment; filename="DeckLab-U4F.3mf"`) {
+			t.Fatal("the complete print kit must download as a 3MF file")
 		}
 	}
 }

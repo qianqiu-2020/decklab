@@ -39,6 +39,28 @@ func (a Attachment) Current(args Object) error {
 	return nil
 }
 
+// ObservationStatus is the live directory entry used to resolve this request.
+// It describes the connection at selection time, not the archived boot or task.
+// Keep a missing owner field distinct from an explicit idle (null) receipt.
+func (a Attachment) ObservationStatus(args Object) (Object, error) {
+	if args["include_status"] != true {
+		return nil, nil
+	}
+	if err := a.Current(args); err != nil {
+		return nil, err
+	}
+	status := fields(a.Row, []string{"key", "serial", "connection_id", "state", "alive", "busy"})
+	status["registry_degraded"] = a.registryDegraded
+	if has(a.Row, "input_owner") {
+		lease, err := publicOwner(a.Row)
+		if err != nil {
+			return nil, err
+		}
+		status["input_owner"] = lease["input_owner"]
+	}
+	return status, nil
+}
+
 func (s *Session) Sessions(ctx context.Context, a Attachment, _ Object) (Object, error) {
 	result, err := s.Get(ctx, a, "/api/sessions", nil)
 	if err != nil {

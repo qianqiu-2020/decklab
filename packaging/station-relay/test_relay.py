@@ -44,19 +44,39 @@ class Policy(unittest.TestCase):
     def test_mcp_reads_and_parameter_bounds(self):
         for name, arguments in (
                 ("list_devices", {}),
+                ("list_devices", {"device": "pico", "compact": False}),
+                ("list_devices", {"device": "", "compact": True}),
                 ("read_terminal", {"device": "pico", "sid": "serial", "limit": 65536, "offset": 2 ** 63 - 1}),
+                ("read_terminal", {"device": "pico", "mode": "tail", "connection_id": "link", "offset": 19, "wait_seconds": 5}),
                 ("list_logs", {"device": "pico"}),
+                ("list_logs", {"device": "pico", "offset": 10, "limit": 50, "compact": False, "archive_connection": ""}),
                 ("read_boot", {"device": "pico", "boot_id": "boot-01"}),
+                ("read_boot", {"device": "pico", "boot_id": "boot-01", "tail": True, "limit": 2048}),
+                ("read_boot", {"device": "pico", "boot_id": "boot-01", "connection_id": "link", "include_status": True, "archive_connection": ""}),
                 ("read_archive_log", {"device": "pico", "file": "console.log", "offset": 0})):
             with self.subTest(name=name):
                 self.assertTrue(relay.allowed("POST", "/mcp", json.dumps(mcp_call(name, arguments)).encode()))
         for name, arguments in (
                 ("list_devices", {"token": "fixture"}),
+                ("list_devices", {"compact": 1}),
+                ("list_logs", {"device": "pico", "compact": 0}),
+                ("list_logs", {"device": "pico", "offset": 2 ** 31}),
+                ("list_logs", {"device": "pico", "limit": 51}),
+                ("list_logs", {"device": "pico", "archive_connection": "other"}),
+                ("list_tasks", {"device": "pico", "compact": True}),
                 ("read_terminal", {"device": "pico", "offset": -1}),
+                ("read_terminal", {"device": "pico", "mode": "send"}),
+                ("read_terminal", {"device": "pico", "wait_seconds": 1}),
+                ("read_terminal", {"device": "pico", "wait_seconds": 6, "connection_id": "link"}),
+                ("read_terminal", {"device": "pico", "wait_seconds": True, "connection_id": "link"}),
+                ("read_terminal", {"device": "pico", "control_id": "fixture"}),
                 ("read_terminal", {"device": "pico", "offset": True}),
                 ("read_terminal", {"device": "pico", "limit": 65537}),
                 ("read_terminal", {"device": "pico", "data": "reset"}),
                 ("read_boot", {"device": "pico"}),
+                ("read_boot", {"device": "pico", "boot_id": "boot-01", "tail": "true"}),
+                ("read_boot", {"device": "pico", "boot_id": "boot-01", "include_status": 1}),
+                ("read_boot", {"device": "pico", "boot_id": "boot-01", "archive_connection": "other"}),
                 ("read_archive_log", {"device": "pico", "file": "../other.log"}),
                 ("send_input", {"device": "pico", "data": "reset"})):
             with self.subTest(name=name, arguments=arguments):

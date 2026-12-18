@@ -35,6 +35,43 @@ func fixture(t *testing.T, content string) (Reader, []Boot) {
 	return Reader{root, files}, b
 }
 
+func TestBootWindowOnlyReadsIntersectingParts(t *testing.T) {
+	r, _ := fixture(t, "_abcd_efgh_")
+	f := r.Files[0].Name
+	// The first file is deliberately unreadable. Even a very large prefix
+	// must have no read or allocation cost when only the last page is needed.
+	const prefix int64 = 1 << 32
+	parts := []Part{{File: "missing", End: prefix}, {File: f, Start: 1, End: 5}, {File: f, Start: 6, End: 10}}
+	for _, tc := range []struct {
+		off, limit int64
+		tail       bool
+		want       string
+		skipped    int64
+	}{
+		{prefix + 2, 4, false, "cdef", 0},
+		{prefix, 4, false, "abcd", 0},
+		{prefix + 4, 4, false, "efgh", 0},
+		{0, 6, true, "cdefgh", prefix + 2},
+		{prefix + 7, 6, true, "h", 0},
+		{prefix + 8, 6, false, "", 0},
+		{1<<63 - 1, 6, true, "", 0},
+	} {
+		page, err := r.BootWindow(parts, tc.off, tc.limit, tc.tail)
+		start := tc.off + tc.skipped
+		end := start + int64(len(tc.want))
+		if err != nil || page["data"] != tc.want || page["size"] != prefix+8 || page["start_off"] != start ||
+			page["off"] != end || page["more"] != (end < prefix+8) || page["truncated_bytes"] != tc.skipped {
+			t.Fatal(tc, page, err)
+		}
+	}
+	if _, err := r.BootWindow(parts, 0, 1, false); err == nil {
+		t.Fatal("missing file within the requested window was ignored")
+	}
+	if page, err := r.BootWindow(nil, 0, 1024, true); err != nil || page["data"] != "" || page["off"] != int64(0) {
+		t.Fatal(page, err)
+	}
+}
+
 func TestArchivePreviewBackspace(t *testing.T) {
 	const prefix = "2026-01-05 01:02:03  "
 	for _, tt := range []struct{ raw, want string }{

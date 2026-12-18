@@ -142,6 +142,48 @@ func TestTaskFilterAndInputValidation(t *testing.T) {
 	}
 }
 
+func TestTaskListKeepsReceiptIdentityAndFailures(t *testing.T) {
+	task := Object{
+		"id": taskID, "request_id": request, "state": "running", "kind": "flash", "outcome": "unknown", "error": "failed",
+		"targets": []Object{{"serial": serial, "connection_id": "prior"}}, "board_targets": []string{serial},
+		"flash_targets":    []Object{{"target_id": taskID, "generation": "gen1"}},
+		"cancel_requested": true, "cancel_effective": false, "cancel_requested_at": 30, "cancel_wait_seconds": 4,
+		"elapsed_seconds": 34, "cancel_hint": "wait",
+		"progress": Object{"phase": "writing", "done": 12, "total": 32, "details": "verbose"},
+		"flash":    Object{"failure": "transfer failed", "recovery_required": true, "step_receipts": []string{"verbose"}},
+		"result":   Object{"write_result": "unknown-or-partial", "verify_result": "not-completed", "source": "local", "stdout": "verbose"},
+	}
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		want := url.Values{"key": {"k"}, "target_serial": {serial}, "connection_id": {"prior"}, "offset": {"2"}, "limit": {"1"}}
+		if r.URL.Path != "/api/tasks" || !reflect.DeepEqual(r.URL.Query(), want) {
+			t.Error(r.URL)
+		}
+		json.NewEncoder(w).Encode(Object{"tasks": []Object{task}})
+	})
+	a := Attachment{Key: "k", Serial: serial, Connection: "current", Alias: Object{"key": "k"}}
+	args := Object{"connection_id": "prior", "limit": json.Number("1"), "offset": json.Number("2")}
+	get := func() Object {
+		t.Helper()
+		result, err := s.ListTasks(t.Context(), a, args)
+		if err != nil || result["resolved_device"] == nil || len(list(result, "tasks")) != 1 {
+			t.Fatal(result, err)
+		}
+		return list(result, "tasks")[0].(Object)
+	}
+	summary := get()
+	args["compact"] = false
+	full := get()
+	if obj(full, "result")["stdout"] != "verbose" || obj(full, "flash")["step_receipts"] == nil {
+		t.Fatal("full listing lost evidence")
+	}
+	delete(obj(full, "result"), "stdout")
+	delete(obj(full, "flash"), "step_receipts")
+	delete(obj(full, "progress"), "details")
+	if !reflect.DeepEqual(summary, full) {
+		t.Fatal("listing lost cancellation, failure or target details", summary)
+	}
+}
+
 func TestCompactTeamTaskIdentifiesOriginalCase(t *testing.T) {
 	for _, kind := range []string{"team-plan", "board-test"} {
 		data := Object{"source": "titanx", "case_id": 37, "case_code": "DEMO_1", "platform_task_id": 76,

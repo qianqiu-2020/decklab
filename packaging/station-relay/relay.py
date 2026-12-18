@@ -40,10 +40,10 @@ READ = {"/", "/api/access", "/api/devices", "/api/session", "/api/session-events
         "/api/terminal-settings", "/api/tasks", "/api/ssh-sessions", "/api/logs",
         "/api/log", "/api/boot-log", "/mcp"}
 MCP_READ_TOOLS = {
-    "list_devices": (set(), set()),
-    "read_terminal": ({"device"}, {"sid", "offset", "limit"}),
-    "list_logs": ({"device"}, set()),
-    "read_boot": ({"device", "boot_id"}, {"offset", "limit"}),
+    "list_devices": (set(), {"device", "compact"}),
+    "read_terminal": ({"device"}, {"sid", "offset", "limit", "mode", "connection_id", "wait_seconds"}),
+    "list_logs": ({"device"}, {"offset", "limit", "compact", "archive_connection"}),
+    "read_boot": ({"device", "boot_id"}, {"offset", "limit", "tail", "connection_id", "include_status", "archive_connection"}),
     "read_archive_log": ({"device", "file"}, {"offset"}),
 }
 SHARE = re.compile(r"[0-9]{1,12}\.[A-Za-z0-9_-]{1,64}\.[0-9a-f]{64}\Z")
@@ -98,9 +98,29 @@ def mcp_read_call(params):
     if not isinstance(arguments, dict) or not required <= arguments.keys() <= required | optional:
         return False
     for key, value in arguments.items():
-        if key in {"offset", "limit"}:
+        if key == "archive_connection":
+            # Clients may supply the schema default. The relay does not
+            # select a previous capture on behalf of the caller.
+            if value != "":
+                return False
+        elif key in {"compact", "tail", "include_status"}:
+            if type(value) is not bool:
+                return False
+        elif key == "mode":
+            if value not in ("tail", "page"):
+                return False
+        elif key == "wait_seconds":
+            if type(value) is not int or not 0 <= value <= 5 or (value and not arguments.get("connection_id")):
+                return False
+        elif key in {"offset", "limit"}:
             lower, upper = (0, 2 ** 63 - 1) if key == "offset" else (1, 65536)
+            if params["name"] == "list_logs":
+                upper = 2 ** 31 - 1 if key == "offset" else 50
             if type(value) is not int or not lower <= value <= upper:
+                return False
+        elif key in optional and value == "":
+            # Some MCP clients materialize the schema's empty string defaults.
+            if key not in {"device", "connection_id"}:
                 return False
         elif (not isinstance(value, str) or not 1 <= len(value) <= 255 or
               any(ord(c) < 32 or ord(c) == 127 or c in "/\\" for c in value)):

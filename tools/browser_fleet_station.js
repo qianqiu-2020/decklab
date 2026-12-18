@@ -251,8 +251,16 @@ module.exports = async function checkFleetStation({address, fixture, evaluate, r
     await evaluate(`Array.from(document.querySelectorAll('#settings-panel-flash button'))
       .find(button => button.textContent === '初始化向导').click()`);
     await wait('document.querySelector(".wiring-guide-nav")?.textContent.includes("工位访问")', 'open workstation setup');
-    await wait('!!document.querySelector(".wiring-guide-nav button:nth-child(2):enabled")', 'finish loading the guide');
-    await click('.wiring-guide-nav button:nth-child(2)');
+    await wait('!!document.querySelector("[data-guide-step=overview]:enabled")', 'finish loading the guide');
+    assert.equal(await evaluate('!!document.querySelector(".station-scene")'), false);
+    await click('[data-guide-step=overview]');
+    await wait('!!document.querySelector(".station-scene[aria-busy=false] canvas, .station-fallback img")',
+      'show the assembled workstation without requiring a diagram toggle');
+    assert.equal(await evaluate('!!document.querySelector("#wiring-diagram-slot, #wiring-guide-uart, #station-usb-length")'), false);
+    await click('[data-guide-step=rack]');
+    await wait('!!document.querySelector(".wiring-assembly a[download]")', 'show the optional complete print kit');
+    assert.equal(await evaluate('!!document.querySelector(".station-scene canvas")'), false);
+    await click('[data-guide-step=connect]');
     await wait('document.querySelector("#wiring-diagram-slot")?.options.length === 3', 'show the three wiring modes');
     // A station without a configured controller can default to serial only.
     // The reset diagram must also be selectable before a controller is bound.
@@ -262,7 +270,12 @@ module.exports = async function checkFleetStation({address, fixture, evaluate, r
       select.dispatchEvent(new Event('change',{bubbles:true}));
       return Array.from(select.options, option => option.value);
     })()`), ['serial', '0', '1-3']);
-    await wait('document.querySelector("#wiring-diagram-slot").value === "1-3" && !!document.querySelector("#wiring-guide-uart")',
+    await click('[data-photo=control]');
+    await wait('document.querySelector("#wiring-diagram-slot").value === "1-3" && !!document.querySelector(".wiring-polarity")',
+      'show the actual reset pins before choosing a serial connection');
+    assert.equal(await evaluate('!!document.querySelector("#wiring-guide-uart")'), false);
+    await click('[data-guide-step=identify]');
+    await wait('!!document.querySelector("#wiring-guide-uart") && !document.querySelector(".wiring-diagram")',
       'show the board serial selector for the reset wiring');
     await click('.wiring-dialog .agent-share-head button');
     await click('#settings-tab-fleet');

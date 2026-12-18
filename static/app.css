@@ -1971,14 +1971,32 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-source-help { flex-basis: 100%; color: var(--ink-2); }
 .wiring-local { padding-bottom: .8rem; }
 .wiring-local h3 { margin: 0 0 .7rem; font-size: 1rem; }
-.wiring-onboarding { width: min(59rem, calc(100% - 16px)); max-height: calc(100dvh - 24px); padding: 0; overflow: hidden; background: var(--surface); color: var(--ink); border: 1px solid var(--line); }
+.wiring-onboarding { width: min(65rem, calc(100% - 16px)); max-height: calc(100dvh - 24px); padding: 0; overflow: hidden; background: var(--surface); color: var(--ink); border: 1px solid var(--line); }
 .wiring-onboarding[open] { display: flex; flex-direction: column; }
-.wiring-onboarding > .agent-share-head { padding: .95rem 1.25rem; }
-.wiring-guide-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding-inline: 1.25rem; border-bottom: 1px solid var(--line); }
-.wiring-guide-nav button { min-height: 2.65rem; border: 0; border-bottom: 2px solid transparent; border-radius: 0; font-size: .88rem; }
+.wiring-onboarding > .agent-share-head { padding: .75rem 1.25rem .35rem; }
+.wiring-guide-nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding-inline: 1.25rem; border-bottom: 1px solid var(--line); }
+.wiring-guide-nav button { min-width: 0; min-height: 2.65rem; padding-inline: .15rem; line-height: 1.35; border: 0; border-bottom: 2px solid transparent; border-radius: 0; font-size: .88rem; }
 .wiring-guide-nav button[aria-current] { border-bottom-color: var(--accent); color: var(--accent); font-weight: 650; }
 .wiring-onboarding .wiring-body { min-height: 0; max-height: none; padding: 1.25rem; }
-.wiring-guide { margin-bottom: 1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.wiring-guide-nav small { margin-inline-start: .4em; color: var(--ink-2); font-weight: 400; }
+.wiring-stage-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.wiring-guide .wiring-stage-head h2 { margin: 0; }
+.wiring-guide { line-height: 1.55; }
+.wiring-guide a { color: var(--accent); text-underline-offset: .2em; }
+.wiring-assembly { display: grid; grid-template-columns: 1fr 1.15fr; gap: 1.7rem; align-items: center; font-size: .9rem; }
+.wiring-assembly > img, .wiring-board-illustrated > img { width: 100%; border-radius: .55rem; }
+.wiring-assembly ol { padding-inline-start: 1.3rem; }
+.wiring-assembly li { margin-block: .5rem; }
+.wiring-assembly li::marker { color: var(--accent); font-weight: 650; }
+.wiring-download { display: inline-block; padding: .6rem .9rem; background: var(--ground); border: 1px solid var(--line); border-radius: .45rem; text-decoration: none; font-weight: 650; }
+.wiring-download:hover { border-color: var(--accent); }
+.wiring-saved summary, .wiring-network summary { cursor: pointer; }
+.wiring-saved { margin-top: .75rem; }
+.wiring-saved .wiring-overview h3 { display: none; }
+.wiring-port-choice { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-bottom: 1rem; }
+.wiring-port-choice p { flex: 1 1 15rem; margin: 0; }
+.wiring-onboarding .wiring-local { padding-top: .75rem; }
+.wiring-onboarding .wiring-local > h3 { margin-top: 0; }
 .wiring-guide h2 { margin: 0 0 .8rem; font-size: 1.15rem; }
 .wiring-guide h3 { margin: 0 0 .6rem; font-size: 1rem; }
 .wiring-guide h2:focus { outline: none; }
@@ -2002,7 +2020,7 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .onboarding-access-state dd[data-ready="true"] { color: var(--live); font-weight: 650; }
 .onboarding-access-state p { margin: .45rem 0 0; padding-top: .7rem; border-top: 1px solid var(--line); color: var(--ink-2); line-height: 1.45; }
 .onboarding-access-state p[data-attention="true"] { color: var(--dead); }
-.onboarding-board-detection { margin-top: 1.15rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.onboarding-board-detection { margin-block: .75rem; }
 .wiring-onboarding .wiring-footer { margin: 0; padding: .7rem 1.25rem; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); }
 .wiring-onboarding .wiring-footer[hidden] { display: none; }
 .wiring-onboarding .wiring-footer span { min-width: 0; overflow-wrap: anywhere; }
@@ -2015,7 +2033,7 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-onboarding .wiring-diagram > .wiring-guide-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .wiring-onboarding .wiring-diagram > .wiring-guide-picker label { min-inline-size: 0; }
 .wiring-guide-verified { font-weight: 600; }
-.wiring-console-list { display: grid; gap: .35rem; margin: 0 0 .75rem; padding: 0; list-style: none; }
+.wiring-console-list { display: grid; max-height: 32dvh; overflow: auto; gap: .35rem; margin: 0 0 .75rem; padding: 0; list-style: none; }
 .wiring-console-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; }
 .wiring-console-list strong { font: 600 .88rem var(--font-mono); }
 .wiring-console-list span { color: var(--ink-2); font-size: .875rem; }
@@ -2025,18 +2043,21 @@ dialog :is(button,input,textarea,select){max-width:100%}
   .onboarding-registration button { width: 100%; }
 }
 .wiring-diagram { display: grid; gap: .65rem; }
-.station-guide { border-block: 1px solid var(--line); padding-block: .45rem; }
-.station-guide > button { color: var(--accent); border: 0; background: none; padding: .4rem 0; font-weight: 650; }
-.station-guide > button::before { content: '+'; margin-right: .6em; }
-.station-guide > button[aria-expanded=true]::before { content: '−'; }
-.station-planner { display: grid; min-width: 0; gap: .8rem; padding-block: .65rem; font-size: .9rem; }
-.station-planner p { margin: 0; line-height: 1.65; }
+.station-planner, .station-measures, .station-results { display: grid; min-width: 0; align-content: start; gap: .8rem; font-size: .89rem; }
+.station-estimate { display: grid; grid-template-columns: minmax(0, .84fr) minmax(0, 1.16fr); gap: 1.5rem; }
+.station-planner p { margin: 0; line-height: 1.5; }
+.station-overview, .station-scene { display: grid; gap: .65rem; min-width: 0; }
+.station-layer-strip { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .65rem 1rem; }
+.station-layer-strip p { color: var(--ink-2); }
+.station-layer-strip strong { color: var(--ink); }
+.station-fallback p { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-top: .65rem; }
+.station-poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .station-sliders, .station-extra { display: grid; gap: .9rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .station-planner .station-sliders label { display: grid; gap: .4rem; margin: 0; }
 .station-sliders span, .station-key { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .station-sliders input[type=range] { width: 100%; min-width: 0; height: 1.25rem; margin: 0; padding: 0; accent-color: var(--accent); }
 .station-sliders strong, .station-extra strong { color: var(--accent); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.station-layers { display: flex; gap: .25rem; flex-wrap: wrap; }
+.station-layers { display: flex; flex: 1 1 21rem; max-width: 31rem; gap: .25rem; flex-wrap: wrap; }
 .station-layers button { flex: 1; border: 1px solid var(--line); padding: .4em .2em; font-size: .9em; white-space: nowrap; }
 .station-layers button[aria-pressed=true] { color: var(--accent); border-color: currentColor; font-weight: 700; background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .station-display, .station-scene { display: grid; gap: .6rem; min-width: 0; }
@@ -2044,10 +2065,19 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .station-tools button { display: inline-flex; align-items: center; justify-content: center; gap: .4em; padding: .38rem .6rem; border: 1px solid var(--line); font-size: .85rem; }
 .station-tools button[aria-pressed=true] { color: var(--accent); border-color: currentColor; background: color-mix(in srgb, var(--accent) 8%, transparent); font-weight: 650; }
 .station-tools i { width: .62rem; height: .62rem; border-radius: 50%; }
-.station-viewport { position: relative; height: clamp(250px, 46vh, 480px); background: #edf3f7; overflow: hidden; border-radius: .5rem; }
+.station-viewport { position: relative; height: clamp(240px, 100dvh - 23rem, 480px); background: #edf3f7; overflow: hidden; border-radius: .5rem; }
 .station-viewport canvas { display: block; width: 100%; height: 100%; cursor: grab; }
 .station-viewport canvas:active { cursor: grabbing; }
-.station-viewport span { position: absolute; inset: 0; display: grid; place-items: center; color: #244359; }
+.station-viewport span, .station-planner .station-viewport small { position: absolute; color: #314b62; background: #f9fcffea; border-radius: .35rem; padding: .35em .65em; }
+.station-viewport span { inset: .75rem auto auto .75rem; }
+.station-planner .station-viewport small { inset: auto .75rem .75rem auto; pointer-events: none; }
+.station-angles { position: absolute; inset: auto auto .75rem .75rem; }
+.station-angles button { background: var(--surface); }
+.station-angles button[aria-pressed=true] { background: var(--accent); color: var(--surface); border-color: var(--accent); }
+.station-cables { justify-content: center; }
+.station-cables button:not([aria-pressed=true]) { border-color: transparent; }
+.station-cables button:hover { border-color: var(--line-strong); }
+.station-cables button[data-kind=controller] i { box-shadow: .25rem 0 #e99e24; margin-right: .2rem; }
 .station-help { font-size: .86rem; margin: .55rem 0; }
 .station-help summary { color: var(--accent); cursor: pointer; font-weight: 600; }
 .station-help dl > div { display: grid; grid-template-columns: 6.5rem 1fr; padding: .4rem 0; border-bottom: 1px solid var(--line); }
@@ -2055,9 +2085,8 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .station-help dd { margin: 0; }
 @media (max-width: 620px) {
   .station-tools button { padding: .36rem .45rem; font-size: .78rem; }
-  .station-viewport { height: clamp(215px, 66vw, 340px); }
+  .station-viewport { height: clamp(198px, 59vw, 340px); }
 }
-.station-map { width: 100%; display: block; border-radius: .5rem; background: #f0f5f9; font: 600 13px system-ui, sans-serif; }
 .station-planner .station-key label { display: flex; gap: .4rem; align-items: center; margin: 0; }
 .station-key input[type=checkbox] { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); }
 .station-lengths { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
@@ -2086,12 +2115,13 @@ dialog :is(button,input,textarea,select){max-width:100%}
   .station-lengths :is(th, td) { padding: .35rem .08rem; overflow-wrap: anywhere; }
 }
 .wiring-diagram p, .wiring-board-photo { margin: 0; }
-.wiring-board-illustrated { display: grid; grid-template-columns: minmax(0, 2fr) minmax(12rem, 1fr); gap: .75rem; align-items: center; }
+.wiring-photos { border-bottom: 1px solid var(--line); padding-bottom: .65rem; }
+.wiring-board-illustrated { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); gap: 1.5rem; align-items: center; font-size: .89rem; }
+.wiring-board-illustrated > * { min-width: 0; }
+.wiring-board-illustrated p { margin-block: .6rem 0; }
+.wiring-board-illustrated .wiring-board-photo { width: min(100%, var(--photo-max)); justify-self: center; }
 .wiring-board-photo { position: relative; min-width: 0; overflow: hidden; border: 1px solid var(--line, #d2dce7); border-radius: .45rem; background: #fff; }
 .wiring-board-photo img { position: absolute; max-width: none; display: block; height: auto; }
-.wiring-diagram details > .wiring-board-photo { max-width: 30rem; }
-.wiring-diagram details > .wiring-board-illustrated, .wiring-diagram details > .wiring-board-photo { margin-block: .65rem; }
-.wiring-diagram details > p + p { margin-top: .35rem; }
 .wiring-pin-list { margin-block: 0; padding-inline-start: 1.65rem; line-height: 1.65; }
 .wiring-pin-list li { padding-block: .3rem; }
 .wiring-wire-key { display: inline-flex; align-items: center; gap: .35rem; margin-inline-end: .45rem; white-space: nowrap; }
@@ -2102,8 +2132,40 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-photo-port { position: absolute; width: 1.5rem; height: 2.1rem; transform: translate(-50%, -50%); border: 3px solid #1760b5; outline: 2px solid white; border-radius: .3rem; }
 .wiring-photo-port[data-controller-slot] { width: 22%; height: 9%; }
 .wiring-polarity { border-inline-start: 3px solid #b52337; padding-inline-start: .65rem; }
-@media (min-width: 681px) { .wiring-diagram > .wiring-board-illustrated:has(> .wiring-console-photo) { grid-template-columns: minmax(0, 20rem) minmax(0, 1fr); gap: 1.5rem; } }
-@media (max-width: 680px) { .wiring-board-illustrated { grid-template-columns: minmax(0, 1fr); } }
+@media (max-height: 820px) {
+  .wiring-onboarding .wiring-body { padding-block: .75rem; }
+  .wiring-onboarding .wiring-footer { padding-block: .5rem; }
+  .wiring-assembly li { margin-block: .35rem; }
+  .wiring-board-illustrated > img { max-height: 38dvh; object-fit: contain; }
+  .wiring-diagram, .station-planner, .station-overview, .station-scene { gap: .5rem; }
+}
+@media (max-width: 850px) {
+  .station-estimate { grid-template-columns: minmax(0, 1fr); }
+  .station-planner .station-viewport small { display: none; }
+  .wiring-guide-nav button { font-size: .8rem; }
+  .wiring-guide-nav small { display: none; }
+}
+@media (max-width: 680px) {
+  .wiring-assembly, .wiring-board-illustrated { grid-template-columns: minmax(0, 1fr); gap: .65rem; }
+  .wiring-assembly > img, .wiring-board-illustrated > img { max-height: 19dvh; object-fit: contain; }
+  .wiring-assembly { font-size: .85rem; }
+  .wiring-onboarding .wiring-diagram > .wiring-guide-picker { grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr); }
+  .wiring-onboarding .wiring-guide-picker select { font-size: .82rem; padding-inline: .35rem; }
+  .wiring-board-illustrated .wiring-board-photo { max-width: min(100%, var(--phone-photo)); }
+  .wiring-board-illustrated { font-size: .83rem; }
+  .wiring-pin-list li { padding-block: .15rem; }
+  .wiring-board-illustrated p { margin-top: .25rem; }
+  .wiring-onboarding .wiring-body { padding-block: .7rem; }
+  .wiring-diagram { gap: .5rem; }
+  .wiring-guide-nav button { overflow-wrap: anywhere; }
+  .wiring-onboarding .wiring-guide-nav { padding-inline: .25rem; }
+  .wiring-onboarding .wiring-footer { gap: .45rem; }
+  .wiring-onboarding .wiring-footer button { font-size: .82rem; min-height: 2.25rem; padding-inline: .5rem; }
+  .wiring-onboarding .wiring-footer span:empty { display: none; }
+  .wiring-onboarding .wiring-guide h2 { font-size: 1rem; }
+  .station-angles { inset: auto 0 .4rem 0; justify-content: center; }
+  .station-layer-strip { gap: .35rem; }
+}
 .wiring-local .wiring-source { margin-bottom: .5rem; }
 .wiring-local .log-note { margin: .4rem 0; }
 .wiring-local-options { display: flex; align-items: baseline; flex-wrap: wrap; gap: .4rem 1rem; }

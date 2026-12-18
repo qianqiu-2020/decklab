@@ -32,7 +32,7 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 ## 从现有代码迁移
 
-1. **设备目录。** 网页“设备 → 设备信息”和 MCP `list_devices` 共用 `GET /api/devices` 的 `links`。原生工位由 `stationcore/inventory.go` 汇总已有观测，`stationuart.Links` 生成状态与能力。板卡沿用 `serial`，串口挂接沿用 `connection_id`。登记的 ADB 位置可显示为已配置，核实在线连接后才提供操作。
+1. **设备目录。** 网页“设备 → 设备信息”和 MCP `list_devices(compact=false)` 共用 `GET /api/devices` 的 `links`。MCP 默认只列各链路的状态。原生工位由 `stationcore/inventory.go` 汇总已有观测，`stationuart.Links` 生成状态与能力。板卡沿用 `serial`，串口挂接沿用 `connection_id`。登记的 ADB 位置可显示为已配置，核实在线连接后才提供操作。
 2. **发现与绑定。** Linux 核对物理路径和设备号。Windows 通过 SetupAPI 读取 COM 口与 USB 接线，无法用拓扑区分时按 COM 号区分。采集器在打开读句柄前核对实际端口，每个串口只有一个读取者。USB 重新枚举时复核连接代次。
 3. **任务与通路。** 采集器通过 `stationtask` 核对占用、去重并保存任务。串口、ADB 和 SSH 可承载命令和文件传输。板间复制分别选择两端的通路。刷机、内存启动和 NOR 备份核对目标 USB 与绑定版本，再调用独立执行器。[文件传输](../modules/file-transfer.md)
 4. **板卡控制。** 串口继电器、Redfish 和 HTTP 控制器共用板卡绑定、占用和回执。继电器按槽位发送 Modbus RTU 帧，同一物理串口串行收发。Redfish 读取管理目标的身份、电源状态和可用动作。[控制器配置](../modules/hardware-control.md)

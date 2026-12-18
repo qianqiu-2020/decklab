@@ -15,16 +15,17 @@ import (
 // MCP staging is limited to caller-owned bytes. It must never open a local
 // file named in tool input. Direct CLI transfers use Stage and Fetch.
 var fileTools = map[string]action{
-	"create_file_artifact":   (*Session).createArtifact,
-	"prepare_direct_upload":  (*Session).prepareDirectUpload,
-	"append_artifact":        artifactMutation("append"),
-	"seal_artifact":          artifactMutation("seal"),
-	"delete_artifact":        artifactMutation("delete"),
-	"get_artifact":           (*Session).artifactInfo,
-	"read_download_artifact": (*Session).readBytes,
-	"upload_file":            fileAction("file-upload"),
-	"download_file":          fileAction("file-download"),
-	"copy_file":              fileAction("file-copy"),
+	"create_file_artifact":    (*Session).createArtifact,
+	"prepare_direct_upload":   (*Session).prepareDirectUpload,
+	"prepare_direct_download": (*Session).prepareDirectDownload,
+	"append_artifact":         artifactMutation("append"),
+	"seal_artifact":           artifactMutation("seal"),
+	"delete_artifact":         artifactMutation("delete"),
+	"get_artifact":            (*Session).artifactInfo,
+	"read_download_artifact":  (*Session).readBytes,
+	"upload_file":             fileAction("file-upload"),
+	"download_file":           fileAction("file-download"),
+	"copy_file":               fileAction("file-copy"),
 }
 
 func checkFileAttachment(a Attachment, args Object) error {
@@ -53,22 +54,45 @@ func uploadInstructions() Object {
 	}
 }
 
-func (s *Session) prepareDirectUpload(ctx context.Context, _ Attachment, args Object) (Object, error) {
+func (s *Session) transferTicket(ctx context.Context, path string, args Object) (Object, error) {
 	id, digest := str(args, "artifact_id"), str(args, "token_sha256")
 	if !receiptID.MatchString(id) || !revisionHash.MatchString(digest) || len(args) != 2 {
 		return nil, errors.New("Use an artifact ID and SHA-256 of a fresh local secret in lowercase hex")
 	}
-	reply, err := s.Post(ctx, Attachment{}, "/api/artifact-upload-token", Object{"id": id, "token_sha256": digest})
+	reply, err := s.Post(ctx, Attachment{}, path, Object{"id": id, "token_sha256": digest})
 	if err != nil {
 		return nil, err
 	}
 	if reply["artifact_id"] != id || str(reply, "token_prefix") == "" {
-		return nil, errors.New("Direct upload ticket was not confirmed")
+		return nil, errors.New("Direct transfer ticket was not confirmed")
+	}
+	return reply, nil
+}
+
+func (s *Session) prepareDirectUpload(ctx context.Context, _ Attachment, args Object) (Object, error) {
+	reply, err := s.transferTicket(ctx, "/api/artifact-upload-token", args)
+	if err != nil {
+		return nil, err
 	}
 	direct := uploadInstructions()
 	direct["authorization"] = "Use Authorization: Bearer <token_prefix><local secret> only at the verified station HTTPS origin. Never send the secret to MCP. After a lost reply, check get_artifact before continuing."
 	reply["direct_upload"] = direct
 	return reply, nil
+}
+
+func (s *Session) prepareDirectDownload(ctx context.Context, _ Attachment, args Object) (Object, error) {
+	reply, err := s.transferTicket(ctx, "/api/artifact-download-token", args)
+	if err != nil {
+		return nil, err
+	}
+	size, valid := number64(reply, "size")
+	if !valid || size < 0 || !revisionHash.MatchString(str(reply, "sha256")) ||
+		reply["download_path"] != "/api/artifact-download?id="+str(args, "artifact_id") {
+		return nil, errors.New("Direct download ticket was not confirmed")
+	}
+	out := fields(reply, []string{"ok", "artifact_id", "size", "sha256", "token_prefix", "expires_at", "download_path"})
+	out["authorization"] = "GET download_path on the verified station HTTPS origin with Authorization: Bearer <token_prefix><local secret>. Do not follow redirects or expose the secret to MCP. Verify size and SHA-256 locally."
+	return out, nil
 }
 
 func artifactMutation(method string) action {

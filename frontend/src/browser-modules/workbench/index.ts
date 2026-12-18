@@ -446,7 +446,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     boardControl.invalidate();
     if (!deviceDirectory.degraded()) flashing.refreshWiring();
     wiringEntry.reload();
-  });
+  }, serialIdentify);
   const boardControl = boardControlModule.create({
     byId: $, fetch: fetch, getView: function () { return terminalView.current; },
     portName: function (key) { return deviceDirectory.find(key)?.dev; },

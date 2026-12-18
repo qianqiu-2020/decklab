@@ -308,6 +308,9 @@ Upload staging uses `POST /api/artifact-create` with board `key`, optional expec
 has a 2 MiB JSON body limit among these upload operations. A proxy can use
 [`POST /api/artifact-upload-token`](../reference/http-api.md) to delegate
 HTTPS append and seal for a single upload without disclosing its MCP token.
+For an available download, [`POST /api/artifact-download-token`](../reference/http-api.md)
+grants the client access to that one file over HTTPS. Large downloads can then
+go straight to a local file without passing through the model.
 `POST /api/artifact-seal` finalizes a complete upload. These host-only operations
 do not reserve or write the board's serial console. `GET /api/artifact?id=…` reads
 scoped metadata and `POST /api/artifact-delete` removes an inactive file.

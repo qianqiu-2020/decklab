@@ -19,7 +19,7 @@ import (
 
 func bodyLimit(n string) int64 {
 	switch n {
-	case "artifact-upload-token":
+	case "artifact-upload-token", "artifact-download-token":
 		return 4096
 	case "team-test-cases":
 		return teamAuthorLimit
@@ -163,7 +163,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, c *invocation, ra
 		}
 	}
 	if c.post {
-		if c.actor != "" || c.member != nil || c.upload != nil {
+		if c.actor != "" || c.member != nil || c.ticket != nil {
 			raw, _ = json.Marshal(c.payload)
 			if int64(len(raw)) > bodyLimit(c.name) {
 				failure(w, 413, "请求内容过长", "")
@@ -194,7 +194,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, c *invocation, ra
 	}
 	if resp.StatusCode == 200 {
 		if c.post && one(c.name, "artifact-seal", "artifact-delete") {
-			s.uploads.remove(str(c.payload, "id"))
+			s.tickets.remove(str(c.payload, "id"))
 		}
 		// Only the collector can filter tasks before pagination. Never expose a
 		// successful shared read without confirmation that it applied the scope.
@@ -240,7 +240,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, c *invocation, ra
 		w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
 	}
 	w.WriteHeader(resp.StatusCode)
-	check := c.member != nil || c.grant != nil && (streaming || c.name == "artifact-download")
+	// Sealing revokes an upload ticket before sending its success receipt.
+	// Re-check transfer tickets mid-response only while streaming downloads.
+	check := c.member != nil || c.grant != nil && streaming || (c.grant != nil || c.ticket != nil) && c.name == "artifact-download"
 	buf := make([]byte, 65536)
 	for {
 		n, e := resp.Body.Read(buf)

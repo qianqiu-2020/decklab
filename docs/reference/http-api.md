@@ -482,7 +482,7 @@ reports the board result.
 GET parameters go in the query string. POST bodies are UTF-8 JSON objects with
 `Content-Length`; chunked request bodies are unsupported. The ordinary body limit
 is 64 KiB; `/api/artifact-append` permits 2 MiB for at most 1 MiB decoded bytes.
-`/api/artifact-upload-token` accepts at most 4 KiB.
+`/api/artifact-upload-token` and `/api/artifact-download-token` each accept at most 4 KiB.
 JSON responses use UTF-8. Downloads and SSE use separate streaming formats.
 Request JSON rejects duplicate fields, non-finite numbers (including exponent
 overflow), lone Unicode surrogates and nesting beyond 64 levels. Malformed
@@ -847,9 +847,9 @@ limited to the current UART connection cannot read these earlier captures.
 
 | GET route | Additional parameters / result |
 | --- | --- |
-| `/api/logs` | File list and detected boots with stable IDs and their saved aliases. With `task_window=<task ID>`, reads up to five minutes of board serial archive within the original task's time range. The identified board must belong to the task. Agent grants may select their own tasks, excluding grants limited to a single attachment. |
+| `/api/logs` | File list and detected boots with stable IDs and their saved aliases. Use `view=page` for a bounded index. Each of `boots`, `files` and authorized `connections` uses the same `offset` (default 0) and `limit` (1–50, default 10). Check `totals`, then use `next_offset` while `more` is true. Omit `view` for the original full index. With `task_window=<task ID>`, reads up to five minutes of board serial archive within the original task's time range. The identified board must belong to the task. Agent grants may select their own tasks, excluding grants limited to a single attachment. |
 | `/api/log` | `file`; default last 64 KiB, or `off` for 64 KiB pages; `full=1` reads the full snapshot, `download=1` streams attachment. With `view=lines`, return a bounded window around `off`. With `view=preview`, return at most 128 rows from a bounded byte window, and provide `previous` and `next` cursors. |
-| `/api/boot-log` | `id` from the boots list; complete currently archived boot, including cross-day parts. With `view=preview`, page through parts using the returned `file`, `off`, and optional `before` cursor fields. |
+| `/api/boot-log` | Pass an `id` from the boots list. The default returns the complete archived boot, including cross-day parts. With `view=preview`, page through parts using the returned `file`, `off`, and optional `before` cursor fields. With `view=bytes`, use a boot-relative byte `off` (default 0) and `limit` (1–65536, default 32768). Set `tail=1` for the newest bytes since that offset. Check `view=bytes` in the response, as older collectors may return the complete boot. `start_off` and `off` bound this page, `truncated_bytes` counts skipped bytes, `more` indicates another page and `current` marks the current live boot. |
 | `/api/boot-search` | `q` (1–200 characters after trimming), `offset=0`, `limit=20` (1–50), optional `since`, `until`, `recent=1`, `count=1`, `anchor_file`, `anchor_off`; case-insensitive search across archived boots |
 | `/api/activity` | `session_offset=0`, `event_offset=0`, `limit=50` (1–50); independent history pages. With `capture=1`, return recent serial capture and archive boundaries. Pass `connection_id` to verify the selected attachment. A connection grant receives boundaries for its own attachment only. |
 | `/api/commands` | Recorded commands by default. `view=frequent` includes commands found in retained serial, SSH and ADB logs. `view=history` returns recognized user shell echoes with `file`, byte `off`, `kind`, `at` and `repeat_count`, newest first. Repeats in the same file are grouped before pagination; `total` counts groups and `off` points to the most recent echo. Use `offset=0` and `limit=20` (1–50) for history pages. |
@@ -1154,6 +1154,20 @@ ticket for this file. Tickets live in memory for at most 15 minutes and are
 checked against the original grant on each request. After a lost response,
 check the original artifact through MCP before resuming. See the
 [upload workflow](../modules/mcp.md#代理保管-mcp-令牌时直传文件).
+
+For a completed download, `prepare_direct_download` uses
+`POST /api/artifact-download-token` over HTTPS with the same `id` and
+`token_sha256` fields. Use a fresh local secret for each request. Only the
+original actor with board download access may delegate an available file.
+The response includes `artifact_id`, `download_path`, `size`, `sha256`,
+`expires_at` and `token_prefix`. Form the temporary Bearer as above.
+It permits only `GET /api/artifact-download?id=<artifact_id>` with the
+exact query returned in `download_path`, without cookies or redirects.
+An optional `Range: bytes=<first>-<last>` selects a single inclusive range.
+Check the returned `Content-Range` on a 206 response. Verify the assembled
+size and digest locally. The same 15-minute maximum, credential checks
+and ticket replacement rules apply. Deletion or service restart invalidates
+the ticket. A ticket cannot be used at `/mcp` or to request another ticket.
 
 `GET /api/capabilities` advertises supported `file_transfer.channels`. If the
 field is absent the collector supports serial only. For `file-upload` and

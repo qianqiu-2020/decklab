@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [1.19.200] - 2026-12-18
+
+### Changed
+
+- 「接线指引」默认展示 U4-F 工位的 3D 全景。可下载整架 3MF 打印包并查看装配图，也可以跳过装架，逐块接线或一次接多块，再选择实际串口识别与绑定。
+- **MCP 列表默认精简**。`list_devices` 和 `list_tasks` 默认返回摘要，依赖原详细字段的脚本请传 `compact=false`。`list_logs` 默认每页 10 项，按 `next_offset` 继续读取。网页、HTTP 和 CLI 的列表保持原有行为。
+- MCP 可用 `read_boot(tail=true)` 只看启动日志末尾。指定设备时，`read_boot` 和 `list_tasks` 可传 `include_status=true` 同时核对连接与占用，减少重复查询。
+
+### Added
+
+- 由代理保管 MCP 令牌时，客户端可用 `prepare_direct_download` 为本次授权下已完成的下载文件或备份申请临时凭证，通过 HTTPS 取回文件并校验 SHA-256。原有分块读取方式仍可使用。
+
 ## [1.19.199] - 2026-12-18
 
 ### Changed
@@ -1256,7 +1268,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.199...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.200...HEAD
+[1.19.200]: https://github.com/qianqiu-2020/decklab/compare/v1.19.199...v1.19.200
 [1.19.199]: https://github.com/qianqiu-2020/decklab/compare/v1.19.198...v1.19.199
 [1.19.198]: https://github.com/qianqiu-2020/decklab/compare/v1.19.197...v1.19.198
 [1.19.197]: https://github.com/qianqiu-2020/decklab/compare/v1.19.196...v1.19.197

@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "5cafb864e34b6a2dc9da1d5573ce14b678ed57ddb643d5003d205dca2bf00590",
+ "catalog_sha256": "bbc0f2db89606ebc26977058a3fc97feee81c5f90a774007c502c5af39976772",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -14,6 +14,7 @@
   "/api/artifact-create",
   "/api/artifact-delete",
   "/api/artifact-download",
+  "/api/artifact-download-token",
   "/api/artifact-seal",
   "/api/artifact-upload-token",
   "/api/board-agent",
@@ -5137,7 +5138,7 @@
       "compact": {
        "type": "boolean",
        "title": "Compact",
-       "default": false
+       "default": true
       }
      },
      "additionalProperties": false,
@@ -5335,6 +5336,25 @@
        "type": "string",
        "title": "Archive Connection",
        "default": ""
+      },
+      "offset": {
+       "type": "integer",
+       "title": "Offset",
+       "default": 0,
+       "minimum": 0,
+       "maximum": 2147483647
+      },
+      "limit": {
+       "type": "integer",
+       "title": "Limit",
+       "default": 10,
+       "minimum": 1,
+       "maximum": 50
+      },
+      "compact": {
+       "type": "boolean",
+       "title": "Compact",
+       "default": true
       }
      },
      "additionalProperties": false,
@@ -5394,12 +5414,16 @@
       "offset": {
        "type": "integer",
        "title": "Offset",
-       "default": 0
+       "default": 0,
+       "minimum": 0,
+       "maximum": 2147483647
       },
       "limit": {
        "type": "integer",
        "title": "Limit",
-       "default": 20
+       "default": 20,
+       "minimum": 1,
+       "maximum": 50
       },
       "category": {
        "type": "string",
@@ -5420,6 +5444,16 @@
        "type": "string",
        "title": "Connection Id",
        "default": ""
+      },
+      "compact": {
+       "type": "boolean",
+       "title": "Compact",
+       "default": true
+      },
+      "include_status": {
+       "type": "boolean",
+       "title": "Include Status",
+       "default": false
       }
      },
      "additionalProperties": false,
@@ -5877,6 +5911,40 @@
      "type": "object",
      "additionalProperties": true,
      "title": "prepare_device_replacementDictOutput"
+    }
+   },
+   "prepare_direct_download": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "artifact_id": {
+       "type": "string",
+       "title": "Artifact Id",
+       "pattern": "^[0-9a-f]{24}$"
+      },
+      "token_sha256": {
+       "type": "string",
+       "title": "Lowercase SHA-256 of the local secret text",
+       "pattern": "^[0-9a-f]{64}$"
+      }
+     },
+     "additionalProperties": false,
+     "title": "prepare_direct_downloadArguments",
+     "required": [
+      "artifact_id",
+      "token_sha256"
+     ]
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "prepare_direct_downloadDictOutput"
     }
    },
    "prepare_direct_upload": {
@@ -6568,6 +6636,19 @@
        "type": "string",
        "title": "Archive Connection",
        "default": ""
+      },
+      "tail": {
+       "type": "boolean",
+       "title": "Tail",
+       "default": false
+      },
+      "connection_id": {
+       "type": "string",
+       "description": "Optional guard for the current connection, separate from archive_connection."
+      },
+      "include_status": {
+       "type": "boolean",
+       "default": false
       }
      },
      "additionalProperties": false,
@@ -10801,6 +10882,7 @@
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
+    "prepare_direct_download",
     "prepare_direct_upload",
     "prepare_stream_flash",
     "preview_flash",
@@ -11067,6 +11149,7 @@
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
+    "prepare_direct_download",
     "prepare_direct_upload",
     "prepare_stream_flash",
     "preview_flash",
@@ -11206,6 +11289,7 @@
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
+    "prepare_direct_download",
     "prepare_direct_upload",
     "prepare_stream_flash",
     "preview_flash",
@@ -11371,6 +11455,7 @@
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
+    "prepare_direct_download",
     "prepare_direct_upload",
     "prepare_stream_flash",
     "preview_flash",
@@ -11536,6 +11621,7 @@
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
+    "prepare_direct_download",
     "prepare_direct_upload",
     "prepare_stream_flash",
     "preview_flash",
@@ -11820,6 +11906,7 @@
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
+    "prepare_direct_download",
     "prepare_direct_upload",
     "prepare_stream_flash",
     "preview_flash",
