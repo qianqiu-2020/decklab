@@ -4180,7 +4180,7 @@
     },
     {
       "name": "run_team_test_case",
-      "description": "Dispatch one TitanX case for 1–100 rounds on this board. Select a project code from case.projects in get_team_test_case. Use connection_id from list_devices. Check case.target in get_team_test_case. For board omit both script_sha256 and visual_sha256 even when a digest is displayed. For a personal ai_visual case supply visual_sha256 from get_team_test_case. TitanX controls the desktop and can complete initial setup and create a test account. Personal pc scripts run on the workstation. Owners and all-device or single-board maintainers must check the script and pass its script_sha256. A debugger may run only the exact pc case and script_sha256 the owner selected when granting access. Confirm the intended changes first. Query get_task with the same request_id after a lost reply. For a batch (no debug grants or host scripts), replace single-target fields with targets=[{device,connection_id,request_id}]. Use distinct request IDs and poll get_task per result. TitanX schedules scripts and records results. For reviewed personal ai_visual, choose this tool for TitanX or start_visual_case_run for DeckLab. Never submit both automatically.",
+      "description": "Dispatch one TitanX case for 1–100 rounds on this board. The plan requests 7 days total across all rounds. Individual command timeouts still apply. Select a project code from case.projects in get_team_test_case. Use connection_id from list_devices. Check case.target in get_team_test_case. For board omit both script_sha256 and visual_sha256 even when a digest is displayed. For a personal ai_visual case supply visual_sha256 from get_team_test_case. TitanX controls the desktop and can complete initial setup and create a test account. Personal pc scripts run on the workstation. Owners and all-device or single-board maintainers must check the script and pass its script_sha256. A debugger may run only the exact pc case and script_sha256 the owner selected when granting access. Confirm the intended changes first. Query get_task with the same request_id after a lost reply. For a batch (no debug grants or host scripts), replace single-target fields with targets=[{device,connection_id,request_id}]. Use distinct request IDs and poll get_task per result. TitanX schedules scripts and records results. For reviewed personal ai_visual, choose this tool for TitanX or start_visual_case_run for DeckLab. Never submit both automatically.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -4282,7 +4282,7 @@
     },
     {
       "name": "retry_team_test_case",
-      "description": "Start a new run linked to a verified failed TitanX round. Use the case and reference from inspect_team_test_failure. Keep the same request_id for receipt lookup after a lost response. Lab mode only. Requires owner, all-device or single-board maintainer access. Confirm the mapped board and current connection.",
+      "description": "Start a new run linked to a verified failed TitanX round. The new plan requests 7 days total. Individual command timeouts still apply. Use the case and reference from inspect_team_test_failure. Keep the same request_id for receipt lookup after a lost response. Lab mode only. Requires owner, all-device or single-board maintainer access. Confirm the mapped board and current connection.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,

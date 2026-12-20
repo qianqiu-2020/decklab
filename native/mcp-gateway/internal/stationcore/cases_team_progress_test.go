@@ -8,6 +8,8 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"decklab/mcp-gateway/internal/stationtask"
 )
@@ -31,6 +33,74 @@ func (p *progressPlan) State(ctx context.Context, id int64) (int, error) {
 func (p *progressPlan) Cancel(ctx context.Context, id int64) error {
 	p.cancelled = append(p.cancelled, id)
 	return ctx.Err()
+}
+
+type agingPlan struct {
+	progressPlan
+	start time.Time
+	end   time.Duration
+}
+
+func (p *agingPlan) State(ctx context.Context, id int64) (int, error) {
+	p.queried = append(p.queried, id)
+	// Jump between observations so each test exercises the actual wait
+	// deadline without issuing a week's worth of status requests.
+	for _, next := range []time.Duration{66 * time.Minute, 7 * 24 * time.Hour, p.end} {
+		if wait := next - time.Since(p.start); wait > 0 {
+			select {
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-time.After(wait):
+			}
+			break
+		}
+	}
+	if time.Since(p.start) >= p.end {
+		return 2, nil
+	}
+	if len(p.queried) == 1 {
+		return 0, errors.New("temporarily offline")
+	}
+	return 1, nil
+}
+
+func TestTeamAgingPlanWindow(t *testing.T) {
+	const week = 7 * 24 * time.Hour
+	for _, tc := range []struct {
+		name     string
+		personal bool
+		end      time.Duration
+	}{
+		{"personal-late-receipt", true, week + time.Minute},
+		{"lab-late-receipt", false, week + time.Minute},
+		{"personal-unconfirmed", true, week + 6*time.Minute},
+		{"lab-unconfirmed", false, week + 6*time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				platform := &agingPlan{progressPlan: progressPlan{personal: tc.personal}, start: time.Now(), end: tc.end}
+				var terminal []int64
+				p := teamProgress{total: 50, write: func(q stationtask.TeamRun) error {
+					if q.Action == "terminal" {
+						terminal = append(terminal, q.PlatformID)
+					}
+					return nil
+				}}
+				err := p.startAndWait(t.Context(), t.Context(), platform, 42)
+				elapsed := time.Since(platform.start)
+				if !slices.Equal(platform.started, []int64{42}) || !slices.Equal(platform.queried, []int64{42, 42, 42}) || len(platform.cancelled) != 0 {
+					t.Fatalf("lost or replayed original plan: %+v", platform)
+				}
+				if tc.end > week+5*time.Minute {
+					if err == nil || elapsed != week+5*time.Minute || len(terminal) != 0 {
+						t.Fatalf("unknown outcome: elapsed=%v terminal=%v err=%v", elapsed, terminal, err)
+					}
+				} else if err != nil || elapsed != tc.end || !slices.Equal(terminal, []int64{42}) {
+					t.Fatalf("late receipt: elapsed=%v terminal=%v err=%v", elapsed, terminal, err)
+				}
+			})
+		})
+	}
 }
 
 func TestTeamProgressLossDoesNotReissueOrStopTracking(t *testing.T) {

@@ -575,7 +575,9 @@ func (p *teamProgress) startAndWait(station, request context.Context, platform t
 		return err
 	}
 	p.report("waiting-team-plan", 0)
-	ctx, stop := context.WithTimeout(station, 65*time.Minute)
+	// Give TitanX five minutes after the requested plan timeout to report
+	// its final state. A missed receipt still requires reconciliation.
+	ctx, stop := context.WithTimeout(station, (stationcases.PlanTimeoutMinutes+5)*time.Minute)
 	defer stop()
 	cancel := request.Done()
 	for ctx.Err() == nil {

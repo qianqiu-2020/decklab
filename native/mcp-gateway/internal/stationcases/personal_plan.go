@@ -38,7 +38,7 @@ func (p *Platform) createPersonal(ctx context.Context, plan Plan) (int64, error)
 	}
 	args := object{
 		"name": plan.Name, "deviceCodes": []string{plan.Code}, "cases": []object{{"caseCode": plan.CaseCode, "times": plan.Rounds}},
-		"restartDeviceBeforeTest": false, "autoCommitBug": false, "timeoutMinutes": 60}
+		"restartDeviceBeforeTest": false, "autoCommitBug": false, "timeoutMinutes": PlanTimeoutMinutes}
 	if plan.Project != "" {
 		if !planProjectCode.MatchString(plan.Project) {
 			return 0, badPlan
@@ -95,6 +95,10 @@ func (p *Platform) verifyPersonal(ctx context.Context, plan Plan, recovering boo
 	}
 	remote, e := plan.checkOverview(row)
 	if e != nil {
+		return 0, 0, e
+	}
+	config, _ := row["config"].(object)
+	if e := checkPlanTimeout(config, recovering); e != nil {
 		return 0, 0, e
 	}
 	if !recovering {

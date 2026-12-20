@@ -12,6 +12,19 @@ import (
 	"decklab/mcp-gateway/internal/stationshell"
 )
 
+// PlanTimeoutMinutes covers all rounds of a newly scheduled TitanX plan.
+// Individual steps and commands keep their own deadlines.
+const PlanTimeoutMinutes = 7 * 24 * 60
+
+// Older platforms may omit the field. Never apply a new deadline to an
+// existing plan when reconciling its original terminal receipt.
+func checkPlanTimeout(info object, recovering bool) error {
+	if v := info["timeoutMinutes"]; !recovering && v != nil && number(v) != PlanTimeoutMinutes {
+		return &Error{409, "TitanX 返回的计划超时与请求的 7 天不一致，计划未启动。请核对原计划"}
+	}
+	return nil
+}
+
 var (
 	ErrPlanState = &Error{502, "测试平台返回的任务编号或状态无效，请核对原计划"}
 	decimal      = regexp.MustCompile("^[1-9][0-9]{0,17}$")
@@ -99,7 +112,7 @@ func (p *Platform) Create(ctx context.Context, plan Plan, project string) (int64
 		return 0, invalid
 	}
 	info := object{"name": plan.Name, "owner": user["id"], "follower": "", "imageUrl": "", "restartDeviceBeforeTest": false,
-		"aiAutoHeal": false, "debugMode": false, "autoCommitBug": false, "projectLabel": project, "deviceType": "", "timeoutMinutes": 60}
+		"aiAutoHeal": false, "debugMode": false, "autoCommitBug": false, "projectLabel": project, "deviceType": "", "timeoutMinutes": PlanTimeoutMinutes}
 	if plan.Remark != "" {
 		info["remark"] = plan.Remark
 	}
@@ -160,6 +173,9 @@ func (p *Platform) Verify(ctx context.Context, plan Plan, recovering bool) (int6
 		if row[field] != false {
 			return 0, 0, badPlan
 		}
+	}
+	if e := checkPlanTimeout(row, recovering); e != nil {
+		return 0, 0, e
 	}
 	return number(cases[0]["id"]), status, nil
 }

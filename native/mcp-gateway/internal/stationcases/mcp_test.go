@@ -117,6 +117,7 @@ func exampleOverview(state int) object {
 func TestPersonalPlanAndLog(t *testing.T) {
 	ctx := t.Context()
 	var started, created atomic.Int32
+	var oldTimeout atomic.Bool
 	p := personalFixture(t, func(name string, args object) any {
 		switch name {
 		case "listPersonalDevices":
@@ -137,6 +138,9 @@ func TestPersonalPlanAndLog(t *testing.T) {
 			return scriptFixture("echo test")
 		case "createTestPlan":
 			created.Add(1)
+			if number(args["timeoutMinutes"]) != 10080 {
+				t.Errorf("personal plan timeout = %v", args["timeoutMinutes"])
+			}
 			if args["project"] != "P2" || fmt.Sprint(args["deviceCodes"]) != "["+personalCode+"]" || args["imageUrl"] != nil || args["restartDeviceBeforeTest"] != false || args["autoCommitBug"] != false || fmt.Sprint(args["cases"]) != "[map[caseCode:TC-1 times:2]]" {
 				t.Error("unsafe plan")
 			}
@@ -147,6 +151,9 @@ func TestPersonalPlanAndLog(t *testing.T) {
 			}
 			row := exampleOverview(int(started.Load()) * 2)
 			row["config"].(object)["projectCode"] = "P2"
+			if oldTimeout.Load() {
+				row["config"].(object)["timeoutMinutes"] = 60
+			}
 			return row
 		case "startTestPlan":
 			started.Add(1)
@@ -191,12 +198,21 @@ func TestPersonalPlanAndLog(t *testing.T) {
 	if e != nil || plan.ID != 91 {
 		t.Fatal(e)
 	}
+	oldTimeout.Store(true)
+	if _, _, e := p.Verify(ctx, plan, false); e == nil {
+		t.Fatal("accepted shortened personal plan")
+	}
+	oldTimeout.Store(false)
 	id, _, e := p.Verify(ctx, plan, false)
 	if e != nil || id != remoteCase {
 		t.Fatal(e)
 	}
 	if e = p.Start(ctx, plan.ID); e != nil || started.Load() != 1 || created.Load() != 1 {
 		t.Fatal("write replayed or not reconciled", e)
+	}
+	oldTimeout.Store(true)
+	if _, state, err := p.Verify(ctx, plan, true); err != nil || state != 2 {
+		t.Fatal("cannot reconcile an older personal plan", err)
 	}
 	rounds, e := p.Records(ctx, plan, id)
 	if e != nil || len(rounds) != 2 || rounds[1]["status"] != "passed" {

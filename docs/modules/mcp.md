@@ -100,6 +100,8 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 使用已登记板卡或全部设备范围的 Agent 令牌，按下面的顺序调用。工位负责取得执行占用，板卡应处于空闲状态。
 
+新建的 TitanX 计划和实验室复测均申请 7 天总时限，涵盖全部轮次。单条命令超时不变。可分次用 `get_task` 等待同一任务，单次等待结束后不要重发用例。若工位在 7 天零 5 分钟后仍无法确认结果，请核对原计划的状态。
+
 1. 用 `list_devices` 取得目标板的 `key` 和当前 `connection_id`。
 2. 用 `list_team_test_cases(name="apt")` 查用例，再用 `get_team_test_case(case_id=42)` 查看执行条件、步骤和 `runnable`。主访问用户可以直接浏览。持板卡分享令牌时，两个工具都需要填 `device`，可附上 `connection_id` 固定到刚观察到的板卡连接。
 3. 调用 `run_team_test_case(device, connection_id, case_id, request_id, rounds=1)`。每次新运行生成一个唯一的 `request_id`，可选 1–100 轮。用例详情为 `target=board` 时，只用 `script_sha256` 核对版本，派发时省略 `script_sha256` 和 `visual_sha256`。个人设备的 `ai_visual` 用例还要传入刚核对的 `case.visual_sha256` 作为 `visual_sha256`，并确认 `desktop_access=allowed` 和 `runnable=true`。平台会操作桌面，可能完成首次设置并创建测试账户。步骤有变化时先重新查看详情。

@@ -175,6 +175,7 @@ func TestCaseBrowse(t *testing.T) {
 func TestCasePlatformPlan(t *testing.T) {
 	var starts atomic.Int32
 	var mismatch atomic.Bool
+	var oldTimeout atomic.Bool
 	var mu sync.Mutex
 	var info object
 	p := fixturePlatform(t, func(r *http.Request, b object) any {
@@ -186,6 +187,9 @@ func TestCasePlatformPlan(t *testing.T) {
 		case "/api/taskInfo/saveOrUpdate":
 			info = b["taskInfo"].(object)
 			info["id"] = 23
+			if info["timeoutMinutes"] != float64(10080) {
+				t.Errorf("lab plan timeout = %v", info["timeoutMinutes"])
+			}
 			if info["projectLabel"] != "Demo" || info["remark"] != "retry" || len(b["taskDevices"].([]any)) != 1 {
 				t.Error("plan not pinned")
 			}
@@ -205,6 +209,9 @@ func TestCasePlatformPlan(t *testing.T) {
 			}
 			if mismatch.Load() {
 				copy["autoCommitBug"] = true
+			}
+			if oldTimeout.Load() {
+				copy["timeoutMinutes"] = 60
 			}
 			return copy
 		case "/api/taskInfo/start?taskId=23":
@@ -234,6 +241,11 @@ func TestCasePlatformPlan(t *testing.T) {
 		t.Fatal("unverified task options")
 	}
 	mismatch.Store(false)
+	oldTimeout.Store(true)
+	if _, _, e := p.Verify(ctx, plan, false); e == nil {
+		t.Fatal("accepted shortened lab plan")
+	}
+	oldTimeout.Store(false)
 	remote, _, e := p.Verify(ctx, plan, false)
 	if e != nil || remote != 42 {
 		t.Fatal("readback", e)
@@ -241,6 +253,7 @@ func TestCasePlatformPlan(t *testing.T) {
 	if e = p.Start(ctx, plan.ID); e != nil || starts.Load() != 1 {
 		t.Fatal("lost start receipt", e)
 	}
+	oldTimeout.Store(true)
 	if _, state, e := p.Verify(ctx, plan, true); e != nil || state != 2 {
 		t.Fatal("recovery", e)
 	}
