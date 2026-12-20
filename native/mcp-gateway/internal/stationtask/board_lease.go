@@ -32,6 +32,7 @@ type boardLeaseRequest struct {
 	ExpectedGeneration int64                    `json:"expected_generation"`
 	LocalBusy          bool                     `json:"local_busy"`
 	CenterHold         bool                     `json:"center_hold,omitempty"`
+	CheckRelease       bool                     `json:"check_release,omitempty"`
 	PCRound            *PCRound                 `json:"pc_round,omitempty"`
 }
 
@@ -45,11 +46,21 @@ type boardLeasePublic struct {
 	Expires        float64 `json:"expires"`
 	Scope          string  `json:"scope"`
 	ExecutionScope string  `json:"execution_scope"`
+	ReleaseReady   *bool   `json:"release_ready,omitempty"`
+}
+
+// A missing owner alone cannot distinguish a released lease from a station
+// with no history for this board. Only the original client needs this receipt.
+type boardLeaseRelease struct {
+	ID         string `json:"id"`
+	Serial     string `json:"serial"`
+	Generation int64  `json:"generation"`
 }
 
 type boardLeaseReply struct {
-	InputOwner     *boardLeasePublic `json:"input_owner"`
-	ExecutionLease *boardLeaseProof  `json:"execution_lease,omitempty"`
+	InputOwner     *boardLeasePublic  `json:"input_owner"`
+	ExecutionLease *boardLeaseProof   `json:"execution_lease,omitempty"`
+	ReleasedLease  *boardLeaseRelease `json:"released_lease,omitempty"`
 	// Internal only. The collector checks the station's current Edge grant
 	// before disclosing a visual plan's device code to its execution worker.
 	VisualDevice string `json:"-"`
@@ -140,7 +151,7 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 		utf8.RuneCountInString(req.ClientID) > 80 || utf8.RuneCountInString(req.ConnectionID) > 80 {
 		return &QueueFailure{400, "invalid execution lease target"}
 	}
-	if req.CenterHold && req.Action != "status" || req.PCRound != nil && req.Action != "titanx-pc-round" {
+	if (req.CenterHold || req.CheckRelease) && req.Action != "status" || req.PCRound != nil && req.Action != "titanx-pc-round" {
 		return &QueueFailure{400, "invalid execution lease action"}
 	}
 	switch req.Action {
@@ -353,6 +364,24 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 	now float64) (boardLeaseReply, error) {
 	reply := boardLeaseReply{InputOwner: publicBoardLease(req.Serial, row)}
 	if req.Action == "status" {
+		// This is only a hint for the original owner waiting to release.
+		// releaseBoardLease repeats the same check inside its transaction.
+		if req.CheckRelease && row != nil {
+			ready := false
+			if (row.State == "active" || row.State == "released") && row.Actor == req.Actor && row.Client == req.ClientID {
+				err := boardLeaseIdle(ctx, tx, req.Serial)
+				var busy *resourceTaskConflict
+				if err != nil && !errors.As(err, &busy) {
+					return boardLeaseReply{}, err
+				}
+				ready = err == nil
+			}
+			if reply.InputOwner != nil {
+				reply.InputOwner.ReleaseReady = &ready
+			} else if ready && row.State == "released" {
+				reply.ReleasedLease = &boardLeaseRelease{ID: row.ID, Serial: req.Serial, Generation: row.Generation}
+			}
+		}
 		if !req.CenterHold {
 			return reply, nil
 		}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
@@ -652,6 +653,7 @@ type adbBoardReceipt struct {
 	commandFiles
 	remoteBoardEvidence
 	Command              string             `json:"command"`
+	CommandHMAC          string             `json:"command_hmac,omitempty"`
 	State                string             `json:"state"`
 	USBPort              string             `json:"usb_port"`
 	ReservationID        *string            `json:"reservation_id"`
@@ -760,7 +762,7 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 		!parsed.receipt.remoteBoardEvidence.valid() || len(raw) > maxBoardResultBytes && parsed.receipt.InputSize == nil ||
 		parsed.kind == sshBoardTask && parsed.receipt.ADBExitCode != nil ||
 		parsed.kind == adbBoardTask && (parsed.receipt.SSHExitCode != nil || parsed.receipt.LoginSource != "") ||
-		parsed.receipt.Command == "" || len(parsed.receipt.Command) > 2048 ||
+		!validReceiptCommand(parsed.receipt.Command, parsed.receipt.CommandHMAC) ||
 		len(parsed.receipt.Stdout) > 3*4096 || len(parsed.receipt.Stderr) > 3*4096 {
 		return parsed, invalid
 	}
@@ -775,6 +777,11 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 		return parsed, invalid
 	}
 	return parsed, nil
+}
+
+func validReceiptCommand(command, tag string) bool {
+	return command != "" && len(command) <= 2048 &&
+		(tag == "" || command == stationshell.HiddenWirelessCommand && desktopDigest.MatchString(tag))
 }
 
 func canonicalBoardReceiptFields(raw json.RawMessage) bool {
@@ -1019,7 +1026,8 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 			}
 			if raw := previous[receiptKey]; raw != nil {
 				var savedReceipt adbBoardReceipt
-				if json.Unmarshal(raw, &savedReceipt) != nil || row.Kind != sshEnableKind && savedReceipt.Command != parsed.receipt.Command {
+				if json.Unmarshal(raw, &savedReceipt) != nil || row.Kind != sshEnableKind &&
+					(savedReceipt.Command != parsed.receipt.Command || savedReceipt.CommandHMAC != parsed.receipt.CommandHMAC) {
 					return false, &QueueFailure{409, "board receipt command changed"}
 				}
 				if row.Kind == sshEnableKind {

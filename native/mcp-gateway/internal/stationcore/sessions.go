@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationlease"
+	"decklab/mcp-gateway/internal/stationtask"
 )
 
 type terminalRead struct {
@@ -95,6 +96,9 @@ func (s *Station) terminalPage(ctx context.Context, v view, t terminalRead) obje
 	if v.a != nil {
 		v.a.presentSerial(m, t, p.Start)
 	}
+	if since := v.a.noRXSince(); since > 0 {
+		m["serial_health"] = object{"no_rx_since": since}
+	}
 	if t.includeOwner {
 		if owner, e := s.readOwner(ctx, v); e == nil {
 			m["input_owner"] = owner
@@ -135,11 +139,27 @@ func (s *Station) readTerminal(r request, v view) (object, error) {
 			}
 			return object{"input_owner": owner}, nil
 		}
-		owner, e := s.ownership(r.ctx, v, false)
-		if e != nil {
-			return nil, e
+		reply := object{"execution_scope": "collector", "cross_platform_exclusive": false}
+		if v.b != nil && r.q.Get("scope") == "board" && r.q.Get("check_release") == "1" {
+			status, err := s.registry.Lease(r.ctx, stationtask.LeaseRequest{
+				Action: "status", Serial: v.serial(), Actor: r.actor, ClientID: r.client,
+				CheckRelease: true,
+			})
+			if err != nil {
+				return nil, err
+			}
+			reply["input_owner"] = status.InputOwner
+			if status.ReleasedLease != nil {
+				reply["released_lease"] = status.ReleasedLease
+			}
+		} else {
+			owner, err := s.ownership(r.ctx, v, false)
+			if err != nil {
+				return nil, err
+			}
+			reply["input_owner"] = owner
 		}
-		return object{"input_owner": owner, "execution_scope": "collector", "cross_platform_exclusive": false}, nil
+		return reply, nil
 	case "sessions":
 		dev := ""
 		if v.a != nil {
@@ -211,7 +231,7 @@ func (s *Station) events(w http.ResponseWriter, raw *http.Request, r request) er
 		}
 		t.wait = time.Second
 		end, _ := m["off"].(int64)
-		metadata, _ := json.Marshal([]any{m["input_owner"], m["registry_degraded"], m["terminal_state"]})
+		metadata, _ := json.Marshal([]any{m["input_owner"], m["registry_degraded"], m["terminal_state"], m["serial_health"]})
 		if end == t.off && m["alive"] == true && bytes.Equal(previous, metadata) {
 			if time.Since(last) < 10*time.Second {
 				continue

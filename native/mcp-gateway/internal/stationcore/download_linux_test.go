@@ -64,6 +64,42 @@ func TestDownloadSerialScopeDoesNotClaimBoardLease(t *testing.T) {
 	f.call(t, "input-release", args, 200)
 }
 
+func TestBoardReleaseReadinessIsScopedToLeaseOwner(t *testing.T) {
+	f := apiStation(t, false)
+	args := object{"serial": "BOARD-1", "connection_id": f.a.id, "scope": "board", "client_id": "tab-a"}
+	const path = "input-owner?serial=BOARD-1&scope=board"
+	const original = path + "&client_id=tab-a&check_release=1"
+	if f.call(t, original, nil, 200)["released_lease"] != nil {
+		t.Fatal("missing owner mistaken for a confirmed release")
+	}
+	claim := f.call(t, "input-claim", args, 200)
+	for query, want := range map[string]any{
+		"&client_id=tab-a":                 nil,
+		"&client_id=tab-a&check_release=1": true,
+		"&client_id=tab-b&check_release=1": false,
+	} {
+		result := f.call(t, path+query, nil, 200)
+		owner := child(result, "input_owner")
+		if owner["release_ready"] != want || owner["token"] != nil || result["execution_lease"] != nil || result["released_lease"] != nil {
+			t.Fatalf("unexpected public owner state for %q", query)
+		}
+	}
+	args["execution_lease"] = claim["execution_lease"]
+	f.call(t, "input-release", args, 200)
+	result := f.call(t, original, nil, 200)
+	released, proof := child(result, "released_lease"), child(claim, "execution_lease")
+	if result["input_owner"] != nil || result["execution_lease"] != nil || len(released) != 3 ||
+		released["serial"] != args["serial"] || released["id"] != proof["id"] || released["generation"] != proof["generation"] {
+		t.Fatal("missing or overbroad release confirmation")
+	}
+	for _, query := range []string{path + "&client_id=tab-a", path + "&client_id=tab-b&check_release=1",
+		"input-owner?serial=BOARD-1&scope=serial&client_id=tab-a&check_release=1"} {
+		if f.call(t, query, nil, 200)["released_lease"] != nil {
+			t.Fatalf("disclosed a release outside the original board client: %q", query)
+		}
+	}
+}
+
 func TestDownloadCompanionCheckNeedsOriginalDisconnect(t *testing.T) {
 	f := apiStation(t, false)
 	gen := stationusb.Instance{Node: 17, Address: 2}

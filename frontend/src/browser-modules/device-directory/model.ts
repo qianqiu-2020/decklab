@@ -53,7 +53,7 @@ export interface Board {
   flash_mode_current?: string;
   flash_last_seen?: number;
   last_health_check?: number;
-  serial_health?: {status?: string; reason?: string; last_success?: number};
+  serial_health?: {status?: string; reason?: string; last_success?: number; no_rx_since?: number};
   rescue_note?: string;
   log_error?: string;
   usb_wiring?: UsbWiring;

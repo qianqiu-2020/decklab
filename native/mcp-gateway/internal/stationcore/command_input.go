@@ -4,18 +4,51 @@ package stationcore
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
-	"decklab/mcp-gateway/internal/stationartifact"
-	"decklab/mcp-gateway/internal/stationtask"
 	"encoding/hex"
 	"io"
 	"strings"
+
+	"decklab/mcp-gateway/internal/stationartifact"
+	"decklab/mcp-gateway/internal/stationshell"
+	"decklab/mcp-gateway/internal/stationtask"
 )
 
 type commandInput struct {
 	owner   stationartifact.Owner
 	file    *stationartifact.Record
 	jobInfo object
+}
+
+// Keep the wire command separate from the very first journal update.
+// Edge checks the exact command even after losing a submission response.
+// Bind the check to this task and the original lease without publishing
+// either the command or an unkeyed password digest in a shared receipt.
+func (j *job) commandReceipt(command, reservation string) object {
+	r := object{"command": command, "state": "checking", "stdout": "", "exit_code": nil, "reservation_id": reservation}
+	if stationshell.WirelessCredentials(command) {
+		r["command"] = stationshell.HiddenWirelessCommand
+		if proof := j.admission.Proof; proof != nil && proof.Token != "" {
+			mac := hmac.New(sha256.New, []byte(proof.Token))
+			io.WriteString(mac, "decklab-command-v1\x00"+j.id+"\x00"+command)
+			r["command_hmac"] = hex.EncodeToString(mac.Sum(nil))
+		}
+	}
+	return r
+}
+
+func hiddenCommand(receipt object) bool {
+	return receipt["output_redacted"] == true || receipt["command"] == stationshell.HiddenWirelessCommand || receipt["script_preview"] == stationshell.HiddenWirelessCommand
+}
+
+// Command inputs are capped at one MiB. Inspect the whole script before
+// shortening its preview, even when the sensitive argument is near the end.
+func commandPreview(data []byte) string {
+	if stationshell.WirelessCredentials(string(data)) {
+		return stationshell.HiddenWirelessCommand
+	}
+	return string([]rune(string(data[:min(len(data), 65536)])))
 }
 
 func (j *job) commandInput(doc object, remote bool) (*commandInput, error) {
@@ -106,7 +139,7 @@ func (in *commandInput) read(j *job, receipt object) ([]byte, error) {
 		return nil, problem(409, "命令输入文件校验失败")
 	}
 	if receipt["stdin_role"] == "command" || f.Name == "titanx-case-script" && strings.HasPrefix(text(receipt, "command"), "file='/tmp/shell-cases/") {
-		receipt["script_preview"] = string([]rune(string(data[:min(len(data), 65536)])))
+		receipt["script_preview"] = commandPreview(data)
 	}
 	return data, nil
 }

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
+
+	"decklab/mcp-gateway/internal/stationshell"
 )
 
 type remoteBoardInput struct {
@@ -45,7 +47,8 @@ func (e remoteBoardEvidence) valid() bool {
 		return e.InputSHA256 == "" && e.InputRole == "" && e.ScriptPreview == nil
 	}
 	return validRemoteInput(e.InputSize, e.InputSHA256) && (e.InputRole == "" || e.InputRole == "command") &&
-		(e.ScriptPreview == nil || len(*e.ScriptPreview) <= 3*int(min(*e.InputSize, 65536)))
+		(e.ScriptPreview == nil || *e.ScriptPreview == stationshell.HiddenWirelessCommand ||
+			len(*e.ScriptPreview) <= 3*int(min(*e.InputSize, 65536)))
 }
 
 // The collector claims the existing upload before opening its bytes. The Go

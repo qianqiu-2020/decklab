@@ -16,6 +16,19 @@ const filterOptions = [
   ['online', '在线'], ['offline', '历史 / 离线'],
 ] as const;
 const sortOptions = [['status', '状态优先'], ['port', '按接口'], ['manual', '手动排序']] as const;
+const filterStorageKey = 'decklab.device-filter.v1';
+
+export function loadStatusFilter(): Filter {
+  try {
+    const saved = window.localStorage.getItem(filterStorageKey);
+    return filterOptions.find(([key]) => key === saved)?.[0] ?? 'all';
+  } catch { return 'all'; }
+}
+
+export function saveStatusFilter(filter: Filter) {
+  try { window.localStorage.setItem(filterStorageKey, filter); }
+  catch { /* Filtering still works on this page when storage is blocked. */ }
+}
 
 type Counts = Pick<Overview, 'online' | 'offline' | 'pending'>;
 type ChangeFilters = (changes: Partial<Filters>) => void;

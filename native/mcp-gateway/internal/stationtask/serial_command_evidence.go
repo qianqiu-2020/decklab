@@ -11,6 +11,7 @@ import (
 type serialBoardReceipt struct {
 	commandFiles
 	Command              string             `json:"command"`
+	CommandHMAC          string             `json:"command_hmac,omitempty"`
 	State                string             `json:"state"`
 	ReservationID        string             `json:"reservation_id"`
 	Stdout               string             `json:"stdout"`
@@ -24,6 +25,7 @@ type serialBoardReceipt struct {
 	InputTransfer        json.RawMessage    `json:"stdin_transfer"`
 	ScriptPreview        string             `json:"script_preview"`
 	EndOff               *uint64            `json:"end_off"`
+	WaitRXBytes          *uint64            `json:"wait_rx_bytes,omitempty"`
 	StdoutTruncatedBytes *uint64            `json:"stdout_truncated_bytes"`
 	TitanX               *serialCaseContext `json:"titanx"`
 	LocalCase            *SerialCaseReport  `json:"local_case,omitempty"`
@@ -152,12 +154,12 @@ func parseSerialBoardReceipt(raw json.RawMessage) (adbBoardReceipt, *serialBoard
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if !canonicalBoardReceiptFields(raw) || decoder.Decode(&value) != nil ||
-		len(value.Command) == 0 || len(value.Command) > 2048 ||
+		!validReceiptCommand(value.Command, value.CommandHMAC) ||
 		!boardLeaseID.MatchString(value.ReservationID) && !taskReceiptID.MatchString(value.ReservationID) ||
 		len(value.Stdout) > 3*4096 || !value.validInput() {
 		return adbBoardReceipt{}, nil, false
 	}
-	if !value.TitanX.valid() {
+	if !value.TitanX.valid() || value.WaitRXBytes != nil && value.State != "unconfirmed" {
 		return adbBoardReceipt{}, nil, false
 	}
 	window := value.SerialWindow
@@ -193,7 +195,7 @@ func parseSerialBoardReceipt(raw json.RawMessage) (adbBoardReceipt, *serialBoard
 	} else if value.ExitCode != nil || value.EndOff != nil || value.Stdout != "" || value.StdoutTruncatedBytes != nil {
 		return adbBoardReceipt{}, nil, false
 	}
-	return adbBoardReceipt{commandFiles: value.commandFiles, remoteBoardEvidence: remoteBoardEvidence{TitanX: value.TitanX}, Command: value.Command, State: value.State, ReservationID: &value.ReservationID,
+	return adbBoardReceipt{commandFiles: value.commandFiles, remoteBoardEvidence: remoteBoardEvidence{TitanX: value.TitanX}, Command: value.Command, CommandHMAC: value.CommandHMAC, State: value.State, ReservationID: &value.ReservationID,
 		ExitCode: value.ExitCode, SerialWindow: window}, &value, true
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+
+	"decklab/mcp-gateway/internal/stationshell"
 )
 
 // PersonalHistory also covers runs started by the TitanX UI. Resolve every
@@ -91,6 +93,7 @@ func (p *Platform) PersonalHistory(ctx context.Context, m *Mapping, q url.Values
 			code == "" && (line["round"] != nil || line["caseCode"] != nil && line["caseCode"] != "" && !jobCodes[str(line["caseCode"])]) {
 			return nil, invalid
 		}
+		value = stationshell.WirelessPreview(value)
 		if text := []rune(value); len(text) > 8192 {
 			value = string(text[:8192]) + " …（已截断）"
 		}

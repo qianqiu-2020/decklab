@@ -1,7 +1,7 @@
 import type {RoundInspection, TeamCommand, TeamRound} from './round-evidence-model';
 import {roundStates, type Round} from './run-model';
 import {PlanDetails, type ReceiptKind} from './team-catalogue';
-import {sshLoginLabel} from '../tasks/presentation';
+import {serialWaitLabel, sshLoginLabel} from '../tasks/presentation';
 
 const {h, Fragment} = window.preact;
 
@@ -80,11 +80,13 @@ function TeamEvidence({data, states, plan}: {data: TeamRound; states: Record<str
     ...commands.map(step => logSection(step.id, label(step), [
       step.identity_channel && '板号核对通道 · ' + (identityChannels[step.identity_channel] || step.identity_channel),
       step.kind === 'ssh-command' && sshLoginLabel(step.login_source),
-      '命令\n' + step.command,
-      (step.kind === 'serial-command' ? '串口合并输出' : '标准输出') + '\n' + (step.stdout || '（空）'),
-      step.kind !== 'serial-command' && '标准错误\n' + (step.stderr || '（空）'),
-      step.stdout_truncated_bytes && '输出省略 ' + step.stdout_truncated_bytes + ' 字节',
-      step.stderr_truncated_bytes && '标准错误省略 ' + step.stderr_truncated_bytes + ' 字节',
+      step.kind === 'serial-command' && serialWaitLabel(step.wait_rx_bytes),
+      step.command_redacted ? '已隐藏含无线凭据的命令' : '命令\n' + step.command,
+      step.output_redacted ? '已隐藏可能含无线凭据的输出' :
+        (step.kind === 'serial-command' ? '串口合并输出' : '标准输出') + '\n' + (step.stdout || '（空）'),
+      !step.output_redacted && step.kind !== 'serial-command' && '标准错误\n' + (step.stderr || '（空）'),
+      !step.output_redacted && step.stdout_truncated_bytes && '输出省略 ' + step.stdout_truncated_bytes + ' 字节',
+      !step.output_redacted && step.stderr_truncated_bytes && '标准错误省略 ' + step.stderr_truncated_bytes + ' 字节',
       step.error, 'DeckLab 任务 ' + step.id].filter(Boolean).join('\n\n'))),
     data.target !== 'pc' && logSection('script', '用例脚本' + (script.stdin_size ? '（' + script.stdin_size + ' 字节）' : ''),
       [script.script_preview || '此执行记录未保存脚本正文。', (script.stdin_size || 0) > 65536 && '仅显示前 64 KiB。',

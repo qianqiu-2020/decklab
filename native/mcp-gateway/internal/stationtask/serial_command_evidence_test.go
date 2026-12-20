@@ -9,6 +9,27 @@ import (
 	"testing"
 )
 
+func TestSerialWaitEvidenceIsOptionalAndNeverAnExit(t *testing.T) {
+	const base = `{"command":"true","reservation_id":"0123456789abcdef0123456789abcdef","started_at":100,
+		"serial_window":{"connection_id":"fixture","start_off":22},`
+	for _, tc := range []struct {
+		evidence string
+		valid    bool
+	}{
+		{`"state":"unconfirmed","finished_at":101`, true},
+		{`"state":"unconfirmed","finished_at":101,"wait_rx_bytes":0`, true},
+		{`"state":"unconfirmed","finished_at":101,"wait_rx_bytes":12`, true},
+		{`"state":"unconfirmed","finished_at":101,"wait_rx_bytes":-1`, false},
+		{`"state":"unconfirmed","finished_at":101,"wait_rx_bytes":0,"exit_code":0`, false},
+		{`"state":"running","wait_rx_bytes":0`, false},
+		{`"state":"exited","finished_at":101,"end_off":30,"exit_code":0,"stdout_truncated_bytes":0,"wait_rx_bytes":0`, false},
+	} {
+		if _, _, ok := parseSerialBoardReceipt(json.RawMessage(base + tc.evidence + "}")); ok != tc.valid {
+			t.Fatal(tc.evidence)
+		}
+	}
+}
+
 func TestSerialCommandFencesOtherWritersAndRecoversOriginalHold(t *testing.T) {
 	for _, terminal := range []string{"completed", "failed", "interrupted"} {
 		t.Run(terminal, func(t *testing.T) {

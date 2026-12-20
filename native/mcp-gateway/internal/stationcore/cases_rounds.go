@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationartifact"
+	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
@@ -176,7 +177,7 @@ func caseCommandPhase(cmd string) string {
 	switch {
 	case strings.TrimSpace(cmd) == "echo __CH_PROBE__":
 		return "probe"
-	case strings.TrimSpace(cmd) == "systemctl start NetworkManager" || strings.HasPrefix(cmd, "ping -c "):
+	case cmd == stationshell.HiddenWirelessCommand || strings.TrimSpace(cmd) == "systemctl start NetworkManager" || strings.HasPrefix(cmd, "ping -c "):
 		return "network"
 	case strings.HasPrefix(cmd, "file='/tmp/shell-cases/"):
 		return "upload"
@@ -292,10 +293,13 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 				item := object{"id": entry.ID, "state": entry.State, "created": entry.Created, "exit_code": entry.ExitCode,
 					"command_id": entry.CommandID, "case_code": entry.CaseCode, "round": entry.Round, "kind": kind, "command": displayed, "phase": caseCommandPhase(cmd),
 					"scope": "job", "outcome": task.Outcome, "error": task.Error, "identity_channel": receipt["identity_channel"]}
-				for _, key := range []string{"login_source", "stdout", "stderr", "stdout_truncated_bytes", "stderr_truncated_bytes", "serial_window", "end_off", "stdin_transfer"} {
+				for _, key := range []string{"login_source", "command_redacted", "output_redacted", "stdout", "stderr", "stdout_truncated_bytes", "stderr_truncated_bytes", "serial_window", "end_off", "wait_rx_bytes", "stdin_transfer"} {
 					if value, ok := receipt[key]; ok {
 						item[key] = value
 					}
+				}
+				if displayed == stationshell.HiddenWirelessCommand {
+					item["command_redacted"], item["phase"] = true, caseCommandPhase(displayed)
 				}
 				if scope != nil {
 					item["scope"] = "reservation"
@@ -390,7 +394,7 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 			if clipped {
 				warnings = append(warnings, "串口预览显示本轮最后 5 分钟。")
 			}
-			if data, e := l.Interval(r.ctx, float64(begin.Unix()), float64(end.Unix())); e == nil {
+			if data, e := s.taskLogWindow(r, v, l, float64(begin.Unix()), float64(end.Unix())); e == nil {
 				out["serial"] = data
 				if visual && data["data"] == "" {
 					warnings = append(warnings, "本轮时间范围内未找到串口输出。")

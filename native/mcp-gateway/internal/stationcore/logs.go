@@ -216,6 +216,14 @@ func (s *Station) listing(r request, v view, l logs) (object, error) {
 	}
 	return result, nil
 }
+func (s *Station) taskLogWindow(r request, v view, l logs, start, end float64) (object, error) {
+	hidden, err := s.registry.PrivateSerialWindows(r.ctx, v.serial(), start, end)
+	if err != nil {
+		return nil, err
+	}
+	return l.Interval(r.ctx, start, end, hidden...)
+}
+
 func logError(e error) error {
 	if e == nil {
 		return nil
@@ -254,7 +262,7 @@ func (s *Station) archives(r request, v view) (data object, err error) {
 			if t == nil || r.actor != "web" && t.Actor != r.actor {
 				return nil, problem(404, "no such task")
 			}
-			return l.Interval(r.ctx, max(t.Created, t.Updated-300), t.Updated)
+			return s.taskLogWindow(r, v, l, max(t.Created, t.Updated-300), t.Updated)
 		}
 		return s.listing(r, v, l)
 	case "commands", "boot-search":

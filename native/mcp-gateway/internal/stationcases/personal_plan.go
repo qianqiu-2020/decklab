@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationshell"
 )
 
 // Link only to the configured site, never to a URL supplied by a case or
@@ -176,20 +178,20 @@ func (plan Plan) personalJob(row object, remote int64) (string, object, error) {
 	return str(selected["jobId"]), items[0], nil
 }
 
-func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64) ([]object, error) {
+func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64) ([]object, bool, error) {
 	row, e := p.overview(ctx, plan.ID)
 	if e != nil {
-		return nil, e
+		return nil, false, e
 	}
 	job, item, e := plan.personalJob(row, remote)
 	if e != nil || number(row["status"]) != 2 || plan.Rounds < 1 || plan.Rounds > 100 {
-		return nil, badPlan
+		return nil, false, badPlan
 	}
 	jobs, _ := objects(row["jobs"])
 	failed, ok := item["failedRounds"].([]any)
 	total := number(item["totalRounds"])
 	if !ok || total < 0 || total > int64(plan.Rounds) || int64(len(failed)) > total {
-		return nil, invalid
+		return nil, false, invalid
 	}
 	// The overview aggregates all statuses (including NT and cancelled). It
 	// identifies failed rounds only. Never turn an unlisted round into a pass
@@ -210,14 +212,23 @@ func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64)
 			rounds[0]["reason"] = "TitanX 标记为 NA/NT，桌面重连超时。请检查登录状态、远程桌面和原预约"
 		}
 	}
+	// totalRounds counts records and is not itself a list of round numbers.
+	// If the reported failures are sparse, keep them but do not infer which
+	// other round numbers are covered by the count.
+	contiguous := true
 	for _, v := range failed {
 		n := number(v)
 		if n < 1 || n > int64(plan.Rounds) || rounds[n-1]["status"] == "failed" {
-			return nil, invalid
+			return nil, false, invalid
 		}
 		rounds[n-1]["status"] = "failed"
+		contiguous = contiguous && n <= total
 	}
-	return rounds, nil
+	if state != "passed" && plan.ScriptSHA256 != "" && plan.VisualSHA256 == "" && contiguous && total > int64(len(failed)) &&
+		finishedPersonalScript(number(jobs[0]["status"]), number(item["status"])) {
+		p.confirmScriptRounds(ctx, plan, job, remote, rounds, int(total))
+	}
+	return rounds, state == "passed", nil
 }
 
 // LiveVisualRound identifies a running plan's job. Its final verdict still
@@ -267,11 +278,8 @@ func (p *Platform) personalLogs(ctx context.Context, job, taskCase any, round in
 		return nil, false, invalid
 	}
 	out := []string{}
-	var begin, end string
+	var markers roundMarkers
 	prefix := "[" + code + "] "
-	startLine := fmt.Sprintf("开始执行第 %d 轮", round)
-	endLine := fmt.Sprintf("第 %d 轮完成，result=", round)
-	ambiguous := false
 	for _, row := range rows {
 		line, ok := row["text"].(string)
 		if !ok || number(row["round"]) != int64(round) || row["caseCode"] != code {
@@ -281,29 +289,22 @@ func (p *Platform) personalLogs(ctx context.Context, job, taskCase any, round in
 			more = true
 			break
 		}
-		text := []rune(line)
+		text := []rune(stationshell.WirelessPreview(line))
 		more = more || len(text) > 8192
 		line = string(text[:min(len(text), 8192)])
 		if visual != nil {
 			stamp := str(row["time"])
 			parsed, err := time.Parse(time.DateTime, stamp)
 			valid := err == nil && parsed.Format(time.DateTime) == stamp
-			switch strings.TrimPrefix(line, prefix) {
-			case startLine:
-				ambiguous = ambiguous || !valid || begin != "" || end != ""
-				begin = stamp
-			case endLine + "PASS", endLine + "FAIL", endLine + "NA":
-				ambiguous = ambiguous || !valid || begin == "" || end != ""
-				end = stamp
-			}
+			markers.observe(strings.TrimPrefix(line, prefix), stamp, round)
 			if valid {
 				line = stamp + " " + line
 			}
 		}
 		out = append(out, line)
 	}
-	if visual != nil && !ambiguous && !more && begin != "" && end >= begin && visual["status"] != "pending" {
-		visual["started_at"], visual["ended_at"] = begin, end
+	if visual != nil && !more && markers.complete() && visual["status"] != "pending" {
+		visual["started_at"], visual["ended_at"] = markers.start, markers.end
 	}
 	return out, more, nil
 }

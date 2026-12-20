@@ -318,6 +318,48 @@ func TestTeamRunKeepsPersonalScriptTarget(t *testing.T) {
 	}
 }
 
+func TestTeamRunRetainsVerifiedRoundsOnOverallFailure(t *testing.T) {
+	for _, passed := range []int{1, 2} {
+		t.Run(fmt.Sprintf("passed=%d", passed), func(t *testing.T) {
+			conn, req, _ := teamFixture(t)
+			req.PlatformDevice = "pc-example:4"
+			if _, err := teamRunJournal(t.Context(), conn, req); err != nil {
+				t.Fatal(err)
+			}
+			teamAction(t, conn, req, "claim", nil)
+			extras := fmt.Sprintf(`,"personal":true,"target":"board","script_sha256":%q`, strings.Repeat("e", 64))
+			teamAction(t, conn, req, "creating", func(v *teamRunRequest) { v.Result = teamStartResult(req, extras) })
+			platform := func(v *teamRunRequest) { v.PlatformID = 42 }
+			teamAction(t, conn, req, "created", platform)
+			teamAction(t, conn, req, "issue", platform)
+			status := 2
+			teamAction(t, conn, req, "terminal", func(v *teamRunRequest) { platform(v); v.PlatformStatus = &status })
+			second := "failed"
+			if passed == 2 {
+				second = "passed"
+			}
+			teamAction(t, conn, req, "finish", func(v *teamRunRequest) {
+				v.Error = "platform job failed"
+				v.Result = teamStartResult(req, extras+fmt.Sprintf(`,"platform_task_id":42,"completed_rounds":%d,"recent_rounds":[
+					{"round":1,"status":"passed","status_source":"round_log","job_id":"42_1"},
+					{"round":2,"status":%q,"job_id":"42_1"}]`, passed, second))
+			})
+			var count int
+			var source, last string
+			err := conn.QueryRowContext(t.Context(), `SELECT json_extract(result,'$.completed_rounds'),
+				json_extract(result,'$.recent_rounds[0].status_source'),json_extract(result,'$.recent_rounds[1].status')
+				FROM tasks WHERE id=?`, req.TaskID).Scan(&count, &source, &last)
+			if err != nil || count != passed || source != "round_log" || last != second {
+				t.Fatal("verified rounds lost", count, source, last, err)
+			}
+			if state, outcome := teamState(t, conn, req.TaskID); state != "failed" || outcome != "observed" ||
+				teamHolds(t, conn, req.TaskID) != "" {
+				t.Fatal("plan failure was lost or remained pending", state, outcome)
+			}
+		})
+	}
+}
+
 func TestTeamRunKeepsReviewedVisualDefinition(t *testing.T) {
 	conn, req, lease := teamFixture(t)
 	req.PlatformDevice = "pc-example:4"

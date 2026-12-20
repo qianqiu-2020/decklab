@@ -8,7 +8,8 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
   const inPage = (fn, ...args) => evaluate('(' + fn + ')(' + args.map(arg => JSON.stringify(arg)).join(',') + ')');
   const localId = 'a'.repeat(24), teamId = 'b'.repeat(24), missingId = 'c'.repeat(24);
 
-  await inPage((localId, teamId, missingId) => {
+  const partialId = 'd'.repeat(24);
+  await inPage((localId, teamId, missingId, partialId) => {
     const original = window.fetch;
     const fixture = window.boardRoundFixture = {requests:[], copied:null, teamReads:0};
     const execCopy = document.execCommand;
@@ -35,6 +36,11 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       ]}};
     const team = {id:teamId, kind:'team-plan', state:'completed', result:{source:'titanx',case_name:'Team fixture',
       platform_device:'fixture-target',platform_task_id:19,completed_rounds:1,recent_rounds:[{round:1,status:'passed'}]}};
+    const partial = {...team, id:partialId, state:'failed', progress:{total:30,done:20,phase:'team-test-incomplete'},
+      error:'团队测试未通过，请核对平台作业状态和逐轮结果',
+      result:{...team.result, personal:true, platform_task_id:20, completed_rounds:20,
+        recent_rounds:Array.from({length:30}, (_, i) => ({round:i+1,
+          status:i < 20 ? 'passed' : i < 22 ? 'failed' : 'uncertain', status_source:i < 20 ? 'round_log' : undefined}))}};
     const missing = {id:missingId, kind:'board-test', state:'completed', result:{case_name:'Expired fixture'}};
     const raw = round => '\u001b[31mDECKLAB-CASE ' + localId + ' ' + round + ' raw ' + round + '\r\nsecond line\r\n';
     window.fetch = (resource, init) => {
@@ -46,7 +52,8 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       }
       if (url.pathname === '/api/board-test-cases') return Promise.resolve(Response.json({cases:[]}));
       if (url.pathname === '/api/hardware' && query.test_cases) return Promise.resolve(Response.json({test_cases:['rtc-wake']}));
-      if (url.pathname === '/api/tasks' && query.target_serial) return Promise.resolve(Response.json({tasks:[local, team, missing]}));
+      if (url.pathname === '/api/tasks' && query.target_serial) return Promise.resolve(Response.json({tasks:[local, team, missing, partial]}));
+      if (url.pathname === '/api/task' && query.id === partialId) return Promise.resolve(Response.json({task:partial}));
       if (url.pathname === '/api/task' && query.id === localId) return Promise.resolve(Response.json({task:local}));
       if (url.pathname === '/api/task' && query.id === missingId)
         return Promise.resolve(Response.json({error:'fixture execution no longer available'},{status:404}));
@@ -66,10 +73,16 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       }
       if (url.pathname === '/api/team-test-cases' && query.view === 'round') {
         fixture.requests.push({path:url.pathname,...query});
+        if (query.task_id === partialId) return Promise.resolve(Response.json({
+          round:partial.result.recent_rounds[Number(query.round)-1],
+          commands:query.round === '21' ? [{id:'fixture-stage',round:21,kind:'serial-command',phase:'upload',
+            command:'stage fixture',state:'failed',wait_rx_bytes:9}] : [],logs:[]}));
         if (++fixture.teamReads === 1) return Promise.resolve(Response.json({error:'fixture first read failed'},{status:503}));
         return Promise.resolve(Response.json({
           round:{round:1,started_at:'2026-09-21 10:00:00',ended_at:'2026-09-21 10:00:04'},
-          commands:[{id:'fixture-receipt',round:1,kind:'ssh-command',phase:'execute',
+          commands:[{id:'fixture-network',scope:'reservation',kind:'ssh-command',phase:'network',exit_code:0,
+            command_redacted:true,output_redacted:true,command:'unused command',stdout:'unused output',stderr:'unused error'},
+            {id:'fixture-receipt',round:1,kind:'ssh-command',phase:'execute',
             exit_code:0,command:'true',stdout:'fixture stdout',stderr:'fixture stderr',identity_channel:'uart',login_source:'profile'}],
           script:{stdin_size:18, script_preview:'printf fixture',stdin_sha256:'a'.repeat(64)},
           script_url:'https://example.test/team/plan.sh',
@@ -79,7 +92,7 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       }
       return original(resource, init);
     };
-  }, localId, teamId, missingId);
+  }, localId, teamId, missingId, partialId);
   const selectRun = id => inPage(id => {
     const history = document.querySelector('#board-tests-history');
     history.value = id;
@@ -134,7 +147,8 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
     const details = await text('#board-tests-command-results');
     for (const marker of ['执行脚本','退出码 0','fixture-receipt','fixture stdout','fixture stderr','fixture parallel UART',
       'fixture platform report','printf fixture','板号核对通道 · UART 串口','SSH 登录来源 · DeckLab 默认配置',
-      '串口归档预览已截断']) assert.match(details, new RegExp(marker));
+      '串口归档预览已截断','网络准备与检查','已隐藏含无线凭据的命令','已隐藏可能含无线凭据的输出']) assert.match(details, new RegExp(marker));
+    assert.doesNotMatch(details, /unused (command|output|error)/);
     const links = await inPage(() => {
       const link = document.querySelector('#board-tests-command-results a');
       return [link.href, link.target, link.rel];
@@ -149,6 +163,19 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
     assert.equal(await text('#board-tests-command-results'),'');
     await selectRun(teamId);
     await show('#board-tests-command-results','fixture stdout');
+    await selectRun(partialId);
+    await show('#board-tests-result','通过 20 轮 / 30');
+    assert.match(await text('#board-tests-result'), /团队测试未通过/);
+    await show('#board-tests-log-title','第 21 轮');
+    await show('#board-tests-command-results','超时前收到 9 字节');
+    assert.match(await text('#board-tests-command-results'), /未收到完整退出回执/);
+    assert.doesNotMatch(await text('#board-tests-command-results'), /检查主机串口和 USB 连接/);
+    assert.deepEqual(await inPage(() => ['passed','failed','uncertain'].map(state =>
+      document.querySelectorAll('#board-tests-rounds [data-state="'+state+'"]').length)), [20,2,8]);
+    await click('#board-tests-rounds button[data-round="20"]');
+    await show('#board-tests-log-note','已核对 TitanX 本轮日志');
+    assert.deepEqual(await inPage(id => boardRoundFixture.requests.filter(r => r.task_id === id).map(r => r.round),
+      partialId), ['21','20']);
     await click('#board-tests-close');
     await until(() => evaluate("!document.querySelector('#board-tests-dialog').open"), 'close use case library');
     await click('#b-tasks');
@@ -156,7 +183,7 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
     await inPage(() => [...document.querySelectorAll('#d-tasks button')].find(button => button.textContent === '查看轮次').click());
     await show('#board-tests-log','raw 30');
     return {localRange:true, independentArtifact:true, rawCopy:true, olderRoundThroughStation:true, staleRunResponseIgnored:true,
-      teamReceiptsAndChannels:true, safeScriptLink:true, teamRetry:true, expiredRunRecovery:true, taskDrawerEntry:true};
+      teamReceiptsAndChannels:true, partialTeamRounds:true, safeScriptLink:true, teamRetry:true, expiredRunRecovery:true, taskDrawerEntry:true};
   } catch (error) {
     const state = await inPage(() => ({
       status:document.querySelector('#board-tests-status')?.textContent,

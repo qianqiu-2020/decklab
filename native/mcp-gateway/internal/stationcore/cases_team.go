@@ -544,25 +544,19 @@ func (c *teamCase) execute(j *job, progress *teamProgress) (object, error) {
 		return nil, e
 	}
 	progress.report("reading-team-results", 0)
-	rounds, e := p.Records(j.s.ctx, *plan, remote)
+	summary, e := p.Results(j.s.ctx, *plan, remote)
 	if e != nil {
 		return nil, e
 	}
-	done := 0
-	for _, row := range rounds {
-		if row["status"] == "passed" {
-			done++
-		}
-	}
-	result["recent_rounds"], result["completed_rounds"] = rounds, done
+	result["recent_rounds"], result["completed_rounds"] = summary.Rounds, summary.Passed
 	if raw, _ := json.Marshal(result); len(raw) > 64<<10 {
 		return nil, problem(502, "平台轮次记录过大")
 	}
-	if done != plan.Rounds {
-		progress.report("team-test-incomplete", done)
-		return result, problem(409, "团队测试包含失败、取消或未执行的轮次")
+	if !summary.Success {
+		progress.report("team-test-incomplete", summary.Passed)
+		return result, problem(409, "团队测试未通过，请核对平台作业状态和逐轮结果")
 	}
-	progress.report("team-test-completed", done)
+	progress.report("team-test-completed", summary.Passed)
 	return result, nil
 }
 

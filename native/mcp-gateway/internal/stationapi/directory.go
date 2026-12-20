@@ -44,8 +44,17 @@ func fields(row Object, names []string) Object {
 	return out
 }
 
+// An active capture and a recent host-side poll do not verify the receiver.
+// Keep normal pages compact and only carry the current attachment's warning.
+func copySerialWarning(out, row Object) {
+	if since := obj(row, "serial_health")["no_rx_since"]; since != nil && row["alive"] == true {
+		out["serial_health"] = Object{"no_rx_since": since}
+	}
+}
+
 func compactDevice(row Object) Object {
 	out := fields(row, compactFields)
+	copySerialWarning(out, row)
 	if links, ok := row["links"].(Object); ok {
 		states := Object{}
 		for name, v := range links {

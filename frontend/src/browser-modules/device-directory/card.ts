@@ -73,7 +73,9 @@ export function cardContent(d: Board, props: CardOptions): CardProps {
     ? observation.identity_verified ? 'BMC 可达，管理记录已匹配' : 'BMC 可达，未能匹配管理记录'
     : '未确认 BMC 可达');
   var status: string, tone: CardProps['tone'];
-  if (props.healthFailed) { status = '探测异常'; tone = 'dead'; }
+  const silent = d.alive && d.serial_health?.no_rx_since;
+  if (silent) { status = '串口无回传'; tone = 'pending'; }
+  else if (props.healthFailed) { status = '探测异常'; tone = 'dead'; }
   else if (props.flashOnly) { status = 'USB 下载模式'; tone = 'flash'; }
   else if (d.controller) { status = '板卡控制器'; tone = d.alive ? 'live' : 'dead'; }
   else if (d.management && !d.alive) {
@@ -110,7 +112,9 @@ export function cardContent(d: Board, props: CardOptions): CardProps {
     serial:d.serial ? 'SN ' + d.serial : d.by_path || (d.controller ? '' : '尚未绑定开发板序列号'),
     boardId:d.serial && d.key !== d.label ? d.key : '', flashAge:props.flashAge,
     addresses:(inf.ips || []).map(function (x) { return x.split(' ')[1].split('/')[0]; }).join(' '),
-    rescueNote:d.rescue_note, logError:d.log_error, healthError:props.healthFailed ? d.serial_health?.reason || '' : null,
+    rescueNote:d.rescue_note, logError:d.log_error,
+    healthError:silent ? translate('采集器在线，串口命令发出后一直未收到数据。')
+      : props.healthFailed ? d.serial_health?.reason || '' : null,
     identityWarning, managementNote:managementNote ? translate(managementNote) : '', portAlias:props.portAlias,
   };
 }

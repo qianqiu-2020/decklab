@@ -250,7 +250,7 @@ func TestSetupLoginLogoutAndCookieBoundaries(t *testing.T) {
 	}
 	call(t, s, form("/setup"), 403)
 	cookie := w.Result().Cookies()[0]
-	if cookie.Name != "decklab_admin" || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 8*3600 {
+	if cookie.Name != "decklab_admin" || cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 48*3600 {
 		t.Fatal("cookie scope")
 	}
 	check := request("/api/access", "")
@@ -268,9 +268,16 @@ func TestSetupLoginLogoutAndCookieBoundaries(t *testing.T) {
 	logout.AddCookie(cookie)
 	call(t, s, logout, 303)
 	call(t, s, check, 401)
-	after := call(t, s, form("/login?setup=wiring"), 303)
+	login := form("/login?setup=wiring")
+	login.TLS = &tls.ConnectionState{}
+	login.Header.Set("Origin", "https://"+login.Host)
+	after := call(t, s, login, 303)
 	if after.Header().Get("Location") != "/?setup=wiring" {
 		t.Fatal("lost onboarding step")
+	}
+	secure := after.Result().Cookies()[0]
+	if secure.Name != "decklab_tls_admin" || !secure.Secure || !secure.HttpOnly || secure.SameSite != http.SameSiteStrictMode || secure.MaxAge != 48*3600 {
+		t.Fatal("HTTPS login cookie scope")
 	}
 }
 

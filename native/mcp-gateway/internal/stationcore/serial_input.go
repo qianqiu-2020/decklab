@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationshell"
 )
 
@@ -19,12 +20,12 @@ func (j *job) stageSerialInput(c console, input *commandInput, receipt, result o
 		if e != nil {
 			return nil, e
 		}
-		preview, e := io.ReadAll(io.LimitReader(reader, 65536))
+		preview, e := io.ReadAll(io.LimitReader(reader, stationartifact.ChunkLimit))
 		reader.Close()
 		if e != nil {
 			return nil, e
 		}
-		receipt["script_preview"] = string([]rune(string(preview)))
+		receipt["script_preview"] = commandPreview(preview)
 	}
 	receipt["stdin_size"], receipt["stdin_sha256"], receipt["stdin_path"] = file.Size, file.SHA256, path
 	receipt["serial_window"] = object{"connection_id": c.a.id, "start_off": c.a.stream.cursor()}

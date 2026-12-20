@@ -57,7 +57,7 @@ func (f *apiFixture) serialArgs(t *testing.T) object {
 	return args
 }
 func TestJobSerialReceipt(t *testing.T) {
-	for _, outcome := range []string{"observed", "timeout", "cancel", "interrupt"} {
+	for _, outcome := range []string{"observed", "timeout", "partial", "cancel", "interrupt"} {
 		t.Run(outcome, func(t *testing.T) {
 			f := apiStation(t, false)
 			args := f.serialArgs(t)
@@ -84,6 +84,8 @@ func TestJobSerialReceipt(t *testing.T) {
 			switch outcome {
 			case "observed":
 				f.v.feed(t, "__SD_B_"+frame[1]+"__\r\nhello\r\n__DECKLAB_SERIAL_RC_"+rc[1]+"__:7\r\n\r\n__SD_E_"+frame[1]+"__\r\n# ")
+			case "partial":
+				f.v.feed(t, "echo only")
 			case "interrupt":
 				row := f.call(t, "devices", nil, 200)["devices"].([]any)[0].(object)
 				op := row["operation"].(object)
@@ -106,6 +108,21 @@ func TestJobSerialReceipt(t *testing.T) {
 				}
 			} else if task["state"] == "completed" || receipt["state"] != "unconfirmed" || result["cleanup_confirmed"] != false {
 				t.Fatal("lost uncertainty", task["state"], task["error"], receipt["state"])
+			}
+			var want any
+			switch outcome {
+			case "timeout":
+				want = float64(0)
+			case "partial":
+				want = float64(len("echo only"))
+			}
+			if receipt["wait_rx_bytes"] != want {
+				t.Fatalf("wait_rx_bytes = %v, want %v", receipt["wait_rx_bytes"], want)
+			}
+			device := f.call(t, "devices", nil, 200)["devices"].([]any)[0].(object)
+			silent := child(device, "serial_health")["no_rx_since"] != nil
+			if device["alive"] != true || silent != (outcome == "timeout") {
+				t.Fatal("capture liveness confused with command response", child(device, "serial_health"))
 			}
 			if replay := f.call(t, "task-start", args, 202)["task"].(object); replay["id"] != id {
 				t.Fatal("different terminal task")

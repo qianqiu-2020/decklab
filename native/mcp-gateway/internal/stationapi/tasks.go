@@ -85,6 +85,16 @@ func (s *Session) ListTasks(ctx context.Context, a Attachment, args Object) (Obj
 	return a.WithSelection(result), nil
 }
 
+// A withheld command can still have an observed exit. Keep these fields
+// together without carrying the original command, output or lease tag.
+func copyCommandStatus(summary, data Object) {
+	for _, key := range []string{"serial_receipt", "ssh_receipt", "adb_receipt"} {
+		if receipt := obj(data, key); receipt != nil {
+			summary[key] = fields(receipt, []string{"state", "exit_code", "error", "command_redacted", "output_redacted", "wait_rx_bytes"})
+		}
+	}
+}
+
 // Keep receipt field paths stable in lists. Output, plans and per-round
 // evidence belong to get_task, not every refresh of the task history.
 func taskListRow(task Object) Object {
@@ -102,11 +112,7 @@ func taskListRow(task Object) Object {
 			"write_result", "verify_result", "boot_result", "recovery_required",
 			"source", "case_id", "case_code", "platform_task_id", "completed_rounds", "execution_mode",
 		})
-		for _, key := range []string{"serial_receipt", "ssh_receipt", "adb_receipt"} {
-			if receipt := obj(data, key); receipt != nil {
-				summary[key] = fields(receipt, []string{"state", "exit_code", "error"})
-			}
-		}
+		copyCommandStatus(summary, data)
 		row["result"] = summary
 	}
 	if flash := obj(task, "flash"); flash != nil {
@@ -137,6 +143,7 @@ func taskView(result Object, compact bool) Object {
 	if (task["kind"] == "team-plan" || task["kind"] == "board-test") && data["source"] == "titanx" {
 		summary = fields(data, []string{"source", "case_id", "case_code", "platform_task_id", "completed_rounds", "target", "execution_mode", "script_sha256", "visual_sha256"})
 	}
+	copyCommandStatus(summary, data)
 	if observation, found := obj(data, "control")["observation"]; found {
 		summary["control"] = Object{"observation": observation}
 	} else if observation, ok := data["observation"].(string); ok {

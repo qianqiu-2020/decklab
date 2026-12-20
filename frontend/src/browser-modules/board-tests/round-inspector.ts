@@ -116,7 +116,8 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
       return;
     }
     const taskId = task.id;
-    const summary = [roundStates[row.status], row.reason].filter(Boolean).join(' · ');
+    const logVerified = result.source === 'titanx' && row.status === 'passed' && row.status_source === 'round_log';
+    const summary = [roundStates[row.status], logVerified && '已核对 TitanX 本轮日志', row.reason].filter(Boolean).join(' · ');
     view.commands = (row.command_results || []).map(step =>
       '命令 ' + step.index + ' ' + (roundStates[step.status] || '未执行')
       + (step.expected_matched === true ? '（匹配串口）' : ''));

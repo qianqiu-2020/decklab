@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 module.exports = async function commandReceipt({evaluate, rpc, until, boardKey, serial}) {
   await rpc('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
     const fetch = window.fetch.bind(window);
-    const fixture = window.commandReceiptFixture = {serialReads:[], recoveries:[], watchRequests:[]};
+    const fixture = window.commandReceiptFixture = {serialReads:[], recoveries:[], watchRequests:[], silent:true};
     const adb = {id:'adb-receipt-fixture',kind:'adb-command',state:'running',result:{adb_receipt:{
       command:'id',state:'running',serial_window:{connection_id:'old-capture',start_off:100},
     }}};
@@ -17,14 +17,25 @@ module.exports = async function commandReceipt({evaluate, rpc, until, boardKey, 
     const uart = {id:'serial-receipt-fixture',kind:'serial-command',state:'completed',result:{serial_receipt:{
       command:'uname',state:'exited',exit_code:0,stdout:'Linux',stderr:'should stay hidden',
     }}};
+    const timedOut = {...uart,id:'silent-command',state:'failed',outcome:'unknown',
+      progress:{phase:'waiting-probe-response'},result:{serial_receipt:{state:'unconfirmed',wait_rx_bytes:0}}};
+    const protectedCommand = {...uart,id:'masked-receipt-fixture',result:{serial_receipt:{
+      state:'exited',exit_code:7,command_redacted:true,output_redacted:true,
+      command:'withheld command',stdout:'withheld echo',stderr:'withheld details',stdout_artifact_id:'withheld-log',
+      serial_window:{connection_id:'masked',start_off:300},
+    }}};
     window.prompt = () => '  confirmed original process stopped  ';
     window.fetch = (input, options) => {
       const url = new URL(input instanceof Request ? input.url : input, location.href);
-      if (sessionStorage.getItem('test-port-receipt') && url.pathname === '/api/devices')
+      if (url.pathname === '/api/devices')
         return fetch(input,options).then(async response => {
           const data = await response.json();
           const row = data.devices.find(d => d.key === ${JSON.stringify(boardKey)});
-          if (row) Object.assign(row,{management_mode:'port',serial:'',needs_provisioning:false,port_alias:'DUT-A'});
+          if (row && sessionStorage.getItem('test-port-receipt')) {
+            Object.assign(row,{management_mode:'port',serial:'',needs_provisioning:false,port_alias:'DUT-A'});
+          } else if (row && fixture.silent) {
+            row.serial_health = {status:'ok',last_success:100,no_rx_since:120};
+          }
           return Response.json(data);
         });
       if (sessionStorage.getItem('test-port-receipt') && url.pathname === '/api/tasks' && url.searchParams.get('limit') === '11') {
@@ -39,7 +50,7 @@ module.exports = async function commandReceipt({evaluate, rpc, until, boardKey, 
       if (url.pathname === '/api/access') return fetch(input, options).then(async response =>
         Response.json({...await response.json(),board_recovery_authorized:true}));
       if (url.pathname === '/api/tasks' && url.searchParams.get('limit') === '11')
-        return Promise.resolve(Response.json({tasks:[adb,ssh,uart]}));
+        return Promise.resolve(Response.json({tasks:[adb,ssh,uart,protectedCommand,timedOut]}));
       if (url.pathname === '/api/task' && url.searchParams.get('id') === adb.id) {
         fixture.watchRequests.push(Object.fromEntries(url.searchParams));
         return new Promise(resolve => {
@@ -77,6 +88,10 @@ module.exports = async function commandReceipt({evaluate, rpc, until, boardKey, 
     document.querySelector(${JSON.stringify(board)}).click(); document.getElementById('b-tasks').click();`);
   await until(() => evaluate(`Boolean(commandButton('ADB 回执') && commandButton('SSH 回执') && commandButton('串口回执'))`),
     'command tasks accessible in history');
+  assert.ok(await evaluate(`document.querySelector('#d-serial-warning')?.textContent.includes('串口无回传') &&
+    document.querySelector(${JSON.stringify(board)}).textContent.includes('采集器在线')`));
+  await evaluate('commandReceiptFixture.silent=false');
+  await until(() => evaluate("!document.querySelector('#d-serial-warning')"), 'new bytes clear only the live warning');
   await evaluate(`commandButton('ADB 回执').click(); window.savedOriginal = commandNode('original');
     commandNode('original').querySelector('summary').click(); commandNode('read-serial').click();`);
   await until(() => evaluate(`commandNode('status').textContent.includes('等待 ADB 回执') &&
@@ -101,7 +116,8 @@ module.exports = async function commandReceipt({evaluate, rpc, until, boardKey, 
 
   await evaluate(`commandNode('dialog').querySelector('form[method="dialog"] button').click(); commandButton('SSH 回执').click();`);
   await until(() => evaluate(`commandNode('title').textContent.includes('SSH') && !commandNode('recover').hidden`), 'recoverable SSH receipt');
-  assert.ok(await evaluate(`commandNode('status').textContent.includes('客户端退出码 255') &&
+  assert.ok(await evaluate(`commandNode('recover').textContent === '确认命令已停止' &&
+    commandNode('status').textContent.includes('客户端退出码 255') &&
     commandNode('stdout').textContent.includes('省略 5 字节') && commandNode('stderr').textContent === 'fixture error'`));
   await evaluate(`commandNode('recover').click(); commandNode('recover').click();`);
   assert.ok(await evaluate(`commandNode('recover').disabled`));
@@ -115,6 +131,16 @@ module.exports = async function commandReceipt({evaluate, rpc, until, boardKey, 
   assert.ok(await evaluate(`commandNode('title').textContent.includes('串口') &&
     commandNode('output-title').textContent === '串口输出' && commandNode('error-output').hidden &&
     commandNode('stdout').textContent === 'Linux' && commandNode('read-serial').disabled`));
+  await evaluate(`commandNode('dialog').querySelector('form[method="dialog"] button').click();
+    Array.from(document.querySelectorAll('#d-tasks button')).filter(b=>b.textContent==='串口回执')[1].click();`);
+  assert.ok(await evaluate(`commandNode('status').textContent.includes('板端退出码 7') &&
+    commandNode('text').textContent.includes('已隐藏') && commandNode('stdout').textContent.includes('已隐藏') &&
+    !commandNode('dialog').textContent.includes('withheld') && !commandNode('dialog').querySelector('a[download]') &&
+    commandNode('read-serial').disabled`));
+  await evaluate(`commandNode('dialog').querySelector('form[method="dialog"] button').click();
+    Array.from(document.querySelectorAll('#d-tasks button')).filter(b=>b.textContent==='串口回执')[2].click();`);
+  assert.ok(await evaluate(`commandNode('status').textContent.includes('超时前收到 0 字节') &&
+    commandNode('status').textContent.includes('板端执行结果未知') && !commandNode('status').textContent.includes('板端退出码')`));
   await evaluate(`commandNode('open-logs').click()`);
   assert.ok(await evaluate(`!commandNode('dialog').open`));
   await evaluate("sessionStorage.setItem('test-port-receipt','1')");
@@ -131,5 +157,5 @@ module.exports = async function commandReceipt({evaluate, rpc, until, boardKey, 
   await evaluate("sessionStorage.removeItem('test-port-receipt')");
   return {all_three_transports:true, live_receipt_preserves_expansion:true, stale_serial_window_ignored:true,
     correctly_scoped_serial_pages:true, split_utf8_decoded:true, recovery_deduplicated:true, original_log_entry:true,
-    pinned_serial_case_receipt:true};
+    pinned_serial_case_receipt:true, masked_output_and_command:true, serial_silence_and_late_rx:true};
 };

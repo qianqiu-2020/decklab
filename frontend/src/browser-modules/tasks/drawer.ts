@@ -137,7 +137,7 @@ export function createTaskDrawer(options: TaskUIOptions) {
       + (route ? ' · ' + route : '') + (task.cancel_requested ? ' · 已请求取消' : '');
     const output = errorMessage(task.error) || (result.artifact ? result.artifact.name + ' · ' + result.artifact.size + ' B'
       : result.sid ? '会话 ' + result.sid : result.serial ? 'SN ' + result.serial
-      : result.path ? result.path + ' · ' + result.size + ' B' : '') || phaseLabel(reported.phase) || reported.phase || '';
+      : result.path ? result.path + ' · ' + result.size + ' B' : '') || phaseLabel(reported.phase, task.kind) || reported.phase || '';
     const running = active(task);
     const total = reported.total;
     const measurable = typeof total === 'number' && total > 0;

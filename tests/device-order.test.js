@@ -392,6 +392,51 @@ test('status order refreshes legacy saved positions and the combined filter trac
   assert.deepEqual(reopened.order(),[port.key,'B','A','H']);
 });
 
+test('status choices survive a reload without saving the search or changing the sort', async () => {
+  const storage = new Map(), devices = [board('A'), board('H', {alive:false, state:'offline'}), pending('usb')];
+  let h = harness(storage);
+  await h.poll(devices);
+  const sort = h.byId('device-sort');
+  sort.value = 'manual'; sort.emit('change');
+  for (const [value, visible] of [
+    ['active', ['A', 'pending-usb']], ['pending', ['pending-usb']], ['online', ['A']],
+    ['offline', ['H']], ['all', ['A', 'H', 'pending-usb']],
+  ]) {
+    const filter = h.byId('device-filter'), search = h.byId('device-search');
+    filter.value = value; filter.emit('change');
+    search.value = 'no match'; search.emit('input');
+    assert.deepEqual(h.order(), []);
+    h = harness(storage);
+    assert.equal(h.byId('device-filter').value, value);
+    assert.equal(h.byId('device-search').value, '');
+    assert.equal(h.byId('device-sort').value, 'manual');
+    await h.poll(devices);
+    assert.deepEqual(h.order(), visible);
+  }
+});
+
+test('count buttons and clear persist, but opening pending ports only affects the current view', async () => {
+  const storage = new Map(), devices = [board('A'), pending('usb')];
+  const h = harness(storage);
+  await h.poll(devices);
+  h.byId('count-online').parentElement.click();
+  h.controller.showPending();
+  assert.deepEqual(h.order(), ['pending-usb']);
+  await h.poll([...devices, board('B')]);
+  const reopened = harness(storage);
+  await reopened.poll(devices);
+  assert.deepEqual(reopened.order(), ['A']);
+  reopened.byId('count-online').parentElement.click();
+  assert.equal(harness(storage).byId('device-filter').value, 'all');
+  reopened.byId('count-history').parentElement.click();
+  const empty = harness(storage);
+  await empty.poll(devices);
+  assert.deepEqual(empty.order(), []);
+  assert.equal(empty.byId('device-clear-filters').hidden, false);
+  empty.byId('device-clear-filters').click();
+  assert.equal(harness(storage).byId('device-filter').value, 'all');
+});
+
 test('a filtered manual move starts from the displayed status order and keeps hidden slots', async () => {
   const h=harness(), archived=board('H',{alive:false,state:'offline'}), port=pending('new');
   await h.poll([archived,board('A'),board('B'),port]);
@@ -1185,9 +1230,10 @@ test('filtered preview preserves hidden slots and horizontal layouts use the x m
 });
 
 test('external drops and corrupted or unavailable browser storage cannot break discovery', async () => {
-  const badStorage = new Map([['decklab.device-order.v1', '{malformed']]);
+  const badStorage = new Map([['decklab.device-order.v1', '{malformed'], ['decklab.device-filter.v1', 'unknown']]);
   const h = harness(badStorage);
   await h.poll([board('A'), board('B')]);
+  assert.equal(h.byId('device-filter').value, 'all');
   h.cards()[0].emit('drop', { dataTransfer: { getData: () => 'board:B' } });
   assert.deepEqual(h.order(), ['A', 'B']);
   const unavailable = { get: () => { throw new Error('private'); }, set: () => { throw new Error('private'); } };
@@ -1195,6 +1241,11 @@ test('external drops and corrupted or unavailable browser storage cannot break d
   await privatePage.poll([board('A'), board('B')]);
   privatePage.move('B', 'up');
   assert.deepEqual(privatePage.order(), ['B', 'A']);
+  const filter = privatePage.byId('device-filter');
+  filter.value = 'pending'; filter.emit('change');
+  assert.deepEqual(privatePage.order(), []);
+  await privatePage.poll([board('A'), pending('usb')]);
+  assert.deepEqual(privatePage.order(), ['pending-usb']);
 });
 
 test('device shortcut capture ignores IME and AltGraph, and protects editable targets and modal dialogs', () => {

@@ -48,11 +48,23 @@ const stages = {...sshRestorePhases, 'checking-probe-settings':'检查探测设�
   'creating-team-plan':'正在创建 TitanX 计划', 'verifying-team-plan':'正在核对 TitanX 计划、用例和板卡',
   'starting-team-plan':'正在请求 TitanX 启动计划', 'waiting-team-plan':'已启动，等待 TitanX 返回原计划结果',
   'reading-team-results':'正在读取 TitanX 各轮结果', 'team-test-completed':'TitanX 全部轮次通过',
-  'team-test-incomplete':'TitanX 存在失败、取消或未执行的轮次', 'team-plan-not-started':'未启动 TitanX 计划',
+  'team-test-incomplete':'TitanX 计划未通过，请核对逐轮结果', 'team-plan-not-started':'未启动 TitanX 计划',
   'team-plan-unconfirmed':'尚未确认 TitanX 原计划是否结束', 'team-plan-stopped':'TitanX 计划已取消或中断',
   'team-results-unconfirmed':'TitanX 计划已结束，轮次结果待核对',
   'board-test-round':'正在执行用例轮次', 'board-test-completed':'用例轮次已结束'};
-export function phaseLabel(phase?: string) { return lookup(stages, phase); }
+export function phaseLabel(phase?: string, kind?: string) {
+  if (kind === 'serial-command') {
+    if (phase === 'sending-probe') return '发送串口命令';
+    if (phase === 'waiting-probe-response') return '等待串口命令回执';
+  }
+  return lookup(stages, phase);
+}
+export function serialWaitLabel(received?: number) {
+  if (received === undefined || !Number.isSafeInteger(received) || received < 0) return '';
+  const t = (s: string) => window.DeckLabI18n?.translate(s) || s;
+  const count = t('串口命令已写出，超时前收到 {bytes} 字节。').replace('{bytes}', String(received));
+  return count + ' ' + t(received === 0 ? '板端执行结果未知，请检查主机串口和 USB 连接。' : '未收到完整退出回执，板端执行结果未知。');
+}
 const loginSources = {key:'DeckLab 工位密钥', saved:'DeckLab 本板已保存账号', profile:'DeckLab 默认配置', job:'TitanX 作业账号'};
 export function sshLoginLabel(source?: string) {
   const label = lookup(loginSources, source);

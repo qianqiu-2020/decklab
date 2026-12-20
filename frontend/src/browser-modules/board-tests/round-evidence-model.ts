@@ -10,12 +10,15 @@ export interface LocalRoundEvidence {
 }
 
 export interface TeamCommand extends Receipt {
+  wait_rx_bytes?: number;
   scope?: string;
   phase?: string;
   kind: ReceiptKind;
   identity_channel?: string;
   login_source?: 'key' | 'saved' | 'profile' | 'job';
   command: string;
+  command_redacted?: boolean;
+  output_redacted?: boolean;
   stdout?: string;
   stderr?: string;
   stdout_truncated_bytes?: number;

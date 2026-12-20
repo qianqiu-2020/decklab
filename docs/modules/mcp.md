@@ -106,6 +106,8 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
    用同一授权调用 `get_team_test_round(device, task_id, round_number)` 查看本轮记录。再次查看详情或运行时用返回的 `case_id`，修改定义时用 `case_code`。`round.task_case_id` 仅标识这次计划中的用例。旧回执没有 `case_id` 时，按名称查询用例库，再核对编号。脚本用例结束后可以查看命令、标准输出和同期串口。个人脚本回执的 `target` 表示本轮执行位置（`board` 为板端，`pc` 为上位机），`script_sha256` 标识当时的脚本版本。旧任务可能没有 `target`，不可从 SSH、ADB 等命令通道推断执行位置。在原平台配置下可用 `plan_url` 打开个人计划。个人图形用例在执行中可能只有开始日志。打开 `plan_url`，在轮次旁选择「实时观看」，结束后可通过「查看最近一轮过程」查看平台已保存的回放。首条日志到达前可能返回 404。`pending=true` 表示仍在等待最终回执，日志中的文字不决定通过与否。
 4. 用相同的板卡和 `get_task(device, task_id)` 查看进度。若提交回执丢失，用 `get_task(device=device, request_id=request_id)` 找回原任务。完成后，`compact=true` 保留用例库编号 `result.case_id`、用例编码 `result.case_code` 和计划编号 `result.platform_task_id`。需要逐轮结果时，读取完整回执的 `result.recent_rounds` 或调用 `get_team_test_round`。
 
+若 `get_task` 或 `get_team_test_round` 返回 `command_redacted=true` 或 `output_redacted=true`，说明命令或输出因可能含无线凭据而隐藏。请按任务编号、状态和退出码判断结果。输出为空不能证明执行成功。串口暂存超时后请查原任务，勿重新派发或自行解除整板预约。
+
 **在 DeckLab 复测同一条团队图形用例**。主用户或板卡维护者先用 `get_team_test_case` 指定板卡、当前连接和用例编号，核对评审状态、操作和预期。确认个人接入、已登录的桌面和图形权限可用。再通过 `list_visual_cases` 读取本地目录版本。以编号 42 为例，调用 `start_visual_case_run` 时传入以下参数。
 
 - `device`、`connection_id`、新的 `run_id` 和本地目录 `revision`。
@@ -591,6 +593,8 @@ Windows 只有 COM 名时，默认 `port_addressable=false`。管理员明确启
 老化测试需要逐行检查异常时，为每个连接和启动单独保存 `off` 和未结束的半行。在处理完一页后更新游标，即使 `more=false` 也保留它。下一轮有新证据时从该位置续读，同一页只处理一次。保留命中的异常和计数即可。启动编号变化时单独核对新启动，切勿把旧游标套在新启动上。
 
 同时核对占用时，调用 `read_boot(device="k1", connection_id="link1", boot_id="boot-…", offset=8192, include_status=true)` 或 `list_tasks(device="k1", include_status=true)`。返回的 `device_status` 是查询开始时的当前设备快照，含板号、连接、在线状态以及工位提供的公开 `input_owner`。缺少该字段时不能认定空闲。核对占用范围、代次和有效期后再决定是否继续。快照不能作为历史任务的板卡身份或写入授权。`read_boot` 的 `connection_id` 只核对当前连接，`archive_connection` 才选择历史采集。`list_tasks` 的 `connection_id` 仍会筛选任务，在请求状态时还会核对当前连接。
+
+串口的 `alive=true` 表示工位仍在采集。若 `list_devices`、`read_terminal` 或 `device_status` 中有 `serial_health.no_rx_since`，该连接自一条超时的串口命令发出后还没有收到数据。请查主机串口和 USB 连接，并用 `get_task` 核对原任务。即使 `compact=true`，也能在 `result.serial_receipt.wait_rx_bytes` 看到从开始写出这一条命令到超时的接收字节数。0 表示没有数据，缺少字段表示没有这项统计。收到字节也可能只是回显，不能据此判断执行结果或重发命令。
 
 `send_input` 成功只代表服务收到了输入，不代表命令执行完成。它适合 Buildroot、BusyBox、
 U-Boot、RTOS 以及自定义终端；服务不会给这些终端添加 shell 语法。

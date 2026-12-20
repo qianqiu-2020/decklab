@@ -2208,6 +2208,36 @@ test('hourly serial probe failures remain visible on device cards until recovery
   assert.ok(card.textContent.includes('在线'));
 });
 
+test('serial silence is distinct from capture liveness and clears with new data or a new connection', async () => {
+  const h = harness();
+  const device = {key:'A', label:'A', serial:'SN-A', connection_id:'one', alive:true, state:'online',
+    last_rx:10, last_health_check:30, serial_health:{status:'ok', last_success:9}};
+  h.take('/api/devices').resolve({devices:[device]});
+  await drain();
+  h.select('A');
+  const refresh = async board => {
+    h.intervals.find(interval => interval.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:[board]});
+    await drain();
+  };
+  const check = expected => {
+    const card = h.get('grid').children[0], title = h.get('terminal-board-identity');
+    assert.equal(card.textContent.includes('串口无回传'), expected);
+    assert.equal(card.textContent.includes('采集器在线'), expected);
+    assert.equal(title.textContent.includes('串口无回传'), expected);
+  };
+  check(false);
+  const silent = {...device, serial_health:{...device.serial_health, no_rx_since:15}};
+  await refresh(silent);
+  check(true);
+  await refresh({...device, last_rx:31});
+  check(false);
+  await refresh(silent);
+  check(true);
+  await refresh({...device, connection_id:'two'});
+  check(false);
+});
+
 test('switching pending and confirmed devices never reuses identity details', async () => {
   const h = harness();
   h.take('/api/devices').resolve({ devices: [
@@ -5727,7 +5757,7 @@ test('TitanX plans show the same acknowledged phase in task history and the case
     'creating-team-plan':'正在创建 TitanX 计划', 'verifying-team-plan':'正在核对 TitanX 计划、用例和板卡',
     'starting-team-plan':'正在请求 TitanX 启动计划', 'waiting-team-plan':'已启动，等待 TitanX 返回原计划结果',
     'reading-team-results':'正在读取 TitanX 各轮结果', 'team-test-completed':'TitanX 全部轮次通过',
-    'team-test-incomplete':'TitanX 存在失败、取消或未执行的轮次',
+    'team-test-incomplete':'TitanX 计划未通过，请核对逐轮结果',
   };
   for (const [phase, label] of Object.entries(phases)) assert.equal(h.tasks.phaseLabel(phase), label);
   h.take('/api/tasks').resolve({tasks:[task]}); await drain();
@@ -5774,7 +5804,7 @@ test('TitanX plans show the same acknowledged phase in task history and the case
   assert.ok(summary().includes(phases[reading.progress.phase]));
   assert.doesNotMatch(summary(), /停止原计划|通过/);
   h.fire(h.timer(1000)[0]);
-  const failed = {...reading, state:'failed', error:'团队测试包含失败、取消或未执行的轮次',
+  const failed = {...reading, state:'failed', error:'团队测试未通过，请核对平台作业状态和逐轮结果',
     progress:{...task.progress, phase:'team-test-incomplete', done:1},
     result:{...task.result, completed_rounds:1}};
   h.take('/api/task').resolve({task:failed}); await drain();
@@ -6517,7 +6547,8 @@ test('native diagnostic close clears the report and rejects an earlier dialog re
 
 test('device diagnostics show ADB control and board execution outside serial input ownership', async () => {
   const h = harness(), owner = {scope:'board',actor:'device-agent/987654'};
-  h.take('/api/devices').resolve({devices:[{key:'A',serial:'SN-A',connection_id:'current',alive:true,input_owner:owner}]});
+  h.take('/api/devices').resolve({devices:[{key:'A',serial:'SN-A',connection_id:'current',alive:true,input_owner:owner,
+    last_rx:100, last_health_check:142, serial_health:{status:'ok', last_success:90, no_rx_since:104}}]});
   await drain(); h.select('A');
   const diagnostic = r => new URL(r.url, 'http://fixture').searchParams.get('connection_id') === 'current';
   h.take('/api/sessions', diagnostic).resolve({sessions:[{sid:'serial',kind:'serial'}]});
@@ -6530,8 +6561,32 @@ test('device diagnostics show ADB control and board execution outside serial inp
   await drain();
   const report = h.get('diagnostics-body').textContent;
   assert.match(report, /ADB 控制者 · 123456当前页面/);
+  assert.match(report, /主机采集检查.*最后收到数据/);
+  assert.match(report, /采集器在线，串口命令发出后一直未收到数据。.*主动收发检查往返检查通过/);
   assert.match(report, /板级执行占用设备助手 · 987654/);
   assert.doesNotMatch(report, /串口输入占用/);
+});
+
+test('serial diagnostics separate no bytes, some bytes and older timeouts without a count', async () => {
+  for (const count of [0, 9, undefined]) {
+    const h = harness();
+    h.take('/api/devices').resolve({devices:[{key:'A',serial:'SN-A',connection_id:'current',alive:true}]});
+    await drain(); h.select('A');
+    const task = {id:'check', kind:'serial-command', actor:'web', state:'failed', outcome:'unknown',
+      progress:{phase:'waiting-probe-response', stages:[{phase:'sending-probe',at_ms:1700000000000}]},
+      result:{serial_receipt:{state:'unconfirmed',wait_rx_bytes:count}}};
+    h.take('/api/tasks').resolve({tasks:[task]});
+    await drain();
+    h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
+    h.take('/api/task').resolve({task});
+    await drain();
+    const body = h.get('diagnostics-body').textContent;
+    assert.match(body,/等待串口命令回执/);
+    assert.doesNotMatch(body,/发送探测命令/);
+    assert.equal(body.includes('超时前收到'), count !== undefined);
+    if (count !== undefined) assert.ok(body.includes('超时前收到 ' + count + ' 字节'));
+    assert.equal(body.includes('检查主机串口和 USB 连接'), count === 0);
+  }
 });
 
 test('task diagnostics show original scope, uncertain outcome and recorded execution stages', async () => {

@@ -5,7 +5,6 @@ package stationcore
 import (
 	"bytes"
 	"context"
-	"decklab/mcp-gateway/internal/stationadb"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +13,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationadb"
+	"decklab/mcp-gateway/internal/stationshell"
 )
 
 type inputTarget struct {
@@ -39,7 +41,7 @@ func (t *inputTarget) Run(ctx context.Context, script string, in io.Reader, out,
 }
 func TestCommandInput(t *testing.T) {
 	for _, transport := range []string{"adb", "ssh"} {
-		for _, mode := range []string{"ok", "exit", "corrupt", "preview"} {
+		for _, mode := range []string{"ok", "exit", "corrupt", "preview", "wireless"} {
 			t.Run(transport+"/"+mode, func(t *testing.T) {
 				f := apiStation(t, false)
 				f.ip()
@@ -60,10 +62,15 @@ func TestCommandInput(t *testing.T) {
 				} else {
 					adb.Prepare = func(context.Context, stationadb.Device) (stationadb.Channel, error) { return target, nil }
 				}
-				rec := f.stageNamed(t, "sample.txt", target.body)
-				if mode == "preview" {
-					rec = f.stageNamed(t, "titanx-case-command", target.body)
+				name := "sample.txt"
+				if mode == "preview" || mode == "wireless" {
+					name = "titanx-case-command"
 				}
+				if mode == "wireless" {
+					// The placeholder can be longer than the original short command.
+					target.body = []byte("nmcli -s")
+				}
+				rec := f.stageNamed(t, name, target.body)
 				id := text(rec, "id")
 				if mode == "corrupt" {
 					data := bytes.Repeat([]byte{'x'}, len(target.body))
@@ -94,6 +101,10 @@ func TestCommandInput(t *testing.T) {
 					}
 					if (mode == "preview") != (text(receipt, "script_preview") == string(target.body)) {
 						t.Fatal("wrong script preview scope")
+					}
+					if mode == "wireless" && (receipt["script_preview"] != stationshell.HiddenWirelessCommand ||
+						receipt["output_redacted"] != true || receipt["stdout"] != "" || receipt["command"] != args["command"]) {
+						t.Fatal("sensitive input must hide the preview and output while keeping the wrapper")
 					}
 					if text(receipt["titanx"].(object), "job_id") != "job" {
 						t.Fatal("job attribution lost")

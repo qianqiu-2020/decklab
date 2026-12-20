@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationshell"
@@ -20,6 +21,33 @@ type serialRoundTrip struct {
 	running          bool
 	status, reason   string
 	attempt, success float64
+	silent           atomic.Pointer[serialCommandWindow]
+}
+
+type serialCommandWindow struct {
+	sentAt float64
+	start  int64
+}
+
+// Count bytes on this attachment only. A shell check, stdin upload or an
+// earlier case step can have produced input before the actual command.
+func (a *attachment) commandTimeout(w serialCommandWindow) int64 {
+	received := a.bytes.Load() - w.start
+	if received == 0 {
+		a.roundTrip.silent.Store(&w)
+	}
+	return received
+}
+
+// Host-side polling can stay healthy with a stalled receiver. Only an
+// actual byte clears the live notice. Never change an archived receipt.
+func (a *attachment) noRXSince() float64 {
+	if a != nil {
+		if w := a.roundTrip.silent.Load(); w != nil && a.bytes.Load() == w.start && !a.stopping.Load() {
+			return w.sentAt
+		}
+	}
+	return 0
 }
 
 func (a *attachment) serialHealth() object {
@@ -37,7 +65,11 @@ func (a *attachment) serialHealth() object {
 	if !h.due.IsZero() {
 		next = float64(h.due.UnixNano()) / 1e9
 	}
-	return object{"running": h.running, "status": status, "reason": h.reason, "last_attempt": h.attempt, "last_success": h.success, "next_check": next}
+	out := object{"running": h.running, "status": status, "reason": h.reason, "last_attempt": h.attempt, "last_success": h.success, "next_check": next}
+	if since := a.noRXSince(); since > 0 {
+		out["no_rx_since"] = since
+	}
+	return out
 }
 func (h *serialRoundTrip) claim(now time.Time) bool {
 	h.mu.Lock()

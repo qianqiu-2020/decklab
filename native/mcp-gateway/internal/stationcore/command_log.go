@@ -145,6 +145,10 @@ func (s *Station) taskOutput(r request, t *stationtask.TaskReceipt) (object, err
 		if e != nil {
 			return nil, problem(400, "invalid command output offset")
 		}
+		if hiddenCommand(receipt) && receipt["titanx"] != nil {
+			result[name] = commandPage(offset, nil, false, false)
+			continue
+		}
 		if live {
 			result[name] = commandPage(offset, nil, false, false)
 			if j != nil && j.commandLog != nil && receipt["titanx"] != nil {

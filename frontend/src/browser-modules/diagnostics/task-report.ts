@@ -1,6 +1,6 @@
 import {flashPhaseLabels} from '../flashing/evidence/phase-labels';
 import {active, errorMessage, lookup, stateLabel} from '../tasks/client';
-import {taskName, phaseLabel, taskStageTransport, taskTransportRoute} from '../tasks/presentation';
+import {taskName, phaseLabel, serialWaitLabel, taskStageTransport, taskTransportRoute} from '../tasks/presentation';
 import type {SshEnableReceipt, SshKeyRestore, TaskContext} from '../tasks/model';
 import {sshRestoreText} from '../tasks/ssh-restore';
 import {diagnosisCode} from '../control-slots/model';
@@ -47,7 +47,7 @@ export interface Task {
     source_channel?: string;
     destination_channel?: string;
     desktop_route?: string;
-    serial_receipt?: {state?: string};
+    serial_receipt?: {state?: string; wait_rx_bytes?: number};
     adb_receipt?: {state?: string};
     ssh_receipt?: {state?: string};
     ssh_enable_receipt?: SshEnableReceipt;
@@ -75,8 +75,8 @@ const writes = {'not-started':'未写盘', completed:'写入完成', partial:'�
   unknown:'写入结果待核实', 'unknown-or-partial':'可能部分写入，结果待确认', 'partial-or-unknown':'可能部分写入，结果待确认'};
 const verification = {verified:'校验通过', 'not-requested':'未请求', 'not-started':'未开始',
   'not-completed':'未完成', failed:'校验失败', unavailable:'无法校验', skipped:'用户跳过，校验未完成'};
-const stageLabel = (phase?: string) => {
-  const label = phaseLabel(phase) || lookup(flashPhaseLabels, phase);
+const stageLabel = (phase?: string, kind?: string) => {
+  const label = phaseLabel(phase, kind) || lookup(flashPhaseLabels, phase);
   return label ? translate(label) : phase;
 };
 const outcomeStatus = (value?: FlashOperationOutcome) => typeof value === 'string' ? value : value?.status;
@@ -90,7 +90,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   const route = taskTransportRoute(t);
   const state = stateLabel(t.state) || t.state || '状态未知';
   const outcome = known(outcomes, t.outcome);
-  const phase = stageLabel(p.phase);
+  const phase = stageLabel(p.phase, t.kind);
   const result = t.result || {}, dl = result.download || {}, artifact = result.artifact || {};
   const batch = result.operation === 'identify-batch' || !!t.flash?.identify_batch;
   const tone = t.state === 'failed' ? 'error' : t.outcome === 'unknown' || t.state === 'interrupted' ? 'warning'
@@ -103,8 +103,10 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   const restore = result.ssh_key_restore || t.flash?.ssh_key_restore;
   const observation = known({'not-checked':'板卡响应未核对', waiting:'尚未核实刷机 USB 与串口的关联',
     'usb-identity-verified':'已确认刷机 USB 属于当前板卡'}, result.control?.observation);
+  const serialWait = serialWaitLabel(result.serial_receipt?.wait_rx_bytes);
   const facts: Field[] = [
     ['执行结果', outcome], ['板卡序列号', boards.join(' → ')], ['任务通路', route],
+    ['串口接收', serialWait, 'warning'],
     ['批量识别', batch ? translate(batchSummaryText(result)) : ''],
     ['探测进度', batch && progress ? progress.done + ' / ' + progress.total : ''],
     ['发起者', result.collaborator?.name || (t.actor === 'web' ? '网页' : t.actor)],
@@ -201,7 +203,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
     ]);
   }
   const steps = (Array.isArray(p.stages) ? p.stages : []).map(stage => ({
-    label: stageLabel(stage.phase) || stage.phase,
+    label: stageLabel(stage.phase, t.kind) || stage.phase,
     at: stage.at_ms > 0 && Number.isFinite(stage.at_ms) ? stage.at_ms / 1000 : undefined,
     transport: taskStageTransport(t, stage.phase),
     endpoint: stage.endpoint,
@@ -212,6 +214,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
     translate(kindLabel) + ' · ' + id,
     [translate(state), outcome].filter(Boolean).join(' · '),
     route && translate('任务通路') + ' · ' + route,
+    serialWait,
     [time(t.created), time(t.updated)].filter(Boolean).join(' → '),
     ...steps.map(step => [time(step.at), translate(step.label), translate(step.transport)].filter(Boolean).join(' · ')),
   ].filter(Boolean).join('\n');

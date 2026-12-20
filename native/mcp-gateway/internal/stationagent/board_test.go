@@ -10,6 +10,21 @@ import (
 	"testing"
 )
 
+func TestSerialWaitWarningInAgentStatus(t *testing.T) {
+	b := Board{Key: "fixture", ConnectionID: "current"}
+	b.Request = func(_ context.Context, path string, _ Object, post bool) (Object, error) {
+		if post || path != "/api/devices" {
+			t.Fatal("unexpected input or probe")
+		}
+		return Object{"devices": []Object{{"key": b.Key, "connection_id": b.ConnectionID, "alive": true,
+			"serial_health": Object{"no_rx_since": 10, "last_success": 5}}}}, nil
+	}
+	row, err := b.Call(t.Context(), "get_device_status", nil)
+	if err != nil || row["online"] != true || obj(row["serial_health"])["no_rx_since"] != 10 {
+		t.Fatal(row, err)
+	}
+}
+
 func TestAgentBoardCommandNeverRetriesUnknown(t *testing.T) {
 	for _, mode := range []string{"lost", "receipt", "handoff", "not-issued"} {
 		t.Run(mode, func(t *testing.T) {

@@ -50,6 +50,7 @@ func (a Attachment) ObservationStatus(args Object) (Object, error) {
 		return nil, err
 	}
 	status := fields(a.Row, []string{"key", "serial", "connection_id", "state", "alive", "busy"})
+	copySerialWarning(status, a.Row)
 	status["registry_degraded"] = a.registryDegraded
 	if has(a.Row, "input_owner") {
 		lease, err := publicOwner(a.Row)
@@ -117,6 +118,7 @@ func (s *Session) Screen(ctx context.Context, a Attachment, args Object) (Object
 		return nil, errors.New("terminal-output-invalid: Screen belongs to a different terminal")
 	}
 	out := fields(r, []string{"key", "sid", "off", "alive", "terminal_state", "terminal_writable", "input_owner"})
+	copySerialWarning(out, r)
 	snap := obj(r, "terminal_snapshot")
 	available := obj(r, "terminal_state")["managed"] == true && snap != nil
 	out["available"] = available

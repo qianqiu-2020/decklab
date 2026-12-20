@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationshell"
 )
 
 // Match the deployed transport: JSON initialize, 202 notification, SSE tool
@@ -430,6 +432,42 @@ func TestPersonalBoundaries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWirelessCredentialsFilteredBeforeRoundLogClipping(t *testing.T) {
+	line := "fixture marker " + strings.Repeat("-", 8200) + "nmcli device wifi connect sample password example"
+	p := personalFixture(t, func(name string, args object) any {
+		if name == "getTaskOverview" {
+			return exampleOverview(1)
+		}
+		if name != "getTestJobLog" {
+			t.Error("unexpected log query")
+		}
+		return object{"lines": []object{
+			{"caseCode": "TC-1", "round": 1, "time": "09:00", "text": line},
+			{"caseCode": "TC-1", "round": 1, "time": "09:01", "text": "next step"},
+		}, "hasMore": false}
+	})
+	shared := fixturePlatform(t, func(r *http.Request, args object) any {
+		if r.URL.Path != "/api/deviceLog/testJobLog" {
+			t.Error("unexpected platform query")
+		}
+		return []object{
+			{"jobId": "91_1", "caseOnlyId": "3", "round": 1, "log": line},
+			{"jobId": "91_1", "caseOnlyId": "3", "round": 1, "log": "next step"},
+		}
+	})
+	for _, platform := range []*Platform{p, shared} {
+		lines, _, e := platform.Logs(t.Context(), "91_1", 3, 1, "TC-1")
+		if e != nil || len(lines) != 2 || lines[0] != stationshell.HiddenWirelessCommand || lines[1] != "next step" {
+			t.Fatal("wrong redaction or lost adjacent log", e)
+		}
+	}
+	q := url.Values{"plan_id": {"91"}, "round": {"1"}, "task_case_id": {fmt.Sprint(remoteCase)}}
+	data, e := p.PersonalHistory(t.Context(), &Mapping{Code: personalCode, serial: "SAMPLE"}, q)
+	if e != nil || fmt.Sprint(data["logs"]) != "[09:00 "+stationshell.HiddenWirelessCommand+" 09:01 next step]" {
+		t.Fatal("unexpected history projection", e)
 	}
 }
 

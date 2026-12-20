@@ -184,6 +184,38 @@ func TestTaskListKeepsReceiptIdentityAndFailures(t *testing.T) {
 	}
 }
 
+func TestSerialWaitEvidenceInListsAndCompactTask(t *testing.T) {
+	for _, n := range []any{nil, json.Number("0"), json.Number("9")} {
+		record := Object{"state": "unconfirmed", "command": "sample"}
+		if n != nil {
+			record["wait_rx_bytes"] = n
+		}
+		task := Object{"kind": "serial-command", "result": Object{"serial_receipt": record}}
+		for _, view := range []Object{taskListRow(task), taskView(Object{"task": task}, true)} {
+			got := obj(obj(view, "result"), "serial_receipt")
+			if got["wait_rx_bytes"] != n || has(got, "exit_code") || has(got, "command") {
+				t.Fatal("missing count, silence and partial response must remain distinct", got)
+			}
+		}
+	}
+}
+
+func TestWirelessCommandStatusInListAndCompactTask(t *testing.T) {
+	for _, channel := range []string{"serial", "adb", "ssh"} {
+		key := channel + "_receipt"
+		record := Object{"state": "exited", "exit_code": 7, "command_redacted": true, "output_redacted": true,
+			"command": "sample", "stdout": "output", "command_hmac": "tag"}
+		task := Object{"kind": channel + "-command", "result": Object{key: record}}
+		for _, view := range []Object{taskListRow(task), taskView(Object{"task": task}, true)} {
+			got := obj(obj(view, "result"), key)
+			if got["exit_code"] != 7 || got["state"] != "exited" || got["command_redacted"] != true ||
+				got["output_redacted"] != true || len(got) != 4 {
+				t.Fatal("compact receipt contains incorrect evidence", channel)
+			}
+		}
+	}
+}
+
 func TestCompactTeamTaskIdentifiesOriginalCase(t *testing.T) {
 	for _, kind := range []string{"team-plan", "board-test"} {
 		data := Object{"source": "titanx", "case_id": 37, "case_code": "DEMO_1", "platform_task_id": 76,

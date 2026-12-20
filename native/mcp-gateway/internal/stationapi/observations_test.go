@@ -193,6 +193,29 @@ func TestArchiveCursorStaysInOriginalFile(t *testing.T) {
 	}
 }
 
+func TestSerialWaitWarningInCurrentDeviceStatus(t *testing.T) {
+	health := Object{"status": "ok", "last_success": 1}
+	row := Object{"key": "a", "connection_id": "one", "alive": true, "serial_health": health}
+	a := Attachment{Key: "a", Connection: "one", Row: row}
+	for _, silent := range []bool{false, true, false} {
+		if silent {
+			health["no_rx_since"] = 3
+		} else {
+			delete(health, "no_rx_since")
+		}
+		status, err := a.ObservationStatus(Object{"include_status": true, "connection_id": "one"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range []Object{compactDevice(row), status} {
+			view := obj(entry, "serial_health")
+			if entry["alive"] != true || has(entry, "serial_health") != silent || silent && (len(view) != 1 || view["no_rx_since"] != 3) {
+				t.Fatal("bad compact capture status", entry)
+			}
+		}
+	}
+}
+
 func TestOptionalDeviceStatusUsesTheSelectedConnection(t *testing.T) {
 	row := Object{"key": "b", "serial": "selected", "alive": true, "connection_id": "one", "recent_output": "omit"}
 	a, err := Select(Object{"devices": []any{row}, "registry_degraded": true}, "b")

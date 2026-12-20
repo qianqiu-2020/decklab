@@ -477,6 +477,37 @@ archive adds `stdout_artifact_id` or `stderr_artifact_id`. A stream over
 8 MiB or a failed archive is marked incomplete. The exit code still
 reports the board result.
 
+### Serial command timeouts
+
+When the host finishes writing a command and times out waiting for the
+response on the same connection, `result.serial_receipt.wait_rx_bytes`
+counts bytes received from the start of the write until timeout. This
+excludes earlier prompt checks, stdin staging and previous case steps.
+Zero means silence. A positive count may include echoes or unrelated
+output. An absent field means no measurement. Without a confirmed exit
+code the outcome stays unknown. Check the original task before retrying.
+
+### Protected command receipts
+
+Serial, ADB and SSH command receipts set `command_redacted:true` when
+the collector recognizes an inline wireless credential. It replaces the
+command and suppresses both output streams before recording the receipt.
+`output_redacted:true` also covers sensitive script previews or detected
+echoes in historical receipts. For protected output, paged reads return
+empty streams and the receipt omits output artifact IDs. Use the original
+task ID, outcome and board exit code to check execution. Task and round
+previews suppress serial lines during protected UART commands on that
+board, including other lines in the same seconds. These filters do not
+rewrite prior records, raw serial logs or upstream platform logs.
+
+For a new masked inline command submitted under a board lease, Edge checks
+`command_hmac` against the original command using the lease token as the
+HMAC-SHA256 key. The message is the UTF-8 string `decklab-command-v1`, a
+zero byte, the task ID, a zero byte and the unmodified command bytes. The
+tag is lowercase hexadecimal. Keep the token private. If a masked receipt
+has no matching tag, the client cannot confirm that command. Query the
+original request before taking any further action.
+
 ## Requests, identity and errors
 
 The workstation negotiates HTTP/2 over HTTPS on both the standard HTTPS port
@@ -788,7 +819,13 @@ Each `/api/devices` entry includes `serial_health`: `status` (`pending`, `waitin
 `ok`, `error`), `running`, `reason`, `last_attempt`, `last_success` and `next_check`
 (Unix timestamps). The collector verifies an idle Linux shell hourly; busy or
 owned input defers the check by a minute. A valid host-side handle alone does not
-prove board responsiveness. Internal setup, probe and transfer echoes are hidden
+prove board responsiveness. `alive` and `last_health_check` track host
+capture, while `last_rx` records received bytes. After a command times out
+with zero bytes, the optional `serial_health.no_rx_since` on devices and live
+serial pages records when the host began sending it (Unix seconds). The next
+byte or a new attachment clears that notice. The original receipt and the
+independent active check are unchanged. Silence alone triggers no new probe.
+Internal setup, probe and transfer echoes are hidden
 from managed screens and serial archives; raw session cursors remain available
 for protocol clients.
 
@@ -1010,6 +1047,26 @@ confirmed serials. `/api/identify-batch` is reserved for controller slots.
 integer generation, state and expiry; it never returns the proof token. Board
 claim/renew additionally return `execution_lease={id,generation,token}` once to
 the caller. Keep that proof private and attach it to subsequent writes.
+
+For a pending board release, the original holder can add
+`scope=board&check_release=1` to the same owner query. An active matching
+owner may report `input_owner.release_ready=true` when the collector finds no
+blocking tasks or recovery holds. This hint does not grant permission or
+confirm that a command stopped. Check the original serial, lease ID and
+generation before submitting the original proof. The collector checks again
+inside the release transaction. A false or absent flag on a current owner
+does not authorize a retry. After a lost response, an explicit
+`input_owner: null` on a successful query means there is no current owner.
+
+If the station has already released the last lease for this board, the
+same query can also return `released_lease` with `id`, `serial` and
+`generation`. Only the original actor and client receive this confirmation,
+and only while the collector sees no blocking tasks or recovery holds.
+After a lost release request or response, the executor can use this
+confirmation to retire its matching idle reservation locally. A rejected
+renewal, a null owner or a missing confirmation alone cannot identify the
+ended lease. Keep the reservation if the job changed or is still busy.
+
 With `execution_lease.restart="preserve-on-verified-handoff"`, a clean collector
 restart keeps the original proof, generation and expiry if the first scan
 verifies the same serial attachment and board, the lease is valid, and there

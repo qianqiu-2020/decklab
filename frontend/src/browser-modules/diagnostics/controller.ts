@@ -43,12 +43,13 @@ interface Board {
   capture_started?: number;
   bytes?: number;
   last_rx?: number;
+  last_health_check?: number;
   log?: string;
   log_error?: string;
   fail_count?: number;
   rescue_note?: string;
   serial_health?: {running?: boolean; status?: string; reason?: string;
-    last_attempt?: number; last_success?: number; next_check?: number};
+    last_attempt?: number; last_success?: number; next_check?: number; no_rx_since?: number};
   input_owner?: Controller | null;
   operation?: {kind?: string; id?: string};
   capture_events?: CaptureEvent[];
@@ -179,10 +180,13 @@ export function create(options: DiagnosticsOptions) {
       ['串口配置', board.profile], ['待应用设置', board.settings_pending ? translate('重新连接串口时生效') : ''],
       ['波特率', uart.baud], ['数据位 / 校验 / 停止位', uart.data_bits ? [uart.data_bits, uart.parity, uart.stop_bits].join(' / ') : ''],
       ['采集开始', time(board.capture_started)], ['收到数据', size(board.bytes)],
+      ['主机采集检查', time(board.last_health_check)],
       ['最后收到数据', time(board.last_rx) || (board.alive ? translate('本次连接尚未收到数据') : '')],
       ['日志文件', board.log], ['日志错误', board.log_error], ['连续打开失败', board.fail_count || ''],
       ['最近一次恢复', board.rescue_note]]);
-    section('串口健康', [['检查状态', health.running ? translate('正在检查') : known(healthStates, health.status)],
+    section('串口健康', [['串口接收', board.alive && health.no_rx_since
+      ? time(health.no_rx_since) + ' · ' + translate('采集器在线，串口命令发出后一直未收到数据。') : '', 'warning'],
+      ['主动收发检查', health.running ? translate('正在检查') : known(healthStates, health.status)],
       ['检查原因', health.reason], ['上次检查', time(health.last_attempt)], ['上次通过', time(health.last_success)],
       ['下次检查', time(health.next_check)], ['串口输入占用', owner.scope === 'board' ? '' : owner.actor || translate('无')],
       ['运行中的操作', operation.kind], ['操作编号', operation.id]]);

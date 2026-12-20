@@ -172,6 +172,24 @@ func TestFenceOutlivesCollectorAndChecksBothSidesOfActiveRequests(t *testing.T) 
 	}
 }
 
+func TestAdminSessionExpires48HoursAfterLogin(t *testing.T) {
+	s := openFixture(t, ":memory:")
+	start := time.Unix(100, 0)
+	now := start
+	s.now = func() time.Time { return now }
+	key := secret()
+	token, err := s.OpenAdmin(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, elapsed := range []time.Duration{8 * time.Hour, 48*time.Hour - time.Second, 48 * time.Hour} {
+		now = start.Add(elapsed)
+		if got := s.Admin(t.Context(), token, key); got != (elapsed < 48*time.Hour) {
+			t.Fatalf("admin session after %v: accepted=%v", elapsed, got)
+		}
+	}
+}
+
 func TestPasswordAndRevocationReconciler(t *testing.T) {
 	s := openFixture(t, ":memory:")
 	ctx := t.Context()

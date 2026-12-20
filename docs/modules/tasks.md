@@ -6,6 +6,12 @@ DeckLab 收到刷机、设备识别、文件传输或测试用例请求后，会
 
 「任务详情」在执行期间自动更新。顶部显示结果、所在步骤和已有的失败原因。「任务通路」按回执顺序显示通路，例如先从串口识别设备再建立 SSH，或者先通过 Home Assistant 进入下载模式再由 Fastboot 核对身份。「执行经过」可查看各步骤的时间、通路及已记录的端点。请求编号和原始错误可在「技术详情」中查看。复制脱敏摘要时保留通路和时间，省去端口路径和地址。板间复制按两端各自的传输回执显示通路。
 
+**采集器在线，串口命令却超时**
+
+设备列表和终端显示「串口无回传」时，工位已经写出命令，当前连接自发送起还没收到新字节。到「设备 → 设备诊断」对照最后收到数据的时间和主动收发检查时间。先检查主机串口、USB 状态和接线。空闲时没有输出不会触发此提醒。
+
+在原任务的「串口回执」中核对超时前收到的字节数。收到部分数据可能只是回显。没有完整退出回执时，板端执行结果仍然未知，不能据此重发命令。新数据到达后实时提醒会消失，已保存的超时记录不变。旧任务可能没有这项统计。
+
 下面是调用方与实现者使用的状态、接口和所有权约定。
 
 ## API and CLI
@@ -225,11 +231,16 @@ status before releasing the lease. Keep the lease if execution is uncertain.
 The [MCP guide](mcp.md) describes the equivalent tools. Resource center
 sessions use the lease managed by the center.
 
-The private task record stores the command, start time, the first 4 KiB of each
-output stream and the confirmed remote exit code. Keep credentials out of
-commands and output. **查看本次串口** uses the saved connection and offset; the
-serial archive remains available after a UART reconnect. Built-in board test
-tasks also show their latest ADB service-launch receipt.
+The private task record normally stores the command, start time, the first
+4 KiB of each output stream and the confirmed remote exit code. Keep
+credentials out of commands and output. When the collector recognizes a
+wireless credential in a serial, ADB or SSH command, it hides the command
+and output while preserving the observed exit code. Check the
+[receipt flags](../reference/http-api.md#protected-command-receipts)
+before interpreting an empty stream. **查看本次串口** uses the saved
+connection and offset and is disabled for protected output. Original serial
+archives remain available after a UART reconnect and may contain echoes.
+Built-in board test tasks also show their latest ADB service-launch receipt.
 
 Interactive USB shells are separate from one-command tasks. Choose **ADB** on the
 device tab bar or run `decklabctl adb-open` with the device selected. Each open

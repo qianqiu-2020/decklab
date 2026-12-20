@@ -324,7 +324,7 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 	} else {
 		return problem(423, "current execution lease required")
 	}
-	receipt := object{"command": command, "state": "checking", "stdout": "", "exit_code": nil, "reservation_id": reservationID}
+	receipt := j.commandReceipt(command, reservationID)
 	input.annotate(receipt, false)
 	if test != nil {
 		receipt["local_case"] = test
@@ -378,7 +378,8 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 		receipt["stdin_transfer"] = upload
 		script = stationshell.CommandWithInput(command, nonce)
 	}
-	if j.commandLog != nil {
+	hidden := hiddenCommand(receipt)
+	if !hidden && j.commandLog != nil {
 		c.observe = j.commandLog.serialObserver(nonce)
 	}
 	before := func() error {
@@ -395,7 +396,6 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 		issued = true
 		return j.stage("sending-probe")
 	}
-	after := func() error { return j.stage("waiting-probe-response") }
 	if test != nil {
 		// One timeout and one lock for the entire case, including the gaps
 		// between steps. Every write still checks the pinned attachment.
@@ -414,8 +414,25 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 			nonce = randomID()
 			script = stationshell.Command(step.Command, nonce)
 		}
-		answer, e := c.run(script, timeout, false, before, after)
+		var window serialCommandWindow
+		waiting := false
+		answer, e := c.run(script, timeout, false, func() error {
+			if err := before(); err != nil {
+				return err
+			}
+			window = serialCommandWindow{sentAt: epoch(), start: a.bytes.Load()}
+			return nil
+		}, func() error {
+			if err := j.stage("waiting-probe-response"); err != nil {
+				return err
+			}
+			waiting = true
+			return nil
+		})
 		if e != nil {
+			if waiting && errors.Is(e, context.DeadlineExceeded) && !a.stopping.Load() {
+				receipt["wait_rx_bytes"] = a.commandTimeout(window)
+			}
 			return e
 		}
 		var ok bool
@@ -432,8 +449,11 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 		}
 	}
 	receipt["state"], receipt["finished_at"], receipt["exit_code"] = "exited", epoch(), code
+	if hidden {
+		data = ""
+	}
 	receipt["end_off"], receipt["stdout"], receipt["stdout_truncated_bytes"] = a.stream.cursor(), data[:min(4096, len(data))], max(0, len(data)-4096)
-	if j.commandLog != nil {
+	if !hidden && j.commandLog != nil {
 		j.commandLog.stdout.completeSerial(data)
 		j.commandLog.seal(j, receipt)
 	}

@@ -4,6 +4,7 @@ import type {Attempt, Confirmation} from '../tasks/recovery';
 export interface Round {
   round: number;
   status: string;
+  status_source?: string;
   reason?: string;
   serial_artifact_id?: string;
   serial_artifact_error?: string;

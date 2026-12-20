@@ -274,7 +274,7 @@
   .dev.sel::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:3px;
     background:var(--accent);border-radius:0 3px 3px 0}
   .dev .r1{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
-  .dev .pill{font-family:var(--font-mono);font-size:10px;letter-spacing:.02em;
+  .dev .pill,.board-heading .pill{font-family:var(--font-mono);font-size:10px;letter-spacing:.02em;
     padding:2px 7px;border-radius:5px;border:0;font-weight:550}
   .pill.live{color:var(--live);background:var(--live-soft);border-color:var(--live)}
   .pill.dead{color:var(--dead);background:var(--dead-soft);border-color:var(--dead)}

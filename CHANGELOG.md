@@ -6,6 +6,21 @@
 
 ## [Unreleased]
 
+## [1.19.202] - 2026-12-20
+
+### Changed
+
+- 工位管理员网页登录的有效期从 8 小时延长至 48 小时，从登录成功时开始计算。已有会话仍按原时间到期。
+
+### Fixed
+
+- 设备工作台和终端侧栏会记住当前浏览器选择的设备状态，刷新后保留筛选。点击「清除筛选」可恢复「全部设备」。
+- 个人工位配套更新 Edge 后，若 TitanX 已请求释放整板但命令退出结果未知，操作者确认恢复后，Edge 会核对原作业和预约再释放。无需为此重启执行器。
+- 个人工位已释放原预约但 Edge 没收到平台释放通知时，配套的 Edge 会在续约被拒后核对原预约的释放记录，更新空闲槽位状态。
+- TitanX 脚本用例中途失败时，保留已从逐轮日志核实的通过轮数和整批失败状态。轮次详情显示通过结果的依据。
+- 串口、ADB 和 SSH 任务回执隐藏识别到的无线口令命令及其输出。配套的 Edge 可在原提交响应丢失后核对同一任务和退出码。
+- 串口命令超时后，回执显示工位收到的字节数。采集器在线却一直未收到数据时，设备列表和终端会提示「串口无回传」。
+
 ## [1.19.201] - 2026-12-18
 
 ### Changed
@@ -1283,7 +1298,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.201...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.202...HEAD
+[1.19.202]: https://github.com/qianqiu-2020/decklab/compare/v1.19.201...v1.19.202
 [1.19.201]: https://github.com/qianqiu-2020/decklab/compare/v1.19.200...v1.19.201
 [1.19.200]: https://github.com/qianqiu-2020/decklab/compare/v1.19.199...v1.19.200
 [1.19.199]: https://github.com/qianqiu-2020/decklab/compare/v1.19.198...v1.19.199

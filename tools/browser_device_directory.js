@@ -42,6 +42,26 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
     ['board:DEMO-002', 'button', 0, 'Alt+ArrowUp Alt+ArrowDown', 'false', 'demo-usb-1', false],
     ['board:DEMO-003', 'button', 0, 'Alt+ArrowUp Alt+ArrowDown', 'false', 'demo-usb-2', true],
   ]);
+  await rpc('Emulation.setDeviceMetricsOverride', mobile);
+  await evaluate(`(() => {
+    const filter = document.querySelector('#device-filter');
+    filter.value = 'active';
+    filter.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  assert.deepEqual(await order(), ['demo-k1', 'demo-k3']);
+  await search('demo-k3');
+  assert.deepEqual(await order(), ['demo-k3']);
+  const client = await evaluate('DeckLabUI.clientId');
+  await rpc('Page.reload');
+  await until(() => evaluate(`typeof DeckLabUI !== 'undefined' && DeckLabUI.clientId !== ${JSON.stringify(client)}
+    && document.querySelector('${k3}') !== null`), 'fresh mobile device list');
+  assert.equal(await evaluate(`document.querySelector('#device-filter').value`), 'active');
+  assert.equal(await evaluate(`document.querySelector('#device-search').value`), '');
+  assert.deepEqual(await order(), ['demo-k1', 'demo-k3']);
+  await click('#device-clear-filters');
+  assert.deepEqual(await order(), originalOrder);
+  await rpc('Emulation.setDeviceMetricsOverride', desktop);
+
   await evaluate(`window.directoryFixture = {original:window.fetch, storage:localStorage.getItem('decklab.device-order.v1')}`);
   try {
     const status = () => evaluate(`document.querySelector('#conn-txt').textContent`);

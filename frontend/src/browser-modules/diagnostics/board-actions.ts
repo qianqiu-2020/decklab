@@ -2,11 +2,16 @@
 interface View {key: string; serial?: string; connectionId?: string}
 interface Board {
   registry_degraded?: boolean;
+  serial_health?: {no_rx_since?: number};
   management_mode?: 'port' | 'board'; by_path?: string; controller?: unknown; port_alias?: string;
   key: string; serial?: string; connection_id?: string; label?: string; dev?: string; attachment_label?: string; alive?: boolean;
 }
 type Action = 'label' | 'switch-mode' | 'rescue';
-interface Heading extends View {missing: boolean; degraded?: boolean; label: string; port: string; alive: boolean}
+interface Heading extends View {missing: boolean; degraded?: boolean; label: string; port: string; alive: boolean; silent: boolean}
+
+function noSerialData(view: View, board?: Board) {
+  return !!(board?.alive && board.connection_id === view.connectionId && board.serial_health?.no_rx_since);
+}
 
 interface Options {
   managePorts(): boolean;
@@ -155,6 +160,8 @@ function bind(options: Options) {
       h('button', {id:'d-name', className:'nm', type:'button', title:'点击修改设备名称',
         disabled:busy('label') || managed && !canManage, onClick:rename}, board?.label || '—'),
       h('span', {id:'d-dev', className:'k'}, board?.degraded ? translate('注册库响应慢，暂时无法写入，请等待恢复') : board ? board.port : '—'),
+      board?.silent && h('span', {id:'d-serial-warning', className:'pill pending', role:'status',
+        title:translate('采集器在线，串口命令发出后一直未收到数据。')}, translate('串口无回传')),
       h('span', {id:'d-key', className:'k'}, managed ? '接口模式' : board ? board.serial ? 'SN ' + board.serial : board.key : '—')), identityHost);
     render(h('button', {id:'b-switch', type:'button', hidden:managed ? !canManage : !board?.serial || !board.alive, disabled:busy('switch-mode'),
       title:managed ? '在同一接口上换板并开始新的连接记录' : '在同一串口位置更换开发板前点击；旧身份立即离线，新日志先进入待识别目录',
@@ -173,7 +180,7 @@ function bind(options: Options) {
     if (!options.isCurrent(view)) return;
     const {key, serial, connectionId} = view;
     heading = {key, serial, connectionId, missing:!board, degraded:board?.registry_degraded,
-      label:board?.label || key, port:board?.dev || '', alive:!!board?.alive};
+      label:board?.label || key, port:board?.dev || '', alive:!!board?.alive, silent:noSerialData(view, board)};
     paint();
   }
 
@@ -182,7 +189,10 @@ function bind(options: Options) {
     const missing = !board;
     const matches = board && board.key === view.key && board.serial === view.serial && board.connection_id === view.connectionId;
     const label = matches ? board.label || board.key : heading.label, alive = matches ? !!board.alive : heading.alive;
-    if (heading.label === label && heading.alive === alive && heading.degraded === degraded && heading.missing === missing) return;
+    const silent = !!matches && noSerialData(view, board);
+    if (heading.label === label && heading.alive === alive && heading.degraded === degraded && heading.missing === missing
+      && heading.silent === silent) return;
+    heading.silent = silent;
     heading.missing = missing;
     heading.degraded = degraded;
     heading.label = label;

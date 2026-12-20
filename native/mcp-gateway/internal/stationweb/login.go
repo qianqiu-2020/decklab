@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/stationaccess"
 )
 
 func setupQuery(r *http.Request) string {
@@ -202,6 +204,6 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, p principal) {
 		loginPage(w, r, false, 503, "无法保存登录状态，请稍后再试。")
 		return
 	}
-	s.setCookie(w, r, admin, token, 8*3600)
+	s.setCookie(w, r, admin, token, stationaccess.AdminSessionSeconds)
 	redirect(w, location)
 }

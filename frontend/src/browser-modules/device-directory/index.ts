@@ -1,7 +1,7 @@
 import type {DeviceInfo} from '../board-links/model';
-import type {Board, BrowserFetch, ById, DeviceReply, Filter, Overview, PortAliases, SerialWarning, TerminalView} from './model';
+import type {Board, BrowserFetch, ById, DeviceReply, Overview, PortAliases, SerialWarning, TerminalView} from './model';
 import {cardContent, cardTelemetry, mountDirectory, type DirectoryRow, type EmptyPortRow} from './card';
-import {mountConnection, mountOverview} from './overview';
+import {loadStatusFilter, mountConnection, mountOverview, saveStatusFilter} from './overview';
 import {mountUsageHistory} from './usage-history';
 import {mountOrder} from './order';
 import {comparePorts, createDirectoryOrder, portOf} from './directory-order';
@@ -93,10 +93,13 @@ function create(options: Options) {
     readDeviceLink();
     openLinkedDevice();
   });
-  let searchText = '', statusFilter: Filter = 'all';
+  let searchText = '', statusFilter = loadStatusFilter();
   const renderOverview = mountOverview($, changes => {
     if (changes.query !== undefined) searchText = changes.query;
-    if (changes.filter !== undefined) statusFilter = changes.filter;
+    if (changes.filter !== undefined) {
+      statusFilter = changes.filter;
+      saveStatusFilter(statusFilter);
+    }
     if (changes.sort !== undefined) {
       order.setMode(changes.sort);
       if (changes.sort === 'port') loadPortAliases();
@@ -350,6 +353,7 @@ function create(options: Options) {
     const ambiguous = order.keyCount(device.key) > 1;
     let title = (device.by_path || device.last_path || '') + (device.alive ? '\n采集检查：' + ago(device.last_health_check)
       + '\n串口收发验证：' + ago(health.last_success) + (health.reason ? '\n' + health.reason : '') : '');
+    if (device.alive && health.no_rx_since) title += '\n' + translate('采集器在线，串口命令发出后一直未收到数据。');
     if (ambiguous) title += '\n' + translate('设备标识重复，请重新识别设备');
     if (device.port_addressable === false && portOf(device)) {
       title += '\n' + translate('Windows 仅以 COM 名定位，此接口不能按别名寻址');
@@ -361,7 +365,7 @@ function create(options: Options) {
       !!device.management, device.management?.reachable, device.management?.power_state, flashOnly, flashAge,
       device.management_observation?.reachable, device.management_observation?.identity_verified,
       device.management_observation?.availability,
-      device.rescue_note, device.log_error, healthFailed && health.reason, healthFailed,
+      device.rescue_note, device.log_error, healthFailed && health.reason, healthFailed, !!health.no_rx_since,
       device.identity_error, device.reported_serial, device.needs_provisioning && Object.keys(info).length > 0,
       device.controller?.provider, device.port_candidate, device.registry_degraded,
       info.identity_status, info.serial_source, info.ips]);
@@ -598,6 +602,7 @@ function create(options: Options) {
     jump, degraded: () => registryDegraded, poll: pollDevices, markSelected, adopt: adoptKey,
     showPending() {
       requestedDevice = searchText = '';
+      // The flashing shortcut is temporary. Only explicit filter choices persist.
       statusFilter = 'pending';
       renderDevices(lastDevices);
     },

@@ -137,6 +137,10 @@ func passwordProof(password, token string) string {
 	mac.Write([]byte(token))
 	return fmt.Sprintf("%x", mac.Sum(nil))
 }
+
+// AdminSessionSeconds is the fixed lifetime of a new browser session and its cookie.
+const AdminSessionSeconds = 48 * 3600
+
 func (s *Store) OpenAdmin(ctx context.Context, password string) (string, error) {
 	if password == "" {
 		return "", ErrDenied
@@ -151,7 +155,7 @@ func (s *Store) OpenAdmin(ctx context.Context, password string) (string, error) 
 	if _, err = tx.ExecContext(ctx, "DELETE FROM administrator_sessions WHERE expires<=?", now); err != nil {
 		return "", err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO administrator_sessions VALUES(?,?,?)", hash(token), passwordProof(password, token), now+8*3600); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO administrator_sessions VALUES(?,?,?)", hash(token), passwordProof(password, token), now+AdminSessionSeconds); err != nil {
 		return "", err
 	}
 	if err = tx.Commit(); err != nil {

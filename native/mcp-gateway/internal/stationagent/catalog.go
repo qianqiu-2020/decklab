@@ -29,7 +29,7 @@ func catalog(d *DesktopTurn, visual, library, commands, terminal bool) []Object 
 	}
 	if !visual {
 		add("list_devices", "List device availability in this DeckLab instance.", nil)
-		add("get_device_status", "Read cached identity, OS and capture status for the selected board.", nil)
+		add("get_device_status", "Read cached identity, OS and capture status. online does not prove serial I/O. serial_health.no_rx_since means no input since a timed-out command. Do not resend it.", nil)
 		add("read_serial", "Read recent serial output explicitly shared for this turn.", nil)
 	}
 	if d != nil && d.Mode != "none" {

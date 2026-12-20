@@ -243,7 +243,8 @@ printf '\036` + marker + `:%s\n' "$?"
 func (c *remoteCommand) run(j *job) (err error) {
 	v := j.target
 	proof := j.admission.Proof
-	receipt := object{"command": c.command, "usb_port": c.device.Port, "state": "checking", "stdout": "", "stderr": "", "exit_code": nil, "reservation_id": proof.ID}
+	receipt := j.commandReceipt(c.command, proof.ID)
+	receipt["usb_port"], receipt["stderr"] = c.device.Port, ""
 	c.input.annotate(receipt, true)
 	result := object{c.transport + "_receipt": receipt}
 	if e := j.change("update", result, ""); e != nil {
@@ -327,7 +328,8 @@ func (c *remoteCommand) run(j *job) (err error) {
 
 func (c *remoteCommand) dispatch(j *job, channel stationadb.Channel, input io.Reader, receipt, result object, reject func(error) error) error {
 	var stdout, stderr commandOutput
-	if j.commandLog != nil {
+	hidden := hiddenCommand(receipt)
+	if !hidden && j.commandLog != nil {
 		stdout.stream, stderr.stream = &j.commandLog.stdout, &j.commandLog.stderr
 	}
 	marker := "DECKLAB-" + strings.ToUpper(c.transport) + "-" + randomID()
@@ -336,10 +338,14 @@ func (c *remoteCommand) dispatch(j *job, channel stationadb.Channel, input io.Re
 	exit, transportErr := channel.Run(ctx, c.script(marker, input != nil), input, &stdout, &stderr)
 	out, n, code := stdout.receipt(marker)
 	errout, m, _ := stderr.receipt("")
+	if hidden {
+		// The command may be echoed in either stream. Keep the exit marker.
+		out, n, errout, m = "", 0, "", 0
+	}
 	receipt["finished_at"] = epoch()
 	receipt[c.transport+"_exit_code"] = exit
 	receipt["stdout"], receipt["stderr"], receipt["stdout_truncated_bytes"], receipt["stderr_truncated_bytes"] = out, errout, n, m
-	if j.commandLog != nil {
+	if !hidden && j.commandLog != nil {
 		j.commandLog.seal(j, receipt)
 	}
 	if code == "rejected" {

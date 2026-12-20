@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/stationshell"
 )
 
 type ReceiptQuery struct {
@@ -465,6 +467,22 @@ func attachOutcome(record *TaskReceipt, result sql.NullString) error {
 		record.Outcome = saved
 		delete(values, "_task_outcome")
 	}
+	if record.Kind == serialBoardTask || remoteBoardCommand(record.Kind) {
+		key := boardReceiptKey(record.Kind)
+		if raw := values[key]; len(raw) != 0 {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				return err
+			}
+			if hideWirelessEvidence(fields) {
+				filtered, err := json.Marshal(fields)
+				if err != nil {
+					return err
+				}
+				values[key] = filtered
+			}
+		}
+	}
 	record.Result = nil
 	if len(values) != 0 {
 		encoded, err := json.Marshal(values)
@@ -474,6 +492,36 @@ func attachOutcome(record *TaskReceipt, result sql.NullString) error {
 		record.Result = encoded
 	}
 	return nil
+}
+
+// Project older command receipts without changing their journal entries.
+// Output can be a shell echo, including in an archived stream.
+func hideWirelessEvidence(fields map[string]json.RawMessage) bool {
+	hidden := false
+	for _, key := range []string{"command", "script_preview", "stdout", "stderr"} {
+		var value string
+		if raw := fields[key]; len(raw) != 0 && (json.Unmarshal(raw, &value) != nil ||
+			value == stationshell.HiddenWirelessCommand || stationshell.WirelessCredentials(value)) {
+			fields[key], _ = json.Marshal(stationshell.HiddenWirelessCommand)
+			if key == "command" {
+				fields["command_redacted"] = json.RawMessage("true")
+			}
+			hidden = true
+		}
+	}
+	if hidden {
+		fields["output_redacted"] = json.RawMessage("true")
+		if _, exists := fields["script_preview"]; exists {
+			fields["script_preview"], _ = json.Marshal(stationshell.HiddenWirelessCommand)
+		}
+		for _, stream := range []string{"stdout", "stderr"} {
+			if _, exists := fields[stream]; exists {
+				fields[stream] = json.RawMessage("\"\"")
+			}
+			delete(fields, stream+"_artifact_id")
+		}
+	}
+	return hidden
 }
 
 func readTargets(ctx context.Context, conn *sql.Conn, record *TaskReceipt) error {

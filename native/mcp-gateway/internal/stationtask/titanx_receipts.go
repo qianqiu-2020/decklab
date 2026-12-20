@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+
+	"decklab/mcp-gateway/internal/stationshell"
 )
 
 const titanxTaskTarget = `(EXISTS (SELECT 1 FROM task_board_targets b WHERE b.task_id=t.id AND b.serial=?) OR
@@ -205,10 +207,16 @@ func readTitanxScript(ctx context.Context, db *sql.Conn, req titanxEvidenceReque
 	if err := json.Unmarshal([]byte(receipt), &values); err != nil {
 		return titanxEvidenceReply{}, err
 	}
+	hideWirelessEvidence(values)
 	upload := map[string]any{"id": id, "kind": kind, "created": created, "state": state, "outcome": outcome, "path": req.ScriptPath}
 	for _, name := range []string{"command", "identity_channel", "exit_code", "stdout", "stderr",
 		"stdout_truncated_bytes", "stderr_truncated_bytes"} {
 		upload[name] = values[name]
+	}
+	for _, name := range []string{"command_redacted", "output_redacted"} {
+		if value, exists := values[name]; exists {
+			upload[name] = value
+		}
 	}
 	script := map[string]any{"upload": upload}
 	for _, name := range []string{"stdin_sha256", "stdin_size", "script_preview"} {
@@ -233,7 +241,7 @@ func readTitanxScript(ctx context.Context, db *sql.Conn, req titanxEvidenceReque
 		}
 		hash := sha256.Sum256([]byte(preview))
 		if err == nil && hex.EncodeToString(hash[:]) == digest {
-			script["script_preview"], script["matched_digest"] = preview, true
+			script["script_preview"], script["matched_digest"] = stationshell.WirelessPreview(preview), true
 		}
 	}
 	return titanxEvidenceReply{Script: script}, nil

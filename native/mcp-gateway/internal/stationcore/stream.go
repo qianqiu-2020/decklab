@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationshell"
 )
 
 // window is shared by UART, ADB and SSH. Absolute positions always refer to
@@ -141,7 +143,7 @@ func scrubLine(text string) string {
 	}
 	text = upload.ReplaceAllString(text, "$1[base64 omitted]$2")
 	text = content.ReplaceAllString(text, "$1[base64 omitted]")
-	return text
+	return stationshell.WirelessPreview(text)
 }
 func preview(text string) string {
 	return clipped(scrubLine(strings.TrimSpace(text)), 240)

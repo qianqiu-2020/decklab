@@ -10,7 +10,39 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestTaskWindowProtectsWirelessLineAndKeepsMarkers(t *testing.T) {
+	const stamp = "2026-01-05 09:30:00"
+	const prefix = stamp + "  "
+	r, _ := fixture(t, prefix+"before\n"+prefix+"nmcli device wifi connect sample password test-value\n"+prefix+"after\n")
+	when, err := time.ParseInLocation(Clock, stamp, time.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window, e := r.Interval(t.Context(), float64(when.Unix()), float64(when.Unix()))
+	body, _ := window["data"].(string)
+	if e != nil || strings.Contains(body, "test-value") || !strings.Contains(body, "before") || !strings.Contains(body, "after") {
+		t.Fatal("incorrect wireless command preview", e)
+	}
+}
+
+func TestTaskWindowHidesSplitWirelessEchoOnlyDuringCommand(t *testing.T) {
+	const stamp = "2026-01-05 09:30:00"
+	r, _ := fixture(t, stamp+"  before\n2026-01-05 09:30:01  first fragment\n"+
+		"2026-01-05 09:30:02  second fragment\n2026-01-05 09:30:03  after\n")
+	when, err := time.ParseInLocation(Clock, stamp, time.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := float64(when.Unix())
+	window, err := r.Interval(t.Context(), start, start+3, [2]float64{start + 1.9, start + 2.1})
+	body, _ := window["data"].(string)
+	if err != nil || strings.Contains(body, "fragment") || !strings.Contains(body, "before") || !strings.Contains(body, "after") {
+		t.Fatal("sensitive serial span or adjacent markers exposed incorrectly", err)
+	}
+}
 
 func fixture(t *testing.T, content string) (Reader, []Boot) {
 	t.Helper()

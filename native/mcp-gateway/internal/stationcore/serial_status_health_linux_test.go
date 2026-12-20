@@ -14,6 +14,30 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestSerialWaitWarningIsConnectionScoped(t *testing.T) {
+	a := &attachment{}
+	a.roundTrip.finish("ok")
+	a.bytes.Store(11)
+	if a.serialHealth()["no_rx_since"] != nil {
+		t.Fatal("idle capture was treated as a timeout")
+	}
+	a.commandTimeout(serialCommandWindow{sentAt: 21, start: 11})
+	a.health.Store(time.Now().UnixNano())
+	a.roundTrip.finish("waiting")
+	if a.serialHealth()["no_rx_since"] != float64(21) {
+		t.Fatal("host activity cleared silence")
+	}
+	replacement := &attachment{}
+	replacement.bytes.Store(11)
+	if replacement.serialHealth()["no_rx_since"] != nil {
+		t.Fatal("new connection inherited warning")
+	}
+	a.stopping.Store(true)
+	if a.serialHealth()["no_rx_since"] != nil {
+		t.Fatal("closed capture still marked silent")
+	}
+}
+
 func TestSerialStatusCheckOnVerifiedPrompt(t *testing.T) {
 	f := apiStation(t, false)
 	a := f.a

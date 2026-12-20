@@ -52,6 +52,9 @@ export interface SerialStep {
   exit_code?:number; expected_matched?:boolean; stdout?:string; stdout_truncated_bytes?:number;
 }
 export interface CommandReceipt {
+  wait_rx_bytes?: number;
+  command_redacted?: boolean;
+  output_redacted?: boolean;
   login_source?: 'key' | 'saved' | 'profile' | 'job';
   local_case?:{id:string; revision:number; name:string; steps:SerialStep[]};
   command?: string;

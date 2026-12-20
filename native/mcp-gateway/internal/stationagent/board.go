@@ -115,6 +115,9 @@ func (b *Board) Call(ctx context.Context, name string, args Object) (Object, err
 	}
 	if name == "get_device_status" {
 		out := Object{"online": true, "busy": busy(board["busy"]) || busy(board["operation"]), "serial_capture_paused": yes(board["capture_paused"]), "last_serial_at": board["last_rx"]}
+		if since := obj(board["serial_health"])["no_rx_since"]; since != nil {
+			out["serial_health"] = Object{"no_rx_since": since}
+		}
 		for _, k := range []string{"os_id", "model", "sshd", "identity_status"} {
 			if s, ok := obj(board["info"])[k].(string); ok {
 				out[k] = limit(s, 120)

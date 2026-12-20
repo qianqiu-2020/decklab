@@ -2,7 +2,7 @@ import {active, createClient, lookup, stateLabel, taskError} from './client';
 import type {BoardContext, CommandReceipt, SerialWindow, Task, TaskContext} from './model';
 import {confirm} from './recovery';
 import {SerialSteps} from './serial-steps';
-import {sshLoginLabel} from './presentation';
+import {serialWaitLabel, sshLoginLabel} from './presentation';
 
 interface CommandUIOptions {
   byId: (id: string) => HTMLElement;
@@ -56,6 +56,7 @@ function commandTranslation(text: string) {
   return window.DeckLabI18n ? window.DeckLabI18n.translate(text) : text;
 }
 function formatCommandOutput(value: CommandReceipt, channel: 'stdout' | 'stderr') {
+  if (value.output_redacted) return commandTranslation('已隐藏可能含无线凭据的输出');
   let text = value[channel] || '';
   const omitted = value[`${channel}_truncated_bytes`];
   if (omitted) text += '\n… ' + commandTranslation('省略 {bytes} 字节').replace('{bytes}', String(omitted));
@@ -63,10 +64,11 @@ function formatCommandOutput(value: CommandReceipt, channel: 'stdout' | 'stderr'
 }
 function commandStatus(task: Task, latest: CommandReceipt, transport: string) {
   const state = task.state === 'interrupted' && latest.state === 'running' ? 'unconfirmed' : latest.state;
-  const receiptStatus = task.kind === 'serial-command' && state === 'checking' ?
+  const waitStatus = task.kind === 'serial-command' && serialWaitLabel(latest.wait_rx_bytes);
+  const receiptStatus = waitStatus || (task.kind === 'serial-command' && state === 'checking' ?
     (task.targets?.[0]?.serial === '' ? '正在核对串口连接' : '正在核对串口和板卡身份')
     : state === 'running' ? '等待 ' + transport + ' 回执'
-    : state === 'disconnected' ? transport + ' 已断开，板端结果未知' : lookup(commandStates, state);
+    : state === 'disconnected' ? transport + ' 已断开，板端结果未知' : lookup(commandStates, state));
   return [latest.started_at && new Date(latest.started_at * 1000).toLocaleString(),
     latest.round && '第 ' + latest.round + ' 轮启动回执', receiptStatus || stateLabel(task.state),
     Number.isInteger(latest.exit_code) && '板端退出码 ' + latest.exit_code,
@@ -95,6 +97,7 @@ export function createCommandReceipt(options: CommandUIOptions) {
     const fromSerial = task.kind === 'serial-command';
     const transport = fromSerial ? '串口' : task.kind === 'ssh-command' ? 'SSH' : 'ADB';
     const archive = (stream: 'stdout' | 'stderr') => {
+      if (latest.output_redacted) return null;
       const id = latest[`${stream}_artifact_id`];
       if (latest[`${stream}_incomplete`]) return h('p', {role:'status'}, '输出超限或归档失败，仅保留回执预览。');
       if (!id) return null;
@@ -111,20 +114,21 @@ export function createCommandReceipt(options: CommandUIOptions) {
       h('section', {id:'adb-command-receipt', hidden:!latest.command},
         h('details', {id:'adb-command-original', open:view.originalOpen,
           onToggle:(event: import('preact').TargetedEvent<HTMLDetailsElement>) => { view.originalOpen = event.currentTarget.open; }},
-          h('summary', null, '原命令'), h('pre', {id:'adb-command-text', 'data-i18n-ignore':''}, latest.command || '')),
+          h('summary', null, '原命令'), h('pre', {id:'adb-command-text', 'data-i18n-ignore':''},
+            latest.command_redacted ? commandTranslation('已隐藏含无线凭据的命令') : latest.command || '')),
         latest.local_case ? h(SerialSteps,{steps:latest.local_case.steps,unconfirmed:!active(task) || latest.state === 'unconfirmed'}) :
         h('div', null, h('strong', {id:'adb-command-output-title'}, fromSerial ? '串口输出' : '标准输出'),
           h('pre', {id:'adb-command-stdout', 'data-i18n-ignore':''}, formatCommandOutput(latest, 'stdout')), archive('stdout')),
         h('div', {id:'adb-command-error-output', hidden:fromSerial}, h('strong', null, '标准错误'),
           h('pre', {id:'adb-command-stderr', 'data-i18n-ignore':''}, formatCommandOutput(latest, 'stderr')), archive('stderr')),
         h('div', {className:'adb-command-actions'},
-          h('button', {id:'adb-command-read-serial', type:'button', disabled:!latest.serial_window || !!serial?.busy,
+          h('button', {id:'adb-command-read-serial', type:'button', disabled:latest.output_redacted || !latest.serial_window || !!serial?.busy,
             onClick:() => readSerial(view)}, serial?.label || '查看本次串口'),
           h('button', {id:'adb-command-open-logs', type:'button', onClick:() => {
             if (current(view)) { dialog.close(); options.openLogs(); }
           }}, '打开串口归档'),
           h('button', {id:'adb-command-recover', type:'button', hidden:!canRecoverCommand(task, options.canRecover()),
-          disabled:!!view.recovery, onClick:() => recover(view)},view.context.serial ? '确认停止并释放板卡' : '确认停止并释放接口')),
+          disabled:!!view.recovery, onClick:() => recover(view)},view.context.serial ? '确认命令已停止' : '确认停止并释放接口')),
         h('section', {id:'adb-command-serial', hidden:!serial, 'aria-busy':!!serial?.busy},
           h('p', {id:'adb-command-serial-status', className:'log-note', role:'status'}, serial?.message),
           h('pre', {id:'adb-command-serial-output', 'data-i18n-ignore':''}, serial?.text)))), dialog);
@@ -132,7 +136,7 @@ export function createCommandReceipt(options: CommandUIOptions) {
   function update(view: CommandView, task: Task) {
     view.task = task;
     view.watchError = '';
-    if (view.serial && !sameSerialWindow(view.serial.cursor, latestCommand(task).serial_window)) view.serial = null;
+    if (view.serial && (latestCommand(task).output_redacted || !sameSerialWindow(view.serial.cursor, latestCommand(task).serial_window))) view.serial = null;
     paint(view);
   }
   function open(record: Task | null | undefined) {
@@ -163,7 +167,7 @@ export function createCommandReceipt(options: CommandUIOptions) {
 
   async function readSerial(view: CommandView) {
     const cursor = latestCommand(view.task).serial_window;
-    if (!current(view) || !cursor || view.serial?.busy) return;
+    if (!current(view) || !cursor || latestCommand(view.task).output_redacted || view.serial?.busy) return;
     const serial = view.serial || {
       cursor,next:cursor.start_off,text:'',message:'',label:'查看本次串口',busy:false,
     };
@@ -194,7 +198,9 @@ export function createCommandReceipt(options: CommandUIOptions) {
 
   async function recover(view: CommandView) {
     if (!current(view) || view.recovery || !canRecoverCommand(view.task, options.canRecover())) return;
-    const reason = window.prompt(commandTranslation('确认原板端操作已停止后，填写判断依据。'))?.trim();
+    const reason = window.prompt(commandTranslation(view.context.serial ?
+      '请确认命令及相关进程均已停止并填写依据。此操作仅解除该命令的保护，整板预约由持有方释放。' :
+      '确认原板端操作已停止后，填写判断依据。'))?.trim();
     if (!reason) return;
     const task = view.task;
     view.recovery = 'submitting';

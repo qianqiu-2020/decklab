@@ -1439,7 +1439,7 @@
     },
     {
       "name": "list_devices",
-      "description": "List permitted devices once without probing. Optional device filters by exact key, serial, connection_id or current port:<alias>. Default compact=true keeps identity, dev, connection_id, port alias, state, busy, operation, input_owner and link states. For detailed capabilities, diagnostics or USB wiring use device with compact=false. Use read_terminal for new serial output instead of repeating the listing. Check serial, connection_id and current links. In management_mode=port the serial is empty by design. Pin connection_id for writes and never assume board permissions. For board mode verify identity first. Wait if registry_degraded. port_candidate is historical. serial_evidence concerns download only. flash_mode may be stale. Use flash_mode_current (empty if unconfirmed, unknown if undetermined) and usb_wiring.current=true. ADB can share the download port. A registered ADB path alone is insufficient.",
+      "description": "List permitted devices once without probing. Optional device filters by exact key, serial, connection_id or current port:<alias>. Default compact=true keeps identity, dev, connection_id, port alias, state, busy, operation, input_owner and link states. For detailed capabilities, diagnostics or USB wiring use device with compact=false. Use read_terminal for new serial output. alive tracks capture only. serial_health.no_rx_since means no bytes since a timed-out command. Check serial, connection_id and current links. In management_mode=port the serial is empty by design. Pin connection_id for writes and never assume board permissions. For board mode verify identity first. Wait if registry_degraded. port_candidate is historical. serial_evidence concerns download only. flash_mode may be stale. Use flash_mode_current (empty if unconfirmed, unknown if undetermined) and usb_wiring.current=true. ADB can share the download port. A registered ADB path alone is insufficient.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -2410,7 +2410,7 @@
     },
     {
       "name": "read_terminal",
-      "description": "Read live output without input. For serial progress use limit=2048, then pass the same connection_id, offset=off and wait_seconds=5 (0–5 with bounded_terminal_wait). Stop at the requested evidence or deadline. No new data means wait, never rewind. Default tail keeps the newest text and reports truncated_bytes. For exact bytes use mode=page, decode data_b64 and drain more=true at off. gap means the buffer lost bytes. Serial includes input_owner when supported (null if free). If missing check list_terminal_sessions. Only owners may pass control_id.",
+      "description": "Read live output without input. For serial progress use limit=2048, then pass the same connection_id, offset=off and wait_seconds=5 (0–5 with bounded_terminal_wait). Stop at the requested evidence or deadline. Never rewind. If serial_health.no_rx_since is present, check the original command task and serial connection. Do not retry the command. Default tail keeps the newest text and reports truncated_bytes. For exact bytes use mode=page, decode data_b64 and drain more=true at off. gap means the buffer lost bytes. Serial includes input_owner when supported (null if free). If missing check list_terminal_sessions. Only owners may pass control_id.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -4092,7 +4092,7 @@
     },
     {
       "name": "get_team_test_round",
-      "description": "Read one round of your TitanX task on this board. Use top-level case_id for case details and reruns, and case_code for authoring. Never use round.task_case_id as a catalogue ID. Older receipts can lack case_id. Visual plans may only log a start until the run ends. Use plan_url for live viewing and replay when available. Wait for a final receipt when pending is true. Completed rounds can include serial logs and, for scripts, commands and output. Personal plans can include plan_url. For personal scripts use the recorded target (board or pc) and script_sha256 when present. Older receipts can lack target.",
+      "description": "Read one round of your TitanX task on this board. Use top-level case_id for case details and reruns, and case_code for authoring. Never use round.task_case_id as a catalogue ID. Older receipts can lack case_id. Visual plans may only log a start until the run ends. Use plan_url for live viewing and replay when available. Wait for a final receipt when pending is true. Completed rounds can include serial logs, commands and output. Check command_redacted and output_redacted for withheld wireless credentials. Personal plans can include plan_url. For personal scripts use the recorded target (board or pc) and script_sha256 when present. Older receipts can lack target.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -5149,7 +5149,7 @@
     },
     {
       "name": "get_task",
-      "description": "Look up task_id or the original caller's request_id. Poll with wait_seconds (0–60, capped at 45). Default 0 returns immediately. A wait returns on an update unless until=\"terminal\". If timed_out, continue with the same ID. Check task.cancel_requested, cancel_requested_at (Unix seconds), cancel_wait_seconds, cancel_effective and elapsed_seconds since creation. Check write_result and verify_result separately even on completion. compact=true summarizes phase, generation and results. For TitanX, result.case_id identifies the catalogue entry and result.platform_task_id identifies the plan. Use get_team_test_round for individual rounds. Use the full receipt for plans and disk inventory.",
+      "description": "Look up task_id or the original caller's request_id. Poll with wait_seconds (0–60, capped at 45). Default 0 returns immediately. A wait returns on an update unless until=\"terminal\". If timed_out, continue with the same ID. Check task.cancel_requested, cancel_requested_at (Unix seconds), cancel_wait_seconds, cancel_effective and elapsed_seconds since creation. Check write_result and verify_result separately even on completion. compact=true includes phase, generation, results and command receipt flags. Check exit_code even if command or output is redacted. serial_receipt.wait_rx_bytes counts bytes before timeout (0 means silence, absent means unknown). Never infer execution or retry from silence. For TitanX, result.case_id identifies the catalogue entry and result.platform_task_id identifies the plan. Use get_team_test_round for individual rounds. Use the full receipt for plans and disk inventory.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,

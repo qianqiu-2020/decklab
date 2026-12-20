@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+
+	"decklab/mcp-gateway/internal/stationshell"
 )
 
 var (
@@ -178,10 +180,42 @@ func (p *Platform) Cancel(ctx context.Context, tid int64) error {
 	return e
 }
 
-func (p *Platform) Records(ctx context.Context, plan Plan, remote int64) ([]object, error) {
+// PlanResult keeps the platform verdict separate from the number of verified
+// rounds. A failed job cannot become successful by reading its log.
+type PlanResult struct {
+	Rounds  []object
+	Passed  int
+	Success bool
+}
+
+func (p *Platform) Results(ctx context.Context, plan Plan, remote int64) (PlanResult, error) {
+	var rounds []object
+	var err error
+	confirmed := true
 	if p.personal {
-		return p.personalRecords(ctx, plan, remote)
+		rounds, confirmed, err = p.personalRecords(ctx, plan, remote)
+	} else {
+		rounds, err = p.labRecords(ctx, plan, remote)
 	}
+	if err != nil {
+		return PlanResult{}, err
+	}
+	result := PlanResult{Rounds: rounds}
+	for _, row := range rounds {
+		if row["status"] == "passed" {
+			result.Passed++
+		}
+	}
+	result.Success = confirmed && result.Passed == plan.Rounds
+	return result, nil
+}
+
+func (p *Platform) Records(ctx context.Context, plan Plan, remote int64) ([]object, error) {
+	result, err := p.Results(ctx, plan, remote)
+	return result.Rounds, err
+}
+
+func (p *Platform) labRecords(ctx context.Context, plan Plan, remote int64) ([]object, error) {
 	data, e := p.one(ctx, "/taskInfo/listJob/page", object{"taskId": plan.ID, "pageNo": 1, "pageSize": 2})
 	if e != nil {
 		return nil, e
@@ -272,7 +306,7 @@ func (p *Platform) Logs(ctx context.Context, job, taskCase any, round int, code 
 			return nil, false, invalid
 		}
 		if i < 100 {
-			text := []rune(str(row["log"]))
+			text := []rune(stationshell.WirelessPreview(str(row["log"])))
 			limited = limited || len(text) > 8192
 			out = append(out, string(text[:min(len(text), 8192)]))
 		}
