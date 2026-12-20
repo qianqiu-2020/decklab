@@ -504,7 +504,7 @@ func flashExecuteDetailsString(details map[string]json.RawMessage, key string) s
 
 func updateFlashExecuteDetails(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashExecuteBinding,
 	details map[string]json.RawMessage) error {
-	const resultKeys = "ok write_result ec_result verify_result boot_result written_bytes verified_bytes readback_bytes verification_scope system_os"
+	const resultKeys = "ok write_result ec_result verify_result boot_result written_bytes verified_bytes readback_bytes verification_scope component_results system_os"
 	patch := make(map[string]json.RawMessage)
 	allowed := resultKeys + " write_inspection payload_candidates nor_before nor_after nor_after_unavailable can_skip_verification recovery_required"
 	if d.SelectionWorkspace && !d.Issued {
@@ -603,7 +603,7 @@ func finishFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	details map[string]json.RawMessage, state string, now float64) error {
 	outcome := "not-issued"
 	result := make(map[string]json.RawMessage)
-	const resultKeys = "ok plan_id plan_digest write_result ec_result verify_result boot_result written_bytes verified_bytes readback_bytes verification_scope system_os ssh_key_restore"
+	const resultKeys = "ok plan_id plan_digest write_result ec_result verify_result boot_result written_bytes verified_bytes readback_bytes verification_scope component_results system_os ssh_key_restore"
 	if !mergeFlashExecuteFields(req.Result, result, resultKeys+" recovery_required") {
 		return flashExecuteInvalid
 	}

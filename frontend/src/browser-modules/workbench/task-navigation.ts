@@ -64,5 +64,5 @@ export function mountWorkbenchTasks(options: TaskNavigationOptions) {
     if (selected) options.openFlash(selected.current, selected.board, task);
   }
 
-  return {...drawer, openCommandReceipt:receipt.open};
+  return {...drawer, openCommandReceipt:receipt.open, openFlash};
 }

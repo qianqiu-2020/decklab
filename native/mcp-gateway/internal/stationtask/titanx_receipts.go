@@ -75,6 +75,9 @@ func (scope *titanxReservation) valid() bool {
 type titanxEvidenceRequest struct {
 	Action      string             `json:"action"`
 	Serial      string             `json:"serial"`
+	Origin      string             `json:"origin,omitempty"`
+	PlanID      int64              `json:"plan_id,omitempty"`
+	CaseRef     string             `json:"case_ref,omitempty"`
 	JobID       string             `json:"job_id"`
 	CaseCode    string             `json:"case_code"`
 	Round       int                `json:"round"`
@@ -96,6 +99,7 @@ type titanxCommandReceipt struct {
 type titanxEvidenceReply struct {
 	Receipts *[]titanxCommandReceipt `json:"receipts,omitempty"`
 	Script   map[string]any          `json:"script,omitempty"`
+	Target   string                  `json:"target,omitempty"`
 }
 
 func readTitanxEvidence(ctx context.Context, db *sql.Conn, req titanxEvidenceRequest) (titanxEvidenceReply, error) {
@@ -104,6 +108,13 @@ func readTitanxEvidence(ctx context.Context, db *sql.Conn, req titanxEvidenceReq
 		return titanxEvidenceReply{}, invalid
 	}
 	switch req.Action {
+	case "target":
+		if !desktopDigest.MatchString(req.Origin) || req.PlanID <= 0 || !serialCaseIdentifier.MatchString(req.CaseRef) ||
+			!serialCaseIdentifier.MatchString(req.JobID) || !serialCaseIdentifier.MatchString(req.CaseCode) ||
+			req.Round < 1 || req.Round > 1000000 || req.Kind != "" || req.Reservation != nil || req.ScriptPath != "" {
+			return titanxEvidenceReply{}, invalid
+		}
+		return readTitanxTarget(ctx, db, req)
 	case "receipts":
 		if !serialCaseIdentifier.MatchString(req.JobID) || req.CaseCode != "" && !serialCaseIdentifier.MatchString(req.CaseCode) ||
 			req.Round < 1 || req.Round > 1000000 || req.ScriptPath != "" ||
@@ -121,6 +132,32 @@ func readTitanxEvidence(ctx context.Context, db *sql.Conn, req titanxEvidenceReq
 	default:
 		return titanxEvidenceReply{}, invalid
 	}
+}
+
+// A command channel alone cannot tell us where the script ran. Use the
+// immutable plan target or, for an external host script, the claim made by
+// this station for this exact job, case and round. Never read today's script.
+func readTitanxTarget(ctx context.Context, db *sql.Conn, q titanxEvidenceRequest) (titanxEvidenceReply, error) {
+	var target string
+	err := db.QueryRowContext(ctx, `SELECT CASE WHEN json_extract(t.result,'$.execution_mode')='ai_visual'
+		THEN 'desktop' ELSE COALESCE(json_extract(t.result,'$.target'),'') END
+		FROM tasks t WHERE t.kind='team-plan' AND `+titanxTaskTarget+`
+		AND json_extract(t.result,'$.personal')=1 AND json_extract(t.result,'$.platform_origin')=?
+		AND json_extract(t.result,'$.platform_task_id')=? AND json_extract(t.result,'$.case_code')=? LIMIT 1`,
+		q.Serial, q.Serial, q.Origin, q.PlanID, q.CaseCode).Scan(&target)
+	if errors.Is(err, sql.ErrNoRows) {
+		key := fmt.Sprintf("%s/%s/%s/%d %s ", q.Origin, q.JobID, q.CaseRef, q.Round, q.CaseCode)
+		var claimed bool
+		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE serial=?
+			AND action='titanx-pc-round' AND instr(detail,?)=1)`, q.Serial, key).Scan(&claimed)
+		if claimed {
+			target = "pc"
+		}
+	}
+	if target != "pc" && target != "board" && target != "desktop" {
+		target = ""
+	}
+	return titanxEvidenceReply{Target: target}, err
 }
 
 func readTitanxCommandReceipts(ctx context.Context, db *sql.Conn, req titanxEvidenceRequest) (titanxEvidenceReply, error) {

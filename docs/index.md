@@ -20,6 +20,7 @@
 | [镜像商店](modules/image-store.md) · [刷机](modules/flashing.md) · [内存启动](modules/ram-boot.md) | 镜像缓存、目标盘、写入范围、进度和临时启动 |
 | [文件传输](modules/file-transfer.md) · [任务](modules/tasks.md) | 上传、下载、板间传输及后台执行的结果与恢复 |
 | [Agent 接入](modules/agent-access.md) · [MCP](modules/mcp.md) · [平台集成](modules/platform-integration.md) | 授权、工具调用和共享执行记录 |
+| [用例与测试计划](modules/case-plans.md) | 编排刷机、系统检查、脚本和桌面 AI，按板查看回执，复用计划 JSON |
 | [TitanX 接入](modules/titanx-integration.md) | 接管板卡、创建和发布团队用例、查看执行结果、调试图形测试 |
 | [中心调度与工位共享](modules/fleet.md) | 注册工位、选择共享设备、从 CI 或 Agent 申请和释放资源 |
 

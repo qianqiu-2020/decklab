@@ -57,7 +57,7 @@ func (t *bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return res, e
 }
 
-// Use a short-lived session per call. No server-initiated tools, redirects,
+// Use a short-lived session per operation. No server-initiated tools, redirects,
 // stream resumption or reissuing a write after an ambiguous disconnect.
 func (p *Platform) withMCPSession(ctx context.Context, run func(*mcp.ClientSession) error) error {
 	if !p.personal {
@@ -94,6 +94,10 @@ func (p *Platform) call(ctx context.Context, name string, args object) (any, err
 	if e != nil {
 		return nil, e
 	}
+	return toolValue(res)
+}
+
+func toolValue(res *mcp.CallToolResult) (any, error) {
 	if res == nil || res.IsError || len(res.Content) != 1 {
 		return nil, &Error{502, "TitanX MCP 未返回预期结果，请核对工具权限、参数和原记录"}
 	}
@@ -230,7 +234,7 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 		caseHints.Unlock()
 	}
 	if code == "" {
-		return nil, &Error{409, "请先重新查询团队用例列表，以核对 TitanX 用例编号"}
+		return nil, &Error{409, "请提供与用例 ID 匹配的 case_code，或先重新查询团队用例列表"}
 	}
 	data, e := p.tool(ctx, "getCase", object{"caseCode": code})
 	if e != nil {
@@ -289,6 +293,9 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 			item["script_engine"] = "titan"
 		}
 		item["target"], item["script_sha256"] = target, digest
+		if target == "pc" {
+			item["script_channels"] = scriptChannels(str(script["content"]))
+		}
 		item["runnable"] = target == "board" || target == "pc" && item["reviewed"] == true
 	default:
 		item["runnable"] = false

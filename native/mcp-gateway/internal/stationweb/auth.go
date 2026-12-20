@@ -268,6 +268,9 @@ func caseEndpoint(g *stationaccess.Grant, method, path string) bool {
 }
 
 func (p principal) allows(method, path string, data object) bool {
+	if path == "/api/case-plans" {
+		return method == "POST" && p.managesCases() && !p.fleet && p.share == "" && p.ticket == nil
+	}
 	if !p.owner && p.managesCases() {
 		switch path {
 		case "/api/board-test-cases", "/api/team-test-cases", "/api/visual-case-run", "/api/visual-login-account":

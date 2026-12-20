@@ -164,6 +164,10 @@ func parseSerialBoardReceipt(raw json.RawMessage) (adbBoardReceipt, *serialBoard
 	}
 	window := value.SerialWindow
 	switch value.State {
+	case "transport-unavailable":
+		if window != nil || value.StartedAt != nil || value.FinishedAt == nil {
+			return adbBoardReceipt{}, nil, false
+		}
 	case "checking":
 		if window != nil || value.StartedAt != nil || value.FinishedAt != nil {
 			return adbBoardReceipt{}, nil, false

@@ -160,9 +160,13 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 				}
 				c := invocation{principal: p, name: "team-test-cases", headers: http.Header{}}
 				c.deriveHeaders(r)
-				detail, err := s.cfg.Backend.agentCall(ctx, "/api/team-test-cases", object{
+				query := object{
 					"view": "detail", "id": id, "key": board["key"], "connection_id": board["connection_id"], "serial": board["serial"],
-				}, false, c.headers)
+				}
+				if has(d, "case_code") {
+					query["case_code"] = d["case_code"]
+				}
+				detail, err := s.cfg.Backend.agentCall(ctx, "/api/team-test-cases", query, false, c.headers)
 				if !s.agentCurrent(ctx, r, p) {
 					return nil, visualError(403, "用例授权已过期或撤销")
 				}

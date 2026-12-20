@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationconfig"
 )
 
@@ -82,7 +83,8 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	target := identity(board)
 	var definition Object
 	var business []Object
-	if has(payload, "team_case") || !team && has(payload, "visual_sha256") {
+	if has(payload, "team_case") || !team && has(payload, "visual_sha256") ||
+		has(payload, "case_code") && (!team || !stationcases.ValidCaseCode(str(payload, "case_code"))) {
 		return nil, nil, problem(400, "请从团队用例详情选择本地执行")
 	}
 	// A run can name an application, never an executable path or a command.
@@ -127,6 +129,7 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	if err == nil {
 		if previous["principal"] != principal || !maps.Equal(obj(previous, "board"), target) ||
 			previous["stage"] != stage || previous["case_id"] != selection || previous["revision"] != payload["revision"] ||
+			has(payload, "case_code") && obj(previous, "team_case")["code"] != payload["case_code"] ||
 			previous["visual_sha256"] != payload["visual_sha256"] || previous["preferred_browser"] != payload["preferred_browser"] ||
 			previous["preferred_app"] != payload["preferred_app"] ||
 			(previous["camera_test_card"] == true) != camera || !reflect.DeepEqual(publicProof(obj(previous, "external_lease")), publicProof(external)) ||

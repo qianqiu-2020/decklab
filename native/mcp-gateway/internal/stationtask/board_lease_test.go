@@ -122,6 +122,25 @@ func TestTitanXPCRoundUsesOriginalBoardLeaseOnce(t *testing.T) {
 	if _, err := mutateBoardLease(ctx, conn, req); err != nil {
 		t.Fatal(err)
 	}
+	evidence := titanxEvidenceRequest{Action: "target", Serial: claim.Serial, Origin: round.Origin, PlanID: round.PlanID,
+		JobID: round.JobID, CaseRef: round.CaseRef, CaseCode: round.CaseCode, Round: round.Round}
+	if got, err := readTitanxEvidence(ctx, conn, evidence); err != nil || got.Target != "pc" {
+		t.Fatal("missing original execution target", got, err)
+	}
+	for _, change := range []func(*titanxEvidenceRequest){
+		func(q *titanxEvidenceRequest) { q.Origin = strings.Repeat("b", 64) },
+		func(q *titanxEvidenceRequest) { q.Serial = "OTHER" },
+		func(q *titanxEvidenceRequest) { q.JobID = "42_2" },
+		func(q *titanxEvidenceRequest) { q.CaseRef = "124" },
+		func(q *titanxEvidenceRequest) { q.CaseCode = "TC" },
+		func(q *titanxEvidenceRequest) { q.Round++ },
+	} {
+		other := evidence
+		change(&other)
+		if got, err := readTitanxEvidence(ctx, conn, other); err != nil || got.Target != "" {
+			t.Fatal("wrong scope for execution target", got, err)
+		}
+	}
 	if _, err := mutateBoardLease(ctx, conn, boardLeaseRequest{Action: "release", Serial: claim.Serial, Actor: claim.Actor, Proof: req.Proof}); err != nil {
 		t.Fatal(err)
 	}

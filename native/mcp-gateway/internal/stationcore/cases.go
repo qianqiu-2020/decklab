@@ -434,3 +434,37 @@ func decodeCase(raw json.RawMessage) object {
 	m, _ := v.(object)
 	return m
 }
+
+// The record index can contain many long runs. Read individual receipts
+// only on selection. A changed platform must not retarget an old plan link.
+func (s *Station) caseSummaries(tasks []json.RawMessage, links bool) object {
+	var site *stationcases.Platform
+	if links {
+		site, _ = s.casePlatform(nil)
+	}
+	rows := make([]object, 0, len(tasks))
+	for _, raw := range tasks {
+		row := decodeCase(raw)
+		result := child(row, "result")
+		if site != nil && result["source"] == "titanx" {
+			if link := site.ReceiptPlanURL(result); link != "" {
+				row["plan_url"] = link
+			}
+		}
+		summary := object{}
+		for _, key := range []string{"case", "case_name", "case_code", "case_revision", "source", "personal", "target", "execution_mode", "completed_rounds", "total_rounds", "in_flight", "platform_task_id", "platform_device"} {
+			if value, ok := result[key]; ok {
+				summary[key] = value
+			}
+		}
+		if row["kind"] == "case-plan" {
+			summary["case_name"] = child(result, "case_plan")["name"]
+		}
+		if c := child(child(result, "serial_receipt"), "local_case"); c != nil {
+			summary["serial_receipt"] = object{"local_case": object{"id": c["id"], "name": c["name"], "revision": c["revision"]}}
+		}
+		row["result"] = summary
+		rows = append(rows, row)
+	}
+	return object{"tasks": rows}
+}

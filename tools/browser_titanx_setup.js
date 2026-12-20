@@ -471,7 +471,7 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
     assert.equal(await evaluate(`document.querySelectorAll('${boards}').length`), 1, 'board entry still shows only the selected board');
     await click('#titanx-close');
 
-    await until(() => evaluate(`!!document.querySelector('.tx-personal-logs')`), 'personal catalogue applied on dialog close');
+    await until(() => evaluate(`!!document.querySelector('#board-tests-team-create #team-new')`), 'personal catalogue applied on dialog close');
     await evaluate(`titanxSetupFixture.phase = 'switch'`);
     await click('#titanx-setup-open');
     await waitText('#titanx-summary', 'fixture-station', 'existing laboratory profile');
@@ -519,7 +519,7 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
     });
     await click('#titanx-close');
 
-    await until(() => evaluate(`!document.querySelector('.tx-personal-logs')`), 'lab catalogue restored after disconnect');
+    await until(() => evaluate(`!document.querySelector('#board-tests-team-create #team-new')`), 'lab catalogue restored after disconnect');
     await evaluate(`titanxSetupFixture.phase = 'configured';
       titanxSetupFixture.station.worker_state = 'inactive'; titanxSetupFixture.station.platform_state = 'offline';`);
     await click('#titanx-setup-open');

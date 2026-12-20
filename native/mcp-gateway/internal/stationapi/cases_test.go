@@ -206,3 +206,31 @@ func TestCaseMCPScope(t *testing.T) {
 		t.Fatal("wrong catalogue scope", e)
 	}
 }
+
+func TestMCPAssignedPlans(t *testing.T) {
+	calls := 0
+	server := InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		q := r.URL.Query()
+		if r.URL.Path != "/api/team-test-cases" || q.Get("view") != "plans" ||
+			(calls == 1 && (q.Get("key") != "" || q.Get("status") != "running")) ||
+			(calls == 2 && (q.Get("serial") != "board" || q.Get("connection_id") != "live" || q.Get("plan_id") != "7")) {
+			t.Error(q)
+		}
+		io.WriteString(w, `{"configured":true,"plans":[]}`)
+	}))
+	session := server.Session("Bearer sample", "web", "")
+	if _, err := session.Case(t.Context(), Attachment{}, "list_team_test_cases", Object{"view": "plans", "status": "running"}); err != nil {
+		t.Fatal(err)
+	}
+	a := Attachment{Key: "demo", Serial: "board", Connection: "live"}
+	for _, conn := range []string{"live", "stale", ""} {
+		_, err := session.Case(t.Context(), a, "list_team_test_cases", Object{"view": "plans", "plan_id": "7", "device": "demo", "connection_id": conn})
+		if (err == nil) != (conn == "live") {
+			t.Fatal(conn, err)
+		}
+	}
+	if _, err := server.Session("Bearer sample", "decklab-mcp", "").Case(t.Context(), a, "list_team_test_cases", Object{"view": "plans", "connection_id": "live"}); err == nil || calls != 2 {
+		t.Fatal("unexpected plan scope", calls)
+	}
+}

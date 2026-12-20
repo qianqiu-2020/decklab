@@ -10,6 +10,53 @@ import (
 	"testing"
 )
 
+func TestExcludedEC(t *testing.T) {
+	intent := Document{"mode": "full", "skip_ec": true}
+	for _, bad := range []Document{
+		{"skip_ec": false},
+		{"ec": Document{"state": "selected"}},
+		{"ec": Document{"state": "unchecked"}},
+		{"writes": []any{Document{"partition": "ec"}}},
+		{"writes": []any{Document{"component": "EC"}}},
+		{"erase_ranges": []any{Document{"storage": "EC"}}},
+		{"erase_ranges": []any{Document{"target": "ec"}}},
+	} {
+		if CheckScope(intent, bad) == nil {
+			t.Errorf("accepted excluded EC in %v", bad)
+		}
+	}
+	for _, valid := range []Document{
+		{"writes": []any{Document{"partition": "uboot"}}},
+		{"skip_ec": true, "ec": Document{"state": "not-applicable"}},
+	} {
+		if err := CheckScope(intent, valid); err != nil {
+			t.Error(err)
+		}
+	}
+	if CheckScope(Document{"mode": "full"}, Document{"skip_ec": true}) == nil {
+		t.Error("changed EC policy")
+	}
+}
+
+func TestECReceiptMatchesReviewedWork(t *testing.T) {
+	for _, tc := range []struct{ state, result string }{
+		{"", ""}, {"selected", "completed"}, {"not-applicable", "not-applicable"}, {"pending", "invalid"},
+	} {
+		p := Document{}
+		if tc.state != "" {
+			p["ec"] = Document{"state": tc.state}
+		}
+		if ConfirmsEC(p, Document{}) != (tc.result == "") {
+			t.Errorf("unexpected absent EC receipt for %q", tc.state)
+		}
+		for _, v := range []any{"completed", "not-applicable", "", "unknown", nil, false, Document{}} {
+			if ConfirmsEC(p, Document{"ec_result": v}) != (tc.result != "" && v == tc.result) {
+				t.Errorf("unexpected EC receipt %v for %q", v, tc.state)
+			}
+		}
+	}
+}
+
 func TestCompatibleBindingDigest(t *testing.T) {
 	b := Document{"version": 1, "board_serial": "BOARD-1", "profile": Document{"id": "auto-live-layout-v1", "note": "镜像"}, "device": Document{"usb_address": 1}, "endpoint": "auto-one", "target_id": "one", "target_generation": "two", "max_expanded_bytes": int64(32 << 30), "max_cache_bytes": int64(64 << 30)}
 	const want = "6fca28db44c2729e6f4fc5cb3245e326b92fc0d9b4f3d44ba6a6b3756d049379"

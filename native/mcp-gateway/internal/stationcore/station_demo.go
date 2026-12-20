@@ -164,6 +164,10 @@ func (s *Station) serveDemo(w http.ResponseWriter, r request) bool {
 		switch r.path {
 		case "input-claim", "input-release", "input-renew", "session-send", "send", "probe", "session-resize", "session-close", "session-release", "session-result", "session-takeover", "operation-cancel", "file-transfer/start", "file-transfer/chunk", "file-transfer/batch", "file-transfer/finish", "file-transfer/abort", "artifact-create", "artifact-append", "artifact-seal", "artifact-delete", "identify", "ssh-connect", "task-cancel", "label", "log-alias", "agent-revoke", "board-test-cases", "port-aliases", "image-download":
 			return false
+		case "case-plan-journal":
+			// Only stores the Web runner's parent receipt. Each child still
+			// has to pass this demo's own allowlist, including task-start.
+			return false
 		case "control-slots":
 			if r.data["action"] == nil || r.data["action"] == "list" {
 				return false

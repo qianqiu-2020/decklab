@@ -19,6 +19,7 @@ function resultCounts(run: VisualRun) {
 
 interface TeamReceipt {
   case_id?: string | null;
+  case_code?: string;
   visual_sha256?: string;
   preferred_app?: string;
   preferred_browser?: string;

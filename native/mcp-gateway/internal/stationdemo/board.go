@@ -83,6 +83,9 @@ func split(line string) ([]string, bool) {
 var dimensions = regexp.MustCompile("^stty echoctl(?: -ixon -ixoff)? rows ([0-9]+) cols ([0-9]+)")
 
 func (b *Board) command(line string) (string, int) {
+	if line == stationshell.ReadOSID {
+		return "demo\n", 0
+	}
 	if strings.HasPrefix(line, "if command -v infocmp ") {
 		return "", 0
 	}

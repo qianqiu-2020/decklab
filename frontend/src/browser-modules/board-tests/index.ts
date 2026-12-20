@@ -1,11 +1,16 @@
 import {personalLogs} from './personal-logs';
-import {CaseLibrary, type BoardCaption, type LibrarySource} from './library-view';
+import {CaseLibrary, type BoardCaption, type LibrarySource, type RecordPage} from './library-view';
 import {ChoiceList, icon, revealChoice} from './case-components';
 import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
 import {createTeamAuthor} from './team-author';
 import {hostWarning, type Script} from './team-author-model';
-import {createStationRuns,localRunPayload,requestID,teamRunPayload,targets,type StationDevice} from './station-runs';
+import {createStationRuns,localRunPayload,requestID,teamRunPayload,targets,type StationDevice, type Target, type Batch, type BoardRun} from './station-runs';
+import {createPlans} from './case-plans';
+import {localStep,teamStep} from './case-plan-model';
+import {createRecords} from './case-records';
+import {LocalRoute, ReceiptRoute} from './execution-route';
+import {templates} from './team-case-template';
 import {createStationResults} from './station-results';
 import {createVisualPanel, type ReplayAgent} from './visual-panel';
 import {active as isRunning, createClient} from '../tasks/client';
@@ -32,11 +37,12 @@ export const boardTestsUI = (function (browser: Window) {
     replayAgent?: ReplayAgent;
     copyText?(value: string, silent?: boolean, parent?: HTMLElement): unknown;
     openCommandReceipt?(task: BoardTask): void;
+    openFlashReceipt?(task: import('../tasks/model').Task): void;
     openTitanX?(board?: BoardSelection, onChanged?: () => void): void;
   }
   type CaseCommand = localDefinition.Command;
   type LocalCase = localDefinition.Case;
-  interface TaskReply {task: BoardTask}
+  interface TaskReply {task: BoardTask; plan_url?:string}
   interface HardwareReply {
     prefer_team?: boolean;
     test_cases?: string[];
@@ -72,7 +78,7 @@ export const boardTestsUI = (function (browser: Window) {
     (id: 'board-tests-dialog'): HTMLDialogElement;
     (id: string): HTMLElement;
   }
-  function create({byId,fetch,getView,getBoards,scopedMaintenance,canManageCases,canConfigureStation,copyText,openCommandReceipt,openTitanX,replayAgent}: UIOptions) {
+  function create({byId,fetch,getView,getBoards,scopedMaintenance,canManageCases,canConfigureStation,copyText,openCommandReceipt,openFlashReceipt,openTitanX,replayAgent}: UIOptions) {
     const $ = byId as Elements;
     const client = createClient(fetch);
     // Catalogue writes don't carry a terminal client ID.
@@ -84,26 +90,33 @@ export const boardTestsUI = (function (browser: Window) {
     let scoped = false;
     const manager = () => canManageCases?.() ?? (!scoped && !!getBoards?.());
     const configure = () => canConfigureStation?.() ?? (!scoped && !!getBoards?.());
-    let station = false, results = false;
+    let station = false;
+    let results:RecordPage = '';
+    let archive:Batch | undefined;
     const stationActive = () => station && dialog.open && !scoped && !!getBoards?.();
     const teamView = () => source === 'team';
     const stopOnPlatform = () => !!task?.result?.personal && ['issued', 'observed'].includes(task.outcome || '');
     const setupTitanX = () => {
-      if (!configure() || !teamView() || !editorBoardCurrent()) return;
+      if (!configure() || results || !editorBoardCurrent()) return;
       const gen = sequence;
       openTitanX?.(station ? undefined : selected, () => {
-        if (!current(gen) || !teamView() || !editorBoardCurrent()) return;
+        if (!current(gen) || !editorBoardCurrent()) return;
         logs.reset();
         team.groups = null;
         team.group = '';
-        void loadTeam(1);
+        if (teamView()) void loadTeam(1);
       });
     };
 
     function renderLibrary() {
       mount(h(CaseLibrary, {source, board:station && source !== 'visual' ? undefined : selected, scoped:!configure(), station, results, select:selectSource,
         openStation:!station && !scoped && !!getBoards?.() ? () => openStation(teamCase?.data?.case) : undefined,
-        openResults:station && runs.current ? showResults : undefined,
+        openPlan:manager() ? () => {
+          if (!editorBoardCurrent() || runs.choices?.checking || !manager()) return;
+          if (source==='visual') visual.hide();
+          plans.show();
+        } : undefined,
+        openResults:showRecords, openCatalogue:backToCases,
         openTitanX:setupTitanX,
         close:() => dialog.close()}), dialog);
     }
@@ -111,16 +124,123 @@ export const boardTestsUI = (function (browser: Window) {
     const runs = createStationRuns({
       getBoards:() => getBoards?.(), request:client.request, visible:stationActive,
       change:() => teamView() ? renderTeamCase() : renderLocalControls(),
-      show:showResults, update:() => { if (results) receipts.draw(runs.current); },
+      show:showResults, update:() => { if (results === 'batch' && !archive) receipts.draw(runs.current); },
     });
-    const receipts = createStationResults($,client.request,() => results && stationActive(),states,runs.refresh,fetch,copyText);
+    const receipts = createStationResults($,client.request,() => results === 'batch' && stationActive(),states,
+      row => archive ? refreshArchive(row) : runs.refresh(row),fetch,copyText);
+    const recordBoards = ():Target[] => station ? targets(getBoards?.() || []) : editorBoardCurrent() ?
+      [{...scope(),label:selected.label}] : [];
+    const plans = createPlans({
+      byId:$,request:client.request,boards:recordBoards,scope:()=>station ? '*' : selected.serial,
+      visible:page=>results===page && editorBoardCurrent() && manager(),
+      page:name=>{
+        if (name==='records') showRecords();
+        else if (name==='cases') backToCases();
+        else if (manager() && editorBoardCurrent()) setPage(name);
+      },
+      receipt:openReceipt,command:openCommandReceipt,flash:openFlashReceipt,replay:replayAgent,
+    });
+    const records = createRecords({
+      byId:$, request:client.request, states, manager, boards:recordBoards, personal:()=>personal,
+      scope:() => station ? undefined : {...scope(),label:selected.label},
+      label:serial => {
+        const b = !station && selected.serial===serial ? selected : getBoards?.()?.find(item => item.serial===serial);
+        return b?.label || b?.key || serial;
+      },
+      visible:() => results==='index' && editorBoardCurrent(),
+      latest:() => station ? runs.current : undefined, batch:showResults, receipt:openReceipt,
+      visual:board => {
+        if (!editorBoardCurrent() || !recordBoards().some(item => item.serial===board.serial && item.connection_id===board.connection_id)) return;
+        if (station) {
+          selected = {key:board.key,serial:board.serial,connectionId:board.connection_id,label:board.label};
+          visual.reset(selected);
+        }
+        source = 'visual';
+        setPage('visual');
+        visual.showHistory();
+      },
+      openReceipt:openCommandReceipt && ((id,kind,button,board) =>
+        openOriginalReceipt(id,kind,button,sequence,detailRequest,board)),
+    });
+    function setPage(page:RecordPage) {
+      if ((results==='plan' || results==='report') && results!==page) plans.hide();
+      if (results === 'index') records.hide();
+      if (results === 'batch') {receipts.clear(); archive=undefined;}
+      if (results === 'receipt') logs.reset();
+      if (results === 'visual' && page !== 'visual') visual.leaveHistory();
+      results=page;
+      viewingRuns = page === 'receipt';
+      renderLibrary();
+      dialog.querySelector('.board-tests-body')?.scrollTo({top:0});
+    }
     function showResults() {
       if (!stationActive() || !runs.current) return;
       if (source === 'visual') visual.hide();
-      results = true;
-      renderLibrary();
+      setPage('batch');
       receipts.draw(runs.current);
-      dialog.querySelector('.board-tests-body')?.scrollTo({top:0});
+    }
+    function showRecords() {
+      if (!editorBoardCurrent() || runs.choices?.checking) return;
+      if (source==='visual') visual.hide();
+      setPage('index');
+      void records.show();
+    }
+    function backToCases() {
+      if (!results || !editorBoardCurrent()) return;
+      setPage('');
+      if (source==='visual') visual.show();
+      else if (teamView()) renderTeamCase();
+      else {renderLocalControls();void checkHardware();}
+    }
+    function showReceipt() {
+      setPage('receipt');
+      render();
+    }
+    async function refreshArchive(row:BoardRun) {
+      if (!archive || archive.current!==row || row.checking || !row.task) return;
+      const id = row.task.id, {serial,key} = row.board;
+      row.checking=true;
+      try {
+        const query = new URLSearchParams({id,...(serial && {serial,key})});
+        const reply = await client.request<TaskReply>('/api/task?' + query);
+        if (archive?.current!==row || !stationActive()) return;
+        if (reply.task?.id!==id || row.task.kind!==reply.task.kind) throw new Error('回执与选择的任务不符');
+        row.task = {...reply.task,plan_url:reply.plan_url || row.task.plan_url};
+        row.message = '';
+      } catch (error) { row.message=failure(error).message; }
+      finally {
+        row.checking=false;
+        if (archive?.current===row) receipts.draw(archive);
+      }
+    }
+    function openReceipt(run:BoardTask) {
+      if (!editorBoardCurrent()) return;
+      if (run.kind==='case-plan') { if (manager()) plans.inspect(run); return; }
+      if (!station) {
+        if (pending || requestId) { showReceipt();return; }
+        rememberRun(run);
+        selectedRun = run.id;
+        task = null;
+        inspector.clear();
+        localStatus = '';
+        showReceipt();
+        void follow(run.id);
+        return;
+      }
+      const result=run.result, local=result?.serial_receipt?.local_case;
+      const serial=run.board_targets?.[0] || run.targets?.[0]?.serial || '';
+      const connection=run.targets?.[0]?.connection_id || '';
+      const device = getBoards?.()?.find(d=>serial ? d.serial===serial : d.connection_id===connection);
+      const row:BoardRun = {requestID:run.request_id || '',task:run,board:{
+        key:device?.key || serial || connection,serial,label:device?.label,connection_id:device?.connection_id || connection,
+        by_path:local ? device?.by_path : undefined}};
+      setPage('batch');
+      archive={rows:[row],current:row,name:result?.case_name || local?.name || names[result?.case || ''] || '板卡用例',
+        rounds:result?.total_rounds || run.progress?.total || 1,
+        ...(local ? {serialCase:local} : result?.source==='titanx' || run.kind==='team-plan' ?
+          {code:result?.case_code || 'TitanX'} : {boardCase:{id:result?.case || ''}})};
+      receipts.draw(archive);
+      void refreshArchive(row);
     }
     let task: BoardTask | null = null;
     let timer: number | undefined;
@@ -130,7 +250,7 @@ export const boardTestsUI = (function (browser: Window) {
     let blockingRun: BoardTask | undefined;
     let cases: LocalCase[] = [], allowedBuiltins: string[] = [];
     let localCaseId = '', runAmount = '1', runUnit = 'rounds', selectedRun = '', localStatus = '';
-    let localFilter = '', viewingRuns = false;
+    let localFilter = '', viewingRuns = false, connectionStatus = '', hardwareChecked = false;
     let lookingUp = false;
     let canCreate = false;
     function editorBoardCurrent() {
@@ -178,19 +298,27 @@ export const boardTestsUI = (function (browser: Window) {
       return plan && job && record ? {plan_id:plan, job_id:job, record_id:record} : null;
     }
     async function openOriginalReceipt(id: string, kind: ReceiptKind, button: HTMLButtonElement,
-        gen: number, request: number) {
-      if (!openCommandReceipt) return;
+        gen: number, request: number, board?:Target) {
+      const valid = () => current(gen) && request === detailRequest && editorBoardCurrent() &&
+        (!board || results === 'index' && button.isConnected && recordBoards().some(b =>
+          b.serial===board.serial && b.key===board.key && b.connection_id===board.connection_id));
+      if (!openCommandReceipt || !valid()) return;
       button.disabled = true;
       try {
-        const result = await client.request<TaskReply>('/api/task?id=' + encodeURIComponent(id) + query());
-        if (!current(gen) || request !== detailRequest) return;
-        if (result.task?.id !== id || result.task?.kind !== kind) {
+        const target = board ? '&' + new URLSearchParams({key:board.key,serial:board.serial}) : query();
+        const result = await client.request<TaskReply>('/api/task?id=' + encodeURIComponent(id) + target);
+        if (!valid()) return;
+        if (result.task?.id !== id || result.task?.kind !== kind ||
+            board && result.task.board_targets?.length && !result.task.board_targets.includes(board.serial)) {
           throw new Error('回执与选择的任务不符');
         }
         dialog.close();
         openCommandReceipt(result.task);
       } catch (error) {
-        if (current(gen) && request === detailRequest) message(failure(error).message);
+        if (valid()) {
+          if (board) records.error(failure(error).message);
+          else message(failure(error).message);
+        }
       } finally {
         button.disabled = false;
       }
@@ -198,7 +326,8 @@ export const boardTestsUI = (function (browser: Window) {
     async function loadHostScript(view:TeamCaseView) {
       const item = view.data?.case;
       const active = () => teamCase === view && current(view.generation) && editorBoardCurrent() && teamView() && manager();
-      if (!active() || !item?.code || !item.script_sha256 || teamCatalogue.hostIssue(item,manager(),station) ||
+      if (!active() || !item?.code || !item.script_sha256 || !item.personal ||
+          item.target!=='board' && (item.target!=='pc' || teamCatalogue.hostIssue(item,manager(),station)) ||
           view.hostPreview && !('error' in view.hostPreview)) return;
       view.hostPreview = {pending:true};
       renderTeamCase();
@@ -206,7 +335,7 @@ export const boardTestsUI = (function (browser: Window) {
         const script = await catalog.request<Script>('/api/team-test-cases?' +
           new URLSearchParams({view:'authoring',action:'script',case_code:item.code}));
         if (!active()) return;
-        if (!script.found || script.case_code !== item.code || script.engine !== 'shell' || script.target !== 'pc' ||
+        if (!script.found || script.case_code !== item.code || script.engine !== 'shell' || script.target !== item.target ||
             !script.content?.trim() || script.content_sha !== item.script_sha256) {
           view.hostPreview = {error:'主分支脚本与用例版本不符，请重新打开用例并核对。'};
         } else view.hostPreview = {content:script.content, digest:script.content_sha};
@@ -243,9 +372,7 @@ export const boardTestsUI = (function (browser: Window) {
       const rid = requestID();
       pending = true;
       trackRequest(rid);
-      viewingRuns = true;
-      selectSource('local');
-      render();
+      showReceipt();
       try {
         const receipt = await client.request<TaskReply>('/api/task-start',{...scope(),...teamRunPayload(item,rounds,rid,project,retry)});
         if (current(gen)) await acknowledgeRun(receipt.task);
@@ -275,6 +402,10 @@ export const boardTestsUI = (function (browser: Window) {
         publish:manager() && !runs.choices?.checking && !view?.retry && view?.data?.case.personal ? code => {
           if (view === teamCase) author.open(code);
         } : undefined,
+        add:manager() && !view?.retry ? (count,project)=>{
+          if (view?.data && teamCase===view && teamView() && !results && manager() && editorBoardCurrent())
+            plans.add(teamStep(view.data.case,count,project),view.data.case.name);
+        } : undefined,
         run(rounds, project) {
           if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, view.retry, project);
         },
@@ -296,11 +427,14 @@ export const boardTestsUI = (function (browser: Window) {
       runs.clearSelection();
       renderTeamCase();
       try {
-        const query = retry ? {...scope(), view:'retry', ...retry} : {...(!station && scope()), view:'detail', id:id === null ? '' : String(id)};
+        const code = !retry && team.items.find(item => item.id === id)?.code;
+        const query = retry ? {...scope(), view:'retry', ...retry} : {...(!station && scope()), view:'detail',
+          id:id === null ? '' : String(id), ...(code && {case_code:code})};
         const data = await client.request<TeamDetails>('/api/team-test-cases?' + new URLSearchParams(query));
         if (!current(view.generation) || view !== teamCase) return;
+        if (!retry && (data.case?.id !== id || code && data.case.code !== code)) throw new Error('用例编号不匹配，请重新查询。');
         if (station) {
-          if (!stationActive() || data.case?.id !== id) throw new Error('用例编号不匹配，请重新查询。');
+          if (!stationActive()) return;
           runs.select();
         }
         view.data = data;
@@ -310,7 +444,7 @@ export const boardTestsUI = (function (browser: Window) {
       if (current(view.generation) && view === teamCase) renderTeamCase();
     }
     const logs = personalLogs($('board-tests-personal-logs'), {
-      visible:() => !station && manager() && teamView() && editorBoardCurrent(), states,
+      visible:() => !station && manager() && results==='receipt' && editorBoardCurrent(), states,
       read:(fields, signal) => client.request('/api/team-test-cases?' +
         new URLSearchParams({...scope(), view:'personal-logs', ...fields}), undefined, {signal}),
       openReceipt:openCommandReceipt && ((id, kind, button) => openOriginalReceipt(id, kind, button, sequence, detailRequest)),
@@ -319,14 +453,15 @@ export const boardTestsUI = (function (browser: Window) {
     const teamResultsHost = $('board-tests-team-results');
     const teamCaseHost = $('board-tests-team-case');
     const canAuthor = () => manager() && !results && !runs.choices?.checking &&
-      personal && teamView() && editorBoardCurrent();
+      personal && editorBoardCurrent();
     const author = createTeamAuthor({
       dialog, host:$('team-author'), request:catalog.request, copyText,
       allowed:canAuthor, boardScope:() => scoped ? selected.serial : undefined,
       changed(name, code) {
         team.group = '';
         team.query = team.draft = name;
-        void loadTeam(1,undefined,code);
+        if (!teamView()) { source = 'team'; visual.hide(); renderLibrary(); }
+        void loadTeam(1,code);
       },
     });
     const localRuns = $('board-tests-runs');
@@ -336,7 +471,7 @@ export const boardTestsUI = (function (browser: Window) {
     const localHistoryHost = $('board-tests-local-history');
     const localJumpHost = $('board-tests-local-jump');
     const inspector = createRoundInspector({byId:$, fetch, scope, artifactURL, states, copyText,
-      visible:() => dialog.open && getView()?.key === selected?.key && getView()?.serial === selected?.serial,
+      visible:() => !station && results==='receipt' && editorBoardCurrent(),
       copied:() => message('已复制串口日志')});
     // The station picker may target a different board from the open UART.
     // Keep that selection pinned through the local preview, run and replay.
@@ -346,7 +481,11 @@ export const boardTestsUI = (function (browser: Window) {
       return targets(getBoards?.() || []).some(b => b.serial === selected.serial &&
         b.key === selected.key && b.connection_id === selected.connectionId) ? selected : null;
     }
-    const visual = createVisualPanel({byId:$, dialog, getView:visualBoard, copyText, requestJSON:client.request, states, replayAgent});
+    const visual = createVisualPanel({byId:$, dialog, getView:visualBoard, copyText, requestJSON:client.request, states, replayAgent,
+      add:(step,title)=>{if (canAuthor() && editorBoardCurrent()) {visual.hide();plans.add(step,title);}},
+      historyChange:open => setPage(open ? 'visual' : ''),
+      promote:item => { if (canAuthor()) author.open('',false,templates([],[item])[0]); },
+      canPromote:canAuthor});
 
     async function prepareStationVisual(view:TeamCaseView, item:teamCatalogue.VisualDefinition) {
       const choices = runs.choices;
@@ -360,7 +499,7 @@ export const boardTestsUI = (function (browser: Window) {
       renderTeamCase();
       try {
         const q = new URLSearchParams({key:board.key, serial:board.serial, connection_id:board.connection_id,
-          view:'detail', id:String(item.id)});
+          view:'detail', id:String(item.id), ...(item.code && {case_code:item.code})});
         const detail = await client.request<TeamDetails>('/api/team-test-cases?' + q);
         if (!valid()) return;
         const live = targets(getBoards?.() || []).some(b => b.key === board.key &&
@@ -383,27 +522,17 @@ export const boardTestsUI = (function (browser: Window) {
       }
     }
 
-    type PlanLink = {planId: number; taskId: string};
-    function selectSource(next: LibrarySource, target?: PlanLink | {teamCase:teamCatalogue.VisualDefinition}) {
-      if (station) {
-        if (!stationActive() || runs.choices?.checking || next === 'visual' && !(target && 'teamCase' in target)) return;
-        if (results) {
-          results = false;
-          receipts.clear();
-          renderLibrary();
-          if (source === next) {
-            if (teamView()) renderTeamCase();
-            else renderLocalControls();
-            return;
-          }
-        }
-        if (!teamView() && definition.editing) {
-          if (next === source || !window.confirm('离开会丢弃未保存的 Shell 用例，继续吗？')) return;
-          definition.hide();
-        }
-        runs.clearSelection();
+    function selectSource(next: LibrarySource, target?: {teamCase:teamCatalogue.VisualDefinition}) {
+      if (station && (!stationActive() || runs.choices?.checking || next==='visual' && !target)) return;
+      if (results) {
+        if (source===next && !target) { backToCases();return; }
+        setPage('');
       }
-      const link = target && 'planId' in target ? target : undefined;
+      if (station && !teamView() && definition.editing) {
+        if (next === source || !window.confirm('离开会丢弃未保存的 Shell 用例，继续吗？')) return;
+        definition.hide();
+      }
+      runs.clearSelection();
       logs.reset();
       source = next;
       if (next !== 'visual') visual.hide();
@@ -411,10 +540,10 @@ export const boardTestsUI = (function (browser: Window) {
       dialog.querySelector('.board-tests-body')?.scrollTo({top:0});
       detailRequest++;
       teamCase = null;
-      if (link) team.group = '';
-      if (teamView()) void loadTeam(link ? 1 : team.page, link);
+      if (teamView()) void loadTeam(team.page);
       else teamRequest++;
       if (station && (next === 'local' || next === 'serial')) void loadStationCases(next);
+      else if (next === 'local') {renderLocalControls(); if (canCreate || scoped) void checkHardware();}
       if (next === 'visual') visual.show(target && 'teamCase' in target ? target.teamCase : undefined);
     }
 
@@ -434,7 +563,8 @@ export const boardTestsUI = (function (browser: Window) {
       try {
         const data = await catalog.request<{cases:LocalCase[]}>('/api/board-test-cases');
         if (!valid()) return;
-        cases = data.cases.filter(c => c.kind === 'shell' ? !!c.revision : !ports && c.kind === 'builtin' &&
+        personal = !!(data as HardwareReply).prefer_team || personal;
+        cases = data.cases.filter(c => c.kind === 'shell' ? !!c.revision : c.kind === 'builtin' &&
           ['rtc-wake','reboot-aging'].includes(c.id));
         canCreate = true;
         localStatus = cases.length ? '' : '新建 Shell 用例，填写命令和预期串口输出。';
@@ -470,7 +600,7 @@ export const boardTestsUI = (function (browser: Window) {
       }}), teamResultsHost);
     }
 
-    async function loadTeam(page: number, link?: PlanLink, focusCode?: string) {
+    async function loadTeam(page: number, focusCode?: string) {
       const gen = sequence, request = ++teamRequest, query = team.query;
       const actual = () => current(gen) && teamView() && request === teamRequest;
       detailRequest++;
@@ -493,11 +623,6 @@ export const boardTestsUI = (function (browser: Window) {
           team.groups = groups.groups || [];
           if (team.group && !team.groups.some(group => String(group.id) === team.group)) team.group = '';
         }
-        // Personal mode is available locally, even if the separate MCP
-        // catalogue request fails. A receipt must open its plan only once.
-        const showLogs = () => { if (!station) link ? logs.show(link.planId, link.taskId) : logs.paint(); };
-        const shown = personal;
-        if (shown) showLogs();
         const group = team.group;
         const params: Record<string, string> = scoped && (!manager() || !group) ? {...scope(), view:'cases', page:String(page), name:query}
           : group ? {view:'members', id:group} : {page:String(page), name:query};
@@ -510,15 +635,12 @@ export const boardTestsUI = (function (browser: Window) {
           return;
         }
         personal = !!data.personal && manager();
-        if (!personal) logs.reset();
-        else if (!shown) showLogs();
         const members = group && (data.members || []).filter(item => item.name.toLowerCase().includes(query.toLowerCase()));
         const total = members ? members.length : data.total;
         team.page = members ? page : data.page;
         team.pages = Math.ceil(total / (members ? 20 : data.page_size));
         team.items = members ? members.slice((page - 1) * 20, page * 20) : data.cases;
         team.status = total ? '第 ' + team.page + ' / ' + team.pages + ' 页 · ' + total + ' 项用例' : '没有匹配的团队用例';
-        if (link && !personal) team.status = '查看本次日志需要原 TitanX 个人接入。';
         const selectedCase = focusCode && team.items.find(item => item.code === focusCode);
         if (selectedCase) {
           team.picked = selectedCase.id;
@@ -557,6 +679,7 @@ export const boardTestsUI = (function (browser: Window) {
     }
     function chooseLocal(id: string) {
       if (definition.editing || station && runs.choices?.checking || !cases.some(item => item.id === id)) return;
+      if (station && source==='serial' && cases.find(c => c.id===id)?.kind!=='shell') source='local';
       if (station) runs.select(source === 'serial' ? 'port' : 'board');
       localCaseId = id;
       viewingRuns = false;
@@ -565,6 +688,7 @@ export const boardTestsUI = (function (browser: Window) {
       else render();
     }
     function changeRun(event: ControlEvent<HTMLSelectElement>) {
+      logs.reset();
       selectedRun = event.currentTarget.value;
       if (selectedRun !== task?.id) {
         task = null;
@@ -579,18 +703,26 @@ export const boardTestsUI = (function (browser: Window) {
       const description = item ? (item.description || '在当前板卡依次运行 Shell 命令。')
         + (usable(item) ? '' : ' 当前板卡尚未配置此用例。') : '';
       const editing = definition.editing && !viewingRuns;
-      const showRuns = (show: boolean) => {
-        viewingRuns = show;
-        renderLocalControls();
-        localControlsHost.parentElement?.scrollTo({top:0});
+      const publish = item && canAuthor() && !editing && templates([item],[])[0];
+      const lifecycle = item && h('div',{class:'case-lifecycle'},
+        h('span',null,item.kind==='shell' ? '本地调试 · 仅保存在本工位' : 'DeckLab 内置用例'),
+        item.revision && h('span',null,'版本 ',String(item.revision)),
+        manager() && !editing && source!=='serial' && h('button',{type:'button',id:'case-local-add-step',disabled:runs.choices?.checking,
+          onClick:()=>{if (chosen()===item && manager() && editorBoardCurrent()) plans.add(localStep(item),item.name);}},'加入计划'),
+        publish && h('button',{type:'button',id:'case-to-titanx',
+          onClick:()=>{if (chosen()===item) author.open('',false,publish);}},'带入 TitanX 新建用例'));
+      const switchRoute = (ports:boolean) => {
+        if (!station || !stationActive() || results || definition.editing || runs.choices?.checking || chosen()?.kind!=='shell') return;
+        source=ports ? 'serial' : 'local';
+        runs.select(ports ? 'port' : 'board');
+        renderLibrary();
+        if (definition.viewing) definition.show(chosen());
+        else renderLocalControls();
       };
       mount(h(Fragment, null,
         h('div', {class:'case-side-actions'},
           manager() && h('button', {id:'board-tests-new-case', type:'button', disabled:!canCreate || definition.editing,
-            onClick:() => {viewingRuns = false; definition.edit();}}, icon('command'), '新建 Shell 用例'),
-          !station && h('button', {id:'board-tests-show-runs', type:'button', 'aria-pressed':viewingRuns, 'aria-controls':'board-tests-runs',
-            disabled:!viewingRuns && !runHistory.size, onClick:() => showRuns(!viewingRuns)},
-            icon('log'), viewingRuns ? definition.editing ? '继续编辑' : '返回用例' : '运行记录')),
+            onClick:() => {viewingRuns = false; definition.edit();}}, icon('command'), '新建 Shell 用例')),
         h('label', {class:'ft-field case-compact-choice'}, '选择本地用例', h('select', {id:'board-tests-case',
           value:localCaseId, disabled:definition.editing, onChange:(event: ControlEvent<HTMLSelectElement>) => chooseLocal(event.currentTarget.value)},
           cases.map(row => h('option', {key:row.id, value:row.id}, row.name)))),
@@ -613,9 +745,15 @@ export const boardTestsUI = (function (browser: Window) {
                   if (chosen() === item && !results && !definition.editing && runs.choices === choices)
                     void runs.runLocal(item,choices.ports ? 1 : Number(runAmount),choices.ports);
                 }}, choices.ports ? '在所选接口运行' : '在所选板卡运行')),
-            h('p',{class:'log-note'},choices.ports ?
-              '仅列出接口模式。请先在各串口登录 Shell，每个接口执行一次，不核对板号。' :
-              '通过 ADB 在板上执行，串口记录结果。无需接入 TitanX，启动前逐板核对连接。'),
+            lifecycle,
+            item.kind==='shell' && h('div',{class:'case-method',role:'group','aria-label':'下发方式'},
+              h('span',null,'下发方式'),
+              h('button',{type:'button',id:'board-tests-adb-route','aria-pressed':!choices.ports,
+                disabled:choices.checking,onClick:()=>switchRoute(false)},'ADB · 已识别板卡'),
+              h('button',{type:'button',id:'board-tests-serial-tab','aria-pressed':choices.ports,
+                disabled:choices.checking,onClick:()=>switchRoute(true)},'串口 · 接口模式')),
+            h(LocalRoute,{ports:choices.ports}),
+            choices.ports && h('p',{class:'log-note'},'请先在各串口登录 Shell，每个接口执行一次，不核对板号。'),
             !choices.ports && h('label',{class:'ft-field case-batch-rounds'},'运行轮数',
               h('input',{id:'local-board-rounds',type:'number',min:1,max:10000,value:runAmount,disabled:choices.checking,
                 onInput:event => { runAmount = event.currentTarget.value; }})),
@@ -625,11 +763,11 @@ export const boardTestsUI = (function (browser: Window) {
         return;
       }
       mount(h(Fragment, null,
-        viewingRuns && h('div', {class:'case-title'}, h('h3', null, '运行记录')),
         h('section', {class:'case-run-settings', 'aria-label':'运行本地用例', hidden:editing || viewingRuns || !item},
           h('div', {class:'case-title'}, h('h3', {'data-i18n-ignore':''}, item?.name),
             h('button', {id:'board-tests-run', class:'pri', type:'button', disabled:blocked(), onClick:launchLocal},
               item?.kind === 'shell' ? '运行 Shell 用例' : '开始本地测试')),
+          lifecycle, h(LocalRoute,{ports:false}),
           h('p', {id:'board-tests-description'}, description),
           h('div', {class:'case-amount'},
           h('label', {class:'ft-field'}, '运行', h('input', {id:'board-tests-count', type:'number', min:1, max:10000, value:runAmount,
@@ -643,13 +781,16 @@ export const boardTestsUI = (function (browser: Window) {
             onClick:() => definition.show(item)}, '查看步骤与预期'),
           h('button', {id:'board-tests-retry-connection', type:'button', hidden:editing || viewingRuns || (!canCreate && !scoped) || !!allowedBuiltins.length,
             onClick:() => open()}, '重新检测测试连接'),
+          (requestId || blockingRun) && h('button',{type:'button',onClick:showReceipt},'查看进行中的任务'),
+          h('p', {id:'board-tests-connection', role:'status', hidden:editing}, connectionStatus || (!viewingRuns && localStatus)))), localControlsHost);
+      mount(h('div',{class:'board-tests-actions'},
           h('button', {id:'board-tests-cancel', type:'button', hidden:!active() || stopOnPlatform(), disabled:pending || !!task?.cancel_requested,
             onClick:cancelLocal}, '停止用例'),
           h('button', {id:'board-tests-lookup', type:'button', hidden:!requestId, disabled:pending || lookingUp,
             onClick:lookupLocal}, '查询原任务'),
           h('button', {id:'board-tests-release', type:'button', hidden:!task?.flash?.recovery_required, disabled:pending,
             onClick:releaseLocal}, '确认结束并释放板卡'),
-          h('p', {id:'board-tests-status', role:'status', hidden:editing && !taskSubmissionBlocked()}, localStatus))), localControlsHost);
+          h('p', {id:'board-tests-status', role:'status'}, localStatus)), $('board-tests-receipt-actions'));
       localRuns.hidden = !viewingRuns || !runHistory.size;
       localDefinitionHost.hidden = viewingRuns || !definition.viewing && !definition.editing;
       mount(h('label', {class:'ft-field'}, '运行记录', h('select', {id:'board-tests-history', value:selectedRun, onChange:changeRun},
@@ -704,10 +845,12 @@ export const boardTestsUI = (function (browser: Window) {
         h('div', {class:'board-tests-summary'},
           h('strong', null, result.case_name || names[result.case || ''] || '板卡用例'),
           h('span', {'data-state':task.state}, states[task.state] || task.state)),
+        h(ReceiptRoute,{task}),
+        task.plan_url && h(teamCatalogue.PlanDetails,{plan:result.platform_task_id,url:task.plan_url}),
         result.source === 'titanx' && h('p', null, 'TitanX · ' + result.platform_device + ' · ' +
-          (result.platform_task_id ? '任务 ' + result.platform_task_id : result.platform_plan)),
+          (result.platform_task_id ? '计划 #' + result.platform_task_id : result.platform_plan)),
         link && h('button', {type:'button', id:'board-tests-plan-log', onClick:() => {
-          if (editorBoardCurrent() && task?.id === link.taskId) selectSource('team', link);
+          if (editorBoardCurrent() && task?.id === link.taskId) logs.show(link.planId,link.taskId);
         }}, '查看本次计划日志'),
         phase && (active() || !task.error) && h('p', null, phase),
         active() && stopOnPlatform() && task.outcome === 'issued' && h('p', null, '如需停止，请在 TitanX 停止原计划。这里会继续跟踪结果。'),
@@ -727,11 +870,12 @@ export const boardTestsUI = (function (browser: Window) {
         result.report_artifact_id && h('a', {href:artifactURL(result.report_artifact_id), class:'log-download'}, '下载全部轮次与原始回读'),
         result.report_artifact_error && h('p', null, result.report_artifact_error)), box);
       if (selectedRun && selectedRun !== task.id) return;
-      inspector.render(task);
+      if (viewingRuns) inspector.render(task);
     }
     async function readRun(id: string, byRequest: boolean, signal: AbortSignal) {
-      const {task: run} = await client.request<TaskReply>(
+      const {task: run,plan_url} = await client.request<TaskReply>(
         '/api/task?' + (byRequest ? 'request_id=' : 'id=') + encodeURIComponent(id) + query(), undefined, {signal});
+      if (plan_url) run.plan_url=plan_url;
       return run;
     }
     function stopFollow() {
@@ -780,7 +924,18 @@ export const boardTestsUI = (function (browser: Window) {
       author.reset();
       logs.reset();
       station = true;
-      scoped = results = false;
+      scoped = viewingRuns = false;
+      results = '';
+      task = null;
+      requestId = null;
+      pending = lookingUp = false;
+      blockingRun = undefined;
+      runHistory.clear();
+      selectedRun = localCaseId = '';
+      inspector.clear();
+      records.reset(); plans.hide();
+      receipts.clear();
+      archive = undefined;
       runs.clearSelection();
       definition.hide();
       source = 'team';
@@ -792,11 +947,12 @@ export const boardTestsUI = (function (browser: Window) {
       }
       if (!dialog.open) dialog.showModal();
       renderLibrary();
-      void loadTeam(team.page,undefined,focus?.code);
+      void loadTeam(team.page,focus?.code);
       runs.watch();
-      if (!focus && runs.current) showResults();
+      if (!focus && runs.current?.rows.some(row => row.sending || !row.task && !row.rejected || row.task && blocksStart(row.task))) showResults();
     }
     function revokeStation() {
+      records.reset(); plans.hide();
       runs.reset();
       receipts.clear();
       if (station || dialog.open) {
@@ -818,7 +974,10 @@ export const boardTestsUI = (function (browser: Window) {
     async function open(existing?: {id: string}) {
       const board = getView();
       if (!board?.serial) return;
-      station = results = false;
+      station = false;
+      results = '';
+      records.reset(); plans.hide();
+      archive=undefined;
       runs.pause();
       receipts.clear();
       selected = board;
@@ -836,57 +995,89 @@ export const boardTestsUI = (function (browser: Window) {
       cases=[];allowedBuiltins=[];canCreate=false;
       localCaseId = selectedRun = '';
       localFilter = '';
-      viewingRuns = !!existing;
+      viewingRuns = hardwareChecked = false;
+      connectionStatus = localStatus = '';
       definition.hide();
       inspector.clear();
+      logs.reset();
       try { requestId=browser.sessionStorage.getItem('decklab-board-test:'+selected.serial); } catch (_) {}
       runHistory.clear();
       if (!dialog.open) dialog.showModal();
       selectSource(retry || scoped && !existing ? 'team' : 'local');
       const initialView = detailRequest;
-      if (retry) showTeamCase(null, retry);
-      message(scoped ? '正在读取运行记录…' : '正在读取用例…');
-      render();
+      if (retry) void showTeamCase(null, retry);
+      if (existing || requestId) showReceipt();
+      // Read receipts independently of ADB and catalogue availability.
+      // A missing test connection cannot invalidate an archived result.
+      const history = client.request<{tasks:BoardTask[]}>('/api/tasks?limit=20&history=cases&summary=1&target_serial='+encodeURIComponent(selected.serial));
+      // For board-only grants the scoped catalogue also checks the
+      // test connection. Defer it until local debugging is requested.
+      const catalogue = scoped ? undefined : loadDefinitions(gen,initialView,!!retry);
       try {
-        const connectionQuery = query().slice(1) + '&connection_id=' + encodeURIComponent(selected.connectionId || '');
-        const [ownerHardware, history, definitions]=await Promise.all([
-          scoped ? undefined : client.request<HardwareReply>('/api/hardware?' + connectionQuery + '&test_cases=1'),
-          client.request<{tasks: BoardTask[]}>('/api/tasks?limit=100&target_serial='+encodeURIComponent(selected.serial)),
-          scoped ? client.request<{cases: LocalCase[]} & HardwareReply>('/api/board-test-cases?' + connectionQuery)
-            .catch((cause): {cases: LocalCase[]} & HardwareReply =>
-              ({cases:[], test_cases:[], test_cases_reason:failure(cause).message}))
-            : catalog.request<{cases: LocalCase[]} & HardwareReply>('/api/board-test-cases')
-        ]);
+        const data = await history;
         if (!current(gen)) return;
-        const hardware = scoped ? definitions : ownerHardware;
-        allowedBuiltins = hardware?.test_cases || [];
-        cases = definitions?.cases || [];
-        canCreate = manager() && !!definitions;
-        populateCases();
-        const runs=history.tasks.filter(t => t.kind === 'board-test' || t.kind === 'team-plan');
-        blockingRun = runs.find(blocksStart);
-        for(const run of runs) rememberRun(run);
-        selectedRun = (existing || blockingRun || runs[0])?.id || '';
-        if (requestId || blockingRun) viewingRuns = true;
-        if (!existing && !scoped && !retry && !viewingRuns && definitions.prefer_team &&
-            initialView === detailRequest && source === 'local' && !localFilter && !dialog.querySelector('.case-split :focus')) {
-          selectSource('team');
-        }
+        const recent=data.tasks.filter(t => t.kind === 'board-test' || t.kind === 'team-plan');
+        for (const run of recent) rememberObservedRun(run);
+        if (!selectedRun) selectedRun = (existing || blockingRun || recent[0])?.id || '';
+        if (requestId || blockingRun && !results && !retry) showReceipt();
         render();
         if (requestId) await lookupLocal();
-        else if (selectedRun) await follow(selectedRun);
-        if (current(gen) && hardware && !allowedBuiltins.length) message(hardware.test_cases_reason || '当前板卡的测试连接暂不可用。');
-        else if (current(gen) && !task && !requestId) {
-          const link = hardware?.test_case_connection;
-          message(link ? '已核对 USB 调试连接 '+link.usb_port+' · 板端串口 '+link.uart : '');
+        else if (selectedRun && (viewingRuns || blockingRun)) await follow(selectedRun);
+      } catch(error) {
+        if (!current(gen)) return;
+        message(failure(error).message);
+        if (requestId) await lookupLocal();
+        else if (existing) await follow(existing.id);
+      }
+      await catalogue;
+    }
+    async function loadDefinitions(gen:number, initial:number, retry:boolean) {
+      try {
+        const definitions = await catalog.request<{cases:LocalCase[]} & HardwareReply>('/api/board-test-cases');
+        if (!current(gen)) return;
+        cases = definitions.cases || [];
+        canCreate = manager();
+        personal ||= !!definitions.prefer_team;
+        populateCases();
+        if (!scoped && !retry && !results && definitions.prefer_team && initial === detailRequest &&
+            source === 'local' && !localFilter && !dialog.querySelector('.case-split :focus')) {
+          selectSource('team');
         }
-        if (current(gen)) render();
-      } catch(error) { if(current(gen)) message(failure(error).message); }
+      } catch (error) {
+        if (current(gen)) message(failure(error).message);
+      }
+      if (current(gen) && !results && source==='local') await checkHardware();
+    }
+    async function checkHardware() {
+      if (station || hardwareChecked || !editorBoardCurrent()) return;
+      hardwareChecked = true;
+      const gen = sequence;
+      const params = new URLSearchParams(scope());
+      try {
+        const hardware = await client.request<HardwareReply & {cases?:LocalCase[]}>(scoped ?
+          '/api/board-test-cases?' + params : '/api/hardware?' + params + '&test_cases=1');
+        if (!current(gen) || !editorBoardCurrent()) return;
+        if (scoped && hardware.cases) {
+          cases = hardware.cases;
+          canCreate = manager();
+          personal ||= !!hardware.prefer_team;
+        }
+        allowedBuiltins = hardware.test_cases || [];
+        const link = hardware.test_case_connection;
+        connectionStatus = !allowedBuiltins.length ? hardware.test_cases_reason || '当前板卡的测试连接暂不可用。' :
+          link ? '已核对 USB 调试连接 '+link.usb_port+' · 板端串口 '+link.uart : '';
+        if (!definition.editing && !localFilter && !usable(chosen()) && source==='local') populateCases(localCaseId);
+      } catch(error) {
+        if (!current(gen)) return;
+        connectionStatus = failure(error).message;
+      }
+      renderLocalControls();
     }
     dialog.addEventListener('close',()=>{
       if (!dialog.open) {
         sequence++;
         runs.pause();
+        records.reset(); plans.hide();
         receipts.clear();
         if (teamCase?.hostPreview) { teamCase = null; renderTeamCase(); }
         author.reset();
@@ -898,7 +1089,7 @@ export const boardTestsUI = (function (browser: Window) {
       }
     });
     async function launchLocal() {
-      if (blocked() || !dialog.open) return;
+      if (blocked() || results || !editorBoardCurrent()) return;
       const amount=Number(runAmount);
       const minutes=runUnit==='minutes';
       if (!Number.isInteger(amount) || amount<1 || amount>10000) { message('请填写 1 到 10000 的整数。'); return; }
@@ -909,8 +1100,7 @@ export const boardTestsUI = (function (browser: Window) {
       const gen=sequence, id=requestID();
       trackRequest(id);
       pending=true;
-      viewingRuns=true;
-      render();
+      showReceipt();
       try {
         const response=await client.request<TaskReply>('/api/task-start',{...scope(),...localRunPayload(item,amount,minutes),request_id:id});
         if (!current(gen)) return;

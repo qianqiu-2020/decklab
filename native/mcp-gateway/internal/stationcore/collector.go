@@ -459,6 +459,7 @@ func (s *Station) expireStagedFiles() {
 		case <-expiry.C:
 			if !s.degrading() {
 				_ = s.artifacts.Expire(s.ctx)
+				_ = s.registry.ExpirePlans(s.ctx)
 			}
 		}
 	}

@@ -1,0 +1,46 @@
+//go:build decklab_registry_slice
+
+package stationcore
+
+import (
+	"encoding/json"
+
+	"decklab/mcp-gateway/internal/stationtask"
+)
+
+// This private route is only called by the authenticated Web runner. It
+// cannot submit a child action. All children use the regular public routes.
+func (s *Station) casePlanJournal(r request) (int, object, error) {
+	m := r.data
+	if !r.managesCases() || r.share != "" || r.connection != "" || r.caseSerial != "" && r.caseSerial != text(m, "serial") {
+		return 403, nil, problem(403, "需要当前板卡的用例管理权限")
+	}
+	if m["action"] == "checkpoint" {
+		progress, _ := json.Marshal(m["progress"])
+		report, _ := json.Marshal(m["report"])
+		active, e := s.registry.PlanCheckpoint(r.ctx, text(m, "task_id"), r.actor, text(m, "state"), text(m, "outcome"), text(m, "message"), progress, report)
+		return 200, object{"active": active}, e
+	}
+	definition, _ := m["plan"].(object)
+	steps, _ := definition["steps"].([]any)
+	if m["action"] != "start" || !requestPattern.MatchString(text(m, "request_id")) || text(m, "key") == "" || text(m, "connection_id") == "" || text(m, "serial") == "" || len(steps) == 0 {
+		return 400, nil, problem(400, "invalid test plan request")
+	}
+	v, e := r.target(s)
+	if e != nil || v.byPort() || !v.live() || !s.current(v) || v.serial() != text(m, "serial") || v.connection() != text(m, "connection_id") {
+		return 409, nil, problem(409, "请选择当前已识别的板卡连接")
+	}
+	digest, e := s.registry.Digest(r.ctx, object{"kind": "case-plan", "serial": v.serial(), "connection_id": v.connection(), "key": m["key"], "plan": definition})
+	if e != nil {
+		return 400, nil, e
+	}
+	raw, _ := json.Marshal(definition)
+	result, e := s.registry.AdmitPlan(r.ctx, stationtask.PlanAdmission{
+		Actor: r.actor, Client: r.client, TaskID: randomID(), RequestID: text(m, "request_id"),
+		Digest: digest, Serial: v.serial(), ConnectionID: v.connection(), Steps: len(steps), Definition: raw,
+	})
+	if e != nil {
+		return 409, nil, e
+	}
+	return 200, object{"task_id": result.TaskID, "replayed": result.Replayed}, nil
+}

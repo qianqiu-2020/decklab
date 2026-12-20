@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strings"
 
 	"decklab/mcp-gateway/internal/stationshell"
 )
@@ -16,17 +17,15 @@ func (p *Platform) PersonalHistory(ctx context.Context, m *Mapping, q url.Values
 	if !p.personal || m == nil || m.serial == "" || tid == 0 {
 		return nil, &Error{400, "请选择已接入的个人设备并填写计划编号"}
 	}
-	overview, e := p.tool(ctx, "getTaskOverview", object{"taskId": tid, "pageSize": 100})
+	overview, jobs, e := readPlanJobs(tid, func(page int64) (object, error) {
+		return p.tool(ctx, "getTaskOverview", object{"taskId": tid, "pageNo": page, "pageSize": 100})
+	})
 	if e != nil {
 		return nil, e
 	}
-	jobs, e := objects(overview["jobs"])
-	if e != nil || number(overview["taskId"]) != tid || number(overview["jobTotal"]) != int64(len(jobs)) || len(jobs) > 100 {
-		return nil, &Error{409, "无法核对计划，请检查编号和权限。暂支持最多 100 个作业的计划"}
-	}
 	var selected object
 	for _, job := range jobs {
-		if job["deviceCode"] != m.Code {
+		if job["deviceCode"] != m.Code || q.Has("job_id") && job["jobId"] != q.Get("job_id") {
 			continue
 		}
 		if selected != nil {
@@ -89,7 +88,9 @@ func (p *Platform) PersonalHistory(ctx context.Context, m *Mapping, q url.Values
 		value, ok := line["text"].(string)
 		// Job-level start banners can have a case code but no round.
 		// Keep them only when they refer to a case of this job.
-		if !ok || code != "" && (line["caseCode"] != code || number(line["round"]) != round) ||
+		if !ok || line["jobId"] != nil && line["jobId"] != id ||
+			code != "" && (line["caseCode"] != code || number(line["round"]) != round ||
+				line["caseOnlyId"] != nil && fmt.Sprint(line["caseOnlyId"]) != target) ||
 			code == "" && (line["round"] != nil || line["caseCode"] != nil && line["caseCode"] != "" && !jobCodes[str(line["caseCode"])]) {
 			return nil, invalid
 		}
@@ -101,6 +102,18 @@ func (p *Platform) PersonalHistory(ctx context.Context, m *Mapping, q url.Values
 	}
 	out := object{"plan_id": q.Get("plan_id"), "plan_url": p.planURL(tid), "job_id": id, "state": str(selected["statusName"]), "cases": options,
 		"case_code": code, "logs": lines, "running": number(overview["status"]) == 1 || number(overview["status"]) == -1}
+	// This is a view of one round's log, not a new verdict on the plan.
+	// Only surface the platform markers if the whole round is on this page.
+	if code != "" && !q.Has("cursor") && page["hasMore"] == false {
+		var markers roundMarkers
+		for i := len(logs) - 1; i >= 0; i-- {
+			line := logs[i]
+			markers.observe(strings.TrimPrefix(str(line["text"]), "["+code+"] "), str(line["time"]), int(round))
+		}
+		if markers.complete() {
+			out["round_log"] = object{"start": markers.start, "end": markers.end, "result": markers.outcome}
+		}
+	}
 	if page["hasMore"] == true {
 		if number(page["nextCursor"]) <= 0 || fmt.Sprint(page["nextCursor"]) == q.Get("cursor") {
 			return nil, invalid

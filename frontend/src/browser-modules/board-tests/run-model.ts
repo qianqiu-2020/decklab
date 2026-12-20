@@ -16,9 +16,14 @@ export interface Round {
   command_results?: {index: number; status: string; expected_matched?: boolean}[];
 }
 export interface BoardResult {
+  case_plan?:import('./case-plan-model').Plan;
+  report?:import('./case-plan-model').Report[];
   serial_receipt?:import('../tasks/model').CommandReceipt;
   case?: string;
   case_name?: string;
+  case_code?: string;
+  target?: string;
+  execution_mode?: string;
   case_revision?: number;
   source?: string;
   personal?: boolean;
@@ -42,13 +47,16 @@ export interface BoardResult {
 export interface BoardTask extends Attempt {
   id: string;
   request_id?: string;
+  plan_url?: string;
+  targets?: {serial?:string; connection_id?:string}[];
+  board_targets?: string[];
   outcome?: string;
   kind: string;
   state: string;
   cancel_requested?: boolean;
   error?: string;
   created?: number;
-  progress?: {total?: number; phase?: string};
+  progress?: {total?: number; phase?: string; done?:number; degraded?:boolean; name?:string; step?:number};
   result?: BoardResult & {recovery_confirmation?: Confirmation};
 }
 

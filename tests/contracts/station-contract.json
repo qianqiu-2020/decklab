@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "8fa3a036ef287a57b5ca48117987b984b674541edda453028bc33ee1cedf6ec7",
+ "catalog_sha256": "1be38733174d8912cc4ae000a59051778d8b63326adb2ce565fc75cece4ebffc",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -25,6 +25,8 @@
   "/api/boot-log",
   "/api/boot-search",
   "/api/capabilities",
+  "/api/case-plan-journal",
+  "/api/case-plans",
   "/api/collaborators",
   "/api/commands",
   "/api/components/desktop",
@@ -4144,6 +4146,13 @@
        "type": "integer",
        "title": "Case Id"
       },
+      "case_code": {
+       "type": "string",
+       "title": "Case Code",
+       "minLength": 1,
+       "maxLength": 100,
+       "description": "Supply the matching catalogue code alongside case_id for lookup after restart. A mismatch stops the request."
+      },
       "device": {
        "type": "string",
        "title": "Device",
@@ -5441,7 +5450,8 @@
        "enum": [
         "",
         "file-transfer",
-        "flashing"
+        "flashing",
+        "cases"
        ],
        "title": "Category",
        "default": ""
@@ -5486,6 +5496,26 @@
     "inputSchema": {
      "type": "object",
      "properties": {
+      "view": {
+       "type": "string",
+       "enum": [
+        "cases",
+        "plans"
+       ],
+       "default": "cases"
+      },
+      "plan_id": {
+       "type": "string",
+       "pattern": "^[1-9][0-9]{0,17}$",
+       "description": "Exact TitanX plan number in view=plans. Omit status."
+      },
+      "status": {
+       "type": "string",
+       "enum": [
+        "running"
+       ],
+       "description": "Filter the plan list to running plans."
+      },
       "device": {
        "type": "string",
        "title": "Device",
@@ -8111,6 +8141,13 @@
        "type": "integer",
        "title": "Case Id"
       },
+      "case_code": {
+       "type": "string",
+       "title": "Case Code",
+       "minLength": 1,
+       "maxLength": 100,
+       "description": "Supply the matching catalogue code alongside case_id for lookup after restart. A mismatch stops the request."
+      },
       "request_id": {
        "type": "string",
        "title": "Request Id"
@@ -8165,6 +8202,11 @@
          "request_id"
         ]
        }
+      },
+      "board_script_sha256": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$",
+       "description": "Optional pin for target=board only, from get_team_test_case case.script_sha256. Does not authorize a PC script."
       }
      },
      "additionalProperties": false,
@@ -8189,6 +8231,257 @@
      "type": "object",
      "additionalProperties": true,
      "title": "run_team_test_caseDictOutput"
+    }
+   },
+   "run_test_plan": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "preview",
+        "start"
+       ],
+       "default": "preview"
+      },
+      "device": {
+       "type": "string",
+       "minLength": 1
+      },
+      "connection_id": {
+       "type": "string",
+       "minLength": 1
+      },
+      "request_id": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9_-]{8,100}$"
+      },
+      "review": {
+       "type": "string",
+       "minLength": 1
+      },
+      "targets": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 20,
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+         "device": {
+          "type": "string",
+          "minLength": 1
+         },
+         "connection_id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{8,100}$"
+         },
+         "review": {
+          "type": "string",
+          "minLength": 1
+         }
+        },
+        "required": [
+         "device",
+         "connection_id"
+        ]
+       }
+      },
+      "plan": {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "name": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 80
+        },
+        "steps": {
+         "type": "array",
+         "minItems": 1,
+         "maxItems": 32,
+         "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+           "kind": {
+            "type": "string",
+            "enum": [
+             "titanx",
+             "local",
+             "shell",
+             "visual",
+             "check",
+             "flash"
+            ],
+            "description": "titanx: published case (PC script or visual requires reviewed SHA). local: board runner. shell: saved commands with routing. visual: DeckLab desktop AI. check: match systems. flash: prepared full image on explicit disk, resets after write."
+           },
+           "case_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "String, including numeric TitanX IDs. Use TX-<id> for a team definition on the DeckLab visual runner."
+           },
+           "case_code": {
+            "type": "string",
+            "title": "Case Code",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "For titanx or team visual steps, supply the matching catalogue code alongside case_id for lookup after restart. A mismatch stops the request."
+           },
+           "case_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Pin saved Shell revision for local or shell."
+           },
+           "rounds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+           },
+           "project": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
+            "description": "Choose a code from case.projects in get_team_test_case."
+           },
+           "script_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Required only for target=pc. Review the published script and pass the matching content digest."
+           },
+           "visual_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+           },
+           "stage": {
+            "type": "string",
+            "enum": [
+             "desktop",
+             "setup",
+             "login",
+             "login-desktop",
+             "team-desktop",
+             "team-setup",
+             "team-login",
+             "team-login-desktop"
+            ]
+           },
+           "catalogue_revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "revision from list_visual_cases."
+           },
+           "systems": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 12,
+            "items": {
+             "type": "string",
+             "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+            },
+            "description": "Allowed OS IDs. Checked before this step. Required for check."
+           },
+           "channels": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+             "type": "string",
+             "enum": [
+              "adb",
+              "ssh",
+              "serial"
+             ]
+            },
+            "uniqueItems": true,
+            "description": "Ordered alternatives for shell commands and OS checks only. Default adb, ssh, serial. One item fixes the route."
+           },
+           "retries": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+           },
+           "wait_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600
+           },
+           "artifact_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$"
+           },
+           "firmware_artifact_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$"
+           },
+           "skip_ec": {
+            "type": "boolean",
+            "description": "Flash steps only. Set true to exclude embedded controller updates. Omit or set false for the package and board policy. A separate firmware_artifact_id supplies NOR without a firmware_table."
+           },
+           "target_storage": {
+            "type": "string",
+            "pattern": "^(nvme|scsi|mmc|usb):[0-3]$"
+           },
+           "verify": {
+            "type": "string",
+            "enum": [
+             "required",
+             "if-supported",
+             "none"
+            ]
+           },
+           "board_script_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Optional pin for target=board only, from get_team_test_case case.script_sha256. Does not authorize a PC script."
+           }
+          },
+          "required": [
+           "kind"
+          ]
+         }
+        }
+       },
+       "required": [
+        "name",
+        "steps"
+       ]
+      },
+      "confirm_flash": {
+       "type": "boolean",
+       "description": "Only after explicit authorization to overwrite every reviewed disk."
+      }
+     },
+     "required": [
+      "plan"
+     ],
+     "if": {
+      "required": [
+       "targets"
+      ]
+     },
+     "else": {
+      "required": [
+       "device",
+       "connection_id"
+      ]
+     }
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "run_test_planDictOutput"
     }
    },
    "save_board_eeprom": {
@@ -9862,6 +10155,13 @@
        "title": "Case Id",
        "default": null
       },
+      "case_code": {
+       "type": "string",
+       "title": "Case Code",
+       "minLength": 1,
+       "maxLength": 100,
+       "description": "For team stages only, supply the matching catalogue code alongside case_id for lookup after restart. A mismatch stops the request."
+      },
       "camera_test_card": {
        "type": "boolean",
        "title": "Camera Test Card",
@@ -10715,6 +11015,7 @@
     "run_board_visual_test",
     "run_fastboot_sequence",
     "run_local_test_case",
+    "run_test_plan",
     "save_fastboot_sequence",
     "save_local_test_case",
     "save_visual_case",
@@ -10926,6 +11227,7 @@
     "run_fastboot_sequence",
     "run_local_test_case",
     "run_team_test_case",
+    "run_test_plan",
     "save_board_eeprom",
     "save_fastboot_sequence",
     "save_home_assistant_slots",
@@ -11073,6 +11375,7 @@
     "run_fastboot_sequence",
     "run_local_test_case",
     "run_team_test_case",
+    "run_test_plan",
     "save_board_eeprom",
     "save_fastboot_sequence",
     "save_home_assistant_slots",
@@ -11183,6 +11486,7 @@
     "run_fastboot_sequence",
     "run_local_test_case",
     "run_team_test_case",
+    "run_test_plan",
     "save_fastboot_sequence",
     "save_local_test_case",
     "save_visual_case",
@@ -11329,6 +11633,7 @@
     "run_board_visual_test",
     "run_fastboot_sequence",
     "run_team_test_case",
+    "run_test_plan",
     "save_board_eeprom",
     "save_fastboot_sequence",
     "save_home_assistant_slots",
@@ -11500,6 +11805,7 @@
     "run_fastboot_sequence",
     "run_local_test_case",
     "run_team_test_case",
+    "run_test_plan",
     "save_board_eeprom",
     "save_fastboot_sequence",
     "save_home_assistant_slots",
@@ -11662,6 +11968,7 @@
     "run_fastboot_sequence",
     "run_local_test_case",
     "run_team_test_case",
+    "run_test_plan",
     "save_board_eeprom",
     "save_fastboot_sequence",
     "save_home_assistant_slots",
@@ -11734,6 +12041,7 @@
     "retry_team_test_case",
     "run_fastboot_sequence",
     "run_local_test_case",
+    "run_test_plan",
     "save_fastboot_sequence",
     "save_local_test_case",
     "save_visual_case",
@@ -11950,6 +12258,7 @@
     "run_fastboot_sequence",
     "run_local_test_case",
     "run_team_test_case",
+    "run_test_plan",
     "save_board_eeprom",
     "save_fastboot_sequence",
     "save_home_assistant_slots",
@@ -12098,6 +12407,7 @@
     "run_fastboot_sequence",
     "run_local_test_case",
     "run_team_test_case",
+    "run_test_plan",
     "save_board_eeprom",
     "save_fastboot_sequence",
     "save_home_assistant_slots",

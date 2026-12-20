@@ -60,7 +60,7 @@ export function requestID() {
 }
 export function teamRunPayload(item:Item, rounds:number, request_id:string, project?:string, retry?:RetryReference) {
   return {kind:'board-test',source:'titanx',case:item.id,rounds,request_id,
-    ...(project && {project}),...(retry && {retry}),
+    ...(project && {project}),...(retry && {retry}),...(!retry && item.code && {case_code:item.code}),
     ...(item.personal && item.target === 'pc' && {script_sha256:item.script_sha256}),
     ...(item.personal && item.execution_mode === 'ai_visual' && {visual_sha256:item.visual_sha256})};
 }
@@ -217,9 +217,10 @@ export function createStationRuns({request,getBoards,visible,change,show,update}
     try {
       const id = row.task?.id;
       const query = new URLSearchParams({...scope(row.board),...(id ? {id} : {request_id:row.requestID})});
-      const {task} = await request<{task:Task}>('/api/task?' + query,undefined,{signal});
+      const {task,plan_url} = await request<{task:Task; plan_url?:string}>('/api/task?' + query,undefined,{signal});
       if (signal.aborted || !isCurrent(batch)) return;
       accept(batch,row,task);
+      if (plan_url) task.plan_url = plan_url;
     } catch (error) {
       if (!signal.aborted) row.message = taskError(error).message;
     } finally {
@@ -294,7 +295,7 @@ export function createStationRuns({request,getBoards,visible,change,show,update}
       return;
     }
     if (busy()) {
-      view.warning = '本次运行仍有任务待核对，请先查看运行结果。';
+      view.warning = '仍有任务待核对，请在执行记录中查看最近下发。';
       change();
       return;
     }
@@ -345,7 +346,7 @@ export function createStationRuns({request,getBoards,visible,change,show,update}
           if (unresolved(b.serial)) throw new Error('此板有未确认的提交，请在单板用例库查询原请求。');
           const preflight = async () => {
             if (spec.type === 'team') {
-              const query = {...scope(b),view:'detail',id:String(spec.item.id)};
+              const query = {...scope(b),view:'detail',id:String(spec.item.id),...(spec.item.code && {case_code:spec.item.code})};
               const data = await readOnly<Details>('/api/team-test-cases?' + new URLSearchParams(query));
               const reason = issue(spec.item,data,spec.project);
               if (reason) throw new Error(reason);

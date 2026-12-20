@@ -14,6 +14,19 @@ type flashPart struct {
 	request object
 }
 
+// Keep the two original acknowledgements when an OS write fails after the
+// firmware was already written. Never copy arbitrary executor output.
+func componentReceipt(result object) object {
+	out := object{"write_result": "unknown", "verify_result": "unknown"}
+	for _, k := range []string{"write_result", "verify_result", "boot_result"} {
+		switch v := text(result, k); v {
+		case "completed", "not-started", "partial", "unknown-or-partial", "partial-or-unknown", "failed", "verified", "skipped", "not-requested", "unsupported", "not-supported", "unavailable", "not-completed", "observed", "reset-command-acknowledged":
+			out[k] = v
+		}
+	}
+	return out
+}
+
 // Build every component before reserving the one dispatch. The operator's
 // plan ID selects the stored document and may not override any of its fields.
 func (w *writeAttempt) components(ctx context.Context, s *Station) ([]flashPart, error) {
@@ -29,6 +42,13 @@ func (w *writeAttempt) components(ctx context.Context, s *Station) ([]flashPart,
 		plan, dir := child(component, "plan"), text(component, "workspace")
 		if label == "" {
 			plan = p
+		} else if err := stationflash.CheckScope(in, plan); err != nil {
+			// A bundle's aggregate list does not contain the component
+			// execution instructions. Recheck both before issuing either.
+			return err
+		}
+		if _, ok := stationflash.ExpectedEC(plan); !ok {
+			return problem(409, "EC selection has not been confirmed")
 		}
 		writes, _ := plan["writes"].([]any)
 		if len(writes) == 0 || plan["ready"] == false || !stationflash.OwnedWorkspace(s.flashRoot(), dir) {
@@ -140,12 +160,29 @@ func (w *writeAttempt) write(j *job, baseline object) (object, error) {
 		return nil, e
 	}
 	result, e := w.call(j, parts[0].request, parts[0].label)
-	if len(parts) == 2 && e == nil {
-		var osResult object
-		if e = w.check(j); e == nil {
-			osResult, e = w.call(j, parts[1].request, parts[1].label)
+	if len(parts) == 2 {
+		receipts := object{"nor": componentReceipt(result)}
+		w.componentResults = receipts
+		if e != nil {
+			receipts["system"] = object{"write_result": "not-started"}
 		}
-		result = stationflash.CombinedResult(result, osResult, e != nil)
+		// Save the first result before the second write. An interruption
+		// between the writes must not certify an unobserved system result.
+		saveErr := w.details(j, object{"component_results": receipts})
+		if e == nil {
+			var osResult object
+			e = saveErr
+			if e == nil {
+				e = w.check(j)
+			}
+			if e == nil {
+				osResult, e = w.call(j, parts[1].request, parts[1].label)
+				receipts["system"] = componentReceipt(osResult)
+			} else {
+				receipts["system"] = object{"write_result": "not-started"}
+			}
+			result = stationflash.CombinedResult(result, osResult, e != nil)
+		}
 	}
 	if raw := child(result, "nor_after"); raw != nil && confirmedCleanup(e) && !j.s.registry.Lost() {
 		// Use the actual firmware request. The bundle's public write list

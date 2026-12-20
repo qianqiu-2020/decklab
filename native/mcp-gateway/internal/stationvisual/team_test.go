@@ -32,6 +32,7 @@ func visualTeamFixture(t *testing.T, s *Service) (Object, Object) {
 func TestVisualTeamReviewedStepsOnly(t *testing.T) {
 	s := fixture(t)
 	req, detail := visualTeamFixture(t, s)
+	req["case_code"] = "DOC"
 	lookups := 0
 	fetch := func(id int64) (Object, error) {
 		if id != 8 {
@@ -44,7 +45,7 @@ func TestVisualTeamReviewedStepsOnly(t *testing.T) {
 	if err != nil || r == nil {
 		t.Fatalf("team registration: %v", err)
 	}
-	if len(rows(run["cases"])) != 2 || obj(run, "team_case")["code"] != "DOC" || run["visual_sha256"] != req["visual_sha256"] {
+	if len(rows(run["cases"])) != 2 || obj(run, "team_case")["code"] != "DOC" || run["case_code"] != "DOC" || run["visual_sha256"] != req["visual_sha256"] {
 		t.Fatal("lost team reference")
 	}
 	for i, c := range rows(run["cases"]) {
@@ -63,6 +64,10 @@ func TestVisualTeamReviewedStepsOnly(t *testing.T) {
 		t.Fatalf("failed duplicate lookup: %v", err)
 	}
 	other := maps.Clone(req)
+	other["case_code"] = "OTHER"
+	_, _, err = s.beginWithTeam(other, Caller{Principal: "web"}, testBoard(), fetch)
+	wantStatus(t, err, 409)
+	delete(other, "case_code")
 	other["visual_sha256"] = strings.Repeat("a", 64)
 	_, _, err = s.beginWithTeam(other, Caller{Principal: "web"}, testBoard(), fetch)
 	wantStatus(t, err, 409)
@@ -144,6 +149,7 @@ func TestVisualTeamRejectsStaleOrMalformedSource(t *testing.T) {
 		{"reordered", func(_, _, c Object) { v := c["steps"].([]any); v[0], v[1] = v[1], v[0] }, 409},
 		{"malformed-step", func(_, _, c Object) { c["steps"] = append(c["steps"].([]any), nil) }, 409},
 		{"bad-reference", func(p, _, _ Object) { p["case_id"] = "TX-08" }, 400},
+		{"changed-code", func(p, _, _ Object) { p["case_code"] = "OTHER" }, 409},
 		{"missing-hash", func(p, _, _ Object) { delete(p, "visual_sha256") }, 400},
 		{"local-injection", func(p, _, c Object) { p["team_case"] = c }, 400},
 		{"wrong-stage", func(p, _, _ Object) { p["stage"] = "desktop" }, 400},

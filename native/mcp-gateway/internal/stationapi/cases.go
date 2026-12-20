@@ -6,11 +6,12 @@ import (
 	"errors"
 
 	"decklab/mcp-gateway/internal/stationaccess"
+	"decklab/mcp-gateway/internal/stationcases"
 )
 
 func CaseTool(name string) bool {
 	switch name {
-	case "list_local_test_cases", "get_local_test_round", "save_local_test_case", "delete_local_test_case", "run_local_test_case",
+	case "run_test_plan", "list_local_test_cases", "get_local_test_round", "save_local_test_case", "delete_local_test_case", "run_local_test_case",
 		"list_team_test_cases", "get_team_test_case", "list_team_test_groups", "list_team_test_group_members", "get_team_test_round", "inspect_team_test_failure", "run_team_test_case", "retry_team_test_case":
 		return true
 	}
@@ -31,6 +32,10 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 	}
 	const local = "/api/board-test-cases"
 	const team = "/api/team-test-cases"
+	if has(args, "case_code") && (name != "get_team_test_case" && name != "run_team_test_case" ||
+		!stationcases.ValidCaseCode(str(args, "case_code"))) {
+		return nil, errors.New("Use a valid case_code together with its TitanX case_id")
+	}
 	if a.Key != "" || str(args, "connection_id") != "" || str(args, "device") != "" {
 		if err := a.Current(args); err != nil {
 			return nil, err
@@ -57,6 +62,8 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 	path := team
 	var q Object
 	switch name {
+	case "run_test_plan":
+		return s.submitCasePlan(ctx, a, args)
 	case "save_local_test_case":
 		body := pick(args, "name", "commands", "timeout")
 		if args["case_id"] != nil || args["revision"] != nil {
@@ -83,9 +90,26 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 			}
 		}
 	case "list_team_test_cases":
-		q = Object{"view": "cases", "name": str(args, "name"), "page": args["page"]}
+		if args["view"] == "plans" {
+			if !s.managesCases() || s.proof != nil || a.Key != "" && (a.Serial == "" || a.Connection == "" || str(args, "connection_id") != a.Connection) {
+				return nil, errOwner
+			}
+			if str(args, "name") != "" {
+				return nil, errors.New("Use plan_id or status to filter assigned plans")
+			}
+			q = pick(args, "page", "plan_id", "status")
+			q["view"] = "plans"
+		} else {
+			if str(args, "plan_id") != "" || str(args, "status") != "" {
+				return nil, errors.New("Use view=plans for assigned plans")
+			}
+			q = Object{"view": "cases", "name": str(args, "name"), "page": args["page"]}
+		}
 	case "get_team_test_case":
 		q = Object{"view": "detail", "id": args["case_id"]}
+		if has(args, "case_code") {
+			q["case_code"] = args["case_code"]
+		}
 	case "list_team_test_groups":
 		q = Object{"view": "groups"}
 	case "list_team_test_group_members":
@@ -96,6 +120,9 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 	case "run_team_test_case", "retry_team_test_case", "run_local_test_case":
 		if name == "run_local_test_case" && args["channel"] == "serial" {
 			return s.serialCase(ctx, a, args)
+		}
+		if has(args, "board_script_sha256") && (name != "run_team_test_case" || has(args, "script_sha256") || has(args, "visual_sha256") || !revisionHash.MatchString(str(args, "board_script_sha256"))) {
+			return nil, errors.New("Use board_script_sha256 only for a board script")
 		}
 		if has(args, "script_sha256") {
 			if !s.managesCases() && !debug || s.proof != nil || has(args, "execution_lease") {
@@ -126,7 +153,7 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 		} else {
 			body["source"] = "titanx"
 			if name == "run_team_test_case" {
-				for _, key := range []string{"visual_sha256", "script_sha256", "project"} {
+				for _, key := range []string{"case_code", "visual_sha256", "script_sha256", "board_script_sha256", "project"} {
 					if args[key] != nil {
 						body[key] = args[key]
 					}
@@ -152,6 +179,14 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 	result, e := s.Get(ctx, a, path, q)
 	if e != nil {
 		return nil, e
+	}
+	if name == "get_team_test_case" && has(args, "case_code") {
+		item := obj(result, "case")
+		want, ok := number64(args, "case_id")
+		got, valid := number64(item, "id")
+		if !ok || !valid || want != got || item["code"] != args["case_code"] {
+			return nil, errors.New("TitanX case_id and case_code do not match")
+		}
 	}
 	if path == local && name == "list_local_test_cases" && a.Key != "" && a.Row["management_mode"] != "port" && !has(result, "test_cases") {
 		hardware, e := s.Get(ctx, a, "/api/hardware", Object{"test_cases": 1})

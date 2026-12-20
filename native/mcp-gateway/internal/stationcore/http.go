@@ -226,7 +226,7 @@ func parseRequest(r *http.Request) (request, error) {
 		// single-board maintainer. This grants no other station operations.
 		var scope object
 		if !req.scoped || req.connection != "" || req.share != "" || req.maintainerScope != "" || req.caseDebug != nil || req.caseAuthor ||
-			!(req.path == "board-test-cases" || req.path == "team-test-cases" ||
+			!(req.path == "case-plan-journal" || req.path == "board-test-cases" || req.path == "team-test-cases" ||
 				req.path == "task-start" && (req.data["kind"] == "board-test" || req.data["kind"] == "serial-command" && req.data["serial_case"] != nil)) ||
 			json.Unmarshal([]byte(raw), &scope) != nil || len(scope) != 1 {
 			return req, bad
@@ -237,7 +237,7 @@ func parseRequest(r *http.Request) (request, error) {
 			req.caseMember = true
 		case ok && stationaccess.ValidCaseSerial(serial) && req.maintainLabel && req.member == nil &&
 			caseAgent.MatchString(req.actor) && req.actor == r.Header.Get("X-DeckLab-Actor") && r.Header.Get("X-DeckLab-Grant-Generation") != "":
-			if req.path == "task-start" && req.data["serial"] != serial || req.q.Has("key") && req.q.Get("serial") != serial {
+			if (req.path == "task-start" || req.path == "case-plan-journal") && req.data["serial"] != serial || req.q.Has("key") && req.q.Get("serial") != serial {
 				return req, bad
 			}
 			req.caseSerial = serial
@@ -403,6 +403,9 @@ func (r request) deviceReplyKey() string {
 }
 
 func (s *Station) handle(r request) (int, object, error) {
+	if r.path == "case-plan-journal" && r.data != nil {
+		return s.casePlanJournal(r)
+	}
 	if r.path == "team-pc-worker" && r.data != nil {
 		return 200, nil, s.reportPCWorker(r)
 	}
@@ -706,6 +709,8 @@ func (s *Station) tasks(r request) (object, error) {
 			return nil, problem(400, "invalid task pagination")
 		}
 		q.FlashHistory = p("history") == "flash" || p("category") == "flashing"
+		q.CaseHistory = p("history") == "cases" || p("category") == "cases"
+		q.ActiveCases = q.CaseHistory && p("status") == "running"
 		q.FileTransferHistory = p("history") == "file-transfer" || p("category") == "file-transfer"
 	}
 	result, e := s.registry.Receipt(r.ctx, q)
@@ -740,6 +745,13 @@ func (s *Station) tasks(r request) (object, error) {
 	}
 	if q.TaskID != nil || q.RequestID != nil {
 		reply := object{"task": result.Task}
+		if (result.Task.Kind == "team-plan" || result.Task.Kind == "board-test") && (r.managesCases() || r.boardMaintainer() || r.actor == "web") {
+			if site, err := s.casePlatform(nil); err == nil && site != nil {
+				if link := site.ReceiptPlanURL(decodeCase(result.Task.Result)); link != "" {
+					reply["plan_url"] = link
+				}
+			}
+		}
 		if r.path == "task" && (r.q.Has("stdout_offset") || r.q.Has("stderr_offset")) {
 			output, err := s.taskOutput(r, result.Task)
 			if err != nil {
@@ -748,6 +760,9 @@ func (s *Station) tasks(r request) (object, error) {
 			reply["command_output"] = output
 		}
 		return reply, nil
+	}
+	if q.CaseHistory && p("summary") == "1" && result.Tasks != nil {
+		return s.caseSummaries(*result.Tasks, r.managesCases() || r.boardMaintainer() || r.actor == "web"), nil
 	}
 	return object{"tasks": result.Tasks}, nil
 }

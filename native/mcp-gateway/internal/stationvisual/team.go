@@ -43,6 +43,7 @@ func teamSteps(payload Object, load LoadTeam) (Object, []Object, error) {
 	steps := rows(item["steps"])
 	raw, decoded := item["steps"].([]any)
 	if int64(integer(item["id"])) != id || decoded && len(raw) != len(steps) || item["visual_sha256"] != hash ||
+		has(payload, "case_code") && code != payload["case_code"] ||
 		stationcases.VisualDigest(code, name, pre, steps) != hash {
 		return nil, nil, problem(409, "团队图形用例已变化，请重新查看操作和每步预期")
 	}

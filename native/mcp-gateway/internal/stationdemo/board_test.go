@@ -25,8 +25,11 @@ func TestDemoNativeShell(t *testing.T) {
 	if e := os.WriteFile(existing, []byte("host-only"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	for _, command := range []string{"uname -a", "echo 'quoted text'", "echo " + strings.Repeat("demo", 256), "cat " + stationshell.Quote(existing), "echo $(touch " + stationshell.Quote(missing) + ")", "evil; cmd"} {
+	for _, command := range []string{"uname -a", stationshell.ReadOSID, "echo 'quoted text'", "echo " + strings.Repeat("demo", 256), "cat " + stationshell.Quote(existing), "echo $(touch " + stationshell.Quote(missing) + ")", "evil; cmd"} {
 		expected, rc := b.command(command)
+		if command == stationshell.ReadOSID && (expected != "demo\n" || rc != 0) {
+			t.Fatal("expected the synthetic demo system ID")
+		}
 		if strings.HasPrefix(command, "cat") && rc != 1 || strings.HasPrefix(command, "evil") && rc != 127 {
 			t.Fatal("unsupported command")
 		}

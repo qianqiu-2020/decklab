@@ -303,6 +303,43 @@ commands, binding identities or migrating logs. Host and device sections are
 saved independently and have independent revisions. Control denies Agent and
 web-share credentials before proxying this API.
 
+### Case plans and execution history
+
+`POST /api/case-plans` accepts one recognized attachment (`key`, `serial`,
+`connection_id`), `action` and a [plan definition](../modules/case-plans.md).
+Use `action:"preview"` to check the referenced versions without dispatching.
+Inspect `steps` and `writes_disk`. For `action:"start"` repeat the unchanged
+attachment and plan with its `review` and a unique `request_id`. Full image
+writes also require `confirm_flash:true`. The owner and maintainers of the
+selected board may submit. Each child uses its original authorization and
+admission checks. Port mode and external lease proofs are not supported.
+
+An optional `case_code` on a TitanX step or a team visual step resolves
+the original definition after a restart. Its ID must match `case_id`.
+Flash steps may set the boolean `skip_ec` to exclude embedded controller
+updates. Omitting it or setting it to false keeps the package and board
+policy. Check `steps[].skip_ec` during review. An independent
+`firmware_artifact_id` supplies the NOR layout. Do not pass a second table.
+Changing the scope requires a new review.
+
+A 202 response contains `task_id`, `request_id` and `replayed`. Query the
+original `GET /api/task` after a lost response. The `case-plan` task stores
+`result.case_plan` and ordered `result.report` entries with original task or
+visual run IDs. `progress.degraded` flags a retry or route change.
+`POST /api/task-cancel` stops further dispatch and leaves an accepted action
+to finish. Reopening the page does not replay any step.
+`POST /api/case-plan-journal` is private to Web and the collector. It only
+records admissions and checkpoints and cannot be invoked by Web clients.
+
+`GET /api/tasks?category=cases` returns the existing case receipts and local
+plan summaries. `GET /api/team-test-cases?view=plans` lists TitanX assignments
+for this station, including plans created outside DeckLab. Use `key` and
+`serial` to narrow the scope to one board, `page` to paginate, `status=running`
+to select running plans, or `plan_id` alone to look up an assigned plan.
+The server checks platform mapping and board access on each page.
+
+### Case definitions and runs
+
 `GET /api/board-test-cases` lists the built-in cases and saved Shell cases with
 their current revisions. For owners and all-device maintainers, each built-in case includes ordered
 `step_pairs` of `{command, expected}` describing actions and checks. Legacy

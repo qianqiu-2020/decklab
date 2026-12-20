@@ -1,0 +1,131 @@
+import type {Case} from './local-definition';
+import type {Details} from './team-catalogue';
+import type {Target} from './station-runs';
+import type {BoardTask} from './run-model';
+
+export type Channel = 'serial'|'ssh'|'adb';
+export const routes:Channel[] = ['adb','ssh','serial'];
+export interface Step {
+  kind:'local'|'shell'|'titanx'|'visual'|'check'|'flash';
+  case_id?:string; case_code?:string; case_revision?:number; rounds?:number;
+  project?:string; script_sha256?:string; board_script_sha256?:string; visual_sha256?:string;
+  stage?:string; catalogue_revision?:string;
+  systems?:string[]; channels?:Channel[]; retries?:number; wait_seconds?:number;
+  artifact_id?:string; firmware_artifact_id?:string; verify?:string; target_storage?:string; skip_ec?:boolean;
+}
+export interface Plan {name:string; steps:Step[]}
+export interface Preview extends Target {review:string; steps:Summary[]; writes_disk:boolean}
+export interface Summary {
+  code?:string; skip_ec?:boolean; target_storage?:string; verify?:string;
+  kind:Step['kind']; name?:string; title?:string; revision?:number; target?:string;
+  execution_mode?:string; script_channels?:string[]; project?:string; script_sha256?:string; image?:Image; firmware?:Image; wiring_revision?:string;
+}
+export interface Image {id:string; name:string; sha256:string; state?:string; preparation_task?:{state:string}}
+export interface Dispatch {
+  channel:string; command_index?:number; retry?:boolean; switched_from?:string; reason?:string;
+  status:string; outcome?:string; request_id?:string; task_id?:string; run_id?:string; platform_task_id?:number;
+  started:number; finished?:number; http_status?:number; exit_code?:number; purpose?:string; matched?:boolean;
+}
+export interface Report extends Summary {
+  case_code?:string; ec_state?:string; ec_result?:string;
+  step:number; state:string; started:number; finished?:number; attempts?:Dispatch[];
+  os_id?:string; message?:string; release_pending?:boolean; completed_rounds?:number; total_rounds?:number;
+  plan_id?:string; original_generation?:string; target_generation?:string; target_id?:string; write_result?:string; verify_result?:string; boot_result?:string;
+  component_results?:{nor?:FlashComponentReceipt;system?:FlashComponentReceipt};
+}
+export interface Run {
+  board:Target; request_id:string; task_id?:string; task?:BoardTask; summary?:BoardTask; rejected?:boolean;
+  error?:string; checking?:boolean; cancelling?:boolean;
+}
+
+export function localStep(item:Case):Step {
+  return item.kind === 'shell' ? {kind:'shell',case_id:item.id,case_revision:item.revision} :
+    {kind:'local',case_id:item.id,rounds:1};
+}
+export function teamStep(item:Details['case'], rounds:number, project?:string):Step {
+  return {kind:'titanx',case_id:String(item.id),...(item.code && {case_code:item.code}),rounds,...(project && {project}),
+    ...(item.target==='pc' && {script_sha256:item.script_sha256}),
+    ...(item.target==='board' && {board_script_sha256:item.script_sha256}),
+    ...(item.execution_mode==='ai_visual' && {visual_sha256:item.visual_sha256})};
+}
+
+const names:Record<string,string> = {
+  adb:'ADB',ssh:'SSH',serial:'串口',desktop:'远程桌面',titanx:'TitanX',
+  'hardware-enter-download':'进入刷机模式','flash-preview':'预览写入范围',flash:'写入与校验',
+};
+export function channelName(code:string) {return names[code] || code;}
+export function stageName(stage?:string) {
+  switch (stage?.replace(/^team-/,'')) {
+    case 'setup': return '首次设置';
+    case 'login': return '登录页';
+    case 'login-desktop': return '先登录，再进桌面';
+    default: return '已登录桌面';
+  }
+}
+export function stepName(s:Step) {
+  if (s.kind==='flash') return '刷写系统镜像';
+  if (s.kind==='check') return '核对操作系统';
+  if (s.case_id==='reboot-aging') return '软件重启老化';
+  if (s.case_id==='rtc-wake') return '深度挂起与 RTC 唤醒';
+  return (s.kind==='titanx' ? 'TitanX #' : '') + (s.case_id || '选择用例') + (s.case_code ? ' · '+s.case_code : '');
+}
+export function stepChannels(step:Step) {return step.channels?.length ? step.channels : routes;}
+export function routeText(step:Step, meta?:Summary) {
+  switch (step.kind) {
+    case 'check':
+    case 'shell':return '板端 · ' + stepChannels(step).map(channelName).join(' → ');
+    case 'local':return '板端 · ADB 下发，串口回收';
+    case 'visual':return '上位机 · DeckLab AI → 远程桌面';
+    case 'titanx':
+      if (step.visual_sha256) return '上位机 · TitanX AI → 远程桌面';
+      if (step.script_sha256 || meta?.target==='pc') {
+        return '上位机 · ' + (meta?.script_channels?.map(channelName).join('、') || '脚本选路');
+      }
+      return step.board_script_sha256 || meta?.target==='board' ? '板端 · TitanX 选路' : 'TitanX 调度';
+    case 'flash':return '上位机 · USB → ' + (step.target_storage || '待选盘');
+  }
+}
+export function conditionText(step:Step) {
+  const os=step.systems?.join(' / ');
+  const verify = step.verify==='required' ? '写入并回读校验' : step.verify==='if-supported' ? '支持时回读' : '不回读';
+  const parts = step.kind==='check' ? [os || '填写系统 ID'] :
+    [os,step.kind==='flash' ? (step.firmware_artifact_id?'固件与系统 · ':'')+verify+
+        (step.skip_ec?' · 保留 EC':' · 按镜像和板型判断是否更新 EC')+' · 复位' :
+      step.kind==='visual' ? stageName(step.stage) + ' · 断言通过' :
+        step.kind==='shell' ? '退出码为 0，匹配预期' : (step.rounds || 1)+' 轮通过'];
+  if (step.systems?.length && step.kind!=='check' && step.kind!=='shell') parts.push('系统检查走 '+stepChannels(step).map(channelName).join(' → '));
+  return parts.filter(Boolean).join(' · ');
+}
+
+// Plans travel unchanged between the UI, HTTP and MCP. Do not import arbitrary
+// properties or preserve an exported board selector, access grant or review.
+const strings = ['case_id','script_sha256','board_script_sha256','visual_sha256','project','stage','catalogue_revision',
+  'artifact_id','firmware_artifact_id','verify','target_storage'];
+const numbers = ['case_revision','rounds','retries','wait_seconds'];
+export function readPlan(input:unknown):Plan {
+  const invalid = new Error('请使用计划 JSON。仅支持用例和镜像引用，不能包含授权、命令或登录信息。');
+  const p = input as Plan;
+  if (!p || typeof p.name!=='string' || !p.name.trim() || p.name.length>80 || !Array.isArray(p.steps) ||
+      p.steps.length>32 || Object.keys(p).some(k=>k!=='name' && k!=='steps')) throw invalid;
+  for (const step of p.steps) {
+    if (!step || !['check','local','shell','titanx','visual','flash'].includes(step.kind)) throw invalid;
+    for (const [k,v] of Object.entries(step)) {
+      if (k==='skip_ec' && step.kind==='flash' && typeof v==='boolean') continue;
+      if (k==='case_code' && (step.kind==='titanx' || step.kind==='visual' && typeof step.stage==='string' && step.stage.startsWith('team-')) &&
+          typeof v==='string' && v.length>0 && v.length<=100 && v.trim()===v && !/[\x00-\x1f\x7f-\x9f]/.test(v)) continue;
+      if (k==='kind' || strings.includes(k) && typeof v==='string' && /^[a-zA-Z0-9_.:-]{0,128}$/.test(v) ||
+          numbers.includes(k) && Number.isSafeInteger(v) || k==='channels' && Array.isArray(v) && v.length<=3 && new Set(v).size===v.length && v.every(x=>routes.includes(x)) ||
+          k==='systems' && Array.isArray(v) && v.length<=12 && v.every(x=>typeof x==='string' && /^[a-z0-9][a-z0-9_.-]{0,63}$/.test(x))) continue;
+      throw invalid;
+    }
+  }
+  return p;
+}
+export function sameBoard(board:Target, other:Target) {
+  return board.serial===other.serial && board.key===other.key && board.connection_id===other.connection_id;
+}
+export function checkedTask(row:Run, task:BoardTask) {
+  return !!task && task.kind==='case-plan' && (!row.task_id || row.task_id===task.id) &&
+    row.request_id===task.request_id && task.board_targets?.length===1 && task.board_targets[0]===row.board.serial &&
+    task.targets?.length===1 && task.targets[0]?.serial===row.board.serial && task.targets[0]?.connection_id===row.board.connection_id;
+}

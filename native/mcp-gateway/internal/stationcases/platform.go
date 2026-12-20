@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/strictjson"
@@ -177,15 +178,30 @@ func summary(row object) (object, error) {
 	return result, nil
 }
 func (p *Platform) Detail(ctx context.Context, id int64) (object, error) {
+	return p.DetailWithCode(ctx, id, "")
+}
+
+// ValidCaseCode uses the same limit as the authoring API. Catalogue codes
+// can include non-ASCII characters and spaces, but never control characters.
+func ValidCaseCode(code string) bool {
+	return validDefinitionCode(code) && !strings.ContainsFunc(code, unicode.IsControl)
+}
+
+// DetailWithCode resolves an exported reference without relying on list
+// history. A supplied code and ID are a pair, never alternative selectors.
+func (p *Platform) DetailWithCode(ctx context.Context, id int64, code string) (object, error) {
+	if code != "" && !ValidCaseCode(code) {
+		return nil, &Error{400, "TitanX 用例代码无效"}
+	}
 	if p.personal {
-		return p.personalDetail(ctx, id, "")
+		return p.personalDetail(ctx, id, code)
 	}
 	key := strconv.FormatInt(id, 10)
 	row, e := p.one(ctx, "/caseInfo/"+key, nil)
 	if e != nil {
 		return nil, e
 	}
-	if number(row["id"]) != id {
+	if number(row["id"]) != id || code != "" && row["caseCode"] != code {
 		return nil, invalid
 	}
 	item, e := summary(row)
@@ -272,7 +288,10 @@ func (p *Platform) Browse(ctx context.Context, q url.Values) (object, error) {
 			return nil, &Error{400, "团队用例编号无效"}
 		}
 		if view == "detail" {
-			item, e := p.Detail(ctx, id)
+			if q.Has("case_code") && (len(q["case_code"]) != 1 || q.Get("case_code") == "") {
+				return nil, &Error{400, "请提供一个有效的 TitanX 用例代码"}
+			}
+			item, e := p.DetailWithCode(ctx, id, q.Get("case_code"))
 			if e != nil {
 				return nil, e
 			}

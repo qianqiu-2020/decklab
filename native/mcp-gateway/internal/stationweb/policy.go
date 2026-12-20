@@ -64,7 +64,7 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 			m["actor"] = "web"
 		}
 	}
-	if one(n, "backend-settings", "settings-health", "settings-activate", "local-update-lease", "agent-revoke", "agent-grants", "agent-share", "collaborators", "access-password", "share-link") || strings.HasPrefix(n, "desktop/reserved-") {
+	if one(n, "case-plan-journal", "backend-settings", "settings-health", "settings-activate", "local-update-lease", "agent-revoke", "agent-grants", "agent-share", "collaborators", "access-password", "share-link") || strings.HasPrefix(n, "desktop/reserved-") {
 		return nil, missing
 	}
 	if g := p.grant; g != nil && g.Scope == stationaccess.CaseScope {
@@ -136,7 +136,7 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 	named := p.member != nil
 	metadata := one(n, "label", "log-alias")
 	library := one(n, "team-test-cases", "board-test-cases")
-	if p.maintainer() && (library || n == "task-start" && m["kind"] == "board-test") &&
+	if p.maintainer() && (library || n == "case-plans" || n == "task-start" && m["kind"] == "board-test") &&
 		(q.Has("serial") && !slices.Equal(q["serial"], []string{g.Serial}) || has(m, "serial") && m["serial"] != g.Serial) {
 		return nil, forbidden
 	}
@@ -424,7 +424,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 	// The collector can identify a blocking pending-UART task only for
 	// the authenticated owner. Never trust a client-supplied owner flag.
 	serialInput := one(n, "session-send", "send", "probe") && one(str(c.payload, "sid"), "", "serial")
-	if c.task || flash || serialInput || strings.HasPrefix(n, "desktop/") || one(n, "plugins/board-control", "board-test-cases", "team-test-cases", "devices", "task-start", "ssh-connect", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "switch-mode", "control-slots", "hardware", "usb-topology", "usb-throughput") {
+	if c.task || flash || serialInput || strings.HasPrefix(n, "desktop/") || one(n, "plugins/board-control", "case-plans", "board-test-cases", "team-test-cases", "devices", "task-start", "ssh-connect", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "switch-mode", "control-slots", "hardware", "usb-topology", "usb-throughput") {
 		bit := "0"
 		if c.owner {
 			bit = "1"
@@ -456,7 +456,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 			h.Set("X-DeckLab-Collaborator", headerJSON(object{"id": g.ID, "name": g.Name}))
 		}
 	}
-	caseRequest := one(n, "team-test-cases", "board-test-cases") ||
+	caseRequest := one(n, "case-plans", "team-test-cases", "board-test-cases") ||
 		n == "task-start" && (str(c.payload, "kind") == "board-test" || has(c.payload, "serial_case"))
 	if caseRequest && c.managesCases() && (c.member != nil || c.maintainer()) {
 		serial := ""

@@ -22,33 +22,48 @@ type jobPool struct {
 	done    sync.WaitGroup
 }
 
+// A TitanX monitor waits for a remote plan. Its Edge may need to submit
+// commands here before the plan can finish. Charge each class separately,
+// keeping both bounded and in the same cancellation and shutdown registry.
+// The caller holds p.mu until journal admission and publication are complete.
+func (p *jobPool) capacity(monitor bool) (active, limit int) {
+	for _, other := range p.active {
+		if other.teamMonitor == monitor {
+			active++
+		}
+	}
+	return active, 4
+}
+
 // One job outlives the HTTP request that created it. Its only durable state
 // is the original task journal. Cancellation never submits another command.
 type job struct {
 	// Specialized journals reserve their own resources atomically. They
 	// share this pool, cancellation and actor revocation with board jobs.
-	accept         func(*job, stationtask.WorkerCapacity) (stationtask.Accepted, error)
-	settled        chan error
-	selection      *storageWorkspace
-	stageUpload    func(request) (int, object, error)
-	verify         *stationflash.Verification
-	boardControl   *hardwareRoute
-	download       *controlledDownload
-	transfer       *stationtask.TransferAdmission
-	commandLog     *commandLog
-	automatic      bool
-	afterFlash     *diskAttempt
-	temporaryLease bool
-	prepare        func(*job) error
-	s              *Station
-	r              request
-	target         view
-	ctx            context.Context
-	stop           context.CancelFunc
-	id, kind       string
-	admission      stationtask.Admission
-	run            func(*job) error
-	stages         []object
+	accept               func(*job, stationtask.WorkerCapacity) (stationtask.Accepted, error)
+	settled              chan error
+	selection            *storageWorkspace
+	stageUpload          func(request) (int, object, error)
+	verify               *stationflash.Verification
+	boardControl         *hardwareRoute
+	download             *controlledDownload
+	transfer             *stationtask.TransferAdmission
+	commandLog           *commandLog
+	transportUnavailable bool // positively known before command dispatch
+	automatic            bool
+	teamMonitor          bool
+	afterFlash           *diskAttempt
+	temporaryLease       bool
+	prepare              func(*job) error
+	s                    *Station
+	r                    request
+	target               view
+	ctx                  context.Context
+	stop                 context.CancelFunc
+	id, kind             string
+	admission            stationtask.Admission
+	run                  func(*job) error
+	stages               []object
 }
 
 func (p *jobPool) close() {
@@ -306,6 +321,9 @@ func (s *Station) submit(r request) (object, error) {
 	}
 	if j.prepare != nil {
 		if e = j.prepare(j); e != nil {
+			if j.transportUnavailable {
+				return object{"code": "transport-unavailable", "outcome": "not-issued"}, e
+			}
 			return nil, e
 		}
 	}
@@ -331,7 +349,7 @@ func (j *job) launch() (string, error) {
 	if p.active == nil {
 		p.active = make(map[string]*job)
 	}
-	j.admission.Active, j.admission.Limit = len(p.active), 4
+	j.admission.Active, j.admission.Limit = p.capacity(j.teamMonitor)
 	if err := j.s.grants.CheckActor(j.r.ctx, j.r.actor, j.r.generation); err != nil {
 		return "", err
 	}

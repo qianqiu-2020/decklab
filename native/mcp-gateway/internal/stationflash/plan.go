@@ -35,11 +35,62 @@ func values(m Document, key string) ([]any, error) {
 	return v, nil
 }
 
+// ExpectedEC ties the executor receipt to the preview. An omitted EC
+// must not result in an update, including on the firmware half of a bundle.
+func ExpectedEC(plan Document) (string, bool) {
+	if plan["ec"] == nil {
+		return "", true
+	}
+	switch sub(plan, "ec")["state"] {
+	case "selected":
+		return "completed", true
+	case "not-applicable":
+		return "not-applicable", true
+	}
+	return "", false
+}
+
+// A plan without EC work has no EC receipt. A malformed value (including
+// null) cannot stand in for the absence of a receipt.
+func ConfirmsEC(plan, result Document) bool {
+	expected, ok := ExpectedEC(plan)
+	value, present := result["ec_result"]
+	return ok && (expected == "" && !present || expected != "" && value == expected)
+}
+
+func excludesEC(plan Document) bool {
+	if plan["ec"] != nil && sub(plan, "ec")["state"] != "not-applicable" {
+		return false
+	}
+	for _, key := range []string{"writes", "erase_ranges"} {
+		ranges, err := values(plan, key)
+		if err != nil {
+			return false
+		}
+		for _, raw := range ranges {
+			r, ok := raw.(Document)
+			if !ok {
+				return false
+			}
+			for _, field := range []string{"storage", "target", "partition", "kind", "component"} {
+				if strings.EqualFold(str(r, field), "EC") {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // Only the executor may choose offsets and image files. Restrict its reply
 // to the exact partition set that the caller confirmed, independently of order.
 func CheckScope(intent, plan Document) error {
 	if plan == nil {
 		return badPlan("invalid flash executor plan")
+	}
+	skipEC := intent["skip_ec"] == true
+	if v, ok := plan["skip_ec"]; ok && v != skipEC || skipEC && !excludesEC(plan) {
+		return badPlan("EC update differs from the requested flash scope")
 	}
 	writes, err := values(plan, "writes")
 	if err != nil {
@@ -203,7 +254,7 @@ func Preview(record Document, id, digest string) Document {
 		out["storage_selection"] = Public(selected)
 	}
 	in := sub(record, "intent")
-	for _, k := range []string{"skip_ec", "firmware_table", "firmware_artifact_id", "loader_source"} {
+	for _, k := range []string{"artifact_id", "skip_ec", "firmware_table", "firmware_artifact_id", "loader_source"} {
 		if v, ok := in[k]; ok {
 			out[k] = v
 		}

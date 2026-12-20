@@ -115,8 +115,33 @@ func TestDemoNativeWeb(t *testing.T) {
 		t.Fatal("demo settings changed")
 	}
 	request("api/desktop/quick-open", "{}", "", "", 409)
-	if devices := request("api/devices", "", "", "", 200)["devices"].([]any); len(devices) != 3 {
+	devices := request("api/devices", "", "", "", 200)["devices"].([]any)
+	if len(devices) != 3 {
 		t.Fatal("missing demo boards")
+	}
+	var board object
+	for _, device := range devices {
+		if device.(object)["key"] == "demo-k1" {
+			board = device.(object)
+		}
+	}
+	step := object{"kind": "check", "channels": []string{"serial"}, "systems": []string{"demo"}}
+	args := object{"key": board["key"], "serial": board["serial"], "connection_id": board["connection_id"],
+		"action": "preview", "plan": object{"name": "demo check", "steps": []object{step}}}
+	data, _ := json.Marshal(args)
+	review := request("api/case-plans", string(data), "", "", 200)
+	args["action"], args["review"], args["request_id"] = "start", review["review"], "demo-os-check"
+	data, _ = json.Marshal(args)
+	run := request("api/case-plans", string(data), "", "", 202)
+	for {
+		task := request("api/task?id="+run["task_id"].(string), "", "", "", 200)["task"].(object)
+		if task["state"] != "running" {
+			if task["state"] != "completed" || task["outcome"] != "verified" {
+				t.Fatal("demo test plan", task["state"], task["error"])
+			}
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	grant := request("api/agent-share", `{"scope":"device","serial":"DEMO-001"}`, "", "", 200)
 	token := grant["token"].(string)

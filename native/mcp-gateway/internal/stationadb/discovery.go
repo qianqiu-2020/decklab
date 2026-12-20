@@ -360,6 +360,12 @@ func (c *Client) Find(parent context.Context, s Search) (Device, error) {
 			return ErrUnknown
 		}
 		if d.Serial != s.Serial {
+			// During the final check of a specific physical connection a
+			// different board is not an offline transport. A Windows logical
+			// port is shared while enumerating candidates.
+			if s.Fixed && s.Previous != nil && s.Previous.Port == port && s.Previous.Serial == s.Serial && stationusb.ValidPath(port) {
+				return ErrChanged
+			}
 			if unknownHint {
 				return ErrUnknown
 			}

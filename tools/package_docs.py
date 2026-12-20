@@ -28,7 +28,7 @@ def document_map(platform):
                  'examples/hardware-serial-relay.json', 'examples/home_assistant_control.py', 'examples/flash.json',
                  'examples/modbus_control_driver.py',
                  'examples/platform-device.json', 'examples/edge_task_lookup.go',
-                 'examples/titanx-gnome-calculator.sh'):
+                 'examples/titanx-gnome-calculator.sh', 'examples/release-selftest.json'):
         pairs[path] = path
     pairs['packaging/nginx/station-https.conf.example'] = 'examples/station-https.conf.example'
     pairs['packaging/kubernetes/station-https/ingress-nginx.yaml.example'] = (

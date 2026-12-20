@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -199,10 +200,15 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 				results[i] = row.Data
 			}
 			// A partially issued batch must never look like a retryable RPC failure.
-			return stationResult(stationapi.Object{
+			batch := stationapi.Object{
 				"ok": n == len(rows), "total": len(rows), "ok_count": n, "failed_count": len(rows) - n,
 				"pending_count": pending, "results": results, "hint": "ok includes accepted tasks still pending. Follow each pending task with get_task using its original ID. Do not repeat uncertain writes.",
-			})
+			}
+			if name == "run_test_plan" && args["action"] != "start" {
+				batch["hint"] = "Preview only. Check steps and each board's writes_disk. Use each successful board's own review and a unique request_id to start."
+				sharePlanSteps(batch, results)
+			}
+			return stationResult(batch)
 		}
 		a, e := stationAttachment(ctx, server, h, args)
 		if e != nil {
@@ -349,5 +355,24 @@ func stationResult(v any) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
 		StructuredContent: json.RawMessage(raw),
 		Content:           []mcp.Content{&mcp.TextContent{Text: text}},
+	}
+}
+
+// Reduce repeated MCP context only when every target has the same preview.
+// An error, a different project or even one different version keeps the
+// per-board details intact. Reviews never move off their original rows.
+func sharePlanSteps(batch stationapi.Object, rows []stationapi.Object) {
+	if len(rows) < 2 || batch["ok"] != true || rows[0]["steps"] == nil {
+		return
+	}
+	steps := rows[0]["steps"]
+	for _, row := range rows[1:] {
+		if !reflect.DeepEqual(steps, row["steps"]) {
+			return
+		}
+	}
+	batch["steps"] = steps
+	for _, row := range rows {
+		delete(row, "steps")
 	}
 }

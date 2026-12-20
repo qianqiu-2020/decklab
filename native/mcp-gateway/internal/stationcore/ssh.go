@@ -232,6 +232,9 @@ func (c *remoteCommand) hostKeys(j *job) (string, error) {
 	return raw, nil
 }
 func (c *remoteCommand) openSSH(j *job) (stationadb.Channel, error) {
+	if sshAddress(j.target.sshInfo()) == "" {
+		j.transportUnavailable = true
+	}
 	cfg, e := j.s.boardLogin(j.ctx, j.target, c.login)
 	c.login = nil
 	if e != nil {
@@ -253,6 +256,7 @@ func (c *remoteCommand) openSSH(j *job) (stationadb.Channel, error) {
 	c.loginSource = cfg.LoginSource
 	ch, e := j.s.config.OpenSSH(j.ctx, cfg, keys)
 	if e != nil {
+		j.transportUnavailable = errors.Is(e, stationadb.ErrSSHConnect)
 		if cfg.LoginSource == "key" && (errors.Is(e, stationadb.ErrSSHLogin) || errors.Is(e, stationadb.ErrSSHHost)) {
 			c.authFailed = errors.Is(e, stationadb.ErrSSHLogin)
 			return nil, problem(409, stationtask.SSHKeyLoginDenied)

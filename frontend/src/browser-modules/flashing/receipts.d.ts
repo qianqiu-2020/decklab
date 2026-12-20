@@ -188,7 +188,13 @@ interface FlashWrittenMedium {
   partition_table: string;
   writes?: {partition: string; extents?: FlashWriteExtent[]}[];
 }
+interface FlashComponentReceipt {
+  write_result: string;
+  verify_result?: string;
+  boot_result?: string;
+}
 interface FlashRunReceipt {
+  component_results?: {nor?: FlashComponentReceipt; system?: FlashComponentReceipt};
   ssh_key_restore?: import('../tasks/model').SshKeyRestore;
   layout_source?: string;
   handoff?: string;

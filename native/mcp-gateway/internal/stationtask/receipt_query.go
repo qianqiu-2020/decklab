@@ -28,6 +28,8 @@ type ReceiptQuery struct {
 	HideBatches         bool    `json:"hide_batches,omitempty"`
 	FlashHistory        bool    `json:"flash_history"`
 	FlashEventsAfter    *int64  `json:"flash_events_after"`
+	CaseHistory         bool    `json:"case_history,omitempty"`
+	ActiveCases         bool    `json:"active_cases,omitempty"`
 	FileTransferHistory bool    `json:"file_transfer_history"`
 	ConnectionScope     bool    `json:"connection_scope"`
 }
@@ -289,6 +291,14 @@ func queryList(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRep
 	}
 	if req.FlashHistory {
 		clauses = append(clauses, "kind IN ('flash','flash-inspect','flash-preview','ram-boot')")
+	}
+	if req.CaseHistory {
+		// Do this before LIMIT. The commands executed by a single long plan
+		// can otherwise displace every plan from the recent task list.
+		clauses = append(clauses, "(kind IN ('board-test','team-plan','case-plan') OR (kind='serial-command' AND json_type(result,'$.serial_receipt.local_case')='object'))")
+		if req.ActiveCases {
+			clauses = append(clauses, "state IN ('queued','running')")
+		}
 	}
 	if req.FileTransferHistory {
 		clauses = append(clauses, "kind IN ('file-copy','file-upload','file-download')")

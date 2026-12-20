@@ -5,6 +5,10 @@ import (
 	"strings"
 )
 
+// ReadOSID is the single read-only command used by plan OS checks. The
+// demo recognizes this exact request without interpreting arbitrary awk.
+const ReadOSID = `awk -F= '$1=="ID" {gsub(/["\047]/,"",$2); print $2; exit}' /etc/os-release`
+
 // Keep helper variables inside a subshell. One is-active call succeeds if
 // either service is up, with one timeout for both service names.
 const SSHState = `(if command -v systemctl >/dev/null; then ` +

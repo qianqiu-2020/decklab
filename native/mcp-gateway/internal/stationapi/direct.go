@@ -76,3 +76,18 @@ func (d direct) RoundTrip(r *http.Request) (out *http.Response, err error) {
 	}
 	return &http.Response{StatusCode: w.code, Header: w.headers, Body: io.NopCloser(&w.data), ContentLength: int64(w.data.Len()), Request: r}, nil
 }
+
+// PlanSession uses a new in-process client per plan. Its handler supplies
+// the original authenticated request, including a browser cookie if present.
+// This client's lease cache cannot be shared with any other request.
+func PlanSession(h http.Handler, maintainer bool, caller string) *Session {
+	api := InProcess(h)
+	api.cli = true
+	actor := "web"
+	if maintainer {
+		actor = "decklab-mcp"
+	}
+	s := api.Session("", actor, caller)
+	s.CaseMaintainer = maintainer
+	return s
+}

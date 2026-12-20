@@ -47,8 +47,10 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
         if (scoped && params.view === 'authoring' && params.action === 'script')
           return Promise.resolve(Response.json({found:true,case_code:params.case_code,engine:'shell',target:'pc',
             content:'echo sample',content_sha:'a'.repeat(64)}));
-        if (scoped && params.view !== 'groups' && (!['cases','detail','round','personal-logs'].includes(params.view)
+        if (scoped && params.view !== 'groups' && (!['cases','detail','round','plans','personal-logs'].includes(params.view)
             || Object.entries(scope).some(([key,value]) => params[key] !== value))) return deny();
+        if (params.view === 'plans') return Promise.resolve(Response.json({
+          configured:true, personal:fixture.personal, mapped:true, plans:[], has_more:false}));
         if (params.view === 'personal-logs') {
           if (Object.entries(scope).some(([key,value]) => params[key] !== value)) return deny();
           if (fixture.logFailure) return Promise.resolve(Response.json({error:fixture.logFailure}, {status:502}));
@@ -151,7 +153,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
       teamNode('list').querySelectorAll('button').length === 2`), 'board-scoped team catalogue opens directly');
     assert.deepEqual(await evaluate(`[teamNode('group') === null, document.getElementById('titanx-setup-open').hidden,
       document.getElementById('board-tests-new-case') === null, document.getElementById('board-tests-local-tab').textContent]`),
-    [true,true,false,'本地用例与记录']);
+    [true,true,false,'本地调试']);
     assert.ok(await evaluate("!!document.getElementById('team-new') && !!document.getElementById('team-lookup')"),
       'maintainers can author shared definitions');
     assert.equal(await evaluate(`!!document.querySelector('#b-station-cases,#team-open-station')`),false,
@@ -176,8 +178,8 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     if (saveScreenshot) await saveScreenshot('team-maintainer-engines.png');
     await evaluate(`const form = teamNode('detail').querySelector('form');
       form.elements.namedItem('rounds').value = '2'; form.requestSubmit();`);
-    await until(() => evaluate(`document.getElementById('board-tests-local-tab').getAttribute('aria-pressed') === 'true' &&
-      document.getElementById('board-tests-result').textContent.includes('任务 19')`), 'scoped task receipt in run history');
+    await until(() => evaluate(`document.getElementById('board-tests-show-runs').getAttribute('aria-pressed') === 'true' &&
+      document.getElementById('board-tests-result').textContent.includes('计划 #19')`), 'scoped task receipt in run history');
     const {queries, starts, denied} = await evaluate('teamFixture');
     assert.deepEqual(denied, []);
     assert.deepEqual(queries.filter(item => ['cases','detail'].includes(item.view)).map(({view, key, serial, connection_id}) =>
@@ -204,7 +206,9 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   assert.ok(await evaluate(`teamFixture.queries.some(q => q.name === '第二次' && q.page === '2')`));
 
   await evaluate(`teamFixture.personal = true; teamSearch('个人');`);
-  const logs = "document.querySelector('.tx-personal-logs')";
+  const logs = "document.querySelector('#case-record-logs .tx-personal-logs')";
+  await until(() => evaluate("!teamNode('group')"), 'personal catalogue');
+  await evaluate("document.getElementById('board-tests-show-runs').click()");
   await until(() => evaluate(`Boolean(${logs}) && !teamNode('group')`), 'personal station log lookup');
   await evaluate(`window.logsPanel = ${logs};
     logsPanel.open = true;
@@ -254,7 +258,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await evaluate(`logRequest('74')`);
   await until(() => evaluate(`logsPanel.textContent.includes('查看本次日志需要原 TitanX 个人接入') && !logsPanel.querySelector('select')`),
     'disconnected personal profile ends loading');
-  await evaluate(`teamFixture.personal = false; teamSearch('');`);
+  await evaluate(`document.getElementById('board-tests-catalogue-tab').click();teamFixture.personal = false; teamSearch('');`);
   await until(() => evaluate(`!${logs} && Boolean(teamNode('group'))`), 'leave personal log view');
   await evaluate(`teamSearch(''); teamNode('group').value = '3';
     teamNode('group').dispatchEvent(new Event('change',{bubbles:true}));`);
@@ -282,13 +286,13 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
 
   await evaluate(`const form = teamNode('detail').querySelector('form');
     form.elements.namedItem('rounds').value = '2'; form.requestSubmit(); form.requestSubmit();`);
-  await until(() => evaluate(`document.getElementById('board-tests-result').textContent.includes('任务 19')`), 'durable team task receipt');
-  const starts = await evaluate(`teamFixture.starts.map(({key,serial,connection_id,kind,source,case:caseId,rounds,request_id}) =>
-    ({key,serial,connection_id,kind,source,caseId,rounds,request_id}))`);
+  await until(() => evaluate(`document.getElementById('board-tests-result').textContent.includes('计划 #19')`), 'durable team task receipt');
+  const starts = await evaluate(`teamFixture.starts.map(({key,serial,connection_id,kind,source,case:caseId,case_code,rounds,request_id}) =>
+    ({key,serial,connection_id,kind,source,caseId,case_code,rounds,request_id}))`);
   assert.equal(starts.length,1);
   const {request_id, ...payload} = starts[0];
   assert.ok(request_id);
-  assert.deepEqual(payload,{key:boardKey,serial,connection_id:connection,kind:'board-test',source:'titanx',caseId:22,rounds:2});
+  assert.deepEqual(payload,{key:boardKey,serial,connection_id:connection,kind:'board-test',source:'titanx',caseId:22,case_code:'CASE-22',rounds:2});
   assert.equal(await evaluate(`sessionStorage.getItem(${JSON.stringify('decklab-board-test:'+serial)})`), null);
   await evaluate(`teamNode('tab').click();`);
   await until(() => evaluate(`teamNode('list').textContent.includes('接口检查 22')`), 'team page restored');
@@ -325,12 +329,14 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     teamFixture.personal = true; teamFixture.catalogueFailure = true;`);
   await until(() => evaluate(`!document.getElementById('board-tests-dialog').open`), 'retry view closed');
   await evaluate(`document.getElementById('b-board-tests').click(); teamNode('tab').click();`);
+  await until(() => evaluate("teamNode('status').textContent.includes('用例列表读取失败')"), 'catalogue unavailable');
+  await evaluate("document.getElementById('board-tests-show-runs').click()");
   await until(() => evaluate(`teamNode('status').textContent.includes('用例列表读取失败') && Boolean(${logs})`),
     'local personal profile enables log lookup even if the catalogue fails');
   await evaluate(`window.logsPanel = ${logs}; logsPanel.open = true; logRequest('72');`);
   await until(() => evaluate(`logsPanel.textContent.includes('setup log') && teamNode('status').textContent.includes('用例列表读取失败')`),
     'manual log lookup independent of catalogue failure');
-  await evaluate(`teamFixture.catalogueFailure = false; teamSearch('');`);
+  await evaluate(`document.getElementById('board-tests-catalogue-tab').click();teamFixture.catalogueFailure = false; teamSearch('');`);
   await until(() => evaluate(`Boolean(teamNode('list').querySelector('button')) && !teamNode('group')`), 'personal catalogue');
   await evaluate(`teamNode('list').querySelector('button').click()`);
   await until(() => evaluate(`teamNode('detail').querySelector('form')?.checkVisibility()`), 'personal launch');
@@ -338,10 +344,10 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await until(() => evaluate(`document.getElementById('board-tests-plan-log')?.checkVisibility()`), 'receipt plan link in local run history');
   await evaluate(`teamFixture.catalogueFailure = true; document.getElementById('board-tests-plan-log').click()`);
   await until(() => evaluate(`document.querySelector('.tx-personal-logs[open]')?.textContent.includes('setup log') &&
-    teamNode('status').textContent.includes('用例列表读取失败') &&
+    document.getElementById('board-tests-show-runs').getAttribute('aria-pressed')==='true' &&
     teamFixture.queries.filter(q => q.view === 'personal-logs' && q.task_id === 'team-fixture' && q.plan_id === '19').length === 1`),
     'receipt link opens the original personal plan logs');
-  await evaluate(`teamFixture.catalogueFailure=false; teamFixture.visual=true; teamSearch('');
+  await evaluate(`document.getElementById('board-tests-catalogue-tab').click();teamFixture.catalogueFailure=false; teamFixture.visual=true; teamSearch('');
     window.localNode = id => document.getElementById('board-tests-visual-' + id);`);
   await until(() => evaluate(`Boolean(teamNode('list').querySelector('button'))`), 'personal visual catalogue');
   await evaluate(`teamFixture.override={review_status:1};teamNode('list').querySelector('button').click()`);
@@ -381,7 +387,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await evaluate(`teamNode('detail').querySelector('.team-execution button').click()`);
   const [{run_id: localId,client_id: localClient,source:localSource,...localRequest}] = await evaluate('teamFixture.localRuns');
   assert.match(localId, /^[a-f0-9]{32}$/);
-  assert.deepEqual(localRequest, {key:boardKey,serial,connection_id:connection, stage:'team-login-desktop',case_id:'TX-1',
+  assert.deepEqual(localRequest, {key:boardKey,serial,connection_id:connection, stage:'team-login-desktop',case_id:'TX-1',case_code:'CASE-1',
     visual_sha256:'b'.repeat(64),login_account_revision:'c'.repeat(64),revision:'fixture-catalogue',camera_test_card:false});
   await evaluate(`localNode('history').click()`);
   await until(() => evaluate(`localNode('history-list').textContent.includes('步骤 0 / 3')`), 'history while running');

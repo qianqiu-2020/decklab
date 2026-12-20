@@ -182,6 +182,28 @@ func TestPersonalPlanAndLog(t *testing.T) {
 	if _, e := p.personalMapping(ctx, cfg, "SAMPLE"); e == nil {
 		t.Fatal("paused")
 	}
+	// No case list has been fetched. The stable reference must work even
+	// after a restart, while an ID without a hint must not guess a code.
+	key := caseKey{p.fingerprint, 18}
+	caseHints.Lock()
+	delete(caseHints.codes, key)
+	caseHints.Unlock()
+	if _, err := p.Detail(ctx, 18); err == nil {
+		t.Fatal("guessed a cold numeric ID")
+	}
+	if _, err := p.DetailWithCode(ctx, 19, "TC-1"); err == nil {
+		t.Fatal("accepted a different ID for the same code")
+	}
+	q := url.Values{"view": {"detail"}, "id": {"18"}, "case_code": {"TC-1"}}
+	if got, err := p.Browse(ctx, q); err != nil || got["case"].(object)["code"] != "TC-1" {
+		t.Fatal("cold detail", err)
+	}
+	for _, codes := range [][]string{{""}, {" TC-1"}, {"TC-1", "TC-1"}, {"bad\ncode"}, {strings.Repeat("x", 101)}} {
+		q["case_code"] = codes
+		if _, err := p.Browse(ctx, q); err == nil {
+			t.Fatal("invalid code accepted", codes)
+		}
+	}
 	if _, e := p.Browse(ctx, url.Values{}); e != nil {
 		t.Fatal(e)
 	}
@@ -190,6 +212,15 @@ func TestPersonalPlanAndLog(t *testing.T) {
 		t.Fatal("case", e)
 	}
 	plan := Plan{Name: "DeckLab-sample", CaseCode: "TC-1", ScriptSHA256: str(detail["script_sha256"]), Code: m.Code, CaseID: 18, Rounds: 2}
+	// A stale directory hint can never replace a code pinned at review.
+	caseHints.Lock()
+	caseHints.codes[key] = "OTHER"
+	caseHints.Unlock()
+	t.Cleanup(func() {
+		caseHints.Lock()
+		delete(caseHints.codes, key)
+		caseHints.Unlock()
+	})
 	plan.Project = p.DefaultProject(ctx, m, detail)
 	if plan.Project != "P2" || plan.CheckProject(detail) != nil || (Plan{Project: "P1"}).CheckProject(detail) != nil {
 		t.Fatal("missing exact model default or explicit project choice")

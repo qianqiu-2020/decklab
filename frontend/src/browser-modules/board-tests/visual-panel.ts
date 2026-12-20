@@ -1,3 +1,4 @@
+import {Route} from './execution-route';
 import type {BoardCaption} from './library-view';
 import {ChoiceList, Steps, icon, revealChoice} from './case-components';
 import {InputEditor, InputSummary, inputDraft, inputPolicy, type InputDraft} from './visual-input';
@@ -19,6 +20,10 @@ interface VisualPanelOptions {
   copyText?(value: string, silent?: boolean, parent?: HTMLElement): unknown;
   states: Record<string, string>;
   replayAgent?: ReplayAgent;
+  add?(step:import('./case-plan-model').Step,title:string):void;
+  historyChange(open:boolean):void;
+  canPromote():boolean;
+  promote(item:VisualCase):void;
 }
 export interface ReplayAgent {
   openCaseReplay(id: string, caseId: string, active: () => boolean, signal: AbortSignal): Promise<void>;
@@ -56,7 +61,7 @@ interface VisualHistoryView {
 }
 interface VisualObservation {
   id: string;
-  team?: {stage: string; case_id: string; visual_sha256: string};
+  team?: {stage: string; case_id: string; case_code?: string; visual_sha256: string};
   requestedApp?: string;
   busy: boolean;
   starting?: boolean;
@@ -68,7 +73,7 @@ interface VisualObservation {
   problem?: string;
 }
 
-export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyText, states, replayAgent}: VisualPanelOptions) {
+export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyText, states, replayAgent, historyChange, canPromote, promote, add}: VisualPanelOptions) {
   let selected: VisualBoard;
   let sequence = 0, navigationRevision = 0, shown = false;
   const visualView = () => shown;
@@ -268,6 +273,18 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       h('div', {class:'case-title'}, h('h3', {'data-i18n-ignore':item || team ? '' : undefined}, available ? launchTitle : '图形用例'),
         h('button', {type:'button', id:'board-tests-visual-run', class:'pri', disabled:!canLaunchVisual(), onClick:launchVisual},
           runLabel)),
+      h(Route,{where:'上位机 · DeckLab 图形执行器',via:'远程桌面操作板卡'}),
+      add && visualCatalog && (team || item && visualCaseId) && canPromote() &&
+        h('button',{type:'button',id:'case-visual-add-step',disabled:visualBusy || visualCamera || !!preferredApp.trim(),
+          title:visualCamera || preferredApp.trim() ? '计划使用已保存的用例参数，请取消临时覆盖' : '按当前桌面阶段加入计划',
+          onClick:()=>{
+            if (!visualCatalog || !canPromote()) return;
+            const step=team ? {case_id:'TX-'+team.id,...(team.code && {case_code:team.code}),visual_sha256:team.visual_sha256,stage:teamStage()} :
+              {case_id:visualCaseId,stage:loginFirst ? 'login-desktop' : visualStage};
+            add({kind:'visual',catalogue_revision:visualCatalog.revision,...step},launchTitle);
+          }},'加入计划'),
+      item && !team && !scopedVisual() && canPromote() &&
+        h('button',{type:'button',class:'case-visual-promote',disabled:visualBusy,onClick:()=>promote(item)},'带入 TitanX 新建用例'),
       (team && teamStage().endsWith('desktop') || item?.session === 'desktop') && !scopedVisual() &&
         h('div', {class:'visual-login-first case-app-option'},
           h('label', {for:'board-tests-visual-app'}, '目标应用（可选）'),
@@ -648,6 +665,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     if (run.run_id !== observation.id || (run.board && run.board.serial !== selected.serial) ||
       observation.requestedApp !== undefined && (run.preferred_app || '') !== observation.requestedApp ||
       team && (run.stage !== team.stage || run.case_id !== team.case_id || run.visual_sha256 !== team.visual_sha256 ||
+        team.case_code && team.case_code !== run.case_code ||
         run.board?.key !== selected.key || run.board.connection_id !== selected.connectionId)) {
       throw new Error('任务响应与请求不匹配');
     }
@@ -701,6 +719,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
   }
   function toggleVisualHistory() {
     visualHistory.open = !visualHistory.open;
+    historyChange(visualHistory.open);
     resultView.current?.cancelReplay();
     launchHost.parentElement?.scrollTo({top:0});
     if (visualHistory.open) loadVisualHistory();
@@ -718,7 +737,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const entry = teamChoice();
     const requestedApp = !scopedVisual() && (entry && teamStage().endsWith('desktop') || visualStage === 'desktop' && visualCaseId) ? preferredApp.trim() : '';
     const team = entry && {stage:teamStage(),
-      case_id:'TX-' + entry.id, visual_sha256:entry.visual_sha256};
+      case_id:'TX-' + entry.id, ...(entry.code && {case_code:entry.code}), visual_sha256:entry.visual_sha256};
     const request = {...scope(), run_id:id, revision:visualCatalog.revision, camera_test_card:visualCamera,
       ...(team || {stage:loginFirst ? 'login-desktop' : visualStage, case_id:visualCaseId || null}),
       ...(requestedApp && {preferred_app:requestedApp}),
@@ -829,5 +848,14 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     hide();
   }
 
-  return {reset, show, hide, close, teamPending:() => !!(visualLatest?.team && visualLatest.busy)};
+  function showHistory() {
+    visualHistory.open = true;
+    show();
+  }
+  function leaveHistory() {
+    visualHistory.open = false;
+    historyRequest++;
+    paintVisualHistory();
+  }
+  return {reset, show, hide, close, showHistory, leaveHistory, teamPending:() => !!(visualLatest?.team && visualLatest.busy)};
 }

@@ -92,7 +92,7 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     return [tab.getAttribute('aria-pressed'), tab.getAttribute('aria-controls'), panel.hidden];
   })`);
   const sourceState = active => ['local','team','visual']
-    .map(source => [String(source === active), 'board-tests-' + source, source !== active]);
+    .map(source => [String(source === active || active==='visual' && source==='local'), 'board-tests-' + source, source !== active]);
   assert.deepEqual(await library(),sourceState('local'));
   assert.ok(await evaluate(`document.getElementById('board-tests-board').textContent.includes(${JSON.stringify(serial)})`));
   await evaluate(`window.useCasePanels = ['local','team','visual'].map(source =>
@@ -100,7 +100,7 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     window.visualLaunchHost = visualNode('launch'); document.getElementById('board-tests-team-tab').click()`);
   assert.deepEqual(await library(),sourceState('team'));
   assert.equal(await evaluate(`document.getElementById('titanx-setup-open').hidden`),false);
-  await evaluate(`visualNode('tab').focus();`);
+  await evaluate(`document.getElementById('board-tests-local-tab').click(); visualNode('tab').focus();`);
   await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r',unmodifiedText:'\r'});
   await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
   assert.deepEqual(await library(),sourceState('visual'));
@@ -120,7 +120,7 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   await until(() => evaluate('!!visualHistoryFixture.finishObsoleteRead'), 'hold one live progress read');
   await evaluate(`window.readsBefore = visualHistoryFixture.liveReads;
     document.getElementById('board-tests-local-tab').click();
-    visualHistoryFixture.catalogueOffline = true; visualNode('tab').click();`);
+    visualHistoryFixture.catalogueOffline = true; visualNode('tab').click(); visualNode('history').click();`);
   await until(() => evaluate('visualHistoryFixture.liveReads > readsBefore'), 'resume the same run while its catalogue is unavailable');
   assert.equal(await evaluate('visualHistoryFixture.obsoleteSignal?.aborted'), true);
   await evaluate('visualHistoryFixture.finishObsoleteRead(); new Promise(requestAnimationFrame)');
@@ -177,7 +177,7 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     archivedCase.querySelector('[role=status]').textContent === '正在读取图形回放…'`), 'pending replay beside the original evidence');
   assert.equal(await evaluate(`visualHistoryFixture.replays.length`),1, 'repeated clicks request only one manifest');
   assert.ok(await evaluate(`document.activeElement === archiveReplayButton && archivedCase.open`));
-  await evaluate(`document.getElementById('board-tests-local-tab').click(); visualNode('tab').click();`);
+  await evaluate(`document.getElementById('board-tests-local-tab').click(); visualNode('tab').click(); visualNode('history').click();`);
   assert.deepEqual(await library(),sourceState('visual'));
   assert.ok(await evaluate(`['local','team','visual'].every((source, index) =>
     useCasePanels[index] === document.getElementById('board-tests-' + source)) &&

@@ -487,9 +487,12 @@ async function stationRuns({evaluate,ready,rpc,snap,digest}) {
   await ready(roundLog + ".includes('图形用例执行日志')",'graphical round with replay link');
   assert.ok(await evaluate("q('#batch-tests-command-results a')?.href.endsWith('id=72&taskCaseId=51')"));
   await snap('batch-visual');
+  await evaluate("q('#board-tests-catalogue-tab').click();q('#board-tests-local-tab').click()");
+  await ready("q('#board-tests-serial-tab')?.checkVisibility()", 'serial is a route on a local Shell definition');
   await evaluate("q('#board-tests-serial-tab').click()");
   await ready("!!q('#serial-case-run') && document.querySelectorAll('[name=target_connection]').length === 2",'select serial interfaces');
-  assert.equal(await evaluate("q('#board-tests-case').options.length"),1,'only user-defined Shell cases');
+  assert.equal(await evaluate("q('#board-tests-case').options.length"),3,'switching the route does not fork the catalogue');
+  assert.equal(await evaluate("q('#board-tests-local .case-route').textContent.includes('串口') && !q('#board-tests-local .case-route').textContent.includes('ADB')"),true);
   assert.equal(await evaluate("q('#serial-case-run').disabled && !q('#board-tests-case-rules').textContent.includes('root')"),true);
   await evaluate("q('#board-tests-local .team-targets .ta-state:last-of-type button').click();authorFixture.rewired=true;q('#serial-case-run').click()");
   await ready("q('#board-tests-local').textContent.includes('接口连接已变化')",'stale interface blocks all targets');
@@ -515,7 +518,8 @@ async function stationRuns({evaluate,ready,rpc,snap,digest}) {
   await evaluate("q('#team-batch-boards li:nth-child(2) button').click()");
   assert.equal(await evaluate("q('.serial-case-steps').textContent.includes('未找到') && q('.serial-case-steps').textContent.includes('wrong')"),true);
   await snap('serial-results');
-  await evaluate("q('#board-tests-serial-tab').click()");
+  await evaluate("q('#board-tests-catalogue-tab').click()");
+  await ready("q('#serial-case-run')?.checkVisibility()", 'return to the chosen route');
   await snap('serial-ports');
   // Reopening the page while a submit was in flight preserves only the request ID.
   // A different attachment cannot clear it. Reconciling a receipt never resubmits.
@@ -529,7 +533,7 @@ async function stationRuns({evaluate,ready,rpc,snap,digest}) {
   assert.equal(await evaluate("sessionStorage.getItem('" + pendingKey + "')"),null);
   assert.equal(await evaluate('authorFixture.batchStarts.length'),8);
   const reads = await evaluate('authorFixture.reads.length');
-  await evaluate("q('#board-tests-local-tab').click()");
+  await evaluate("q('#board-tests-adb-route').click()");
   await ready("!!q('#local-board-run') && q('#board-tests-case').options.length===3",'local board cases');
   const localAll = "q('#board-tests-local .team-targets .ta-state:last-of-type button').click();";
   const localRun = "q('#local-board-run').click()";

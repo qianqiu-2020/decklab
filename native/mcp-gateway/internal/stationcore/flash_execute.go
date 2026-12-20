@@ -109,11 +109,12 @@ func (s *Station) executeFlash(r request) (int, object, error) {
 
 type writeAttempt struct {
 	*diskAttempt
-	recorded      object
-	claimed       []string
-	progress      *stationflash.WriteProgress
-	systemOS      string
-	systemWritten bool
+	recorded         object
+	componentResults object
+	claimed          []string
+	progress         *stationflash.WriteProgress
+	systemOS         string
+	systemWritten    bool
 }
 
 func (w *writeAttempt) run(j *job) error {
@@ -137,6 +138,9 @@ func (w *writeAttempt) complete(j *job, result object, err error) error {
 			if v, ok := result[k]; ok {
 				allowed[k] = stationflash.Public(v)
 			}
+		}
+		if w.componentResults != nil {
+			allowed["component_results"] = w.componentResults
 		}
 		if err == nil {
 			allowed["ok"] = true
@@ -212,6 +216,11 @@ func (w *writeAttempt) call(j *job, req object, component string) (object, error
 	}
 	if result["ok"] != true || result["write_result"] != "completed" {
 		return result, problem(502, "flash executor did not confirm all planned writes")
+	}
+	// Check each component before moving to the next one. A conflicting
+	// firmware receipt must stop the OS write and remain visible.
+	if !stationflash.ConfirmsEC(child(req, "plan"), result) {
+		return result, problem(502, "flash executor EC result differs from the preview")
 	}
 	if result["verify_result"] == "skipped" && !j.verify.Requested() {
 		result["verify_result"] = "unavailable"

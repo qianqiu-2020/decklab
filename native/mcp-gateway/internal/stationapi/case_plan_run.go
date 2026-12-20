@@ -1,0 +1,449 @@
+package stationapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+// The collector commits each dispatch intent before the Web runner can call
+// an existing action. A missing reply is never permission to try another lane.
+type PlanSave func(Object) (bool, error)
+
+const maxPlanAttempts = 256
+
+type planRun struct {
+	ctx                            context.Context
+	session                        *Session
+	board                          Attachment
+	id                             string
+	review                         PlanReview
+	save                           PlanSave
+	steps, done                    int
+	report                         []Object
+	row                            Object
+	attempts                       int
+	degraded, cancelled, uncertain bool
+	dispatched                     bool
+	heartbeat                      time.Time
+}
+
+func (s *Session) ExecutePlan(a Attachment, id string, plan CasePlan, review PlanReview, save PlanSave) {
+	ctx, cancel := context.WithTimeout(context.Background(), 7*24*time.Hour+5*time.Minute)
+	defer cancel()
+	r := planRun{ctx: ctx, session: s, board: a, id: id, steps: len(plan.Steps), review: review, save: save}
+	state, outcome, message := "interrupted", "unknown", "计划协调中断，请按原请求编号核对最后一个步骤"
+	defer func() {
+		// A worker must never bring down the station or retry a partially issued
+		// action. Leave the exact intent in the journal if this save also fails.
+		if recover() != nil {
+			r.uncertain = true
+		}
+		_ = r.checkpoint(state, outcome, message)
+	}()
+	for i, step := range plan.Steps {
+		r.row = Object{"step": i + 1, "kind": step.Kind, "state": "running", "started": time.Now().UnixMilli(),
+			"name": textOr(review.Items[i], "name", str(review.Items[i], "title")), "target": review.Items[i]["target"]}
+		if step.CaseID != "" {
+			r.row["case_id"] = step.CaseID
+		}
+		if code := str(review.Items[i], "code"); code != "" {
+			r.row["case_code"] = code
+		}
+		for _, key := range []string{"project", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
+			if v := review.Items[i][key]; v != nil {
+				r.row[key] = v
+			}
+		}
+		r.report = append(r.report, r.row)
+		err := r.execute(step)
+		r.row["finished"] = time.Now().UnixMilli()
+		if err != nil {
+			state, message, outcome = "failed", err.Error(), "observed"
+			if !r.dispatched {
+				outcome = "not-issued"
+			}
+			if r.cancelled && errors.Is(err, context.Canceled) {
+				state = "cancelled"
+				message = "已停止后续步骤"
+			}
+			if r.uncertain || ctx.Err() != nil {
+				state, outcome = "interrupted", "unknown"
+			}
+			r.row["state"], r.row["message"] = state, message
+			return
+		}
+		r.row["state"] = "completed"
+		r.done++
+		if r.cancelled {
+			state, outcome, message = "cancelled", "observed", "当前步骤已结束，已取消后续步骤"
+			return
+		}
+	}
+	state, outcome, message = "completed", "verified", ""
+}
+
+func (r *planRun) checkpoint(state, outcome, message string) error {
+	progress := Object{"phase": "case-plan", "done": r.done, "total": r.steps, "step": len(r.report), "degraded": r.degraded}
+	if r.row != nil {
+		progress["name"] = r.row["name"]
+		for _, key := range []string{"completed_rounds", "total_rounds", "platform_task_id"} {
+			if value := r.row[key]; value != nil {
+				progress[key] = value
+			}
+		}
+		if attempts, _ := r.row["attempts"].([]Object); len(attempts) > 0 {
+			for _, k := range []string{"channel", "task_id", "run_id", "platform_task_id", "status"} {
+				if v := attempts[len(attempts)-1][k]; v != nil {
+					progress[k] = v
+				}
+			}
+		}
+	}
+	active, e := r.save(Object{"state": state, "progress": progress, "report": r.report, "outcome": outcome, "message": message})
+	if e != nil {
+		r.uncertain = true
+		return errors.New("无法确认计划回执，停止下发")
+	}
+	if !active {
+		r.cancelled = true
+	}
+	r.heartbeat = time.Now()
+	return nil
+}
+
+func (r *planRun) current() error {
+	if r.cancelled {
+		return context.Canceled
+	}
+	next, err := r.session.Select(r.ctx, r.board.Key)
+	if err != nil || next.Key != r.board.Key || next.Serial != r.board.Serial || next.Connection != r.board.Connection ||
+		next.Row["alive"] != true || next.Row["management_mode"] == "port" || next.registryDegraded {
+		return errors.New("授权、连接或板卡身份已变化，已停止下发")
+	}
+	return nil
+}
+
+func (r *planRun) execute(step CaseStep) error {
+	if err := r.current(); err != nil {
+		return err
+	}
+	if len(step.Systems) > 0 {
+		if err := r.runShell(step, true); err != nil {
+			return err
+		}
+	}
+	switch step.Kind {
+	case "check":
+		return nil
+	case "shell":
+		return r.runShell(step, false)
+	case "flash":
+		return r.flash(step)
+	case "visual":
+		return r.visual(step)
+	}
+	caseID := any(step.CaseID)
+	tool, channel := "run_local_test_case", "adb"
+	if step.Kind == "titanx" {
+		tool, channel, caseID = "run_team_test_case", "titanx", json.Number(step.CaseID)
+	}
+	return r.runCase(step, channel, tool, caseID)
+}
+
+func (r *planRun) runCase(step CaseStep, channel, tool string, caseID any) error {
+	attempt, e := r.intent(channel, 0)
+	if e != nil {
+		return e
+	}
+	args := Object{"request_id": attempt["request_id"], "connection_id": r.board.Connection, "case_id": caseID, "rounds": max(1, step.Rounds)}
+	if step.Revision > 0 {
+		args["case_revision"] = step.Revision
+	}
+	// The default project and reviewed board version can change during a
+	// long run. Bind both to what the caller actually reviewed.
+	meta := r.review.Items[r.done]
+	if code := str(meta, "code"); step.Kind == "titanx" && code != "" {
+		args["case_code"] = code
+	}
+	if project := str(meta, "project"); project != "" {
+		args["project"] = project
+	}
+	if step.Kind == "titanx" && meta["target"] == "board" && str(meta, "script_sha256") != "" {
+		args["board_script_sha256"] = meta["script_sha256"]
+	}
+	if step.ScriptSHA != "" {
+		args["script_sha256"] = step.ScriptSHA
+	}
+	if step.VisualSHA != "" {
+		args["visual_sha256"] = step.VisualSHA
+	}
+	r.row["total_rounds"] = args["rounds"]
+	reply, err := r.session.Case(r.ctx, r.board, tool, args)
+	task, e := r.wait(attempt, reply, err, nil, &step)
+	if e != nil {
+		return e
+	}
+	result := obj(task, "result")
+	if task["state"] != "completed" || !observed(task) || result["ok"] == false || result["cleanup_confirmed"] == false {
+		return errors.New("用例未通过，请查看原任务和逐轮结果")
+	}
+	rounds, ok := number64(result, "completed_rounds")
+	if !ok || rounds != int64(max(1, step.Rounds)) {
+		return errors.New("通过轮数与计划不一致，请查看原任务")
+	}
+	return nil
+}
+
+// Check the binding before showing a platform link or counting any rounds.
+// A failed or interrupted run can still have valid, independently verified work.
+func (r *planRun) caseProgress(step CaseStep, attempt, task Object) error {
+	result := obj(task, "result")
+	if !has(result, "completed_rounds") && !has(result, "platform_task_id") {
+		return nil
+	}
+	meta := r.review.Items[r.done]
+	if step.Kind == "local" {
+		rev, _ := number64(result, "case_revision")
+		if task["kind"] != "board-test" || result["case"] != step.CaseID || rev != step.Revision || has(result, "platform_task_id") {
+			return r.unknown(attempt)
+		}
+	} else if !slices.Contains([]string{"board-test", "team-plan"}, str(task, "kind")) ||
+		result["source"] != "titanx" || fmt.Sprint(result["case_id"]) != step.CaseID ||
+		str(meta, "code") != "" && result["case_code"] != meta["code"] ||
+		meta["personal"] == true && (result["personal"] != true || result["project"] != meta["project"] ||
+			str(meta, "script_sha256") != "" && (result["script_sha256"] != meta["script_sha256"] || result["target"] != meta["target"]) ||
+			step.VisualSHA != "" && result["visual_sha256"] != step.VisualSHA) {
+		return r.unknown(attempt)
+	}
+	want := int64(max(1, step.Rounds))
+	if n, ok := number64(result, "total_rounds"); has(result, "total_rounds") && (!ok || n != want) {
+		return errors.New("原任务总轮数与计划不一致，请核对回执")
+	}
+	if has(result, "platform_task_id") {
+		id, ok := number64(result, "platform_task_id")
+		if !ok || id <= 0 || !optional(attempt, "platform_task_id", result["platform_task_id"]) {
+			return r.unknown(attempt)
+		}
+		attempt["platform_task_id"], r.row["platform_task_id"] = result["platform_task_id"], result["platform_task_id"]
+	}
+	if has(result, "completed_rounds") {
+		if n, ok := number64(result, "completed_rounds"); !ok || n < 0 || n > want {
+			return r.unknown(attempt)
+		}
+		r.row["completed_rounds"] = result["completed_rounds"]
+	}
+	return nil
+}
+
+func observed(task Object) bool {
+	return slices.Contains([]string{"acknowledged", "observed", "verified"}, str(task, "outcome"))
+}
+
+func (r *planRun) intent(channel string, command int) (Object, error) {
+	if r.attempts >= maxPlanAttempts {
+		return nil, errors.New("计划已达到 256 次下发上限，请拆分后续步骤")
+	}
+	if err := r.current(); err != nil {
+		return nil, err
+	}
+	r.attempts++
+	attempt := Object{"request_id": fmt.Sprintf("case-%s-%d", r.id, r.attempts), "started": time.Now().UnixMilli(),
+		"channel": channel, "status": "submitting"}
+	if command > 0 {
+		attempt["command_index"] = command
+	}
+	if channel == "desktop" {
+		attempt["run_id"] = RandomID(16)
+		delete(attempt, "request_id")
+	}
+	attempts, _ := r.row["attempts"].([]Object)
+	r.row["attempts"] = append(attempts, attempt)
+	if e := r.checkpoint("running", "issued", ""); e != nil {
+		return nil, e
+	}
+	if r.cancelled {
+		attempt["status"] = "not-issued"
+		return nil, context.Canceled
+	}
+	return attempt, nil
+}
+
+func (r *planRun) pause(d time.Duration) error {
+	select {
+	case <-r.ctx.Done():
+		return r.ctx.Err()
+	case <-time.After(d):
+	}
+	if time.Since(r.heartbeat) > 30*time.Second {
+		return r.checkpoint("running", "issued", "")
+	}
+	return nil
+}
+
+func (r *planRun) unknown(attempt Object) error {
+	r.uncertain = true
+	attempt["status"], attempt["outcome"] = "unknown", "unknown"
+	return errors.New("执行结果未确认，请按原编号核对回执，未重发")
+}
+
+func (r *planRun) rejected(attempt Object, err error) error {
+	var f *Failure
+	if !errors.As(err, &f) || !f.Rejected || f.Detail["outcome"] == "unknown" || f.Detail["code"] == "visual-run-unconfirmed" {
+		return r.unknown(attempt)
+	}
+	attempt["status"], attempt["http_status"], attempt["outcome"] = "not-issued", f.Status, "not-issued"
+	if f.Status == 409 && f.Detail["code"] == "transport-unavailable" && f.Detail["outcome"] == "not-issued" {
+		attempt["reason"] = "transport-unavailable"
+		return errUnavailableLane
+	}
+	switch f.Status {
+	case 403:
+		return errors.New("当前授权不允许该操作")
+	case 423:
+		return errors.New("板卡已有占用或待恢复操作")
+	case 409:
+		return errors.New("当前条件与步骤要求不符，请核对版本、接线和连接")
+	default:
+		return errors.New("工位拒绝了该步骤，请核对参数和授权")
+	}
+}
+
+func (r *planRun) wait(attempt, reply Object, err error, usb Object, step *CaseStep) (Object, error) {
+	defer func() { attempt["finished"] = time.Now().UnixMilli() }()
+	if err != nil {
+		return nil, r.rejected(attempt, err)
+	}
+	request := str(attempt, "request_id")
+	delay := 250 * time.Millisecond
+	for {
+		result, e := readReceipt(reply, request)
+		if e != nil || !receiptID.MatchString(result.id) || !optional(attempt, "task_id", result.id) {
+			return nil, r.unknown(attempt)
+		}
+		task := result.task
+		if usb == nil {
+			if !matchedAttachment(task, r.board) {
+				return nil, r.unknown(attempt)
+			}
+		} else {
+			refs := list(task, "flash_targets")
+			if len(refs) != 1 {
+				return nil, r.unknown(attempt)
+			}
+			ref, _ := refs[0].(Object)
+			if ref["target_id"] != usb["target_id"] || ref["generation"] != usb["target_generation"] ||
+				has(task, "board_targets") && !oneBoard(task, r.board.Serial) {
+				return nil, r.unknown(attempt)
+			}
+		}
+		first := attempt["task_id"] == nil
+		attempt["task_id"], attempt["status"], attempt["outcome"] = result.id, result.state, result.outcome
+		if result.outcome != "not-issued" {
+			r.dispatched = true
+		}
+		if step != nil {
+			if e = r.caseProgress(*step, attempt, task); e != nil {
+				return nil, e
+			}
+		}
+		if attempt["channel"] == "flash" {
+			if task["kind"] != "flash" || obj(task, "flash")["plan_id"] != r.row["plan_id"] {
+				return nil, r.unknown(attempt)
+			}
+			details := obj(task, "result")
+			for _, k := range []string{"write_result", "verify_result", "boot_result", "ec_result", "component_results"} {
+				if v := details[k]; v != nil {
+					r.row[k] = v
+				}
+			}
+		}
+		if !result.active() {
+			if result.outcome == "unknown" || result.outcome == "issued" || obj(task, "result")["cleanup_confirmed"] == false {
+				return nil, r.unknown(attempt)
+			}
+			return task, nil
+		}
+		if first || time.Since(r.heartbeat) > 10*time.Second {
+			if e = r.checkpoint("running", "issued", ""); e != nil {
+				return nil, e
+			}
+		}
+		// Cancellation stops future steps. The current child still owns its
+		// cleanup. In particular, never interrupt USB writes or retry commands.
+		if r.pause(delay) != nil {
+			return nil, r.unknown(attempt)
+		}
+		delay = min(5*time.Second, delay*2)
+		reply, e = r.session.Get(r.ctx, r.board, "/api/task", Object{"id": result.id})
+		if e != nil {
+			return nil, r.unknown(attempt)
+		}
+	}
+}
+
+func (r *planRun) visual(step CaseStep) error {
+	a, err := r.intent("desktop", 0)
+	if err != nil {
+		return err
+	}
+	defer func() { a["finished"] = time.Now().UnixMilli() }()
+	args := Object{"device": r.board.Key, "connection_id": r.board.Connection, "run_id": a["run_id"],
+		"revision": step.Catalog, "stage": step.Stage, "case_id": step.CaseID}
+	if step.VisualSHA != "" {
+		args["visual_sha256"] = step.VisualSHA
+	}
+	if code := str(r.review.Items[r.done], "code"); strings.HasPrefix(step.Stage, "team-") && code != "" {
+		args["case_code"] = code
+	}
+	if step.loginRequired() {
+		args["login_account_revision"] = r.review.login
+	}
+	data, e := r.session.Visual(r.ctx, "start_visual_case_run", args)
+	if e != nil {
+		return r.rejected(a, e)
+	}
+	for {
+		target := obj(data, "board")
+		if data["run_id"] != a["run_id"] || target["serial"] != r.board.Serial || target["connection_id"] != r.board.Connection ||
+			has(args, "case_code") && args["case_code"] != data["case_code"] ||
+			target["key"] != r.board.Key || data["case_id"] != step.CaseID || data["stage"] != step.Stage || data["revision"] != step.Catalog {
+			return r.unknown(a)
+		}
+		r.dispatched = true
+		a["status"] = data["state"]
+		if data["state"] != "running" {
+			break
+		}
+		if r.pause(2*time.Second) != nil {
+			return r.unknown(a)
+		}
+		data, e = r.session.Visual(r.ctx, "get_visual_case_run", Object{"run_id": a["run_id"]})
+		if e != nil {
+			return r.unknown(a)
+		}
+	}
+	if data["lease_released"] != true || data["desktop_cleanup_confirmed"] != true || data["state"] == "interrupted" {
+		return r.unknown(a)
+	}
+	results := list(data, "results")
+	if data["state"] != "completed" || len(results) == 0 || data["error"] != nil || strings.HasPrefix(step.Stage, "team-") && data["team_verdict"] != "PASS" {
+		return errors.New("桌面步骤未通过，请查看 AI 执行记录")
+	}
+	selected := false
+	for _, v := range results {
+		item, _ := v.(Object)
+		if item["verdict"] != "PASS" {
+			return errors.New("桌面断言未通过，请查看对应步骤和截图")
+		}
+		selected = selected || item["id"] == step.CaseID
+	}
+	if !selected && !strings.HasPrefix(step.Stage, "team-") {
+		return r.unknown(a)
+	}
+	return nil
+}

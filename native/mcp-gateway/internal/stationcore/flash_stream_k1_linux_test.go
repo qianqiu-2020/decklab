@@ -142,44 +142,7 @@ func TestK1StreamFromBootROM(t *testing.T) {
 					if !local {
 						t.Errorf("unexpected image operation %s", op)
 					}
-					result, err := imageFixture(t, op, q)
-					if err != nil || op == "prepare-image" {
-						return result, err
-					}
-					firmware := child(q, "artifact")["name"] == "firmware.img"
-					if firmware && q["target_storage"] != nil || !firmware && q["target_storage"] != want || q["board_serial"] != "BOARD-1" || q["mode"] != "full" || q["boot_materials"] != nil {
-						t.Error("lost live disk selection")
-					}
-					plan := child(result, "plan")
-					if firmware {
-						if op == "image-plan" {
-							profile := maps.Clone(child(q, "profile"))
-							profile["storages"] = []any{object{"id": "active", "label": "MTD (NOR firmware package)", "layout_source": "spacemit-nor",
-								"size_getvar": "mtd-size", "sector_size": 512, "partitions": nil, "package_tables": []string{"partition_nor.json"}, "layout_target": "mtd", "sparse": false}}
-							result["execution_profile"] = profile
-						} else {
-							w := plan["writes"].([]any)[0].(object)
-							w["storage"], w["partition"] = "active", "uboot"
-						}
-						return result, nil
-					}
-					plan["target_storage"] = want
-					if op == "image-plan" {
-						profile := maps.Clone(child(q, "profile"))
-						disk := maps.Clone(profile["storages"].([]any)[0].(object))
-						disk["layout_target"], disk["package_tables"] = "gpt", []any{"partition_universal.json"}
-						profile["system_storage"], profile["storages"] = want, []any{disk}
-						result["execution_profile"] = profile
-					} else {
-						plan["physical_storage"] = want
-						plan["catalogue"] = []any{object{"format": "gpt", "selected": true}}
-						result["inspection"] = object{"storages": []any{object{"id": "active", "physical_device": want}}}
-						plan["writes"].([]any)[0].(object)["storage"] = "active"
-						if scenario == "physical-preview-mismatch" {
-							plan["physical_storage"] = "mmc:2"
-						}
-					}
-					return result, nil
+					return physicalImageFixture(t, op, q, want, scenario == "physical-preview-mismatch")
 				case "execute":
 					plan := child(q, "plan")
 					disk := want
@@ -409,4 +372,46 @@ func TestK1StreamFromBootROM(t *testing.T) {
 			}
 		})
 	}
+}
+
+func physicalImageFixture(t *testing.T, op string, q object, want string, mismatch bool) (object, error) {
+	t.Helper()
+	result, err := imageFixture(t, op, q)
+	if err != nil || op == "prepare-image" {
+		return result, err
+	}
+	firmware := child(q, "artifact")["name"] == "firmware.img"
+	if firmware && q["target_storage"] != nil || !firmware && q["target_storage"] != want || q["board_serial"] != "BOARD-1" || q["mode"] != "full" || q["boot_materials"] != nil {
+		t.Error("lost live disk selection")
+	}
+	plan := child(result, "plan")
+	if firmware {
+		if op == "image-plan" {
+			profile := maps.Clone(child(q, "profile"))
+			profile["storages"] = []any{object{"id": "active", "label": "MTD (NOR firmware package)", "layout_source": "spacemit-nor",
+				"size_getvar": "mtd-size", "sector_size": 512, "partitions": nil, "package_tables": []string{"partition_nor.json"}, "layout_target": "mtd", "sparse": false}}
+			result["execution_profile"] = profile
+		} else {
+			w := plan["writes"].([]any)[0].(object)
+			w["storage"], w["partition"] = "active", "uboot"
+		}
+		return result, nil
+	}
+	plan["target_storage"] = want
+	if op == "image-plan" {
+		profile := maps.Clone(child(q, "profile"))
+		disk := maps.Clone(profile["storages"].([]any)[0].(object))
+		disk["layout_target"], disk["package_tables"] = "gpt", []any{"partition_universal.json"}
+		profile["system_storage"], profile["storages"] = want, []any{disk}
+		result["execution_profile"] = profile
+	} else {
+		plan["physical_storage"] = want
+		plan["catalogue"] = []any{object{"format": "gpt", "selected": true}}
+		result["inspection"] = object{"storages": []any{object{"id": "active", "physical_device": want}}}
+		plan["writes"].([]any)[0].(object)["storage"] = "active"
+		if mismatch {
+			plan["physical_storage"] = "mmc:2"
+		}
+	}
+	return result, nil
 }

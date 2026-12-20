@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationcases"
 )
 
 const visualRunPath = "/api/visual-case-run"
@@ -161,6 +163,9 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		if (team || bindAccount || args["preferred_app"] != nil || args["visual_sha256"] != nil) && !s.managesCases() {
 			return nil, errOwner
 		}
+		if has(args, "case_code") && (!team || !stationcases.ValidCaseCode(str(args, "case_code"))) {
+			return nil, errors.New("Use a valid case_code only for a team stage")
+		}
 		if team {
 			if !visualTeamCase.MatchString(str(args, "case_id")) || !visualRevision.MatchString(str(args, "visual_sha256")) {
 				return nil, errors.New("For a team stage, supply TX-<id> and visual_sha256 from get_team_test_case")
@@ -197,7 +202,7 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		}
 		return result, err
 	}
-	d := fields("run_id", "revision", "stage", "camera_test_card", "preferred_app", "visual_sha256", "login_account_revision")
+	d := fields("run_id", "revision", "stage", "camera_test_card", "preferred_app", "visual_sha256", "case_code", "login_account_revision")
 	d["case_id"] = args["case_id"]
 	if d["camera_test_card"] == nil {
 		d["camera_test_card"] = false

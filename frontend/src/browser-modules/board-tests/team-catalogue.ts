@@ -1,17 +1,18 @@
+import {TeamRoute} from './execution-route';
 import {icon, Steps} from './case-components';
 import {personalCode} from './team-author-model';
 import type {BoardChoices} from './station-runs';
 
 const {h, Fragment} = window.preact;
 
-export function PlanDetails({url, plan, taskCase}: {url?: string; plan?: string | number; taskCase?: string | number}) {
+export function PlanDetails({url, plan, taskCase, caption}: {caption?:string; url?: string; plan?: string | number; taskCase?: string | number}) {
   const match = url && /^https:\/\/[^@/?#\\\s]+\/task\/taskdetail\?id=([1-9]\d*)$/.exec(url);
   if (!match || plan !== undefined && match[1] !== String(plan)) return null;
   // The platform uses a JavaScript number to select the row. For larger
   // identifiers open the plan itself to avoid focusing a different case.
   const focused = /^[1-9]\d*$/.test(String(taskCase)) && Number.isSafeInteger(Number(taskCase));
   const href = focused ? url + '&taskCaseId=' + taskCase : url;
-  return h('a', {href, target:'_blank', rel:'noopener noreferrer'}, '打开 TitanX 计划详情');
+  return h('a', {href, target:'_blank', rel:'noopener noreferrer'}, focused && caption || '打开 TitanX 计划详情');
 }
 
 export interface Entry {
@@ -26,6 +27,7 @@ export interface Entry {
   personal?: boolean;
   target?: string;
   script_engine?: string;
+  script_channels?: string[];
   script_sha256?: string;
   device_code?: string;
   device_state?: string;
@@ -71,8 +73,10 @@ export function reviewedVisual(item: Details['case'], station = false): item is 
 }
 
 export function Version({item}: {item: Entry | VisualDefinition}) {
-  return item.visual_sha256 ? h('small', {'data-i18n-ignore':'', title:item.visual_sha256},
-    'TitanX #' + item.id + ' · SHA-256 ' + item.visual_sha256.slice(0, 12)) : null;
+  const digest = item.visual_sha256 || ('script_sha256' in item && item.script_sha256);
+  return digest ? h('details',{class:'case-version'},
+    h('summary',{'data-i18n-ignore':'',title:digest},'TitanX #' + item.id + ' · SHA-256 ' + digest.slice(0,12)),
+    h('code',{'data-i18n-ignore':''},digest)) : null;
 }
 
 export function Definition({item}: {item: Details['case'] | VisualDefinition}) {
@@ -168,24 +172,26 @@ interface DetailProps {
   refreshScript?(): void;
   choices?: BoardChoices;
   run(rounds: number, project?: string): void;
+  add?(rounds: number, project?: string): void;
   publish?(code: string): void;
   showLocalRun?(): void;
   prepareLocal?(item: VisualDefinition): void;
   openReceipt?(id: string, kind: ReceiptKind, button: HTMLButtonElement): void;
 }
 
-function HostScript({item, target, hostPreview:preview, loadHostScript}:
+function PublishedScript({item, target, hostPreview:preview, loadHostScript}:
   Pick<DetailProps, 'target' | 'hostPreview' | 'loadHostScript'> & {item:Details['case']}) {
+  const host = item.target==='pc';
   return h('div',{class:'team-host-script'},
-    h('strong',null,'上位机 Shell · 当前 DeckLab 工位'),
-    item.device_code && h('p',{'data-i18n-ignore':''},target + ' · ' + item.device_code),
-    h('p',null,'脚本将在本机直接执行，不在沙箱内。请先核对脚本来源和内容。'),
+    host && h('strong',null,'上位机 Shell · 当前 DeckLab 工位'),
+    host && item.device_code && h('p',{'data-i18n-ignore':''},target + ' · ' + item.device_code),
+    host && h('p',null,'脚本将在本机直接执行，不在沙箱内。请先核对脚本来源和内容。'),
     preview && 'content' in preview ? h(Fragment,null,
       h('pre',{'data-i18n-ignore':'',tabIndex:0},preview.content),
       h('code',{'data-i18n-ignore':''},'SHA-256 ' + preview.digest)) :
       h(Fragment,null,
         preview && 'error' in preview && h('p',{role:'alert'},preview.error),
-        h('button',{id:'team-view-host-script',type:'button',disabled:!!preview && 'pending' in preview,
+        h('button',{id:host ? 'team-view-host-script' : 'team-view-board-script',type:'button',disabled:!!preview && 'pending' in preview,
           onClick:loadHostScript},preview && 'pending' in preview ? '正在读取主分支脚本…' : '查看主分支脚本')));
 }
 
@@ -211,7 +217,7 @@ export function Targets({choices:c}:{choices:BoardChoices}) {
       c.warning && h('p',{role:'alert'},c.warning));
 }
 
-function Execution({data, retry, blocked, bind, run, prepareLocal, target, hostPreview, loadHostScript, refreshScript, choices}:
+function Execution({data, retry, blocked, bind, run, add, prepareLocal, target, hostPreview, loadHostScript, refreshScript, choices}:
   DetailProps & {data: Details}) {
   if (!choices && !data.mapped) {
     return h(Fragment, null, h('p', null, '此板尚未关联 TitanX 工位，可查看用例。'),
@@ -251,6 +257,7 @@ function Execution({data, retry, blocked, bind, run, prepareLocal, target, hostP
       : data.case.review_status === 3 ? '此用例评审未通过。' : '无法确认用例的评审状态。');
   }
   const local = prepareLocal && reviewedVisual(data.case, !!choices) ? data.case : undefined;
+  if (hostPreview && !('content' in hostPreview)) blocked = true;
   if (choices) blocked ||= choices.checking || !choices.selected.size;
   const {project, projects} = data.case;
   if (projects && !projects.length) return h('p', null, '没有可用的适用项目，请在 TitanX 核对项目设置。');
@@ -263,11 +270,11 @@ function Execution({data, retry, blocked, bind, run, prepareLocal, target, hostP
       if (event.currentTarget.reportValidity() && Number.isInteger(count.valueAsNumber)) run(count.valueAsNumber, choice?.value);
     }},
     choices && h(Targets,{choices}),
-    host ? h(HostScript,{item:data.case,target,hostPreview,loadHostScript}) :
+    host ? h(PublishedScript,{item:data.case,target,hostPreview,loadHostScript}) :
     data.case.personal && h('p', {class:'log-note'}, visual
       ? 'TitanX 将操作本板桌面，可能完成首次启动、创建测试账户或修改桌面设置。请关闭现有桌面会话。可在 TitanX 取消计划并查看步骤回放。'
       : '板端 Shell 脚本。启动后请在 TitanX 上取消计划。'),
-    projects && h('label', {class:'ft-field team-project'}, '项目',
+    projects && h('label', {class:'ft-field team-project',title:'选择计划归属的 TitanX 项目，执行板卡单独选择'}, '所属项目',
       h('select', {name:'project', required:true,disabled:choices?.checking},
         h('option', {value:''}, '选择项目'),
         projects.map(p => h('option', {key:p.code, value:p.code, selected:p.code === project,
@@ -277,6 +284,14 @@ function Execution({data, retry, blocked, bind, run, prepareLocal, target, hostP
     h('div', {class:'team-run-buttons'},
       h('button', {class:'pri', type:'submit', disabled:blocked}, choices && !local ? '核对并运行' : host ?
         retry ? '在本工位复测' : '在本工位运行' : retry ? '在 TitanX 复测' : '在 TitanX 运行'),
+      add && h('button',{id:'case-team-add-step',type:'button',disabled:choices?.checking || !!hostPreview && !('content' in hostPreview),
+        onClick:(event:import('preact').TargetedMouseEvent<HTMLButtonElement>)=>{
+          const form=event.currentTarget.form;
+          if (!form?.reportValidity()) return;
+          const count=form.elements.namedItem('rounds') as HTMLInputElement;
+          const project=form.elements.namedItem('project') as HTMLSelectElement|null;
+          if (Number.isInteger(count.valueAsNumber)) add(count.valueAsNumber,project?.value);
+        }},'加入计划'),
       local && h('button', {id:'board-tests-team-local-visual', type:'button',
         disabled:blocked || !!choices && choices.selected.size !== 1,
         onClick:() => prepareLocal?.(local)}, '用 DeckLab 运行')),
@@ -295,7 +310,7 @@ export function ReceiptList({rows, kind, taskStates, openReceipt}: {
         : taskStates[entry.state] || entry.state;
       return h('li', {key:entry.id}, h('button', {type:'button',
         onClick:(event: import('preact').TargetedMouseEvent<HTMLButtonElement>) =>
-          openReceipt(entry.id, kind, event.currentTarget)}, title + ' · ' + status + ' · ' + entry.command_id));
+          openReceipt(entry.id, kind, event.currentTarget)}, title + ' · ' + status + ' · ' + (entry.command_id || entry.id)));
     })));
 }
 
@@ -304,16 +319,21 @@ export function Detail(props: DetailProps) {
   const item = data?.case;
   return h(Fragment, null,
     h('div', {id:'team-detail-prompt', class:'case-empty', hidden:open}, icon('list-check'),
-      h('strong', null, '选择一条团队用例'), h('p', null, '查看执行条件、每步操作和预期结果。')),
+      h('strong', null, '选择用例查看执行方式'), h('p', null, '可从 TitanX 选择已有用例，也可先在本地调试。')),
     h('section', {id:'board-tests-team-detail', hidden:!open, 'aria-busy':open && !data && !status},
       data && item ? h(Fragment, null,
         h('div', {class:'case-title'}, h('h3', {'data-i18n-ignore':''}, item.name),
           h('span', {'data-review':item.review_status}, reviewStates[item.review_status ?? -1] || '评审状态未知')),
         h('div', {class:'case-meta'}, item.code && h('code', {'data-i18n-ignore':''}, item.code),
-          h('span', null, item.steps.length + ' 步'), item.visual_sha256 && h(Version, {item}),
+          h('span', null, item.steps.length + ' 步'), h(Version, {item}),
           props.publish && item.code && h('button', {type:'button', id:'board-tests-team-publish',
             onClick:() => props.publish?.(item.code!)}, item.execution_mode === 'ai_visual' ? '评审与发布' : '评审、脚本与发布')),
         data.retry_of && h('p', null, '原 TitanX 计划 ' + data.retry_of.plan_id + ' · 第 ' + data.retry_of.round + ' 轮失败'),
+        h(TeamRoute,{item}),
+        item.personal && item.target==='board' && item.script_sha256 && item.code && props.loadHostScript &&
+          h('details',{key:item.script_sha256,class:'case-published-script'},
+            h('summary',null,'已发布的板端脚本'),
+            h(PublishedScript,{item,hostPreview:props.hostPreview,loadHostScript:props.loadHostScript,target})),
         h('div', {class:'team-execution', 'aria-label':'执行板卡 ' + target},
           props.showLocalRun ? h(Fragment, null, h('p', null, '本板的本地图形任务尚未确认结束。'),
             h('button', {type:'button', onClick:props.showLocalRun}, '查看本地运行'))

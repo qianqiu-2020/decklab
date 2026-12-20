@@ -26,7 +26,7 @@ func TestTeamLibraryMaintenanceScope(t *testing.T) {
 	t.Setenv("DECKLAB_TEST_PLATFORM_URL", "")
 	t.Setenv("DECKLAB_TEST_PLATFORM_TOKEN_FILE", "")
 	f := apiStation(t, false)
-	for _, view := range []string{"cases", "groups", "members&id=1", "detail&id=1", "authoring"} {
+	for _, view := range []string{"cases", "groups", "members&id=1", "detail&id=1", "authoring", "plans"} {
 		req := httptest.NewRequest("GET", "/api/team-test-cases?view="+view, nil)
 		req.Header.Set("X-DeckLab-Actor", "shared-agent/1234567890abcdef")
 		req.Header.Set("X-DeckLab-Owner", "0")
@@ -71,13 +71,20 @@ func TestCaseLibraryScopeBoundToActorAndBoard(t *testing.T) {
 		return r
 	}
 	const groups = "team-test-cases?view=groups"
+	const plans = "team-test-cases?view=plans"
+	for _, path := range []string{plans, plans + "&key=demo&serial=DEMO&connection_id=c1"} {
+		got, err := parseRequest(makeRequest(path))
+		if err != nil || !got.teamDeviceScope() || got.stationCaseBrowse() {
+			t.Fatalf("board grant cannot enumerate workstation plans: %s %v", path, err)
+		}
+	}
 	for _, path := range []string{groups, "board-test-cases", "team-test-cases?view=detail&key=demo&serial=DEMO"} {
 		got, err := parseRequest(makeRequest(path))
 		if err != nil || !got.managesCases() || got.caseSerial != "DEMO" || got.owner {
 			t.Fatal(path, err)
 		}
 	}
-	for _, path := range []string{"team-test-cases?view=detail&key=demo&serial=OTHER", "board-test-cases?key=demo", "settings", "devices", "tasks"} {
+	for _, path := range []string{plans + "&key=demo&serial=OTHER&connection_id=c2", "team-test-cases?view=detail&key=demo&serial=OTHER", "board-test-cases?key=demo", "settings", "devices", "tasks"} {
 		if _, e := parseRequest(makeRequest(path)); e == nil {
 			t.Fatalf("scope leaked to %s", path)
 		}

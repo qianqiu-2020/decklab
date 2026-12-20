@@ -24,19 +24,19 @@ func (r request) teamDeviceScope() bool {
 	if r.stationCaseBrowse() {
 		return false
 	}
-	return !r.managesCases() && !r.caseAuthor && r.caseDebug == nil || view == "personal-logs" || view == "retry" || view == "detail" && r.q.Has("key") ||
+	return !r.managesCases() && !r.caseAuthor && r.caseDebug == nil || view == "personal-logs" || view == "plans" || view == "retry" || view == "detail" && r.q.Has("key") ||
 		view == "cases" && r.q.Has("key") && r.q.Has("connection_id")
 }
 
 func (r request) stationCaseBrowse() bool {
 	view := r.q.Get("view")
-	return r.managesCases() && !r.q.Has("key") && (view == "cases" || view == "groups" || view == "members" || view == "authoring")
+	return r.managesCases() && !r.q.Has("key") && (view == "plans" && r.caseSerial == "" || view == "cases" || view == "groups" || view == "members" || view == "authoring")
 }
 
 func (s *Station) teamCatalogue(r request) (object, error) {
 	q := r.q
 	view := q.Get("view")
-	boardHistory := (view == "retry" || view == "personal-logs") && r.managesCases() && q.Get("key") != "" && q.Get("serial") != "" && q.Get("connection_id") != ""
+	boardHistory := (view == "plans" || view == "retry" || view == "personal-logs") && r.managesCases() && q.Get("key") != "" && q.Get("serial") != "" && q.Get("connection_id") != ""
 	if !r.owner && !r.caseMember && view != "cases" && view != "detail" && !r.stationCaseBrowse() && !boardHistory {
 		return nil, problem(403, "Agent 可查询团队用例列表和详情")
 	}
@@ -49,6 +49,36 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 	}
 	if (r.caseAuthor || r.caseDebug != nil) && !p.Personal() {
 		return nil, problem(403, "编写授权仅适用于个人接入的团队库")
+	}
+	if view == "plans" {
+		if !r.managesCases() {
+			return nil, problem(403, "请使用工位或板卡维护权限查看计划")
+		}
+		if r.stationCaseBrowse() {
+			if q.Has("serial") || q.Has("connection_id") {
+				return nil, problem(400, "请选择完整板卡连接")
+			}
+			var known []string
+			if !p.Personal() {
+				rows, _ := s.views()
+				for _, v := range rows {
+					if sn := v.serial(); sn != "" {
+						known = append(known, sn)
+					}
+				}
+			}
+			return p.Plans(r.ctx, s.config.workbench, "", known, q)
+		}
+		v, err := r.target(s)
+		if !boardHistory || err != nil || !v.live() || v.serial() != q.Get("serial") || v.connection() != q.Get("connection_id") ||
+			r.caseSerial != "" && r.caseSerial != v.serial() {
+			return nil, problem(409, "当前板卡连接已变化")
+		}
+		out, err := p.Plans(r.ctx, s.config.workbench, v.serial(), nil, q)
+		if !s.current(v) {
+			return nil, problem(409, "当前板卡连接已变化")
+		}
+		return out, err
 	}
 	if !r.teamDeviceScope() {
 		return p.Browse(r.ctx, q)
@@ -100,6 +130,15 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 			}
 			if code := text(out, "case_code"); code != "" {
 				round, _ := strconv.Atoi(q.Get("round"))
+				plan, _ := strconv.ParseInt(text(out, "plan_id"), 10, 64)
+				where, err := s.registry.Evidence(r.ctx, stationtask.TeamEvidence{Action: "target", Origin: p.Fingerprint(),
+					PlanID: plan, Serial: v.serial(), JobID: text(out, "job_id"), CaseRef: q.Get("task_case_id"), CaseCode: code, Round: round})
+				if err != nil {
+					return nil, err
+				}
+				if where.Target != "" {
+					out["target"] = where.Target
+				}
 				for _, kind := range caseChannels {
 					rows, err := s.registry.Evidence(r.ctx, stationtask.TeamEvidence{Action: "receipts", Serial: v.serial(), JobID: text(out, "job_id"), CaseCode: code, Round: round, Kind: kind})
 					if err != nil {
@@ -175,7 +214,9 @@ type teamCase struct {
 	ref, origin, item         object
 	delegated                 bool
 	approvedSHA, approvedCode string
-	pcWorker                  pcBinding
+	// A board script pin restricts the existing board route. It never authorizes host execution.
+	boardSHA string
+	pcWorker pcBinding
 }
 
 func (j *job) teamCase() (*string, error) {
@@ -184,7 +225,7 @@ func (j *job) teamCase() (*string, error) {
 	if !r.managesCases() && (!caseAgent.MatchString(r.actor) || retry) {
 		return nil, problem(403, "运行团队用例需要主访问身份或已登记板卡的授权")
 	}
-	if !r.only("source", "case", "rounds", "retry", "visual_sha256", "script_sha256", "project") || a.Proof != nil {
+	if !r.only("source", "case", "case_code", "rounds", "retry", "visual_sha256", "script_sha256", "board_script_sha256", "project") || a.Proof != nil {
 		return nil, problem(400, "未知团队用例参数或已持有板卡执行占用")
 	}
 	id, ei := intField(r.data, "case", 0, 1, 999999999999999999)
@@ -194,6 +235,13 @@ func (j *job) teamCase() (*string, error) {
 	}
 	c := &teamCase{plan: stationcases.Plan{CaseID: id, Rounds: int(rounds)}}
 	doc := object{"source": "titanx", "serial": a.Serial, "generation": a.ConnectionID, "case": id, "rounds": rounds}
+	if _, present := r.data["case_code"]; present {
+		c.plan.CaseCode = text(r.data, "case_code")
+		if retry || !stationcases.ValidCaseCode(c.plan.CaseCode) {
+			return nil, problem(400, "请核对新计划的 TitanX 用例代码")
+		}
+		doc["case_code"] = c.plan.CaseCode
+	}
 	if _, present := r.data["project"]; present {
 		c.plan.Project = text(r.data, "project")
 		if retry || !stationcases.ValidProjectCode(c.plan.Project) {
@@ -221,6 +269,13 @@ func (j *job) teamCase() (*string, error) {
 		}
 		doc["script_sha256"] = c.approvedSHA
 	}
+	if _, supplied := r.data["board_script_sha256"]; supplied {
+		c.boardSHA = text(r.data, "board_script_sha256")
+		if retry || c.approvedSHA != "" || c.plan.VisualSHA256 != "" || !stationtask.ValidDigest(c.boardSHA) {
+			return nil, problem(400, "板端脚本摘要只能用于新的板端脚本计划")
+		}
+		doc["board_script_sha256"] = c.boardSHA
+	}
 	if retry {
 		c.ref = child(r.data, "retry")
 		if !stationcases.ValidReference(c.ref) {
@@ -234,6 +289,7 @@ func (j *job) teamCase() (*string, error) {
 		return nil, e
 	}
 	reply, e := j.s.registry.Team(r.ctx, stationtask.TeamRun{Action: "match", Actor: a.Actor, RequestID: a.RequestID, InputDigest: a.InputDigest})
+	j.teamMonitor = true
 	j.prepare, j.accept, j.run = c.prepare, c.accept, c.run
 	return reply.TaskID, e
 }
@@ -300,6 +356,9 @@ func (s *Station) checkTeamDesktop(serial string) error {
 }
 
 func (c *teamCase) verifyDefinition() error {
+	if c.boardSHA != "" && (c.item["target"] != "board" || c.item["execution_mode"] != "script" || c.item["script_sha256"] != c.boardSHA) {
+		return problem(409, "板端脚本或执行位置已变化，请重新核对用例")
+	}
 	if c.plan.Rounds > teamrounds.StandardLimit && (!c.platform.Personal() || c.item["execution_mode"] != "script" || c.plan.ScriptSHA256 == "" || c.plan.VisualSHA256 != "") {
 		return problem(400, "只有个人工位的团队脚本可以超过 100 轮")
 	}
@@ -368,7 +427,7 @@ func (c *teamCase) prepare(j *job) error {
 		c.origin = origin
 		c.plan.Remark = fmt.Sprintf("DeckLab 复测 TitanX 计划 %s / 作业 %s / 第 %d 轮 / 失败记录 %s", origin["plan_id"], origin["job_id"], origin["round"], origin["record_id"])
 	}
-	c.item, e = p.Detail(ctx, c.plan.CaseID)
+	c.item, e = p.DetailWithCode(ctx, c.plan.CaseID, c.plan.CaseCode)
 	if e != nil {
 		return e
 	}
@@ -469,6 +528,7 @@ func (c *teamCase) execute(j *job, progress *teamProgress, finish *stationtask.T
 	p, plan := c.platform, &c.plan
 	plan.Name = "DeckLab-" + j.id
 	result := object{"source": "titanx", "case_id": plan.CaseID, "case_code": c.item["code"], "script_url": c.item["script_url"], "case_name": c.item["name"], "platform_device": plan.Code, "platform_plan": plan.Name}
+	result["platform_origin"] = p.Fingerprint()
 	if p.Personal() {
 		delete(result, "script_url")
 		if plan.Project != "" {
@@ -484,7 +544,6 @@ func (c *teamCase) execute(j *job, progress *teamProgress, finish *stationtask.T
 			result["script_sha256"] = plan.ScriptSHA256
 		}
 		result["personal"] = true
-		result["platform_origin"] = p.Fingerprint()
 	}
 	if c.origin != nil {
 		result["retry_of"] = c.origin

@@ -394,6 +394,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     openTitanX: titanx?.open,
     replayAgent: deviceAgent,
     openCommandReceipt: taskUI.openCommandReceipt,
+    openFlashReceipt: taskUI.openFlash,
     byId:$, fetch:fetch, copyText:copyText, getView:function () {
       const ctx = terminalView.current;
       if (!ctx?.serial || !ctx.connectionId) return null;

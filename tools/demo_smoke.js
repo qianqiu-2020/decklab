@@ -256,10 +256,14 @@ async function until(check, description) {
   const scopedTeamCases = process.argv.includes('--scoped-team-cases-only');
   const teamCasesOnly = scopedTeamCases || process.argv.includes('--team-cases-only');
   const teamAuthorOnly = process.argv.includes('--team-author-only');
-  if (teamCasesOnly || teamAuthorOnly || process.argv.includes('--local-case-launch-only')) {
+  const casePlanOnly = process.argv.includes('--case-plan-only');
+  const caseRecordsOnly = process.argv.includes('--case-records-only');
+  if (casePlanOnly || caseRecordsOnly || teamCasesOnly || teamAuthorOnly || process.argv.includes('--local-case-launch-only')) {
     const {devices} = await (await fetch(address + 'api/devices')).json();
     const {key, serial, connection_id:connection} = devices.find(device => device.key === 'demo-k3');
-    const test = teamAuthorOnly ? require('./browser_team_author')
+    const test = casePlanOnly ? require('./browser_case_plan')
+      : caseRecordsOnly ? require('./browser_case_records')
+      : teamAuthorOnly ? require('./browser_team_author')
       : teamCasesOnly ? require('./browser_team_cases') : require('./browser_local_case_launch');
     const result = await test({evaluate, rpc, until, boardKey:key, serial, connection, scoped:scopedTeamCases,
       saveScreenshot:optionPath('--screenshots-dir') ? saveScreenshot : undefined});
@@ -1435,7 +1439,7 @@ async function until(check, description) {
     window.confirm = message => { window.boardTestsConfirmation = message; return true; };
     try { document.querySelector('.team-run-actions button').click(); } finally { window.confirm = restore; }
   })()`);
-  await until(() => evaluate(`document.querySelector('#board-tests-result').textContent.includes('任务 19') &&
+  await until(() => evaluate(`document.querySelector('#board-tests-result').textContent.includes('计划 #19') &&
     document.querySelector('#board-tests-command-results').textContent.includes('fixture-stdout-2')`),
     'TitanX plan executes once and follows into the durable local run views');
   assert.match(await evaluate('window.boardTestsConfirmation'), /demo-k3.*验证桌面服务.*2 轮/);

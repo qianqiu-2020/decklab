@@ -35,7 +35,7 @@ module.exports = async function localCaseLaunch({evaluate, rpc, until, boardKey,
         }
         return Promise.resolve(Response.json({cases:[builtin,custom]}));
       }
-      if (url.pathname === '/api/tasks' && url.searchParams.get('limit') === '100') {
+      if (url.pathname === '/api/tasks' && url.searchParams.get('history') === 'cases' && url.searchParams.get('summary') === '1') {
         return Promise.resolve(Response.json({tasks:[previous,older]}));
       }
       if (url.pathname === '/api/task-start') {
@@ -77,7 +77,7 @@ module.exports = async function localCaseLaunch({evaluate, rpc, until, boardKey,
       element.dispatchEvent(new Event('change', {bubbles:true}));
     };
     document.querySelector(${JSON.stringify(board)}).click(); document.getElementById('b-board-tests').click();`);
-  await until(() => evaluate(`caseNode('result')?.textContent.includes('较新的旧任务') && !caseNode('run').disabled`), 'ready local case');
+  await until(() => evaluate(`caseNode('history')?.textContent.includes('较新的旧任务') && !caseNode('run').disabled && caseNode('run').checkVisibility()`), 'ready local case');
   assert.equal(await evaluate(`caseNode('case').value`), 'rtc-wake');
   await evaluate(`chooseCaseField('case', ${JSON.stringify(customId)});
     chooseCaseField('unit','minutes'); caseNode('count').value = '2';

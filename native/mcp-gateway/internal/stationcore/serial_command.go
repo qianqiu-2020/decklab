@@ -17,10 +17,11 @@ import (
 )
 
 var (
-	shellPrompt  = regexp.MustCompile(`[#$]\s*$`)
-	loginPrompt  = regexp.MustCompile(`(?:login|用户名)[:：]?\s*$`)
-	secretPrompt = regexp.MustCompile(`(?:[Pp]assword|密码)[:：]\s*$`)
-	deniedPrompt = regexp.MustCompile(`[Ll]ogin incorrect|登录错误|认证失败|Authentication failure`)
+	noShellResponse = problem(409, "serial shell not ready")
+	shellPrompt     = regexp.MustCompile(`[#$]\s*$`)
+	loginPrompt     = regexp.MustCompile(`(?:login|用户名)[:：]?\s*$`)
+	secretPrompt    = regexp.MustCompile(`(?:[Pp]assword|密码)[:：]\s*$`)
+	deniedPrompt    = regexp.MustCompile(`[Ll]ogin incorrect|登录错误|认证失败|Authentication failure`)
 )
 
 func (j *job) serialCommand() (object, error) {
@@ -220,7 +221,10 @@ func (c console) ensure() error {
 			break
 		}
 	}
-	if !login || c.settings.login == nil {
+	if !login {
+		return noShellResponse
+	}
+	if c.settings.login == nil {
 		return problem(409, "serial shell not ready")
 	}
 	account, e := c.settings.login(c.ctx)
@@ -341,6 +345,12 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 		return e
 	}
 	if e := c.ensure(); e != nil {
+		if errors.Is(e, noShellResponse) {
+			receipt["state"], receipt["finished_at"] = "transport-unavailable", epoch()
+			if err := j.change("update", result, ""); err != nil {
+				return err
+			}
+		}
 		if test != nil && c.settings.manual {
 			return problem(409, "请先在接口串口终端手动登录 Shell")
 		}

@@ -769,6 +769,13 @@
             "title": "Case Id",
             "default": null
           },
+          "case_code": {
+            "type": "string",
+            "title": "Case Code",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "For team stages only, supply the matching catalogue code alongside case_id for lookup after restart. A mismatch stops the request."
+          },
           "camera_test_card": {
             "type": "boolean",
             "title": "Camera Test Card",
@@ -3311,7 +3318,7 @@
     },
     {
       "name": "list_team_test_cases",
-      "description": "Search the TitanX catalogue by name. Owners, all-device and single-board maintainers and case authors can search without a device. Use get_team_test_case on each selected board before dispatch.",
+      "description": "Search the TitanX catalogue by name. Owners, all-device and single-board maintainers and case authors can search without a device. Use get_team_test_case on each selected board before dispatch. For maintainers, view=plans returns assigned TitanX jobs and cases, including plans started outside DeckLab. Omit device for workstation scope or supply device and connection_id for one board. Follow has_more even on empty pages. started counts attempts, not passes.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -3321,6 +3328,26 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "view": {
+            "type": "string",
+            "enum": [
+              "cases",
+              "plans"
+            ],
+            "default": "cases"
+          },
+          "plan_id": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,17}$",
+            "description": "Exact TitanX plan number in view=plans. Omit status."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running"
+            ],
+            "description": "Filter the plan list to running plans."
+          },
           "device": {
             "type": "string",
             "title": "Device",
@@ -3416,6 +3443,13 @@
           "case_id": {
             "type": "integer",
             "title": "Case Id"
+          },
+          "case_code": {
+            "type": "string",
+            "title": "Case Code",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Supply the matching catalogue code alongside case_id for lookup after restart. A mismatch stops the request."
           },
           "device": {
             "type": "string",
@@ -4214,6 +4248,13 @@
             "type": "integer",
             "title": "Case Id"
           },
+          "case_code": {
+            "type": "string",
+            "title": "Case Code",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Supply the matching catalogue code alongside case_id for lookup after restart. A mismatch stops the request."
+          },
           "request_id": {
             "type": "string",
             "title": "Request Id"
@@ -4268,6 +4309,11 @@
                 "request_id"
               ]
             }
+          },
+          "board_script_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Optional pin for target=board only, from get_team_test_case case.script_sha256. Does not authorize a PC script."
           }
         },
         "additionalProperties": false,
@@ -4292,6 +4338,259 @@
         "type": "object",
         "additionalProperties": true,
         "title": "run_team_test_caseDictOutput"
+      }
+    },
+    {
+      "name": "run_test_plan",
+      "description": "Review or start a sequence of saved cases, OS checks and optional full flashes. Use preview first (no device writes), then start with the identical plan plus per-board review and unique request_id. Use targets for multiple boards. Identical previews share top-level steps. Each review stays on its board. A missing reply never authorizes reissue. Follow the parent with get_task(compact=true, until=\"terminal\", wait_seconds=45). Use compact=false for steps and child IDs. Cancellation stops subsequent steps. Only confirmed unissued transport failures may switch routes.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "start"
+            ],
+            "default": "preview"
+          },
+          "device": {
+            "type": "string",
+            "minLength": 1
+          },
+          "connection_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{8,100}$"
+          },
+          "review": {
+            "type": "string",
+            "minLength": 1
+          },
+          "targets": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "device": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "connection_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "request_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{8,100}$"
+                },
+                "review": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "device",
+                "connection_id"
+              ]
+            }
+          },
+          "plan": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "steps": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "titanx",
+                        "local",
+                        "shell",
+                        "visual",
+                        "check",
+                        "flash"
+                      ],
+                      "description": "titanx: published case (PC script or visual requires reviewed SHA). local: board runner. shell: saved commands with routing. visual: DeckLab desktop AI. check: match systems. flash: prepared full image on explicit disk, resets after write."
+                    },
+                    "case_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "String, including numeric TitanX IDs. Use TX-<id> for a team definition on the DeckLab visual runner."
+                    },
+                    "case_code": {
+                      "type": "string",
+                      "title": "Case Code",
+                      "minLength": 1,
+                      "maxLength": 100,
+                      "description": "For titanx or team visual steps, supply the matching catalogue code alongside case_id for lookup after restart. A mismatch stops the request."
+                    },
+                    "case_revision": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Pin saved Shell revision for local or shell."
+                    },
+                    "rounds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 1000
+                    },
+                    "project": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
+                      "description": "Choose a code from case.projects in get_team_test_case."
+                    },
+                    "script_sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "Required only for target=pc. Review the published script and pass the matching content digest."
+                    },
+                    "visual_sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "desktop",
+                        "setup",
+                        "login",
+                        "login-desktop",
+                        "team-desktop",
+                        "team-setup",
+                        "team-login",
+                        "team-login-desktop"
+                      ]
+                    },
+                    "catalogue_revision": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "revision from list_visual_cases."
+                    },
+                    "systems": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 12,
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+                      },
+                      "description": "Allowed OS IDs. Checked before this step. Required for check."
+                    },
+                    "channels": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 3,
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "adb",
+                          "ssh",
+                          "serial"
+                        ]
+                      },
+                      "uniqueItems": true,
+                      "description": "Ordered alternatives for shell commands and OS checks only. Default adb, ssh, serial. One item fixes the route."
+                    },
+                    "retries": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 3
+                    },
+                    "wait_seconds": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 600
+                    },
+                    "artifact_id": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{24}$"
+                    },
+                    "firmware_artifact_id": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{24}$"
+                    },
+                    "skip_ec": {
+                      "type": "boolean",
+                      "description": "Flash steps only. Set true to exclude embedded controller updates. Omit or set false for the package and board policy. A separate firmware_artifact_id supplies NOR without a firmware_table."
+                    },
+                    "target_storage": {
+                      "type": "string",
+                      "pattern": "^(nvme|scsi|mmc|usb):[0-3]$"
+                    },
+                    "verify": {
+                      "type": "string",
+                      "enum": [
+                        "required",
+                        "if-supported",
+                        "none"
+                      ]
+                    },
+                    "board_script_sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "Optional pin for target=board only, from get_team_test_case case.script_sha256. Does not authorize a PC script."
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "name",
+              "steps"
+            ]
+          },
+          "confirm_flash": {
+            "type": "boolean",
+            "description": "Only after explicit authorization to overwrite every reviewed disk."
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "if": {
+          "required": [
+            "targets"
+          ]
+        },
+        "else": {
+          "required": [
+            "device",
+            "connection_id"
+          ]
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true,
+        "title": "run_test_planDictOutput"
       }
     },
     {
@@ -5092,7 +5391,7 @@
     },
     {
       "name": "list_tasks",
-      "description": "List visible task summaries (limit 1–50, default 20). For the latest few, use limit=3. With device, include_status=true also returns device_status with input_owner. Use get_task(task_id) for details or wait_seconds=30, until=\"terminal\", compact=true to wait instead of repeating this list. compact=false returns full rows.\n\n        Category file-transfer selects uploads, downloads and board copies. Category flashing selects Web flash history. Filter by target_id or historical connection_id. With include_status=true the connection must be current. Unidentified devices use their current connection. Query the original task before retrying an uncertain submission.",
+      "description": "List visible task summaries (limit 1–50, default 20). For the latest few, use limit=3. With device, include_status=true also returns device_status with input_owner. Use get_task(task_id) for details or wait_seconds=30, until=\"terminal\", compact=true to wait instead of repeating this list. compact=false returns full rows.\n\n        Category file-transfer selects uploads, downloads and board copies. Category flashing selects Web flash history. Category cases selects DeckLab case runs. For TitanX assignments use list_team_test_cases with view=plans. Filter by target_id or historical connection_id. With include_status=true the connection must be current. Unidentified devices use their current connection. Query the original task before retrying an uncertain submission.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -5126,7 +5425,8 @@
             "enum": [
               "",
               "file-transfer",
-              "flashing"
+              "flashing",
+              "cases"
             ],
             "title": "Category",
             "default": ""
@@ -10965,6 +11265,7 @@
       "run_local_test_case",
       "save_fastboot_sequence",
       "save_local_test_case",
+      "run_test_plan",
       "save_visual_case",
       "save_visual_login_account",
       "select_image_partition_table",
@@ -11026,6 +11327,7 @@
       "run_local_test_case",
       "save_fastboot_sequence",
       "save_local_test_case",
+      "run_test_plan",
       "save_visual_case",
       "save_visual_login_account",
       "select_image_partition_table",
@@ -11124,6 +11426,7 @@
       "run_team_test_case",
       "save_fastboot_sequence",
       "save_local_test_case",
+      "run_test_plan",
       "save_visual_case",
       "save_visual_login_account",
       "select_image_partition_table",
@@ -11284,6 +11587,7 @@
       "save_fastboot_sequence",
       "save_home_assistant_slots",
       "save_local_test_case",
+      "run_test_plan",
       "save_station_settings",
       "save_visual_case",
       "save_visual_login_account",
@@ -11431,6 +11735,7 @@
       "save_fastboot_sequence",
       "save_home_assistant_slots",
       "save_local_test_case",
+      "run_test_plan",
       "save_station_settings",
       "save_visual_case",
       "save_visual_login_account",
@@ -11653,6 +11958,7 @@
       "save_fastboot_sequence",
       "save_home_assistant_slots",
       "save_local_test_case",
+      "run_test_plan",
       "save_station_settings",
       "save_visual_case",
       "save_visual_login_account",
@@ -11801,6 +12107,7 @@
       "save_fastboot_sequence",
       "save_home_assistant_slots",
       "save_local_test_case",
+      "run_test_plan",
       "save_station_settings",
       "save_visual_case",
       "save_visual_login_account",
@@ -12034,6 +12341,7 @@
       "save_fastboot_sequence",
       "save_home_assistant_slots",
       "save_local_test_case",
+      "run_test_plan",
       "save_station_settings",
       "save_visual_case",
       "save_visual_login_account",
@@ -12196,6 +12504,7 @@
       "save_fastboot_sequence",
       "save_home_assistant_slots",
       "save_local_test_case",
+      "run_test_plan",
       "save_station_settings",
       "save_visual_case",
       "save_visual_login_account",
@@ -12350,6 +12659,7 @@
       "save_fastboot_sequence",
       "save_home_assistant_slots",
       "save_local_test_case",
+      "run_test_plan",
       "save_station_settings",
       "save_visual_case",
       "save_visual_login_account",

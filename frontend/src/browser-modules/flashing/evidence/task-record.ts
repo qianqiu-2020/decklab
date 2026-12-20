@@ -105,6 +105,7 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
   type Stage = keyof typeof stages;
   interface KeyCommand {command: string; line: number; replies: string[]}
   const outcomes: Record<string, string> = {'not-started':'未开始', 'not-completed':'未完成', pending:'等待执行',
+    partial:'部分写入', observed:'已确认启动', unavailable:'不可用',
     skipped:'用户跳过，校验未完成', 'not-applicable':'板型不适用，本次跳过',
     running:'进行中', writing:'正在写入', written:'写入完成', completed:'已完成', verified:'校验通过',
     unsupported:'不支持回读校验', 'not-supported':'不支持回读校验',
@@ -205,6 +206,10 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
       ['校验结果', result.verify_result || details.verify_result], ['启动结果', result.boot_result || details.boot_result],
     ];
     const written = result.media_written || details.media_written || {};
+    const components = result.component_results || details.component_results;
+    const part = (title:string, item?:FlashComponentReceipt) => item && h(Fragment,null,
+      h('dt',null,title), h('dd',{'data-result':item.write_result},reportedOutcome(item.write_result),
+        item.verify_result && ' · '+reportedOutcome(item.verify_result)));
     return h(Fragment, null,
       result.layout_source === 'builtin' ? h(Fragment, null, h('dt', null, '分区表来源'), h('dd', null, 'DeckLab 内置分区表')) : null,
       task.kind === 'ram-boot' && result.handoff === 'acknowledged' ? h(Fragment, null,
@@ -224,6 +229,8 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
       write && write.partition && write.done && write.total && write.done > 0 && write.done <= write.total
         ? h(Fragment, null, h('dt', null, '最近写入进度'),
           h('dd', {'data-i18n-ignore':''}, write.partition + ' · ' + format(write.done) + ' / ' + format(write.total))) : null,
+      part('NOR 固件',components?.nor),
+      part('系统盘',components?.system),
       written.system ? h(WriteScope, {key:'system', medium:written.system, caption:'系统盘', format}) : null,
       written.nor ? h(WriteScope, {key:'nor', medium:written.nor, caption:'NOR 启动固件', format}) : null);
   }

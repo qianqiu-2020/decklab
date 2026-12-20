@@ -56,6 +56,14 @@ func (s *Session) Batch(ctx context.Context, name string, args Object) ([]BatchR
 			return nil, errors.New("Batch start_task accepts only kind=identify and targets")
 		}
 		task = true
+	case "run_test_plan":
+		if common["review"] != nil || !s.managesCases() {
+			return nil, errors.New("Use a maintainer grant and put each preview review in its target")
+		}
+		if _, err := ParseCasePlan(common["plan"]); err != nil {
+			return nil, err
+		}
+		task = common["action"] == "start"
 	case "execute_adb_command", "run_local_test_case", "run_team_test_case":
 		if args["script_sha256"] != nil {
 			return nil, errors.New("Confirm and run a workstation script on one device at a time")
@@ -89,11 +97,14 @@ func (s *Session) Batch(ctx context.Context, name string, args Object) ([]BatchR
 		if task && (!requestID.MatchString(rid) || requests[rid]) {
 			return nil, fmt.Errorf("targets[%d] requires a unique request_id. %s", i, invalidRequest)
 		}
+		if name == "run_test_plan" && task && str(target, "review") == "" {
+			return nil, fmt.Errorf("targets[%d] requires its preview review", i)
+		}
 		requests[rid] = true
 		for k := range target {
 			switch {
 			case k == "device", k == "connection_id", k == "request_id" && task,
-				k == "execution_lease" && name != "run_team_test_case",
+				k == "execution_lease" && name != "run_team_test_case" && name != "run_test_plan", k == "review" && task && name == "run_test_plan",
 				(k == "sid" || k == "control_id") && (name == "send_input" || name == "execute_terminal_command"):
 			default:
 				return nil, fmt.Errorf("Unexpected field in targets[%d]", i)
@@ -169,6 +180,10 @@ func matchedAttachment(t Object, a Attachment) bool {
 }
 
 func batchResult(row, reply Object, name string, item batchItem, task bool) error {
+	if name == "run_test_plan" {
+		maps.Copy(row, reply)
+		return nil
+	}
 	if task {
 		t := obj(reply, "task")
 		// Submit already checks kind equivalence (including TitanX plans).

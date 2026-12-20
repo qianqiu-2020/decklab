@@ -84,6 +84,9 @@ class PackageDocsTests(unittest.TestCase):
                 help_text = subprocess.check_output([sys.executable, str(route_tool), '--help'], text=True)
                 self.assertIn('--gateway-pod', help_text)
                 self.assertIn('`reset <slot>`', (root / 'examples/esphome-board-driver.md').read_text(encoding='utf-8'))
+                example = Path('examples/release-selftest.json')
+                self.assertEqual((root / example).read_bytes(),
+                                 (Path(__file__).resolve().parents[1] / example).read_bytes())
                 count = 0
                 for path in outputs:
                     if path.suffix != '.md':

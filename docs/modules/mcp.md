@@ -92,6 +92,23 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 **Shell 用例**。用 `save_local_test_case` 保存名称、命令列表 `commands` 和超时秒数 `timeout`。每项包含 `command` 和可选的串口预期文本 `expected`。用 `run_local_test_case` 启动指定 `case_id` 和 `case_revision`，保留 `request_id`。用 `get_task` 查询任务，按任务编号和轮次调用 `get_local_test_round` 查命令回执与串口输出。修订时传原用例编号和当前 `revision`。
 
+### 用同一份计划运行多次自测
+
+在用例库的「测试计划 → 计划 JSON」复制步骤，或按[计划格式和示例](case-plans.md)提供 `plan`。
+使用 `run_test_plan`，先以 `action="preview"` 预检，核对板卡、执行位置、版本、通路与写盘范围。
+再以 `action="start"` 携带原计划、当前连接、对应的 `review` 和新的 `request_id` 执行。
+刷机步骤还需要明确授权及 `confirm_flash=true`，只使用已准备的镜像和指定的物理盘。
+如需保留 EC 固件，在相应的刷机步骤传布尔值 `skip_ec=true`。预检时核对每一步的系统镜像、独立固件、目标盘、EC 策略和校验方式。
+按板保留返回的任务号。用 `get_task(compact=true, until="terminal", wait_seconds=45)` 等待进度，仅在需要检查明细时读完整回执。
+终态父任务的 `result.case_results` 可直接查看用例轮数和刷机范围。按步骤中的 `task_id` 查询原始结果。完整记录在 `get_task(compact=false)` 的 `task.result.report`。
+响应不明时只查原请求，不能生成新编号重发。取消父任务会阻止后续步骤，当前任务按原流程收尾。
+
+`list_tasks(category="cases")` 按页检索工位回执。`list_team_test_cases(view="plans")` 可查平台直接派发的计划。
+指定 `device` 和 `connection_id` 时只取该板。可加 `status="running"` 或单独用 `plan_id` 查询。
+对于个人板端脚本，可以在 `run_team_test_case` 中传入 `board_script_sha256` 指定核对过的版本。
+从目录保存原始 `case_code`。在 `get_team_test_case`、`run_team_test_case`、`start_visual_case_run` 的团队用例或计划的相应步骤中，将其和用例 ID 一起传入可避免依赖前一次目录查询。两者不一致时拒绝执行。
+该参数只适用于板端脚本，不能授权在工位运行脚本。
+
 ### 在板卡上运行 TitanX 团队用例
 
 个人接入下先检查详情的 `case.projects`。有多个适用项目且未返回默认 `case.project` 时，选定其中的 `code` 作为 `run_team_test_case` 的 `project` 参数。旧版平台未返回项目列表时省略该参数。
@@ -389,6 +406,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `execute_command` / `execute_terminal_command` | 共享 `command`。前者使用独立 SSH，后者在每项指定的 `sid` 中执行。按设备检查退出码和输出截断标记 |
 | `start_task` | 批量只接受 `kind="identify"` 和 `targets`。每项另填不同的 `request_id`。用当前串口识别，不复位、不写入启动标记、不发起槽位配对。按接口管理的串口跳过识别 |
 | `execute_adb_command` | 共享 `command`，每项另填不同的 `request_id` |
+| `run_test_plan` | 共享 `plan` 和 `action`。预检后将各板的 `review` 和不同的 `request_id` 放回各自的 `targets` 项。每块板单独受理，按返回的任务号追踪。 |
 | `run_local_test_case` | 共享 `case_id` 和用例参数，每项另填不同的 `request_id`。已登记板卡沿用单板条件。接口模式用 `channel="serial"` 和已保存的 `case_revision`，在当前已登录 Shell 执行一轮，不借用板卡登录信息 |
 | `run_team_test_case` | 共享 `case_id` 和用例参数，每项另填不同的 `request_id`。逐板核对 TitanX 映射。单板调试授权及需确认的上位机脚本限单台执行 |
 

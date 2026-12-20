@@ -111,6 +111,10 @@ func (j *job) requireExecution() error {
 	return err
 }
 
+func adbUnavailable(err error) bool {
+	return errors.Is(err, stationadb.ErrOffline) || errors.Is(err, stationadb.ErrListing)
+}
+
 func (c *remoteCommand) prepare(j *job) error {
 	if e := j.requireExecution(); e != nil {
 		return e
@@ -120,7 +124,11 @@ func (c *remoteCommand) prepare(j *job) error {
 	}
 	c.registered = j.s.adbPort(j.target.serial())
 	d, e := j.s.findADB(j.r.ctx, j.target, false, nil)
-	if c.transport == "ssh" && (errors.Is(e, stationadb.ErrOffline) || errors.Is(e, stationadb.ErrListing)) {
+	if c.transport == "ssh" && adbUnavailable(e) {
+		if sshAddress(j.target.sshInfo()) == "" {
+			j.transportUnavailable = true
+			return problem(409, "本板暂无可用的 SSH 地址")
+		}
 		// The SSH job holds the board exclusively once admitted. As on the
 		// legacy path, read only its host keys under the existing lease
 		// before admission. No SSH command gets a serial-write exemption.
@@ -135,6 +143,7 @@ func (c *remoteCommand) prepare(j *job) error {
 		return c.current(j)
 	}
 	if e != nil {
+		j.transportUnavailable = adbUnavailable(e)
 		return problem(409, e.Error())
 	}
 	c.device = d
@@ -160,8 +169,9 @@ func (c *remoteCommand) open(j *job) (stationadb.Channel, error) {
 	if c.uart {
 		return c.openSSH(j)
 	}
-	d, e := j.s.config.ADB.Find(j.ctx, stationadb.Search{Serial: j.target.serial(), Registered: c.device.Port, Fixed: true})
+	d, e := j.s.config.ADB.Find(j.ctx, stationadb.Search{Serial: j.target.serial(), Registered: c.device.Port, Fixed: true, Previous: &c.device})
 	if e != nil {
+		j.transportUnavailable = adbUnavailable(e) && j.ctx.Err() == nil
 		return nil, problem(409, "原 USB 调试连接不可用，命令未执行")
 	}
 	if !c.device.SameBoot(d) {
@@ -176,6 +186,7 @@ func (c *remoteCommand) open(j *job) (stationadb.Channel, error) {
 	}
 	channel, e := j.s.config.ADB.Prepare(j.ctx, d)
 	if e != nil {
+		j.transportUnavailable = adbUnavailable(e) && j.ctx.Err() == nil
 		return nil, problem(409, "控制机无法准备 ADB 原生命令通道，命令未执行")
 	}
 	return channel, nil
@@ -256,6 +267,9 @@ func (c *remoteCommand) run(j *job) (err error) {
 	}
 	if e != nil {
 		receipt["state"], receipt["finished_at"] = "unavailable", epoch()
+		if j.transportUnavailable {
+			receipt["state"] = "transport-unavailable"
+		}
 		if c.authFailed {
 			receipt["state"] = "auth-failed"
 		}

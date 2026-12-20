@@ -1,0 +1,223 @@
+package stationapi
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// Review contains public display information only. The version of a private
+// desktop login is bound to the review without being stored in a task.
+type PlanReview struct {
+	Items         []Object
+	wiring, login string
+}
+
+func (p PlanReview) Fingerprint(plan CasePlan, a Attachment) string {
+	data, _ := json.Marshal([]any{plan.Review(a), p.Items, p.wiring, p.login})
+	hash := sha256.Sum256(data)
+	return hex.EncodeToString(hash[:])
+}
+
+func byID(rows []any, id string) Object {
+	for _, v := range rows {
+		m, _ := v.(Object)
+		if fmt.Sprint(m["id"]) == id {
+			return m
+		}
+	}
+	return nil
+}
+
+func (s *Session) planReference(ctx context.Context, a Attachment, step CaseStep) (Object, error) {
+	if step.Kind == "local" || step.Kind == "shell" {
+		library, err := s.Get(ctx, Attachment{}, "/api/board-test-cases", nil)
+		if err != nil {
+			return nil, errors.New("无法读取工位用例")
+		}
+		item := byID(list(library, "cases"), step.CaseID)
+		revision, _ := number64(item, "revision")
+		if item == nil || revision != step.Revision {
+			return nil, errors.New("用例已删除或版本已变更")
+		}
+		if step.Kind == "shell" {
+			commands := shellCommands(item)
+			if len(commands) == 0 || len(commands) > 16 {
+				return nil, errors.New("请先保存命令和预期结果")
+			}
+			for _, row := range commands {
+				if n := len(str(row, "command")); n == 0 || n > 2048 {
+					return nil, errors.New("通路可选的单条命令最多 2048 字节，请拆分或使用板卡任务")
+				}
+			}
+		}
+		return item, nil
+	}
+	id := strings.TrimPrefix(step.CaseID, "TX-")
+	q := Object{"view": "detail", "id": id}
+	if step.CaseCode != "" {
+		q["case_code"] = step.CaseCode
+	}
+	reply, e := s.Get(ctx, a, "/api/team-test-cases", q)
+	item := obj(reply, "case")
+	if e != nil || item == nil || fmt.Sprint(item["id"]) != id || step.CaseCode != "" && item["code"] != step.CaseCode {
+		return nil, errors.New("无法核对 TitanX 用例，请检查 case_id、case_code 和用例访问权限")
+	}
+	if step.Kind == "titanx" && (item["runnable"] != true || reply["mapped"] == false) {
+		return nil, errors.New("请核对 TitanX 板卡接入、自动化和评审状态")
+	}
+	if step.Kind == "titanx" {
+		if step.Rounds > 100 && (item["personal"] != true || item["execution_mode"] != "script") {
+			return nil, errors.New("只有个人工位的已发布脚本可运行超过 100 轮")
+		}
+		if step.Project != "" || item["projects"] != nil {
+			project := step.Project
+			if project == "" {
+				project = str(item, "project")
+			}
+			options := list(item, "projects")
+			available := false
+			for _, raw := range options {
+				option, _ := raw.(Object)
+				if project != "" && option["code"] == project {
+					available = true
+					break
+				}
+			}
+			if !available {
+				return nil, errors.New("请从用例适用的 TitanX 项目中选择计划归属")
+			}
+			item["project"] = project
+		}
+	}
+	if step.ScriptSHA != "" && (item["target"] != "pc" || item["script_sha256"] != step.ScriptSHA) ||
+		step.BoardSHA != "" && (item["target"] != "board" || item["script_sha256"] != step.BoardSHA) ||
+		item["personal"] == true && item["target"] == "board" && !revisionHash.MatchString(str(item, "script_sha256")) ||
+		step.VisualSHA != "" && item["visual_sha256"] != step.VisualSHA ||
+		item["target"] == "pc" && item["execution_mode"] == "script" && step.ScriptSHA == "" ||
+		item["execution_mode"] == "ai_visual" && step.VisualSHA == "" {
+		return nil, errors.New("请核对当前 TitanX 定义和已评审的执行版本")
+	}
+	return item, nil
+}
+
+func shellCommands(item Object) []Object {
+	var commands []Object
+	for _, raw := range list(item, "commands") {
+		cmd, _ := raw.(Object)
+		commands = append(commands, cmd)
+	}
+	if len(commands) == 0 && str(item, "script") != "" {
+		commands = []Object{{"command": item["script"]}}
+	}
+	return commands
+}
+
+func (c CaseStep) loginRequired() bool {
+	return c.Stage == "login-desktop" || c.Stage == "team-login-desktop" || c.Stage == "team-login"
+}
+
+func (s *Session) reviewFlash(ctx context.Context, a Attachment, c CaseStep, r *PlanReview) (Object, error) {
+	hw, e := s.Get(ctx, a, "/api/hardware", nil)
+	r.wiring = str(obj(hw, "wiring"), "revision")
+	if e != nil || hw["controlled_download_supported"] != true || !revisionHash.MatchString(r.wiring) {
+		return nil, errors.New("当前板卡没有已核实的刷机控制接线")
+	}
+	lib, e := s.Get(ctx, Attachment{}, "/api/image-library", Object{"serial": a.Serial})
+	row := Object{"name": "整包刷写", "target": "board", "target_storage": c.Storage, "verify": c.Verify, "skip_ec": c.SkipEC, "wiring_revision": r.wiring}
+	for i, id := range []string{c.Artifact, c.Firmware} {
+		if id == "" {
+			continue
+		}
+		file := byID(list(lib, "artifacts"), id)
+		if e != nil || file == nil || file["state"] != "ready" || !revisionHash.MatchString(str(file, "sha256")) ||
+			str(file, "serial") != "" && file["serial"] != a.Serial || obj(file, "preparation_task")["state"] != "completed" {
+			return nil, errors.New("请先在镜像库准备系统镜像和所选固件，并核对板卡范围")
+		}
+		row[[]string{"image", "firmware"}[i]] = fields(file, []string{"name", "id", "sha256", "size"})
+	}
+	return row, nil
+}
+
+// Preview reads definitions and current bindings. No task, shell probe,
+// USB mode change or remote plan is created by a review.
+func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (PlanReview, error) {
+	var r PlanReview
+	var visual Object
+	calls := 0
+	for i, step := range plan.Steps {
+		var row Object
+		var err error
+		switch step.Kind {
+		case "check":
+			row = Object{"name": "核对操作系统", "target": "board"}
+		case "flash":
+			row, err = s.reviewFlash(ctx, a, step, &r)
+		case "visual":
+			if visual == nil {
+				visual, err = s.Visual(ctx, "list_visual_cases", nil)
+			}
+			if err != nil || visual["revision"] != step.Catalog {
+				return r, fmt.Errorf("第 %d 步的桌面用例目录已变化，请重新选择", i+1)
+			}
+			if strings.HasPrefix(step.Stage, "team-") {
+				row, err = s.planReference(ctx, a, step)
+			} else {
+				row = byID(list(visual, "cases"), step.CaseID)
+				stage := step.Stage
+				if stage == "login-desktop" {
+					stage = "desktop"
+				}
+				if row == nil || row["session"] != stage {
+					err = errors.New("所选用例与桌面阶段不符")
+				} else if row["camera_test_card"] == true {
+					err = errors.New("请通过单独运行确认摄像头测试卡")
+				}
+			}
+			if err == nil && step.loginRequired() && r.login == "" {
+				account, e := s.Visual(ctx, "get_visual_login_account", Object{"device": a.Key, "connection_id": a.Connection})
+				r.login = str(account, "revision")
+				if e != nil || !revisionHash.MatchString(r.login) {
+					err = errors.New("请先核对该板卡的桌面登录账号")
+				}
+			}
+		default:
+			row, err = s.planReference(ctx, a, step)
+		}
+		if err != nil {
+			return r, fmt.Errorf("第 %d 步，%w", i+1, err)
+		}
+		if len(step.Systems) > 0 {
+			calls++
+		}
+		switch step.Kind {
+		case "check":
+		case "flash":
+			calls += 3
+		case "shell":
+			calls += len(shellCommands(row))
+		default:
+			calls++
+		}
+		if calls > maxPlanAttempts {
+			return r, fmt.Errorf("计划至少需下发 %d 次，已超过 %d 次上限，请拆分", calls, maxPlanAttempts)
+		}
+		summary := fields(row, []string{"name", "title", "personal", "target", "code", "project", "execution_mode", "script_sha256", "visual_sha256", "revision", "image", "firmware", "wiring_revision", "target_storage", "verify", "skip_ec", "channels", "script_channels"})
+		summary["kind"] = step.Kind
+		switch step.Kind {
+		case "local", "shell":
+			summary["target"] = "board"
+		case "visual":
+			summary["target"], summary["stage"] = "desktop", step.Stage
+		}
+		if step.Kind == "shell" || len(step.Systems) > 0 {
+			summary["routes"] = step.lanes()
+		}
+		r.Items = append(r.Items, summary)
+	}
+	return r, nil
+}

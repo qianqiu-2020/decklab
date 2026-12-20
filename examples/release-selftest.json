@@ -1,0 +1,21 @@
+{
+  "name": "示例 · 新装与升级后回归",
+  "steps": [
+    {"kind": "flash", "artifact_id": "000000000000000000000001", "target_storage": "mmc:2", "verify": "required"},
+    {"kind": "check", "systems": ["debian"], "channels": ["adb", "serial"], "retries": 3, "wait_seconds": 120},
+    {"kind": "visual", "stage": "setup", "case_id": "example-setup", "catalogue_revision": "1111111111111111111111111111111111111111111111111111111111111111"},
+    {"kind": "shell", "case_id": "shell-000000000000000000000001", "case_revision": 1, "channels": ["adb", "ssh", "serial"]},
+    {"kind": "visual", "stage": "desktop", "case_id": "example-check-window", "catalogue_revision": "1111111111111111111111111111111111111111111111111111111111111111"},
+    {"kind": "titanx", "case_id": "101", "case_code": "EXAMPLE_BOARD_01", "project": "Example", "board_script_sha256": "2222222222222222222222222222222222222222222222222222222222222222", "rounds": 3},
+    {"kind": "flash", "artifact_id": "000000000000000000000002", "firmware_artifact_id": "000000000000000000000003", "target_storage": "mmc:2", "skip_ec": true, "verify": "required"},
+    {"kind": "check", "systems": ["debian"], "channels": ["adb", "serial"], "retries": 3, "wait_seconds": 120},
+    {"kind": "visual", "stage": "setup", "case_id": "example-setup", "catalogue_revision": "1111111111111111111111111111111111111111111111111111111111111111"},
+    {"kind": "shell", "case_id": "shell-000000000000000000000002", "case_revision": 1},
+    {"kind": "titanx", "case_id": "102", "case_code": "EXAMPLE_HOST_02", "project": "Example", "script_sha256": "3333333333333333333333333333333333333333333333333333333333333333", "rounds": 1},
+    {"kind": "check", "systems": ["debian"], "channels": ["adb", "serial"], "retries": 3, "wait_seconds": 120},
+    {"kind": "shell", "case_id": "shell-000000000000000000000003", "case_revision": 1},
+    {"kind": "shell", "case_id": "shell-000000000000000000000001", "case_revision": 1, "channels": ["adb", "ssh", "serial"]},
+    {"kind": "visual", "stage": "desktop", "case_id": "example-check-window", "catalogue_revision": "1111111111111111111111111111111111111111111111111111111111111111"},
+    {"kind": "titanx", "case_id": "101", "case_code": "EXAMPLE_BOARD_01", "project": "Example", "board_script_sha256": "2222222222222222222222222222222222222222222222222222222222222222", "rounds": 3}
+  ]
+}

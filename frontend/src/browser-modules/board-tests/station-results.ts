@@ -1,6 +1,8 @@
 import {active,stateLabel,type createClient} from '../tasks/client';
 import {phaseLabel} from '../tasks/presentation';
 import {roundStates} from './run-model';
+import {PlanDetails} from './team-catalogue';
+import {ReceiptRoute} from './execution-route';
 import {personalLogs} from './personal-logs';
 import type {Batch,BoardRun} from './station-runs';
 import {SerialSteps} from '../tasks/serial-steps';
@@ -29,6 +31,7 @@ function BoardResult({row,batch,refresh,logs}:{
     h('div',{class:'case-meta','data-i18n-ignore':''},batch.serialCase ?
       [board.by_path,board.connection_id,'v' + batch.serialCase.revision].join(' · ') :
       ['SN ' + board.serial,result?.platform_device].filter(Boolean).join(' · ')),
+    task && h(ReceiptRoute,{task}),
     h('div',{class:'team-batch-info'},
       task && !batch.serialCase && h('strong',null,'通过轮数 ',(result?.completed_rounds ?? 0) + ' / ' + batch.rounds),
       result?.in_flight && h('p',null,'正在执行第 ' + result.in_flight + ' 轮'),
@@ -43,6 +46,7 @@ function BoardResult({row,batch,refresh,logs}:{
       h('p',null,'请求编号 ',h('code',{'data-i18n-ignore':''},row.requestID)),
       task && h('p',null,'任务编号 ',h('code',{'data-i18n-ignore':''},task.id)),
       result?.platform_task_id && h('p',null,'TitanX 计划 ',h('code',{'data-i18n-ignore':''},String(result.platform_task_id))),
+      task?.plan_url && h(PlanDetails,{url:task.plan_url,plan:result?.platform_task_id}),
       h('div',{class:'ta-row'},
         !row.sending && !row.rejected && h('button',{type:'button',onClick:refresh,disabled:row.checking},
           task ? '刷新状态' : '查询原回执'),

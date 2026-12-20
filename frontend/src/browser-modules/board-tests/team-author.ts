@@ -1,5 +1,5 @@
 import {AuthorView} from './team-author-view';
-import {templates} from './team-case-template';
+import {templates, type Template} from './team-case-template';
 import type {Case} from './local-definition';
 import type {VisualCase} from './visual-runs';
 import {aiRequest, canReview, canSelfReview, canVerify, caseInput, definitionChanges, editable, freshAuthor, hostWarning, merged, readTeamScript, selfReviewReady, unresolved, verifying, waitingForScript,
@@ -65,11 +65,15 @@ export function createTeamAuthor({dialog,host,allowed,boardScope,request,changed
   dialog.addEventListener('cancel', event => {
     if (event.target === dialog && openView) { event.preventDefault(); close(); }
   });
-  function open(code = '', lookup = false) {
+  function open(code = '', lookup = false, template?:Template) {
     if (!allowed() || openView) return;
     previous = document.activeElement as HTMLElement;
     const a = openView = freshAuthor(code);
     a.boardScope = boardScope?.();
+    if (template && !code && !lookup) {
+      Object.assign(a.draft,template);
+      a.imported = a.dirty = true;
+    }
     if (lookup) {
       a.tab = 'lookup';
       try { a.lookup = sessionStorage.getItem(lastRequest) || ''; } catch (_) {}

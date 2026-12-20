@@ -772,6 +772,10 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 		return parsed, invalid
 	}
 	switch parsed.receipt.State {
+	case "transport-unavailable":
+		if parsed.receipt.StartedAt != nil || parsed.receipt.FinishedAt == nil || parsed.receipt.ExitCode != nil {
+			return parsed, invalid
+		}
 	case "checking", "unavailable", "running", "exited", "rejected", "auth-failed", "disconnected", "cancelled", "timed-out", "unconfirmed":
 	default:
 		return parsed, invalid
@@ -1276,7 +1280,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool,
 				}
 			}
 			var binding boardTaskBinding
-			stationTask := row.Kind == "image-download" || desktopEnabled && (row.Kind == desktopTaskKind || transferTaskKind(row.Kind))
+			stationTask := row.Kind == "image-download" || row.Kind == "case-plan" || desktopEnabled && (row.Kind == desktopTaskKind || transferTaskKind(row.Kind))
 			if !stationTask {
 				if !boundBoardTaskKind(row.Kind) || !metadata.Valid || !serial.Valid ||
 					json.Unmarshal([]byte(metadata.String), &binding) != nil || !binding.valid(serial.String, row.Kind) {

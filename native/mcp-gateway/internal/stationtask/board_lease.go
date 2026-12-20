@@ -344,7 +344,7 @@ func boardLeaseIdleExcept(ctx context.Context, tx *sql.Tx, serial, ignoredTask s
 	}
 	var pending string
 	err := tx.QueryRowContext(ctx, `SELECT t.id FROM tasks t
-		WHERE t.state IN ('queued','running') AND t.kind!='team-plan' AND t.id<>? AND (
+		WHERE t.state IN ('queued','running') AND t.kind NOT IN ('team-plan','case-plan') AND t.id<>? AND (
 			EXISTS (SELECT 1 FROM task_targets x LEFT JOIN connection_identities c
 				ON x.connection_id=c.connection_id WHERE x.task_id=t.id AND (x.serial=? OR c.serial=?)) OR
 			EXISTS (SELECT 1 FROM task_board_targets x WHERE x.task_id=t.id AND x.serial=?) OR

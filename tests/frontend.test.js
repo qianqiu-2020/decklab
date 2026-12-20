@@ -5766,7 +5766,7 @@ test('TitanX plans show the same acknowledged phase in task history and the case
   assert.match(card.textContent, /请在 TitanX 停止计划 42/);
   card.children[1].children.find(button => button.textContent === '查看轮次').click();
   await drain();
-  h.take('/api/hardware', req => req.url.includes('test_cases=1')).resolve({test_cases:['shell']});
+  assert.equal(h.requests.some(req => req.url.includes('test_cases=1')), false, 'a receipt never needs live ADB');
   h.take('/api/board-test-cases').resolve({cases:[]});
   h.take('/api/tasks').resolve({tasks:[task]}); await drain();
   h.take('/api/task').resolve({task}); await drain();
@@ -5775,7 +5775,7 @@ test('TitanX plans show the same acknowledged phase in task history and the case
   assert.doesNotMatch(summary(), /通过|creating-team-plan/);
   assert.equal(h.get('board-tests-cancel').hidden, true);
   h.get('board-tests-plan-log').click(); await drain();
-  h.take('/api/team-test-cases', req => req.url.includes('view=groups')).resolve({personal:true}); await drain();
+  assert.equal(h.requests.some(r => r.url.includes('view=groups')), false, 'open the pinned plan directly');
   const history = () => h.take('/api/team-test-cases', req => req.url.includes('view=personal-logs'));
   const first = history();
   assert.ok(first.url.includes('plan_id=42') && first.url.includes('task_id=' + task.id));
@@ -5783,12 +5783,14 @@ test('TitanX plans show the same acknowledged phase in task history and the case
     job_id:'42_1', running:true, state:'执行中', logs:['开始图形测试'],
     cases:[{id:'81', code:'UI-1', times:2, state:'执行中', name:'桌面示例'}]};
   first.resolve(ready);
-  h.take('/api/team-test-cases').resolve({configured:true, personal:true, cases:[], page:1, total:0, page_size:20});
+  assert.equal(h.requests.some(r => r.url.startsWith('/api/team-test-cases') && !r.taken),false);
   await drain();
   const logs = h.get('board-tests-personal-logs');
   assert.match(logs.textContent, /开始图形测试/);
   assert.match(logs.textContent, /打开 TitanX 计划详情/);
-  const link = () => logs.children[0].children.find(el => el.tagName === 'section').children.find(el => el.tagName === 'a');
+  const findLink = el => el.tagName === 'a' ? el : Array.from(el.children || []).map(findLink).find(Boolean);
+  const link = () => findLink(logs);
+  assert.equal(link().getAttribute('rel'), 'noopener noreferrer');
   assert.equal(link().getAttribute('href'), ready.plan_url + '&taskCaseId=81');
   h.fire(h.timer(5000)[0]);
   history().resolve({...ready, cases:[{...ready.cases[0], id:'9007199254740993'}]});

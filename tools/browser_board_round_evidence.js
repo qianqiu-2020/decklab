@@ -9,7 +9,7 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
   const localId = 'a'.repeat(24), teamId = 'b'.repeat(24), missingId = 'c'.repeat(24);
 
   const partialId = 'd'.repeat(24), longId = 'e'.repeat(24);
-  await inPage((localId, teamId, missingId, partialId, longId) => {
+  await inPage((localId, teamId, missingId, partialId, longId, serial, connection_id) => {
     const original = window.fetch;
     const fixture = window.boardRoundFixture = {requests:[], copied:null, teamReads:0};
     const execCopy = document.execCommand;
@@ -47,6 +47,9 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       result:{...partial.result,total_rounds:1000, completed_rounds:500, first_issue:longRow(501),
         recent_rounds:Array.from({length:20},(_,i) => longRow(981+i))}};
     const missing = {id:missingId, kind:'board-test', state:'completed', result:{case_name:'Expired fixture'}};
+    for (const task of [local,team,partial,long,missing]) {
+      task.board_targets=[serial];task.targets=[{connection_id,serial}];
+    }
     const raw = round => '\u001b[31mDECKLAB-CASE ' + localId + ' ' + round + ' raw ' + round + '\r\nsecond line\r\n';
     window.fetch = (resource, init) => {
       const url = new URL(resource, location.href), query = Object.fromEntries(url.searchParams);
@@ -114,7 +117,7 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       }
       return original(resource, init);
     };
-  }, localId, teamId, missingId, partialId, longId);
+  }, localId, teamId, missingId, partialId, longId, serial, connection);
   const selectRun = id => inPage(id => {
     const history = document.querySelector('#board-tests-history');
     history.value = id;
@@ -127,6 +130,8 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
     await until(() => evaluate("!!document.querySelector('#board-tests-show-runs:enabled')"), 'run history ready');
     if (await evaluate("document.querySelector('#board-tests-show-runs').getAttribute('aria-pressed') !== 'true'"))
       await click('#board-tests-show-runs');
+    await until(() => evaluate("document.querySelector('#case-record-detail button.pri')?.checkVisibility()"), 'record summary independent of board status');
+    await click('#case-record-detail button.pri');
     await until(() => evaluate("document.querySelector('#board-tests-history')?.checkVisibility()"), 'visible run history');
     await show('#board-tests-log','raw 30');
     assert.equal(await text('#board-tests-log'),'raw 30\nsecond line\n');

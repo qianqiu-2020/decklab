@@ -52,6 +52,9 @@ func (s *Service) readLocked(id, principal, serial string) (Object, error) {
 }
 
 func publicRun(m Object) Object {
+	if code := str(obj(m, "team_case"), "code"); code != "" {
+		m["case_code"] = code
+	}
 	delete(m, "principal")
 	delete(m, "case_turns")
 	delete(m, "account_binding")
@@ -106,7 +109,7 @@ func (s *Service) History(serial, before string) (Object, error) {
 		}
 		cases, results := rows(m["cases"]), rows(m["results"])
 		if obj(m, "team_case") != nil {
-			for _, k := range []string{"case_id", "visual_sha256", "preferred_browser", "team_verdict", "team_stopped_at"} {
+			for _, k := range []string{"case_id", "case_code", "visual_sha256", "preferred_browser", "team_verdict", "team_stopped_at"} {
 				if m[k] != nil {
 					row[k] = m[k]
 				}

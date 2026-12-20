@@ -17,6 +17,12 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 4. 对 USB 目标调用 `flash_capabilities(target)`，取 `binding_revision`。查盘号、容量和分区时，仅当 `storage_inventory_supported=true` 才调用 `inspect_flash_disks(target, binding_revision, request_id)`。BootROM 下可能加载临时 U-Boot 到 RAM，无需选择镜像。等任务完成，读取 `result.storage_inventory.default_storage` 和 `storages[].id`，核对容量和授权。保留板号，换用 `result.target_generation` 并刷新能力。绑定版本变化时停止确认，核对板号和连接后重新预览。只批准刷某一盘时，必须能确认该盘就是写入目标，否则停止。刷机线不代表板上有 `usb:0`。
 5. 仅在需要 NOR 备份或交互选择分区且 `nor_workspace_supported=true` 时使用 `read_device_storage`。K1 BootROM 必须传 `read_system=false`，只能读 NOR，无法用它查 eMMC。它可能在 `awaiting-selection` 保持占用。沿用该工作区任务做选择，或请求取消并等待终态，别另开写入任务。
 
+## 在有序自测中整包刷写
+
+仅在用户已授权整包写盘并指定目标时，将已准备的 `artifact_id`、明确的物理 `target_storage` 和 `verify` 放入 `run_test_plan` 的 `kind="flash"` 步骤。配套 NOR 固件单独填 `firmware_artifact_id`。URL 来源先下载并准备，计划不会接受临时凭证或自动选盘。预检不探测 USB，也不写盘。核对工位、每块板的连接、镜像摘要、盘与全部覆盖范围后，用原计划、各板 `review` 和新请求号启动，写盘还需 `confirm_flash=true`。工位在执行时才进入下载模式、核对板号与 USB 代次、预览并按原预览写盘。保留父任务和每个刷机子任务，按原号查明逐介质结果后才能处理未确认的写入。单独刷机继续用下述工具。
+
+如需保留嵌入式控制器（EC）固件，刷机步骤必须明确给布尔值 `skip_ec=true`。省略或传 `false` 时由镜像和板型决定。两包刷机使用 `artifact_id` 和 `firmware_artifact_id`，不要另传 `firmware_table`。核对预检 `steps`、实际预览、任务 `result.report` 的目标盘、EC 策略和校验范围。双包分别检查 `component_results.nor` 和 `component_results.system`。范围或回执不一致时停止并查询原操作。
+
 ## 普通整包
 
 仅获准查盘时到此停止。需要写入时，K3 用当前清单中的目标盘 ID。K1 查看 `result.storage_inventory.inventory_scope`。

@@ -64,6 +64,9 @@ func (s *Session) ListTasks(ctx context.Context, a Attachment, args Object) (Obj
 	}
 	if category := str(args, "category"); category != "" {
 		query.Set("category", category)
+		if category == "cases" && args["compact"] != false {
+			query.Set("summary", "1")
+		}
 	}
 	if target != "" {
 		query.Set("target_id", target)
@@ -104,18 +107,24 @@ func taskListRow(task Object) Object {
 	row := fields(task, []string{
 		"id", "request_id", "kind", "state", "outcome", "error", "created", "updated", "elapsed_seconds",
 		"cancel_requested", "cancel_requested_at", "cancel_effective", "cancel_wait_seconds", "cancel_hint",
-		"targets", "board_targets", "flash_targets",
+		"targets", "board_targets", "flash_targets", "plan_url",
 	})
 	if progress := obj(task, "progress"); progress != nil {
-		row["progress"] = fields(progress, []string{"phase", "done", "total", "round", "storage", "partition"})
+		row["progress"] = fields(progress, []string{"phase", "done", "total", "round", "storage", "partition", "step", "degraded", "name", "completed_rounds", "total_rounds", "channel", "task_id", "run_id", "platform_task_id", "status"})
 	}
 	if data := obj(task, "result"); data != nil {
 		summary := fields(data, []string{
 			"ok", "error", "exit_code", "serial", "cleanup_confirmed", "target_generation",
-			"write_result", "verify_result", "boot_result", "recovery_required",
-			"source", "case_id", "case_code", "platform_task_id", "completed_rounds", "total_rounds", "execution_mode",
+			"write_result", "verify_result", "boot_result", "ec_result", "component_results", "recovery_required",
+			"source", "case_id", "case_name", "case_code", "case_revision", "target", "platform_task_id", "completed_rounds", "total_rounds", "execution_mode",
 		})
 		copyReceiptStatus(summary, data)
+		if task["kind"] == "case-plan" && data["case_plan"] != nil {
+			summary["case_name"] = obj(data, "case_plan")["name"]
+		}
+		if local := obj(obj(data, "serial_receipt"), "local_case"); local != nil {
+			obj(summary, "serial_receipt")["local_case"] = fields(local, []string{"id", "name", "revision"})
+		}
 		row["result"] = summary
 	}
 	if flash := obj(task, "flash"); flash != nil {
@@ -141,10 +150,56 @@ func taskView(result Object, compact bool) Object {
 	if !compact {
 		return result
 	}
+	if task["kind"] == "case-plan" {
+		row := taskListRow(task)
+		row["phase"] = "case-plan"
+		// The last step may be a version check. Return earlier round counts
+		// and links to the original tasks once, without repeating their logs
+		// in polling responses or every page of the task list.
+		if !active(task) {
+			var results []Object
+			for _, raw := range list(obj(task, "result"), "report") {
+				step, _ := raw.(Object)
+				if !has(step, "total_rounds") && step["kind"] != "flash" {
+					continue
+				}
+				entry := fields(step, []string{"step", "kind", "case_id", "case_code", "state", "platform_task_id", "completed_rounds", "total_rounds"})
+				if step["kind"] == "flash" {
+					for _, k := range []string{"target_storage", "skip_ec", "verify", "plan_id", "ec_state", "ec_result", "write_result", "verify_result", "component_results", "boot_result"} {
+						if has(step, k) {
+							entry[k] = step[k]
+						}
+					}
+				}
+				if attempts := list(step, "attempts"); len(attempts) > 0 {
+					last, _ := attempts[len(attempts)-1].(Object)
+					for _, k := range []string{"request_id", "task_id", "outcome"} {
+						if has(last, k) {
+							entry[k] = last[k]
+						}
+					}
+				}
+				results = append(results, entry)
+			}
+			if len(results) > 0 {
+				obj(row, "result")["case_results"] = results
+			}
+		}
+		return row
+	}
 	data := obj(task, "result")
-	summary := fields(data, []string{"flash_target", "target_generation", "write_result", "verify_result", "serial_evidence", "steps_completed", "download_error"})
+	summary := fields(data, []string{"flash_target", "target_generation", "write_result", "verify_result", "boot_result", "ec_result", "component_results", "serial_evidence", "steps_completed", "download_error"})
+	if task["kind"] == "flash" || task["kind"] == "flash-preview" {
+		for _, p := range []Object{obj(data, "plan"), obj(flash, "plan")} {
+			for _, k := range []string{"skip_ec", "verify", "target_storage", "plan_id"} {
+				if has(p, k) {
+					summary[k] = p[k]
+				}
+			}
+		}
+	}
 	if (task["kind"] == "team-plan" || task["kind"] == "board-test") && data["source"] == "titanx" {
-		summary = fields(data, []string{"source", "case_id", "case_code", "platform_task_id", "completed_rounds", "total_rounds", "target", "execution_mode", "script_sha256", "visual_sha256"})
+		summary = fields(data, []string{"source", "case_id", "case_name", "case_code", "platform_task_id", "completed_rounds", "total_rounds", "target", "execution_mode", "script_sha256", "visual_sha256"})
 	}
 	copyReceiptStatus(summary, data)
 	if observation, found := obj(data, "control")["observation"]; found {
