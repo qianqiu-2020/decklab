@@ -48,7 +48,7 @@ NATIVE_COLLECTOR_PACKAGES = (
     'esphomeboard', 'hostnetwork', 'logscan', 'stationaccess', 'stationartifact', 'stationboard',
     'stationcases', 'stationconfig', 'stationcore', 'stationdb', 'stationdemo', 'stationdesktop', 'stationimage',
     'stationlog', 'stationpath', 'stationram', 'stationrelease', 'stationsettings', 'stationshell', 'stationterm',
-    'stationtitanx', 'stationtransfer', 'stationusb',
+    'stationtitanx', 'stationtransfer', 'stationusb', 'teamrounds',
 )
 
 
@@ -67,7 +67,7 @@ def agent_build_id(root=ROOT, *, visual_runner=None):
                    if (gateway / n).is_file())
     sources.extend(module_sources(gateway, ('stationapi', 'stationagent', 'stationweb', 'stationvisual', 'stationcases',
                                              'stationaccess', 'stationconfig', 'stationsettings', 'strictjson',
-                                             'hostnetwork', 'visualframe')))
+                                             'hostnetwork', 'teamrounds', 'visualframe')))
     digest = hashlib.sha256()
     for path in sorted(sources):
         digest.update(path.relative_to(root).as_posix().encode('utf-8') + b'\0' + path.read_bytes() + b'\0')
