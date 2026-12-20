@@ -808,7 +808,7 @@ func boardRecordedError(value string, cancelled bool) string {
 		return value
 	}
 	switch value {
-	case "串口用例命令退出码非零", "串口用例未找到预期输出", "请先在接口串口终端手动登录 Shell", "用例已更新，重新选择后再运行":
+	case SerialInputBusy, "串口用例命令退出码非零", "串口用例未找到预期输出", "请先在接口串口终端手动登录 Shell", "用例已更新，重新选择后再运行":
 		return value
 	case "SSH 服务状态回执未确认", "串口未进入可用 Shell，SSH 启用命令未执行",
 		SSHKeyStorageError, SSHKeyLoginDenied, SSHKeyWriteFailed, SSHKeyPermissions, SSHKeyNoUser, SSHKeyChanged,

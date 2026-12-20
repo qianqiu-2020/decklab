@@ -49,6 +49,7 @@ func (test *serialCaseContext) valid() bool {
 
 var serialInputPath = regexp.MustCompile(`^/tmp/\.decklab-stdin-[a-f0-9]{24}$`)
 
+const SerialInputBusy = "串口输入忙，命令未下发"
 const maxSerialInputBytes = 1 << 20
 const maxSerialResultBytes = 512 << 10
 
@@ -224,7 +225,7 @@ func validSerialCommandProgress(raw json.RawMessage) bool {
 	}
 	for _, stage := range progress.Stages {
 		switch stage.Phase {
-		case "checking-shell", "sending-probe", "waiting-probe-response":
+		case "acquiring-console", "checking-shell", "sending-probe", "waiting-probe-response":
 			if stage.AtMS == 0 {
 				return false
 			}

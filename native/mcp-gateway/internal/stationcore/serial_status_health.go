@@ -125,7 +125,12 @@ func (s *Station) checkSerialHealth(v view) {
 	a := v.a
 	status := "waiting"
 	defer func() { a.roundTrip.finish(status) }()
-	if !a.write.TryLock() {
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+	r := request{actor: "decklab/health", ctx: ctx}
+	// A scheduled probe must not take the writer from a reserved board
+	// while finding out that it is ineligible. Recheck at the actual write.
+	if a.transfer.Load() != nil || a.operation.Load() != nil || s.serialAllowed(ctx, r, v, true) != nil || !a.write.TryLock() {
 		return
 	}
 	defer a.write.Unlock()
@@ -142,12 +147,6 @@ func (s *Station) checkSerialHealth(v view) {
 	}
 	defer s.config.Settings.EndWrite()
 	if a.controller != nil || a.transfer.Load() != nil || a.operation.Load() != nil || a.capturePaused() || !a.idleSerial(nil) {
-		return
-	}
-	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
-	defer cancel()
-	r := request{actor: "decklab/health", ctx: ctx}
-	if s.serialAllowed(ctx, r, v, true) != nil || !a.idleSerial(nil) {
 		return
 	}
 	defer a.begin(ctx, cancel, "health-check", r.actor, 10*time.Second)()

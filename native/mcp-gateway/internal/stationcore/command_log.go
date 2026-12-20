@@ -136,6 +136,10 @@ func (s *Station) taskOutput(r request, t *stationtask.TaskReceipt) (object, err
 	}
 	receipt := child(decodeCase(t.Result), key)
 	live := t.State == "running" || t.State == "queued"
+	// A cancelled queue entry or an older pre-dispatch failure can have
+	// no command receipt. Return the authorized task without exposing any
+	// stream bytes. A nonzero cursor cannot be satisfied by an empty log.
+	notStarted := !live && receipt == nil && string(t.Outcome) == `"not-issued"`
 	s.jobs.mu.Lock()
 	j := s.jobs.active[t.ID]
 	s.jobs.mu.Unlock()
@@ -144,6 +148,10 @@ func (s *Station) taskOutput(r request, t *stationtask.TaskReceipt) (object, err
 		offset, e := number(r.q.Get(name+"_offset"), 0, 0, commandLogLimit)
 		if e != nil {
 			return nil, problem(400, "invalid command output offset")
+		}
+		if notStarted {
+			result[name] = commandPage(offset, nil, false, offset != 0)
+			continue
 		}
 		if hiddenCommand(receipt) && receipt["titanx"] != nil {
 			result[name] = commandPage(offset, nil, false, false)

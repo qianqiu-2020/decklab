@@ -313,13 +313,36 @@ func (c console) run(command string, timeout time.Duration, transfer bool, befor
 	return reply, nil
 }
 
-func (j *job) runSerial(command string, timeout time.Duration, input *commandInput, test *stationtask.SerialCaseReport) (err error) {
+// A short ownership check may already have the writer when the registry
+// admits a command. Wait only before the first byte, never retry the command.
+func (j *job) acquireConsole() error {
 	a := j.target.a
-	if !a.write.TryLock() {
-		return problem(423, "serial input busy")
+	if a.write.TryLock() {
+		return nil
 	}
-	defer a.write.Unlock()
-	defer a.begin(j.ctx, j.stop, j.kind, j.r.actor, timeout)()
+	if err := j.stage("acquiring-console"); err != nil {
+		return err
+	}
+	deadline := time.NewTimer(250 * time.Millisecond)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for a.operation.Load() == nil && a.transfer.Load() == nil {
+		select {
+		case <-j.ctx.Done():
+			return j.ctx.Err()
+		case <-deadline.C:
+			return problem(423, stationtask.SerialInputBusy)
+		case <-tick.C:
+			if a.write.TryLock() {
+				return nil
+			}
+		}
+	}
+	return problem(423, stationtask.SerialInputBusy)
+}
+
+func (j *job) runSerial(command string, timeout time.Duration, input *commandInput, test *stationtask.SerialCaseReport) (err error) {
 	var reservationID string
 	if j.admission.Port != nil {
 		reservationID = j.id
@@ -334,9 +357,20 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 		receipt["local_case"] = test
 	}
 	result := object{"serial_receipt": receipt}
+	// Persist the association before trying the UART. Edge asks for the
+	// task and its output together, including when dispatch was refused.
 	if e := j.change("update", result, ""); e != nil {
 		return e
 	}
+	a := j.target.a
+	if e := j.acquireConsole(); e != nil {
+		return e
+	}
+	defer a.write.Unlock()
+	if e := j.ctx.Err(); e != nil {
+		return e
+	}
+	defer a.begin(j.ctx, j.stop, j.kind, j.r.actor, timeout)()
 	if e := j.stage("checking-shell"); e != nil {
 		return e
 	}
