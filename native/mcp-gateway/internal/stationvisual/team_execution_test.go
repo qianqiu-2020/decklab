@@ -15,6 +15,85 @@ import (
 	"decklab/mcp-gateway/internal/stationcases"
 )
 
+func TestTeamSetupFailedOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		closed, released bool
+	}{
+		{"closed", true, true},
+		{"old-collector", false, false},
+		{"other-session", false, false},
+		{"open-lost", false, false},
+		{"close-lost", false, false},
+		{"release-lost", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fixture(t, Object{"id": "GUI-01", "session": "setup", "desktop": "observe", "title": "首次设置", "steps": "查看屏幕", "assertion": "欢迎页可见"})
+			req, detail := visualTeamFixture(t, s)
+			item := obj(detail, "case")
+			pre := "DeckLab GUI-01 · 首次设置"
+			hash := stationcases.VisualDigest("DOC", str(item, "name"), pre, rows(item["steps"]))
+			item["prerequisite"], item["visual_sha256"] = pre, hash
+			req["stage"], req["visual_sha256"] = "team-setup", hash
+			f := simulate(t)
+			want := "远程桌面连接失败"
+			if tc.name == "open-lost" {
+				want = "工位请求结果未确认"
+			}
+			calls := map[string]int{}
+			bind := func(ctx context.Context) (*Backend, error) {
+				b, _ := f.bind(ctx)
+				b.Request = func(ctx context.Context, path string, data Object, post bool) (Object, error) {
+					calls[path]++
+					out, e := f.request(ctx, path, data, post)
+					if e != nil {
+						return nil, e
+					}
+					switch path {
+					case "/api/desktop/reserved-open":
+						if data["initial_setup"] != true || f.session == "" {
+							t.Error("missing reserved initial session")
+						}
+						switch tc.name {
+						case "old-collector":
+							return nil, problem(502, want)
+						case "other-session":
+							return Object{"closed_sid": "desktop-reserved-" + uid()}, problem(502, want)
+						case "open-lost":
+							return nil, problem(503, want)
+						}
+						return Object{"closed_sid": f.session}, problem(502, want)
+					case "/api/desktop/reserved-close":
+						if tc.name == "close-lost" {
+							return nil, problem(503, "unknown")
+						}
+					case "/api/input-release":
+						if tc.name == "release-lost" {
+							return nil, problem(503, "unknown")
+						}
+					}
+					return out, nil
+				}
+				return b, nil
+			}
+			load := func(context.Context) (*Model, error) { return &Model{Name: "test"}, nil }
+			team := func(int64) (Object, error) { return detail, nil }
+			if _, e := s.StartWithTeam(req, Caller{Principal: "web"}, testBoard(), bind, load, team); e != nil {
+				t.Fatal(e)
+			}
+			run := completion(t, s, str(req, "run_id"))
+			if run["state"] != "failed" || run["team_verdict"] != "INCONCLUSIVE" || run["error"] != want || len(rows(run["results"])) != 0 || run["team_stopped_at"] != "TX-8-1" {
+				t.Fatal("lost original open failure", run["state"], run["error"], run["team_verdict"], run["team_stopped_at"])
+			}
+			if f.opens != 1 || f.frames != 0 || f.inputs != 0 || calls["/api/desktop/reserved-close"] != 1 || !f.closed ||
+				run["desktop_cleanup_confirmed"] != tc.closed || f.released != tc.closed || calls["/api/input-release"] > 1 ||
+				run["lease_released"] != tc.released || f.revoked != tc.released {
+				t.Fatal("unexpected cleanup", calls, run["desktop_cleanup_confirmed"], run["lease_released"])
+			}
+		})
+	}
+}
+
 func TestVisualNativeTeamSequence(t *testing.T) {
 	for _, test := range []struct {
 		name, verdict, stopped string

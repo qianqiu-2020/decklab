@@ -114,7 +114,14 @@ func (l *Link) agentCall(ctx context.Context, path string, data object, post boo
 		if message == "" {
 			message = "设备连接已变化或服务不可用"
 		}
-		return nil, agentError(res.StatusCode, agentText(message, 240))
+		// Forward only the collector's failed-open cleanup receipt. Its
+		// connection diagnostics and endpoint stay out of the agent trace.
+		var receipt object
+		if path == "/api/desktop/reserved-open" && res.StatusCode == http.StatusBadGateway && v["ok"] == false &&
+			v["session"] == nil && str(data, "sid") != "" && v["closed_sid"] == data["sid"] {
+			receipt = object{"closed_sid": data["sid"]}
+		}
+		return receipt, agentError(res.StatusCode, agentText(message, 240))
 	}
 	return v, nil
 }

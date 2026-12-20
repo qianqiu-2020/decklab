@@ -687,10 +687,16 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	p.boards[d.serial] = d
 	p.mu.Unlock()
 	ready := false
+	var failedOpen object
 	defer func() {
 		d.mu.Unlock()
 		if !ready {
 			d.close()
+			// Only attest to this reserved open after the worker has stopped
+			// and its session has been removed from the pool.
+			if failedOpen != nil && r.reservedDesktop() {
+				failedOpen["closed_sid"] = d.id
+			}
 		}
 	}()
 	openCtx, stop := context.WithCancel(r.ctx)
@@ -797,7 +803,8 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 			}
 			d.stage = stage
 		}
-		return object{"code": details["code"], "details": details, "login_stage": d.stage}, problem(502, "远程桌面连接失败")
+		failedOpen = object{"code": details["code"], "details": details, "login_stage": d.stage}
+		return failedOpen, problem(502, "远程桌面连接失败")
 	}
 	d.worker = worker
 	if e = check(); e != nil {

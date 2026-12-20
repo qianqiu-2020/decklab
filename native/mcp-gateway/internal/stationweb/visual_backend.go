@@ -123,7 +123,7 @@ func (s *Server) visualBind(r *http.Request, p principal, board object) stationv
 			data["key"], data["serial"], data["connection_id"] = board["key"], g.Serial, board["connection_id"]
 			result, e := s.cfg.Backend.agentCall(ctx, path, data, post, headers)
 			if e != nil {
-				return nil, stationvisual.SafeError(e)
+				return result, stationvisual.SafeError(e)
 			}
 			if e = b.Check(ctx); e != nil {
 				return nil, e

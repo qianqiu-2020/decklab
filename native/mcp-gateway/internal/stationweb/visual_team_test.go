@@ -16,6 +16,34 @@ import (
 	"decklab/mcp-gateway/internal/stationcases"
 )
 
+func TestVisualFailedOpenReceipt(t *testing.T) {
+	board := object{"key": "desk", "serial": "TEST", "connection_id": "attached", "alive": true}
+	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/devices" {
+			reply(w, 200, object{"devices": []object{board}})
+			return
+		}
+		if r.URL.Path != "/api/desktop/reserved-open" || r.Header.Get("X-DeckLab-Connection") != board["connection_id"] {
+			t.Error("unexpected desktop request", r.URL.Path)
+		}
+		reply(w, 502, object{"ok": false, "error": "远程桌面连接失败", "closed_sid": "original", "details": object{"endpoint": "private"}})
+	}, nil)
+	r := bearer(request("/api/visual-case-run", "{}"), s.admin())
+	b, err := s.visualBind(r, s.resolve(r), board)(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sid := range []string{"original", "different"} {
+		out, err := b.Request(t.Context(), "/api/desktop/reserved-open", object{"sid": sid}, true)
+		if err == nil || err.Error() != "远程桌面连接失败" {
+			t.Fatal("lost desktop error", err)
+		}
+		if sid == "original" && (len(out) != 1 || out["closed_sid"] != sid) || sid != "original" && out != nil {
+			t.Fatal("unexpected cleanup receipt", out)
+		}
+	}
+}
+
 func TestVisualTeamWebLaunch(t *testing.T) {
 	for _, role := range []string{"owner", "device-maintainer"} {
 		t.Run(role, func(t *testing.T) {

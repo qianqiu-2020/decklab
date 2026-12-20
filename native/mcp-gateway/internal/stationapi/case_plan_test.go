@@ -302,6 +302,8 @@ func TestPlanScriptAndDesktop(t *testing.T) {
 		{"cleanup", "interrupted", "pc desktop"},
 		{"team-desktop", "completed", "pc desktop board"},
 		{"team-fail", "failed", "pc desktop"},
+		{"team-setup-closed", "failed", "pc desktop"},
+		{"team-setup-uncertain", "interrupted", "pc desktop"},
 		{"login", "completed", "pc desktop board"},
 		{"changed", "failed", "pc desktop board"},
 		{"partial", "failed", "pc"},
@@ -376,12 +378,17 @@ func TestPlanScriptAndDesktop(t *testing.T) {
 					visual["desktop_cleanup_confirmed"] = tc.mode != "cleanup"
 					outcome := Object{"id": body["case_id"], "verdict": "PASS"}
 					visual["results"] = []Object{outcome}
-					if tc.mode == "team-desktop" || tc.mode == "team-fail" {
+					if strings.HasPrefix(tc.mode, "team-") {
 						if body["visual_sha256"] != digest || body["case_id"] != "TX-22" || body["case_code"] != "REF-22" {
 							t.Error("missing team definition")
 						}
 						visual["team_verdict"] = "PASS"
-						if tc.mode == "team-fail" {
+						if strings.HasPrefix(tc.mode, "team-setup-") {
+							closed := tc.mode == "team-setup-closed"
+							visual["state"], visual["team_verdict"], visual["error"] = "failed", "INCONCLUSIVE", "远程桌面连接失败"
+							visual["desktop_cleanup_confirmed"], visual["lease_released"] = closed, closed
+							visual["results"] = []Object{}
+						} else if tc.mode == "team-fail" {
 							visual["team_verdict"] = "INCONCLUSIVE"
 						}
 					}
@@ -453,6 +460,9 @@ func TestPlanScriptAndDesktop(t *testing.T) {
 				desktop.CaseCode = "REF-22"
 				desktop.Stage = "team-desktop"
 				desktop.VisualSHA = digest
+				if strings.HasPrefix(tc.mode, "team-setup-") {
+					desktop.Stage = "team-setup"
+				}
 			}
 			if tc.mode == "login" {
 				desktop.Stage = "login-desktop"
@@ -465,6 +475,17 @@ func TestPlanScriptAndDesktop(t *testing.T) {
 				t.Fatal("run", order, final)
 			}
 			first := list(final, "report")[0].(Object)
+			if strings.HasPrefix(tc.mode, "team-setup-") {
+				want := "observed"
+				if tc.mode == "team-setup-uncertain" {
+					want = "unknown"
+				}
+				entry := list(final, "report")[1].(Object)
+				attempt := list(entry, "attempts")[0].(Object)
+				if final["outcome"] != want || attempt["run_id"] != visual["run_id"] || first["state"] != "completed" {
+					t.Error("lost original attempt or prior step", final)
+				}
+			}
 			if tc.mode == "partial" && (fmt.Sprint(first["completed_rounds"]) != "71" || fmt.Sprint(first["platform_task_id"]) != "5") {
 				t.Error("lost confirmed rounds")
 			}

@@ -87,7 +87,17 @@ func (d *DesktopTurn) OpenReserved(ctx context.Context, initialSetup, systemLogi
 	res, err := d.Request(ctx, "/api/desktop/open", req, true)
 	if err != nil {
 		var rejected *Error
-		d.openUnconfirmed = !errors.As(err, &rejected) || !slices.Contains([]int{400, 401, 403, 404, 409, 413, 422, 423}, rejected.Status)
+		// An idempotent close can race an open whose response was lost.
+		// A 502 is definitive only if the collector already closed this SID.
+		d.openUnconfirmed = true
+		if errors.As(err, &rejected) {
+			switch rejected.Status {
+			case 400, 401, 403, 404, 409, 413, 422, 423:
+				d.openUnconfirmed = false
+			case 502:
+				d.openUnconfirmed = res["closed_sid"] != d.SessionID
+			}
+		}
 		return err
 	}
 	s := obj(res["session"])

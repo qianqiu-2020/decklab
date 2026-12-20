@@ -36,7 +36,7 @@ func (c *desktopRecoveryChannel) Run(_ context.Context, command string, in io.Re
 	result := object{"stage": c.stage, "headless": true}
 	if bytes.Contains(script, []byte("python3 -I - --stage-only")) {
 		c.diagnoses.Add(1)
-	} else if c.stage == "login" && bytes.Contains(script, []byte("python3 -I - --usb-rdp")) {
+	} else if (c.stage == "login" || c.stage == "initial") && bytes.Contains(script, []byte("python3 -I - --usb-rdp")) {
 		result["port"], result["username"], result["password"] = 3389, "rdp", "synthetic-value"
 		if !c.missingPin {
 			result["pin"] = strings.Repeat("a", 64)

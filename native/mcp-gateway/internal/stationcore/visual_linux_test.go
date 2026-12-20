@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -75,6 +76,43 @@ func reservedDesktopCaller(t *testing.T, f *apiFixture, actor string) func(strin
 		}
 		return out
 	}
+}
+
+func TestVisualReservedOpenFailureReceipt(t *testing.T) {
+	f, c, base := desktopUSBFixture(t, "initial")
+	worker := filepath.Join(t.TempDir(), "worker")
+	// The failed worker stays alive until the collector closes its pipe.
+	const script = `#!/bin/sh
+IFS= read -r request || exit 1
+case "$request" in *'"usb_rdp_endpoint":"8"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"type":"reply","id":1,"ok":false,"error_details":{"provider":"rdp","stage":"connect","code":"desktop-network-failed"}}'
+while IFS= read -r line; do :; done
+: > "$0.stopped"
+`
+	if err := os.WriteFile(worker, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.s.config.DesktopWorkerResolver = func() string { return worker }
+	actor := "shared-agent/1234567890abcdef"
+	sn := f.a.serial()
+	call := reservedDesktopCaller(t, f, actor)
+	delete(base, "client_id")
+	base["actor"], base["sid"], base["initial_setup"] = actor, "desktop-reserved-"+strings.Repeat("c", 32), true
+	if rejected := call("open", base, 403); rejected["closed_sid"] != nil {
+		t.Fatal("unverified open generated a cleanup receipt")
+	}
+	lease := object{"actor": actor, "scope": "board", "serial": sn, "connection_id": f.a.id}
+	lease["execution_lease"] = f.call(t, "input-claim", lease, 200)["execution_lease"]
+	base["execution_lease"] = lease["execution_lease"]
+	out := call("open", base, 502)
+	if out["ok"] != false || out["closed_sid"] != base["sid"] || out["login_stage"] != "initial" || out["code"] != "desktop-network-failed" {
+		t.Fatal("missing failed-open receipt", out["code"], out["login_stage"], out["closed_sid"])
+	}
+	if _, err := os.Stat(worker + ".stopped"); err != nil || c.count.Load() != 1 || c.closed.Load() != 1 || f.s.desktops.get(sn) != nil {
+		t.Fatal("cleanup receipt preceded worker or USB cleanup", err)
+	}
+	call("close", base, 200)
+	f.call(t, "input-release", lease, 200)
 }
 
 func TestVisualReservedDesktopAgentPolicy(t *testing.T) {

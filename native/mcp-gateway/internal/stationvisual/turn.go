@@ -50,7 +50,7 @@ func (b *Backend) newDesktop(serial, mode, session string, include bool, limits 
 		m, e := b.desktop(ctx, path, p, post)
 		if e != nil {
 			safe := SafeError(e)
-			return nil, &stationagent.Error{Status: safe.Status, Message: safe.Message}
+			return m, &stationagent.Error{Status: safe.Status, Message: safe.Message}
 		}
 		return m, nil
 	}
