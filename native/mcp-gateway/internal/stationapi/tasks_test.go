@@ -232,6 +232,18 @@ func TestCompactTeamTaskIdentifiesOriginalCase(t *testing.T) {
 	}
 }
 
+func TestCompactLongPlan(t *testing.T) {
+	data := Object{"source": "titanx", "total_rounds": 1000, "completed_rounds": 499, "first_issue": Object{"round": 500, "status": "failed", "command": "private"}, "recent_rounds": []any{Object{"round": 1000}}}
+	task := Object{"kind": "team-plan", "state": "failed", "result": data}
+	for _, row := range []Object{taskView(Object{"task": task}, true), taskListRow(task)} {
+		summary := obj(row, "result")
+		issue := obj(summary, "first_issue")
+		if summary["total_rounds"] != 1000 || summary["completed_rounds"] != 499 || issue["round"] != 500 || issue["status"] != "failed" || len(issue) != 2 || summary["recent_rounds"] != nil {
+			t.Fatal("incomplete long plan summary", row)
+		}
+	}
+}
+
 func TestTaskCancellationProjection(t *testing.T) {
 	task := Object{"id": taskID, "state": "running", "cancel_requested": true, "cancel_requested_at": json.Number("102"), "elapsed_seconds": 10, "cancel_wait_seconds": 8, "cancel_effective": false, "cancel_hint": "pending",
 		"flash": Object{"verify_result": "not-completed", "write_result": "partial-or-unknown", "prepared_target_generation": "new"}}

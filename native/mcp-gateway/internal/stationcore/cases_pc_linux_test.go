@@ -409,3 +409,34 @@ func TestPCOnlyOwnerCanApproveExactScript(t *testing.T) {
 		t.Fatal("invalid script digest allowed")
 	}
 }
+
+func TestLongPersonalPCApprovals(t *testing.T) {
+	site, _ := stationcases.NewPersonal("https://example.test", "example-mcp")
+	_, _, d := pcSubmission()
+	for _, n := range []int{500, 1000} {
+		var approvals pcApprovals
+		p := &pcApproval{platform: site, serial: "BOARD-1", device: "pc-example:1", code: "PC_1", digest: text(d, "script_sha256"), script: pcTestScript, ref: "31", plan: 15, rounds: n}
+		if err := approvals.add(p); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := approvals.redeem(p, n+1, pcTestRun); err == nil {
+			t.Fatal("out of range")
+		}
+		for i := 1; i <= n; i++ {
+			run := fmt.Sprintf("%08d-aaaa-4bbb-8ccc-123456789abc", i)
+			got, err := approvals.redeem(p, i, run)
+			if err != nil || got["script"] != pcTestScript || got["run_id"] != run {
+				t.Fatal(i, err)
+			}
+			if _, err := approvals.redeem(p, i, pcTestRun); err == nil {
+				t.Fatal("replayed round", i)
+			}
+			if _, err := approvals.redeem(p, i+1, run); err == nil {
+				t.Fatal("reused execution ID", i)
+			}
+		}
+		if approvals.lookup(t.Context(), d, p.ref, true) != nil {
+			t.Fatal("approval still live")
+		}
+	}
+}

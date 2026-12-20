@@ -11,8 +11,17 @@ import (
 func TestPublishedPCScriptFromPlatform(t *testing.T) {
 	const script = "#!/bin/sh\n# @case.target pc\necho ok\n"
 	d := PCDispatch{Job: "91_1", Ref: strconv.FormatInt(remoteCase, 10), Code: "TC-1", Round: 1, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(script)))}
-	for _, mode := range []string{"web", "delayed", "unbound", "offline", "unsupported", "different owner", "ended", "unreviewed", "unfinished", "visual", "modified", "board script", "other job board", "wrong case", "wrong ref", "finished job", "next round", "cancelled", "duplicate job"} {
+	for _, mode := range []string{"web", "delayed", "round-500", "round-1000", "round-1001", "too-many", "unbound", "offline", "unsupported", "different owner", "ended", "unreviewed", "unfinished", "visual", "modified", "board script", "other job board", "wrong case", "wrong ref", "finished job", "next round", "cancelled", "duplicate job"} {
 		t.Run(mode, func(t *testing.T) {
+			d := d
+			switch mode {
+			case "round-500":
+				d.Round = 500
+			case "round-1000":
+				d.Round = 1000
+			case "round-1001":
+				d.Round = 1001
+			}
 			var reads atomic.Int32
 			p := personalFixture(t, func(name string, args object) any {
 				switch name {
@@ -67,6 +76,10 @@ func TestPublishedPCScriptFromPlatform(t *testing.T) {
 					c := j["cases"].([]object)[0]
 					c["status"], c["totalRounds"] = 2, 1
 					switch mode {
+					case "round-500", "round-1000":
+						c["totalRounds"], c["times"] = d.Round, d.Round
+					case "too-many":
+						c["times"] = 1001
 					case "ended":
 						row["status"] = 2
 					case "delayed":
@@ -100,7 +113,7 @@ func TestPublishedPCScriptFromPlatform(t *testing.T) {
 				t.Fatal(err)
 			}
 			s, err := p.PublishedPCScript(t.Context(), m, d)
-			if mode == "web" || mode == "delayed" {
+			if mode == "web" || mode == "delayed" || mode == "round-500" || mode == "round-1000" {
 				if err != nil || s != script || mode == "delayed" && reads.Load() != 2 {
 					t.Fatal("valid web plan", err, reads.Load())
 				}

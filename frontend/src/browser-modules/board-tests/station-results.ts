@@ -1,5 +1,6 @@
 import {active,stateLabel,type createClient} from '../tasks/client';
 import {phaseLabel} from '../tasks/presentation';
+import {roundStates} from './run-model';
 import {personalLogs} from './personal-logs';
 import type {Batch,BoardRun} from './station-runs';
 import {SerialSteps} from '../tasks/serial-steps';
@@ -37,7 +38,7 @@ function BoardResult({row,batch,refresh,logs}:{
         '请从单板用例库核实原任务是否结束，再释放板卡。' : '先在 TitanX 核对原计划及板端操作是否结束，再解除复测限制。'),
       row.message && h('p',{role:'alert'},row.message),
       task?.error && h('p',{role:'alert'},task.error),
-      failed?.reason && h('p',{role:'alert'},'第 ' + failed.round + ' 轮 · ' + failed.reason),
+      failed && h('p',{role:'alert'},'第 ' + failed.round + ' 轮 · ' + (failed.reason || roundStates[failed.status] || failed.status)),
       !row.sending && !task && !row.rejected && h('p',null,'原提交结果待核对，请勿重复下发。'),
       h('p',null,'请求编号 ',h('code',{'data-i18n-ignore':''},row.requestID)),
       task && h('p',null,'任务编号 ',h('code',{'data-i18n-ignore':''},task.id)),

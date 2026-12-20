@@ -231,7 +231,8 @@ async function until(check, description) {
   if (process.argv.includes('--board-round-evidence-only')) {
     const {devices} = await (await fetch(address + 'api/devices')).json();
     const {key, serial, connection_id:connection} = devices.find(device => device.key === 'demo-k3');
-    const result = await require('./browser_board_round_evidence')({evaluate, rpc, until, boardKey:key, serial, connection});
+    const result = await require('./browser_board_round_evidence')({evaluate, rpc, until, boardKey:key, serial, connection,
+      saveScreenshot:optionPath('--screenshots-dir') ? saveScreenshot : undefined});
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;

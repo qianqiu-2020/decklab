@@ -2,6 +2,7 @@ package stationapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -34,6 +35,26 @@ func TestCaseMCPPersonalRoundReceipt(t *testing.T) {
 	}
 }
 
+func TestTeamMCPRoundPaging(t *testing.T) {
+	a := Attachment{Serial: "board", Key: "demo", Connection: "live"}
+	id := strings.Repeat("a", 24)
+	for key, value := range (Object{"page_size": json.Number("100"), "log_cursor": "9007199254740993"}) {
+		server := InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			if r.Method != "GET" || r.URL.Path != "/api/team-test-cases" || q.Get("view") != "round" ||
+				q.Get("serial") != a.Serial || q.Get("task_id") != id || q.Get("round") != "500" || q.Get(key) != fmt.Sprint(value) {
+				t.Error("lost page scope", q)
+			}
+			json.NewEncoder(w).Encode(Object{"next_round": 600, "next_log_cursor": "9007199254740995"})
+		}))
+		args := Object{"device": a.Key, "task_id": id, "round_number": json.Number("500"), key: value}
+		got, err := server.Session("Bearer sample", "web", "").Case(t.Context(), a, "get_team_test_round", args)
+		if err != nil || got["next_log_cursor"] != "9007199254740995" || fmt.Sprint(got["next_round"]) != "600" {
+			t.Fatal(got, err)
+		}
+	}
+}
+
 func TestCaseMCPSubmit(t *testing.T) {
 	for _, mode := range []string{"local", "delegated", "visual", "pc", "other-board", "wrong-kind", "stale"} {
 		t.Run(mode, func(t *testing.T) {
@@ -59,7 +80,7 @@ func TestCaseMCPSubmit(t *testing.T) {
 					if mode == "visual" && body["visual_sha256"] != strings.Repeat("a", 64) || mode != "visual" && body["visual_sha256"] != nil {
 						t.Error("wrong visual revision")
 					}
-					if mode == "pc" && body["script_sha256"] != strings.Repeat("b", 64) || mode != "pc" && body["script_sha256"] != nil {
+					if mode == "pc" && (body["script_sha256"] != strings.Repeat("b", 64) || body["rounds"] != float64(1000)) || mode != "pc" && body["script_sha256"] != nil {
 						t.Error("wrong pc script revision")
 					}
 					w.WriteHeader(503)
@@ -93,6 +114,7 @@ func TestCaseMCPSubmit(t *testing.T) {
 			}
 			if mode == "pc" {
 				args["script_sha256"] = strings.Repeat("b", 64)
+				args["rounds"] = json.Number("1000")
 			}
 			if mode == "stale" {
 				args["connection_id"] = "old"

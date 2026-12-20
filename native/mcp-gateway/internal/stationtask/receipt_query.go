@@ -14,6 +14,8 @@ import (
 )
 
 type ReceiptQuery struct {
+	// Only the in-process, board-scoped round reader needs the full history.
+	TeamArchive         bool    `json:"-"`
 	Actor               string  `json:"actor"`
 	TaskID              *string `json:"task_id"`
 	RequestID           *string `json:"request_id"`
@@ -141,7 +143,7 @@ func queryOne(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRepl
 		!validConnection(req.ConnectionID) {
 		return readFailure(404, "task not found")
 	}
-	record, err := readTask(ctx, conn, *req.TaskID, req.Actor, req.HideBatches)
+	record, err := readTask(ctx, conn, *req.TaskID, req.Actor, req.HideBatches, req.TeamArchive)
 	if errors.Is(err, sql.ErrNoRows) {
 		return readFailure(404, "task not found")
 	}
@@ -337,7 +339,7 @@ func queryList(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRep
 	result := make([]json.RawMessage, 0, len(ids))
 	replyBytes := len(`{"status":200,"tasks":[]}`)
 	for _, id := range ids {
-		record, err := readTask(ctx, conn, id, req.Actor, false)
+		record, err := readTask(ctx, conn, id, req.Actor, false, false)
 		if err != nil {
 			return receiptUnavailable(err, "task receipts unavailable")
 		}
@@ -385,16 +387,16 @@ const outsideIdentificationBatch = `(kind!='hardware-enter-download' OR (
 		JOIN flash_requests r ON r.task_id=d.task_id WHERE d.task_id=tasks.id
 		AND r.request_id GLOB ('identify-usb-'||json_extract(d.document,'$.parent_task_id')||'-slot[0-3]')))`
 
-func readTask(ctx context.Context, conn *sql.Conn, id, actor string, hideBatches bool) (TaskReceipt, error) {
+func readTask(ctx context.Context, conn *sql.Conn, id, actor string, hideBatches, teamArchive bool) (TaskReceipt, error) {
 	const detailQuery = "SELECT id,kind,actor,client_id,state,progress,result,error,created,updated,cancel_requested," +
 		"(SELECT request_id FROM flash_requests r WHERE r.task_id=tasks.id)," +
-		"(SELECT document FROM flash_details d WHERE d.task_id=tasks.id) " +
+		"(SELECT CASE WHEN tasks.kind='team-plan' AND NOT ? THEN json_remove(document,'$.round_archive') ELSE document END FROM flash_details d WHERE d.task_id=tasks.id) " +
 		"FROM tasks WHERE id=?"
 	statement := detailQuery
 	if hideBatches {
 		statement += " AND " + outsideIdentificationBatch
 	}
-	args := []any{id}
+	args := []any{teamArchive, id}
 	if actor != "web" {
 		statement += " AND actor=?"
 		args = append(args, actor)

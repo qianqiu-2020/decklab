@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "7bd3814bd03d33ec87de2dafa54e81cbb3c7ecdb74503892b9d4b22162a316c2",
+ "catalog_sha256": "8fa3a036ef287a57b5ca48117987b984b674541edda453028bc33ee1cedf6ec7",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -4263,7 +4263,19 @@
       },
       "round_number": {
        "type": "integer",
-       "title": "Round Number"
+       "title": "Round Number",
+       "minimum": 1
+      },
+      "page_size": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100,
+       "description": "Return only this many round summaries at most, starting at round_number."
+      },
+      "log_cursor": {
+       "type": "string",
+       "pattern": "^[1-9][0-9]{0,18}$",
+       "description": "Read the next log page of the same personal script round."
       }
      },
      "additionalProperties": false,
@@ -8106,6 +8118,8 @@
       "rounds": {
        "type": "integer",
        "title": "Rounds",
+       "minimum": 1,
+       "maximum": 1000,
        "default": 1
       },
       "visual_sha256": {

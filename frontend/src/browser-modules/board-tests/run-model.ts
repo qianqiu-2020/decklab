@@ -27,6 +27,7 @@ export interface BoardResult {
   platform_plan?: string;
   retry_of?: RetryReference & {round: number};
   completed_rounds?: number;
+  total_rounds?: number;
   in_flight?: number;
   current_command?: number;
   total_commands?: number;

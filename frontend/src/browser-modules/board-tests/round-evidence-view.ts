@@ -5,8 +5,9 @@ import {serialWaitLabel, sshLoginLabel} from '../tasks/presentation';
 
 const {h, Fragment} = window.preact;
 
-export function RoundEvidence({view, states, copy, retry, prefix = 'board-tests-'}: {
+export function RoundEvidence({view, states, copy, retry, logs, prefix = 'board-tests-'}: {
   prefix?:string;
+  logs(next: boolean): void;
   view: RoundInspection | null; states: Record<string, string>; copy?: () => void; retry(): void;
 }) {
   const row = view?.row;
@@ -20,7 +21,7 @@ export function RoundEvidence({view, states, copy, retry, prefix = 'board-tests-
           href:view?.download?.url}, view?.download?.label || '下载串口'))),
     h('p', {id:prefix+'log-note', role:'status'}, view?.note || ''),
     h('div', {id:prefix+'command-results', class:'log-note', 'data-i18n-ignore':''},
-      view?.evidence ? h(TeamEvidence, {data:view.evidence, states, plan:view.platformTaskId}) : view?.retry
+      view?.evidence ? h(TeamEvidence, {data:view.evidence, states, plan:view.platformTaskId, view, logs}) : view?.retry
         ? h('button', {type:'button', onClick:retry}, '重新读取本轮')
         : view?.commands?.join(' · ')),
     h('pre', {id:prefix+'log', 'aria-label':'本轮原始串口日志', tabIndex:0,
@@ -28,10 +29,25 @@ export function RoundEvidence({view, states, copy, retry, prefix = 'board-tests-
 }
 
 
-export function RoundList({taskId, rows, selected, choose}: {
+export function RoundList({taskId, rows, selected, choose, page}: {
+  page?: {start:number; end:number; total:number; busy:boolean; error:string; jump(n:number):void};
   taskId: string; rows: Round[]; selected?: number; choose(row: Round): void;
 }) {
-  return h(Fragment, null, rows.map(row => h('li', {key:taskId + '/' + row.round},
+  return h(Fragment, null,
+    page && h('li', {class:'team-round-pages', key:taskId + '/pages'},
+      h('div', null,
+        h('button', {type:'button', disabled:page.busy || page.start <= 1,
+          onClick:() => page.jump(page.start-1)}, '上一页'),
+        h('span', {role:'status'}, page.start + '–' + page.end + ' / ' + page.total),
+        h('button', {type:'button', disabled:page.busy || page.end >= page.total,
+          onClick:() => page.jump(page.end+1)}, '下一页')),
+      h('form', {onSubmit:(event:import('preact').TargetedSubmitEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        if (!page.busy) page.jump(Number(new FormData(event.currentTarget).get('round')));
+      }}, h('input', {name:'round', type:'number', 'aria-label':'轮次', placeholder:'轮次',
+        min:1, max:page.total, required:true}), h('button', {type:'submit', disabled:page.busy}, '查看')),
+      page.error && h('span', {role:'alert'}, page.error)),
+    rows.map(row => h('li', {key:taskId + '/' + row.round},
     h('button', {type:'button', 'data-round':String(row.round), title:row.reason || '',
       'aria-pressed':String(row.round === selected), onClick:() => choose(row)},
     h('span', {class:'board-tests-round-label'}, '第 ' + row.round + ' 轮'),
@@ -39,7 +55,9 @@ export function RoundList({taskId, rows, selected, choose}: {
 }
 
 
-function TeamEvidence({data, states, plan}: {data: TeamRound; states: Record<string, string>; plan?: number}) {
+function TeamEvidence({data, states, plan, view, logs}: {
+  data: TeamRound; states: Record<string, string>; plan?: number; view: RoundInspection; logs(next:boolean):void;
+}) {
   const commands = data.commands || [];
   const logSection = (key: string, label: string, content: string, expanded = false, source?: string) =>
     h('details', {key, ...(expanded ? {open:true} : {})},
@@ -74,6 +92,13 @@ function TeamEvidence({data, states, plan}: {data: TeamRound; states: Record<str
   return h(Fragment, null,
     data.script_sha256 && h('p', null, target + ' · SHA-256 ', h('code', null, data.script_sha256)),
     h(PlanDetails, {url:data.plan_url, plan, taskCase:data.round.task_case_id}),
+    (data.next_log_cursor || view.logPages?.length) && h('div', {class:'team-log-pages'},
+      h('button', {type:'button', disabled:view.loadingLogs || !view.logPages?.length,
+        onClick:() => logs(false)}, '上一页日志'),
+      h('span', {role:'status'}, (view.logPages?.length || 0) + 1),
+      h('button', {type:'button', disabled:view.loadingLogs || !data.next_log_cursor,
+        onClick:() => logs(true)}, '下一页日志'),
+      view.logError && h('span', {role:'alert'}, view.logError)),
     data.logs?.length ? logSection('platform', '用例执行输出（' + data.logs.length + ' 条平台日志）', data.logs.join('\n'), true) : null,
     commands.length ? logSection('process', '本轮执行过程', commands.map(label).join('\n') +
       ((data.target === 'board' || !data.script_sha256) && !commands.some(step => step.phase === 'upload') ? '\n上传脚本 · 无匹配回执' : ''), true) : null,

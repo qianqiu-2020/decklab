@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationshell"
+	"decklab/mcp-gateway/internal/teamrounds"
 )
 
 // Link only to the configured site, never to a URL supplied by a case or
@@ -30,10 +31,14 @@ func (p *Platform) planURL(id int64) string {
 	return fmt.Sprintf("%s/task/taskdetail?id=%d", p.origin, id)
 }
 
+func (plan Plan) validPersonalRounds() bool {
+	return plan.Rounds > 0 && (plan.Rounds <= teamrounds.StandardLimit || plan.Rounds <= teamrounds.ScriptLimit && plan.ScriptSHA256 != "" && plan.VisualSHA256 == "")
+}
+
 // A plan always names exactly one personal device. An empty deviceCodes
 // array would authorize the scheduler to pick another board.
 func (p *Platform) createPersonal(ctx context.Context, plan Plan) (int64, error) {
-	if !slotPattern.MatchString(plan.Code) || plan.CaseCode == "" || plan.Rounds < 1 || plan.Rounds > 100 {
+	if !slotPattern.MatchString(plan.Code) || plan.CaseCode == "" || !plan.validPersonalRounds() {
 		return 0, badPlan
 	}
 	args := object{
@@ -182,13 +187,13 @@ func (plan Plan) personalJob(row object, remote int64) (string, object, error) {
 	return str(selected["jobId"]), items[0], nil
 }
 
-func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64) ([]object, bool, error) {
+func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64, status int) ([]object, bool, error) {
 	row, e := p.overview(ctx, plan.ID)
 	if e != nil {
 		return nil, false, e
 	}
 	job, item, e := plan.personalJob(row, remote)
-	if e != nil || number(row["status"]) != 2 || plan.Rounds < 1 || plan.Rounds > 100 {
+	if e != nil || number(row["status"]) != int64(status) || !plan.validPersonalRounds() {
 		return nil, false, badPlan
 	}
 	jobs, _ := objects(row["jobs"])
@@ -201,7 +206,7 @@ func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64)
 	// identifies failed rounds only. Never turn an unlisted round into a pass
 	// solely because it is missing from failedRounds.
 	state := "uncertain"
-	if number(jobs[0]["status"]) == 2 && row["isPass"] == true && number(item["status"]) == 3 && total == int64(plan.Rounds) && len(failed) == 0 {
+	if status == 2 && number(jobs[0]["status"]) == 2 && row["isPass"] == true && number(item["status"]) == 3 && total == int64(plan.Rounds) && len(failed) == 0 {
 		state = "passed"
 	}
 	rounds := make([]object, plan.Rounds)
@@ -239,7 +244,7 @@ func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64)
 // comes exclusively from Records, even if a log line already claims success.
 func (p *Platform) LiveVisualRound(ctx context.Context, result object, taskID string, m *Mapping, rounds, n int) (object, error) {
 	if p.VisualPlanURL(result) == "" || m == nil || m.serial == "" || m.Code != result["platform_device"] ||
-		n < 1 || n > rounds || rounds > 100 || taskID == "" || result["platform_plan"] != "DeckLab-"+taskID {
+		n < 1 || n > rounds || rounds > teamrounds.StandardLimit || taskID == "" || result["platform_plan"] != "DeckLab-"+taskID {
 		return nil, badPlan
 	}
 	plan := Plan{ID: number(result["platform_task_id"]), Name: str(result["platform_plan"]),
@@ -265,33 +270,49 @@ func (p *Platform) VisualLogs(ctx context.Context, row object, round int, code s
 	if !p.personal || positive(fmt.Sprint(row["round"]), 3) != int64(round) {
 		return nil, false, invalid
 	}
-	return p.personalLogs(ctx, row["job_id"], row["task_case_id"], round, code, row)
+	logs, limited, _, err := p.PersonalLogPage(ctx, row["job_id"], row["task_case_id"], round, code, row, "")
+	return logs, limited, err
 }
 
-func (p *Platform) personalLogs(ctx context.Context, job, taskCase any, round int, code string, visual object) ([]string, bool, error) {
-	if !jobID.MatchString(str(job)) || positive(fmt.Sprint(taskCase), 19) == 0 || round < 1 || code == "" {
-		return nil, false, invalid
+// PersonalLogPage reads one bounded page of the original round. Keep the
+// cursor as a string outside Go to preserve 64-bit IDs in the browser.
+func (p *Platform) PersonalLogPage(ctx context.Context, job, taskCase any, round int, code string, visual object, cursor string) ([]string, bool, string, error) {
+	if !p.personal || !jobID.MatchString(str(job)) || positive(fmt.Sprint(taskCase), 19) == 0 || round < 1 || code == "" {
+		return nil, false, "", invalid
 	}
-	page, e := p.tool(ctx, "getTestJobLog", object{"jobId": job, "caseOnlyId": taskCase, "round": round, "logScope": "CASE", "size": 101, "order": 0})
+	args := object{"jobId": job, "caseOnlyId": taskCase, "round": round, "logScope": "CASE", "size": 100, "order": 0}
+	if cursor != "" {
+		c := positive(cursor, 19)
+		if c == 0 || visual != nil {
+			return nil, false, "", &Error{400, "日志游标无效"}
+		}
+		args["cursor"] = c
+	}
+	page, e := p.tool(ctx, "getTestJobLog", args)
 	if e != nil {
-		return nil, false, e
+		return nil, false, "", e
 	}
 	rows, e := objects(page["lines"])
 	more, ok := page["hasMore"].(bool)
-	if e != nil || !ok || len(rows) > 101 {
-		return nil, false, invalid
+	if e != nil || !ok || len(rows) > 100 {
+		return nil, false, "", invalid
+	}
+	next := ""
+	if more && visual == nil && number(page["nextCursor"]) > 0 {
+		next = fmt.Sprint(page["nextCursor"])
+		if next == cursor || len(rows) == 0 {
+			return nil, false, "", invalid
+		}
 	}
 	out := []string{}
 	var markers roundMarkers
 	prefix := "[" + code + "] "
 	for _, row := range rows {
 		line, ok := row["text"].(string)
-		if !ok || number(row["round"]) != int64(round) || row["caseCode"] != code {
-			return nil, false, invalid
-		}
-		if len(out) == 100 {
-			more = true
-			break
+		if !ok || number(row["round"]) != int64(round) || row["caseCode"] != code ||
+			row["jobId"] != nil && row["jobId"] != job ||
+			row["caseOnlyId"] != nil && fmt.Sprint(row["caseOnlyId"]) != fmt.Sprint(taskCase) {
+			return nil, false, "", invalid
 		}
 		text := []rune(stationshell.WirelessPreview(line))
 		more = more || len(text) > 8192
@@ -310,5 +331,5 @@ func (p *Platform) personalLogs(ctx context.Context, job, taskCase any, round in
 	if visual != nil && !more && markers.complete() && visual["status"] != "pending" {
 		visual["started_at"], visual["ended_at"] = markers.start, markers.end
 	}
-	return out, more, nil
+	return out, more, next, nil
 }

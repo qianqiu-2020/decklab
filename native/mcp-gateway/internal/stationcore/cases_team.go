@@ -14,6 +14,7 @@ import (
 	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationusb"
+	"decklab/mcp-gateway/internal/teamrounds"
 )
 
 var caseChannels = []string{"adb-command", "ssh-command", "serial-command"}
@@ -187,9 +188,9 @@ func (j *job) teamCase() (*string, error) {
 		return nil, problem(400, "未知团队用例参数或已持有板卡执行占用")
 	}
 	id, ei := intField(r.data, "case", 0, 1, 999999999999999999)
-	rounds, er := intField(r.data, "rounds", 1, 1, 100)
+	rounds, er := intField(r.data, "rounds", 1, 1, teamrounds.ScriptLimit)
 	if ei != nil || id == 0 || er != nil {
-		return nil, problem(400, "请选择团队用例并填写 1 到 100 轮")
+		return nil, problem(400, "请选择团队用例并填写 1 到 1000 轮")
 	}
 	c := &teamCase{plan: stationcases.Plan{CaseID: id, Rounds: int(rounds)}}
 	doc := object{"source": "titanx", "serial": a.Serial, "generation": a.ConnectionID, "case": id, "rounds": rounds}
@@ -299,6 +300,9 @@ func (s *Station) checkTeamDesktop(serial string) error {
 }
 
 func (c *teamCase) verifyDefinition() error {
+	if c.plan.Rounds > teamrounds.StandardLimit && (!c.platform.Personal() || c.item["execution_mode"] != "script" || c.plan.ScriptSHA256 == "" || c.plan.VisualSHA256 != "") {
+		return problem(400, "只有个人工位的团队脚本可以超过 100 轮")
+	}
 	if c.platform.Personal() && c.item["target"] == "pc" {
 		if !c.mapping.SupportsPCShell() {
 			return problem(409, "暂时无法确认上位机脚本支持。请检查本机 Edge 和板卡是否在线、空闲，等工位上报后再刷新")
@@ -404,9 +408,10 @@ func (j *job) team(q stationtask.TeamRun) error {
 // Progress is descriptive only. The durable issue and terminal receipts own
 // the plan. Losing a status update must never interrupt tracking or retry Start.
 type teamProgress struct {
-	total  int
-	stages []object
-	write  func(stationtask.TeamRun) error
+	terminal int
+	total    int
+	stages   []object
+	write    func(stationtask.TeamRun) error
 }
 
 func (p *teamProgress) report(phase string, passed int) {
@@ -439,8 +444,8 @@ func (c *teamCase) run(j *job) error {
 		return nil
 	}
 	progress := teamProgress{total: c.plan.Rounds, write: j.team}
-	result, e := c.execute(j, &progress)
 	finish := stationtask.TeamRun{Action: "finish"}
+	e = c.execute(j, &progress, &finish)
 	if e != nil {
 		progress.failed()
 		finish.Error = "无法核对团队用例平台回执"
@@ -449,9 +454,9 @@ func (c *teamCase) run(j *job) error {
 			finish.Error = f.Detail
 		}
 		finish.Cancelled = errors.Is(e, context.Canceled)
-	}
-	if result != nil {
-		finish.Result, _ = json.Marshal(result)
+		if finish.Cancelled && progress.terminal == -2 {
+			finish.Error = "TitanX 已确认取消计划"
+		}
 	}
 	if err := j.team(finish); err != nil {
 		j.s.registry.Fence()
@@ -460,7 +465,7 @@ func (c *teamCase) run(j *job) error {
 	return e
 }
 
-func (c *teamCase) execute(j *job, progress *teamProgress) (object, error) {
+func (c *teamCase) execute(j *job, progress *teamProgress, finish *stationtask.TeamRun) error {
 	p, plan := c.platform, &c.plan
 	plan.Name = "DeckLab-" + j.id
 	result := object{"source": "titanx", "case_id": plan.CaseID, "case_code": c.item["code"], "script_url": c.item["script_url"], "case_name": c.item["name"], "platform_device": plan.Code, "platform_plan": plan.Name}
@@ -499,65 +504,82 @@ func (c *teamCase) execute(j *job, progress *teamProgress) (object, error) {
 	}
 	project, e := check()
 	if e != nil {
-		return nil, e
+		return e
 	}
 	raw, _ := json.Marshal(result)
 	if len(raw) > 32768 {
-		return nil, problem(413, "团队用例定义过大")
+		return problem(413, "团队用例定义过大")
 	}
 	if e = j.team(stationtask.TeamRun{Action: "creating", Result: raw}); e != nil {
-		return nil, e
+		return e
 	}
 	progress.report("creating-team-plan", 0)
 	plan.ID, e = p.Create(j.ctx, *plan, project)
 	if e != nil {
-		return nil, e
+		return e
 	}
 	result["platform_task_id"] = plan.ID
 	if e = j.team(stationtask.TeamRun{Action: "created", PlatformID: plan.ID}); e != nil {
-		return nil, e
+		return e
 	}
 	progress.report("verifying-team-plan", 0)
 	remote, _, e := p.Verify(j.ctx, *plan, false)
 	if e != nil {
-		return nil, e
+		return e
 	}
 	if c.approvedSHA != "" {
 		script, err := p.PCScript(j.ctx, plan.CaseCode, c.approvedSHA)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		permit := &pcApproval{platform: p, binding: c.pcWorker, serial: j.target.serial(), device: plan.Code, code: plan.CaseCode,
 			plan: plan.ID, ref: strconv.FormatInt(remote, 10), rounds: plan.Rounds, digest: c.approvedSHA, script: script}
 		if err := j.s.pcCases.add(permit); err != nil {
-			return nil, err
+			return err
 		}
 		defer j.s.pcCases.remove(permit)
 	}
 	if _, e = check(); e != nil {
-		return nil, e
+		return e
 	}
 	if e = j.team(stationtask.TeamRun{Action: "issue", PlatformID: plan.ID}); e != nil {
-		return nil, e
+		return e
 	}
-	if e = progress.startAndWait(j.s.ctx, j.ctx, p, plan.ID); e != nil {
-		return nil, e
+	stopErr := progress.startAndWait(j.s.ctx, j.ctx, p, plan.ID)
+	if stopErr != nil && (progress.terminal == 0 || !p.Personal() || plan.ScriptSHA256 == "") {
+		return stopErr
 	}
 	progress.report("reading-team-results", 0)
-	summary, e := p.Results(j.s.ctx, *plan, remote)
+	summary, e := p.TerminalResults(j.s.ctx, *plan, remote, progress.terminal)
 	if e != nil {
-		return nil, e
+		if stopErr != nil {
+			return stopErr
+		}
+		return e
 	}
-	result["recent_rounds"], result["completed_rounds"] = summary.Rounds, summary.Passed
-	if raw, _ := json.Marshal(result); len(raw) > 64<<10 {
-		return nil, problem(502, "平台轮次记录过大")
+	if plan.Rounds > teamrounds.StandardLimit {
+		finish.Archive, e = teamrounds.Pack(summary.Rounds)
+		if e != nil {
+			return problem(502, "平台轮次记录无效")
+		}
+	} else {
+		result["recent_rounds"], result["completed_rounds"] = summary.Rounds, summary.Passed
+		raw, _ := json.Marshal(result)
+		if len(raw) > 64<<10 {
+			return problem(502, "平台轮次记录过大")
+		}
+		finish.Result = raw
+	}
+	if stopErr != nil {
+		progress.report("team-plan-stopped", summary.Passed)
+		return stopErr
 	}
 	if !summary.Success {
 		progress.report("team-test-incomplete", summary.Passed)
-		return result, problem(409, "团队测试未通过，请核对平台作业状态和逐轮结果")
+		return problem(409, "团队测试未通过，请核对平台作业状态和逐轮结果")
 	}
 	progress.report("team-test-completed", summary.Passed)
-	return result, nil
+	return nil
 }
 
 type teamPlanMonitor interface {
@@ -600,14 +622,20 @@ func (p *teamProgress) startAndWait(station, request context.Context, platform t
 			if e = p.write(stationtask.TeamRun{Action: "terminal", PlatformID: tid, PlatformStatus: &status}); e != nil {
 				return e
 			}
+			p.terminal = status
 			if status == 2 {
 				return nil
 			}
 			p.report("team-plan-stopped", 0)
-			if status == -2 && cancel == nil {
+			// Personal plans are cancelled on the platform. The local
+			// request can remain active while the platform reports -2.
+			if status == -2 && (platform.Personal() || cancel == nil) {
 				return context.Canceled
 			}
-			return problem(409, "团队任务在平台端已取消或中断")
+			if status == -3 {
+				return problem(409, "TitanX 计划已中断")
+			}
+			return problem(409, "团队任务在平台端已取消")
 		}
 		select {
 		case <-ctx.Done():

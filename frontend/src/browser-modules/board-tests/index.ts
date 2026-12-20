@@ -694,7 +694,7 @@ export const boardTestsUI = (function (browser: Window) {
       const box = $('board-tests-result');
       if (!task) { mount(null, box); return; }
       const result = task.result || {};
-      const total = task.progress?.total;
+      const total = result.total_rounds ?? task.progress?.total;
       const teamPlan = task.kind === 'team-plan' || result.source === 'titanx';
       const phase = teamPlan && phaseLabel(task.progress?.phase);
       const issue = result.first_issue;
@@ -721,8 +721,9 @@ export const boardTestsUI = (function (browser: Window) {
         task.flash?.recovery_required && (task.kind === 'team-plan'
           ? h('p', null, '先在 TitanX 核对原计划及板端操作是否结束，再解除复测限制。')
           : result.service && h('p', null, '板卡仍保留给本任务。确认板端服务 ' + result.service + ' 已结束后释放。')),
-        issue ? h('p', null, '第 ' + issue.round + ' 轮 · ' + roundStates[issue.status] + ' · ' + issue.reason)
-          : task.error && h('p', null, task.error),
+        issue && h('p', null, ['第 ' + issue.round + ' 轮', roundStates[issue.status] || issue.status,
+          issue.reason].filter(Boolean).join(' · ')),
+        task.error && (!issue || teamPlan) && h('p', null, task.error),
         result.report_artifact_id && h('a', {href:artifactURL(result.report_artifact_id), class:'log-download'}, '下载全部轮次与原始回读'),
         result.report_artifact_error && h('p', null, result.report_artifact_error)), box);
       if (selectedRun && selectedRun !== task.id) return;

@@ -14,6 +14,7 @@ import (
 	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationtitanx"
+	"decklab/mcp-gateway/internal/teamrounds"
 )
 
 // PC scripts execute on the workstation. Keep the owner's exact bytes in
@@ -178,7 +179,7 @@ func (s *Station) personalPCScript(r request) (object, error) {
 		!r.only("device_code", "case_code", "job_id", "round", "case_only_id", "run_id", "script_sha256", "runner") {
 		return nil, problem(403, "此操作仅供本机 TitanX 执行器使用")
 	}
-	round, err := intField(d, "round", 0, 1, 100)
+	round, err := intField(d, "round", 0, 1, teamrounds.ScriptLimit)
 	job, run, runner := text(d, "job_id"), text(d, "run_id"), text(d, "runner")
 	ref, plan := job, false
 	if _, plan = d["case_only_id"]; plan {

@@ -85,9 +85,12 @@ func (s *Session) ListTasks(ctx context.Context, a Attachment, args Object) (Obj
 	return a.WithSelection(result), nil
 }
 
-// A withheld command can still have an observed exit. Keep these fields
-// together without carrying the original command, output or lease tag.
-func copyCommandStatus(summary, data Object) {
+// Keep the failure location and observed exit without copying command
+// text, script output or lease tags from a receipt into the summary.
+func copyReceiptStatus(summary, data Object) {
+	if issue := obj(data, "first_issue"); data["source"] == "titanx" && issue != nil {
+		summary["first_issue"] = fields(issue, []string{"round", "status"})
+	}
 	for _, key := range []string{"serial_receipt", "ssh_receipt", "adb_receipt"} {
 		if receipt := obj(data, key); receipt != nil {
 			summary[key] = fields(receipt, []string{"state", "exit_code", "error", "command_redacted", "output_redacted", "wait_rx_bytes"})
@@ -110,9 +113,9 @@ func taskListRow(task Object) Object {
 		summary := fields(data, []string{
 			"ok", "error", "exit_code", "serial", "cleanup_confirmed", "target_generation",
 			"write_result", "verify_result", "boot_result", "recovery_required",
-			"source", "case_id", "case_code", "platform_task_id", "completed_rounds", "execution_mode",
+			"source", "case_id", "case_code", "platform_task_id", "completed_rounds", "total_rounds", "execution_mode",
 		})
-		copyCommandStatus(summary, data)
+		copyReceiptStatus(summary, data)
 		row["result"] = summary
 	}
 	if flash := obj(task, "flash"); flash != nil {
@@ -141,9 +144,9 @@ func taskView(result Object, compact bool) Object {
 	data := obj(task, "result")
 	summary := fields(data, []string{"flash_target", "target_generation", "write_result", "verify_result", "serial_evidence", "steps_completed", "download_error"})
 	if (task["kind"] == "team-plan" || task["kind"] == "board-test") && data["source"] == "titanx" {
-		summary = fields(data, []string{"source", "case_id", "case_code", "platform_task_id", "completed_rounds", "target", "execution_mode", "script_sha256", "visual_sha256"})
+		summary = fields(data, []string{"source", "case_id", "case_code", "platform_task_id", "completed_rounds", "total_rounds", "target", "execution_mode", "script_sha256", "visual_sha256"})
 	}
-	copyCommandStatus(summary, data)
+	copyReceiptStatus(summary, data)
 	if observation, found := obj(data, "control")["observation"]; found {
 		summary["control"] = Object{"observation": observation}
 	} else if observation, ok := data["observation"].(string); ok {

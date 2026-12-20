@@ -269,7 +269,7 @@ TitanX 内部调用可沿用设备服务的 `POST /device/flash`。请求包含 
 
 1. **TitanX 侧**提供 HTTPS 站点和服务身份的访问令牌。该身份需要能读团队目录、查工位、创建和启动计划、按需取消，以及读回任务结果。准备一个已完成自动化的可执行用例，让对应工位在线、空闲且未被其他人领取。
 2. **DeckLab 侧**在「系统配置 → 访问与共享 → 团队用例（TitanX）」保存平台 HTTPS 地址和令牌。地址填写站点根地址，例如 `https://platform.example.test`。自动部署可用 `DECKLAB_TEST_PLATFORM_URL` 和 `DECKLAB_TEST_PLATFORM_TOKEN_FILE`，令牌文件仅给采集服务读取。网页保存的地址与令牌优先；更换站点时重新填写令牌。 [环境变量参考](../reference/environment.md)
-3. **DeckLab 操作者**以主访问身份打开设备页「用例库 → TitanX 团队用例」，查看用例前提、步骤和预期结果，选择 `1–100` 轮，再点「在当前板上执行」。未登记工位的设备可以浏览目录。Agent 可以用 MCP 的 `list_team_test_cases`、`get_team_test_case` 和 `run_team_test_case` 查找并执行用例。网页接口可用 `GET /api/team-test-cases` 读用例，在同一主访问身份下调用 `POST /api/task-start`，示例如下。 [目录和任务 API](../reference/http-api.md)
+3. **DeckLab 操作者**以主访问身份打开设备页「用例库 → TitanX 团队用例」，查看用例前提、步骤和预期结果，选择板卡和轮数，再核对并运行。个人工位的脚本可选 1–1000 轮，图形用例及实验室计划可选 1–100 轮。未登记工位的设备可以浏览目录。Agent 可以用 MCP 的 `list_team_test_cases`、`get_team_test_case` 和 `run_team_test_case` 查找并执行用例。网页接口可用 `GET /api/team-test-cases` 读用例，在同一主访问身份下调用 `POST /api/task-start`，示例如下。 [目录和任务 API](../reference/http-api.md)
 
 ```json
 {
@@ -284,11 +284,11 @@ TitanX 内部调用可沿用设备服务的 `POST /device/flash`。请求包含 
 }
 ```
 
-DeckLab 创建一个只含所选板卡、用例和轮数的 TitanX 计划。计划使用板上当前系统，镜像地址留空，关闭测试前自动重启。DeckLab 读回计划并再次核对接线和工位状态后启动。若用例需要指定系统或启动状态，先由设备操作人员准备板卡，再发起测试。TitanX 负责用例本身的动作。 [设备控制](hardware-control.md) · [刷机工作区](flashing.md)
+DeckLab 为每块所选板卡创建一份 TitanX 计划。例如在一块板上运行 500 轮老化，平台按同一份脚本执行 500 轮。整份计划共用 7 天，单条命令的时限保持不变。计划使用板上当前系统，镜像地址留空，关闭测试前自动重启。DeckLab 读回计划并再次核对接线和工位状态后启动。若用例需要指定系统或启动状态，先由设备操作人员准备板卡，再发起测试。TitanX 负责用例本身的动作。 [设备控制](hardware-control.md) · [刷机工作区](flashing.md)
 
-任务历史中的 `result.platform_plan`、`result.platform_task_id` 和 `result.platform_device` 用于两边对账。`result.completed_rounds` 统计已核实通过的轮数，`result.recent_rounds` 保存逐轮结果。只有平台判定成功且指定的各轮都通过，整批才算通过。
+任务历史中的 `result.platform_plan`、`result.platform_task_id` 和 `result.platform_device` 用于两边对账。`result.completed_rounds` 统计已核实通过的轮数。超过 100 轮时，`result.recent_rounds` 列出最后 20 轮，`result.first_issue` 标出首个异常。打开原任务可按页浏览或输入轮号查看任意一轮的回执。只有平台判定成功且指定的各轮都通过，整批才算通过。
 
-个人工位的脚本计划结束后，若汇总无法确认全部通过，DeckLab 会按原作业和用例查询一次逐轮日志。明确失败的轮次仍算失败。其余轮次只有开始和结束记录唯一、时间和轮号匹配且结果为 `PASS`，才会标为通过并记录 `status_source=round_log`。日志不可用、查询被截断或证据不足时，未核实的轮次显示「无结果」。例如计划运行 30 轮，前 20 轮有完整通过记录、第 21 和 22 轮失败，其余未执行，任务显示通过 20 轮、整批失败。
+个人工位的脚本计划结束后，若汇总无法确认全部通过，DeckLab 会按原作业和用例分页核对逐轮日志，直到读取完整或发现分页异常。取消个人计划要在 TitanX 操作，平台确认取消后保留可核实的轮次。明确失败的轮次仍算失败。其余轮次只有开始和结束记录唯一、时间和轮号匹配且结果为 `PASS`，才会标为通过并记录 `status_source=round_log`。日志不可用、查询被截断或证据不足时，未核实的轮次显示「无结果」。例如计划运行 30 轮，前 20 轮有完整通过记录、第 21 和 22 轮失败，其余未执行，任务显示通过 20 轮、整批失败。
 
 提交回执丢失时在网页点「查询原任务」，或以同一身份按保存的 `request_id` 查询 `/api/task`。如果 TitanX 回执丢失，用已记录的计划名或任务编号查原计划。若无法确认原测试已停止，保留板卡占用并由操作人员核实后释放。 [原请求回查](platform-integration.md#一个业务尝试对应一个稳定请求-id)
 

@@ -22,8 +22,8 @@ func finishedPersonalScript(job, item int64) bool {
 }
 
 // Script runs include the timeout in the start banner. Visual runs omit it.
-var roundStart = regexp.MustCompile(`^开始执行第 ([1-9][0-9]{0,2}) 轮(，超时 [1-9][0-9]*s)?$`)
-var roundEnd = regexp.MustCompile(`^第 ([1-9][0-9]{0,2}) 轮完成，result=(.*)$`)
+var roundStart = regexp.MustCompile(`^开始执行第 ([1-9][0-9]{0,3}) 轮(，超时 [1-9][0-9]*s)?$`)
+var roundEnd = regexp.MustCompile(`^第 ([1-9][0-9]{0,3}) 轮完成，result=(.*)$`)
 
 type roundMarkers struct {
 	start, end, outcome string
@@ -63,39 +63,57 @@ func (m roundMarkers) complete() bool {
 	return !m.ambiguous && m.start != "" && m.end != ""
 }
 
-// The caller has matched the plan, device, job and task case. One bounded
-// keyword query covers the whole case, even for a hundred-round plan. A
-// partial or unscoped page cannot rule out duplicate or conflicting markers.
+// Verify the whole case before promoting any round. A second page may
+// contain a duplicate or contradictory end marker for an earlier round.
+// Keep only the marker state, never the raw log pages or their secrets.
 func (p *Platform) confirmScriptRounds(ctx context.Context, plan Plan, job string, remote int64, rounds []object, total int) {
 	const limit = 1000
-	page, err := p.tool(ctx, "getTestJobLog", object{
+	args := object{
 		"jobId": job, "caseOnlyId": remote, "logScope": "CASE", "keyword": "轮",
 		"loose": true, "size": limit, "order": 0,
-	})
-	if err != nil || page["hasMore"] != false {
-		return
-	}
-	lines, err := objects(page["lines"])
-	if err != nil || len(lines) > limit {
-		return
 	}
 	markers := make([]roundMarkers, len(rounds))
-	for _, line := range lines {
-		n := number(line["round"])
-		body, ok := line["text"].(string)
-		if !ok || line["caseCode"] != plan.CaseCode ||
-			line["jobId"] != nil && line["jobId"] != job ||
-			line["caseOnlyId"] != nil && number(line["caseOnlyId"]) != remote {
+	seen := map[int64]bool{}
+	for {
+		// Bound reads even when the server keeps returning new cursors.
+		if ctx.Err() != nil || len(seen) >= 32 {
 			return
 		}
-		// A case-level banner can mention the round count but has no round.
-		if line["round"] == nil {
-			continue
-		}
-		if n < 1 || n > int64(len(rounds)) {
+		page, err := p.tool(ctx, "getTestJobLog", args)
+		if err != nil {
 			return
 		}
-		markers[n-1].observe(strings.TrimPrefix(body, "["+plan.CaseCode+"] "), str(line["time"]), int(n))
+		lines, err := objects(page["lines"])
+		more, ok := page["hasMore"].(bool)
+		if err != nil || !ok || len(lines) > limit {
+			return
+		}
+		for _, line := range lines {
+			n := number(line["round"])
+			body, ok := line["text"].(string)
+			if !ok || line["caseCode"] != plan.CaseCode ||
+				line["jobId"] != nil && line["jobId"] != job ||
+				line["caseOnlyId"] != nil && number(line["caseOnlyId"]) != remote {
+				return
+			}
+			// A case-level banner can mention the round count but has no round.
+			if line["round"] == nil {
+				continue
+			}
+			if n < 1 || n > int64(len(rounds)) {
+				return
+			}
+			markers[n-1].observe(strings.TrimPrefix(body, "["+plan.CaseCode+"] "), str(line["time"]), int(n))
+		}
+		if !more {
+			break
+		}
+		cursor := number(page["nextCursor"])
+		if len(lines) == 0 || cursor <= 0 || seen[cursor] {
+			return
+		}
+		seen[cursor] = true
+		args["cursor"] = cursor
 	}
 	for i, m := range markers[:total] {
 		if !m.complete() {

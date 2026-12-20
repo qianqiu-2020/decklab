@@ -104,9 +104,14 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 1. 用 `list_devices` 取得目标板的 `key` 和当前 `connection_id`。
 2. 用 `list_team_test_cases(name="apt")` 查用例，再用 `get_team_test_case(case_id=42)` 查看执行条件、步骤和 `runnable`。主访问用户可以直接浏览。持板卡分享令牌时，两个工具都需要填 `device`，可附上 `connection_id` 固定到刚观察到的板卡连接。
-3. 调用 `run_team_test_case(device, connection_id, case_id, request_id, rounds=1)`。每次新运行生成一个唯一的 `request_id`，可选 1–100 轮。用例详情为 `target=board` 时，只用 `script_sha256` 核对版本，派发时省略 `script_sha256` 和 `visual_sha256`。个人设备的 `ai_visual` 用例还要传入刚核对的 `case.visual_sha256` 作为 `visual_sha256`，并确认 `desktop_access=allowed` 和 `runnable=true`。平台会操作桌面，可能完成首次设置并创建测试账户。步骤有变化时先重新查看详情。
+3. 调用 `run_team_test_case(device, connection_id, case_id, request_id, rounds=1)`。每次新运行生成一个唯一的 `request_id`。个人工位的脚本用例可选 1–1000 轮，图形用例和实验室计划可选 1–100 轮。7 天是整份计划的超时，单条命令仍有独立时限。用例详情为 `target=board` 时，只用 `script_sha256` 核对版本，派发时省略 `script_sha256` 和 `visual_sha256`。个人设备的 `ai_visual` 用例还要传入刚核对的 `case.visual_sha256` 作为 `visual_sha256`，并确认 `desktop_access=allowed` 和 `runnable=true`。平台会操作桌面，可能完成首次设置并创建测试账户。步骤有变化时先重新查看详情。
    用同一授权调用 `get_team_test_round(device, task_id, round_number)` 查看本轮记录。再次查看详情或运行时用返回的 `case_id`，修改定义时用 `case_code`。`round.task_case_id` 仅标识这次计划中的用例。旧回执没有 `case_id` 时，按名称查询用例库，再核对编号。脚本用例结束后可以查看命令、标准输出和同期串口。个人脚本回执的 `target` 表示本轮执行位置（`board` 为板端，`pc` 为上位机），`script_sha256` 标识当时的脚本版本。旧任务可能没有 `target`，不可从 SSH、ADB 等命令通道推断执行位置。在原平台配置下可用 `plan_url` 打开个人计划。个人图形用例在执行中可能只有开始日志。打开 `plan_url`，在轮次旁选择「实时观看」，结束后可通过「查看最近一轮过程」查看平台已保存的回放。首条日志到达前可能返回 404。`pending=true` 表示仍在等待最终回执，日志中的文字不决定通过与否。
-4. 用相同的板卡和 `get_task(device, task_id)` 查看进度。若提交回执丢失，用 `get_task(device=device, request_id=request_id)` 找回原任务。完成后，`compact=true` 保留用例库编号 `result.case_id`、用例编码 `result.case_code` 和计划编号 `result.platform_task_id`。需要逐轮结果时，读取完整回执的 `result.recent_rounds` 或调用 `get_team_test_round`。
+4. 用相同的板卡和 `get_task(device, task_id)` 查看进度。若提交回执丢失，用 `get_task(device=device, request_id=request_id)` 找回原任务。完成后，`compact=true` 保留用例库编号 `result.case_id`、用例编码 `result.case_code` 和计划编号 `result.platform_task_id`。长计划结束后，`result.completed_rounds` 是已确认通过的轮数，`result.total_rounds` 是计划轮数，`result.first_issue` 指向首个失败或无结果的轮次。即使所有能核实的轮次都通过，仍应单独检查任务状态。
+
+超过 100 轮时，`result.recent_rounds` 只列最后 20 轮。按需读取保存的回执，避免反复拉取整份日志。
+
+- 查一页轮次摘要可用 `get_team_test_round(device, task_id, round_number=1, page_size=100)`。每页最多 100 轮，返回的 `next_round` 是下一页的起始轮次。没有该字段时已读完。
+- 查某轮命令和日志时省略 `page_size`。个人脚本日志还有下一页时，在同一板卡、任务和轮次上将 `next_log_cursor` 原样作为字符串传给 `log_cursor`。后续页仅补充平台日志，保留首屏的命令回执。
 
 若 `get_task` 或 `get_team_test_round` 返回 `command_redacted=true` 或 `output_redacted=true`，说明命令或输出因可能含无线凭据而隐藏。请按任务编号、状态和退出码判断结果。输出为空不能证明执行成功。串口暂存超时后请查原任务，勿重新派发或自行解除整板预约。
 

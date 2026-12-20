@@ -31,6 +31,10 @@ function fixture() {
     task.result.completed_rounds = body.rounds - Number(failed);
     task.result.recent_rounds = Array.from({length:body.rounds},(_,i) =>
       ({round:i+1,status:failed && !i ? 'failed' : 'passed',task_case_id:51}));
+    if (body.rounds > 100) {
+      task.result.total_rounds = body.rounds;
+      task.result.recent_rounds = task.result.recent_rounds.slice(-20);
+    }
     if (body.visual_sha256) {
       task.result.execution_mode = 'ai_visual';
       task.result.visual_sha256 = body.visual_sha256;
@@ -206,9 +210,13 @@ function fixture() {
     if (params.view === 'round' && f.batch) {
       const task = Object.values(results).find(row => row.id === params.task_id);
       const board = f.inventory.find(b => b.serial === params.serial);
-      const round = task?.result.recent_rounds.find(row => row.round === Number(params.round));
+      const number = Number(params.round);
+      const round = task?.result.total_rounds && number >= 1 && number <= task.result.total_rounds
+        ? {round:number, status:'passed', task_case_id:51} : task?.result.recent_rounds.find(row => row.round === number);
       if (!board || !round || task.targets[0].serial !== board.serial || params.key !== board.key ||
         params.connection_id !== board.connection_id) return Response.json({error:'轮次或板卡不符'},{status:409});
+      if (params.page_size) return reply({task_id:task.id,serial:params.serial,total_rounds:task.result.total_rounds,
+        rounds:Array.from({length:Number(params.page_size)}, (_,i) => ({...round,round:number+i}))});
       const details = {round,logs:[params.serial + ' · run ' + round.round],plan_url:'https://example.test/task/taskdetail?id=72',
         commands:[{id:'one',kind:'ssh-command',command:'echo demo',exit_code:0,round:round.round}]};
       if (task.result.execution_mode) Object.assign(details,{execution_mode:'ai_visual',visual_sha256:task.result.visual_sha256});
@@ -378,14 +386,14 @@ async function stationRuns({evaluate,ready,rpc,snap,digest}) {
   await evaluate("authorFixture.mismatch=authorFixture.busy='';authorFixture.remoteBusy=authorFixture.inventory[0].serial;" + submit);
   await ready("q('.team-targets')?.textContent.includes('正被占用')",'remote board busy');
   assert.equal(await evaluate("authorFixture.batchStarts.length"),0,'busy TitanX board blocks batch');
-  await evaluate("authorFixture.remoteBusy='';authorFixture.accept=false;sessionStorage.setItem('decklab-visual-run:' + " +
+  await evaluate("authorFixture.remoteBusy='';fill('.team-run-actions [name=rounds]','1000');authorFixture.accept=false;sessionStorage.setItem('decklab-visual-run:' + " +
     "authorFixture.inventory[0].serial,'previous-visual-run');" + submit);
   await ready("!q('.team-targets').disabled",'cancel preflight');
   const prompt = await evaluate("authorFixture.confirmations.at(-1)");
-  for (const value of [digest,...selected,'pc-demo:1','pc-demo:2','2 轮','不在沙箱内']) assert.ok(prompt.includes(value),value);
+  for (const value of [digest,...selected,'pc-demo:1','pc-demo:2','1000 轮','不在沙箱内']) assert.ok(prompt.includes(value),value);
   assert.equal(await evaluate("authorFixture.batchStarts.length"),0,'cancelled batch');
   await snap('batch-host');
-  await evaluate("authorFixture.accept=true;authorFixture.refuse=authorFixture.inventory[1].serial;" +
+  await evaluate("authorFixture.accept=true;fill('.team-run-actions [name=rounds]','500');authorFixture.refuse=authorFixture.inventory[1].serial;" +
     "authorFixture.lost=authorFixture.inventory[0].serial;" + submit + submit);
   await ready("q('#team-batch-boards')?.textContent.includes('未下发') && q('#team-batch-boards').textContent.includes('执行中')",'mixed results');
   const sent = await evaluate('authorFixture.batchStarts');
@@ -395,20 +403,22 @@ async function stationRuns({evaluate,ready,rpc,snap,digest}) {
   for (const body of sent) {
     const b = inventory.find(row => row.serial === body.serial);
     assert.deepEqual([body.key,body.connection_id,body.script_sha256,body.project,body.rounds],
-      [b.key,b.connection_id,digest,'test',2]);
+      [b.key,b.connection_id,digest,'test',500]);
   }
   assert.ok(await evaluate('authorFixture.lookups.some(q=>q.request_id===authorFixture.batchStarts[0].request_id)'));
   await evaluate("q('#team-batch-boards li:nth-child(2) button').click()");
   assert.ok(await evaluate("q('#team-batch-result').textContent.includes('板卡正在维护')"));
   await snap('batch-results');
   await evaluate("authorFixture.finished=true;q('#team-batch-boards li:first-child button').click()");
-  await ready("q('#team-batch-result')?.textContent.includes('2 / 2')",'per-board progress');
+  await ready("q('#team-batch-result')?.textContent.includes('500 / 500')",'per-board progress');
   const roundLog = "q('#batch-tests-inspector')?.textContent";
-  await ready(roundLog + ".includes(authorFixture.inventory[0].serial+' · run 2')",'latest host round by default');
+  await ready(roundLog + ".includes(authorFixture.inventory[0].serial+' · run 500')",'latest host round by default');
   assert.equal(await evaluate(roundLog + ".includes('上传脚本 · 无匹配回执')"),false);
   assert.equal(await evaluate(roundLog + ".includes('上位机 Shell · SHA-256 " + digest + "')"),true);
   assert.ok(await evaluate("q('#batch-tests-command-results a')?.href.endsWith('id=72&taskCaseId=51')"));
-  assert.equal(await evaluate("q('#batch-tests-rounds [aria-pressed=true]').dataset.round"),'2');
+  assert.equal(await evaluate("q('#batch-tests-rounds [aria-pressed=true]').dataset.round"),'500');
+  await evaluate("fill('#batch-tests-rounds [name=round]','1');q('#batch-tests-rounds form').requestSubmit()");
+  await ready("!!q('#batch-tests-rounds [data-round=\"1\"]')",'first page of a long host plan');
   await evaluate("q('#batch-tests-rounds [data-round=\"1\"]').click()");
   await ready(roundLog + ".includes(authorFixture.inventory[0].serial+' · run 1')",'select first host round');
   assert.equal(await evaluate("q('#batch-tests-rounds [aria-pressed=true]').dataset.round"),'1');

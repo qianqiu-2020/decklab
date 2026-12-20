@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"decklab/mcp-gateway/internal/stationshell"
+	"decklab/mcp-gateway/internal/teamrounds"
 )
 
 // PlanTimeoutMinutes covers all rounds of a newly scheduled TitanX plan.
@@ -103,6 +104,9 @@ type Plan struct {
 func (p *Platform) Create(ctx context.Context, plan Plan, project string) (int64, error) {
 	if p.personal {
 		return p.createPersonal(ctx, plan)
+	}
+	if plan.Rounds < 1 || plan.Rounds > teamrounds.StandardLimit {
+		return 0, badPlan
 	}
 	user, e := p.one(ctx, "/userInfo/detail", nil)
 	if e != nil {
@@ -205,11 +209,20 @@ type PlanResult struct {
 }
 
 func (p *Platform) Results(ctx context.Context, plan Plan, remote int64) (PlanResult, error) {
+	return p.TerminalResults(ctx, plan, remote, 2)
+}
+
+// TerminalResults can also retain completed rounds from a stopped personal
+// script. The fresh overview must match the terminal status already recorded.
+func (p *Platform) TerminalResults(ctx context.Context, plan Plan, remote int64, status int) (PlanResult, error) {
+	if !Terminal(status) || status != 2 && (!p.personal || plan.ScriptSHA256 == "" || plan.VisualSHA256 != "") {
+		return PlanResult{}, badPlan
+	}
 	var rounds []object
 	var err error
 	confirmed := true
 	if p.personal {
-		rounds, confirmed, err = p.personalRecords(ctx, plan, remote)
+		rounds, confirmed, err = p.personalRecords(ctx, plan, remote, status)
 	} else {
 		rounds, err = p.labRecords(ctx, plan, remote)
 	}
@@ -249,7 +262,7 @@ func (p *Platform) labRecords(ctx context.Context, plan Plan, remote int64) ([]o
 	if e != nil {
 		return nil, e
 	}
-	if len(records) != plan.Rounds || plan.Rounds < 1 || plan.Rounds > 100 {
+	if len(records) != plan.Rounds || plan.Rounds < 1 || plan.Rounds > teamrounds.StandardLimit {
 		return nil, invalid
 	}
 	rounds := make([]object, plan.Rounds)
@@ -309,7 +322,8 @@ func (p *Platform) Historical(ctx context.Context, id string, result, row object
 }
 func (p *Platform) Logs(ctx context.Context, job, taskCase any, round int, code string) ([]string, bool, error) {
 	if p.personal {
-		return p.personalLogs(ctx, job, taskCase, round, code, nil)
+		lines, limited, _, err := p.PersonalLogPage(ctx, job, taskCase, round, code, nil, "")
+		return lines, limited, err
 	}
 	rows, e := p.many(ctx, "/deviceLog/testJobLog", object{"jobId": job, "caseOnlyId": taskCase, "round": round, "size": 101, "order": 0})
 	if e != nil {

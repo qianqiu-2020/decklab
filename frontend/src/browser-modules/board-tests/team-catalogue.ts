@@ -37,6 +37,10 @@ export interface Entry {
   times?: number;
 }
 
+export function teamRoundLimit(item: Entry) {
+  return item.personal && item.execution_mode === 'script' ? 1000 : 100;
+}
+
 export interface RetryReference {plan_id: string; job_id: string; record_id: string}
 export type ReceiptKind = 'serial-command' | 'ssh-command' | 'adb-command';
 export interface Receipt {id: string; round?: number; exit_code?: number; state: string; command_id?: string}
@@ -269,7 +273,7 @@ function Execution({data, retry, blocked, bind, run, prepareLocal, target, hostP
         projects.map(p => h('option', {key:p.code, value:p.code, selected:p.code === project,
           'data-i18n-ignore':''}, p.name || p.code)))),
     h('label', {class:'ft-field'}, '轮数',
-      h('input', {name:'rounds', type:'number', defaultValue:'1', min:'1', max:'100',disabled:choices?.checking})),
+      h('input', {name:'rounds', type:'number', defaultValue:'1', min:'1', max:teamRoundLimit(data.case),disabled:choices?.checking})),
     h('div', {class:'team-run-buttons'},
       h('button', {class:'pri', type:'submit', disabled:blocked}, choices && !local ? '核对并运行' : host ?
         retry ? '在本工位复测' : '在本工位运行' : retry ? '在 TitanX 复测' : '在 TitanX 运行'),

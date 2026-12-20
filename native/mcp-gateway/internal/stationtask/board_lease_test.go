@@ -133,7 +133,20 @@ func TestTitanXPCRoundUsesOriginalBoardLeaseOnce(t *testing.T) {
 	if _, err := mutateBoardLease(ctx, conn, req); err != nil {
 		t.Fatal(err)
 	}
-	round.Round++
+	for _, n := range []int{101, 500, 1000} {
+		round.Round = n
+		if _, err := mutateBoardLease(ctx, conn, req); err != nil {
+			t.Fatal(n, err)
+		}
+		if _, err := mutateBoardLease(ctx, conn, req); err == nil {
+			t.Fatal("reused round", n)
+		}
+	}
+	round.Round = 1001
+	if _, err := mutateBoardLease(ctx, conn, req); err == nil {
+		t.Fatal("authorized out-of-range round")
+	}
+	round.Round = 3
 	result, _ := json.Marshal(map[string]any{"platform_origin": round.Origin, "platform_task_id": round.PlanID})
 	if _, err := conn.ExecContext(ctx, "INSERT INTO tasks(id,kind,state,result) VALUES('local','team-plan','cancelled',?)", string(result)); err != nil {
 		t.Fatal(err)
@@ -141,7 +154,7 @@ func TestTitanXPCRoundUsesOriginalBoardLeaseOnce(t *testing.T) {
 	_, err = mutateBoardLease(ctx, conn, req)
 	checkDesktopFailure(t, err, 409)
 	var count int
-	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM events WHERE action='titanx-pc-round'").Scan(&count); err != nil || count != 2 {
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM events WHERE action='titanx-pc-round'").Scan(&count); err != nil || count != 5 {
 		t.Fatal(err, count)
 	}
 }

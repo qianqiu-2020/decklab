@@ -1,6 +1,6 @@
 import {active, stateLabel, taskError, type createClient} from '../tasks/client';
 import {hostWarning} from './team-author-model';
-import {hostIssue, type Details, type RetryReference} from './team-catalogue';
+import {hostIssue, teamRoundLimit, type Details, type RetryReference} from './team-catalogue';
 import type {BoardTask} from './run-model';
 import type {Case} from './local-definition';
 
@@ -280,9 +280,9 @@ export function createStationRuns({request,getBoards,visible,change,show,update}
   async function submit(spec:RunSpec, rounds:number) {
     const view = choices;
     if (!view || view.type !== spec.type || view.checking || !visible() || !view.selected.size || !getBoards()) return;
-    const limit = spec.type === 'team' ? 100 : view.ports ? 1 : 10000;
+    const limit = spec.type === 'team' ? teamRoundLimit(spec.item) : view.ports ? 1 : 10000;
     if (!Number.isInteger(rounds) || rounds < 1 || rounds > limit) {
-      view.warning = spec.type === 'team' ? '请填写 1 到 100 之间的轮数。' : '请填写 1 到 10000 之间的轮数。';
+      view.warning = '请填写 1 到 ' + limit + ' 之间的轮数。';
       change();
       return;
     }

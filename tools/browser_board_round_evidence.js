@@ -1,15 +1,15 @@
 'use strict';
 const assert = require('node:assert/strict');
 
-module.exports = async function boardRoundEvidence({evaluate, until, boardKey, serial, connection}) {
+module.exports = async function boardRoundEvidence({evaluate, until, boardKey, serial, connection, rpc, saveScreenshot}) {
   const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
   const text = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ')?.textContent');
   const show = (selector, expected) => until(async () => (await text(selector))?.includes(expected), expected);
   const inPage = (fn, ...args) => evaluate('(' + fn + ')(' + args.map(arg => JSON.stringify(arg)).join(',') + ')');
   const localId = 'a'.repeat(24), teamId = 'b'.repeat(24), missingId = 'c'.repeat(24);
 
-  const partialId = 'd'.repeat(24);
-  await inPage((localId, teamId, missingId, partialId) => {
+  const partialId = 'd'.repeat(24), longId = 'e'.repeat(24);
+  await inPage((localId, teamId, missingId, partialId, longId) => {
     const original = window.fetch;
     const fixture = window.boardRoundFixture = {requests:[], copied:null, teamReads:0};
     const execCopy = document.execCommand;
@@ -41,6 +41,11 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       result:{...team.result, personal:true, platform_task_id:20, completed_rounds:20,
         recent_rounds:Array.from({length:30}, (_, i) => ({round:i+1,
           status:i < 20 ? 'passed' : i < 22 ? 'failed' : 'uncertain', status_source:i < 20 ? 'round_log' : undefined}))}};
+    const longRow = n => ({round:n,status:n <= 500 ? 'passed' : n === 501 ? 'failed' : 'uncertain',
+      status_source:n <= 500 ? 'round_log' : undefined});
+    const long = {...partial,id:longId,progress:{total:1000,done:500,phase:'team-test-incomplete'},
+      result:{...partial.result,total_rounds:1000, completed_rounds:500, first_issue:longRow(501),
+        recent_rounds:Array.from({length:20},(_,i) => longRow(981+i))}};
     const missing = {id:missingId, kind:'board-test', state:'completed', result:{case_name:'Expired fixture'}};
     const raw = round => '\u001b[31mDECKLAB-CASE ' + localId + ' ' + round + ' raw ' + round + '\r\nsecond line\r\n';
     window.fetch = (resource, init) => {
@@ -52,7 +57,8 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       }
       if (url.pathname === '/api/board-test-cases') return Promise.resolve(Response.json({cases:[]}));
       if (url.pathname === '/api/hardware' && query.test_cases) return Promise.resolve(Response.json({test_cases:['rtc-wake']}));
-      if (url.pathname === '/api/tasks' && query.target_serial) return Promise.resolve(Response.json({tasks:[local, team, missing, partial]}));
+      if (url.pathname === '/api/tasks' && query.target_serial) return Promise.resolve(Response.json({tasks:[local, team, missing, partial, long]}));
+      if (url.pathname === '/api/task' && query.id === longId) return Promise.resolve(Response.json({task:long}));
       if (url.pathname === '/api/task' && query.id === partialId) return Promise.resolve(Response.json({task:partial}));
       if (url.pathname === '/api/task' && query.id === localId) return Promise.resolve(Response.json({task:local}));
       if (url.pathname === '/api/task' && query.id === missingId)
@@ -73,6 +79,22 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       }
       if (url.pathname === '/api/team-test-cases' && query.view === 'round') {
         fixture.requests.push({path:url.pathname,...query});
+        if (query.task_id === longId) {
+          const n = Number(query.round);
+          if (query.page_size) {
+            const page = {task_id:longId, serial:query.serial, total_rounds:1000,
+              rounds:Array.from({length:Number(query.page_size)}, (_,i) => longRow(n+i))};
+            if (n === 41) page.rounds.pop();
+            if (n === 81) return new Promise(resolve => {
+              fixture.latePage = {signal:init.signal, finish:() => resolve(Response.json(page))};
+            });
+            return Promise.resolve(Response.json(page));
+          }
+          if (query.log_cursor) return Promise.resolve(Response.json({round:longRow(n),logs:['older output '+n]}));
+          return Promise.resolve(Response.json({round:longRow(n),target:'pc',script_sha256:'a'.repeat(64),logs:['newer output '+n],
+            commands:[{id:'script-'+n,round:n,kind:'serial-command',phase:'execute',command:'true',state:'completed'}],
+            next_log_cursor:'9007199254740997'}));
+        }
         if (query.task_id === partialId) return Promise.resolve(Response.json({
           round:partial.result.recent_rounds[Number(query.round)-1],
           commands:query.round === '21' ? [{id:'fixture-stage',round:21,kind:'serial-command',phase:'upload',
@@ -92,7 +114,7 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       }
       return original(resource, init);
     };
-  }, localId, teamId, missingId, partialId);
+  }, localId, teamId, missingId, partialId, longId);
   const selectRun = id => inPage(id => {
     const history = document.querySelector('#board-tests-history');
     history.value = id;
@@ -102,6 +124,10 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
   try {
     await click('#grid > .dev[data-key=' + JSON.stringify(boardKey) + ']');
     await click('#b-board-tests');
+    await until(() => evaluate("!!document.querySelector('#board-tests-show-runs:enabled')"), 'run history ready');
+    if (await evaluate("document.querySelector('#board-tests-show-runs').getAttribute('aria-pressed') !== 'true'"))
+      await click('#board-tests-show-runs');
+    await until(() => evaluate("document.querySelector('#board-tests-history')?.checkVisibility()"), 'visible run history');
     await show('#board-tests-log','raw 30');
     assert.equal(await text('#board-tests-log'),'raw 30\nsecond line\n');
     assert.match(await text('#board-tests-log-note'), /2 行.*串口记录有缺口/);
@@ -176,6 +202,67 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
     await show('#board-tests-log-note','已核对 TitanX 本轮日志');
     assert.deepEqual(await inPage(id => boardRoundFixture.requests.filter(r => r.task_id === id).map(r => r.round),
       partialId), ['21','20']);
+    await selectRun(longId);
+    await show('#board-tests-result','通过 500 轮 / 1000');
+    await show('#board-tests-command-results','newer output 501');
+    assert.match(await text('#board-tests-result'), /第 501 轮 · 失败/);
+    assert.match(await text('#board-tests-result'), /团队测试未通过/);
+    assert.doesNotMatch(await text('#board-tests-result'), /undefined/);
+    const pager = '#board-tests-rounds .team-round-pages';
+    const jump = n => inPage(n => {
+      const form = document.querySelector('#board-tests-rounds .team-round-pages form');
+      form.elements.namedItem('round').value = String(n);
+      form.requestSubmit();
+    },n);
+    await show(pager,'981–1000');
+    await jump(500);
+    await show(pager,'481–500');
+    await show('#board-tests-command-results','newer output 500');
+    await show('#board-tests-log-note','已核对 TitanX 本轮日志');
+    if (saveScreenshot) {
+      await evaluate("document.querySelector('.team-round-pages').scrollIntoView({block:'center'})");
+      await saveScreenshot('team-plan-round-500.png');
+    }
+    await click('#board-tests-command-results .team-log-pages button:last-of-type');
+    await show('#board-tests-command-results','older output 500');
+    assert.match(await text('#board-tests-command-results'), /script-500/);
+    assert.doesNotMatch(await text('#board-tests-command-results'), /newer output/);
+    await click('#board-tests-command-results .team-log-pages button:first-of-type');
+    await show('#board-tests-command-results','newer output 500');
+    await click(pager+' div button:last-of-type');
+    await show('#board-tests-command-results','newer output 501');
+    await click(pager+' div button:first-of-type');
+    await show('#board-tests-command-results','newer output 500');
+    await jump(1000);
+    await show('#board-tests-command-results','newer output 1000');
+    await jump(1);
+    await show('#board-tests-command-results','newer output 1');
+    assert.ok(await inPage(() => {
+      const list = document.querySelector('#board-tests-rounds');
+      return list.querySelector('button[aria-pressed="true"]').getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom+1;
+    }), 'jump brings the selected row into view');
+    await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await evaluate("document.querySelector('.team-round-pages').scrollIntoView({block:'center'})");
+    if (saveScreenshot) await saveScreenshot('team-plan-round-mobile.png');
+    assert.ok(await inPage(() => {
+      const list = document.querySelector('#board-tests-rounds'), bar = list.querySelector('.team-round-pages');
+      return bar.scrollWidth <= list.clientWidth && list.clientHeight - bar.offsetHeight >= 66;
+    }), 'round controls leave space for the list on a phone');
+    await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
+    await jump(41);
+    await show(pager,'回执与所选轮次不匹配');
+    assert.match(await text('#board-tests-command-results'), /newer output 1/);
+    const requests = await inPage(id => boardRoundFixture.requests.filter(r => r.task_id === id),longId);
+    assert.ok(requests.every(r => r.key === boardKey && r.serial === serial && r.connection_id === connection));
+    assert.ok(requests.some(r => r.round === '481' && r.page_size === '20'));
+    assert.ok(requests.some(r => r.round === '500' && r.log_cursor === '9007199254740997'));
+    await jump(81);
+    await until(() => evaluate('!!boardRoundFixture.latePage'), 'pending round page');
+    await selectRun(partialId);
+    await show('#board-tests-log-title','第 21 轮');
+    assert.equal(await evaluate('boardRoundFixture.latePage.finish(); boardRoundFixture.latePage.signal.aborted'),true);
+    await show('#board-tests-command-results','超时前收到 9 字节');
+    assert.equal(await text(pager),undefined);
     await click('#board-tests-close');
     await until(() => evaluate("!document.querySelector('#board-tests-dialog').open"), 'close use case library');
     await click('#b-tasks');
@@ -183,7 +270,7 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
     await inPage(() => [...document.querySelectorAll('#d-tasks button')].find(button => button.textContent === '查看轮次').click());
     await show('#board-tests-log','raw 30');
     return {localRange:true, independentArtifact:true, rawCopy:true, olderRoundThroughStation:true, staleRunResponseIgnored:true,
-      teamReceiptsAndChannels:true, partialTeamRounds:true, safeScriptLink:true, teamRetry:true, expiredRunRecovery:true, taskDrawerEntry:true};
+      teamReceiptsAndChannels:true, partialTeamRounds:true, longPlanPages:true, logCursor:true, stalePageCancelled:true, safeScriptLink:true, teamRetry:true, expiredRunRecovery:true, taskDrawerEntry:true};
   } catch (error) {
     const state = await inPage(() => ({
       status:document.querySelector('#board-tests-status')?.textContent,

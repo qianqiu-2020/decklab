@@ -337,7 +337,23 @@ the team catalogue. Maintainers select a mapped board for case details. Use
 `view=members&id=…` or `view=detail&id=…` for group members or case steps.
 An unconfigured collector returns `{"configured":false}`. To run one reviewed,
 automated case, send `kind:"board-test"`, `source:"titanx"`, its numeric `case`
-and `rounds` (1–100) through the task API for the mapped board.
+and `rounds` through the task API for the mapped board. Personal script plans
+accept 1–1000 rounds. Visual and lab plans accept 1–100. The seven-day timeout
+covers the whole plan. Individual command timeouts still apply.
+
+For plans over 100 rounds the final result includes `total_rounds`, the number
+of confirmed passes in `completed_rounds`, the last 20 entries in `recent_rounds`
+and the first non-passing round in `first_issue` if present. Read the original
+board's receipts with `GET /api/team-test-cases`, using `view=round`, `key`,
+`serial`, `task_id` and a one-based `round`.
+
+- Add `page_size` (1–100) for saved summaries in ascending order. Use
+  `next_round` as the next starting round until the field is absent.
+- Omit `page_size` for a single round and its evidence. For personal scripts,
+  pass `next_log_cursor` back as `log_cursor` on the same task and round for
+  another page of up to 100 log entries. Keep cursors as decimal strings.
+  Continue using the command receipts from the first response.
+
 See [team workstation configuration](../modules/platform-integration.md#团队用例与测试工位).
 
 With a personal TitanX connection, the owner can author team cases without

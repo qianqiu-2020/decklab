@@ -94,7 +94,7 @@ func TestCaseDebugNativeMCP(t *testing.T) {
 			}
 		case "/api/task-start", "/api/task":
 			if body != nil {
-				if body["script_sha256"] != digest || body["case"] != float64(42) {
+				if body["script_sha256"] != digest || body["case"] != float64(42) || body["rounds"] != float64(500) {
 					t.Error("lost approval or case id")
 				}
 				runs.Add(1)
@@ -159,9 +159,15 @@ func TestCaseDebugNativeMCP(t *testing.T) {
 	call(token, "run_team_test_case", object{"case_id": 42, "targets": []object{{
 		"device": "port", "connection_id": "link", "request_id": "case-debug-batch",
 	}}}, false)
+	run["rounds"] = 1001
+	call(token, "run_team_test_case", run, false)
+	run["rounds"] = 500
 	call(token, "run_team_test_case", run, true)
 	call(token, "get_task", object{"request_id": "case-run-1"}, true)
 	call(token, "get_team_test_round", object{"device": "port", "task_id": task, "round_number": 1}, true)
+	call(token, "get_team_test_round", object{"device": "port", "task_id": task, "round_number": 500, "page_size": 100}, true)
+	call(token, "get_team_test_round", object{"device": "port", "task_id": task, "round_number": 500, "log_cursor": "9007199254740993"}, true)
+	call(token, "get_team_test_round", object{"device": "port", "task_id": task, "round_number": 500, "page_size": 101}, false)
 	run["script_sha256"] = revision
 	if result := call(token, "run_team_test_case", run, false); !strings.Contains(result, "board") || !strings.Contains(result, "script_sha256") || !strings.Contains(result, "pc") {
 		t.Fatal("expected separate guidance for board and pc scripts")

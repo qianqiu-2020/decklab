@@ -35,6 +35,7 @@ export interface TeamRound {
   round: {round?: number; task_case_id?: number | string; started_at?: string; ended_at?: string};
   commands?: TeamCommand[];
   logs?: string[];
+  next_log_cursor?: string;
   script?: {stdin_size?: number; script_preview?: string; matched_digest?: boolean; stdin_sha256?: string};
   script_url?: string;
   serial?: {data?: string; limited?: boolean};
@@ -48,6 +49,9 @@ export interface RoundInspection {
   note: string;
   commands?: string[];
   evidence?: TeamRound;
+  logPages?: string[];
+  loadingLogs?: boolean;
+  logError?: string;
   download?: {url: string; label: string};
   serial?: {raw: string; preview: string};
   retry?: boolean;

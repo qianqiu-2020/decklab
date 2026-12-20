@@ -161,6 +161,12 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     await until(() => evaluate("document.getElementById('team-view-host-script')?.checkVisibility()"), 'preview host script');
     await evaluate("document.getElementById('team-view-host-script').click()");
     await until(() => evaluate("teamNode('detail').textContent.includes('echo sample')"), 'verify host script');
+    assert.deepEqual(await evaluate(`(() => {
+      const input = teamNode('detail').querySelector('input[name="rounds"]');
+      const valid = [500,1000,1001].map(n => {input.value = String(n); return input.checkValidity();});
+      input.value = '1';
+      return valid;
+    })()`), [true,true,false], 'the reviewed personal host script supports long plans');
     assert.equal(await evaluate("teamFixture.starts.length"), 0, 'preview has no side effects');
     await evaluate('delete teamFixture.override');
     await evaluate(`teamNode('list').querySelector('button').click()`);
@@ -343,6 +349,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   assert.equal(await evaluate(`!!teamNode('local-visual')`), false);
   await evaluate(`teamFixture.override={};teamNode('list').querySelector('button').click()`);
   await until(() => evaluate(`teamNode('local-visual')?.checkVisibility()`), 'local run option');
+  assert.equal(await evaluate(`teamNode('detail').querySelector('input[name="rounds"]').max`), '100', 'visual limit');
   assert.equal(await evaluate(`teamNode('local-visual').disabled`), false, 'DeckLab is offered next to TitanX');
   assert.ok(await evaluate(`!document.querySelector('.tx-personal-logs[open]') &&
     teamNode('list').querySelector('[aria-current=true]').textContent.includes('画板绘制直线') &&

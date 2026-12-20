@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"time"
+
+	"decklab/mcp-gateway/internal/teamrounds"
 )
 
 // PCDispatch contains references only. Neither an uploaded script nor a
@@ -24,7 +26,7 @@ func (p *Platform) PublishedPCScript(ctx context.Context, m *Mapping, d PCDispat
 	id := d.PlanID()
 	if p == nil || !p.personal || m == nil || m.serial == "" || m.Code != m.Device ||
 		!slotPattern.MatchString(m.Code) || id == 0 || !jobID.MatchString(d.Job) || positive(d.Ref, 19) == 0 ||
-		!validDefinitionCode(d.Code) || d.Round < 1 || d.Round > 100 || len(d.Digest) != 64 {
+		!validDefinitionCode(d.Code) || d.Round < 1 || d.Round > teamrounds.ScriptLimit || len(d.Digest) != 64 {
 		return "", badPlan
 	}
 	board, err := p.personalBoard(ctx, m)
@@ -131,7 +133,7 @@ func (d PCDispatch) verifyRound(jobs []object, device string) (bool, error) {
 		return true, nil
 	}
 	times, total, status := number(found["times"]), number(found["totalRounds"]), number(found["status"])
-	if times < int64(d.Round) || times > 100 || total < 0 || total > int64(d.Round) || (status != 2 && status != 5) {
+	if times < int64(d.Round) || times > teamrounds.ScriptLimit || total < 0 || total > int64(d.Round) || (status != 2 && status != 5) {
 		return false, badPlan
 	}
 	return status == 5 || total < int64(d.Round), nil

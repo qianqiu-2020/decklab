@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/teamrounds"
 )
 
 func roundSummary(row object) object {
@@ -65,7 +67,8 @@ func (s *Station) caseRound(r request) (object, error) {
 		return nil, problem(404, "该板卡没有此任务")
 	}
 	serial := v.serial()
-	reply, e := s.registry.Receipt(r.ctx, stationtask.ReceiptQuery{Actor: r.actor, TaskID: &id, Serial: &serial, HideBatches: !r.owner})
+	team := r.path == "team-test-cases"
+	reply, e := s.registry.Receipt(r.ctx, stationtask.ReceiptQuery{TeamArchive: team, Actor: r.actor, TaskID: &id, Serial: &serial, HideBatches: !r.owner})
 	if e != nil {
 		return nil, e
 	}
@@ -74,15 +77,21 @@ func (s *Station) caseRound(r request) (object, error) {
 		return nil, problem(404, "该板卡没有此任务")
 	}
 	result := decodeCase(t.Result)
-	team := r.path == "team-test-cases"
 	if team != (result["source"] == "titanx") || t.Kind != "board-test" && !(team && t.Kind == "team-plan") {
 		return nil, problem(404, "该板卡没有此用例任务")
 	}
-	recent, _ := result["recent_rounds"].([]any)
-	var row object
-	if !team {
-		row = child(result, "first_issue")
+	if team {
+		row, page, err := teamRoundSelection(t, result, n, r.q)
+		if err != nil || page != nil {
+			return page, err
+		}
+		if row == nil && !(t.Kind == "team-plan" && t.State == "running" && result["personal"] == true && result["execution_mode"] == "ai_visual") {
+			return nil, problem(404, "该任务尚无此轮回执")
+		}
+		return s.teamRound(r, v, t, result, row, n)
 	}
+	recent, _ := result["recent_rounds"].([]any)
+	row := child(result, "first_issue")
 	if caseRoundNumber(row) != n {
 		row = nil
 		for _, raw := range recent {
@@ -94,17 +103,14 @@ func (s *Station) caseRound(r request) (object, error) {
 		}
 	}
 	owner := stationartifact.Owner{Actor: r.actor, Serial: &serial}
-	if row == nil && !team && text(result, "report_artifact_id") != "" {
+	if row == nil && text(result, "report_artifact_id") != "" {
 		row, e = s.archivedRound(r.ctx, owner, t.ID, text(result, "report_artifact_id"), n)
 		if e != nil {
 			return nil, e
 		}
 	}
-	if row == nil && !(team && t.Kind == "team-plan" && t.State == "running" && result["personal"] == true && result["execution_mode"] == "ai_visual") {
+	if row == nil {
 		return nil, problem(404, "该任务尚无此轮回执")
-	}
-	if team {
-		return s.teamRound(r, v, t, result, row, n)
 	}
 	out := object{"task_id": t.ID, "serial": serial, "round": row, "serial_artifact": nil}
 	artifact := text(row, "serial_artifact_id")
@@ -134,6 +140,61 @@ func (s *Station) caseRound(r request) (object, error) {
 	}
 	return out, nil
 }
+
+// The original task/actor and board have already been checked. A summary
+// page reads only the stored receipt, never logs or live platform state.
+func teamRoundSelection(t *stationtask.TaskReceipt, result object, n int, q url.Values) (object, object, error) {
+	size := 0
+	if q.Has("page_size") {
+		raw := q.Get("page_size")
+		size, _ = strconv.Atoi(raw)
+		if size < 1 || size > teamrounds.StandardLimit || strconv.Itoa(size) != raw || q.Has("log_cursor") {
+			return nil, nil, problem(400, "轮次分页每页可读 1 到 100 轮，不能同时指定日志游标")
+		}
+	}
+	recent, _ := result["recent_rounds"].([]any)
+	total := len(recent)
+	get := func(i int) object {
+		for _, raw := range recent {
+			row, _ := raw.(object)
+			if caseRoundNumber(row) == i {
+				return row
+			}
+		}
+		return nil
+	}
+	if result["total_rounds"] != nil {
+		var d stationtask.TeamDetails
+		count, e := intField(result, "total_rounds", 0, teamrounds.StandardLimit+1, teamrounds.ScriptLimit)
+		if e != nil || json.Unmarshal(t.Flash, &d) != nil || d.NativeTeam.Rounds != int(count) ||
+			!d.Archive.Valid(int(count)) || d.NativeTeam.Phase != "terminal" ||
+			result["platform_plan"] != "DeckLab-"+t.ID || fmt.Sprint(result["platform_task_id"]) != fmt.Sprint(d.NativeTeam.PlatformID) {
+			return nil, nil, problem(502, "原任务的轮次归档与计划不符")
+		}
+		total, get = int(count), d.Archive.Row
+	}
+	if size == 0 {
+		return get(n), nil, nil
+	}
+	if n > total {
+		return nil, nil, problem(404, "该任务尚无此轮回执")
+	}
+	last := min(n+size-1, total)
+	rows := make([]object, 0, last-n+1)
+	for i := n; i <= last; i++ {
+		row := get(i)
+		if row == nil {
+			return nil, nil, problem(404, "该任务尚无此轮回执")
+		}
+		rows = append(rows, roundSummary(row))
+	}
+	page := object{"task_id": t.ID, "serial": t.BoardTargets[0], "total_rounds": total, "rounds": rows}
+	if last < total {
+		page["next_round"] = last + 1
+	}
+	return nil, page, nil
+}
+
 func caseArtifact(record *stationartifact.Record, id, serial string) bool {
 	return record != nil && record.TaskID != nil && *record.TaskID == id && record.Direction == "download" && record.State == "available" && record.Serial == serial
 }
@@ -255,6 +316,21 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 			out["target"] = target
 		}
 	}
+	if r.q.Has("log_cursor") {
+		cursor := r.q.Get("log_cursor")
+		if cursor == "" || visual || p == nil || p.PersonalPlanURL(result) == "" {
+			return nil, problem(400, "请使用原个人脚本计划的日志游标")
+		}
+		lines, _, next, err := p.PersonalLogPage(r.ctx, row["job_id"], row["task_case_id"], n, code, nil, cursor)
+		if err != nil {
+			return nil, err
+		}
+		out["logs"] = lines
+		if next != "" {
+			out["next_log_cursor"] = next
+		}
+		return out, nil
+	}
 	warnings := []string{}
 	commands := []object{}
 	known := map[string]bool{}
@@ -366,6 +442,12 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 		var limited bool
 		if visual {
 			logs, limited, e = p.VisualLogs(r.ctx, row, n, code)
+		} else if p.Personal() {
+			var next string
+			logs, limited, next, e = p.PersonalLogPage(r.ctx, row["job_id"], row["task_case_id"], n, code, nil, "")
+			if next != "" {
+				out["next_log_cursor"] = next
+			}
 		} else {
 			logs, limited, e = p.Logs(r.ctx, row["job_id"], row["task_case_id"], n, code)
 		}
@@ -376,7 +458,7 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 			warnings = append(warnings, e.Error())
 		} else {
 			out["logs"] = logs
-			if limited {
+			if limited && out["next_log_cursor"] == nil {
 				warnings = append(warnings, "平台日志预览最多显示前 100 条，每条最多 8192 字符。")
 			}
 		}

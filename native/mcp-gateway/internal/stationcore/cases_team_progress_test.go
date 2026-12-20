@@ -191,3 +191,28 @@ func TestTeamProgressRequiresAcknowledgement(t *testing.T) {
 		})
 	}
 }
+
+func TestPersonalLongPlanStoppedOnPlatform(t *testing.T) {
+	for _, status := range []int{-2, -3} {
+		platform := &progressPlan{personal: true, status: status}
+		terminal := 0
+		p := teamProgress{total: 1000, write: func(q stationtask.TeamRun) error {
+			switch q.Action {
+			case "progress":
+			case "terminal":
+				if q.PlatformID != 42 || q.PlatformStatus == nil || *q.PlatformStatus != status {
+					t.Fatal(q)
+				}
+				terminal++
+			default:
+				t.Fatal("unexpected platform mutation", q.Action)
+			}
+			return nil
+		}}
+		err := p.startAndWait(t.Context(), t.Context(), platform, 42)
+		if err == nil || errors.Is(err, context.Canceled) != (status == -2) || p.terminal != status || terminal != 1 ||
+			len(platform.cancelled) != 0 || !slices.Equal(platform.started, []int64{42}) {
+			t.Fatal("wrong outcome for a plan stopped in TitanX", status, err, terminal, platform)
+		}
+	}
+}

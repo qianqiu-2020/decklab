@@ -25,20 +25,81 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
   let archived: LocalRoundEvidence | undefined;
   let inspection: RoundInspection | null = null;
   let logRequest: AbortController | null = null;
+  const pageSize = 20;
+  let pageRequest: AbortController | null = null;
+  let page: {start:number; end:number; rows:Round[]} | undefined;
+  let pageError = '';
   const active = () => task?.state === 'running' || task?.state === 'queued';
 
   function paintInspector() {
     const view = inspection;
-    mount(h(RoundEvidence, {view, states, prefix, copy:copyText && (() => {
+    mount(h(RoundEvidence, {view, states, prefix, logs:next => {
+      if (!task || !view?.row || view !== inspection || !view.evidence || logRequest) return;
+      const pages = view.logPages || [], cursor = view.evidence.next_log_cursor;
+      if (next ? !cursor : !pages.length) return;
+      void inspectTeamRound(view, view.row, task.id, view.note, next ? [...pages, cursor!] : pages.slice(0,-1));
+    }, copy:copyText && (() => {
       if (view === inspection && view?.serial && copyText(view.serial.raw, true)) copied();
     }), retry:() => { if (view === inspection) void inspectRound(view?.row, true); }}), inspectorHost);
   }
 
-  function paintRounds(taskId: string, rows: Round[]) {
-    mount(h(RoundList, {taskId, rows, selected:round?.round, choose:row => { void inspectRound(row); }}), roundsHost);
+  function paintRounds() {
+    if (!task) return;
+    const result = task.result || {};
+    const total = result.source === 'titanx' ? result.total_rounds || 0 : 0;
+    mount(h(RoundList, {taskId:task.id, rows:page?.rows || recentRounds(result), selected:round?.round,
+      page:total > pageSize ? {total, start:page?.start || total-pageSize+1, end:page?.end || total,
+        busy:!!pageRequest, error:pageError, jump:n => { void loadPage(n,total); }} : undefined,
+      choose:row => {
+        pageRequest?.abort();
+        pageRequest = null;
+        pageError = '';
+        paintRounds();
+        void inspectRound(row);
+      }}), roundsHost);
+  }
+
+  async function loadPage(n: number, total: number) {
+    if (!task || !Number.isSafeInteger(n) || n < 1 || n > total || pageRequest) return;
+    const taskId = task.id, target = scope();
+    const end = total - Math.floor((total-n)/pageSize) * pageSize;
+    const start = Math.max(1,end-pageSize+1);
+    const request = pageRequest = new AbortController();
+    const params = new URLSearchParams({...target, view:'round', task_id:taskId,
+      round:String(start), page_size:String(end-start+1)});
+    const current = () => visible() && request === pageRequest && task?.id === taskId &&
+      scope().serial === target.serial && scope().connection_id === target.connection_id;
+    pageError = '';
+    paintRounds();
+    try {
+      const response = await fetch('/api/team-test-cases?' + params, {signal:request.signal});
+      const data = await response.json();
+      if (!current()) return;
+      if (!response.ok) throw new Error(data.error || '读取本轮回执失败');
+      if (data.task_id !== taskId || data.serial !== target.serial || data.total_rounds !== total ||
+          !Array.isArray(data.rounds) || data.rounds.length !== end-start+1 ||
+          data.rounds.some((row:Round,i:number) => row?.round !== start+i)) throw new Error('回执与所选轮次不匹配');
+      const rows: Round[] = data.rounds.reverse();
+      page = {start,end,rows};
+      roundsHost.scrollTop = 0;
+      void inspectRound(rows[end-n]);
+      const selected = roundsHost.querySelector('[data-round="' + n + '"]');
+      if (selected) roundsHost.scrollTop = Math.max(0,selected.getBoundingClientRect().bottom - roundsHost.getBoundingClientRect().bottom);
+    } catch (error) {
+      if (current()) pageError = taskError(error).message;
+    } finally {
+      if (request === pageRequest) {
+        pageRequest = null;
+        paintRounds();
+      }
+    }
   }
 
   function clear(note?: string) {
+    pageRequest?.abort();
+    pageRequest = null;
+    page = undefined;
+    pageError = '';
     task = null;
     round = undefined;
     archived = undefined;
@@ -49,8 +110,8 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
   function render(run: BoardTask) {
     if (task?.id !== run.id) clear();
     task = run;
-    const rows = recentRounds(run.result || {});
-    paintRounds(run.id, rows);
+    const rows = page?.rows || recentRounds(run.result || {});
+    paintRounds();
     if (!logRequest || !round) void inspectRound(rows.find(row => row.round === round?.round) || round || rows[0]);
   }
 
@@ -72,15 +133,28 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
     return visible() && inspection === view && request === logRequest && !request.signal.aborted;
   }
 
-  async function inspectTeamRound(view: RoundInspection, row: Round, taskId: string, summary: string) {
+  async function inspectTeamRound(view: RoundInspection, row: Round, taskId: string, summary: string, pages?: string[]) {
     const request = logRequest = new AbortController();
     const params = new URLSearchParams({...scope(), view:'round', task_id:taskId, round:String(row.round)});
+    if (pages) {
+      if (pages.length) params.set('log_cursor', pages[pages.length-1]);
+      view.loadingLogs = true;
+      view.logError = '';
+      paintInspector();
+    }
     try {
       const response = await fetch('/api/team-test-cases?' + params, {signal:request.signal});
       const data: TeamRound = await response.json();
       if (!currentInspection(view, request)) return;
       if (!response.ok) throw new Error(data.error || '读取本轮回执失败');
       if (data.round.round !== undefined && data.round.round !== row.round) throw new Error('回执与所选轮次不匹配');
+      if (pages && view.evidence) {
+        if (data.round.round !== row.round || data.next_log_cursor && pages.includes(data.next_log_cursor))
+          throw new Error('回执与所选轮次不匹配');
+        view.logPages = pages;
+        view.evidence = {...view.evidence, logs:data.logs, next_log_cursor:data.next_log_cursor};
+        return;
+      }
       const channels = [...new Set((data.commands || []).filter(step => step.round === row.round)
         .map(step => ({'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'}[step.kind])))];
       view.note = [summary, '计划 ' + view.platformTaskId,
@@ -91,11 +165,21 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
       paintInspector();
     } catch (error) {
       if (!currentInspection(view, request)) return;
+      if (pages) {
+        view.logError = taskError(error).message;
+        return;
+      }
       view.note = taskError(error).message;
       view.retry = true;
       paintInspector();
     } finally {
-      if (request === logRequest) logRequest = null;
+      if (request === logRequest) {
+        logRequest = null;
+        if (pages && view === inspection) {
+          view.loadingLogs = false;
+          paintInspector();
+        }
+      }
     }
   }
 
@@ -109,7 +193,7 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
     const signature = JSON.stringify([task?.id, row, id, active(), archived?.serial_error, result.serial_artifact_error]);
     if (!retry && inspection?.signature === signature) return;
     const view: RoundInspection = {row:row || undefined, signature, note:''};
-    if (task) paintRounds(task.id, recentRounds(result));
+    paintRounds();
     if (!row || !task) {
       view.note = active() ? '等待首轮结果' : '暂无可查看的轮次';
       resetInspector(view);

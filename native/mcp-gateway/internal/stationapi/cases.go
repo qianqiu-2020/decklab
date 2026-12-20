@@ -75,6 +75,13 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 			path = local
 		}
 		q = Object{"view": "round", "round": args["round_number"], "task_id": args["task_id"]}
+		if name == "get_team_test_round" {
+			for _, key := range []string{"page_size", "log_cursor"} {
+				if args[key] != nil {
+					q[key] = args[key]
+				}
+			}
+		}
 	case "list_team_test_cases":
 		q = Object{"view": "cases", "name": str(args, "name"), "page": args["page"]}
 	case "get_team_test_case":

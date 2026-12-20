@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"decklab/mcp-gateway/internal/teamrounds"
 )
 
 const maxTeamResultBytes = 64 << 10
@@ -19,32 +21,33 @@ var staleTeamRun = &QueueFailure{409, "TitanX team run or platform plan changed"
 var busyTeamRun = &QueueFailure{423, "board operation or recovery hold is active"}
 
 type teamRunRequest struct {
-	Action         string          `json:"action"`
-	Actor          string          `json:"actor"`
-	TaskID         string          `json:"task_id"`
-	RequestID      string          `json:"request_id"`
-	InputDigest    string          `json:"input_digest"`
-	Serial         string          `json:"serial"`
-	ConnectionID   string          `json:"connection_id"`
-	ClientID       string          `json:"client_id"`
-	CaseID         int64           `json:"case_id"`
-	Rounds         int             `json:"rounds"`
-	PlatformDevice string          `json:"platform_device"`
-	PlatformOrigin string          `json:"platform_origin"`
-	Delegated      *bool           `json:"delegated"`
-	Active         int             `json:"active"`
-	Limit          int             `json:"limit"`
-	Closing        bool            `json:"closing"`
-	Result         json.RawMessage `json:"result"`
-	Progress       json.RawMessage `json:"progress"`
-	PlatformID     int64           `json:"platform_id"`
-	PlatformStatus *int            `json:"platform_status"`
-	Error          string          `json:"error"`
-	Completed      *bool           `json:"completed"`
-	Cancelled      bool            `json:"cancelled"`
-	AttemptID      string          `json:"attempt_id"`
-	Reason         string          `json:"reason"`
-	WorkerActive   *bool           `json:"worker_active"`
+	Archive        *teamrounds.Archive `json:"round_archive,omitempty"`
+	Action         string              `json:"action"`
+	Actor          string              `json:"actor"`
+	TaskID         string              `json:"task_id"`
+	RequestID      string              `json:"request_id"`
+	InputDigest    string              `json:"input_digest"`
+	Serial         string              `json:"serial"`
+	ConnectionID   string              `json:"connection_id"`
+	ClientID       string              `json:"client_id"`
+	CaseID         int64               `json:"case_id"`
+	Rounds         int                 `json:"rounds"`
+	PlatformDevice string              `json:"platform_device"`
+	PlatformOrigin string              `json:"platform_origin"`
+	Delegated      *bool               `json:"delegated"`
+	Active         int                 `json:"active"`
+	Limit          int                 `json:"limit"`
+	Closing        bool                `json:"closing"`
+	Result         json.RawMessage     `json:"result"`
+	Progress       json.RawMessage     `json:"progress"`
+	PlatformID     int64               `json:"platform_id"`
+	PlatformStatus *int                `json:"platform_status"`
+	Error          string              `json:"error"`
+	Completed      *bool               `json:"completed"`
+	Cancelled      bool                `json:"cancelled"`
+	AttemptID      string              `json:"attempt_id"`
+	Reason         string              `json:"reason"`
+	WorkerActive   *bool               `json:"worker_active"`
 }
 
 type teamRunReply struct {
@@ -53,9 +56,10 @@ type teamRunReply struct {
 }
 
 type teamRunDetails struct {
-	AttemptID        string      `json:"attempt_id"`
-	NativeTeam       teamRunPlan `json:"native_team"`
-	RecoveryRequired bool        `json:"recovery_required,omitempty"`
+	Archive          *teamrounds.Archive `json:"round_archive,omitempty"`
+	AttemptID        string              `json:"attempt_id"`
+	NativeTeam       teamRunPlan         `json:"native_team"`
+	RecoveryRequired bool                `json:"recovery_required,omitempty"`
 }
 
 type teamRunPlan struct {
@@ -101,7 +105,7 @@ func (d teamRunPlan) resources() []string {
 
 func (d teamRunPlan) valid() bool {
 	if !validRegistrySerial(d.Serial) || !teamText(d.ConnectionID, 80) || !teamText(d.PlatformDevice, 512) ||
-		!desktopDigest.MatchString(d.PlatformOrigin) || d.CaseID <= 0 || d.Rounds < 1 || d.Rounds > 100 {
+		!desktopDigest.MatchString(d.PlatformOrigin) || d.CaseID <= 0 || d.Rounds < 1 || d.Rounds > teamrounds.ScriptLimit || d.Rounds > teamrounds.StandardLimit && !d.Delegated {
 		return false
 	}
 	switch d.Phase {
@@ -138,6 +142,9 @@ func teamText(value string, limit int) bool {
 func validateTeamRun(req teamRunRequest) error {
 	if req.Actor != "web" && !boardGrantActor.MatchString(req.Actor) || req.Action == "recover" && req.Actor != "web" {
 		return &QueueFailure{403, "TitanX team run requires the operator or a registered agent"}
+	}
+	if req.Archive != nil && (req.Action != "finish" || req.Result != nil) {
+		return invalidTeamRun
 	}
 	if len(req.Result) > maxTeamResultBytes || len(req.Progress) > 8192 ||
 		req.Error != "" && !teamText(req.Error, 2048) || req.ClientID != "" && !teamText(req.ClientID, 80) {
@@ -182,7 +189,7 @@ func validateTeamRun(req teamRunRequest) error {
 			} `json:"stages"`
 		}
 		if !canonicalRegistryFields(req.Progress, "") || json.Unmarshal(req.Progress, &p) != nil ||
-			p.Done == nil || p.Total == nil || *p.Done < 0 || *p.Done > *p.Total || *p.Total > 100 ||
+			p.Done == nil || p.Total == nil || *p.Done < 0 || *p.Done > *p.Total || *p.Total > teamrounds.ScriptLimit ||
 			!teamText(p.Phase, 80) || len(p.Stages) > 16 {
 			return invalidTeamRun
 		}
@@ -431,7 +438,7 @@ func updateTeamResult(row *teamRunRow, raw json.RawMessage, creating bool) error
 	}
 	// Old plans did not record the script target. Never infer one from
 	// the currently published case or from the board command channel.
-	if raw, ok := next["target"]; ok {
+	if raw, ok := next["target"]; ok || creating && p.Rounds > teamrounds.StandardLimit {
 		var target, digest string
 		if json.Unmarshal(raw, &target) != nil || target != "board" && target != "pc" ||
 			string(next["personal"]) != "true" || next["visual_sha256"] != nil || next["execution_mode"] != nil ||
@@ -451,7 +458,8 @@ func updateTeamResult(row *teamRunRow, raw json.RawMessage, creating bool) error
 				return staleTeamRun
 			}
 		case "recent_rounds", "completed_rounds":
-			if p.Phase != "terminal" || p.PlatformStatus == nil || *p.PlatformStatus != 2 {
+			if p.Phase != "terminal" || p.PlatformStatus == nil || p.Rounds > teamrounds.StandardLimit ||
+				*p.PlatformStatus != 2 && row.Result["target"] == nil {
 				return staleTeamRun
 			}
 		default:
@@ -649,11 +657,16 @@ func advanceTeamRun(ctx context.Context, tx *sql.Tx, req teamRunRequest, row tea
 		if err := updateTeamResult(&row, req.Result, false); err != nil {
 			return teamRunReply{}, err
 		}
+		if req.Archive != nil {
+			if err := row.storeArchive(req.Archive); err != nil {
+				return teamRunReply{}, err
+			}
+		}
 		state := "failed"
 		success := req.Completed != nil && *req.Completed ||
 			req.Completed == nil && req.Error == "" && !req.Cancelled && p.Phase == "terminal" && *p.PlatformStatus == 2
 		if success {
-			if p.Phase != "terminal" || *p.PlatformStatus != 2 || !teamRunPassed(row.Result, p.Rounds) ||
+			if p.Phase != "terminal" || *p.PlatformStatus != 2 || !row.passed() ||
 				req.Cancelled || req.Error != "" {
 				return teamRunReply{}, staleTeamRun
 			}
@@ -669,7 +682,42 @@ func advanceTeamRun(ctx context.Context, tx *sql.Tx, req teamRunRequest, row tea
 	return reply, writeTeamResult(ctx, tx, req.TaskID, row.Result, now)
 }
 
-func teamRunPassed(result map[string]json.RawMessage, expected int) bool {
+// Store long plans in the same transaction as the final state. The public
+// result stays bounded even when every round has a log and timestamps.
+func (row *teamRunRow) storeArchive(a *teamrounds.Archive) error {
+	p := row.Details.NativeTeam
+	if p.Phase != "terminal" || !p.Delegated || string(row.Result["personal"]) != "true" ||
+		row.Result["target"] == nil || !a.Valid(p.Rounds) {
+		return invalidTeamRun
+	}
+	completed, first := 0, 0
+	for i, state := range a.States {
+		if state == "passed" {
+			completed++
+		} else if first == 0 {
+			first = i + 1
+		}
+	}
+	recent := make([]map[string]any, 0, teamrounds.Recent)
+	for n := p.Rounds - teamrounds.Recent + 1; n <= p.Rounds; n++ {
+		recent = append(recent, a.Row(n))
+	}
+	row.Details.Archive = a
+	row.Result["total_rounds"], _ = json.Marshal(p.Rounds)
+	row.Result["completed_rounds"], _ = json.Marshal(completed)
+	row.Result["recent_rounds"], _ = json.Marshal(recent)
+	if first > 0 {
+		row.Result["first_issue"], _ = json.Marshal(a.Row(first))
+	}
+	return nil
+}
+
+func (row *teamRunRow) passed() bool {
+	expected, result := row.Details.NativeTeam.Rounds, row.Result
+	if expected > teamrounds.StandardLimit {
+		// completed_rounds is computed from every validated archive entry.
+		return row.Details.Archive != nil && string(result["completed_rounds"]) == strconv.Itoa(expected)
+	}
 	var completed int
 	var rounds []struct {
 		Number int    `json:"round"`

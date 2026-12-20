@@ -4092,7 +4092,7 @@
     },
     {
       "name": "get_team_test_round",
-      "description": "Read one round of your TitanX task on this board. Use top-level case_id for case details and reruns, and case_code for authoring. Never use round.task_case_id as a catalogue ID. Older receipts can lack case_id. Visual plans may only log a start until the run ends. Use plan_url for live viewing and replay when available. Wait for a final receipt when pending is true. Completed rounds can include serial logs, commands and output. Check command_redacted and output_redacted for withheld wireless credentials. Personal plans can include plan_url. For personal scripts use the recorded target (board or pc) and script_sha256 when present. Older receipts can lack target.",
+      "description": "Read one round of your TitanX task on this board. To list saved summaries without command output or logs, set page_size and start at round_number, then follow next_round. For more personal script logs, keep the same round_number and pass next_log_cursor as log_cursor without page_size. Use top-level case_id for case details and reruns, and case_code for authoring. Never use round.task_case_id as a catalogue ID. Older receipts can lack case_id. Visual plans may only log a start until the run ends. Use plan_url for live viewing and replay when available. Wait for a final receipt when pending is true. Completed rounds can include serial logs, commands and output. Check command_redacted and output_redacted for withheld wireless credentials. Personal plans can include plan_url. For personal scripts use the recorded target (board or pc) and script_sha256 when present. Older receipts can lack target.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -4112,7 +4112,19 @@
           },
           "round_number": {
             "type": "integer",
-            "title": "Round Number"
+            "title": "Round Number",
+            "minimum": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Return only this many round summaries at most, starting at round_number."
+          },
+          "log_cursor": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "description": "Read the next log page of the same personal script round."
           }
         },
         "additionalProperties": false,
@@ -4180,7 +4192,7 @@
     },
     {
       "name": "run_team_test_case",
-      "description": "Dispatch one TitanX case for 1–100 rounds on this board. The plan requests 7 days total across all rounds. Individual command timeouts still apply. Select a project code from case.projects in get_team_test_case. Use connection_id from list_devices. Check case.target in get_team_test_case. For board omit both script_sha256 and visual_sha256 even when a digest is displayed. For a personal ai_visual case supply visual_sha256 from get_team_test_case. TitanX controls the desktop and can complete initial setup and create a test account. Personal pc scripts run on the workstation. Owners and all-device or single-board maintainers must check the script and pass its script_sha256. A debugger may run only the exact pc case and script_sha256 the owner selected when granting access. Confirm the intended changes first. Query get_task with the same request_id after a lost reply. For a batch (no debug grants or host scripts), replace single-target fields with targets=[{device,connection_id,request_id}]. Use distinct request IDs and poll get_task per result. TitanX schedules scripts and records results. For reviewed personal ai_visual, choose this tool for TitanX or start_visual_case_run for DeckLab. Never submit both automatically.",
+      "description": "Dispatch one TitanX case on this board. Personal script plans support 1–1000 rounds. Visual and lab plans support 1–100. For long plans use get_team_test_round with page_size to read all saved rounds. The plan requests 7 days total across all rounds. Individual command timeouts still apply. Select a project code from case.projects in get_team_test_case. Use connection_id from list_devices. Check case.target in get_team_test_case. For board omit both script_sha256 and visual_sha256 even when a digest is displayed. For a personal ai_visual case supply visual_sha256 from get_team_test_case. TitanX controls the desktop and can complete initial setup and create a test account. Personal pc scripts run on the workstation. Owners and all-device or single-board maintainers must check the script and pass its script_sha256. A debugger may run only the exact pc case and script_sha256 the owner selected when granting access. Confirm the intended changes first. Query get_task with the same request_id after a lost reply. For a batch (no debug grants or host scripts), replace single-target fields with targets=[{device,connection_id,request_id}]. Use distinct request IDs and poll get_task per result. TitanX schedules scripts and records results. For reviewed personal ai_visual, choose this tool for TitanX or start_visual_case_run for DeckLab. Never submit both automatically.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -4209,6 +4221,8 @@
           "rounds": {
             "type": "integer",
             "title": "Rounds",
+            "minimum": 1,
+            "maximum": 1000,
             "default": 1
           },
           "visual_sha256": {

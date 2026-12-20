@@ -145,6 +145,12 @@ class ContractSnapshotTest(unittest.TestCase):
         self.assertEqual(script['properties']['board_sn']['maxLength'], 128)
         self.assertNotIn('board_sn', script['required'])
         run = tools['run_team_test_case']['inputSchema']
+        self.assertEqual(run['properties']['rounds']['minimum'], 1)
+        self.assertEqual(run['properties']['rounds']['maximum'], 1000)
+        receipt = tools['get_team_test_round']['inputSchema']
+        self.assertTrue({'page_size', 'log_cursor'}.isdisjoint(receipt['required']))
+        self.assertEqual(receipt['properties']['page_size']['maximum'], 100)
+        self.assertEqual(receipt['properties']['log_cursor']['type'], 'string')
         self.assertNotIn('script_sha256', run['required'])
         self.assertEqual(run['properties']['script_sha256']['pattern'], '^[0-9a-f]{64}$')
         self.assertNotIn('project', run['required'])

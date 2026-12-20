@@ -11,6 +11,7 @@ import (
 	"regexp"
 
 	"decklab/mcp-gateway/internal/stationshell"
+	"decklab/mcp-gateway/internal/teamrounds"
 )
 
 const titanxTaskTarget = `(EXISTS (SELECT 1 FROM task_board_targets b WHERE b.task_id=t.id AND b.serial=?) OR
@@ -33,7 +34,7 @@ type PCRound struct {
 func (r *PCRound) valid() bool {
 	return r != nil && desktopDigest.MatchString(r.Origin) && desktopDigest.MatchString(r.Digest) &&
 		r.PlanID > 0 && serialCaseIdentifier.MatchString(r.JobID) && serialCaseIdentifier.MatchString(r.CaseRef) &&
-		serialCaseIdentifier.MatchString(r.CaseCode) && r.Round >= 1 && r.Round <= 100
+		serialCaseIdentifier.MatchString(r.CaseCode) && r.Round >= 1 && r.Round <= teamrounds.ScriptLimit
 }
 
 // Store the single-use receipt in the same transaction as the lease check.
