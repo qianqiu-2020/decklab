@@ -39,6 +39,7 @@ const commandKinds = ['adb-command', 'ssh-command', 'serial-command'];
 const commandStates = {checking:'正在核对 USB 和板卡身份', exited:'已收到退出回执',
   'auth-failed':'SSH 登录被拒绝，命令未执行', 'timed-out':'等待超时，板端结果未知',
   cancelled:'已停止等待，板端结果未知', unconfirmed:'未收到完整回执，请查看串口',
+  'input-discarded':'已清理临时输入文件，本步未执行', 'input-unconfirmed':'临时输入文件清理未确认，请核对原任务',
   rejected:'命令未执行', unavailable:'执行通道暂不可用'};
 
 function latestCommand(task: Task) {
@@ -65,7 +66,10 @@ function formatCommandOutput(value: CommandReceipt, channel: 'stdout' | 'stderr'
 function commandStatus(task: Task, latest: CommandReceipt, transport: string) {
   const state = task.state === 'interrupted' && latest.state === 'running' ? 'unconfirmed' : latest.state;
   const waitStatus = task.kind === 'serial-command' && serialWaitLabel(latest.wait_rx_bytes);
-  const receiptStatus = waitStatus || (task.kind === 'serial-command' && state === 'checking' ?
+  const verifying = task.kind === 'serial-command' && task.progress?.phase === 'verifying-command';
+  const receiptStatus = waitStatus || (verifying && active(task) ? '正在核对板端拼好的命令，本步尚未执行'
+    : verifying && task.outcome === 'not-issued' && state === 'checking' ? '命令未执行'
+    : task.kind === 'serial-command' && state === 'checking' ?
     (task.targets?.[0]?.serial === '' ? '正在核对串口连接' : '正在核对串口和板卡身份')
     : state === 'running' ? '等待 ' + transport + ' 回执'
     : state === 'disconnected' ? transport + ' 已断开，板端结果未知' : lookup(commandStates, state));

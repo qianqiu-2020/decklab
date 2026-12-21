@@ -3,7 +3,10 @@
 package stationcore
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -12,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
@@ -147,12 +151,9 @@ func TestSerialUploadTimeoutRetainsOriginalBoard(t *testing.T) {
 
 func (f *apiFixture) serialFrame(t *testing.T, task, dir string, transfer bool) string {
 	t.Helper()
-	end := "}\r"
+	var raw string
 	if transfer {
-		end = "unset __decklab_transfer __decklab_transfer_nl\r"
-	}
-	raw := strings.ReplaceAll(f.readWire(t, task, end), "\r", "\n")
-	if transfer {
+		raw = strings.ReplaceAll(f.readWire(t, task, "unset __decklab_transfer __decklab_transfer_nl\r"), "\r", "\n")
 		if !strings.HasPrefix(raw, "__decklab_transfer=''") {
 			t.Fatal("unexpected transfer helper")
 		}
@@ -160,6 +161,13 @@ func (f *apiFixture) serialFrame(t *testing.T, task, dir string, transfer bool) 
 		b, e := exec.CommandContext(t.Context(), "/bin/sh", "-c", raw+`printf %s "$__decklab_transfer"`).Output()
 		if e != nil {
 			t.Fatal(e)
+		}
+		raw = string(b)
+	} else {
+		payload := f.stagedProbe(t, task, false)
+		b, err := exec.CommandContext(t.Context(), "/bin/sh", "-c", `printf '%b' "$1"`, "sh", payload).Output()
+		if err != nil {
+			t.Fatal(err)
 		}
 		raw = string(b)
 	}
@@ -238,4 +246,235 @@ func TestSerialCommandWithFile(t *testing.T) {
 			f.expect(t, "")
 		})
 	}
+}
+
+// Use the actual assignments, shell printf and execute line. No command
+// can create the sentinel before the collector matches the current nonce.
+func TestSerialVerifiedShell(t *testing.T) {
+	for _, shell := range []string{"/bin/sh", "/bin/bash"} {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			f := apiStation(t, false)
+			dir := t.TempDir()
+			args := f.serialArgs(t)
+			body := strings.Repeat("abc 中文 ' $ % \\ ", 23)
+			args["command"] = "printf %s " + stationshell.Quote(body) + " > observed\nprintf done"
+			id := f.submitFile(t, args)
+			f.readWire(t, id, "\r")
+			start := time.Now()
+			f.v.feed(t, "\r\n# ")
+			wire := f.readWireTimeout(t, id, "\"$__decklab_command\"\r", 12*time.Second)
+			if strings.Contains(wire, "eval ") || time.Since(start) < time.Duration(len(wire)/32)*10*time.Millisecond {
+				t.Fatal("unverified or unpaced command")
+			}
+			for _, line := range strings.Split(wire, "\r") {
+				if len(line) > 190 {
+					t.Fatal("long line", len(line))
+				}
+			}
+			row := child(f.call(t, "task?id="+id, nil, 200), "task")
+			if child(row, "progress")["phase"] != "verifying-command" || child(row, "result", "serial_receipt")["started_at"] != nil {
+				t.Fatal("staging counted as execution", row["outcome"])
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, shell)
+			cmd.Dir = dir
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cmd.Wait() })
+			if _, err = io.WriteString(in, strings.ReplaceAll(wire, "\r", "\n")); err != nil {
+				t.Fatal(err)
+			}
+			reader := bufio.NewReader(out)
+			if line, e := reader.ReadString('\n'); e != nil || line != "\n" {
+				t.Fatal("missing check prefix", e)
+			}
+			line, e := reader.ReadString('\n')
+			if e != nil || !strings.HasPrefix(line, "__SD_CHECK_") {
+				t.Fatal("no shell check", e)
+			}
+			if _, err = os.Stat(filepath.Join(dir, "observed")); !os.IsNotExist(err) {
+				t.Fatal("executed during check")
+			}
+			// Neither an echo nor the same bytes under an older nonce count.
+			f.v.feed(t, wire+"\n"+strings.Replace(line, "__SD_CHECK_", "__SD_CHECK_stale", 1))
+			f.expect(t, "")
+			f.v.feed(t, "\n"+line)
+			trigger := f.readWire(t, id, "\r")
+			if trigger != stationshell.RunProbe+"\r" {
+				t.Fatal("wrong execution line")
+			}
+			if _, err = io.WriteString(in, strings.ReplaceAll(trigger, "\r", "\n")); err != nil {
+				t.Fatal(err)
+			}
+			if err = in.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reply, e := io.ReadAll(reader)
+			if e != nil {
+				t.Fatal(e)
+			}
+			f.v.feed(t, string(reply))
+			done := f.waitJob(t, id)
+			receipt := child(done, "result", "serial_receipt")
+			data, e := os.ReadFile(filepath.Join(dir, "observed"))
+			if done["state"] != "completed" || receipt["stdout"] != "done" || receipt["exit_code"] != float64(0) || e != nil || string(data) != body {
+				t.Fatal("shell or journal changed the payload", done["state"], done["error"], e)
+			}
+			if f.submitFile(t, args) != id {
+				t.Fatal("duplicate launch")
+			}
+			f.expect(t, "")
+		})
+	}
+}
+
+func TestSerialVerifiedInput(t *testing.T) {
+	for _, mode := range []string{"ok", "damage", "cancel", "partial-exit"} {
+		t.Run(mode, func(t *testing.T) {
+			f := apiStation(t, false)
+			dir := t.TempDir()
+			if e := os.Mkdir(filepath.Join(dir, "shell-cases"), 0700); e != nil {
+				t.Fatal(e)
+			}
+			payload := strings.Repeat("#", 1347) + "\n"
+			source := f.stageNamed(t, "titanx-case-script", []byte(payload))
+			args := f.serialArgs(t)
+			args["command"] = "file='/tmp/shell-cases/sample.sh'\nif [ ! -f \"$file\" ]; then { cat > \"$file\"; }; fi\n#" + strings.Repeat("a", 440)
+			args["stdin_artifact"] = source["id"]
+			args["titanx"] = object{"job_id": "fixture", "command_id": "stage", "case_code": "SAMPLE", "round": 1}
+			id := f.submitFile(t, args)
+			f.readWire(t, id, "\r")
+			f.v.feed(t, "\r\n# ")
+			for range 3 {
+				f.v.feed(t, f.serialFrame(t, id, dir, true))
+			}
+			switch mode {
+			case "damage":
+				f.stagedProbe(t, id, true)
+				// The mismatch allows only the original input's checked removal.
+				f.v.feed(t, f.serialFrame(t, id, dir, true))
+			case "cancel":
+				f.readWireTimeout(t, id, "\"$__decklab_command\"\r", 9*time.Second)
+				f.call(t, "task-cancel", object{"id": id}, 200)
+			default:
+				reply := f.serialFrame(t, id, dir, false)
+				if mode == "ok" {
+					f.v.feed(t, reply)
+				} else {
+					f.v.feed(t, strings.Repeat("x", 5277))
+				}
+			}
+			row := f.waitJob(t, id)
+			result := child(row, "result")
+			rc := child(result, "serial_receipt")
+			step := child(row, "progress")["phase"]
+			if child(rc, "stdin_transfer")["sha256"] != source["sha256"] || rc["stdin_size"] != float64(len(payload)) {
+				t.Fatal("lost verified input", row["state"], row["error"])
+			}
+			staged, e := os.ReadFile(filepath.Join(dir, "shell-cases", "sample.sh"))
+			temp, err := os.ReadFile(filepath.Join(dir, filepath.Base(text(rc, "stdin_path"))))
+			if mode == "cancel" {
+				if err != nil || string(temp) != payload {
+					t.Fatal("uncertain input changed", err)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatal("unexpected temporary file", err)
+			}
+			if mode == "cancel" || mode == "damage" {
+				if !os.IsNotExist(e) || step != "verifying-command" || rc["exit_code"] != nil || rc["started_at"] != nil || rc["wait_rx_bytes"] != nil {
+					t.Fatal("unverified input executed or counted as sent", step, row["outcome"])
+				}
+			} else if e != nil || string(staged) != payload {
+				t.Fatal("wrong staged script", e)
+			}
+			switch mode {
+			case "damage":
+				if row["state"] != "failed" || row["outcome"] != "not-issued" || row["error"] != stationtask.SerialCommandMismatch || rc["state"] != "input-discarded" || result["cleanup_confirmed"] != true {
+					t.Fatal("damaged command result", row["state"], row["outcome"], row["error"], rc["state"])
+				}
+			case "cancel":
+				if row["outcome"] != "unknown" || rc["state"] != "input-unconfirmed" || result["cleanup_confirmed"] != false {
+					t.Fatal("unverified cleanup lost", row["state"], row["outcome"], row["error"], rc["state"])
+				}
+			case "partial-exit":
+				if step != "waiting-probe-response" || row["outcome"] != "unknown" || rc["state"] != "unconfirmed" || rc["wait_rx_bytes"] != float64(5277) || rc["exit_code"] != nil || result["cleanup_confirmed"] != false {
+					t.Fatal("staging bytes confused with exit", row["outcome"], rc["wait_rx_bytes"])
+				}
+			case "ok":
+				if row["state"] != "completed" || rc["exit_code"] != float64(0) || result["cleanup_confirmed"] != true {
+					t.Fatal("did not confirm exit", row["error"])
+				}
+			}
+			if id != f.submitFile(t, args) {
+				t.Fatal("replayed command")
+			}
+			f.expect(t, "")
+		})
+	}
+}
+
+func TestSerialVerifiedCaseTimeout(t *testing.T) {
+	f := apiStation(t, false)
+	a := f.changeMode(t, f.a, "port")
+	item := child(f.call(t, "board-test-cases", object{"name": "串口校验", "timeout": 2, "commands": []object{{"command": "printf one\nprintf two"}}}, 200), "case")
+	f.v.feed(t, "\r\n# ")
+	awaitBytes(t, a, "\r\n# ")
+	args := serialCaseArgs(a, item)
+	id := text(child(f.call(t, "task-start", args, 202), "task"), "id")
+	f.readWire(t, id, "\"$__decklab_command\"\r")
+	row := f.waitJob(t, id)
+	rc := child(row, "result", "serial_receipt")
+	if row["state"] != "failed" || row["outcome"] != "not-issued" || row["error"] != stationtask.SerialCheckTimeout || child(row, "progress")["phase"] != "verifying-command" || rc["exit_code"] != nil || rc["wait_rx_bytes"] != nil || rc["started_at"] != nil {
+		t.Fatal("check timeout recorded as a dispatched command", row["state"], row["outcome"], row["error"])
+	}
+	f.expect(t, "")
+}
+
+// A reconnect while waiting for the variable must not let either the
+// previous shell or the new attachment receive an execute line.
+func TestSerialVerifiedReconnect(t *testing.T) {
+	opts, first := prepareAPIStation(t, false, 0)
+	port := virtualPort(t, opts.Directory, "other")
+	f := openAPIStation(t, opts, first)
+	a := f.changeMode(t, f.s.ports["other"], "port")
+	item := child(f.call(t, "board-test-cases", object{"name": "串口重连", "timeout": 10, "commands": []object{
+		{"command": "echo first"}, {"command": "printf two\nprintf three"}}}, 200), "case")
+	port.feed(t, "\r\n# ")
+	awaitBytes(t, a, "\r\n# ")
+	id := text(child(f.call(t, "task-start", serialCaseArgs(a, item), 202), "task"), "id")
+	serialCaseReply(t, f, port, id, "echo first", "first", 0)
+	reader := *f
+	reader.v = port
+	reader.readWire(t, id, "\"$__decklab_command\"\r")
+	if err := os.Remove(filepath.Join(opts.Directory, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Scan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	row := f.waitJob(t, id)
+	rc := child(row, "result", "serial_receipt")
+	steps := child(rc, "local_case")["steps"].([]any)
+	if row["state"] == "completed" || child(row, "progress")["phase"] != "verifying-command" ||
+		steps[0].(object)["exit_code"] != float64(0) || steps[1].(object)["started_at"] != nil || rc["wait_rx_bytes"] != nil {
+		t.Fatal("wrong disconnect evidence", row["state"], row["error"])
+	}
+	reader.v = virtualPort(t, opts.Directory, "other")
+	if err := f.s.Scan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if next := f.s.ports["other"]; next == nil || next.id == a.id {
+		t.Fatal("reused stale connection")
+	}
+	reader.expect(t, "")
 }

@@ -38,19 +38,26 @@ func (j *job) stageSerialInput(c console, input *commandInput, receipt, result o
 
 // On pre-dispatch failure clean only the path this task verified. The
 // staging directory uses its own ownership cookie. Never glob for siblings.
-func (j *job) discardSerialInput(c console, plan *filePlan, receipt, result object) error {
+func (j *job) discardSerialInput(c console, plan *filePlan, receipt, result object, safeToWrite bool) error {
+	// A partial staging line can still be in the shell editor. Never
+	// append a cleanup command to it or claim that the file was removed.
+	clean := safeToWrite && j.removeSerialInput(c, plan, receipt)
+	delete(receipt, "started_at")
+	receipt["finished_at"] = epoch()
+	if clean {
+		receipt["state"], result["cleanup_confirmed"] = "input-discarded", true
+		return j.change("discard-input", result, "")
+	}
+	receipt["state"], result["cleanup_confirmed"] = "input-unconfirmed", false
+	return j.change("retain", result, "")
+}
+
+func (j *job) removeSerialInput(c console, plan *filePlan, receipt object) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(j.ctx), 8*time.Second)
 	defer cancel()
 	f := stationshell.Quote(plan.destination.path)
 	digest := stationshell.Quote(text(receipt, "stdin_sha256"))
 	check := "if [ ! -L " + f + " ]; then if [ ! -e " + f + " ]; then echo SD_OK=1; elif [ -f " + f + " ]; then h=$(sha256sum < " + f + `) && [ "${h%% *}" = ` + digest + " ] && rm -f " + f + " && echo SD_OK=1; fi; fi"
 	reply, e := c.transferLink().Eval(ctx, check, 5*time.Second)
-	delete(receipt, "started_at")
-	receipt["finished_at"] = epoch()
-	if e == nil && !plan.cleanupUnknown && strings.TrimSpace(reply) == "SD_OK=1" {
-		receipt["state"], result["cleanup_confirmed"] = "input-discarded", true
-		return j.change("discard-input", result, "")
-	}
-	receipt["state"], result["cleanup_confirmed"] = "input-unconfirmed", false
-	return j.change("retain", result, "")
+	return e == nil && !plan.cleanupUnknown && strings.TrimSpace(reply) == "SD_OK=1"
 }

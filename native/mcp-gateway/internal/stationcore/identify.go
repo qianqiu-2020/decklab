@@ -138,9 +138,10 @@ func (j *job) runIdentify() error {
 	return j.change("complete", result, "")
 }
 
-// Pace the long identification script for UARTs with limited receive
-// buffers. Verify the actual assembled bytes, not the terminal's input
-// echo, before allowing the separate execute line. Never replay a write.
+var errProbeMismatch = problem(502, "serial probe delivery mismatch")
+
+// Assemble data on a slow UART, then check the shell variable against the
+// original framed bytes. A terminal echo cannot authorize the execute line.
 func (c console) stageProbe(script, nonce string) error {
 	// A 9600 baud console needs several seconds in each direction.
 	ctx, stop := context.WithTimeout(c.ctx, 30*time.Second)
@@ -184,7 +185,7 @@ func (c console) stageProbe(script, nonce string) error {
 		return err
 	}
 	if !match {
-		return problem(502, "serial probe delivery mismatch")
+		return errProbeMismatch
 	}
 	return nil
 }
@@ -223,15 +224,17 @@ func (j *job) readIdentity(p profile, marker string) (object, stationuart.Identi
 	}
 	// The simulated terminal decodes whole frames without a real shell.
 	c.verifyProbe = !j.s.config.simulated
-	raw, err := c.run(script, 30*time.Second, false, func() error {
-		if e := j.stage("sending-probe"); e != nil {
-			return e
+	// Identification protects the port from the first staging write, even
+	// if the prepared boot marker never reaches its execute line.
+	if err = j.stage("sending-probe"); err != nil {
+		return nil, none, err
+	}
+	if marker != "" {
+		if err = j.change("issue", nil, ""); err != nil {
+			return nil, none, err
 		}
-		if marker != "" {
-			return j.change("issue", nil, "")
-		}
-		return nil
-	}, func() error { return j.stage("waiting-probe-response") })
+	}
+	raw, err := c.run(script, 30*time.Second, false, nil, func() error { return j.stage("waiting-probe-response") })
 	if err != nil {
 		return nil, none, err
 	}

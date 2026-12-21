@@ -6569,6 +6569,25 @@ test('device diagnostics show ADB control and board execution outside serial inp
   assert.doesNotMatch(report, /串口输入占用/);
 });
 
+test('serial readback failures stop before the execute line', async () => {
+  const h = harness();
+  h.take('/api/devices').resolve({devices:[{key:'A',serial:'SN-A',connection_id:'current',alive:true}]});
+  await drain(); h.select('A');
+  const task = {id:'staged',kind:'serial-command',actor:'web',state:'failed',outcome:'not-issued',
+    error:'串口回读与原命令不一致，未发送本步执行指令',
+    progress:{phase:'verifying-command',stages:[{phase:'verifying-command',at_ms:1700000000000}]},
+    result:{serial_receipt:{state:'input-discarded'},cleanup_confirmed:true}};
+  h.take('/api/tasks').resolve({tasks:[task]});
+  await drain();
+  h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
+  h.take('/api/task').resolve({task});
+  await drain();
+  const body = h.get('diagnostics-body').textContent;
+  assert.match(body,/分片发送并回读校验串口命令/);
+  assert.match(body,/未发送本步执行指令/);
+  assert.doesNotMatch(body,/等待串口命令回执|超时前收到|发送探测命令/);
+});
+
 test('serial diagnostics separate no bytes, some bytes and older timeouts without a count', async () => {
   for (const count of [0, 9, undefined]) {
     const h = harness();

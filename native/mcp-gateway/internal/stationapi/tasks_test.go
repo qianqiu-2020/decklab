@@ -184,6 +184,23 @@ func TestTaskListKeepsReceiptIdentityAndFailures(t *testing.T) {
 	}
 }
 
+func TestSerialCheckInListsAndCompactTask(t *testing.T) {
+	for _, state := range []string{"input-discarded", "input-unconfirmed"} {
+		record := Object{"state": state, "command": "sample", "stdin_path": "/tmp/sample"}
+		task := Object{"kind": "serial-command", "error": "readback", "progress": Object{"phase": "verifying-command"},
+			"result": Object{"serial_receipt": record}}
+		row, compact := taskListRow(task), taskView(Object{"task": task}, true)
+		if compact["phase"] != "verifying-command" || obj(row, "progress")["phase"] != "verifying-command" {
+			t.Fatal("missing pre-execution phase")
+		}
+		for _, view := range []Object{row, compact} {
+			if got := obj(obj(view, "result"), "serial_receipt"); len(got) != 1 || got["state"] != state || view["error"] != "readback" {
+				t.Fatal("unexpected execution or private input in summary", got)
+			}
+		}
+	}
+}
+
 func TestSerialWaitEvidenceInListsAndCompactTask(t *testing.T) {
 	for _, n := range []any{nil, json.Number("0"), json.Number("9")} {
 		record := Object{"state": "unconfirmed", "command": "sample"}

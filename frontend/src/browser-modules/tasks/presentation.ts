@@ -4,6 +4,7 @@ import type {ControlRoute, Task, TransferRoute, TransportTask} from './model';
 
 const stages = {...sshRestorePhases, 'checking-probe-settings':'检查探测设置', 'acquiring-console':'获取串口输入权限',
   'sending-slot-reset':'通过串口控制器发送复位', 'waiting-slot-boot':'复位已确认，等待原串口启动',
+  'verifying-command':'分片发送并回读校验串口命令',
   'checking-shell':'确认 shell 提示符或自动登录', 'sending-probe':'发送探测命令',
   'waiting-probe-response':'等待探测命令完整响应', 'reading-probe-result':'解析探测结果',
   'applying-probe-result':'核对身份并保存结果', 'probe-finished':'探测结束',
@@ -104,7 +105,7 @@ export function taskControlTransport(task: TransportTask) {
   return dispatched || confirmed ? controlTransportLabel(control || {provider:result.provider}) : '';
 }
 const stageTransports = {
-  'sending-probe':'串口', 'waiting-probe-response':'串口',
+  'verifying-command':'串口', 'sending-probe':'串口', 'waiting-probe-response':'串口',
   'adbd-running':'串口', 'adbd-not-running':'串口', 'adb-gadget-detached':'串口', 'adb-gadget-configured':'串口',
   'adb-usb-transport-closed':'串口', 'adbd-restart-acknowledged':'串口', 'adbd-restart-unconfirmed':'串口',
   'authenticating-ssh-explicit':'SSH', 'authenticating-ssh-saved':'SSH', 'authenticating-ssh-key':'SSH',

@@ -621,6 +621,8 @@ Windows 只有 COM 名时，默认 `port_addressable=false`。管理员明确启
 
 同时核对占用时，调用 `read_boot(device="k1", connection_id="link1", boot_id="boot-…", offset=8192, include_status=true)` 或 `list_tasks(device="k1", include_status=true)`。返回的 `device_status` 是查询开始时的当前设备快照，含板号、连接、在线状态以及工位提供的公开 `input_owner`。缺少该字段时不能认定空闲。核对占用范围、代次和有效期后再决定是否继续。快照不能作为历史任务的板卡身份或写入授权。`read_boot` 的 `connection_id` 只核对当前连接，`archive_connection` 才选择历史采集。`list_tasks` 的 `connection_id` 仍会筛选任务，在请求状态时还会核对当前连接。
 
+串口任务会先核对带输入文件的包装命令、长命令和多行命令。用原请求号查 `get_task`，简版的 `phase` 或完整版的 `task.progress.phase` 为 `verifying-command` 时，工位正在比对板端拼好的字节。校验不符或超时会停止在这一步，不发送执行指令。`input-discarded` 表示临时输入文件已清理，`input-unconfirmed` 表示还需核对临时文件和原任务占用。只有收到完整退出回执才能按退出码判定结果。`waiting-probe-response` 表示已写出执行指令，正在等待回执。
+
 串口的 `alive=true` 表示工位仍在采集。若 `list_devices`、`read_terminal` 或 `device_status` 中有 `serial_health.no_rx_since`，该连接自一条超时的串口命令发出后还没有收到数据。请查主机串口和 USB 连接，并用 `get_task` 核对原任务。即使 `compact=true`，也能在 `result.serial_receipt.wait_rx_bytes` 看到从开始写出这一条命令到超时的接收字节数。0 表示没有数据，缺少字段表示没有这项统计。收到字节也可能只是回显，不能据此判断执行结果或重发命令。
 
 `send_input` 成功只代表服务收到了输入，不代表命令执行完成。它适合 Buildroot、BusyBox、

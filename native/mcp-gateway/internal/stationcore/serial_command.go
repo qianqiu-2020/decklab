@@ -272,20 +272,24 @@ func (c console) run(command string, timeout time.Duration, transfer bool, befor
 		defer c.a.finishFrame(capture)
 		c.capture = capture.w
 	}
+	if c.verifyProbe {
+		if e := c.stageProbe(command, nonce); e != nil {
+			return "", e
+		}
+		if err := c.ctx.Err(); err != nil {
+			return "", err
+		}
+		command = stationshell.RunProbe + c.a.newline
+	} else {
+		command = stationshell.Frame(command, nonce, c.a.newline, transfer)
+	}
+	// Charge the command to this task only after verification. Its reply
+	// window excludes the echoed data and the shell's delivery check.
 	start := c.raw().cursor()
 	if before != nil {
 		if e := before(); e != nil {
 			return "", e
 		}
-	}
-	if c.verifyProbe {
-		if e := c.stageProbe(command, nonce); e != nil {
-			return "", e
-		}
-		start = c.raw().cursor()
-		command = stationshell.RunProbe + c.a.newline
-	} else {
-		command = stationshell.Frame(command, nonce, c.a.newline, transfer)
 	}
 	if e := c.write(command); e != nil {
 		return "", e
@@ -403,6 +407,7 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 		}
 	}()
 	script := stationshell.Command(command, nonce)
+	checking := false
 	if input.file != nil {
 		plan, e := j.stageSerialInput(c, input, receipt, result, nonce)
 		if e != nil {
@@ -410,7 +415,7 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 		}
 		defer func() {
 			if !issued && !j.s.registry.Lost() {
-				if e := j.discardSerialInput(c, plan, receipt, result); e != nil {
+				if e := j.discardSerialInput(c, plan, receipt, result, !checking); e != nil {
 					err = e
 				}
 			}
@@ -453,14 +458,28 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 	for i := 0; ; i++ {
 		if test != nil {
 			step := &test.Steps[i]
-			started := epoch()
-			step.Started = &started
 			nonce = randomID()
 			script = stationshell.Command(step.Command, nonce)
 		}
+		// Serial file transfer verified stdin, not the wrapper that consumes
+		// it. Also stage long and multi-line commands without a file. Demo
+		// consoles decode a complete frame and do not run a shell.
+		cc := c
+		cc.verifyProbe = !j.s.config.simulated && (input.file != nil || len(script) > 256 || strings.Contains(script, "\n"))
+		if cc.verifyProbe {
+			if err := j.stage("verifying-command"); err != nil {
+				return err
+			}
+			checking = true
+		}
 		var window serialCommandWindow
 		waiting := false
-		answer, e := c.run(script, timeout, false, func() error {
+		answer, e := cc.run(script, timeout, false, func() error {
+			checking = false
+			if test != nil {
+				started := epoch()
+				test.Steps[i].Started = &started
+			}
 			if err := before(); err != nil {
 				return err
 			}
@@ -474,8 +493,20 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 			return nil
 		})
 		if e != nil {
-			if waiting && errors.Is(e, context.DeadlineExceeded) && !a.stopping.Load() {
-				receipt["wait_rx_bytes"] = a.commandTimeout(window)
+			if errors.Is(e, errProbeMismatch) {
+				// The shell answered this check. It is safe to remove only
+				// the verified input, never to send the execute line.
+				checking = false
+				return problem(502, stationtask.SerialCommandMismatch)
+			}
+			if errors.Is(e, context.DeadlineExceeded) && !a.stopping.Load() {
+				if checking {
+					return problem(504, stationtask.SerialCheckTimeout)
+				}
+				if waiting {
+					receipt["wait_rx_bytes"] = a.commandTimeout(window)
+					return problem(504, "串口未收到板端退出回执，请从原串口核对")
+				}
 			}
 			return e
 		}
