@@ -75,7 +75,20 @@
 4. `list_tasks(category="cases")` 查看工位记录。`list_team_test_cases(view="plans")` 按页读取平台分配，可用 `status="running"` 筛选运行中计划，或用 `plan_id` 单查一项。传入板卡与连接时仅看该板。
 5. 启动响应丢失时先按原 `request_id` 查询 `get_task`。刷新或关闭网页不影响已提交的计划。`cancel_task` 阻止后续步骤，当前任务继续收尾，不能用它强停正在写盘的步骤。工位重启、授权失效或意外断线后查看原任务，保留已通过轮次和未确认的操作。确认结果并处理恢复后，再从执行记录复制计划、删去已完成步骤并重新预检。
 
-父任务结束后，`get_task(compact=true)` 在 `result.case_results` 汇总有轮次的用例和刷机步骤。用 `step` 找到原步骤，按 `task_id` 查原任务。用例显示已确认通过的 `completed_rounds`、计划轮数 `total_rounds` 和可用的 `platform_task_id`。刷机显示 `skip_ec`、目标盘、校验方式及已取得的实际结果。双包分别看 `component_results.nor` 和 `component_results.system`。没有 EC 更新时可以没有 `ec_result`。早先通过的轮次仍然计入，整个计划能否通过还要看终态和每一步的要求。
+在每一步首次写入下发意图前，工位会用计划发起人的原授权查设备目录。只有目录明确报告降级、原板号、设备键和连接仍完全匹配且板卡在线时，才会等待 200 毫秒、400 毫秒再查，每步最多额外查两次，单次核对含等待的预算为 5 秒。复查不会延长命令时限、占用换路次数或重发命令。只要本步已经记录过下发意图，后面再遇到目录降级就会停止。
+
+当前步骤看 `progress.dispatch_check`，结束后看 `result.case_results` 或完整的 `result.report`。按 `step` 对齐记录，`directory_retries` 只计额外读取次数，没复查时可省略。正常核对通过的步骤没有这些字段。
+
+| `dispatch_check` | 含义 |
+| --- | --- |
+| `directory-retrying` | 正在复查，等原任务返回 |
+| `directory-recovered` | 已重新核实板卡和授权，用例结果仍以该步回执为准 |
+| `directory-unavailable` | 目录暂不可用或核对超时，已停止下发 |
+| `identity-changed` | 无法唯一匹配原在线板卡和连接，已停止下发 |
+| `authorization-changed` | 原授权失效或访问被拒绝，已停止下发 |
+| `cancelled` | 复查期间收到取消，未继续下发 |
+
+父任务结束后，`get_task(compact=true)` 在 `result.case_results` 汇总有轮次的用例、图形和刷机步骤，以及带有下发核对信息的步骤。用 `step` 找到原步骤，按 `task_id` 查原任务。用例显示已确认通过的 `completed_rounds`、计划轮数 `total_rounds` 和可用的 `platform_task_id`。刷机显示 `skip_ec`、目标盘、校验方式及已取得的实际结果。双包分别看 `component_results.nor` 和 `component_results.system`。没有 EC 更新时可以没有 `ec_result`。早先通过的轮次仍然计入，整个计划能否通过还要看终态和每一步的要求。
 
 首次设置、专用登录或先登录再检查桌面时，主用户和相应板卡的维护者可在图形步骤选择「仅使用已核实的 USB」。将 \`kind="visual"\`、\`stage="team-setup"\`、\`"team-login"\` 或 \`"team-login-desktop"\` 之一与 \`desktop_transport="usb"\` 一起保存。此选项只影响这一步。未填写时沿用原连接策略。原桌面授权、专用账号要求和保存的配置不变。
 

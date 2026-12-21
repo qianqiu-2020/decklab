@@ -58,6 +58,10 @@ func TestCasePlanTransport(t *testing.T) {
 		{"ssh", "completed", "ssh serial serial"},
 		{"missing", "interrupted", "adb"},
 		{"network", "completed", "adb adb"},
+		{"directory-before-intent", "completed", "adb adb"},
+		{"directory-after-command", "failed", "adb"},
+		{"directory-expired", "failed", ""},
+		{"directory-then-lost", "interrupted", "adb"},
 		{"stale", "failed", "adb"},
 		{"exit", "failed", "adb"},
 		{"mismatch", "failed", "adb"},
@@ -75,7 +79,7 @@ func TestCasePlanTransport(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			var log []string
-			claims, released, lookup := 0, 0, 0
+			claims, released, lookup, degraded := 0, 0, 0, 0
 			connection := "link"
 			var original Object
 			s := PlanSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +92,15 @@ func TestCasePlanTransport(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case "/api/devices":
+					before := tc.mode == "directory-before-intent" || tc.mode == "directory-then-lost" || tc.mode == "directory-expired"
+					if claims == 1 && (before && degraded == 0 || tc.mode == "directory-after-command" && len(log) == 1) {
+						if tc.mode == "directory-expired" {
+							time.Sleep(time.Second)
+						}
+						degraded++
+						answer(Object{"devices": []Object{{"key": "demo", "serial": "board", "connection_id": connection, "alive": true, "registry_degraded": true}}})
+						return
+					}
 					recipeDirectory(w, connection)
 				case "/api/capabilities":
 					io.WriteString(w, strings.ReplaceAll(strings.TrimSuffix(durable, "}"), `"adb-command"`, `"adb-command","ssh-command","serial-command"`)+`,"execution_lease":{"supported":true,"resource":"board","scope":"collector"}}`)
@@ -109,14 +122,18 @@ func TestCasePlanTransport(t *testing.T) {
 					}
 					answer(Object{"ok": true, "input_owner": nil})
 				case "/api/board-test-cases":
-					answer(Object{"cases": []Object{{"id": recipeShell, "revision": 2, "name": "portable", "timeout": 12, "commands": []Object{
+					timeout := 12
+					if tc.mode == "directory-expired" {
+						timeout = 1
+					}
+					answer(Object{"cases": []Object{{"id": recipeShell, "revision": 2, "name": "portable", "timeout": timeout, "commands": []Object{
 						{"command": "first", "expected": "fixture-output"}, {"command": "second"}}}}})
 				case "/api/task":
 					lookup++
 					if r.URL.Query().Get("request_id") != original["request_id"] {
 						t.Error("lookup did not follow original")
 					}
-					if tc.mode == "missing" {
+					if tc.mode == "missing" || tc.mode == "directory-then-lost" {
 						w.WriteHeader(404)
 						return
 					}
@@ -142,7 +159,7 @@ func TestCasePlanTransport(t *testing.T) {
 							return
 						case "ssh":
 							original["state"], original["outcome"], receipt["state"] = "failed", "not-issued", "transport-unavailable"
-						case "missing", "network":
+						case "missing", "network", "directory-then-lost":
 							w.WriteHeader(503)
 							return
 						case "exit":
@@ -204,7 +221,29 @@ func TestCasePlanTransport(t *testing.T) {
 			if final["state"] != tc.want || strings.Join(log, " ") != tc.commands || claims == 0 || claims != released {
 				t.Fatalf("lanes %v claims %v releases %v result %v", log, claims, released, final)
 			}
-			if (tc.mode == "network" || tc.mode == "missing") && lookup != 1 {
+			if strings.HasPrefix(tc.mode, "directory-") {
+				row := list(final, "report")[0].(Object)
+				tries, _ := number64(row, "directory_retries")
+				attempts := list(row, "attempts")
+				if tc.mode == "directory-expired" {
+					if len(attempts) != 1 || attempts[0].(Object)["status"] != "not-issued" || final["outcome"] != "not-issued" {
+						t.Fatal(final)
+					}
+				} else if len(attempts) != len(log) {
+					t.Fatal(final)
+				}
+				if degraded != 1 || claims != 1 || obj(final, "progress")["degraded"] != false {
+					t.Fatal(final)
+				}
+				if tc.mode == "directory-after-command" {
+					if tries != 0 || row["dispatch_check"] != "directory-unavailable" || final["outcome"] != "observed" {
+						t.Fatal(final)
+					}
+				} else if tries != 1 || row["dispatch_check"] != "directory-recovered" {
+					t.Fatal(final)
+				}
+			}
+			if (tc.mode == "network" || tc.mode == "missing" || tc.mode == "directory-then-lost") && lookup != 1 {
 				t.Error("lost request not reconciled")
 			}
 			if tc.mode == "auto" || tc.mode == "second" {

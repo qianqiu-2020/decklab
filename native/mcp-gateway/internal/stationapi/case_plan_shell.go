@@ -79,8 +79,7 @@ func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 					}
 				}
 			}
-			left := int(time.Until(deadline).Seconds() + 0.999)
-			if left < 1 {
+			if time.Until(deadline) <= 0 {
 				return errors.New("等待用例执行通路超时")
 			}
 			lane := lanes[n%len(lanes)]
@@ -99,6 +98,12 @@ func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 				if lane != prev {
 					a["switched_from"] = prev
 				}
+			}
+			// Rechecking a degraded directory can consume the remaining budget.
+			left := int(time.Until(deadline).Seconds() + 0.999)
+			if left < 1 {
+				a["status"], a["outcome"], a["finished"] = "not-issued", "not-issued", time.Now().UnixMilli()
+				return errors.New("等待用例执行通路超时")
 			}
 			var output string
 			output, last = r.tryCommand(a, lane, command, min(int(timeout), left))

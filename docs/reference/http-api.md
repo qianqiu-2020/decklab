@@ -325,7 +325,16 @@ Changing the scope requires a new review.
 A 202 response contains `task_id`, `request_id` and `replayed`. Query the
 original `GET /api/task` after a lost response. The `case-plan` task stores
 `result.case_plan` and ordered `result.report` entries with original task or
-visual run IDs. `progress.degraded` flags a retry or route change.
+visual run IDs. `progress.degraded` flags a transport retry or route change.
+
+Before a step's first dispatch intent, only an explicitly degraded directory
+with the same authorized, online board and connection permits up to two extra
+reads. The check has a five-second budget. `progress` and the matching
+`result.report` entry may include `directory_retries` and `dispatch_check`
+(`directory-retrying`, `directory-recovered`, `directory-unavailable`,
+`identity-changed`, `authorization-changed` or `cancelled`). These reads never
+resubmit a command. A step can include a check result without a child ID.
+
 `POST /api/task-cancel` stops further dispatch and leaves an accepted action
 to finish. Reopening the page does not replay any step.
 `POST /api/case-plan-journal` is private to Web and the collector. It only

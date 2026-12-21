@@ -103,6 +103,7 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 如需保留 EC 固件，在相应的刷机步骤传布尔值 `skip_ec=true`。预检时核对每一步的系统镜像、独立固件、目标盘、EC 策略和校验方式。
 按板保留返回的任务号。用 `get_task(compact=true, until="terminal", wait_seconds=45)` 等待进度，仅在需要检查明细时读完整回执。
 终态父任务的 `result.case_results` 可直接查看用例轮数和刷机范围。按步骤中的 `task_id` 查询原始结果。完整记录在 `get_task(compact=false)` 的 `task.result.report`。
+当前步骤的 `progress.dispatch_check` 和终态 `result.case_results[].dispatch_check` 可区分目录复查中（`directory-retrying`）、已恢复（`directory-recovered`）、不可读（`directory-unavailable`）、板卡或连接不符（`identity-changed`）、授权变化（`authorization-changed`）及复查期间取消（`cancelled`）。`directory_retries` 仅统计本步骤首次下发前的额外查询。按原任务号等候，切勿因此重复启动计划。
 响应不明时只查原请求，不能生成新编号重发。取消父任务会阻止后续步骤，当前任务按原流程收尾。
 
 `list_tasks(category="cases")` 按页检索工位回执。`list_team_test_cases(view="plans")` 可查平台直接派发的计划。

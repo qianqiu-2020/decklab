@@ -95,7 +95,7 @@ func (r *planRun) checkpoint(state, outcome, message string) error {
 	progress := Object{"phase": "case-plan", "done": r.done, "total": r.steps, "step": len(r.report), "degraded": r.degraded}
 	if r.row != nil {
 		progress["name"] = r.row["name"]
-		for _, key := range []string{"completed_rounds", "total_rounds", "platform_task_id", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session"} {
+		for _, key := range []string{"dispatch_check", "directory_retries", "completed_rounds", "total_rounds", "platform_task_id", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session"} {
 			if value := r.row[key]; value != nil {
 				progress[key] = value
 			}
@@ -120,14 +120,82 @@ func (r *planRun) checkpoint(state, outcome, message string) error {
 	return nil
 }
 
+// Re-read only an explicitly degraded directory, before this step has a
+// dispatch intent. Select revalidates the original caller on every read.
+// Never restart the step, change the pinned target or retry a child request.
 func (r *planRun) current() error {
 	if r.cancelled {
 		return context.Canceled
 	}
-	next, err := r.session.Select(r.ctx, r.board.Key)
-	if err != nil || next.Key != r.board.Key || next.Serial != r.board.Serial || next.Connection != r.board.Connection ||
-		next.Row["alive"] != true || next.Row["management_mode"] == "port" || next.registryDegraded {
-		return errors.New("授权、连接或板卡身份已变化，已停止下发")
+	stop := func(reason, message string) error {
+		r.row["dispatch_check"] = reason
+		return errors.New(message)
+	}
+	unavailable := func() error {
+		return stop("directory-unavailable", "暂时无法核对设备目录，已停止后续下发")
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+	defer cancel()
+	retries, _ := r.row["directory_retries"].(int)
+	for {
+		next, err := r.session.Select(ctx, r.board.Key)
+		var f *Failure
+		if errors.As(err, &f) {
+			if f.Status == 401 || f.Status == 403 {
+				return stop("authorization-changed", "无法确认计划发起人的原授权，已停止后续下发")
+			}
+			return unavailable()
+		}
+		if err != nil || next.Key != r.board.Key || next.Serial != r.board.Serial || next.Connection != r.board.Connection ||
+			next.Row["alive"] != true || next.Row["management_mode"] == "port" {
+			return stop("identity-changed", "板卡身份或连接与预检不符，已停止后续下发")
+		}
+		if ctx.Err() != nil {
+			return unavailable()
+		}
+		if !next.registryDegraded {
+			if r.row["dispatch_check"] == "directory-retrying" {
+				if err := r.directoryCheckpoint("directory-recovered"); err != nil {
+					return err
+				}
+				if ctx.Err() != nil {
+					return unavailable()
+				}
+			}
+			return nil
+		}
+		if retries >= 2 || r.row["attempts"] != nil {
+			return unavailable()
+		}
+
+		if err := r.directoryCheckpoint("directory-retrying"); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return unavailable()
+		case <-time.After(time.Duration(retries+1) * 200 * time.Millisecond):
+		}
+		retries++
+		r.row["directory_retries"] = retries
+	}
+}
+
+// Check for cancellation on both sides of the wait, before creating any
+// child intent. Rechecking the directory never counts as a transport try.
+func (r *planRun) directoryCheckpoint(status string) error {
+	r.row["dispatch_check"] = status
+	outcome := "not-issued"
+	if r.dispatched {
+		outcome = "observed"
+	}
+	if err := r.checkpoint("running", outcome, ""); err != nil {
+		delete(r.row, "dispatch_check")
+		return err
+	}
+	if r.cancelled {
+		r.row["dispatch_check"] = "cancelled"
+		return context.Canceled
 	}
 	return nil
 }

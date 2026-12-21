@@ -60,6 +60,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
         const a={started:1768022400000,finished:1768022401000,command_index:1};
         report[0].write_result='written';report[0].verify_result='verified';report[0].target_generation='demo-1';
         report[1].os_id='debian';
+        report[1].dispatch_check='directory-recovered';report[1].directory_retries=1;
         report[2].attempts=[{...a,channel:'adb',status:'not-issued',reason:'transport-unavailable',request_id:id+'a'},
           {...a,started:a.started+1000,finished:a.finished+1400,channel:'serial',switched_from:'adb',exit_code:0,status:'completed',task_id:'f'.repeat(24),request_id:id+'b'}];
         const task={id,kind:'case-plan',state:'running',request_id,
@@ -188,6 +189,8 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
   await press('开始执行');
   await waitText(report,'通路不可用');
   await waitText(report,'ADB → 串口');
+  await waitText(report,'设备目录已恢复，板卡和授权核对通过');
+  await waitText(report,'目录复查 1 次');
   const sent=await evaluate('planFixture.start');
   assert.equal(sent.length,2);
   assert.notEqual(sent[0].request_id,sent[1].request_id);
@@ -225,6 +228,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
   await press('查看执行详情','#case-record-detail');
   await waitText(report,'通路不可用');
   await waitText(report,'只复制未执行步骤');
+  await waitText(report,'目录复查 1 次');
   await press('只复制未执行步骤',report);
   await waitText(root,'执行顺序 · 4 步');
   await press('计划 JSON');

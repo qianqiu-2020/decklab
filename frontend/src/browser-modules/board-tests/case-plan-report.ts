@@ -203,7 +203,7 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
           const info=report[i];
           const interrupted=info?.state==='running' && task && !active(task);
           return h('details',{key:row.request_id+i,class:'plan-evidence',open:!!info && (info.state!=='completed' ||
-            info.attempts?.some(a=>a.retry || a.switched_from) || report.length===1)},
+            info.dispatch_check || info.attempts?.some(a=>a.retry || a.switched_from) || report.length===1)},
             h('summary',null,h('strong',null,i+1,'. ',info?.name || stepName(s)),
               h('span',{'data-state':interrupted ? 'interrupted' : info?.state},interrupted ? '中断，待核实' :
                 info ? stateLabel(info.state) : task && active(task) ? '待执行' : '未执行')),
@@ -218,6 +218,11 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
               h('small',null,'SHA-256 ',info?.script_sha256 || s.visual_sha256 || s.catalogue_revision),
             [info?.image,info?.firmware].map((file,k)=>file &&
               h('p',{key:k},k?'固件 ':'系统 ',file.name,' · SHA-256 ',file.sha256)),
+            info?.dispatch_check==='directory-retrying' && !interrupted &&
+              h('p',{class:'plan-warn'},'设备目录暂不可读，正在重新核对'),
+            info?.dispatch_check==='directory-recovered' &&
+              h('p',null,'设备目录已恢复，板卡和授权核对通过'),
+            !!info?.directory_retries && h('small',null,'目录复查 ',info.directory_retries,' 次'),
             info?.message && h('p',null,info.message),
             (info?.ec_state || info?.ec_result) && h('p',null,'EC 回执 · ',flashResult(info.ec_result)),
             info?.release_pending && h('p',{class:'plan-warn'},'板卡归还未确认'),

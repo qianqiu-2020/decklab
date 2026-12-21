@@ -31,6 +31,8 @@ export interface Dispatch {
   started:number; finished?:number; http_status?:number; exit_code?:number; purpose?:string; matched?:boolean;
 }
 export interface Report extends Summary {
+  dispatch_check?:'directory-retrying'|'directory-recovered'|'directory-unavailable'|'identity-changed'|'authorization-changed'|'cancelled';
+  directory_retries?:number;
   session_handoff_confirmed?:boolean; desktop_cleanup_confirmed?:boolean; lease_released?:boolean;
   login_boot_id?:string; login_session?:string;
   desktop_connection?:DesktopConnection;

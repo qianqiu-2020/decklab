@@ -16,7 +16,7 @@ func TestPlanMixedLeasesAndReceipts(t *testing.T) {
 	for _, partial := range []bool{false, true} {
 		t.Run(fmt.Sprintf("partial=%v", partial), func(t *testing.T) {
 			claims, released, remote := 0, 0, 0
-			held := false
+			held, retriedDirectory := false, false
 			tasks := map[string]Object{}
 			var order []string
 			digest := strings.Repeat("a", 64)
@@ -30,6 +30,12 @@ func TestPlanMixedLeasesAndReceipts(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case "/api/devices":
+					if !held && len(order) == 2 && !retriedDirectory {
+						// Transient failure at the first team step, after two confirmed commands.
+						retriedDirectory = true
+						answer(Object{"registry_degraded": true, "devices": []Object{{"key": "demo", "serial": "board", "connection_id": "link", "alive": true}}})
+						return
+					}
 					recipeDirectory(w, "link")
 				case "/api/capabilities":
 					io.WriteString(w, strings.ReplaceAll(strings.TrimSuffix(durable, "}"), "\"adb-command\"", "\"adb-command\",\"board-test\"")+",\"execution_lease\":{\"supported\":true,\"resource\":\"board\",\"scope\":\"collector\"}}")
@@ -134,7 +140,9 @@ func TestPlanMixedLeasesAndReceipts(t *testing.T) {
 			}
 			summary := read(str(parent, "id"), true)
 			rows := list(obj(summary, "result"), "case_results")
-			if len(rows) != 2 || strings.Contains(fmt.Sprint(summary), "attempts") {
+			if len(rows) != 2 || strings.Contains(fmt.Sprint(summary), "attempts") ||
+				!retriedDirectory || rows[0].(Object)["dispatch_check"] != "directory-recovered" ||
+				rows[0].(Object)["directory_retries"] != json.Number("1") || has(rows[1].(Object), "dispatch_check") {
 				t.Fatal("compact parent", summary)
 			}
 			for i, v := range rows {

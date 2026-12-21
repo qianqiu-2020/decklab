@@ -110,7 +110,7 @@ func taskListRow(task Object) Object {
 		"targets", "board_targets", "flash_targets", "plan_url",
 	})
 	if progress := obj(task, "progress"); progress != nil {
-		row["progress"] = fields(progress, []string{"phase", "done", "total", "round", "storage", "partition", "step", "degraded", "name", "completed_rounds", "total_rounds", "channel", "task_id", "run_id", "platform_task_id", "status", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session"})
+		row["progress"] = fields(progress, []string{"phase", "done", "total", "round", "storage", "partition", "step", "degraded", "name", "completed_rounds", "total_rounds", "channel", "task_id", "run_id", "platform_task_id", "status", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session", "dispatch_check", "directory_retries"})
 	}
 	if data := obj(task, "result"); data != nil {
 		summary := fields(data, []string{
@@ -160,10 +160,10 @@ func taskView(result Object, compact bool) Object {
 			var results []Object
 			for _, raw := range list(obj(task, "result"), "report") {
 				step, _ := raw.(Object)
-				if !has(step, "total_rounds") && step["kind"] != "flash" && step["kind"] != "visual" {
+				if !has(step, "total_rounds") && !has(step, "dispatch_check") && step["kind"] != "flash" && step["kind"] != "visual" {
 					continue
 				}
-				entry := fields(step, []string{"step", "kind", "case_id", "case_code", "state", "platform_task_id", "completed_rounds", "total_rounds", "stage", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session"})
+				entry := fields(step, []string{"step", "kind", "case_id", "case_code", "state", "platform_task_id", "completed_rounds", "total_rounds", "stage", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session", "dispatch_check", "directory_retries"})
 				if step["kind"] == "flash" {
 					for _, k := range []string{"target_storage", "skip_ec", "verify", "plan_id", "ec_state", "ec_result", "write_result", "verify_result", "component_results", "boot_result"} {
 						if has(step, k) {
