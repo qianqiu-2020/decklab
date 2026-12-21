@@ -6,9 +6,27 @@
 
 ## [Unreleased]
 
+## [1.19.203] - 2026-12-21
+
+### Added
+
+- 在「用例库 → 测试计划」中把刷机、系统检查、板端脚本、TitanX 用例和 AI 桌面操作排成一个计划。多块板可同时执行，各自按步骤保留结果。网页和 MCP 的 `run_test_plan` 共用预检与执行流程。
+- 执行记录可从工位或单板查看，显示所属计划、执行位置、实际通路及换路记录。查看长测时可按轮号查回执，定位首次异常。
+- 3D 工位新增轻量版打印套件、接口特写、分层接线和抽换托盘预览。可按实际板型估算线长，核对串口、板控、USB 和网口状态。
+
 ### Changed
 
+- 用例统一在「用例」页管理，标明「本地调试」和「TitanX 已收录」。可把本地步骤带入团队用例编辑页，核对后保存。
+- 个人工位的 TitanX 脚本计划最多可执行 1000 轮。图形用例和实验室计划仍为最多 100 轮。
 - DeckLab 新建的 TitanX 个人和实验室计划统一申请 7 天总时限，覆盖全部轮次。工位在此基础上再等待 5 分钟确认结果。单条命令的超时和已有计划保持不变。
+- 首次设置和专用账号登录步骤可为本次运行指定已核实的 USB 桌面。同一计划可在确认会话身份后锁定、恢复或注销专用桌面，并记录交接结果。
+
+### Fixed
+
+- 长串口命令分片下发，执行前核对回读内容。任务区分尚未下发、校验失败和退出结果未知，避免重复执行。
+- 多板并行时，步骤下发前遇到设备目录短暂不可用会重新核对原板、连接和授权。桌面连接失败且确认清理后，归还原预约。
+- 双包刷机分别保留固件和系统的写入回执。预览与实际嵌入式控制器更新范围不一致时停止后续写入。
+- 桌面用例可对照首次设置的中间画面及视频播放的相邻画面。音量用例优先保留两次拖动前的截图，修正满格回拖位置，未恢复原位时保留无结论。
 
 ## [1.19.202] - 2026-12-20
 
@@ -1302,7 +1320,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.202...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.203...HEAD
+[1.19.203]: https://github.com/qianqiu-2020/decklab/compare/v1.19.202...v1.19.203
 [1.19.202]: https://github.com/qianqiu-2020/decklab/compare/v1.19.201...v1.19.202
 [1.19.201]: https://github.com/qianqiu-2020/decklab/compare/v1.19.200...v1.19.201
 [1.19.200]: https://github.com/qianqiu-2020/decklab/compare/v1.19.199...v1.19.200
