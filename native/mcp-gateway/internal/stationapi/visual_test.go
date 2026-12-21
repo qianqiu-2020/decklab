@@ -149,6 +149,45 @@ func TestVisualNativeMCPScope(t *testing.T) {
 	}
 }
 
+func TestVisualNativeMCPVolumeFrames(t *testing.T) {
+	const step = "TX-1-1"
+	run := strings.Repeat("b", 32)
+	var reads atomic.Int32
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.Method != "GET" || q.Get("run_id") != run {
+			t.Error("wrong run")
+		}
+		if reads.Add(1) == 1 && r.URL.Path == "/api/visual-case-run" {
+			json.NewEncoder(w).Encode(Object{"results": []Object{{"id": step,
+				"input_observations": []Object{{"input_index": 1}, {"input_index": 2}, {"input_index": 8}, {"input_index": 9, "frame": Object{"id": "lower"}}},
+				"volume_comparison":  Object{"initial_before_input": 3, "before_input": 4},
+			}}})
+			return
+		}
+		if r.URL.Path != "/api/visual-case-replay" || q.Get("case_id") != step || q.Get("recorded") != "1" || q.Get("before") != "4" || q.Has("frame_id") {
+			t.Error("wrong saved observation")
+		}
+		json.NewEncoder(w).Encode(Object{"frame": Object{"id": "lower"}})
+	})
+	s.actor = "decklab-mcp"
+	record, err := s.Visual(t.Context(), "get_visual_case_run", Object{"run_id": run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := record["results"].([]any)[0].(Object)
+	observation := result["input_observations"].([]any)[3].(Object)
+	args := Object{"run_id": run, "case_id": result["id"], "recorded": true, "before_input": result["volume_comparison"].(Object)["before_input"]}
+	image, err := s.Visual(t.Context(), "get_visual_case_replay", args)
+	if err != nil || image["frame"].(Object)["id"] != observation["frame"].(Object)["id"] {
+		t.Fatal("wrong frame", err)
+	}
+	args["before_input"] = observation["input_index"]
+	if _, err := s.Visual(t.Context(), "get_visual_case_replay", args); err == nil || reads.Load() != 2 {
+		t.Fatal("used an input number as a saved image slot")
+	}
+}
+
 func TestVisualNativeMCPVideoFrames(t *testing.T) {
 	const step = "TX-1-1"
 	run := strings.Repeat("a", 32)

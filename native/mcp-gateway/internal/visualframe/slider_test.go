@@ -51,7 +51,28 @@ func sliderExample(x int, fault string) []byte {
 			}
 		}
 	}
-	if fault == "occluded" {
+	switch fault {
+	case "rounded":
+		// The outer pixel may be background while its mirror on the
+		// opposite side is inside the darker antialiased outline.
+		img.Set(x+8, y-8, color.Gray{254})
+		img.Set(x+7, y-8, color.Gray{230})
+		// The cap blends into the background over the last two columns.
+		if x+10 < right-2 {
+			fill(image.Rect(right-2, y-1, right-1, y+1), color.Gray{211})
+			fill(image.Rect(right-1, y-1, right, y+1), color.Gray{218})
+		}
+	case "ambiguous-cap":
+		fill(image.Rect(x+11, y-9, right+4, y-6), color.Gray{230})
+		fill(image.Rect(right, y-1, right+4, y+1), color.Gray{230})
+		img.Set(right-2, y-1, color.Gray{217})
+		img.Set(right-1, y-1, color.Gray{220})
+	case "broken-cap":
+		img.Set(right-1, y, color.Gray{218})
+	case "missing-rim":
+		img.Set(x+7, y-8, color.Gray{255})
+		img.Set(x+8, y-8, color.Gray{255})
+	case "occluded":
 		img.Set(x+8, y-8, color.Transparent)
 	}
 	var b bytes.Buffer
@@ -61,13 +82,17 @@ func sliderExample(x int, fault string) []byte {
 
 func TestSliderFullReturn(t *testing.T) {
 	first, low := sliderExample(284, ""), sliderExample(100, "")
-	for _, tc := range []string{"full", "short-one", "short-six", "longer", "shorter", "shifted", "other-row", "no-handle", "no-trough", "occluded", "square", "second", "break", "wrong-origin", "wrong-target", "wrong-direction", "out-of-range", "width", "invalid", "uncertain"} {
+	for _, tc := range []string{"full", "rounded", "rounded-short", "ambiguous-cap", "broken-cap", "missing-rim", "short-one", "short-six", "longer", "shorter", "shifted", "other-row", "no-handle", "no-trough", "occluded", "square", "second", "break", "wrong-origin", "wrong-target", "wrong-direction", "out-of-range", "width", "invalid", "uncertain"} {
 		t.Run(tc, func(t *testing.T) {
 			a, b, w := first, low, 320
 			down := [2]image.Point{{282, 46}, {102, 46}}
 			up := [2]image.Point{{102, 46}, {282, 46}}
 			switch tc {
 			case "full":
+			case "rounded":
+				a, b = sliderExample(284, "rounded"), sliderExample(100, "rounded")
+			case "rounded-short":
+				a, b = sliderExample(283, "rounded"), sliderExample(100, "rounded")
 			case "short-one":
 				a = sliderExample(283, "")
 			case "short-six":
@@ -91,10 +116,11 @@ func TestSliderFullReturn(t *testing.T) {
 			}
 			got, changed := SliderReturn(a, b, w, 96, down, up)
 			want := up
-			if tc == "full" {
+			refined := tc == "full" || tc == "rounded"
+			if refined {
 				want = [2]image.Point{{100, 46}, {292, 46}}
 			}
-			if changed != (tc == "full") || got != want {
+			if changed != refined || got != want {
 				t.Fatal("wrong gesture", changed, got, want)
 			}
 		})

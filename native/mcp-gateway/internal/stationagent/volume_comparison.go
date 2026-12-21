@@ -13,8 +13,8 @@ import (
 // Settings may take other inputs, so image ordinals alone are not proof.
 type volumeComparison struct {
 	desktopIdentity
-	drags int
-	shown Object
+	inputs, drags int
+	shown         Object
 }
 
 func (d *DesktopTurn) BindVolumeComparison(parent *DesktopTurn, boot string) error {
@@ -67,7 +67,8 @@ func (d *DesktopTurn) beforeDrag(drag Object) (Object, int) {
 		if f["id"] != drag["frame_id"] {
 			continue
 		}
-		if match != nil || str(f["id"]) == "" || f["id"] == d.frame["id"] || f["width"] != d.frame["width"] || f["height"] != d.frame["height"] {
+		if match != nil || str(f["id"]) == "" || f["id"] == d.frame["id"] || f["width"] != d.frame["width"] || f["height"] != d.frame["height"] ||
+			screen["input_index"] != drag["input_index"] {
 			return nil, 0
 		}
 		match, index = screen, j+1
@@ -79,7 +80,7 @@ func (d *DesktopTurn) beforeDrag(drag Object) (Object, int) {
 // the position of an earlier screenshot without its acknowledged input.
 func (d *DesktopTurn) restoreVolume(op Object) Object {
 	drags := d.volumeDrags(str(d.frame["id"]), str(d.Screenshot["png_base64"]))
-	if len(drags) != 1 || len(d.IntermediateScreenshots) >= 4 || d.retained+len(str(d.Screenshot["png_base64"])) > 6<<20 {
+	if _, fits := d.inputFrameSpace(true); len(drags) != 1 || !fits {
 		return nil
 	}
 	screen, _ := d.beforeDrag(drags[0])
@@ -138,14 +139,21 @@ func (d *DesktopTurn) volumeImages(frame, image64 string) (string, string, Objec
 		first.Min != lower.Min || first.Max.Y != lower.Max.Y || lower.Max.X >= first.Max.X {
 		return "", "", nil
 	}
-	last := slider(d.Screenshot, up, "end_")
+	// A refined drop lands near the outer edge of the handle. Locate
+	// the final fill at the original handle, even when it fell short.
+	requested := obj(drags[1]["requested_input"])
+	target, prefix := up, "end_"
+	if requested != nil {
+		target, prefix = down, ""
+	}
+	last := slider(d.Screenshot, target, prefix)
 	if last.Empty() || first.Min != last.Min || first.Max.Y != last.Max.Y {
 		return "", "", nil
 	}
 	evidence := Object{"initial_before_input": indices[0], "before_input": indices[1], "initial_frame_id": drags[0]["frame_id"],
 		"frame_id": drags[1]["frame_id"], "current_frame_id": frame, "initial_x": first.Max.X - 1, "lower_x": lower.Max.X - 1,
 		"current_x": last.Max.X - 1, "restored": last == first}
-	if requested := obj(drags[1]["requested_input"]); requested != nil {
+	if requested != nil {
 		evidence["restore_drag"] = Object{"requested": requested, "actual": picked(up, "x", "y", "end_x", "end_y"), "request_id": drags[1]["request_id"]}
 	}
 	return images[0], images[1], evidence

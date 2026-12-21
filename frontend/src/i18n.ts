@@ -2987,7 +2987,6 @@
     "实际拖动": "Actual drag",
     "视频画面对照": "Video frame comparison",
     "无计时读数": "No timer reading",
-    "次输入前为调低画面": "input shows the lowered position before the drag",
     "正在准备媒体样例": "Preparing media samples",
     "用例列表": "Case list",
     "用例名称": "Case name",
@@ -3528,6 +3527,10 @@
   function translate(text: string): string {
     if (locale !== 'en') return text;
     if (/^第 \d+ 步$/.test(text)) return text.replace(/^第 (\d+) 步$/, 'Step $1');
+    if (/^第 \d+ 次输入$/.test(text)) return text.replace(/^第 (\d+) 次输入$/, 'Input $1');
+    if (/^第 \d+ 次输入前$/.test(text)) return text.replace(/^第 (\d+) 次输入前$/, 'Before input $1');
+    if (/^第 \d+ 次输入前为调低画面$/.test(text)) return text.replace(/^第 (\d+) 次输入前为调低画面$/, 'Lowered position before input $1');
+    if (/^输入前截图 \d+$/.test(text)) return text.replace(/^输入前截图 (\d+)$/, 'Pre-input screenshot $1');
     if (/^\d+ 步$/.test(text)) return text === '1 步' ? '1 step' : text.replace(/ 步$/, ' steps');
     if (/^运行全部 \d+ 项$/.test(text)) return text.replace(/^运行全部 (\d+) 项$/, 'Run all ($1)');
     if (!pattern) {

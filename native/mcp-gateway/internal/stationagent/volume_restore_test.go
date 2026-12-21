@@ -13,6 +13,7 @@ import (
 	"image/draw"
 	"image/png"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -39,7 +40,7 @@ func TestVolumeRestoreReceipt(t *testing.T) {
 		return base64.StdEncoding.EncodeToString(buf.Bytes())
 	}
 	first, lower := handle(360), handle(100)
-	for _, mode := range []string{"exact", "short", "lost-reply", "unknown", "not-full", "stale", "no-proof", "cap", "cancel"} {
+	for _, mode := range []string{"exact", "navigation", "short", "lost-reply", "unknown", "not-full", "stale", "wrong-index", "no-proof", "cap", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -50,20 +51,31 @@ func TestVolumeRestoreReceipt(t *testing.T) {
 			}
 			images := []string{first, lower, first}
 			if mode == "short" {
-				images[2] = handle(354)
+				// Seven pixels short, outside a search centred at the
+				// refined drop coordinate but near the original handle.
+				images[2] = handle(353)
 			}
 			if mode == "not-full" {
 				images[0] = handle(359)
 			}
-			reads, writes, lookups := 0, 0, 0
+			nav := 0
+			if mode == "navigation" {
+				nav = 7
+			}
+			reads, writes, lookups, clicks := 0, 0, 0, 0
 			var task Object
-			adjusted := mode == "exact" || mode == "short" || mode == "lost-reply" || mode == "unknown"
+			adjusted := mode == "exact" || mode == "navigation" || mode == "short" || mode == "lost-reply" || mode == "unknown"
 			d.Request = func(_ context.Context, path string, q Object, post bool) (Object, error) {
 				switch path {
 				case "/api/desktop/frame":
 					reads++
-					return Object{"frame": Object{"id": fmt.Sprint("f", reads), "width": 400, "height": 60}, "session": Object{"id": "sid", "serial": "board", "provider": "rdp", "boot_id": "boot"}, "png_base64": images[reads-1]}, nil
+					return Object{"frame": Object{"id": fmt.Sprint("f", reads), "width": 400, "height": 60}, "session": Object{"id": "sid", "serial": "board", "provider": "rdp", "boot_id": "boot"}, "png_base64": images[max(0, reads-nav-1)]}, nil
 				case "/api/desktop/input":
+					task = Object{"id": NewID(), "request_id": q["request_id"], "kind": "desktop-input", "state": "completed", "outcome": "acknowledged"}
+					if q["action"] == "click" {
+						clicks++
+						break
+					}
 					writes++
 					wantX, wantEnd := 358, 102
 					if writes == 2 {
@@ -72,10 +84,9 @@ func TestVolumeRestoreReceipt(t *testing.T) {
 							wantX, wantEnd = 100, 368
 						}
 					}
-					if writes > 2 || q["x"] != wantX || q["end_x"] != wantEnd || q["frame_id"] != fmt.Sprint("f", writes) {
+					if writes > 2 || q["x"] != wantX || q["end_x"] != wantEnd || q["frame_id"] != fmt.Sprint("f", nav+writes) {
 						t.Fatal("incorrect input", writes, q)
 					}
-					task = Object{"id": NewID(), "request_id": q["request_id"], "kind": "desktop-input", "state": "completed", "outcome": "acknowledged"}
 					if writes == 2 && (mode == "lost-reply" || mode == "unknown") {
 						return nil, fail(502, "reply lost")
 					}
@@ -101,6 +112,16 @@ func TestVolumeRestoreReceipt(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer turn.Close()
+			for i := 0; i < nav; i++ {
+				d.captureAfter = time.Time{}
+				if _, e := turn.invoke(ctx, "capture_desktop", Object{}); e != nil {
+					t.Fatal(e)
+				}
+				r, err := turn.record(ctx, "click_desktop", Object{"x": 10, "y": 10, "frame_id": d.frame["id"]}, "navigate")
+				if err != nil || r["input_index"] != i+1 {
+					t.Fatal("wrong navigation receipt", r, err)
+				}
+			}
 			for i := 0; i < 2; i++ {
 				d.captureAfter = time.Time{}
 				if _, e = turn.invoke(ctx, "capture_desktop", Object{}); e != nil {
@@ -110,6 +131,8 @@ func TestVolumeRestoreReceipt(t *testing.T) {
 					switch mode {
 					case "stale":
 						turn.events[1]["frame_id"] = "bad"
+					case "wrong-index":
+						turn.events[1]["input_index"] = 7
 					case "no-proof":
 						turn.events[1]["outcome"] = "unknown"
 					case "cap":
@@ -130,14 +153,17 @@ func TestVolumeRestoreReceipt(t *testing.T) {
 					t.Fatal("wrong receipt", e, reply)
 				}
 			}
-			if writes != 2 || (lookups == 1) != (mode == "lost-reply" || mode == "unknown") || d.InputUnconfirmed != (mode == "unknown") {
+			if writes != 2 || clicks != nav || (lookups == 1) != (mode == "lost-reply" || mode == "unknown") || d.InputUnconfirmed != (mode == "unknown") {
 				t.Fatal("unsafe recovery", writes, lookups)
 			}
 			saved, e := chats.Turn(ctx, run, id)
 			if e != nil {
 				t.Fatal(e)
 			}
-			drag := ReplaySteps(objects(saved["events"]))[3]
+			drag := ReplaySteps(objects(saved["events"]))[2*nav+3]
+			if number(drag["input_index"]) != nav+2 {
+				t.Fatal("missing input number", drag)
+			}
 			if adjusted && (number(obj(drag["requested_input"])["x"]) != 102 || number(obj(drag["input"])["end_x"]) != 368 || drag["request_id"] != task["request_id"]) {
 				t.Fatal("missing actual replay", drag)
 			}
@@ -149,6 +175,20 @@ func TestVolumeRestoreReceipt(t *testing.T) {
 				t.Fatal(e)
 			}
 			ev := d.VolumeEvidence()
+			if nav > 0 {
+				if len(d.IntermediateScreenshots) != 4 || ev["initial_before_input"] != 3 || ev["before_input"] != 4 {
+					t.Fatal("lost drag slots", ev)
+				}
+				for slot, index := range []int{1, 2, 8, 9} {
+					screen := d.IntermediateScreenshots[slot]
+					if screen["input_index"] != index || obj(screen["frame"])["id"] != fmt.Sprint("f", index) {
+						t.Fatal("wrong retained input", slot)
+					}
+				}
+			}
+			if mode == "short" && ev["current_x"] != 342 {
+				t.Fatal("short return dropped from comparison", ev)
+			}
 			if adjusted && mode != "unknown" {
 				if ev["restored"] != (mode != "short") || obj(ev["restore_drag"])["request_id"] != task["request_id"] {
 					t.Fatal("wrong evidence", ev)
@@ -156,9 +196,30 @@ func TestVolumeRestoreReceipt(t *testing.T) {
 			} else if ev["restored"] == true || ev["restore_drag"] != nil {
 				t.Fatal("false restore", ev)
 			}
-			if _, err := d.Input(ctx, "drag_desktop", Object{"frame_id": "f3", "x": 102, "y": 30, "end_x": 358, "end_y": 30}); err == nil {
+			if _, err := d.Input(ctx, "drag_desktop", Object{"frame_id": d.frame["id"], "x": 102, "y": 30, "end_x": 358, "end_y": 30}); err == nil {
 				t.Fatal("third drag")
 			}
 		})
+	}
+}
+
+func TestVolumeObservationBudget(t *testing.T) {
+	// Drop only as many navigation images as needed. Never discard the
+	// first drag to make space for the second one, or increase the cap.
+	frame := func(n int) Object { return Object{"png_base64": strings.Repeat("a", n<<20)} }
+	d := &DesktopTurn{IntermediateScreenshots: []Object{frame(1), frame(1), frame(1), frame(3)}, retained: 6 << 20, Screenshot: frame(3)}
+	if _, ok := d.inputFrameSpace(true); ok {
+		t.Fatal("unreviewed drag replaced an observation")
+	}
+	d.volume = &volumeComparison{drags: 1}
+	if _, ok := d.inputFrameSpace(false); ok {
+		t.Fatal("navigation replaced an observation")
+	}
+	if drop, ok := d.inputFrameSpace(true); !ok || drop != 3 {
+		t.Fatal("expected exactly two retained drag images", drop, ok)
+	}
+	d.Screenshot = frame(4)
+	if _, ok := d.inputFrameSpace(true); ok || d.retained != 6<<20 || len(d.IntermediateScreenshots) != 4 {
+		t.Fatal("oversized pair replaced original evidence")
 	}
 }

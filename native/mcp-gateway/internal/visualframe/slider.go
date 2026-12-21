@@ -116,7 +116,11 @@ func handle(img image.Image, fill image.Rectangle) (image.Point, int) {
 		}
 		row := y + sign*(r-2)
 		rim := neutral(img, x, edge)
-		lhs, rhs := neutral(img, x-r+2, row), neutral(img, x+r-2, row)
+		// Even-width handles are centred between x-1 and x. Sample
+		// mirrored pairs so a bright pixel just outside the rim cannot
+		// hide it. Both pixels must still be opaque and neutral.
+		lhs := min(neutral(img, x-r+1, row), neutral(img, x-r+2, row))
+		rhs := min(neutral(img, x+r-2, row), neutral(img, x+r-3, row))
 		if min(rim, lhs, rhs) < 0 || rim > face-14 || neutral(img, x, row) < face-4 || max(lhs, rhs) >= face-2 {
 			return none, 0
 		}
@@ -150,7 +154,16 @@ func fullTrack(img image.Image, fill image.Rectangle, start int, hi image.Point)
 		for x := start; x < end+4; x++ {
 			v := neutral(img, x, y)
 			want := base
-			if x >= end {
+			if x == end-1 {
+				// The last pixel of a rounded cap may blend with the
+				// background. Compare it to its immediate neighbour,
+				// still requiring it to be on the track side of the
+				// contrast midpoint. Never move the expected boundary.
+				if max(v, base)-min(v, base) >= max(v, bg)-min(v, bg) {
+					return false
+				}
+				want = neutral(img, x-1, y)
+			} else if x >= end {
 				want = bg
 			}
 			if v < 0 || v < want-7 || v > want+7 {

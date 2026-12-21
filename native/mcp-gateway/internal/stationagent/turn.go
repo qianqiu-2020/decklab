@@ -466,7 +466,7 @@ func (t *Turn) record(ctx context.Context, name string, args Object, decision st
 			reply["outcome"] = "not-issued"
 		}
 	}
-	trace := picked(reply, "id", "state", "outcome", "request_id", "frame_id", "session_id", "input", "shortcut", "channel", "exit_code", "sid", "controller", "terminal_access", "confirmation")
+	trace := picked(reply, "id", "state", "outcome", "request_id", "frame_id", "session_id", "input", "input_index", "shortcut", "channel", "exit_code", "sid", "controller", "terminal_access", "confirmation")
 	if name == "drag_desktop" && reply["requested_input"] != nil {
 		trace["requested_input"] = reply["requested_input"]
 	}

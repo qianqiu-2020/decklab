@@ -1831,6 +1831,12 @@ with the same authorization as the run. The owner and the device grant that
 started a run can read that run.
 Add `before=1` through `before=4` to fetch a frame recorded before input.
 The case's `input_observations` array identifies the available frames.
+The saved position starts at 1. For reviewed volume steps, the optional
+`input_index` on an observation and its input event identifies the original
+input within the step. The two drag frames take priority over navigation
+within the same four-image, 6 MiB Base64 limit. For example, if the saved
+inputs are 1, 2, 8 and 9, use `before=4` for the image before input 9.
+Older records without `input_index` retain their original ordering.
 
 `GET /api/visual-case-replay?run_id=…&case_id=…` returns the case instructions,
 assertion, result and ordered execution steps. Supply `frame_id` for one

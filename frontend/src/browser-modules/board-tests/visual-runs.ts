@@ -77,7 +77,7 @@ interface VisualResult {
   answer?: string;
   turn_id?: string;
   screenshot?: {id?: string} | true;
-  input_observations?: {frame?: {id?: string}}[];
+  input_observations?: {frame?: {id?: string}; input_index?: number}[];
   desktop_connection?: {provider: string; transport?: string};
   video_comparison?: VideoComparison;
   volume_comparison?: {
@@ -149,8 +149,10 @@ function videoEvidence(runId: string, caseId: string, video: VideoComparison) {
 }
 
 function caseScreenshots(runId: string, caseId: string, result?: VisualResult) {
-  const images = (result?.input_observations || []).map((observation, index) =>
-    ({label:'输入前截图 ' + (index + 1), before:String(index + 1), frame:observation.frame?.id}));
+  const images = (result?.input_observations || []).map((observation, index) => ({
+    label:observation.input_index ? '第 ' + observation.input_index + ' 次输入前' : '输入前截图 ' + (index + 1),
+    before:String(index + 1), frame:observation.frame?.id,
+  }));
   const final = result?.screenshot;
   if (final) images.unshift({label:'最终截图', before:'', frame:final === true ? undefined : final.id});
   return images.length ? h('p', null, images.map(({label, before, frame}, index) => {
@@ -226,6 +228,7 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
         : running ? run.current_case === item.id ? '运行中' : '等待执行' : '未执行';
       const {provider, transport} = row?.desktop_connection || {};
       const volume = row?.volume_comparison;
+      const lowerInput = volume && (row?.input_observations?.[volume.before_input - 1]?.input_index ?? volume.before_input);
       const restore = volume?.restore_drag;
       const live = running && liveTrace?.caseId === item.id ? liveTrace : null;
       const canReplay = row?.turn_id || row?.screenshot || row?.input_observations?.length
@@ -243,7 +246,7 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
         explanation && h('p', null, row?.answer && h('strong', null, '判定依据 · '),
           h('span', {'data-i18n-ignore':''}, explanation)),
         volume && h('p', null, '滑块右端 ',volume.initial_x,' → ',volume.lower_x,' → ',volume.current_x,' px · ',
-          volume.restored ? '已恢复原位' : '未精确恢复', ' · 第 ',volume.before_input,' 次输入前为调低画面'),
+          volume.restored ? '已恢复原位' : '未精确恢复', ' · ', '第 ' + lowerInput + ' 次输入前为调低画面'),
         restore && h('p', null, '请求拖动', ' ', dragCoordinates(restore.requested), h('br', null),
           '实际拖动', ' ', dragCoordinates(restore.actual)),
         row?.video_comparison && videoEvidence(run.run_id, item.id, row.video_comparison),

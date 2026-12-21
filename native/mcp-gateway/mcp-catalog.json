@@ -821,7 +821,7 @@
     },
     {
       "name": "get_visual_case_run",
-      "description": "Read the original graphical run. For reviewed checks, results may include video_comparison with replay frame IDs and model timer readings, or volume_comparison with the observed slider endpoints and any adjusted restore_drag. Verify the verdict and cleanup separately.",
+      "description": "Read the original graphical run. Results may include video_comparison (frame IDs and timer readings) or volume_comparison (slider endpoints and any adjusted restore_drag). input_observations[].input_index identifies the original input when present. Check verdict and cleanup separately.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -884,7 +884,7 @@
     },
     {
       "name": "get_visual_case_replay",
-      "description": "Review a running or archived GUI case with the owner credential or a grant for its board.\n\n        Set frame_id to a replay_frame ID for the original screenshot, including video_comparison.previous or current. Leave recorded unset for these replay frames. Use recorded=true to read the saved result\n        image, optionally by its frame_id or by before_input (1–4). Omit both for the final image.",
+      "description": "Review a live or archived GUI case with the owner credential or a board grant. For replay_frame IDs including video_comparison.previous or current, set frame_id and omit recorded. For saved images set recorded=true and choose frame_id or before_input (1–4, position in input_observations, independent of input_index). Omit both selectors for the final image.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,

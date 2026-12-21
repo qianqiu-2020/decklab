@@ -250,7 +250,11 @@ func (r *registration) saveObservations(id string, result Object, screens []Obje
 		if e != nil {
 			return e
 		}
-		observations = append(observations, Object{"image": name, "frame": screen["frame"]})
+		item := Object{"image": name, "frame": screen["frame"]}
+		if index, ok := screen["input_index"]; ok {
+			item["input_index"] = index
+		}
+		observations = append(observations, item)
 	}
 	result["input_observations"] = observations
 	return nil

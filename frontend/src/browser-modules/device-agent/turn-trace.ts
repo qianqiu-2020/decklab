@@ -19,6 +19,7 @@ export interface ReplayStep {
   frame_id?: string;
   frame?: ReplayFrame;
   input?: ReplayInput;
+  input_index?: number;
   requested_input?: ReplayInput;
   video_comparison?: VideoComparison;
   input_limits?: Record<string, number>;
@@ -79,6 +80,10 @@ export function stepFacts(event: ReplayStep) {
     facts.push((window.DeckLabI18n?.translate(label) || label) + ' #' + previous.index + ' → #' + current.index);
   }
   if (event.frame) facts.push(event.frame.width + ' × ' + event.frame.height);
+  if (event.input_index) {
+    const label = '第 ' + event.input_index + ' 次输入';
+    facts.push(window.DeckLabI18n?.translate(label) || label);
+  }
   if (input && pixel(input.x) && pixel(input.y)) {
     if (event.requested_input) {
       const label = '请求拖动';

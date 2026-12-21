@@ -12,6 +12,8 @@ import (
 	"image"
 	"image/png"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -226,6 +228,35 @@ func TestVisualNativeLiveAndArchived(t *testing.T) {
 	data, _ := json.Marshal(status)
 	if bytes.Contains(data, []byte(str(f.proof, "token"))) {
 		t.Fatal("lease leaked")
+	}
+}
+
+func TestVisualNativeVolumeArchive(t *testing.T) {
+	s := &Service{runs: t.TempDir()}
+	run := uid()
+	if err := os.Mkdir(filepath.Join(s.runs, run), 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := registration{service: s, record: Object{"run_id": run}}
+	result := Object{"id": "VOLUME"}
+	var screens []Object
+	for _, i := range []int{1, 2, 8, 9} {
+		frame := Object{"id": fmt.Sprint("frame-", i), "width": 212, "height": 118}
+		screens = append(screens, Object{"input_index": i, "frame": frame, "png_base64": base64.StdEncoding.EncodeToString(syntheticPNG(byte(i)))})
+	}
+	if err := r.saveObservations("VOLUME", result, screens); err != nil {
+		t.Fatal(err)
+	}
+	obs := rows(result["input_observations"])
+	if len(obs) != 4 || obs[2]["input_index"] != 8 || obs[3]["input_index"] != 9 || obj(evidence(result), "frame-9")["before"] != "4" {
+		t.Fatal("lost original input number or archive position", obs)
+	}
+	raw, frame, err := s.recorded(run, "VOLUME", "4", result)
+	if err != nil || frame["id"] != "frame-9" || !bytes.Equal(raw, syntheticPNG(9)) {
+		t.Fatal("wrong saved frame", frame, err)
+	}
+	if _, _, err := s.recorded(run, "VOLUME", "9", result); err == nil {
+		t.Fatal("archive position outside 1–4")
 	}
 }
 

@@ -178,6 +178,14 @@ func (d *DesktopTurn) Capture(ctx context.Context) (Object, error) {
 	if d.volume != nil && !d.volume.matches(s) {
 		return nil, fail(409, "音量步骤的登录会话或启动已变化")
 	}
+	if d.volume != nil {
+		// Navigation frames may have left the four saved observations.
+		for _, event := range d.Events {
+			if event["frame_id"] == frame["id"] {
+				return nil, fail(409, "未取得新的操作后画面")
+			}
+		}
+	}
 	if d.video != nil && !d.video.matches(s) {
 		return nil, fail(409, "视频步骤的桌面会话或启动已变化")
 	}
@@ -362,15 +370,46 @@ func (d *DesktopTurn) submit(ctx context.Context, payload Object) Object {
 	}
 	return t
 }
+
+// Plan retention before refining a drag. Only the reviewed volume step may
+// displace navigation images. After its first drag, no other input except
+// the return drag is allowed, so the last image is reserved for that drag.
+func (d *DesktopTurn) inputFrameSpace(drag bool) (drop int, fits bool) {
+	if d.Screenshot == nil {
+		return 0, false
+	}
+	size := d.retained + len(str(d.Screenshot["png_base64"]))
+	n := len(d.IntermediateScreenshots)
+	for n >= 4 || size > 6<<20 {
+		if !drag || d.volume == nil || n <= d.volume.drags {
+			return 0, false
+		}
+		n--
+		size -= len(str(d.IntermediateScreenshots[n-d.volume.drags]["png_base64"]))
+		drop++
+	}
+	return drop, true
+}
+
 func (d *DesktopTurn) sendInput(ctx context.Context, op Object) Object {
 	frame := d.frame["id"]
 	d.frame = nil
-	if d.Screenshot != nil && len(d.IntermediateScreenshots) < 4 {
-		size := len(str(d.Screenshot["png_base64"]))
-		if d.retained+size <= 6<<20 {
-			d.IntermediateScreenshots = append(d.IntermediateScreenshots, d.Screenshot)
-			d.retained += size
+	if d.volume != nil {
+		d.volume.inputs++
+	}
+	if drop, fits := d.inputFrameSpace(op["action"] == "drag"); fits {
+		if drop > 0 {
+			end := len(d.IntermediateScreenshots) - d.volume.drags
+			for _, screen := range d.IntermediateScreenshots[end-drop : end] {
+				d.retained -= len(str(screen["png_base64"]))
+			}
+			d.IntermediateScreenshots = slices.Delete(d.IntermediateScreenshots, end-drop, end)
 		}
+		if d.volume != nil {
+			d.Screenshot["input_index"] = d.volume.inputs
+		}
+		d.IntermediateScreenshots = append(d.IntermediateScreenshots, d.Screenshot)
+		d.retained += len(str(d.Screenshot["png_base64"]))
 	}
 	d.Screenshot = nil
 	id := "device-agent-" + NewID()
@@ -386,6 +425,9 @@ func (d *DesktopTurn) sendInput(ctx context.Context, op Object) Object {
 	receipt["session_id"] = d.SessionID
 	receipt["request_id"] = id
 	receipt["frame_id"] = frame
+	if d.volume != nil {
+		receipt["input_index"] = d.volume.inputs
+	}
 	if keys := names(op["keys"]); len(keys) > 0 {
 		chord, special := false, true
 		for _, k := range keys {

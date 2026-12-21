@@ -461,9 +461,11 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 
 已结束的图形用例由工位直接读取原执行记录，执行服务离线时也可查看步骤与回执。
 用 `get_visual_case_replay` 传 `recorded=true` 读取最终截图。读取输入前截图时传入
-`before_input`，序号从 1 开始。也可以把 `result.screenshot.id` 或
+`before_input`，取值为 `result.input_observations` 中从 1 开始的保存位置，最大为 4。也可以把 `result.screenshot.id` 或
 `result.input_observations[].frame.id` 作为 `frame_id`。工具返回保存时的原始 PNG，
-适用范围与该板卡的执行记录相同。既有截图缺少帧编号时仍可按最终截图或输入序号读取。
+适用范围与该板卡的执行记录相同。既有截图缺少帧编号时仍可按最终截图或保存位置读取。
+核准的音量步骤优先保留两次拖动前的截图。`input_index` 记录原输入序号，可能不连续。
+例如第 9 次输入前的图保存在第 4 项时，用 `recorded=true` 和 `before_input=4` 读取。
 
 `list_logs(device=…, limit=2)` 可定位最近两次启动。默认每页 10 项，`limit` 可取 1 至 50。`boots`、`files` 和 `connections` 分别从同一 `offset` 开始，`totals` 给出各自总数。只有需要更早的记录且 `more=true` 时才传回 `offset=next_offset`，已翻完的列表会为空。翻页时若有新记录插入，按原启动 ID、文件名或连接 ID 核对。需要启动在原文件中的字节位置及跨日日期时，传 `compact=false` 读取该页完整字段。已有 `boot_id` 可直接用 `read_boot`。
 

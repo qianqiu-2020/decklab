@@ -39,7 +39,7 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
           return Promise.resolve(Response.json({run_state:'completed', frames:{[frame.id]:frame},steps:[
             {tool:'capture_desktop',phase:'tool-end',ok:true,frame},
             {tool:'drag_desktop',phase:'tool-end',ok:true,frame_id:frame.id,outcome:'acknowledged',
-              requested_input:restore.requested,input:restore.actual},
+              input_index:9,requested_input:restore.requested,input:restore.actual},
           ]}));
         }
         if (query.run_id === liveID && fixture.complete) {
@@ -94,8 +94,10 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
         run_id:id,state:'interrupted',cases:[screen],current_case:screen.id,results:[],error:'服务重启，核对原占用',
       }));
       const saved = id === 'archive-one' ? {...result, screenshot:true, input_observations:[{image:'SCREEN-before-1.png'}]}
-        : {...result, verdict:'INCONCLUSIVE', volume_comparison:{initial_x:515, lower_x:261, current_x:509, restored:false,
-          before_input:2, restore_drag:restore}};
+        : {...result, verdict:'INCONCLUSIVE',
+          input_observations:[1,2,8,9].map(input_index => ({input_index,frame:{id:'volume-' + input_index}})),
+          volume_comparison:{initial_x:515, lower_x:261, current_x:509, restored:false,
+            initial_before_input:3, before_input:4, restore_drag:restore}};
       const original = {...screen,step_pairs:[{command:'查看窗口',expected:'已打开'},{command:'核对标题',expected:'原始标题'}]};
       return Promise.resolve(Response.json({run_id:id,state:'completed',cases:[original],results:[saved],lease_released:true}));
     };
@@ -229,10 +231,15 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   await until(() => evaluate(`visualNode('copy-run').value === 'archive-two' &&
     visualNode('results').textContent.includes('未精确恢复')`), 'short volume return remains visible');
   const restore = await evaluate(`visualNode('results').textContent`);
+  assert.match(restore, /第 9 次输入前为调低画面/);
+  const observations = await evaluate(`[...visualNode('results').querySelectorAll('a')].slice(1).map(a =>
+    [a.textContent, Object.fromEntries(new URL(a.href).searchParams)])`);
+  assert.deepEqual(observations, [1,2,8,9].map(i => ['第 ' + i + ' 次输入前',
+    {...archivedPng,run_id:'archive-two',frame_id:'volume-' + i}]));
   assert.match(restore, /请求拖动.*525, 112.*实际拖动.*534, 112/);
   await evaluate(`visualNode('results').querySelector('button').click();`);
   await until(() => evaluate(`document.getElementById('device-agent-replay').open &&
-    /请求拖动.*525, 112.*实际拖动.*534, 112/.test(document.getElementById('device-agent-replay-facts').textContent)`),
+    /第 9 次输入.*请求拖动.*525, 112.*实际拖动.*534, 112/.test(document.getElementById('device-agent-replay-facts').textContent)`),
     'drag replay keeps the request and the actual coordinates');
   await evaluate(`document.querySelector('#device-agent-replay button[type="submit"]').click()`);
   await evaluate(`visualNode('history-list').querySelector('button').click();`);

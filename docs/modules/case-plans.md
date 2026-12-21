@@ -116,6 +116,8 @@
 
 若首次拖动前的滑块处于满格，调低后的画面能确认原轨道右缘，且两次拖动的起点和终点都落在对应手柄内，工位可将第二次拖动改为从当前手柄中心拖到原手柄右侧内部。只有实际调整时才会附带 `volume_comparison.restore_drag`，其中 `requested` 和 `actual` 分别为请求和下发坐标，`request_id` 对应原输入回执。位置不明确或起始未满时沿用请求坐标。全程最多拖动两次，恢复后填充条差一个像素也不能通过。
 
+每步最多保存 4 张输入前截图，Base64 合计不超过 6 MiB。音量步骤优先保留两次拖动前的图。若先操作 7 次才打开声音页，`input_observations` 可能保留第 1、2、8、9 次输入前的图。每张图的 `input_index` 对应实际输入序号。此时 `initial_before_input=3`、`before_input=4` 指向数组中的第 3 和第 4 张图。旧回放仍可按保存顺序读取。
+
 核准的团队视频播放步骤使用同一桌面会话中最近两次连续截图。中间只能有模型调用，第二张截图时间必须更晚。可从 `results[i].video_comparison` 找到 `previous` 和 `current`，用各自的 `replay_frame` 读取原图。`index` 是回放列表中从 1 开始的位置，`step` 和 `at` 是原工具步骤号和工位记录时间。`previous_ms` 和 `current_ms` 是模型从视频画面读到的播放毫秒数。计时需前进且模型须单独报告通过，图片不同本身不能证明播放成功。最后一次模型调用只能提交判定。缺少有效证据、未收到判定或在最后一次请求中混入动作均为无结论。
 
 图形步骤连接桌面失败时，按原 `run_id` 查询 `get_visual_case_run`。尚未执行断言时，用例结论为 `INCONCLUSIVE`。如果已确认关闭原桌面并归还原预约，父任务记录 `failed / observed`。如果 `desktop_cleanup_confirmed` 或 `lease_released` 尚未确认为真，父任务记录 `interrupted / unknown`。两种情况都会停止后续步骤。桌面会话列表为空不能证明整板预约已归还，请用 `get_input_owner` 核对原预约编号和代次，避免重复执行。
