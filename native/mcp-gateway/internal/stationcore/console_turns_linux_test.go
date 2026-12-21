@@ -89,10 +89,11 @@ func TestConsolePriorityBeforeBoardClaim(t *testing.T) {
 				if wire := f.readWire(t, id, "\r"); wire != "\r" {
 					t.Fatal("expected a prompt check")
 				}
-				// Hold just the reply. Staging time depends on CPU load and
-				// may itself exceed the foreground deadline under -race.
+				// Allow the full stageProbe budget for the paced writes and
+				// their registry checks under -race. The foreground deadline
+				// starts below, while only the identity reply is outstanding.
 				f.v.feed(t, prompt)
-				wire := f.stagedProbe(t, id, false)
+				wire := f.stagedProbeTimeout(t, id, false, 30*time.Second)
 				finish = func() {
 					f.returnIdentity(t, wire, "BOARD-1")
 					if f.waitJob(t, id)["state"] != "completed" {
