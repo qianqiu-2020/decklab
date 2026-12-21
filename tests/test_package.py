@@ -526,6 +526,50 @@ class PackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'links or special'):
                 flash_notice_files(root)
 
+    def test_package_upgrade_repairs_only_legacy_helper_directory(self):
+        script = (ROOT / 'packaging/postinst').read_text()
+        repair = script[script.index('    repair_helper_directory()'):script.index('    # Retire bytecode')]
+        # Exercise the configure fragment without touching the host package
+        # database or needing root. All paths are relative to this fixture.
+        repair = (repair.replace('in / /usr /usr/libexec;', 'in . ./usr ./usr/libexec;')
+                  .replace('helpers=/usr/', 'helpers=./usr/')
+                  .replace('-uid 0', f'-uid {os.getuid()}').replace('-gid 0', f'-gid {os.getgid()}'))
+        self.assertIn('helpers=./usr/libexec/decklab', repair)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            helpers = root / 'usr/libexec/decklab'
+            helpers.mkdir(parents=True)
+            for parent in (root / 'usr', helpers.parent):
+                parent.chmod(0o755)
+            override = root / 'dpkg-statoverride'
+            override.write_text('#!/bin/sh\n[ "$*" = "--list ./usr/libexec/decklab" ] || exit 2\nexit "$REPLY"\n')
+            override.chmod(0o755)
+
+            def configure(reply=1):
+                env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'], REPLY=str(reply))
+                return subprocess.run(['sh', '-ec', repair], cwd=root, env=env, capture_output=True).returncode
+
+            sentinel = helpers / 'other'
+            sentinel.touch()
+            sentinel.chmod(0o660)
+            for before, reply, after in [(0o775, 0, 0o775), (0o775, 2, 0o775), (0o775, 1, 0o755),
+                                         (0o755, 1, 0o755), (0o750, 1, 0o750), (0o777, 1, 0o777)]:
+                with self.subTest(before=before, reply=reply):
+                    helpers.chmod(before)
+                    self.assertEqual(configure(reply), 1 if reply == 2 else 0)
+                    self.assertEqual(helpers.stat().st_mode & 0o777, after)
+                    self.assertEqual(sentinel.stat().st_mode & 0o777, 0o660)
+            helpers.chmod(0o775)
+            helpers.parent.chmod(0o775)
+            self.assertEqual(configure(), 0)
+            self.assertEqual(helpers.stat().st_mode & 0o777, 0o775)
+            self.assertEqual(helpers.parent.stat().st_mode & 0o777, 0o775)
+            helpers.parent.chmod(0o755)
+            helpers.rename(root / 'elsewhere')
+            helpers.symlink_to(root / 'elsewhere')
+            self.assertEqual(configure(), 0)
+            self.assertEqual(helpers.stat().st_mode & 0o777, 0o775)
+
     def test_package_upgrade_removes_only_legacy_bytecode(self):
         script = (ROOT / 'packaging/postinst').read_text()
         start = script.index('    retire_bytecode()')

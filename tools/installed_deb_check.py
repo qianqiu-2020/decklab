@@ -183,6 +183,10 @@ def main():
     if upgrade:
         assert native.package_field(old, 'Package') == package and installed_version() == previous
         subprocess.run(['dpkg', '--compare-versions', previous, 'lt', version], check=True)
+        # Reproduce the legacy directory in this disposable upgrade fixture.
+        helper_dir = Path('/usr/libexec/decklab')
+        if helper_dir.is_dir() and not helper_dir.is_symlink():
+            helper_dir.chmod(0o775)
         upgrade_file = base / 'upgrade-retention.log'
         upgrade_file.write_text('fixture before upgrade')
         saved = config.read_bytes() + b'\n# existing station before upgrade\n'
@@ -206,7 +210,11 @@ def main():
         assert config.stat().st_gid == account.pw_gid
         assert stat.S_IMODE(config.stat().st_mode) == 0o640
         helper = Path('/usr/libexec/decklab/rescue.sh')
-        assert helper.stat().st_uid == 0 and not helper.stat().st_mode & 0o022
+        for directory in helper.parents:
+            info = directory.lstat()
+            assert stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022, directory
+        info = helper.lstat()
+        assert stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_mode & 0o111 and not info.st_mode & 0o022
         tools = Path('/usr/lib/decklab/platform-tools')
         if tools.is_dir():
             for name, argument in [('adb', 'version'), ('fastboot', '--version')]:
