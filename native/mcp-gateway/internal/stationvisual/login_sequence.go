@@ -1,0 +1,180 @@
+//go:build decklab_registry_slice
+
+package stationvisual
+
+import (
+	"maps"
+	"regexp"
+	"strings"
+
+	"decklab/mcp-gateway/internal/stationcases"
+	"decklab/mcp-gateway/internal/stationshell"
+)
+
+// The first step must start without a graphical user. A later step can
+// resume only the exact session created and locked in this chain.
+type loginOrigin struct {
+	boot, uid, session, retired string
+}
+
+var planID = regexp.MustCompile(`^[0-9a-f]{24}$`)
+
+func sameLink(run Object, link *stationcases.LoginSequence) bool {
+	if link == nil {
+		return !has(run, "plan_task_id")
+	}
+	return run["plan_task_id"] == link.Plan && integer(run["plan_step"]) == link.Step &&
+		str(run, "previous_run_id") == link.Previous && str(run, "session_handoff") == link.Handoff
+}
+
+// Called with the service lock. Read the private receipt, never a caller's
+// account/session assertion or a summary reconstructed from the plan.
+func (s *Service) loginOrigin(caller Caller, target Object, stage, revision, action string) (*loginOrigin, error) {
+	q := caller.Sequence
+	if q == nil {
+		return nil, nil
+	}
+	invalid := problem(409, "未核实同一计划上一步的专用会话、账号和归还结果，已停止登录")
+	if caller.FromAgent || !stationcases.LoginStage(stage) || !planID.MatchString(q.Plan) || q.Step < 1 || q.Step > 32 ||
+		q.Handoff == "" && q.Previous == "" || q.Handoff != "" && (q.Step == 32 ||
+		q.Handoff != stationcases.LoginHandoff(action, "team-login") && q.Handoff != stationcases.LoginHandoff(action, "team-login-desktop")) {
+		return nil, invalid
+	}
+	if q.Previous == "" {
+		return &loginOrigin{}, nil
+	}
+	prev, e := s.readLocked(q.Previous, caller.Principal, str(target, "serial"))
+	if e != nil || q.Step < 2 || prev["principal"] != caller.Principal || !maps.Equal(obj(prev, "board"), target) ||
+		prev["plan_task_id"] != q.Plan || integer(prev["plan_step"]) != q.Step-1 || !stationcases.LoginStage(str(prev, "stage")) ||
+		prev["account_binding"] != digest([]byte(q.Previous+revision)) || prev["state"] != "completed" ||
+		prev["team_verdict"] != "PASS" || prev["error"] != nil || prev["session_handoff_confirmed"] != true ||
+		prev["desktop_cleanup_confirmed"] != true || prev["lease_released"] != true {
+		return nil, invalid
+	}
+	login := obj(prev, "login")
+	o := &loginOrigin{boot: str(login, "boot_id"), uid: str(prev, "handoff_uid")}
+	if !bootPattern.MatchString(o.boot) || o.uid == "" || login["executor"] != "GNOME" || login["desktop_cleanup_confirmed"] != true {
+		return nil, invalid
+	}
+	desktop := obj(login, "desktop_handoff")
+	switch prev["session_handoff"] {
+	case "verify-empty":
+		if prev["stage"] != "team-login" || desktop != nil {
+			return nil, invalid
+		}
+	case "lock", "logout":
+		if prev["session_handoff"] != stationcases.LoginHandoff("sign-in", stage) ||
+			desktop["boot_id"] != o.boot || !sessionPattern.MatchString(str(desktop, "session")) {
+			return nil, invalid
+		}
+		if prev["session_handoff"] == "lock" {
+			o.session = str(desktop, "session")
+		} else {
+			o.retired = str(desktop, "session")
+		}
+	default:
+		return nil, invalid
+	}
+	return o, nil
+}
+
+// Refuse incomplete session lists during a handoff. A vanished session
+// during enumeration must not be interpreted as proof of an empty desktop.
+func (l *loginRun) checkOrigin(boot, uid string, states sessions) error {
+	invalid := problem(409, "无法确认专用账号、登录会话或启动身份，已停止交接")
+	if (l.origin.boot != "" && (l.origin.boot != boot || l.origin.uid != uid)) || l.uid != "" && l.uid != uid {
+		return invalid
+	}
+	l.uid = uid
+	seen := map[string]bool{}
+	count := 0
+	for _, v := range states {
+		if seen[v["Id"]] || v["Class"] == "" || v["Type"] == "" || v["Name"] == "" || v["User"] == "" {
+			return invalid
+		}
+		seen[v["Id"]] = true
+		if !graphicalUser(v) {
+			continue
+		}
+		count++
+		if count > 1 || v["Id"] == l.origin.retired || v["Name"] != l.user || v["User"] != uid || v["Remote"] != "yes" ||
+			v["Type"] != "wayland" || v["Class"] != "user" || strings.HasPrefix(v["Id"], "-") ||
+			(v["Active"] != "yes" && v["Active"] != "no") || (v["LockedHint"] != "yes" && v["LockedHint"] != "no") {
+			return invalid
+		}
+	}
+	return nil
+}
+
+// Issue one bounded command through the existing lease and task journal.
+// Check identity again inside that command. Never force logout or address
+// a whole user, seat or machine.
+func (l *loginRun) transition(action string) error {
+	if action == "verify-empty" {
+		states, err := l.state()
+		if err != nil {
+			return err
+		}
+		if l.session != "" || states.graphical() {
+			return problem(409, "口令拒绝后仍有图形会话，已停止交接")
+		}
+		return nil
+	}
+	if e := l.current("no"); e != nil {
+		return e
+	}
+	guard := l.guard(l.user) + "test \"$uid\" = " + stationshell.Quote(l.uid) + `
+test "$(loginctl show-session "$sid" -p User --value)" = "$uid"
+test "$(loginctl show-session "$sid" -p Remote --value)" = yes
+test "$(loginctl show-session "$sid" -p Class --value)" = user
+test "$(loginctl show-session "$sid" -p Type --value)" = wayland
+`
+	cmd := `loginctl lock-session "$sid"`
+	if action == "logout" {
+		// GNOME logout is scoped to a user bus. Recheck that no other
+		// graphical desktop shares that bus before requesting normal exit.
+		cmd = `all=$(loginctl list-sessions --no-legend --no-pager)
+for other in $(printf '%s\n' "$all" | awk '{print $1}'); do
+ test "$other" != "$sid" || continue
+ owner=$(loginctl show-session "$other" -p User --value)
+ test "$owner" = "$uid" || continue
+ kind=$(loginctl show-session "$other" -p Type --value)
+ case "$kind" in x11|wayland|"") exit 1;; esac
+done
+runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" gnome-session-quit --logout --no-prompt`
+	} else if action != "lock" {
+		return problem(409, "无效的桌面交接操作")
+	}
+	if _, err := l.backend.command(l.ctx, guard+cmd, "gnome-handoff-"+action); err != nil {
+		return err
+	}
+	err := l.wait(30, "未确认原会话已锁定或退出", func() (bool, error) {
+		if action == "lock" {
+			id, e := l.active("yes")
+			return id == l.session, e
+		}
+		states, e := l.state()
+		return !states.graphical(), e
+	})
+	if err != nil {
+		return l.backend.uncertain("桌面交接已下发，未确认原会话状态，请核对原任务")
+	}
+	return nil
+}
+
+func (w *execution) handoff() error {
+	action := str(w.record, "session_handoff")
+	if action == "" {
+		return nil
+	}
+	l := w.login
+	if l == nil || l.origin == nil || !w.safe || l.backend.unknown || l.desktop.InputUnconfirmed {
+		return problem(409, "登录或桌面操作尚未确认，不能交接会话")
+	}
+	if e := l.transition(action); e != nil {
+		return e
+	}
+	w.record["handoff_uid"] = l.uid
+	w.record["session_handoff_confirmed"] = true
+	return w.checkpoint()
+}

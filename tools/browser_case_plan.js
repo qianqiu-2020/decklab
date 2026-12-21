@@ -39,14 +39,18 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
       if (path==='/api/case-plans') {
         const {action,plan,request_id,key,serial,connection_id,review,confirm_flash}=JSON.parse(init.body);
         const target={key,serial,connection_id};
-        const steps=plan.steps.map(s=>({kind:s.kind,name:names[s.kind],...(s.kind==='flash' && {image,
+        const steps=plan.steps.map((s,i)=>({kind:s.kind,name:names[s.kind],...(s.kind==='flash' && {image,
           skip_ec:!!s.skip_ec,target_storage:s.target_storage,verify:s.verify}),
           ...(s.kind==='visual' && {desktop_transport:s.desktop_transport,code:s.case_code}),
+          ...(s.stage==='team-login' && plan.steps[i+1]?.stage==='team-login-desktop' && {session_handoff:'lock'}),
           ...(s.kind==='titanx' && {target:'pc',script_channels:['serial'],code:s.case_code})}));
         if (action==='preview') {
           f.previews.push(target);
           if (f.mismatch==='ec') steps[0].skip_ec=false;
           if (f.mismatch==='usb') delete steps[3].desktop_transport;
+          if (f.mismatch==='missing') delete steps[4].session_handoff;
+          if (f.mismatch==='logout') steps[4].session_handoff='logout';
+          if (f.mismatch==='extra') steps[3].session_handoff='lock';
           if (f.mismatch==='code') steps.at(-1).code='OTHER';
           return response({...target,steps,review:'review-'+serial,writes_disk:plan.steps.some(s=>s.kind==='flash')});
         }
@@ -112,6 +116,10 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
     {...shell,channels:['adb','serial','ssh'],retries:1},
     {kind:'visual',case_id:'TX-22',case_code:'CASE-22',catalogue_revision:'c'.repeat(64),stage:'team-setup',
       visual_sha256:'f'.repeat(64),desktop_transport:'usb'},
+    {kind:'visual',case_id:'TX-23',case_code:'CASE-23',catalogue_revision:'c'.repeat(64),stage:'team-login',
+      visual_sha256:'e'.repeat(64),desktop_transport:'usb'},
+    {kind:'visual',case_id:'TX-24',case_code:'CASE-24',catalogue_revision:'c'.repeat(64),stage:'team-login-desktop',
+      visual_sha256:'a'.repeat(64),desktop_transport:'usb'},
     {kind:'titanx',case_id:'44',case_code:'CASE-44',project:'Demo',script_sha256:'d'.repeat(64),rounds:500},
   ]};
   const load=async p=>{
@@ -159,7 +167,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
   assert.equal(await evaluate("document.querySelectorAll('.plan-board input:checked').length"),2);
   await snapshot('desktop');
   await size(390);await snapshot('mobile');await size(1480);
-  for (const mismatch of ['ec','code','usb']) {
+  for (const mismatch of ['ec','code','usb','missing','logout','extra']) {
     await evaluate('planFixture.mismatch='+JSON.stringify(mismatch));
     await press('核对计划');
     await waitText(root,'与计划不一致');
@@ -172,7 +180,10 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
   await waitText(root,'可提交');
   assert.deepEqual(await evaluate('planFixture.start'),[]);
   assert.ok(await evaluate("document.querySelector('.plan-footer .pri').disabled"));
+  await waitText(root,'锁定本计划的专用会话');
+  await waitText(root,'连续登录开始前须退出已有图形用户会话');
   await snapshot('review');
+  await size(390);await snapshot('mobile-review');await size(1480);
   await click('.plan-footer input');
   await press('开始执行');
   await waitText(report,'通路不可用');
@@ -185,7 +196,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
     assert.deepEqual(row.plan,testPlan);
   }
   assert.ok((await evaluate('planFixture.queries')).some(q=>q.request_id===sent[0].request_id));
-  await waitText(report+' .plan-item:last-child','执行中 3 / 5');
+  await waitText(report+' .plan-item:last-child','执行中 3 / 7');
   assert.equal((await evaluate('planFixture.queries')).filter(q=>q.id==='2'.repeat(24) || q.request_id===sent[1].request_id).length,0);
   await snapshot('attempts');
   await press('停止后续步骤',report);
@@ -215,7 +226,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
   await waitText(report,'通路不可用');
   await waitText(report,'只复制未执行步骤');
   await press('只复制未执行步骤',report);
-  await waitText(root,'执行顺序 · 2 步');
+  await waitText(root,'执行顺序 · 4 步');
   await press('计划 JSON');
   const remaining=await evaluate("JSON.parse(document.querySelector('#case-plan-editor textarea').value)");
   assert.deepEqual(remaining.steps,testPlan.steps.slice(3));

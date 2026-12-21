@@ -275,8 +275,22 @@ func acknowledged(c Object, events []Object) bool {
 }
 
 func (r *registration) judge(c, result Object, d *stationagent.DesktopTurn, ready bool) error {
-	if !ready || result["verdict"] == "PASS" && !acknowledged(c, d.Events) {
+	if !ready && c["volume_comparison"] == true {
+		if result["verdict"] == "PASS" {
+			result["verdict"], result["answer"] = "INCONCLUSIVE", "缺少音量操作的完整回执或同一会话的确认"
+		}
+	} else if !ready || result["verdict"] == "PASS" && !acknowledged(c, d.Events) {
 		result["verdict"], result["answer"] = "INCONCLUSIVE", "缺少已确认的图形输入或桌面清理回执"
+	}
+	delete(result, "volume_comparison")
+	if c["volume_comparison"] == true {
+		ev := d.VolumeEvidence()
+		if ready && ev != nil {
+			result["volume_comparison"] = ev
+		}
+		if result["verdict"] == "PASS" && ev["restored"] != true {
+			result["verdict"], result["answer"] = "INCONCLUSIVE", "缺少同一滑块的两次拖动和精确恢复证据，请核对原图"
+		}
 	}
 	delete(result, "setup_comparison")
 	if c["setup_comparison"] != nil {
@@ -323,7 +337,13 @@ func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent
 	}
 	d := b.newDesktop(str(r.board, "serial"), str(c, "desktop"), session, true, obj(c, "input_limits"))
 	d.CompareFirstInput = obj(r.record, "team_case") != nil && c["session"] == "desktop"
-	if kind := str(c, "setup_comparison"); kind != "" {
+	if c["volume_comparison"] == true {
+		d.CompareFirstInput = false
+		if r.login == nil {
+			return nil, problem(409, "无法核对音量用例的登录会话")
+		}
+		e = d.BindVolumeComparison(r.login.desktop, r.login.boot)
+	} else if kind := str(c, "setup_comparison"); kind != "" {
 		e = d.BindSetupComparison(r.teamDesktop, kind)
 	} else if session == "" {
 		e = d.OpenReserved(ctx, c["session"] == "setup", false)
@@ -351,6 +371,17 @@ func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent
 		result["desktop_connection"] = d.Connection
 	}
 	ready := (session != "" || result["desktop_cleanup_confirmed"] == true) && !d.InputUnconfirmed
+	if c["volume_comparison"] == true {
+		ready = ready && e == nil
+		if ready {
+			if check := r.login.current("no"); check != nil {
+				ready = false
+				if result["verdict"] == "PASS" {
+					result["verdict"], result["answer"] = "INCONCLUSIVE", SafeError(check).Message
+				}
+			}
+		}
+	}
 	err := r.judge(c, result, d, ready)
 	if err != nil {
 		result["verdict"], result["answer"] = "INCONCLUSIVE", SafeError(err).Message

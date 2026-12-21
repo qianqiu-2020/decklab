@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationadb"
+	"decklab/mcp-gateway/internal/stationcases"
 )
 
 // The collector commits each dispatch intent before the Web runner can call
@@ -32,6 +33,7 @@ type planRun struct {
 	degraded, cancelled, uncertain bool
 	dispatched                     bool
 	heartbeat                      time.Time
+	previousVisual                 string
 }
 
 func (s *Session) ExecutePlan(a Attachment, id string, plan CasePlan, review PlanReview, save PlanSave) {
@@ -56,7 +58,7 @@ func (s *Session) ExecutePlan(a Attachment, id string, plan CasePlan, review Pla
 		if code := str(review.Items[i], "code"); code != "" {
 			r.row["case_code"] = code
 		}
-		for _, key := range []string{"project", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "desktop_transport", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
+		for _, key := range []string{"project", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "desktop_transport", "session_handoff", "fixture", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
 			if v := review.Items[i][key]; v != nil {
 				r.row[key] = v
 			}
@@ -93,7 +95,7 @@ func (r *planRun) checkpoint(state, outcome, message string) error {
 	progress := Object{"phase": "case-plan", "done": r.done, "total": r.steps, "step": len(r.report), "degraded": r.degraded}
 	if r.row != nil {
 		progress["name"] = r.row["name"]
-		for _, key := range []string{"completed_rounds", "total_rounds", "platform_task_id", "desktop_transport", "desktop_connection"} {
+		for _, key := range []string{"completed_rounds", "total_rounds", "platform_task_id", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session"} {
 			if value := r.row[key]; value != nil {
 				progress[key] = value
 			}
@@ -412,11 +414,27 @@ func (r *planRun) visual(step CaseStep) error {
 	if step.loginRequired() {
 		args["login_account_revision"] = r.review.login
 	}
-	data, e := r.session.Visual(r.ctx, "start_visual_case_run", args)
+	ctx := r.ctx
+	link := stationcases.LoginSequence{Plan: r.id, Step: r.done + 1, Previous: r.previousVisual, Handoff: str(r.row, "session_handoff")}
+	linked := link.Handoff != "" || link.Previous != ""
+	if linked {
+		if !stationcases.LoginStage(step.Stage) || !receiptID.MatchString(r.id) {
+			return errors.New("桌面交接与当前计划不符")
+		}
+		ctx = stationcases.WithLoginSequence(ctx, link)
+	}
+	data, e := r.session.Visual(ctx, "start_visual_case_run", args)
 	if e != nil {
 		return r.rejected(a, e)
 	}
 	for {
+		if linked {
+			index, ok := number64(data, "plan_step")
+			if !ok || index != int64(link.Step) || data["plan_task_id"] != link.Plan ||
+				str(data, "previous_run_id") != link.Previous || str(data, "session_handoff") != link.Handoff {
+				return r.unknown(a)
+			}
+		}
 		target := obj(data, "board")
 		if data["run_id"] != a["run_id"] || target["serial"] != r.board.Serial || target["connection_id"] != r.board.Connection ||
 			data["desktop_transport"] != args["desktop_transport"] || has(args, "case_code") && args["case_code"] != data["case_code"] ||
@@ -452,12 +470,27 @@ func (r *planRun) visual(step CaseStep) error {
 			return r.unknown(a)
 		}
 	}
+	for _, key := range []string{"session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released"} {
+		if value, ok := data[key].(bool); ok {
+			r.row[key] = value
+		}
+	}
 	if data["lease_released"] != true || data["desktop_cleanup_confirmed"] != true || data["state"] == "interrupted" {
 		return r.unknown(a)
 	}
 	results := list(data, "results")
 	if data["state"] != "completed" || len(results) == 0 || data["error"] != nil || strings.HasPrefix(step.Stage, "team-") && data["team_verdict"] != "PASS" {
 		return errors.New("桌面步骤未通过，请查看 AI 执行记录")
+	}
+	if link.Handoff != "" && data["session_handoff_confirmed"] != true {
+		return r.unknown(a)
+	}
+	if linked {
+		login := obj(data, "login")
+		resume := link.Previous != "" && r.report[r.done-1]["session_handoff"] == "lock"
+		if (login["resumed"] == true) != resume || !verifiedPlanLogin(login, link, r.report) {
+			return r.unknown(a)
+		}
 	}
 	connection := obj(data, "desktop_connection")
 	if step.DesktopTransport != "" && (!verifiedUSB(connection) ||
@@ -479,5 +512,45 @@ func (r *planRun) visual(step CaseStep) error {
 	if !selected && !strings.HasPrefix(step.Stage, "team-") {
 		return r.unknown(a)
 	}
+	r.previousVisual = ""
+	if link.Handoff != "" {
+		r.previousVisual = str(a, "run_id")
+	}
 	return nil
+}
+
+// Cross-check the worker receipt before chaining another run. No credentials
+// or account fingerprints are copied into the parent task.
+func verifiedPlanLogin(login Object, link stationcases.LoginSequence, report []Object) bool {
+	boot := str(login, "boot_id")
+	if login["executor"] != "GNOME" || login["desktop_cleanup_confirmed"] != true || boot == "" ||
+		link.Step < 1 || link.Step > len(report) || link.Previous != "" && link.Step < 2 {
+		return false
+	}
+	row := report[link.Step-1]
+	row["login_boot_id"] = boot
+	if v := obj(login, "desktop_handoff"); v != nil {
+		if v["boot_id"] != boot || str(v, "session") == "" || link.Handoff == "verify-empty" {
+			return false
+		}
+		row["login_session"] = v["session"]
+	} else if link.Handoff == "lock" || link.Handoff == "logout" || row["stage"] == "team-login-desktop" {
+		return false
+	}
+	if link.Previous == "" {
+		return true
+	}
+	prev := report[link.Step-2]
+	if prev["login_boot_id"] != boot {
+		return false
+	}
+	switch prev["session_handoff"] {
+	case "lock":
+		return prev["login_session"] != nil && prev["login_session"] == row["login_session"]
+	case "logout":
+		return prev["login_session"] != nil && prev["login_session"] != row["login_session"]
+	case "verify-empty":
+		return prev["login_session"] == nil
+	}
+	return false
 }

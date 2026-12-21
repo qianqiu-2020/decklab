@@ -26,8 +26,9 @@ test -x /usr/bin/gnome-shell
 cat /proc/sys/kernel/random/boot_id
 getent passwd %s | cut -d: -f3
 busctl --system --json=short call org.freedesktop.Accounts /org/freedesktop/Accounts org.freedesktop.Accounts ListCachedUsers
-loginctl list-sessions --no-legend | awk '{print $1}' | while IFS= read -r session; do
- loginctl show-session "$session" -p Id -p Name -p Remote -p Class -p Type -p Active -p LockedHint || continue
+sessions=$(loginctl list-sessions --no-legend --no-pager)
+printf '%%s\n' "$sessions" | awk 'NF {print $1}' | while IFS= read -r session; do
+ loginctl show-session "$session" -p Id -p Name -p User -p Remote -p Class -p Type -p Active -p LockedHint || %s
  printf '\n'
 done
 `
@@ -42,6 +43,8 @@ type loginRun struct {
 	backend        *fixtureBoard
 	singleDesktop  bool
 	priorSession   string
+	origin         *loginOrigin
+	uid            string
 	desktopIdentity
 	before Object
 	chats  Chats
@@ -50,21 +53,21 @@ type loginRun struct {
 
 type sessions []map[string]string
 
-func parseState(text string) (string, sessions, error) {
+func parseState(text string) (string, string, sessions, error) {
 	lines := strings.SplitN(strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n")), "\n", 4)
 	invalid := problem(409, "板上启动编号或测试账号不符合条件")
 	if len(lines) < 3 || !bootPattern.MatchString(lines[0]) {
-		return "", nil, invalid
+		return "", "", nil, invalid
 	}
 	userID, e := strconv.ParseUint(lines[1], 10, 32)
 	if e != nil || userID < 1000 {
-		return "", nil, invalid
+		return "", "", nil, invalid
 	}
 	var accounts struct {
 		Data [][]string `json:"data"`
 	}
 	if json.Unmarshal([]byte(lines[2]), &accounts) != nil || len(accounts.Data) != 1 || len(accounts.Data[0]) != 1 || accounts.Data[0][0] != "/org/freedesktop/Accounts/User"+lines[1] {
-		return "", nil, problem(409, "GNOME 登录页必须只列出已配置的专用测试账号")
+		return "", "", nil, problem(409, "GNOME 登录页必须只列出已配置的专用测试账号")
 	}
 	var states sessions
 	if len(lines) == 4 {
@@ -72,31 +75,40 @@ func parseState(text string) (string, sessions, error) {
 			state := map[string]string{}
 			for _, line := range strings.Split(block, "\n") {
 				key, value, ok := strings.Cut(line, "=")
-				if !ok || key == "" {
-					return "", nil, invalid
+				if _, duplicate := state[key]; !ok || key == "" || duplicate {
+					return "", "", nil, invalid
 				}
 				state[key] = value
 			}
 			if !sessionPattern.MatchString(state["Id"]) {
-				return "", nil, invalid
+				return "", "", nil, invalid
 			}
 			states = append(states, state)
 		}
 	}
-	return lines[0], states, nil
+	return lines[0], lines[1], states, nil
 }
 
 func (l *loginRun) state() (sessions, error) {
-	output, e := l.backend.command(l.ctx, fmt.Sprintf(loginState, stationshell.Quote(l.user)), "gnome-session-state")
+	onMissing := "continue"
+	if l.origin != nil {
+		onMissing = "exit 1"
+	}
+	output, e := l.backend.command(l.ctx, fmt.Sprintf(loginState, stationshell.Quote(l.user), onMissing), "gnome-session-state")
 	if e != nil {
 		return nil, e
 	}
-	boot, states, e := parseState(output)
+	boot, uid, states, e := parseState(output)
 	if e != nil {
 		return nil, e
 	}
 	if l.boot != "" && l.boot != boot {
 		return nil, problem(409, "板卡启动编号已改变，已停止登录用例")
+	}
+	if l.origin != nil {
+		if err := l.checkOrigin(boot, uid, states); err != nil {
+			return nil, err
+		}
 	}
 	l.boot = boot
 	return states, nil
@@ -292,6 +304,9 @@ func (l *loginRun) prompt() (Object, error) {
 	l.priorSession, e = states.loginTarget(l.user, l.singleDesktop)
 	if e != nil {
 		return nil, e
+	}
+	if l.origin != nil && l.priorSession != l.origin.session {
+		return nil, problem(409, "图形会话与本计划的交接记录不符，已停止登录")
 	}
 	if usb := l.backend.backend.usb; usb != nil {
 		// Bind the very first desktop frame to the boot checked above.

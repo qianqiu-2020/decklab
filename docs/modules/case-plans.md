@@ -85,6 +85,22 @@
 
 团队首次设置的辅助功能菜单和语言筛选只有在已评审版本与内置操作一致时才附加中间图。前者使用按 Escape 前的画面，后者只允许输入公开文本 `English`，使用清除前的画面。`get_visual_case_run` 的 `results[i].setup_comparison` 用 `before_input`、`frame_id` 和 `current_frame_id` 关联本步骤两张原图。旧图只能对照，只有最新画面允许输入。缺少对照图时不能据此判通过。不会重判过往运行。
 
+### 连续执行登录和桌面用例
+
+相邻的 `team-login` 和 `team-login-desktop` 步骤可连续执行。每组开始前须退出已有的图形用户会话，包括已锁定的桌面。单独执行一条用例时沿用原来的登录规则。预检不连接桌面。请在 `steps[i].session_handoff` 中核对通过后要做的动作，最后一步没有该字段。
+
+| 值 | 当前步骤通过后 | 下一步的要求 |
+| --- | --- | --- |
+| `verify-empty` | 错误口令已被拒绝，再检查一次没有用户桌面，不发注销命令 | 没有图形用户会话 |
+| `lock` | 锁定本计划创建的专用远程桌面，读回锁定状态 | 恢复同一会话后检查桌面 |
+| `logout` | 请专用账号正常注销，等待确认没有用户桌面 | 从登录页重新开始 |
+
+每步分别申请板卡、核对连接、启动、账号及原会话，结束时关闭远程连接并归还板卡。不会强制注销或接管其他会话。取消会停止后续步骤，已经发出的操作仍须核对原回执。交接失败或结果未知时不会派发下一步。
+
+在 `get_task` 的 `result.report[i]` 查看交接动作、`session_handoff_confirmed`、`desktop_cleanup_confirmed` 和 `lease_released`。紧凑模式在 `result.case_results` 返回同样的确认字段。通过 `attempts` 中的 `run_id` 查看 `get_visual_case_run`。核对 `plan_task_id`、`plan_step` 和前一步的 `previous_run_id`。锁定后接续须有 `login.resumed=true`，且 `login.desktop_handoff.session` 和 `boot_id` 均与前一步一致。桌面连接已关闭不代表用户已注销。
+
+在登录后执行已核准的音量滑块用例时，执行器按两条拖动回执核对本步骤中的原始画面。`results[i].volume_comparison` 中 `initial_frame_id`、`frame_id` 和 `current_frame_id` 对应初始、调低和恢复画面。用 `initial_before_input` 和 `before_input` 对照原有回放，`initial_x`、`lower_x`、`current_x` 是滑块填充条的右端像素位置。只有滑块确实调低且恢复原位，才允许判通过。缺图、会话不明或无法定位同一滑块时不能判通过。此项仅检查界面，不测量音频输出。截图数量和输入预算保持不变。
+
 图形步骤连接桌面失败时，按原 `run_id` 查询 `get_visual_case_run`。尚未执行断言时，用例结论为 `INCONCLUSIVE`。如果已确认关闭原桌面并归还原预约，父任务记录 `failed / observed`。如果 `desktop_cleanup_confirmed` 或 `lease_released` 尚未确认为真，父任务记录 `interrupted / unknown`。两种情况都会停止后续步骤。桌面会话列表为空不能证明整板预约已归还，请用 `get_input_owner` 核对原预约编号和代次，避免重复执行。
 
 在隔离的原生演示工位，可先用 `{"name":"模拟系统检查","steps":[{"kind":"check","systems":["demo"],"channels":["serial"]}]}` 验证预检、执行和回执。演示结果只验证调用链。实板的系统版本、首次设置、镜像和平台调度需要另行验收。

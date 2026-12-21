@@ -128,6 +128,13 @@ func (c CaseStep) loginRequired() bool {
 	return c.Stage == "login-desktop" || c.Stage == "team-login-desktop" || c.Stage == "team-login"
 }
 
+func (p CasePlan) loginStage(i int) string {
+	if i >= 0 && i < len(p.Steps) && p.Steps[i].Kind == "visual" && stationcases.LoginStage(p.Steps[i].Stage) {
+		return p.Steps[i].Stage
+	}
+	return ""
+}
+
 func (s *Session) reviewFlash(ctx context.Context, a Attachment, c CaseStep, r *PlanReview) (Object, error) {
 	hw, e := s.Get(ctx, a, "/api/hardware", nil)
 	r.wiring = str(obj(hw, "wiring"), "revision")
@@ -158,6 +165,7 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 	calls := 0
 	for i, step := range plan.Steps {
 		var row, profile Object
+		var handoff string
 		var err error
 		switch step.Kind {
 		case "check":
@@ -202,6 +210,19 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 					err = errors.New("请先核对该板卡的桌面登录账号")
 				}
 			}
+			if err == nil && plan.loginStage(i) != "" && (plan.loginStage(i-1) != "" || plan.loginStage(i+1) != "") {
+				if !s.managesCases() || visual["session_handoff_supported"] != true || account["can_start_login"] != true {
+					return r, fmt.Errorf("第 %d 步需要支持专用会话交接的执行器、板卡维护权限和登录授权", i+1)
+				}
+				if step.Stage == "team-login" && (profile["session"] != "login" || profile["custom"] == true || str(profile, "login_action") == "") {
+					return r, fmt.Errorf("第 %d 步缺少内置登录操作", i+1)
+				}
+				action := "sign-in"
+				if step.Stage == "team-login" {
+					action = str(profile, "login_action")
+				}
+				handoff = stationcases.LoginHandoff(action, plan.loginStage(i+1))
+			}
 			if err == nil && step.DesktopTransport != "" && step.loginRequired() && account["can_start_login"] != true {
 				err = errors.New("请核对本板的专用登录账号和调用者的登录授权")
 			}
@@ -233,6 +254,9 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 			summary["target"] = "board"
 		case "visual":
 			summary["target"], summary["stage"] = "desktop", step.Stage
+			if handoff != "" {
+				summary["session_handoff"] = handoff
+			}
 			if profile["fixture_available"] == true {
 				summary["fixture"] = profile["fixture"]
 			}

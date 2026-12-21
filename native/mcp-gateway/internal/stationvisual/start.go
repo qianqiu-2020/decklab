@@ -26,6 +26,7 @@ var titles = map[string]string{
 type registration struct {
 	service                          *Service
 	board, record, account, external Object
+	origin                           *loginOrigin
 }
 
 func identity(board Object) Object {
@@ -37,6 +38,11 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 }
 
 func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loadTeam LoadTeam) (*registration, Object, error) {
+	for _, key := range []string{"plan_task_id", "plan_step", "previous_run_id", "session_handoff", "session_handoff_confirmed", "handoff_uid"} {
+		if has(payload, key) {
+			return nil, nil, problem(400, "仅计划执行器可指定会话交接")
+		}
+	}
 	principal, fromAgent := caller.Principal, caller.FromAgent
 	manager := !fromAgent && (principal == "web" || caller.CaseMaintainer)
 	id, stage, selection := str(payload, "run_id"), str(payload, "stage"), payload["case_id"]
@@ -130,7 +136,7 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 		return nil, nil, problem(404, "找不到图形测试运行")
 	}
 	if err == nil {
-		if previous["principal"] != principal || !maps.Equal(obj(previous, "board"), target) ||
+		if !sameLink(previous, caller.Sequence) || previous["principal"] != principal || !maps.Equal(obj(previous, "board"), target) ||
 			previous["stage"] != stage || previous["case_id"] != selection || previous["revision"] != payload["revision"] ||
 			has(payload, "case_code") && obj(previous, "team_case")["code"] != payload["case_code"] ||
 			previous["visual_sha256"] != payload["visual_sha256"] || previous["preferred_browser"] != payload["preferred_browser"] ||
@@ -233,6 +239,16 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 			return nil, nil, problem(409, "专用登录账号须与工位媒体用例账号一致")
 		}
 	}
+	var origin *loginOrigin
+	if caller.Sequence != nil {
+		if len(cases) == 0 || cases[0]["session"] != "login" {
+			return nil, nil, problem(409, "缺少专用登录步骤，无法交接会话")
+		}
+		origin, err = s.loginOrigin(caller, target, stage, accountRevision, str(cases[0], "login_action"))
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	if len(s.active) >= 2 {
 		return nil, nil, problem(429, "已有图形测试运行中，请稍后再试")
 	}
@@ -255,6 +271,15 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	if has(payload, "desktop_transport") {
 		record["desktop_transport"] = payload["desktop_transport"]
 	}
+	if link := caller.Sequence; link != nil {
+		record["plan_task_id"], record["plan_step"] = link.Plan, link.Step
+		if link.Previous != "" {
+			record["previous_run_id"] = link.Previous
+		}
+		if link.Handoff != "" {
+			record["session_handoff"], record["session_handoff_confirmed"] = link.Handoff, false
+		}
+	}
 	if bindAccount {
 		record["account_binding"] = digest([]byte(id + accountRevision))
 	}
@@ -276,7 +301,7 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 		return nil, nil, e
 	}
 	s.active[id] = str(target, "serial")
-	return &registration{s, board, record, account, external}, publicRun(maps.Clone(record)), nil
+	return &registration{service: s, board: board, record: record, account: account, external: external, origin: origin}, publicRun(maps.Clone(record)), nil
 }
 func (r *registration) checkpoint() error { return r.service.write(r.record) }
 func (r *registration) finish() error {

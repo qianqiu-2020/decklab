@@ -200,3 +200,63 @@ func TestPlanMediaReview(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanSessionHandoffCompact(t *testing.T) {
+	for _, confirmed := range []bool{true, false} {
+		step := Object{"step": 1, "kind": "visual", "session_handoff": "lock", "session_handoff_confirmed": confirmed,
+			"login_boot_id": "current", "login_session": "s2", "desktop_cleanup_confirmed": true, "lease_released": confirmed,
+			"attempts": []any{Object{"run_id": "run"}}, "handoff_uid": "hidden", "account_binding": "hidden"}
+		task := Object{"kind": "case-plan", "state": "completed", "progress": step, "result": Object{"case_plan": Object{}, "report": []any{step}}}
+		v := taskView(Object{"task": task}, true)
+		results, _ := obj(v, "result")["case_results"].([]Object)
+		if len(results) != 1 {
+			t.Fatal("missing visual result")
+		}
+		r := results[0]
+		for _, got := range []Object{r, obj(v, "progress")} {
+			for _, k := range []string{"session_handoff", "session_handoff_confirmed", "login_session", "login_boot_id", "desktop_cleanup_confirmed", "lease_released"} {
+				if got[k] != step[k] {
+					t.Fatal("lost handoff field", k)
+				}
+			}
+			if has(got, "handoff_uid") || has(got, "account_binding") {
+				t.Fatal("private login details in summary")
+			}
+		}
+		if r["run_id"] != "run" {
+			t.Fatal("lost run id")
+		}
+	}
+}
+
+func TestPlanSessionHandoffMCP(t *testing.T) {
+	for _, tc := range []struct {
+		stage, next, action string
+		valid               bool
+	}{
+		{"team-login", "team-login-desktop", "lock", true},
+		{"team-login", "team-login", "verify-empty", true},
+		{"team-login-desktop", "team-login", "logout", true},
+		{"team-login-desktop", "team-login", "verify-empty", false},
+		{"team-login", "team-login-desktop", "logout", false},
+		{"team-login-desktop", "team-login-desktop", "", false},
+		{"team-setup", "team-login", "lock", false},
+	} {
+		plan := CasePlan{Name: "chain", Steps: []CaseStep{usbPlanStep(tc.stage), usbPlanStep(tc.next)}}
+		s := PlanSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/case-plans" {
+				t.Fatal(r.URL.Path)
+			}
+			first := Object{"code": "REF-22", "desktop_transport": "usb"}
+			if tc.action != "" {
+				first["session_handoff"] = tc.action
+			}
+			json.NewEncoder(w).Encode(Object{"key": "demo", "serial": "board", "connection_id": "link", "review": "review",
+				"writes_disk": false, "steps": []Object{first, {"code": "REF-22", "desktop_transport": "usb"}}})
+		}), true, "test")
+		_, e := s.Case(t.Context(), recipeBoard, "run_test_plan", Object{"action": "preview", "plan": plan, "connection_id": "link"})
+		if (e == nil) != tc.valid {
+			t.Fatal(tc, e)
+		}
+	}
+}

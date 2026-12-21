@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -23,6 +24,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationagent"
+	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationfleet"
 	"decklab/mcp-gateway/internal/stationowner"
 )
@@ -268,6 +270,8 @@ func (s *Server) agentIdle() bool {
 // Older workers accept extra JSON properties on a run. Use a private path
 // they reject so a rolling upgrade cannot silently use the saved network.
 const usbVisualRun = "/internal/visual-case-run-usb"
+const sequenceVisualRun = "/internal/visual-case-run-sequence"
+const sequenceHeader = "X-DeckLab-Plan-Login"
 
 func (s *Server) agentPrivate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -282,7 +286,15 @@ func (s *Server) agentPrivate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.agentRequests.RLock()
 	defer s.agentRequests.RUnlock()
-	if r.Method == http.MethodPost && r.URL.Path == usbVisualRun {
+	if r.Method == http.MethodPost && r.URL.Path == sequenceVisualRun {
+		var link stationcases.LoginSequence
+		if len(r.Header.Values(sequenceHeader)) != 1 || json.Unmarshal([]byte(r.Header.Get(sequenceHeader)), &link) != nil {
+			failure(w, 400, "缺少计划桌面交接信息", "")
+			return
+		}
+		r = r.WithContext(stationcases.WithLoginSequence(r.Context(), link))
+		r.URL.Path = "/api/visual-case-run"
+	} else if r.Method == http.MethodPost && r.URL.Path == usbVisualRun {
 		r.URL.Path = "/api/visual-case-run"
 	}
 	p := s.agentPrincipal(r.Context(), r)
@@ -391,7 +403,9 @@ func (s *Server) agentProxy(w http.ResponseWriter, r *http.Request, p principal)
 			failure(w, 400, "图形用例请求无效", "")
 			return
 		}
-		if has(data, "desktop_transport") {
+		if _, linked := stationcases.PlanLogin(ctx); linked {
+			path = sequenceVisualRun
+		} else if has(data, "desktop_transport") {
 			path = usbVisualRun
 		}
 	}
@@ -399,6 +413,11 @@ func (s *Server) agentProxy(w http.ResponseWriter, r *http.Request, p principal)
 	if e != nil {
 		failure(w, 400, "设备助手请求无效", "")
 		return
+	}
+	if path == sequenceVisualRun {
+		link, _ := stationcases.PlanLogin(ctx)
+		encoded, _ := json.Marshal(link)
+		req.Header.Set(sequenceHeader, string(encoded))
 	}
 	req.GetBody = nil
 	req.URL.RawQuery = r.URL.RawQuery

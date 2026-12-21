@@ -79,6 +79,7 @@ interface VisualResult {
   screenshot?: {id?: string} | true;
   input_observations?: {frame?: {id?: string}}[];
   desktop_connection?: {provider: string; transport?: string};
+  volume_comparison?: {before_input:number; initial_x:number; lower_x:number; current_x:number; restored:boolean};
 }
 export interface VisualRun extends TeamReceipt {
   run_id: string;
@@ -91,7 +92,11 @@ export interface VisualRun extends TeamReceipt {
   team_case?: VisualDefinition;
   desktop_cleanup_confirmed?: boolean;
   agent_runtime?: {model: string; engine: string};
-  login?: {desktop_handoff?: {boot_id: string; session: string}};
+  session_handoff?: import('./case-plan-model').SessionHandoff;
+  session_handoff_confirmed?: boolean;
+  plan_task_id?: string;
+  plan_step?: number;
+  login?: {resumed?:boolean; desktop_handoff?: {boot_id: string; session: string}};
   media?: {state?: string};
   error?: string;
   release_identity?: {error?: string};
@@ -206,6 +211,7 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
       const state = row ? verdicts[row.verdict] : interrupted === item.id || run.stopped_at === item.id ? '执行中断'
         : running ? run.current_case === item.id ? '运行中' : '等待执行' : '未执行';
       const {provider, transport} = row?.desktop_connection || {};
+      const volume = row?.volume_comparison;
       const live = running && liveTrace?.caseId === item.id ? liveTrace : null;
       const canReplay = row?.turn_id || row?.screenshot || row?.input_observations?.length
         || interruptedReplay === item.id || live?.steps.some(stepFrame);
@@ -221,6 +227,8 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
             h('span', {'data-i18n-ignore':''}, item.assertion)),
         explanation && h('p', null, row?.answer && h('strong', null, '判定依据 · '),
           h('span', {'data-i18n-ignore':''}, explanation)),
+        volume && h('p', null, '滑块右端 ',volume.initial_x,' → ',volume.lower_x,' → ',volume.current_x,' px · ',
+          volume.restored ? '已恢复原位' : '未精确恢复', ' · 第 ',volume.before_input,' 次输入前为调低画面'),
         provider && h('p', null, [provider.toUpperCase(),
           transport === 'usb' ? 'USB' : transport === 'network' ? '网络' : ''].filter(Boolean).join(' · ')),
         live && h('section', {'aria-label':'实时步骤'},

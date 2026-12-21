@@ -95,6 +95,8 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 ### 用同一份计划运行多次自测
 
 在用例库的「测试计划 → 计划 JSON」复制步骤，或按[计划格式和示例](case-plans.md)提供 `plan`。
+连续运行团队专用登录或登录后桌面用例时，第一步需要没有用户桌面。先核对 `steps[i].session_handoff` 中的锁定、注销或空会话检查。执行后按 `run_id` 核验交接和归还，详见[连续执行登录和桌面用例](case-plans.md#连续执行登录和桌面用例)。
+
 使用 `run_test_plan`，先以 `action="preview"` 预检，核对板卡、执行位置、版本、通路与写盘范围。
 再以 `action="start"` 携带原计划、当前连接、对应的 `review` 和新的 `request_id` 执行。
 刷机步骤还需要明确授权及 `confirm_flash=true`，只使用已准备的镜像和指定的物理盘。

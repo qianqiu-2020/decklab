@@ -105,6 +105,16 @@ func bindTeamEnvironment(stage string, definition Object, steps, catalogue []Obj
 	}
 	// The reviewed digest includes the case code, instructions and expected
 	// result. Neither a team field nor a similarly named local case opts in.
+	if stage == "team-login-desktop" && definition["visual_sha256"] == "1c2ce0f8624a637bd1d3a07479f40ab5d17ce5b97f7ffcfbd496385559fcba7b" {
+		source := rows(definition["steps"])
+		inputs, _ := profile["required_inputs"].([]any)
+		if len(steps) != 1 || len(source) != 1 || profile["desktop"] != "interact" || camera || str(profile, "fixture") != "" ||
+			source[0]["command"] != profile["steps"] || source[0]["expected"] != profile["assertion"] ||
+			!slices.Equal(inputs, []any{"drag_desktop", "drag_desktop"}) {
+			return problem(409, "音量操作或预期与本机内置用例不一致")
+		}
+		steps[0]["volume_comparison"] = true
+	}
 	if stage == "team-setup" && len(steps) == 1 && profile["desktop"] == "interact" && !camera && str(profile, "fixture") == "" {
 		var kind string
 		var required []any

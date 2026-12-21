@@ -1,5 +1,5 @@
 import {Route} from './execution-route';
-import {desktopEvidence,usbDesktopStage} from './case-plan-model';
+import {cleanupText,desktopEvidence,usbDesktopStage} from './case-plan-model';
 import type {BoardCaption} from './library-view';
 import {ChoiceList, Steps, icon, revealChoice} from './case-components';
 import {InputEditor, InputSummary, inputDraft, inputPolicy, type InputDraft} from './visual-input';
@@ -638,10 +638,13 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       visualStatus = visualFocus.problem || (run ? [states[run.state], stage,
         visualRuns.appDescription(run),
         desktopEvidence(run.desktop_transport,run.desktop_connection),
+        run.plan_task_id && '计划 '+run.plan_task_id+' · 第 '+run.plan_step+' 步',
+        run.login?.desktop_handoff && (run.login.resumed ? '已恢复专用会话 ' : '专用会话 ')+run.login.desktop_handoff.session,
+        run.plan_task_id && cleanupText(run),
         running && run.media?.state === 'preparing' ? '正在准备媒体样例' : '',
         visualRuns.progress(run, running),
-        run.desktop_cleanup_confirmed === false ? '请核对桌面会话是否已关闭' : '',
-        run.error, run.release_identity?.error, run.lease_released === false ? '请核对原板卡占用' : '']
+        !run.plan_task_id && run.desktop_cleanup_confirmed === false ? '请核对桌面会话是否已关闭' : '',
+        run.error, run.release_identity?.error, !run.plan_task_id && run.lease_released === false ? '请核对原板卡占用' : '']
         .filter(Boolean).join(' · ') : '正在读取执行记录…');
     }
     renderVisualControls();

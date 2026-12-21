@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationagent"
+	"decklab/mcp-gateway/internal/stationcases"
 )
 
 type execution struct {
@@ -33,6 +34,7 @@ type Caller struct {
 	Principal      string
 	CaseMaintainer bool
 	FromAgent      bool
+	Sequence       *stationcases.LoginSequence
 }
 
 func (s *Service) StartWithTeam(payload Object, caller Caller, board Object, bind Bind, load LoadModel, team LoadTeam) (Object, error) {
@@ -216,6 +218,7 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		f.record["executor"] = "GNOME"
 		l := &loginRun{ctx: ctx, user: str(w.account, "username"), password: str(w.account, "password"), backend: f, chats: w.store, desktop: b.newDesktop(str(w.board, "serial"), "interact", "", false, nil)}
 		l.singleDesktop = w.record["stage"] == "login-desktop" || w.record["stage"] == "team-login-desktop"
+		l.origin = w.origin
 		w.login = l
 		for _, c := range cases {
 			if c["session"] == "login" {
@@ -225,7 +228,10 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 			}
 		}
 		if len(visual) == 0 {
-			return nil
+			if l.origin != nil && l.session != "" {
+				f.record["desktop_handoff"] = Object{"boot_id": l.boot, "session": l.session}
+			}
+			return w.handoff()
 		}
 		if e := l.current("no"); e != nil {
 			return e
@@ -351,7 +357,7 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 			return err
 		}
 	}
-	return nil
+	return w.handoff()
 }
 
 func (w *execution) loginCase(ctx context.Context, c Object) error {

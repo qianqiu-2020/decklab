@@ -160,6 +160,11 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		return result, err
 	}
 	if name == "start_visual_case_run" {
+		for _, key := range []string{"plan_task_id", "plan_step", "previous_run_id", "session_handoff", "session_handoff_confirmed", "handoff_uid"} {
+			if has(args, key) {
+				return nil, errors.New("Session handoff is derived only by the plan runner")
+			}
+		}
 		stage := str(args, "stage")
 		team := stage == "team-desktop" || stage == "team-setup" || stage == "team-login" || stage == "team-login-desktop"
 		bindAccount := stage == "team-login" || stage == "team-login-desktop" || stage == "login-desktop"

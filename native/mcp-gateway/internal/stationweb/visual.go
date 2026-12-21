@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationagent"
+	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationvisual"
 )
 
@@ -119,6 +120,7 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 			data["can_edit"] = false
 		} else if e == nil {
 			data["desktop_usb_supported"] = true
+			data["session_handoff_supported"] = true
 		}
 	case "visual-case-definition":
 		if !manager {
@@ -177,7 +179,11 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 				}
 				return detail, err
 			}
-			data, e = service.StartWithTeam(d, stationvisual.Caller{Principal: actor, CaseMaintainer: manager}, board, s.visualBind(r, p, board), s.visualModel(true), load)
+			caller := stationvisual.Caller{Principal: actor, CaseMaintainer: manager}
+			if link, ok := stationcases.PlanLogin(ctx); ok {
+				caller.Sequence = &link
+			}
+			data, e = service.StartWithTeam(d, caller, board, s.visualBind(r, p, board), s.visualModel(true), load)
 			return data, nil, 202, e
 		}
 		if has(d, "serial") {

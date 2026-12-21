@@ -15,8 +15,11 @@ export interface Step {
 }
 export interface Plan {name:string; steps:Step[]}
 export interface Preview extends Target {review:string; steps:Summary[]; writes_disk:boolean}
+export type SessionHandoff = 'verify-empty'|'lock'|'logout';
 export interface Summary {
   desktop_transport?:'usb';
+  session_handoff?:SessionHandoff;
+  fixture?:string;
   code?:string; skip_ec?:boolean; target_storage?:string; verify?:string;
   kind:Step['kind']; name?:string; title?:string; revision?:number; target?:string;
   execution_mode?:string; script_channels?:string[]; project?:string; script_sha256?:string; image?:Image; firmware?:Image; wiring_revision?:string;
@@ -28,6 +31,8 @@ export interface Dispatch {
   started:number; finished?:number; http_status?:number; exit_code?:number; purpose?:string; matched?:boolean;
 }
 export interface Report extends Summary {
+  session_handoff_confirmed?:boolean; desktop_cleanup_confirmed?:boolean; lease_released?:boolean;
+  login_boot_id?:string; login_session?:string;
   desktop_connection?:DesktopConnection;
   case_code?:string; ec_state?:string; ec_result?:string;
   step:number; state:string; started:number; finished?:number; attempts?:Dispatch[];
@@ -67,6 +72,25 @@ export function desktopEvidence(request?:string, connection?:DesktopConnection) 
   return [request==='usb' && '指定 USB',actual ? '实际连接 '+actual : '未确认桌面连接',
     actual && connection?.provider?.toUpperCase(),
     connection?.boot_id && '启动编号 '+connection.boot_id].filter(Boolean).join(' · ');
+}
+export function validHandoff(step:Step,next:Step|undefined,action?:SessionHandoff) {
+  const login=(s?:Step)=>s?.kind==='visual' && (s.stage==='team-login'||s.stage==='team-login-desktop');
+  if (!login(step) || !login(next)) return action===undefined;
+  return action===(next?.stage==='team-login' ? 'logout' : 'lock') ||
+    step.stage==='team-login' && action==='verify-empty';
+}
+export function handoffText(action:SessionHandoff) {
+  switch (action) {
+    case 'verify-empty':return '确认没有图形用户会话';
+    case 'lock':return '锁定本计划的专用会话，下一步恢复同一桌面';
+    case 'logout':return '注销本计划的专用会话，下一步重新登录';
+  }
+}
+export function cleanupText(info:Pick<Report,'session_handoff'|'session_handoff_confirmed'|'desktop_cleanup_confirmed'|'lease_released'>) {
+  const status=(v?:boolean)=>v===true?'已确认':'待核实';
+  return [info.session_handoff && handoffText(info.session_handoff)+'（'+status(info.session_handoff_confirmed)+'）',
+    info.desktop_cleanup_confirmed!=null && '关闭远程桌面'+status(info.desktop_cleanup_confirmed),
+    info.lease_released!=null && '归还板卡'+status(info.lease_released)].filter(Boolean).join(' · ');
 }
 export function stageName(stage?:string) {
   switch (stage?.replace(/^team-/,'')) {

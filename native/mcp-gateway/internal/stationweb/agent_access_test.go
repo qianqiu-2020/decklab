@@ -19,6 +19,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationagent"
+	"decklab/mcp-gateway/internal/stationcases"
 )
 
 func agentBody(v object) string { b, _ := json.Marshal(v); return string(b) }
@@ -137,11 +138,13 @@ func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
 	body := agentBody(object{"stage": "team-setup", "desktop_transport": "usb"})
 	for _, token := range []string{owner, maintainer, all} {
 		catalogue := output(t, call(t, s, bearer(request("/api/visual-case-catalog", ""), token), 200))
-		if catalogue["desktop_usb_supported"] != true {
+		if catalogue["desktop_usb_supported"] != true || catalogue["session_handoff_supported"] != true {
 			t.Fatal("unexpected USB capability", catalogue)
 		}
 		// A new worker must route the private path to visual board validation.
-		out := output(t, call(t, s, bearer(request("/api/visual-case-run", body), token), 400))
+		r := bearer(request("/api/visual-case-run", body), token)
+		r.Header.Set(sequenceHeader, "not a trusted link")
+		out := output(t, call(t, s, r, 400))
 		if out["error"] != "请选择在线板卡及当前连接" {
 			t.Fatal("USB launch did not reach the worker", out)
 		}
@@ -150,7 +153,13 @@ func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
 		call(t, s, bearer(request("/api/visual-case-catalog", ""), token), 403)
 		call(t, s, bearer(request("/api/visual-case-run", body), token), 403)
 	}
-	if agentPath(usbVisualRun) {
+	linked := bearer(request("/api/visual-case-run", body), owner)
+	ctx := stationcases.WithLoginSequence(linked.Context(), stationcases.LoginSequence{Plan: strings.Repeat("a", 24), Step: 1, Handoff: "lock"})
+	linked.Header.Set(sequenceHeader, "do not forward")
+	if got := output(t, call(t, s, linked.WithContext(ctx), 400)); got["error"] != "请选择在线板卡及当前连接" {
+		t.Fatal("trusted sequence did not reach worker", got)
+	}
+	if agentPath(usbVisualRun) || agentPath(sequenceVisualRun) {
 		t.Fatal("private launch was added as a public route")
 	}
 	state := output(t, call(t, s, bearer(request("/api/device-agent", ""), owner), 200))

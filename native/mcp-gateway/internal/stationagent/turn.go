@@ -189,8 +189,13 @@ func (t *Turn) request(ctx context.Context, conversation []Object, reportOnly bo
 	if reportOnly {
 		step["decision"] = "仅根据已有截图和回执补报判定"
 	}
-	var comparison string
+	var comparison, beforeVolume, lowerVolume string
+	var volume Object
 	if t.Desktop != nil && t.Assertion != "" {
+		beforeVolume, lowerVolume, volume = t.Desktop.volumeImages(t.frame, t.image)
+		if volume != nil {
+			step["volume_comparison"] = volume
+		}
 		comparison = t.Desktop.setupImage(t.frame, t.image)
 		if comparison != "" {
 			step["before_input"] = t.Desktop.setup.before
@@ -237,6 +242,13 @@ func (t *Turn) request(ctx context.Context, conversation []Object, reportOnly bo
 				messages = append(messages, imageMessage("Before the first input of this step, for comparison only. Compare the original count, selection and state with the latest screenshot. Do not target this earlier image.", before))
 			}
 		}
+		if beforeVolume != "" {
+			completionLimit = 4096
+			messages = append(messages, imageMessage("Right before the first volume drag. Compare only. Do not target this frame.", beforeVolume))
+		}
+		if lowerVolume != "" {
+			messages = append(messages, imageMessage("Right before the second volume drag, after lowering the slider. Compare with the original and latest frames. Do not target this image or repeat the drags. Only an exact restoration can pass.", lowerVolume))
+		}
 		if comparison != "" {
 			messages = append(messages, imageMessage("This step immediately before dismissing the menu or clearing the search. Compare this intermediate state with the latest frame. For evidence only. Do not target this earlier image or repeat the actions.", comparison))
 		}
@@ -270,6 +282,9 @@ func (t *Turn) request(ctx context.Context, conversation []Object, reportOnly bo
 	msg := obj(choices[0]["message"])
 	if msg == nil {
 		return nil, "", nil, invalid
+	}
+	if volume != nil {
+		t.Desktop.volume.shown = volume
 	}
 	if comparison != "" {
 		t.Desktop.setup.shown = t.frame

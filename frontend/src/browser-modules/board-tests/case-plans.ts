@@ -1,7 +1,7 @@
 import {icon} from './case-components';
 import {requestID,type Target} from './station-runs';
 import {taskError,type createClient} from '../tasks/client';
-import {channelName,conditionText,localStep,readPlan,routeText,routes,sameBoard,stageName,stepChannels,stepName,usbDesktopStage,
+import {channelName,conditionText,handoffText,validHandoff,localStep,readPlan,routeText,routes,sameBoard,stageName,stepChannels,stepName,usbDesktopStage,
   type Channel,type Image,type Plan,type Preview,type Run,type Step,type Summary} from './case-plan-model';
 import type {Case} from './local-definition';
 import type {BoardTask} from './run-model';
@@ -178,6 +178,7 @@ export function createPlans(o:Options) {
             data.writes_disk!==plan.steps.some(s=>s.kind==='flash')) throw new Error('缺少当前板卡的完整预检结果。');
         plan.steps.forEach((step,i)=>{
           const info=data.steps[i];
+          if (!validHandoff(step,plan.steps[i+1],info.session_handoff)) throw new Error('第 '+(i+1)+' 步的桌面交接与计划不一致，请核对工位版本。');
           if (step.desktop_transport!==info.desktop_transport) throw new Error('第 '+(i+1)+' 步的桌面通路与计划不一致，请重新预检。');
           if (step.case_code && info.code!==step.case_code || step.kind==='flash' && (
               info.skip_ec!==!!step.skip_ec || info.target_storage!==step.target_storage || info.verify!==step.verify ||
@@ -363,6 +364,9 @@ export function createPlans(o:Options) {
           return h('div',{class:'plan-reviewed',key:i},
             h('strong',null,i+1,'. ',info.name || info.title || title(s)),
             h('span',null,routeText(s,info),' · ',conditionText(s)),
+            info.fixture && h('small',null,'媒体样例 ',info.fixture),
+            info.session_handoff && h('small',{class:'plan-warn'},'通过后 · ',handoffText(info.session_handoff)),
+            info.session_handoff && !preview.steps[i-1]?.session_handoff && h('small',null,'连续登录开始前须退出已有图形用户会话。'),
             info.code && h('small',null,'用例编号 ',info.code),
             info.project && h('small',null,'所属项目 ',info.project),
             s.script_sha256 && h('small',{class:'plan-warn'},'脚本将在上位机运行，可以访问执行器账号的文件。'),

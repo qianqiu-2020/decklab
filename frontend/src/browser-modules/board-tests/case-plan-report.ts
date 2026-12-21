@@ -1,5 +1,5 @@
 import {active,stateLabel,taskError,type createClient} from '../tasks/client';
-import {channelName,checkedTask,conditionText,desktopEvidence,routeText,stepName,type Dispatch,type Plan,type Report,type Run} from './case-plan-model';
+import {channelName,cleanupText,checkedTask,conditionText,desktopEvidence,routeText,stepName,type Dispatch,type Plan,type Report,type Run} from './case-plan-model';
 import type {Task} from '../tasks/model';
 import type {BoardTask} from './run-model';
 import type {ReplayAgent} from './visual-panel';
@@ -210,6 +210,8 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
             h('p',null,routeText(s,info),' · ',conditionText(s),info?.os_id && ' · 实测 '+info.os_id),
             info && s.kind==='visual' && (info.desktop_transport || info.desktop_connection?.transport) &&
               h('p',null,desktopEvidence(info.desktop_transport,info.desktop_connection)),
+            info?.login_session && h('p',null,'专用会话 ',info.login_session),
+            info && s.kind==='visual' && cleanupText(info) && h('p',null,cleanupText(info)),
             (s.case_id || info?.project) && h('p',null,[s.case_id,info?.case_code || s.case_code,s.case_revision && '版本 '+s.case_revision,
               info?.project && '项目 '+info.project].filter(Boolean).join(' · ')),
             (info?.script_sha256 || s.visual_sha256 || s.catalogue_revision) &&
