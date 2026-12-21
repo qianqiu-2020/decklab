@@ -173,6 +173,28 @@ func TestCaseMCPPersonalPCGate(t *testing.T) {
 	}
 }
 
+func TestCaseMCPLocalScript(t *testing.T) {
+	const script = "# @case.target pc\ncase-cli exec --channel adb -- 'uname -r'"
+	const id = "pc-1234567890abcdef12345678"
+	calls := 0
+	server := InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var body Object
+		if r.Method != "POST" || r.URL.Path != "/api/board-test-cases" || json.NewDecoder(r.Body).Decode(&body) != nil ||
+			body["script"] != script || body["target"] != "pc" || body["prerequisite"] != "ADB" || body["commands"] != nil ||
+			body["id"] != id || body["revision"] != float64(1) || body["step_pairs"] == nil || body["name"] != "Demo" || body["timeout"] != float64(15) {
+			t.Errorf("unexpected mutation: %v %v", r.URL, body)
+		}
+		io.WriteString(w, `{"case":{"id":"`+id+`","revision":2,"target":"pc"}}`)
+	}))
+	agent := server.Session("Bearer sample", "decklab-mcp", "")
+	args := Object{"name": "Demo", "target": "pc", "case_id": id, "revision": 1, "timeout": 15, "script": script,
+		"prerequisite": "ADB", "step_pairs": []Object{{"command": "Read kernel", "expected": "Nonempty"}}}
+	if _, e := agent.Case(t.Context(), Attachment{}, "save_local_test_case", args); e != nil || calls != 1 {
+		t.Fatal(e, calls)
+	}
+}
+
 func TestCaseMCPScope(t *testing.T) {
 	a := Attachment{Key: "demo", Serial: "board", Connection: "current"}
 	calls := 0

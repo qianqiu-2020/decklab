@@ -1,5 +1,5 @@
 import {personalLogs} from './personal-logs';
-import {CaseLibrary, type BoardCaption, type LibrarySource, type RecordPage} from './library-view';
+import {CaseLibrary, NewCase, type CaseStart, type BoardCaption, type LibrarySource, type RecordPage} from './library-view';
 import {ChoiceList, icon, revealChoice} from './case-components';
 import * as localDefinition from './local-definition';
 import * as teamCatalogue from './team-catalogue';
@@ -9,7 +9,7 @@ import {createStationRuns,localRunPayload,requestID,teamRunPayload,targets,type 
 import {createPlans} from './case-plans';
 import {localStep,teamStep} from './case-plan-model';
 import {createRecords} from './case-records';
-import {LocalRoute, ReceiptRoute} from './execution-route';
+import {LocalRoute, ReceiptRoute, Route} from './execution-route';
 import {templates} from './team-case-template';
 import {createStationResults} from './station-results';
 import {createVisualPanel, type ReplayAgent} from './visual-panel';
@@ -259,7 +259,7 @@ export const boardTestsUI = (function (browser: Window) {
     const definition = localDefinition.create($('board-tests-definition'), {
       serialOnly:() => station && source === 'serial',
       selected:chosen,
-      editScope: () => canCreate && editorBoardCurrent() ? sequence : null,
+      editScope: () => canCreate && manager() && editorBoardCurrent() ? sequence : null,
       save: async payload => (await catalog.request<{case: LocalCase}>('/api/board-test-cases', payload)).case,
       saved: (item, previousRevision, select) => {
         const known = cases.find(row => row.id === item.id);
@@ -445,8 +445,30 @@ export const boardTestsUI = (function (browser: Window) {
     const teamControlsHost = $('board-tests-team-controls');
     const teamResultsHost = $('board-tests-team-results');
     const teamCaseHost = $('board-tests-team-case');
-    const canAuthor = () => manager() && !results && !runs.choices?.checking &&
-      personal && editorBoardCurrent();
+    const canEdit = () => manager() && !results && !runs.choices?.checking && editorBoardCurrent();
+    const canAuthor = () => canEdit() && personal;
+    const starter = $('case-start') as HTMLDialogElement;
+    function newCase() {
+      if (!canEdit() || starter.open) return;
+      const gen=sequence, before=source;
+      function choose(value: CaseStart) {
+        if (!starter.open) return;
+        starter.close();
+        if (!current(gen) || !canEdit() || source!==before) return;
+        if (value==='team') {if (canAuthor()) author.open(); return;}
+        if (value==='ai') {
+          if (source==='visual' && visual.newDesktop()) return;
+          selectSource('visual',{create:'ai'});
+          return;
+        }
+        if (canCreate && (source==='local' || source==='serial' && value==='board')) {
+          viewingRuns=false;
+          definition.edit({target:value});
+        } else selectSource('local',{create:value});
+      }
+      mount(h(NewCase,{choose,online:canAuthor()}),starter);
+      starter.showModal();
+    }
     const author = createTeamAuthor({
       dialog, host:$('team-author'), request:catalog.request, copyText,
       allowed:canAuthor, boardScope:() => scoped ? selected.serial : undefined,
@@ -474,7 +496,12 @@ export const boardTestsUI = (function (browser: Window) {
         b.key === selected.key && b.connection_id === selected.connectionId) ? selected : null;
     }
     const visual = createVisualPanel({byId:$, dialog, getView:visualBoard, copyText, requestJSON:client.request, states, replayAgent,
-      add:(step,title)=>{if (canAuthor() && editorBoardCurrent()) {visual.hide();plans.add(step,title);}},
+      newCase,canEdit,
+      add:(step,title,debug)=>{if (canEdit()) {
+        if (debug) plans.debug(step,title,[]);
+        else plans.add(step,title);
+        if (results) visual.hide();
+      }},
       historyChange:open => setPage(open ? 'visual' : ''),
       promote:item => { if (canAuthor()) author.open('',false,templates([],[item])[0]); },
       canPromote:canAuthor});
@@ -514,32 +541,50 @@ export const boardTestsUI = (function (browser: Window) {
       }
     }
 
-    function selectSource(next: LibrarySource, target?: {teamCase:teamCatalogue.VisualDefinition}) {
-      if (station && (!stationActive() || runs.choices?.checking || next==='visual' && !target)) return;
+    function selectSource(next: LibrarySource, target?: {teamCase:teamCatalogue.VisualDefinition}|{create:'pc'|'board'|'ai'}) {
+      const teamTarget=target && 'teamCase' in target ? target.teamCase : undefined;
+      const create=target && 'create' in target ? target.create : undefined;
+      if (station && (!stationActive() || runs.choices?.checking || next==='visual' && !teamTarget && !manager())) return;
+      if (source==='visual' && next==='visual' && !target && visual.editing()) return;
       if (results) {
         if (source===next && !target) { backToCases();return; }
         setPage('');
       }
       if (station && !teamView() && definition.editing) {
-        if (next === source || !window.confirm('离开会丢弃未保存的 Shell 用例，继续吗？')) return;
+        if (next === source || !window.confirm('离开会丢弃未保存的用例，继续吗？')) return;
         definition.hide();
       }
       runs.clearSelection();
       logs.reset();
       source = next;
       if (next !== 'visual') visual.hide();
+      else if (station && !teamTarget) {
+        selected={key:'',serial:'',connectionId:''};
+        visual.reset(selected);
+      }
       renderLibrary();
       dialog.querySelector('.board-tests-body')?.scrollTo({top:0});
       detailRequest++;
       teamCase = null;
       if (teamView()) void loadTeam(team.page);
       else teamRequest++;
-      if (station && (next === 'local' || next === 'serial')) void loadStationCases(next);
-      else if (next === 'local') {renderLocalControls(); if (canCreate || scoped) void checkHardware();}
-      if (next === 'visual') visual.show(target && 'teamCase' in target ? target.teamCase : undefined);
+      const script = create==='pc' || create==='board' ? create : undefined;
+      if (station && (next === 'local' || next === 'serial')) void loadStationCases(next,script);
+      else if (next === 'local') {
+        renderLocalControls();
+        if (script && canCreate) definition.edit({target:script});
+        else if (canCreate || scoped) {
+          const token=detailRequest,gen=sequence;
+          void checkHardware().then(()=>{
+            if (script && current(gen) && token===detailRequest && source==='local' && canEdit() && !definition.editing)
+              definition.edit({target:script});
+          });
+        }
+      }
+      if (next === 'visual') visual.show(teamTarget,create==='ai');
     }
 
-    async function loadStationCases(mode:'local'|'serial') {
+    async function loadStationCases(mode:'local'|'serial',create?:'pc'|'board') {
       const gen = sequence, token = detailRequest;
       const valid = () => current(gen) && token === detailRequest && stationActive() && source === mode;
       const ports = mode === 'serial';
@@ -558,18 +603,19 @@ export const boardTestsUI = (function (browser: Window) {
         personal = !!(data as HardwareReply).prefer_team || personal;
         cases = data.cases.filter(c => c.kind === 'shell' ? !!c.revision : c.kind === 'builtin' &&
           ['rtc-wake','reboot-aging'].includes(c.id));
-        canCreate = true;
-        localStatus = cases.length ? '' : '新建 Shell 用例，填写命令和预期串口输出。';
+        canCreate = manager();
+        localStatus = cases.length ? '' : '可新建 TitanX 用例并保存到本机。';
         populateCases(cases.find(c => c.id === localCaseId)?.id || cases.find(c => c.kind === 'shell')?.id);
+        if (create && canEdit()) definition.edit({target:create});
       } catch (error) {
         if (valid()) message(failure(error).message);
       }
     }
 
     function renderTeamActions() {
-      mount(personal && manager() ? h('div', {class:'team-add'},
-        h('button', {type:'button', class:'pri', id:'team-new', onClick:() => author.open()}, '新建 TitanX 用例'),
-        h('button', {type:'button', id:'team-lookup', onClick:() => author.open('', true)}, '查编号')) : null,
+      mount(manager() ? h('div', {class:'team-add'},
+        h('button', {type:'button', class:'pri', id:personal?'team-new':'case-new-offline', onClick:newCase}, '新建 TitanX 用例'),
+        personal && h('button', {type:'button', id:'team-lookup', onClick:() => author.open('', true)}, '查编号')) : null,
       $('board-tests-team-create'));
     }
 
@@ -645,7 +691,7 @@ export const boardTestsUI = (function (browser: Window) {
       renderLocalControls();
     }
     function chosen() { return cases.find(item => item.id === localCaseId); }
-    function usable(item?: LocalCase) { return item && (station || (item.kind === 'shell' ? !!allowedBuiltins.length : allowedBuiltins.includes(item.id))); }
+    function usable(item?: LocalCase) { return item && (station || item.target==='pc' && manager() || (item.kind === 'shell' ? !!allowedBuiltins.length : allowedBuiltins.includes(item.id))); }
     function populateCases(selectedId?: string) {
       localCaseId = cases.find(item => item.id === selectedId)?.id || cases.find(usable)?.id || cases[0]?.id || '';
       if (selectedId) localFilter = '';
@@ -660,7 +706,7 @@ export const boardTestsUI = (function (browser: Window) {
     }
     function chooseLocal(id: string) {
       if (definition.editing || station && runs.choices?.checking || !cases.some(item => item.id === id)) return;
-      if (station && source==='serial' && cases.find(c => c.id===id)?.kind!=='shell') source='local';
+      if (station && source==='serial' && (cases.find(c => c.id===id)?.kind!=='shell' || cases.find(c=>c.id===id)?.target==='pc')) source='local';
       if (station) runs.select(source === 'serial' ? 'port' : 'board');
       localCaseId = id;
       viewingRuns = false;
@@ -681,7 +727,8 @@ export const boardTestsUI = (function (browser: Window) {
     }
     function renderLocalControls() {
       const item = chosen();
-      const description = item ? (item.description || '在当前板卡依次运行 Shell 命令。')
+      const pc=item?.target==='pc';
+      const description = pc ? '上位机在本机判断，通过 case-cli 操作所选板卡。' : item ? (item.description || '在当前板卡依次运行 Shell 命令。')
         + (usable(item) ? '' : ' 当前板卡尚未配置此用例。') : '';
       const editing = definition.editing && !viewingRuns;
       const publish = item && canAuthor() && !editing && templates([item],[])[0];
@@ -703,12 +750,12 @@ export const boardTestsUI = (function (browser: Window) {
       mount(h(Fragment, null,
         h('div', {class:'case-side-actions'},
           manager() && h('button', {id:'board-tests-new-case', type:'button', disabled:!canCreate || definition.editing,
-            onClick:() => {viewingRuns = false; definition.edit();}}, icon('command'), '新建 Shell 用例')),
+            onClick:newCase}, icon('command'), '新建 TitanX 用例')),
         h('label', {class:'ft-field case-compact-choice'}, '选择本地用例', h('select', {id:'board-tests-case',
           value:localCaseId, disabled:definition.editing, onChange:(event: ControlEvent<HTMLSelectElement>) => chooseLocal(event.currentTarget.value)},
           cases.map(row => h('option', {key:row.id, value:row.id}, row.name)))),
         h(ChoiceList, {id:'board-tests-local-items', label:'本地用例', selected:viewingRuns || editing ? undefined : localCaseId,
-          items:cases.map(row => ({id:row.id, title:row.name, kind:row.kind === 'shell' ? 'Shell' : '内置',
+          items:cases.map(row => ({id:row.id, title:row.name, kind:row.target==='pc'?'上位机脚本':row.kind === 'shell' ? '板端脚本' : '内置',
             note:!usable(row) ? '未配置连接' : row.kind === 'shell' ? '每轮 ' + row.timeout + ' 秒' :
               row.id === 'rtc-wake' ? '挂起与唤醒' : '重启检查'})),
           filter:localFilter, query:text => { localFilter = text; renderLocalControls(); if (!text) revealChoice(localList); },
@@ -724,18 +771,21 @@ export const boardTestsUI = (function (browser: Window) {
                 disabled:choices.checking || !choices.selected.size,
                 onClick:() => {
                   if (chosen() === item && !results && !definition.editing && runs.choices === choices)
-                    void runs.runLocal(item,choices.ports ? 1 : Number(runAmount),choices.ports);
-                }}, choices.ports ? '在所选接口运行' : '在所选板卡运行')),
+                    if (pc) {
+                      if (canEdit() && !choices.ports)
+                        plans.debug(localStep(item),item.name,choices.boards.filter(b=>choices.selected.has(b.serial)));
+                    } else void runs.runLocal(item,choices.ports ? 1 : Number(runAmount),choices.ports);
+                }}, pc ? '本机预检' : choices.ports ? '在所选接口运行' : '在所选板卡运行')),
             lifecycle,
-            item.kind==='shell' && h('div',{class:'case-method',role:'group','aria-label':'下发方式'},
+            !pc && item.kind==='shell' && h('div',{class:'case-method',role:'group','aria-label':'下发方式'},
               h('span',null,'下发方式'),
               h('button',{type:'button',id:'board-tests-adb-route','aria-pressed':!choices.ports,
                 disabled:choices.checking,onClick:()=>switchRoute(false)},'ADB · 已识别板卡'),
               h('button',{type:'button',id:'board-tests-serial-tab','aria-pressed':choices.ports,
                 disabled:choices.checking,onClick:()=>switchRoute(true)},'串口 · 接口模式')),
-            h(LocalRoute,{ports:choices.ports}),
+            pc ? h(Route,{where:'上位机 · 本机调试',via:'脚本通过 case-cli 指定通路'}) : h(LocalRoute,{ports:choices.ports}),
             choices.ports && h('p',{class:'log-note'},'请先在各串口登录 Shell，每个接口执行一次，不核对板号。'),
-            !choices.ports && h('label',{class:'ft-field case-batch-rounds'},'运行轮数',
+            !pc && !choices.ports && h('label',{class:'ft-field case-batch-rounds'},'运行轮数',
               h('input',{id:'local-board-rounds',type:'number',min:1,max:10000,value:runAmount,disabled:choices.checking,
                 onInput:event => { runAmount = event.currentTarget.value; }})),
             h(teamCatalogue.Targets,{choices}),
@@ -746,11 +796,13 @@ export const boardTestsUI = (function (browser: Window) {
       mount(h(Fragment, null,
         h('section', {class:'case-run-settings', 'aria-label':'运行本地用例', hidden:editing || viewingRuns || !item},
           h('div', {class:'case-title'}, h('h3', {'data-i18n-ignore':''}, item?.name),
-            h('button', {id:'board-tests-run', class:'pri', type:'button', disabled:blocked(), onClick:launchLocal},
-              item?.kind === 'shell' ? '运行 Shell 用例' : '开始本地测试')),
-          lifecycle, h(LocalRoute,{ports:false}),
+            h('button', {id:'board-tests-run', class:'pri', type:'button', disabled:blocked(), onClick:() => {
+              if (pc && item && chosen()===item && !blocked() && canEdit()) plans.debug(localStep(item),item.name,recordBoards());
+              else if (!pc) launchLocal();
+            }},pc ? '本机预检' : item?.kind === 'shell' ? '在板端运行' : '开始本地测试')),
+          lifecycle, pc ? h(Route,{where:'上位机 · 本机调试',via:'脚本通过 case-cli 指定通路'}) : h(LocalRoute,{ports:false}),
           h('p', {id:'board-tests-description'}, description),
-          h('div', {class:'case-amount'},
+          !pc && h('div', {class:'case-amount'},
           h('label', {class:'ft-field'}, '运行', h('input', {id:'board-tests-count', type:'number', min:1, max:10000, value:runAmount,
             'aria-label':runUnit === 'rounds' ? '运行轮数' : '运行时长（分钟）',
             onInput:event => { runAmount = event.currentTarget.value; }})),
@@ -760,10 +812,10 @@ export const boardTestsUI = (function (browser: Window) {
         h('div', {class:'board-tests-actions'},
           manager() && h('button', {id:'board-tests-view-case', type:'button', hidden:editing || viewingRuns || definition.viewing || !item,
             onClick:() => definition.show(item)}, '查看步骤与预期'),
-          h('button', {id:'board-tests-retry-connection', type:'button', hidden:editing || viewingRuns || (!canCreate && !scoped) || !!allowedBuiltins.length,
+          h('button', {id:'board-tests-retry-connection', type:'button', hidden:pc || editing || viewingRuns || (!canCreate && !scoped) || !!allowedBuiltins.length,
             onClick:() => open()}, '重新检测测试连接'),
           (requestId || blockingRun) && h('button',{type:'button',onClick:showReceipt},'查看进行中的任务'),
-          h('p', {id:'board-tests-connection', role:'status', hidden:editing}, connectionStatus || (!viewingRuns && localStatus)))), localControlsHost);
+          h('p', {id:'board-tests-connection', role:'status', hidden:editing}, !pc && connectionStatus || (!viewingRuns && localStatus)))), localControlsHost);
       mount(h('div',{class:'board-tests-actions'},
           h('button', {id:'board-tests-cancel', type:'button', hidden:!active() || stopOnPlatform(), disabled:pending || !!task?.cancel_requested,
             onClick:cancelLocal}, '停止用例'),
@@ -1055,6 +1107,7 @@ export const boardTestsUI = (function (browser: Window) {
     }
     dialog.addEventListener('close',()=>{
       if (!dialog.open) {
+        starter.close();
         sequence++;
         runs.pause();
         records.reset(); plans.hide();

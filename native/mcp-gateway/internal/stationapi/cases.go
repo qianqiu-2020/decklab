@@ -63,7 +63,7 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 	case "run_test_plan":
 		return s.submitCasePlan(ctx, a, args)
 	case "save_local_test_case":
-		body := pick(args, "name", "commands", "timeout")
+		body := pick(args, "name", "commands", "timeout", "target", "script", "prerequisite", "step_pairs")
 		if args["case_id"] != nil || args["revision"] != nil {
 			body["id"], body["revision"] = args["case_id"], args["revision"]
 		}

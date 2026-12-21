@@ -90,7 +90,10 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 **临时试跑**。单板或全设备维护者可先 `claim_board`，在同一授权和 MCP 进程中调用 `run_board_visual_test`，填写操作 `message`、预期 `assertion`、`chat_id` 和 `request_id`，按需明确桌面输入权限。用 `get_board_visual_test` 查原对话，`turn_id` 使用前面的 `request_id`，全设备授权还需传入原板的 `serial`。确认执行结束后释放自己的占用。试跑不会写入共享库。
 
-**Shell 用例**。用 `save_local_test_case` 保存名称、命令列表 `commands` 和超时秒数 `timeout`。每项包含 `command` 和可选的串口预期文本 `expected`。用 `run_local_test_case` 启动指定 `case_id` 和 `case_revision`，保留 `request_id`。用 `get_task` 查询任务，按任务编号和轮次调用 `get_local_test_round` 查命令回执与串口输出。修订时传原用例编号和当前 `revision`。
+**脚本用例**先用 `save_local_test_case` 保存名称 `name`、超时秒数 `timeout` 和执行位置 `target`。完整脚本 `script` 与命令列表 `commands` 二选一。完整脚本可另附 `prerequisite` 和 `step_pairs` 作为用例说明。保存只写入本机。重新编辑要传 `case_id` 和当前 `revision`。
+
+- 上位机选 `target: "pc"`，传[本机支持的完整脚本](case-plans.md#先在本机调试)。调用 `run_test_plan` 预检，`plan.steps` 填 `[{"kind":"pc","case_id":"pc-0123456789abcdef01234567","case_revision":1}]`，用实际返回的编号和版本替换示例。核对板号、连接、脚本摘要和通路后再运行。按原请求号查 `get_task`，核对各条命令和上位机退出结果。单板脚本接口拒绝上位机编号。
+- 板端选 `target: "board"`，旧调用可省略执行位置。若用命令列表，每项包含 `command` 和可选的串口预期文本 `expected`。用 `run_local_test_case` 启动指定 `case_id` 和 `case_revision`，保留 `request_id`。用 `get_task` 查询任务，按任务编号和轮次调用 `get_local_test_round` 查命令回执与串口输出。修订时传原用例编号和当前 `revision`。
 
 ### 用同一份计划运行多次自测
 

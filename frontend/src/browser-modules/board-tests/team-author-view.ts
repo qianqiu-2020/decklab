@@ -1,6 +1,6 @@
 import {icon, Steps} from './case-components';
 import {canReview, canSelfReview, canVerify, editable, merged, selfReviewReady, unresolved, verifying, waitingForScript, type Author, type AuthorControls, type Definition} from './team-author-model';
-import {ScriptEditor} from './team-script-editor';
+import {ScriptEditor, ScriptBody, ImportScript} from './team-script-editor';
 
 const {h, Fragment} = window.preact;
 export interface Panel {a:Author; actions:AuthorControls}
@@ -24,11 +24,23 @@ function DefinitionFields({a,actions}:Panel) {
       a.tab === 'new' && h(Fragment,null,
       h('div',{class:'ta-modes',role:'group','aria-label':'执行方式'},
         (['board','pc','ai_visual'] as const).map((mode,i) => h('button',{key:mode,type:'button',
-          'aria-pressed':d.mode === mode,onClick:() => { d.mode = mode; actions.paint(); }},
-          ['板端 Shell','上位机 Shell','图形 AI'][i]))),
+          'aria-pressed':d.mode === mode,onClick:() => {
+            if (d.mode===mode) return;
+            if (a.script && mode==='ai_visual') {
+              if (!window.confirm('AI 按步骤执行无需脚本。清空当前脚本草稿？')) return;
+              a.script='';a.scriptDirty=false;
+            }
+            if (mode!=='ai_visual') a.target=mode;
+            d.mode=mode;a.dirty=true;actions.paint();
+          }},
+          ['板端脚本','上位机脚本','AI 按步骤执行'][i]))),
       h('p',{class:'ta-hint'},d.mode === 'ai_visual' ? '评审通过后，可用 TitanX 或 DeckLab 按同一份步骤和预期运行。无需另交脚本。'
         : d.mode === 'pc' ? '脚本在工位或机房上位机执行，通过 case-cli 操作板卡。'
-          : '脚本在板上执行。先创建用例，再提交完整 Shell 脚本。')),
+          : '脚本在板上执行。'),
+      d.mode!=='ai_visual' && h('div',{class:'ta-draft-script'},
+        h('div',{class:'ta-row'},h('strong',null,'脚本草稿（可选）'),h(ImportScript,{a,actions})),
+        h(ScriptBody,{a,actions}),
+        h('p',{class:'ta-hint'},'创建时只提交定义。脚本留在当前页面，取得用例编号后再选择验证设备并确认提交。'))),
       h('label',null,'前置条件',d.mode !== 'ai_visual' && h('small',null,'可选'),
         h('textarea',{name:'prerequisite',required:d.mode === 'ai_visual',rows:2,maxLength:500,value:d.prerequisite,
           placeholder:'需要的系统、软件和设备状态',onInput:(e:import('preact').TargetedEvent<HTMLTextAreaElement>) => { d.prerequisite = e.currentTarget.value; }})),
@@ -72,7 +84,7 @@ function NewCase({a,actions}:Panel) {
           e.currentTarget.value = '';
         }},h('option',{value:''},'带入名称、前置条件、执行方式和步骤'),
         a.templates.map((item,i) => h('option',{key:i,value:String(i),'data-i18n-ignore':''},
-          (item.mode === 'ai_visual' ? '图形 · ' : item.mode === 'pc' ? '内置 · ' : 'Shell · ') + item.name)))),
+          (item.mode === 'ai_visual' ? '图形 · ' : item.mode === 'pc' ? '上位机 · ' : '板端 · ') + item.name)))),
       a.imported && h('p',{class:'ta-hint'},'本地步骤可能含命令。复制或提交前请移除敏感信息，核对执行方式和预期。登录配置和历史未带入。'),
       h(DefinitionFields,{a,actions})),
     h('aside',null,
@@ -248,7 +260,7 @@ export function AuthorView({a,actions}:Panel) {
           a.warning && h('div',{role:'alert'},a.warning),
           s?.receipt_warning && h('div',{role:'alert'},s.receipt_warning),
           !a.loginRequired && !a.warning && !a.notice && !lookup && h('span',{class:'ta-hint'},script && merged(a)
-            ? (waitingForScript(a) ? '已合入，等待核对平台脚本。' : '脚本已合入。回到团队用例库查看可运行状态。') : creating ? '按团队设置，用例可能立即生效。脚本需另行提交验证。'
+            ? (waitingForScript(a) ? '已合入，等待核对平台脚本。' : '脚本已合入。回到团队用例库查看可运行状态。') : creating ? (a.draft.mode==='ai_visual'?'按团队设置，用例可能立即生效。':'创建时只提交定义，脚本需另行提交验证。')
             : editing ? '修改可能立即生效，也可能生成待评审草稿。' : script ? '验证可能重启所选设备，脚本有效后可自动合入 GitLab。' :
             effective ? (scripted ? '用例已生效。脚本验证和合入状态请在「脚本与发布」查看。' : '图形用例已生效，可返回团队用例库运行。') :
             self ? (scripted ? '自评只决定用例内容，脚本仍需单独验证。' : '请核对步骤和预期结果，再选择评审结论。') :

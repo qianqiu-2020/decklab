@@ -21,7 +21,9 @@ interface VisualPanelOptions {
   copyText?(value: string, silent?: boolean, parent?: HTMLElement): unknown;
   states: Record<string, string>;
   replayAgent?: ReplayAgent;
-  add?(step:import('./case-plan-model').Step,title:string):void;
+  add?(step:import('./case-plan-model').Step,title:string,debug?:boolean):void;
+  newCase():void;
+  canEdit():boolean;
   historyChange(open:boolean):void;
   canPromote():boolean;
   promote(item:VisualCase):void;
@@ -74,7 +76,7 @@ interface VisualObservation {
   problem?: string;
 }
 
-export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyText, states, replayAgent, historyChange, canPromote, promote, add}: VisualPanelOptions) {
+export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyText, states, replayAgent, historyChange, canEdit, newCase, canPromote, promote, add}: VisualPanelOptions) {
   let selected: VisualBoard;
   let sequence = 0, navigationRevision = 0, shown = false;
   const visualView = () => shown;
@@ -196,7 +198,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     visualFilter = '';
     populateVisual();
     previewSelection();
-    if (usesLogin()) void login.load();
+    if (selected.serial && usesLogin()) void login.load();
     else login.clearPassword();
   }
   function previewSelection() {
@@ -235,6 +237,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const usesCamera = teamProfile()?.camera_test_card || cases.some(row => row.camera_test_card && (!visualCaseId || row.id === visualCaseId));
     if (!usesCamera) visualCamera = false;
     const connected = Boolean(selected?.connectionId);
+    const unassigned = !selected?.serial;
     const visualBusy = visualRunBusy();
     const team = teamChoice();
     const previous = visualFocus !== visualLatest && visualLatest?.busy ? visualLatest : undefined;
@@ -277,21 +280,28 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
         })})), listHost);
     mount(h('section', {class:'case-run-settings'},
       h('div', {class:'case-title'}, h('h3', {'data-i18n-ignore':item || team ? '' : undefined}, available ? launchTitle : '图形用例'),
+        unassigned ? h('button',{type:'button',id:'case-visual-debug',class:'pri',
+          disabled:!item || !visualCaseId || !!item.camera_test_card || !canEdit() || !visualCatalog,
+          onClick:()=>{
+            if (!item || !visualCatalog || !visualCaseId || !canEdit() || item.camera_test_card) return;
+            add?.({kind:'visual',case_id:visualCaseId,stage:visualStage,catalogue_revision:visualCatalog.revision},launchTitle,true);
+          }},'选择板卡调试') :
         h('button', {type:'button', id:'board-tests-visual-run', class:'pri', disabled:!canLaunchVisual(), onClick:launchVisual},
           runLabel)),
       h(Route,{where:'上位机 · DeckLab 图形执行器',via:'远程桌面操作板卡'}),
-      add && visualCatalog && (team || item && visualCaseId) && canPromote() &&
+      unassigned && h('p',{class:'log-note'},usesCamera ? '相机用例需要从单板入口确认测试卡。' : '选择一条用例后，可在本机预检并选择执行板卡。'),
+      add && visualCatalog && (team || item && visualCaseId) && canEdit() && !scopedVisual() &&
         h('button',{type:'button',id:'case-visual-add-step',disabled:visualBusy || visualCamera || !!preferredApp.trim(),
           title:visualCamera || preferredApp.trim() ? '计划使用已保存的用例参数，请取消临时覆盖' : '按当前桌面阶段加入计划',
           onClick:()=>{
-            if (!visualCatalog || !canPromote()) return;
+            if (!visualCatalog || !canEdit() || scopedVisual()) return;
             const step=team ? {case_id:'TX-'+team.id,...(team.code && {case_code:team.code}),visual_sha256:team.visual_sha256,stage:teamStage(),...desktopChoice()} :
               {case_id:visualCaseId,stage:loginFirst ? 'login-desktop' : visualStage};
             add({kind:'visual',catalogue_revision:visualCatalog.revision,...step},launchTitle);
           }},'加入计划'),
       item && !team && !scopedVisual() && canPromote() &&
         h('button',{type:'button',class:'case-visual-promote',disabled:visualBusy,onClick:()=>promote(item)},'带入 TitanX 新建用例'),
-      (team && teamStage().endsWith('desktop') || item?.session === 'desktop') && !scopedVisual() &&
+      !unassigned && (team && teamStage().endsWith('desktop') || item?.session === 'desktop') && !scopedVisual() &&
         h('div', {class:'visual-login-first case-app-option'},
           h('label', {for:'board-tests-visual-app'}, '目标应用（可选）'),
           h('input', {id:'board-tests-visual-app', value:preferredApp, disabled:visualBusy, maxLength:80,
@@ -307,16 +317,16 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
         h('label', {class:'ft-check'}, h('input', {id:'board-tests-visual-usb', type:'checkbox', checked:usbDesktop,
           disabled:visualBusy, onChange:event => {usbDesktop=event.currentTarget.checked;}}), '仅使用已核实的 USB 桌面'),
         h('p', {class:'log-note'}, '仅用于本次运行或加入计划的这一步。USB 不可用时停止，保留原连接设置。')),
-      offersLogin(item) && h('div', {class:'visual-login-first'},
+      !unassigned && offersLogin(item) && h('div', {class:'visual-login-first'},
         h('label', {class:'ft-check'}, h('input', {id:'board-tests-visual-login-first', type:'checkbox', checked:!!loginFirst || !!runningLogin,
           disabled:visualBusy || !connected, onChange:event => { void chooseLoginFirst(event.currentTarget.checked); }}),
           '先用本板专用账号登录'),
         !runningLogin && h('p', {role:'status'}, loginFirst?.status || '未勾选时，请先登录桌面。'))), launchHost);
     mount(h('div', {class:'case-side-actions', role:'group', 'aria-label':'管理图形用例'},
-      h('button', {type:'button', id:'board-tests-visual-create', hidden:scopedVisual() || reviewing, disabled:visualSavePending,
-        onClick:() => editing ? visualEditorHost.querySelector<HTMLInputElement>('[name=title]')?.focus() : openVisualEditor()},
-        icon('list-check'), editing ? '继续编辑' : '新建图形用例'),
-      h('button', {type:'button', id:'board-tests-visual-history', 'aria-expanded':visualHistory.open,
+      h('button', {type:'button', id:'board-tests-visual-create', hidden:scopedVisual() || reviewing || !canEdit(), disabled:visualSavePending,
+        onClick:() => editing ? visualEditorHost.querySelector<HTMLInputElement>('[name=title]')?.focus() : newCase()},
+        icon('list-check'), editing ? '继续编辑' : '新建 TitanX 用例'),
+      h('button', {type:'button', id:'board-tests-visual-history',hidden:unassigned, 'aria-expanded':visualHistory.open,
         disabled:editing, 'aria-controls':'board-tests-visual-history-panel', onClick:toggleVisualHistory},
         icon('log'), reviewing ? '返回图形用例' : '运行记录'),
       h('button', {type:'button', id:'board-tests-visual-reload', title:'刷新目录', 'aria-label':'刷新目录', hidden:reviewing,
@@ -335,10 +345,10 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     loginHost.hidden = editing;
     const run = hideArchive ? undefined : visualFocus?.data;
     mount(h(Fragment, null,
-      h('label', {id:'board-tests-visual-camera-field', class:'ft-check', hidden:!usesCamera || reviewing},
+      h('label', {id:'board-tests-visual-camera-field', class:'ft-check', hidden:unassigned || !usesCamera || reviewing},
         h('input', {id:'board-tests-visual-camera', type:'checkbox', checked:visualCamera, disabled:visualBusy,
           onChange:event => { visualCamera = event.currentTarget.checked; renderVisualControls(); }}), '相机已连接且只对准测试卡'),
-      h(login.Form, {visible:usesLogin() && !reviewing, locked:visualBusy || !connected, readOnly:scopedVisual()}),
+      h(login.Form, {visible:!unassigned && usesLogin() && !reviewing, locked:visualBusy || !connected, readOnly:scopedVisual()}),
       reviewing && !run && !visualStatus && h('p', {class:'case-empty'}, '选择一条记录查看执行结果和回放。'),
       run && h('div', {class:'case-receipt-heading'}, h('strong', null, reviewing ? '运行记录' : '执行结果'),
         h('span', {'data-i18n-ignore':''}, run.title || run.team_case?.name || (run.cases.length === 1 && run.cases[0].title))),
@@ -362,7 +372,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     renderVisualControls();
     revealChoice(listHost);
   }
-  async function loadVisual(preferred?: string) {
+  async function loadVisual(preferred?: string,creating=false) {
     const gen = sequence, request = ++catalogRequest;
     try {
       const data = await requestJSON<VisualCatalog>('/api/visual-case-catalog');
@@ -371,7 +381,8 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       managementAction = '';
       if (!visualFocus) visualStatus = teamChoice() || data.cases.length ? '' : '工位尚未载入图形用例目录';
       populateVisual(preferred);
-      if (usesLogin()) await login.load();
+      if (creating && !visualEditor && newDesktop()) return;
+      if (selected.serial && usesLogin()) await login.load();
     } catch (error) {
       if (current(gen) && visualView() && request === catalogRequest) {
         const failure = taskError(error);
@@ -428,7 +439,8 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     };
     mount(h('form', {id:'board-tests-visual-editor', class:'visual-case-editor', onSubmit:submit,
       'aria-busy':disabled},
-      h('h3', null, editor.original ? '编辑图形用例' : '新建图形用例'),
+      h('h3', null, editor.original ? '编辑用例' : '新建 TitanX 用例'),
+      h('p',{class:'log-note'},'AI 按步骤执行 · 上位机通过远程桌面操作板卡。保存到本机后可调试，运行需要配置模型。'),
       field('title', '用例名称', 120),
       h('details', {class:'case-draft-tools', hidden:multiple},
         h('summary', null, '用 AI 起草单步用例'),
@@ -456,7 +468,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
         renderVisualEditor(editor);
       }}),
       h('div', {class:'case-save-actions'},
-        h('button', {type:'submit', class:'pri', disabled}, '保存用例'),
+        h('button', {type:'submit', class:'pri', disabled}, '保存到本机'),
         h('button', {type:'button', id:'board-tests-visual-cancel', disabled:editor.pending === 'save',
           onClick:closeVisualEditor}, '取消编辑'),
         h('p', {id:'board-tests-visual-editor-status', role:'status'}, editor.status))), visualEditorHost);
@@ -818,13 +830,23 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     renderVisualControls();
     mount(null, visualResults);
     try {
-      const id = window.sessionStorage.getItem('decklab-visual-run:' + selected.serial);
+      const id = selected.serial && window.sessionStorage.getItem('decklab-visual-run:' + selected.serial);
       if (id) visualLatest = visualFocus = {id, busy:true};
     } catch (_) {}
   }
 
-  function show(team?: teamCatalogue.VisualDefinition) {
+  function newDesktop() {
+    if (!shown || !canEdit() || !visualCatalog || scopedVisual() || visualSavePending || visualEditor || visualHistory.open) return false;
+    teamEntry=undefined;
+    visualStage='desktop';
+    visualFilter='';
+    populateVisual();
+    openVisualEditor();
+    return true;
+  }
+  function show(team?: teamCatalogue.VisualDefinition,creating=false) {
     shown = true;
+    if (creating) {visualStage='desktop';teamEntry=undefined;visualFilter='';}
     if (team) {
       visualHistory.open = false;
       visualFilter = '';
@@ -842,7 +864,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       dialog.querySelector('.board-tests-body')?.scrollTo({top:0});
       $('board-tests-visual-tab').focus({preventScroll:true});
     } else renderVisualControls();
-    void loadVisual();
+    void loadVisual(undefined,creating);
     if (visualHistory.open) void loadVisualHistory();
     if (visualFocus) void followVisual(visualFocus);
     if (visualLatest && visualLatest !== visualFocus && visualLatest.busy) void followVisual(visualLatest);
@@ -875,5 +897,5 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     historyRequest++;
     paintVisualHistory();
   }
-  return {reset, show, hide, close, showHistory, leaveHistory, teamPending:() => !!(visualLatest?.team && visualLatest.busy)};
+  return {reset, show, hide, close, newDesktop, editing:()=>!!visualEditor, showHistory, leaveHistory, teamPending:() => !!(visualLatest?.team && visualLatest.busy)};
 }

@@ -173,7 +173,7 @@ func copyPlanStatus(result, data Object) {
 	for _, raw := range list(data, "report") {
 		step, _ := raw.(Object)
 		entry := fields(step, []string{
-			"step", "kind", "state", "case_id", "platform_task_id", "completed_rounds", "total_rounds",
+			"step", "kind", "state", "case_id", "exit_code", "platform_task_id", "completed_rounds", "total_rounds",
 			"session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "release_pending", "dispatch_check",
 		})
 		copyOperationStatus(entry, step)
@@ -283,10 +283,17 @@ func taskView(result Object, compact bool) Object {
 			var results []Object
 			for _, raw := range list(obj(task, "result"), "report") {
 				step, _ := raw.(Object)
-				if !has(step, "total_rounds") && !has(step, "dispatch_check") && step["kind"] != "flash" && step["kind"] != "visual" {
+				if !has(step, "total_rounds") && !has(step, "dispatch_check") && step["kind"] != "flash" && step["kind"] != "visual" && step["kind"] != "pc" {
 					continue
 				}
 				entry := fields(step, []string{"step", "kind", "case_id", "case_code", "state", "platform_task_id", "completed_rounds", "total_rounds", "stage", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session", "dispatch_check", "directory_retries"})
+				if step["kind"] == "pc" {
+					for _, k := range []string{"release_pending", "exit_code", "target", "script_sha256", "script_channels", "revision"} {
+						if has(step, k) {
+							entry[k] = step[k]
+						}
+					}
+				}
 				if step["kind"] == "flash" {
 					for _, k := range []string{"target_storage", "skip_ec", "verify", "plan_id", "ec_state", "ec_result", "write_result", "verify_result", "component_results", "boot_result"} {
 						if has(step, k) {

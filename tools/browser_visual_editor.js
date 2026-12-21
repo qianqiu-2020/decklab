@@ -62,7 +62,7 @@ module.exports = async function visualEditor({evaluate, rpc, until, boardKey, sa
   await until(() => evaluate("document.getElementById('board-tests-dialog').open"), 'open the original board after retry');
   await evaluate("visualNode('tab').click()");
   await until(() => evaluate(`Boolean(visualNode('case').querySelector('option[value="custom-screen"]'))`), 'visual catalog');
-  await evaluate(`visualNode('create').click()`);
+  await evaluate(`visualNode('create').click();document.getElementById('case-start-ai').click()`);
   assert.ok(await evaluate(`document.activeElement === editorField('title') && !editorField('description').checkVisibility()`));
   await evaluate(`visualNode('editor').querySelector('.case-draft-tools summary').click()`);
   assert.ok(await evaluate(`editorField('description').checkVisibility() && visualNode('draft').checkVisibility()`));
@@ -73,7 +73,7 @@ module.exports = async function visualEditor({evaluate, rpc, until, boardKey, sa
     visualNode('draft').click();`);
   assert.ok(await evaluate(`visualEditorFixture.requests.length === 1 && visualNode('draft').disabled &&
     visualNode('editor').getAttribute('aria-busy') === 'true' && !visualNode('cancel').disabled`));
-  await evaluate(`visualNode('cancel').click(); visualNode('create').click();
+  await evaluate(`visualNode('cancel').click(); visualNode('create').click();document.getElementById('case-start-ai').click();
     visualNode('editor').querySelector('.case-draft-tools summary').click();
     writeField('description','第二份描述'); visualNode('draft').click();`);
   assert.ok(await evaluate(`visualNode('editor') !== firstForm && visualEditorFixture.requests.length === 2`));
@@ -118,9 +118,9 @@ module.exports = async function visualEditor({evaluate, rpc, until, boardKey, sa
     visualNode('definition').open && visualNode('steps').textContent === '查看桌面' &&
     visualNode('input-policy').textContent === '仅观察画面'`), 'saved observation-only copy selected in refreshed catalog');
 
-  await evaluate(`visualNode('create').click(); visualNode('editor').querySelector('.case-draft-tools summary').click();
+  await evaluate(`visualNode('create').click();document.getElementById('case-start-ai').click(); visualNode('editor').querySelector('.case-draft-tools summary').click();
     writeField('description','切换前的描述'); visualNode('draft').click();
-    document.getElementById('board-tests-local-tab').click(); visualNode('tab').click(); visualNode('create').click();
+    document.getElementById('board-tests-local-tab').click(); visualNode('tab').click(); visualNode('create').click();document.getElementById('case-start-ai').click();
     visualEditorFixture.replies[4]({title:'不应出现',steps:'旧步骤',assertion:'旧判据'});`);
   assert.ok(await evaluate(`!editorField('description').value && !editorField('title').value &&
     !visualNode('editor-status').textContent`));
@@ -137,7 +137,7 @@ module.exports = async function visualEditor({evaluate, rpc, until, boardKey, sa
   await evaluate(`window.rowsInEditor = () => [...visualNode('editor').querySelectorAll('.case-pair-row')];
     window.pairAction = (index, title) => rowsInEditor()[index].querySelector('[aria-label="' + title + '第 ' + (index+1) + ' 步"]').click();
     window.readPairs = () => rowsInEditor().map(row => [...row.querySelectorAll('textarea')].map(field => field.value));
-    visualNode('create').click(); writeField('title','图形操作'); writeField('steps','启动应用'); writeField('assertion','出现窗口');
+    visualNode('create').click();document.getElementById('case-start-ai').click(); writeField('title','图形操作'); writeField('steps','启动应用'); writeField('assertion','出现窗口');
     visualNode('add-step').click()`);
   assert.ok(await evaluate(`document.activeElement === editorField('steps-2') && visualNode('draft').disabled &&
     editorField('description').disabled && !visualNode('editor').querySelector('.case-draft-tools').checkVisibility()`),

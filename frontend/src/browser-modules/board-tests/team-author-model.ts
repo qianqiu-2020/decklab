@@ -12,19 +12,26 @@ export function hostWarning(en:boolean) {
     : '上位机脚本会直接在当前 DeckLab 工位执行，每块板每轮各执行一次，不在沙箱内。请仅运行可信脚本。';
 }
 
-export async function readTeamScript(file:File) {
+export async function readScriptFile(file:File) {
   if (!file.size || file.size > 60 * 1024) throw new Error('请选择不超过 60 KiB 的非空 Shell 脚本。');
   let script:string;
   try {
     script = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()).replace(/\r\n/g,'\n');
   } catch (_) { throw new Error('请使用 UTF-8 编码的脚本文件。'); }
-  if (!script.startsWith('#!/bin/sh\n') || /[\r\0]/.test(script) || !script.includes('##CASE_RESULT##'))
-    throw new Error('首行须为 #!/bin/sh，脚本须输出 ##CASE_RESULT##。');
+  if (/[\r\0]/.test(script) || !script.trim()) throw new Error('请使用 UTF-8 编码的脚本文件。');
+  return {script,target:scriptTarget(script)};
+}
+export function scriptTarget(script:string):Target {
   // Match the platform's first target marker, including ASCII whitespace.
   const marker = script.split('\n',20).map(line =>
     /^[ \t\v\f]*#[ \t\v\f]*@case\.target[ \t\v\f]+([^ \t\v\f]+)[ \t\v\f]*$/.exec(line)).find(Boolean);
-  const target:Target = marker?.[1].toLowerCase() === 'pc' ? 'pc' : 'board';
-  return {script,target};
+  return marker?.[1].toLowerCase() === 'pc' ? 'pc' : 'board';
+}
+export async function readTeamScript(file:File) {
+  const item=await readScriptFile(file);
+  if (!item.script.startsWith('#!/bin/sh\n') || !item.script.includes('##CASE_RESULT##'))
+    throw new Error('首行须为 #!/bin/sh，脚本须输出 ##CASE_RESULT##。');
+  return item;
 }
 export function personalCode(value?:string) {
   return !!value && /^pc-[^:\s]+:[1-9]\d{0,4}$/.test(value) && Number(value.split(':')[1]) <= 65535;

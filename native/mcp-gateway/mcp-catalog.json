@@ -4539,9 +4539,10 @@
                         "shell",
                         "visual",
                         "check",
-                        "flash"
+                        "flash",
+                        "pc"
                       ],
-                      "description": "titanx: published case (PC script or visual requires reviewed SHA). local: board runner. shell: saved commands with routing. visual: DeckLab desktop AI. check: match systems. flash: prepared full image on explicit disk, resets after write."
+                      "description": "titanx: published case (PC script or visual requires reviewed SHA). local: board runner. shell: saved commands with routing. visual: DeckLab desktop AI. check: match systems. flash: prepared full image on explicit disk, resets after write. pc: saved offline host script by case_id and case_revision. Supports bounded Shell conditions, echo, printf and literal case-cli exec --channel uart|adb|ssh -- 'command'. No host files or external programs."
                     },
                     "case_id": {
                       "type": "string",
@@ -4709,7 +4710,7 @@
     },
     {
       "name": "list_local_test_cases",
-      "description": "List saved Shell cases and revisions. Specify device and connection_id for current availability. A port-mode connection lists only serial Shell cases. Connection grants require device. Owners and all-device or single-board maintainers can read and change shared offline definitions.",
+      "description": "List saved Shell cases and revisions. Specify device and connection_id for current availability. A port-mode connection lists only serial Shell cases. Connection grants require device. Owners and all-device or single-board maintainers can read and change shared offline definitions. target=pc runs on the workstation using run_test_plan kind=pc. Full scripts and descriptive steps are returned to authorized editors.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -4779,7 +4780,7 @@
     },
     {
       "name": "save_local_test_case",
-      "description": "Save a Shell case. Each entry contains command and optional literal UART text in expected. Timeout is per round in seconds. Supply the case ID and current revision when editing. Saving does not run the case. Requires owner, all-device or single-board maintainer access. For shared team cases use create_team_test_case in TitanX. Local Shell is for offline use.",
+      "description": "Save or edit a local TitanX case without contacting TitanX. Specify commands (legacy board command/expected literal pairs) OR one UTF-8 script, up to 8192 bytes. Optional step_pairs describe the definition, not executable assertions. target=pc needs # @case.target pc in the first 20 lines. Preview and debug it with run_test_plan kind=pc. Timeout is seconds per round. Edits need case_id and revision. Requires owner or maintainer. Saving never runs, publishes, or grants access.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -4830,13 +4831,52 @@
             ],
             "title": "Revision",
             "default": null
+          },
+          "script": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192,
+            "description": "Full script instead of commands. Never include credentials."
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "board",
+              "pc"
+            ],
+            "default": "board"
+          },
+          "prerequisite": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "step_pairs": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "expected": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "command",
+                "expected"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "additionalProperties": false,
         "title": "save_local_test_caseArguments",
         "required": [
           "name",
-          "commands",
           "timeout"
         ]
       },
@@ -4882,7 +4922,7 @@
     },
     {
       "name": "run_local_test_case",
-      "description": "Run a local case. Default board mode runs as root and can suspend or reboot. Choose rounds or seconds and include case_revision for saved Shell cases. channel=serial runs a saved Shell case once in the logged-in shell on a port-mode connection. Supply case_revision, omit seconds and leases. Track each task with get_task. For a batch, replace single-target fields with targets=[{device,connection_id,request_id}]. Use distinct request IDs and poll get_task per result.",
+      "description": "Run a local case. Default board mode runs as root and can suspend or reboot. Choose rounds or seconds and include case_revision for saved Shell cases. channel=serial runs a saved Shell case once in the logged-in shell on a port-mode connection. Supply case_revision, omit seconds and leases. Track each task with get_task. For a batch, replace single-target fields with targets=[{device,connection_id,request_id}]. Use distinct request IDs and poll get_task per result. For a local PC script use run_test_plan with kind=pc.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,

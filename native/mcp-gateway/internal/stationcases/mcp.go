@@ -329,7 +329,7 @@ func scriptTarget(script object, code string) (string, string) {
 		script["contentSha"] != digest {
 		return "unverified", ""
 	}
-	return shellTarget(content), digest
+	return ShellTarget(content), digest
 }
 
 // Match the platform's ASCII whitespace rules. Only the first declaration
@@ -337,7 +337,8 @@ func scriptTarget(script object, code string) (string, string) {
 // its host execution policy even for cases started from the platform UI.
 var shellTargetMarker = regexp.MustCompile(`^[\s\v]*#[\s\v]*@case\.target[\s\v]+([^\s\v]+)[\s\v]*$`)
 
-func shellTarget(content string) string {
+// ShellTarget follows the first target declaration in the platform header.
+func ShellTarget(content string) string {
 	lines := strings.SplitN(strings.TrimPrefix(content, "\ufeff"), "\n", 21)
 	for _, line := range lines[:min(len(lines), 20)] {
 		if match := shellTargetMarker.FindStringSubmatch(strings.ReplaceAll(line, "\r", "")); match != nil {

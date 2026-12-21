@@ -281,7 +281,7 @@ func checkSchema(t *testing.T, db *sql.DB, want, upgradedGroup string) {
 	}
 	defer rows.Close()
 	h := sha256.New()
-	var foundCancellations, foundPorts, foundCaseDebugGrants bool
+	var foundCancellations, foundPorts, foundCaseDebugGrants, foundDefinitions bool
 	for rows.Next() {
 		var kind, name, ddl string
 		if err = rows.Scan(&kind, &name, &ddl); err != nil {
@@ -290,6 +290,13 @@ func checkSchema(t *testing.T, db *sql.DB, want, upgradedGroup string) {
 		normalized := strings.Join(strings.Fields(strings.ToLower(ddl)), " ")
 		// Preserve every historical digest. Verify new additive tables
 		// separately on both fresh upgrades and reopens of current files.
+		if name == "board_case_definitions" {
+			if kind != "table" || normalized != "create table board_case_definitions ( case_id text primary key references board_test_cases(id) on delete cascade, revision integer not null, prerequisite text not null, steps text not null)" {
+				t.Fatal(ddl)
+			}
+			foundDefinitions = true
+			continue
+		}
 		if name == "case_debug_grants" {
 			if kind != "table" || normalized != "create table case_debug_grants (grant_id text primary key, case_code text not null, pc_script_sha256 text not null)" {
 				t.Fatal(ddl)
@@ -320,6 +327,9 @@ func checkSchema(t *testing.T, db *sql.DB, want, upgradedGroup string) {
 		t.Fatalf("case_debug_grants present=%t, wanted %t", foundCaseDebugGrants, wantGrants)
 	}
 	withExtensions := upgradedGroup == "boards" || upgradedGroup == "audit"
+	if foundDefinitions != withExtensions {
+		t.Fatalf("board_case_definitions present=%t, wanted %t", foundDefinitions, withExtensions)
+	}
 	if foundCancellations != withExtensions || foundPorts != withExtensions {
 		t.Fatalf("task_cancellations present=%t, managed_ports present=%t, wanted both %t", foundCancellations, foundPorts, withExtensions)
 	}

@@ -17,23 +17,32 @@ import (
 
 var shellCaseID = regexp.MustCompile(`^shell-[0-9a-f]{24}$`)
 
+// The ID namespace makes a PC script unselectable by the board and port
+// executors, including older versions after a downgrade.
+var pcCaseID = regexp.MustCompile(`^pc-[0-9a-f]{24}$`)
+
 type boardCaseLibraryRequest struct {
-	Action   string                `json:"action"`
-	ID       *string               `json:"id"`
-	Revision *int64                `json:"revision"`
-	Name     *string               `json:"name"`
-	Script   *string               `json:"script"`
-	Timeout  *int                  `json:"timeout"`
-	Commands *[]map[string]*string `json:"commands"`
+	Target       string                `json:"target,omitempty"`
+	Prerequisite string                `json:"prerequisite,omitempty"`
+	StepPairs    []map[string]string   `json:"step_pairs,omitempty"`
+	Action       string                `json:"action"`
+	ID           *string               `json:"id"`
+	Revision     *int64                `json:"revision"`
+	Name         *string               `json:"name"`
+	Script       *string               `json:"script"`
+	Timeout      *int                  `json:"timeout"`
+	Commands     *[]map[string]*string `json:"commands"`
 }
 
 type shellBoardCase struct {
-	ID       string          `json:"id"`
-	Name     string          `json:"name"`
-	Script   string          `json:"script"`
-	Timeout  int             `json:"timeout"`
-	Revision int64           `json:"revision"`
-	Commands json.RawMessage `json:"commands"`
+	Prerequisite string              `json:"prerequisite,omitempty"`
+	StepPairs    []map[string]string `json:"step_pairs,omitempty"`
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	Script       string              `json:"script"`
+	Timeout      int                 `json:"timeout"`
+	Revision     int64               `json:"revision"`
+	Commands     json.RawMessage     `json:"commands"`
 }
 
 type shellCaseVersion struct {
@@ -50,13 +59,16 @@ type boardCaseLibraryReply struct {
 
 const shellCaseColumns = "id,name,script,timeout,revision,commands"
 
+const readCaseColumns = "SELECT c.id,c.name,c.script,c.timeout,c.revision,c.commands,coalesce(d.prerequisite,''),coalesce(d.steps,'[]') FROM board_test_cases c LEFT JOIN board_case_definitions d ON c.id=d.case_id AND c.revision=d.revision "
+
+// Qualify the revision in the join. Writes still use the original columns.
 func (item *shellBoardCase) scan(row interface{ Scan(...any) error }) error {
-	var commands string
-	if err := row.Scan(&item.ID, &item.Name, &item.Script, &item.Timeout, &item.Revision, &commands); err != nil {
+	var commands, pairs string
+	if err := row.Scan(&item.ID, &item.Name, &item.Script, &item.Timeout, &item.Revision, &commands, &item.Prerequisite, &pairs); err != nil {
 		return err
 	}
 	document := bytes.TrimSpace([]byte(commands))
-	if len(document) == 0 || document[0] != '[' || !json.Valid(document) {
+	if json.Unmarshal([]byte(pairs), &item.StepPairs) != nil || !validDescription(item.Prerequisite, item.StepPairs) || len(document) == 0 || document[0] != '[' || !json.Valid(document) {
 		return &QueueFailure{503, "读取用例库失败"}
 	}
 	item.Commands = document
@@ -64,7 +76,7 @@ func (item *shellBoardCase) scan(row interface{ Scan(...any) error }) error {
 }
 
 func listShellBoardCases(ctx context.Context, conn *sql.Conn) (boardCaseLibraryReply, error) {
-	rows, err := conn.QueryContext(ctx, "SELECT "+shellCaseColumns+" FROM board_test_cases ORDER BY name,id")
+	rows, err := conn.QueryContext(ctx, readCaseColumns+"ORDER BY c.name,c.id")
 	if err != nil {
 		return boardCaseLibraryReply{}, err
 	}
@@ -76,7 +88,10 @@ func listShellBoardCases(ctx context.Context, conn *sql.Conn) (boardCaseLibraryR
 		if err := item.scan(rows); err != nil {
 			return boardCaseLibraryReply{}, err
 		}
-		size += len(item.ID) + len(item.Name) + len(item.Script) + len(item.Commands)
+		for _, step := range item.StepPairs {
+			size += len(step["command"]) + len(step["expected"])
+		}
+		size += len(item.Prerequisite) + len(item.ID) + len(item.Name) + len(item.Script) + len(item.Commands)
 		if size > MaxReceiptBytes {
 			return boardCaseLibraryReply{}, &QueueFailure{413, "用例库过大"}
 		}
@@ -86,7 +101,7 @@ func listShellBoardCases(ctx context.Context, conn *sql.Conn) (boardCaseLibraryR
 }
 
 func shellCaseRevision(req boardCaseLibraryRequest) bool {
-	return req.ID != nil && shellCaseID.MatchString(*req.ID) && req.Revision != nil && *req.Revision > 0
+	return req.ID != nil && (shellCaseID.MatchString(*req.ID) || pcCaseID.MatchString(*req.ID)) && req.Revision != nil && *req.Revision > 0
 }
 
 func checkedShellCaseScript(value string) bool {
@@ -111,12 +126,29 @@ func checkedShellCaseCommands(steps []map[string]*string) bool {
 	return size <= 8192
 }
 
-func saveShellBoardCase(ctx context.Context, conn *sql.Conn, req boardCaseLibraryRequest) (boardCaseLibraryReply, error) {
+func validDescription(pre string, pairs []map[string]string) bool {
+	if len(pairs) > 16 || utf8.RuneCountInString(pre) > 500 || strings.ContainsAny(pre, "\x00\r") {
+		return false
+	}
+	size := 0
+	for _, p := range pairs {
+		if len(p) != 2 || strings.TrimSpace(p["command"]) == "" || strings.TrimSpace(p["expected"]) == "" || strings.ContainsAny(p["command"]+p["expected"], "\x00\r") {
+			return false
+		}
+		size += len(p["command"]) + len(p["expected"])
+	}
+	return size <= 8192
+}
+
+func saveShellBoardCase(ctx context.Context, conn *sql.Tx, req boardCaseLibraryRequest) (boardCaseLibraryReply, error) {
 	create := req.ID == nil && req.Revision == nil
 	if !create && (!shellCaseRevision(req) || *req.Revision == math.MaxInt64) {
 		return boardCaseLibraryReply{}, &QueueFailure{400, "请选择要编辑的 Shell 用例"}
 	}
-	if req.Name == nil || req.Script == nil || req.Timeout == nil || req.Commands == nil ||
+	pc := req.Target == "pc"
+	if !create && pc != pcCaseID.MatchString(*req.ID) || !pc && req.Target != "" && req.Target != "board" ||
+		!validDescription(req.Prerequisite, req.StepPairs) || pc && (req.Script == nil || *req.Script == "") ||
+		req.Name == nil || req.Script == nil || req.Timeout == nil || req.Commands == nil ||
 		*req.Name == "" || strings.TrimSpace(*req.Name) != *req.Name || utf8.RuneCountInString(*req.Name) > 80 ||
 		strings.ContainsFunc(*req.Name, func(ch rune) bool { return !unicode.IsPrint(ch) }) ||
 		*req.Timeout < 1 || *req.Timeout > 180 || !checkedShellCaseCommands(*req.Commands) ||
@@ -128,11 +160,15 @@ func saveShellBoardCase(ctx context.Context, conn *sql.Conn, req boardCaseLibrar
 	if err != nil {
 		return boardCaseLibraryReply{}, err
 	}
-	item := &shellBoardCase{Name: *req.Name, Script: *req.Script, Timeout: *req.Timeout, Commands: document}
+	item := &shellBoardCase{Prerequisite: req.Prerequisite, StepPairs: req.StepPairs, Name: *req.Name, Script: *req.Script, Timeout: *req.Timeout, Commands: document}
 	if create {
 		var token [12]byte
 		rand.Read(token[:])
-		item.ID, item.Revision = "shell-"+hex.EncodeToString(token[:]), 1
+		prefix := "shell-"
+		if pc {
+			prefix = "pc-"
+		}
+		item.ID, item.Revision = prefix+hex.EncodeToString(token[:]), 1
 		_, err = conn.ExecContext(ctx,
 			"INSERT INTO board_test_cases ("+shellCaseColumns+") VALUES (?,?,?,?,?,?)",
 			item.ID, item.Name, item.Script, item.Timeout, item.Revision, string(document))
@@ -149,6 +185,18 @@ func saveShellBoardCase(ctx context.Context, conn *sql.Conn, req boardCaseLibrar
 				return boardCaseLibraryReply{}, &QueueFailure{409, "用例已更新，请重新打开后编辑"}
 			}
 		}
+	}
+	if err != nil {
+		return boardCaseLibraryReply{}, err
+	}
+	if len(item.StepPairs) != 0 || item.Prerequisite != "" {
+		steps, e := json.Marshal(item.StepPairs)
+		if e != nil {
+			return boardCaseLibraryReply{}, e
+		}
+		_, err = conn.ExecContext(ctx, `INSERT OR REPLACE INTO board_case_definitions(case_id,revision,prerequisite,steps) VALUES (?,?,?,?)`, item.ID, item.Revision, item.Prerequisite, string(steps))
+	} else if !create {
+		_, err = conn.ExecContext(ctx, `DELETE FROM board_case_definitions WHERE case_id=?`, item.ID)
 	}
 	return boardCaseLibraryReply{Case: item, Mutation: err == nil}, err
 }
@@ -170,9 +218,9 @@ func deleteShellBoardCase(ctx context.Context, conn *sql.Conn, version shellCase
 
 func handleBoardCaseLibrary(ctx context.Context, conn *sql.Conn, req boardCaseLibraryRequest) (boardCaseLibraryReply, error) {
 	if req.Action == "save" {
-		return saveShellBoardCase(ctx, conn, req)
+		return boardTransaction(ctx, conn, func(tx *sql.Tx) (boardCaseLibraryReply, error) { return saveShellBoardCase(ctx, tx, req) })
 	}
-	if req.Name == nil && req.Script == nil && req.Timeout == nil && req.Commands == nil {
+	if req.Name == nil && req.Script == nil && req.Timeout == nil && req.Commands == nil && req.Target == "" && req.Prerequisite == "" && req.StepPairs == nil {
 		switch {
 		case req.Action == "list" && req.ID == nil && req.Revision == nil:
 			return listShellBoardCases(ctx, conn)
@@ -181,7 +229,7 @@ func handleBoardCaseLibrary(ctx context.Context, conn *sql.Conn, req boardCaseLi
 		case req.Action == "lookup" && shellCaseRevision(req):
 			var item shellBoardCase
 			err := item.scan(conn.QueryRowContext(ctx,
-				"SELECT "+shellCaseColumns+" FROM board_test_cases WHERE id=? AND revision=?", *req.ID, *req.Revision))
+				readCaseColumns+"WHERE c.id=? AND c.revision=?", *req.ID, *req.Revision))
 			if errors.Is(err, sql.ErrNoRows) {
 				return boardCaseLibraryReply{}, &QueueFailure{409, "用例已更新，重新选择后再运行"}
 			}

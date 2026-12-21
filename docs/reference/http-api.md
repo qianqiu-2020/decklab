@@ -346,16 +346,24 @@ their current revisions. For owners and all-device maintainers, each built-in ca
 accepts `{name, commands, timeout}` to create a Shell case. A command entry is
 `{command, expected}` with optional literal UART text. Cases can have up to
 16 commands, with at most 256 UTF-8 bytes of expected text each. Original
-clients can still send a single `script` instead of `commands`. Include its `id` and
-`revision` to edit it. The total input is limited to 8 KiB, with a per-round timeout
-of 1–180 seconds. A stale revision returns 409. Saving or deleting requires
+clients can still send a single `script` instead of `commands`. The default target
+is `board`. For `target:"pc"`, use a complete script marked `# @case.target pc`
+in the first 20 lines. Run it with a `pc` step in `/api/case-plans`, referencing
+the saved ID and revision. The local host interpreter checks every command
+before dispatch and permits only the [documented subset](../modules/case-plans.md#先在本机调试).
+A host script cannot run as a board or serial-port case. The target cannot
+change when editing. A full script may include a `prerequisite` (500 characters)
+and up to 16 descriptive `step_pairs` of `{command, expected}` (8 KiB combined).
+These pairs describe the case for review. Only the script executes.
+Use the original `id` and `revision` to edit a case. Script input is limited
+to 8 KiB, with a per-round timeout of 1–180 seconds. A stale revision returns 409. Saving or deleting requires
 owner access or an all-device maintainer grant.
 Single-board maintainers can list case metadata and test connection availability
 with the authorized device `key` and current `connection_id`.
 To remove a saved Shell case, POST `{action:"delete", id, revision}` to the same
 route. The response gives the removed ID and revision under `deleted`. A missing
 case or changed revision returns 409. Built-in cases and past task records are preserved.
-Start a saved case through `/api/task-start` using `kind:"board-test"`, the
+Start a saved board case through `/api/task-start` using `kind:"board-test"`, the
 case ID in `case`, and its revision in `case_revision`. The Go workstation
 accepts single-board and all-device maintainer credentials for the current board attachment.
 Use `GET /api/board-test-cases?view=round` with `key`, `serial`, `task_id` and

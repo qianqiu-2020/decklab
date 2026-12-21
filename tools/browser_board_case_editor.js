@@ -92,6 +92,7 @@ async function run({evaluate, rpc, out, mock, posts}) {
   const newCase = async () => {
     await until(() => evaluate('!' + el('new-case') + '.disabled'), 'authorized case creation');
     await click('new-case');
+    await evaluate("document.getElementById('case-start-board').click();document.getElementById('case-command-mode').click()");
     await until(() => visible('case-form'), 'case editor');
   };
 

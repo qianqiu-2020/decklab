@@ -56,6 +56,12 @@ func (s *Session) submitCasePlan(ctx context.Context, a Attachment, args Object)
 			} else if has(info, "session_handoff") {
 				return nil, errors.New("Unexpected desktop session handoff in plan preview")
 			}
+			if step.Kind == "pc" {
+				rev, ok := number64(info, "revision")
+				if !ok || rev != step.Revision || info["target"] != "pc" || !revisionHash.MatchString(str(info, "script_sha256")) {
+					return nil, errors.New("Unconfirmed local PC script or revision")
+				}
+			}
 			if step.Kind == "flash" && (info["skip_ec"] != step.SkipEC || info["target_storage"] != step.Storage ||
 				obj(info, "image")["id"] != step.Artifact || str(obj(info, "firmware"), "id") != step.Firmware || info["verify"] != step.Verify) ||
 				step.CaseCode != "" && info["code"] != step.CaseCode || str(info, "desktop_transport") != step.DesktopTransport {

@@ -72,6 +72,39 @@ function VerificationDevices({a,actions}:Panel) {
       h('button',{type:'button',disabled:page.page * page.page_size >= page.total,onClick:() => actions.devices(page.page + 1)},'下一页')));
 }
 
+export function ImportScript({a,actions}:Panel) {
+  const waiting=verifying(a);
+  return h(Fragment,null,
+        h('button',{type:'button',disabled:!!waiting,onClick:(e:import('preact').TargetedMouseEvent<HTMLButtonElement>) =>
+          e.currentTarget.parentElement?.querySelector<HTMLInputElement>('[name=script_file]')?.click()},'导入脚本文件'),
+        h('input',{type:'file',name:'script_file',accept:'.sh,text/x-shellscript',hidden:true,
+          onChange:(e:import('preact').TargetedEvent<HTMLInputElement>) => {
+            const file = e.currentTarget.files?.[0];
+            e.currentTarget.value = '';
+            if (file) actions.importScript(file);
+          }}));
+}
+
+export function ScriptBody({a,actions}:Panel) {
+  return h(Fragment,null,
+      h('label',null,'完整脚本',h('small',null,'LF 换行，最多 60 KiB'),
+        h('textarea',{class:'ta-code',spellcheck:false,autoCapitalize:'off',autoComplete:'off',name:'script',rows:a.tab==='new'?6:12,
+          required:a.tab!=='new',value:a.script,'data-i18n-ignore':'',
+          placeholder:a.target === 'pc' ? '#!/bin/sh\n# @case.target pc\n' : '#!/bin/sh\n',
+          onInput:(e:import('preact').TargetedEvent<HTMLTextAreaElement>) => {
+            a.script = e.currentTarget.value;
+            if (!a.scriptDirty) {
+              const published = merged(a);
+              a.scriptDirty = true;
+              if (published) actions.devices(1);
+              else actions.paint();
+            }
+          }})),
+      h('p',{class:'ta-hint'},a.target === 'pc'
+        ? '前 20 行须声明 # @case.target pc。通过 case-cli 操作板卡。'
+        : '在板上直接执行。请输出 ##CASE_RESULT## 结果标记和规范要求的 JSON。'));
+}
+
 export function ScriptEditor({a,actions}:Panel) {
   const item = a.snapshot?.case;
   if (!item) return null;
@@ -89,32 +122,10 @@ export function ScriptEditor({a,actions}:Panel) {
             actions.target(e.currentTarget.value === 'pc' ? 'pc' : 'board');
           }},h('option',{value:'board'},'板端 Shell'),h('option',{value:'pc'},'上位机 Shell'))),
         h('button',{type:'button',onClick:actions.loadScript},'载入主分支脚本'),
-        h('button',{type:'button',disabled:!!waiting,onClick:(e:import('preact').TargetedMouseEvent<HTMLButtonElement>) =>
-          e.currentTarget.parentElement?.querySelector<HTMLInputElement>('[name=script_file]')?.click()},'导入脚本文件'),
-        h('input',{type:'file',name:'script_file',accept:'.sh,text/x-shellscript',hidden:true,
-          onChange:(e:import('preact').TargetedEvent<HTMLInputElement>) => {
-            const file = e.currentTarget.files?.[0];
-            e.currentTarget.value = '';
-            if (file) actions.importScript(file);
-          }})),
+        h(ImportScript,{a,actions})),
       main && h('p',{class:'ta-hint'},!main.found ? main.message || '尚无主分支脚本。'
         : main.engine !== 'shell' ? '此用例使用 Titan 引擎，请在 TitanX 平台维护脚本。' : '主分支版本 ' + (main.commit || '').slice(0,12)),
-      h('label',null,'完整脚本',h('small',null,'LF 换行，最多 60 KiB'),
-        h('textarea',{class:'ta-code',spellcheck:false,autoCapitalize:'off',autoComplete:'off',name:'script',rows:12,
-          required:true,value:a.script,'data-i18n-ignore':'',
-          placeholder:a.target === 'pc' ? '#!/bin/sh\n# @case.target pc\n' : '#!/bin/sh\n',
-          onInput:(e:import('preact').TargetedEvent<HTMLTextAreaElement>) => {
-            a.script = e.currentTarget.value;
-            if (!a.scriptDirty) {
-              const published = merged(a);
-              a.scriptDirty = true;
-              if (published) actions.devices(1);
-              else actions.paint();
-            }
-          }})),
-      h('p',{class:'ta-hint'},a.target === 'pc'
-        ? '前 20 行须声明 # @case.target pc。通过 case-cli 操作板卡。'
-        : '在板上直接执行。请输出 ##CASE_RESULT## 结果标记和规范要求的 JSON。'),
+      h(ScriptBody,{a,actions}),
       a.guide ? h('details',null,h('summary',null,'TitanX 脚本规范 · ' + a.guide.commit.slice(0,12)),
         h('pre',{'data-i18n-ignore':''},a.guide.guide)) : h('p',null,'读取脚本规范后方可提交。')),
     h('aside',null,

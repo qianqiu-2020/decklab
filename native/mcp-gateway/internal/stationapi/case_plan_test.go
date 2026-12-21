@@ -54,6 +54,11 @@ func TestCasePlanTransport(t *testing.T) {
 		mode, want, commands string
 	}{
 		{"auto", "completed", "adb serial serial"},
+		{"pc", "completed", "serial adb"},
+		{"pc-unknown", "interrupted", "serial"},
+		{"pc-redacted", "failed", "serial"},
+		{"pc-cancel", "cancelled", ""},
+		{"pc-assertion", "failed", "serial"},
 		{"fixed", "failed", "adb"},
 		{"ssh", "completed", "ssh serial serial"},
 		{"missing", "interrupted", "adb"},
@@ -78,6 +83,8 @@ func TestCasePlanTransport(t *testing.T) {
 		{"release", "interrupted", "adb adb"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			pc := strings.HasPrefix(tc.mode, "pc")
+			const pcID = "pc-123456789012345678901234"
 			var log []string
 			claims, released, lookup, degraded := 0, 0, 0, 0
 			connection := "link"
@@ -122,6 +129,15 @@ func TestCasePlanTransport(t *testing.T) {
 					}
 					answer(Object{"ok": true, "input_owner": nil})
 				case "/api/board-test-cases":
+					if pc {
+						answer(Object{"cases": []Object{{"id": pcID, "target": "pc", "name": "offline", "revision": 2, "timeout": 30, "script": `#!/bin/sh
+# @case.target pc
+value=$(case-cli exec --channel uart --timeout 5s -- 'first')
+[ "$value" = fixture-output ] || exit 1
+case-cli exec --channel adb -- 'second'
+`}}})
+						return
+					}
 					timeout := 12
 					if tc.mode == "directory-expired" {
 						timeout = 1
@@ -164,7 +180,9 @@ func TestCasePlanTransport(t *testing.T) {
 							return
 						case "exit":
 							receipt["exit_code"] = 1
-						case "mismatch":
+						case "pc-redacted":
+							receipt["output_redacted"] = true
+						case "pc-assertion", "mismatch":
 							receipt["stdout"] = "different"
 						case "blocked":
 							w.WriteHeader(409)
@@ -174,7 +192,7 @@ func TestCasePlanTransport(t *testing.T) {
 							w.WriteHeader(403)
 							answer(Object{"code": "transport-unavailable", "outcome": "not-issued"})
 							return
-						case "outcome":
+						case "pc-unknown", "outcome":
 							original["outcome"] = "unknown"
 						case "no-proof":
 							delete(receipt, "exit_code")
@@ -199,6 +217,9 @@ func TestCasePlanTransport(t *testing.T) {
 				}
 			}), false, "test")
 			step := CaseStep{Kind: "shell", CaseID: recipeShell, Revision: 2, Channels: []string{"adb", "serial"}}
+			if pc {
+				step = CaseStep{Kind: "pc", CaseID: pcID, Revision: 2}
+			}
 			stop := 0
 			switch tc.mode {
 			case "fixed":
@@ -209,7 +230,7 @@ func TestCasePlanTransport(t *testing.T) {
 				step.Systems = []string{"other", "demo"}
 			case "unsupported-os":
 				step.Systems = []string{"other"}
-			case "cancel":
+			case "pc-cancel", "cancel":
 				stop = 2
 			case "stop-retry":
 				step.Channels = []string{"adb"}

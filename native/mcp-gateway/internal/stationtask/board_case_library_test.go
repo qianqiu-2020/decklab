@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationdb"
 )
 
 func TestStationRegistryShellCaseLibraryRequiresTheSavedRevision(t *testing.T) {
@@ -20,6 +22,9 @@ func TestStationRegistryShellCaseLibraryRequiresTheSavedRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if _, err := conn.ExecContext(ctx, stationdb.CaseDefinitionsTable); err != nil {
+		t.Fatal(err)
+	}
 	var sequence int
 	request := func(action string, fields map[string]any, status int) *boardCaseLibraryReply {
 		t.Helper()
@@ -48,6 +53,41 @@ func TestStationRegistryShellCaseLibraryRequiresTheSavedRevision(t *testing.T) {
 	initial := request("list", nil, 200)
 	if initial == nil || initial.Cases == nil || len(*initial.Cases) != 1 || (*initial.Cases)[0].ID != legacyID {
 		t.Fatalf("legacy case absent: %+v", initial)
+	}
+	pc := map[string]any{"name": "Read kernel", "target": "pc", "timeout": 30,
+		"script": "# @case.target pc\ncase-cli exec --channel uart -- 'uname -r'", "commands": []any{},
+		"prerequisite": "Shell ready", "step_pairs": []map[string]string{{"command": "Read kernel", "expected": "Nonempty"}}}
+	host := request("save", pc, 200).Case
+	if host == nil || !pcCaseID.MatchString(host.ID) || host.Revision != 1 || len(host.StepPairs) != 1 {
+		t.Fatal("missing host metadata", host)
+	}
+	key := map[string]any{"id": host.ID, "revision": 1}
+	got := request("lookup", key, 200).Case
+	if got == nil || got.Prerequisite != "Shell ready" || len(got.StepPairs) != 1 || got.StepPairs[0]["expected"] != "Nonempty" {
+		t.Fatal("lost definition", got)
+	}
+	pc["id"], pc["revision"] = host.ID, 1
+	pc["target"] = "board"
+	request("save", pc, 400)
+	pc["target"] = "pc"
+	pc["prerequisite"] = strings.Repeat("x", 501)
+	request("save", pc, 400)
+	pc["prerequisite"] = "New"
+	pc["step_pairs"] = []map[string]string{{"command": "bad"}}
+	request("save", pc, 400)
+	delete(pc, "step_pairs")
+	request("save", pc, 200)
+	request("save", pc, 409)
+	request("lookup", key, 409)
+	key["revision"] = 2
+	if got = request("lookup", key, 200).Case; got.Prerequisite != "New" || len(got.StepPairs) != 0 {
+		t.Fatal("stale step metadata", got)
+	}
+	request("delete", key, 200)
+	request("lookup", key, 409)
+	var left int
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM board_case_definitions WHERE case_id=?", host.ID).Scan(&left); err != nil || left != 0 {
+		t.Fatal("orphan metadata", left, err)
 	}
 	script := strings.Repeat("\\", 8192)
 	created := request("save", map[string]any{"name": "Full-sized", "script": script, "timeout": 120,

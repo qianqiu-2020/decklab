@@ -585,6 +585,16 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await ready("!!q('#board-tests-team-list button') && !!q('#team-new')",'station catalogue without a board');
   await evaluate("q('#board-tests-team-list button').click()");
   await ready("q('.team-targets')?.textContent.includes('没有在线')",'read-only browsing without a board');
+  await evaluate("q('#team-new').click();q('#case-start-ai').click()");
+  await ready("q('#board-tests-visual-editor [name=title]')?.checkVisibility()",'write AI steps without a board');
+  await snap('offline-ai');
+  await evaluate("q('#board-tests-visual-cancel').click();q('#board-tests-team-tab').click()");
+  await ready("q('#team-new')?.checkVisibility() && !!q('#board-tests-team-list button')",'return to station catalogue');
+  await evaluate("q('#team-new').click();q('#case-start-pc').click()");
+  await ready("q('#case-local-script')?.checkVisibility()",'host editor without a board');
+  assert.equal(await evaluate("q('#case-local-script').placeholder.includes('@case.target pc')"),true);
+  await evaluate("q('#board-tests-hide-case').click()");
+  assert.equal(await evaluate('authorFixture.writes.length'),0);
   await evaluate("q('#board-tests-close').click();authorFixture.empty=false");
   await ready(`!!q(${board})`,'demo station');
   await evaluate(`q(${board}).click(); q('#b-board-tests').click()`);
@@ -592,6 +602,8 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await snap('home');
   assert.equal(await evaluate("!!q('#team-ai-access')"), false, 'authoring uses the existing station grant');
   await evaluate("q('#team-new').click()");
+  await snap('choose');
+  await evaluate("q('#case-start-team').click()");
   await ready("!!q('#team-author [name=name]')",'author form');
   await evaluate(`fill('#team-author [name=name]','检查终端输出');
     fill('[name=code_prefix]','os_ui');fill('#team-author [name=level]','系统');
@@ -601,7 +613,9 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
     fill('.ta-step [name=command]','在终端中显示一行文字'); fill('.ta-step [name=expected]','输出文字完整');
     press('＋ 添加步骤');
     fill('.ta-step:last-child [name=command]','打开终端'); fill('.ta-step:last-child [name=expected]','出现命令提示符');
-    q('[aria-label="上移第 2 步"]').click(); press('上位机 Shell');`);
+    q('[aria-label="上移第 2 步"]').click(); press('上位机脚本');`);
+  const originalDraft = '#!/bin/sh\n# @case.target pc\n# before-creation\ncase-cli exec --channel uart -- \'uname -r\'\n';
+  await evaluate(`fill('#team-author [name=script]',${JSON.stringify(originalDraft)});q('.ta-content').scrollTop=0`);
   await fits();
   await snap('create');
   await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
@@ -623,9 +637,13 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
     'session expired during recovery of a lost creation response');
   assert.equal(await evaluate("q('#team-author fieldset').disabled"),true);
   await evaluate("authorFixture.expireRead='';press('查询原回执')");
+  await ready("q('#team-author [name=script]')?.value.includes('before-creation') && !q('#team-author fieldset').disabled",'restored unsent script');
+  assert.equal(await evaluate("q('#team-author [name=script]').value"),originalDraft);
+  await evaluate("press('用例评审')");
   await ready("!!q('[name=review_name]') && !q('#team-author fieldset').disabled",'restored creation receipt');
   const first = await evaluate('authorFixture');
   assert.equal(first.writes.length,1);
+  assert.ok(!('script' in first.writes[0]) && !JSON.stringify(first.writes).includes('before-creation'),'script must wait for separate verification');
   assert.equal(first.reads.filter(r => r.action === 'receipt' && r.request_id === first.writes[0].request_id).length,2);
   assert.deepEqual(first.writes[0].projects,['dev']);
   assert.equal(first.writes[0].steps[0].expected,'出现命令提示符');
@@ -645,6 +663,8 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await evaluate("press('脚本与发布')");
   await ready("!!q('#team-author [name=script]') && !q('#team-author fieldset').disabled",'script editor');
   assert.equal(await evaluate("q('#team-author [name=target]').value"),'pc');
+  assert.equal(await evaluate("q('#team-author [name=script]').value"),originalDraft);
+  await evaluate("fill('#team-author [name=script]','')");
   const shell = '#!/bin/sh\n# @case.target pc\n# ##CASE_RESULT## fixture\n';
   const radios = "Array.from(document.querySelectorAll('.ta-boards input'))";
   await ready(radios + '.length===4','personal devices');
@@ -766,22 +786,23 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
     [after.uuid,after.uuid]);
   await evaluate("press('← 返回用例库')");
   await ready("!!q('.team-run-actions select')",'back to the selected case');
-  await evaluate("authorFixture.slow=true;q('#team-new').click()");
+  await evaluate("authorFixture.slow=true;q('#team-new').click();q('#case-start-team').click()");
   await ready('!!authorFixture.finish','old options in flight');
-  await evaluate(`press('← 返回用例库');authorFixture.slow=false;q('#team-new').click()`);
+  await evaluate(`press('← 返回用例库');authorFixture.slow=false;q('#team-new').click();q('#case-start-team').click()`);
   await ready("!!q('#team-author [name=level]')",'new editor instance');
   await evaluate("authorFixture.finish()");
   assert.equal(await evaluate("q('#team-author [name=level]').textContent.includes('过期分类')"),false);
-  for (const [i,title,mode,result] of [[0,'本地 Shell','板端 Shell','退出码为 0，串口输出包含「ok」'],
-    [1,'深度挂起与 RTC 唤醒','上位机 Shell','内容完整'],[2,'离线脚本','板端 Shell','退出码为 0'],[3,'本地桌面','图形 AI','出现终端']]) {
+  for (const [i,title,mode,result] of [[0,'本地 Shell','板端脚本','退出码为 0，串口输出包含「ok」'],
+    [1,'深度挂起与 RTC 唤醒','上位机脚本','内容完整'],[2,'离线脚本','板端脚本','退出码为 0'],[3,'本地桌面','AI 按步骤执行','出现终端']]) {
     await evaluate("press('沿用本地步骤')");
     await ready("!!q('#team-author [name=template]')",'local templates');
     await evaluate(`fill('[name=template]','${i}')`);
+    assert.equal(await evaluate("q('#team-author [name=script]')?.value || ''"),i===2?'uname -r':'','only full scripts enter the verification draft');
     assert.deepEqual(await evaluate(`[q('#team-author [name=name]').value,q('.ta-modes [aria-pressed=true]').textContent,
       q('.ta-step [name=expected]').value,authorFixture.writes.length]`),[title,mode,result,3]);
   }
   assert.match(await evaluate("q('#team-author [name=prerequisite]').value"),/已登录测试桌面/);
-  await evaluate(`press('图形 AI');fill('#team-author [name=prerequisite]','');
+  await evaluate(`press('AI 按步骤执行');fill('#team-author [name=prerequisite]','');
     fill('#team-author [name=name]','检查图形终端');fill('[name=code_prefix]','UI');
     fill('#team-author [name=level]','系统');fill('[name=domain]','基础功能');
     fill('[name=module]','桌面');fill('[name=submodule]','终端');

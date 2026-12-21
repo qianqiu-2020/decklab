@@ -110,6 +110,18 @@ export function createPlans(o:Options) {
     } catch(e) {message=taskError(e).message;}
     paint();
   }
+  // Preview just the requested case. Never append it to an existing plan
+  // (which may include writes) or start without a separate confirmation.
+  function debug(step:Step,name:string,boards:Target[]) {
+    init();
+    if (pending || dirty && !window.confirm('替换当前未保存的计划？')) return;
+    const next=readPlan({name:Array.from(name).slice(0,80).join(''),steps:[{...step}]});
+    selected=boards;
+    titles.set(step.case_id || '',name);
+    plan=next;
+    editorKey++;editing=-1;panel='';dirty=false;invalidate();show();
+    if (selected.length && o.visible('plan')) void review();
+  }
   function add(step:Step,name?:string) {
     init();
     if (pending) return;
@@ -178,6 +190,8 @@ export function createPlans(o:Options) {
             data.writes_disk!==plan.steps.some(s=>s.kind==='flash')) throw new Error('缺少当前板卡的完整预检结果。');
         plan.steps.forEach((step,i)=>{
           const info=data.steps[i];
+          if (step.kind==='pc' && (info.target!=='pc' || info.revision!==step.case_revision || !/^[a-f0-9]{64}$/.test(info.script_sha256 || '')))
+            throw new Error('请重新核对预检中的上位机脚本和版本。');
           if (!validHandoff(step,plan.steps[i+1],info.session_handoff)) throw new Error('第 '+(i+1)+' 步的桌面交接与计划不一致，请核对工位版本。');
           if (step.desktop_transport!==info.desktop_transport) throw new Error('第 '+(i+1)+' 步的桌面通路与计划不一致，请重新预检。');
           if (step.case_code && info.code!==step.case_code || step.kind==='flash' && (
@@ -369,7 +383,7 @@ export function createPlans(o:Options) {
             info.session_handoff && !preview.steps[i-1]?.session_handoff && h('small',null,'连续登录开始前须退出已有图形用户会话。'),
             info.code && h('small',null,'用例编号 ',info.code),
             info.project && h('small',null,'所属项目 ',info.project),
-            s.script_sha256 && h('small',{class:'plan-warn'},'脚本将在上位机运行，可以访问执行器账号的文件。'),
+            s.kind==='titanx' && s.script_sha256 && h('small',{class:'plan-warn'},'脚本将在上位机运行，可以访问执行器账号的文件。'),
             (s.script_sha256||info.script_sha256||s.visual_sha256||s.catalogue_revision) && h('small',null,'SHA-256 ',s.script_sha256 || info.script_sha256 || s.visual_sha256 || s.catalogue_revision),
             [info.image,info.firmware].map((file,k)=>file && h('small',{key:k},k?'固件 ':'系统 ',file.name,' · SHA-256 ',file.sha256)),
             info.wiring_revision && h('small',null,'接线 ',info.wiring_revision));
@@ -433,5 +447,5 @@ export function createPlans(o:Options) {
           h(Fragment,null,entry('计划 JSON',()=>togglePanel('json')),entry('保存草稿',save,!plan.steps.length),
             entry('核对计划',()=>void review(),!plan.steps.length || !selected.length,'pri')))))),host);
   }
-  return {show,add,inspect,hide};
+  return {show,add,debug,inspect,hide};
 }

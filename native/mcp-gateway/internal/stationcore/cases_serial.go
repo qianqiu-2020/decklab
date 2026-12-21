@@ -23,7 +23,7 @@ func (j *job) serialCase() (object, error) {
 	id := text(r.data, "serial_case")
 	revision, err := intField(r.data, "revision", 0, 1, math.MaxInt64)
 	_, hasLease := r.data["execution_lease"]
-	if !r.only("serial_case", "revision") || hasLease || id == "" || err != nil || revision < 1 {
+	if !r.only("serial_case", "revision") || hasLease || strings.HasPrefix(id, "pc-") || id == "" || err != nil || revision < 1 {
 		return nil, problem(400, "请选择已保存的 Shell 用例版本")
 	}
 	if !v.byPort() || v.serial() != "" || r.data["serial"] != "" || v.key() != text(r.data, "key") ||

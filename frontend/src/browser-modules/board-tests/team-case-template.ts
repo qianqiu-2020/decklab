@@ -2,7 +2,7 @@ import type {Case} from './local-definition';
 import type {VisualCase} from './visual-runs';
 import type {Draft} from './team-author-model';
 
-export type Template = Pick<Draft,'name'|'steps'|'mode'|'prerequisite'>;
+export type Template = Pick<Draft,'name'|'steps'|'mode'|'prerequisite'> & {script?:string};
 
 // Keep the preparation visible in both engines. This is descriptive text,
 // never a source of login credentials or permission to control a session.
@@ -26,12 +26,19 @@ export function templates(local:Case[], visual:VisualCase[]):Template[] {
   const choices:Template[] = [];
   for (const item of local) {
     if (item.kind === 'shell') {
-      // Older saved cases have only the original script. Never use the
-      // generated wrapper when structured steps are present.
-      const commands = item.commands?.length ? item.commands :
-        item.script?.trim() ? [{command:item.script.trim(),expected:''}] : [];
+      // A complete script belongs to the separate, unsent verification
+      // draft. Never put its body in the definition or the AI prompt.
+      if (!item.commands?.length && item.script?.trim()) {
+        const mode=item.target || 'board';
+        const steps=item.step_pairs?.length ? item.step_pairs.map(s=>({command:s.command || '',expected:s.expected || ''})) :
+          [{command:item.name,expected:'退出码为 0'}];
+        choices.push({name:item.name,mode,steps,prerequisite:item.prerequisite || '',script:item.script});
+        continue;
+      }
+      // Never use the generated wrapper when structured steps are present.
+      const commands = item.commands || [];
       if (!commands.length) continue;
-      choices.push({name:item.name,mode:'board',prerequisite:'板端可执行 Shell 命令。',steps:commands.map(pair => ({
+      choices.push({name:item.name,mode:'board',prerequisite:item.prerequisite || '板端可执行 Shell 命令。',steps:commands.map(pair => ({
         command:pair.command || '',
         expected:pair.expected ? '退出码为 0，串口输出包含「' + pair.expected + '」' : '退出码为 0',
       }))});

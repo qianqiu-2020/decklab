@@ -36,7 +36,7 @@ func byID(rows []any, id string) Object {
 }
 
 func (s *Session) planReference(ctx context.Context, a Attachment, step CaseStep) (Object, error) {
-	if step.Kind == "local" || step.Kind == "shell" {
+	if step.Kind == "local" || step.Kind == "shell" || step.Kind == "pc" {
 		library, err := s.Get(ctx, Attachment{}, "/api/board-test-cases", nil)
 		if err != nil {
 			return nil, errors.New("无法读取工位用例")
@@ -45,6 +45,9 @@ func (s *Session) planReference(ctx context.Context, a Attachment, step CaseStep
 		revision, _ := number64(item, "revision")
 		if item == nil || revision != step.Revision {
 			return nil, errors.New("用例已删除或版本已变更")
+		}
+		if (item["target"] == "pc") != (step.Kind == "pc") {
+			return nil, errors.New("用例执行位置与预检不符")
 		}
 		if step.Kind == "shell" {
 			commands := shellCommands(item)
@@ -239,6 +242,13 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 		case "check":
 		case "flash":
 			calls += 3
+		case "pc":
+			program, err := stationcases.CompilePC(str(row, "script"))
+			if err != nil {
+				return r, fmt.Errorf("第 %d 步，%w", i+1, err)
+			}
+			row["script_sha256"], row["script_channels"], row["execution_mode"] = program.Digest, program.Channels, "script"
+			calls += program.Calls()
 		case "shell":
 			calls += len(shellCommands(row))
 		default:

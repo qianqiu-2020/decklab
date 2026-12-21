@@ -210,6 +210,7 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
             h('p',null,routeText(s,info),' · ',conditionText(s),info?.os_id && ' · 实测 '+info.os_id),
             info && s.kind==='visual' && (info.desktop_transport || info.desktop_connection?.transport) &&
               h('p',null,desktopEvidence(info.desktop_transport,info.desktop_connection)),
+            s.kind==='pc' && info?.exit_code!=null && h('p',null,'上位机退出码 ',info.exit_code),
             info?.login_session && h('p',null,'专用会话 ',info.login_session),
             info && s.kind==='visual' && cleanupText(info) && h('p',null,cleanupText(info)),
             (s.case_id || info?.project) && h('p',null,[s.case_id,info?.case_code || s.case_code,s.case_revision && '版本 '+s.case_revision,

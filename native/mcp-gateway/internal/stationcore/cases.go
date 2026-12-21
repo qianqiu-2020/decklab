@@ -66,7 +66,17 @@ func builtins(definitions bool) []object {
 }
 func caseItem(item stationtask.BoardCase, definitions bool) object {
 	row := object{"id": item.ID, "kind": "shell", "name": item.Name, "timeout": item.Timeout, "revision": item.Revision}
+	row["target"] = "board"
+	if strings.HasPrefix(item.ID, "pc-") {
+		row["target"] = "pc"
+	}
 	if definitions {
+		if item.Prerequisite != "" {
+			row["prerequisite"] = item.Prerequisite
+		}
+		if len(item.StepPairs) > 0 {
+			row["step_pairs"] = item.StepPairs
+		}
 		row["commands"], row["script"] = item.Commands, item.Script
 	}
 	return row
@@ -76,7 +86,7 @@ func caseMutation(data object) (stationtask.LibraryRequest, error) {
 	bad := problem(400, "无法识别用例字段")
 	deleting := data["action"] == "delete"
 	for k := range data {
-		if k == "id" || k == "revision" || k == "actor" || deleting && k == "action" || !deleting && slices.Contains([]string{"name", "script", "commands", "timeout"}, k) {
+		if k == "id" || k == "revision" || k == "actor" || deleting && k == "action" || !deleting && slices.Contains([]string{"name", "script", "commands", "timeout", "target", "prerequisite", "step_pairs"}, k) {
 			continue
 		}
 		return q, bad
@@ -111,9 +121,38 @@ func caseMutation(data object) (stationtask.LibraryRequest, error) {
 	normalize := strings.NewReplacer("\r\n", "\n", "\r", "\n")
 	script := text(data, "script")
 	if len(script) > 8192 {
-		return q, bad
+		return q, problem(400, "本机调试的脚本最多 8192 字节")
 	}
 	script = normalize.Replace(script)
+	if value, exists := data["target"]; exists {
+		if value != "pc" && value != "board" {
+			return q, bad
+		}
+		q.Target = text(data, "target")
+	}
+	if q.Target == "pc" && !hasScript || hasScript && (stationcases.ShellTarget(script) == "pc") != (q.Target == "pc") {
+		return q, problem(400, "执行位置与脚本不一致。上位机脚本须在前 20 行声明 # @case.target pc")
+	}
+	if v, exists := data["prerequisite"]; exists {
+		pre, ok := v.(string)
+		if !ok {
+			return q, bad
+		}
+		q.Prerequisite = normalize.Replace(pre)
+	}
+	if raw, exists := data["step_pairs"]; exists {
+		items, ok := raw.([]any)
+		if !ok || len(items) > 16 {
+			return q, bad
+		}
+		for _, x := range items {
+			step, _ := x.(object)
+			if len(step) != 2 || text(step, "command") == "" || text(step, "expected") == "" {
+				return q, bad
+			}
+			q.StepPairs = append(q.StepPairs, map[string]string{"command": normalize.Replace(text(step, "command")), "expected": normalize.Replace(text(step, "expected"))})
+		}
+	}
 	commands := []map[string]*string{}
 	if hasCommands {
 		steps, ok := data["commands"].([]any)
@@ -124,7 +163,7 @@ func caseMutation(data object) (stationtask.LibraryRequest, error) {
 			row, _ := raw.(object)
 			cmd := text(row, "command")
 			_, expected := row["expected"]
-			if cmd == "" || len(cmd) > 8192 || len(row) != 1 && !(expected && len(row) == 2) {
+			if cmd == "" || len(cmd) > 8192 || stationcases.ShellTarget(cmd) == "pc" || len(row) != 1 && !(expected && len(row) == 2) {
 				return q, bad
 			}
 			want, ok := row["expected"].(string)
@@ -257,7 +296,9 @@ func (s *Station) cases(r request) (int, object, error) {
 		rows = rows[:0]
 	}
 	for _, item := range *reply.Cases {
-		rows = append(rows, caseItem(item, manageLocal))
+		if !port || !strings.HasPrefix(item.ID, "pc-") {
+			rows = append(rows, caseItem(item, manageLocal))
+		}
 	}
 	result["cases"] = rows
 	// Choose the initial library without making a remote request. An invalid

@@ -2748,7 +2748,31 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .case-pair-actions{gap:0}
 .case-pair-actions button{padding-inline:8px}
 .case-pair-actions button:last-child:not(:disabled){color:var(--dead)}
+.case-new-dialog{box-sizing:border-box;width:min(480px,calc(100vw - 28px));max-height:calc(100dvh - 32px);margin:auto;
+  padding:20px;color:var(--ink);background:var(--surface);border:1px solid var(--line);overflow:auto}
+.case-new-dialog h3{margin:0 0 6px;font-size:19px}
+.case-new-dialog h4{font-size:13px;margin:16px 0 6px}
+.case-new-dialog p,.case-new-dialog small{margin:0;display:block;line-height:1.55;color:var(--ink-2);font-size:13px}
+.case-new-dialog>button{display:flex;align-items:flex-start;justify-content:flex-start;gap:12px;text-align:left;white-space:normal;
+  width:100%;padding:12px;margin-bottom:8px;border:1px solid var(--line);border-radius:8px}
+.case-new-dialog>button:is(:focus-visible,:hover){background:var(--accent-soft);border-color:var(--accent-line)}
+.case-new-dialog>button svg{flex:none;color:var(--accent);margin-top:2px}
+.case-new-dialog strong{display:block;color:var(--ink);font-size:15px;margin-bottom:3px}
+.case-new-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding-top:12px}
+.case-new-actions{justify-content:flex-end}
+#case-start-team{color:var(--accent);margin-right:auto}
+.case-script-fields{min-width:0;margin:0;padding:0;border:0}
+.case-script-fields:not([hidden]){display:grid;gap:10px}
+.case-script-fields .case-definition-head{padding-top:8px;margin-top:0}
+#board-tests-case-form .case-method strong{margin-right:8px;color:var(--ink)}
+.case-script-fields .log-note{margin:0}
+.case-script-fields>button{justify-self:start}
+#case-local-script{width:100%;resize:vertical;min-height:8rem}
+#board-tests-case-form .case-save-actions{margin-top:12px}
+#board-tests-case-form textarea{scroll-margin-block:12px 82px}
 .case-pair-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.case-local-pair{row-gap:4px}
+.case-local-pair>button{grid-column:1/-1;justify-self:end}
 .case-pair-fields label{min-width:0}
 .case-pair-fields textarea{width:100%;min-width:0}
 .case-pair-footer .log-note{margin:0}
@@ -2860,6 +2884,8 @@ dialog :is(button,input,textarea,select){max-width:100%}
   #case-record-work{scroll-margin-top:96px}
   .case-work{padding:14px;overflow:visible}
   .case-save-actions{bottom:0}
+  #case-catalogue:has(#board-tests-case-form) .case-side{display:none}
+  #board-tests-case-form .board-tests-editor-fields{grid-template-columns:minmax(0,1fr) minmax(96px,30%)}
   #board-tests-dialog .board-tests-body{scroll-padding-block:80px}
   .case-side .case-compact-choice{display:grid}
   .case-side .case-choices{display:none}
@@ -2950,7 +2976,9 @@ dialog :is(button,input,textarea,select){max-width:100%}
 #team-author details{border-top:1px solid var(--line);padding-block-start:12px}
 #team-author details[open] summary{margin-bottom:10px;color:var(--accent)}
 #team-author summary{display:list-item}
-#team-author textarea.ta-code,#team-author pre{font:13px/1.6 var(--font-mono);tab-size:2;
+#team-author .ta-draft-script{display:grid;gap:8px;min-width:0}
+#team-author .ta-draft-script .ta-row{justify-content:space-between}
+#team-author textarea.ta-code,#case-local-script,#team-author pre{font:13px/1.6 var(--font-mono);tab-size:2;
   padding:12px;color:var(--ink);background:var(--ground);white-space:pre-wrap;overflow-wrap:anywhere}
 #team-author pre{border:1px solid var(--line);border-radius:6px;max-height:40dvh;overflow:auto}
 .ta-result{display:grid;min-width:0;gap:8px}

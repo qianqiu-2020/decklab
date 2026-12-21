@@ -212,7 +212,7 @@ func (r *planRun) execute(step CaseStep) error {
 	switch step.Kind {
 	case "check":
 		return nil
-	case "shell":
+	case "shell", "pc":
 		return r.runShell(step, false)
 	case "flash":
 		return r.flash(step)

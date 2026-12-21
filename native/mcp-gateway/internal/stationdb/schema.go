@@ -2,6 +2,12 @@
 
 package stationdb
 
+// Descriptive steps are independent from executable commands. A revision
+// match also keeps an older editor from attaching stale text on rollback.
+const CaseDefinitionsTable = `CREATE TABLE IF NOT EXISTS board_case_definitions (
+    case_id TEXT PRIMARY KEY REFERENCES board_test_cases(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL, prerequisite TEXT NOT NULL, steps TEXT NOT NULL)`
+
 // A step is indexed at admission. Until it settles the original task is
 // authoritative. A non-NULL result is an archived, confirmed command.
 const CommandStepsTable = `CREATE TABLE IF NOT EXISTS command_steps (
@@ -109,6 +115,7 @@ var registry = layout{application: 0x444c5247, root: "boards", revisions: [][]st
 	`CREATE INDEX IF NOT EXISTS port_intervals_serial_time ON port_intervals(serial, from_ts DESC)`,
 	`CREATE INDEX IF NOT EXISTS port_intervals_port_time ON port_intervals(port, from_ts DESC)`,
 	`CREATE TABLE IF NOT EXISTS station_usb_enumeration(task_id TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK (mode IN ('shared','exclusive')), created REAL NOT NULL)`,
+	CaseDefinitionsTable,
 	CommandStepsTable,
 	ChannelOwnersTable,
 	`CREATE INDEX IF NOT EXISTS command_steps_time ON command_steps(kind,created)`,
@@ -141,6 +148,7 @@ var registry = layout{application: 0x444c5247, root: "boards", revisions: [][]st
 	"board_input_owners":      "serial id actor client_id generation token_hash state expires updated",
 	"channel_input_owners":    "serial channel connection_id id actor client_id session_name generation token_hash state expires updated",
 	"fleet_claims":            "id serial connection_id actor generation",
+	"board_case_definitions":  "case_id revision prerequisite steps",
 	"board_test_cases":        "id name script timeout revision commands",
 	"log_aliases":             "serial kind name alias",
 	"board_usage_history":     "serial sampled_at document",

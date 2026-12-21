@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationshell"
 )
 
@@ -17,13 +18,24 @@ var errUnavailableLane = errors.New("通路不可用，命令未发出")
 // pass its proof to a platform job, to a visual run or to the next board.
 func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 	commands := []Object{{"command": stationshell.ReadOSID}}
+	var pc *stationcases.PCProgram
 	timeout := int64(15)
 	if !check {
 		item, e := r.session.planReference(r.ctx, r.board, step)
 		if e != nil {
 			return e
 		}
-		commands = shellCommands(item)
+		if step.Kind == "pc" {
+			pc, e = stationcases.CompilePC(str(item, "script"))
+			if e != nil {
+				return e
+			}
+			if pc.Digest != r.review.Items[r.done]["script_sha256"] {
+				return errors.New("上位机脚本与预检不符，请重新核对")
+			}
+		} else {
+			commands = shellCommands(item)
+		}
 		timeout, _ = number64(item, "timeout")
 		if timeout < 1 || timeout > 180 {
 			return errors.New("无效的用例超时")
@@ -57,6 +69,9 @@ func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 		}
 	}()
 	deadline := time.Now().Add(time.Duration(timeout+int64(step.Wait)) * time.Second)
+	if pc != nil {
+		return r.runPC(pc, deadline)
+	}
 	lanes := step.lanes()
 	// Try all eligible routes before waiting. A board connected only by
 	// UART must not spend the whole boot budget retrying a missing ADB.
@@ -137,6 +152,36 @@ func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 	return nil
 }
 
+// PC scripts only control this already reviewed plan. Each case-cli call
+// uses the same re-selection, cancellation check and recorded child intent
+// as a normal board command. Do not replay, reroute or mask any failure.
+func (r *planRun) runPC(pc *stationcases.PCProgram, deadline time.Time) error {
+	n := 0
+	exit, err := pc.Run(r.ctx, r.id, func(c stationcases.PCCommand) (string, error) {
+		n++
+		a, e := r.intent(c.Channel, n)
+		if e != nil {
+			return "", e
+		}
+		left := int(time.Until(deadline).Seconds() + 0.999)
+		if left <= 0 {
+			a["status"], a["outcome"], a["finished"] = "not-issued", "not-issued", time.Now().UnixMilli()
+			return "", errors.New("上位机脚本调试超时")
+		}
+		if c.Timeout > 0 {
+			left = min(left, c.Timeout)
+		}
+		return r.tryCommand(a, c.Channel, Object{"command": c.Command}, left, pc.Calls() > 1)
+	})
+	if exit >= 0 {
+		r.row["exit_code"] = exit
+	}
+	if err == nil && time.Now().After(deadline) {
+		return errors.New("上位机脚本调试超时")
+	}
+	return err
+}
+
 func (r *planRun) tryCommand(a Object, lane string, command Object, timeout int, group bool) (string, error) {
 	writer, unlock, err := r.session.Write(r.board, Object{"connection_id": r.board.Connection})
 	if err == nil {
@@ -173,6 +218,11 @@ func (r *planRun) tryCommand(a Object, lane string, command Object, timeout int,
 	a["exit_code"] = exit
 	if exit != 0 {
 		return "", errors.New("命令退出码非零")
+	}
+	if r.row["kind"] == "pc" && a["purpose"] != "os" {
+		if n, _ := number64(receipt, "stdout_truncated_bytes"); n > 0 || receipt["output_redacted"] == true {
+			return "", errors.New("输出截断或已隐藏，无法供上位机脚本判断")
+		}
 	}
 	output := str(receipt, "stdout")
 	if expected := str(command, "expected"); expected != "" {

@@ -50,6 +50,7 @@ type CaseStep struct {
 }
 
 var (
+	pcReference    = regexp.MustCompile(`^pc-[0-9a-f]{24}$`)
 	shellReference = regexp.MustCompile(`^shell-[0-9a-f]{24}$`)
 	planProject    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
 	teamReference  = regexp.MustCompile(`^[1-9][0-9]{0,14}$`)
@@ -116,7 +117,7 @@ func (step CaseStep) validate() error {
 		return errors.New("case_code 仅用于引用匹配的 TitanX 用例")
 	}
 	if !team && (step.Project != "" || step.ScriptSHA != "" || step.BoardSHA != "") || !visual && (step.Stage != "" || step.Catalog != "") ||
-		!visual && !team && step.VisualSHA != "" || !local && !shell && step.Revision != 0 ||
+		!visual && !team && step.VisualSHA != "" || !local && !shell && step.Kind != "pc" && step.Revision != 0 ||
 		!flash && (step.Artifact != "" || step.Firmware != "" || step.SkipEC || step.Storage != "" || step.Verify != "") ||
 		(flash || check) && step.CaseID != "" || step.Rounds < 0 || step.Rounds > 1000 || !local && !team && step.Rounds > 1 {
 		return errors.New("执行方式和步骤参数不匹配")
@@ -138,6 +139,10 @@ func (step CaseStep) validate() error {
 	case check:
 		if len(step.Systems) == 0 {
 			return errors.New("请指定允许的系统 ID")
+		}
+	case step.Kind == "pc":
+		if !pcReference.MatchString(step.CaseID) || step.Revision < 1 {
+			return errors.New("请选择已保存在本机的上位机用例和版本")
 		}
 	case shell, local:
 		if local && (step.CaseID == "rtc-wake" || step.CaseID == "reboot-aging") && step.Revision == 0 {

@@ -2,7 +2,7 @@ import {AuthorView} from './team-author-view';
 import {templates, type Template} from './team-case-template';
 import type {Case} from './local-definition';
 import type {VisualCase} from './visual-runs';
-import {aiRequest, canReview, canSelfReview, canVerify, caseInput, definitionChanges, editable, freshAuthor, hostWarning, merged, readTeamScript, selfReviewReady, unresolved, verifying, waitingForScript,
+import {aiRequest, canReview, canSelfReview, canVerify, caseInput, definitionChanges, editable, freshAuthor, hostWarning, merged, readScriptFile, readTeamScript, scriptTarget, selfReviewReady, unresolved, verifying, waitingForScript,
   type Author, type AuthorControls, type Submission, type Guide, type Options, type Reviewer,
   type DevicePage, type Script, type Snapshot, type Verification} from './team-author-model';
 
@@ -71,8 +71,7 @@ export function createTeamAuthor({dialog,host,allowed,boardScope,request,changed
     const a = openView = freshAuthor(code);
     a.boardScope = boardScope?.();
     if (template && !code && !lookup) {
-      Object.assign(a.draft,template);
-      a.imported = a.dirty = true;
+      applyTemplate(template);
     }
     if (lookup) {
       a.tab = 'lookup';
@@ -84,6 +83,14 @@ export function createTeamAuthor({dialog,host,allowed,boardScope,request,changed
 
     // Follow only the acknowledged verification. Manual checks, tab changes
     // and closing the editor cancel the timer, never resubmit the script.
+    function applyTemplate(item:Template) {
+      const {script,steps,...fields}=item;
+      Object.assign(a.draft,fields,{steps:steps.map(step=>({...step}))});
+      a.target=item.mode==='pc'?'pc':'board';
+      a.script=script || '';
+      a.scriptDirty=!!script;
+      a.imported=a.dirty=true;
+    }
     function scheduleCheck() {
       window.clearTimeout(verifyTimer);
       const id = a.verifyID;
@@ -247,6 +254,10 @@ export function createTeamAuthor({dialog,host,allowed,boardScope,request,changed
         } else {
           a.target = a.draft.mode === 'pc' ? 'pc' : 'board';
           a.notice = '已创建 ' + a.code + '。';
+          if (a.scriptDirty && a.script && a.draft.mode!=='ai_visual') {
+            a.tab='script';
+            a.notice+='脚本草稿已带入，尚未提交。';
+          }
         }
       }
       draw(true);
@@ -311,8 +322,12 @@ export function createTeamAuthor({dialog,host,allowed,boardScope,request,changed
           void work('正在保存用例…',() => send('update',data));
       } else if (a.tab === 'new') {
         const data = caseInput(a.draft);
+        if (a.script && a.draft.mode!==scriptTarget(a.script)) {
+          a.warning='执行位置与脚本不一致。上位机脚本须在前 20 行声明 # @case.target pc';
+          draw();return;
+        }
         const imported = a.imported ? '请确认已检查带入的本地内容，移除了敏感信息。\n' : '';
-        if (window.confirm(imported + '在 TitanX 团队库创建「' + data.name + '」？按团队设置，用例可能立即生效。脚本需另行提交验证。'))
+        if (window.confirm(imported + '在 TitanX 团队库创建「' + data.name + '」？按团队设置，用例可能立即生效。'+(a.draft.mode==='ai_visual'?'':'本次只提交定义，脚本需另行提交验证。')))
           void work('正在创建用例…',() => send('create',data));
       } else if (a.tab === 'review' && a.snapshot && a.reviewMode === 'self') {
         if (!selfReviewReady(a)) return;
@@ -360,13 +375,9 @@ export function createTeamAuthor({dialog,host,allowed,boardScope,request,changed
         const item = a.templates?.[index];
         if (!item || a.tab !== 'new' || a.busy) return;
         const {draft} = a;
-        if ((draft.name || draft.prerequisite || draft.steps.some(s => s.command || s.expected)) &&
-            !window.confirm('用所选本地用例替换当前名称、前置条件、执行方式和步骤？')) return;
-        draft.name = item.name;
-        draft.mode = item.mode;
-        draft.prerequisite = item.prerequisite;
-        draft.steps = item.steps.map(step => ({...step}));
-        a.imported = a.dirty = true;
+        if ((a.script || draft.name || draft.prerequisite || draft.steps.some(s => s.command || s.expected)) &&
+            !window.confirm('用所选本地用例替换当前定义和脚本草稿？')) return;
+        applyTemplate(item);
         a.templates = undefined;
         a.copiedPrompt = a.notice = '';
         draw(true);
@@ -424,14 +435,16 @@ export function createTeamAuthor({dialog,host,allowed,boardScope,request,changed
         a.chosen = [];
       }),
       importScript:file => work('正在读取脚本文件…',async () => {
-        if (a.tab !== 'script' || verifying(a) || unresolved(a)) return;
-        const {script,target:scriptTarget} = await readTeamScript(file);
+        const creating=a.tab==='new' && a.draft.mode!=='ai_visual';
+        if (!creating && a.tab !== 'script' || verifying(a) || unresolved(a)) return;
+        const {script,target:location} = await (creating ? readScriptFile(file) : readTeamScript(file));
         if (openView !== a || !allowed() || a.script && !window.confirm('使用本地文件覆盖编辑区的脚本？')) return;
-        a.target = scriptTarget;
+        if (creating) a.draft.mode=location;
+        a.target = location;
         a.script = script;
         a.scriptDirty = true;
         a.notice = '文件已载入，尚未提交。请核对脚本、执行位置和验证设备。';
-        void devices(1);
+        if (!creating) void devices(1);
       }),
       loadScript:() => work('正在读取主分支脚本…',async () => {
         const script = await read<Script>('script',{case_code:a.code});

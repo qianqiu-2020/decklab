@@ -323,6 +323,8 @@ async function until(check, description) {
     await evaluate(`(() => {
       const el = id => document.getElementById('board-tests-' + id);
       el('new-case').click();
+      document.getElementById('case-start-board').click();
+      document.getElementById('case-command-mode').click();
       el('case-name').value = 'Shell editor round trip';
       el('commands').querySelector('textarea').value = 'printf ready';
       el('commands').querySelector('input').value = 'ready';
@@ -345,7 +347,10 @@ async function until(check, description) {
     assert.equal(updated.timeout, 45);
     assert.deepEqual(updated.commands, created.commands);
     assert.deepEqual(errors, []);
-    console.log('Browser checked the builtin steps, filtered the catalogue, saved two Shell commands and read back revisions 1 and 2.');
+    await require('./browser_local_scripts')({evaluate,rpc,until,address,
+      saveScreenshot:optionPath('--screenshots-dir') ? saveScreenshot : undefined});
+    assert.deepEqual(errors, []);
+    console.log('Browser checked revisions, board and host scripts, offline definitions and explicit preflight.');
     return;
   }
   if (process.argv.includes('--share-only')) {

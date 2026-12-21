@@ -20,23 +20,42 @@ interface LibraryProps {
   close(): void;
 }
 
+export type CaseStart = 'board'|'pc'|'ai'|'team';
+export function NewCase({choose,online}:{choose:(value:CaseStart)=>void;online:boolean}) {
+  const option = (value:CaseStart,title:string,note:string) => h('button',{
+    type:'button',id:'case-start-'+value,onClick:()=>choose(value)},
+    icon(value==='ai'?'device-desktop':'terminal'),h('span',null,h('strong',null,title),h('small',null,note)));
+  return h(Fragment,null,
+    h('h3',{id:'case-start-title'},'新建 TitanX 用例'),
+    h('p',null,'先保存到本机，调试无需接入 TitanX。验证后可提交到团队用例库。'),
+    h('h4',null,'脚本执行'),
+    option('board','板端','在板上运行 Shell 脚本或逐条执行命令。'),
+    option('pc','上位机','在工位执行脚本，通过 case-cli 调用串口、ADB 或 SSH。'),
+    h('h4',null,'AI 按步骤执行'),
+    option('ai','远程桌面','AI 在工位按步骤操作板卡桌面，核对预期结果。运行需要配置模型。'),
+    h('div',{class:'case-new-actions'},
+      online && h('button',{type:'button',id:'case-start-team',onClick:()=>choose('team')},'直接在 TitanX 创建'),
+      h('button',{type:'button',onClick:(event:import('preact').TargetedMouseEvent<HTMLButtonElement>)=>event.currentTarget.closest('dialog')?.close()},'取消')));
+}
+
 // The left column chooses a definition. A serial console is an execution
 // route for a saved Shell case, not a separate copy of that case.
-function Catalogue({source, station, results, select}: LibraryProps) {
+function Catalogue({source, station, results, select,board,openPlan}: LibraryProps) {
   const visual = source === 'visual';
   const local = source === 'local' || source === 'serial';
   const reviewing = results === 'visual';
+  const assigned = station && visual && !!board?.serial;
   return h('div', {class:'case-split', id:'case-catalogue', hidden:!!results && !reviewing},
     h('aside', {class:'case-side', 'aria-label':'用例列表'},
       h('div',{class:'case-origin', role:'group', 'aria-label':'收录状态', hidden:reviewing},
         h('button',{id:'board-tests-team-tab',type:'button','aria-controls':'board-tests-team','aria-pressed':source === 'team',
           onClick:() => select('team')},'TitanX 已收录'),
-        h('button',{id:'board-tests-local-tab',type:'button','aria-controls':'board-tests-local','aria-pressed':local || visual && !station,
+        h('button',{id:'board-tests-local-tab',type:'button','aria-controls':'board-tests-local','aria-pressed':local || visual && !assigned,
           onClick:() => select('local')},'本地调试')),
-      h('div',{class:'case-types',role:'group','aria-label':'用例类型',hidden:reviewing || station && !visual || source === 'team'},
-        !station && h('button',{type:'button','aria-pressed':local,onClick:() => select('local')},icon('terminal'),'脚本与内置'),
+      h('div',{class:'case-types',role:'group','aria-label':'用例类型',hidden:reviewing || station && !openPlan && !visual || source === 'team'},
+        !assigned && h('button',{type:'button','aria-pressed':local,onClick:() => select('local')},icon('terminal'),'脚本与内置'),
         h('button',{id:'board-tests-visual-tab',type:'button','aria-controls':'board-tests-visual','aria-pressed':visual,onClick:() => select('visual')},
-          icon('device-desktop'),station ? 'DeckLab 运行' : '图形')),
+          icon('device-desktop'),assigned ? 'DeckLab 运行' : 'AI 按步骤执行')),
       h('div',{class:'case-catalogue-list',hidden:source!=='team'},
         h('div',{id:'board-tests-team-create'}),
         h('div',{id:'board-tests-team-controls'}),
@@ -92,9 +111,10 @@ export function CaseLibrary(props: LibraryProps) {
   const {source, board, scoped, openTitanX, close, station, results, openResults, openCatalogue, openStation} = props;
   // Keep every panel mounted so its nested rendering roots survive tab changes.
   return h(Fragment, null,
+    h('dialog',{id:'case-start',class:'case-new-dialog','aria-labelledby':'case-start-title'}),
     h('header', {class:'board-tests-head'},
       h('div', {class:'case-board'}, h('h2', {id:'board-tests-title'}, icon('test-pipe'), station ? '工位用例库' : '用例库'),
-        h('span', {id:'board-tests-board',hidden:station && (source !== 'visual' || !!results && results!=='visual')}, '当前板卡 ', board && h('strong', {'data-i18n-ignore':''}, board.label || board.key),
+        h('span', {id:'board-tests-board',hidden:station && (!board?.serial || source !== 'visual' || !!results && results!=='visual')}, '当前板卡 ', board && h('strong', {'data-i18n-ignore':''}, board.label || board.key),
           board && h('small', {'data-i18n-ignore':''}, 'SN ' + board.serial))),
       h('button', {id:'board-tests-close', type:'button', class:'icon-button', 'aria-label':'关闭', title:'关闭',
         onClick:close}, icon('close'))),

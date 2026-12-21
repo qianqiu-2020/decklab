@@ -6,7 +6,7 @@ import type {BoardTask} from './run-model';
 export type Channel = 'serial'|'ssh'|'adb';
 export const routes:Channel[] = ['adb','ssh','serial'];
 export interface Step {
-  kind:'local'|'shell'|'titanx'|'visual'|'check'|'flash';
+  kind:'local'|'shell'|'pc'|'titanx'|'visual'|'check'|'flash';
   case_id?:string; case_code?:string; case_revision?:number; rounds?:number;
   project?:string; script_sha256?:string; board_script_sha256?:string; visual_sha256?:string;
   stage?:string; catalogue_revision?:string; desktop_transport?:'usb';
@@ -31,6 +31,7 @@ export interface Dispatch {
   started:number; finished?:number; http_status?:number; exit_code?:number; purpose?:string; matched?:boolean;
 }
 export interface Report extends Summary {
+  exit_code?:number;
   dispatch_check?:'directory-retrying'|'directory-recovered'|'directory-unavailable'|'identity-changed'|'authorization-changed'|'cancelled';
   directory_retries?:number;
   session_handoff_confirmed?:boolean; desktop_cleanup_confirmed?:boolean; lease_released?:boolean;
@@ -48,7 +49,7 @@ export interface Run {
 }
 
 export function localStep(item:Case):Step {
-  return item.kind === 'shell' ? {kind:'shell',case_id:item.id,case_revision:item.revision} :
+  return item.kind === 'shell' ? {kind:item.target==='pc'?'pc':'shell',case_id:item.id,case_revision:item.revision} :
     {kind:'local',case_id:item.id,rounds:1};
 }
 export function teamStep(item:Details['case'], rounds:number, project?:string):Step {
@@ -114,6 +115,7 @@ export function routeText(step:Step, meta?:Summary) {
   switch (step.kind) {
     case 'check':
     case 'shell':return '板端 · ' + stepChannels(step).map(channelName).join(' → ');
+    case 'pc':return '上位机 · 本机调试 · ' + (meta?.script_channels?.map(channelName).join('、') || '脚本选路');
     case 'local':return '板端 · ADB 下发，串口回收';
     case 'visual':return '上位机 · DeckLab AI → 远程桌面' + (step.desktop_transport==='usb' ? '（仅 USB）' : '');
     case 'titanx':
@@ -132,7 +134,7 @@ export function conditionText(step:Step) {
     [os,step.kind==='flash' ? (step.firmware_artifact_id?'固件与系统 · ':'')+verify+
         (step.skip_ec?' · 保留 EC':' · 按镜像和板型判断是否更新 EC')+' · 复位' :
       step.kind==='visual' ? stageName(step.stage) + ' · 断言通过' :
-        step.kind==='shell' ? '退出码为 0，匹配预期' : (step.rounds || 1)+' 轮通过'];
+        step.kind==='pc' ? '上位机断言及板端命令通过' : step.kind==='shell' ? '退出码为 0，匹配预期' : (step.rounds || 1)+' 轮通过'];
   if (step.systems?.length && step.kind!=='check' && step.kind!=='shell') parts.push('系统检查走 '+stepChannels(step).map(channelName).join(' → '));
   return parts.filter(Boolean).join(' · ');
 }
@@ -145,10 +147,10 @@ const numbers = ['case_revision','rounds','retries','wait_seconds'];
 export function readPlan(input:unknown):Plan {
   const invalid = new Error('请使用计划 JSON。仅支持用例和镜像引用，不能包含授权、命令或登录信息。');
   const p = input as Plan;
-  if (!p || typeof p.name!=='string' || !p.name.trim() || p.name.length>80 || !Array.isArray(p.steps) ||
+  if (!p || typeof p.name!=='string' || !p.name.trim() || Array.from(p.name).length>80 || !Array.isArray(p.steps) ||
       p.steps.length>32 || Object.keys(p).some(k=>k!=='name' && k!=='steps')) throw invalid;
   for (const step of p.steps) {
-    if (!step || !['check','local','shell','titanx','visual','flash'].includes(step.kind)) throw invalid;
+    if (!step || !['check','local','shell','pc','titanx','visual','flash'].includes(step.kind)) throw invalid;
     for (const [k,v] of Object.entries(step)) {
       if (k==='desktop_transport' && step.kind==='visual' && usbDesktopStage(step.stage) && v==='usb') continue;
       if (k==='skip_ec' && step.kind==='flash' && typeof v==='boolean') continue;

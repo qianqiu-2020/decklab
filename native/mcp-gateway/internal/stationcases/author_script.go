@@ -98,7 +98,7 @@ func (p *Platform) currentScript(ctx context.Context, code string) (object, erro
 	}
 	target := "unverified"
 	if row["engine"] == "shell" {
-		target = shellTarget(content)
+		target = ShellTarget(content)
 	}
 	return object{"case_code": code, "found": true, "engine": row["engine"], "content": content,
 		"content_sha": row["contentSha"], "commit": str(row["commit"]), "target": target}, nil
@@ -199,7 +199,7 @@ func (p *Platform) submitScript(ctx context.Context, w Workbench, code string, d
 		return nil, &Error{400, "请使用 LF 换行，首行写 #!/bin/sh，输出 ##CASE_RESULT## 结果标记，脚本上限为 60 KiB"}
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(normalized)))
-	if d["target"] != shellTarget(normalized) {
+	if d["target"] != ShellTarget(normalized) {
 		return nil, &Error{400, "执行位置与脚本头不一致。上位机脚本须在前 20 行声明 # @case.target pc"}
 	}
 	if !scriptRevision.MatchString(str(d["guide_commit"])) {
