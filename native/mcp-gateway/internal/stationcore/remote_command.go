@@ -313,6 +313,9 @@ func (c *remoteCommand) run(j *job) (err error) {
 	receipt["serial_window"] = object{"connection_id": v.connection(), "start_off": v.a.stream.cursor()}
 	receipt["started_at"], receipt["transport_id"], receipt["transport_engine"] = epoch(), c.device.Transport, channel.Engine()
 	receipt["identity_channel"] = "adb"
+	if c.transport == "adb" {
+		receipt["boot_id"], receipt["lease_generation"] = c.device.BootID, proof.Generation
+	}
 	if c.uart {
 		receipt["identity_channel"], receipt["transport_id"] = "uart", nil
 	}

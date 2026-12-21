@@ -26,7 +26,8 @@ import (
 
 // Exercise the independent worker with a real Unix socket and a TLS-only
 // provider fixture. Isolate root certificates and proxy variables from the host.
-func TestAgentPrivateLiveAndArchived(t *testing.T) {
+func isolatedProvider(t *testing.T) bool {
+	t.Helper()
 	if os.Getenv("DECKLAB_AGENT_TEST_CHILD") != "1" {
 		exe, e := os.Executable()
 		if e != nil {
@@ -39,12 +40,18 @@ func TestAgentPrivateLiveAndArchived(t *testing.T) {
 		defer os.RemoveAll(home)
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestAgentPrivateLiveAndArchived$")
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^"+t.Name()+"$")
 		cmd.Dir = home
 		cmd.Env = []string{"DECKLAB_AGENT_TEST_CHILD=1", "HOME=" + home, "TMPDIR=" + home, "GOMAXPROCS=2", "NO_PROXY=127.0.0.1"}
 		if out, e := cmd.CombinedOutput(); e != nil {
 			t.Fatalf("isolated worker %v\n%s", e, out)
 		}
+		return false
+	}
+	return true
+}
+func TestAgentPrivateLiveAndArchived(t *testing.T) {
+	if !isolatedProvider(t) {
 		return
 	}
 	base := t.TempDir()
@@ -296,5 +303,117 @@ func TestAgentPrivateLiveAndArchived(t *testing.T) {
 	frame, e := reader.Agent(t.Context(), "get_device_agent_frame", args)
 	if e != nil || frame["png_base64"] != image {
 		t.Fatal("MCP image mismatch", e)
+	}
+}
+
+// An ordinary browser authenticates to Web. Case editing reuses its normal
+// authenticated routes even when the private graphical runner is enabled.
+func TestAgentCaseWebAndPrivateRunner(t *testing.T) {
+	if !isolatedProvider(t) {
+		return
+	}
+	base := t.TempDir()
+	o := AgentOptions{Base: base, Root: base, Socket: filepath.Join(os.TempDir(), "cases.sock")}
+	var writes, calls atomic.Int32
+	const id = "shell-11223344556677889900aabb"
+	s := agentFixture(t, o, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			t.Error("forwarded owner credentials")
+		}
+		switch r.URL.Path {
+		case "/api/devices":
+			reply(w, 200, object{"devices": []object{{"key": "board", "serial": "test", "connection_id": "link", "alive": true}}})
+		case "/api/board-test-cases":
+			a, e := readObject(r.Body, 8192)
+			if r.Method != "POST" || e != nil || a["script"] != "echo private-marker" || a["key"] != nil || a["reason"] != nil {
+				t.Error("unexpected local edit", e)
+			}
+			writes.Add(1)
+			a["id"], a["revision"], a["kind"] = id, 1, "shell"
+			reply(w, 200, object{"case": a})
+		default:
+			t.Errorf("unexpected backend %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	})
+	key := stationagent.NewID()
+	p := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if r.Header.Get("Authorization") != "Bearer "+key || !strings.Contains(string(raw), "save_local_test_case") ||
+			strings.Contains(string(raw), "case_approval") || strings.Contains(string(raw), "run_board_command") {
+			t.Error("wrong model scope")
+		}
+		msg := object{}
+		switch calls.Add(1) {
+		case 1:
+			msg["tool_calls"] = []object{{"id": "save", "type": "function", "function": object{"name": "save_local_test_case", "arguments": agentBody(object{"name": "small", "script": "echo private-marker", "target": "board", "timeout": 10})}}}
+		case 2:
+			if !strings.Contains(string(raw), id) {
+				t.Error("missing write receipt")
+			}
+			msg["content"] = "saved"
+		default:
+			t.Error("unexpected model retry")
+		}
+		json.NewEncoder(w).Encode(object{"choices": []object{{"message": msg}}})
+	}))
+	defer p.Close()
+	cert := filepath.Join(base, "fixture.pem")
+	if e := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: p.Certificate().Raw}), 0600); e != nil {
+		t.Fatal(e)
+	}
+	t.Setenv("SSL_CERT_FILE", cert)
+	t.Setenv("SSL_CERT_DIR", base)
+	t.Setenv("DECKLAB_DEVICE_AGENT_URL", p.URL)
+	t.Setenv("DECKLAB_DEVICE_AGENT_KEY", key)
+	startPrivateAgent(t, s, o)
+	const path = "/api/device-agent"
+	chat, turn := stationagent.NewID(), stationagent.NewID()
+	data := object{"key": "board", "connection_id": "link", "message": "create a test", "request_id": turn, "chat_id": chat, "allow_case_tools": true, "browser_execution": true, "stream_answer": true}
+	post := func(route string, d object, status int) object {
+		return output(t, call(t, s, bearer(request(path+route, agentBody(d)), s.admin()), status))
+	}
+	for _, k := range []string{"allow_board_commands", "allow_visual_cases", "share_serial", "share_terminal", "resume_only"} {
+		data[k] = true
+		code := 400
+		if k == "resume_only" {
+			code = 404
+		}
+		post("", data, code)
+		delete(data, k)
+	}
+	ordinary := issue(t, s, "device", "maintainer")
+	call(t, s, bearer(request(path, agentBody(data)), ordinary), 403)
+	status := output(t, call(t, s, bearer(request(path, ""), s.admin()), 200))
+	if status["case_tools"] != true {
+		t.Fatal("missing case capability")
+	}
+	start := post("", data, 202)
+	advance := object{"request_id": turn, "allow_case_tools": true, "method": "model", "step": 0, "token": start["browser_token"]}
+	proposed := post("/step", advance, 200)
+	proof := str(agentObject(proposed["case_approval"]), "approval_id")
+	data["resume_only"] = true
+	resumed := post("", data, 202)
+	if proof == "" || agentObject(resumed["case_approval"])["approval_id"] != proof || writes.Load() != 0 {
+		t.Fatal("original approval did not survive refresh")
+	}
+	advance["step"], advance["method"] = 1, "tools/call"
+	post("/step", advance, 409)
+	advance["case_approval_id"] = proof
+	advance["script"] = "changed"
+	post("/step", advance, 400)
+	delete(advance, "script")
+	for range 2 {
+		post("/step", advance, 200)
+	}
+	if writes.Load() != 1 {
+		t.Fatal("edit count", writes.Load())
+	}
+	delete(advance, "case_approval_id")
+	advance["step"], advance["method"] = 2, "model"
+	result := post("/step", advance, 200)
+	history := agentBody(output(t, call(t, s, bearer(request(path+"/chats?chat_id="+chat+"&turn_id="+turn, ""), s.admin()), 200)))
+	if result["answer"] != "saved" || !strings.Contains(history, id) || strings.Contains(history, "private-marker") || strings.Contains(history, proof) || calls.Load() != 2 {
+		t.Fatal("missing or unsanitized history")
 	}
 }

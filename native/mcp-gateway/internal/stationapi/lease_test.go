@@ -365,3 +365,82 @@ func TestLeaseWriteInterlock(t *testing.T) {
 		}
 	}
 }
+
+func TestBoardReleaseReceiptAndReadOnlyReconciliation(t *testing.T) {
+	for _, mode := range []string{"ok", "lost", "wrong-id", "wrong-serial", "wrong-generation", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			a := Attachment{Key: "device", Serial: "original", Connection: "here"}
+			var releases, reads int
+			api := InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				receipt := Object{"serial": a.Serial, "id": "ours", "generation": 7, "token": "never-return"}
+				response := Object{"ok": true, "input_owner": nil, "released_lease": receipt}
+				switch r.Method + " " + r.URL.Path {
+				case "POST /api/input-release":
+					releases++
+					switch mode {
+					case "lost":
+						w.WriteHeader(http.StatusBadGateway)
+						return
+					case "wrong-id":
+						receipt["id"] = "other"
+					case "wrong-serial":
+						receipt["serial"] = "another"
+					case "wrong-generation":
+						receipt["generation"] = 8
+					case "legacy":
+						delete(response, "released_lease")
+					}
+				case "GET /api/input-owner":
+					reads++
+					if q := r.URL.Query(); q.Get("scope") != "board" || q.Get("check_release") != "1" || q.Has("channel") {
+						t.Error("missing board release check")
+					}
+					if reads == 1 {
+						delete(response, "released_lease")
+					}
+					if reads == 2 {
+						receipt["id"] = "later"
+					}
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				}
+				json.NewEncoder(w).Encode(response)
+			}))
+			s := api.Session("Bearer fixture", "web", "worker")
+			key := s.leaseKey(a.Serial, "")
+			_, unlock, beginErr := api.writes.beginLease(key, 0)
+			if beginErr != nil {
+				t.Fatal(beginErr)
+			}
+			api.writes.save(key, heldLease{expires: api.writes.clock() + 300, proof: Object{"id": "ours", "generation": json.Number("7"), "token": "fixture"}})
+			unlock()
+			out, err := s.Lease(t.Context(), a, "release_board", nil)
+			if mode != "ok" && mode != "legacy" {
+				if err == nil {
+					t.Fatal("ambiguous release acknowledged")
+				}
+				for i := 0; i < 3; i++ {
+					v, ok := api.writes.get(key)
+					if !ok || !v.uncertain {
+						t.Fatal("lost original proof")
+					}
+					out, err = s.InputOwner(t.Context(), a, nil)
+					if err != nil || i < 2 && has(out, "released_lease") {
+						t.Fatal("incorrect release confirmation", err)
+					}
+				}
+			}
+			if _, ok := api.writes.get(key); err != nil || ok || releases != 1 || out["ok"] != true || out["input_owner"] != nil {
+				t.Fatal("release not reconciled", err)
+			}
+			receipt := obj(out, "released_lease")
+			if mode == "legacy" {
+				if receipt != nil {
+					t.Fatal("invented confirmation")
+				}
+			} else if len(receipt) != 3 || receipt["id"] != "ours" || receipt["serial"] != a.Serial || receipt["generation"] != json.Number("7") {
+				t.Fatal("wrong or unsafe receipt")
+			}
+		})
+	}
+}

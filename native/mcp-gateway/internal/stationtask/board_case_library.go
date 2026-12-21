@@ -21,7 +21,10 @@ var shellCaseID = regexp.MustCompile(`^shell-[0-9a-f]{24}$`)
 // executors, including older versions after a downgrade.
 var pcCaseID = regexp.MustCompile(`^pc-[0-9a-f]{24}$`)
 
+var mixedCaseID = regexp.MustCompile(`^mixed-[0-9a-f]{24}$`)
+
 type boardCaseLibraryRequest struct {
+	Steps        json.RawMessage       `json:"steps,omitempty"`
 	Target       string                `json:"target,omitempty"`
 	Prerequisite string                `json:"prerequisite,omitempty"`
 	StepPairs    []map[string]string   `json:"step_pairs,omitempty"`
@@ -101,7 +104,7 @@ func listShellBoardCases(ctx context.Context, conn *sql.Conn) (boardCaseLibraryR
 }
 
 func shellCaseRevision(req boardCaseLibraryRequest) bool {
-	return req.ID != nil && (shellCaseID.MatchString(*req.ID) || pcCaseID.MatchString(*req.ID)) && req.Revision != nil && *req.Revision > 0
+	return req.ID != nil && (shellCaseID.MatchString(*req.ID) || pcCaseID.MatchString(*req.ID) || mixedCaseID.MatchString(*req.ID)) && req.Revision != nil && *req.Revision > 0
 }
 
 func checkedShellCaseScript(value string) bool {
@@ -145,20 +148,34 @@ func saveShellBoardCase(ctx context.Context, conn *sql.Tx, req boardCaseLibraryR
 	if !create && (!shellCaseRevision(req) || *req.Revision == math.MaxInt64) {
 		return boardCaseLibraryReply{}, &QueueFailure{400, "请选择要编辑的 Shell 用例"}
 	}
-	pc := req.Target == "pc"
-	if !create && pc != pcCaseID.MatchString(*req.ID) || !pc && req.Target != "" && req.Target != "board" ||
+	pc, mixed := req.Target == "pc", req.Target == "mixed"
+	if mixed {
+		// The mixed namespace stores only an ordered JSON array of references.
+		// No shell or port executor can look it up as an executable script.
+		var steps []map[string]any
+		if req.Timeout != nil || req.Script != nil || req.Commands != nil || req.Prerequisite != "" || req.StepPairs != nil || len(req.Steps) > 24<<10 || json.Unmarshal(req.Steps, &steps) != nil || len(steps) < 2 || len(steps) > 32 {
+			return boardCaseLibraryReply{}, &QueueFailure{400, "混合用例步骤无效"}
+		}
+		empty, unused := "", 1
+		req.Script, req.Timeout, req.Commands = &empty, &unused, &[]map[string]*string{}
+	}
+	if !create && (pc != pcCaseID.MatchString(*req.ID) || mixed != mixedCaseID.MatchString(*req.ID)) || !pc && !mixed && req.Target != "" && req.Target != "board" ||
+		!mixed && req.Steps != nil ||
 		!validDescription(req.Prerequisite, req.StepPairs) || pc && (req.Script == nil || *req.Script == "") ||
 		req.Name == nil || req.Script == nil || req.Timeout == nil || req.Commands == nil ||
 		*req.Name == "" || strings.TrimSpace(*req.Name) != *req.Name || utf8.RuneCountInString(*req.Name) > 80 ||
 		strings.ContainsFunc(*req.Name, func(ch rune) bool { return !unicode.IsPrint(ch) }) ||
 		*req.Timeout < 1 || *req.Timeout > 180 || !checkedShellCaseCommands(*req.Commands) ||
-		(len(*req.Commands) == 0 && !checkedShellCaseScript(*req.Script)) ||
+		(!mixed && len(*req.Commands) == 0 && !checkedShellCaseScript(*req.Script)) ||
 		(len(*req.Commands) != 0 && *req.Script != "") {
 		return boardCaseLibraryReply{}, &QueueFailure{400, "无法识别用例字段"}
 	}
 	document, err := json.Marshal(*req.Commands)
 	if err != nil {
 		return boardCaseLibraryReply{}, err
+	}
+	if mixed {
+		document = req.Steps
 	}
 	item := &shellBoardCase{Prerequisite: req.Prerequisite, StepPairs: req.StepPairs, Name: *req.Name, Script: *req.Script, Timeout: *req.Timeout, Commands: document}
 	if create {
@@ -167,6 +184,8 @@ func saveShellBoardCase(ctx context.Context, conn *sql.Tx, req boardCaseLibraryR
 		prefix := "shell-"
 		if pc {
 			prefix = "pc-"
+		} else if mixed {
+			prefix = "mixed-"
 		}
 		item.ID, item.Revision = prefix+hex.EncodeToString(token[:]), 1
 		_, err = conn.ExecContext(ctx,
@@ -220,13 +239,13 @@ func handleBoardCaseLibrary(ctx context.Context, conn *sql.Conn, req boardCaseLi
 	if req.Action == "save" {
 		return boardTransaction(ctx, conn, func(tx *sql.Tx) (boardCaseLibraryReply, error) { return saveShellBoardCase(ctx, tx, req) })
 	}
-	if req.Name == nil && req.Script == nil && req.Timeout == nil && req.Commands == nil && req.Target == "" && req.Prerequisite == "" && req.StepPairs == nil {
+	if req.Steps == nil && req.Name == nil && req.Script == nil && req.Timeout == nil && req.Commands == nil && req.Target == "" && req.Prerequisite == "" && req.StepPairs == nil {
 		switch {
 		case req.Action == "list" && req.ID == nil && req.Revision == nil:
 			return listShellBoardCases(ctx, conn)
 		case req.Action == "delete" && shellCaseRevision(req):
 			return deleteShellBoardCase(ctx, conn, shellCaseVersion{ID: *req.ID, Revision: *req.Revision})
-		case req.Action == "lookup" && shellCaseRevision(req):
+		case req.Action == "lookup" && shellCaseRevision(req) && !mixedCaseID.MatchString(*req.ID):
 			var item shellBoardCase
 			err := item.scan(conn.QueryRowContext(ctx,
 				readCaseColumns+"WHERE c.id=? AND c.revision=?", *req.ID, *req.Revision))

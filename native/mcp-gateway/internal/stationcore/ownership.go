@@ -322,6 +322,9 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 		}
 		s.noteRecovery(r, []string{v.serial()}, kind, strconv.FormatInt(q.ExpectedGeneration, 10), data)
 	}
+	if result.ReleasedLease != nil {
+		data["released_lease"] = result.ReleasedLease
+	}
 	if result.ExecutionLease != nil {
 		data["execution_lease"] = result.ExecutionLease
 		if q.Action == "claim" && result.VisualDevice != "" {

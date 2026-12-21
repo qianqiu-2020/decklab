@@ -9,12 +9,12 @@ import (
 
 // A missing skip_ec is the older, automatic policy. An explicitly
 // excluded EC must be confirmed by the sealed plan, not just by the UI.
-func (s CaseStep) matchesFlashScope(p Object) bool {
+func matchesFlashScope(s CaseStep, p Object) bool {
 	return p["mode"] == "full" && p["artifact_id"] == s.Artifact && p["reset_after"] == true &&
 		p["physical_storage"] == s.Storage && p["target_storage"] == s.Storage &&
 		str(p, "firmware_artifact_id") == s.Firmware && str(p, "firmware_table") == "" &&
 		p["verify"] == s.Verify && (p["skip_ec"] == s.SkipEC || !s.SkipEC && !has(p, "skip_ec")) &&
-		len(list(p, "writes")) != 0 && stationflash.CheckScope(s.flashFields(), p) == nil
+		len(list(p, "writes")) != 0 && stationflash.CheckScope(planFlashFields(s), p) == nil
 }
 
 // A recipe names artifacts and a physical disk, never a reusable USB handle.
@@ -58,7 +58,7 @@ func (r *planRun) flash(step CaseStep) error {
 	if e != nil {
 		return e
 	}
-	args := step.flashFields()
+	args := planFlashFields(step)
 	args["target"], args["request_id"], args["binding_revision"] = target, a["request_id"], rev
 	reply, err = r.session.Flash(r.ctx, "preview_flash", args)
 	task, e = r.wait(a, reply, err, target, nil)
@@ -73,7 +73,7 @@ func (r *planRun) flash(step CaseStep) error {
 		details["binding_revision"] != rev || plan["binding_revision"] != rev || plan["target_id"] != id ||
 		!receiptID.MatchString(planID) || !optional(plan, "plan_id", planID) ||
 		obj(task, "result")["requires_prepare"] == true || plan["requires_prepare"] == true || plan["ready"] != true ||
-		!revisionHash.MatchString(str(plan, "digest")) || !step.matchesFlashScope(plan) {
+		!revisionHash.MatchString(str(plan, "digest")) || !matchesFlashScope(step, plan) {
 		return errors.New("预览未确认指定磁盘、固件、EC 策略或校验范围，未下发写入")
 	}
 	if _, ok := stationflash.ExpectedEC(plan); !ok {
@@ -111,7 +111,7 @@ func (r *planRun) flash(step CaseStep) error {
 	result, details = obj(task, "result"), obj(task, "flash")
 	sealed := obj(details, "plan")
 	if task["kind"] != "flash" || details["plan_id"] != planID || details["request_serial"] != r.board.Serial ||
-		sealed["digest"] != plan["digest"] || sealed["plan_id"] != planID || !step.matchesFlashScope(sealed) ||
+		sealed["digest"] != plan["digest"] || sealed["plan_id"] != planID || !matchesFlashScope(step, sealed) ||
 		details["binding_revision"] != rev || details["recovery_required"] == true || result["write_result"] == "unknown" {
 		return r.unknown(a)
 	}

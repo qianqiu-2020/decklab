@@ -62,6 +62,8 @@ func (b *testDesktop) request(ctx context.Context, path string, data Object, pos
 	task := obj(out, "task")
 	receipt := obj(obj(task, "result"), "adb_receipt")
 	switch {
+	case strings.Contains(cmd, stationcases.ReadCaseEnvironment):
+		receipt["stdout"] = "debian\ngnome\nSpacemit K3\npresent\n"
 	case strings.Contains(cmd, "ListCachedUsers"):
 		const greeter = "Id=g1\nClass=greeter\nName=greeter\nUser=120\nType=wayland\nActive=yes\nRemote=yes\nLockedHint=no\n"
 		s := sequenceBoot + "\n1001\n" + `{"data":[["/org/freedesktop/Accounts/User1001"]]}` + "\n"
@@ -115,12 +117,45 @@ func (b *testDesktop) request(ctx context.Context, path string, data Object, pos
 	return out, nil
 }
 
+func captureLocalCheck(ctx context.Context, d *stationagent.DesktopTurn, chats *stationagent.Chats, turn string, typeText bool) error {
+	capture := func() (Object, error) {
+		m, e := d.Capture(ctx)
+		if e != nil {
+			return nil, e
+		}
+		frame := obj(m, "frame")
+		if ok, e := chats.SaveFrame(ctx, turn, frame, str(m, "image")); !ok || e != nil {
+			return nil, fmt.Errorf("frame not saved: %v", e)
+		}
+		return frame, chats.Event(ctx, turn, Object{"tool": "capture_desktop", "phase": "tool-end", "step": frame["id"], "replay_frame": frame["id"], "frame": frame, "ok": true})
+	}
+	frame, e := capture()
+	if e != nil || !typeText {
+		return e
+	}
+	input, e := d.Input(ctx, "type_desktop_text", Object{"frame_id": frame["id"], "text": "Example"})
+	if e != nil {
+		return e
+	}
+	input["tool"], input["phase"], input["step"], input["ok"] = "type_desktop_text", "tool-end", input["request_id"], true
+	d.Events = []Object{input}
+	if e = chats.Event(ctx, turn, input); e != nil {
+		return e
+	}
+	_, e = capture()
+	return e
+}
+
 func TestPlanSessionHandoff(t *testing.T) {
 	for _, tc := range []struct {
 		name, steps, want string
 		locks, logouts    int
 	}{
 		{"sign-in-desktop", "LDDD", "completed", 3, 0},
+		{"local-desktop", "ABC", "completed", 2, 0},
+		{"team-local-team", "DAD", "completed", 2, 0},
+		{"old-local", "AB", "blocked", 0, 0},
+		{"missing-input", "ACB", "failed", 1, 0},
 		{"reject-login", "RL", "completed", 0, 0},
 		{"fresh-login", "DL", "completed", 0, 1},
 		{"reused", "DL", "failed", 0, 1},
@@ -140,7 +175,12 @@ func TestPlanSessionHandoff(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			signin := Object{"id": "GUI-01", "session": "login", "desktop": "interact", "title": "登录", "steps": "登录", "assertion": "桌面就绪", "login_action": "sign-in"}
 			reject := Object{"id": "GUI-02", "session": "login", "desktop": "interact", "title": "拒绝", "steps": "校验拒绝", "assertion": "未登录", "login_action": "reject-password"}
-			s := fixture(t, signin, reject)
+			local := []Object{
+				{"id": "DESK-A", "title": "检查桌面", "session": "desktop", "desktop": "observe", "steps": "查看桌面", "assertion": "桌面可见"},
+				{"id": "DESK-B", "title": "打开编辑器", "session": "desktop", "desktop": "interact", "steps": "查看编辑器", "assertion": "编辑器可见"},
+				{"id": "DESK-C", "title": "输入样例", "session": "desktop", "desktop": "interact", "steps": "输入公开样例", "assertion": "可以看到样例", "required_inputs": []any{"type_desktop_text"}},
+			}
+			s := fixture(t, append([]Object{signin, reject}, local...)...)
 			b := &testDesktop{simulation: simulate(t), fault: tc.name}
 			if tc.name == "existing" {
 				b.desktop = "yes"
@@ -154,9 +194,14 @@ func TestPlanSessionHandoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			cat["session_handoff_supported"], cat["desktop_usb_supported"] = tc.name != "old-worker", true
+			cat["local_login_sequence_supported"] = tc.name != "old-local"
 			plan := stationapi.CasePlan{Name: "桌面自测"}
 			cases := map[string]Object{}
 			for i, kind := range tc.steps {
+				if kind >= 'A' && kind <= 'C' {
+					plan.Steps = append(plan.Steps, stationapi.CaseStep{Kind: "visual", CaseID: str(local[kind-'A'], "id"), Stage: "login-desktop", Catalog: str(cat, "revision"), DesktopTransport: "usb"})
+					continue
+				}
 				id := i + 1
 				code := fmt.Sprintf("DEMO_%d", id)
 				pre, cmd, expect, stage := "已登录", "观察桌面", "桌面可见", "team-login-desktop"
@@ -219,8 +264,8 @@ func TestPlanSessionHandoff(t *testing.T) {
 					caller := Caller{Principal: b.actor, CaseMaintainer: true, Sequence: &link}
 					load := func(id int64) (Object, error) { return cases[fmt.Sprint(id)], nil }
 					model := func(context.Context) (*Model, error) {
-						return &Model{Name: "test", Run: func(ctx context.Context, _, _ string, d *stationagent.DesktopTurn, _ *stationagent.Chats, _ string) (Object, error) {
-							if _, e := d.Capture(ctx); e != nil {
+						return &Model{Name: "test", Run: func(ctx context.Context, _, _ string, d *stationagent.DesktopTurn, chats *stationagent.Chats, turn string) (Object, error) {
+							if e := captureLocalCheck(ctx, d, chats, turn, req["case_id"] == local[2]["id"] && tc.name != "missing-input"); e != nil {
 								return nil, e
 							}
 							return Object{"verdict": "PASS", "answer": "已核实桌面"}, nil
@@ -276,6 +321,11 @@ func TestPlanSessionHandoff(t *testing.T) {
 			if tc.name == "existing" && b.opens != 0 || tc.name == "unknown" && b.released || tc.name == "lost-reply" && reads != 1 {
 				t.Fatal("unsafe lifecycle")
 			}
+			if tc.name == "missing-input" {
+				if posts != 2 || len(runs) != 2 || rows(runs[1]["results"])[1]["verdict"] != "INCONCLUSIVE" || runs[1]["session_handoff_confirmed"] != false || runs[1]["desktop_cleanup_confirmed"] != true || runs[1]["lease_released"] != true {
+					t.Fatal("unverified input must stop the plan without handoff")
+				}
+			}
 			if tc.want != "completed" {
 				return
 			}
@@ -285,7 +335,25 @@ func TestPlanSessionHandoff(t *testing.T) {
 			report := rows(final["report"])
 			for i, r := range runs {
 				h := str(review.Items[i], "session_handoff")
-				if r["team_verdict"] != "PASS" || has(r, "handoff_uid") || r["desktop_cleanup_confirmed"] != true || r["lease_released"] != true || integer(r["plan_step"]) != i+1 ||
+				if r["stage"] == "login-desktop" {
+					if !passedLoginStep(r) || review.Items[i]["case_id"] != r["case_id"] || report[i]["case_id"] != r["case_id"] ||
+						obj(r, "desktop_connection")["transport"] != "usb" || report[i]["login_session"] != "g2" {
+						t.Fatal("missing local evidence", i)
+					}
+					if r["case_id"] == local[2]["id"] {
+						store, e := stationagent.OpenChats(t.Context(), s.base)
+						if e != nil {
+							t.Fatal(e)
+						}
+						defer store.Close()
+						replay, _, e := s.Replay(t.Context(), store, "example-board", Object{"run_id": r["run_id"], "case_id": r["case_id"]})
+						events := rows(replay["steps"])
+						if e != nil || len(events) != 3 || events[1]["tool"] != "type_desktop_text" || events[1]["outcome"] != "acknowledged" || events[1]["ok"] != true || events[1]["text"] != nil || str(events[1], "id") == "" {
+							t.Fatal("missing archived input receipt", e)
+						}
+					}
+				}
+				if !passedLoginStep(r) || has(r, "handoff_uid") || r["desktop_cleanup_confirmed"] != true || r["lease_released"] != true || integer(r["plan_step"]) != i+1 ||
 					str(r, "session_handoff") != h || h != "" && (r["session_handoff_confirmed"] != true || report[i]["session_handoff_confirmed"] != true) {
 					t.Fatal("inconsistent handoff", i)
 				}
@@ -298,7 +366,7 @@ func TestPlanSessionHandoff(t *testing.T) {
 					if h != "verify-empty" || has(login, "desktop_handoff") {
 						t.Fatal("wrong password created a session")
 					}
-				} else if obj(login, "desktop_handoff")["session"] != wantSession || (login["resumed"] == true) != (i > 0 && tc.steps[i] == 'D' && tc.steps[i-1] != 'R') {
+				} else if obj(login, "desktop_handoff")["session"] != wantSession || (login["resumed"] == true) != (i > 0 && (tc.steps[i] == 'D' || r["stage"] == "login-desktop") && tc.steps[i-1] != 'R') {
 					t.Fatal("wrong session", i)
 				}
 			}

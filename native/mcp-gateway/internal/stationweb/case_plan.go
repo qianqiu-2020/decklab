@@ -67,23 +67,21 @@ func (s *Server) planJournal(ctx context.Context, h http.Header, m object) (obje
 
 func (s *Server) casePlan(w http.ResponseWriter, r *http.Request, c *invocation) {
 	m := c.payload
-	if !c.post || !c.managesCases() || !mediaJSON(r) || !one(str(m, "action"), "preview", "start") {
-		failure(w, 400, "请选择预检或执行测试计划", "")
+	if !c.post || !c.managesCases() || !mediaJSON(r) || !one(str(m, "action"), "preview", "start", "template") {
+		failure(w, 400, "请选择生成、预检或执行测试计划", "")
 		return
 	}
 	for k := range m {
-		if !one(k, "key", "serial", "connection_id", "actor", "request_id", "action", "plan", "review", "confirm_flash") {
+		if one(k, "key", "serial", "connection_id", "actor", "action") {
+			continue
+		}
+		if m["action"] == "template" && k != "template" || m["action"] != "template" && !one(k, "request_id", "plan", "review", "confirm_flash") {
 			failure(w, 400, "未知的计划字段", "")
 			return
 		}
 	}
 	if m["action"] == "start" && !planRequestID.MatchString(str(m, "request_id")) {
 		failure(w, 400, "请提供唯一请求编号", "")
-		return
-	}
-	plan, err := stationapi.ParseCasePlan(m["plan"])
-	if err != nil {
-		failure(w, 400, err.Error(), "invalid-plan")
 		return
 	}
 	client := s.planSession(r, c.principal)
@@ -93,15 +91,51 @@ func (s *Server) casePlan(w http.ResponseWriter, r *http.Request, c *invocation)
 		failure(w, 409, "请选择已识别板卡并确认当前连接", "stale-connection")
 		return
 	}
-	reviewed, err := client.ReviewPlan(r.Context(), a, plan)
+	if m["action"] == "template" {
+		index, rev, err := s.visualService().ReleaseIndex()
+		if err != nil {
+			failure(w, 409, err.Error(), "plan-template-unavailable")
+			return
+		}
+		template, _ := m["template"].(object)
+		result, err := client.ReleaseTemplate(r.Context(), a, template, index, rev)
+		if err != nil {
+			failure(w, 409, err.Error(), "plan-template-mismatch")
+			return
+		}
+		reply(w, 200, result)
+		return
+	}
+	plan, err := stationapi.ParseCasePlan(m["plan"])
+	if err != nil {
+		failure(w, 400, err.Error(), "invalid-plan")
+		return
+	}
+	expanded, groups, err := client.ExpandPlan(r.Context(), plan)
 	if err != nil {
 		failure(w, 409, err.Error(), "plan-review-required")
 		return
 	}
-	stamp := sign(s.marker, c.actor+"|"+reviewed.Fingerprint(plan, a))
+	reviewed, err := client.ReviewPlan(r.Context(), a, expanded)
+	if err != nil {
+		failure(w, 409, err.Error(), "plan-review-required")
+		return
+	}
+	reviewed.LinkMixed(groups)
+	// Bind every expanded route, timeout and pinned child version. The
+	// review rows also bind the original mixed id, revision and order.
+	stamp := sign(s.marker, c.actor+"|"+reviewed.Fingerprint(expanded, a))
+	var flat []stationapi.CaseStep
+	if len(groups) > 0 {
+		flat = expanded.Steps
+	}
 	if m["action"] == "preview" {
-		reply(w, 200, object{"key": a.Key, "serial": a.Serial, "connection_id": a.Connection, "review": stamp,
-			"steps": reviewed.Items, "writes_disk": plan.WritesDisk()})
+		response := object{"key": a.Key, "serial": a.Serial, "connection_id": a.Connection, "review": stamp,
+			"steps": reviewed.Items, "writes_disk": plan.WritesDisk()}
+		if flat != nil {
+			response["expanded_steps"] = flat
+		}
+		reply(w, 200, response)
 		return
 	}
 	if !hmac.Equal([]byte(str(m, "review")), []byte(stamp)) || plan.WritesDisk() && m["confirm_flash"] != true {
@@ -114,7 +148,7 @@ func (s *Server) casePlan(w http.ResponseWriter, r *http.Request, c *invocation)
 	}
 	h := c.headers
 	admission, status := s.planJournal(r.Context(), h, object{"action": "start", "key": a.Key, "serial": a.Serial,
-		"connection_id": a.Connection, "plan": plan, "request_id": m["request_id"]})
+		"connection_id": a.Connection, "plan": plan, "expanded_steps": flat, "request_id": m["request_id"]})
 	id := str(admission, "task_id")
 	if status != 200 {
 		reply(w, status, admission)
@@ -131,11 +165,15 @@ func (s *Server) casePlan(w http.ResponseWriter, r *http.Request, c *invocation)
 			if status != 200 {
 				return false, unavailable
 			}
-			return data["active"] == true, nil
+			active, ok := data["active"].(bool)
+			if !ok {
+				return false, unavailable
+			}
+			return active, nil
 		}
 		// Run only after admission has committed. Repeating the request or
 		// reopening the browser can only read the original task.
-		go client.ExecutePlan(a, id, plan, reviewed, save)
+		go client.ExecutePlan(a, id, expanded, reviewed, save)
 	}
 	reply(w, 202, object{"key": a.Key, "serial": a.Serial, "connection_id": a.Connection, "task_id": id,
 		"request_id": m["request_id"], "replayed": admission["replayed"]})

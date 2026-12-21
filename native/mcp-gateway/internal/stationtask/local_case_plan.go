@@ -15,13 +15,63 @@ import (
 // This is deliberately not a second queue or a second set of board holds.
 type PlanAdmission struct {
 	Actor, Client, RequestID, TaskID, Digest, Serial, ConnectionID string
-	Definition                                                     json.RawMessage
+	Definition, Expanded                                           json.RawMessage
 	Steps                                                          int
+}
+
+// Bind a verified upload to one plan in the same transaction as admission.
+// Replaying the original parent returns above this check. Keep the upload
+// receipt immutable and use existing plan rows as the record of its use.
+func checkPlanUploads(ctx context.Context, tx *sql.Tx, p PlanAdmission) error {
+	var refs struct {
+		Steps []struct {
+			Input *struct {
+				Request string `json:"request_id"`
+				Boot    string `json:"boot_id"`
+				SHA     string `json:"sha256"`
+				Size    int64  `json:"size"`
+			} `json:"temporary_upload"`
+		} `json:"steps"`
+	}
+	if json.Unmarshal(p.Definition, &refs) != nil {
+		return &QueueFailure{400, "invalid test plan"}
+	}
+	seen := make(map[string]bool)
+	for _, step := range refs.Steps {
+		u := step.Input
+		if u == nil {
+			continue
+		}
+		if seen[u.Request] || !boardLeaseID.MatchString(u.Request) {
+			return &QueueFailure{400, "invalid temporary upload request"}
+		}
+		seen[u.Request] = true
+		var ok bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+            SELECT 1 FROM flash_requests r JOIN tasks t ON t.id=r.task_id JOIN task_targets d ON t.id=d.task_id
+            WHERE r.actor=? AND r.request_id=? AND t.kind='file-upload' AND t.state='completed'
+              AND t.cancel_requested=0 AND d.serial=? AND d.connection_id=?
+              AND json_extract(t.result,'$._task_outcome')='verified'
+              AND json_extract(t.result,'$.channel')='adb' AND json_type(t.result,'$.overwrite')='false'
+              AND json_extract(t.result,'$.path')=? AND json_extract(t.result,'$.boot_id')=?
+              AND json_extract(t.result,'$.sha256')=? AND json_extract(t.result,'$.size')=?
+        ) AND NOT EXISTS (
+            SELECT 1 FROM tasks t, json_each(t.result,'$.case_plan.steps') s
+            WHERE t.actor=? AND t.kind='case-plan' AND json_extract(s.value,'$.temporary_upload.request_id')=?
+        )`, p.Actor, u.Request, p.Serial, p.ConnectionID, "/run/decklab-"+u.Request, u.Boot, u.SHA, u.Size, p.Actor, u.Request).Scan(&ok)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return &QueueFailure{409, "本次上传未核实或已用于其他计划，请按原请求号核对"}
+		}
+	}
+	return nil
 }
 
 func (r *LocalRegistry) AdmitPlan(ctx context.Context, p PlanAdmission) (Accepted, error) {
 	if p.Actor == "" || !requestIDPattern.MatchString(p.RequestID) || !taskReceiptID.MatchString(p.TaskID) ||
-		!desktopDigest.MatchString(p.Digest) || len(p.Definition) > 24<<10 || !json.Valid(p.Definition) || p.Steps < 1 || p.Steps > 32 {
+		!desktopDigest.MatchString(p.Digest) || len(p.Definition) > 24<<10 || !json.Valid(p.Definition) || p.Expanded != nil && (len(p.Expanded) > 24<<10 || !json.Valid(p.Expanded)) || p.Steps < 1 || p.Steps > 32 {
 		return Accepted{}, &QueueFailure{400, "invalid test plan"}
 	}
 	return useLocal(ctx, r, true, func(ctx context.Context, db *sql.Conn) (Accepted, error) {
@@ -49,11 +99,18 @@ func (r *LocalRegistry) AdmitPlan(ctx context.Context, p PlanAdmission) (Accepte
 			if busy {
 				return Accepted{}, &QueueFailure{423, "当前板卡已有测试计划在执行"}
 			}
+			if err = checkPlanUploads(ctx, tx, p); err != nil {
+				return Accepted{}, err
+			}
 			if err = requireTeamBoardIdle(ctx, tx, p.Serial, ""); err != nil {
 				return Accepted{}, err
 			}
 			now := desktopJournalTime()
-			result, _ := json.Marshal(map[string]any{"_task_outcome": "not-issued", "case_plan": p.Definition})
+			data := map[string]any{"_task_outcome": "not-issued", "case_plan": p.Definition}
+			if p.Expanded != nil {
+				data["expanded_steps"] = p.Expanded
+			}
+			result, _ := json.Marshal(data)
 			progress, _ := json.Marshal(map[string]any{"phase": "case-plan", "done": 0, "total": p.Steps})
 			for _, q := range []struct {
 				sql  string

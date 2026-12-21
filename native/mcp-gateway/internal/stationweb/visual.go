@@ -115,12 +115,13 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 	var e error
 	switch path {
 	case "visual-case-catalog":
-		data, e = service.Catalogue()
+		data, e = service.PlanCatalogue(manager && r.URL.Query().Get("template") == "debian-release")
 		if !manager && e == nil {
 			data["can_edit"] = false
 		} else if e == nil {
 			data["desktop_usb_supported"] = true
 			data["session_handoff_supported"] = true
+			data["local_login_sequence_supported"] = true
 		}
 	case "visual-case-definition":
 		if !manager {

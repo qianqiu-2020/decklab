@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 
+	"decklab/mcp-gateway/internal/strictjson"
 	"decklab/mcp-gateway/internal/teamrounds"
 )
 
@@ -413,6 +414,38 @@ func validateTeamHolds(ctx context.Context, tx *sql.Tx, id string, plan teamRunP
 	return nil
 }
 
+// Keep a small, typed proof of what the collector checked. Never put the
+// board model string, raw probe output or an arbitrary map in a receipt.
+func validTeamEnvironment(raw json.RawMessage) bool {
+	decoded, err := strictjson.Decode(raw)
+	evidence, ok := decoded.(map[string]any)
+	if err != nil || !ok {
+		return false
+	}
+	boot, _ := evidence["boot_id"].(string)
+	debian, osOK := evidence["debian"].(bool)
+	_, desktopOK := evidence["gnome"].(bool)
+	if !osOK || !desktopOK || !rtcBootID.MatchString(boot) {
+		return false
+	}
+	for k, v := range evidence {
+		switch k {
+		case "boot_id", "debian", "gnome":
+		case "chip":
+			if !debian || v != "K1" && v != "K3" {
+				return false
+			}
+		case "memtester":
+			if !debian || v != true {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func updateTeamResult(row *teamRunRow, raw json.RawMessage, creating bool) error {
 	if raw == nil {
 		return nil
@@ -453,6 +486,11 @@ func updateTeamResult(row *teamRunRow, raw json.RawMessage, creating bool) error
 	}
 	for key, value := range next {
 		switch key {
+		case "environment":
+			if string(next["personal"]) != "true" || !validTeamEnvironment(value) {
+				return invalidTeamRun
+			}
+			fallthrough
 		case "source", "case_id", "case_code", "case_name", "script_url", "script_sha256", "target", "execution_mode", "visual_sha256", "personal", "project", "platform_origin", "platform_device", "platform_plan", "platform_task_id", "retry_of":
 			if !creating && !sameTeamJSON(row.Result[key], value) {
 				return staleTeamRun
@@ -505,6 +543,15 @@ func finishTeamRun(ctx context.Context, tx *sql.Tx, req teamRunRequest, row team
 	row.Details.RecoveryRequired = !clean
 	row.Result["_task_outcome"] = json.RawMessage(strconv.Quote(outcome))
 	row.Result["cleanup_confirmed"] = json.RawMessage(strconv.FormatBool(clean))
+	// The creating transition commits before calling the platform. This
+	// negative receipt cannot be inferred from a missing platform ID alone.
+	if p.Delegated && p.Phase == "pending" && p.PlatformID == 0 && (state == "failed" || state == "cancelled") {
+		row.Result["platform_created"] = json.RawMessage("false")
+		row.Result["source"] = json.RawMessage(`"titanx"`)
+		row.Result["personal"] = json.RawMessage("true")
+		row.Result["case_id"] = json.RawMessage(strconv.FormatInt(p.CaseID, 10))
+		row.Result["total_rounds"] = json.RawMessage(strconv.Itoa(p.Rounds))
+	}
 	if err := writeTeamDetails(ctx, tx, req.TaskID, row.Details); err != nil {
 		return err
 	}

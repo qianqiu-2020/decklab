@@ -27,6 +27,7 @@ type TurnOptions struct {
 	History                                  []Object
 	Desktop                                  *DesktopTurn
 	Chats                                    *Chats
+	Cases                                    *CaseWorkspace
 	Library, Commands, Terminal, Stream      bool
 	Check                                    func(context.Context) error
 	Call                                     func(context.Context, string, Object) (Object, error)
@@ -51,6 +52,12 @@ func (m *Model) Start(ctx context.Context, o TurnOptions) (*Turn, error) {
 	limit := 6
 	duration := 90 * time.Second
 	message := o.Message
+	if o.Cases != nil {
+		if visual || o.Desktop != nil || o.Commands || o.Terminal || o.Library {
+			return nil, fail(403, "用例编写与直接设备操作必须分开进行")
+		}
+		limit, duration, role = 24, caseTurnBudget, caseGuidance
+	}
 	if visual {
 		if o.Desktop == nil {
 			return nil, fail(400, "图形用例缺少桌面授权")
@@ -86,6 +93,9 @@ func (m *Model) Start(ctx context.Context, o TurnOptions) (*Turn, error) {
 	t.messages = append([]Object{{"role": "system", "content": role}}, o.History...)
 	t.messages = append(t.messages, Object{"role": "user", "content": message})
 	t.functions = catalog(o.Desktop, visual, o.Library, o.Commands, o.Terminal)
+	if o.Cases != nil {
+		t.functions = caseCatalog()
+	}
 	for _, f := range t.functions {
 		t.schemas[str(f["name"])] = obj(f["parameters"])
 		t.definitions = append(t.definitions, Object{"type": "function", "function": f})
@@ -144,6 +154,12 @@ func (t *Turn) Advance(ctx context.Context, method string) (Object, error) {
 		}
 		if len(calls) == 0 {
 			return t.finish(text)
+		}
+		if t.Cases != nil {
+			if len(calls) != 1 {
+				return nil, fail(409, "用例助手每次只能提出一项操作，本批未执行")
+			}
+			t.Cases.prepare(ctx, calls[0], t.schemas)
 		}
 		t.pending = calls
 		t.messages = append(t.messages, Object{"role": "assistant", "content": text, "tool_calls": calls})
@@ -245,6 +261,9 @@ func (t *Turn) request(ctx context.Context, conversation []Object, reportOnly bo
 		messages = append(messages, Object{"role": "user", "content": "Use only the existing observations and receipts. Call report_test_result once now. No new actions or captures are allowed. Report INCONCLUSIVE if a prerequisite or evidence is missing."})
 	}
 	completionLimit := 1200
+	if t.Cases != nil {
+		completionLimit = 4096
+	}
 	if t.image != "" {
 		// A reviewed step may add an item and then remove only that item.
 		// Reuse its first input observation, never a prior step or the login.
@@ -440,7 +459,17 @@ func (t *Turn) record(ctx context.Context, name string, args Object, decision st
 	}
 	started := time.Now()
 	idx := len(t.events)
-	if err := t.event(ctx, Object{"phase": "tool-start", "tool": name, "step": idx, "decision": decision}); err != nil {
+	start := Object{"phase": "tool-start", "tool": name, "step": idx, "decision": decision}
+	if t.Cases != nil {
+		start["connection_id"] = t.ConnectionID
+		if caseWrite(name, args) && t.Cases.approved != nil {
+			start["confirmation"] = "approved"
+			if t.Cases.request != "" {
+				start["request_id"] = t.Cases.request
+			}
+		}
+	}
+	if err := t.event(ctx, start); err != nil {
 		return nil, err
 	}
 	var reply Object
@@ -450,6 +479,8 @@ func (t *Turn) record(ctx context.Context, name string, args Object, decision st
 		reply, err = t.Desktop.Capture(ctx)
 	case desktopInputs[name] != "":
 		reply, err = t.Desktop.Input(ctx, name, args)
+	case t.Cases != nil:
+		reply, err = t.Cases.call(ctx, name, args)
 	case t.Call != nil:
 		reply, err = t.Call(ctx, name, args)
 	default:
@@ -467,6 +498,16 @@ func (t *Turn) record(ctx context.Context, name string, args Object, decision st
 		}
 	}
 	trace := picked(reply, "id", "state", "outcome", "request_id", "frame_id", "session_id", "input", "input_index", "shortcut", "channel", "exit_code", "sid", "controller", "terminal_access", "confirmation")
+	if t.Cases != nil {
+		maps.Copy(trace, picked(start, "connection_id", "confirmation", "request_id"))
+		maps.Copy(trace, picked(reply, "task_id", "run_id", "kind", "target", "revision", "version", "case_id", "case_code", "review_id", "verify_id", "script_sha256", "completed_rounds", "total_rounds", "cleanup_confirmed", "review_status", "effective", "status", "terminal", "merge_status", "merge_commit", "script_sync", "submitted_sha256", "published_sha256", "pending"))
+		if name == "run_test_plan" && reply["review"] != nil {
+			trace["preview"] = true
+		}
+		if reply["outcome"] == "unknown" || reply["state"] == "unknown" {
+			trace["error"] = "回执未确认"
+		}
+	}
 	if name == "drag_desktop" && reply["requested_input"] != nil {
 		trace["requested_input"] = reply["requested_input"]
 	}
@@ -503,7 +544,10 @@ func (t *Turn) record(ctx context.Context, name string, args Object, decision st
 		trace["error"] = limit(t.model.redact(str(reply["error"])), 240)
 	}
 	trace["tool"] = name
-	trace["ok"] = reply["error"] == nil
+	trace["ok"] = trace["error"] == nil && reply["error"] == nil && reply["ok"] != false
+	if t.Cases != nil && (slices.Contains([]string{"failed", "rejected", "cancelled", "interrupted"}, str(reply["state"])) || reply["status"] == "failed" || reply["status"] == "error") {
+		trace["ok"] = false
+	}
 	t.remember(trace)
 	event := maps.Clone(trace)
 	event["phase"] = "tool-end"
@@ -525,6 +569,9 @@ func (t *Turn) finish(text string) (Object, error) {
 		result["verdict"] = verdict
 	} else if strings.TrimSpace(text) == "" {
 		return nil, fail(502, "模型未在本轮工具调用次数内完成回答")
+	}
+	if t.Cases != nil && t.Cases.uncertain {
+		text = "有操作未收到明确回执，本轮已停止写入。请按原请求编号、任务或用例版本核对，不要重复提交。"
 	}
 	result["answer"] = t.model.redact(text)
 	t.result = result

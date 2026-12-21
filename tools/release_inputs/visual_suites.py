@@ -6,6 +6,7 @@ import re
 
 from .legacy_components import LOGIN_ACTIONS, read_legacy_components
 from .visual_fixtures import ACCOUNT, NAMES
+from .selftest import validate_index
 
 DESKTOP_INPUTS = {'click_desktop': 'click', 'press_desktop_key': 'key',
                   'drag_desktop': 'drag', 'scroll_desktop': 'scroll', 'type_desktop_text': 'text'}
@@ -78,7 +79,22 @@ def load_catalogue(path, *, component_root=None):
                          | ({'input_limits': input_limits} if input_limits is not None else {})
                          | {'required_inputs': required, 'requirement': requirement,
                             'pixel_check': row.get('pixel_check', ''), 'fixture': fixture, 'camera_test_card': camera})
-        encoded = json.dumps([media_user, cases], sort_keys=True, ensure_ascii=False).encode()
+        # Keep the legacy revision when no release index is installed.
+        # New revisions include exactly the metadata used by the Go runner.
+        identity = [media_user, cases]
+        if 'release_plan' in document:
+            if set(document) - {'release_plan', 'media_test_user', 'gui_checks'}:
+                raise ValueError('Unexpected release catalogue fields')
+            index = document['release_plan']
+            validate_index(index, cases)
+            by_id = {entry['id']: entry for entry in index['checks']}
+            for case in cases:
+                check = by_id[case['id']]
+                case['required_system'] = 'debian'
+                if 'input_proof' in check:
+                    case['input_proof'] = check['input_proof']
+            identity.append(index)
+        encoded = json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()
         return {'revision': hashlib.sha256(encoded).hexdigest(), 'cases': cases, 'media_test_user': media_user}
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise ValueError('图形用例目录格式无效') from error

@@ -13,7 +13,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     const fixture = window.teamFixture = {queries:[], starts:[], confirmations:[], denied:[], access:false, localRuns:[]};
     const previous = '9'.repeat(32);
     if (!scoped) sessionStorage.setItem('decklab-visual-run:' + scope.serial, previous);
-    const visual = {...catalogue[0], name:'画板绘制直线', script_sha256:undefined, execution_mode:'ai_visual',
+    const visual = {...catalogue[0], name:'画板绘制直线', required_system:'debian',required_desktop:'gnome', script_sha256:undefined, execution_mode:'ai_visual',
       review_status:2, reviewed:true, target:'desktop', desktop_access:'allowed', visual_sha256:'b'.repeat(64),
       steps:[{command:'打开画板',expected:'画板已打开'},{command:'选择画笔',expected:'画笔可用'},
         {command:'画一条线',expected:'出现直线'}]};
@@ -344,12 +344,18 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await evaluate(`teamFixture.override={review_status:1};teamNode('list').querySelector('button').click()`);
   await until(() => evaluate(`teamNode('detail').textContent.includes('尚未通过评审')`), 'unreviewed steps');
   assert.equal(await evaluate(`!!teamNode('local-visual')`), false);
-  await evaluate(`teamFixture.override={};teamNode('list').querySelector('button').click()`);
+  await evaluate(`teamFixture.override={projects_explicit:false,projects:[{code:'K3',name:'K3'}]};
+    teamNode('list').querySelector('button').click()`);
+  await until(() => evaluate(`teamNode('detail').textContent.includes('尚未指定适用项目') &&
+    !teamNode('local-visual') && !teamNode('detail').querySelector('.team-run-actions')`),'inherited projects do not authorize a Debian case');
+  await evaluate(`teamFixture.override={projects_explicit:true,project:'Debian-K3',projects:[{code:'Debian-K3',name:'Debian-K3'}]};
+    teamNode('list').querySelector('button').click()`);
   await until(() => evaluate(`teamNode('local-visual')?.checkVisibility()`), 'local run option');
   assert.equal(await evaluate(`teamNode('detail').querySelector('input[name="rounds"]').max`), '100', 'visual limit');
   assert.equal(await evaluate(`teamNode('local-visual').disabled`), false, 'DeckLab is offered next to TitanX');
   assert.ok(await evaluate(`!document.querySelector('.tx-personal-logs[open]') &&
     teamNode('list').querySelector('[aria-current=true]').textContent.includes('画板绘制直线') &&
+    teamNode('detail').textContent.includes('仅限 Debian GNOME') &&
     teamNode('detail').querySelectorAll('.case-steps li').length === 3`), 'the selected case shows all steps above the fold without old logs');
   if (saveScreenshot) await saveScreenshot('team-visual-definition.png');
   const previousStarts = await evaluate('teamFixture.starts.length');

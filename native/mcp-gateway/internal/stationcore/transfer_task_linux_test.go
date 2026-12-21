@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"maps"
@@ -21,9 +22,13 @@ import (
 
 	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationartifact"
+	"decklab/mcp-gateway/internal/stationtask"
 )
 
-type localFileChannel struct{ calls, closed atomic.Int32 }
+type localFileChannel struct {
+	calls, closed atomic.Int32
+	runDir        string
+}
 
 func (*localFileChannel) Engine() string  { return "test" }
 func (ch *localFileChannel) Close() error { ch.closed.Add(1); return nil }
@@ -36,6 +41,12 @@ func (ch *localFileChannel) Run(ctx context.Context, script string, input io.Rea
 	before, command, ok := strings.Cut(script, "\nexec /bin/sh -c ")
 	if !ok || !strings.Contains(before, "BOARD-1") || !strings.Contains(before, sampleBoot) {
 		return -1, errors.New("missing identity")
+	}
+	if ch.runDir != "" {
+		command = strings.ReplaceAll(command, "/run/", ch.runDir+"/")
+		if !strings.Contains(command, ch.runDir+"/") {
+			return -1, errors.New("expected a simulated runtime path")
+		}
 	}
 	c := exec.CommandContext(ctx, "/bin/sh", "-c", "exec /bin/sh -c "+command)
 	c.Stdin, c.Stdout, c.Stderr = input, out, stderr
@@ -78,7 +89,7 @@ func (f *apiFixture) fileResult(t *testing.T, id string) object {
 	return result
 }
 func TestFileTask(t *testing.T) {
-	for _, mode := range []string{"serial", "adb", "ssh", "changed", "reboot", "no-overwrite"} {
+	for _, mode := range []string{"serial", "adb", "leased-adb", "ssh", "changed", "reboot", "no-overwrite"} {
 		t.Run(mode, func(t *testing.T) {
 			f := apiStation(t, false)
 			ch := f.fileClient(t, mode)
@@ -102,6 +113,11 @@ func TestFileTask(t *testing.T) {
 				}
 			}
 			m := object{"kind": "file-upload", "client_id": "first", "connection_id": f.a.id, "serial": "BOARD-1", "path": path, "channel": channel, "request_id": randomID(), "artifact_id": a["id"]}
+			var proof object
+			if mode == "leased-adb" {
+				proof = f.call(t, "input-claim", object{"scope": "board", "serial": "BOARD-1", "connection_id": f.a.id, "client_id": "first"}, 200)["execution_lease"].(object)
+				m["execution_lease"] = proof
+			}
 			id := f.submitFile(t, m)
 			if id != f.submitFile(t, m) {
 				t.Fatal("in-flight replay")
@@ -128,6 +144,14 @@ func TestFileTask(t *testing.T) {
 				return
 			}
 			result := f.fileResult(t, id)
+			if proof != nil {
+				if result["boot_id"] != sampleBoot || result["reservation_id"] != proof["id"] || result["lease_generation"] != proof["generation"] ||
+					result["artifact_id"] != a["id"] || result["overwrite"] != false {
+					t.Fatal("upload receipt lost its exact binding")
+				}
+			} else if result["artifact_id"] != nil || result["boot_id"] != nil {
+				t.Fatal("unexpected upload proof")
+			}
 			if b, e := os.ReadFile(path); e != nil || !bytes.Equal(b, data) || result["sha256"] != a["sha256"] {
 				t.Fatal("upload differed", e)
 			}
@@ -279,5 +303,52 @@ func TestFileTaskCancellation(t *testing.T) {
 	}
 	if id != f.submitFile(t, m) || ch.calls.Load() != 3 || ch.closed.Load() != 3 {
 		t.Fatal("unexpected dispatch or closure", ch.calls.Load(), ch.closed.Load())
+	}
+}
+
+func TestPlanTemporaryUploadAdmission(t *testing.T) {
+	f := apiStation(t, false)
+	f.fileClient(t, "adb").runDir = t.TempDir()
+	data := []byte("test upload")
+	a := f.stageFile(t, data)
+	req := strings.Repeat("d", 32)
+	scope := object{"scope": "board", "client_id": "first", "serial": "BOARD-1", "connection_id": f.a.id}
+	scope["execution_lease"] = f.call(t, "input-claim", scope, 200)["execution_lease"]
+	args := maps.Clone(scope)
+	delete(args, "scope")
+	args["kind"], args["path"], args["channel"], args["artifact_id"], args["request_id"] = "file-upload", "/run/decklab-"+req, "adb", a["id"], req
+	result := f.fileResult(t, f.submitFile(t, args))
+	f.call(t, "input-release", scope, 200)
+	u := object{"request_id": req, "boot_id": sampleBoot, "sha256": result["sha256"], "size": len(data)}
+	p := stationtask.PlanAdmission{Actor: "web", Client: "first", RequestID: "test-upload-parent", TaskID: randomID(), Digest: strings.Repeat("f", 64), Serial: "BOARD-1", ConnectionID: f.a.id, Steps: 3}
+	definition := func() json.RawMessage {
+		b, err := json.Marshal(object{"name": "file", "steps": []object{{"kind": "shell"}, {"kind": "titanx", "temporary_upload": u}, {"kind": "shell"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for key, bad := range (object{"request_id": strings.Repeat("f", 32), "boot_id": "changed", "sha256": strings.Repeat("0", 64), "size": len(data) + 1}) {
+		orig := u[key]
+		u[key] = bad
+		p.Definition = definition()
+		u[key] = orig
+		if _, e := f.s.registry.AdmitPlan(t.Context(), p); e == nil {
+			t.Fatal("accepted changed upload", key)
+		}
+	}
+	p.Definition = definition()
+	if r, e := f.s.registry.AdmitPlan(t.Context(), p); e != nil || r.Replayed {
+		t.Fatal(r, e)
+	}
+	if _, e := f.s.registry.PlanCheckpoint(t.Context(), p.TaskID, p.Actor, "failed", "observed", "failed", json.RawMessage("{}"), json.RawMessage("[]")); e != nil {
+		t.Fatal(e)
+	}
+	if r, e := f.s.registry.AdmitPlan(t.Context(), p); e != nil || !r.Replayed || r.TaskID != p.TaskID {
+		t.Fatal("lost original", r, e)
+	}
+	p.RequestID, p.TaskID = "next-upload-parent", randomID()
+	if _, e := f.s.registry.AdmitPlan(t.Context(), p); e == nil || !strings.Contains(e.Error(), "原请求") {
+		t.Fatal("accepted used upload", e)
 	}
 }

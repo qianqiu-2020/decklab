@@ -1,0 +1,108 @@
+"""Exercise release input generation and both installers' catalogue reader."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tools.release_inputs.selftest import with_release_plan
+from tools.release_inputs.visual_suites import load_catalogue
+
+
+def inputs():
+    smoke = [dict(id=key, title=key, mode='titanx', titanx=['EXAMPLE_' + str(n)],
+                  titanx_case_id=n, board_script_sha256=str(n) * 64)
+             for n, key in enumerate(('SYS-08', 'SYS-09', 'SYS-11'), 1)]
+
+    def host(number):
+        return dict(case_id=number, case_code=f'EXAMPLE_{number}', script_sha256=str(number) * 64)
+
+    reboot = dict(id='RBT-01', title='Restart', mode='reboot', titanx=['EXAMPLE_4', 'EXAMPLE_5'],
+                  station_scripts=dict(k1=host(4), k3=host(5)))
+    wake = dict(id='PWR-02', title='Wake', mode='reboot', titanx=['EXAMPLE_6'],
+                station_scripts=dict(both=host(6)))
+    gui = [dict(id='GUI-' + key, title=title, desktop='interact', session='desktop',
+                steps='Open editor', assertion='Window is visible')
+           for key, title in (('07', 'Open'), ('14', 'Type'), ('21', 'Camera'))]
+    gui[-1]['camera_test_card'] = True
+    visual = {'gui_checks': deepcopy(gui)}
+    gui[-1]['station_visual'] = dict(case_id=7, case_code='EXAMPLE_7', visual_sha256='7' * 64)
+    return visual, {'cases': smoke + [reboot, wake], 'gui_checks': gui}
+
+
+class ReleaseInputTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.original, self.source = inputs()
+        self.path = self.root / 'visual-cases.json'
+
+    def read(self, data):
+        self.path.write_text(json.dumps(data), encoding='utf-8')
+        return load_catalogue(self.path, component_root=self.root)
+
+    def test_pinned_inputs_and_revision(self):
+        self.source['cases'][0]['command'] = 'ignored source field'
+        old = self.read(self.original)
+        suite = with_release_plan(self.original, self.source)
+        self.assertNotIn('ignored source field', json.dumps(suite))
+        self.assertEqual(suite['gui_checks'], self.original['gui_checks'])
+        checks = suite['release_plan']['checks']
+        self.assertEqual([checks[3][key]['id'] for key in ('k1', 'k3')], ['4', '5'])
+        self.assertEqual(checks[-1]['mode'], 'manual')
+        self.assertEqual(checks[-1]['both']['target'], 'desktop')
+        new = self.read(suite)
+        self.assertNotEqual(old['revision'], new['revision'])
+        self.assertEqual([c.get('input_proof') for c in new['cases']], ['open-window', 'edit-document', None])
+        self.assertTrue(all(c['required_system'] == 'debian' for c in new['cases']))
+        checks[3]['k1']['sha256'] = 'a' * 64
+        self.assertNotEqual(self.read(suite)['revision'], new['revision'])
+        self.assertEqual(self.read(self.original), old)
+
+    def test_never_import_unchecked_actions_or_ambiguous_references(self):
+        for mutate in (
+            lambda c: c[0].update(command='unexpected'),
+            lambda c: c[0]['both'].update(steps=[]),
+            lambda c: c[0]['both'].update(target='pc'),
+            lambda c: c[0]['both'].update(sha256='a' * 63),
+            lambda c: c[1]['both'].update(id='1'),
+            lambda c: c[1]['both'].update(code='EXAMPLE_1'),
+            lambda c: c[3].pop('k1'),
+            lambda c: c[3].update(both=c[3]['k3']),
+            lambda c: c[4].update(mode='manual'),
+            lambda c: c[-1].update(mode='desktop'),
+            lambda c: c[-2].pop('input_proof'),
+            lambda c: c[-2].update(input_proof='open-window'),
+            lambda c: c.pop(),
+            lambda c: c.append(c[-1]),
+        ):
+            with self.subTest(line=mutate.__code__.co_firstlineno):
+                suite = with_release_plan(self.original, self.source)
+                mutate(suite['release_plan']['checks'])
+                with self.assertRaises(ValueError):
+                    self.read(suite)
+        for field in ('steps', 'session', 'required_inputs', 'input_limits', 'login_action'):
+            with self.subTest(field=field):
+                bad = deepcopy(self.source)
+                bad['gui_checks'][0][field] = 'changed'
+                with self.assertRaises(ValueError):
+                    with_release_plan(self.original, bad)
+
+    def test_cli_does_not_modify_or_replace_either_source(self):
+        self.read(self.original)
+        src = self.root / 'source.json'
+        src.write_text(json.dumps(self.source), encoding='utf-8')
+        original = src.read_bytes(), self.path.read_bytes()
+        output = self.root / 'generated.json'
+        argv = [sys.executable, '-m', 'tools.release_inputs.selftest', '--source', src,
+                '--visual-cases', self.path, '--output', output]
+        result = subprocess.run(argv, capture_output=True, check=True)
+        self.assertIn(b'8 checks', result.stdout)
+        self.assertEqual(len(load_catalogue(output)['cases']), 3)
+        data = output.read_bytes()
+        self.assertNotEqual(subprocess.run(argv, capture_output=True).returncode, 0)
+        self.assertEqual(data, output.read_bytes())
+        self.assertEqual(original, (src.read_bytes(), self.path.read_bytes()))

@@ -1122,6 +1122,20 @@
   .device-agent textarea{width:100%;box-sizing:border-box;resize:vertical;max-height:24vh;padding:8px;
     border:1px solid var(--line-strong);border-radius:6px;background:var(--surface-2);color:var(--ink);font:inherit}
   .device-agent-share{display:flex;align-items:flex-start;gap:6px;color:var(--ink-2);font-size:12px}
+  .device-agent-case-approval{width:min(680px,94vw);max-height:92dvh;padding:0;border:1px solid var(--line);background:var(--surface);color:var(--ink)}
+  .device-agent-case-approval form{display:grid;grid-template-rows:auto minmax(0,1fr) auto;max-height:90dvh}
+  .device-agent-case-approval :is(header,section,footer){padding:14px 18px;overflow-wrap:anywhere}
+  .device-agent-case-approval header{border-bottom:1px solid var(--line)}
+  .device-agent-case-approval h2{margin:0 0 6px;font-size:18px}
+  .device-agent-case-approval p{margin:4px 0;color:var(--ink-2)}
+  .device-agent-case-approval section{overflow:auto}
+  .device-agent-case-approval h3{font-size:17px;margin:14px 0 6px}
+  .device-agent-case-approval :is(article,details){margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+  .device-agent-case-approval summary{color:var(--accent);cursor:pointer}
+  .device-agent-case-approval .case-review-row{display:grid;grid-template-columns:5em 1fr;gap:8px;margin:6px 0;white-space:pre-wrap}
+  .device-agent-case-approval .case-review-row span{color:var(--ink-2)}
+  .device-agent-case-approval pre{white-space:pre-wrap;background:var(--surface-2);padding:12px;border-radius:6px;font-size:13px}
+  .device-agent-case-approval footer{display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--line)}
   .device-agent-permissions{font-size:12px;border:1px solid var(--line);border-radius:6px}
   .device-agent-permissions label{margin:4px 8px 7px}
   .device-agent-desktop{display:grid;gap:4px;color:var(--ink-2);font-size:12px}
@@ -2782,6 +2796,9 @@ dialog :is(button,input,textarea,select){max-width:100%}
 /* Plans use the same library shell on the workstation and the selected board. */
 :is(#case-plan-editor,#case-plan-report){grid-template-columns:clamp(250px,23%,318px) minmax(0,1fr)}
 :is(#case-plan-editor,#case-plan-report) small{display:block;color:var(--ink-2);font-size:12px;font-weight:400;line-height:1.6;overflow-wrap:anywhere}
+.case-side .plan-template{margin:4px 10px 10px;text-align:start;color:var(--accent)}
+.plan-step-config summary{cursor:pointer;line-height:1.7}
+.plan-step-config details{margin-top:6px}
 .plan-item,.plan-board{display:flex;align-items:start;gap:8px;padding:10px;text-align:start;overflow-wrap:anywhere}
 #board-tests-dialog .plan-item{display:block;text-align:start;background:none;border-color:transparent;border-bottom-color:var(--line);color:var(--ink)}
 #board-tests-dialog .plan-item:hover{border-color:var(--accent-line)}
@@ -2797,6 +2814,7 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .plan-policy{display:flex;align-items:center;gap:14px}
 .plan-policy .icon{flex:none;color:var(--accent)}
 .plan-fields{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));margin:12px 0}
+.plan-template-fields{grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr))}
 .plan-fields .ft-field{display:grid;min-width:0;gap:6px;margin:0}
 .plan-fields :is(select,input),.plan-step-config textarea{width:100%;min-width:0;text-overflow:ellipsis}
 .plan-step-config textarea{font:13px/1.5 var(--font-mono);padding:10px;color:var(--ink);background:var(--surface);border:1px solid var(--line-strong);margin-block:8px}

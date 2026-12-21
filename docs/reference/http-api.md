@@ -297,12 +297,39 @@ web-share credentials before proxying this API.
 
 `POST /api/case-plans` accepts one recognized attachment (`key`, `serial`,
 `connection_id`), `action` and a [plan definition](../modules/case-plans.md).
+If the installed catalogue has a release index, `action:"template"` and
+`template:{"id":"debian-release","chip":"K1","suite":"release"}` read a draft
+and its coverage for one board. Do not supply a plan, review, request ID or
+flash approval when generating a draft. The response contains `plan`,
+`coverage.selected`, `coverage.excluded` and the original attachment.
+The optional `verify_case` pins a saved board script by ID and revision.
+The template never installs test tools, selects a disk or starts a task.
+`GET /api/visual-case-catalog?template=debian-release` lists the check IDs,
+titles and modes for the editor. Use the [template reference](../modules/mcp.md#生成-debian-自测草稿)
+for phase selection.
+
 Use `action:"preview"` to check the referenced versions without dispatching.
 Inspect `steps` and `writes_disk`. For `action:"start"` repeat the unchanged
 attachment and plan with its `review` and a unique `request_id`. Full image
 writes also require `confirm_flash:true`. The owner and maintainers of the
 selected board may submit. Each child uses its original authorization and
 admission checks. Port mode and external lease proofs are not supported.
+
+A `mixed` step pins a local mixed case by `case_id` and `case_revision`.
+Review the flattened steps, including `mixed_id`, `mixed_revision` and
+`mixed_step`. The original plan remains the request identity. If a referenced
+version changes, preview it again before starting a new request.
+
+A single-board [temporary upload](../modules/case-plans.md#离线测试工具的准备与清理)
+uses one reviewed ADB preparation, a one-round personal board script with
+`temporary_upload`, then one reviewed ADB cleanup. Preview can precede the
+upload. Start checks the caller's verified, non-overwriting upload against
+the device, connection, boot, path, size and digest. A second parent cannot
+reuse it. Once preparation succeeds, a confirmed stop can permit cleanup
+even on failure or cancellation. Unknown outcomes never permit a retry.
+Read `temporary_role`, `upload_task_id`, `temporary_stopped` and each
+`lease_released` from the full report. A successful cleanup counts toward
+`progress.done` and does not change the original test result.
 
 An optional `case_code` on a TitanX step or a team visual step resolves
 the original definition after a restart. Its ID must match `case_id`.
@@ -325,8 +352,9 @@ reads. The check has a five-second budget. `progress` and the matching
 `identity-changed`, `authorization-changed` or `cancelled`). These reads never
 resubmit a command. A step can include a check result without a child ID.
 
-`POST /api/task-cancel` stops further dispatch and leaves an accepted action
-to finish. Reopening the page does not replay any step.
+`POST /api/task-cancel` stops further tests and leaves an accepted action
+to finish. The reviewed temporary file cleanup above may still run once.
+Reopening the page does not replay any step.
 `POST /api/case-plan-journal` is private to Web and the collector. It only
 records admissions and checkpoints and cannot be invoked by Web clients.
 
@@ -339,11 +367,15 @@ The server checks platform mapping and board access on each page.
 
 ### Case definitions and runs
 
-`GET /api/board-test-cases` lists the built-in cases and saved Shell cases with
+`GET /api/board-test-cases` lists the built-in and saved board, PC and mixed cases with
 their current revisions. For owners and all-device maintainers, each built-in case includes ordered
 `step_pairs` of `{command, expected}` describing actions and checks. Legacy
 `steps` text is derived from the same pairs. `POST /api/board-test-cases`
-accepts `{name, commands, timeout}` to create a Shell case. A command entry is
+accepts `{target:"mixed",name,steps}` for an ordered local script and AI case.
+Pin at least one saved script and one local visual step. Nested compositions,
+team execution, flash steps and inline commands are rejected. Use the returned
+ID and revision with `/api/case-plans`. To create a Shell case,
+send `{name, commands, timeout}`. A command entry is
 `{command, expected}` with optional literal UART text. Cases can have up to
 16 commands, with at most 256 UTF-8 bytes of expected text each. Original
 clients can still send a single `script` instead of `commands`. The default target
@@ -1261,6 +1293,11 @@ claim conflicts with every reserved channel, including idle command sessions.
 
 #### Board lease release
 
+After a successful proof-bound release, the collector returns
+`released_lease` with only the original `serial`, `id` and `generation`.
+Match these fields against the claim. Older versions can omit this receipt.
+An operator recovering a different client's lease does not receive it.
+
 For a pending board release, the original holder can add
 `scope=board&check_release=1` to the same owner query. An active matching
 owner may report `input_owner.release_ready=true` when the collector finds no
@@ -1727,6 +1764,23 @@ Set `stream_answer: true` on a Web chat to receive updates in the saved turn's
 `answer` while its `state` is `running`. The final answer replaces the preview.
 Providers that only return a complete reply can still be used.
 
+An owner can select the case assistant for a browser turn when
+`case_tools` is advertised. Set `allow_case_tools:true`,
+`browser_execution:true`, `desktop:"none"`, the board key and its current
+`connection_id`. Do not combine this with terminal sharing, unrestricted
+commands, a desktop assertion or direct desktop access. Reads use the
+owner's current board scope. Every save, local start, shared definition,
+script submission or review request requires a separate browser decision.
+When `case_approval` is present, show the owner its exact target and
+arguments. Continue on `POST /api/device-agent/step` with the original
+request, step, token and method, `allow_case_tools:true` and the matching
+`case_approval_id`. Add `decline_case:true` to decline. Never generate an
+approval ID or treat a lost reply as a new operation. To rejoin an existing
+turn after refresh, repeat its input with the same chat and request IDs and
+`resume_only:true`. An expired turn cannot be restarted by this read.
+The saved events retain identifiers and status, including script verification,
+merge and synchronization, without storing approval arguments in the trace.
+
 For an owner or maintainer chat, set `allow_board_commands: true` with the
 selected board's `key` and current `connection_id`. A maintainer's turn is
 checked against the grant's board on every tool call and is recorded under the
@@ -1888,6 +1942,10 @@ Example graphical test body. Get the board key and current connection from
 `GET /api/visual-case-catalog` returns the registered `gui_checks` and their
 revision. The station loads `visual-cases.json` from its runtime data directory,
 then checks the Linux system configuration folder and the installer catalogue.
+A retained catalogue without a `release_plan` uses the packaged index only when
+the entire catalogue matches the bundle after resolving legacy login actions.
+Local edits and explicit indexes take priority. A malformed explicit index
+stops execution. This lookup never rewrites the catalogue.
 Each case has a unique `id` for selection and archived evidence. Each case with
 `session: "login"` must also declare its GNOME action in `login_action`.
 Setup and desktop cases omit this field.

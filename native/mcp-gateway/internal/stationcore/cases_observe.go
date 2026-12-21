@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationadb"
+	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
@@ -42,6 +43,31 @@ func verifiedMedia(raw string) (stationtask.CaseMedia, error) {
 		return m, invalid
 	}
 	return m, nil
+}
+
+// Run only for an admitted job. Re-read on both sides of remote plan
+// creation, with the original USB generation, serial and boot verified.
+func checkCaseEnvironment(parent context.Context, s *Station, d stationadb.Device, req stationcases.CaseEnvironment) (object, error) {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	unavailable := problem(409, "未能核对用例要求的系统、桌面或工具，已停止下发")
+	channel, err := s.config.ADB.Prepare(ctx, d)
+	if err != nil {
+		return nil, unavailable
+	}
+	defer channel.Close()
+	var stdout, stderr commandOutput
+	exit, err := channel.Run(ctx, caseIdentity(d)+stationcases.ReadCaseEnvironment, nil, &stdout, &stderr)
+	data, truncated, _ := stdout.receipt("")
+	if err != nil || exit != 0 || truncated != 0 || d.BootID == "" || !s.config.ADB.Verify(d) {
+		return nil, unavailable
+	}
+	evidence, err := req.Check(data)
+	if err != nil {
+		return nil, err
+	}
+	evidence["boot_id"] = d.BootID
+	return evidence, nil
 }
 
 func readCaseMedia(parent context.Context, s *Station, d stationadb.Device, record object) (stationtask.CaseMedia, error) {

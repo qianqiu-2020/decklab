@@ -31,6 +31,8 @@ func selectorError(status int, code, description string, values ...any) *Failure
 	return f
 }
 
+func (a Attachment) RegistryDegraded() bool { return a.registryDegraded }
+
 func Select(directory Object, selector string) (Attachment, error) {
 	rows := list(directory, "devices")
 	var exact, labels []Object

@@ -809,6 +809,10 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
     fill('.ta-step [name=command]','启动终端');fill('.ta-step [name=expected]','出现命令提示符')`);
   assert.equal(await evaluate("q('#team-author form').checkValidity()"),false,'visual prerequisite is required');
   await evaluate(`fill('#team-author [name=prerequisite]','已登录桌面');
+    press('在 TitanX 创建用例')`);
+  await ready("q('.ta-bottom [role=alert]')?.textContent.includes('请选择适用项目')",'require explicit project');
+  assert.equal(await evaluate("authorFixture.writes.length"),3,'no unscoped definition was dispatched');
+  await evaluate(`fill('#team-author [name=project]','dev');
     authorFixture.unknown=true;press('在 TitanX 创建用例')`);
   await ready("q('.ta-bottom [role=alert]')?.textContent.includes('原提交结果待核对')",'uncertain submission');
   assert.equal(await evaluate("q('#team-author fieldset').disabled"),true);

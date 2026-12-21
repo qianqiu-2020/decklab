@@ -1,0 +1,278 @@
+package stationapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"decklab/mcp-gateway/internal/stationcases"
+)
+
+// A template is a read-only projection of the reviewed release catalogue,
+// never an admission or a substitute for preview of the final, edited plan.
+type releaseOptions struct {
+	chip, suite, transport string
+	rounds                 int
+	checks                 []string
+	verify                 *CaseStep
+}
+
+var releaseSuites = map[string]string{
+	"check": "系统与版本核对", "smoke": "基础冒烟", "reboot": "软件重启", "suspend": "挂起唤醒",
+	"aging": "重启与挂起老化", "release": "冒烟与老化", "setup": "首次设置", "login": "专用账号登录",
+	"desktop": "登录后桌面", "local-desktop": "本机桌面补充检查",
+}
+
+func parseReleaseOptions(m Object) (releaseOptions, error) {
+	o := releaseOptions{chip: str(m, "chip"), suite: str(m, "suite"), transport: str(m, "desktop_transport")}
+	invalid := errors.New("请核对 Debian 发版模板、芯片、测试阶段和选项")
+	if m["id"] != "debian-release" || o.chip != "K1" && o.chip != "K3" || releaseSuites[o.suite] == "" {
+		return o, invalid
+	}
+	for k := range m {
+		switch k {
+		case "id", "chip", "suite", "verify_case":
+		case "rounds":
+			if !slices.Contains([]string{"release", "aging", "reboot", "suspend"}, o.suite) {
+				return o, invalid
+			}
+		case "checks":
+			if !slices.Contains([]string{"smoke", "setup", "login", "desktop", "local-desktop"}, o.suite) || len(list(m, k)) < 1 || len(list(m, k)) > 28 {
+				return o, invalid
+			}
+			for _, v := range list(m, k) {
+				id, _ := v.(string)
+				if id == "" || slices.Contains(o.checks, id) {
+					return o, invalid
+				}
+				o.checks = append(o.checks, id)
+			}
+		case "desktop_transport":
+			if o.transport != "usb" || !slices.Contains([]string{"setup", "login", "desktop", "local-desktop"}, o.suite) {
+				return o, invalid
+			}
+		default:
+			return o, invalid
+		}
+	}
+	rounds, err := integer(m, "rounds", 500, 1, 500)
+	if err != nil {
+		return o, err
+	}
+	o.rounds = rounds
+	if has(m, "verify_case") {
+		c := obj(m, "verify_case")
+		rev, ok := number64(c, "case_revision")
+		if len(c) != 2 || !ok || rev < 1 || !stationcases.IsShellReference(str(c, "case_id")) {
+			return o, errors.New("请提供核版用例的本机编号和版本")
+		}
+		o.verify = &CaseStep{Kind: "shell", CaseID: str(c, "case_id"), Revision: rev, Channels: []string{"adb"}}
+	}
+	return o, nil
+}
+
+func (o releaseOptions) selection(idx *stationcases.ReleaseIndex) ([]string, error) {
+	smoke := []string{"SYS-08", "SYS-09", "SYS-11"}
+	aging := []string{"RBT-01", "PWR-02"}
+	var ids []string
+	switch o.suite {
+	case "check":
+		return nil, nil
+	case "smoke":
+		ids = smoke
+	case "release":
+		ids = append(smoke, aging...)
+	case "reboot":
+		ids = aging[:1]
+	case "suspend":
+		ids = aging[1:]
+	case "aging":
+		ids = aging
+	case "setup", "desktop", "login", "local-desktop":
+		for _, row := range idx.Checks {
+			if row.Mode == o.suite && row.Reference(o.chip) != nil || o.suite == "local-desktop" && row.Mode == "desktop" && row.Both == nil && row.K1 == nil && row.K3 == nil {
+				ids = append(ids, row.ID)
+			}
+		}
+		// Check rejection before signing in. Open Sound immediately before
+		// the drag check so the original session can be handed over intact.
+		before, after := "GUI-27", "GUI-25"
+		if o.suite == "desktop" {
+			before, after = "GUI-16", "GUI-11"
+		}
+		if i := slices.Index(ids, before); i >= 0 && slices.Contains(ids, after) {
+			ids = slices.Delete(ids, i, i+1)
+			j := slices.Index(ids, after)
+			if o.suite == "desktop" {
+				j++
+			}
+			ids = slices.Insert(ids, j, before)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, stationcases.ErrReleaseIndex
+	}
+	for _, id := range o.checks {
+		if !slices.Contains(ids, id) {
+			return nil, errors.New("所选检查不属于当前自动化阶段，或需要专用实物条件")
+		}
+	}
+	if len(o.checks) > 0 {
+		return o.checks, nil
+	}
+	return ids, nil
+}
+
+// Only explicit, active labels prove eligibility for Debian-specific cases.
+// Shared board smoke checks retain their original chip project. During a
+// staged migration, use the old chip only when explicitly present.
+func releaseProject(item Object, chip string, dedicated bool) (string, error) {
+	invalid := errors.New("请核对当前已评审用例的显式项目和板型")
+	if dedicated && item["projects_explicit"] != true {
+		return "", invalid
+	}
+	codes := map[string]bool{}
+	for _, v := range list(item, "projects") {
+		p, _ := v.(Object)
+		code := str(p, "code")
+		if !stationcases.ValidProjectCode(code) || codes[code] {
+			return "", invalid
+		}
+		codes[code] = true
+	}
+	if dedicated && codes["Debian-"+chip] {
+		return "Debian-" + chip, nil
+	}
+	if codes[chip] {
+		return chip, nil
+	}
+	return "", invalid
+}
+
+func (s *Session) releaseStep(ctx context.Context, a Attachment, o releaseOptions, row stationcases.ReleaseCheck, rev string) (CaseStep, string, error) {
+	ref := row.Reference(o.chip)
+	if ref == nil {
+		if o.suite == "local-desktop" && row.Mode == "desktop" {
+			return CaseStep{Kind: "visual", CaseID: row.ID, Stage: "login-desktop", Catalog: rev, DesktopTransport: o.transport}, "", nil
+		}
+		return CaseStep{}, "", stationcases.ErrReleaseIndex
+	}
+	step := CaseStep{Kind: "titanx", CaseID: ref.ID, CaseCode: ref.Code}
+	switch ref.Target {
+	case "pc":
+		step.ScriptSHA, step.Rounds = ref.SHA, o.rounds
+	case "board":
+		step.BoardSHA, step.Rounds = ref.SHA, 1
+	case "desktop":
+		stage := map[string]string{"setup": "team-setup", "login": "team-login", "desktop": "team-login-desktop"}[row.Mode]
+		step.Kind, step.CaseID, step.VisualSHA, step.Catalog, step.Stage, step.DesktopTransport = "visual", "TX-"+ref.ID, ref.SHA, rev, stage, o.transport
+	default:
+		return step, "", stationcases.ErrReleaseIndex
+	}
+	// Resolve by id AND code even on a cold station. Only a live approved
+	// definition may supply a project, never a pending draft or cached list.
+	item, err := s.readPlanTeam(ctx, a, step)
+	if err != nil {
+		return step, "", err
+	}
+	if item["personal"] != true || item["target"] != ref.Target || item["runnable"] != true ||
+		ref.Target != "board" && item["reviewed"] != true ||
+		ref.Target == "desktop" && (item["execution_mode"] != "ai_visual" || stationcases.VisualProfile(str(item, "prerequisite")) != row.ID || item["visual_sha256"] != ref.SHA || item["desktop_access"] != "allowed") ||
+		ref.Target != "desktop" && (item["execution_mode"] != "script" || item["script_sha256"] != ref.SHA) {
+		return step, "", errors.New("团队用例的授权、执行位置、评审或内容摘要与发版清单不一致")
+	}
+	project, err := releaseProject(item, o.chip, ref.Target != "board")
+	if step.Kind == "titanx" {
+		step.Project = project
+	}
+	return step, project, err
+}
+
+func (s *Session) ReleaseTemplate(ctx context.Context, a Attachment, opts Object, idx *stationcases.ReleaseIndex, revision string) (Object, error) {
+	if !s.managesCases() || s.proof != nil {
+		return nil, errOwner
+	}
+	if idx == nil || idx.ID != "debian-release" || !revisionHash.MatchString(revision) {
+		return nil, stationcases.ErrReleaseIndex
+	}
+	o, err := parseReleaseOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := o.selection(idx)
+	if err != nil {
+		return nil, err
+	}
+	plan := CasePlan{Name: "Debian " + o.chip + " · " + releaseSuites[o.suite]}
+	plan.Steps = []CaseStep{{Kind: "check", Systems: []string{"debian"}, Channels: []string{"adb"}, Retries: 3, Wait: 180}}
+	verify := func() {
+		if o.verify != nil && plan.Steps[len(plan.Steps)-1].Kind != "shell" {
+			plan.Steps = append(plan.Steps, *o.verify)
+		}
+	}
+	if o.verify != nil {
+		if _, err := s.planReference(ctx, a, *o.verify); err != nil {
+			return nil, fmt.Errorf("核版用例不可用，%w", err)
+		}
+	}
+	verify()
+	checks := map[string]stationcases.ReleaseCheck{}
+	// The admitted plan is the only execution record. Coverage describes
+	// prerequisites and exclusions, never observed results.
+	coverage := Object{"catalogue_count": len(idx.Checks), "verify_case": o.verify != nil}
+	excluded := map[string][]string{}
+	for _, c := range idx.Checks {
+		checks[c.ID] = c
+		if slices.Contains(ids, c.ID) {
+			continue
+		}
+		group := "release_client"
+		switch {
+		case c.ID == "MAN-10":
+			group = "requires_previous_release"
+		case c.Mode == "manual" && strings.HasPrefix(c.ID, "GUI-"):
+			group = "requires_fixture"
+		case c.ID == "MAN-04" || c.ID == "MAN-05" || c.ID == "MAN-06":
+			group = "requires_environment"
+		case c.ID == "MAN-03" || c.ID == "MAN-09":
+			group = "partial_automation"
+		case c.Mode == "manual":
+			group = "manual_sampling"
+		case c.Reference(o.chip) != nil || c.Mode == "desktop":
+			group = "other_phases"
+		}
+		excluded[group] = append(excluded[group], c.ID)
+	}
+	coverage["excluded"] = excluded
+	selected := []Object{}
+	for _, id := range ids {
+		row := checks[id]
+		step, project, err := s.releaseStep(ctx, a, o, row, revision)
+		if err != nil {
+			return nil, fmt.Errorf("%s（%s）%w", row.Title, id, err)
+		}
+		if step.ScriptSHA != "" {
+			verify()
+		}
+		plan.Steps = append(plan.Steps, step)
+		info := Object{"id": id, "title": row.Title, "step": len(plan.Steps)}
+		if project != "" {
+			info["project"] = project
+		}
+		if id == "SYS-09" {
+			info["requires"] = "memtester"
+		}
+		selected = append(selected, info)
+		if step.ScriptSHA != "" {
+			verify()
+		}
+	}
+	verify()
+	coverage["selected"] = selected
+	if _, err := ParseCasePlan(plan); err != nil {
+		return nil, err
+	}
+	return Object{"key": a.Key, "serial": a.Serial, "connection_id": a.Connection, "template_id": idx.ID, "chip": o.chip, "suite": o.suite, "coverage": coverage, "plan": plan}, nil
+}

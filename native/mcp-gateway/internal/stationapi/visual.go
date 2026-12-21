@@ -25,7 +25,6 @@ func VisualTool(name string) bool {
 }
 
 var visualRevision = regexp.MustCompile("^[a-f0-9]{64}$")
-var visualTeamCase = regexp.MustCompile(`^TX-[1-9][0-9]*$`)
 
 // The public tool schema has a flat object root for MCP clients. Require
 // one complete form here, and pass both through when supplied so the Web
@@ -70,7 +69,7 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		return nil, errors.New("unknown visual case tool")
 	}
 	if has(args, "desktop_transport") && (name != "start_visual_case_run" || args["desktop_transport"] != "usb" || !stationcases.USBDesktopStage(str(args, "stage"))) {
-		return nil, errors.New("Use desktop_transport=usb only with team-setup, team-login or team-login-desktop")
+		return nil, errors.New("Use desktop_transport=usb only with login-desktop, team-setup, team-login or team-login-desktop")
 	}
 	switch name {
 	case "draft_visual_case", "save_visual_case", "save_visual_login_account", "set_visual_login_access", "remove_visual_login_account":
@@ -175,7 +174,7 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 			return nil, errors.New("Use a valid case_code only for a team stage")
 		}
 		if team {
-			if !visualTeamCase.MatchString(str(args, "case_id")) || !visualRevision.MatchString(str(args, "visual_sha256")) {
+			if !stationcases.IsTeamVisualID(str(args, "case_id")) || !visualRevision.MatchString(str(args, "visual_sha256")) {
 				return nil, errors.New("For a team stage, supply TX-<id> and visual_sha256 from get_team_test_case")
 			}
 		} else if args["visual_sha256"] != nil {

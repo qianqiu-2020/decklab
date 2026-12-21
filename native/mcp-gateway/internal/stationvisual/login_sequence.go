@@ -27,6 +27,20 @@ func sameLink(run Object, link *stationcases.LoginSequence) bool {
 		str(run, "previous_run_id") == link.Previous && str(run, "session_handoff") == link.Handoff
 }
 
+// A local run has no platform verdict. Check both archived results in
+// order, and never accept a missing team verdict as a local success.
+func passedLoginStep(prev Object) bool {
+	if prev["stage"] != "login-desktop" {
+		return prev["team_verdict"] == "PASS"
+	}
+	c, r := rows(prev["cases"]), rows(prev["results"])
+	return !has(prev, "team_case") && !has(prev, "team_verdict") && len(c) == 2 && len(r) == 2 &&
+		c[0]["session"] == "login" && c[0]["login_action"] == "sign-in" && c[0]["custom"] != true &&
+		str(c[0], "id") != "" && c[0]["id"] == r[0]["id"] && r[0]["verdict"] == "PASS" &&
+		c[1]["session"] == "desktop" && str(c[1], "id") != "" && c[1]["id"] == prev["case_id"] &&
+		c[1]["id"] == r[1]["id"] && r[1]["verdict"] == "PASS" && r[1]["input_unconfirmed"] != true
+}
+
 // Called with the service lock. Read the private receipt, never a caller's
 // account/session assertion or a summary reconstructed from the plan.
 func (s *Service) loginOrigin(caller Caller, target Object, stage, revision, action string) (*loginOrigin, error) {
@@ -47,7 +61,7 @@ func (s *Service) loginOrigin(caller Caller, target Object, stage, revision, act
 	if e != nil || q.Step < 2 || prev["principal"] != caller.Principal || !maps.Equal(obj(prev, "board"), target) ||
 		prev["plan_task_id"] != q.Plan || integer(prev["plan_step"]) != q.Step-1 || !stationcases.LoginStage(str(prev, "stage")) ||
 		prev["account_binding"] != digest([]byte(q.Previous+revision)) || prev["state"] != "completed" ||
-		prev["team_verdict"] != "PASS" || prev["error"] != nil || prev["session_handoff_confirmed"] != true ||
+		!passedLoginStep(prev) || prev["error"] != nil || prev["session_handoff_confirmed"] != true ||
 		prev["desktop_cleanup_confirmed"] != true || prev["lease_released"] != true {
 		return nil, invalid
 	}

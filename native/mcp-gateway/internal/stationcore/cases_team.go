@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -191,8 +192,9 @@ type teamCase struct {
 	item                      object
 	approvedSHA, approvedCode string
 	// A board script pin restricts the existing board route. It never authorizes host execution.
-	boardSHA string
-	pcWorker pcBinding
+	boardSHA    string
+	pcWorker    pcBinding
+	environment stationcases.CaseEnvironment
 }
 
 func (j *job) teamCase() (*string, error) {
@@ -262,7 +264,7 @@ func (j *job) teamCase() (*string, error) {
 	return reply.TaskID, e
 }
 
-func (c *teamCase) check(ctx context.Context, j *job) error {
+func (c *teamCase) check(ctx context.Context, j *job, result object) error {
 	if c.plan.VisualSHA256 != "" {
 		if err := j.s.checkTeamDesktop(j.target.serial()); err != nil {
 			return err
@@ -291,6 +293,16 @@ func (c *teamCase) check(ctx context.Context, j *job) error {
 	}
 	if e := j.s.checkADBBoard(ctx, j.target); e != nil {
 		return e
+	}
+	if result != nil && c.environment.Required() {
+		evidence, err := checkCaseEnvironment(ctx, j.s, d, c.environment)
+		if err != nil {
+			return err
+		}
+		if previous := child(result, "environment"); previous != nil && !maps.Equal(previous, evidence) {
+			return problem(409, "团队用例下发前板卡启动或系统环境已变化")
+		}
+		result["environment"] = evidence
 	}
 	if !j.s.config.ADB.Verify(d) {
 		return problem(409, "当前板卡连接已变化")
@@ -324,6 +336,9 @@ func (s *Station) checkTeamDesktop(serial string) error {
 }
 
 func (c *teamCase) verifyDefinition() error {
+	if c.item["projects_explicit"] == false && stationcases.RequiresDebian(c.item, c.plan.Project) {
+		return problem(409, "Debian 用例需要已评审的显式项目归属")
+	}
 	if c.boardSHA != "" && (c.item["target"] != "board" || c.item["execution_mode"] != "script" || c.item["script_sha256"] != c.boardSHA) {
 		return problem(409, "板端脚本或执行位置已变化，请重新核对用例")
 	}
@@ -396,7 +411,11 @@ func (c *teamCase) prepare(j *job) error {
 	if e = c.plan.CheckProject(c.item); e != nil {
 		return e
 	}
-	return c.check(ctx, j)
+	c.environment, e = p.CaseEnvironment(c.plan.CaseCode, text(c.item, "prerequisite"), c.plan.Project, c.plan.VisualSHA256 != "")
+	if e != nil {
+		return e
+	}
+	return c.check(ctx, j, nil)
 }
 func (c *teamCase) accept(j *job, capacity stationtask.WorkerCapacity) (stationtask.Accepted, error) {
 	a := j.admission
@@ -499,7 +518,7 @@ func (c *teamCase) execute(j *job, progress *teamProgress, finish *stationtask.T
 		if err := j.ctx.Err(); err != nil {
 			return err
 		}
-		if err := c.check(j.ctx, j); err != nil {
+		if err := c.check(j.ctx, j, result); err != nil {
 			return err
 		}
 		return j.ctx.Err()

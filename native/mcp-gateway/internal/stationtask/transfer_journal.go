@@ -284,6 +284,19 @@ func changeTransfer(ctx context.Context, conn *sql.Conn, req transferTransition)
 				if receipt == nil {
 					return false, errTransferTransition
 				}
+				if row.Kind == "file-upload" && receipt.Overwrite != nil {
+					var original transferLeaseBinding
+					if !lease.Valid || json.Unmarshal([]byte(lease.String), &original) != nil ||
+						original.ID != receipt.ReservationID || original.Generation != receipt.LeaseGeneration {
+						return false, errTransferTransition
+					}
+					input, e := readArtifact(ctx, tx, receipt.ArtifactID)
+					if e != nil || input == nil || input.Actor != actor || input.TaskID == nil || *input.TaskID != req.TaskID ||
+						input.Direction != "upload" || input.State != "consumed" || input.Serial != receipt.Transfer.Destination.Serial ||
+						input.Size != *receipt.Size || input.Received != input.Size || input.SHA256 != receipt.SHA256 || input.Name != receipt.Transfer.Source.Name {
+						return false, errTransferArtifact
+					}
+				}
 				if row.Kind == "file-download" {
 					source := receipt.Transfer.Source
 					var matches bool

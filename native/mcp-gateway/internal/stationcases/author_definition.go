@@ -358,6 +358,10 @@ func (p *Platform) createDefinition(ctx context.Context, d object) (object, erro
 		}
 		args["projects"] = codes
 	}
+	projects, _ := args["projects"].([]string)
+	if err := p.checkDefinitionScope(prefix, pre, projects, mode == "ai_visual"); err != nil {
+		return nil, err
+	}
 	result, err := p.authorWriter().tool(ctx, "createCase", args)
 	if err != nil {
 		return nil, err

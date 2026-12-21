@@ -318,6 +318,9 @@ func (r *registration) judge(c, result Object, d *stationagent.DesktopTurn, read
 			result["verdict"], result["answer"] = "INCONCLUSIVE", "缺少已核对的本步中间画面或恢复画面"
 		}
 	}
+	if proof := str(c, "input_proof"); proof != "" && result["verdict"] == "PASS" && !verifiedInteraction(proof, d.Events, obj(d.Screenshot, "frame")) {
+		result["verdict"], result["answer"] = "INCONCLUSIVE", "未核实同一会话的打开操作、所需输入顺序或最终画面，请按原回放核对"
+	}
 	delete(result, "screenshot")
 	if d.Screenshot == nil {
 		if result["verdict"] == "PASS" || result["verdict"] == "FAIL" {

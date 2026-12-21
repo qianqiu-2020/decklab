@@ -35,9 +35,17 @@ func (s *Station) casePlanJournal(r request) (int, object, error) {
 		return 400, nil, e
 	}
 	raw, _ := json.Marshal(definition)
+	var flat json.RawMessage
+	if expanded, ok := m["expanded_steps"].([]any); ok {
+		if len(expanded) <= len(steps) || len(expanded) > 32 {
+			return 400, nil, problem(400, "invalid step count")
+		}
+		steps = expanded
+		flat, _ = json.Marshal(steps)
+	}
 	result, e := s.registry.AdmitPlan(r.ctx, stationtask.PlanAdmission{
 		Actor: r.actor, Client: r.client, TaskID: randomID(), RequestID: text(m, "request_id"),
-		Digest: digest, Serial: v.serial(), ConnectionID: v.connection(), Steps: len(steps), Definition: raw,
+		Digest: digest, Serial: v.serial(), ConnectionID: v.connection(), Steps: len(steps), Definition: raw, Expanded: flat,
 	})
 	if e != nil {
 		return 409, nil, e

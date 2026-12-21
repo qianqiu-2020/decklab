@@ -159,6 +159,16 @@ python3 tools/test_deb_container.py --package "$CANDIDATE_DEB" \
 
 私有工位包可通过 `--visual-cases <目录文件>` 和 `--visual-fixtures <素材目录>` 附带图形用例和媒体样例。素材目录使用发版自测脚本 `gui --prepare-fixtures` 生成的四个 `release-*` 文件。用例目录的 `media_test_user` 指明板上的专用账号。
 
+为组织包启用 Debian 自测模板时，将已审核的发版清单和与之匹配的图形目录合并到一个新文件。以下路径由构建者指定，输出放在仓库外。
+
+```bash
+python3 -m tools.release_inputs.selftest --source "$RELEASE_CHECKS" \
+  --visual-cases "$VISUAL_CATALOGUE" --component-root "$VISUAL_COMPONENTS" \
+  --output "$PRIVATE_INPUTS/visual-cases.json"
+```
+
+Linux 和 Windows 构建分别用 `--visual-cases` 和 `-VisualCases` 指向同一份输出。仅包含原图形目录的旧包仍可运行原用例，但不会声明发版模板可用。清单核对定义、执行位置、芯片映射、编号和摘要。打包后重新核对目录修订号，不要把旧的图形修订号写进新模板。不要提交私有清单或媒体。
+
 内部构建可用 `--titanx-tools <已核对的工具目录>` 提供 Edge、case-cli 和摘要清单。完整包将它们和工位服务一同安装。加 `--separate-desktop` 时，轻量工位、桌面和 TitanX 各出一个 Debian 包。`decklab-titanx` 只依赖同版内部工位，控制机缺少打包的 ADB 时由该组件引入系统依赖。
 
 内部 Ubuntu 包可用 `--station-defaults <JSON>` 注入与 Windows `-StationDefaults` 相同的默认值。JSON 允许图形助手地址 `DECKLAB_DEVICE_AGENT_URL`、镜像浏览地址 `DECKLAB_IMAGE_INTERNAL_BROWSE`、TitanX 站点 `DECKLAB_TITANX_API_URL` 和消息服务器 `DECKLAB_TITANX_BROKER`。前三项使用 HTTPS，最后一项使用带端口的 `ssl://` 或 `tcp://` 地址。所有地址均不含凭据。已有用户设置及显式环境设置优先。

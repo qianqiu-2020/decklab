@@ -4,6 +4,7 @@ export type AgentSource = 'web' | 'diagnostics' | 'visual';
 export interface ChatTurn extends ReplayTurn {
   id: string;
   message: string;
+  allow_case_tools?: boolean;
   answer?: string;
   started?: number;
   completed?: number;
@@ -25,6 +26,7 @@ export function timestamp(value?: number) {
 type Steps = Map<ReplayStep['step'], ReplayStep>;
 type Frames = Map<string, ReplayFrame>;
 interface TurnActions {
+  resumeCase?(turn: ChatTurn):void;
   expanded: ReadonlyMap<string, boolean>;
   setExpanded(id: string, open: boolean): void;
   currentConnection?: string;
@@ -79,6 +81,8 @@ function TurnCard({turn, source, actions}: {turn: ChatTurn; source: AgentSource;
       turn.answer ? h(TurnAnswer, {text:turn.answer, markdown:actions.renderMarkdown}) : null,
       turn.state === 'running' ? h('p', {className:'log-note'}, turn.answer ? '正在生成…' : '正在处理…') :
         states[turn.state] && !turn.answer && h('p', {className:'device-agent-warning'}, states[turn.state]),
+      turn.allow_case_tools && turn.state==='running' && actions.resumeCase &&
+        h('button', {type:'button',onClick:()=>actions.resumeCase?.(turn)}, '继续核对原用例请求'),
       turn.verdict && h('p', null, ({PASS:'用例通过', FAIL:'用例失败', INCONCLUSIVE:'结果未确认'})[turn.verdict]),
       turn.desktop_cleanup_confirmed === false && h('p', {className:'device-agent-warning'}, '请在设备页核对桌面会话是否已关闭。')));
 }

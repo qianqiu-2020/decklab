@@ -5,8 +5,10 @@ import type {BoardTask} from './run-model';
 
 export type Channel = 'serial'|'ssh'|'adb';
 export const routes:Channel[] = ['adb','ssh','serial'];
+interface TemporaryUpload {request_id:string; sha256:string; boot_id:string; size:number}
 export interface Step {
-  kind:'local'|'shell'|'pc'|'titanx'|'visual'|'check'|'flash';
+  temporary_upload?:TemporaryUpload;
+  kind:'mixed'|'local'|'shell'|'pc'|'titanx'|'visual'|'check'|'flash';
   case_id?:string; case_code?:string; case_revision?:number; rounds?:number;
   project?:string; script_sha256?:string; board_script_sha256?:string; visual_sha256?:string;
   stage?:string; catalogue_revision?:string; desktop_transport?:'usb';
@@ -14,9 +16,17 @@ export interface Step {
   artifact_id?:string; firmware_artifact_id?:string; verify?:string; target_storage?:string; skip_ec?:boolean;
 }
 export interface Plan {name:string; steps:Step[]}
-export interface Preview extends Target {review:string; steps:Summary[]; writes_disk:boolean}
+export interface Preview extends Target {review:string; steps:Summary[]; expanded_steps?:Step[]; writes_disk:boolean}
 export type SessionHandoff = 'verify-empty'|'lock'|'logout';
-export interface Summary {
+export interface Environment { required_system?:string; required_desktop?:string }
+export function environmentText(info?:Environment) {
+  if (info?.required_system!=='debian') return '';
+  return info.required_desktop==='gnome' ? '仅限 Debian GNOME' : '仅限 Debian';
+}
+export interface Summary extends Environment {
+  temporary_role?:'prepare'|'test'|'cleanup'; temporary_upload?:TemporaryUpload; temporary_command_sha256?:string;
+  case_id?:string;
+  mixed_name?:string; mixed_id?:string; mixed_revision?:number; mixed_step?:number;
   desktop_transport?:'usb';
   session_handoff?:SessionHandoff;
   fixture?:string;
@@ -26,11 +36,14 @@ export interface Summary {
 }
 export interface Image {id:string; name:string; sha256:string; state?:string; preparation_task?:{state:string}}
 export interface Dispatch {
+  boot_id?:string; lease_generation?:number; reservation_id?:string;
   channel:string; command_index?:number; retry?:boolean; switched_from?:string; reason?:string;
   status:string; outcome?:string; request_id?:string; task_id?:string; run_id?:string; platform_task_id?:number;
   started:number; finished?:number; http_status?:number; exit_code?:number; purpose?:string; matched?:boolean;
 }
 export interface Report extends Summary {
+  platform_created?:boolean;
+  temporary_stopped?:boolean; upload_task_id?:string; upload_lease_generation?:number; upload_reservation_id?:string;
   exit_code?:number;
   dispatch_check?:'directory-retrying'|'directory-recovered'|'directory-unavailable'|'identity-changed'|'authorization-changed'|'cancelled';
   directory_retries?:number;
@@ -49,6 +62,7 @@ export interface Run {
 }
 
 export function localStep(item:Case):Step {
+  if (item.kind==='mixed') return {kind:'mixed',case_id:item.id,case_revision:item.revision};
   return item.kind === 'shell' ? {kind:item.target==='pc'?'pc':'shell',case_id:item.id,case_revision:item.revision} :
     {kind:'local',case_id:item.id,rounds:1};
 }
@@ -66,7 +80,7 @@ const names:Record<string,string> = {
 export function channelName(code:string) {return names[code] || code;}
 export interface DesktopConnection {provider:string; transport?:string; boot_id?:string}
 export function usbDesktopStage(stage?:string) {
-  return stage==='team-setup' || stage==='team-login' || stage==='team-login-desktop';
+  return stage==='login-desktop' || stage==='team-setup' || stage==='team-login' || stage==='team-login-desktop';
 }
 export function desktopEvidence(request?:string, connection?:DesktopConnection) {
   const via = connection?.transport;
@@ -77,7 +91,7 @@ export function desktopEvidence(request?:string, connection?:DesktopConnection) 
     connection?.boot_id && '启动编号 '+connection.boot_id].filter(Boolean).join(' · ');
 }
 export function validHandoff(step:Step,next:Step|undefined,action?:SessionHandoff) {
-  const login=(s?:Step)=>s?.kind==='visual' && (s.stage==='team-login'||s.stage==='team-login-desktop');
+  const login=(s?:Step)=>s?.kind==='visual' && (s.stage==='team-login'||s.stage==='team-login-desktop'||s.stage==='login-desktop');
   if (!login(step) || !login(next)) return action===undefined;
   return action===(next?.stage==='team-login' ? 'logout' : 'lock') ||
     step.stage==='team-login' && action==='verify-empty';
@@ -113,6 +127,7 @@ export function stepName(s:Step) {
 export function stepChannels(step:Step) {return step.channels?.length ? step.channels : routes;}
 export function routeText(step:Step, meta?:Summary) {
   switch (step.kind) {
+    case 'mixed':return '脚本与 AI · 各步骤独立选路';
     case 'check':
     case 'shell':return '板端 · ' + stepChannels(step).map(channelName).join(' → ');
     case 'pc':return '上位机 · 本机调试 · ' + (meta?.script_channels?.map(channelName).join('、') || '脚本选路');
@@ -127,7 +142,8 @@ export function routeText(step:Step, meta?:Summary) {
     case 'flash':return '上位机 · USB → ' + (step.target_storage || '待选盘');
   }
 }
-export function conditionText(step:Step) {
+export function conditionText(step:Step, info?:Environment) {
+  if (step.kind==='mixed') return '按保存的版本逐步通过';
   const os=step.systems?.join(' / ');
   const verify = step.verify==='required' ? '写入并回读校验' : step.verify==='if-supported' ? '支持时回读' : '不回读';
   const parts = step.kind==='check' ? [os || '填写系统 ID'] :
@@ -136,6 +152,8 @@ export function conditionText(step:Step) {
       step.kind==='visual' ? stageName(step.stage) + ' · 断言通过' :
         step.kind==='pc' ? '上位机断言及板端命令通过' : step.kind==='shell' ? '退出码为 0，匹配预期' : (step.rounds || 1)+' 轮通过'];
   if (step.systems?.length && step.kind!=='check' && step.kind!=='shell') parts.push('系统检查走 '+stepChannels(step).map(channelName).join(' → '));
+  const required=environmentText(info);
+  if (required) parts.unshift(required);
   return parts.filter(Boolean).join(' · ');
 }
 
@@ -144,14 +162,38 @@ export function conditionText(step:Step) {
 const strings = ['case_id','script_sha256','board_script_sha256','visual_sha256','project','stage','catalogue_revision',
   'artifact_id','firmware_artifact_id','verify','target_storage'];
 const numbers = ['case_revision','rounds','retries','wait_seconds'];
+function uploadKey(value?:TemporaryUpload) {
+  if (!value || Object.keys(value).length!==4 || typeof value.request_id!=='string' ||
+      typeof value.sha256!=='string' || typeof value.boot_id!=='string' ||
+      !/^[0-9a-f]{32}$/.test(value.request_id) || !/^[0-9a-f]{64}$/.test(value.sha256) ||
+      !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value.boot_id) ||
+      !Number.isSafeInteger(value.size) || value.size<1 || value.size>1073741824) return '';
+  return [value.request_id,value.sha256,value.boot_id,value.size].join('/');
+}
+export function temporaryLabel(role:NonNullable<Summary['temporary_role']>) {
+  return {prepare:'准备临时文件',test:'使用临时文件',cleanup:'清理临时文件'}[role];
+}
+export function matchesUpload(steps:Step[],i:number,info:Summary) {
+  const test=[i+1,i,i-1].find(j=>steps[j]?.temporary_upload);
+  if (test===undefined) return info.temporary_role===undefined && info.temporary_upload===undefined && info.temporary_command_sha256===undefined;
+  const key=uploadKey(steps[test].temporary_upload),step=steps[i];
+  if (!key || key!==uploadKey(info.temporary_upload) || info.kind!==step.kind || step.case_id!==info.case_id ||
+      info.temporary_role!==['prepare','test','cleanup'][i-test+1]) return false;
+  if (i===test) return info.target==='board' && info.execution_mode==='script' && info.project===step.project &&
+    info.script_sha256===step.board_script_sha256 && info.temporary_command_sha256===undefined;
+  return step.kind==='shell' && step.case_revision===info.revision && /^[a-f0-9]{64}$/.test(info.temporary_command_sha256 || '');
+}
 export function readPlan(input:unknown):Plan {
   const invalid = new Error('请使用计划 JSON。仅支持用例和镜像引用，不能包含授权、命令或登录信息。');
   const p = input as Plan;
   if (!p || typeof p.name!=='string' || !p.name.trim() || Array.from(p.name).length>80 || !Array.isArray(p.steps) ||
       p.steps.length>32 || Object.keys(p).some(k=>k!=='name' && k!=='steps')) throw invalid;
   for (const step of p.steps) {
-    if (!step || !['check','local','shell','pc','titanx','visual','flash'].includes(step.kind)) throw invalid;
+    if (!step || !['mixed','check','local','shell','pc','titanx','visual','flash'].includes(step.kind)) throw invalid;
+    if (step.kind==='mixed' && (!/^mixed-[0-9a-f]{24}$/.test(step.case_id || '') ||
+        !step.case_revision || step.case_revision<1 || Object.keys(step).length!==3)) throw invalid;
     for (const [k,v] of Object.entries(step)) {
+      if (k==='temporary_upload' && step.kind==='titanx' && uploadKey(step.temporary_upload)) continue;
       if (k==='desktop_transport' && step.kind==='visual' && usbDesktopStage(step.stage) && v==='usb') continue;
       if (k==='skip_ec' && step.kind==='flash' && typeof v==='boolean') continue;
       if (k==='case_code' && (step.kind==='titanx' || step.kind==='visual' && typeof step.stage==='string' && step.stage.startsWith('team-')) &&
@@ -163,6 +205,12 @@ export function readPlan(input:unknown):Plan {
     }
   }
   return p;
+}
+// Go omits zero-valued optional fields when it stores an approved step.
+export function sameStep(a:Step,b:Step) {
+  const comparable=(v:unknown)=>v===0 || v===false || v==='' || Array.isArray(v) && !v.length ? undefined : JSON.stringify(v);
+  return !!a && !!b && Object.keys({...a,...b}).every(k=>
+    k==='temporary_upload' ? uploadKey(a.temporary_upload)===uploadKey(b.temporary_upload) : comparable(a[k as keyof Step])===comparable(b[k as keyof Step]));
 }
 export function sameBoard(board:Target, other:Target) {
   return board.serial===other.serial && board.key===other.key && board.connection_id===other.connection_id;

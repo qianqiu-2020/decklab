@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "318f59321071e23355fd4b90f68ab02e742f866d2177abdee96e47127e2b583d",
+ "catalog_sha256": "5f12cd5d434bcf0f3b72e6cc93c211c44a7eab76a69a6e24efb1d5df5243c6be",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -8011,7 +8011,8 @@
        "type": "string",
        "enum": [
         "preview",
-        "start"
+        "start",
+        "template"
        ],
        "default": "preview"
       },
@@ -8088,9 +8089,10 @@
              "visual",
              "check",
              "flash",
-             "pc"
+             "pc",
+             "mixed"
             ],
-            "description": "titanx: published case (PC script or visual requires reviewed SHA). local: board runner. shell: saved commands with routing. visual: DeckLab desktop AI. check: match systems. flash: prepared full image on explicit disk, resets after write. pc: saved offline host script by case_id and case_revision. Supports bounded Shell conditions, echo, printf and literal case-cli exec --channel uart|adb|ssh -- 'command'. No host files or external programs."
+            "description": "titanx: published case (PC script or visual requires reviewed SHA). local: board runner. shell: saved commands with routing. visual: DeckLab desktop AI. check: match systems. flash: prepared full image on explicit disk, resets after write. pc: saved offline host script by case_id and case_revision. Supports bounded Shell conditions, echo, printf and literal case-cli exec --channel uart|adb|ssh -- 'command'. No host files or external programs. mixed: use only a saved mixed case_id and case_revision. Preview expands its local steps."
            },
            "case_id": {
             "type": "string",
@@ -8107,7 +8109,7 @@
            "case_revision": {
             "type": "integer",
             "minimum": 1,
-            "description": "Pin saved Shell revision for local or shell."
+            "description": "Pin a saved local, shell, pc or mixed case."
            },
            "rounds": {
             "type": "integer",
@@ -8146,7 +8148,7 @@
             "enum": [
              "usb"
             ],
-            "description": "For a visual step only. Only team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
+            "description": "For a visual step only. Only login-desktop, team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
             "title": "Desktop Transport"
            },
            "catalogue_revision": {
@@ -8217,6 +8219,36 @@
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
             "description": "Optional pin for target=board only, from get_team_test_case case.script_sha256. Does not authorize a PC script."
+           },
+           "temporary_upload": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Only when devices.plan_temporary_upload=true. Reference one non-overwriting ADB upload to /run/decklab-<request_id>. Place on a one-round personal board script between the pinned ADB prepare and cleanup cases. The reviewed cleanup can run once after a confirmed stop, including failure or cancellation.",
+            "properties": {
+             "request_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+             },
+             "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+             },
+             "size": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1073741824
+             },
+             "boot_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+             }
+            },
+            "required": [
+             "request_id",
+             "sha256",
+             "size",
+             "boot_id"
+            ]
            }
           },
           "required": [
@@ -8233,11 +8265,90 @@
       "confirm_flash": {
        "type": "boolean",
        "description": "Only after explicit authorization to overwrite every reviewed disk."
+      },
+      "template": {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "id": {
+         "type": "string",
+         "enum": [
+          "debian-release"
+         ]
+        },
+        "chip": {
+         "type": "string",
+         "enum": [
+          "K1",
+          "K3"
+         ]
+        },
+        "suite": {
+         "type": "string",
+         "enum": [
+          "check",
+          "smoke",
+          "reboot",
+          "suspend",
+          "aging",
+          "release",
+          "setup",
+          "login",
+          "desktop",
+          "local-desktop"
+         ]
+        },
+        "verify_case": {
+         "type": "object",
+         "additionalProperties": false,
+         "properties": {
+          "case_id": {
+           "type": "string",
+           "pattern": "^shell-[0-9a-f]{24}$"
+          },
+          "case_revision": {
+           "type": "integer",
+           "minimum": 1
+          }
+         },
+         "required": [
+          "case_id",
+          "case_revision"
+         ],
+         "description": "Saved and reviewed candidate verification via ADB. Omit only for planning or debugging."
+        },
+        "rounds": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 500,
+         "description": "Only for reboot, suspend, aging, release. Defaults to 500 per selected long test."
+        },
+        "checks": {
+         "type": "array",
+         "items": {
+          "type": "string",
+          "pattern": "^(SYS|GUI)-[0-9]{2}$"
+         },
+         "minItems": 1,
+         "maxItems": 28,
+         "uniqueItems": true,
+         "description": "Ordered subset within one smoke or graphical phase, e.g. SYS-09 or GUI-08."
+        },
+        "desktop_transport": {
+         "type": "string",
+         "enum": [
+          "usb"
+         ],
+         "description": "Only for setup, login, desktop or local-desktop."
+        }
+       },
+       "required": [
+        "id",
+        "chip",
+        "suite"
+       ]
       }
      },
-     "required": [
-      "plan"
-     ],
      "if": {
       "required": [
        "targets"
@@ -8247,7 +8358,76 @@
       "required": [
        "device",
        "connection_id"
-      ]
+      ],
+      "if": {
+       "required": [
+        "action"
+       ],
+       "properties": {
+        "action": {
+         "enum": [
+          "template"
+         ]
+        }
+       }
+      },
+      "then": {
+       "required": [
+        "template"
+       ],
+       "not": {
+        "anyOf": [
+         {
+          "required": [
+           "plan"
+          ]
+         },
+         {
+          "required": [
+           "request_id"
+          ]
+         },
+         {
+          "required": [
+           "review"
+          ]
+         },
+         {
+          "required": [
+           "confirm_flash"
+          ]
+         }
+        ]
+       }
+      },
+      "else": {
+       "required": [
+        "plan"
+       ],
+       "not": {
+        "required": [
+         "template"
+        ]
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "plan"
+      ],
+      "properties": {
+       "action": {
+        "enum": [
+         "preview",
+         "start"
+        ]
+       }
+      },
+      "not": {
+       "required": [
+        "template"
+       ]
+      }
      }
     },
     "outputSchema": {
@@ -8495,7 +8675,8 @@
        "type": "string",
        "enum": [
         "board",
-        "pc"
+        "pc",
+        "mixed"
        ],
        "default": "board"
       },
@@ -8524,14 +8705,164 @@
         ],
         "additionalProperties": false
        }
+      },
+      "steps": {
+       "type": "array",
+       "minItems": 2,
+       "maxItems": 32,
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "type": "string",
+          "enum": [
+           "local",
+           "pc",
+           "shell",
+           "visual"
+          ]
+         },
+         "case_id": {
+          "type": "string",
+          "description": "Saved script ID or local visual ID."
+         },
+         "case_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Pin a saved local, shell or pc script."
+         },
+         "rounds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+         },
+         "stage": {
+          "type": "string",
+          "enum": [
+           "desktop",
+           "setup",
+           "login",
+           "login-desktop"
+          ]
+         },
+         "catalogue_revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "revision from list_visual_cases."
+         },
+         "systems": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+           "type": "string",
+           "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+          },
+          "description": "Allowed OS IDs. Checked before this step. Required for check."
+         },
+         "channels": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+           "type": "string",
+           "enum": [
+            "adb",
+            "ssh",
+            "serial"
+           ]
+          },
+          "uniqueItems": true,
+          "description": "Ordered alternatives for shell commands and OS checks only. Default adb, ssh, serial. One item fixes the route."
+         },
+         "retries": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+         },
+         "wait_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 600
+         },
+         "desktop_transport": {
+          "type": "string",
+          "enum": [
+           "usb"
+          ],
+          "description": "Only for local login-desktop, require verified USB."
+         }
+        },
+        "required": [
+         "kind",
+         "case_id"
+        ]
+       },
+       "description": "For target=mixed only. Ordered local references with at least one script and one visual step. Pin each script revision and the visual catalogue revision."
       }
      },
      "additionalProperties": false,
      "title": "save_local_test_caseArguments",
      "required": [
-      "name",
-      "timeout"
-     ]
+      "name"
+     ],
+     "if": {
+      "required": [
+       "target"
+      ],
+      "properties": {
+       "target": {
+        "enum": [
+         "mixed"
+        ]
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "steps"
+      ],
+      "not": {
+       "anyOf": [
+        {
+         "required": [
+          "commands"
+         ]
+        },
+        {
+         "required": [
+          "script"
+         ]
+        },
+        {
+         "required": [
+          "timeout"
+         ]
+        },
+        {
+         "required": [
+          "prerequisite"
+         ]
+        },
+        {
+         "required": [
+          "step_pairs"
+         ]
+        }
+       ]
+      }
+     },
+     "else": {
+      "required": [
+       "timeout"
+      ],
+      "not": {
+       "required": [
+        "steps"
+       ]
+      }
+     }
     },
     "outputSchema": {
      "type": "object",
@@ -9969,7 +10300,7 @@
        "enum": [
         "usb"
        ],
-       "description": "Only team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
+       "description": "Only login-desktop, team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
        "title": "Desktop Transport"
       },
       "login_account_revision": {

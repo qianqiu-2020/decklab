@@ -58,11 +58,16 @@ func (s *Session) Batch(ctx context.Context, name string, args Object) ([]BatchR
 		}
 		task = true
 	case "run_test_plan":
+		if common["action"] == "template" || has(common, "template") {
+			return nil, errors.New("Generate a template for one selected board at a time")
+		}
 		if common["review"] != nil || !s.managesCases() {
 			return nil, errors.New("Use a maintainer grant and put each preview review in its target")
 		}
-		if _, err := ParseCasePlan(common["plan"]); err != nil {
+		if plan, err := ParseCasePlan(common["plan"]); err != nil {
 			return nil, err
+		} else if plan.hasUploads() {
+			return nil, errors.New("Use one board for an upload bound to a single boot")
 		}
 		task = common["action"] == "start"
 	case "execute_adb_command", "execute_session_command", "run_local_test_case", "run_team_test_case":

@@ -99,7 +99,7 @@ func TestPlanUSBReceipts(t *testing.T) {
 					if e := json.NewDecoder(r.Body).Decode(&body); e != nil {
 						t.Error(e)
 					}
-					if body["desktop_transport"] != "usb" || body["case_code"] != step.CaseCode || step.loginRequired() != (body["login_account_revision"] == login) {
+					if body["desktop_transport"] != "usb" || body["case_code"] != step.CaseCode || step.LoginRequired() != (body["login_account_revision"] == login) {
 						t.Error("lost request binding")
 					}
 					receipt = pick(body, "stage", "run_id", "case_id", "case_code", "revision", "camera_test_card", "visual_sha256", "desktop_transport")
@@ -107,7 +107,7 @@ func TestPlanUSBReceipts(t *testing.T) {
 					receipt["lease_released"], receipt["desktop_cleanup_confirmed"] = true, true
 					receipt["state"], receipt["team_verdict"] = "completed", "PASS"
 					receipt["desktop_connection"] = Object{"transport": "usb", "provider": "rdp", "boot_id": boot, "debug": "fixture-token"}
-					if step.loginRequired() {
+					if step.LoginRequired() {
 						receipt["login"] = Object{"executor": "GNOME", "boot_id": boot}
 					}
 					item := Object{"id": "TX-22-1", "verdict": "PASS"}

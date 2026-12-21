@@ -63,10 +63,16 @@ func (p *Platform) personalPlanLabels(ctx context.Context, data, item object) er
 		return err
 	}
 	options := make([]object, 0, len(projects))
+	dedicated := len(allowed) > 0
 	for _, project := range projects {
 		if len(allowed) == 0 || allowed[str(project["name"])] {
 			options = append(options, project)
+			dedicated = dedicated && debianProject(str(project["code"]))
 		}
+	}
+	item["projects_explicit"] = len(allowed) > 0
+	if dedicated && len(options) == len(allowed) {
+		item["required_system"] = "debian"
 	}
 	item["projects"], item["project"] = options, ""
 	if len(options) == 1 {
@@ -101,6 +107,13 @@ func (p *Platform) DefaultProject(ctx context.Context, m *Mapping, item object) 
 		}
 		match = model
 	}
+	if item["projects_explicit"] == true && (match["projectCode"] == "K1" || match["projectCode"] == "K3") && RequiresDebian(item, "") {
+		for _, option := range options {
+			if option["code"] == "Debian-"+str(match["projectCode"]) {
+				return str(option["code"])
+			}
+		}
+	}
 	for _, option := range options {
 		if option["code"] == match["projectCode"] && option["name"] == match["projectName"] {
 			return str(option["code"])
@@ -121,6 +134,9 @@ func (plan Plan) CheckProject(item object) error {
 	}
 	if len(projects) == 0 {
 		return &Error{409, "此用例没有适用的已启用项目，请在 TitanX 核对项目设置"}
+	}
+	if item["projects_explicit"] == false && RequiresDebian(item, plan.Project) {
+		return &Error{409, "Debian 用例需要已评审的显式项目归属"}
 	}
 	if plan.Project == "" {
 		return &Error{409, "无法唯一确定测试项目，请从团队用例详情的 projects 中选择项目并填写 project 标识"}

@@ -54,6 +54,13 @@ func teamSteps(payload Object, load LoadTeam) (Object, []Object, error) {
 	// Keep the reviewed snapshot separate from local execution instructions.
 	// It never enters the editable catalogue or the automatic release group.
 	def := Object{"id": id, "code": code, "name": name, "prerequisite": pre, "steps": steps, "visual_sha256": hash}
+	if stationcases.RequiresDebian(item, "") {
+		if item["projects_explicit"] == false {
+			return nil, nil, problem(409, "请核对 Debian 图形用例的显式项目归属")
+		}
+		def["required_system"] = "debian"
+		def["required_desktop"] = "gnome"
+	}
 	if len(steps) > 100 || !fits(name, 120) || strings.ContainsRune(name, 0) {
 		return nil, nil, problem(400, "团队用例超过本地执行范围（名称 120 字，最多 100 步）")
 	}
@@ -91,6 +98,9 @@ func bindTeamEnvironment(stage string, definition Object, steps, catalogue []Obj
 	profile := find(catalogue, ref)
 	if profile == nil || profile["custom"] == true || profile["session"] != target {
 		return problem(409, "此工位缺少匹配的内置执行环境，请核对用例前置条件、阶段和工位版本")
+	}
+	if profile["required_system"] == "debian" {
+		definition["required_system"], definition["required_desktop"] = "debian", "gnome"
 	}
 	if (profile["camera_test_card"] == true) != camera {
 		return problem(409, "请核对相机用例并确认相机只对准测试卡")

@@ -95,10 +95,39 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 - 上位机选 `target: "pc"`，传[本机支持的完整脚本](case-plans.md#先在本机调试)。调用 `run_test_plan` 预检，`plan.steps` 填 `[{"kind":"pc","case_id":"pc-0123456789abcdef01234567","case_revision":1}]`，用实际返回的编号和版本替换示例。核对板号、连接、脚本摘要和通路后再运行。按原请求号查 `get_task`，核对各条命令和上位机退出结果。单板脚本接口拒绝上位机编号。
 - 板端选 `target: "board"`，旧调用可省略执行位置。若用命令列表，每项包含 `command` 和可选的串口预期文本 `expected`。用 `run_local_test_case` 启动指定 `case_id` 和 `case_revision`，保留 `request_id`。用 `get_task` 查询任务，按任务编号和轮次调用 `get_local_test_round` 查命令回执与串口输出。修订时传原用例编号和当前 `revision`。
 
+**混合用例**先用 `list_local_test_cases` 和 `list_visual_cases` 取本机脚本版本和图形目录修订号。向 `save_local_test_case` 传 `target="mixed"`、`name` 和 `steps`。至少包含一个本机脚本和一个本机图形步骤。不要传 `timeout`、`commands` 或 `script`。用例只引用已保存的定义，不能嵌套、刷机或派发平台任务。运行时在 `run_test_plan` 中引用 `{"kind":"mixed","case_id":"mixed-0123456789abcdef01234567","case_revision":1}`。用实际返回的编号和版本替换示例。核对展开后的每个步骤和 `mixed_step`，失效引用必须重新检查。
+
+使用[临时上传](case-plans.md#离线测试工具的准备与清理)时，先确认个人设备视图的 `plan_temporary_upload` 为布尔真。单板 `run_test_plan` 仅接受相邻的准备脚本、带 `temporary_upload` 的单轮板端用例、清理脚本。预检可在上传前进行，启动需本次已经核实的上传回执。取消后仍须查原父任务的清理步骤与归还结果。
+
+### 生成 Debian 自测草稿
+
+读取 `get_team_test_case_authoring(view="devices", source="personal")`。仅当 `debian_release_template` 为布尔真时，才对单板调用 `run_test_plan` 生成模板。缺失表示工位未声明能力，显式假表示没有可用清单。用 `list_devices` 中的实际设备键和连接编号替换下面的示例。
+
+```json
+{
+  "action": "template",
+  "device": "example-board",
+  "connection_id": "0123456789abcdef01234567",
+  "template": {
+    "id": "debian-release",
+    "chip": "K3",
+    "suite": "release",
+    "rounds": 500,
+    "verify_case": {"case_id": "shell-0123456789abcdef01234567", "case_revision": 1}
+  }
+}
+```
+
+`chip` 支持 `K1`、`K3`。[各阶段和执行顺序](case-plans.md#debian-发版自测)由 `suite` 指定。只有含老化的阶段可传 `rounds`。冒烟和图形阶段可用 `checks` 选取本阶段内不重复的检查，按给定顺序执行。例如在 `desktop` 选 `["GUI-16","GUI-11"]`。图形阶段可指定 `desktop_transport="usb"`。不传 `verify_case` 时没有针对具体候选的核版步骤。
+
+响应中的 `plan` 是普通计划草稿，先查 `coverage.selected` 和 `coverage.excluded` 再预检。生成草稿没有执行许可。核对专用项目时，只有 `get_team_test_case` 返回 `projects_explicit=true` 才能按显式标签选择。详情、预检和步骤报告中的 `required_system`、`required_desktop` 表示执行要求，实测环境及是否执行需另查原任务回执。中断后查最初的请求，不能拿新模板代替原计划。
+
+统计轮次前还可从上述设备视图读取 `team_round_status_only`。仅当其为布尔真时可对 `get_team_test_round` 分页使用 `status_only=true`。逐轮核对页级或行级的 `job_id` 和 `task_case_id`，缺失或冲突时保留为未确认。精简页不包含完整命令证据，仍须按原编号核实需要的退出码和日志。
+
 ### 用同一份计划运行多次自测
 
 在用例库的「测试计划 → 计划 JSON」复制步骤，或按[计划格式和示例](case-plans.md)提供 `plan`。
-连续运行团队专用登录或登录后桌面用例时，第一步需要没有用户桌面。先核对 `steps[i].session_handoff` 中的锁定、注销或空会话检查。执行后按 `run_id` 核验交接和归还，详见[连续执行登录和桌面用例](case-plans.md#连续执行登录和桌面用例)。
+连续运行团队专用登录、团队或本机登录后桌面用例时，第一步需要没有用户桌面。先核对 `steps[i].session_handoff` 中的锁定、注销或空会话检查。执行后按 `run_id` 核验交接和归还，详见[连续执行登录和桌面用例](case-plans.md#连续执行登录和桌面用例)。
 
 使用 `run_test_plan`，先以 `action="preview"` 预检，核对板卡、执行位置、版本、通路与写盘范围。
 再以 `action="start"` 携带原计划、当前连接、对应的 `review` 和新的 `request_id` 执行。
@@ -146,7 +175,7 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 - 若前置条件以 `DeckLab GUI-…` 开头，在 `list_visual_cases` 核对相应编号的 `session`。首次设置用 `team-setup`，专用登录检查用 `team-login`。先登录再运行桌面用例时，团队定义用 `team-login-desktop`，本地定义用 `login-desktop`。后三种涉及登录的方式均须从 `get_visual_login_account` 确认本板已允许 MCP 使用账号，传入返回的 `revision` 作为 `login_account_revision`。相机用例须先确认镜头只对准测试卡。
 - 用例未指定应用时可填写 `preferred_app`。比较两次运行前确认使用同一款应用和相同的初始状态。
 
-主用户和相应板卡的维护者可在 `start_visual_case_run` 或 `run_test_plan` 的单个 `visual` 步骤指定 `desktop_transport="usb"`，仅适用于 `team-setup`、`team-login`、`team-login-desktop`。保留保存的桌面设置及授权，USB 未核实时停止。省略该字段沿用原连接策略。用 `get_visual_case_run` 查看请求值 `desktop_transport` 和实际连接 `desktop_connection`，仅在确认已连接后才有实际通路、协议及启动编号。登录时可与 `login.boot_id` 对照。参见[计划预检与回执](case-plans.md)。
+主用户和相应板卡的维护者可在 `start_visual_case_run` 或 `run_test_plan` 的单个 `visual` 步骤指定 `desktop_transport="usb"`，适用于 `team-setup`、`team-login`、`team-login-desktop` 和本机 `login-desktop`。保留保存的桌面设置及授权，USB 未核实时停止。省略该字段沿用原连接策略。用 `get_visual_case_run` 查看请求值 `desktop_transport` 和实际连接 `desktop_connection`，仅在确认已连接后才有实际通路、协议及启动编号。登录时可与 `login.boot_id` 对照。参见[计划预检与回执](case-plans.md)。
 
 工位重新读取已评审的版本，核对摘要后在本地逐步执行，不创建 TitanX 计划。要对比两次结果，先确认两边的定义摘要一致。用 `get_visual_case_run` 读取本地的 `results` 和 `team_verdict`，用结果中的步骤编号作为 `get_visual_case_replay` 的 `case_id`。登录和桌面清理单独核对。
 
@@ -621,7 +650,7 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 | `verify_control_slot` | 复位核对一个已保存的 Home Assistant 槽位，不重新绑定 |
 | `enter_bound_board_download` | 按已绑定板号判断能否进入下载。串口在线时不复位 |
 | `list_local_test_cases` | 主用户和工位、单板维护者可读取命令定义，板卡操作须指定授权设备。单连接维护者传当前接口的设备键和连接编号，只列可用的 Shell 用例 |
-| `save_local_test_case` / `delete_local_test_case` | 主用户和工位、单板维护者可创建 Shell 用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |
+| `save_local_test_case` / `delete_local_test_case` | 主用户和工位、单板维护者可创建板端、上位机或混合用例，或按当前版本编辑、删除已保存的定义。运行记录仍可查阅 |
 | `run_local_test_case` / `get_local_test_round` | 在当前连接上运行内置或已保存的 Shell 用例，提交时传入轮数或时长和稳定请求编号。板卡维护者可通过原凭证读取任务轮次和该轮串口输出 |
 | `get_team_test_case_authoring` | 临时作者可读取分类、定义、脚本规范和自己的回执。主用户和工位、单板维护者可查询 TitanX 用例、草稿、分类、评审人、规范、脚本、机房设备、验证与提交回执 |
 | `create_team_test_case` / `submit_team_test_case_review` | 在 TitanX 创建团队用例，按当前版本送审并通知评审人 |
@@ -657,6 +686,7 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 2. 调用一次 `execute_adb_command`，带上当前 `connection_id` 和唯一的 `request_id`。命令和输出会进入历史，避免传入敏感信息。
 3. 调用 `get_task`，按原请求号核对任务状态、输出和退出码。响应丢失时仍按原号查询，避免重复执行。
 4. 确认命令已结束，再用 `release_board` 释放本次申请的占用。状态不明时先核实原任务和占用情况。
+5. 新版采集器在归还时返回 `released_lease`，其中 `serial`、`id`、`generation` 必须与原预约相同。响应丢失后，用同一客户端、授权和原作用域调用 `get_input_owner`，只核对该预约。旧版可能没有此字段。`input_owner` 为空本身无法证明归还的是哪一次预约。
 
 占用只约束当前采集器。云平台的业务设备需要另行申请。整板占用在采集器正常重启后，首次扫描[核实原串口与板卡](device-identity.md)，且没有任务中断或待恢复操作时，原租约继续有效。用 `list_devices` 刷新连接编号，保留原证明续期或释放。通路预约始终绑定原连接，重启后需恢复。
 到期、撤销、异常退出或交接核对失败时，占用进入恢复。不要换一个占用重试。

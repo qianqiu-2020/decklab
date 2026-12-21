@@ -322,6 +322,8 @@ Codex、TitanX 和其他外部客户端通过 Streamable HTTP 调用工位的 `/
 
 派发前，在 Multica 确认目标 Agent 绑定的运行时在线。协调 Agent 代用户派发时，Multica 按最初发起任务的用户核对调用权限。私有设备 Agent 可用于由其所有者发起的委托。验证协作时，在目标诊断任务中核对创建者是协调 Agent、接单者是设备 Agent，并查看接单运行里的 `diagnose_board` 调用及工具回执。运行时显示离线时，在运行时所在的电脑检查 `multica daemon status`。
 
+网页主用户还可以选中一块板，在设备助手勾选「本轮使用用例助手」。它只使用用例工具，不能同时共享终端、操作桌面或运行普通命令。逐次核对并确认保存、试跑、创建共享定义、送验脚本和提交评审。刷新后在原对话接续，结果未知时查原任务或原送验回执。操作可在[用例库和执行记录](case-plans.md#从侧栏按需求编写)核对。
+
 - **编写和调试用例。** 主用户和板卡维护者可以用 `save_visual_case` 保存成对的操作与预期，用 `save_local_test_case` 保存 Shell 用例。参见[开发者 AI 的调用流程和权限](mcp.md#让开发者的-ai-编写调试和运行用例)。
 - **运行用例库中的用例。** 调用 `list_visual_cases` 取得目录修订号，再使用 `start_visual_case_run` 提交单项或整组。DeckLab 自行申请板卡占用并归档，用原运行编号调用 `get_visual_case_run` 查询状态、判定，用 `get_visual_case_replay` 查操作与原图。提交时板卡需空闲。
 - **验证临时指定的画面。** 调用方通过 `claim_board` 申请板卡占用，在原占用下调用 `run_board_visual_test`。提交前保存两个 32 位小写十六进制编号 `chat_id` 和 `request_id`。执行中或连接中断后，可用原设备授权调用 `get_board_visual_test(chat_id, turn_id=request_id)`，查看原测试的步骤、输入回执、截图和判定。完成后通过 `release_board` 归还占用，原记录仍可读取。

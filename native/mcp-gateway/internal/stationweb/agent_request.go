@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/stationagent"
+	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/stationconfig"
 )
 
@@ -36,14 +37,32 @@ func (s *Server) agentOperation(r *http.Request, p principal, d object) (object,
 	} else if id.id == "" {
 		return nil, 0, agentError(403, "使用设备助手需要主访问凭证或板卡维护权限")
 	}
+	if d["allow_case_tools"] == true && (!p.owner || o.worker || !one(path, "/api/device-agent", "/api/device-agent/step")) {
+		return nil, 0, agentError(403, "用例助手需要当前工位主用户的网页会话")
+	}
 	if path == "/api/device-agent/step" {
+		if d["allow_case_tools"] == true {
+			for key := range d {
+				if !one(key, "request_id", "step", "token", "method", "allow_case_tools", "case_approval_id", "decline_case") {
+					return nil, 0, agentError(400, "用例确认只能引用待处理的原步骤")
+				}
+			}
+			if _, ok := d["decline_case"].(bool); has(d, "decline_case") && (!ok || d["decline_case"] != true || !has(d, "case_approval_id")) {
+				return nil, 0, agentError(400, "用例取消参数无效")
+			}
+			if has(d, "case_approval_id") && stationagent.CheckID(str(d, "case_approval_id")) != nil {
+				return nil, 0, agentError(400, "用例确认编号无效")
+			}
+		} else if has(d, "case_approval_id") || has(d, "decline_case") {
+			return nil, 0, agentError(400, "本轮未启用用例助手")
+		}
 		turn, token, method := str(d, "request_id"), str(d, "token"), str(d, "method")
 		n, ok := d["step"].(json.Number)
 		step, e := n.Int64()
 		if !ok || e != nil || step < 0 || !one(method, "model", "tools/call") || stationagent.CheckID(turn, token) != nil {
 			return nil, 0, agentError(400, "设备助手步骤无效")
 		}
-		return o.turns.Advance(ctx, turn, id.id, token, method, int(step))
+		return o.turns.AdvanceBrowser(ctx, turn, id.id, token, method, int(step), d["allow_case_tools"] == true, str(d, "case_approval_id"), d["decline_case"] == true)
 	}
 	if r.Method == "GET" || one(path, "/api/device-agent/config", "/api/device-agent/runtime") {
 		rev := ""
@@ -72,6 +91,7 @@ func (s *Server) agentOperation(r *http.Request, p principal, d object) (object,
 		if !p.owner {
 			status = object{"available": status["available"], "configured": status["configured"], "runtime": status["runtime"], "can_configure": false}
 		}
+		status["case_tools"] = p.owner
 		status["board_commands"] = true
 		status["terminal_observe"] = true
 		return status, 200, nil
@@ -116,15 +136,15 @@ func (s *Server) agentCheck(r *http.Request, p principal, d object) (object, int
 }
 
 type assistantRequest struct {
-	chat, turn, message, mode, assertion string
-	visual, stream, browser              bool
-	limits                               object
+	chat, turn, message, mode, assertion   string
+	visual, stream, browser, cases, resume bool
+	limits                                 object
 }
 
 func parseAssistant(d object, owner, diagnostic bool) (assistantRequest, error) {
 	invalid := agentError(400, "设备助手请求无效")
 	var v assistantRequest
-	for _, k := range []string{"share_serial", "allow_visual_cases", "allow_board_commands", "share_terminal", "include_screenshot", "initial_setup", "stream_answer", "browser_execution"} {
+	for _, k := range []string{"share_serial", "allow_visual_cases", "allow_case_tools", "resume_only", "allow_board_commands", "share_terminal", "include_screenshot", "initial_setup", "stream_answer", "browser_execution"} {
 		if _, ok := d[k].(bool); has(d, k) && !ok {
 			return v, invalid
 		}
@@ -140,6 +160,14 @@ func parseAssistant(d object, owner, diagnostic bool) (assistantRequest, error) 
 	v.visual = d["allow_visual_cases"] == true
 	key, conn := str(d, "key"), str(d, "connection_id")
 	commands := d["allow_board_commands"] == true || d["share_terminal"] == true
+	v.cases = d["allow_case_tools"] == true
+	v.resume = d["resume_only"] == true
+	if v.resume && (!v.cases || str(d, "request_id") == "" || str(d, "chat_id") == "") {
+		return v, invalid
+	}
+	if v.cases && (!owner || !v.browser || diagnostic || commands || v.visual || v.mode != "none" || d["share_serial"] == true || v.assertion != "" || key == "" || conn == "") {
+		return v, invalid
+	}
 	if v.message == "" || utf8.RuneCountInString(v.message) > 2000 || !strField(d, "key", 256) || !strField(d, "connection_id", 80) || !one(v.mode, "none", "observe", "interact") || !strField(d, "assertion", 2000) || str(d, "assertion") != "" && (v.assertion == "" || v.mode == "none") ||
 		(commands || v.stream || v.browser) && (diagnostic || v.assertion != "") || v.visual && (!owner || v.assertion != "") ||
 		(!owner || commands || v.visual || v.mode != "none") && (key == "" || conn == "") || diagnostic && (v.mode != "none" || d["chat_id"] != nil || d["request_id"] != nil) ||
@@ -184,8 +212,11 @@ func (v assistantRequest) document(id assistantIdentity, b *stationagent.Board, 
 			fields = append(fields, true)
 		}
 		fp = fmt.Sprintf("%x", sha256.Sum256([]byte(stationconfig.ASCIIJSON(fields))))
+		if v.cases {
+			fp = stationagent.CaseTurnPrefix + fp
+		}
 	}
-	return object{"chat_id": v.chat, "turn_id": v.turn, "source": source, "target": target, "board": binding, "message": v.message, "request_fingerprint": fp, "principal": id.id, "principal_name": id.name}
+	return object{"chat_id": v.chat, "turn_id": v.turn, "source": source, "target": target, "board": binding, "message": v.message, "request_fingerprint": fp, "resume_only": v.resume, "principal": id.id, "principal_name": id.name}
 }
 func (s *Server) agentStart(r *http.Request, p principal, id assistantIdentity, d object, diagnostic bool) (object, int, error) {
 	ctx := r.Context()
@@ -210,7 +241,7 @@ func (s *Server) agentStart(r *http.Request, p principal, id assistantIdentity, 
 		if board == nil {
 			return nil, 0, agentError(409, "原板卡连接已改变，请重新选择在线设备")
 		}
-		if (b.Commands || b.ShareTerminal || v.visual || diagnostic) && str(board, "serial") == "" {
+		if (b.Commands || b.ShareTerminal || v.visual || v.cases || diagnostic) && str(board, "serial") == "" {
 			return nil, 0, agentError(409, "请选择已识别的在线板卡")
 		}
 		b.Serial = str(board, "serial")
@@ -236,6 +267,9 @@ func (s *Server) agentStart(r *http.Request, p principal, id assistantIdentity, 
 				return state, 202, nil
 			}
 		}
+		if v.resume && previous["state"] == "running" {
+			return nil, 0, agentError(409, "会话已中断，未重复执行。请按原编号核对用例库和任务结果")
+		}
 		status := 200
 		if previous["state"] == "running" {
 			status = 202
@@ -243,6 +277,10 @@ func (s *Server) agentStart(r *http.Request, p principal, id assistantIdentity, 
 		return object{"chat_id": v.chat, "turn_id": v.turn, "turn": previous}, status, nil
 	}
 	opts := stationagent.TurnOptions{Message: v.message, Assertion: v.assertion, TurnID: v.turn, ConnectionID: b.ConnectionID, History: history, Chats: c, Library: v.visual, Commands: b.Commands, Terminal: b.ShareTerminal, Stream: v.stream, Check: b.Check, Call: b.Call}
+	if v.cases {
+		opts.Cases = &stationagent.CaseWorkspace{Session: s.planSession(r, p), Board: stationapi.Attachment{Key: b.Key, Serial: b.Serial, Connection: b.ConnectionID}}
+		opts.Call = nil
+	}
 	desktop := &assistantDesktop{server: s, board: b, collaborator: id.collaborator}
 	if v.mode != "none" {
 		opts.Desktop = &stationagent.DesktopTurn{Serial: b.Serial, Mode: v.mode, InputLimits: v.limits, Check: b.Check, Request: desktop.request}

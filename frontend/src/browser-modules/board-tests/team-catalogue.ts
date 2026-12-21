@@ -1,3 +1,4 @@
+import {environmentText, type Environment} from './case-plan-model';
 import {TeamRoute} from './execution-route';
 import {icon, Steps} from './case-components';
 import {personalCode} from './team-author-model';
@@ -15,7 +16,7 @@ export function PlanDetails({url, plan, taskCase, caption}: {caption?:string; ur
   return h('a', {href, target:'_blank', rel:'noopener noreferrer'}, focused && caption || '打开 TitanX 计划详情');
 }
 
-export interface Entry {
+export interface Entry extends Environment {
   id: number;
   name: string;
   code?: string;
@@ -34,6 +35,7 @@ export interface Entry {
   pc_shell_access?: 'allowed' | 'owner_required' | 'unavailable';
   review_status?: number | null;
   projects?: {code:string; name:string}[];
+  projects_explicit?: boolean;
   project?: string;
 }
 
@@ -48,7 +50,7 @@ export interface Details {
   mapped?: boolean;
 }
 
-export interface VisualDefinition {
+export interface VisualDefinition extends Environment {
   id: number;
   code?: string;
   name: string;
@@ -74,8 +76,10 @@ export function Version({item}: {item: Entry | VisualDefinition}) {
 
 export function Definition({item}: {item: Details['case'] | VisualDefinition}) {
   return h(Fragment, null,
-    item.prerequisite && h('div', {class:'case-prerequisite'}, h('strong', null, '执行条件'),
-      h('p', {'data-i18n-ignore':''}, item.prerequisite)),
+    (item.prerequisite || environmentText(item)) && h('div', {class:'case-prerequisite'}, h('strong', null, '执行条件'),
+      h('div', null,
+        environmentText(item) && h('p', null, environmentText(item),' · 执行前核对板上系统'),
+        item.prerequisite && h('p', {'data-i18n-ignore':''}, item.prerequisite))),
     h(Steps, {items:item.steps}));
 }
 
@@ -204,6 +208,10 @@ function Execution({data, blocked, bind, run, add, prepareLocal, target, hostPre
     return h(Fragment, null, h('p', null, '此板尚未关联 TitanX 工位，可查看用例。'),
       bind && h('button', {type:'button', onClick:bind}, '接入当前板卡'));
   }
+  const inherited = data.case.projects_explicit === false;
+  if (inherited && data.case.required_system === 'debian') {
+    return h('p', {role:'alert'}, '此用例尚未指定适用项目。请先在 TitanX 将它归入对应的 Debian 项目并完成评审。');
+  }
   const visual = data.case.execution_mode === 'ai_visual';
   if (visual) {
     if (data.case.review_status !== 2) return h('p', null, '此图形用例尚未通过评审。');
@@ -240,7 +248,8 @@ function Execution({data, blocked, bind, run, add, prepareLocal, target, hostPre
   const local = prepareLocal && reviewedVisual(data.case, !!choices) ? data.case : undefined;
   if (hostPreview && !('content' in hostPreview)) blocked = true;
   if (choices) blocked ||= choices.checking || !choices.selected.size;
-  const {project, projects} = data.case;
+  const {project} = data.case;
+  const projects = data.case.projects?.filter(p => !inherited || !['Debian-K1','Debian-K3'].includes(p.code));
   if (projects && !projects.length) return h('p', null, '没有可用的适用项目，请在 TitanX 核对项目设置。');
   return h('form', {class:'team-run-actions',
     onSubmit:(event: import('preact').TargetedSubmitEvent<HTMLFormElement>) => {
@@ -255,7 +264,7 @@ function Execution({data, blocked, bind, run, add, prepareLocal, target, hostPre
     h('p', {class:'log-note'}, visual
       ? 'TitanX 将操作本板桌面，可能完成首次启动、创建测试账户或修改桌面设置。请关闭现有桌面会话。可在 TitanX 取消计划并查看步骤回放。'
       : '板端 Shell 脚本。启动后请在 TitanX 上取消计划。'),
-    projects && h('label', {class:'ft-field team-project',title:'选择计划归属的 TitanX 项目，执行板卡单独选择'}, '所属项目',
+    projects && h('label', {class:'ft-field team-project',title:'选择计划归属的 TitanX 项目，执行板卡单独选择'}, inherited ? '计划项目（用例未指定）' : '所属项目',
       h('select', {name:'project', required:true,disabled:choices?.checking},
         h('option', {value:''}, '选择项目'),
         projects.map(p => h('option', {key:p.code, value:p.code, selected:p.code === project,

@@ -39,6 +39,8 @@ type Platform struct {
 	// LocalPCShell checks the collector's live worker for older catalogues
 	// that omit the node capabilities. Only called for an owned board.
 	LocalPCShell func(ctx context.Context, serial, device string) bool
+	// Supplied by the collector. Use one installed revision per request.
+	LocalReleaseIndex func() (*ReleaseIndex, error)
 }
 
 func NewPersonal(origin, token string) (*Platform, error) {

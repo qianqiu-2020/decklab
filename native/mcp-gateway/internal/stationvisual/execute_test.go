@@ -202,7 +202,7 @@ func TestVisualNativeLiveAndArchived(t *testing.T) {
 		t.Fatal("completed visual run still active")
 	}
 	result := find(status["results"], "UI")
-	if status["state"] != "completed" || result["verdict"] != "PASS" || !f.claimed || !f.closed || !f.released || !f.revoked || f.inputs != 1 {
+	if status["state"] != "completed" || result["verdict"] != "PASS" || status["desktop_cleanup_confirmed"] != true || !f.claimed || !f.closed || !f.released || !f.revoked || f.inputs != 1 {
 		t.Fatal("missing evidence or cleanup", status["error"], result["answer"])
 	}
 	if _, e = s.Start(req, "web", testBoard(), false, f.bind, load); e != nil {

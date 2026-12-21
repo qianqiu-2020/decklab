@@ -296,7 +296,8 @@ async function until(check, description) {
     return;
   }
   if (process.argv.includes('--device-agent-composer-only')) {
-    const result = await require('./browser_agent_composer')({evaluate, rpc, until});
+    const result = await require('./browser_agent_composer')({evaluate, rpc, until,
+      saveScreenshot:optionPath('--screenshots-dir') ? saveScreenshot : undefined});
     const {product} = await rpc('Browser.getVersion');
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({browser:product, ...result}));

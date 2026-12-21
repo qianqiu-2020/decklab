@@ -484,7 +484,7 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 	switch decision.Code {
 	case "allow", "issued":
 	case "already-released":
-		return boardLeaseReply{}, nil
+		return releasedLeaseReply(req, row), nil
 	case "not-issued":
 		return boardLeaseReply{}, &QueueFailure{409, "fleet allocation deadline passed"}
 	default:
@@ -546,9 +546,21 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 		row.expires = decision.Expires
 		reply = boardLeaseReply{InputOwner: publicBoardLease(req.Serial, row), ExecutionLease: req.Proof}
 	case "release":
-		return boardLeaseReply{}, releaseBoardLease(ctx, tx, req, row, now)
+		if err := releaseBoardLease(ctx, tx, req, row, now); err != nil {
+			return boardLeaseReply{}, err
+		}
+		return releasedLeaseReply(req, row), nil
 	}
 	return reply, nil
+}
+
+// Both a committed release and an exact duplicate have passed the original
+// proof check. A recovery by another operator must not attest to this client.
+func releasedLeaseReply(req boardLeaseRequest, row *boardLeaseRow) boardLeaseReply {
+	if req.Action != "release" || req.Proof == nil || row == nil {
+		return boardLeaseReply{}
+	}
+	return boardLeaseReply{ReleasedLease: &boardLeaseRelease{ID: row.ID, Serial: req.Serial, Generation: row.Generation}}
 }
 
 func validateBoardLeaseClaimTarget(ctx context.Context, tx *sql.Tx, req boardLeaseRequest) error {

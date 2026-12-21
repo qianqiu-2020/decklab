@@ -126,13 +126,16 @@ func (w *writes) confirmRelease(key operationKey, receipt Object) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	entry := w.leases[key]
-	if _, busy := w.busy[key]; busy || !entry.uncertain || entry.proof == nil ||
-		receipt["serial"] != key.resource || receipt["id"] != entry.proof["id"] ||
-		receipt["generation"] != entry.proof["generation"] {
+	if _, busy := w.busy[key]; busy || !entry.uncertain || !entry.matchesRelease(key, receipt) {
 		return false
 	}
 	delete(w.leases, key)
 	return true
+}
+
+func (v heldLease) matchesRelease(key operationKey, receipt Object) bool {
+	return v.proof != nil && receipt["serial"] == key.resource && receipt["id"] == v.proof["id"] &&
+		receipt["generation"] == v.proof["generation"]
 }
 
 func (w *writes) save(key operationKey, v heldLease) {
@@ -380,25 +383,31 @@ func (s *Session) Lease(ctx context.Context, a Attachment, action string, args O
 		return nil, leaseUnknown()
 	}
 	if path == "/api/input-release" {
-		if result["ok"] != true || !has(result, "input_owner") || result["input_owner"] != nil || str(result, "channel") != channel {
+		receipt := obj(result, "released_lease")
+		safe, e := publicOwner(result)
+		if e != nil || result["ok"] != true || result["input_owner"] != nil || str(result, "channel") != channel ||
+			has(result, "released_lease") && (action != "release_board" || !prior.matchesRelease(key, receipt)) {
 			if exists {
 				prior.uncertain = true
 				w.save(key, prior)
 			}
 			return nil, leaseUnknown()
 		}
-		w.save(key, heldLease{})
-	} else {
-		next, e := leaseResult(result, a, key, prior.proof, w.clock())
-		if e != nil {
-			if action != "claim_board" {
-				prior.uncertain = true
-				w.save(key, prior)
-			}
-			return nil, e
+		if receipt != nil {
+			safe["released_lease"] = fields(receipt, []string{"serial", "id", "generation"})
 		}
-		w.save(key, next)
+		w.save(key, heldLease{})
+		return safe, nil
 	}
+	next, e := leaseResult(result, a, key, prior.proof, w.clock())
+	if e != nil {
+		if action != "claim_board" {
+			prior.uncertain = true
+			w.save(key, prior)
+		}
+		return nil, e
+	}
+	w.save(key, next)
 	return publicOwner(result)
 }
 

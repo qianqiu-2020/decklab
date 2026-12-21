@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 
-module.exports = async function agentComposer({evaluate, rpc, until}) {
+module.exports = async function agentComposer({evaluate, rpc, until, saveScreenshot}) {
   const field = '#device-agent-message', send = '#device-agent-send', form = '#device-agent-form';
   const log = '#device-agent-log', detail = '#device-agent-permissions';
   const input = name => '#device-agent-' + name;
@@ -31,7 +31,7 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
   })()`);
   await rpc('Page.addScriptToEvaluateOnNewDocument', {source:`(() => {
     const original = window.fetch;
-    const fixture = window.composerFixture = {posts:[], finish:[], chats:{},
+    const fixture = window.composerFixture = {posts:[], finish:[], chats:{}, decisions:[],
       board:{key:'demo-k3', serial:'DEMO-002', connection_id:'original-connection', label:'Pico-ITX'}};
     window.fetch = (input, options) => {
       const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
@@ -49,11 +49,37 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
           terminal_state:{controller:{actor:'device-agent/fixture'}, control_revision:1}});
         return Promise.resolve(Response.json({key:fixture.board.key, sessions}));
       }
+      if (url.pathname === '/api/device-agent/step') {
+        const body = JSON.parse(options.body);
+        fixture.decisions.push(body);
+        if (fixture.lost) {
+          fixture.lost = false;
+          return Promise.reject(new TypeError('lost response'));
+        }
+        const chat = Object.values(fixture.chats).find(c => c.turns[0].id === body.request_id);
+        const turn = chat.turns[0];
+        turn.state = 'completed';
+        turn.answer = body.decline_case ? '停止用例助手' : '已提交原计划';
+        turn.events = [{step:'run',phase:'tool-end',tool:'run_test_plan',ok:!body.decline_case,
+          outcome:body.decline_case?'not-issued':'queued',request_id:'fixture-case'}];
+        return Promise.resolve(Response.json({chat_id:chat.chat.id}));
+      }
       if (url.pathname === '/api/device-agent' && options?.method === 'POST') {
         const payload = JSON.parse(options.body), turn = {id:payload.request_id, started:Date.now(), state:'running',
           message:payload.message, answer:'**流式回复**', events:[{step:'run',phase:'tool-start',tool:'call_model'}]};
         const chat = {id:payload.chat_id, board:fixture.board.serial, target:fixture.board.label, source:'web'};
         fixture.posts.push(payload); fixture.chats[payload.chat_id] = {chat, turns:[turn], previous:''};
+        if (payload.allow_case_tools) {
+          turn.allow_case_tools = true;
+          const steps = [{kind:'shell',case_id:'example',case_revision:3,channels:['adb','serial']},
+            {kind:'visual',stage:'desktop',case_id:'window'}];
+          const args = {plan:{name:'启动计算器并检查窗口',steps},steps,definitions:[
+            {step:1,name:'启动应用',script:'#!/bin/sh\\ngnome-calculator',timeout:20},
+            {step:2,title:'检查计算器窗口',steps:'查看新打开的窗口',desktop:'observe',assertion:'能看到数字键盘和计算结果区域'}]};
+          return Promise.resolve(Response.json({allow_case_tools:true,browser_step:2,browser_method:'tools/call',
+            browser_token:'original-step',case_approval:{...fixture.board,approval_id:'original-approval',
+              tool:'run_test_plan',arguments:args,request_id:'fixture-case'}}));
+        }
         return new Promise(resolve => fixture.finish.push(() => {
           turn.state = 'completed'; turn.answer = '**回复结束**';
           turn.events = [{step:'run',phase:'tool-end', tool:'run_board_command', ok:true,
@@ -63,7 +89,7 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
       }
       if (url.pathname === '/api/device-agent') {
         const legacy = sessionStorage.getItem('composer-legacy') === '1';
-        return Promise.resolve(Response.json({available:true, configured:true, board_commands:!legacy, terminal_observe:!legacy}));
+        return Promise.resolve(Response.json({available:true, configured:true, board_commands:!legacy, terminal_observe:!legacy, ...(!legacy && {case_tools:true})}));
       }
       if (url.pathname === '/api/device-agent/chats') {
         const id = url.searchParams.get('chat_id');
@@ -133,6 +159,47 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
   assert.ok(await evaluate(`document.querySelector('${form}').hidden &&
     document.querySelector('${field}').disabled && document.querySelector('${send}').disabled`));
 
+  await click('#device-agent-new');
+  const dialog = 'dialog.device-agent-case-approval[open]';
+  const propose = async () => {
+    await until(() => evaluate("!!document.querySelector('#device-agent-case-tools:not(:disabled)')"), 'case assistant capability');
+    await click('#device-agent-case-tools');
+    assert.ok(await evaluate("document.querySelector('#device-agent-permissions').hidden"));
+    await draft('先启动计算器，再让 AI 核对窗口，试跑一次');
+    await until(() => evaluate(`!document.querySelector('${send}').disabled`), 'case proposal ready');
+    await click(send);
+    await until(() => evaluate(`!!document.querySelector('${dialog}')`), 'preview requires user approval');
+    const posts = await evaluate('composerFixture.posts.length');
+    assert.deepEqual(await payload(posts-1), ['new-connection','先启动计算器，再让 AI 核对窗口，试跑一次',false,false,'none',false,false,true]);
+    assert.equal(await evaluate(`document.querySelector('${dialog}').querySelectorAll('article').length`), 2);
+  };
+  await propose();
+  const action = await evaluate(`document.querySelector('${dialog}').innerText`);
+  for (const part of ['DEMO-002','gnome-calculator','ADB','串口','远程桌面','仅观察','数字键盘']) assert.ok(action.includes(part),part);
+  assert.equal(await evaluate('composerFixture.decisions.length'),0);
+  if (saveScreenshot) await saveScreenshot('agent-case-review.png');
+  await click(dialog+' button[value="stop"]');
+  await until(() => evaluate(`document.querySelector('${log}').textContent.includes('停止用例助手')`), 'user declines');
+  assert.equal(await evaluate('composerFixture.decisions[0].decline_case'),true);
+  await propose();
+  await evaluate('composerFixture.lost = true');
+  await click(dialog+' button[value="confirm"]');
+  await until(() => evaluate(`document.querySelector('${log}').textContent.includes('已提交原计划')`), 'lost step response recovered');
+  const confirm = await evaluate('composerFixture.decisions.slice(1)');
+  assert.equal(confirm.length,2);
+  assert.deepEqual(confirm[0],confirm[1]);
+  assert.equal(confirm[0].case_approval_id,'original-approval');
+  assert.equal(confirm[0].allow_case_tools,true);
+  assert.equal(confirm[0].decline_case,undefined);
+  assert.equal(await evaluate(`document.querySelector('${log}').textContent.includes('gnome-calculator')`),false);
+  await propose();
+  await evaluate("composerFixture.board.connection_id='third-connection'");
+  await until(() => evaluate('composerFixture.reportedConnection === "third-connection"'), 'connection changed during review');
+  await evaluate('DeckLabDeviceAgent.selectionChanged()');
+  await click(dialog+' button[value="confirm"]');
+  await until(() => evaluate('composerFixture.decisions.length === 4'), 'stale approval declined');
+  assert.equal(await evaluate('composerFixture.decisions.at(-1).decline_case'),true);
+
   await evaluate("sessionStorage.setItem('composer-legacy','1')");
   await rpc('Page.reload');
   await until(() => evaluate('document.querySelector("#b-device-agent")?.hidden === false'), 'legacy assistant is available');
@@ -143,12 +210,13 @@ module.exports = async function agentComposer({evaluate, rpc, until}) {
   await evaluate(`document.querySelector('${detail}').open = true`);
   assert.deepEqual(await context(), [[false,true],[true,false],[false,'interact'],[false,false]]);
   assert.ok(await evaluate(`document.querySelector('${input('command-upgrade')}').checkVisibility()`));
+  assert.equal(await evaluate("!!document.querySelector('#device-agent-case-tools')"),false);
   await click(input('cases')); await draft('旧执行器图形用例');
   await until(() => evaluate(`!document.querySelector('${send}').disabled`), 'legacy graphical request ready');
   await click(send);
   await until(() => evaluate('composerFixture.posts.length === 1'), 'legacy request dispatched');
   assert.deepEqual(await payload(0), ['original-connection','旧执行器图形用例',true,false,'none',true,false,true]);
   await evaluate('composerFixture.finish[0]()');
-  return {ime_and_keyboard:true, explicit_tool_permissions:true, stale_connection_grants_cleared:true,
+  return {case_assistant_review:true, same_step_retry:true, ime_and_keyboard:true, explicit_tool_permissions:true, stale_connection_grants_cleared:true,
     streamed_turn_and_trace:true, shared_terminal_review:true, legacy_executor:true, graphical_archive_read_only:true};
 };

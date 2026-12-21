@@ -99,9 +99,10 @@ function NewCase({a,actions}:Panel) {
           const value = e.currentTarget.value;
           if (value && !d.projects.includes(value)) d.projects.push(value);
           actions.paint();
-        }},h('option',{value:''},d.projects.length ? '再选一个项目' : '不限项目'),
+        }},h('option',{value:''},d.projects.length ? '再选一个项目' : '请选择适用项目'),
         o.projects.map(p => h('option',{key:p.code,value:p.code,disabled:d.projects.includes(p.code),
           'data-i18n-ignore':''},p.name + ' · ' + p.code)))),
+      h('p',{class:'ta-hint'},'发版计划可能按项目自动选例。Debian 专用用例请选择对应的 Debian 项目。'),
       d.projects.length > 0 && h('div',{class:'ta-chosen'},d.projects.map(p => h('button',{type:'button',key:p,
         'aria-label':'移除 ' + p,onClick:() => { d.projects = d.projects.filter(code => code !== p); actions.paint(); }},
         h('span',{'data-i18n-ignore':''},o.projects.find(row => row.code === p)?.name || p),icon('close')))),

@@ -4,6 +4,7 @@ export interface Runtime {
   available?: boolean;
   configured?: boolean;
   board_commands?: boolean;
+  case_tools?: boolean;
   terminal_observe?: boolean;
   can_configure?: boolean;
   url?: string;

@@ -109,11 +109,11 @@ export const boardTestsUI = (function (browser: Window) {
       mount(h(CaseLibrary, {source, board:station && source !== 'visual' ? undefined : selected, scoped:!configure(), station, results, select:selectSource,
         openStation:!station && !scoped && !!getBoards?.() ? () => openStation(teamCase?.data?.case) : undefined,
         openPlan:manager() ? () => {
-          if (!editorBoardCurrent() || runs.choices?.checking || !manager()) return;
+          if (!editorBoardCurrent() || runs.choices?.checking || !manager() || !plans.leaveComposition()) return;
           if (source==='visual') visual.hide();
           plans.show();
         } : undefined,
-        openResults:showRecords, openCatalogue:backToCases,
+        openResults:()=>{if (plans.leaveComposition()) showRecords();}, openCatalogue:()=>{if (plans.leaveComposition()) backToCases();},
         openTitanX:setupTitanX,
         close:() => dialog.close()}), dialog);
     }
@@ -128,8 +128,17 @@ export const boardTestsUI = (function (browser: Window) {
     const recordBoards = ():Target[] => station ? targets(getBoards?.() || []) : editorBoardCurrent() ?
       [{...scope(),label:selected.label}] : [];
     const plans = createPlans({
-      byId:$,request:client.request,boards:recordBoards,scope:()=>station ? '*' : selected.serial,
-      visible:page=>results===page && editorBoardCurrent() && manager(),
+      byId:$,request:client.request,catalog:catalog.request,boards:recordBoards,
+      savedMixed:item=>{
+        cases=cases.filter(c=>c.id!==item.id).concat(item);
+        localCaseId=item.id;
+        definition.hide();
+        selectSource('local');
+        populateCases(item.id);
+        renderLocalControls();
+        definition.show(item);
+      },scope:()=>station ? '*' : selected.serial,
+      visible:page=>(results===page || page==='plan' && results==='mixed') && editorBoardCurrent() && manager(),
       page:name=>{
         if (name==='records') showRecords();
         else if (name==='cases') backToCases();
@@ -160,7 +169,7 @@ export const boardTestsUI = (function (browser: Window) {
         openOriginalReceipt(id,kind,button,sequence,detailRequest,board)),
     });
     function setPage(page:RecordPage) {
-      if ((results==='plan' || results==='report') && results!==page) plans.hide();
+      if ((results==='plan' || results==='report' || results==='mixed') && results!==page) plans.hide();
       if (results === 'index') records.hide();
       if (results === 'batch') {receipts.clear(); archive=undefined;}
       if (results === 'receipt') logs.reset();
@@ -455,6 +464,7 @@ export const boardTestsUI = (function (browser: Window) {
         if (!starter.open) return;
         starter.close();
         if (!current(gen) || !canEdit() || source!==before) return;
+        if (value==='mixed') {plans.compose();return;}
         if (value==='team') {if (canAuthor()) author.open(); return;}
         if (value==='ai') {
           if (source==='visual' && visual.newDesktop()) return;
@@ -601,7 +611,7 @@ export const boardTestsUI = (function (browser: Window) {
         const data = await catalog.request<{cases:LocalCase[]}>('/api/board-test-cases');
         if (!valid()) return;
         personal = !!(data as HardwareReply).prefer_team || personal;
-        cases = data.cases.filter(c => c.kind === 'shell' ? !!c.revision : c.kind === 'builtin' &&
+        cases = data.cases.filter(c => c.kind === 'shell' || c.kind==='mixed' ? !!c.revision : c.kind === 'builtin' &&
           ['rtc-wake','reboot-aging'].includes(c.id));
         canCreate = manager();
         localStatus = cases.length ? '' : '可新建 TitanX 用例并保存到本机。';
@@ -691,7 +701,7 @@ export const boardTestsUI = (function (browser: Window) {
       renderLocalControls();
     }
     function chosen() { return cases.find(item => item.id === localCaseId); }
-    function usable(item?: LocalCase) { return item && (station || item.target==='pc' && manager() || (item.kind === 'shell' ? !!allowedBuiltins.length : allowedBuiltins.includes(item.id))); }
+    function usable(item?: LocalCase) { return item && (station || (item.target==='pc'||item.kind==='mixed') && manager() || (item.kind === 'shell' ? !!allowedBuiltins.length : allowedBuiltins.includes(item.id))); }
     function populateCases(selectedId?: string) {
       localCaseId = cases.find(item => item.id === selectedId)?.id || cases.find(usable)?.id || cases[0]?.id || '';
       if (selectedId) localFilter = '';
@@ -727,17 +737,19 @@ export const boardTestsUI = (function (browser: Window) {
     }
     function renderLocalControls() {
       const item = chosen();
-      const pc=item?.target==='pc';
-      const description = pc ? '上位机在本机判断，通过 case-cli 操作所选板卡。' : item ? (item.description || '在当前板卡依次运行 Shell 命令。')
+      const mixed=item?.kind==='mixed';
+      const pc=mixed || item?.target==='pc';
+      const description = mixed ? '逐步执行已保存的脚本和 AI 定义。可分别发布组成用例，TitanX 暂不支持整条混合发布。' : pc ? '上位机在本机判断，通过 case-cli 操作所选板卡。' : item ? (item.description || '在当前板卡依次运行 Shell 命令。')
         + (usable(item) ? '' : ' 当前板卡尚未配置此用例。') : '';
       const editing = definition.editing && !viewingRuns;
       const publish = item && canAuthor() && !editing && templates([item],[])[0];
       const lifecycle = item && h('div',{class:'case-lifecycle'},
-        h('span',null,item.kind==='shell' ? '本地调试 · 仅保存在本工位' : 'DeckLab 内置用例'),
+        h('span',null,item.kind==='shell' || mixed ? '本地调试 · 仅保存在本工位' : 'DeckLab 内置用例'),
         item.revision && h('span',null,'版本 ',String(item.revision)),
         manager() && !editing && source!=='serial' && h('button',{type:'button',id:'case-local-add-step',disabled:runs.choices?.checking,
           onClick:()=>{if (chosen()===item && manager() && editorBoardCurrent()) plans.add(localStep(item),item.name);}},'加入计划'),
-        publish && h('button',{type:'button',id:'case-to-titanx',
+        mixed && canEdit() && !editing && h('button',{type:'button',onClick:()=>{if (chosen()===item) plans.compose(item);}},'编辑混合用例'),
+        !mixed && publish && h('button',{type:'button',id:'case-to-titanx',
           onClick:()=>{if (chosen()===item) author.open('',false,publish);}},'带入 TitanX 新建用例'));
       const switchRoute = (ports:boolean) => {
         if (!station || !stationActive() || results || definition.editing || runs.choices?.checking || chosen()?.kind!=='shell') return;
@@ -755,8 +767,8 @@ export const boardTestsUI = (function (browser: Window) {
           value:localCaseId, disabled:definition.editing, onChange:(event: ControlEvent<HTMLSelectElement>) => chooseLocal(event.currentTarget.value)},
           cases.map(row => h('option', {key:row.id, value:row.id}, row.name)))),
         h(ChoiceList, {id:'board-tests-local-items', label:'本地用例', selected:viewingRuns || editing ? undefined : localCaseId,
-          items:cases.map(row => ({id:row.id, title:row.name, kind:row.target==='pc'?'上位机脚本':row.kind === 'shell' ? '板端脚本' : '内置',
-            note:!usable(row) ? '未配置连接' : row.kind === 'shell' ? '每轮 ' + row.timeout + ' 秒' :
+          items:cases.map(row => ({id:row.id, title:row.name, kind:row.kind==='mixed'?'脚本与 AI':row.target==='pc'?'上位机脚本':row.kind === 'shell' ? '板端脚本' : '内置',
+            note:row.kind==='mixed' ? row.steps?.length+' 步' : !usable(row) ? '未配置连接' : row.kind === 'shell' ? '每轮 ' + row.timeout + ' 秒' :
               row.id === 'rtc-wake' ? '挂起与唤醒' : '重启检查'})),
           filter:localFilter, query:text => { localFilter = text; renderLocalControls(); if (!text) revealChoice(localList); },
           disabled:definition.editing, choose:chooseLocal})), localList);
@@ -783,7 +795,7 @@ export const boardTestsUI = (function (browser: Window) {
                 disabled:choices.checking,onClick:()=>switchRoute(false)},'ADB · 已识别板卡'),
               h('button',{type:'button',id:'board-tests-serial-tab','aria-pressed':choices.ports,
                 disabled:choices.checking,onClick:()=>switchRoute(true)},'串口 · 接口模式')),
-            pc ? h(Route,{where:'上位机 · 本机调试',via:'脚本通过 case-cli 指定通路'}) : h(LocalRoute,{ports:choices.ports}),
+            mixed ? h(Route,{where:'本机混合执行',via:'逐步核对脚本与远程桌面'}) : pc ? h(Route,{where:'上位机 · 本机调试',via:'脚本通过 case-cli 指定通路'}) : h(LocalRoute,{ports:choices.ports}),
             choices.ports && h('p',{class:'log-note'},'请先在各串口登录 Shell，每个接口执行一次，不核对板号。'),
             !pc && !choices.ports && h('label',{class:'ft-field case-batch-rounds'},'运行轮数',
               h('input',{id:'local-board-rounds',type:'number',min:1,max:10000,value:runAmount,disabled:choices.checking,
@@ -800,7 +812,7 @@ export const boardTestsUI = (function (browser: Window) {
               if (pc && item && chosen()===item && !blocked() && canEdit()) plans.debug(localStep(item),item.name,recordBoards());
               else if (!pc) launchLocal();
             }},pc ? '本机预检' : item?.kind === 'shell' ? '在板端运行' : '开始本地测试')),
-          lifecycle, pc ? h(Route,{where:'上位机 · 本机调试',via:'脚本通过 case-cli 指定通路'}) : h(LocalRoute,{ports:false}),
+          lifecycle, mixed ? h(Route,{where:'本机混合执行',via:'逐步核对脚本与远程桌面'}) : pc ? h(Route,{where:'上位机 · 本机调试',via:'脚本通过 case-cli 指定通路'}) : h(LocalRoute,{ports:false}),
           h('p', {id:'board-tests-description'}, description),
           !pc && h('div', {class:'case-amount'},
           h('label', {class:'ft-field'}, '运行', h('input', {id:'board-tests-count', type:'number', min:1, max:10000, value:runAmount,

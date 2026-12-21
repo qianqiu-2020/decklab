@@ -1,5 +1,5 @@
 import {active,stateLabel,taskError,type createClient} from '../tasks/client';
-import {channelName,cleanupText,checkedTask,conditionText,desktopEvidence,routeText,stepName,type Dispatch,type Plan,type Report,type Run} from './case-plan-model';
+import {channelName,cleanupText,checkedTask,conditionText,temporaryLabel,desktopEvidence,routeText,stepName,type Dispatch,type Plan,type Report,type Run} from './case-plan-model';
 import type {Task} from '../tasks/model';
 import type {BoardTask} from './run-model';
 import type {ReplayAgent} from './visual-panel';
@@ -122,7 +122,8 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
   }
   async function cancel(row:Run) {
     if (row.cancelling || !row.task || !active(row.task) || row.task.cancel_requested ||
-        !window.confirm('停止此板后续步骤？当前已受理的操作将等到结束，不回滚已发生的写入。')) return;
+        !window.confirm('停止此板后续步骤？当前已受理的操作将等到结束，不回滚已发生的写入。'+
+          (row.task.result?.case_plan?.steps.some(s=>s.temporary_upload)?'如已准备临时文件，确认测试停止后仍会尝试一次清理。':''))) return;
     const gen=generation;
     row.cancelling=true;
     paint();
@@ -171,14 +172,17 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
           a.switched_from && channelName(a.switched_from)+' → ',channelName(a.channel),a.retry && ' · 重试'),
         h('span',{class:a.reason || a.switched_from ? 'plan-warn' : ''},'　',evidence(a)),
         h('small',null,a.finished && ((a.finished-a.started)/1000).toFixed(1)+' 秒 · ',
-          a.platform_task_id && 'TitanX #'+a.platform_task_id+' · ',a.task_id || a.run_id || a.request_id)),
+          a.platform_task_id && 'TitanX #'+a.platform_task_id+' · ',a.task_id || a.run_id || a.request_id),
+        a.reservation_id && h('small',null,'预约 ',a.reservation_id,' · 第 ',a.lease_generation,' 代 · 启动 ',a.boot_id)),
       a.task_id && h('button',{type:'button',onClick:()=>child(a,info)},'原回执'),
       a.run_id && replay && h('button',{type:'button',onClick:()=>replay.openArchive(a.run_id!)},'AI 回放'));
   }
   function paint(){
     if (!visible()) return;
     const row=selected, task=row.task, plan=task?.result?.case_plan, report=task?.result?.report||[], p=task?.progress;
-    const remaining=task?.state==='cancelled' && !active(task) && task.outcome==='observed' && !!plan &&
+    const expanded=task?.result?.expanded_steps;
+    const bound=plan?.steps.some(s=>s.temporary_upload);
+    const remaining=!bound && !expanded && task?.state==='cancelled' && !active(task) && task.outcome==='observed' && !!plan &&
       !!p?.done && p.done<plan.steps.length && report.slice(0,p.done).length===p.done &&
       report.slice(0,p.done).every(item=>item.state==='completed') && report.slice(p.done).every(item=>!item.attempts?.length);
     render(h(Fragment,null,
@@ -191,7 +195,7 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
       h('section',{class:'case-work'},
         h('div',{class:'case-title'},h('h3',{'data-i18n-ignore':''},plan?.name || '测试计划'),
           remaining && plan && h('button',{type:'button',onClick:()=>use({...plan,steps:plan.steps.slice(p?.done)})},'只复制未执行步骤'),
-          plan && h('button',{type:'button',onClick:()=>use(plan)},'复制为新计划')),
+          !bound && plan && h('button',{type:'button',onClick:()=>use(plan)},'复制为新计划')),
         h('div',{class:'case-meta'},status(row),' · 已完成 ',String(p?.done ?? 0),' / ',String(p?.total ?? plan?.steps.length ?? '—'),
           p?.degraded && h('strong',{class:'plan-warn'},'发生重试或换路'),
           task && active(task) && h('button',{type:'button',disabled:row.cancelling||task.cancel_requested,onClick:()=>cancel(row)},'停止后续步骤')),
@@ -199,7 +203,7 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
         (row.error || task?.error) && h('p',{role:'alert'},row.error || task?.error),
         task?.outcome==='unknown' && h('p',{class:'plan-warn'},'操作结果尚未确认。请核对下方原回执，避免重复执行。'),
         note && h('p',{role:'status'},note),
-        plan?.steps.map((s,i)=>{
+        (expanded || plan?.steps)?.map((s,i)=>{
           const info=report[i];
           const interrupted=info?.state==='running' && task && !active(task);
           return h('details',{key:row.request_id+i,class:'plan-evidence',open:!!info && (info.state!=='completed' ||
@@ -207,7 +211,13 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
             h('summary',null,h('strong',null,i+1,'. ',info?.name || stepName(s)),
               h('span',{'data-state':interrupted ? 'interrupted' : info?.state},interrupted ? '中断，待核实' :
                 info ? stateLabel(info.state) : task && active(task) ? '待执行' : '未执行')),
-            h('p',null,routeText(s,info),' · ',conditionText(s),info?.os_id && ' · 实测 '+info.os_id),
+            info?.platform_created===false && h('p',{class:'plan-warn'},'未创建 TitanX 计划，用例未下发。'),
+            info?.temporary_role && h('p',null,temporaryLabel(info.temporary_role),' · ',
+              info.temporary_role==='test' ? (info.temporary_stopped?'已确认测试停止':'尚未确认测试停止') :
+                info.lease_released?'本步骤预约已归还':'尚未确认本步骤归还'),
+            info?.upload_task_id && h('small',null,'原上传任务 ',info.upload_task_id,' · 第 ',info.upload_lease_generation,' 代 · 原请求 ',info.temporary_upload?.request_id),
+            info?.mixed_name && h('small',null,info.mixed_name,' · 版本 ',info.mixed_revision,' · 混合用例第 ',info.mixed_step,' 步'),
+            h('p',null,routeText(s,info),' · ',conditionText(s,info),info?.os_id && ' · 实测 '+info.os_id),
             info && s.kind==='visual' && (info.desktop_transport || info.desktop_connection?.transport) &&
               h('p',null,desktopEvidence(info.desktop_transport,info.desktop_connection)),
             s.kind==='pc' && info?.exit_code!=null && h('p',null,'上位机退出码 ',info.exit_code),

@@ -135,17 +135,19 @@ func (s *Session) InputOwner(ctx context.Context, a Attachment, args Object) (Ob
 		return nil, err
 	}
 	var query Object
-	var key operationKey
+	key := s.leaseKey(a.Serial, channel)
+	key.name = name
 	if channel != "" {
-		key = s.leaseKey(a.Serial, channel)
-		key.name = name
 		query = Object{"scope": "channel", "channel": channel}
-		if entry, ok := s.server.writes.get(key); ok && entry.uncertain {
-			query["check_release"] = 1
-		}
 		if name != "" {
 			query["session_name"] = name
 		}
+	}
+	if entry, ok := s.server.writes.get(key); ok && entry.uncertain {
+		if channel == "" {
+			query = Object{"scope": "board"}
+		}
+		query["check_release"] = 1
 	}
 	result, err := s.Get(ctx, a, "/api/input-owner", query)
 	if err != nil {
@@ -160,7 +162,7 @@ func (s *Session) InputOwner(ctx context.Context, a Attachment, args Object) (Ob
 		}
 	}
 	safe, err := publicOwner(result)
-	if err == nil && channel != "" && query["check_release"] != nil && result["ok"] == true && safe["input_owner"] == nil {
+	if err == nil && query["check_release"] != nil && result["ok"] == true && safe["input_owner"] == nil {
 		if receipt := obj(result, "released_lease"); receipt != nil && s.server.writes.confirmRelease(key, receipt) {
 			safe["released_lease"] = fields(receipt, []string{"serial", "id", "generation"})
 		}

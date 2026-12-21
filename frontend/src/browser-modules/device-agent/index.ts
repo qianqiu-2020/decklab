@@ -1,3 +1,4 @@
+import {confirmCaseAction, type CaseApproval} from './case-approval';
 import {Composer, type ComposerAccess, type DesktopPermission, type TurnPermissions} from './composer';
 import {stepFrame, type ReplayFrame, type ReplayStep} from './turn-trace';
 import {ChatTimeline, executors, states, timestamp, type AgentSource, type ChatNotice, type ChatTurn} from './timeline';
@@ -16,7 +17,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
   interface VisualRunScope {serial: string; target: string}
   interface TurnRequest {
     chat_id: string; request_id: string; message: string; key: string; connection_id: string;
-    share_serial: boolean; desktop: DesktopPermission; allow_visual_cases: boolean;
+    allow_case_tools?: boolean; resume_only?: boolean; share_serial: boolean; desktop: DesktopPermission; allow_visual_cases: boolean;
     allow_board_commands: boolean; share_terminal: boolean; stream_answer: boolean;
   }
   interface CaseReplay {run_state: string; steps: ReplayStep[]; frames: Record<string, ReplayFrame>}
@@ -171,7 +172,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     return {
       board, chat, readonly, hidden,
       access:{version:composerVersion, target, desktop, terminal:desktop && terminal_observe === true,
-        commands:desktop && board_commands === true},
+        commands:desktop && board_commands === true, caseTools:desktop && model.runtime.case_tools === true},
       disabled:readonly || wrongBoard, unavailable:hidden || loading || working || !available || wrongBoard,
       note:wrongBoard ? '切到原设备继续，或新建会话' : working ? '设备助手正在处理' : '',
     };
@@ -244,6 +245,8 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
       warnings:chatWarnings, earlierPending:!!earlierRead, earlierError, loadEarlier,
       expanded, setExpanded:(id, open) => { expanded.set(id, open); },
       renderMarkdown:renderer && (text => renderer.render(text)),
+      resumeCase:!pending.has(chat) && model.runtime.case_tools && conversation?.chat.source==='web' ?
+        turn=>resumeCase(chat,turn) : undefined,
       currentConnection:selected()?.connection_id,
       reviewTerminal:reviewTerminal && ((sid, connectionId) => {
         if (active === chat && connectionId === selected()?.connection_id) reviewTerminal(sid, connectionId);
@@ -268,7 +271,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
   function renderChat(force = false) {
     refreshComposer();
     const turns = chatTurns();
-    const signature = JSON.stringify([active, previous, conversation?.chat.source, selected()?.connection_id, turns]);
+    const signature = JSON.stringify([active, previous, conversation?.chat.source, selected()?.connection_id, pending.has(active), model.runtime.case_tools, turns]);
     if (!force && signature === lastDisplay) return;
     lastDisplay = signature;
     const stick = force || log.scrollHeight - log.scrollTop - log.clientHeight < 64;
@@ -591,18 +594,34 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     const {board, unavailable, access: current} = composerContext();
     if (!chatVisible() || unavailable) return false;
     const granted = Boolean(current.target) && current.target === access.target && current.version === access.version;
-    const allowCases = granted && current.desktop && permissions.cases;
-    const mode = granted && current.desktop ? permissions.desktop : 'none';
+    if (permissions.caseTools && !(granted && current.caseTools)) return false;
+    const direct = granted && !permissions.caseTools;
+    const allowCases = direct && current.desktop && permissions.cases;
+    const mode = direct && current.desktop ? permissions.desktop : 'none';
     const id = active || identity(), request = identity();
     active = id; remember(id); ++composerVersion;
     pending.set(id, {id: request, message: text, state: 'running', started: Date.now(), events: []});
     renderChat(true); refreshLater();
     void sendTurn({chat_id:id, request_id:request, message:text, key:board?.key || '',
-      connection_id:board?.connection_id || '', share_serial:granted && permissions.serial,
+      connection_id:board?.connection_id || '', share_serial:direct && permissions.serial,
+      ...(permissions.caseTools ? {allow_case_tools:true} : {}),
       desktop:allowCases && !model.runtime.board_commands ? 'none' : mode, allow_visual_cases:allowCases,
-      allow_board_commands:granted && current.commands && permissions.commands,
-      share_terminal:granted && current.terminal && permissions.terminal, stream_answer:true});
+      allow_board_commands:direct && current.commands && permissions.commands,
+      share_terminal:direct && current.terminal && permissions.terminal, stream_answer:true});
     return true;
+  }
+
+  function resumeCase(chat:string,turn:ChatTurn) {
+    const {board,access,disabled}=composerContext();
+    if (!chatVisible() || active!==chat || pending.has(chat) || turn.state!=='running' || !turn.allow_case_tools) return;
+    if (disabled || !access.caseTools || !board?.connection_id) {
+      appendChatWarning('请先切换到发起请求时的板卡和连接。');
+      return;
+    }
+    pending.set(chat,turn);renderChat(true);refreshLater();
+    void sendTurn({chat_id:chat,request_id:turn.id,message:turn.message,key:board.key,connection_id:board.connection_id,
+      desktop:'none',share_serial:false,allow_visual_cases:false,allow_case_tools:true,resume_only:true,
+      allow_board_commands:false,share_terminal:false,stream_answer:true});
   }
 
   async function sendTurn(payload: TurnRequest) {
@@ -611,7 +630,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     const current = () => viewing() && epoch === chatEpoch;
     try {
       type TurnProgress = {browser_step?: number; browser_method?: 'model' | 'tools/call';
-        browser_token?: string; history_error?: string};
+        browser_token?: string; history_error?: string; allow_case_tools?: boolean; case_approval?: CaseApproval};
       async function advance(path: string, body: object) {
         try {
           return await api<TurnProgress>(path, body);
@@ -623,7 +642,21 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
       }
       let data = await advance('/api/device-agent', {...payload, browser_execution:true});
       while (typeof data.browser_step === 'number' && data.browser_method && data.browser_token) {
-        data = await advance('/api/device-agent/step', {request_id:payload.request_id,
+        if (Boolean(data.allow_case_tools) !== Boolean(payload.allow_case_tools) ||
+            (data.case_approval && !payload.allow_case_tools)) {
+          throw new Error('用例助手授权与本轮不一致，请查看原会话。');
+        }
+        const action = data.case_approval;
+        const extra: {allow_case_tools?: boolean; case_approval_id?: string; decline_case?: boolean} = {};
+        if (payload.allow_case_tools) extra.allow_case_tools = true;
+        if (action) {
+          const matches = () => current() && payload.key === action.key && payload.connection_id === action.connection_id
+            && approval(selected()) === approval(action);
+          const accepted = matches() && await confirmCaseAction(action) && matches();
+          extra.case_approval_id = action.approval_id;
+          if (!accepted) extra.decline_case = true;
+        }
+        data = await advance('/api/device-agent/step', {request_id:payload.request_id, ...extra,
           step:data.browser_step, method:data.browser_method, token:data.browser_token});
       }
       pending.delete(id);

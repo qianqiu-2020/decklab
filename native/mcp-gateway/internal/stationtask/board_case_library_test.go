@@ -111,6 +111,28 @@ func TestStationRegistryShellCaseLibraryRequiresTheSavedRevision(t *testing.T) {
 	update["commands"], update["revision"] = []map[string]any{{"command": "exit", "expected": nil}}, 4
 	request("save", update, 400)
 
+	mixed := map[string]any{"target": "mixed", "name": "Open and observe", "steps": []map[string]any{
+		{"kind": "shell", "case_id": legacyID, "case_revision": 4},
+		{"kind": "visual", "stage": "desktop", "case_id": "screen", "catalogue_revision": strings.Repeat("a", 64)},
+	}}
+	mixed["timeout"] = 1
+	request("save", mixed, 400)
+	delete(mixed, "timeout")
+	pair := request("save", mixed, 200).Case
+	if pair == nil || !mixedCaseID.MatchString(pair.ID) || pair.Revision != 1 || pair.Script != "" || !bytes.Contains(pair.Commands, []byte("screen")) {
+		t.Fatalf("lost mixed references: %+v", pair)
+	}
+	mixedKey := map[string]any{"id": pair.ID, "revision": 1}
+	request("lookup", mixedKey, 400)
+	mixed["id"], mixed["revision"] = pair.ID, 1
+	if updated := request("save", mixed, 200).Case; updated.Revision != 2 || !bytes.Equal(updated.Commands, pair.Commands) {
+		t.Fatal(updated)
+	}
+	request("save", mixed, 409)
+	request("delete", mixedKey, 409)
+	mixedKey["revision"] = 2
+	request("delete", mixedKey, 200)
+
 	const history = `{"case":"` + legacyID + `","case_revision":4,"exit_code":0}`
 	if _, err := conn.ExecContext(ctx, "INSERT INTO tasks (id,kind,state,result) VALUES ('fixture-task','board-test','completed',?)", history); err != nil {
 		t.Fatal(err)

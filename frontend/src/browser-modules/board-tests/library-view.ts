@@ -3,7 +3,7 @@ import {icon} from './case-components';
 const {h, Fragment} = window.preact;
 
 export type LibrarySource = 'team' | 'local' | 'serial' | 'visual';
-export type RecordPage = '' | 'index' | 'batch' | 'receipt' | 'visual' | 'plan' | 'report';
+export type RecordPage = '' | 'index' | 'batch' | 'receipt' | 'visual' | 'plan' | 'mixed' | 'report';
 export interface BoardCaption {key: string; serial: string; label?: string}
 interface LibraryProps {
   source: LibrarySource;
@@ -20,11 +20,11 @@ interface LibraryProps {
   close(): void;
 }
 
-export type CaseStart = 'board'|'pc'|'ai'|'team';
+export type CaseStart = 'mixed'|'board'|'pc'|'ai'|'team';
 export function NewCase({choose,online}:{choose:(value:CaseStart)=>void;online:boolean}) {
   const option = (value:CaseStart,title:string,note:string) => h('button',{
     type:'button',id:'case-start-'+value,onClick:()=>choose(value)},
-    icon(value==='ai'?'device-desktop':'terminal'),h('span',null,h('strong',null,title),h('small',null,note)));
+    icon(value==='mixed'?'switch':value==='ai'?'device-desktop':'terminal'),h('span',null,h('strong',null,title),h('small',null,note)));
   return h(Fragment,null,
     h('h3',{id:'case-start-title'},'新建 TitanX 用例'),
     h('p',null,'先保存到本机，调试无需接入 TitanX。验证后可提交到团队用例库。'),
@@ -33,6 +33,8 @@ export function NewCase({choose,online}:{choose:(value:CaseStart)=>void;online:b
     option('pc','上位机','在工位执行脚本，通过 case-cli 调用串口、ADB 或 SSH。'),
     h('h4',null,'AI 按步骤执行'),
     option('ai','远程桌面','AI 在工位按步骤操作板卡桌面，核对预期结果。运行需要配置模型。'),
+    h('h4',null,'脚本与 AI 混合执行'),
+    option('mixed','混合用例','按顺序组合已保存的脚本和 AI 桌面步骤。在本机调试和执行，可加入测试计划。'),
     h('div',{class:'case-new-actions'},
       online && h('button',{type:'button',id:'case-start-team',onClick:()=>choose('team')},'直接在 TitanX 创建'),
       h('button',{type:'button',onClick:(event:import('preact').TargetedMouseEvent<HTMLButtonElement>)=>event.currentTarget.closest('dialog')?.close()},'取消')));
@@ -53,7 +55,7 @@ function Catalogue({source, station, results, select,board,openPlan}: LibraryPro
         h('button',{id:'board-tests-local-tab',type:'button','aria-controls':'board-tests-local','aria-pressed':local || visual && !assigned,
           onClick:() => select('local')},'本地调试')),
       h('div',{class:'case-types',role:'group','aria-label':'用例类型',hidden:reviewing || station && !openPlan && !visual || source === 'team'},
-        !assigned && h('button',{type:'button','aria-pressed':local,onClick:() => select('local')},icon('terminal'),'脚本与内置'),
+        !assigned && h('button',{type:'button','aria-pressed':local,onClick:() => select('local')},icon('terminal'),'脚本、混合与内置'),
         h('button',{id:'board-tests-visual-tab',type:'button','aria-controls':'board-tests-visual','aria-pressed':visual,onClick:() => select('visual')},
           icon('device-desktop'),assigned ? 'DeckLab 运行' : 'AI 按步骤执行')),
       h('div',{class:'case-catalogue-list',hidden:source!=='team'},
@@ -121,18 +123,18 @@ export function CaseLibrary(props: LibraryProps) {
     h('div', {class:'board-tests-body'},
       h('div', {class:'case-toolbar'},
         h('div', {class:'board-tests-sources is-tabs', role:'group', 'aria-label':'用例库'},
-          h('button',{id:'board-tests-catalogue-tab',type:'button','aria-pressed':!results,
-            'aria-controls':'case-catalogue',onClick:openCatalogue},icon('list-check'),'用例'),
+          h('button',{id:'board-tests-catalogue-tab',type:'button','aria-pressed':!results || results==='mixed',
+            'aria-controls':results==='mixed'?'case-plan-editor':'case-catalogue',onClick:openCatalogue},icon('list-check'),'用例'),
           props.openPlan && h('button',{type:'button',id:'case-plan-tab','aria-pressed':results==='plan',
             'aria-controls':'case-plan-editor',onClick:props.openPlan},icon('switch'),'测试计划'),
-          h('button',{type:'button',id:station ? 'board-tests-batch-tab' : 'board-tests-show-runs','aria-pressed':!!results && results!=='plan',
+          h('button',{type:'button',id:station ? 'board-tests-batch-tab' : 'board-tests-show-runs','aria-pressed':!!results && results!=='plan' && results!=='mixed',
             'aria-controls':'case-records',onClick:openResults},icon('log'),'执行记录')),
-        !!results && results !== 'index' && results !== 'plan' && h('button',{type:'button',id:'case-return-records',onClick:openResults},'返回记录列表'),
+        !!results && results !== 'index' && results !== 'plan' && results !== 'mixed' && h('button',{type:'button',id:'case-return-records',onClick:openResults},'返回记录列表'),
         openStation && !results && source === 'team' && h('button',{type:'button',id:'team-open-station',onClick:openStation},'多板运行'),
         h('button', {id:'titanx-setup-open', type:'button', hidden:scoped || !!results || source!=='team', onClick:openTitanX},
           icon('settings'), '工位接入')),
       h(Catalogue,props),
-      h('section',{class:'case-split',id:'case-plan-editor',hidden:results!=='plan','aria-label':'测试计划'}),
+      h('section',{class:'case-split',id:'case-plan-editor',hidden:results!=='plan' && results!=='mixed','aria-label':results==='mixed'?'混合用例':'测试计划'}),
       h('section',{class:'case-split',id:'case-plan-report',hidden:results!=='report','aria-label':'计划执行详情'}),
       h(ExecutionHistory,props)),
     h('section', {id:'team-author', hidden:true, 'aria-labelledby':'team-author-title'}));

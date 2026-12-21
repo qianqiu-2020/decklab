@@ -392,3 +392,26 @@ func TestTeamAuthorMCPOwnerAndPreflight(t *testing.T) {
 		t.Fatal("unrelated request limit changed")
 	}
 }
+
+// A new gateway cannot assume that an older collector implements pages.
+// A missing release index does not disable paging on a paired installation.
+func TestTeamAuthorDevicesRoundCapability(t *testing.T) {
+	for _, marker := range []any{nil, false, true, "true"} {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("action") != "devices" || r.Method != "GET" {
+				t.Fatal(r.Method, r.URL)
+			}
+			reply := Object{"devices": []Object{}}
+			if marker != nil {
+				reply["debian_release_template"] = marker
+				reply["plan_temporary_upload"] = marker
+			}
+			json.NewEncoder(w).Encode(reply)
+		})
+		s := PlanSession(handler, false, "")
+		out, err := s.Case(t.Context(), Attachment{}, "get_team_test_case_authoring", Object{"view": "devices", "source": "personal"})
+		if err != nil || out["team_round_status_only"] != (marker == true || marker == false) || out["debian_release_template"] != marker || out["plan_temporary_upload"] != (marker == true) {
+			t.Fatalf("marker %v gave %v, err %v", marker, out, err)
+		}
+	}
+}

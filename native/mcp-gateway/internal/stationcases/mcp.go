@@ -248,6 +248,17 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 	if e := p.personalPlanLabels(ctx, data, item); e != nil {
 		return nil, e
 	}
+	visual := active["executionMode"] == "ai_visual"
+	env, err := p.CaseEnvironment(code, str(item["prerequisite"]), "", visual)
+	if err != nil {
+		return nil, err
+	}
+	if env.Debian || item["required_system"] == "debian" {
+		item["required_system"] = "debian"
+		if visual {
+			item["required_desktop"] = "gnome"
+		}
+	}
 	switch active["executionMode"] {
 	case "ai_visual":
 		// TitanX runs these steps against the personal desktop. In particular,
@@ -283,13 +294,16 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 	default:
 		item["runnable"] = false
 	}
+	if item["required_system"] == "debian" && item["projects_explicit"] == false {
+		item["runnable"] = false
+	}
 	return item, nil
 }
 
 // USBDesktopStage requires a GNOME entry point whose stage can be
 // verified over USB. A regular desktop may use a different provider.
 func USBDesktopStage(stage string) bool {
-	return stage == "team-setup" || stage == "team-login" || stage == "team-login-desktop"
+	return stage == "team-setup" || LoginStage(stage)
 }
 
 var visualProfile = regexp.MustCompile("^DeckLab (GUI-[0-9]+) · ")

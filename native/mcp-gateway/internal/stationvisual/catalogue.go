@@ -10,11 +10,12 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
+
 	"slices"
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationagent"
+	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationconfig"
 )
 
@@ -83,10 +84,10 @@ func inputs(value any, mode string) (Object, error) {
 	return limits, nil
 }
 
-func (s *Service) loadCatalogue(path string) (Object, error) {
+func (s *Service) loadCatalogue() (Object, error) {
 	invalid := problem(503, "图形用例目录格式无效")
-	var doc Object
-	if e := readJSON(path, 512<<10, &doc); e != nil {
+	doc, e := stationcases.InstalledCatalogue(s.base, s.root)
+	if e != nil {
 		if errors.Is(e, os.ErrNotExist) {
 			return nil, e
 		}
@@ -100,7 +101,6 @@ func (s *Service) loadCatalogue(path string) (Object, error) {
 	if len(items) < 1 || len(items) > 100 {
 		return nil, invalid
 	}
-	var legacy Object
 	cases := []Object{}
 	for _, item := range items {
 		row, _ := item.(Object)
@@ -117,16 +117,6 @@ func (s *Service) loadCatalogue(path string) (Object, error) {
 		}
 		if stage == "login" {
 			action := str(row, "login_action")
-			if !has(row, "login_action") {
-				if legacy == nil {
-					legacy = Object{}
-					e := readJSON(filepath.Join(s.root, "legacy-components.json"), 512<<10, &legacy)
-					if e != nil && !errors.Is(e, os.ErrNotExist) {
-						return nil, invalid
-					}
-				}
-				action = str(obj(legacy, "login_actions"), key)
-			}
 			if !slices.Contains(loginActions, action) {
 				return nil, problem(503, "登录用例需要有效的 login_action")
 			}
@@ -176,7 +166,28 @@ func (s *Service) loadCatalogue(path string) (Object, error) {
 		}
 		cases = append(cases, c)
 	}
-	return Object{"media_test_user": user, "cases": cases, "revision": digest(stationconfig.Canonical([]any{user, cases}))}, nil
+	result := Object{"media_test_user": user, "cases": cases, "revision": digest(stationconfig.Canonical([]any{user, cases}))}
+	if raw, ok := doc["release_plan"]; ok {
+		if index, e := stationcases.ParseReleaseIndex(raw, cases); e == nil {
+			result["_release_index"] = index
+			for _, row := range index.Checks {
+				if strings.HasPrefix(row.ID, "GUI-") {
+					if c := find(cases, row.ID); c != nil {
+						c["required_system"] = "debian"
+						if row.InputProof != "" {
+							c["input_proof"] = row.InputProof
+						}
+					}
+				}
+			}
+			result["revision"] = digest(stationconfig.Canonical([]any{user, cases, index}))
+		} else {
+			// An installation with a malformed index must not be treated as
+			// an old unrestricted suite. Never run it without its guards.
+			return nil, invalid
+		}
+	}
+	return result, nil
 }
 
 func (s *Service) custom() ([]Object, error) {
@@ -204,25 +215,11 @@ func (s *Service) custom() ([]Object, error) {
 }
 
 func (s *Service) catalogue() (Object, error) {
-	roots := []string{s.base}
-	if runtime.GOOS != "windows" {
-		roots = append(roots, "/etc/decklab")
-	}
-	roots = append(roots, s.root)
-	result := Object{"revision": "", "cases": []Object{}, "media_test_user": ""}
-	for _, base := range roots {
-		if base == "" {
-			continue
-		}
-		c, e := s.loadCatalogue(filepath.Join(base, "visual-cases.json"))
-		if errors.Is(e, os.ErrNotExist) {
-			continue
-		}
-		if e != nil {
-			return nil, e
-		}
-		result = c
-		break
+	result, err := s.loadCatalogue()
+	if errors.Is(err, os.ErrNotExist) {
+		result = Object{"revision": "", "cases": []Object{}, "media_test_user": ""}
+	} else if err != nil {
+		return nil, err
 	}
 	custom, e := s.custom()
 	if e != nil {
@@ -235,13 +232,47 @@ func (s *Service) catalogue() (Object, error) {
 	return result, nil
 }
 
+func (s *Service) ReleaseIndex() (*stationcases.ReleaseIndex, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := s.catalogue()
+	if err != nil {
+		return nil, "", err
+	}
+	index, _ := c["_release_index"].(*stationcases.ReleaseIndex)
+	if index == nil {
+		return nil, "", stationcases.ErrReleaseIndex
+	}
+	return index, str(c, "revision"), nil
+}
+
 func (s *Service) Catalogue() (Object, error) {
+	return s.PlanCatalogue(false)
+}
+
+// The editor can request human-readable coverage without exposing scripts,
+// project bindings or an entire release index in every catalogue response.
+func (s *Service) PlanCatalogue(withRelease bool) (Object, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, e := s.catalogue()
 	if e != nil {
 		return nil, e
 	}
+	index, _ := c["_release_index"].(*stationcases.ReleaseIndex)
+	c["debian_release_template"] = index != nil
+	if withRelease && index != nil {
+		checks := make([]Object, 0, len(index.Checks))
+		for _, row := range index.Checks {
+			mode := row.Mode
+			if mode == "desktop" && row.Both == nil && row.K1 == nil && row.K3 == nil {
+				mode = "local-desktop"
+			}
+			checks = append(checks, Object{"id": row.ID, "title": row.Title, "mode": mode})
+		}
+		c["release_checks"] = checks
+	}
+	delete(c, "_release_index")
 	// Availability is a property of this installation, outside the versioned
 	// definition. Only inspect names validated by loadCatalogue.
 	for _, item := range rows(c["cases"]) {

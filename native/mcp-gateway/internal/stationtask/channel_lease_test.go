@@ -127,8 +127,12 @@ func TestChannelLeaseReleasedHistory(t *testing.T) {
 	ctx := t.Context()
 	conn, q, req := channelJournal(t)
 	release := boardLeaseRequest{Action: "release", Serial: q.Serial, Channel: req.Channel, Actor: q.Actor, ClientID: q.ClientID, Proof: q.Proof}
-	if _, err := mutateBoardLease(ctx, conn, release); err != nil {
-		t.Fatal(err)
+	for i := range 2 {
+		reply, err := mutateBoardLease(ctx, conn, release)
+		if err != nil || reply.InputOwner != nil || reply.ReleasedLease == nil || reply.ReleasedLease.Serial != q.Serial ||
+			reply.ReleasedLease.ID != q.Proof.ID || reply.ReleasedLease.Generation != q.Proof.Generation || reply.ExecutionLease != nil {
+			t.Fatal("unconfirmed original release", i, err)
+		}
 	}
 	peer := req
 	peer.SessionName = "worker"

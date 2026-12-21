@@ -394,6 +394,17 @@ func (s *Server) agentProxy(w http.ResponseWriter, r *http.Request, p principal)
 			return
 		}
 	}
+	// Case-only browser turns use the Web process's authenticated station
+	// session, just as the plan editor does. No login proof or delegated API
+	// is forwarded to the private worker. Visual runs still use that worker.
+	if len(body) > 0 && one(r.URL.Path, "/api/device-agent", "/api/device-agent/step") {
+		data, err := decode(body)
+		if err == nil && data["allow_case_tools"] == true {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			s.agentLocal(w, r, p)
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	path := r.URL.Path

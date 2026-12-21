@@ -278,6 +278,11 @@ func (p *filePlan) execute(j *job, direction string, update func(object) error) 
 	rate := result["rate_diagnostics"].(object)
 	rate["total_s"], rate["effective_kib_s"] = math.Round(elapsed.Seconds()*1000)/1000, fileRate(receipt.total, elapsed)
 	result["transfer"], result["ok"] = receipt.data, true
+	if proof := j.admission.Proof; direction == "upload" && channel == "adb" && proof != nil {
+		result["artifact_id"], result["overwrite"] = p.artifact, p.overwrite
+		result["reservation_id"], result["lease_generation"] = proof.ID, proof.Generation
+		result["boot_id"] = p.destination.remote.device.BootID
+	}
 	maps.Copy(result, chans)
 	return result, nil
 }

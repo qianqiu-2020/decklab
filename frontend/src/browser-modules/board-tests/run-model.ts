@@ -16,6 +16,7 @@ export interface Round {
 }
 export interface BoardResult {
   case_plan?:import('./case-plan-model').Plan;
+  expanded_steps?:import('./case-plan-model').Step[];
   report?:import('./case-plan-model').Report[];
   serial_receipt?:import('../tasks/model').CommandReceipt;
   case?: string;

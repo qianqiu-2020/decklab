@@ -29,6 +29,17 @@ func visualTeamFixture(t *testing.T, s *Service) (Object, Object) {
 	return req, Object{"configured": true, "key": "demo", "mapped": true, "case": item}
 }
 
+func TestVisualTeamProfileRetainsInstalledSystem(t *testing.T) {
+	profile := Object{"id": "GUI-01", "session": "desktop", "desktop": "observe", "required_system": "debian"}
+	def := Object{"code": "CUSTOM_0001", "prerequisite": "DeckLab GUI-01 · demo"}
+	if err := bindTeamEnvironment("team-desktop", def, []Object{{}}, []Object{profile}, false); err != nil {
+		t.Fatal(err)
+	}
+	if def["required_system"] != "debian" || def["required_desktop"] != "gnome" {
+		t.Fatal("changed code dropped profile requirements")
+	}
+}
+
 func TestVisualTeamReviewedStepsOnly(t *testing.T) {
 	s := fixture(t)
 	req, detail := visualTeamFixture(t, s)

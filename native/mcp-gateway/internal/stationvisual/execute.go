@@ -74,9 +74,7 @@ func (w *execution) cleanup() {
 		if l.boot != "" {
 			l.backend.record["boot_id"] = l.boot
 		}
-		if w.teamSequence() {
-			w.record["desktop_cleanup_confirmed"] = e == nil
-		}
+		w.record["desktop_cleanup_confirmed"] = e == nil
 	} else if w.teamDesktop != nil {
 		closed := closeDesktop(context.Background(), w.teamDesktop)
 		w.record["desktop_cleanup_confirmed"] = closed
@@ -203,6 +201,28 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 	}
 	w.safe = true
 	w.record["lease"] = publicProof(b.proof)
+	requiresDebian := obj(w.record, "team_case")["required_system"] == "debian"
+	if !w.teamSequence() {
+		for _, c := range cases {
+			requiresDebian = requiresDebian || c["required_system"] == "debian"
+		}
+	}
+	if requiresDebian {
+		f := w.fixture("environment")
+		output, err := f.command(ctx, stationcases.ReadCaseEnvironment, "verify-desktop-system")
+		if err != nil {
+			w.safe = !f.unknown
+			w.record["desktop_cleanup_confirmed"] = true // No desktop has been opened.
+			return err
+		}
+		req := stationcases.CaseEnvironment{Debian: true, GNOME: true}
+		evidence, err := req.Check(output)
+		if err != nil {
+			w.record["desktop_cleanup_confirmed"] = true
+			return problem(409, err.Error())
+		}
+		f.record["observed"] = evidence
+	}
 	var release *fixtureBoard
 	if w.record["stage"] == "setup" || w.record["stage"] == "post-setup" {
 		release = w.fixture("release_identity")
@@ -286,7 +306,7 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		}
 		if missing != "" {
 			w.record["results"] = append(rows(w.record["results"]), Object{"id": c["id"], "verdict": "INCONCLUSIVE", "answer": missing})
-			if w.teamSequence() {
+			if w.teamSequence() || w.origin != nil {
 				return nil
 			}
 			continue
@@ -330,6 +350,14 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		result, e := w.runCase(ctx, b, w.store, model, c, session)
 		if result != nil {
 			w.record["results"] = append(rows(w.record["results"]), result)
+			if session == "" {
+				// Each standalone case owns and closes its own desktop.
+				// One uncertain close must survive later successful results.
+				w.record["desktop_cleanup_confirmed"] = w.record["desktop_cleanup_confirmed"] != false && result["desktop_cleanup_confirmed"] == true
+				if connection := obj(result, "desktop_connection"); connection != nil {
+					w.record["desktop_connection"] = connection
+				}
+			}
 		}
 		if e != nil {
 			return e
@@ -344,7 +372,7 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		if result["model_error"] != nil {
 			return problem(503, "模型服务失败，已停止后续用例")
 		}
-		if w.teamSequence() {
+		if w.teamSequence() || w.origin != nil {
 			if result["verdict"] != "PASS" {
 				return nil
 			}
@@ -379,9 +407,7 @@ func (w *execution) loginCase(ctx context.Context, c Object) error {
 	result := Object{"id": id, "turn_id": turn, "verdict": "INCONCLUSIVE"}
 	if l.desktop.Connection != nil {
 		result["desktop_connection"] = l.desktop.Connection
-		if w.teamSequence() {
-			w.record["desktop_connection"] = l.desktop.Connection
-		}
+		w.record["desktop_connection"] = l.desktop.Connection
 	}
 	if err == nil {
 		_, _, err = w.saveScreen(id, frame, 0)

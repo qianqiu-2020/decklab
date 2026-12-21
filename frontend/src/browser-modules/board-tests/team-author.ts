@@ -322,12 +322,16 @@ export function createTeamAuthor({dialog,host,allowed,boardScope,request,changed
           void work('正在保存用例…',() => send('update',data));
       } else if (a.tab === 'new') {
         const data = caseInput(a.draft);
+        if (a.options?.projects.length && !a.draft.projects.length) {
+          a.warning='请选择适用项目，避免用例进入其他系统的发版计划。';
+          draw();return;
+        }
         if (a.script && a.draft.mode!==scriptTarget(a.script)) {
           a.warning='执行位置与脚本不一致。上位机脚本须在前 20 行声明 # @case.target pc';
           draw();return;
         }
         const imported = a.imported ? '请确认已检查带入的本地内容，移除了敏感信息。\n' : '';
-        if (window.confirm(imported + '在 TitanX 团队库创建「' + data.name + '」？按团队设置，用例可能立即生效。'+(a.draft.mode==='ai_visual'?'':'本次只提交定义，脚本需另行提交验证。')))
+        if (window.confirm(imported + '在 TitanX 团队库创建「' + data.name + '」' + (a.draft.projects.length ? '（项目 ' + a.draft.projects.join('、') + '）' : '') + '？按团队设置，用例可能立即生效。'+(a.draft.mode==='ai_visual'?'':'本次只提交定义，脚本需另行提交验证。')))
           void work('正在创建用例…',() => send('create',data));
       } else if (a.tab === 'review' && a.snapshot && a.reviewMode === 'self') {
         if (!selfReviewReady(a)) return;

@@ -4,6 +4,7 @@ package stationcore
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationcases"
@@ -102,6 +103,9 @@ func (s *Station) currentPCWorker(ctx context.Context, site *stationcases.Platfo
 func (s *Station) casePlatform(pin *pcBinding) (*stationcases.Platform, error) {
 	p, err := s.config.workbench.Configured()
 	if err == nil && p != nil {
+		p.LocalReleaseIndex = sync.OnceValues(func() (*stationcases.ReleaseIndex, error) {
+			return stationcases.InstalledReleaseIndex(s.config.Base, s.config.BundleRoot)
+		})
 		p.LocalBoardPresent = func(serial string) bool {
 			v, err := s.selectView("", serial, "")
 			return err == nil && !v.byPort() && v.live() && s.current(v)

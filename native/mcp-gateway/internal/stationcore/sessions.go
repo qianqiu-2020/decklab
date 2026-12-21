@@ -182,6 +182,9 @@ func (s *Station) readTerminal(r request, v view) (object, error) {
 				return nil, err
 			}
 			reply["input_owner"] = status.InputOwner
+			if len(status.ChannelOwners) > 0 {
+				reply["channel_owners"] = status.ChannelOwners
+			}
 			if status.ReleasedLease != nil {
 				reply["released_lease"] = status.ReleasedLease
 			}

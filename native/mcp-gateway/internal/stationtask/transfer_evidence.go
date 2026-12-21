@@ -63,6 +63,10 @@ type transferResult struct {
 	SHA256            string           `json:"sha256"`
 	Transfer          transferEvidence `json:"transfer"`
 	ArtifactID        string           `json:"artifact_id"`
+	Overwrite         *bool            `json:"overwrite,omitempty"`
+	BootID            string           `json:"boot_id,omitempty"`
+	ReservationID     string           `json:"reservation_id,omitempty"`
+	LeaseGeneration   int64            `json:"lease_generation,omitempty"`
 	Name              string           `json:"name"`
 	SourceDevice      string           `json:"source_device"`
 	DestinationDevice string           `json:"destination_device"`
@@ -188,13 +192,20 @@ func decodeTransferResult(raw json.RawMessage, kind string, targets []transferTa
 		result.RateDiagnostics.SourceKiBS < 0 || result.RateDiagnostics.DestinationKiBS < 0 {
 		return nil
 	}
+	// Old uploads without a lease receipt remain readable. A bound upload
+	// must carry the complete set. Never infer evidence from defaults.
+	bound := result.Overwrite != nil || result.BootID != "" || result.ReservationID != "" || result.LeaseGeneration != 0
+	if bound && (kind != "file-upload" || result.Channel != "adb" || !artifactID.MatchString(result.ArtifactID) ||
+		result.Overwrite == nil || !rtcBootID.MatchString(result.BootID) || !boardLeaseID.MatchString(result.ReservationID) || result.LeaseGeneration <= 0) {
+		return nil
+	}
 	if kind == "file-download" {
 		if !artifactID.MatchString(result.ArtifactID) || result.Name == "" || result.Name != result.Transfer.Destination.Name ||
 			result.Path != result.Transfer.Source.Path || result.SourceDevice != "" || result.DestinationDevice != "" {
 			return nil
 		}
 	} else {
-		if result.ArtifactID != "" || result.Name != "" || result.Path != result.Transfer.Destination.Path {
+		if !bound && result.ArtifactID != "" || result.Name != "" || result.Path != result.Transfer.Destination.Path {
 			return nil
 		}
 		if kind == "file-copy" {

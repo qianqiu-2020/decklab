@@ -204,7 +204,7 @@ export function createTaskDrawer(options: TaskUIOptions) {
         return action('使用该账号重试', () => { if (matchesConnection()) options.retrySSH?.(task); }, !matchesConnection());
       }
       if (task.state !== 'completed') return null;
-      if (result.artifact_id) {
+      if (result.artifact_id && task.kind !== 'file-upload') {
         const download = '/api/artifact-download?id=' + encodeURIComponent(result.artifact_id)
           + '&key=' + encodeURIComponent(ctx.key) + (ctx.serial ? '&serial=' + encodeURIComponent(ctx.serial) : '');
         return h('a', {className:'log-download', download:result.name || '', href:download,

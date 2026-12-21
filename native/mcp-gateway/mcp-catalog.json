@@ -696,7 +696,7 @@
     },
     {
       "name": "start_visual_case_run",
-      "description": "Start a registered graphical case or stage. Supply the current attachment, local catalogue revision and a fresh 32-character lowercase hex run_id. Use desktop with a case_id for one case, post-setup without a case_id for login and desktop together. Owners and all-device or single-board maintainers can run one reviewed TitanX case with DeckLab locally on an already signed-in desktop with team-desktop, case_id TX-<id> and visual_sha256 from get_team_test_case. No remote plan is created. Match a migrated DeckLab GUI profile in the prerequisite to list_visual_cases: use team-setup for setup or team-login for a matching protected login action. To sign in before one desktop case use login-desktop (local) or team-login-desktop (team). For these sign-in stages require the saved account to allow MCP and pass login_account_revision from get_visual_login_account. Owners and maintainers may name a preferred_app for a selected desktop case if unspecified in the definition. Poll get_visual_case_run with the same ID after a lost receipt. A device grant can reuse its execution lease for one selected desktop case. Set camera_test_card only after confirming a connected camera aimed solely at the test card. For the same definition through TitanX use run_team_test_case instead. Do not switch engines if a receipt is lost. Optional desktop_transport=usb requires verified USB on supported team stages. Check desktop_connection for observed transport and boot ID.",
+      "description": "Start a registered graphical case or stage. Supply the current attachment, local catalogue revision and a fresh 32-character lowercase hex run_id. Use desktop with a case_id for one case, post-setup without a case_id for login and desktop together. Owners and all-device or single-board maintainers can run one reviewed TitanX case with DeckLab locally on an already signed-in desktop with team-desktop, case_id TX-<id> and visual_sha256 from get_team_test_case. No remote plan is created. Match a migrated DeckLab GUI profile in the prerequisite to list_visual_cases: use team-setup for setup or team-login for a matching protected login action. To sign in before one desktop case use login-desktop (local) or team-login-desktop (team). For these sign-in stages require the saved account to allow MCP and pass login_account_revision from get_visual_login_account. Owners and maintainers may name a preferred_app for a selected desktop case if unspecified in the definition. Poll get_visual_case_run with the same ID after a lost receipt. A device grant can reuse its execution lease for one selected desktop case. Set camera_test_card only after confirming a connected camera aimed solely at the test card. For the same definition through TitanX use run_team_test_case instead. Do not switch engines if a receipt is lost. Optional desktop_transport=usb requires verified USB on supported team stages or local login-desktop. Check desktop_connection for observed transport and boot ID.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -742,7 +742,7 @@
             "enum": [
               "usb"
             ],
-            "description": "Only team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
+            "description": "Only login-desktop, team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
             "title": "Desktop Transport"
           },
           "login_account_revision": {
@@ -1270,7 +1270,7 @@
     },
     {
       "name": "get_input_owner",
-      "description": "Read public input_owner (whole board) and channel_owners (lists by channel). With channel, input_owner selects the serial writer or your default or named ADB/SSH session. After a lost channel release reply, use the same channel and session_name to check released_lease. A null input_owner alone proves neither release nor board availability. Match the exact channel and generation before recovery. No secret or cross-platform reservation. Do not poll while reading logs.",
+      "description": "Read public input_owner (whole board) and channel_owners (lists by channel). With channel, input_owner selects the serial writer or your default or named ADB/SSH session. After a lost release reply, use the same board, channel and session_name if any to check released_lease in the same client. A null input_owner alone proves neither release nor board availability. Match the exact channel and generation before recovery. No secret or cross-platform reservation. Do not poll while reading logs.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -1462,7 +1462,7 @@
     },
     {
       "name": "release_board",
-      "description": "Release this caller's cached lease on the original board with its original scope, channel and optional session_name. Other sessions stay reserved. A lost reply keeps the proof pending confirmation. Only supply process_stopped_confirmed=true with a reason after the operator confirms execution stopped. For lost proof, inspect get_input_owner before considering recover_board_lease.",
+      "description": "Release this caller's cached lease on the original board with its original scope, channel and optional session_name. Check released_lease (serial, id, generation) against the original claim when present. Other sessions stay reserved. A lost reply keeps the proof pending confirmation. Only supply process_stopped_confirmed=true with a reason after the operator confirms execution stopped. For lost proof, inspect get_input_owner before considering recover_board_lease.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -3580,7 +3580,7 @@
     },
     {
       "name": "get_team_test_case",
-      "description": "Read prerequisites, steps and review status. Use the catalogue case_id from list_team_test_cases or get_team_test_round, never a plan-specific task_case_id. Supply device and connection_id to check the board mapping and desktop access. For a personal ai_visual case review every step and the expected outcomes before passing visual_sha256 to run_team_test_case. For personal pc scripts, review the approved script in the authoring tools (view=script) and check content_sha against script_sha256. For a reviewed personal ai_visual case, choose run_team_test_case (TitanX plan) or start_visual_case_run (DeckLab local, stage=team-desktop, case_id=TX-<id>, revision from list_visual_cases). Use the same visual_sha256. For migrated setup or login cases use the matching team stage from start_visual_case_run.",
+      "description": "Read prerequisites, steps and review status. Use the catalogue case_id from list_team_test_cases or get_team_test_round, never a plan-specific task_case_id. Supply device and connection_id to check the board mapping and desktop access. For a personal ai_visual case review every step and the expected outcomes before passing visual_sha256 to run_team_test_case. For personal pc scripts, review the approved script in the authoring tools (view=script) and check content_sha against script_sha256. For a reviewed personal ai_visual case, choose run_team_test_case (TitanX plan) or start_visual_case_run (DeckLab local, stage=team-desktop, case_id=TX-<id>, revision from list_visual_cases). Use the same visual_sha256. For migrated setup or login cases use the matching team stage from start_visual_case_run. projects_explicit=false means the project list is inherited, not an explicit assignment. Review required_system and required_desktop when present. They are eligibility checks, not proof of the installed OS or a successful run.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -3626,7 +3626,7 @@
     },
     {
       "name": "get_team_test_case_authoring",
-      "description": "Read TitanX authoring data. Authors can read options, case, guide and their own receipt. Debuggers can also read personal devices, script and their own verification. Owners and maintainers can read all views including reviewers. Single-board maintainers use source=personal for devices and the original request_id with verify_id for verification. Use view=options for labels and projects or view=guide for shell rules and commit. Pass only view for options, guide or reviewers. Use case_code for case (definition and revision), script (current script) and verification (status and merge). Use devices for verification targets or receipt for a write. Only merge_status=merged confirms a merge. With the submission request_id and verify_id, wait for script_sync=ready before running. For different, missing or unknown recheck the same verification later, never resubmit. Keep reviewer data private.",
+      "description": "Read TitanX authoring data. Authors can read options, case, guide and their own receipt. Debuggers can also read personal devices, script and their own verification. Owners and maintainers can read all views including reviewers. Single-board maintainers use source=personal for devices and the original request_id with verify_id for verification. Use view=options for labels and projects or view=guide for shell rules and commit. Pass only view for options, guide or reviewers. Use case_code for case (definition and revision), script (current script) and verification (status and merge). Use devices for verification targets or receipt for a write. Only merge_status=merged confirms a merge. With the submission request_id and verify_id, wait for script_sync=ready before running. For different, missing or unknown recheck the same verification later, never resubmit. Keep reviewer data private. For maintainers, view=devices reports debian_release_template, plan_temporary_upload and team_round_status_only when supported. Use status_only for round pages only on explicit true.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -4448,7 +4448,7 @@
     },
     {
       "name": "run_test_plan",
-      "description": "Preview saved cases, OS checks and optional full flashes without writes. Start with the identical plan, per-board review and unique request_id. For multiple boards use targets. Identical previews share top-level steps. A missing reply never authorizes reissue. Follow the parent with get_task(compact=true, until=\"terminal\", wait_seconds=45). Use compact=false for steps and child IDs. Cancellation stops subsequent steps. dispatch_check and directory_retries track pre-dispatch checks of the original board and grant (up to two extra reads, no command replay). Only confirmed unissued transport failures may switch routes. For supported visual steps set desktop_transport=usb to require USB. Check report[].desktop_connection for the actual session. Adjacent team-login and team-login-desktop steps require no existing user desktop at the start. Review session_handoff (verify-empty, lock or logout) and check session_handoff_confirmed, desktop_cleanup_confirmed and lease_released.",
+      "description": "Preview saved cases, OS checks and optional full flashes without writes. Start with the identical plan, per-board review and unique request_id. For multiple boards use targets. Identical previews share top-level steps. A missing reply never authorizes reissue. Follow the parent with get_task(compact=true, until=\"terminal\", wait_seconds=45). Use compact=false for steps and child IDs. Cancellation stops subsequent tests. A reviewed temporary_upload cleanup may still run once after confirmed preparation and stop. Check its separate report row and lease_released. dispatch_check and directory_retries track pre-dispatch checks of the original board and grant (up to two extra reads, no command replay). Only confirmed unissued transport failures may switch routes. For supported visual steps set desktop_transport=usb to require USB. Check report[].desktop_connection for the actual session. Adjacent team-login, team-login-desktop and login-desktop steps require no existing user desktop at the start. Review session_handoff (verify-empty, lock or logout) and check session_handoff_confirmed, desktop_cleanup_confirmed and lease_released. For one board, action=template and template.id=debian-release read pinned references and coverage. This does not run, approve or flash. Check the candidate, required tools and selected project before preview. Input kind=mixed expands saved script and AI steps.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -4463,7 +4463,8 @@
             "type": "string",
             "enum": [
               "preview",
-              "start"
+              "start",
+              "template"
             ],
             "default": "preview"
           },
@@ -4540,9 +4541,10 @@
                         "visual",
                         "check",
                         "flash",
-                        "pc"
+                        "pc",
+                        "mixed"
                       ],
-                      "description": "titanx: published case (PC script or visual requires reviewed SHA). local: board runner. shell: saved commands with routing. visual: DeckLab desktop AI. check: match systems. flash: prepared full image on explicit disk, resets after write. pc: saved offline host script by case_id and case_revision. Supports bounded Shell conditions, echo, printf and literal case-cli exec --channel uart|adb|ssh -- 'command'. No host files or external programs."
+                      "description": "titanx: published case (PC script or visual requires reviewed SHA). local: board runner. shell: saved commands with routing. visual: DeckLab desktop AI. check: match systems. flash: prepared full image on explicit disk, resets after write. pc: saved offline host script by case_id and case_revision. Supports bounded Shell conditions, echo, printf and literal case-cli exec --channel uart|adb|ssh -- 'command'. No host files or external programs. mixed: use only a saved mixed case_id and case_revision. Preview expands its local steps."
                     },
                     "case_id": {
                       "type": "string",
@@ -4559,7 +4561,7 @@
                     "case_revision": {
                       "type": "integer",
                       "minimum": 1,
-                      "description": "Pin saved Shell revision for local or shell."
+                      "description": "Pin a saved local, shell, pc or mixed case."
                     },
                     "rounds": {
                       "type": "integer",
@@ -4598,7 +4600,7 @@
                       "enum": [
                         "usb"
                       ],
-                      "description": "For a visual step only. Only team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
+                      "description": "For a visual step only. Only login-desktop, team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
                       "title": "Desktop Transport"
                     },
                     "catalogue_revision": {
@@ -4669,6 +4671,36 @@
                       "type": "string",
                       "pattern": "^[0-9a-f]{64}$",
                       "description": "Optional pin for target=board only, from get_team_test_case case.script_sha256. Does not authorize a PC script."
+                    },
+                    "temporary_upload": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Only when devices.plan_temporary_upload=true. Reference one non-overwriting ADB upload to /run/decklab-<request_id>. Place on a one-round personal board script between the pinned ADB prepare and cleanup cases. The reviewed cleanup can run once after a confirmed stop, including failure or cancellation.",
+                      "properties": {
+                        "request_id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{32}$"
+                        },
+                        "sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "size": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1073741824
+                        },
+                        "boot_id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                        }
+                      },
+                      "required": [
+                        "request_id",
+                        "sha256",
+                        "size",
+                        "boot_id"
+                      ]
                     }
                   },
                   "required": [
@@ -4685,11 +4717,90 @@
           "confirm_flash": {
             "type": "boolean",
             "description": "Only after explicit authorization to overwrite every reviewed disk."
+          },
+          "template": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "enum": [
+                  "debian-release"
+                ]
+              },
+              "chip": {
+                "type": "string",
+                "enum": [
+                  "K1",
+                  "K3"
+                ]
+              },
+              "suite": {
+                "type": "string",
+                "enum": [
+                  "check",
+                  "smoke",
+                  "reboot",
+                  "suspend",
+                  "aging",
+                  "release",
+                  "setup",
+                  "login",
+                  "desktop",
+                  "local-desktop"
+                ]
+              },
+              "verify_case": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "case_id": {
+                    "type": "string",
+                    "pattern": "^shell-[0-9a-f]{24}$"
+                  },
+                  "case_revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "case_id",
+                  "case_revision"
+                ],
+                "description": "Saved and reviewed candidate verification via ADB. Omit only for planning or debugging."
+              },
+              "rounds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 500,
+                "description": "Only for reboot, suspend, aging, release. Defaults to 500 per selected long test."
+              },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^(SYS|GUI)-[0-9]{2}$"
+                },
+                "minItems": 1,
+                "maxItems": 28,
+                "uniqueItems": true,
+                "description": "Ordered subset within one smoke or graphical phase, e.g. SYS-09 or GUI-08."
+              },
+              "desktop_transport": {
+                "type": "string",
+                "enum": [
+                  "usb"
+                ],
+                "description": "Only for setup, login, desktop or local-desktop."
+              }
+            },
+            "required": [
+              "id",
+              "chip",
+              "suite"
+            ]
           }
         },
-        "required": [
-          "plan"
-        ],
         "if": {
           "required": [
             "targets"
@@ -4699,7 +4810,76 @@
           "required": [
             "device",
             "connection_id"
-          ]
+          ],
+          "if": {
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "enum": [
+                  "template"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "template"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "plan"
+                  ]
+                },
+                {
+                  "required": [
+                    "request_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "review"
+                  ]
+                },
+                {
+                  "required": [
+                    "confirm_flash"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "plan"
+            ],
+            "not": {
+              "required": [
+                "template"
+              ]
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "plan"
+          ],
+          "properties": {
+            "action": {
+              "enum": [
+                "preview",
+                "start"
+              ]
+            }
+          },
+          "not": {
+            "required": [
+              "template"
+            ]
+          }
         }
       },
       "outputSchema": {
@@ -4710,7 +4890,7 @@
     },
     {
       "name": "list_local_test_cases",
-      "description": "List saved Shell cases and revisions. Specify device and connection_id for current availability. A port-mode connection lists only serial Shell cases. Connection grants require device. Owners and all-device or single-board maintainers can read and change shared offline definitions. target=pc runs on the workstation using run_test_plan kind=pc. Full scripts and descriptive steps are returned to authorized editors.",
+      "description": "List saved board scripts, host scripts and mixed cases with revisions. Specify device and connection_id for current availability. Port mode only lists serial Shell cases.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -4780,7 +4960,7 @@
     },
     {
       "name": "save_local_test_case",
-      "description": "Save or edit a local TitanX case without contacting TitanX. Specify commands (legacy board command/expected literal pairs) OR one UTF-8 script, up to 8192 bytes. Optional step_pairs describe the definition, not executable assertions. target=pc needs # @case.target pc in the first 20 lines. Preview and debug it with run_test_plan kind=pc. Timeout is seconds per round. Edits need case_id and revision. Requires owner or maintainer. Saving never runs, publishes, or grants access.",
+      "description": "Save or edit a local TitanX case without contacting TitanX. Specify commands (legacy board command/expected literal pairs) OR one UTF-8 script, up to 8192 bytes. Optional step_pairs describe the definition, not executable assertions. target=pc needs # @case.target pc in the first 20 lines. Preview and debug it with run_test_plan kind=pc. Timeout is seconds per round. Edits need case_id and revision. Requires owner or maintainer. Saving never runs, publishes, or grants access. For target=mixed provide steps instead of commands, script or timeout. Run via run_test_plan kind=mixed. Do not publish a mixed case as a single TitanX execution mode.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -4842,7 +5022,8 @@
             "type": "string",
             "enum": [
               "board",
-              "pc"
+              "pc",
+              "mixed"
             ],
             "default": "board"
           },
@@ -4871,14 +5052,164 @@
               ],
               "additionalProperties": false
             }
+          },
+          "steps": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "local",
+                    "pc",
+                    "shell",
+                    "visual"
+                  ]
+                },
+                "case_id": {
+                  "type": "string",
+                  "description": "Saved script ID or local visual ID."
+                },
+                "case_revision": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Pin a saved local, shell or pc script."
+                },
+                "rounds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000
+                },
+                "stage": {
+                  "type": "string",
+                  "enum": [
+                    "desktop",
+                    "setup",
+                    "login",
+                    "login-desktop"
+                  ]
+                },
+                "catalogue_revision": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "revision from list_visual_cases."
+                },
+                "systems": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 12,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+                  },
+                  "description": "Allowed OS IDs. Checked before this step. Required for check."
+                },
+                "channels": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 3,
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "adb",
+                      "ssh",
+                      "serial"
+                    ]
+                  },
+                  "uniqueItems": true,
+                  "description": "Ordered alternatives for shell commands and OS checks only. Default adb, ssh, serial. One item fixes the route."
+                },
+                "retries": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3
+                },
+                "wait_seconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 600
+                },
+                "desktop_transport": {
+                  "type": "string",
+                  "enum": [
+                    "usb"
+                  ],
+                  "description": "Only for local login-desktop, require verified USB."
+                }
+              },
+              "required": [
+                "kind",
+                "case_id"
+              ]
+            },
+            "description": "For target=mixed only. Ordered local references with at least one script and one visual step. Pin each script revision and the visual catalogue revision."
           }
         },
         "additionalProperties": false,
         "title": "save_local_test_caseArguments",
         "required": [
-          "name",
-          "timeout"
-        ]
+          "name"
+        ],
+        "if": {
+          "required": [
+            "target"
+          ],
+          "properties": {
+            "target": {
+              "enum": [
+                "mixed"
+              ]
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "steps"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "commands"
+                ]
+              },
+              {
+                "required": [
+                  "script"
+                ]
+              },
+              {
+                "required": [
+                  "timeout"
+                ]
+              },
+              {
+                "required": [
+                  "prerequisite"
+                ]
+              },
+              {
+                "required": [
+                  "step_pairs"
+                ]
+              }
+            ]
+          }
+        },
+        "else": {
+          "required": [
+            "timeout"
+          ],
+          "not": {
+            "required": [
+              "steps"
+            ]
+          }
+        }
       },
       "outputSchema": {
         "type": "object",
@@ -4888,7 +5219,7 @@
     },
     {
       "name": "delete_local_test_case",
-      "description": "Delete a saved Shell case at the given revision. Existing run records remain available. Requires owner, all-device or single-board maintainer access.",
+      "description": "Delete a saved board, PC or mixed case at the given revision. Existing run records remain available. Requires owner, all-device or single-board maintainer access.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -4922,7 +5253,7 @@
     },
     {
       "name": "run_local_test_case",
-      "description": "Run a local case. Default board mode runs as root and can suspend or reboot. Choose rounds or seconds and include case_revision for saved Shell cases. channel=serial runs a saved Shell case once in the logged-in shell on a port-mode connection. Supply case_revision, omit seconds and leases. Track each task with get_task. For a batch, replace single-target fields with targets=[{device,connection_id,request_id}]. Use distinct request IDs and poll get_task per result. For a local PC script use run_test_plan with kind=pc.",
+      "description": "Run a local case. Default board mode runs as root and can suspend or reboot. Choose rounds or seconds and include case_revision for saved Shell cases. channel=serial runs a saved Shell case once in the logged-in shell on a port-mode connection. Supply case_revision, omit seconds and leases. Track each task with get_task. For a batch, replace single-target fields with targets=[{device,connection_id,request_id}]. Use distinct request IDs and poll get_task per result. For local PC or mixed cases use run_test_plan with kind=pc or kind=mixed.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -5985,7 +6316,7 @@
     },
     {
       "name": "cancel_task",
-      "description": "Request cancellation by task_id. Poll get_task until terminal. Only task.cancel_effective=true confirms cancellation. Check recovery and write results before reuse. Cancellation cannot undo writes.",
+      "description": "Request cancellation by task_id. Poll get_task until terminal. Only task.cancel_effective=true confirms cancellation. Check recovery and write results before reuse. Cancellation cannot undo writes. A reviewed temporary_upload cleanup may still finish after a confirmed stop. Check its own row.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,

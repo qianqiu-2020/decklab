@@ -16,6 +16,7 @@ import (
 // desktop login is bound to the review without being stored in a task.
 type PlanReview struct {
 	Items         []Object
+	groups        map[int]MixedStep
 	wiring, login string
 }
 
@@ -46,7 +47,7 @@ func (s *Session) planReference(ctx context.Context, a Attachment, step CaseStep
 		if item == nil || revision != step.Revision {
 			return nil, errors.New("用例已删除或版本已变更")
 		}
-		if (item["target"] == "pc") != (step.Kind == "pc") {
+		if item["kind"] == "mixed" || (item["target"] == "pc") != (step.Kind == "pc") {
 			return nil, errors.New("用例执行位置与预检不符")
 		}
 		if step.Kind == "shell" {
@@ -62,23 +63,9 @@ func (s *Session) planReference(ctx context.Context, a Attachment, step CaseStep
 		}
 		return item, nil
 	}
-	id := strings.TrimPrefix(step.CaseID, "TX-")
-	q := Object{"view": "detail", "id": id}
-	if step.CaseCode != "" {
-		q["case_code"] = step.CaseCode
-	}
-	reply, e := s.Get(ctx, a, "/api/team-test-cases", q)
-	item := obj(reply, "case")
-	if e != nil || item == nil || fmt.Sprint(item["id"]) != id || step.CaseCode != "" && item["code"] != step.CaseCode {
-		return nil, errors.New("无法核对 TitanX 用例，请检查 case_id、case_code 和用例访问权限")
-	}
-	if step.DesktopTransport != "" && (reply["configured"] != true || reply["mapped"] != true || item["personal"] != true ||
-		item["target"] != "desktop" || item["execution_mode"] != "ai_visual" || item["runnable"] != true ||
-		item["desktop_access"] != "allowed" || item["desktop_usb_available"] != true) {
-		return nil, errors.New("请核对团队图形用例、当前板卡的 USB 桌面支持和 AI 桌面授权")
-	}
-	if step.Kind == "titanx" && (item["runnable"] != true || reply["mapped"] == false) {
-		return nil, errors.New("请核对 TitanX 板卡接入、自动化和评审状态")
+	item, err := s.readPlanTeam(ctx, a, step)
+	if err != nil {
+		return nil, err
 	}
 	if step.Kind == "titanx" {
 		if step.Rounds > 100 && (item["personal"] != true || item["execution_mode"] != "script") {
@@ -115,6 +102,35 @@ func (s *Session) planReference(ctx context.Context, a Attachment, step CaseStep
 	return item, nil
 }
 
+func (s *Session) readPlanTeam(ctx context.Context, a Attachment, step CaseStep) (Object, error) {
+	id := strings.TrimPrefix(step.CaseID, "TX-")
+	q := Object{"view": "detail", "id": id}
+	if step.CaseCode != "" {
+		q["case_code"] = step.CaseCode
+	}
+	reply, e := s.Get(ctx, a, "/api/team-test-cases", q)
+	item := obj(reply, "case")
+	if e != nil || item == nil || fmt.Sprint(item["id"]) != id || step.CaseCode != "" && item["code"] != step.CaseCode {
+		return nil, errors.New("无法核对 TitanX 用例，请检查 case_id、case_code 和用例访问权限")
+	}
+	project := step.Project
+	if project == "" && step.Kind == "titanx" {
+		project = str(item, "project")
+	}
+	if item["projects_explicit"] == false && stationcases.RequiresDebian(item, project) {
+		return nil, errors.New("Debian 用例需要已评审的显式项目归属")
+	}
+	if step.DesktopTransport != "" && (reply["configured"] != true || reply["mapped"] != true || item["personal"] != true ||
+		item["target"] != "desktop" || item["execution_mode"] != "ai_visual" || item["runnable"] != true ||
+		item["desktop_access"] != "allowed" || item["desktop_usb_available"] != true) {
+		return nil, errors.New("请核对团队图形用例、当前板卡的 USB 桌面支持和 AI 桌面授权")
+	}
+	if step.Kind == "titanx" && (item["runnable"] != true || reply["mapped"] == false) {
+		return nil, errors.New("请核对 TitanX 板卡接入、自动化和评审状态")
+	}
+	return item, nil
+}
+
 func shellCommands(item Object) []Object {
 	var commands []Object
 	for _, raw := range list(item, "commands") {
@@ -125,10 +141,6 @@ func shellCommands(item Object) []Object {
 		commands = []Object{{"command": item["script"]}}
 	}
 	return commands
-}
-
-func (c CaseStep) loginRequired() bool {
-	return c.Stage == "login-desktop" || c.Stage == "team-login-desktop" || c.Stage == "team-login"
 }
 
 func (p CasePlan) loginStage(i int) string {
@@ -164,6 +176,9 @@ func (s *Session) reviewFlash(ctx context.Context, a Attachment, c CaseStep, r *
 // USB mode change or remote plan is created by a review.
 func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (PlanReview, error) {
 	var r PlanReview
+	if err := plan.validateUploads(); err != nil {
+		return r, err
+	}
 	var visual, account Object
 	calls := 0
 	for i, step := range plan.Steps {
@@ -181,6 +196,9 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 			}
 			if err != nil || visual["revision"] != step.Catalog {
 				return r, fmt.Errorf("第 %d 步的桌面用例目录已变化，请重新选择", i+1)
+			}
+			if step.Stage == "login-desktop" && (step.DesktopTransport != "" || plan.loginStage(i-1) != "" || plan.loginStage(i+1) != "") && visual["local_login_sequence_supported"] != true {
+				return r, fmt.Errorf("第 %d 步需要支持本机专用桌面交接的执行器", i+1)
 			}
 			if step.DesktopTransport != "" && (!s.managesCases() || visual["desktop_usb_supported"] != true) {
 				return r, fmt.Errorf("第 %d 步需要支持 USB 桌面的执行器和板卡维护权限", i+1)
@@ -206,7 +224,7 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 			if err == nil && profile["fixture_available"] == false {
 				err = fmt.Errorf("工位缺少可用的媒体样例 %s，请先核对安装", str(profile, "fixture"))
 			}
-			if err == nil && step.loginRequired() && r.login == "" {
+			if err == nil && step.LoginRequired() && r.login == "" {
 				account, err = s.Visual(ctx, "get_visual_login_account", Object{"device": a.Key, "connection_id": a.Connection})
 				r.login = str(account, "revision")
 				if err != nil || !revisionHash.MatchString(r.login) {
@@ -226,7 +244,7 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 				}
 				handoff = stationcases.LoginHandoff(action, plan.loginStage(i+1))
 			}
-			if err == nil && step.DesktopTransport != "" && step.loginRequired() && account["can_start_login"] != true {
+			if err == nil && step.DesktopTransport != "" && step.LoginRequired() && account["can_start_login"] != true {
 				err = errors.New("请核对本板的专用登录账号和调用者的登录授权")
 			}
 		default:
@@ -257,13 +275,19 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 		if calls > maxPlanAttempts {
 			return r, fmt.Errorf("计划至少需下发 %d 次，已超过 %d 次上限，请拆分", calls, maxPlanAttempts)
 		}
-		summary := fields(row, []string{"name", "title", "personal", "target", "code", "project", "execution_mode", "script_sha256", "visual_sha256", "revision", "image", "firmware", "wiring_revision", "target_storage", "verify", "skip_ec", "channels", "script_channels"})
+		summary := fields(row, []string{"name", "title", "personal", "target", "code", "project", "required_system", "required_desktop", "execution_mode", "script_sha256", "visual_sha256", "revision", "image", "firmware", "wiring_revision", "target_storage", "verify", "skip_ec", "channels", "script_channels"})
 		summary["kind"] = step.Kind
+		if step.CaseID != "" {
+			summary["case_id"] = step.CaseID
+		}
 		switch step.Kind {
 		case "local", "shell":
 			summary["target"] = "board"
 		case "visual":
 			summary["target"], summary["stage"] = "desktop", step.Stage
+			if profile["required_system"] == "debian" {
+				summary["required_system"], summary["required_desktop"] = "debian", "gnome"
+			}
 			if handoff != "" {
 				summary["session_handoff"] = handoff
 			}
@@ -275,7 +299,10 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 			}
 		}
 		if step.Kind == "shell" || len(step.Systems) > 0 {
-			summary["routes"] = step.lanes()
+			summary["routes"] = step.Lanes()
+		}
+		if err := plan.temporaryStep(i).review(row, summary); err != nil {
+			return r, fmt.Errorf("第 %d 步，%w", i+1, err)
 		}
 		r.Items = append(r.Items, summary)
 	}

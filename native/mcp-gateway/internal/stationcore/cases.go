@@ -66,6 +66,14 @@ func builtins(definitions bool) []object {
 }
 func caseItem(item stationtask.BoardCase, definitions bool) object {
 	row := object{"id": item.ID, "kind": "shell", "name": item.Name, "timeout": item.Timeout, "revision": item.Revision}
+	if strings.HasPrefix(item.ID, "mixed-") {
+		delete(row, "timeout")
+		row["kind"], row["target"] = "mixed", "mixed"
+		if definitions {
+			row["steps"] = item.Commands
+		}
+		return row
+	}
 	row["target"] = "board"
 	if strings.HasPrefix(item.ID, "pc-") {
 		row["target"] = "pc"
@@ -86,7 +94,7 @@ func caseMutation(data object) (stationtask.LibraryRequest, error) {
 	bad := problem(400, "无法识别用例字段")
 	deleting := data["action"] == "delete"
 	for k := range data {
-		if k == "id" || k == "revision" || k == "actor" || deleting && k == "action" || !deleting && slices.Contains([]string{"name", "script", "commands", "timeout", "target", "prerequisite", "step_pairs"}, k) {
+		if k == "steps" && data["target"] == "mixed" && !deleting || k == "id" || k == "revision" || k == "actor" || deleting && k == "action" || !deleting && slices.Contains([]string{"name", "script", "commands", "timeout", "target", "prerequisite", "step_pairs"}, k) {
 			continue
 		}
 		return q, bad
@@ -108,6 +116,20 @@ func caseMutation(data object) (stationtask.LibraryRequest, error) {
 		return q, bad
 	}
 	name = strings.TrimSpace(name)
+	if data["target"] == "mixed" {
+		for _, key := range []string{"timeout", "commands", "script", "prerequisite", "step_pairs"} {
+			if _, ok := data[key]; ok {
+				return q, bad
+			}
+		}
+		plan, err := stationcases.ParseMixedCase(name, data["steps"])
+		if err != nil {
+			return q, problem(400, err.Error())
+		}
+		q.Action, q.Name, q.Target = "save", &name, "mixed"
+		q.Steps, err = json.Marshal(plan.Steps)
+		return q, err
+	}
 	timeout, e := intField(data, "timeout", 0, 1, 180)
 	if e != nil || timeout == 0 {
 		return q, bad
@@ -234,6 +256,11 @@ func (s *Station) cases(r request) (int, object, error) {
 		} else {
 			reply, err = s.teamAuthoring.Read(r.ctx, p, s.config.workbench, r.q)
 		}
+		if err == nil && reply != nil && r.data == nil && r.q.Get("action") == "devices" && r.managesCases() {
+			index, e := stationcases.InstalledReleaseIndex(s.config.Base, s.config.BundleRoot)
+			reply["debian_release_template"] = e == nil && index != nil
+			reply["plan_temporary_upload"] = true
+		}
 		return 200, reply, caseError(err)
 	}
 	manageLocal := r.managesCases()
@@ -296,7 +323,7 @@ func (s *Station) cases(r request) (int, object, error) {
 		rows = rows[:0]
 	}
 	for _, item := range *reply.Cases {
-		if !port || !strings.HasPrefix(item.ID, "pc-") {
+		if !port && (manageLocal || !strings.HasPrefix(item.ID, "mixed-")) || port && strings.HasPrefix(item.ID, "shell-") {
 			rows = append(rows, caseItem(item, manageLocal))
 		}
 	}

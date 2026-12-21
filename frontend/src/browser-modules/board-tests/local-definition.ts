@@ -1,4 +1,5 @@
 import {readScriptFile, scriptTarget} from './team-author-model';
+import {conditionText,routeText,stepName,type Step} from './case-plan-model';
 import {Steps, type CaseStep} from './case-components';
 
 const {h, render:mount, Fragment} = window.preact;
@@ -20,7 +21,7 @@ export interface Case extends Draft {
   name: string;
   kind: string;
   description?: string;
-  steps?: string[];
+  steps?: (string|Step)[];
   mechanisms?: string[];
 }
 
@@ -57,7 +58,9 @@ function DefinitionView({item,serialOnly}: {item: Case; serialOnly:boolean}) {
     item.prerequisite && h('p',{'data-i18n-ignore':''},item.prerequisite),
     item.step_pairs?.length ? h(Steps,{id:'board-tests-case-steps',items:item.step_pairs}) :
       shell ? !raw && h(Steps, {id:'board-tests-case-steps',shell,items:item.commands || []}) :
-        h('ol', {id:'board-tests-case-steps'}, item.steps?.map((step, index) => h('li', {key:index}, step))),
+        h('ol', {id:'board-tests-case-steps'}, item.steps?.map((step, index) => h('li', {key:index}, typeof step==='string' ? step :
+          h(Fragment,null,h('strong',null,stepName(step),' ',step.case_revision && 'v'+step.case_revision),
+            h('p',null,routeText(step),' · ',conditionText(step)))))),
     h('details', {class:'case-extras', hidden:!item.script,open:raw},
       h('summary', {id:'board-tests-trigger-title'}, shell ? '查看完整 Shell 脚本' : '查看板端命令'),
       h('pre', {id:'board-tests-case-script', 'data-i18n-ignore':''}, item.script)),

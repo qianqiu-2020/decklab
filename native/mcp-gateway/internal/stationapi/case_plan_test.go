@@ -28,10 +28,15 @@ func planChild(m Object, n int) Object {
 
 func runFixturePlan(t *testing.T, s *Session, plan CasePlan, stop int) Object {
 	t.Helper()
+	plan, groups, e := s.ExpandPlan(t.Context(), plan)
+	if e != nil {
+		t.Fatal(e)
+	}
 	reviewed, e := s.ReviewPlan(t.Context(), recipeBoard, plan)
 	if e != nil {
 		t.Fatal(e)
 	}
+	reviewed.LinkMixed(groups)
 	var final Object
 	calls := 0
 	s.ExecutePlan(recipeBoard, "dddddddddddddddddddddddd", plan, reviewed, func(data Object) (bool, error) {
@@ -54,6 +59,10 @@ func TestCasePlanTransport(t *testing.T) {
 		mode, want, commands string
 	}{
 		{"auto", "completed", "adb serial serial"},
+		{"mixed", "completed", "adb adb desktop"},
+		{"mixed-edited", "failed", "adb adb"},
+		{"mixed-unknown", "interrupted", "adb"},
+		{"mixed-cancel", "cancelled", ""},
 		{"pc", "completed", "serial adb"},
 		{"pc-unknown", "interrupted", "serial"},
 		{"pc-redacted", "failed", "serial"},
@@ -98,6 +107,18 @@ func TestCasePlanTransport(t *testing.T) {
 					}
 				}
 				switch r.URL.Path {
+				case "/api/visual-case-catalog":
+					answer(Object{"revision": mixedFixture()[1].Catalog, "cases": []Object{{"id": "screen", "session": "desktop", "title": "observe"}}})
+				case visualRunPath:
+					if r.Method != http.MethodPost || len(log) != 2 || released != 1 || m["case_id"] != "screen" {
+						t.Error("desktop ran before command release", log, released)
+					}
+					log = append(log, "desktop")
+					out := pick(m, "stage", "run_id", "case_id", "revision", "camera_test_card")
+					out["board"] = Object{"key": "demo", "serial": "board", "connection_id": "link"}
+					out["state"], out["lease_released"], out["desktop_cleanup_confirmed"] = "completed", true, true
+					out["results"] = []Object{{"id": "screen", "verdict": "PASS"}}
+					answer(out)
 				case "/api/devices":
 					before := tc.mode == "directory-before-intent" || tc.mode == "directory-then-lost" || tc.mode == "directory-expired"
 					if claims == 1 && (before && degraded == 0 || tc.mode == "directory-after-command" && len(log) == 1) {
@@ -142,8 +163,16 @@ case-cli exec --channel adb -- 'second'
 					if tc.mode == "directory-expired" {
 						timeout = 1
 					}
-					answer(Object{"cases": []Object{{"id": recipeShell, "revision": 2, "name": "portable", "timeout": timeout, "commands": []Object{
-						{"command": "first", "expected": "fixture-output"}, {"command": "second"}}}}})
+					cases := []Object{{"id": recipeShell, "revision": 2, "name": "portable", "timeout": timeout, "commands": []Object{
+						{"command": "first", "expected": "fixture-output"}, {"command": "second"}}}}
+					if strings.HasPrefix(tc.mode, "mixed") {
+						revision := 1
+						if tc.mode == "mixed-edited" && released > 0 {
+							revision++
+						}
+						cases = append(cases, Object{"id": recipeMixed, "kind": "mixed", "name": "open and observe", "revision": revision, "steps": mixedFixture()})
+					}
+					answer(Object{"cases": cases})
 				case "/api/task":
 					lookup++
 					if r.URL.Query().Get("request_id") != original["request_id"] {
@@ -192,7 +221,7 @@ case-cli exec --channel adb -- 'second'
 							w.WriteHeader(403)
 							answer(Object{"code": "transport-unavailable", "outcome": "not-issued"})
 							return
-						case "pc-unknown", "outcome":
+						case "pc-unknown", "outcome", "mixed-unknown":
 							original["outcome"] = "unknown"
 						case "no-proof":
 							delete(receipt, "exit_code")
@@ -230,7 +259,7 @@ case-cli exec --channel adb -- 'second'
 				step.Systems = []string{"other", "demo"}
 			case "unsupported-os":
 				step.Systems = []string{"other"}
-			case "pc-cancel", "cancel":
+			case "pc-cancel", "cancel", "mixed-cancel":
 				stop = 2
 			case "stop-retry":
 				step.Channels = []string{"adb"}
@@ -238,7 +267,20 @@ case-cli exec --channel adb -- 'second'
 				step.Retries = 2
 				stop = 3
 			}
+			mixed := strings.HasPrefix(tc.mode, "mixed")
+			if mixed {
+				step = CaseStep{Kind: "mixed", CaseID: recipeMixed, Revision: 1}
+			}
 			final := runFixturePlan(t, s, CasePlan{Name: "sample", Steps: []CaseStep{step}}, stop)
+			if mixed {
+				for i, raw := range list(final, "report") {
+					row := raw.(Object)
+					n, _ := number64(row, "mixed_step")
+					if row["mixed_id"] != recipeMixed || n != int64(i+1) || row["case_id"] != mixedFixture()[i].CaseID {
+						t.Fatal("missing parent or child reference", row)
+					}
+				}
+			}
 			if final["state"] != tc.want || strings.Join(log, " ") != tc.commands || claims == 0 || claims != released {
 				t.Fatalf("lanes %v claims %v releases %v result %v", log, claims, released, final)
 			}
@@ -438,6 +480,12 @@ func TestPlanScriptAndDesktop(t *testing.T) {
 					visual["desktop_cleanup_confirmed"] = tc.mode != "cleanup"
 					outcome := Object{"id": body["case_id"], "verdict": "PASS"}
 					visual["results"] = []Object{outcome}
+					if tc.mode == "login" {
+						visual["cases"] = []Object{{"id": "login", "login_action": "sign-in", "session": "login"}, {"id": body["case_id"], "session": "desktop"}}
+						visual["results"] = []Object{{"id": "login", "verdict": "PASS"}, outcome}
+						visual["login"] = Object{"executor": "GNOME", "boot_id": "test-boot", "desktop_cleanup_confirmed": true,
+							"desktop_handoff": Object{"boot_id": "test-boot", "session": "g2"}}
+					}
 					if strings.HasPrefix(tc.mode, "team-") {
 						if body["visual_sha256"] != digest || body["case_id"] != "TX-22" || body["case_code"] != "REF-22" {
 							t.Error("missing team definition")

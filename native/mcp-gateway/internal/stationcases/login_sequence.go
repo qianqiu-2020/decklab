@@ -23,7 +23,7 @@ func PlanLogin(ctx context.Context) (LoginSequence, bool) {
 }
 
 func LoginStage(stage string) bool {
-	return stage == "team-login" || stage == "team-login-desktop"
+	return stage == "team-login" || stage == "team-login-desktop" || stage == "login-desktop"
 }
 
 // A rejected password must leave no user session. A subsequent dedicated

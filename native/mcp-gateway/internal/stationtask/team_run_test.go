@@ -507,3 +507,78 @@ func TestPersonalPlanCancellationStopsBeforeIssueOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestTeamRunKeepsCheckedEnvironment(t *testing.T) {
+	conn, req, _ := teamFixture(t)
+	req.PlatformDevice = "pc-example:4"
+	if _, err := teamRunJournal(t.Context(), conn, req); err != nil {
+		t.Fatal(err)
+	}
+	teamAction(t, conn, req, "claim", nil)
+	extras := fmt.Sprintf(`,"personal":true,"target":"board","script_sha256":%q,"environment":`, strings.Repeat("e", 64))
+	const env = `{"boot_id":"11223344-0000-4000-8000-000000000001","debian":true,"gnome":true,"chip":"K3","memtester":true}`
+	for _, bad := range []string{"null", "{}", strings.Replace(env, "K3", "other", 1), strings.Replace(env, "11223344", "x", 1),
+		strings.Replace(env, "true", "null", 1), strings.Replace(env, "}", `,"output":"unexpected"}`, 1)} {
+		q := teamRunRequest{Action: "creating", TaskID: req.TaskID, Actor: req.Actor, Result: teamStartResult(req, extras+bad)}
+		if _, err := teamRunJournal(t.Context(), conn, q); err != invalidTeamRun {
+			t.Fatalf("invalid probe accepted %v", err)
+		}
+	}
+	teamAction(t, conn, req, "creating", func(v *teamRunRequest) { v.Result = teamStartResult(req, extras+env) })
+	platform := func(v *teamRunRequest) { v.PlatformID = 42 }
+	teamAction(t, conn, req, "created", platform)
+	teamAction(t, conn, req, "issue", platform)
+	status := 2
+	teamAction(t, conn, req, "terminal", func(v *teamRunRequest) { platform(v); v.PlatformStatus = &status })
+	finish := extras + env + `,"platform_task_id":42,"completed_rounds":2,"recent_rounds":[{"round":1,"status":"passed"},{"round":2,"status":"passed"}]`
+	q := teamRunRequest{Action: "finish", TaskID: req.TaskID, Actor: req.Actor, Result: teamStartResult(req, strings.Replace(finish, "11223344", "11223345", 1))}
+	if _, err := teamRunJournal(t.Context(), conn, q); err != staleTeamRun {
+		t.Fatalf("changed boot accepted %v", err)
+	}
+	teamAction(t, conn, req, "finish", func(v *teamRunRequest) { v.Result = teamStartResult(req, finish) })
+	var chip string
+	if err := conn.QueryRowContext(t.Context(), `SELECT json_extract(result,'$.environment.chip') FROM tasks WHERE id=?`, req.TaskID).Scan(&chip); err != nil || chip != "K3" {
+		t.Fatalf("lost environment %q %v", chip, err)
+	}
+}
+
+func TestTeamRunBeforeCreateIsProvenOnlyBeforeIntent(t *testing.T) {
+	for _, phase := range []string{"pending", "creating", "created"} {
+		t.Run(phase, func(t *testing.T) {
+			conn, req, _ := teamFixture(t)
+			if _, err := teamRunJournal(t.Context(), conn, req); err != nil {
+				t.Fatal(err)
+			}
+			teamAction(t, conn, req, "claim", nil)
+			if phase != "pending" {
+				teamAction(t, conn, req, "creating", func(v *teamRunRequest) { v.Result = teamStartResult(req, "") })
+			}
+			if phase == "created" {
+				teamAction(t, conn, req, "created", func(v *teamRunRequest) { v.PlatformID = 42 })
+			}
+			teamAction(t, conn, req, "finish", func(v *teamRunRequest) { v.Error = "fixture stopped" })
+			var result []byte
+			if err := conn.QueryRowContext(t.Context(), "SELECT result FROM tasks WHERE id=?", req.TaskID).Scan(&result); err != nil {
+				t.Fatal(err)
+			}
+			var evidence struct {
+				Created  *bool  `json:"platform_created"`
+				CaseID   int64  `json:"case_id"`
+				Personal bool   `json:"personal"`
+				Total    int    `json:"total_rounds"`
+				Cleanup  bool   `json:"cleanup_confirmed"`
+				Outcome  string `json:"_task_outcome"`
+			}
+			if err := json.Unmarshal(result, &evidence); err != nil {
+				t.Fatal(err)
+			}
+			if phase == "pending" {
+				if evidence.Created == nil || *evidence.Created || evidence.CaseID != req.CaseID || !evidence.Personal || evidence.Total != req.Rounds || !evidence.Cleanup || evidence.Outcome != "not-issued" {
+					t.Error("missing pre-creation evidence")
+				}
+			} else if evidence.Created != nil {
+				t.Error("unknown or completed creation was treated as unsubmitted")
+			}
+		})
+	}
+}

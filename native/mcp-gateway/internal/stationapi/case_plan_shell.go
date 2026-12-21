@@ -35,6 +35,13 @@ func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 			}
 		} else {
 			commands = shellCommands(item)
+			if r.temporary.source != nil {
+				now := Object{}
+				if r.temporary.review(item, now) != nil || now["temporary_command_sha256"] != r.row["temporary_command_sha256"] {
+					return errors.New("临时文件脚本与预检版本不符")
+				}
+				commands = []Object{{"command": r.temporary.guard() + str(commands[0], "command"), "expected": r.temporary.marker()}}
+			}
 		}
 		timeout, _ = number64(item, "timeout")
 		if timeout < 1 || timeout > 180 {
@@ -44,7 +51,7 @@ func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 	if e := r.checkpoint("running", "issued", ""); e != nil {
 		return e
 	}
-	if r.cancelled {
+	if r.stopRequested() {
 		return context.Canceled
 	}
 	if _, e := r.session.Lease(r.ctx, r.board, "claim_board", Object{"ttl": json.Number("900")}); e != nil {
@@ -59,7 +66,15 @@ func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 		defer cancel()
 		// Ordinary proof-bound release only. A pending recovery must never be
 		// overridden by the plan, including on cancellation and timeout.
-		_, e := r.session.Lease(ctx, r.board, "release_board", nil)
+		released, e := r.session.Lease(ctx, r.board, "release_board", nil)
+		if r.temporary.source != nil {
+			// An older collector can return an empty owner without attesting
+			// to the reservation and generation used by this step.
+			if e == nil && obj(released, "released_lease") == nil {
+				e = leaseUnknown()
+			}
+			r.row["lease_released"] = e == nil
+		}
 		if e != nil {
 			r.row["release_pending"] = true
 			r.uncertain = true
@@ -72,7 +87,7 @@ func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 	if pc != nil {
 		return r.runPC(pc, deadline)
 	}
-	lanes := step.lanes()
+	lanes := step.Lanes()
 	// Try all eligible routes before waiting. A board connected only by
 	// UART must not spend the whole boot budget retrying a missing ADB.
 	retries := step.Retries
@@ -130,7 +145,7 @@ func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 			}
 			if check {
 				osID := strings.TrimSpace(output)
-				if !systemID.MatchString(osID) {
+				if !stationcases.ValidSystemID(osID) {
 					return errors.New("未取得可核实的系统 ID")
 				}
 				r.row["os_id"] = osID
@@ -204,6 +219,12 @@ func (r *planRun) tryCommand(a Object, lane string, command Object, timeout int,
 	if task["kind"] != lane+"-command" || receipt["reservation_id"] != writer.proof["id"] {
 		return "", r.unknown(a)
 	}
+	if r.temporary.source != nil && task["outcome"] != "not-issued" {
+		if lane != "adb" || receipt["boot_id"] != r.temporary.source.BootID || receipt["lease_generation"] != writer.proof["generation"] {
+			return "", r.unknown(a)
+		}
+		a["boot_id"], a["reservation_id"], a["lease_generation"] = receipt["boot_id"], receipt["reservation_id"], receipt["lease_generation"]
+	}
 	if task["state"] == "failed" && task["outcome"] == "not-issued" && receipt["state"] == "transport-unavailable" {
 		a["reason"] = "transport-unavailable"
 		return "", errUnavailableLane
@@ -227,6 +248,10 @@ func (r *planRun) tryCommand(a Object, lane string, command Object, timeout int,
 	output := str(receipt, "stdout")
 	if expected := str(command, "expected"); expected != "" {
 		a["matched"] = strings.Contains(output, expected)
+		if r.temporary.source != nil {
+			truncated, _ := number64(receipt, "stdout_truncated_bytes")
+			a["matched"] = truncated == 0 && receipt["output_redacted"] != true && strings.TrimSuffix(strings.ReplaceAll(output, "\r\n", "\n"), "\n") == expected
+		}
 		if a["matched"] != true {
 			if n, _ := number64(receipt, "stdout_truncated_bytes"); n > 0 || receipt["output_redacted"] == true {
 				return "", errors.New("输出截断或已隐藏，无法确认预期结果")

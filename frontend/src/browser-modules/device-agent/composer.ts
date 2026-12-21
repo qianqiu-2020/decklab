@@ -2,10 +2,10 @@ const {h, Fragment, Component, createRef} = window.preact;
 
 export type DesktopPermission = 'none' | 'observe' | 'interact';
 export interface TurnPermissions {
-  serial: boolean; terminal: boolean; commands: boolean; desktop: DesktopPermission; cases: boolean;
+  serial: boolean; terminal: boolean; commands: boolean; desktop: DesktopPermission; cases: boolean; caseTools: boolean;
 }
 export interface ComposerAccess {
-  version: number; target: string | null; desktop: boolean; terminal: boolean; commands: boolean;
+  version: number; target: string | null; desktop: boolean; terminal: boolean; commands: boolean; caseTools: boolean;
 }
 interface ComposerProps {
   access: ComposerAccess; unavailable: boolean; disabled: boolean; note: string;
@@ -15,7 +15,7 @@ interface ComposerProps {
 interface ComposerState {text: string; access: ComposerAccess; permissions: TurnPermissions}
 
 function defaultPermissions({target, desktop, terminal, commands}: ComposerAccess): TurnPermissions {
-  return {serial:Boolean(target), terminal, commands, desktop:desktop ? 'interact' : 'none', cases:commands};
+  return {serial:Boolean(target), terminal, commands, desktop:desktop ? 'interact' : 'none', cases:commands, caseTools:false};
 }
 
 export class Composer extends Component<ComposerProps & import('preact').ClassAttributes<Composer>, ComposerState> {
@@ -30,11 +30,11 @@ export class Composer extends Component<ComposerProps & import('preact').ClassAt
     const previous = state.access;
     if (access.version === previous.version && access.target === previous.target
         && access.desktop === previous.desktop && access.terminal === previous.terminal
-        && access.commands === previous.commands) return null;
+        && access.commands === previous.commands && access.caseTools === previous.caseTools) return null;
     // A typed draft survives a refresh. Its earlier approval belongs to the
     // observed attachment and must not be replaced with defaults for a new one.
     const permissions = state.text.trim()
-      ? {serial:false, terminal:false, commands:false, desktop:'none' as const, cases:false}
+      ? {serial:false, terminal:false, commands:false, desktop:'none' as const, cases:false, caseTools:false}
       : defaultPermissions(access);
     return {access, permissions};
   }
@@ -58,7 +58,7 @@ export class Composer extends Component<ComposerProps & import('preact').ClassAt
     return h(Fragment, null,
       h('label', {className:'sr-only', htmlFor:'device-agent-message'}, '给设备助手发消息'),
       h('textarea', {id:'device-agent-message', maxLength:2000, rows:2, required:true, ref:this.field,
-        placeholder:'询问设备状态或描述要排查的问题', value:text, disabled,
+        placeholder:permissions.caseTools ? '描述要验证的功能、执行环境和预期结果' : '询问设备状态或描述要排查的问题', value:text, disabled,
         onInput:(event: import('preact').TargetedEvent<HTMLTextAreaElement>) =>
           this.setState({text:event.currentTarget.value}),
         onKeyDown:(event: import('preact').TargetedKeyboardEvent<HTMLTextAreaElement>) => {
@@ -67,7 +67,13 @@ export class Composer extends Component<ComposerProps & import('preact').ClassAt
             this.props.submitForm();
           }
         }}),
-      h('details', {id:'device-agent-permissions', className:'device-agent-permissions', ref:this.details},
+      access.caseTools && h('label', {className:'device-agent-share'},
+        h('input', {id:'device-agent-case-tools', type:'checkbox', checked:permissions.caseTools, disabled:unavailable,
+          onChange:event => this.setPermission({caseTools:event.currentTarget.checked, serial:false,
+            terminal:false, desktop:'none', cases:false, commands:false})}), '本轮使用用例助手'),
+      permissions.caseTools && h('p', {className:'log-note'},
+        '可读取用例目录和测试状态。保存、试跑和提交 TitanX 前逐项确认。'),
+      h('details', {id:'device-agent-permissions', hidden:permissions.caseTools, className:'device-agent-permissions', ref:this.details},
         h('summary', null, '本轮权限'),
         h('label', {className:'device-agent-share', title:'命令输出会发送给模型'},
           h('input', {id:'device-agent-commands', type:'checkbox', checked:permissions.commands, disabled:!access.commands,

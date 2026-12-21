@@ -34,6 +34,7 @@ type planRun struct {
 	dispatched                     bool
 	heartbeat                      time.Time
 	previousVisual                 string
+	temporary                      temporaryStep
 }
 
 func (s *Session) ExecutePlan(a Attachment, id string, plan CasePlan, review PlanReview, save PlanSave) {
@@ -49,7 +50,9 @@ func (s *Session) ExecutePlan(a Attachment, id string, plan CasePlan, review Pla
 		}
 		_ = r.checkpoint(state, outcome, message)
 	}()
+	stopping := false
 	for i, step := range plan.Steps {
+		r.temporary = plan.temporaryStep(i)
 		r.row = Object{"step": i + 1, "kind": step.Kind, "state": "running", "started": time.Now().UnixMilli(),
 			"name": textOr(review.Items[i], "name", str(review.Items[i], "title")), "target": review.Items[i]["target"]}
 		if step.CaseID != "" {
@@ -58,7 +61,7 @@ func (s *Session) ExecutePlan(a Attachment, id string, plan CasePlan, review Pla
 		if code := str(review.Items[i], "code"); code != "" {
 			r.row["case_code"] = code
 		}
-		for _, key := range []string{"project", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "desktop_transport", "session_handoff", "fixture", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
+		for _, key := range []string{"temporary_role", "temporary_upload", "temporary_command_sha256", "mixed_id", "mixed_revision", "mixed_name", "mixed_step", "project", "required_system", "required_desktop", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "desktop_transport", "session_handoff", "fixture", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
 			if v := review.Items[i][key]; v != nil {
 				r.row[key] = v
 			}
@@ -67,6 +70,16 @@ func (s *Session) ExecutePlan(a Attachment, id string, plan CasePlan, review Pla
 		err := r.execute(step)
 		r.row["finished"] = time.Now().UnixMilli()
 		if err != nil {
+			if stopping {
+				// Keep the original failed or cancelled test in its row.
+				r.row["state"], r.row["message"] = "failed", err.Error()
+				message += "。未确认临时文件清理"
+				if r.uncertain || ctx.Err() != nil {
+					state, outcome = "interrupted", "unknown"
+					r.row["state"] = "interrupted"
+				}
+				return
+			}
 			state, message, outcome = "failed", err.Error(), "observed"
 			if !r.dispatched {
 				outcome = "not-issued"
@@ -79,11 +92,18 @@ func (s *Session) ExecutePlan(a Attachment, id string, plan CasePlan, review Pla
 				state, outcome = "interrupted", "unknown"
 			}
 			r.row["state"], r.row["message"] = state, message
+			if r.finishable(err) {
+				stopping = true
+				continue
+			}
 			return
 		}
 		r.row["state"] = "completed"
 		r.done++
-		if r.cancelled {
+		if stopping {
+			return
+		}
+		if r.cancelled && r.temporary.role != "prepare" && r.temporary.role != "test" {
 			state, outcome, message = "cancelled", "observed", "当前步骤已结束，已取消后续步骤"
 			return
 		}
@@ -124,7 +144,7 @@ func (r *planRun) checkpoint(state, outcome, message string) error {
 // dispatch intent. Select revalidates the original caller on every read.
 // Never restart the step, change the pinned target or retry a child request.
 func (r *planRun) current() error {
-	if r.cancelled {
+	if r.stopRequested() {
 		return context.Canceled
 	}
 	stop := func(reason, message string) error {
@@ -193,7 +213,7 @@ func (r *planRun) directoryCheckpoint(status string) error {
 		delete(r.row, "dispatch_check")
 		return err
 	}
-	if r.cancelled {
+	if r.stopRequested() {
 		r.row["dispatch_check"] = "cancelled"
 		return context.Canceled
 	}
@@ -201,7 +221,16 @@ func (r *planRun) directoryCheckpoint(status string) error {
 }
 
 func (r *planRun) execute(step CaseStep) error {
+	if err := r.verifyMixed(step); err != nil {
+		return err
+	}
 	if err := r.current(); err != nil {
+		return err
+	}
+	if r.temporary.role == "cleanup" && (len(r.report) < 3 || r.report[len(r.report)-2]["temporary_stopped"] != true) {
+		return errors.New("临时工具使用状态未确认，未执行清理")
+	}
+	if err := r.verifyUpload(); err != nil {
 		return err
 	}
 	if len(step.Systems) > 0 {
@@ -261,6 +290,34 @@ func (r *planRun) runCase(step CaseStep, channel, tool string, caseID any) error
 		return e
 	}
 	result := obj(task, "result")
+	if step.Kind == "titanx" && result["platform_created"] == false {
+		// A rejection before the durable creation intent is distinct from
+		// losing the reply to a possible platform write. Only the former
+		// can finish a previously verified temporary preparation.
+		total, ok := number64(result, "total_rounds")
+		if task["kind"] != "team-plan" || task["outcome"] != "not-issued" ||
+			(task["state"] != "failed" && task["state"] != "cancelled") || result["cleanup_confirmed"] != true ||
+			result["source"] != "titanx" || result["personal"] != true || fmt.Sprint(result["case_id"]) != step.CaseID ||
+			!ok || total != int64(max(1, step.Rounds)) || has(result, "platform_task_id") || has(result, "completed_rounds") ||
+			has(r.row, "platform_task_id") || has(r.row, "completed_rounds") {
+			return r.unknown(attempt)
+		}
+		r.row["platform_created"] = false
+		if r.temporary.role == "test" {
+			r.row["temporary_stopped"] = true
+		}
+		if task["state"] == "cancelled" && r.cancelled {
+			return context.Canceled
+		}
+		return errors.New("未创建 TitanX 计划，未执行用例，请核对原任务的拒绝原因")
+	}
+	if r.temporary.role == "test" {
+		if task["kind"] != "team-plan" || !observed(task) || result["cleanup_confirmed"] != true || r.row["platform_task_id"] == nil ||
+			!slices.Contains([]string{"completed", "failed", "cancelled"}, str(task, "state")) {
+			return r.unknown(attempt)
+		}
+		r.row["temporary_stopped"] = true
+	}
 	if task["state"] != "completed" || !observed(task) || result["ok"] == false || result["cleanup_confirmed"] == false {
 		return errors.New("用例未通过，请查看原任务和逐轮结果")
 	}
@@ -338,7 +395,7 @@ func (r *planRun) intent(channel string, command int) (Object, error) {
 	if e := r.checkpoint("running", "issued", ""); e != nil {
 		return nil, e
 	}
-	if r.cancelled {
+	if r.stopRequested() {
 		attempt["status"] = "not-issued"
 		return nil, context.Canceled
 	}
@@ -483,7 +540,7 @@ func (r *planRun) visual(step CaseStep) error {
 	if step.DesktopTransport != "" {
 		args["desktop_transport"] = step.DesktopTransport
 	}
-	if step.loginRequired() {
+	if step.LoginRequired() {
 		args["login_account_revision"] = r.review.login
 	}
 	ctx := r.ctx
@@ -554,10 +611,29 @@ func (r *planRun) visual(step CaseStep) error {
 	if data["state"] != "completed" || len(results) == 0 || data["error"] != nil || strings.HasPrefix(step.Stage, "team-") && data["team_verdict"] != "PASS" {
 		return errors.New("桌面步骤未通过，请查看 AI 执行记录")
 	}
+	if step.Stage == "login-desktop" {
+		// A local desktop check must include the original sign-in plus the
+		// requested assertion. Never infer either from the other.
+		cases := list(data, "cases")
+		if len(cases) != 2 || len(results) != 2 {
+			return r.unknown(a)
+		}
+		signIn, _ := cases[0].(Object)
+		check, _ := cases[1].(Object)
+		loginResult, _ := results[0].(Object)
+		checkResult, _ := results[1].(Object)
+		if signIn["session"] != "login" || signIn["login_action"] != "sign-in" || str(signIn, "id") == "" || signIn["id"] != loginResult["id"] ||
+			check["session"] != "desktop" || check["id"] != step.CaseID || checkResult["id"] != step.CaseID {
+			return r.unknown(a)
+		}
+		if loginResult["verdict"] != "PASS" || checkResult["verdict"] != "PASS" {
+			return errors.New("登录或桌面断言未通过，已停止后续步骤")
+		}
+	}
 	if link.Handoff != "" && data["session_handoff_confirmed"] != true {
 		return r.unknown(a)
 	}
-	if linked {
+	if linked || step.Stage == "login-desktop" {
 		login := obj(data, "login")
 		resume := link.Previous != "" && r.report[r.done-1]["session_handoff"] == "lock"
 		if (login["resumed"] == true) != resume || !verifiedPlanLogin(login, link, r.report) {
@@ -566,7 +642,7 @@ func (r *planRun) visual(step CaseStep) error {
 	}
 	connection := obj(data, "desktop_connection")
 	if step.DesktopTransport != "" && (!verifiedUSB(connection) ||
-		step.loginRequired() && obj(data, "login")["boot_id"] != connection["boot_id"]) {
+		step.LoginRequired() && obj(data, "login")["boot_id"] != connection["boot_id"]) {
 		return r.unknown(a)
 	}
 	selected := false
@@ -606,7 +682,7 @@ func verifiedPlanLogin(login Object, link stationcases.LoginSequence, report []O
 			return false
 		}
 		row["login_session"] = v["session"]
-	} else if link.Handoff == "lock" || link.Handoff == "logout" || row["stage"] == "team-login-desktop" {
+	} else if link.Handoff == "lock" || link.Handoff == "logout" || row["stage"] == "team-login-desktop" || row["stage"] == "login-desktop" {
 		return false
 	}
 	if link.Previous == "" {

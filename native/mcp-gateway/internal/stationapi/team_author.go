@@ -273,6 +273,13 @@ func (s *Session) teamAuthor(ctx context.Context, a Attachment, action string, a
 		}
 		maps.Copy(q, extra)
 		out, err := s.Get(ctx, Attachment{}, teamAuthorPath, q)
+		// Compact pages are projected by this MCP adapter. Advertise them
+		// only to a case manager using a paired, capability-aware collector.
+		if err == nil && q["action"] == "devices" && out != nil {
+			_, paired := out["debian_release_template"].(bool)
+			out["team_round_status_only"] = paired && s.managesCases()
+			out["plan_temporary_upload"] = s.managesCases() && out["plan_temporary_upload"] == true
+		}
 		if err == nil && q["action"] == "receipt" && !teamAuthorReceipt(out, "", args) {
 			return nil, errors.New("The station did not return the requested team case receipt")
 		}

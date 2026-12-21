@@ -174,7 +174,7 @@ func copyPlanStatus(result, data Object) {
 		step, _ := raw.(Object)
 		entry := fields(step, []string{
 			"step", "kind", "state", "case_id", "exit_code", "platform_task_id", "completed_rounds", "total_rounds",
-			"session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "release_pending", "dispatch_check",
+			"session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "release_pending", "dispatch_check", "temporary_role", "temporary_stopped", "upload_task_id",
 		})
 		copyOperationStatus(entry, step)
 		if has(step, "case_id") || step["state"] != "completed" {
@@ -283,10 +283,10 @@ func taskView(result Object, compact bool) Object {
 			var results []Object
 			for _, raw := range list(obj(task, "result"), "report") {
 				step, _ := raw.(Object)
-				if !has(step, "total_rounds") && !has(step, "dispatch_check") && step["kind"] != "flash" && step["kind"] != "visual" && step["kind"] != "pc" {
+				if !has(step, "total_rounds") && !has(step, "dispatch_check") && !has(step, "temporary_role") && step["kind"] != "flash" && step["kind"] != "visual" && step["kind"] != "pc" {
 					continue
 				}
-				entry := fields(step, []string{"step", "kind", "case_id", "case_code", "state", "platform_task_id", "completed_rounds", "total_rounds", "stage", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session", "dispatch_check", "directory_retries"})
+				entry := fields(step, []string{"step", "kind", "case_id", "case_code", "state", "platform_created", "platform_task_id", "completed_rounds", "total_rounds", "stage", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session", "dispatch_check", "directory_retries", "temporary_role", "temporary_stopped", "upload_task_id", "release_pending"})
 				if step["kind"] == "pc" {
 					for _, k := range []string{"release_pending", "exit_code", "target", "script_sha256", "script_channels", "revision"} {
 						if has(step, k) {
@@ -329,7 +329,7 @@ func taskView(result Object, compact bool) Object {
 		}
 	}
 	if (task["kind"] == "team-plan" || task["kind"] == "board-test") && data["source"] == "titanx" {
-		summary = fields(data, []string{"source", "case_id", "case_name", "case_code", "platform_task_id", "completed_rounds", "total_rounds", "target", "execution_mode", "script_sha256", "visual_sha256"})
+		summary = fields(data, []string{"source", "case_id", "case_name", "case_code", "platform_created", "platform_task_id", "completed_rounds", "total_rounds", "target", "execution_mode", "script_sha256", "visual_sha256"})
 	}
 	copyReceiptStatus(summary, data, data["source"] == "titanx")
 	copyCommandStatus(summary, data)

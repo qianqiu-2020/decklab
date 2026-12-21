@@ -110,6 +110,10 @@ func TestRemoteBoardCommand(t *testing.T) {
 			receipt, _ := result["adb_receipt"].(object)
 			switch mode {
 			case "normal", "close-error":
+				if receipt["boot_id"] != sampleBoot || receipt["lease_generation"] != proof.(object)["generation"] ||
+					receipt["reservation_id"] != proof.(object)["id"] {
+					t.Fatal("command receipt lost its lease or boot")
+				}
 				if row["state"] != "completed" || receipt["state"] != "exited" || receipt["exit_code"] != float64(7) || receipt["stderr"] != "stderr" || receipt["stdout_truncated_bytes"] != float64(3) || len(text(receipt, "stdout")) != 4096 || result["cleanup_confirmed"] != true {
 					t.Fatal("wrong receipt", row["state"], row["error"], receipt["state"], receipt["exit_code"])
 				}

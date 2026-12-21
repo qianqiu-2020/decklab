@@ -44,22 +44,32 @@ func CheckID(ids ...string) error {
 	return nil
 }
 func now() int64 { return time.Now().UnixMilli() }
-func turnState(s string, t int64) string {
-	if s == "running" && t < now()-240000 {
+
+// Tag only new, confirmation-driven turns. Older fingerprints and their
+// four-minute abandoned-turn limit remain unchanged.
+const CaseTurnPrefix = "case-v1:"
+const caseTurnBudget = 15 * time.Minute
+
+func turnState(s string, t int64, fp string) string {
+	timeout := 4 * time.Minute
+	if strings.HasPrefix(fp, CaseTurnPrefix) {
+		timeout = caseTurnBudget + time.Minute
+	}
+	if s == "running" && t < now()-timeout.Milliseconds() {
 		return "interrupted"
 	}
 	return s
 }
 
-const turnFields = "t.id,t.message,t.answer,t.state,t.started,t.completed,t.events,t.desktop_closed,t.verdict"
+const turnFields = "t.id,t.message,t.answer,t.state,t.started,t.completed,t.events,t.desktop_closed,t.verdict,t.request_fingerprint"
 
 type scanner interface{ Scan(...any) error }
 
 func publicTurn(r scanner, extra ...any) (Object, error) {
-	var id, message, state, payload string
+	var id, message, state, payload, fingerprint string
 	var start int64
 	var answer, completed, closed, verdict any
-	fields := []any{&id, &message, &answer, &state, &start, &completed, &payload, &closed, &verdict}
+	fields := []any{&id, &message, &answer, &state, &start, &completed, &payload, &closed, &verdict, &fingerprint}
 	if err := r.Scan(append(fields, extra...)...); err != nil {
 		return nil, err
 	}
@@ -70,7 +80,11 @@ func publicTurn(r scanner, extra ...any) (Object, error) {
 	if closed != nil {
 		closed = number(closed) != 0
 	}
-	return Object{"id": id, "message": message, "answer": answer, "state": turnState(state, start), "started": start, "completed": completed, "events": events, "desktop_cleanup_confirmed": closed, "verdict": verdict}, nil
+	out := Object{"id": id, "message": message, "answer": answer, "state": turnState(state, start, fingerprint), "started": start, "completed": completed, "events": events, "desktop_cleanup_confirmed": closed, "verdict": verdict}
+	if strings.HasPrefix(fingerprint, CaseTurnPrefix) {
+		out["allow_case_tools"] = true
+	}
+	return out, nil
 }
 func (c *Chats) Begin(ctx context.Context, d Object) error {
 	prior, _, err := c.Start(ctx, d)
@@ -115,18 +129,21 @@ func (c *Chats) Start(ctx context.Context, d Object) (Object, []Object, error) {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, err
 	}
+	if d["resume_only"] == true {
+		return nil, nil, fail(404, "未找到原用例会话，未创建新请求")
+	}
 	var history []Object
 	start := now()
 	if fresh {
 		title := limit(strings.Join(strings.Fields(first(d["title"], msg)), " "), 80)
 		_, err = tx.ExecContext(ctx, "INSERT INTO chats(id,source,target,board,title,updated,last_turn,principal,principal_name) VALUES(?,?,?,?,?,?,?,?,?)", chat, source, str(d["target"]), board, title, start, turn, principal, limit(str(d["principal_name"]), 64))
 	} else {
-		var state string
+		var state, lastFP string
 		var t int64
-		if err = tx.QueryRowContext(ctx, "SELECT state,started FROM turns WHERE id=?", last).Scan(&state, &t); err != nil {
+		if err = tx.QueryRowContext(ctx, "SELECT state,started,request_fingerprint FROM turns WHERE id=?", last).Scan(&state, &t, &lastFP); err != nil {
 			return nil, nil, err
 		}
-		if turnState(state, t) == "running" {
+		if turnState(state, t, lastFP) == "running" {
 			return nil, nil, fail(409, "此会话有正在执行的消息")
 		}
 		if source == "web" {
@@ -281,7 +298,7 @@ func (c *Chats) List(ctx context.Context, before, search, source, principal stri
 	if !slices.Contains([]string{"", "web", "visual", "diagnostics"}, source) {
 		return nil, fail(400, "无效的会话类型")
 	}
-	q := `SELECT c.id,c.title,c.source,c.target,c.updated,c.principal,c.principal_name,t.state,t.started
+	q := `SELECT c.id,c.title,c.source,c.target,c.updated,c.principal,c.principal_name,t.state,t.started,t.request_fingerprint
  FROM chats c JOIN turns t ON t.id=c.last_turn WHERE (?='' OR c.principal=?) AND (?='' OR c.source=?) AND instr(lower(c.title || ' ' || c.target),lower(?))>0`
 	args := []any{principal, principal, source, source, limit(search, 100)}
 	if before != "" {
@@ -306,12 +323,12 @@ func (c *Chats) List(ctx context.Context, before, search, source, principal stri
 			next = fmt.Sprint(last["updated"], ":", last["id"])
 			break
 		}
-		var id, title, src, target, owner, name, state string
+		var id, title, src, target, owner, name, state, fp string
 		var t, a int64
-		if e = rows.Scan(&id, &title, &src, &target, &t, &owner, &name, &state, &a); e != nil {
+		if e = rows.Scan(&id, &title, &src, &target, &t, &owner, &name, &state, &a, &fp); e != nil {
 			return nil, e
 		}
-		items = append(items, Object{"id": id, "title": title, "source": src, "target": target, "updated": t, "principal": owner, "principal_name": name, "state": turnState(state, a), "started": a})
+		items = append(items, Object{"id": id, "title": title, "source": src, "target": target, "updated": t, "principal": owner, "principal_name": name, "state": turnState(state, a, fp), "started": a})
 	}
 	return Object{"chats": items, "next": next}, rows.Err()
 }

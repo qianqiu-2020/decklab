@@ -48,6 +48,16 @@ func (p *Platform) updateDefinition(ctx context.Context, d object) (object, erro
 	if !replacePre {
 		pre = str(item["prerequisite"])
 	}
+	projects, _ := args["projects"].([]string)
+	visual := item["execution_mode"] == "ai_visual"
+	if old := str(item["prerequisite"]); old != pre {
+		if err := p.checkDefinitionScope(code, old, projects, visual); err != nil {
+			return nil, err
+		}
+	}
+	if err := p.checkDefinitionScope(code, pre, projects, visual); err != nil {
+		return nil, err
+	}
 	if steps == nil {
 		steps = args["steps"].([]object)
 	}

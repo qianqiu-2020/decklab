@@ -722,6 +722,8 @@ type adbBoardReceipt struct {
 	State                string             `json:"state"`
 	USBPort              string             `json:"usb_port"`
 	ReservationID        *string            `json:"reservation_id"`
+	BootID               string             `json:"boot_id,omitempty"`
+	LeaseGeneration      int64              `json:"lease_generation,omitempty"`
 	Stdout               string             `json:"stdout"`
 	Stderr               string             `json:"stderr"`
 	ExitCode             *uint8             `json:"exit_code"`
@@ -825,7 +827,10 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 	decoder := json.NewDecoder(bytes.NewReader(remote))
 	decoder.DisallowUnknownFields()
 	if !canonicalBoardReceiptFields(remote) || decoder.Decode(&parsed.receipt) != nil ||
-		!parsed.receipt.remoteBoardEvidence.valid() || len(raw) > maxBoardResultBytes && parsed.receipt.InputSize == nil ||
+		!parsed.receipt.remoteBoardEvidence.valid() ||
+		(parsed.receipt.BootID != "" || parsed.receipt.LeaseGeneration != 0) &&
+			(parsed.kind != adbBoardTask || !rtcBootID.MatchString(parsed.receipt.BootID) || parsed.receipt.LeaseGeneration <= 0 || parsed.receipt.ReservationID == nil) ||
+		len(raw) > maxBoardResultBytes && parsed.receipt.InputSize == nil ||
 		parsed.kind == sshBoardTask && parsed.receipt.ADBExitCode != nil ||
 		parsed.kind == adbBoardTask && (parsed.receipt.SSHExitCode != nil || parsed.receipt.LoginSource != "" || parsed.receipt.TransportReused != nil) ||
 		!validReceiptCommand(parsed.receipt.Command, parsed.receipt.CommandHMAC) ||
@@ -1078,7 +1083,8 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 				(parsed.receipt.SerialWindow.ConnectionID != connection || parsed.receipt.SerialWindow.StartOff == nil)) {
 				return false, &QueueFailure{409, "board receipt target changed"}
 			}
-			if parsed.receipt.ReservationID != nil && *parsed.receipt.ReservationID != reservationID {
+			if parsed.receipt.ReservationID != nil && *parsed.receipt.ReservationID != reservationID ||
+				parsed.receipt.LeaseGeneration != 0 && parsed.receipt.LeaseGeneration != binding.LeaseRevision {
 				return false, &QueueFailure{409, "board receipt lease changed"}
 			}
 			if raw := parsed.values["reservation_id"]; raw != nil {

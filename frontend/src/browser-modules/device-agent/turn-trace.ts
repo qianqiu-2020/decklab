@@ -34,7 +34,27 @@ export interface ReplayStep {
   sid?: string;
   connection_id?: string;
   terminal_access?: string;
-  confirmation?: 'observed';
+  confirmation?: 'observed' | 'approved' | 'declined';
+  case_id?: string | number;
+  case_code?: string;
+  revision?: number | string;
+  version?: number;
+  state?: string;
+  task_id?: string;
+  verify_id?: string;
+  status?: string;
+  terminal?: boolean;
+  merge_status?: string;
+  merge_commit?: string;
+  script_sync?: string;
+  submitted_sha256?: string;
+  published_sha256?: string;
+  effective?: boolean;
+  pending?: boolean;
+  preview?: boolean;
+  script_sha256?: string;
+  review_id?: string;
+  cleanup_confirmed?: boolean;
   controller?: {actor: string; client?: string};
   error?: string;
   decision?: string;
@@ -47,6 +67,10 @@ const labels: Record<string, string> = {call_model: '请求模型', list_devices
   gnome_login: '本地登录检查', login_secret: '输入专用账号口令',
   press_desktop_key: '桌面按键', drag_desktop: '桌面拖动', scroll_desktop: '桌面滚动',
   type_desktop_text: '桌面文字输入', list_visual_cases: '读取图形用例目录',
+  list_local_test_cases: '查找本机用例', save_local_test_case: '保存本机用例', save_visual_case: '保存 AI 步骤',
+  run_test_plan: '测试计划', get_task: '核对任务回执', get_team_test_case_authoring: '核对 TitanX 信息',
+  create_team_test_case: '创建 TitanX 定义', submit_team_test_case_script: '提交 TitanX 脚本验证',
+  submit_team_test_case_review: '发起 TitanX 评审',
   start_visual_case_run: '提交图形用例', get_visual_case_run: '查询图形运行',
   run_board_command: '执行板端命令', read_shared_terminal: '旁观共享终端', manage_terminal_input: '交接终端输入权'};
 
@@ -54,9 +78,20 @@ export function toolLabel(name: string) { return labels[name] || name; }
 
 export function stepOutcome(event: ReplayStep, turn: ReplayTurn) {
   if (event.phase === 'tool-start') return turn.state === 'running' ? '正在执行' : '结果待核对';
+  if (event.outcome === 'unknown' || event.state==='unknown') return '回执待核对';
+  if (event.ok && event.preview) return '已预检';
+  if (event.ok && (event.pending || event.state==='pending')) return '等待结果';
+  if (event.ok && event.state==='accepted') return '已受理';
+  if (event.ok && (event.state==='running' || event.state==='queued')) return '进行中';
+  if (event.ok && event.verify_id && !event.terminal) return '等待验证';
+  if (event.ok && event.verify_id && event.status === 'passed') {
+    if (event.merge_status !== 'merged') return event.merge_status === 'failed' ? '合入失败' : '合入待核对';
+    return event.script_sync === 'ready' ? '脚本已同步' : '脚本同步待核对';
+  }
+  if (event.ok && event.verify_id && event.status === 'failed') return '验证失败';
   if (event.ok) return '完成';
   if (event.outcome === 'not-issued') return '未执行';
-  return event.outcome === 'unknown' ? '回执待核对' : '未完成';
+  return '未完成';
 }
 
 export function pixel(value: unknown): value is number {
@@ -108,6 +143,23 @@ export function stepFacts(event: ReplayStep) {
     const note = '已回读原会话确认';
     facts.push(window.DeckLabI18n?.translate(note) || note);
   }
+  if (event.confirmation === 'approved') facts.push('已确认本次操作');
+  if (event.confirmation === 'declined') facts.push('已取消本次操作');
+  if (event.case_code || event.case_id) facts.push('用例 ' + (event.case_code || event.case_id));
+  if (event.version || event.revision) facts.push('版本 ' + (event.version || event.revision));
+  if (event.task_id) facts.push('任务 ' + event.task_id);
+  if (event.verify_id) facts.push('脚本验证 ' + event.verify_id);
+  if (event.review_id) facts.push('评审 ' + event.review_id);
+  if (event.effective!=null) facts.push(event.effective?'定义已生效':'定义尚未生效');
+  if (event.verify_id && event.status) facts.push('验证状态 ' + event.status);
+  if (event.merge_status) facts.push('合入状态 ' + event.merge_status);
+  if (event.merge_commit) facts.push('合入提交 ' + event.merge_commit);
+  if (event.script_sync) facts.push('脚本同步 ' + event.script_sync);
+  if (event.submitted_sha256) facts.push('送验 SHA-256 ' + event.submitted_sha256);
+  if (event.published_sha256) facts.push('用例库 SHA-256 ' + event.published_sha256);
+  if (event.script_sha256) facts.push('脚本 SHA-256 ' + event.script_sha256);
+  if (event.state) facts.push('状态 ' + event.state);
+  if (event.cleanup_confirmed === false) facts.push('清理未确认');
   if (event.controller?.actor) {
     const owner = event.controller.actor;
     facts.push(owner === 'web' ? '网页客户端' + (event.controller.client ? ' · ' + event.controller.client : '')
