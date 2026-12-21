@@ -24,7 +24,7 @@ func (p usagePin) matches(v view) bool {
 }
 
 type usageReading struct {
-	sample *usageSample
+	sample *liveUsage
 	pin    usagePin
 }
 
@@ -59,6 +59,10 @@ func (b *usageBatch) accept(v view, d stationadb.Device) {
 	reading, ok := b.observed[d.Transport]
 	if !ok || reading.pin.boot != d.BootID {
 		return
+	}
+	if reading.sample != nil {
+		o := &reading.sample.observation
+		o.boot, o.port, o.generation = d.BootID, d.Port, d.Generation
 	}
 	reading.pin.connection, reading.pin.address = v.connection(), sshAddress(v.sshInfo())
 	b.accepted[v.serial()] = reading
@@ -162,8 +166,12 @@ func (s *Station) collectUsage(ctx context.Context, rows []view, live map[string
 				next[sn] = reading.pin
 				mu.Unlock()
 			}
-			if reading.sample != nil {
-				s.recordUsage(ctx, sn, *reading.sample)
+			if sample := reading.sample; sample != nil {
+				sample.observation.serial = sn
+				v.a.observation.Store(&sample.observation)
+				if sample.CPU != nil || sample.Memory != nil || sample.Disk != nil {
+					s.recordUsage(ctx, sn, sample.usageSample)
+				}
 			}
 		})
 	}
@@ -192,7 +200,7 @@ func (s *Station) usageFallback(ctx context.Context, v view, pin usagePin) usage
 	return reading
 }
 
-func (s *Station) usageSSH(parent context.Context, v view, pin usagePin) *usageSample {
+func (s *Station) usageSSH(parent context.Context, v view, pin usagePin) *liveUsage {
 	if !pin.matches(v) || s.config.OpenSSH == nil {
 		return nil
 	}

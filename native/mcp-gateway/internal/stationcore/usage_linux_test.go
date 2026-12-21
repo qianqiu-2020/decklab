@@ -112,7 +112,7 @@ func TestUsageBoardBatch(t *testing.T) {
 				t.Error("wrong serial count")
 			}
 			d := stationadb.Device{Serial: "BOARD-" + id, BootID: sampleBoot}
-			return d, "mem=100 " + id + "\n", nil
+			return d, "mem=100 " + id + "\nlan=eth0 0x1003 1 " + id + "\nlan_count=1\n", nil
 		},
 	}
 	s := newTestStation(t, opts)
@@ -136,6 +136,13 @@ func TestUsageBoardBatch(t *testing.T) {
 		s.discoverADB(ctx, rows, devices)
 		for i := 1; i <= n; i++ {
 			v := live[fmt.Sprintf("BOARD-%d", i)]
+			row := s.snapshot(v, false)
+			s.applyUSB(v, row, usbPresence{})
+			s.describeRuntime(v, row, usbPresence{})
+			o, ok := row["runtime_observation"].(*runtimeObservation)
+			if !ok || len(o.Ethernet) != 1 || o.Ethernet[0].Speed != i {
+				t.Fatal("wrong board or port", i, o)
+			}
 			sample := s.usageSnapshot(v, false)
 			if sample["source"] != "adb" || sample["memory"].(*usageCapacity).Percent != float64(100-i) {
 				t.Fatal(i, sample)
@@ -215,7 +222,7 @@ func TestUsagePrivateFallback(t *testing.T) {
 	v := view{f.a, f.a.board}
 	ctx := t.Context()
 	seen := 0
-	raw := "serial=BOARD-1\nboot_id=" + sampleBoot + "\nmem=4096 3072\n"
+	raw := "serial=BOARD-1\nboot_id=" + sampleBoot + "\nmem=4096 3072\nlan=eth0 0x3 0 -\nlan_count=1\n"
 	s.config.OpenSSH = func(ctx context.Context, login stationadb.SSHOptions, public string) (stationadb.Channel, error) {
 		seen++
 		if login.Address != "192.0.2.12" || public != "ssh-ed25519 synthetic" {
@@ -249,7 +256,7 @@ func TestUsagePrivateFallback(t *testing.T) {
 	reply := "SD_USAGE_" + strings.ReplaceAll(strings.TrimSpace(facts), "\n", "\r\nSD_USAGE_")
 	f.v.feed(t, "\r\n__SD_B_"+marker[1]+"__\r\n"+reply+"\r\n__SD_E_"+marker[1]+"__\r\nroot@fixture:~# ")
 	reading := <-done
-	if seen != 1 || reading.sample == nil || reading.sample.Source != "ssh" || reading.sample.Memory.Percent != 25 {
+	if seen != 1 || reading.sample == nil || reading.sample.Source != "ssh" || reading.sample.Memory.Percent != 25 || len(reading.sample.observation.Ethernet) != 1 || reading.sample.observation.Ethernet[0].State != "down" {
 		t.Fatal(seen, reading.sample)
 	}
 	if got := s.usageFallback(ctx, v, reading.pin); got.sample == nil || got.sample.Source != "ssh" || seen != 2 {
@@ -270,7 +277,7 @@ func TestUsagePrivateFallback(t *testing.T) {
 		t.Fatal("private fallback frame missing")
 	}
 	f.v.feed(t, "\r\n__SD_B_"+marker[1]+"__\r\n"+reply+"\r\n__SD_E_"+marker[1]+"__\r\nroot@fixture:~# ")
-	if fallback := <-done; fallback.sample == nil || fallback.sample.Source != "serial" || seen != 5 {
+	if fallback := <-done; fallback.sample == nil || fallback.sample.Source != "serial" || len(fallback.sample.observation.Ethernet) != 1 || fallback.sample.observation.Ethernet[0].State != "down" || seen != 5 {
 		t.Fatal(fallback.sample, seen)
 	}
 	f.a.write.Lock()
@@ -337,4 +344,100 @@ func TestAutomaticCommandRequiresIdlePrompt(t *testing.T) {
 		t.Fatalf("prompt change not detected: admitted=%v err=%v", called, err)
 	}
 	f.expect(t, "")
+}
+
+func TestRuntimeDirectory(t *testing.T) {
+	f := apiStation(t, false)
+	s, ctx := f.s, t.Context()
+	v := view{f.a, f.a.board}
+	gen := stationusb.Instance{Node: 1, Address: 7, Vendor: 2, Product: 3}
+	probes := 0
+	raw := "mem=100 12\nlan=eth0 0x1003 0 -\nlan=enp1s0 0x1003 1 1000\nlan_count=2\n"
+	s.config.ADB = &stationadb.Client{
+		Generation: func(string) stationusb.Instance { return gen },
+		Listing:    func(context.Context) (string, error) { return "demo device usb:2-1 transport_id:44\n", nil },
+		Usage: func(context.Context, string, []string) (stationadb.Device, string, error) {
+			probes++
+			return stationadb.Device{Serial: v.serial(), BootID: sampleBoot}, raw, nil
+		},
+	}
+	sample := func() {
+		s.collectUsage(ctx, []view{v}, map[string]view{v.serial(): v}, map[string]stationusb.Instance{"2-1": gen}, nil)
+	}
+	directory := func() object { return f.call(t, "devices", nil, 200)["devices"].([]any)[0].(object) }
+	absent := func() {
+		t.Helper()
+		if o := directory()["runtime_observation"]; o != nil {
+			t.Fatal("stale runtime", o)
+		}
+	}
+	absent()
+	sample()
+	for range 2 {
+		row := directory()
+		o := child(row, "runtime_observation")
+		if o["source"] != "adb" || o["sampled_at"] != child(row, "system_usage")["sampled_at"] {
+			t.Fatal(o)
+		}
+		links := o["ethernet"].([]any)
+		if len(links) != 2 || links[0].(object)["state"] != "down" || links[1].(object)["speed_mbps"] != float64(1000) {
+			t.Fatal(links)
+		}
+		encoded, _ := json.Marshal(row["system_usage"])
+		if strings.Contains(string(encoded), "eth0") || len(o) != 3 {
+			t.Fatal("unexpected live field in history or internal evidence exposed")
+		}
+	}
+	if probes != 1 {
+		t.Fatal("poll repeated the probe", probes)
+	}
+	f.expect(t, "")
+	for _, mode := range [][2]bool{{false, false}, {true, true}, {false, true}} {
+		if s.inventory(ctx, mode[0], mode[1])["devices"].([]object)[0]["runtime_observation"] != nil {
+			t.Fatal("runtime escaped the owner directory", mode)
+		}
+	}
+	s.degraded.Store(true)
+	absent()
+	s.degraded.Store(false)
+	old := f.a.observation.Load()
+	for _, update := range []func(*runtimeObservation){
+		func(o *runtimeObservation) { o.At = epoch() + 30 },
+		func(o *runtimeObservation) { o.At = epoch() - 91 },
+		func(o *runtimeObservation) { o.serial = "OTHER" },
+		func(o *runtimeObservation) { o.boot = "other-boot" },
+		func(o *runtimeObservation) { o.generation.Address++ },
+	} {
+		copy := *old
+		update(&copy)
+		f.a.observation.Store(&copy)
+		absent()
+	}
+	f.a.observation.Store(old)
+	row := s.snapshot(v, false)
+	p := usbPresence{Mode: "loader", Path: "1-2", Verified: true, Connected: true, Seen: epoch()}
+	s.applyUSB(v, row, p)
+	s.describeRuntime(v, row, p)
+	if row["runtime_observation"] != nil {
+		t.Fatal("old OS reported while downloading")
+	}
+	gen.Address++
+	absent()
+	raw = "mem=100 77\n"
+	sample()
+	if o := child(directory(), "runtime_observation"); o["source"] != "adb" || o["ethernet"] != nil {
+		t.Fatal("old interface retained", o)
+	}
+	if e := os.Remove(filepath.Join(s.config.Directory, f.v.port.Key)); e != nil {
+		t.Fatal(e)
+	}
+	virtualPort(t, s.config.Directory, f.v.port.Key)
+	if e := s.Scan(ctx); e != nil {
+		t.Fatal(e)
+	}
+	for _, device := range f.call(t, "devices", nil, 200)["devices"].([]any) {
+		if device.(object)["runtime_observation"] != nil {
+			t.Fatal("replacement inherited runtime")
+		}
+	}
 }

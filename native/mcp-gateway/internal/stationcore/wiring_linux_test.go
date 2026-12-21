@@ -77,14 +77,15 @@ func TestControllerRecognitionAndSave(t *testing.T) {
 		t.Fatal("revision")
 	}
 	b := next["serial_bindings"].([]any)[0].(object)
-	if b["serial"] != "BOARD-1" || b["allow_agent"] != false || b["controller_key"] != id || b["slot"] != float64(2) {
+	if b["serial"] != "BOARD-1" || b["allow_agent"] != false || b["controller_key"] != id || b["controller_current"] != true || b["slot"] != float64(2) {
 		t.Fatal(b)
 	}
 	q, c := f.consolePort(t, "duplicate", "USBtest")
 	if !c.controllerReady() {
 		t.Fatal("saved number did not restore")
 	}
-	if len(list()["serial_controllers"].([]any)) != 0 {
+	duplicate := list()
+	if len(duplicate["serial_controllers"].([]any)) != 0 || duplicate["serial_bindings"].([]any)[0].(object)["controller_current"] != false {
 		t.Fatal("duplicate identity resolved")
 	}
 	body["revision"] = next["revision"]
@@ -101,6 +102,50 @@ func TestControllerRecognitionAndSave(t *testing.T) {
 	}
 	f.expect(t, "")
 }
+
+func TestWiringControllerMovesAndReplacement(t *testing.T) {
+	f := apiStation(t, false)
+	list := func() object { return f.call(t, "control-slots", object{"action": "list"}, 200) }
+	connect := func(key, identity string) *attachment {
+		p, a := f.consolePort(t, key, identity)
+		p.feed(t, help)
+		awaitBytes(t, a, help)
+		if !a.controllerReady() {
+			t.Fatal("controller missing")
+		}
+		return a
+	}
+	original := connect("first", "rack-one")
+	first := view{a: original}.key()
+	f.call(t, "control-slots", object{
+		"action": "save-serial", "controller_key": first, "connection_id": original.id,
+		"revision": list()["revision"], "slot": 0, "serial": "BOARD-1", "allow_agent": false,
+	}, 200)
+	check := func(key string, current bool) {
+		t.Helper()
+		reading := list()["serial_bindings"].([]any)[0].(object)
+		if reading["controller_key"] != key || reading["controller_current"] != current {
+			t.Fatalf("unexpected binding after reconnect: %v", reading)
+		}
+	}
+	check(first, true)
+	if err := os.Remove(filepath.Join(f.s.config.Directory, original.port.Key)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Scan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check(first, false)
+	replacement := connect("first", "rack-two")
+	if first != (view{a: replacement}).key() || original.id == replacement.id {
+		t.Fatal("expected a new attachment in the same physical port")
+	}
+	check(first, false)
+	moved := connect("second", "rack-one")
+	check(view{a: moved}.key(), true)
+	f.expect(t, "")
+}
+
 func TestControllerHelpGuard(t *testing.T) {
 	for _, name := range []string{"manual", "interactive", "prompt", "custom-baud", "ready", "silence"} {
 		t.Run(name, func(t *testing.T) {

@@ -903,6 +903,27 @@ is a bounded, collector-local one-hour series of
 object mapping CPU model names to utilization percentages. Missing metrics use
 null values, and missing CPU models are omitted from that object.
 
+The owner Web directory can also include `runtime_observation` for a live
+identified board. It carries Unix-second `sampled_at`, `source` (`adb`, `ssh`,
+`serial`) and optional `ethernet` entries with `name`, `state` and optional
+`speed_mbps`. Compare the timestamp with the reply's `server_time`. The Linux
+collector reads physical Ethernet devices named `eth*`, `en*` or `lan*` in the
+existing resource sample. It omits incomplete lists and lists over eight entries.
+
+| Ethernet state | Evidence on the target |
+| --- | --- |
+| `up` | Interface enabled, carrier present. Speed is the negotiated link rate when available. |
+| `down` | Interface enabled, no carrier. Check both ends and switch power. |
+| `disabled` | Interface administratively down. Cable state is unknown. |
+| `unknown` | No usable flags or carrier reading. |
+
+This observation expires after 90 seconds and is scoped to the current attachment.
+It is withheld on conflicting boot or USB evidence, during verified download
+mode and on registry degradation. It is never restored from resource history or
+included in compact device lists or delegated views. Missing data is inconclusive.
+An active SSH connection alone cannot identify an Ethernet jack. Reading the
+directory never initiates a board command.
+
 `usb_wiring` lists available `serial`, `adb` and `flash` observations for the
 collector's host. Rows may include a USB `path` (for example `3-4.2`) and
 `speed_mbps`. When the current USB enumeration is unverified, ADB and flash
@@ -1090,6 +1111,13 @@ opaque `port_ref` in the wiring selection field (`serial`) and include
 `port_connections` mapping every affected reference to the observed
 `connection_id`. These references are only valid for wiring. They never
 identify boards or grant access to a replacement.
+
+For each entry in `serial_bindings`, `controller_current` is true only when
+one connected controller matches the saved hardware identity. Otherwise
+`controller_key` can refer to the previously used socket. The 3D view requires
+an explicit true value and the same current controller connection in the
+device list. A missing field on older stations leaves the binding unverified.
+Hub numbers and rack positions come from the local diagram.
 
 The browser's multi-terminal send uses up to four concurrent `POST /api/session-send`
 requests. Each request pins the selected key, serial, connection and session.

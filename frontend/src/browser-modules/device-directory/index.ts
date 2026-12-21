@@ -21,7 +21,8 @@ interface Options {
   renderInfo(info: DeviceInfo | undefined, board: Board | undefined): void;
   showUsage?(key: string): void;
   updateUsageHistory?(board: Board | undefined): void;
-  devicesChanged?(boards: Board[]): void;
+  devicesChanged?(boards: Board[], serverTime?: number): void;
+  devicesUnavailable?(): void;
   loadSessions(): void;
   loadActivity(): void;
 }
@@ -515,7 +516,7 @@ function create(options: Options) {
         for (const connection of wiringChecks.keys()) if (!liveConnections.has(connection)) wiringChecks.delete(connection);
       }
       renderDevices(list);
-      options.devicesChanged?.(list);
+      options.devicesChanged?.(list, reply.server_time);
       const opened = !late && openLinkedDevice();
       if (selKey) refreshSelection(ownerRevision);
       // Opening a linked workspace already loads its sessions and activity.
@@ -525,6 +526,7 @@ function create(options: Options) {
     }).catch(() => {
       if (seq < applied || seq <= failed) return;
       failed = seq;
+      options.devicesUnavailable?.();
       renderConnection({kind:'unreachable'});
       showSerialWarnings([]);
     }).finally(() => { polling--; });

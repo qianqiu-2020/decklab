@@ -64,7 +64,7 @@ esac
 	if boot != "" {
 		command += `[ "$(cat /proc/sys/kernel/random/boot_id)" = ` + shellQuote(boot) + " ] || exit 1\n"
 	}
-	command += usageCounters
+	command += usageCounters + usageEthernet
 	if readKeys {
 		command += usagePublicKeys
 	}
@@ -121,6 +121,28 @@ awk -F: '
     }
 ' /proc/cpuinfo 2>/dev/null
 true
+`
+
+// Sample physical Ethernet interfaces, not routes, addresses or reachability.
+// Keep this inside the identity guard and the existing bounded shell round trip.
+// The final count lets the collector reject partial or oversized lists.
+const usageEthernet = `
+{
+    i=0
+    for n in /sys/class/net/*; do
+        case "$n" in */eth*|*/en*|*/lan*) ;; *) continue;; esac
+        [ -d "$n/device" ] && [ ! -d "$n/wireless" ] && [ ! -e "$n/phy80211" ] || continue
+        read -r t < "$n/type" && [ "$t" = 1 ] || continue
+        i=$((i+1))
+        [ "$i" -le 8 ] || break
+        read -r f < "$n/flags" || f=-
+        read -r c < "$n/carrier" || c=-
+        s=-
+        if [ "$c" = 1 ]; then read -r s < "$n/speed" || s=-; fi
+        printf 'lan=%s %s %s %s\n' "${n##*/}" "$f" "$c" "$s"
+    done
+    printf 'lan_count=%s\n' "$i"
+} 2>/dev/null
 `
 
 const usagePublicKeys = `

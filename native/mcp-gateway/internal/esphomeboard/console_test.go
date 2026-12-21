@@ -12,6 +12,7 @@ import (
 const (
 	observedHelp   = "reset <n> | fastboot <n> | power <n> [sec] | status\r\n"
 	observedStatus = "b0=0 b1=0 b2=0 b3=0\r\n"
+	slot0Active    = "b0=1 b1=0 b2=0 b3=0\r\n"
 )
 
 type fixtureLink struct {
@@ -54,6 +55,7 @@ func TestInspectRequiresCompleteObservedHelpAndStatus(t *testing.T) {
 		ok       bool
 	}{
 		{"real help and status without echo", observedHelp, observedStatus, []string{"help\n", "status\n"}, true},
+		{"slot 0 briefly active", observedHelp, slot0Active, []string{"help\n", "status\n"}, true},
 		{"wrong controller", "reset <n> | status\r\n", observedStatus, []string{"help\n"}, false},
 		{"incomplete help", strings.TrimRight(observedHelp, "\r\n"), observedStatus, []string{"help\n"}, false},
 		{"partial status", observedHelp, "b0=0 b1=0\n", []string{"help\n", "status\n"}, false},
@@ -116,7 +118,11 @@ func TestControllerUsesZeroBasedSlotsAndFixedPowerDuration(t *testing.T) {
 func TestCommandEchoAndMissingOrWrongAcknowledgementsAreOnlyWritten(t *testing.T) {
 	const action = "fastboot 0\n"
 	ctx := context.Background()
-	for _, reply := range []string{"", action, "ok: fastboot 1\r\n", "ok: fastboot 0", "[I] ok: fastboot 0\n", "err: refused\r\n"} {
+	// A PCB1 slot pulse describes activity only. It cannot confirm a command or power state.
+	for _, reply := range []string{
+		"", action, "ok: fastboot 1\r\n", "ok: fastboot 0", "[I] ok: fastboot 0\n", "err: refused\r\n",
+		observedStatus + slot0Active + observedStatus,
+	} {
 		link := fixture()
 		// Even an exact acknowledgement read before dispatch cannot confirm it.
 		link.responses["status\n"] += "ok: fastboot 0\r\n"

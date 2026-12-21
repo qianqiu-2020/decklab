@@ -169,14 +169,20 @@ func (sample *usageSample) cpu(facts map[string]string, order []string) {
 	}
 }
 
-// Only explicitly selected numeric fields reach SQLite or the Web UI.
+// Only explicitly selected numeric resource counters reach SQLite.
 // Host public keys are kept separately in the sampler for the current boot.
-func parseUsage(raw, source string, at float64) (*usageSample, string) {
+func parseUsage(raw, source string, at float64) (*liveUsage, string) {
 	facts := map[string]string{}
-	var keys, order []string
+	var keys, order, links []string
 	for line := range strings.SplitSeq(raw, "\n") {
 		key, value, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
 		if !ok {
+			continue
+		}
+		if key == "lan" {
+			if len(links) < 9 {
+				links = append(links, value)
+			}
 			continue
 		}
 		if strings.HasPrefix(key, "host_key_") {
@@ -190,9 +196,12 @@ func parseUsage(raw, source string, at float64) (*usageSample, string) {
 		}
 		facts[key] = value
 	}
-	sample := &usageSample{At: at, Source: source, Memory: usageStorage(facts["mem"], true), Disk: usageStorage(facts["disk"], false)}
+	sample := &liveUsage{
+		usageSample: usageSample{At: at, Source: source, Memory: usageStorage(facts["mem"], true), Disk: usageStorage(facts["disk"], false)},
+		observation: runtimeObservation{At: at, Source: source, boot: facts["boot_id"], Ethernet: ethernetLinks(links, facts["lan_count"])},
+	}
 	sample.cpu(facts, order)
-	if sample.CPU == nil && sample.Memory == nil && sample.Disk == nil {
+	if sample.CPU == nil && sample.Memory == nil && sample.Disk == nil && len(sample.observation.Ethernet) == 0 {
 		sample = nil
 	}
 	return sample, strings.Join(keys, "\n")

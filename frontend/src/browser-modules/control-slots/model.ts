@@ -37,6 +37,7 @@ interface SerialController {
 }
 interface SerialBinding {
   serial: string;
+  controller_current?: boolean;
   controller_key: string;
   slot: number;
   allow_agent: boolean;
@@ -191,6 +192,12 @@ export interface WiringGuide {
   multiple?: boolean;
   photo?: 'place' | 'uart' | 'controller' | 'control' | 'usb';
   plan?: import('./station-planner').PlanSettings;
+  /** Illustrations only. Never a request to select or bind a real controller. */
+  diagramBay?: number;
+  watchRack?: import('./station-status').WatchRack;
+  showRackStatus?: boolean;
+  rackController?: import('./station-status').RackChoice;
+  rackPort?: import('./station-status').Target;
   accessStatus: string;
   accessChecked?: boolean;
   accessFailed?: boolean;
@@ -295,6 +302,7 @@ export interface WiringActions {
   guideEnroll: () => void;
   guideRenameDraft: (name: string | null) => void;
   guideRename: () => void;
+  guideBay: (layer: number) => void;
   guideDiagram: (boardType: WiringBoard, mode: WiringMode) => void;
   guideRefresh: () => void;
   guideChoose: (key: string) => void;

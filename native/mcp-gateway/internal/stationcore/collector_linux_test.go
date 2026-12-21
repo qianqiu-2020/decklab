@@ -14,10 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
+	"decklab/mcp-gateway/internal/stationusb"
 	"golang.org/x/sys/unix"
 )
 
@@ -77,6 +79,22 @@ func (p testPort) feed(t *testing.T, data string) {
 func newTestStation(t *testing.T, opts Options) *Station {
 	t.Helper()
 	opts.workbench = stationcases.LocalPaths(opts.Base)
+	// Open otherwise starts the host ADB client on discovery. A separate
+	// network namespace still shares USB and can displace a live station.
+	// Tests that need a device provide their own simulated client.
+	if opts.ADB == nil {
+		opts.ADB = &stationadb.Client{
+			Listing:    func(context.Context) (string, error) { return "", nil },
+			ExtraUSB:   func(context.Context) ([]string, error) { return nil, nil },
+			Generation: func(string) stationusb.Instance { return stationusb.Instance{} },
+			Identify: func(context.Context, string) (stationadb.Device, error) {
+				return stationadb.Device{}, stationadb.ErrOffline
+			},
+			Prepare: func(context.Context, stationadb.Device) (stationadb.Channel, error) {
+				return nil, stationadb.ErrOffline
+			},
+		}
+	}
 	s, e := Open(t.Context(), opts)
 	if e != nil {
 		t.Fatal(e)

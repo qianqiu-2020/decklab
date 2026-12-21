@@ -88,7 +88,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   // Board maintainers recover holds on their boards; owner-only controls keep boardRecoveryAuthorized.
   let maintainerRecoveryAuthorized = false;
   const canRecoverHolds = () => boardRecoveryAuthorized || maintainerRecoveryAuthorized;
-  const wiringEntry = mountWiringEntry(window, $('wiring-entry'), () => { void openWiringGuide('wiring'); });
+  const wiringEntry = mountWiringEntry(window, $('wiring-entry'), inspect => { void openWiringGuide(inspect ? 'status' : 'wiring'); });
   const access = stationAccess(fetch, result => {
     sharing.updateAccess(result);
     archives.setLogShareRole(result.collaboration_enabled ? result.log_share_role : undefined);
@@ -224,14 +224,15 @@ import {mountWorkbenchToolbar} from './toolbar';
     openArchive: function (ctx, file, label) { if (isCurrent(ctx)) archiveTabs.open(ctx, file, label); }
   });
   const deviceDirectory: Directory = deviceDirectoryModule.create({
-    byId: $, fetch: fetch, age: ago, devicesChanged(boards) {
+    byId: $, fetch: fetch, age: ago, devicesChanged(boards, serverTime) {
       if (deviceDirectory.degraded()) flashing.invalidateUSB();
       controlSlots.setDegraded(deviceDirectory.degraded());
-      wiringEntry.devices(boards);
+      wiringEntry.devices(boards, deviceDirectory.degraded(), serverTime);
       serialIdentify.refresh();
       batchInput.refresh();
       ssh.check();
     },
+    devicesUnavailable:() => wiringEntry.unavailable(),
     getView: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
     open: select, followArchive: function (view, board) {
@@ -447,7 +448,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     boardControl.invalidate();
     if (!deviceDirectory.degraded()) flashing.refreshWiring();
     wiringEntry.reload();
-  }, serialIdentify);
+  }, serialIdentify, wiringEntry.watch);
   const boardControl = boardControlModule.create({
     byId: $, fetch: fetch, getView: function () { return terminalView.current; },
     portName: function (key) { return deviceDirectory.find(key)?.dev; },
@@ -593,7 +594,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const openShortcuts = deviceDirectoryModule.bindShortcuts($, function (direction, position) {
     if (deviceDirectory.jump(direction, position)) boardNavigation.focusTerminal();
   });
-  const openWiringGuide = (step?: 'access' | 'wiring', secureAutomatically = false) =>
+  const openWiringGuide = (step?: 'access' | 'wiring' | 'status', secureAutomatically = false) =>
     controlSlots.openGuide(id => diagnostics.task(null, id), step, secureAutomatically);
   const openWiring = () => controlSlots.open(null, null, id => diagnostics.task(null, id));
   const openSettings = () => openWorkbenchSettings({openWiring, openWiringGuide: () => openWiringGuide(), openTitanX: titanx?.open,

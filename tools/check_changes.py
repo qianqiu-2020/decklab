@@ -14,7 +14,7 @@ GO_MODULES = {'native/mcp-gateway', 'native/fleet-center', 'native/desktop-worke
 STATION = ('-timeout=15m', '-tags', 'decklab_registry_slice', '-modfile=registry-slice.mod')
 WEB_SUITES = ('frontend', 'share', 'image-store', 'desktop', 'browser-process')
 FRONTEND_SUITES = ('serial-progress', 'board-control', 'board-links', 'flashing', 'device-order',
-                   'i18n', 'session-list')
+                   'i18n', 'session-list', 'station-plan', 'station-status')
 
 
 def changes(root, base):

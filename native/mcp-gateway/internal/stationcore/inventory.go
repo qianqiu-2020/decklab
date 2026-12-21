@@ -252,6 +252,9 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 		}
 		if !restricted && !v.byPort() {
 			s.applyUSB(v, r, presence[v.serial()])
+			if owner && !degraded {
+				s.describeRuntime(v, r, presence[v.serial()])
+			}
 		}
 		if (v.b != nil || v.byPort()) && !restricted {
 			actor := "agent"
@@ -290,6 +293,7 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 	if degraded {
 		for _, d := range devices {
 			demoteProof(d)
+			delete(d, "runtime_observation")
 			d["registry_degraded"], d["input_owner"], d["operation"] = true, nil, nil
 			l := d["links"].(stationuart.BoardLinks)
 			l.Serial.Capabilities = []string{}

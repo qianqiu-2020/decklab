@@ -1,4 +1,6 @@
 import {wiringMode, type WiringActions, type WiringBoard, type WiringMode, type WiringState} from './model';
+import {rackBoards} from './station-plan';
+import {bayPorts, layerNames, RackDiagram} from './station-layout';
 
 const {h, Fragment} = window.preact;
 
@@ -133,23 +135,30 @@ function diagrams(mode: WiringMode) {
   return mode === 'serial' ? steps.slice(0, 2) : steps;
 }
 
-// The controller may have disconnected while the guide was open.
-function currentDiagram(state: WiringState) {
-  const photo = state.guide?.photo ?? 'place';
-  return wiringMode(state) === 'serial' && photo !== 'place' ? 'uart' : photo;
+// A planned bay has an illustrated control port even before a controller
+// is connected. Keep the actual detection mode and selected slot separate.
+function illustration(state: WiringState) {
+  const guide = state.guide!;
+  const rack = guide.plan && rackBoards(guide.plan);
+  const installed = rack?.filter(b => b.board !== 'empty') ?? [];
+  const bay = installed.find(b => b.layer === guide.diagramBay);
+  const mode: WiringMode = bay ? bay.slot === 0 ? 'power' : 'reset' : wiringMode(state);
+  const photo = guide.photo ?? 'place';
+  const page = mode === 'serial' && photo !== 'place' ? 'uart' : photo;
+  return {rack, installed, bay, mode, page};
 }
 
 export function nextDiagram(state: WiringState) {
-  const photos = diagrams(wiringMode(state));
-  const page = currentDiagram(state);
+  const {mode, page} = illustration(state);
+  const photos = diagrams(mode);
   const index = photos.findIndex(([id]) => id === page);
   return index >= 0 ? photos[index + 1] : undefined;
 }
 
 export function WiringDiagram({state, actions}: {state: WiringState; actions: WiringActions}) {
   const guide = state.guide!;
-  const board = guide.boardType ?? 'pico';
-  const mode = wiringMode(state);
+  const {rack, installed, bay, mode, page} = illustration(state);
+  const board: WiringBoard = bay ? bay.board === 'Pico' ? 'pico' : 'com260' : guide.boardType ?? 'pico';
   const power = mode === 'power';
   const leads = controlLeads(board, power);
   const serial = serialPhotos[board];
@@ -157,9 +166,8 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
     ? [{wire:'black', at:[513, 242], pin:'第 2 针 GND → 转串口 GND'}, ...serial.leads.slice(1)]
     : serial.leads;
   const flash = flashPhotos[board];
-  const physicalSlots = controllerPositions.filter(port => (port.slot === 0) === power);
+  const physicalSlots = controllerPositions.filter(port => bay ? port.slot === bay.slot : (port.slot === 0) === power);
 
-  const page = currentDiagram(state);
   return h('section', {className:'wiring-guide wiring-diagram'},
     h('div', {className:'wiring-stage-head'},
       h('h2', {id:'wiring-guide-step-title', tabIndex:-1}, guide.multiple ? '全部接好后再识别' : '接好一块，识别一块'),
@@ -167,6 +175,14 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
         [false, true].map(multiple => h('button', {type:'button', key:String(multiple), 'aria-pressed':!!guide.multiple === multiple,
           onClick:() => actions.guideMultiple(multiple)}, multiple ? '一次接多块' : '逐块接线')))),
     h('div', {className:'wiring-guide-picker'},
+      !!installed.length && h('label', {className:'ft-field'}, '按机架层查看',
+        h('select', {id:'wiring-diagram-bay', value:bay?.layer ?? 0,
+          onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => {
+            const item = installed.find(b => b.layer === Number(event.currentTarget.value));
+            if (!item) return actions.guideDiagram(board, mode);
+            actions.guideBay(item.layer);
+          }}, h('option', {value:0}, '手动选板'),
+        installed.map(b => h('option', {key:b.layer, value:b.layer}, layerNames[b.layer]+' · '+b.board+' · Board'+b.slot)))),
       h('label', {className:'ft-field'}, '接线图板型',
         h('select', {id:'wiring-diagram-board', value:board, onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) =>
           actions.guideDiagram(event.currentTarget.value as WiringBoard, mode)},
@@ -178,35 +194,42 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
         h('option', {value:'serial'}, '只接日志串口'),
         h('option', {value:'0'}, '槽位 0 · 电源键'),
         h('option', {value:'1-3'}, '槽位 1–3 · 复位键（接法相同）')))),
-    h('p', {id:'wiring-diagram-slot-help', className:'log-note'}, guide.multiple
-      ? '每块板标好对应的串口，按板型切换接线图。全部接好后再勾选要识别的串口。'
-      : mode === 'serial' ? '接好日志串口就能看日志、登录终端。远程复位、开关机和刷机需要再接控制线与刷机 USB，可以以后补接。'
-      : '断电后按图接线。这里仅切换示意图，识别时再选择实际串口和槽位。'),
+    h('div', {className:'wiring-strip'},
+      bay && h('strong', {className:'wiring-bay-note'}, layerNames[bay.layer],
+        ' · '+bayPorts(bay.layer)+' · Board'+bay.slot),
+      h('p', {id:'wiring-diagram-slot-help', className:'log-note'}, guide.multiple
+        ? '断电接线，每块板标好串口。'
+        : mode === 'serial' ? '日志串口可看日志、登录终端。' : '断电接线 · 识别时再选实际槽位')),
     h('div', {className:'station-tools wiring-photos', role:'group', 'aria-label':'查看接线图'},
       diagrams(mode).map(([id, name]) =>
         h('button', {key:id, type:'button', 'data-photo':id, 'aria-pressed':page === id, onClick:() => actions.guidePhoto(id)}, name))),
     h('div', {className:'wiring-board-illustrated', key:page},
       page === 'place' ? h(Fragment, null,
-        h('img', {src:'/static/wiring/u4f-rack.jpg', alt:'三层 Pico 和第二层 CoM260 的装板位置'}),
+        rack && (bay || !installed.length) ? h(RackDiagram, {boards:rack, focus:bay?.layer ?? 0})
+          : h('img', {src:'/static/wiring/u4f-rack.jpg', alt:'装好四块开发板与底部控制板的 U4-F 机架'}),
         h('div', null,
           h('h3', null, boards[board]),
-          board === 'pico' ? h('p', null, '用高卡扣托盘。打开三个卡扣，接口朝前，四脚落稳后逐个扣回。线材避开风扇。')
+          board === 'pico' ? h('p', null, '用高卡扣托盘。接口朝前，四脚落槽，三扣同档。线材避开风扇。')
             : board === 'com260' ? h('p', null, '保留原装黑底座。按住矮托盘前舌，沿两侧夹口推到底，松开前舌再轻拉检查。')
             : h('p', null, '示例机架没有 MUSE Pi Pro 托盘。请用适配的支架或在桌面接线。'),
-          board !== 'muse-pi-pro' && h('p', null, '从最下层开始，按住左侧锁舌，把托盘沿同一层的导轨推到底。松开后轻拉检查。'),
-          mode !== 'serial' && board !== 'muse-pi-pro' && h('p', null, '示例从下往上是 Pico、CoM260、Pico、Pico，控制线依次接 Board3、Board0、Board2、Board1。'),
-          h('a', {href:'/static/wiring/u4f-assembly.jpg', target:'_blank', rel:'noopener noreferrer'}, '查看十步装配图'))) :
+          board !== 'muse-pi-pro' && h('p', null, '按住左扣 → 沿导轨推到底 → 松手轻拉检查'),
+          bay && h('p', null, bay.switched ? 'CoM260 前面板左边的圆口接 PCB1 DC OUT。'
+            : board === 'pico' ? '本层由独立适配器经 DC 转 ATX 供电。' : 'CoM260 前面板左边的圆口接独立适配器。'),
+          h('a', {href:'/static/wiring/u4f-lite-assembly.jpg', target:'_blank', rel:'noopener noreferrer'}, '轻量版十步装配图'),
+          ' · ', h('a', {href:'/static/wiring/u4f-assembly.jpg', target:'_blank', rel:'noopener noreferrer'}, '查看原版十步装配图'))) :
       page === 'uart' ? h(Fragment, null,
         h(WiringPhoto, {photo:serial, leads:serialLeads, className:'wiring-console-photo'}),
         h('div', null, h(LeadList, {leads:serialLeads}),
           board === 'muse-pi-pro' ? h('p', null, '使用 J24 靠板边的偶数排，从靠 USB-C 的一端依次为 2、4、6、8、10。') : null,
-          board === 'com260' ? h('p', null, '图示为当前接线参考板。请按板上 UART_TXD / UART_RXD 丝印核对不同版次。') : null,
-          board === 'com260' ? h('p', null, '串口黑线可接 J14 任一未占用的 GND。图中已避开当前槽位的控制线。') : null,
-          h('p', null, '线色沿用 CoM260 接线示例。不同转串口线请按转接器上的 TX、RX、GND 标识接线，VCC 留空。'))) :
+          board === 'com260' && h('p', null, '按 J14 丝印核对 TX、RX，黑线接空闲 GND。'),
+          h('p', {className:'wiring-polarity'}, '以转接器丝印为准，VCC 留空。'))) :
       page === 'controller' ? h(Fragment, null,
         h(WiringPhoto, {photo:controllerPhoto, ports:physicalSlots}),
-        h('p', null, power ? '面向控制器接口，槽位 0 是右上方的 Board0。'
-          : '面向控制器接口，槽位 1、2、3 分别是右下 Board1、左上 Board2、左下 Board3。')) :
+        h('div', null,
+          h('h3',null, bay ? [layerNames[bay.layer], ' → PCB1 · ', physicalSlots[0].pin, ' Board'+bay.slot] : 'PCB1'),
+          h('div',{className:'wiring-jacks'},
+            [2,0,3,1].map(slot => h('span',{key:slot,'data-match':physicalSlots.some(p=>p.slot === slot)},
+              controllerPositions[slot].pin,' Board'+slot))))) :
       page === 'usb' ? h(Fragment, null,
         h(WiringPhoto, {photo:flash, ports:[flash]}),
         h('div', null, h('h3', null, flash.pin), h('p', null, board === 'muse-pi-pro'
@@ -215,7 +238,8 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
       h(Fragment, null,
         h(WiringPhoto, {photo:controlPhotos[board], leads}),
         h('div', null, h(LeadList, {leads}),
-          power ? h('p', null, board === 'muse-pi-pro'
+          power && board !== 'muse-pi-pro' && h('p', null, 'PCB1 四个 USB 口对面是 DC IN，侧边是 DC OUT。'),
+          power ? h('p', null, bay && board === 'pico' ? '本层由独立适配器经 DC 转 ATX 供电。' : board === 'muse-pi-pro'
             ? '槽位 0 使用与板卡匹配的 USB-C PD 供电。'
             : board === 'com260' ? '槽位 0 使用受控供电时，适配器接控制板 DC IN。DC OUT 用配套 DC 转 DC 线接 CoM260 的 DC IN。'
             : '槽位 0 使用受控供电时，适配器接控制板 DC IN。Pico 端需要 DC 转 ATX 线，请核对与 DC OUT 的转接方式。') : null,
@@ -223,9 +247,9 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
             h('p', null, '网口和 USB-A 朝左，从上到下为 PWR、RST、FDL。'),
             h('p', {className:'wiring-polarity'},
               'MUSE Pi Pro 的 FDL 需要隔离常开触点跨接两个焊脚。红白线须为隔离输出，白线不能接地。')) :
-            h('p', null, '线色按控制板出线端辨认。红白这一对用于 REC，按图接线即可，互换不影响触发。'),
+            h('p', null, '按控制板出线端辨色，红白接 REC。'),
           board === 'pico' ? h(Fragment, null,
-            h('p', null, 'Pico-ITX V1.1：俯视板卡，USB 接口朝下，左上三个按键从左到右为 PWR、FDL、RST。使用每个按钮靠板内的两脚。'),
+            h('p', null, 'Pico V1.1 · USB 朝下，PWR → FDL → RST，各接靠板内的两脚。'),
             h('p', {className:'wiring-polarity'},
               'Pico-ITX 的绿黑线不能反接。断电后用万用表通断档复核黑线所接焊脚与板上 GND 导通。反接可能导致串口无输出，纠正后要重新插拔电源。')) : null))));
 }

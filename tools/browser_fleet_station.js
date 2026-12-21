@@ -256,12 +256,67 @@ module.exports = async function checkFleetStation({address, fixture, evaluate, r
     await click('[data-guide-step=overview]');
     await wait('!!document.querySelector(".station-scene[aria-busy=false] canvas, .station-fallback img")',
       'show the assembled workstation without requiring a diagram toggle');
+    assert.equal(await evaluate(`!!document.querySelector('.station-overview a[href$="u4f-ports.jpg"]')`), true);
     assert.equal(await evaluate('!!document.querySelector("#wiring-diagram-slot, #wiring-guide-uart, #station-usb-length")'), false);
+    if (await evaluate('!!document.querySelector(".station-scene canvas")')) {
+      await click('.station-angles [data-angle="4"]');
+      await click('.station-cables [data-kind="control"]');
+      await wait('document.querySelector(".station-port-note")?.textContent.includes("FDL")', 'show the Pico switch pads');
+      await click('.station-layers [data-layer="2"]');
+      await wait('document.querySelector(".station-port-note")?.textContent.includes("J14")', 'switch to the CoM260 header');
+      await click('.station-angles [data-angle="6"]');
+      await wait('document.querySelector(".station-travel input")?.max === "116"', 'show the tray travel control');
+    }
+    await click('#wiring-station-toggle');
+    await wait('document.querySelector(".station-dc")?.textContent.includes("四个 USB 口对面是 DC IN，侧边是 DC OUT")',
+      'show the physical PCB1 power jacks without WebGL');
+    assert.equal(await evaluate('document.querySelector(".station-dc").textContent.includes("39 cm → DC OUT → CoM260 DC IN 60 cm")'),
+      true);
+    await click('#wiring-station-toggle');
+    const selectBay = (layer, board) => evaluate(`(() => {
+      const select = document.querySelector('[data-bay="${layer}"]');
+      select.value = ${JSON.stringify(board)};
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+    })()`);
+    await selectBay(2,'Pico');
+    await selectBay(3,'empty');
+    await selectBay(4,'CoM260');
+    await wait('document.querySelector(".station-layer-strip").textContent.includes("CoM260 · Board0 · OTG 07 · UART 08 · LAN 4")',
+      'move the switched board without renumbering hub ports');
+    await click('#wiring-station-toggle');
+    await wait('document.querySelectorAll(".station-lengths tbody tr").length === 3 && !Array.from(document.querySelectorAll("[data-lan]")).some(e => e.dataset.lan === "3")',
+      'omit the empty bay from cable estimates');
+    assert.ok(await evaluate('decodeURIComponent(document.querySelector("#station-csv").href).includes("4,CoM260,供电,PCB1 DC OUT")'));
+    // This demo disables station-owner recovery. The guide must not turn a
+    // simulated layout into live board observations or load offline examples.
+    await click('#station-monitor');
+    await wait('!!document.querySelector(".station-monitor[data-source=denied]")', 'hide owner-only rack readings');
+    assert.equal(await evaluate('!!document.querySelector("#station-scenario, #station-next-issue")'), false);
+    await click('#station-design');
+    await wait('Array.from(document.querySelectorAll("[data-bay]"))[0]?.value === "CoM260"', 'preserve the design on return');
     await click('[data-guide-step=rack]');
     await wait('!!document.querySelector(".wiring-assembly a[download]")', 'show the optional complete print kit');
+    await click('[data-assembly="6"]');
+    await wait('document.querySelector(".wiring-step-graphic img")?.naturalWidth === 2220 && document.querySelector(".wiring-assembly h3")?.textContent.includes("Pico")',
+      'show the illustrated Pico latch step');
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".wiring-assembly a[download]"), a => a.download)'),
+      ['DeckLab-U4F-Lite.3mf', 'DeckLab-U4F.3mf']);
+    assert.equal(await evaluate(`!!document.querySelector('.wiring-assembly a[href$="u4f-lite-assembly.jpg"]')`), true);
     assert.equal(await evaluate('!!document.querySelector(".station-scene canvas")'), false);
     await click('[data-guide-step=connect]');
     await wait('document.querySelector("#wiring-diagram-slot")?.options.length === 3', 'show the three wiring modes');
+    assert.equal(await evaluate('document.querySelector("#wiring-diagram-bay").value'), '4');
+    assert.equal(await evaluate('document.querySelector("#wiring-diagram-board").value'), 'com260');
+    assert.equal(await evaluate('document.querySelector("#wiring-diagram-slot").value'), '0');
+    await click('[data-photo=controller]');
+    await wait('document.querySelectorAll("[data-controller-slot]").length === 1 && document.querySelector("[data-controller-slot]").dataset.controllerSlot === "0"',
+      'highlight only the selected Board0 socket even before binding a controller');
+    await evaluate(`(() => {
+      const select = document.querySelector("#wiring-diagram-bay");
+      select.value = "1";
+      select.dispatchEvent(new Event("change", {bubbles:true}));
+    })()`);
+    await wait('document.querySelector("#wiring-diagram-board").value === "pico"', 'use the planned first bay for Pico photos');
     // A station without a configured controller can default to serial only.
     // The reset diagram must also be selectable before a controller is bound.
     assert.deepEqual(await evaluate(`(() => {

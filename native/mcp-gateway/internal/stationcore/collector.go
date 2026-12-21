@@ -179,6 +179,7 @@ type attachment struct {
 	inspecting           atomic.Bool
 	shells               shellSet
 	verifiedADB          atomic.Pointer[stationadb.Device]
+	observation          atomic.Pointer[runtimeObservation]
 	updatedLabel         atomic.Pointer[string]
 	watch                *autoProbe
 	probeEdited          atomic.Bool

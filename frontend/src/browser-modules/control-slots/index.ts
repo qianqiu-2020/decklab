@@ -9,10 +9,12 @@ import {controllerId, number, savedLocal, localDraft, canUseLocalSlot, canSaveLo
 import {requestWiring} from './client';
 import {createBatchPanel, type BatchReceipt} from './batch';
 import {WiringDialog} from './view';
+import {initialRackPlan} from './station-layout';
+import type {WatchRack} from './station-status';
 
 
 /* A draft belongs to a single scan and controller origin. */
-export function createControlSlots(browser: Window, onSaved: () => void, serialIdentify?: SerialIdentify) {
+export function createControlSlots(browser: Window, onSaved: () => void, serialIdentify?: SerialIdentify, watchRack?: WatchRack) {
   interface PendingDevice {key: string; connection_id: string; managed?: boolean}
   interface TaskRecord {
     id: string;
@@ -51,7 +53,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
   }
 
   async function open(source?: string | Binding | null, unrecognized?: PendingDevice | null,
-    openTaskDetails?: ((id: string) => void) | null, targetPort?: string, guideStep?: 'access' | 'wiring', secureAutomatically = false) {
+    openTaskDetails?: ((id: string) => void) | null, targetPort?: string, guideStep?: 'access' | 'wiring' | 'status', secureAutomatically = false) {
     if (active) return;
     const serial = typeof source === 'string' ? source : '';
     const hint = source && typeof source === 'object' ? source : null;
@@ -67,7 +69,8 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       groups:null, changes:new Map(), controller:'', controllers:[], query:'', handoff:null, busy:false, status:'',
       local:localDraft(null, serial || ''), networkOpen:true, stationOverview:!serial && !unrecognized,
       diagnoses:new Map(), pairings:new Map()};
-    if (guideStep) state.guide = {autoSecure:secureAutomatically, step:guideStep === 'access' ? 'access' : 'overview',
+    if (guideStep) state.guide = {...initialRackPlan(), watchRack, showRackStatus:guideStep === 'status',
+      autoSecure:secureAutomatically, step:guideStep === 'access' ? 'access' : 'overview',
       accessStatus:'正在查询中心登记和 HTTPS…', httpsOrigin:'', pendingKey:''};
     if (fixed) unrecognized = null;
     let sequence = 0, revisionRequest = 0, historyRequest = 0;
@@ -1141,8 +1144,16 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
           }
         }
       },
+      guideBay: layer => {
+        const guide = state.guide;
+        if (!guide?.plan || !guide.plan.bays[layer-1] || guide.plan.bays[layer-1] === 'empty') return;
+        guide.diagramBay = guide.plan.focus = layer;
+        draw();
+      },
       guideDiagram: (boardType, mode) => {
         if (!state.guide) return;
+        state.guide.diagramBay = undefined;
+        if (state.guide.plan) state.guide.plan.focus = 0;
         state.guide.boardType = boardType;
         state.guide.wiringMode = mode;
         if (mode === 'serial' && state.guide.photo !== 'place') state.guide.photo = 'uart';
@@ -1288,7 +1299,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       }
     }
   }
-  const openGuide = (details?: (id: string) => void, step: 'access' | 'wiring' = 'access', secureAutomatically = false) =>
+  const openGuide = (details?: (id: string) => void, step: 'access' | 'wiring' | 'status' = 'access', secureAutomatically = false) =>
     open(null, null, details, undefined, step, secureAutomatically);
   return {open, openGuide, setDegraded(value: boolean) {
     if (degraded === value) return;

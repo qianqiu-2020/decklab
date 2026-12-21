@@ -364,8 +364,12 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
     state.degraded ? h('p', {role:'status'}, '注册库响应慢，暂时无法写入，请等待恢复') : null,
     h('div', {className:'wiring-body', inert:state.busy},
       guide?.step === 'access' && h(WorkstationAccess, {guide, actions}),
-      guide?.step === 'overview' && h(StationPlanner, {guide}),
-      guide?.step === 'rack' && h(RackAssembly, {}),
+      guide?.step === 'overview' && h(StationPlanner, {guide, locate:({layer, kind}, peer) => {
+        actions.guideBay(layer);
+        actions.guidePhoto(kind === 'control' ? peer ? 'controller' : 'control' : kind === 'usb' ? 'usb' : 'uart');
+        actions.guideStep('connect');
+      }}),
+      guide?.step === 'rack' && h(RackAssembly, {guide}),
       guide?.step === 'connect' && h(WiringDiagram, {state, actions}),
       showWiring ? h(Fragment, null,
       guide ? h('section', {className:'wiring-guide'},
@@ -415,7 +419,7 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
       guide?.httpsOrigin && !guide.secure && guide.step !== 'access'
         ? h('a', {href:guide.httpsOrigin, target:'_blank', rel:'noopener noreferrer'}, '打开工位 HTTPS') : null,
       guide?.step === 'access' && go('overview', canFinishAccessLater ? '先接线' : '开始接线', !canFinishAccessLater),
-      guide?.step === 'overview' && h(Fragment, null, go('rack', '打印与装配'), go('connect', '直接放板接线', true)),
+      guide?.step === 'overview' && h('div', {className:'wiring-overview-next'}, go('rack', '打印与装配'), go('connect', '直接放板接线', true)),
       guide?.step === 'rack' && h(Fragment, null, go('overview', '返回工位全景'), go('connect', '去放板接线', true)),
       guide?.step === 'connect' && h(Fragment, null,
         !next && go('overview', '查看整机'),

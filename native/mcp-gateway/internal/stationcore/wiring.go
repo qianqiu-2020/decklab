@@ -168,12 +168,17 @@ func (s *Station) listSlots(w *wiring, serial string) object {
 		if binding == nil {
 			continue
 		}
-		k := current[text(binding, "controller_identity")]
-		if k == "" {
+		// A saved key points to a USB location. A different controller can
+		// later occupy that key, so report the identity match separately.
+		k, matched := current[text(binding, "controller_identity")]
+		if !matched {
 			k = text(binding, "controller_key")
 		}
 		_, _, net := activeSlot(w.network, id)
-		serialBindings = append(serialBindings, object{"serial": id, "controller_key": k, "slot": binding["slot"], "allow_agent": binding["allow_agent"], "fallback": net != nil})
+		serialBindings = append(serialBindings, object{
+			"serial": id, "controller_key": k, "controller_current": matched,
+			"slot": binding["slot"], "allow_agent": binding["allow_agent"], "fallback": net != nil,
+		})
 	}
 	out["serial_bindings"], out["serial_controllers"], out["pending_uarts"], out["controllers"], out["bindings"] = serialBindings, serialControllers, w.pending, network, bindings
 	return out

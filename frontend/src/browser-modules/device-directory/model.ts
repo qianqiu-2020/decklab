@@ -19,6 +19,16 @@ export interface Filters {query: string; filter: Filter; sort: Sort}
 export interface Overview extends Filters {online: number; offline: number; pending: number; canNumber?: boolean}
 type InputOwner = TerminalInputLease;
 interface PreviousBoard {serial: string; label: string; observed_at: number}
+export interface EthernetLink {
+  name: string;
+  state: 'up' | 'down' | 'disabled' | 'unknown';
+  speed_mbps?: number;
+}
+export interface RuntimeObservation {
+  sampled_at: number;
+  source: 'adb' | 'ssh' | 'serial';
+  ethernet?: EthernetLink[];
+}
 export interface Board {
   management_mode?: 'board' | 'port';
   registry_degraded?: boolean;
@@ -44,7 +54,7 @@ export interface Board {
   identity_error?: string;
   reported_serial?: string;
   needs_provisioning?: boolean;
-  controller?: {provider: string} | null;
+  controller?: {provider: string; controller_identity?: string} | null;
   input_owner?: InputOwner | null;
   management?: {reachable: boolean; power_state?: string};
   management_observation?: DeviceBmcObservation;
@@ -53,7 +63,7 @@ export interface Board {
   flash_mode_current?: string;
   flash_last_seen?: number;
   last_health_check?: number;
-  serial_health?: {status?: string; reason?: string; last_success?: number; no_rx_since?: number};
+  serial_health?: {status?: string; reason?: string; last_attempt?: number; last_success?: number; no_rx_since?: number};
   rescue_note?: string;
   log_error?: string;
   usb_wiring?: UsbWiring;
@@ -61,10 +71,13 @@ export interface Board {
   recent_output?: {text?: string; at?: number; archived?: boolean}[];
   last_line?: string;
   last_rx?: number;
+  capture_started?: number;
+  runtime_observation?: RuntimeObservation;
   system_usage?: DeviceUsage;
 }
 export interface SerialWarning {chip: string; port: string; brltty_rule?: boolean}
 export interface DeviceReply {
+  server_time?: number;
   registry_degraded?: boolean;
   devices?: Board[];
   storage?: {warning?: boolean; available?: boolean};
