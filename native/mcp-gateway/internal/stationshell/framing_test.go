@@ -8,8 +8,10 @@ import (
 )
 
 func TestProbePayloadRoundTrip(t *testing.T) {
-	value := "中文 '$()\\n'\nline two\n" + strings.Repeat("%s", 600) + " 0 '1\"2$3!4%5&6(7 8 9\\042\t123\r456"
-	encoded := ProbePayload("printf '%s' "+Quote(value), "fixture")
+	prefix := "中文 '$()\\n'\nline two\n" + strings.Repeat("%s", 600) + " 0 '1\"2$3!4%5&6(7 8 9\\042\t123"
+	value := prefix + "\r456"
+	script := "printf '%s' " + Quote(value)
+	encoded := ProbePayload(script, "fixture")
 	if !regexp.MustCompile(`^[a-zA-Z0-9_=/.:\\-]+$`).MatchString(encoded) {
 		t.Fatal("payload contains shell syntax")
 	}
@@ -18,8 +20,18 @@ func TestProbePayloadRoundTrip(t *testing.T) {
 			if _, e := exec.LookPath(shell); e != nil {
 				t.Skip("shell not installed")
 			}
+			// Verify all encoded bytes before command substitution. MSYS
+			// shells discard literal CRs in $(...), even inside quotes.
+			decode := exec.Command(shell)
+			decode.Stdin = strings.NewReader("printf '%b' '" + encoded + "'\n")
+			begin, end := frameParts(script, "fixture")
+			if got, err := decode.Output(); err != nil || string(got) != begin+"\n"+end {
+				t.Fatalf("probe decode: %v, got %d bytes", err, len(got))
+			}
+			// Emit the CR from printf in the executed script on every OS.
+			run := ProbePayload("printf '%s\\r456' "+Quote(prefix), "fixture")
 			c := exec.Command(shell)
-			c.Stdin = strings.NewReader("__decklab_command='" + encoded + "'\n" + RunProbe + "\n")
+			c.Stdin = strings.NewReader("__decklab_command='" + run + "'\n" + RunProbe + "\n")
 			got, err := c.Output()
 			raw, ok := Response(got, "fixture")
 			if err != nil || !ok || !strings.Contains(string(got), value) || raw != Clean([]byte(value))+"\n" {
