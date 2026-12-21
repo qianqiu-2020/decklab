@@ -54,7 +54,15 @@ func catalog(d *DesktopTurn, visual, library, commands, terminal bool) []Object 
 		inputs("type_desktop_text", "Type short non-secret test text into the focused GUI field. Never use credentials.", Object{"text": text(1, 256)})
 	}
 	if visual {
-		add("report_test_result", "Report a verdict after verifying a final screenshot.", Object{"verdict": choice("PASS", "FAIL", "INCONCLUSIVE"), "reason": text(1, 600)}, "verdict", "reason")
+		report := Object{"verdict": choice("PASS", "FAIL", "INCONCLUSIVE"), "reason": text(1, 600)}
+		description := "Report a verdict after verifying a final screenshot."
+		if d != nil && d.video != nil {
+			description += " For PASS give both embedded video timer readings in the reason and as previous_ms and current_ms in milliseconds. Use only the attached pair. Report INCONCLUSIVE if unreadable."
+			for _, key := range []string{"previous_ms", "current_ms"} {
+				report[key] = Object{"type": "integer", "minimum": 0, "maximum": 2147483647}
+			}
+		}
+		add("report_test_result", description, report, "verdict", "reason")
 		return out
 	}
 	if commands {

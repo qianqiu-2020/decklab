@@ -22,7 +22,7 @@ type setupComparison struct {
 func (d *DesktopTurn) BindSetupComparison(parent *DesktopTurn, kind string) error {
 	if (kind != SetupMenu && kind != SetupLanguage) || parent == nil || !parent.reserved || !parent.initialSetup ||
 		parent.openUnconfirmed || d.Serial == "" || parent.Serial != d.Serial || d.SessionID == "" || d.SessionID != parent.SessionID ||
-		d.Mode != "interact" || !d.IncludeScreenshot || d.CompareFirstInput || d.setup != nil || d.frame != nil ||
+		d.Mode != "interact" || !d.IncludeScreenshot || d.CompareFirstInput || d.setup != nil || d.volume != nil || d.video != nil || d.frame != nil ||
 		d.Screenshot != nil || len(d.IntermediateScreenshots) != 0 || len(d.Events) != 0 {
 		return fail(409, "无法核对首次设置的原始会话和步骤")
 	}

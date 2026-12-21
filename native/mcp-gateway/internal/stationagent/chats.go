@@ -204,6 +204,24 @@ func (c *Chats) Frame(ctx context.Context, chat, turn, frame, principal string) 
 	}
 	return png, e
 }
+
+// ReplaySteps merges each tool's start and finish in first-seen order.
+// The comparison evidence and the replay API must use identical numbering.
+func ReplaySteps(events []Object) []Object {
+	steps := []Object{}
+	indexes := map[string]int{}
+	for _, ev := range events {
+		step := fmt.Sprintf("%T:%v", ev["step"], ev["step"])
+		if pos, ok := indexes[step]; ok {
+			steps[pos] = ev
+		} else {
+			indexes[step] = len(steps)
+			steps = append(steps, ev)
+		}
+	}
+	return steps
+}
+
 func (c *Chats) Turn(ctx context.Context, chat, turn string) (Object, error) {
 	_, v, e := c.WithSource(ctx, chat, turn, "")
 	return v, e

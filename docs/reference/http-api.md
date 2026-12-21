@@ -1847,6 +1847,18 @@ With `format=png` and an image selection, the HTTP endpoint returns the archived
 Use `recorded=1` for the saved final image, `recorded=1&before=1` through `before=4` for
 an input observation, or `recorded=1&frame_id=…` for a saved result frame ID.
 The MCP equivalents are `recorded=true`, `before_input`, and `frame_id`.
+
+For the reviewed playback check, `results[i].video_comparison.previous` and
+`current` refer to two consecutive captures from the same step and desktop
+session. Each contains `replay_frame`, the one-based replay `index`, the tool
+`step` and its `at` timestamp in milliseconds. Use `frame_id` with each
+`replay_frame` and omit `recorded`. The optional `previous_ms` and `current_ms`
+are the model's readings of the embedded video timer. Read the verdict
+separately. On a refined volume return drag, `volume_comparison.restore_drag`
+links `requested` and `actual` coordinates to the input `request_id`. The replay
+step keeps `input` as dispatched and adds `requested_input` only when adjusted.
+Older runs can omit these fields.
+
 The Web process reads saved result images and completed execution records even when
 the Agent runner is unavailable. The runner remains responsible for confirming live execution state.
 

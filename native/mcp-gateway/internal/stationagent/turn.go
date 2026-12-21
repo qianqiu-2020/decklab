@@ -67,6 +67,9 @@ func (m *Model) Start(ctx context.Context, o TurnOptions) (*Turn, error) {
 			role += " " + guiGuidance
 			limit = 20
 		}
+		if o.Desktop.video != nil {
+			role += " Once the sample is playing, use capture_desktop without input to compare two consecutive screenshots. Read the embedded timer, not the clock or player controls. As soon as the timer advances and playback is visible, report immediately and alone. Never seek or replay for extra evidence."
+		}
 		message = jsonText(Object{"steps": o.Message, "expected": o.Assertion})
 		o.History = nil
 	}
@@ -185,12 +188,24 @@ func (t *Turn) Failure(err error) (Object, int) {
 }
 func (t *Turn) request(ctx context.Context, conversation []Object, reportOnly bool) (result Object, text string, calls []Object, err error) {
 	t.requests++
+	playback := t.Assertion != "" && t.Desktop != nil && t.Desktop.video != nil
+	if playback && t.requests == t.limit {
+		reportOnly = true
+	}
 	step := Object{"tool": "call_model", "step": fmt.Sprintf("model-%d", t.requests), "model": t.model.redact(t.model.Name), "phase": "tool-start"}
 	if reportOnly {
 		step["decision"] = "仅根据已有截图和回执补报判定"
 	}
 	var comparison, beforeVolume, lowerVolume string
-	var volume Object
+	var volume, video Object
+	var previousVideo string
+	if playback {
+		t.Desktop.video.shown = nil
+		previousVideo, video = t.videoImages(ctx)
+		if video != nil {
+			step["video_comparison"] = video
+		}
+	}
 	if t.Desktop != nil && t.Assertion != "" {
 		beforeVolume, lowerVolume, volume = t.Desktop.volumeImages(t.frame, t.image)
 		if volume != nil {
@@ -242,6 +257,10 @@ func (t *Turn) request(ctx context.Context, conversation []Object, reportOnly bo
 				messages = append(messages, imageMessage("Before the first input of this step, for comparison only. Compare the original count, selection and state with the latest screenshot. Do not target this earlier image.", before))
 			}
 		}
+		if previousVideo != "" {
+			completionLimit = 4096
+			messages = append(messages, imageMessage("Immediately previous screenshot, for comparison only. Do not target it. For visible playback with advancing embedded time, report now with both readings (00:00:01.200 is 1200 ms).", previousVideo))
+		}
 		if beforeVolume != "" {
 			completionLimit = 4096
 			messages = append(messages, imageMessage("Right before the first volume drag. Compare only. Do not target this frame.", beforeVolume))
@@ -283,6 +302,9 @@ func (t *Turn) request(ctx context.Context, conversation []Object, reportOnly bo
 	if msg == nil {
 		return nil, "", nil, invalid
 	}
+	if video != nil {
+		t.Desktop.video.shown = video
+	}
 	if volume != nil {
 		t.Desktop.volume.shown = volume
 	}
@@ -302,6 +324,10 @@ func (t *Turn) request(ctx context.Context, conversation []Object, reportOnly bo
 		return nil, "", nil, invalid
 	}
 	calls = objects(msg["tool_calls"])
+	if playback && reportOnly && (len(calls) != 1 || obj(calls[0]["function"])["name"] != "report_test_result") {
+		t.visualStop = "视频步骤需要独立提交判定，本批请求均未执行。"
+		return nil, "", nil, nil
+	}
 	if t.Assertion != "" && !reportOnly && len(calls) == 0 {
 		switch {
 		case choices[0]["finish_reason"] == "length":
@@ -330,6 +356,9 @@ func (t *Turn) remember(event Object) {
 	t.events = append(t.events, event)
 	if t.Desktop != nil {
 		t.Desktop.Events = t.events
+		if t.Desktop.video != nil {
+			t.Desktop.video.shown = nil
+		}
 	}
 }
 func (t *Turn) invoke(ctx context.Context, name string, args Object) (Object, error) {
@@ -359,6 +388,7 @@ func (t *Turn) invoke(ctx context.Context, name string, args Object) (Object, er
 				t.verdict = Object{"verdict": "INCONCLUSIVE", "reason": "模型报告系统已锁屏，未满足桌面已解锁的前提。请核对最后一帧，手动解锁桌面后再运行此用例。"}
 			}
 		}
+		t.Desktop.videoReport(t.verdict)
 		return Object{"recorded": true}, nil
 	}
 	if name == "capture_desktop" || desktopInputs[name] != "" {
@@ -437,6 +467,9 @@ func (t *Turn) record(ctx context.Context, name string, args Object, decision st
 		}
 	}
 	trace := picked(reply, "id", "state", "outcome", "request_id", "frame_id", "session_id", "input", "shortcut", "channel", "exit_code", "sid", "controller", "terminal_access", "confirmation")
+	if name == "drag_desktop" && reply["requested_input"] != nil {
+		trace["requested_input"] = reply["requested_input"]
+	}
 	if sid := str(trace["sid"]); strings.HasPrefix(sid, "adb") || strings.HasPrefix(sid, "ssh") {
 		trace["connection_id"] = t.ConnectionID
 	}

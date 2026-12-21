@@ -13,11 +13,14 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
       screenshot:{id:'original-final'}, input_observations:[{frame:{id:'original-input'}}],
       desktop_connection:{provider:'vnc',transport:'usb'}};
     const fixture = window.visualHistoryFixture = {starts:[], history:[], replays:[], replaySignals:[], frames:[], liveReads:0, complete:false};
-    const frame = {id:'archive-frame', width:32, height:24};
+    const frame = {id:'archive-frame', width:800, height:240};
+    const restore = {requested:{x:272,y:112,end_x:525,end_y:112},actual:{x:272,y:112,end_x:534,end_y:112}};
+    const pair = {previous:{index:7,replay_frame:'play-1'},current:{index:9,replay_frame:'play-2'}};
     let liveID;
     const observed = () => ({run_id:liveID, state:fixture.complete ? 'completed' : 'running',
       stage:'desktop', cases:[screen], current_case:fixture.complete ? undefined : screen.id,
-      results:fixture.complete ? [{id:screen.id,answer:'本次图形执行已结束',verdict:'PASS'}] : []});
+      results:fixture.complete ? [{id:screen.id,answer:'本次图形执行已结束',verdict:'PASS',
+        turn_id:'video-turn',video_comparison:{...pair, previous_ms:0,current_ms:1200,reported:true}}] : []});
     window.fetch = (input, options) => {
       const url = new URL(input instanceof Request ? input.url : input, location.href);
       if (url.pathname === '/api/visual-case-catalog')
@@ -31,6 +34,21 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
           Object.assign(canvas,{width:frame.width,height:frame.height});
           canvas.getContext('2d').fillRect(0,0,frame.width,frame.height);
           return new Promise(resolve => canvas.toBlob(blob => resolve(new Response(blob,{headers:{'Content-Type':'image/png'}}))));
+        }
+        if (query.run_id === 'archive-two') {
+          return Promise.resolve(Response.json({run_state:'completed', frames:{[frame.id]:frame},steps:[
+            {tool:'capture_desktop',phase:'tool-end',ok:true,frame},
+            {tool:'drag_desktop',phase:'tool-end',ok:true,frame_id:frame.id,outcome:'acknowledged',
+              requested_input:restore.requested,input:restore.actual},
+          ]}));
+        }
+        if (query.run_id === liveID && fixture.complete) {
+          const frames = {'play-1':{...frame,id:'play-1'},'play-2':{...frame,id:'play-2'}};
+          const model = {tool:'call_model',phase:'tool-end',ok:true};
+          return Promise.resolve(Response.json({run_state:'completed', frames, steps:[
+            ...Array(6).fill(model), {tool:'capture_desktop',phase:'tool-end',ok:true,frame:frames['play-1']}, model,
+            {tool:'capture_desktop',phase:'tool-end',ok:true,frame:frames['play-2']}, {...model,video_comparison:pair},
+          ]}));
         }
         fixture.replays.push(query);
         fixture.replaySignals.push(options?.signal);
@@ -75,7 +93,9 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
       if (fixture.interrupted && id === 'archive-one') return Promise.resolve(Response.json({
         run_id:id,state:'interrupted',cases:[screen],current_case:screen.id,results:[],error:'服务重启，核对原占用',
       }));
-      const saved = id === 'archive-one' ? {...result, screenshot:true, input_observations:[{image:'SCREEN-before-1.png'}]} : result;
+      const saved = id === 'archive-one' ? {...result, screenshot:true, input_observations:[{image:'SCREEN-before-1.png'}]}
+        : {...result, verdict:'INCONCLUSIVE', volume_comparison:{initial_x:515, lower_x:261, current_x:509, restored:false,
+          before_input:2, restore_drag:restore}};
       const original = {...screen,step_pairs:[{command:'查看窗口',expected:'已打开'},{command:'核对标题',expected:'原始标题'}]};
       return Promise.resolve(Response.json({run_id:id,state:'completed',cases:[original],results:[saved],lease_released:true}));
     };
@@ -200,12 +220,44 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     Array(3).fill({run_id:'archive-one',case_id:'SCREEN'}));
   await evaluate(`document.querySelector('#device-agent-replay button[type="submit"]').click()`);
 
+  // Switching tabs reloads page one. Load the older receipt again before opening it.
+  await until(() => evaluate(`visualNode('history-list').querySelectorAll('li').length === 1 &&
+    !visualNode('history-more').hidden && !visualNode('history-more').disabled`), 'first page after replay');
+  await evaluate(`visualNode('history-more').click(); visualHistoryFixture.finishPage();`);
+  await until(() => evaluate(`visualNode('history-list').querySelectorAll('li').length === 2`), 'older volume receipt');
+  await evaluate(`visualNode('history-list').querySelectorAll('button')[1].click();`);
+  await until(() => evaluate(`visualNode('copy-run').value === 'archive-two' &&
+    visualNode('results').textContent.includes('未精确恢复')`), 'short volume return remains visible');
+  const restore = await evaluate(`visualNode('results').textContent`);
+  assert.match(restore, /请求拖动.*525, 112.*实际拖动.*534, 112/);
+  await evaluate(`visualNode('results').querySelector('button').click();`);
+  await until(() => evaluate(`document.getElementById('device-agent-replay').open &&
+    /请求拖动.*525, 112.*实际拖动.*534, 112/.test(document.getElementById('device-agent-replay-facts').textContent)`),
+    'drag replay keeps the request and the actual coordinates');
+  await evaluate(`document.querySelector('#device-agent-replay button[type="submit"]').click()`);
+  await evaluate(`visualNode('history-list').querySelector('button').click();`);
+  await until(() => evaluate(`visualNode('copy-run').value === 'archive-one' &&
+    !visualNode('results').textContent.includes('实际拖动')`), 'old run has no new evidence');
+
   await evaluate(`visualHistoryFixture.complete = true;`);
   await until(() => evaluate(`!visualNode('run').disabled`), 'active run completes in the background');
   assert.equal(await evaluate(`visualNode('copy-run').value`), 'archive-one');
   await evaluate(`visualNode('history-live').click();`);
   await until(() => evaluate(`visualNode('copy-run').value === '${liveID}' &&
     visualNode('results').textContent.includes('本次图形执行已结束')`), 'jump back to latest run');
+  const pair = await evaluate(`[...visualNode('results').querySelectorAll('a')].map(a =>
+    [a.textContent, Object.fromEntries(new URL(a.href).searchParams)])`);
+  assert.deepEqual(pair, [
+    ['#7 · 0.000 s', {run_id:liveID, case_id:'SCREEN', frame_id:'play-1', format:'png'}],
+    ['#9 · 1.200 s', {run_id:liveID, case_id:'SCREEN', frame_id:'play-2', format:'png'}],
+  ]);
+  await evaluate(`visualNode('results').querySelector('button').click();`);
+  await until(() => evaluate(`document.getElementById('device-agent-replay').open &&
+    !document.getElementById('device-agent-replay-next').disabled`), 'open playback comparison');
+  await evaluate(`document.getElementById('device-agent-replay-next').click();`);
+  await until(() => evaluate(`document.getElementById('device-agent-replay-event-list').textContent.includes('视频画面对照 #7 → #9')`),
+    'playback comparison in the archived model request');
+  await evaluate(`document.querySelector('#device-agent-replay button[type="submit"]').click()`);
   await evaluate(`visualHistoryFixture.interrupted = true; visualNode('history-list').querySelector('button').click();`);
   await until(() => evaluate(`visualNode('copy-run').value === 'archive-one' &&
     visualNode('status').textContent.includes('服务重启，核对原占用') &&
@@ -214,7 +266,7 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   assert.equal(await evaluate(`visualHistoryFixture.starts.length`), 1);
   const queriedSerials = await evaluate(`[...new Set(visualHistoryFixture.history.map(item=>item.serial))]`);
   assert.deepEqual(queriedSerials,[serial]);
-  return {archive_scoped_by_board:true, original_screenshots:true, archive_keeps_live_polling:true,
+  return {video_frame_links:true, volume_input_replay:true, archive_scoped_by_board:true, original_screenshots:true, archive_keeps_live_polling:true,
     blocked_duplicate_while_browsing:true, stale_history_pages_ignored:true, page_deduplication:true, history_read_retry:true,
     return_to_latest:true, keyboard_source_navigation:true, stale_run_progress_rejected:true,
     resume_with_catalogue_offline:true, stale_replay_rejected:true, replay_request_deduplication:true,

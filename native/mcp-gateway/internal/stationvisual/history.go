@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"decklab/mcp-gateway/internal/stationagent"
 )
 
 // Chats is the same turn store used by the device assistant. The run record
@@ -325,16 +327,7 @@ func (s *Service) Replay(ctx context.Context, chats Chats, serial string, q Obje
 				return nil, nil, e
 			}
 		} else {
-			indexes := map[string]int{}
-			for _, ev := range rows(turn["events"]) {
-				step := fmt.Sprintf("%T:%v", ev["step"], ev["step"])
-				if pos, ok := indexes[step]; ok {
-					steps[pos] = ev
-				} else {
-					indexes[step] = len(steps)
-					steps = append(steps, ev)
-				}
-			}
+			steps = stationagent.ReplaySteps(rows(turn["events"]))
 			replay["started"], replay["completed"] = turn["started"], turn["completed"]
 		}
 	}

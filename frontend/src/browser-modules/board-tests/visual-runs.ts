@@ -1,7 +1,7 @@
 import type {VisualInputPolicy} from './visual-input';
 import type {VisualDefinition} from './team-catalogue';
 import {Steps} from './case-components';
-import {stepFrame, TraceRows, type ReplayStep} from '../device-agent/turn-trace';
+import {dragCoordinates, stepFrame, TraceRows, type ReplayInput, type ReplayStep, type VideoComparison} from '../device-agent/turn-trace';
 
 const {h, Fragment, Component} = window.preact;
 const verdicts: Record<string, string> = {PASS:'通过', FAIL:'失败', INCONCLUSIVE:'无结论'};
@@ -79,7 +79,11 @@ interface VisualResult {
   screenshot?: {id?: string} | true;
   input_observations?: {frame?: {id?: string}}[];
   desktop_connection?: {provider: string; transport?: string};
-  volume_comparison?: {before_input:number; initial_x:number; lower_x:number; current_x:number; restored:boolean};
+  video_comparison?: VideoComparison;
+  volume_comparison?: {
+    before_input:number; initial_x:number; lower_x:number; current_x:number; restored:boolean;
+    restore_drag?: {requested:ReplayInput; actual:ReplayInput};
+  };
 }
 export interface VisualRun extends TeamReceipt {
   run_id: string;
@@ -132,6 +136,16 @@ export function syncHistory(rows: VisualHistory[], run?: VisualRun) {
     row.team_verdict = run.team_verdict;
     row.team_stopped_at = run.team_stopped_at;
   }
+}
+
+function videoEvidence(runId: string, caseId: string, video: VideoComparison) {
+  const frame = (ref: VideoComparison['current'], ms?: number) => {
+    const params = new URLSearchParams({run_id:runId, case_id:caseId, frame_id:ref.replay_frame, format:'png'});
+    return h('a', {href:'/api/visual-case-replay?' + params, target:'_blank', rel:'noopener', title:ref.replay_frame},
+      '#', ref.index, ' · ', ms === undefined ? '无计时读数' : (ms / 1000).toFixed(3) + ' s');
+  };
+  return h('p', null, h('strong', null, '视频画面对照'), ' · ',
+    frame(video.previous, video.previous_ms), ' → ', frame(video.current, video.current_ms));
 }
 
 function caseScreenshots(runId: string, caseId: string, result?: VisualResult) {
@@ -212,6 +226,7 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
         : running ? run.current_case === item.id ? '运行中' : '等待执行' : '未执行';
       const {provider, transport} = row?.desktop_connection || {};
       const volume = row?.volume_comparison;
+      const restore = volume?.restore_drag;
       const live = running && liveTrace?.caseId === item.id ? liveTrace : null;
       const canReplay = row?.turn_id || row?.screenshot || row?.input_observations?.length
         || interruptedReplay === item.id || live?.steps.some(stepFrame);
@@ -229,6 +244,9 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
           h('span', {'data-i18n-ignore':''}, explanation)),
         volume && h('p', null, '滑块右端 ',volume.initial_x,' → ',volume.lower_x,' → ',volume.current_x,' px · ',
           volume.restored ? '已恢复原位' : '未精确恢复', ' · 第 ',volume.before_input,' 次输入前为调低画面'),
+        restore && h('p', null, '请求拖动', ' ', dragCoordinates(restore.requested), h('br', null),
+          '实际拖动', ' ', dragCoordinates(restore.actual)),
+        row?.video_comparison && videoEvidence(run.run_id, item.id, row.video_comparison),
         provider && h('p', null, [provider.toUpperCase(),
           transport === 'usb' ? 'USB' : transport === 'network' ? '网络' : ''].filter(Boolean).join(' · ')),
         live && h('section', {'aria-label':'实时步骤'},

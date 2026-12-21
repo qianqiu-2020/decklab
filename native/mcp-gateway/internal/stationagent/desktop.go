@@ -38,7 +38,25 @@ type DesktopTurn struct {
 	initialSetup              bool
 	setup                     *setupComparison
 	volume                    *volumeComparison
+	video                     *videoComparison
 	captureAfter              time.Time
+}
+
+type desktopIdentity struct{ session, serial, boot string }
+
+func (d *DesktopTurn) comparisonIdentity(parent *DesktopTurn, boot string) (desktopIdentity, bool) {
+	if parent == nil || !parent.reserved || parent.initialSetup || parent.openUnconfirmed || parent.InputUnconfirmed ||
+		d.SessionID == "" || parent.SessionID != d.SessionID || d.Serial == "" || parent.Serial != d.Serial ||
+		boot == "" || parent.Connection["boot_id"] != boot || parent.Connection["provider"] != "rdp" ||
+		d.Mode != "interact" || !d.IncludeScreenshot || d.CompareFirstInput || d.setup != nil || d.volume != nil || d.video != nil || d.InputUnconfirmed ||
+		d.frame != nil || d.Screenshot != nil || len(d.IntermediateScreenshots) != 0 || len(d.Events) != 0 {
+		return desktopIdentity{}, false
+	}
+	return desktopIdentity{session: d.SessionID, serial: d.Serial, boot: boot}, true
+}
+
+func (p desktopIdentity) matches(session Object) bool {
+	return session["id"] == p.session && session["serial"] == p.serial && session["boot_id"] == p.boot && session["provider"] == "rdp"
 }
 
 func CheckLimits(mode string, v any) (Object, error) {
@@ -160,7 +178,10 @@ func (d *DesktopTurn) Capture(ctx context.Context) (Object, error) {
 	if d.volume != nil && !d.volume.matches(s) {
 		return nil, fail(409, "音量步骤的登录会话或启动已变化")
 	}
-	if d.setup != nil || d.volume != nil {
+	if d.video != nil && !d.video.matches(s) {
+		return nil, fail(409, "视频步骤的桌面会话或启动已变化")
+	}
+	if d.setup != nil || d.volume != nil || d.video != nil {
 		if d.setup != nil && !d.setup.matches(s) {
 			return nil, fail(409, "首次设置的桌面身份或启动已变化")
 		}
@@ -256,6 +277,10 @@ func (d *DesktopTurn) Input(ctx context.Context, name string, args Object) (Obje
 	if v := d.volume; v != nil && (v.drags >= 2 || v.drags == 1 && action != "drag") {
 		return nil, fail(409, "请仅按用例拖低一次并恢复一次，再根据截图报告结果")
 	}
+	var requested Object
+	if d.volume != nil && d.volume.drags == 1 && action == "drag" {
+		requested = d.restoreVolume(op)
+	}
 	if d.setup != nil && !d.setup.allows(op) {
 		return nil, fail(409, "只允许按本步定义执行首次设置操作，请核对已有画面和回执")
 	}
@@ -267,6 +292,9 @@ func (d *DesktopTurn) Input(ctx context.Context, name string, args Object) (Obje
 	}
 	n := len(d.IntermediateScreenshots)
 	receipt := d.sendInput(ctx, op)
+	if requested != nil {
+		receipt["requested_input"] = requested
+	}
 	if d.volume != nil && action == "drag" && receipt["outcome"] == "acknowledged" {
 		d.volume.drags++
 	}

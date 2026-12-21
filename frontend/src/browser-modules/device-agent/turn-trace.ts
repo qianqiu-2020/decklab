@@ -1,5 +1,13 @@
 export interface ReplayInput {x?: number; y?: number; end_x?: number; end_y?: number; steps?: number}
 export interface ReplayFrame {id: string; width: number; height: number; image_digest?: string}
+interface VideoFrame {index:number; at:number; replay_frame:string}
+export interface VideoComparison {
+  previous: VideoFrame;
+  current: VideoFrame;
+  previous_ms?: number;
+  current_ms?: number;
+  reported?: boolean;
+}
 export interface ReplayStep {
   step?: string | number;
   tool: string;
@@ -11,6 +19,8 @@ export interface ReplayStep {
   frame_id?: string;
   frame?: ReplayFrame;
   input?: ReplayInput;
+  requested_input?: ReplayInput;
+  video_comparison?: VideoComparison;
   input_limits?: Record<string, number>;
   duration_ms?: number;
   shortcut?: string[];
@@ -52,6 +62,10 @@ export function pixel(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value);
 }
 
+export function dragCoordinates(p: ReplayInput) {
+  return '(' + p.x + ', ' + p.y + ') → (' + p.end_x + ', ' + p.end_y + ')';
+}
+
 export function stepFacts(event: ReplayStep) {
   const facts = [], input = event.input;
   if (event.input_limits) {
@@ -59,11 +73,20 @@ export function stepFacts(event: ReplayStep) {
   }
   if (event.duration_ms !== undefined) facts.push(event.duration_ms < 1000 ?
     event.duration_ms + ' ms' : (event.duration_ms / 1000).toFixed(1) + ' 秒');
+  if (event.video_comparison) {
+    const {previous, current} = event.video_comparison;
+    const label = '视频画面对照';
+    facts.push((window.DeckLabI18n?.translate(label) || label) + ' #' + previous.index + ' → #' + current.index);
+  }
   if (event.frame) facts.push(event.frame.width + ' × ' + event.frame.height);
   if (input && pixel(input.x) && pixel(input.y)) {
-    let coordinates = '(' + input.x + ', ' + input.y + ')';
-    if (pixel(input.end_x) && pixel(input.end_y)) coordinates += ' → (' + input.end_x + ', ' + input.end_y + ')';
-    facts.push(coordinates);
+    if (event.requested_input) {
+      const label = '请求拖动';
+      facts.push((window.DeckLabI18n?.translate(label) || label) + ' ' + dragCoordinates(event.requested_input));
+    }
+    const coordinates = pixel(input.end_x) && pixel(input.end_y) ? dragCoordinates(input) : '(' + input.x + ', ' + input.y + ')';
+    const actual = '实际拖动';
+    facts.push(event.requested_input ? (window.DeckLabI18n?.translate(actual) || actual) + ' ' + coordinates : coordinates);
     if (input.steps) facts.push((input.steps > 0 ? '向下滚动' : '向上滚动') + ' ' + Math.abs(input.steps));
   }
   if (event.shortcut?.length) facts.push(event.shortcut.join(' + '));

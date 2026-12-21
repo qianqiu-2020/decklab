@@ -105,6 +105,14 @@ func bindTeamEnvironment(stage string, definition Object, steps, catalogue []Obj
 	}
 	// The reviewed digest includes the case code, instructions and expected
 	// result. Neither a team field nor a similarly named local case opts in.
+	if (stage == "team-login-desktop" || stage == "team-desktop") && definition["visual_sha256"] == "0dbfb5f3af37bb71c6004a96644926022d4c275d58d5c0e58a248341fc50dc6e" {
+		source := rows(definition["steps"])
+		if ref != "GUI-20" || len(steps) != 1 || len(source) != 1 || profile["desktop"] != "interact" || camera || profile["fixture"] != "release-video.mp4" ||
+			source[0]["command"] != profile["steps"] || source[0]["expected"] != profile["assertion"] {
+			return problem(409, "视频样例、操作或预期与本机内置用例不一致")
+		}
+		steps[0]["video_comparison"] = true
+	}
 	if stage == "team-login-desktop" && definition["visual_sha256"] == "1c2ce0f8624a637bd1d3a07479f40ab5d17ce5b97f7ffcfbd496385559fcba7b" {
 		source := rows(definition["steps"])
 		inputs, _ := profile["required_inputs"].([]any)

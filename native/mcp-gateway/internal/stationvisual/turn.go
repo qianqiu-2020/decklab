@@ -275,7 +275,11 @@ func acknowledged(c Object, events []Object) bool {
 }
 
 func (r *registration) judge(c, result Object, d *stationagent.DesktopTurn, ready bool) error {
-	if !ready && c["volume_comparison"] == true {
+	if !ready && c["video_comparison"] == true {
+		if result["verdict"] != "INCONCLUSIVE" {
+			result["verdict"], result["answer"] = "INCONCLUSIVE", "视频操作或同一桌面会话未确认"
+		}
+	} else if !ready && c["volume_comparison"] == true {
 		if result["verdict"] == "PASS" {
 			result["verdict"], result["answer"] = "INCONCLUSIVE", "缺少音量操作的完整回执或同一会话的确认"
 		}
@@ -290,6 +294,16 @@ func (r *registration) judge(c, result Object, d *stationagent.DesktopTurn, read
 		}
 		if result["verdict"] == "PASS" && ev["restored"] != true {
 			result["verdict"], result["answer"] = "INCONCLUSIVE", "缺少同一滑块的两次拖动和精确恢复证据，请核对原图"
+		}
+	}
+	delete(result, "video_comparison")
+	if c["video_comparison"] == true {
+		ev, advanced := d.VideoEvidence()
+		if ready && ev != nil {
+			result["video_comparison"] = ev
+		}
+		if result["verdict"] == "PASS" && !advanced || result["verdict"] == "FAIL" && ev["reported"] != true {
+			result["verdict"], result["answer"] = "INCONCLUSIVE", "缺少同一步的相邻回放画面或有效的视频计时读数"
 		}
 	}
 	delete(result, "setup_comparison")
@@ -343,6 +357,16 @@ func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent
 			return nil, problem(409, "无法核对音量用例的登录会话")
 		}
 		e = d.BindVolumeComparison(r.login.desktop, r.login.boot)
+	} else if c["video_comparison"] == true {
+		d.CompareFirstInput = false
+		parent, boot := r.teamDesktop, str(obj(r.record, "media"), "boot_id")
+		if r.login != nil {
+			parent = r.login.desktop
+			if boot != r.login.boot || obj(r.record, "media")["session"] != r.login.session {
+				parent = nil
+			}
+		}
+		e = d.BindVideoComparison(parent, boot, str(r.record, "run_id"), turn)
 	} else if kind := str(c, "setup_comparison"); kind != "" {
 		e = d.BindSetupComparison(r.teamDesktop, kind)
 	} else if session == "" {
@@ -371,9 +395,9 @@ func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent
 		result["desktop_connection"] = d.Connection
 	}
 	ready := (session != "" || result["desktop_cleanup_confirmed"] == true) && !d.InputUnconfirmed
-	if c["volume_comparison"] == true {
+	if c["volume_comparison"] == true || c["video_comparison"] == true {
 		ready = ready && e == nil
-		if ready {
+		if ready && r.login != nil {
 			if check := r.login.current("no"); check != nil {
 				ready = false
 				if result["verdict"] == "PASS" {

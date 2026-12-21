@@ -149,6 +149,45 @@ func TestVisualNativeMCPScope(t *testing.T) {
 	}
 }
 
+func TestVisualNativeMCPVideoFrames(t *testing.T) {
+	const step = "TX-1-1"
+	run := strings.Repeat("a", 32)
+	var reads atomic.Int32
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.Method != "GET" || q.Get("run_id") != run || q.Has("before") || q.Has("recorded") {
+			t.Error("unexpected selector")
+		}
+		n := reads.Add(1)
+		if n == 1 && r.URL.Path == "/api/visual-case-run" {
+			json.NewEncoder(w).Encode(Object{"results": []Object{{"id": step, "video_comparison": Object{
+				"previous": Object{"replay_frame": "frame-a"}, "current": Object{"replay_frame": "frame-b"},
+			}}}})
+			return
+		}
+		if r.URL.Path != "/api/visual-case-replay" || q.Get("case_id") != step || n > 3 || q.Get("frame_id") != []string{"frame-a", "frame-b"}[n-2] {
+			t.Error("wrong case or frame")
+		}
+		json.NewEncoder(w).Encode(Object{"frame": Object{"id": q.Get("frame_id")}})
+	})
+	s.actor = "decklab-mcp"
+	record, e := s.Visual(t.Context(), "get_visual_case_run", Object{"run_id": run})
+	if e != nil {
+		t.Fatal(e)
+	}
+	result := record["results"].([]any)[0].(Object)
+	for _, k := range []string{"previous", "current"} {
+		id := result["video_comparison"].(Object)[k].(Object)["replay_frame"]
+		image, e := s.Visual(t.Context(), "get_visual_case_replay", Object{"run_id": run, "case_id": result["id"], "frame_id": id})
+		if e != nil || image["frame"].(Object)["id"] != id {
+			t.Fatal(e)
+		}
+	}
+	if reads.Load() != 3 {
+		t.Fatal("unexpected number of reads")
+	}
+}
+
 func TestVisualNativeMCPSaveCase(t *testing.T) {
 	var posts atomic.Int32
 	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {

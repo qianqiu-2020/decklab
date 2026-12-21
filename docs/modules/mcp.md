@@ -146,6 +146,8 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 工位重新读取已评审的版本，核对摘要后在本地逐步执行，不创建 TitanX 计划。要对比两次结果，先确认两边的定义摘要一致。用 `get_visual_case_run` 读取本地的 `results` 和 `team_verdict`，用结果中的步骤编号作为 `get_visual_case_replay` 的 `case_id`。登录和桌面清理单独核对。
 
+核准的团队视频用例在 `results[i].video_comparison` 中给出相邻画面的原编号。沿用 `run_id` 和 `results[i].id`，把 `previous.replay_frame` 或 `current.replay_frame` 作为 `get_visual_case_replay` 的 `frame_id`，省略 `recorded`。`previous_ms`、`current_ms` 为模型读到的视频计时。音量用例如调整第二次拖动，`volume_comparison.restore_drag` 会保留 `requested`、`actual` 和对应 `request_id`。历史回执可能没有这些字段，仍按原判定和归还状态核实。
+
 本地 Shell 和内置用例的历史轮次由 `get_local_test_round(device, task_id, round_number)` 读取。工具与网页使用同一个归档查询。若返回 `serial_artifact`，用 `read_download_artifact` 从 `offset` 开始读取，最多读取该轮的 `size` 个字节。`sha256` 对应串口归档整个文件。
 
 工位主用户、工位维护者和单板维护者可以用 `list_team_test_groups` 查看网页用例库中的用例组，再用

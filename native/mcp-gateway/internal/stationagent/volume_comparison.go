@@ -12,25 +12,18 @@ import (
 // Use only the two drag receipts from this verified desktop step. Opening
 // Settings may take other inputs, so image ordinals alone are not proof.
 type volumeComparison struct {
-	session, serial, boot string
-	drags                 int
-	shown                 Object
+	desktopIdentity
+	drags int
+	shown Object
 }
 
 func (d *DesktopTurn) BindVolumeComparison(parent *DesktopTurn, boot string) error {
-	if parent == nil || !parent.reserved || parent.initialSetup || parent.openUnconfirmed || parent.InputUnconfirmed ||
-		d.SessionID == "" || parent.SessionID != d.SessionID || d.Serial == "" || parent.Serial != d.Serial ||
-		boot == "" || parent.Connection["boot_id"] != boot || parent.Connection["provider"] != "rdp" ||
-		d.Mode != "interact" || !d.IncludeScreenshot || d.CompareFirstInput || d.setup != nil || d.volume != nil ||
-		d.frame != nil || d.Screenshot != nil || len(d.IntermediateScreenshots) != 0 || len(d.Events) != 0 {
+	scope, ok := d.comparisonIdentity(parent, boot)
+	if !ok {
 		return fail(409, "无法核对当前登录会话和音量步骤")
 	}
-	d.volume = &volumeComparison{session: d.SessionID, serial: d.Serial, boot: boot}
+	d.volume = &volumeComparison{desktopIdentity: scope}
 	return nil
-}
-
-func (p *volumeComparison) matches(session Object) bool {
-	return session["id"] == p.session && session["serial"] == p.serial && session["boot_id"] == p.boot && session["provider"] == "rdp"
 }
 
 func slider(screen Object, point Object, prefix string) image.Rectangle {
@@ -42,11 +35,12 @@ func slider(screen Object, point Object, prefix string) image.Rectangle {
 	return visualframe.SliderFill(data, number(frame["width"]), number(frame["height"]), number(point[prefix+"x"]), number(point[prefix+"y"]))
 }
 
-func (d *DesktopTurn) volumeImages(frame, image64 string) (string, string, Object) {
+func (d *DesktopTurn) volumeDrags(frame, image64 string) []Object {
 	p := d.volume
 	if p == nil || p.drags == 0 || d.InputUnconfirmed || p.session != d.SessionID || p.serial != d.Serial ||
+		d.Connection["boot_id"] != p.boot || d.Connection["provider"] != "rdp" ||
 		frame == "" || frame != d.frame["id"] || frame != obj(d.Screenshot["frame"])["id"] || image64 == "" || image64 != d.Screenshot["png_base64"] {
-		return "", "", nil
+		return nil
 	}
 	var drags []Object
 	for _, ev := range d.Events {
@@ -55,34 +49,81 @@ func (d *DesktopTurn) volumeImages(frame, image64 string) (string, string, Objec
 		}
 		if ev["ok"] != true || ev["state"] != "completed" || ev["outcome"] != "acknowledged" || str(ev["id"]) == "" ||
 			str(ev["request_id"]) == "" || ev["session_id"] != p.session || obj(ev["input"])["action"] != "drag" {
-			return "", "", nil
+			return nil
 		}
 		drags = append(drags, ev)
 	}
 	if len(drags) != p.drags || len(drags) > 2 {
+		return nil
+	}
+	return drags
+}
+
+func (d *DesktopTurn) beforeDrag(drag Object) (Object, int) {
+	var match Object
+	index := 0
+	for j, screen := range d.IntermediateScreenshots {
+		f := obj(screen["frame"])
+		if f["id"] != drag["frame_id"] {
+			continue
+		}
+		if match != nil || str(f["id"]) == "" || f["id"] == d.frame["id"] || f["width"] != d.frame["width"] || f["height"] != d.frame["height"] {
+			return nil, 0
+		}
+		match, index = screen, j+1
+	}
+	return match, index
+}
+
+// Only refine a requested return gesture. Do not add a drag or act on
+// the position of an earlier screenshot without its acknowledged input.
+func (d *DesktopTurn) restoreVolume(op Object) Object {
+	drags := d.volumeDrags(str(d.frame["id"]), str(d.Screenshot["png_base64"]))
+	if len(drags) != 1 || len(d.IntermediateScreenshots) >= 4 || d.retained+len(str(d.Screenshot["png_base64"])) > 6<<20 {
+		return nil
+	}
+	screen, _ := d.beforeDrag(drags[0])
+	if screen == nil {
+		return nil
+	}
+	a, err := base64.StdEncoding.Strict().DecodeString(str(screen["png_base64"]))
+	if err != nil {
+		return nil
+	}
+	b, err := base64.StdEncoding.Strict().DecodeString(str(d.Screenshot["png_base64"]))
+	if err != nil {
+		return nil
+	}
+	points := func(v Object) [2]image.Point {
+		return [2]image.Point{image.Pt(number(v["x"]), number(v["y"])), image.Pt(number(v["end_x"]), number(v["end_y"]))}
+	}
+	adjusted, ok := visualframe.SliderReturn(a, b, number(d.frame["width"]), number(d.frame["height"]), points(obj(drags[0]["input"])), points(op))
+	if !ok {
+		return nil
+	}
+	requested := picked(op, "x", "y", "end_x", "end_y")
+	op["x"], op["y"], op["end_x"], op["end_y"] = adjusted[0].X, adjusted[0].Y, adjusted[1].X, adjusted[1].Y
+	return requested
+}
+
+func (d *DesktopTurn) volumeImages(frame, image64 string) (string, string, Object) {
+	drags := d.volumeDrags(frame, image64)
+	if drags == nil {
 		return "", "", nil
 	}
 	var images [2]string
 	var tracks [2]image.Rectangle
 	var indices [2]int
 	for i, drag := range drags {
-		for j, screen := range d.IntermediateScreenshots {
-			f := obj(screen["frame"])
-			if f["id"] != drag["frame_id"] {
-				continue
-			}
-			if indices[i] != 0 || str(f["id"]) == "" || f["id"] == frame || f["width"] != d.frame["width"] || f["height"] != d.frame["height"] {
-				return "", "", nil
-			}
-			indices[i] = j + 1
-			images[i] = str(screen["png_base64"])
-			tracks[i] = slider(screen, obj(drag["input"]), "")
-		}
+		screen, index := d.beforeDrag(drag)
+		indices[i] = index
+		images[i] = str(screen["png_base64"])
+		tracks[i] = slider(screen, obj(drag["input"]), "")
 		if tracks[i].Empty() {
 			return "", "", nil
 		}
 	}
-	if p.drags == 1 {
+	if len(drags) == 1 {
 		return images[0], "", nil
 	}
 	first, lower := tracks[0], tracks[1]
@@ -104,12 +145,16 @@ func (d *DesktopTurn) volumeImages(frame, image64 string) (string, string, Objec
 	evidence := Object{"initial_before_input": indices[0], "before_input": indices[1], "initial_frame_id": drags[0]["frame_id"],
 		"frame_id": drags[1]["frame_id"], "current_frame_id": frame, "initial_x": first.Max.X - 1, "lower_x": lower.Max.X - 1,
 		"current_x": last.Max.X - 1, "restored": last == first}
+	if requested := obj(drags[1]["requested_input"]); requested != nil {
+		evidence["restore_drag"] = Object{"requested": requested, "actual": picked(up, "x", "y", "end_x", "end_y"), "request_id": drags[1]["request_id"]}
+	}
 	return images[0], images[1], evidence
 }
 
 func (d *DesktopTurn) VolumeEvidence() Object {
 	p := d.volume
 	if p == nil || p.shown == nil || d.InputUnconfirmed || p.session != d.SessionID || p.serial != d.Serial ||
+		d.Connection["boot_id"] != p.boot || d.Connection["provider"] != "rdp" ||
 		p.shown["current_frame_id"] != d.frame["id"] || p.shown["current_frame_id"] != obj(d.Screenshot["frame"])["id"] {
 		return nil
 	}
