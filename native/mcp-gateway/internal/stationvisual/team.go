@@ -4,10 +4,11 @@ package stationvisual
 
 import (
 	"fmt"
-	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
+	"decklab/mcp-gateway/internal/stationagent"
 	"decklab/mcp-gateway/internal/stationcases"
 )
 
@@ -72,8 +73,6 @@ func teamSteps(payload Object, load LoadTeam) (Object, []Object, error) {
 	return def, business, nil
 }
 
-var teamProfile = regexp.MustCompile("^DeckLab (GUI-[0-9]+) · ")
-
 // A migrated case carries the user's instructions in TitanX. Only the
 // installed catalogue can supply execution constraints, fixture names and
 // private login actions. Never accept those controls from a remote step.
@@ -82,14 +81,14 @@ func bindTeamEnvironment(stage string, definition Object, steps, catalogue []Obj
 	if target == "login-desktop" {
 		target = "desktop"
 	}
-	ref := teamProfile.FindStringSubmatch(str(definition, "prerequisite"))
-	if ref == nil {
+	ref := stationcases.VisualProfile(str(definition, "prerequisite"))
+	if ref == "" {
 		if target != "desktop" || camera {
 			return problem(400, "普通团队图形用例需要已登录桌面，请核对用例前置条件")
 		}
 		return nil
 	}
-	profile := find(catalogue, ref[1])
+	profile := find(catalogue, ref)
 	if profile == nil || profile["custom"] == true || profile["session"] != target {
 		return problem(409, "此工位缺少匹配的内置执行环境，请核对用例前置条件、阶段和工位版本")
 	}
@@ -102,6 +101,26 @@ func bindTeamEnvironment(stage string, definition Object, steps, catalogue []Obj
 		source := rows(definition["steps"])
 		if len(source) != 1 || source[0]["command"] != profile["steps"] || source[0]["expected"] != profile["assertion"] {
 			return problem(409, "登录步骤与本机受保护的登录操作不一致，未执行")
+		}
+	}
+	// The reviewed digest includes the case code, instructions and expected
+	// result. Neither a team field nor a similarly named local case opts in.
+	if stage == "team-setup" && len(steps) == 1 && profile["desktop"] == "interact" && !camera && str(profile, "fixture") == "" {
+		var kind string
+		var required []any
+		switch str(definition, "visual_sha256") {
+		case "5481eb59a8a5615d2593a9a227200c49346106198c718a4a2445f439a7a7b771":
+			kind, required = stationagent.SetupMenu, []any{"click_desktop", "press_desktop_key"}
+		case "2d8da378cce28ae187438ddc19e3329fb43ea92ee9c313616dc4d854f9540b9e":
+			kind, required = stationagent.SetupLanguage, []any{"click_desktop", "type_desktop_text", "click_desktop"}
+		}
+		if kind != "" {
+			source := rows(definition["steps"])
+			inputs, _ := profile["required_inputs"].([]any)
+			if len(source) != 1 || source[0]["command"] != profile["steps"] || source[0]["expected"] != profile["assertion"] || !slices.Equal(inputs, required) {
+				return problem(409, "首次设置的操作或预期与本机内置用例不一致")
+			}
+			steps[0]["setup_comparison"] = kind
 		}
 	}
 	for _, step := range steps {

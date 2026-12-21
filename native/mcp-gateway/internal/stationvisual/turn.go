@@ -278,6 +278,14 @@ func (r *registration) judge(c, result Object, d *stationagent.DesktopTurn, read
 	if !ready || result["verdict"] == "PASS" && !acknowledged(c, d.Events) {
 		result["verdict"], result["answer"] = "INCONCLUSIVE", "缺少已确认的图形输入或桌面清理回执"
 	}
+	delete(result, "setup_comparison")
+	if c["setup_comparison"] != nil {
+		if evidence := d.SetupEvidence(); evidence != nil {
+			result["setup_comparison"] = evidence
+		} else if result["verdict"] == "PASS" {
+			result["verdict"], result["answer"] = "INCONCLUSIVE", "缺少已核对的本步中间画面或恢复画面"
+		}
+	}
 	delete(result, "screenshot")
 	if d.Screenshot == nil {
 		if result["verdict"] == "PASS" || result["verdict"] == "FAIL" {
@@ -308,14 +316,16 @@ func (r *registration) judge(c, result Object, d *stationagent.DesktopTurn, read
 	return r.saveObservations(str(c, "id"), result, d.IntermediateScreenshots)
 }
 
-func (r *registration) runCase(ctx context.Context, b *Backend, store *stationagent.Chats, model *Model, c Object, session string) (Object, error) {
+func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent.Chats, model *Model, c Object, session string) (Object, error) {
 	turn, e := r.beginTurn(ctx, store, c, b.Actor)
 	if e != nil {
 		return nil, e
 	}
 	d := b.newDesktop(str(r.board, "serial"), str(c, "desktop"), session, true, obj(c, "input_limits"))
 	d.CompareFirstInput = obj(r.record, "team_case") != nil && c["session"] == "desktop"
-	if session == "" {
+	if kind := str(c, "setup_comparison"); kind != "" {
+		e = d.BindSetupComparison(r.teamDesktop, kind)
+	} else if session == "" {
 		e = d.OpenReserved(ctx, c["session"] == "setup", false)
 	}
 	var result Object

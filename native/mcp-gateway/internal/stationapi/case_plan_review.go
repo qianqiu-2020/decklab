@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"decklab/mcp-gateway/internal/stationcases"
 )
 
 // Review contains public display information only. The version of a private
@@ -155,7 +157,7 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 	var visual, account Object
 	calls := 0
 	for i, step := range plan.Steps {
-		var row Object
+		var row, profile Object
 		var err error
 		switch step.Kind {
 		case "check":
@@ -174,8 +176,12 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 			}
 			if strings.HasPrefix(step.Stage, "team-") {
 				row, err = s.planReference(ctx, a, step)
+				if id := stationcases.VisualProfile(str(row, "prerequisite")); id != "" {
+					profile = byID(list(visual, "cases"), id)
+				}
 			} else {
 				row = byID(list(visual, "cases"), step.CaseID)
+				profile = row
 				stage := step.Stage
 				if stage == "login-desktop" {
 					stage = "desktop"
@@ -185,6 +191,9 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 				} else if row["camera_test_card"] == true {
 					err = errors.New("请通过单独运行确认摄像头测试卡")
 				}
+			}
+			if err == nil && profile["fixture_available"] == false {
+				err = fmt.Errorf("工位缺少可用的媒体样例 %s，请先核对安装", str(profile, "fixture"))
 			}
 			if err == nil && step.loginRequired() && r.login == "" {
 				account, err = s.Visual(ctx, "get_visual_login_account", Object{"device": a.Key, "connection_id": a.Connection})
@@ -224,6 +233,9 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 			summary["target"] = "board"
 		case "visual":
 			summary["target"], summary["stage"] = "desktop", step.Stage
+			if profile["fixture_available"] == true {
+				summary["fixture"] = profile["fixture"]
+			}
 			if step.DesktopTransport != "" {
 				summary["desktop_transport"] = step.DesktopTransport
 			}

@@ -79,7 +79,11 @@
 
 首次设置、专用登录或先登录再检查桌面时，主用户和相应板卡的维护者可在图形步骤选择「仅使用已核实的 USB」。将 \`kind="visual"\`、\`stage="team-setup"\`、\`"team-login"\` 或 \`"team-login-desktop"\` 之一与 \`desktop_transport="usb"\` 一起保存。此选项只影响这一步。未填写时沿用原连接策略。原桌面授权、专用账号要求和保存的配置不变。
 
-预检只核对通路支持、权限和用例，\`steps[i].desktop_transport\` 返回请求值。启动时重新核对板卡、USB 调试连接和启动编号，无法核实时停止，不尝试网络。父任务 \`result.report[i].desktop_transport\` 和图形运行的 \`desktop_transport\` 均表示请求，连接成功后另看 \`desktop_connection.transport\`、\`provider\` 和 \`boot_id\`。缺少连接回执时不能据请求推定已连上。
+预检核对通路支持、权限和用例，\`steps[i].desktop_transport\` 返回请求值。启动时重新核对板卡、USB 调试连接和启动编号，无法核实时停止，不尝试网络。父任务 \`result.report[i].desktop_transport\` 和图形运行的 \`desktop_transport\` 均表示请求，连接成功后另看 \`desktop_connection.transport\`、\`provider\` 和 \`boot_id\`。缺少连接回执时不能据请求推定已连上。
+
+有固定媒体样例的用例会在目录返回 `fixture` 和 `fixture_available`。预检缺少样例时会指出步骤号和文件名。可用时从 `steps[i].fixture` 核对文件名。执行器优先使用工位数据目录下的 `visual-fixtures`，该目录不存在时使用随包样例。预检检查文件和大小，实际运行仍需核对测试账号、会话和板上文件摘要。旧工位没有可用状态时沿用执行时检查。
+
+团队首次设置的辅助功能菜单和语言筛选只有在已评审版本与内置操作一致时才附加中间图。前者使用按 Escape 前的画面，后者只允许输入公开文本 `English`，使用清除前的画面。`get_visual_case_run` 的 `results[i].setup_comparison` 用 `before_input`、`frame_id` 和 `current_frame_id` 关联本步骤两张原图。旧图只能对照，只有最新画面允许输入。缺少对照图时不能据此判通过。不会重判过往运行。
 
 图形步骤连接桌面失败时，按原 `run_id` 查询 `get_visual_case_run`。尚未执行断言时，用例结论为 `INCONCLUSIVE`。如果已确认关闭原桌面并归还原预约，父任务记录 `failed / observed`。如果 `desktop_cleanup_confirmed` 或 `lease_released` 尚未确认为真，父任务记录 `interrupted / unknown`。两种情况都会停止后续步骤。桌面会话列表为空不能证明整板预约已归还，请用 `get_input_owner` 核对原预约编号和代次，避免重复执行。
 

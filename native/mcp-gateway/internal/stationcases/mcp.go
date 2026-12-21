@@ -309,6 +309,17 @@ func USBDesktopStage(stage string) bool {
 	return stage == "team-setup" || stage == "team-login" || stage == "team-login-desktop"
 }
 
+var visualProfile = regexp.MustCompile("^DeckLab (GUI-[0-9]+) · ")
+
+// VisualProfile selects an installed execution profile, never settings from
+// the remote definition. Review and execution must interpret it identically.
+func VisualProfile(prerequisite string) string {
+	if ref := visualProfile.FindStringSubmatch(prerequisite); ref != nil {
+		return ref[1]
+	}
+	return ""
+}
+
 // VisualDigest binds both executors to the same reviewed business steps.
 // Preserve whitespace and the original ordering, including each assertion.
 // Don't hash execution settings, e.g. a local sign-in or the selected model.

@@ -238,7 +238,19 @@ func (s *Service) catalogue() (Object, error) {
 func (s *Service) Catalogue() (Object, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.catalogue()
+	c, e := s.catalogue()
+	if e != nil {
+		return nil, e
+	}
+	// Availability is a property of this installation, outside the versioned
+	// definition. Only inspect names validated by loadCatalogue.
+	for _, item := range rows(c["cases"]) {
+		if name := str(item, "fixture"); name != "" && item["custom"] != true {
+			st, err := os.Stat(filepath.Join(s.mediaRoot(), name))
+			item["fixture_available"] = err == nil && st.Mode().IsRegular() && st.Size() > 0 && st.Size() <= mediaByteLimit
+		}
+	}
+	return c, nil
 }
 
 func (s *Service) SaveCase(payload Object) (Object, error) {

@@ -291,3 +291,44 @@ func TestMigratedTeamCasesUseInstalledEnvironment(t *testing.T) {
 		})
 	}
 }
+
+func TestOnlyReviewedSetupComparison(t *testing.T) {
+	for _, tc := range []struct {
+		id, hash, want string
+		inputs         []any
+	}{
+		{"GUI-03", "5481eb59a8a5615d2593a9a227200c49346106198c718a4a2445f439a7a7b771", "menu", []any{"click_desktop", "press_desktop_key"}},
+		{"GUI-17", "2d8da378cce28ae187438ddc19e3329fb43ea92ee9c313616dc4d854f9540b9e", "language", []any{"click_desktop", "type_desktop_text", "click_desktop"}},
+	} {
+		// teamSteps has already verified the digest. Recheck the independent
+		// local environment here without installing a real catalogue.
+		for _, mode := range []string{"verified", "different-digest", "different-stage", "custom", "changed", "more-inputs", "extra-step"} {
+			profile := Object{"id": tc.id, "session": "setup", "desktop": "interact", "steps": "action", "assertion": "expected", "required_inputs": tc.inputs, "setup_comparison": "ignored"}
+			def := Object{"visual_sha256": tc.hash, "prerequisite": "DeckLab " + tc.id + " · sample", "steps": []Object{{"command": "action", "expected": "expected"}}, "setup_comparison": "ignored"}
+			steps := []Object{{}}
+			stage := "team-setup"
+			switch mode {
+			case "different-digest":
+				def["visual_sha256"] = strings.Repeat("b", 64)
+			case "different-stage":
+				stage = "team-login-desktop"
+			case "custom":
+				profile["custom"] = true
+			case "changed":
+				profile["steps"] = "other"
+			case "more-inputs":
+				profile["required_inputs"] = []any{"type_desktop_text"}
+			case "extra-step":
+				steps = append(steps, Object{})
+			}
+			e := bindTeamEnvironment(stage, def, steps, []Object{profile}, false)
+			if mode == "verified" {
+				if e != nil || steps[0]["setup_comparison"] != tc.want {
+					t.Fatal(tc.id, mode, e)
+				}
+			} else if steps[0]["setup_comparison"] != nil || e == nil && mode != "different-digest" && mode != "extra-step" {
+				t.Fatal(tc.id, mode, e)
+			}
+		}
+	}
+}

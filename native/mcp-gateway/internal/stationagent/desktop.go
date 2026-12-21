@@ -36,6 +36,7 @@ type DesktopTurn struct {
 	retained                  int
 	reserved, openUnconfirmed bool
 	initialSetup              bool
+	setup                     *setupComparison
 	captureAfter              time.Time
 }
 
@@ -155,6 +156,16 @@ func (d *DesktopTurn) Capture(ctx context.Context) (Object, error) {
 	if image == "" || len(image) > 6<<20 || str(frame["id"]) == "" || !ow || !oh || w <= 0 || h <= 0 || s["id"] != d.SessionID || s["serial"] != nil && s["serial"] != d.Serial {
 		return nil, fail(502, "当前截图无效或过大")
 	}
+	if d.setup != nil {
+		if !d.setup.matches(s) {
+			return nil, fail(409, "首次设置的桌面身份或启动已变化")
+		}
+		for _, screen := range d.IntermediateScreenshots {
+			if obj(screen["frame"])["id"] == frame["id"] {
+				return nil, fail(409, "首次设置未取得新的操作后画面")
+			}
+		}
+	}
 	d.frame = Object{"id": frame["id"], "width": w, "height": h}
 	d.Connection = picked(s, "provider", "transport", "display_kind", "boot_id")
 	if d.IncludeScreenshot {
@@ -238,13 +249,21 @@ func (d *DesktopTurn) Input(ctx context.Context, name string, args Object) (Obje
 		}
 		op["text"] = text
 	}
+	if d.setup != nil && !d.setup.allows(op) {
+		return nil, fail(409, "只允许按本步定义执行首次设置操作，请核对已有画面和回执")
+	}
 	if e := d.check(ctx); e != nil {
 		return nil, e
 	}
 	if d.InputLimits != nil {
 		d.InputLimits[name] = number(d.InputLimits[name]) - 1
 	}
-	return d.sendInput(ctx, op), nil
+	n := len(d.IntermediateScreenshots)
+	receipt := d.sendInput(ctx, op)
+	if d.setup != nil {
+		d.setup.observe(op, receipt, n, d.IntermediateScreenshots)
+	}
+	return receipt, nil
 }
 func (d *DesktopTurn) LoginSecret(ctx context.Context, text string) (Object, error) {
 	if d.Mode != "interact" || !d.reserved || d.InputUnconfirmed || d.frame == nil {

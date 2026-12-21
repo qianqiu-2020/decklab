@@ -163,3 +163,31 @@ func TestVisualNativeFixtureUnknown(t *testing.T) {
 		t.Fatal("unsafe retry after unknown command")
 	}
 }
+
+func TestMediaCatalogueUsesExecutionDirectory(t *testing.T) {
+	const name = "release-document.pdf"
+	s := fixture(t, Object{"id": "GUI-20", "title": "文档", "steps": "打开 {sample}", "assertion": "显示正文", "session": "desktop", "desktop": "interact", "fixture": name})
+	var revision any
+	verify := func(want bool) {
+		t.Helper()
+		c, err := s.Catalogue()
+		if err != nil || revision != nil && c["revision"] != revision || rows(c["cases"])[0]["fixture_available"] != want {
+			t.Fatal(c, err)
+		}
+		revision = c["revision"]
+	}
+	verify(false)
+	for _, dir := range []string{s.root, s.base} {
+		root := filepath.Join(dir, "visual-fixtures")
+		if e := os.Mkdir(root, 0700); e != nil {
+			t.Fatal(e)
+		}
+		verify(false)
+		for _, n := range []int{0, mediaByteLimit + 1, 36} {
+			if e := os.WriteFile(filepath.Join(root, name), make([]byte, n), 0600); e != nil {
+				t.Fatal(e)
+			}
+			verify(n == 36)
+		}
+	}
+}

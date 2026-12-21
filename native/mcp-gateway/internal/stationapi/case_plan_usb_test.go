@@ -168,3 +168,35 @@ func TestPlanUSBReceipts(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanMediaReview(t *testing.T) {
+	for _, team := range []bool{false, true} {
+		for _, availability := range []any{false, true, nil} {
+			profile := Object{"id": "GUI-20", "session": "desktop", "fixture": "release-document.pdf", "fixture_available": availability}
+			step := usbPlanStep("team-desktop")
+			step.DesktopTransport = ""
+			if !team {
+				step.Stage, step.CaseID, step.CaseCode, step.VisualSHA = "desktop", "GUI-20", "", ""
+			}
+			client := PlanSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/visual-case-catalog":
+					json.NewEncoder(w).Encode(Object{"revision": step.Catalog, "cases": []Object{profile}})
+				case "/api/team-test-cases":
+					json.NewEncoder(w).Encode(Object{"case": Object{"id": 22, "code": step.CaseCode, "visual_sha256": step.VisualSHA,
+						"prerequisite": "DeckLab GUI-20 · 文档", "fixture_available": true}})
+				default:
+					t.Errorf("unexpected %s", r.URL.Path)
+				}
+			}), true, "test")
+			review, e := client.ReviewPlan(t.Context(), recipeBoard, CasePlan{Name: "media", Steps: []CaseStep{step}})
+			if availability == false {
+				if e == nil || !strings.Contains(e.Error(), "第 1 步") || !strings.Contains(e.Error(), "release-document.pdf") {
+					t.Fatal(team, review, e)
+				}
+			} else if e != nil || (review.Items[0]["fixture"] == profile["fixture"]) != (availability == true) {
+				t.Fatal(team, review, e)
+			}
+		}
+	}
+}

@@ -203,14 +203,21 @@ func (f *fixtureBoard) install(ctx context.Context, user string, identity deskto
 	return e
 }
 
-func (s *Service) prepare(ctx context.Context, board *fixtureBoard, user string, required map[string]bool, expectedSession desktopIdentity) (map[string]string, map[string]string, error) {
+const mediaByteLimit = 1 << 20
+
+func (s *Service) mediaRoot() string {
 	root := filepath.Join(s.base, "visual-fixtures")
 	if st, e := os.Stat(root); e != nil || !st.IsDir() {
 		root = filepath.Join(s.root, "visual-fixtures")
 	}
+	return root
+}
+
+func (s *Service) prepare(ctx context.Context, board *fixtureBoard, user string, required map[string]bool, expectedSession desktopIdentity) (map[string]string, map[string]string, error) {
+	root := s.mediaRoot()
 	paths, issues := map[string]string{}, map[string]string{}
 	files, expected := map[string][]byte{}, map[string]string{}
-	remaining := int64(1 << 20)
+	remaining := int64(mediaByteLimit)
 	for _, name := range slices.Sorted(maps.Keys(required)) {
 		if !slices.Contains(samples, name) {
 			return nil, nil, problem(400, "无效的媒体样例")
