@@ -18,6 +18,14 @@ type Backend struct {
 	Request func(context.Context, string, Object, bool) (Object, error)
 	Revoke  func(context.Context) error
 	proof   Object
+	usb     *usbDesktop
+}
+
+// The login and subsequent business turns share one authenticated session.
+// A frame from another route or boot must never authorize input.
+type usbDesktop struct {
+	serial, connection, boot string
+	unconfirmed              bool
 }
 
 func validProof(proof Object) bool {
@@ -55,7 +63,32 @@ func (b *Backend) desktop(ctx context.Context, path string, params Object, post 
 	default:
 		return nil, problem(403, "图形用例不能调用此操作")
 	}
-	return b.request(ctx, path, params, post)
+	usb := b.usb
+	open := path == "/api/desktop/reserved-open"
+	if usb == nil || !open && path != "/api/desktop/reserved-frame" {
+		return b.request(ctx, path, params, post)
+	}
+	if open {
+		if params["initial_setup"] != true && params["system_login"] != true {
+			return nil, problem(409, "当前桌面阶段不支持指定 USB")
+		}
+		params["auto_usb"] = true
+	}
+	result, err := b.request(ctx, path, params, post)
+	if err != nil {
+		// Preserve the collector's same-SID close receipt on a failed open.
+		return result, err
+	}
+	session := obj(result, "session")
+	boot := str(session, "boot_id")
+	if session["id"] != params["sid"] || session["serial"] != usb.serial || session["connection_id"] != usb.connection ||
+		session["provider"] != "rdp" || session["transport"] != "usb" || session["auto_usb"] != true ||
+		!bootPattern.MatchString(boot) || usb.boot != "" && usb.boot != boot {
+		usb.unconfirmed = true
+		return nil, problem(502, "未能核实当前板卡的 USB 桌面或启动编号，已停止操作")
+	}
+	usb.boot = boot
+	return result, nil
 }
 
 func (b *Backend) lease(ctx context.Context, action string) error {

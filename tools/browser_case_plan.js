@@ -41,10 +41,12 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
         const target={key,serial,connection_id};
         const steps=plan.steps.map(s=>({kind:s.kind,name:names[s.kind],...(s.kind==='flash' && {image,
           skip_ec:!!s.skip_ec,target_storage:s.target_storage,verify:s.verify}),
+          ...(s.kind==='visual' && {desktop_transport:s.desktop_transport,code:s.case_code}),
           ...(s.kind==='titanx' && {target:'pc',script_channels:['serial'],code:s.case_code})}));
         if (action==='preview') {
           f.previews.push(target);
           if (f.mismatch==='ec') steps[0].skip_ec=false;
+          if (f.mismatch==='usb') delete steps[3].desktop_transport;
           if (f.mismatch==='code') steps.at(-1).code='OTHER';
           return response({...target,steps,review:'review-'+serial,writes_disk:plan.steps.some(s=>s.kind==='flash')});
         }
@@ -108,7 +110,8 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
     {kind:'flash',artifact_id:'a'.repeat(24),target_storage:'mmc:2',verify:'required',skip_ec:true},
     {kind:'check',systems:['debian','bianbu'],retries:3,wait_seconds:90},
     {...shell,channels:['adb','serial','ssh'],retries:1},
-    {kind:'visual',case_id:'window',catalogue_revision:'c'.repeat(64),stage:'desktop'},
+    {kind:'visual',case_id:'TX-22',case_code:'CASE-22',catalogue_revision:'c'.repeat(64),stage:'team-setup',
+      visual_sha256:'f'.repeat(64),desktop_transport:'usb'},
     {kind:'titanx',case_id:'44',case_code:'CASE-44',project:'Demo',script_sha256:'d'.repeat(64),rounds:500},
   ]};
   const load=async p=>{
@@ -128,7 +131,12 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
   await waitText(root,'仅支持用例和镜像引用');
   await load({...testPlan,steps:[{...testPlan.steps[0],skip_ec:'true'}]});
   await waitText(root,'仅支持用例和镜像引用');
+  for (const change of [{stage:'team-desktop'},{desktop_transport:'network'},{desktop_transport:null}]) {
+    await load({...testPlan,steps:[{...testPlan.steps[3],...change}]});
+    await waitText(root,'仅支持用例和镜像引用');
+  }
   await load(testPlan);
+  await waitText(root,'仅 USB');
   await waitText(root,'mmc:2');
   await waitText(root,'保留 EC');
   await press('通路策略');
@@ -151,7 +159,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
   assert.equal(await evaluate("document.querySelectorAll('.plan-board input:checked').length"),2);
   await snapshot('desktop');
   await size(390);await snapshot('mobile');await size(1480);
-  for (const mismatch of ['ec','code']) {
+  for (const mismatch of ['ec','code','usb']) {
     await evaluate('planFixture.mismatch='+JSON.stringify(mismatch));
     await press('核对计划');
     await waitText(root,'与计划不一致');

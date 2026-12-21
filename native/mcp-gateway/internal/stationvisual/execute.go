@@ -86,6 +86,9 @@ func (w *execution) cleanup() {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	b := w.backend
+	if b != nil && b.usb != nil && b.usb.unconfirmed {
+		w.safe = false
+	}
 	switch {
 	case w.external != nil:
 		w.record["lease_reusable"] = w.safe
@@ -182,6 +185,9 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 	w.backend = b
 	if err != nil {
 		return err
+	}
+	if w.record["desktop_transport"] == "usb" {
+		b.usb = &usbDesktop{serial: str(w.board, "serial"), connection: str(w.board, "connection_id")}
 	}
 	action := "claim"
 	if w.external != nil {
@@ -309,6 +315,10 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 				return err
 			}
 			session = w.teamDesktop.SessionID
+			w.record["desktop_connection"] = w.teamDesktop.Connection
+			if err = w.checkpoint(); err != nil {
+				return err
+			}
 		}
 		w.safe = false
 		result, e := w.runCase(ctx, b, w.store, model, c, session)
@@ -361,6 +371,12 @@ func (w *execution) loginCase(ctx context.Context, c Object) error {
 	}
 	frame, answer, err := l.execute(str(c, "login_action"))
 	result := Object{"id": id, "turn_id": turn, "verdict": "INCONCLUSIVE"}
+	if l.desktop.Connection != nil {
+		result["desktop_connection"] = l.desktop.Connection
+		if w.teamSequence() {
+			w.record["desktop_connection"] = l.desktop.Connection
+		}
+	}
 	if err == nil {
 		_, _, err = w.saveScreen(id, frame, 0)
 	}

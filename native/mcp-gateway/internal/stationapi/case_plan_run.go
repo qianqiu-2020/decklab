@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationadb"
 )
 
 // The collector commits each dispatch intent before the Web runner can call
@@ -54,7 +56,7 @@ func (s *Session) ExecutePlan(a Attachment, id string, plan CasePlan, review Pla
 		if code := str(review.Items[i], "code"); code != "" {
 			r.row["case_code"] = code
 		}
-		for _, key := range []string{"project", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
+		for _, key := range []string{"project", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "desktop_transport", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
 			if v := review.Items[i][key]; v != nil {
 				r.row[key] = v
 			}
@@ -91,7 +93,7 @@ func (r *planRun) checkpoint(state, outcome, message string) error {
 	progress := Object{"phase": "case-plan", "done": r.done, "total": r.steps, "step": len(r.report), "degraded": r.degraded}
 	if r.row != nil {
 		progress["name"] = r.row["name"]
-		for _, key := range []string{"completed_rounds", "total_rounds", "platform_task_id"} {
+		for _, key := range []string{"completed_rounds", "total_rounds", "platform_task_id", "desktop_transport", "desktop_connection"} {
 			if value := r.row[key]; value != nil {
 				progress[key] = value
 			}
@@ -386,6 +388,10 @@ func (r *planRun) wait(attempt, reply Object, err error, usb Object, step *CaseS
 	}
 }
 
+func verifiedUSB(connection Object) bool {
+	return connection["transport"] == "usb" && connection["provider"] == "rdp" && stationadb.ValidBoot(str(connection, "boot_id"))
+}
+
 func (r *planRun) visual(step CaseStep) error {
 	a, err := r.intent("desktop", 0)
 	if err != nil {
@@ -400,6 +406,9 @@ func (r *planRun) visual(step CaseStep) error {
 	if code := str(r.review.Items[r.done], "code"); strings.HasPrefix(step.Stage, "team-") && code != "" {
 		args["case_code"] = code
 	}
+	if step.DesktopTransport != "" {
+		args["desktop_transport"] = step.DesktopTransport
+	}
 	if step.loginRequired() {
 		args["login_account_revision"] = r.review.login
 	}
@@ -410,12 +419,28 @@ func (r *planRun) visual(step CaseStep) error {
 	for {
 		target := obj(data, "board")
 		if data["run_id"] != a["run_id"] || target["serial"] != r.board.Serial || target["connection_id"] != r.board.Connection ||
-			has(args, "case_code") && args["case_code"] != data["case_code"] ||
+			data["desktop_transport"] != args["desktop_transport"] || has(args, "case_code") && args["case_code"] != data["case_code"] ||
 			target["key"] != r.board.Key || data["case_id"] != step.CaseID || data["stage"] != step.Stage || data["revision"] != step.Catalog {
 			return r.unknown(a)
 		}
 		r.dispatched = true
 		a["status"] = data["state"]
+		if connection := obj(data, "desktop_connection"); connection != nil {
+			// Only use the runner's observed session. A requested route or
+			// an ADB boot check alone does not prove a desktop connection.
+			if step.DesktopTransport != "" && (!verifiedUSB(connection) ||
+				r.row["desktop_connection"] != nil && obj(r.row, "desktop_connection")["boot_id"] != connection["boot_id"]) {
+				return r.unknown(a)
+			}
+			if r.row["desktop_connection"] == nil {
+				r.row["desktop_connection"] = fields(connection, []string{"transport", "provider", "display_kind", "boot_id"})
+				if data["state"] == "running" {
+					if err := r.checkpoint("running", "unknown", ""); err != nil {
+						return r.unknown(a)
+					}
+				}
+			}
+		}
 		if data["state"] != "running" {
 			break
 		}
@@ -434,9 +459,18 @@ func (r *planRun) visual(step CaseStep) error {
 	if data["state"] != "completed" || len(results) == 0 || data["error"] != nil || strings.HasPrefix(step.Stage, "team-") && data["team_verdict"] != "PASS" {
 		return errors.New("桌面步骤未通过，请查看 AI 执行记录")
 	}
+	connection := obj(data, "desktop_connection")
+	if step.DesktopTransport != "" && (!verifiedUSB(connection) ||
+		step.loginRequired() && obj(data, "login")["boot_id"] != connection["boot_id"]) {
+		return r.unknown(a)
+	}
 	selected := false
 	for _, v := range results {
 		item, _ := v.(Object)
+		if actual := obj(item, "desktop_connection"); step.DesktopTransport != "" && actual != nil &&
+			(!verifiedUSB(actual) || actual["boot_id"] != connection["boot_id"]) {
+			return r.unknown(a)
+		}
 		if item["verdict"] != "PASS" {
 			return errors.New("桌面断言未通过，请查看对应步骤和截图")
 		}

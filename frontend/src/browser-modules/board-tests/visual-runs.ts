@@ -18,6 +18,8 @@ function resultCounts(run: VisualRun) {
 }
 
 interface TeamReceipt {
+  desktop_transport?: 'usb';
+  desktop_connection?: import('./case-plan-model').DesktopConnection;
   case_id?: string | null;
   case_code?: string;
   visual_sha256?: string;

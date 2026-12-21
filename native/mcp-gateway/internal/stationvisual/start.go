@@ -55,6 +55,9 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	if titles[stage] == "" || selection != nil && (!selected || stage == "post-setup") {
 		return nil, nil, problem(400, "请选择图形用例阶段")
 	}
+	if has(payload, "desktop_transport") && (payload["desktop_transport"] != "usb" || !stationcases.USBDesktopStage(stage)) {
+		return nil, nil, problem(400, "仅团队首次设置、专用登录和登录后桌面可指定 USB 桌面")
+	}
 	accountRevision := str(payload, "login_account_revision")
 	bindAccount := single || stage == "team-login"
 	if bindAccount {
@@ -131,7 +134,7 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 			previous["stage"] != stage || previous["case_id"] != selection || previous["revision"] != payload["revision"] ||
 			has(payload, "case_code") && obj(previous, "team_case")["code"] != payload["case_code"] ||
 			previous["visual_sha256"] != payload["visual_sha256"] || previous["preferred_browser"] != payload["preferred_browser"] ||
-			previous["preferred_app"] != payload["preferred_app"] ||
+			previous["preferred_app"] != payload["preferred_app"] || previous["desktop_transport"] != payload["desktop_transport"] ||
 			(previous["camera_test_card"] == true) != camera || !reflect.DeepEqual(publicProof(obj(previous, "external_lease")), publicProof(external)) ||
 			bindAccount && previous["account_binding"] != digest([]byte(id+accountRevision)) {
 			return nil, nil, problem(409, "运行编号已用于另一份图形测试")
@@ -249,6 +252,9 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 		return nil, nil, e
 	}
 	record := Object{"run_id": id, "principal": principal, "board": target, "stage": stage, "case_id": selection, "title": titles[stage], "revision": catalogue["revision"], "cases": cases, "results": []Object{}, "state": "running", "created": float64(time.Now().UnixNano()) / 1e9, "lease_released": nil, "camera_test_card": camera, "media_test_user": catalogue["media_test_user"]}
+	if has(payload, "desktop_transport") {
+		record["desktop_transport"] = payload["desktop_transport"]
+	}
 	if bindAccount {
 		record["account_binding"] = digest([]byte(id + accountRevision))
 	}

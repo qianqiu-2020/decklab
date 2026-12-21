@@ -195,6 +195,8 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 				return nil, err
 			}
 			item["desktop_access"] = desktopAccess(config)
+			// Capability only. A plan can flash the OS before this step.
+			item["desktop_usb_available"] = r.managesCases() && item["desktop_access"] == "allowed" && s.desktopUSBAvailable(v, config)
 			item["runnable"] = item["runnable"] == true && item["desktop_access"] == "allowed" && m != nil &&
 				(config != nil || s.desktopUSBAvailable(v, nil))
 		}

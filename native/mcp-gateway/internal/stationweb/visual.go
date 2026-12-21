@@ -117,6 +117,8 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 		data, e = service.Catalogue()
 		if !manager && e == nil {
 			data["can_edit"] = false
+		} else if e == nil {
+			data["desktop_usb_supported"] = true
 		}
 	case "visual-case-definition":
 		if !manager {
@@ -146,6 +148,9 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 			d = nil
 		}
 		data, e = service.Account(str(board, "serial"), manager, d)
+		if e == nil && !write && manager {
+			data["can_start_login"] = data["password_saved"] == true && (actor == "web" || data["allow_mcp"] == true)
+		}
 	case "visual-case-screenshot":
 		pixels, e = service.Screenshot(str(d, "run_id"), str(d, "case_id"), reader, readSerial, str(d, "before"))
 	case "visual-case-run":

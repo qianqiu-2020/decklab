@@ -265,6 +265,10 @@ func (s *Server) agentIdle() bool {
 	return s.cfg.Agent.turns != nil && s.cfg.Agent.turns.Idle() && s.visualService().Idle()
 }
 
+// Older workers accept extra JSON properties on a run. Use a private path
+// they reject so a rolling upgrade cannot silently use the saved network.
+const usbVisualRun = "/internal/visual-case-run-usb"
+
 func (s *Server) agentPrivate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	o := s.cfg.Agent
@@ -278,6 +282,9 @@ func (s *Server) agentPrivate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.agentRequests.RLock()
 	defer s.agentRequests.RUnlock()
+	if r.Method == http.MethodPost && r.URL.Path == usbVisualRun {
+		r.URL.Path = "/api/visual-case-run"
+	}
 	p := s.agentPrincipal(r.Context(), r)
 	if !p.valid() || !p.allows(r.Method, r.URL.Path, nil) {
 		failure(w, 403, "需要主访问凭证或板卡设备授权", "")
@@ -377,7 +384,18 @@ func (s *Server) agentProxy(w http.ResponseWriter, r *http.Request, p principal)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	req, e := http.NewRequestWithContext(ctx, r.Method, o.link.origin+r.URL.Path, bytes.NewReader(body))
+	path := r.URL.Path
+	if path == "/api/visual-case-run" && r.Method == http.MethodPost {
+		data, err := decode(body)
+		if err != nil {
+			failure(w, 400, "图形用例请求无效", "")
+			return
+		}
+		if has(data, "desktop_transport") {
+			path = usbVisualRun
+		}
+	}
+	req, e := http.NewRequestWithContext(ctx, r.Method, o.link.origin+path, bytes.NewReader(body))
 	if e != nil {
 		failure(w, 400, "设备助手请求无效", "")
 		return

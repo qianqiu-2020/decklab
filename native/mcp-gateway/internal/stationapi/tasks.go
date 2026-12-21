@@ -110,7 +110,7 @@ func taskListRow(task Object) Object {
 		"targets", "board_targets", "flash_targets", "plan_url",
 	})
 	if progress := obj(task, "progress"); progress != nil {
-		row["progress"] = fields(progress, []string{"phase", "done", "total", "round", "storage", "partition", "step", "degraded", "name", "completed_rounds", "total_rounds", "channel", "task_id", "run_id", "platform_task_id", "status"})
+		row["progress"] = fields(progress, []string{"phase", "done", "total", "round", "storage", "partition", "step", "degraded", "name", "completed_rounds", "total_rounds", "channel", "task_id", "run_id", "platform_task_id", "status", "desktop_transport", "desktop_connection"})
 	}
 	if data := obj(task, "result"); data != nil {
 		summary := fields(data, []string{
@@ -160,10 +160,10 @@ func taskView(result Object, compact bool) Object {
 			var results []Object
 			for _, raw := range list(obj(task, "result"), "report") {
 				step, _ := raw.(Object)
-				if !has(step, "total_rounds") && step["kind"] != "flash" {
+				if !has(step, "total_rounds") && step["kind"] != "flash" && step["kind"] != "visual" {
 					continue
 				}
-				entry := fields(step, []string{"step", "kind", "case_id", "case_code", "state", "platform_task_id", "completed_rounds", "total_rounds"})
+				entry := fields(step, []string{"step", "kind", "case_id", "case_code", "state", "platform_task_id", "completed_rounds", "total_rounds", "stage", "desktop_transport", "desktop_connection"})
 				if step["kind"] == "flash" {
 					for _, k := range []string{"target_storage", "skip_ec", "verify", "plan_id", "ec_state", "ec_result", "write_result", "verify_result", "component_results", "boot_result"} {
 						if has(step, k) {
@@ -173,7 +173,7 @@ func taskView(result Object, compact bool) Object {
 				}
 				if attempts := list(step, "attempts"); len(attempts) > 0 {
 					last, _ := attempts[len(attempts)-1].(Object)
-					for _, k := range []string{"request_id", "task_id", "outcome"} {
+					for _, k := range []string{"request_id", "task_id", "run_id", "outcome"} {
 						if has(last, k) {
 							entry[k] = last[k]
 						}

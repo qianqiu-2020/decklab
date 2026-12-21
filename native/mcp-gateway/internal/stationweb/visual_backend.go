@@ -115,6 +115,9 @@ func (s *Server) visualBind(r *http.Request, p principal, board object) stationv
 			// Only the private reserved routes require it in addition to the payload.
 			if strings.HasPrefix(path, "/api/desktop/reserved-") {
 				headers.Set("X-DeckLab-Connection", str(board, "connection_id"))
+				if path == "/api/desktop/reserved-open" && args["auto_usb"] == true && p.managesCases() {
+					headers.Set("X-DeckLab-Desktop-Maintainer", "1")
+				}
 			}
 			data := maps.Clone(args)
 			if data == nil {

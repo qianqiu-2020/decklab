@@ -1,7 +1,7 @@
 import {icon} from './case-components';
 import {requestID,type Target} from './station-runs';
 import {taskError,type createClient} from '../tasks/client';
-import {channelName,conditionText,localStep,readPlan,routeText,routes,sameBoard,stageName,stepChannels,stepName,
+import {channelName,conditionText,localStep,readPlan,routeText,routes,sameBoard,stageName,stepChannels,stepName,usbDesktopStage,
   type Channel,type Image,type Plan,type Preview,type Run,type Step,type Summary} from './case-plan-model';
 import type {Case} from './local-definition';
 import type {BoardTask} from './run-model';
@@ -178,6 +178,7 @@ export function createPlans(o:Options) {
             data.writes_disk!==plan.steps.some(s=>s.kind==='flash')) throw new Error('缺少当前板卡的完整预检结果。');
         plan.steps.forEach((step,i)=>{
           const info=data.steps[i];
+          if (step.desktop_transport!==info.desktop_transport) throw new Error('第 '+(i+1)+' 步的桌面通路与计划不一致，请重新预检。');
           if (step.case_code && info.code!==step.case_code || step.kind==='flash' && (
               info.skip_ec!==!!step.skip_ec || info.target_storage!==step.target_storage || info.verify!==step.verify ||
               info.image?.id!==step.artifact_id || (info.firmware?.id || '')!==(step.firmware_artifact_id || ''))) {
@@ -307,10 +308,20 @@ export function createPlans(o:Options) {
           onChange:(e:import('preact').TargetedEvent<HTMLInputElement>)=>{s.project=e.currentTarget.value.trim();change();paint();}})),
         (s.kind==='titanx'||s.kind==='local') && count('执行轮数',s.rounds || 1,s.visual_sha256 ? 100 : 1000,n=>s.rounds=n,1),
         s.kind==='visual' && s.stage?.endsWith('desktop') && chooser('桌面阶段',[['desktop','已登录桌面'],['login-desktop','先登录，再进入桌面']],
-          s.stage.replace(/^team-/,''),v=>{s.stage=(s.stage?.startsWith('team-') ? 'team-' : '')+v;change();},'')),
+          s.stage.replace(/^team-/,''),v=>{
+            s.stage=(s.stage?.startsWith('team-') ? 'team-' : '')+v;
+            if (!usbDesktopStage(s.stage)) delete s.desktop_transport;
+            change();
+          },''),
+        s.kind==='visual' && usbDesktopStage(s.stage) && chooser('桌面通路',[['usb','仅使用已核实的 USB']],s.desktop_transport||'',v=>{
+          if (v==='usb') s.desktop_transport=v;
+          else delete s.desktop_transport;
+          change();
+        },'沿用板卡桌面设置')),
       s.kind==='flash' && h('small',{class:'plan-warn'},'整包写入会覆盖目标磁盘。执行时按原接线进入刷机模式，校对 USB、物理盘与写入范围，完成后复位。'),
       s.kind==='shell' && h('small',null,'每条命令独立执行，请把依赖同一 Shell 环境的操作写在同一条命令里。'),
-      s.kind==='visual' && h('small',null,'由 DeckLab AI 在板卡远程桌面执行，阶段为',stageName(s.stage),'。'),
+      s.kind==='visual' && h('small',null,'由 DeckLab AI 在板卡远程桌面执行，阶段为',stageName(s.stage),'。',
+        s.desktop_transport==='usb' && '仅此步骤通过 USB 连接，无法核实时停止，不改保存的设置。'),
       s.kind==='titanx' && h('small',null,'平台保留原调度、通路与结果回传。项目决定计划归属，板卡由左侧选择。'),
       editable(s) && s.kind!=='check' && s.kind!=='shell' && h('strong',null,'以下设置仅用于操作系统检查'),
       editable(s) && policy([s]));

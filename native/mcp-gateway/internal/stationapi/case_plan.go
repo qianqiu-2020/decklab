@@ -26,26 +26,27 @@ type CasePlan struct {
 }
 
 type CaseStep struct {
-	Kind      string   `json:"kind"`
-	CaseID    string   `json:"case_id,omitempty"`
-	CaseCode  string   `json:"case_code,omitempty"`
-	Revision  int64    `json:"case_revision,omitempty"`
-	Rounds    int      `json:"rounds,omitempty"`
-	Project   string   `json:"project,omitempty"`
-	ScriptSHA string   `json:"script_sha256,omitempty"`
-	BoardSHA  string   `json:"board_script_sha256,omitempty"`
-	VisualSHA string   `json:"visual_sha256,omitempty"`
-	Stage     string   `json:"stage,omitempty"`
-	Catalog   string   `json:"catalogue_revision,omitempty"`
-	Systems   []string `json:"systems,omitempty"`
-	Channels  []string `json:"channels,omitempty"`
-	Retries   int      `json:"retries,omitempty"`
-	Wait      int      `json:"wait_seconds,omitempty"`
-	Artifact  string   `json:"artifact_id,omitempty"`
-	Firmware  string   `json:"firmware_artifact_id,omitempty"`
-	SkipEC    bool     `json:"skip_ec,omitempty"`
-	Storage   string   `json:"target_storage,omitempty"`
-	Verify    string   `json:"verify,omitempty"`
+	Kind             string   `json:"kind"`
+	CaseID           string   `json:"case_id,omitempty"`
+	CaseCode         string   `json:"case_code,omitempty"`
+	Revision         int64    `json:"case_revision,omitempty"`
+	Rounds           int      `json:"rounds,omitempty"`
+	Project          string   `json:"project,omitempty"`
+	ScriptSHA        string   `json:"script_sha256,omitempty"`
+	BoardSHA         string   `json:"board_script_sha256,omitempty"`
+	VisualSHA        string   `json:"visual_sha256,omitempty"`
+	Stage            string   `json:"stage,omitempty"`
+	DesktopTransport string   `json:"desktop_transport,omitempty"`
+	Catalog          string   `json:"catalogue_revision,omitempty"`
+	Systems          []string `json:"systems,omitempty"`
+	Channels         []string `json:"channels,omitempty"`
+	Retries          int      `json:"retries,omitempty"`
+	Wait             int      `json:"wait_seconds,omitempty"`
+	Artifact         string   `json:"artifact_id,omitempty"`
+	Firmware         string   `json:"firmware_artifact_id,omitempty"`
+	SkipEC           bool     `json:"skip_ec,omitempty"`
+	Storage          string   `json:"target_storage,omitempty"`
+	Verify           string   `json:"verify,omitempty"`
 }
 
 var (
@@ -56,18 +57,23 @@ var (
 	systemID       = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
 )
 
-// encoding/json normally accepts null for a bool and silently leaves it
-// false. Never interpret an invalid EC exclusion as permission to update.
+// JSON null must not silently remove a requested transport or EC exclusion.
 func (s *CaseStep) UnmarshalJSON(raw []byte) error {
 	type step CaseStep
 	var in struct {
 		step
-		SkipEC json.RawMessage `json:"skip_ec"`
+		DesktopTransport json.RawMessage `json:"desktop_transport"`
+		SkipEC           json.RawMessage `json:"skip_ec"`
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&in); err != nil {
 		return err
+	}
+	if in.DesktopTransport != nil {
+		if json.Unmarshal(in.DesktopTransport, &in.step.DesktopTransport) != nil || in.step.DesktopTransport == "" {
+			return errors.New("desktop_transport must be usb when specified")
+		}
 	}
 	if in.SkipEC != nil {
 		if in.Kind != "flash" || string(in.SkipEC) != "true" && string(in.SkipEC) != "false" {
@@ -102,6 +108,9 @@ func planLabel(s string, n int) bool {
 func (step CaseStep) validate() error {
 	team, visual, flash := step.Kind == "titanx", step.Kind == "visual", step.Kind == "flash"
 	shell, local, check := step.Kind == "shell", step.Kind == "local", step.Kind == "check"
+	if step.DesktopTransport != "" && (!visual || step.DesktopTransport != "usb" || !stationcases.USBDesktopStage(step.Stage)) {
+		return errors.New("仅团队首次设置、专用登录和登录后桌面步骤可指定 USB 桌面")
+	}
 	if step.CaseCode != "" && (!stationcases.ValidCaseCode(step.CaseCode) ||
 		!team && !(visual && strings.HasPrefix(step.Stage, "team-"))) {
 		return errors.New("case_code 仅用于引用匹配的 TitanX 用例")

@@ -303,6 +303,12 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 	return item, nil
 }
 
+// USBDesktopStage requires a GNOME entry point whose stage can be
+// verified over USB. A regular desktop may use a different provider.
+func USBDesktopStage(stage string) bool {
+	return stage == "team-setup" || stage == "team-login" || stage == "team-login-desktop"
+}
+
 // VisualDigest binds both executors to the same reviewed business steps.
 // Preserve whitespace and the original ordering, including each assertion.
 // Don't hash execution settings, e.g. a local sign-in or the selected model.

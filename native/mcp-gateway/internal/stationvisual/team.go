@@ -39,6 +39,9 @@ func teamSteps(payload Object, load LoadTeam) (Object, []Object, error) {
 		item["runnable"] != true || item["reviewed"] != true || integer(item["review_status"]) != 2 {
 		return nil, nil, problem(409, "请核对本板的 TitanX 个人接入、桌面授权和团队用例评审状态")
 	}
+	if payload["desktop_transport"] == "usb" && item["desktop_usb_available"] != true {
+		return nil, nil, problem(409, "当前工位或板卡未开放已核实的 USB 桌面")
+	}
 	code, name, pre := str(item, "code"), str(item, "name"), str(item, "prerequisite")
 	steps := rows(item["steps"])
 	raw, decoded := item["steps"].([]any)

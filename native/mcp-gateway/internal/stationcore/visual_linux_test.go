@@ -55,6 +55,10 @@ func TestVisualNativeReservedDesktop(t *testing.T) {
 }
 
 func reservedDesktopCaller(t *testing.T, f *apiFixture, actor string) func(string, object, int) object {
+	return visualDesktopCaller(t, f, actor, false)
+}
+
+func visualDesktopCaller(t *testing.T, f *apiFixture, actor string, maintainer bool) func(string, object, int) object {
 	t.Helper()
 	return func(action string, data object, status int) object {
 		raw, _ := json.Marshal(data)
@@ -65,6 +69,9 @@ func reservedDesktopCaller(t *testing.T, f *apiFixture, actor string) func(strin
 		req.Header.Set("X-DeckLab-Actor", actor)
 		req.Header.Set("X-DeckLab-Grant-Generation", "0")
 		req.Header.Set("X-DeckLab-Connection", f.a.id)
+		if maintainer {
+			req.Header.Set("X-DeckLab-Desktop-Maintainer", "1")
+		}
 		response, e := f.client.Do(req)
 		if e != nil {
 			t.Fatal(e)
@@ -153,6 +160,61 @@ func TestVisualReservedDesktopAgentPolicy(t *testing.T) {
 			}
 			if c.count.Load() != c.closed.Load() || f.s.desktops.get(sn) != nil {
 				t.Fatal("leaked session")
+			}
+		})
+	}
+}
+
+func TestVisualReservedUSB(t *testing.T) {
+	for _, test := range []struct {
+		name, stage, flag string
+		status, probes    int
+	}{
+		{"initial", "initial", "initial_setup", 200, 1},
+		{"login", "login", "system_login", 200, 1},
+		{"unsupported", "initial", "", 400, 0},
+		{"wrong-stage", "login", "initial_setup", 409, 1},
+		{"no-pin", "login", "system_login", 409, 1},
+		{"disabled", "initial", "initial_setup", 404, 0},
+		{"operator", "login", "system_login", 403, 0},
+		{"stale", "initial", "initial_setup", 404, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// A previously saved address is deliberately unreachable. The fixture
+			// also checks the saved revision, address and opt-out after close.
+			f, c, base := desktopRecoveryFixture(t, test.stage, "rdp", 3389, test.name != "disabled")
+			c.missingPin = test.name == "no-pin"
+			actor := "shared-agent/1234567890abcdef"
+			call := visualDesktopCaller(t, f, actor, test.name != "operator")
+			delete(base, "client_id")
+			base["actor"], base["sid"], base["auto_usb"] = actor, "desktop-reserved-"+strings.Repeat("b", 32), true
+			if test.flag != "" {
+				base[test.flag] = true
+			}
+			call("open", base, 403)
+			lease := object{"actor": actor, "scope": "board", "serial": f.a.serial(), "connection_id": f.a.id}
+			proof := f.call(t, "input-claim", lease, 200)["execution_lease"]
+			lease["execution_lease"], base["execution_lease"] = proof, proof
+			defer f.call(t, "input-release", lease, 200)
+			if test.name == "stale" {
+				base["connection_id"] = "previous"
+			}
+			out := call("open", base, test.status)
+			if int(c.count.Load()) != test.probes {
+				t.Fatal("unexpected USB probes", c.count.Load())
+			}
+			if test.status != 200 {
+				if out["session"] != nil || c.workers.Load() != 0 {
+					t.Fatal("opened a desktop or fell back to the network")
+				}
+				return
+			}
+			defer call("close", base, 200)
+			session := child(out, "session")
+			if session["id"] != base["sid"] || session["auto_usb"] != true || session["transport"] != "usb" ||
+				session["provider"] != "rdp" || session["boot_id"] != sampleBoot || session["login_stage"] != test.stage ||
+				session["connection_id"] != f.a.id || c.workers.Load() != 1 {
+				t.Fatal("missing USB session evidence", session)
 			}
 		})
 	}

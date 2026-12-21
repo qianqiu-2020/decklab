@@ -77,6 +77,10 @@
 
 父任务结束后，`get_task(compact=true)` 在 `result.case_results` 汇总有轮次的用例和刷机步骤。用 `step` 找到原步骤，按 `task_id` 查原任务。用例显示已确认通过的 `completed_rounds`、计划轮数 `total_rounds` 和可用的 `platform_task_id`。刷机显示 `skip_ec`、目标盘、校验方式及已取得的实际结果。双包分别看 `component_results.nor` 和 `component_results.system`。没有 EC 更新时可以没有 `ec_result`。早先通过的轮次仍然计入，整个计划能否通过还要看终态和每一步的要求。
 
+首次设置、专用登录或先登录再检查桌面时，主用户和相应板卡的维护者可在图形步骤选择「仅使用已核实的 USB」。将 \`kind="visual"\`、\`stage="team-setup"\`、\`"team-login"\` 或 \`"team-login-desktop"\` 之一与 \`desktop_transport="usb"\` 一起保存。此选项只影响这一步。未填写时沿用原连接策略。原桌面授权、专用账号要求和保存的配置不变。
+
+预检只核对通路支持、权限和用例，\`steps[i].desktop_transport\` 返回请求值。启动时重新核对板卡、USB 调试连接和启动编号，无法核实时停止，不尝试网络。父任务 \`result.report[i].desktop_transport\` 和图形运行的 \`desktop_transport\` 均表示请求，连接成功后另看 \`desktop_connection.transport\`、\`provider\` 和 \`boot_id\`。缺少连接回执时不能据请求推定已连上。
+
 图形步骤连接桌面失败时，按原 `run_id` 查询 `get_visual_case_run`。尚未执行断言时，用例结论为 `INCONCLUSIVE`。如果已确认关闭原桌面并归还原预约，父任务记录 `failed / observed`。如果 `desktop_cleanup_confirmed` 或 `lease_released` 尚未确认为真，父任务记录 `interrupted / unknown`。两种情况都会停止后续步骤。桌面会话列表为空不能证明整板预约已归还，请用 `get_input_owner` 核对原预约编号和代次，避免重复执行。
 
 在隔离的原生演示工位，可先用 `{"name":"模拟系统检查","steps":[{"kind":"check","systems":["demo"],"channels":["serial"]}]}` 验证预检、执行和回执。演示结果只验证调用链。实板的系统版本、首次设置、镜像和平台调度需要另行验收。

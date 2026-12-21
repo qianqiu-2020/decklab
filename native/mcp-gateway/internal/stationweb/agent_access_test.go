@@ -131,6 +131,28 @@ func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
 			}
 		}
 	}
+	if err := os.WriteFile(filepath.Join(base, "visual-cases.json"), []byte(`{"gui_checks":[{"id":"OTHER","title":"Other","steps":"Observe","assertion":"Visible","session":"desktop","desktop":"observe"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	body := agentBody(object{"stage": "team-setup", "desktop_transport": "usb"})
+	for _, token := range []string{owner, maintainer, all} {
+		catalogue := output(t, call(t, s, bearer(request("/api/visual-case-catalog", ""), token), 200))
+		if catalogue["desktop_usb_supported"] != true {
+			t.Fatal("unexpected USB capability", catalogue)
+		}
+		// A new worker must route the private path to visual board validation.
+		out := output(t, call(t, s, bearer(request("/api/visual-case-run", body), token), 400))
+		if out["error"] != "请选择在线板卡及当前连接" {
+			t.Fatal("USB launch did not reach the worker", out)
+		}
+	}
+	for _, token := range []string{operator, observer, connection} {
+		call(t, s, bearer(request("/api/visual-case-catalog", ""), token), 403)
+		call(t, s, bearer(request("/api/visual-case-run", body), token), 403)
+	}
+	if agentPath(usbVisualRun) {
+		t.Fatal("private launch was added as a public route")
+	}
 	state := output(t, call(t, s, bearer(request("/api/device-agent", ""), owner), 200))
 	key := stationagent.NewID()
 	rev := stationagent.NewID()

@@ -336,6 +336,7 @@ func (r *registration) runCase(ctx context.Context, b *Backend, store *stationag
 	if d.InputUnconfirmed {
 		result["input_unconfirmed"] = true
 	}
+	delete(result, "desktop_connection")
 	if d.Connection != nil {
 		result["desktop_connection"] = d.Connection
 	}

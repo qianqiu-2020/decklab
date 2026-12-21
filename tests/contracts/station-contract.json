@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "1be38733174d8912cc4ae000a59051778d8b63326adb2ce565fc75cece4ebffc",
+ "catalog_sha256": "f380b01806da04d3873d5b348a1fa6d712587c7b71917c38d0c37f1153addeb6",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -8377,6 +8377,14 @@
              "team-login-desktop"
             ]
            },
+           "desktop_transport": {
+            "type": "string",
+            "enum": [
+             "usb"
+            ],
+            "description": "For a visual step only. Only team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
+            "title": "Desktop Transport"
+           },
            "catalogue_revision": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
@@ -10126,6 +10134,14 @@
         "team-login-desktop"
        ],
        "title": "Stage"
+      },
+      "desktop_transport": {
+       "type": "string",
+       "enum": [
+        "usb"
+       ],
+       "description": "Only team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
+       "title": "Desktop Transport"
       },
       "login_account_revision": {
        "type": "string",

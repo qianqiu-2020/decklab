@@ -1,4 +1,5 @@
 import {Route} from './execution-route';
+import {desktopEvidence,usbDesktopStage} from './case-plan-model';
 import type {BoardCaption} from './library-view';
 import {ChoiceList, Steps, icon, revealChoice} from './case-components';
 import {InputEditor, InputSummary, inputDraft, inputPolicy, type InputDraft} from './visual-input';
@@ -33,7 +34,7 @@ export interface ReplayAgent {
 const {h, render:mount, Fragment, createRef} = window.preact;
 
 type VisualCase = visualRuns.VisualCase;
-interface VisualCatalog {cases: VisualCase[]; revision: string; can_edit?: boolean}
+interface VisualCatalog {desktop_usb_supported?: boolean; cases: VisualCase[]; revision: string; can_edit?: boolean}
 const maxVisualPairs = 16;
 interface EditorPair {key: number; command: string; expected: string}
 type VisualEditorAction = 'draft' | 'save';
@@ -61,7 +62,7 @@ interface VisualHistoryView {
 }
 interface VisualObservation {
   id: string;
-  team?: {stage: string; case_id: string; case_code?: string; visual_sha256: string};
+  team?: {stage: string; desktop_transport?: 'usb'; case_id: string; case_code?: string; visual_sha256: string};
   requestedApp?: string;
   busy: boolean;
   starting?: boolean;
@@ -97,6 +98,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
   // Keep the reviewed team entry separate from the editable catalogue and group runs.
   let teamEntry: teamCatalogue.VisualDefinition | undefined;
   let preferredApp = '';
+  let usbDesktop = false;
   const teamChoice = () => visualStage === 'team' ? teamEntry : undefined;
   let loginFirst: {revision?: string; status: string} | null = null;
   let visualStatus = '', visualCopyId = '', visualCopyLabel = '复制运行编号', definitionOpen = true;
@@ -127,12 +129,15 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     if (session === 'setup') return 'team-setup';
     return loginFirst ? 'team-login-desktop' : 'team-desktop';
   }
+  const usbOption = () => !!teamChoice() && !scopedVisual() && visualCatalog?.desktop_usb_supported && usbDesktopStage(teamStage());
+  const desktopChoice = () => usbOption() && usbDesktop ? {desktop_transport:'usb' as const} : {};
   const usesLogin = () => visualStage === 'login' || combinedVisual() || teamProfile()?.session === 'login';
   function offersLogin(item?: VisualCase) {
     return (item?.session === 'desktop' || !!teamChoice() && teamStage().endsWith('desktop')) && !scopedVisual() &&
       visualCatalog?.cases.filter(row => row.session === 'login' && row.login_action === 'sign-in').length === 1;
   }
   async function chooseLoginFirst(enabled: boolean) {
+    if (!enabled) usbDesktop = false;
     const choice = loginFirst = enabled ? {status:'正在核对本板专用账号…'} : null;
     renderVisualControls();
     if (!choice) return;
@@ -200,6 +205,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     visualFocus = null;
     visualStatus = '';
     definitionOpen = true;
+    usbDesktop = false;
     loginFirst = null;
     launchHost.parentElement?.scrollTo({top:0});
     paintVisual();
@@ -279,7 +285,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
           title:visualCamera || preferredApp.trim() ? '计划使用已保存的用例参数，请取消临时覆盖' : '按当前桌面阶段加入计划',
           onClick:()=>{
             if (!visualCatalog || !canPromote()) return;
-            const step=team ? {case_id:'TX-'+team.id,...(team.code && {case_code:team.code}),visual_sha256:team.visual_sha256,stage:teamStage()} :
+            const step=team ? {case_id:'TX-'+team.id,...(team.code && {case_code:team.code}),visual_sha256:team.visual_sha256,stage:teamStage(),...desktopChoice()} :
               {case_id:visualCaseId,stage:loginFirst ? 'login-desktop' : visualStage};
             add({kind:'visual',catalogue_revision:visualCatalog.revision,...step},launchTitle);
           }},'加入计划'),
@@ -297,6 +303,10 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
         : profileId() && visualCatalog && !teamProfile() ? '本机缺少用例所需的内置执行环境，请核对前置条件和工位版本。'
         : teamStage() === 'team-login' ? '按本机受保护的登录步骤执行。请核对专用账号和本轮操作。'
         : 'DeckLab 将按下方定义执行 1 轮，共 ' + team.steps.length + ' 步。结果保存在本机，不创建 TitanX 计划。'),
+      usbOption() && h('div', {class:'visual-login-first'},
+        h('label', {class:'ft-check'}, h('input', {id:'board-tests-visual-usb', type:'checkbox', checked:usbDesktop,
+          disabled:visualBusy, onChange:event => {usbDesktop=event.currentTarget.checked;}}), '仅使用已核实的 USB 桌面'),
+        h('p', {class:'log-note'}, '仅用于本次运行或加入计划的这一步。USB 不可用时停止，保留原连接设置。')),
       offersLogin(item) && h('div', {class:'visual-login-first'},
         h('label', {class:'ft-check'}, h('input', {id:'board-tests-visual-login-first', type:'checkbox', checked:!!loginFirst || !!runningLogin,
           disabled:visualBusy || !connected, onChange:event => { void chooseLoginFirst(event.currentTarget.checked); }}),
@@ -344,6 +354,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
         hidden:!visualCopyId, onClick:copyVisualRun}, visualCopyLabel))), loginHost);
   }
   function populateVisual(preferred = visualCaseId) {
+    usbDesktop = false;
     loginFirst = null;
     const cases = visualSelection();
     visualCaseId = !combinedVisual() && cases.some(item => item.id === preferred)
@@ -626,6 +637,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       }
       visualStatus = visualFocus.problem || (run ? [states[run.state], stage,
         visualRuns.appDescription(run),
+        desktopEvidence(run.desktop_transport,run.desktop_connection),
         running && run.media?.state === 'preparing' ? '正在准备媒体样例' : '',
         visualRuns.progress(run, running),
         run.desktop_cleanup_confirmed === false ? '请核对桌面会话是否已关闭' : '',
@@ -664,7 +676,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const team = observation.team;
     if (run.run_id !== observation.id || (run.board && run.board.serial !== selected.serial) ||
       observation.requestedApp !== undefined && (run.preferred_app || '') !== observation.requestedApp ||
-      team && (run.stage !== team.stage || run.case_id !== team.case_id || run.visual_sha256 !== team.visual_sha256 ||
+      team && (run.stage !== team.stage || run.desktop_transport !== team.desktop_transport || run.case_id !== team.case_id || run.visual_sha256 !== team.visual_sha256 ||
         team.case_code && team.case_code !== run.case_code ||
         run.board?.key !== selected.key || run.board.connection_id !== selected.connectionId)) {
       throw new Error('任务响应与请求不匹配');
@@ -736,7 +748,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
     const entry = teamChoice();
     const requestedApp = !scopedVisual() && (entry && teamStage().endsWith('desktop') || visualStage === 'desktop' && visualCaseId) ? preferredApp.trim() : '';
-    const team = entry && {stage:teamStage(),
+    const team = entry && {stage:teamStage(), ...desktopChoice(),
       case_id:'TX-' + entry.id, ...(entry.code && {case_code:entry.code}), visual_sha256:entry.visual_sha256};
     const request = {...scope(), run_id:id, revision:visualCatalog.revision, camera_test_card:visualCamera,
       ...(team || {stage:loginFirst ? 'login-desktop' : visualStage, case_id:visualCaseId || null}),
@@ -744,6 +756,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       ...(team?.stage === 'team-login' ? {login_account_revision:login.revision()} : loginFirst && {login_account_revision:loginFirst.revision})};
     definitionOpen = false;
     launchHost.parentElement?.scrollTo({top:0});
+    usbDesktop = false;
     loginFirst = null;
     managementAction = '';
     stopVisualReads();
@@ -775,6 +788,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
 
   function reset(board: VisualBoard) {
     sequence++;
+    usbDesktop = false;
     loginFirst = null;
     selected = board;
     teamEntry = undefined;
@@ -833,6 +847,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
 
   function hide() {
     shown = false;
+    usbDesktop = false;
     loginFirst = null;
     navigationRevision++;
     stopVisualReads();

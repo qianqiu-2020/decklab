@@ -9,13 +9,14 @@ export interface Step {
   kind:'local'|'shell'|'titanx'|'visual'|'check'|'flash';
   case_id?:string; case_code?:string; case_revision?:number; rounds?:number;
   project?:string; script_sha256?:string; board_script_sha256?:string; visual_sha256?:string;
-  stage?:string; catalogue_revision?:string;
+  stage?:string; catalogue_revision?:string; desktop_transport?:'usb';
   systems?:string[]; channels?:Channel[]; retries?:number; wait_seconds?:number;
   artifact_id?:string; firmware_artifact_id?:string; verify?:string; target_storage?:string; skip_ec?:boolean;
 }
 export interface Plan {name:string; steps:Step[]}
 export interface Preview extends Target {review:string; steps:Summary[]; writes_disk:boolean}
 export interface Summary {
+  desktop_transport?:'usb';
   code?:string; skip_ec?:boolean; target_storage?:string; verify?:string;
   kind:Step['kind']; name?:string; title?:string; revision?:number; target?:string;
   execution_mode?:string; script_channels?:string[]; project?:string; script_sha256?:string; image?:Image; firmware?:Image; wiring_revision?:string;
@@ -27,6 +28,7 @@ export interface Dispatch {
   started:number; finished?:number; http_status?:number; exit_code?:number; purpose?:string; matched?:boolean;
 }
 export interface Report extends Summary {
+  desktop_connection?:DesktopConnection;
   case_code?:string; ec_state?:string; ec_result?:string;
   step:number; state:string; started:number; finished?:number; attempts?:Dispatch[];
   os_id?:string; message?:string; release_pending?:boolean; completed_rounds?:number; total_rounds?:number;
@@ -54,6 +56,18 @@ const names:Record<string,string> = {
   'hardware-enter-download':'进入刷机模式','flash-preview':'预览写入范围',flash:'写入与校验',
 };
 export function channelName(code:string) {return names[code] || code;}
+export interface DesktopConnection {provider:string; transport?:string; boot_id?:string}
+export function usbDesktopStage(stage?:string) {
+  return stage==='team-setup' || stage==='team-login' || stage==='team-login-desktop';
+}
+export function desktopEvidence(request?:string, connection?:DesktopConnection) {
+  const via = connection?.transport;
+  if (!request && !via) return '';
+  const actual = via==='usb' ? 'USB' : via==='network' ? '网络' : via;
+  return [request==='usb' && '指定 USB',actual ? '实际连接 '+actual : '未确认桌面连接',
+    actual && connection?.provider?.toUpperCase(),
+    connection?.boot_id && '启动编号 '+connection.boot_id].filter(Boolean).join(' · ');
+}
 export function stageName(stage?:string) {
   switch (stage?.replace(/^team-/,'')) {
     case 'setup': return '首次设置';
@@ -75,7 +89,7 @@ export function routeText(step:Step, meta?:Summary) {
     case 'check':
     case 'shell':return '板端 · ' + stepChannels(step).map(channelName).join(' → ');
     case 'local':return '板端 · ADB 下发，串口回收';
-    case 'visual':return '上位机 · DeckLab AI → 远程桌面';
+    case 'visual':return '上位机 · DeckLab AI → 远程桌面' + (step.desktop_transport==='usb' ? '（仅 USB）' : '');
     case 'titanx':
       if (step.visual_sha256) return '上位机 · TitanX AI → 远程桌面';
       if (step.script_sha256 || meta?.target==='pc') {
@@ -110,6 +124,7 @@ export function readPlan(input:unknown):Plan {
   for (const step of p.steps) {
     if (!step || !['check','local','shell','titanx','visual','flash'].includes(step.kind)) throw invalid;
     for (const [k,v] of Object.entries(step)) {
+      if (k==='desktop_transport' && step.kind==='visual' && usbDesktopStage(step.stage) && v==='usb') continue;
       if (k==='skip_ec' && step.kind==='flash' && typeof v==='boolean') continue;
       if (k==='case_code' && (step.kind==='titanx' || step.kind==='visual' && typeof step.stage==='string' && step.stage.startsWith('team-')) &&
           typeof v==='string' && v.length>0 && v.length<=100 && v.trim()===v && !/[\x00-\x1f\x7f-\x9f]/.test(v)) continue;

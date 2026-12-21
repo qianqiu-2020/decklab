@@ -52,7 +52,7 @@ type desktopSession struct {
 	mu                                    sync.Mutex
 	closed, systemLogin, autoUSB          bool
 	config                                object
-	stage                                 string
+	stage, usbBoot                        string
 	worker                                *stationdesktop.Worker
 	streamDone                            chan struct{}
 	owner                                 object
@@ -197,6 +197,9 @@ func (d *desktopSession) public(r request) object {
 		m["client_id"] = d.client
 		if d.autoUSB {
 			m["auto_usb"] = true
+		}
+		if d.usbBoot != "" && d.worker != nil && r.reservedDesktop() {
+			m["boot_id"] = d.usbBoot
 		}
 		if clip := d.clipboard(); !reservedDesktop.MatchString(d.id) && clip != nil && (r.actor == "web" || r.boardMaintainer()) {
 			m["clipboard"] = object{"read": clip["read"] == true, "write": clip["discrete_write"] == true, "encoding": clip["encoding"]}
@@ -608,6 +611,9 @@ func (d *desktopSession) quickConfig(r request, v view, saved object, stageOnly,
 		return nil, "", nil
 	}
 	d.log("desktop-adb", "USB ADB · "+adb.Port+" · 登录阶段 "+stage)
+	if c != nil && c["transport"] == "usb" && r.reservedDesktop() {
+		d.usbBoot = adb.BootID
+	}
 	if c != nil && d.autoUSB {
 		for _, k := range []string{"allow_agent", "reservation", "scale", "width", "height"} {
 			if value, ok := saved[k]; ok {
@@ -625,14 +631,21 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		return nil, problem(400, "system_login 必须为布尔值且仅限快速连接")
 	}
 	autoUSB, valid := r.data["auto_usb"].(bool)
-	if _, set := r.data["auto_usb"]; set && (!valid || !quick || system || r.reservedDesktop()) {
+	reservedUSB := r.path == "desktop/reserved-open" && (initial || system)
+	if _, set := r.data["auto_usb"]; set && (!valid || !quick || (system || r.reservedDesktop()) && !reservedUSB) {
 		return nil, problem(400, "auto_usb 仅用于单次 USB 自动连接")
 	}
 	if autoUSB {
-		if !r.owner {
+		// Only the authenticated case runner can assert maintenance scope on
+		// a reserved open. Manual quick-connect remains owner-only.
+		if reservedUSB {
+			if !r.desktopMaintainer || !stationdesktop.AgentAllowed(saved) {
+				return nil, problem(403, "指定 USB 桌面需要板卡维护权限和 AI 桌面授权")
+			}
+		} else if !r.owner {
 			return nil, problem(403, "只有主操作者可以临时切换桌面入口")
 		}
-		if text(r.data, "connection_id") == "" || !s.desktopUSBRecovery(r, v, saved) {
+		if text(r.data, "connection_id") != v.connection() || !s.desktopUSBAvailable(v, saved) {
 			return nil, problem(409, "请确认当前板卡和 USB ADB 连接")
 		}
 	}
@@ -764,6 +777,10 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	}
 	if e := check(); e != nil {
 		return nil, e
+	}
+	if reservedUSB && autoUSB && (d.transport() != "usb" || d.config["provider"] != "rdp" || d.usbBoot == "" ||
+		system && d.stage != "login" || initial && d.stage != "initial") {
+		return nil, problem(409, "无法核实所选的 USB 桌面，已停止连接")
 	}
 	workerPath := s.config.DesktopWorker
 	if resolve := s.config.DesktopWorkerResolver; resolve != nil && d.config["provider"] != "helper" {

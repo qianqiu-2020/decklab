@@ -109,7 +109,7 @@ func (s *Service) History(serial, before string) (Object, error) {
 		}
 		cases, results := rows(m["cases"]), rows(m["results"])
 		if obj(m, "team_case") != nil {
-			for _, k := range []string{"case_id", "case_code", "visual_sha256", "preferred_browser", "team_verdict", "team_stopped_at"} {
+			for _, k := range []string{"case_id", "case_code", "visual_sha256", "preferred_browser", "desktop_transport", "desktop_connection", "team_verdict", "team_stopped_at"} {
 				if m[k] != nil {
 					row[k] = m[k]
 				}
@@ -304,6 +304,11 @@ func (s *Service) Replay(ctx context.Context, chats Chats, serial string, q Obje
 		return saved()
 	}
 	replay := Object{"run_id": run, "case_id": id, "case_title": c["title"], "steps_expected": c["steps"], "assertion": c["assertion"], "catalogue_revision": m["revision"], "board": m["board"], "run_state": m["state"], "result": result}
+	for _, k := range []string{"desktop_transport", "desktop_connection"} {
+		if m[k] != nil {
+			replay[k] = m[k]
+		}
+	}
 	if c["session"] != "login" && m["agent_runtime"] != nil {
 		replay["agent_runtime"] = m["agent_runtime"]
 	}

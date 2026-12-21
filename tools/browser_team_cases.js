@@ -91,7 +91,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
         return Promise.resolve(Response.json(result));
       }
       if (url.pathname === '/api/visual-case-catalog') return Promise.resolve(Response.json({
-        can_edit:true, revision:'fixture-catalogue', cases:[login,{session:'desktop',id:'DESKTOP',title:'内置桌面用例'}]}));
+        can_edit:true, desktop_usb_supported:true, revision:'fixture-catalogue', cases:[login,{session:'desktop',id:'DESKTOP',title:'内置桌面用例'}]}));
       if (url.pathname === '/api/visual-login-account') {
         fixture.accountQuery = Object.fromEntries(url.searchParams);
         return Promise.resolve(Response.json({password_saved:true, can_edit:true, revision:'c'.repeat(64)}));
@@ -116,6 +116,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
         if (fixture.finished) {
           const signIn = local.stage === 'team-login-desktop';
           local.state = 'completed';
+          if (local.desktop_transport==='usb') local.desktop_connection={provider:'rdp',transport:'usb',boot_id:'00000000-0000-0000-0000-000000000000'};
           local.results = signIn ? [{id:login.id,verdict:'PASS'}, {id:'TX-1-1', verdict:'FAIL', answer:'没有打开'}] :
             local.cases.map(row => ({id:row.id, verdict:'PASS'}));
           local.team_verdict = signIn ? 'FAIL' : 'PASS';
@@ -373,12 +374,17 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     localNode('definition').textContent.includes('出现直线') && localNode('edit').hidden &&
     !teamFixture.localRuns.length && teamFixture.starts.length === ${previousStarts}`));
   if (saveScreenshot) await saveScreenshot('team-visual-selection.png');
+  assert.equal(await evaluate(`!!localNode('usb')`),false);
   await evaluate(`teamFixture.loseReply=true;localNode('login-first').click()`);
   await until(() => evaluate(`!localNode('run').disabled && localNode('login-first').checked`), 'ready for local login');
+  assert.ok(await evaluate(`localNode('usb') && !localNode('usb').checked`));
+  await evaluate(`localNode('usb').click()`);
+  if (saveScreenshot) await saveScreenshot('team-visual-usb.png');
   assert.deepEqual(await evaluate('teamFixture.accountQuery'), {key:boardKey,serial,connection_id:connection});
   await evaluate(`localNode('run').click();localNode('run').click()`);
   await until(() => evaluate(`localNode('run').disabled && localNode('status').textContent.includes('步骤 0 / 3')`),
     'recover the same local request after a lost response');
+  assert.ok(await evaluate(`localNode('status').textContent.includes('未确认桌面连接')`));
   await evaluate(`teamNode('tab').click()`);
   await until(() => evaluate(`Boolean(teamNode('list').querySelector('button'))`), 'personal list while running locally');
   await evaluate(`teamNode('list').querySelector('button').click()`);
@@ -387,13 +393,14 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await evaluate(`teamNode('detail').querySelector('.team-execution button').click()`);
   const [{run_id: localId,client_id: localClient,source:localSource,...localRequest}] = await evaluate('teamFixture.localRuns');
   assert.match(localId, /^[a-f0-9]{32}$/);
-  assert.deepEqual(localRequest, {key:boardKey,serial,connection_id:connection, stage:'team-login-desktop',case_id:'TX-1',case_code:'CASE-1',
+  assert.deepEqual(localRequest, {key:boardKey,serial,connection_id:connection, stage:'team-login-desktop',desktop_transport:'usb',case_id:'TX-1',case_code:'CASE-1',
     visual_sha256:'b'.repeat(64),login_account_revision:'c'.repeat(64),revision:'fixture-catalogue',camera_test_card:false});
   await evaluate(`localNode('history').click()`);
   await until(() => evaluate(`localNode('history-list').textContent.includes('步骤 0 / 3')`), 'history while running');
   await evaluate(`teamFixture.finished=true`);
   await until(() => evaluate(`localNode('status').textContent.includes('步骤 1 / 3 · 用例失败') &&
     localNode('status').textContent.includes('未执行 2 步') && !localNode('run').disabled`), 'login cannot inflate the step count');
+  assert.ok(await evaluate(`localNode('status').textContent.includes('指定 USB · 实际连接 USB · RDP')`));
   assert.deepEqual(await evaluate(`Array.from(localNode('results').querySelectorAll('summary'), row=>row.textContent)`),
     ['登录桌面 · 通过','打开画板 · 失败','选择画笔 · 未执行','画一条线 · 未执行']);
   assert.ok(await evaluate(`localNode('history-list').textContent.includes('步骤 1 / 3 · 用例失败') &&
@@ -407,6 +414,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   const localRuns = await evaluate('teamFixture.localRuns');
   assert.equal(localRuns.length,2);
   assert.equal(localRuns[1].stage,'team-desktop');
+  assert.ok(!('desktop_transport' in localRuns[1]));
   assert.equal(localRuns[1].preferred_app,'画板示例 2.0');
   assert.ok(await evaluate(`localNode('status').textContent.includes('目标应用 画板示例 2.0')`));
   assert.equal(localRuns[1].visual_sha256,localRuns[0].visual_sha256);

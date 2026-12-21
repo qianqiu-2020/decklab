@@ -26,15 +26,20 @@ func TestVisualFailedOpenReceipt(t *testing.T) {
 		if r.URL.Path != "/api/desktop/reserved-open" || r.Header.Get("X-DeckLab-Connection") != board["connection_id"] {
 			t.Error("unexpected desktop request", r.URL.Path)
 		}
+		var data object
+		if err := json.NewDecoder(r.Body).Decode(&data); err != nil || (data["auto_usb"] == true) != (r.Header.Get("X-DeckLab-Desktop-Maintainer") == "1") {
+			t.Error("wrong maintainer assertion", err)
+		}
 		reply(w, 502, object{"ok": false, "error": "远程桌面连接失败", "closed_sid": "original", "details": object{"endpoint": "private"}})
 	}, nil)
 	r := bearer(request("/api/visual-case-run", "{}"), s.admin())
+	r.Header.Set("X-DeckLab-Desktop-Maintainer", "1")
 	b, err := s.visualBind(r, s.resolve(r), board)(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, sid := range []string{"original", "different"} {
-		out, err := b.Request(t.Context(), "/api/desktop/reserved-open", object{"sid": sid}, true)
+		out, err := b.Request(t.Context(), "/api/desktop/reserved-open", object{"sid": sid, "auto_usb": sid == "original"}, true)
 		if err == nil || err.Error() != "远程桌面连接失败" {
 			t.Fatal("lost desktop error", err)
 		}

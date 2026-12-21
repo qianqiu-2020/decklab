@@ -67,6 +67,11 @@ func (s *Session) planReference(ctx context.Context, a Attachment, step CaseStep
 	if e != nil || item == nil || fmt.Sprint(item["id"]) != id || step.CaseCode != "" && item["code"] != step.CaseCode {
 		return nil, errors.New("无法核对 TitanX 用例，请检查 case_id、case_code 和用例访问权限")
 	}
+	if step.DesktopTransport != "" && (reply["configured"] != true || reply["mapped"] != true || item["personal"] != true ||
+		item["target"] != "desktop" || item["execution_mode"] != "ai_visual" || item["runnable"] != true ||
+		item["desktop_access"] != "allowed" || item["desktop_usb_available"] != true) {
+		return nil, errors.New("请核对团队图形用例、当前板卡的 USB 桌面支持和 AI 桌面授权")
+	}
 	if step.Kind == "titanx" && (item["runnable"] != true || reply["mapped"] == false) {
 		return nil, errors.New("请核对 TitanX 板卡接入、自动化和评审状态")
 	}
@@ -147,7 +152,7 @@ func (s *Session) reviewFlash(ctx context.Context, a Attachment, c CaseStep, r *
 // USB mode change or remote plan is created by a review.
 func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (PlanReview, error) {
 	var r PlanReview
-	var visual Object
+	var visual, account Object
 	calls := 0
 	for i, step := range plan.Steps {
 		var row Object
@@ -164,6 +169,9 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 			if err != nil || visual["revision"] != step.Catalog {
 				return r, fmt.Errorf("第 %d 步的桌面用例目录已变化，请重新选择", i+1)
 			}
+			if step.DesktopTransport != "" && (!s.managesCases() || visual["desktop_usb_supported"] != true) {
+				return r, fmt.Errorf("第 %d 步需要支持 USB 桌面的执行器和板卡维护权限", i+1)
+			}
 			if strings.HasPrefix(step.Stage, "team-") {
 				row, err = s.planReference(ctx, a, step)
 			} else {
@@ -179,11 +187,14 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 				}
 			}
 			if err == nil && step.loginRequired() && r.login == "" {
-				account, e := s.Visual(ctx, "get_visual_login_account", Object{"device": a.Key, "connection_id": a.Connection})
+				account, err = s.Visual(ctx, "get_visual_login_account", Object{"device": a.Key, "connection_id": a.Connection})
 				r.login = str(account, "revision")
-				if e != nil || !revisionHash.MatchString(r.login) {
+				if err != nil || !revisionHash.MatchString(r.login) {
 					err = errors.New("请先核对该板卡的桌面登录账号")
 				}
+			}
+			if err == nil && step.DesktopTransport != "" && step.loginRequired() && account["can_start_login"] != true {
+				err = errors.New("请核对本板的专用登录账号和调用者的登录授权")
 			}
 		default:
 			row, err = s.planReference(ctx, a, step)
@@ -213,6 +224,9 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 			summary["target"] = "board"
 		case "visual":
 			summary["target"], summary["stage"] = "desktop", step.Stage
+			if step.DesktopTransport != "" {
+				summary["desktop_transport"] = step.DesktopTransport
+			}
 		}
 		if step.Kind == "shell" || len(step.Systems) > 0 {
 			summary["routes"] = step.lanes()

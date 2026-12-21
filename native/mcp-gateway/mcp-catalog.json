@@ -700,7 +700,7 @@
     },
     {
       "name": "start_visual_case_run",
-      "description": "Start a registered graphical case or stage. Supply the current attachment, local catalogue revision and a fresh 32-character lowercase hex run_id. Use desktop with a case_id for one case, post-setup without a case_id for login and desktop together. Owners and all-device or single-board maintainers can run one reviewed TitanX case with DeckLab locally on an already signed-in desktop with team-desktop, case_id TX-<id> and visual_sha256 from get_team_test_case. No remote plan is created. Match a migrated DeckLab GUI profile in the prerequisite to list_visual_cases: use team-setup for setup or team-login for a matching protected login action. To sign in before one desktop case use login-desktop (local) or team-login-desktop (team). For these sign-in stages require the saved account to allow MCP and pass login_account_revision from get_visual_login_account. Owners and maintainers may name a preferred_app for a selected desktop case if unspecified in the definition. Poll get_visual_case_run with the same ID after a lost receipt. A device grant can reuse its execution lease for one selected desktop case. Set camera_test_card only after confirming a connected camera aimed solely at the test card. For the same definition through TitanX use run_team_test_case instead. Do not switch engines if a receipt is lost.",
+      "description": "Start a registered graphical case or stage. Supply the current attachment, local catalogue revision and a fresh 32-character lowercase hex run_id. Use desktop with a case_id for one case, post-setup without a case_id for login and desktop together. Owners and all-device or single-board maintainers can run one reviewed TitanX case with DeckLab locally on an already signed-in desktop with team-desktop, case_id TX-<id> and visual_sha256 from get_team_test_case. No remote plan is created. Match a migrated DeckLab GUI profile in the prerequisite to list_visual_cases: use team-setup for setup or team-login for a matching protected login action. To sign in before one desktop case use login-desktop (local) or team-login-desktop (team). For these sign-in stages require the saved account to allow MCP and pass login_account_revision from get_visual_login_account. Owners and maintainers may name a preferred_app for a selected desktop case if unspecified in the definition. Poll get_visual_case_run with the same ID after a lost receipt. A device grant can reuse its execution lease for one selected desktop case. Set camera_test_card only after confirming a connected camera aimed solely at the test card. For the same definition through TitanX use run_team_test_case instead. Do not switch engines if a receipt is lost. Optional desktop_transport=usb requires verified USB on supported team stages. Check desktop_connection for observed transport and boot ID.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -740,6 +740,14 @@
               "team-login-desktop"
             ],
             "title": "Stage"
+          },
+          "desktop_transport": {
+            "type": "string",
+            "enum": [
+              "usb"
+            ],
+            "description": "Only team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
+            "title": "Desktop Transport"
           },
           "login_account_revision": {
             "type": "string",
@@ -4342,7 +4350,7 @@
     },
     {
       "name": "run_test_plan",
-      "description": "Review or start a sequence of saved cases, OS checks and optional full flashes. Use preview first (no device writes), then start with the identical plan plus per-board review and unique request_id. Use targets for multiple boards. Identical previews share top-level steps. Each review stays on its board. A missing reply never authorizes reissue. Follow the parent with get_task(compact=true, until=\"terminal\", wait_seconds=45). Use compact=false for steps and child IDs. Cancellation stops subsequent steps. Only confirmed unissued transport failures may switch routes.",
+      "description": "Review or start a sequence of saved cases, OS checks and optional full flashes. Use preview first (no device writes), then start with the identical plan plus per-board review and unique request_id. Use targets for multiple boards. Identical previews share top-level steps. Each review stays on its board. A missing reply never authorizes reissue. Follow the parent with get_task(compact=true, until=\"terminal\", wait_seconds=45). Use compact=false for steps and child IDs. Cancellation stops subsequent steps. Only confirmed unissued transport failures may switch routes. For supported visual steps set desktop_transport=usb to require USB. Check report[].desktop_connection for the actual session.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -4485,6 +4493,14 @@
                         "team-login",
                         "team-login-desktop"
                       ]
+                    },
+                    "desktop_transport": {
+                      "type": "string",
+                      "enum": [
+                        "usb"
+                      ],
+                      "description": "For a visual step only. Only team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
+                      "title": "Desktop Transport"
                     },
                     "catalogue_revision": {
                       "type": "string",

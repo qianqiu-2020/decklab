@@ -293,6 +293,10 @@ func (l *loginRun) prompt() (Object, error) {
 	if e != nil {
 		return nil, e
 	}
+	if usb := l.backend.backend.usb; usb != nil {
+		// Bind the very first desktop frame to the boot checked above.
+		usb.boot = l.boot
+	}
 	if e = l.desktop.OpenReserved(l.ctx, false, true); e != nil {
 		return nil, e
 	}

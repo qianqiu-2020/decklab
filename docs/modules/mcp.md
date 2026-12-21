@@ -139,6 +139,8 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 - 若前置条件以 `DeckLab GUI-…` 开头，在 `list_visual_cases` 核对相应编号的 `session`。首次设置用 `team-setup`，专用登录检查用 `team-login`。先登录再运行桌面用例时，团队定义用 `team-login-desktop`，本地定义用 `login-desktop`。后三种涉及登录的方式均须从 `get_visual_login_account` 确认本板已允许 MCP 使用账号，传入返回的 `revision` 作为 `login_account_revision`。相机用例须先确认镜头只对准测试卡。
 - 用例未指定应用时可填写 `preferred_app`。比较两次运行前确认使用同一款应用和相同的初始状态。
 
+主用户和相应板卡的维护者可在 \`start_visual_case_run\` 或 \`run_test_plan\` 的单个 \`visual\` 步骤指定 \`desktop_transport="usb"\`，仅适用于 \`team-setup\`、\`team-login\`、\`team-login-desktop\`。保留保存的桌面设置及授权，USB 未核实时停止。省略该字段沿用原连接策略。用 \`get_visual_case_run\` 查看请求值 \`desktop_transport\` 和实际连接 \`desktop_connection\`，仅在确认已连接后才有实际通路、协议及启动编号。登录时可与 \`login.boot_id\` 对照。参见[计划预检与回执](case-plans.md)。
+
 工位重新读取已评审的版本，核对摘要后在本地逐步执行，不创建 TitanX 计划。要对比两次结果，先确认两边的定义摘要一致。用 `get_visual_case_run` 读取本地的 `results` 和 `team_verdict`，用结果中的步骤编号作为 `get_visual_case_replay` 的 `case_id`。登录和桌面清理单独核对。
 
 本地 Shell 和内置用例的历史轮次由 `get_local_test_round(device, task_id, round_number)` 读取。工具与网页使用同一个归档查询。若返回 `serial_artifact`，用 `read_download_artifact` 从 `offset` 开始读取，最多读取该轮的 `size` 个字节。`sha256` 对应串口归档整个文件。

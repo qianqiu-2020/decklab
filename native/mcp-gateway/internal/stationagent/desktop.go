@@ -76,6 +76,7 @@ func (d *DesktopTurn) OpenReserved(ctx context.Context, initialSetup, systemLogi
 	d.captureAfter = time.Time{}
 	d.frame = nil
 	d.Screenshot = nil
+	d.Connection = nil
 	d.SessionID = "desktop-reserved-" + NewID()
 	req := Object{"sid": d.SessionID}
 	if initialSetup {
@@ -107,7 +108,7 @@ func (d *DesktopTurn) OpenReserved(ctx context.Context, initialSetup, systemLogi
 	}
 	d.openUnconfirmed = false
 	d.initialSetup = initialSetup
-	d.Connection = picked(s, "provider", "transport", "display_kind")
+	d.Connection = picked(s, "provider", "transport", "display_kind", "boot_id")
 	return nil
 }
 func wait(ctx context.Context, d time.Duration) error {
@@ -155,7 +156,7 @@ func (d *DesktopTurn) Capture(ctx context.Context) (Object, error) {
 		return nil, fail(502, "当前截图无效或过大")
 	}
 	d.frame = Object{"id": frame["id"], "width": w, "height": h}
-	d.Connection = picked(s, "provider", "transport", "display_kind")
+	d.Connection = picked(s, "provider", "transport", "display_kind", "boot_id")
 	if d.IncludeScreenshot {
 		d.Screenshot = Object{"frame": maps.Clone(d.frame), "png_base64": image}
 	}

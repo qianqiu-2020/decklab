@@ -69,6 +69,9 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 	if !VisualTool(name) {
 		return nil, errors.New("unknown visual case tool")
 	}
+	if has(args, "desktop_transport") && (name != "start_visual_case_run" || args["desktop_transport"] != "usb" || !stationcases.USBDesktopStage(str(args, "stage"))) {
+		return nil, errors.New("Use desktop_transport=usb only with team-setup, team-login or team-login-desktop")
+	}
 	switch name {
 	case "draft_visual_case", "save_visual_case", "save_visual_login_account", "set_visual_login_access", "remove_visual_login_account":
 		if !s.managesCases() {
@@ -202,7 +205,7 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		}
 		return result, err
 	}
-	d := fields("run_id", "revision", "stage", "camera_test_card", "preferred_app", "visual_sha256", "case_code", "login_account_revision")
+	d := fields("run_id", "revision", "stage", "camera_test_card", "preferred_app", "visual_sha256", "case_code", "login_account_revision", "desktop_transport")
 	d["case_id"] = args["case_id"]
 	if d["camera_test_card"] == nil {
 		d["camera_test_card"] = false
@@ -212,6 +215,9 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		lease = Object{"id": client.proof["id"], "generation": client.proof["generation"]}
 	}
 	matches := func(result Object) bool {
+		if result["desktop_transport"] != d["desktop_transport"] {
+			return false
+		}
 		if lease == nil && result["external_lease"] != nil || !reflect.DeepEqual(result["board"], Object{"key": a.Key, "serial": a.Serial, "connection_id": a.Connection}) || !reflect.DeepEqual(obj(result, "external_lease"), lease) {
 			return false
 		}
